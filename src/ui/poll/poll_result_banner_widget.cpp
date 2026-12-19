@@ -3,6 +3,8 @@
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/native_child_geometry.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -10,6 +12,8 @@
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -33,6 +37,29 @@ void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
     f.setBold(bold);
     w->setFont(f);
 }
+
+class PollResultGlassSurface final : public QFrame {
+public:
+    explicit PollResultGlassSurface(QWidget *parent = nullptr)
+        : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        const bool isDark = Theme::effectiveTheme() == Theme::Theme::Dark;
+        QColor fill = Theme::color(Theme::ColorRole::Surface);
+        fill.setAlpha(isDark ? 236 : 246);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            fill, Theme::color(Theme::ColorRole::Border), gp.highlightInner);
+    }
+};
 
 } // namespace
 
@@ -60,8 +87,9 @@ void PollResultBannerWidget::buildUi() {
     auto *outer = new QHBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
 
-    _surface = new QFrame(this);
+    _surface = new PollResultGlassSurface(this);
     _surface->setObjectName(QStringLiteral("pollResultBannerSurface"));
+    _surface->setFrameShape(QFrame::NoFrame);
     outer->addWidget(_surface);
 
     auto *row = new QHBoxLayout(_surface);
@@ -73,11 +101,14 @@ void PollResultBannerWidget::buildUi() {
     textCol->setSpacing(2);
 
     _titleLabel = new QLabel(_surface);
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::BodyMedium);
     setFixedPixelFont(_titleLabel, 13, true);
     _titleLabel->setTextFormat(Qt::PlainText);
     textCol->addWidget(_titleLabel);
 
     _summaryLabel = new QLabel(_surface);
+    Style::setTypographyRole(*_summaryLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_summaryLabel, Style::SemanticState::Muted);
     setFixedPixelFont(_summaryLabel, 12, false);
     _summaryLabel->setTextFormat(Qt::PlainText);
     textCol->addWidget(_summaryLabel);
@@ -85,6 +116,8 @@ void PollResultBannerWidget::buildUi() {
     row->addLayout(textCol, 1);
 
     _viewBtn = new QPushButton(_surface);
+    Style::setControlRole(*_viewBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_viewBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_viewBtn, 12, true);
     _viewBtn->setFixedHeight(28);
     _viewBtn->setFocusPolicy(Qt::NoFocus);
@@ -99,6 +132,8 @@ void PollResultBannerWidget::buildUi() {
     row->addWidget(_viewBtn);
 
     _closeBtn = new QToolButton(_surface);
+    Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
     _closeBtn->setFixedSize(24, 24);
     _closeBtn->setIconSize(QSize(13, 13));
     _closeBtn->setFocusPolicy(Qt::NoFocus);
@@ -134,44 +169,26 @@ void PollResultBannerWidget::retranslateUi() {
 }
 
 void PollResultBannerWidget::applyThemeVisuals() {
-    const bool isDark = Theme::effectiveTheme() == Theme::Theme::Dark;
-    QColor bg = Theme::color(Theme::ColorRole::Surface);
-    bg.setAlpha(isDark ? 236 : 246);
-    const QColor border = Theme::color(Theme::ColorRole::Border);
-    const QColor hover = Theme::color(Theme::ColorRole::Hover);
-    const QColor text = Theme::color(Theme::ColorRole::Text);
-    const QColor textSec = Theme::color(Theme::ColorRole::TextSecondary);
-    const QColor accent = Theme::color(Theme::ColorRole::Accent);
-    const QColor accentHover = Theme::color(Theme::ColorRole::AccentHover);
-    const QColor onAccent = Theme::color(Theme::ColorRole::OnAccent);
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
+        ? Theme::Tone::Dark
+        : Theme::Tone::Light;
+    Theme::applySurfacePalette(*this, tone);
 
     if (_surface) {
-        _surface->setStyleSheet(QStringLiteral(
-            "QFrame#pollResultBannerSurface {"
-            "  background: %1;"
-            "  border: 1px solid %2;"
-            "  border-radius: 10px;"
-            "}")
-            .arg(bg.name(QColor::HexArgb), border.name(QColor::HexArgb)));
+        _surface->update();
     }
     if (_titleLabel) {
-        _titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(text.name()));
+        QPalette pal = _titleLabel->palette();
+        pal.setColor(QPalette::WindowText, Theme::color(Theme::ColorRole::Text));
+        _titleLabel->setPalette(pal);
     }
     if (_summaryLabel) {
-        _summaryLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textSec.name()));
-    }
-    if (_viewBtn) {
-        _viewBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 0 12px; }"
-            "QPushButton:hover { background: %3; }")
-            .arg(accent.name(), onAccent.name(), accentHover.name()));
+        QPalette pal = _summaryLabel->palette();
+        pal.setColor(QPalette::WindowText, Theme::color(Theme::ColorRole::TextSecondary));
+        _summaryLabel->setPalette(pal);
     }
     if (_closeBtn) {
         _closeBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
-        _closeBtn->setStyleSheet(QStringLiteral(
-            "QToolButton { background: transparent; border: none; border-radius: 6px; }"
-            "QToolButton:hover { background: %1; }")
-            .arg(hover.name(QColor::HexArgb)));
     }
 }
 

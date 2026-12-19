@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "app_theme.h"
 #include "native_child_geometry.h"
+#include "src/ui/style/design_tokens.h"
 #include "whiteboard/accessible_combo_box.h"
 #include <QtCore/QSettings>
 #include <QtCore/QPointer>
@@ -64,6 +65,8 @@ protected:
 SharedScreenWindow::SharedScreenWindow(bool gpu)
 : QWidget(nullptr, Qt::Window | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint), _gpu(gpu) {
     setObjectName(QStringLiteral("sharedScreenWindow"));
+    AppTheme::markStyleMigrated(*this);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
     setWindowTitle(tr("Shared screen — Cohavora"));
     setMinimumSize(640, 360);
     resize(960, 600);
@@ -72,10 +75,12 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     layout->setSpacing(0);
     _toolbar = new QWidget(this);
     _toolbar->setObjectName(QStringLiteral("sharedScreenTitleBar"));
+    Style::setSurfaceRole(*_toolbar, Style::SurfaceRole::HeaderBar);
     _toolbar->installEventFilter(this);
     auto* bar = new QHBoxLayout(_toolbar);
     bar->setContentsMargins(10, 3, 10, 3);
     _name = new QLabel(_toolbar);
+    Style::setTypographyRole(*_name, Style::TypographyRole::BodyMedium);
     _name->setTextFormat(Qt::PlainText);
     _name->setMinimumWidth(0);
     _name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -83,18 +88,23 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     bar->addWidget(_name, 1);
     _shareQuality = new QPushButton(QCoreApplication::translate("MeetingUI", "Share quality"), _toolbar);
     _shareQuality->setObjectName(QStringLiteral("sharedScreenQuality"));
+    Style::setControlRole(*_shareQuality, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_shareQuality, Style::SizeVariant::Compact);
     connect(_shareQuality, &QPushButton::clicked, this, &SharedScreenWindow::shareQualityRequested);
     bar->addWidget(_shareQuality);
     _shareQuality->hide();
     _annotation = new QPushButton(QCoreApplication::translate("MeetingUI", "Annotate"), _toolbar);
     _annotation->setObjectName(QStringLiteral("sharedScreenAnnotation"));
+    Style::setControlRole(*_annotation, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_annotation, Style::SizeVariant::Compact);
     connect(_annotation, &QPushButton::clicked, this, &SharedScreenWindow::annotationRequested);
     bar->addWidget(_annotation);
     _annotation->hide();
     _scale = createAccessibleComboBox(_toolbar);
     _scale->setObjectName(QStringLiteral("sharedScreenScale"));
     _scale->setAccessibleName(tr("Zoom"));
-    AppTheme::setStyleVariant(*_scale, "screen-share-picker");
+    Style::setControlRole(*_scale, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*_scale, Style::SizeVariant::Compact);
     for (const auto value : {0, 100, 125, 150, 200, 400})
         _scale->addItem(value ? QString::number(value) + "%" : tr("Fit to window"), value);
     _scale->installEventFilter(this);
@@ -103,10 +113,14 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     bar->addWidget(_scale);
     _fullscreen = new QPushButton(tr("Full screen"), _toolbar);
     _fullscreen->setObjectName(QStringLiteral("sharedScreenFullscreen"));
+    Style::setControlRole(*_fullscreen, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_fullscreen, Style::SizeVariant::Compact);
     connect(_fullscreen, &QPushButton::clicked, this, &SharedScreenWindow::toggleFullscreen);
     bar->addWidget(_fullscreen);
     _more = new QPushButton(tr("More"), _toolbar);
     _more->setObjectName(QStringLiteral("sharedScreenMore"));
+    Style::setControlRole(*_more, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_more, Style::SizeVariant::Compact);
     _menu = new QMenu(this);
     AppTheme::styleMenu(*_menu, AppTheme::Tone::Dark);
     _menu->addAction(tr("Fit window to content"), this, &SharedScreenWindow::fitWindowToFrame);
@@ -130,14 +144,19 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     connect(_menu, &QMenu::aboutToHide, this, &SharedScreenWindow::noteInteraction);
     bar->addWidget(_more);
     _expand = new QPushButton(tr("Expand toolbar"), _toolbar);
+    Style::setControlRole(*_expand, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_expand, Style::SizeVariant::Compact);
     connect(_expand, &QPushButton::clicked, this, [this] { setCompact(false); noteInteraction(); });
     bar->addWidget(_expand); _expand->hide();
     auto* back = _back = new QPushButton(tr("Return to meeting"), _toolbar);
     back->setObjectName(QStringLiteral("sharedScreenReturn"));
+    Style::setControlRole(*back, Style::ControlRole::Primary);
+    Style::setSizeVariant(*back, Style::SizeVariant::Compact);
     connect(back, &QPushButton::clicked, this, &SharedScreenWindow::returnRequested);
     bar->addWidget(back);
     layout->addWidget(_toolbar);
     _view = new SharedScreenFrameView(this);
+    Style::setSurfaceRole(*_view, Style::SurfaceRole::MediaCanvasExcluded);
     _view->installEventFilter(this);
     _view->transform = &_transform;
     _view->setMouseTracking(true);
@@ -160,19 +179,23 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     connect(_vertical, &QScrollBar::valueChanged, this, scroll);
     _statusBar = new QWidget(this);
     _statusBar->setObjectName(QStringLiteral("sharedScreenStatusBar"));
+    Style::setSurfaceRole(*_statusBar, Style::SurfaceRole::Toolbar);
     auto* statusLayout = new QHBoxLayout(_statusBar);
     statusLayout->setContentsMargins(0, 0, 0, 0);
     _status = new QLabel(tr("Waiting for shared screen…"), _statusBar);
+    Style::setTypographyRole(*_status, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_status, Style::SemanticState::Muted);
     _status->setTextFormat(Qt::PlainText);
     statusLayout->addWidget(_status, 1);
     _shareDetails = new QLabel(_statusBar);
     _shareDetails->setObjectName(QStringLiteral("sharedScreenShareDetails"));
+    Style::setTypographyRole(*_shareDetails, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_shareDetails, Style::SemanticState::Muted);
     _shareDetails->setTextFormat(Qt::PlainText);
     _shareDetails->setWordWrap(true);
     statusLayout->addWidget(_shareDetails);
     _shareDetails->hide();
     layout->addWidget(_statusBar);
-    AppTheme::setStyleVariant(*this, "shared-screen-window");
     AppTheme::observeChanges(*this, [this] { refreshTheme(); });
     refreshTheme();
     _idleTimer = new QTimer(this); _idleTimer->setInterval(5000); _idleTimer->setSingleShot(true);
@@ -218,6 +241,7 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     if (_gpu) {
         _canvas = livekit::render::CreateVideoCanvas(_view);
         if (_canvas) {
+            Style::setSurfaceRole(*_canvas, Style::SurfaceRole::MediaCanvasExcluded);
             _canvas->installEventFilter(this);
             _canvas->setFocusPolicy(Qt::StrongFocus);
             connect(_canvas, &livekit::render::VideoCanvas::rendererUnavailable,

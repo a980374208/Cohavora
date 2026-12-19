@@ -1,16 +1,29 @@
 #include "src/ui/visual_mode.h"
 #include "effect_background.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QChildEvent>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QPointer>
+#include <QtCore/QSettings>
 #include <QtCore/QTimer>
+#include <QtGui/QImage>
 #include <QtGui/QOpenGLExtraFunctions>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QAccessibleWidget>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QBoxLayout>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QOpenGLWidget>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 #include "src/visual_effects/renderer.h"
 
@@ -18,7 +31,216 @@ namespace MeetingUI {
 namespace {
 using namespace Cohavora::Effects;
 using Role = AppTheme::ColorRole;
+
+constexpr char kPendingCustomThemeKey[] = "ui/pendingCustomTheme";
+constexpr int kMaxPosterWidth = 3840;
+constexpr int kMaxPosterHeight = 2160;
+constexpr size_t kMaxGuardHashes = 32;
+
 Color colorOf(Role role) { return Color::rgb(AppTheme::color(role).rgb()); }
+
+bool isWindowBaseScene(Scene scene) {
+  return scene == Scene::Home || scene == Scene::FullWindow ||
+         scene == Scene::RoomPerimeter;
+}
+
+bool isSubduedScene(Scene scene) {
+  return scene == Scene::FullSidebar || scene == Scene::Assistant ||
+         scene == Scene::Minutes;
+}
+
+bool hasAnyCornerRadius(const CornerRadii &c) {
+  return c.topLeft > 0.f || c.topRight > 0.f || c.bottomRight > 0.f ||
+         c.bottomLeft > 0.f;
+}
+
+bool cornersEqual(const CornerRadii &a, const CornerRadii &b) {
+  return a.topLeft == b.topLeft && a.topRight == b.topRight &&
+         a.bottomRight == b.bottomRight && a.bottomLeft == b.bottomLeft;
+}
+
+bool originsEqual(const SurfaceOrigin &a, const SurfaceOrigin &b) {
+  return a.offsetX == b.offsetX && a.offsetY == b.offsetY &&
+         a.totalW == b.totalW && a.totalH == b.totalH;
+}
+
+QPainterPath roundedCornersPath(const QRectF &r, const CornerRadii &c) {
+  QPainterPath path;
+  const qreal maxR = std::max<qreal>(0.0, std::min(r.width(), r.height()) * 0.5);
+  const qreal tl = std::clamp(static_cast<qreal>(c.topLeft), 0.0, maxR);
+  const qreal tr = std::clamp(static_cast<qreal>(c.topRight), 0.0, maxR);
+  const qreal br = std::clamp(static_cast<qreal>(c.bottomRight), 0.0, maxR);
+  const qreal bl = std::clamp(static_cast<qreal>(c.bottomLeft), 0.0, maxR);
+  if (tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0) {
+    path.addRect(r);
+    return path;
+  }
+  if (tl == tr && tl == br && tl == bl) {
+    path.addRoundedRect(r, tl, tl);
+    return path;
+  }
+  path.moveTo(r.left() + tl, r.top());
+  path.lineTo(r.right() - tr, r.top());
+  if (tr > 0.0) {
+    path.arcTo(QRectF(r.right() - 2.0 * tr, r.top(), 2.0 * tr, 2.0 * tr), 90.0, -90.0);
+  }
+  path.lineTo(r.right(), r.bottom() - br);
+  if (br > 0.0) {
+    path.arcTo(QRectF(r.right() - 2.0 * br, r.bottom() - 2.0 * br, 2.0 * br, 2.0 * br),
+               0.0, -90.0);
+  }
+  path.lineTo(r.left() + bl, r.bottom());
+  if (bl > 0.0) {
+    path.arcTo(QRectF(r.left(), r.bottom() - 2.0 * bl, 2.0 * bl, 2.0 * bl), 270.0, -90.0);
+  }
+  path.lineTo(r.left(), r.top() + tl);
+  if (tl > 0.0) {
+    path.arcTo(QRectF(r.left(), r.top(), 2.0 * tl, 2.0 * tl), 180.0, -90.0);
+  }
+  path.closeSubpath();
+  return path;
+}
+
+using Sha256Digest = std::array<uint8_t, 32>;
+
+struct CustomThemeGuardState {
+  std::vector<Sha256Digest> verifiedHashes;
+  std::vector<Sha256Digest> blockedHashes;
+  std::vector<Sha256Digest> inFlightHashes;
+  std::vector<Sha256Digest> swappedHashes;
+  bool fallbackScheduled = false;
+  bool quitCleanupConnected = false;
+};
+
+CustomThemeGuardState &guardState() {
+  static CustomThemeGuardState state;
+  return state;
+}
+
+bool containsHash(const std::vector<Sha256Digest> &list, const Sha256Digest &hash) {
+  return std::find(list.begin(), list.end(), hash) != list.end();
+}
+
+void pushBoundedHash(std::vector<Sha256Digest> &list, const Sha256Digest &hash) {
+  if (containsHash(list, hash))
+    return;
+  if (list.size() >= kMaxGuardHashes)
+    list.erase(list.begin());
+  list.push_back(hash);
+}
+
+void removeHash(std::vector<Sha256Digest> &list, const Sha256Digest &hash) {
+  list.erase(std::remove(list.begin(), list.end(), hash), list.end());
+}
+
+QString encodePendingHash(const Sha256Digest &hash) {
+  return QString::fromLatin1(
+      QByteArray(reinterpret_cast<const char *>(hash.data()),
+                 static_cast<int>(hash.size()))
+          .toHex());
+}
+
+bool decodePendingHash(const QVariant &value, Sha256Digest &out) {
+  if (value.type() == QVariant::ByteArray) {
+    const QByteArray raw = value.toByteArray();
+    if (raw.size() == 32) {
+      std::memcpy(out.data(), raw.constData(), 32);
+      return true;
+    }
+  }
+  const QByteArray hex = value.toString().trimmed().toLatin1().toLower();
+  if (hex.size() != 64)
+    return false;
+  const QByteArray decoded = QByteArray::fromHex(hex);
+  if (decoded.size() != 32 || decoded.toHex() != hex)
+    return false;
+  std::memcpy(out.data(), decoded.constData(), 32);
+  return true;
+}
+
+void scheduleCustomThemeFallback() {
+  auto &state = guardState();
+  if (state.fallbackScheduled || AppTheme::visualMode() != Mode::Custom)
+    return;
+  state.fallbackScheduled = true;
+  QTimer::singleShot(0, qApp, [] {
+    guardState().fallbackScheduled = false;
+    if (AppTheme::visualMode() == Mode::Custom)
+      AppTheme::setVisualMode(Mode::Nebula);
+  });
+}
+
+bool checkAndHandleLeftoverPending(const Sha256Digest &hash) {
+  auto &state = guardState();
+  if (containsHash(state.blockedHashes, hash))
+    return true;
+  if (containsHash(state.verifiedHashes, hash))
+    return false;
+  if (containsHash(state.inFlightHashes, hash))
+    return false;
+  QSettings settings;
+  Sha256Digest pending{};
+  if (decodePendingHash(settings.value(QLatin1String(kPendingCustomThemeKey)), pending) &&
+      pending == hash) {
+    pushBoundedHash(state.blockedHashes, hash);
+    settings.remove(QLatin1String(kPendingCustomThemeKey));
+    settings.sync();
+    scheduleCustomThemeFallback();
+    return true;
+  }
+  return false;
+}
+
+void clearPendingSettingIfMatches(const std::vector<Sha256Digest> &hashes) {
+  if (hashes.empty())
+    return;
+  QSettings settings;
+  Sha256Digest pending{};
+  if (decodePendingHash(settings.value(QLatin1String(kPendingCustomThemeKey)), pending) &&
+      containsHash(hashes, pending)) {
+    settings.remove(QLatin1String(kPendingCustomThemeKey));
+    settings.sync();
+  }
+}
+
+void armCustomThemePendingGuard(const Sha256Digest &hash) {
+  auto &state = guardState();
+  if (containsHash(state.blockedHashes, hash) ||
+      containsHash(state.verifiedHashes, hash) ||
+      containsHash(state.inFlightHashes, hash)) {
+    return;
+  }
+  pushBoundedHash(state.inFlightHashes, hash);
+  QSettings settings;
+  const QString hex = encodePendingHash(hash);
+  if (settings.value(QLatin1String(kPendingCustomThemeKey)).toString() != hex) {
+    settings.setValue(QLatin1String(kPendingCustomThemeKey), hex);
+    settings.sync();
+  }
+  if (!state.quitCleanupConnected && qApp) {
+    state.quitCleanupConnected = true;
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
+      auto &st = guardState();
+      std::vector<Sha256Digest> toClear;
+      toClear.reserve(st.swappedHashes.size() + st.inFlightHashes.size());
+      toClear.insert(toClear.end(), st.swappedHashes.begin(), st.swappedHashes.end());
+      toClear.insert(toClear.end(), st.inFlightHashes.begin(), st.inFlightHashes.end());
+      if (!toClear.empty()) {
+        clearPendingSettingIfMatches(toClear);
+      }
+      st.swappedHashes.clear();
+      st.inFlightHashes.clear();
+    });
+  }
+}
+
+void markCustomThemeVerified(const Sha256Digest &hash) {
+  auto &state = guardState();
+  removeHash(state.inFlightHashes, hash);
+  removeHash(state.swappedHashes, hash);
+  pushBoundedHash(state.verifiedHashes, hash);
+  clearPendingSettingIfMatches({hash});
+}
 
 class Surface;
 class Scheduler final : public QObject {
@@ -58,13 +280,15 @@ public:
     setObjectName("cohavoraEffectSurface");
     motion.frame.scene = scene;
 #ifdef COHAVORA_HAS_LINUX_WINDOW_FRAME
-    if (scene == Scene::Login) {
+    if (scene == Scene::Login || scene == Scene::FullWindow ||
+        scene == Scene::RoomPerimeter || scene == Scene::FullSidebar) {
       auto fmt = format();
       fmt.setAlphaBufferSize(8);
       setFormat(fmt);
     }
 #endif
     owner->clients.append(this);
+    connect(this, &QOpenGLWidget::frameSwapped, this, [this] { onFrameSwapped(); });
   }
   ~Surface() override {
     owner->clients.removeOne(this);
@@ -80,22 +304,60 @@ public:
   }
   void cleanup() {
     disconnect(lost);
+    owner->clients.removeOne(this);
     if (!ready)
       return;
     ready = false;
-    makeCurrent();
-    if (QOpenGLContext::currentContext() == context()) {
-      auto *gl = context()->extraFunctions();
-      if (vao)
-        gl->glDeleteVertexArrays(1, &vao);
-      renderer.release(*gl);
-      doneCurrent();
-    } else
+    if (auto *ctx = context()) {
+      makeCurrent();
+      if (QOpenGLContext::currentContext() == ctx) {
+        auto *gl = ctx->extraFunctions();
+        if (vao)
+          gl->glDeleteVertexArrays(1, &vao);
+        renderer.release(*gl);
+        doneCurrent();
+      } else {
+        renderer = Renderer{};
+      }
+      auto group = ctx->shareGroup();
+      if (owner->caches.value(group).expired())
+        owner->caches.remove(group);
+    } else {
       renderer = Renderer{};
+    }
     vao = 0;
-    auto group = context()->shareGroup();
-    if (owner->caches.value(group).expired())
-      owner->caches.remove(group);
+    firstFrameDrawn = false;
+    customPackageDirty = customPackage != nullptr;
+  }
+  Mode resolvedMode() const {
+    if (customPackage && !customPackageBlocked)
+      return Mode::Custom;
+    const Mode globalMode = AppTheme::visualMode();
+    return globalMode == Mode::Custom ? Mode::Nebula : globalMode;
+  }
+  void setCustomPackage(std::shared_ptr<const ThemePackage> pkg, bool blocked) {
+    if (customPackage == pkg && customPackageBlocked == blocked)
+      return;
+    customPackage = std::move(pkg);
+    customPackageBlocked = blocked;
+    customPackageDirty = true;
+    pendingVerifyActive = false;
+    verifyTimerScheduled = false;
+    wake();
+  }
+  void onFrameSwapped() {
+    if (!pendingVerifyActive)
+      return;
+    const Sha256Digest hash = pendingVerifyHash;
+    pendingVerifyActive = false;
+    auto &guard = guardState();
+    if (!containsHash(guard.inFlightHashes, hash))
+      return;
+    pushBoundedHash(guard.swappedHashes, hash);
+    if (!verifyTimerScheduled && qApp) {
+      verifyTimerScheduled = true;
+      QTimer::singleShot(300, qApp, [hash] { markCustomThemeVerified(hash); });
+    }
   }
   void initializeGL() override {
     auto *ctx = context();
@@ -109,8 +371,12 @@ public:
       QTimer::singleShot(0, this, [this] { hide(); });
       return;
     }
+    if (!renderer.hasCustomMultiLayerPipeline()) {
+      qWarning("Visual effect custom multi-layer shader pipeline failed to compile/link");
+    }
     if (core)
       gl->glGenVertexArrays(1, &vao);
+    customPackageDirty = (customPackage != nullptr && !customPackageBlocked);
     lost = connect(
         ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this] { cleanup(); },
         Qt::DirectConnection);
@@ -122,36 +388,72 @@ public:
     auto *gl = context()->extraFunctions();
     if (vao)
       gl->glBindVertexArray(vao);
-    motion.frame.mode = AppTheme::visualMode();
-    float moonX = -1.f, moonY = 0.f, moonRadius = 0.f;
-    if (titleRow && titleRow->parentWidget()) {
-      // Map from the title row to the shared header, not to a sibling.
-      auto *item = titleRow->itemAt(gapIndex);
-      if (item && item->spacerItem()) {
-        const auto rect = item->geometry();
-        const auto *bar = titleRow->parentWidget();
-        const auto pos = bar->mapTo(parentWidget()->parentWidget(),
-            QPoint(rect.center().x(), bar->height() / 2));
-        moonX = pos.x();
-        moonY = pos.y();
-        moonRadius = std::min(16.f, rect.width() / 4.6f);
+
+    const ThemePackage *activePkg =
+        (customPackage && !customPackageBlocked) ? customPackage.get() : nullptr;
+    if (activePkg) {
+      const Sha256Digest activeHash = effectivePackageHash(*activePkg);
+      auto &guard = guardState();
+      if (!containsHash(guard.verifiedHashes, activeHash)) {
+        armCustomThemePendingGuard(activeHash);
       }
     }
-    // Qt composites the GL texture separately from the Linux raster frame.
-    float topRadius = 0.f;
+    if (customPackageDirty || renderer.needsCustomTextureReupload(activePkg)) {
+      renderer.setCustomPackage(*gl, activePkg);
+      customPackageDirty = false;
+    }
+
+    motion.frame.mode = resolvedMode();
+
+    const float reactScale = std::clamp(pointerReactionScale, 0.f, 2.f);
+    Frame scaledFrame = motion.frame;
+    scaledFrame.influence *= reactScale;
+    std::array<TrailPoint, Motion::kMaxTrailPoints> scaledTrail = motion.trail;
+    for (auto &tp : scaledTrail) {
+      tp.strength *= reactScale;
+    }
+
+    DrawOptions opts;
+    opts.dpr = float(devicePixelRatioF());
+    opts.corners = corners;
 #ifdef COHAVORA_HAS_LINUX_WINDOW_FRAME
-    if (motion.frame.scene == Scene::Login && !window()->isMaximized() &&
-        !window()->isFullScreen())
-      topRadius = std::max(0, kLoginFrameRadius - parentWidget()->y());
+    if (motion.frame.scene == Scene::Login && window() &&
+        !window()->isMaximized() && !window()->isFullScreen() &&
+        opts.corners.topLeft <= 0.f && opts.corners.topRight <= 0.f &&
+        parentWidget()) {
+      const float topRadius =
+          float(std::max(0, kLoginFrameRadius - parentWidget()->y()));
+      opts.corners.topLeft = topRadius;
+      opts.corners.topRight = topRadius;
+    }
 #endif
-    renderer.draw(
-        *gl, motion.frame,
-        Palette::resolve(colorOf(motion.frame.scene == Scene::Home ? Role::Window : Role::Surface),
-                         colorOf(Role::Accent)),
-        width(), height(), float(animationMs % 3600000) / 1000, moonX, moonY,
-        moonRadius, topRadius, float(devicePixelRatioF()));
+    opts.origin = origin;
+    opts.trail = scaledTrail.data();
+    opts.trailCount = static_cast<int>(scaledTrail.size());
+    opts.trailReachScale = motion.trailReachScale;
+    opts.globalIntensity = isSubduedScene(motion.frame.scene) ? 0.65f : 1.0f;
+
+    const auto palette = Palette::resolve(
+        colorOf(isWindowBaseScene(motion.frame.scene) ? Role::Window : Role::Surface),
+        colorOf(Role::Accent));
+    renderer.drawWithOptions(
+        *gl, scaledFrame, palette, float(width()), float(height()),
+        float(animationMs % 3600000) / 1000.f, opts);
+
+    if (activePkg) {
+      const Sha256Digest activeHash = effectivePackageHash(*activePkg);
+      auto &guard = guardState();
+      if (!containsHash(guard.verifiedHashes, activeHash) &&
+          containsHash(guard.inFlightHashes, activeHash)) {
+        pendingVerifyHash = activeHash;
+        pendingVerifyActive = true;
+        pushBoundedHash(guard.swappedHashes, activeHash);
+      }
+    }
+
     if (vao)
       gl->glBindVertexArray(0);
+    firstFrameDrawn = true;
   }
   void wake() {
     next = 0;
@@ -161,32 +463,43 @@ public:
   QPointer<QBoxLayout> titleRow;
   int gapIndex = -1;
   Motion motion;
+  CornerRadii corners{};
+  SurfaceOrigin origin{};
+  float pointerReactionScale = 1.0f;
+  std::shared_ptr<const ThemePackage> customPackage;
+  Sha256Digest pendingVerifyHash{};
+  bool pendingVerifyActive = false;
+  bool verifyTimerScheduled = false;
+  bool customPackageBlocked = false;
+  bool customPackageDirty = false;
   std::shared_ptr<Scheduler> owner = scheduler();
   QPoint lastPointer;
   qint64 movedAt = 0;
   qint64 next = 0, last = 0;
   qint64 animationMs = 0;
   double homeDeadline = 0;
-  bool ready = false, throttled = false;
+  bool ready = false, throttled = false, firstFrameDrawn = false;
 
 private:
   Renderer renderer;
   GLuint vao = 0;
   QMetaObject::Connection lost;
 };
+
 void Scheduler::tick() {
   const auto now = clock.elapsed();
   int delay = 1000;
   bool again = false;
   bool ai = false;
   for (auto *s : clients)
-    if (s->isVisible() && !s->window()->isMinimized() &&
+    if (s->isVisible() && s->window() && !s->window()->isMinimized() &&
         s->motion.frame.state == State::Processing)
       ai = true;
   for (auto *s : clients) {
-    if (!s->ready || !s->isVisible() || s->window()->isMinimized())
+    if (!s->ready || !s->isVisible() || !s->window() || s->window()->isMinimized())
       continue;
     auto &f = s->motion.frame;
+    f.mode = s->resolvedMode();
     if (s->throttled != ai) {
       s->throttled = ai;
       s->next = 0;
@@ -201,24 +514,28 @@ void Scheduler::tick() {
           s->rect().contains(p) && s->window()->isActiveWindow();
       s->motion.point(float(p.x()) / std::max(1, s->width()),
                       float(p.y()) / std::max(1, s->height()), interactive);
-      const bool home = f.scene == Scene::Home;
+      const bool continuousClock =
+          (f.scene == Scene::Home || f.scene == Scene::FullWindow ||
+           f.scene == Scene::FullSidebar || f.scene == Scene::RoomPerimeter);
       // Keep pointer easing and shader time together. Don't replay time spent
       // minimized, suspended for AI, or blocked by a long UI operation.
       const auto delta = std::min<qint64>(now - s->last,
-          home && f.quality == Quality::High ? 50 : 100);
-      s->animationMs = home ? s->animationMs + delta : now;
+          continuousClock && f.quality == Quality::High ? 50 : 100);
+      s->animationMs = continuousClock ? s->animationMs + delta : now;
       s->motion.advance(float(delta) / 1000);
       s->last = now;
       int fps = f.fps(ai);
-      if (f.scene == Scene::Home || f.scene == Scene::Panel) {
+      const bool activeThrottled =
+          (continuousClock || f.scene == Scene::Panel);
+      if (activeThrottled) {
         if (interactive && s->lastPointer != p) {
           s->lastPointer = p;
           s->movedAt = now;
         }
-        if (!s->window()->isActiveWindow())
+        if (!s->window()->isActiveWindow() && f.state != State::Processing)
           fps = 0;
-        else if (now - s->movedAt > 500)
-          fps = std::min(fps, home ? profile(f.scene, false).idleFps : 8);
+        else if (now - s->movedAt > 500 && f.state == State::Idle)
+          fps = std::min(fps, continuousClock ? profile(f.scene, false).idleFps : 8);
       }
       if (f.scene == Scene::Login && !interactive &&
           qobject_cast<QLineEdit *>(QApplication::focusWidget()))
@@ -228,7 +545,7 @@ void Scheduler::tick() {
         s->next = -1;
         continue;
       }
-      if (home) {
+      if (continuousClock) {
         // Preserve fractional 16.67/33.33 ms periods across timer wakes.
         // Rebase late frames instead of scheduling a burst of catch-up draws.
         const double period = 1000.0 / fps;
@@ -249,15 +566,21 @@ void Scheduler::tick() {
 
 class Background final : public QWidget {
 public:
-  Background(QWidget *host, Scene scene, QWidget *boundary)
-      : QWidget(host), scene_(scene), boundary_(boundary) {
+  Background(QWidget *host, Scene scene, EffectCoverage coverage,
+             QWidget *boundary, bool legacyGeometry)
+      : QWidget(host),
+        scene_(scene),
+        coverage_(coverage),
+        boundary_(boundary),
+        legacyGeometry_(legacyGeometry) {
     setObjectName("cohavoraEffectBackground");
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFocusPolicy(Qt::NoFocus);
     lower();
     host->installEventFilter(this);
-    if (boundary)
+    if (boundary && boundary != host)
       boundary->installEventFilter(this);
+    syncTopWindowFilter();
     AppTheme::observeChanges(*this, [this] {
       if (isVisible()) {
         refresh();
@@ -266,8 +589,11 @@ public:
     });
     fit();
   }
+  ~Background() override { retire(); }
+
   QPointer<QBoxLayout> titleRow;
   int gapIndex = -1;
+
   void change(State state) {
     if (state_ == state)
       return;
@@ -278,84 +604,413 @@ public:
     }
   }
 
-protected:
-  void fit() {
-    if (scene_ == Scene::Home) // Workspace layout owns the area below banners.
+  void setScene(Scene scene) {
+    if (scene_ == scene)
       return;
-    const int available = boundary_ ? boundary_->y() : parentWidget()->height();
-    if (scene_ == Scene::Hero) {
-      setGeometry(0, 0, parentWidget()->width(), titleRow ? available : std::min(available, 148));
+    scene_ = scene;
+    if (surface_) {
+      surface_->motion.frame.scene = scene_;
+      surface_->wake();
+    }
+    fit();
+    update();
+  }
+
+  void setCoverage(EffectCoverage coverage) {
+    legacyGeometry_ = false;
+    if (coverage_ == coverage)
+      return;
+    coverage_ = coverage;
+    fit();
+    update();
+  }
+
+  void setBoundary(QWidget *boundary) {
+    if (boundary_ == boundary)
+      return;
+    if (boundary_ && boundary_ != parentWidget() && boundary_ != topWindow_)
+      boundary_->removeEventFilter(this);
+    boundary_ = boundary;
+    if (boundary_ && boundary_ != parentWidget() && boundary_ != topWindow_)
+      boundary_->installEventFilter(this);
+    fit();
+  }
+
+  void setCorners(const CornerRadii &radii) {
+    if (cornersEqual(corners_, radii))
+      return;
+    corners_ = radii;
+    if (surface_) {
+      surface_->corners = corners_;
+      surface_->update();
+    }
+    update();
+  }
+
+  void setOrigin(const SurfaceOrigin &origin) {
+    if (originsEqual(origin_, origin))
+      return;
+    origin_ = origin;
+    if (surface_) {
+      surface_->origin = origin_;
+      surface_->update();
+    }
+    if (customPackage_ && (!surface_ || !surface_->ready || mediaFrozen_))
+      update();
+  }
+
+  void setInset(int inset) {
+    inset = std::max(0, inset);
+    legacyGeometry_ = false;
+    if (inset_ == inset)
+      return;
+    inset_ = inset;
+    fit();
+  }
+
+  void setPointerReactionScale(float scale) {
+    scale = std::clamp(scale, 0.f, 2.f);
+    if (pointerReactionScale_ == scale)
+      return;
+    pointerReactionScale_ = scale;
+    if (surface_) {
+      surface_->pointerReactionScale = pointerReactionScale_;
+      surface_->update();
+    }
+    update();
+  }
+
+  float pointerReactionScale() const { return pointerReactionScale_; }
+
+  void setManualGeometry(const QRect &rect) {
+    legacyGeometry_ = false;
+    if (rect.isValid() && !rect.isEmpty()) {
+      hasManualGeometry_ = true;
+      manualRect_ = rect;
+    } else {
+      hasManualGeometry_ = false;
+      manualRect_ = QRect{};
+    }
+    fit();
+  }
+
+  void setPackage(std::shared_ptr<const ThemePackage> pkg) {
+    if (customPackage_ == pkg)
+      return;
+    customPackage_ = std::move(pkg);
+    releasePosterImage();
+    customPackageBlocked_ = false;
+    if (customPackage_) {
+      const auto hash = effectivePackageHash(*customPackage_);
+      customPackageBlocked_ = checkAndHandleLeftoverPending(hash);
+    }
+    if (surface_)
+      surface_->setCustomPackage(customPackageBlocked_ ? nullptr : customPackage_,
+                                 customPackageBlocked_);
+    update();
+  }
+
+  void setMediaFrozen(bool frozen) {
+    if (mediaFrozen_ == frozen)
+      return;
+    mediaFrozen_ = frozen;
+    if (mediaFrozen_) {
+      retireSurfaceOnly();
+    } else if (isVisible()) {
+      refresh();
+    }
+    update();
+  }
+
+protected:
+  void syncTopWindowFilter() {
+    QWidget *win = window();
+    if (win == topWindow_)
+      return;
+    if (topWindow_ && topWindow_ != parentWidget() && topWindow_ != boundary_)
+      topWindow_->removeEventFilter(this);
+    topWindow_ = win;
+    if (topWindow_ && topWindow_ != parentWidget() && topWindow_ != boundary_)
+      topWindow_->installEventFilter(this);
+  }
+
+  bool isWindowBackdrop() const {
+    return isWindowBaseScene(scene_) ||
+           (!legacyGeometry_ && coverage_ == EffectCoverage::FullWindow);
+  }
+
+  void releasePosterImage() {
+    posterImage_ = QImage{};
+    posterDecodedAttempted_ = false;
+  }
+
+  void ensurePosterImage() {
+    if (posterDecodedAttempted_ || !customPackage_ || customPackageBlocked_ ||
+        customPackage_->posterWebp.empty())
+      return;
+    posterDecodedAttempted_ = true;
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    if (decodeWebpToRgbaBounded(customPackage_->posterWebp.data(),
+                                customPackage_->posterWebp.size(),
+                                kMaxPosterWidth, kMaxPosterHeight, rgba, w, h) &&
+        w > 0 && h > 0 &&
+        rgba.size() >= static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
+      QImage img(w, h, QImage::Format_RGBA8888);
+      if (!img.isNull()) {
+        const size_t rowBytes = static_cast<size_t>(w) * 4u;
+        for (int y = 0; y < h; ++y) {
+          std::memcpy(img.scanLine(y),
+                      rgba.data() + static_cast<size_t>(y) * rowBytes, rowBytes);
+        }
+        posterImage_ = std::move(img);
+      }
+    }
+    decltype(rgba){}.swap(rgba);
+  }
+
+  void fit() {
+    if (!parentWidget())
+      return;
+    if (legacyGeometry_) {
+      if (scene_ == Scene::Home) // Workspace layout owns the area below banners.
+        return;
+      const int available = boundary_ ? boundary_->y() : parentWidget()->height();
+      if (scene_ == Scene::Hero) {
+        setGeometry(0, 0, parentWidget()->width(),
+                    titleRow ? available : std::min(available, 148));
+        return;
+      }
+      const int bottom = scene_ == Scene::Panel ? std::min(available, 128) : available;
+      const int inset = scene_ == Scene::Panel ? 8 : 1;
+      setGeometry(inset, inset, std::max(0, parentWidget()->width() - 2 * inset),
+                  std::max(0, bottom - inset - 1));
       return;
     }
-    const int bottom = scene_ == Scene::Panel ? std::min(available, 128) : available;
-    const int inset = scene_ == Scene::Panel ? 8 : 1;
-    setGeometry(inset, inset, std::max(0, parentWidget()->width() - 2 * inset),
-                std::max(0, bottom - inset - 1));
+    if (hasManualGeometry_) {
+      setGeometry(manualRect_);
+      return;
+    }
+    const int available = boundary_ ? boundary_->y() : parentWidget()->height();
+    const int pad = std::max(0, inset_);
+    if (coverage_ == EffectCoverage::Header) {
+      const int h = titleRow ? available
+                             : (boundary_ ? available
+                                          : (scene_ == Scene::Hero ? std::min(available, 148)
+                                                                   : available));
+      setGeometry(pad, pad, std::max(0, parentWidget()->width() - 2 * pad),
+                  std::max(0, h - pad));
+      return;
+    }
+    setGeometry(pad, pad, std::max(0, parentWidget()->width() - 2 * pad),
+                std::max(0, available - 2 * pad));
   }
-  bool eventFilter(QObject *, QEvent *e) override {
-    if (e->type() == QEvent::Resize || e->type() == QEvent::Move ||
-        e->type() == QEvent::LayoutRequest)
-      fit();
-    if (surface_ && (e->type() == QEvent::Enter || e->type() == QEvent::Leave ||
-                     e->type() == QEvent::WindowActivate ||
-                     e->type() == QEvent::WindowDeactivate ||
-                     e->type() == QEvent::WindowStateChange))
-      surface_->wake();
+
+  bool eventFilter(QObject *watched, QEvent *e) override {
+    if (watched == parentWidget()) {
+      switch (e->type()) {
+      case QEvent::ParentChange:
+      case QEvent::WinIdChange:
+        syncTopWindowFilter();
+        break;
+      case QEvent::ChildAdded: {
+        auto *ce = static_cast<QChildEvent *>(e);
+        if (ce->child() && ce->child() != this && ce->child()->isWidgetType())
+          lower();
+        break;
+      }
+      case QEvent::Resize:
+      case QEvent::Move:
+      case QEvent::LayoutRequest:
+        fit();
+        break;
+      case QEvent::Enter:
+      case QEvent::Leave:
+        if (surface_)
+          surface_->wake();
+        break;
+      case QEvent::WindowActivate:
+      case QEvent::WindowDeactivate:
+        if (surface_)
+          surface_->wake();
+        break;
+      case QEvent::WindowStateChange:
+        refresh();
+        if (surface_)
+          surface_->wake();
+        break;
+      default:
+        break;
+      }
+      return false;
+    }
+    if (watched == boundary_) {
+      if (e->type() == QEvent::Resize || e->type() == QEvent::Move ||
+          e->type() == QEvent::LayoutRequest)
+        fit();
+      return false;
+    }
+    if (watched == topWindow_) {
+      if (e->type() == QEvent::WindowStateChange) {
+        refresh();
+        if (surface_)
+          surface_->wake();
+      } else if (surface_ && (e->type() == QEvent::WindowActivate ||
+                              e->type() == QEvent::WindowDeactivate)) {
+        surface_->wake();
+      }
+    }
     return false;
   }
+
   void showEvent(QShowEvent *) override {
+    syncTopWindowFilter();
+    lower();
     fit();
     refresh();
   }
+
   void refresh() {
-    if (AppTheme::visualMode() == Mode::Simple || !AppTheme::animationsEnabled()) {
+    const bool minimized = window() && window()->isMinimized();
+    if (!isVisible() || minimized ||
+        AppTheme::visualMode() == Mode::Simple ||
+        !AppTheme::animationsEnabled()) {
       retire();
+      return;
+    }
+    if (mediaFrozen_) {
+      retireSurfaceOnly();
       return;
     }
     if (!surface_) {
       surface_ = new Surface(this, scene_);
       surface_->titleRow = titleRow;
       surface_->gapIndex = gapIndex;
+      surface_->corners = corners_;
+      surface_->origin = origin_;
+      surface_->pointerReactionScale = pointerReactionScale_;
       surface_->setGeometry(rect());
       surface_->motion.change(state_);
       // Opening an existing document is not a new generation result.
       if (state_ == State::Completed)
         surface_->motion.frame.elapsed = 1.f;
+      if (customPackage_ && !customPackageBlocked_) {
+        const auto hash = effectivePackageHash(*customPackage_);
+        customPackageBlocked_ = checkAndHandleLeftoverPending(hash);
+      }
+      surface_->setCustomPackage(customPackageBlocked_ ? nullptr : customPackage_,
+                                 customPackageBlocked_);
       surface_->show();
     }
     if (surface_)
       surface_->wake();
   }
+
   void hideEvent(QHideEvent *) override { retire(); }
-  void retire() {
+
+  void retireSurfaceOnly() {
     if (surface_) {
       auto *retired = surface_;
       surface_ = nullptr;
+      retired->cleanup();
       retired->hide();
       retired->deleteLater();
     }
   }
+
+  void retire() {
+    retireSurfaceOnly();
+    releasePosterImage();
+  }
+
   void resizeEvent(QResizeEvent *) override {
     if (surface_)
       surface_->setGeometry(rect());
   }
+
   void paintEvent(QPaintEvent *) override {
-    if (AppTheme::visualMode() == Mode::Simple) return;
+    if (AppTheme::visualMode() == Mode::Simple)
+      return;
     QPainter p(this);
-    QLinearGradient g(0, 0, 0, height());
-    auto a = AppTheme::color(Role::Accent);
-    a.setAlpha(32);
-    g.setColorAt(0, a);
-    a.setAlpha(0);
-    g.setColorAt(1, a);
-    p.fillRect(rect(), g);
+    if (hasAnyCornerRadius(corners_)) {
+      p.setRenderHint(QPainter::Antialiasing, true);
+      p.setClipPath(roundedCornersPath(QRectF(rect()), corners_));
+    }
+    const bool glReady = surface_ && surface_->ready &&
+                         surface_->firstFrameDrawn && surface_->isVisible();
+    if (customPackage_ && !customPackageBlocked_ && (!glReady || mediaFrozen_)) {
+      ensurePosterImage();
+      if (!posterImage_.isNull()) {
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const QSizeF targetSize =
+            (origin_.totalW > 0.f && origin_.totalH > 0.f)
+                ? QSizeF(origin_.totalW, origin_.totalH)
+                : QSizeF(rect().size());
+        const QPointF offset =
+            (origin_.totalW > 0.f && origin_.totalH > 0.f)
+                ? QPointF(-origin_.offsetX, -origin_.offsetY)
+                : QPointF(0.0, 0.0);
+        const QSizeF scaled = QSizeF(posterImage_.size())
+                                  .scaled(targetSize, Qt::KeepAspectRatioByExpanding);
+        const QRectF destRect(
+            offset.x() + (targetSize.width() - scaled.width()) * 0.5,
+            offset.y() + (targetSize.height() - scaled.height()) * 0.5,
+            scaled.width(), scaled.height());
+        p.drawImage(destRect, posterImage_);
+        return;
+      }
+      const QColor fallbackColor = QColor::fromRgba(customPackage_->backgroundRgb);
+      if (fallbackColor.isValid() && fallbackColor.alpha() > 0) {
+        p.fillRect(rect(), fallbackColor);
+        return;
+      }
+    }
+    const QColor baseBg = AppTheme::color(
+        isWindowBaseScene(scene_) ? Role::Window : Role::Surface);
+    p.fillRect(rect(), baseBg);
+    const qreal w = std::max<qreal>(1.0, width());
+    const qreal h = std::max<qreal>(1.0, height());
+    const QColor accent = AppTheme::color(Role::Accent);
+    const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+    const QColor partner(
+        std::clamp(static_cast<int>(accent.red() * 0.58 + 41), 0, 255),
+        std::clamp(static_cast<int>(accent.green() * 1.12 + 66), 0, 255),
+        std::clamp(static_cast<int>(accent.blue() * 0.86 + 66), 0, 255));
+    QRadialGradient g0(QPointF(w * 0.08, h * 0.24), std::max(w, h) * 0.55);
+    QColor c0 = accent;
+    c0.setAlpha(isDark ? 46 : 36);
+    g0.setColorAt(0.0, c0);
+    c0.setAlpha(0);
+    g0.setColorAt(1.0, c0);
+    p.fillRect(rect(), g0);
+    QRadialGradient g1(QPointF(w * 0.92, h * 0.48), std::max(w, h) * 0.50);
+    QColor c1 = partner;
+    c1.setAlpha(isDark ? 40 : 32);
+    g1.setColorAt(0.0, c1);
+    c1.setAlpha(0);
+    g1.setColorAt(1.0, c1);
+    p.fillRect(rect(), g1);
   }
 
 private:
   Scene scene_;
+  EffectCoverage coverage_;
   State state_ = State::Idle;
   QPointer<QWidget> boundary_;
+  QPointer<QWidget> topWindow_;
   Surface *surface_ = nullptr;
+  CornerRadii corners_{};
+  SurfaceOrigin origin_{};
+  QRect manualRect_;
+  int inset_ = 0;
+  float pointerReactionScale_ = 1.0f;
+  bool legacyGeometry_ = true;
+  bool hasManualGeometry_ = false;
+  bool mediaFrozen_ = false;
+  bool customPackageBlocked_ = false;
+  bool posterDecodedAttempted_ = false;
+  std::shared_ptr<const ThemePackage> customPackage_;
+  QImage posterImage_;
 };
 
 // A decorative subtree has no controls. Keep it out of screen reader navigation
@@ -379,18 +1034,68 @@ public:
 QAccessibleInterface *decorationFactory(const QString &, QObject *object) {
   if (auto *layer = dynamic_cast<Background *>(object))
     return new AccessibleDecoration(layer);
+  if (auto *surface = dynamic_cast<Surface *>(object))
+    return new AccessibleDecoration(surface);
   return nullptr;
 }
-} // namespace
-QWidget *installEffect(QWidget *host, EffectScene scene, QWidget *boundary) {
+
+void ensureAccessibleFactory() {
   static const bool installed = [] {
     QAccessible::installFactory(decorationFactory);
     return true;
   }();
   Q_UNUSED(installed);
-  return new Background(host, scene, boundary);
 }
+
+EffectCoverage defaultCoverageForScene(EffectScene scene) {
+  switch (scene) {
+  case Scene::Hero:
+    return EffectCoverage::Header;
+  case Scene::Panel:
+    return EffectCoverage::Panel;
+  case Scene::FullWindow:
+    return EffectCoverage::FullWindow;
+  case Scene::FullSidebar:
+    return EffectCoverage::FullSidebar;
+  case Scene::RoomPerimeter:
+    return EffectCoverage::RoomPerimeter;
+  default:
+    return EffectCoverage::Header;
+  }
+}
+
+Background *findBackground(QWidget *hostOrLayer) {
+  if (!hostOrLayer)
+    return nullptr;
+  if (auto *direct = dynamic_cast<Background *>(hostOrLayer))
+    return direct;
+  return dynamic_cast<Background *>(
+      hostOrLayer->findChild<QWidget *>("cohavoraEffectBackground",
+                                        Qt::FindDirectChildrenOnly));
+}
+
+const Background *findBackground(const QWidget *hostOrLayer) {
+  if (!hostOrLayer)
+    return nullptr;
+  if (const auto *direct = dynamic_cast<const Background *>(hostOrLayer))
+    return direct;
+  return dynamic_cast<const Background *>(
+      hostOrLayer->findChild<QWidget *>("cohavoraEffectBackground",
+                                        Qt::FindDirectChildrenOnly));
+}
+} // namespace
+
+QWidget *installEffect(QWidget *host, EffectScene scene, QWidget *boundary) {
+  if (!host)
+    return nullptr;
+  ensureAccessibleFactory();
+  return new Background(host, scene, defaultCoverageForScene(scene), boundary,
+                        true);
+}
+
 QWidget *installHeaderEffect(QWidget *host, QBoxLayout *row) {
+  if (!host || !row)
+    return nullptr;
   const int gap = row->count();
   row->addStretch(1);
   auto *layer = static_cast<Background *>(installEffect(host, Scene::Hero));
@@ -398,12 +1103,76 @@ QWidget *installHeaderEffect(QWidget *host, QBoxLayout *row) {
   layer->gapIndex = gap;
   return layer;
 }
+
 void setEffectState(QWidget *host, EffectState state) {
+  if (auto *bg = findBackground(host))
+    bg->change(state);
+}
+
+QWidget *installSurfaceEffect(QWidget *host, EffectScene scene,
+                              EffectCoverage coverage, QWidget *boundary) {
   if (!host)
-    return;
-  auto *layer = host->findChild<QWidget *>("cohavoraEffectBackground",
-                                           Qt::FindDirectChildrenOnly);
-  if (layer)
-    static_cast<Background *>(layer)->change(state);
+    return nullptr;
+  ensureAccessibleFactory();
+  return new Background(host, scene, coverage, boundary, false);
+}
+
+void setEffectScene(QWidget *host, EffectScene scene) {
+  if (auto *bg = findBackground(host))
+    bg->setScene(scene);
+}
+
+void setEffectCoverage(QWidget *host, EffectCoverage coverage) {
+  if (auto *bg = findBackground(host))
+    bg->setCoverage(coverage);
+}
+
+void setEffectBoundary(QWidget *host, QWidget *boundary) {
+  if (auto *bg = findBackground(host))
+    bg->setBoundary(boundary);
+}
+
+void setEffectCorners(QWidget *host,
+                      const Cohavora::Effects::CornerRadii &radii) {
+  if (auto *bg = findBackground(host))
+    bg->setCorners(radii);
+}
+
+void setEffectOrigin(QWidget *host,
+                     const Cohavora::Effects::SurfaceOrigin &origin) {
+  if (auto *bg = findBackground(host))
+    bg->setOrigin(origin);
+}
+
+void setEffectPackage(QWidget *host,
+                      std::shared_ptr<const Cohavora::Effects::ThemePackage> pkg) {
+  if (auto *bg = findBackground(host))
+    bg->setPackage(std::move(pkg));
+}
+
+void setEffectMediaFrozen(QWidget *host, bool frozen) {
+  if (auto *bg = findBackground(host))
+    bg->setMediaFrozen(frozen);
+}
+
+void setEffectManualGeometry(QWidget *host, const QRect &rect) {
+  if (auto *bg = findBackground(host))
+    bg->setManualGeometry(rect);
+}
+
+void setEffectInset(QWidget *host, int inset) {
+  if (auto *bg = findBackground(host))
+    bg->setInset(inset);
+}
+
+void setEffectPointerReactionScale(QWidget *host, float scale) {
+  if (auto *bg = findBackground(host))
+    bg->setPointerReactionScale(scale);
+}
+
+float effectPointerReactionScale(const QWidget *host) {
+  if (const auto *bg = findBackground(host))
+    return bg->pointerReactionScale();
+  return 1.0f;
 }
 } // namespace MeetingUI

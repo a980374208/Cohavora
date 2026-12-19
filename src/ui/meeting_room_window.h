@@ -38,6 +38,7 @@
 #include "src/ui/room_top_bar_widget.h"
 #include "src/ui/room_bottom_bar_widget.h"
 #include "src/ui/sip_dtmf_keypad_dialog.h"
+#include "src/ui/window/app_surface_host.h"
 
 #include <QtWidgets/QWidget>
 #include <QtWidgets/QLabel>
@@ -197,6 +198,7 @@ public:
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void moveEvent(QMoveEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void showEvent(QShowEvent *e) override;
 	void hideEvent(QHideEvent *e) override;
@@ -627,6 +629,21 @@ private:
 	void flushPersistedMeetingTranscript(bool refreshMinutes = false);
 	QStringList collectTranscriptParticipantNames() const;
 	bool markChatEnvelopeHandled(const QString &senderIdentity, int64_t seq, const QString &text);
+	QPointer<MeetingUI::Window::AppSurfaceHost> _topBarSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _bottomBarSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _participantsSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _chatSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _transcriptSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _copilotSurfaceHost;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _pollSurfaceHost;
+	bool _perimeterMediaLoadFrozen = false;
+	bool _registeredHighLoadMeeting = false;
+	QRect _topBandRect;
+	QRect computeTopBandRect() const;
+	void syncPerimeterSurfaceHosts();
+	void syncPerimeterSurfaceOrigins();
+	void syncPerimeterMediaLoadFreeze();
+	void retirePerimeterSurfaceHosts();
 	QTimer *_chatSaveTimer = nullptr;
 	QTimer *_transcriptSaveTimer = nullptr;
 	bool _persistChatHistory = false;

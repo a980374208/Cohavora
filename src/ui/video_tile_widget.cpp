@@ -3,6 +3,8 @@
 #include "src/ui/meeting_log_console.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include "src/core/video_layout_geometry.h"
 
 #include <QtCore/QCoreApplication>
@@ -23,6 +25,28 @@
 namespace MeetingUI {
 using ColorRole = AppTheme::ColorRole;
 using detail::themeColor;
+
+namespace {
+
+class VideoVolumePopupWidget final : public QWidget {
+public:
+	explicit VideoVolumePopupWidget(QWidget *parent = nullptr)
+		: QWidget(parent) {
+		Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const auto gp = Style::resolveGlassPalette();
+		Style::Primitives::drawGlassSurface(
+			p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9.0,
+			gp.popup, gp.border, gp.highlightInner);
+	}
+};
+
+} // namespace
 
 // ----------------------------------------------------
 // VideoTileWidget implementation
@@ -63,8 +87,8 @@ void VideoTileWidget::setupVolumeControls() {
 	_pinBtn = new QPushButton(QStringLiteral("…"), this);
 	_pinBtn->setFixedSize(28, 28);
 	_pinBtn->setToolTip(tr("More actions"));
-	MeetingUI::AppTheme::setStyleVariant(*_pinBtn,
-		_isPinned ? "meeting-room-window-pinbtn-2-active" : "meeting-room-window-pinbtn");
+	Style::setControlRole(*_pinBtn, _isPinned ? Style::ControlRole::Primary : Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_pinBtn, Style::SizeVariant::Compact);
 	_pinBtn->setGeometry(pinButtonRect());
 	_pinBtn->hide();
 
@@ -77,7 +101,8 @@ void VideoTileWidget::setupVolumeControls() {
 	_volBtn = new QPushButton(_isLocallyMuted ? QString::fromUtf8("🔇") : QString::fromUtf8("🔊"), this);
 	_volBtn->setFixedSize(28, 28);
 	_volBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Adjust this participant's volume"));
-	MeetingUI::AppTheme::setStyleVariant(*_volBtn, "meeting-room-window-volbtn");
+	Style::setControlRole(*_volBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_volBtn, Style::SizeVariant::Compact);
 	_volBtn->move(width() - 70, 10);
 	_volBtn->hide();
 
@@ -97,37 +122,40 @@ void VideoTileWidget::setupVolumeControls() {
 void VideoTileWidget::ensureVolumePopup() {
 	if (_volPopup || _isLocal || _isScreenShare) return;
 
-	_volPopup = new QWidget(this);
+	_volPopup = new VideoVolumePopupWidget(this);
 	auto *volumeLayout = new QHBoxLayout(_volPopup);
 	volumeLayout->setContentsMargins(8, 8, 8, 8);
 	volumeLayout->setSpacing(6);
-	MeetingUI::AppTheme::setStyleVariant(*_volPopup, "meeting-room-window-volpopup");
 	_volPopup->hide();
 
 	_muteRemoteBtn = new QPushButton(_isLocallyMuted ? QString::fromUtf8("🔇") : QString::fromUtf8("🔊"), _volPopup);
 	_muteRemoteBtn->setFixedSize(26, 26);
 	volumeLayout->addWidget(_muteRemoteBtn);
-	MeetingUI::AppTheme::setStyleVariant(*_muteRemoteBtn,
-		_isLocallyMuted ? "meeting-room-window-muteremotebtn-2-active" : "meeting-room-window-muteremotebtn");
+	Style::setControlRole(*_muteRemoteBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_muteRemoteBtn, Style::SizeVariant::Compact);
+	Style::setSemanticState(*_muteRemoteBtn,
+		_isLocallyMuted ? Style::SemanticState::Danger : Style::SemanticState::Normal);
 
 	_volSlider = new QSlider(Qt::Horizontal, _volPopup);
 	_volSlider->setRange(0, 200);
 	const int initialVolume = std::clamp(static_cast<int>(_remoteVolume * 100.0f + 0.5f), 0, 200);
 	_volSlider->setValue(initialVolume);
 	_volSlider->setMinimumWidth(100);
+	Style::setSizeVariant(*_volSlider, Style::SizeVariant::Compact);
 	volumeLayout->addWidget(_volSlider, 1);
-	MeetingUI::AppTheme::setStyleVariant(*_volSlider, "meeting-room-window-volslider");
 
 	_volLabel = new QLabel(QString("%1%").arg(initialVolume), _volPopup);
+	Style::setTypographyRole(*_volLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_volLabel, Style::SemanticState::Muted);
 	volumeLayout->addWidget(_volLabel);
 	_volPopup->adjustSize();
-	MeetingUI::AppTheme::setStyleVariant(*_volLabel, "meeting-room-window-vollabel");
 	_volPopup->move(std::max(0, width() - _volPopup->width() - 10), 42);
 
 	connect(_muteRemoteBtn, &QPushButton::clicked, [this] {
 		_isLocallyMuted = !_isLocallyMuted;
 		_muteRemoteBtn->setText(_isLocallyMuted ? QString::fromUtf8("🔇") : QString::fromUtf8("🔊"));
-		MeetingUI::AppTheme::setStyleVariant(*_muteRemoteBtn, _isLocallyMuted ? "meeting-room-window-muteremotebtn-2-active" : "meeting-room-window-muteremotebtn-2-normal");
+		Style::setSemanticState(*_muteRemoteBtn,
+			_isLocallyMuted ? Style::SemanticState::Danger : Style::SemanticState::Normal);
 		if (_volBtn) _volBtn->setText(_isLocallyMuted ? QString::fromUtf8("🔇") : QString::fromUtf8("🔊"));
 		remoteLocalMuteToggled(_isLocallyMuted);
 	});
@@ -138,7 +166,7 @@ void VideoTileWidget::ensureVolumePopup() {
 		if (_isLocallyMuted && value > 0) {
 			_isLocallyMuted = false;
 			_muteRemoteBtn->setText(QString::fromUtf8("🔊"));
-			MeetingUI::AppTheme::setStyleVariant(*_muteRemoteBtn, "meeting-room-window-muteremotebtn-3");
+			Style::setSemanticState(*_muteRemoteBtn, Style::SemanticState::Normal);
 			if (_volBtn) _volBtn->setText(QString::fromUtf8("🔊"));
 			remoteLocalMuteToggled(false);
 		}
@@ -237,7 +265,7 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 	if (_isPinned) {
 		_isPinned = false;
 		if (_pinBtn) {
-			MeetingUI::AppTheme::setStyleVariant(*_pinBtn, "meeting-room-window-pinbtn-2-normal");
+			Style::setControlRole(*_pinBtn, Style::ControlRole::IconButton);
 		}
 	}
 	if (_pinBtn) _pinBtn->hide();
@@ -249,8 +277,8 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 		_volPopup->hide();
 		if (_muteRemoteBtn) {
 			_muteRemoteBtn->setText(_isLocallyMuted ? QString::fromUtf8("🔇") : QString::fromUtf8("🔊"));
-			MeetingUI::AppTheme::setStyleVariant(*_muteRemoteBtn,
-				_isLocallyMuted ? "meeting-room-window-muteremotebtn-2-active" : "meeting-room-window-muteremotebtn-2-normal");
+			Style::setSemanticState(*_muteRemoteBtn,
+				_isLocallyMuted ? Style::SemanticState::Danger : Style::SemanticState::Normal);
 		}
 		if (_volSlider) {
 			QSignalBlocker blocker(_volSlider);
@@ -416,7 +444,7 @@ void VideoTileWidget::setPinned(bool pinned) {
 	if (_isPinned == pinned) return;
 	_isPinned = pinned;
 	if (_pinBtn) {
-		MeetingUI::AppTheme::setStyleVariant(*_pinBtn, pinned ? "meeting-room-window-pinbtn-2-active" : "meeting-room-window-pinbtn-2-normal");
+		Style::setControlRole(*_pinBtn, pinned ? Style::ControlRole::Primary : Style::ControlRole::IconButton);
 		_pinBtn->setVisible(underMouse() && !_useHardwareCanvas);
 	}
 	invalidatePresentation();
@@ -668,7 +696,9 @@ void VideoTileWidget::paintCard(QPainter &p, bool decorationOnly, bool hasFrame,
 		p.setBrush(_isPinned ? themeColor(ColorRole::Accent) : themeColor(ColorRole::Surface, 235));
 		p.drawRoundedRect(button, 14, 14);
 		p.setPen(themeColor(_isPinned ? ColorRole::OnAccent : ColorRole::Text));
-		p.setFont(QFont("Segoe UI Emoji", 10));
+		QFont moreFont(QStringLiteral("Segoe UI Emoji"));
+		moreFont.setPixelSize(13);
+		p.setFont(moreFont);
 		p.drawText(button, Qt::AlignCenter, QStringLiteral("…"));
 		p.restore();
 	}
@@ -967,12 +997,17 @@ void VideoTileWidget::drawNetworkQualityBadge(QPainter &p, const QRect &r) {
 		p.setBrush(themeColor(ColorRole::Warning, 220));
 		p.drawRoundedRect(pausedRect, 5, 5);
 		p.setPen(themeColor(ColorRole::OnAccent));
-		p.setFont(QFont("Microsoft YaHei", 8, QFont::DemiBold));
+		QFont pausedFont(QStringLiteral("Microsoft YaHei"));
+		pausedFont.setPixelSize(11);
+		pausedFont.setWeight(QFont::DemiBold);
+		p.setFont(pausedFont);
 		p.drawText(pausedRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Paused: Network"));
 	}
 
 	if (_isPinned) {
-		p.setFont(QFont("Segoe UI Emoji", 10));
+		QFont pinFont(QStringLiteral("Segoe UI Emoji"));
+		pinFont.setPixelSize(13);
+		p.setFont(pinFont);
 		p.setPen(themeColor(ColorRole::Text));
 		const int pinOffset = _isVideoStreamPaused ? 74 : 16;
 		p.drawText(QRect(bx + pinOffset, by - 2, 16, 16), Qt::AlignCenter, QString::fromUtf8("📌"));
@@ -985,7 +1020,9 @@ void VideoTileWidget::drawVideoPlaceholder(QPainter &p, const QRect &r) {
 	p.fillRect(r, themeColor(ColorRole::Tile));
 	p.setPen(_isVideoStreamPaused || _videoSubscriptionError != Error::None
 		? themeColor(ColorRole::Warning) : themeColor(ColorRole::TextMuted));
-	p.setFont(QFont("Microsoft YaHei", 12));
+	QFont phFont(QStringLiteral("Microsoft YaHei"));
+	phFont.setPixelSize(16);
+	p.setFont(phFont);
 	QString label;
 	switch (_videoSubscriptionError) {
 	case Error::CodecUnsupported:
@@ -1059,8 +1096,8 @@ void VideoTileWidget::drawVideoFrame(QPainter &p, const QRect &r) {
 VideoTileWidget::NameTagPresentation VideoTileWidget::bottomNameTag(const QRect &r) const {
 	NameTagPresentation result;
 	result.compact = r.width() < 320 || r.height() < 180;
-	result.font = QFont("Microsoft YaHei", 10);
-	if (result.compact) result.font.setPixelSize(12);
+	result.font = QFont(QStringLiteral("Microsoft YaHei"));
+	result.font.setPixelSize(result.compact ? 12 : 13);
 	const QFontMetrics fm(result.font);
 	const int margin = result.compact ? (r.width() < 200 ? 4 : 6) : 12;
 	const int height = std::max(result.compact ? 18 : 24, fm.height() + 2);

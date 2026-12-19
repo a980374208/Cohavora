@@ -82,15 +82,43 @@ foreach(livekit_desktop_target IN ITEMS
 endforeach()
 
 qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
-add_library(cohavora_visual_effects STATIC ../visual_effects/effect.cpp)
+add_library(cohavora_visual_effects STATIC
+    ../visual_effects/effect.cpp
+    ../visual_effects/effect.h
+    ../visual_effects/theme_package.cpp
+    ../visual_effects/theme_package.h)
+target_include_directories(cohavora_visual_effects PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
+target_link_libraries(cohavora_visual_effects PRIVATE
+    nlohmann_json::nlohmann_json
+    ZLIB::ZLIB
+    WebP::webp)
+target_compile_definitions(cohavora_visual_effects PUBLIC
+    COHAVORA_FX_HAS_ZLIB=1
+    COHAVORA_FX_HAS_WEBP=1)
+if(MSVC)
+    target_compile_options(cohavora_visual_effects PRIVATE /utf-8)
+endif()
 set_target_properties(cohavora_visual_effects PROPERTIES AUTOMOC OFF)
 add_library(cohavora_ui_theme OBJECT
     effect_background.cpp
+    effect_background.h
     app_icons.cpp
     app_icons.h
     app_theme.cpp
     app_theme.h
     frameless_dialog_frame.h
+    style/design_tokens.cpp
+    style/design_tokens.h
+    style/style_primitives.cpp
+    style/style_primitives.h
+    style/style_animator.cpp
+    style/style_animator.h
+    style/cohavora_style.cpp
+    style/cohavora_style.h
+    window/app_surface_host.cpp
+    window/app_surface_host.h
+    window/app_dialog.cpp
+    window/app_dialog.h
     ${cohavora_ui_theme_resources})
 target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform cohavora_visual_effects)
@@ -98,7 +126,8 @@ target_link_libraries(cohavora_ui_theme PRIVATE
     Qt5::Core
     Qt5::Gui
     Qt5::Widgets)
-set_target_properties(cohavora_ui_theme PROPERTIES AUTOMOC OFF FOLDER "resources")
+target_compile_definitions(cohavora_ui_theme PRIVATE COHAVORA_HAS_COHAVORA_STYLE=1)
+set_target_properties(cohavora_ui_theme PROPERTIES AUTOMOC ON FOLDER "resources")
 if(MSVC)
     target_compile_options(cohavora_ui_theme PRIVATE /utf-8)
 endif()

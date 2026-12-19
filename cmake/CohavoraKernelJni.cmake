@@ -31,21 +31,42 @@ add_library(cohavora_kernel_jni SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/session_lifecycle_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/update_manifest_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/user_event_retry_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/visual_effects_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/visual_effects/effect.cpp
+    ${PROJECT_SOURCE_DIR}/src/visual_effects/theme_package.cpp
 )
 
 target_include_directories(cohavora_kernel_jni PRIVATE
     "${PROJECT_SOURCE_DIR}/src/kernel_jni"
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}"
 )
 if(ANDROID)
     target_sources(cohavora_kernel_jni PRIVATE
-        src/kernel_jni/visual_effects_jni.cpp
-        src/visual_effects/effect.cpp
-        src/visual_effects/egl_host.cpp)
+        ${PROJECT_SOURCE_DIR}/src/visual_effects/egl_host.cpp)
+    find_library(COHAVORA_ANDROID_Z_LIB z REQUIRED)
     target_link_libraries(cohavora_kernel_jni PRIVATE
-        "${COHAVORA_ANDROID_LIB}" "${COHAVORA_ANDROID_EGL_LIB}" "${COHAVORA_ANDROID_GLES_LIB}")
-    target_include_directories(cohavora_kernel_jni PRIVATE
-        "${PROJECT_SOURCE_DIR}/src"
-    )
+        "${COHAVORA_ANDROID_LIB}"
+        "${COHAVORA_ANDROID_EGL_LIB}"
+        "${COHAVORA_ANDROID_GLES_LIB}"
+        "${COHAVORA_ANDROID_Z_LIB}")
+    target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_ZLIB=1)
+else()
+    if(TARGET ZLIB::ZLIB)
+        target_link_libraries(cohavora_kernel_jni PRIVATE ZLIB::ZLIB)
+        target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_ZLIB=1)
+    else()
+        target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_ZLIB=0)
+    endif()
+endif()
+if(TARGET WebP::webp)
+    target_link_libraries(cohavora_kernel_jni PRIVATE WebP::webp)
+    target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_WEBP=1)
+elseif(TARGET WebP::webpdecoder)
+    target_link_libraries(cohavora_kernel_jni PRIVATE WebP::webpdecoder)
+    target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_WEBP=1)
+else()
+    target_compile_definitions(cohavora_kernel_jni PRIVATE COHAVORA_FX_HAS_WEBP=0)
 endif()
 
 target_link_libraries(cohavora_kernel_jni PRIVATE

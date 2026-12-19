@@ -1,6 +1,8 @@
 package com.cohavora.feature.settings
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -41,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -103,6 +106,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -134,8 +138,15 @@ import com.cohavora.core.designsystem.CohavoraSwitchRow
 import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.CohavoraComboBox
+import com.cohavora.core.designsystem.CustomThemeHost
 import com.cohavora.core.designsystem.LocalAppLanguage
+import com.cohavora.core.designsystem.LocalVisualEffectMode
 import com.cohavora.core.designsystem.StatusBadgePill
+import com.cohavora.core.designsystem.cardAltGlass
+import com.cohavora.core.designsystem.cardGlass
+import com.cohavora.core.designsystem.controlPillGlass
+import com.cohavora.core.designsystem.headerGlass
+import com.cohavora.core.designsystem.inputGlass
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
 import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
@@ -185,7 +196,10 @@ import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.VideoCodecPreference
 import com.cohavora.core.model.CameraVideoPreset
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class SettingsPickerSheet {
     VisualEffect,
@@ -248,6 +262,7 @@ fun SettingsScreen(
     e2eeSessionActive: Boolean = false,
     activeMeetingCode: String? = null,
     onSelectVisualEffect: (VisualEffectMode) -> Unit,
+    onToggleBackgroundIdlePowerSave: (Boolean) -> Unit = {},
     onSelectAppearance: (AppearanceMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
@@ -816,6 +831,49 @@ fun SettingsScreen(
         } else {
             deviceChecks?.recordMicrophone(null, settings.audioRoute)
             micStatusMessage = AppStrings.get(S.settings_mic_perm_denied)
+        }
+    }
+
+    val customThemeScope = rememberCoroutineScope()
+    var customThemeShareDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var customThemeShareDraft by rememberSaveable { mutableStateOf("") }
+    var customThemeErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var customThemeBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { CustomThemeHost.restoreIfSaved(context) }
+    }
+    val customThemePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null || customThemeBusy) return@rememberLauncherForActivityResult
+        val reqSeq = CustomThemeHost.beginRequest()
+        customThemeBusy = true
+        customThemeErrorMessage = null
+        customThemeScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    val bytes = CustomThemeHost.readBoundedUriBytes(context, uri)
+                    if (bytes == null) null else CustomThemeHost.applyZipBytes(context, bytes, reqSeq)
+                }
+                if (reqSeq != CustomThemeHost.currentRequestSeq()) return@launch
+                if (res == null) {
+                    customThemeErrorMessage = AppStrings.get(S.settings_fx_read_failed)
+                } else if (res.errorCode == "STALE_REQUEST") {
+                    // Superseded by a newer selection or clear.
+                } else if (res.ok) {
+                    customThemeErrorMessage = null
+                    onSelectVisualEffect(VisualEffectMode.Custom)
+                } else {
+                    val reason = res.errorMessage.ifBlank { res.errorCode }
+                    customThemeErrorMessage = AppStrings.get(S.settings_fx_invalid_prefix, reason)
+                }
+            } catch (_: Throwable) {
+                if (reqSeq == CustomThemeHost.currentRequestSeq()) {
+                    customThemeErrorMessage = AppStrings.get(S.settings_fx_read_failed)
+                }
+            } finally {
+                if (reqSeq == CustomThemeHost.currentRequestSeq()) {
+                    customThemeBusy = false
+                }
+            }
         }
     }
 
@@ -1457,13 +1515,25 @@ fun SettingsScreen(
         effectiveName.firstOrNull()?.uppercaseChar()?.toString() ?: "C"
     }
 
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     val renderRootPane: @Composable (selectedCategory: SettingsPage?, paneModifier: Modifier) -> Unit = { selectedCategory, paneModifier ->
         Column(modifier = paneModifier) {
-            if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = selectedCategory == null) {
+            if (compactIme) Spacer(Modifier.statusBarsPadding()) else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.surface.copy(alpha = 0.18f))
+                        .then(
+                            if (isSimpleFx) Modifier.background(p.surface)
+                            else Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        p.headerGlass,
+                                        p.headerGlass.copy(alpha = p.headerGlass.alpha * 0.5f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                        )
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1484,7 +1554,6 @@ fun SettingsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(p.surface.copy(alpha = 0.72f))
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 OutlinedTextField(
@@ -1526,8 +1595,8 @@ fun SettingsScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = p.accent,
                         unfocusedBorderColor = p.border,
-                        focusedContainerColor = p.surface,
-                        unfocusedContainerColor = p.surface
+                        focusedContainerColor = p.inputGlass,
+                        unfocusedContainerColor = p.inputGlass
                     )
                 )
             }
@@ -1849,11 +1918,22 @@ fun SettingsScreen(
 
     val renderDetailPane: @Composable (page: SettingsPage, showBackButton: Boolean, paneModifier: Modifier) -> Unit = { page, showBackButton, paneModifier ->
         Column(modifier = paneModifier) {
-            if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = true) {
+            if (compactIme) Spacer(Modifier.statusBarsPadding()) else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.surface.copy(alpha = 0.18f))
+                        .then(
+                            if (isSimpleFx) Modifier.background(p.surface)
+                            else Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        p.headerGlass,
+                                        p.headerGlass.copy(alpha = p.headerGlass.alpha * 0.5f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                        )
                         .statusBarsPadding()
                         .padding(
                             horizontal = if (showBackButton) 10.dp else 16.dp,
@@ -1865,15 +1945,21 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (showBackButton) {
+                            val pillShape = RoundedCornerShape(999.dp)
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(pillShape)
+                                    .background(p.controlPillGlass)
+                                    .then(
+                                        if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, pillShape)
+                                        else Modifier
+                                    )
                                     .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
                                     .clickable { handleSubPageBack() }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -2022,12 +2108,94 @@ fun SettingsScreen(
                         }
 
                         item(key = "visual_effect") {
-                            HighlightCard(highlighted = false, cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(tr(S.settings_fx_title), Modifier.weight(1f), color = p.text, fontWeight = FontWeight.Bold)
-                                    DropdownPillButton(effectLabel(settings.visualEffectMode)) {
-                                        activePicker = SettingsPickerSheet.VisualEffect
+                            HighlightCard(highlighted = false, cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
+                                Column {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(tr(S.settings_fx_title), Modifier.weight(1f), color = p.text, fontWeight = FontWeight.Bold)
+                                            DropdownPillButton(effectLabel(settings.visualEffectMode)) {
+                                                activePicker = SettingsPickerSheet.VisualEffect
+                                            }
+                                        }
+                                        val themeDisplayName = CustomThemeHost.loadedThemeName.ifBlank {
+                                            tr(S.settings_fx_custom_unnamed)
+                                        }
+                                        val isCustomActive = settings.visualEffectMode == VisualEffectMode.Custom
+                                        Text(
+                                            text = when {
+                                                CustomThemeHost.hasCustomThemeLoaded && isCustomActive ->
+                                                    tr(S.settings_fx_custom_loaded, themeDisplayName)
+                                                CustomThemeHost.hasCustomThemeLoaded ->
+                                                    tr(S.settings_fx_custom_cached_inactive, themeDisplayName)
+                                                else ->
+                                                    tr(S.settings_fx_custom_sub_empty)
+                                            },
+                                            color = when {
+                                                CustomThemeHost.hasCustomThemeLoaded && isCustomActive -> p.accent
+                                                CustomThemeHost.hasCustomThemeLoaded -> p.textSub
+                                                else -> p.textMuted
+                                            },
+                                            fontSize = 12.sp
+                                        )
+                                        customThemeErrorMessage?.let { errText ->
+                                            Text(
+                                                text = errText,
+                                                color = p.danger,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CohavoraPrimaryButton(
+                                                text = tr(S.settings_fx_import_zip),
+                                                enabled = !customThemeBusy,
+                                                height = 38.dp,
+                                                onClick = {
+                                                    customThemeErrorMessage = null
+                                                    customThemePickerLauncher.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+                                                },
+                                                modifier = Modifier.testTag("settings_fx_import_zip")
+                                            )
+                                            CohavoraOutlineButton(
+                                                text = tr(S.settings_fx_import_code),
+                                                height = 38.dp,
+                                                onClick = {
+                                                    customThemeErrorMessage = null
+                                                    customThemeShareDialogVisible = true
+                                                },
+                                                modifier = Modifier.testTag("settings_fx_import_code")
+                                            )
+                                            if (CustomThemeHost.hasCustomThemeLoaded || settings.visualEffectMode == VisualEffectMode.Custom) {
+                                                CohavoraOutlineButton(
+                                                    text = tr(S.settings_fx_clear),
+                                                    height = 38.dp,
+                                                    onClick = {
+                                                        customThemeErrorMessage = null
+                                                        customThemeShareDraft = ""
+                                                        customThemeBusy = false
+                                                        CustomThemeHost.clear(context)
+                                                        if (settings.visualEffectMode == VisualEffectMode.Custom) {
+                                                            onSelectVisualEffect(VisualEffectMode.Nebula)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("settings_fx_clear")
+                                                )
+                                            }
+                                        }
                                     }
+                                    HorizontalDivider(color = p.border)
+                                    CohavoraSwitchRow(
+                                        title = tr(S.settings_fx_idle_power_save_title),
+                                        subtitle = tr(S.settings_fx_idle_power_save_sub),
+                                        checked = settings.backgroundIdlePowerSave,
+                                        onCheckedChange = onToggleBackgroundIdlePowerSave,
+                                        modifier = Modifier.testTag("settings_fx_idle_power_save_switch")
+                                    )
                                 }
                             }
                         }
@@ -3413,11 +3581,16 @@ fun SettingsScreen(
         }
     }
 
+    EffectBox(
+        scene = EffectScene.FullWindow,
+        modifier = modifier
+            .fillMaxSize()
+            .background(p.bg),
+        renderBackground = !compactIme
+    ) {
     if (isWide) {
         Row(
-            modifier = modifier
-                .fillMaxSize()
-                .background(p.bg)
+            modifier = Modifier.fillMaxSize()
         ) {
             renderRootPane(
                 activeDetailPage,
@@ -3448,9 +3621,7 @@ fun SettingsScreen(
     } else {
         AnimatedContent(
             targetState = currentPage,
-            modifier = modifier
-                .fillMaxSize()
-                .background(p.bg),
+            modifier = Modifier.fillMaxSize(),
             transitionSpec = {
                 val enteringSubPage = initialState == SettingsPage.Root && targetState != SettingsPage.Root
                 val returningToRoot = initialState != SettingsPage.Root && targetState == SettingsPage.Root
@@ -3489,6 +3660,7 @@ fun SettingsScreen(
                 renderDetailPane(page, true, Modifier.fillMaxSize())
             }
         }
+    }
     }
 
     activePicker?.let { picker ->
@@ -3531,9 +3703,19 @@ fun SettingsScreen(
                         VisualEffectMode.entries.forEach { mode ->
                             val chosen = settings.visualEffectMode == mode
                             PickerOptionCard(
-                                title = effectLabel(mode), subtitle = "", selected = chosen,
+                                title = effectLabel(mode), subtitle = effectSubtitle(mode), selected = chosen,
                                 modifier = Modifier.testTag("settings_fx_" + mode.key).semantics { selected = chosen },
-                                onClick = { onSelectVisualEffect(mode); activePicker = null }
+                                onClick = {
+                                    if (mode == VisualEffectMode.Custom && !CustomThemeHost.hasCustomThemeLoaded) {
+                                        activePicker = null
+                                        customThemeErrorMessage = AppStrings.get(S.settings_fx_custom_sub_empty)
+                                    } else {
+                                        CustomThemeHost.invalidatePendingRequests()
+                                        customThemeBusy = false
+                                        onSelectVisualEffect(mode)
+                                        activePicker = null
+                                    }
+                                }
                             )
                         }
                     }
@@ -4168,6 +4350,118 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (customThemeShareDialogVisible) {
+        AlertDialog(
+            onDismissRequest = {
+                customThemeShareDialogVisible = false
+            },
+            containerColor = p.surface,
+            title = {
+                Text(
+                    text = tr(S.settings_fx_code_dialog_title),
+                    color = p.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr(S.settings_fx_code_dialog_desc),
+                        color = p.textSub,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = customThemeShareDraft,
+                        onValueChange = {
+                            customThemeShareDraft = it.take(16384)
+                            if (customThemeErrorMessage != null) customThemeErrorMessage = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_fx_share_code_input"),
+                        placeholder = { Text(tr(S.settings_fx_code_placeholder)) },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val pasted = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                if (pasted.isBlank()) {
+                                    customThemeErrorMessage = AppStrings.get(S.settings_fx_paste_empty)
+                                } else {
+                                    customThemeShareDraft = pasted.take(16384)
+                                    customThemeErrorMessage = null
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_fx_paste_code_btn")
+                        ) {
+                            Text(tr(S.settings_fx_paste), color = p.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    customThemeErrorMessage?.let { errText ->
+                        Text(
+                            text = errText,
+                            color = p.danger,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !customThemeBusy && customThemeShareDraft.isNotBlank(),
+                    onClick = {
+                        if (customThemeBusy) return@TextButton
+                        val draft = customThemeShareDraft
+                        val reqSeq = CustomThemeHost.beginRequest()
+                        customThemeBusy = true
+                        customThemeErrorMessage = null
+                        customThemeScope.launch {
+                            try {
+                                val res = withContext(Dispatchers.IO) {
+                                    CustomThemeHost.applyShareCode(context, draft, reqSeq)
+                                }
+                                if (reqSeq != CustomThemeHost.currentRequestSeq() || res.errorCode == "STALE_REQUEST") {
+                                    return@launch
+                                }
+                                if (res.ok) {
+                                    customThemeShareDialogVisible = false
+                                    onSelectVisualEffect(VisualEffectMode.Custom)
+                                } else {
+                                    val reason = res.errorMessage.ifBlank { res.errorCode }
+                                    customThemeErrorMessage = AppStrings.get(S.settings_fx_invalid_prefix, reason)
+                                }
+                            } catch (_: Throwable) {
+                                if (reqSeq == CustomThemeHost.currentRequestSeq()) {
+                                    customThemeErrorMessage = AppStrings.get(S.settings_fx_read_failed)
+                                }
+                            } finally {
+                                if (reqSeq == CustomThemeHost.currentRequestSeq()) {
+                                    customThemeBusy = false
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_fx_apply_code_btn")
+                ) {
+                    Text(tr(S.settings_fx_apply), color = p.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { customThemeShareDialogVisible = false }) {
+                    Text(tr(S.settings_fx_cancel), color = p.textSub)
+                }
+            }
+        )
+    }
 }
 
 private fun scrollKeyForEntry(entryId: String): String = when (entryId) {
@@ -4309,10 +4603,10 @@ private fun <T> SubTabCapsuleRow(
     onSelect: (T) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .background(p.surface.copy(alpha = 0.72f))
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -4325,8 +4619,8 @@ private fun <T> SubTabCapsuleRow(
                     .let { if (tag != null) it.testTag(tag) else it }
                     .clickable { onSelect(tab) },
                 shape = RoundedCornerShape(999.dp),
-                color = if (active) p.accent else p.surface,
-                border = BorderStroke(1.dp, if (active) p.accent else p.border)
+                color = if (active) p.accent else p.cardAltGlass,
+                border = BorderStroke(1.dp, if (active) p.accent else if (isSimpleFx) p.border else p.glassBorder)
             ) {
                 Text(
                     text = labelOf(tab),
@@ -4424,7 +4718,7 @@ private fun HighlightCard(
         label = "highlightCardBorder"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (highlighted) p.accentSoft.copy(alpha = 0.35f) else p.surface,
+        targetValue = if (highlighted) p.accentSoft.copy(alpha = 0.35f) else p.cardGlass,
         animationSpec = tween(250),
         label = "highlightCardBg"
     )
@@ -4521,10 +4815,12 @@ private fun PickerOptionCard(
         borderColor = if (selected) p.accent else p.border,
         cornerRadius = 14.dp,
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 28.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -4535,12 +4831,14 @@ private fun PickerOptionCard(
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = p.textSub,
-                    fontSize = 11.5.sp
-                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = p.textSub,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
             if (selected) {
                 Spacer(Modifier.width(10.dp))
@@ -4560,7 +4858,7 @@ private fun SectionLabel(text: String) {
     val p = CohavoraThemeTokens.palette
     Text(
         text = text,
-        color = p.textMuted,
+        color = p.textSub,
         fontSize = 11.5.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
@@ -4605,7 +4903,7 @@ private fun AppearanceChoiceCard(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(if (selected) p.accentSoft else p.surfaceAlt)
+            .background(if (selected) p.accentSoft else p.cardAltGlass)
             .border(1.5.dp, if (selected) p.accent else p.border, shape)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 6.dp),
@@ -4642,7 +4940,24 @@ private fun AppearanceChoiceCard(
 private fun effectLabel(mode: VisualEffectMode): String = when (mode) {
     VisualEffectMode.Simple -> tr(S.settings_fx_simple)
     VisualEffectMode.Nebula -> tr(S.settings_fx_nebula)
-    VisualEffectMode.Moonlight -> tr(S.settings_fx_moonlight)
+    VisualEffectMode.Tide -> tr(S.settings_fx_tide)
+    VisualEffectMode.Aurora -> tr(S.settings_fx_aurora)
+    VisualEffectMode.Orbit -> tr(S.settings_fx_orbit)
+    VisualEffectMode.Bokeh -> tr(S.settings_fx_bokeh)
+    VisualEffectMode.Contours -> tr(S.settings_fx_contours)
+    VisualEffectMode.Custom -> tr(S.settings_fx_custom)
+}
+
+@Composable
+private fun effectSubtitle(mode: VisualEffectMode): String = when (mode) {
+    VisualEffectMode.Simple -> tr(S.settings_fx_simple_sub)
+    VisualEffectMode.Nebula -> tr(S.settings_fx_nebula_sub)
+    VisualEffectMode.Tide -> tr(S.settings_fx_tide_sub)
+    VisualEffectMode.Aurora -> tr(S.settings_fx_aurora_sub)
+    VisualEffectMode.Orbit -> tr(S.settings_fx_orbit_sub)
+    VisualEffectMode.Bokeh -> tr(S.settings_fx_bokeh_sub)
+    VisualEffectMode.Contours -> tr(S.settings_fx_contours_sub)
+    VisualEffectMode.Custom -> tr(S.settings_fx_custom_sub)
 }
 
 @Composable

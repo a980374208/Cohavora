@@ -22,4 +22,4 @@ CMake 只在当前 Qt SDK 的 `bin` 目录自动查找 `lupdate` 和 `lrelease`�
 
 用户输入、服务端内容、设备名称、协议值和资源标识保留原始含义。转发到控制台的原生诊断日志使用固定英文，避免依赖界面语言。
 
-界面 QSS 位于 `../styles/application.qss` 和 `../styles/widgets.qss`，通过 Qt 资源在 `AppTheme::install()` 中一次加载。控件调用 `AppTheme::setStyleVariant()` 选择状态，不设置局部样式表。`uiStyle` 的直接匹配使用更高优先级，以保留局部状态样式覆盖容器样式的行为。
+界面外观与样式系统基于 `DesignTokens` 与全自绘 `CohavoraStyle`（`QProxyStyle`）实现，不再使用全局 QSS 样式表。标准控件通过 `DesignTokens` 提供的角色属性配置外观，不设置局部 `setStyleSheet()`。

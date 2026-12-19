@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 
 class QLabel;
 class QLineEdit;
@@ -19,7 +19,7 @@ namespace MeetingUI {
 
 class MeetingListModel;
 
-class MeetingListDialog final : public QDialog {
+class MeetingListDialog final : public MeetingUI::Window::AppDialog {
 	Q_OBJECT
 public:
 	MeetingListDialog(

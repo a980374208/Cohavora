@@ -8,7 +8,7 @@ import {
   AppStrings
 } from 'core_model';
 import { CohavoraTheme } from 'core_designsystem';
-import { KernelInfoProvider } from 'core_kernel';
+import { KernelInfoProvider, KernelNativeBridge } from 'core_kernel';
 import { AppSettingsStore } from 'core_storage';
 import { CrashEvidenceStore } from 'core_media';
 import { SafeLogRedactor } from 'core_network';
@@ -32,6 +32,9 @@ export default class CohavoraAbilityStage extends AbilityStage {
     AppStorage.setOrCreate(COHAVORA_STARTUP_READY_KEY, false);
     AppStorage.setOrCreate(COHAVORA_APP_FOREGROUND_KEY, true);
     CohavoraTheme.initDefaults();
+    CohavoraTheme.setToneResolver((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number): number => {
+      return KernelNativeBridge.resolveEffectiveTone(userTone, tonePolicy, bgRgb, meanLuma);
+    });
     this.installFaultWatchers();
     let systemLang: string = '';
     try {
@@ -49,10 +52,17 @@ export default class CohavoraAbilityStage extends AbilityStage {
       KernelInfoProvider.getCapabilitiesSummary();
       const settingsStore: AppSettingsStore = AppSettingsStore.getShared(this.context);
       const settings = await settingsStore.load();
-      CohavoraTheme.setVisualEffectMode(settings.visualEffectMode);
+      const restoredCustom: boolean = await settingsStore.restorePersistedCustomThemeIfNeeded(
+        settings.visualEffectMode
+      );
+      const effectiveEffect: string =
+        settings.visualEffectMode === 'custom' && !restoredCustom ? 'nebula' : settings.visualEffectMode;
+      CohavoraTheme.setVisualEffectMode(effectiveEffect);
       CohavoraTheme.setAppearanceMode(settings.appearanceMode);
       AppStrings.setLanguagePreference(settings.appLanguage, systemLang);
       AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());
+      const palette = CohavoraTheme.currentPalette();
+      EntryRuntimeBridge.updateSystemBarAppearance(palette.isDark);
     } catch (_err) {
     } finally {
       AppStorage.setOrCreate(COHAVORA_STARTUP_READY_KEY, true);

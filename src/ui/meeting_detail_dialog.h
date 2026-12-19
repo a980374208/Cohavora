@@ -1,8 +1,7 @@
 #pragma once
 
 #include "src/net/meeting_types.h"
-
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 
 #include <optional>
 
@@ -19,7 +18,7 @@ class SessionManager;
 
 namespace MeetingUI {
 
-class MeetingDetailDialog final : public QDialog {
+class MeetingDetailDialog final : public MeetingUI::Window::AppDialog {
     friend class MeetingEntryEncryptionInspectionAccess;
 public:
 	MeetingDetailDialog(

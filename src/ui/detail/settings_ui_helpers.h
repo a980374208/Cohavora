@@ -2,6 +2,7 @@
 
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <openssl/crypto.h>
 
@@ -54,12 +55,24 @@ inline QScrollArea *makeScrollablePage(QWidget *parent) {
 	scroll->setWidgetResizable(true);
 	scroll->setFrameShape(QFrame::NoFrame);
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	scroll->setAutoFillBackground(false);
+	Style::setSurfaceRole(*scroll, Style::SurfaceRole::ContentTransparent);
+	if (auto *vp = scroll->viewport()) {
+		vp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+	}
 	auto *content = new QWidget(scroll->viewport());
 	content->setObjectName(QStringLiteral("settingsScrollContent"));
+	content->setAutoFillBackground(false);
+	Style::setSurfaceRole(*content, Style::SurfaceRole::ContentTransparent);
 	auto *layout = new QVBoxLayout(content);
 	layout->setContentsMargins(20, 18, 20, 20);
 	layout->setSpacing(14);
 	scroll->setWidget(content);
+	content->setAutoFillBackground(false);
+	if (auto *vp = scroll->viewport()) {
+		vp->setAutoFillBackground(false);
+	}
 	return scroll;
 }
 
@@ -71,6 +84,8 @@ inline QFrame *makeSettingsCard(
 		QWidget *titleAccessory = nullptr) {
 	auto *card = new QFrame(parent);
 	card->setObjectName(QStringLiteral("settingsCard"));
+	card->setAutoFillBackground(false);
+	Style::setSurfaceRole(*card, Style::SurfaceRole::Card);
 	auto *cardLayout = new QVBoxLayout(card);
 	cardLayout->setContentsMargins(0, 0, 0, 0);
 	cardLayout->setSpacing(0);
@@ -78,6 +93,8 @@ inline QFrame *makeSettingsCard(
 	if (!title.isEmpty() || headerRight || titleAccessory) {
 		auto *header = new QWidget(card);
 		header->setObjectName(QStringLiteral("settingsCardHeader"));
+		header->setAutoFillBackground(false);
+		Style::setSurfaceRole(*header, Style::SurfaceRole::ContentTransparent);
 		auto *headerLayout = new QHBoxLayout(header);
 		headerLayout->setContentsMargins(16, 10, 14, 10);
 		headerLayout->setSpacing(6);
@@ -86,6 +103,7 @@ inline QFrame *makeSettingsCard(
 			titleLabel->setObjectName(QStringLiteral("settingsCardTitle"));
 			titleLabel->setWordWrap(false);
 			titleLabel->setProperty("keepSingleLine", true);
+			Style::setTypographyRole(*titleLabel, Style::TypographyRole::Subtitle);
 			headerLayout->addWidget(titleLabel);
 		}
 		if (titleAccessory) {
@@ -97,10 +115,19 @@ inline QFrame *makeSettingsCard(
 			headerLayout->addWidget(headerRight);
 		}
 		cardLayout->addWidget(header);
+
+		auto *headerDivider = new QFrame(card);
+		headerDivider->setObjectName(QStringLiteral("settingsCardHeaderDivider"));
+		headerDivider->setFrameShape(QFrame::HLine);
+		headerDivider->setFixedHeight(1);
+		headerDivider->setAutoFillBackground(false);
+		cardLayout->addWidget(headerDivider);
 	}
 
 	auto *body = new QWidget(card);
 	body->setObjectName(QStringLiteral("settingsCardBody"));
+	body->setAutoFillBackground(false);
+	Style::setSurfaceRole(*body, Style::SurfaceRole::ContentTransparent);
 	auto *bodyLayout = new QVBoxLayout(body);
 	bodyLayout->setContentsMargins(16, 14, 16, 14);
 	bodyLayout->setSpacing(10);
@@ -132,6 +159,8 @@ public:
 		setFocusPolicy(Qt::NoFocus);
 		setFixedSize(20, 20);
 		setIconSize(QSize(iconSizePx, iconSizePx));
+		Style::setControlRole(*this, Style::ControlRole::IconButton);
+		Style::setSizeVariant(*this, Style::SizeVariant::Compact);
 		refreshIcon();
 		AppTheme::observeChanges(*this, [this] { refreshIcon(); });
 	}
@@ -148,6 +177,13 @@ public:
 		if (_tone != tone) {
 			_tone = tone;
 			setProperty("hintTone", _tone);
+			if (_tone == QStringLiteral("warning")) {
+				Style::setSemanticState(*this, Style::SemanticState::Warning);
+			} else if (_tone == QStringLiteral("accent")) {
+				Style::setSemanticState(*this, Style::SemanticState::Accent);
+			} else {
+				Style::setSemanticState(*this, Style::SemanticState::Normal);
+			}
 			if (auto *st = style()) {
 				st->unpolish(this);
 				st->polish(this);
@@ -276,12 +312,16 @@ public:
 		QWidget *parent = nullptr)
 		: QWidget(parent) {
 		setObjectName(QStringLiteral("settingsCollapsibleSection"));
+		setAutoFillBackground(false);
+		Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 		auto *rootLayout = new QVBoxLayout(this);
 		rootLayout->setContentsMargins(0, 0, 0, 0);
 		rootLayout->setSpacing(6);
 
 		_headerBar = new QFrame(this);
 		_headerBar->setObjectName(QStringLiteral("settingsCollapsibleBar"));
+		_headerBar->setAutoFillBackground(false);
+		Style::setSurfaceRole(*_headerBar, Style::SurfaceRole::Toolbar);
 		_headerBar->setCursor(Qt::PointingHandCursor);
 		_headerBar->installEventFilter(this);
 		auto *barLayout = new QHBoxLayout(_headerBar);
@@ -296,6 +336,9 @@ public:
 		_toggleBtn->setCursor(Qt::PointingHandCursor);
 		_toggleBtn->setProperty("collapsibleToggle", true);
 		_toggleBtn->setIconSize(QSize(13, 13));
+		Style::setControlRole(*_toggleBtn, Style::ControlRole::Ghost);
+		Style::setSizeVariant(*_toggleBtn, Style::SizeVariant::Compact);
+		Style::setTypographyRole(*_toggleBtn, Style::TypographyRole::Caption);
 		barLayout->addWidget(_toggleBtn, 0, Qt::AlignVCenter);
 
 		barLayout->addStretch(1);
@@ -306,6 +349,8 @@ public:
 		_summaryLabel->setProperty("keepSingleLine", true);
 		_summaryLabel->setProperty("customState", QStringLiteral("default"));
 		_summaryLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+		Style::setTypographyRole(*_summaryLabel, Style::TypographyRole::Caption);
+		Style::setSemanticState(*_summaryLabel, Style::SemanticState::Muted);
 		barLayout->addWidget(_summaryLabel, 0, Qt::AlignVCenter);
 
 		_resetBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Reset"), _headerBar);
@@ -313,6 +358,8 @@ public:
 		_resetBtn->setAutoDefault(false);
 		_resetBtn->setCursor(Qt::PointingHandCursor);
 		_resetBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Restore default values"));
+		Style::setControlRole(*_resetBtn, Style::ControlRole::Secondary);
+		Style::setSizeVariant(*_resetBtn, Style::SizeVariant::Compact);
 		_resetBtn->hide();
 		barLayout->addWidget(_resetBtn, 0, Qt::AlignVCenter);
 
@@ -320,6 +367,8 @@ public:
 
 		_bodyFrame = new QFrame(this);
 		_bodyFrame->setObjectName(QStringLiteral("settingsCollapsibleBody"));
+		_bodyFrame->setAutoFillBackground(false);
+		Style::setSurfaceRole(*_bodyFrame, Style::SurfaceRole::ContentTransparent);
 		_bodyLayout = new QVBoxLayout(_bodyFrame);
 		_bodyLayout->setContentsMargins(12, 8, 2, 4);
 		_bodyLayout->setSpacing(8);
@@ -361,11 +410,13 @@ public:
 				_summaryLabel->setText(defaultText);
 				_summaryLabel->setToolTip(QString());
 				_summaryLabel->setProperty("customState", QStringLiteral("default"));
+				Style::setSemanticState(*_summaryLabel, Style::SemanticState::Muted);
 			} else {
 				_summaryLabel->setText(
 					QCoreApplication::translate("MeetingUI", "Customized (%1)").arg(customizedItems.size()));
 				_summaryLabel->setToolTip(customizedItems.join(QStringLiteral(" · ")));
 				_summaryLabel->setProperty("customState", QStringLiteral("custom"));
+				Style::setSemanticState(*_summaryLabel, Style::SemanticState::Warning);
 			}
 			if (auto *st = _summaryLabel->style()) {
 				st->unpolish(_summaryLabel);

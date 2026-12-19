@@ -2,10 +2,11 @@
 
 #include "src/e2ee/meeting_encryption.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/window/app_dialog.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/qscopeguard.h>
 #include <QtWidgets/QCheckBox>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
@@ -17,38 +18,39 @@ namespace MeetingUI {
 
 // Shared by quick, ordinary, direct, detail and automatic-share admission.
 // The dialog owns plaintext only while editing; the caller receives a revocable handle.
-class MeetingEncryptionDialog final : public QDialog {
+class MeetingEncryptionDialog final : public MeetingUI::Window::AppDialog {
 public:
-    explicit MeetingEncryptionDialog(QWidget* parent = nullptr, bool recovery = false) : QDialog(parent), recovery_(recovery) {
+    explicit MeetingEncryptionDialog(QWidget* parent = nullptr, bool recovery = false)
+        : AppDialog(parent, [] {
+            Window::AppDialogOptions opts;
+            opts.preferredSize = QSize(480, 360);
+            opts.resizable = false;
+            opts.adaptiveScroll = true;
+            opts.effectScene = Cohavora::Effects::Scene::Panel;
+            return opts;
+        }())
+        , recovery_(recovery) {
         const auto tr = [](const char* value) { return QCoreApplication::translate("MeetingUI", value); };
         setObjectName(QStringLiteral("meetingEncryptionDialog"));
-        setWindowTitle(tr("Meeting Encryption"));
-        setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
-        setAttribute(Qt::WA_TranslucentBackground);
-        AppTheme::setStyleVariant(*this, "meeting-main-window-this");
-        resize(480, 360);
-        auto* outer = new QVBoxLayout(this);
-        outer->setContentsMargins(12, 12, 12, 12);
-        auto* surface = new QWidget(this);
-        surface->setObjectName(QStringLiteral("dialogContainer"));
-        AppTheme::applySurfacePalette(*surface, AppTheme::Tone::Light);
-        outer->addWidget(surface);
-        auto* layout = new QVBoxLayout(surface);
-        layout->setContentsMargins(28, 24, 28, 24);
+        setDialogTitle(tr("Meeting Encryption"));
+        QWidget* bodyParent = contentWidget();
+        auto* layout = contentLayout();
+        layout->setContentsMargins(24, 18, 24, 16);
         layout->setSpacing(12);
-        auto* title = new QLabel(tr("Meeting Encryption"), surface);
-        auto font = title->font(); font.setBold(true); font.setPixelSize(18); title->setFont(font);
+        auto* title = new QLabel(tr("Meeting Encryption"), bodyParent);
+        Style::setTypographyRole(*title, Style::TypographyRole::Title);
+        title->setFont(Style::fontFor(Style::TypographyRole::Title));
         layout->addWidget(title);
-        required_ = new QCheckBox(tr("Require end-to-end encryption for this session"), surface);
+        required_ = new QCheckBox(tr("Require end-to-end encryption for this session"), bodyParent);
         required_->setObjectName(QStringLiteral("e2eeRequired"));
         layout->addWidget(required_);
-        auto* info = new QLabel(tr("Use the same encryption key as the other participants. Share it through a trusted channel. The key is not saved. Participant and connection metadata remain visible to the service."), surface);
+        auto* info = new QLabel(tr("Use the same encryption key as the other participants. Share it through a trusted channel. The key is not saved. Participant and connection metadata remain visible to the service."), bodyParent);
         info->setWordWrap(true);
         layout->addWidget(info);
-        auto* profile = new QLabel(tr("Encrypted meetings support VP8 and H264. Auto uses VP8; select a supported codec in Settings for camera and screen sharing."), surface);
+        auto* profile = new QLabel(tr("Encrypted meetings support VP8 and H264. Auto uses VP8; select a supported codec in Settings for camera and screen sharing."), bodyParent);
         profile->setWordWrap(true);
         layout->addWidget(profile);
-        key_ = new QLineEdit(surface);
+        key_ = new QLineEdit(bodyParent);
         key_->setObjectName(QStringLiteral("e2eeKeyInput"));
         key_->setAccessibleName(tr("Encryption key"));
         key_->setPlaceholderText(tr("ASCII encryption key (not the meeting password)"));
@@ -58,27 +60,18 @@ public:
         // Keep an overflow sentinel so overlong paste is rejected, not silently
         // truncated into a different accepted key. Storage remains bounded.
         key_->setMaxLength(4097);
-        auto inputPalette = surface->palette();
-        auto placeholder = inputPalette.color(QPalette::Text);
-        placeholder.setAlphaF(0.55);
-        inputPalette.setColor(QPalette::PlaceholderText, placeholder);
-        key_->setPalette(inputPalette);
         key_->setEnabled(false);
         layout->addWidget(key_);
-        error_ = new QLabel(surface);
+        error_ = new QLabel(bodyParent);
         error_->setObjectName(QStringLiteral("e2eeInputError"));
-        AppTheme::setStyleVariant(*error_, "meeting-main-window-statuslabel");
+        Style::setTypographyRole(*error_, Style::TypographyRole::Caption);
+        Style::setSemanticState(*error_, Style::SemanticState::Danger);
         error_->setWordWrap(true);
         layout->addWidget(error_);
-        auto* buttons = new QHBoxLayout;
-        auto* cancel = new QPushButton(tr("Cancel"), surface);
-        auto* proceed = new QPushButton(tr("Continue"), surface);
+        auto* cancel = addActionButton(tr("Cancel"), Style::ControlRole::Secondary, false);
+        auto* proceed = addActionButton(tr("Continue"), Style::ControlRole::Primary, true);
         cancel->setObjectName(QStringLiteral("cancelBtn"));
         proceed->setObjectName(QStringLiteral("joinBtn"));
-        // Enter from the editor must validate, not select the first (Cancel) button.
-        proceed->setDefault(true);
-        buttons->addWidget(cancel); buttons->addWidget(proceed);
-        layout->addLayout(buttons);
         connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
         connect(proceed, &QPushButton::clicked, this, &QDialog::accept);
         connect(required_, &QCheckBox::toggled, this, [this](bool required) {
@@ -104,7 +97,7 @@ public:
         clearEditor();
         if (request_) request_->Revoke();
         request_.reset();
-        QDialog::reject();
+        AppDialog::reject();
     }
     void accept() override {
         livekit::MeetingEncryptionRequest request;
@@ -127,7 +120,7 @@ public:
         clearEditor();
         if (request_) request_->Revoke();
         request_ = std::move(request);
-        QDialog::accept();
+        AppDialog::accept();
     }
 private:
     void clearEditor() {

@@ -1,8 +1,7 @@
-#include "src/ui/effect_background.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/app_theme.h"
-#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/meeting_list_dialog.h"
+#include "src/ui/style/design_tokens.h"
 
 #include "src/core/meeting_catalog_controller.h"
 #include "src/net/session_manager.h"
@@ -28,6 +27,8 @@ QWidget *createListPage(
 		QLabel **stateLabel,
 		QWidget *parent) {
 	auto *page = new QWidget(parent);
+	page->setAutoFillBackground(false);
+	Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
 	auto *layout = new QVBoxLayout(page);
 	layout->setContentsMargins(12, 12, 12, 12);
 	layout->setSpacing(8);
@@ -36,10 +37,18 @@ QWidget *createListPage(
 	(*stateLabel)->setWordWrap(true);
 	(*stateLabel)->setTextFormat(Qt::PlainText);
 	(*stateLabel)->setAlignment(Qt::AlignCenter);
-	MeetingUI::AppTheme::setStyleVariant(*(*stateLabel), "meeting-list-dialog-statelabel");
+	Style::setTypographyRole(*(*stateLabel), Style::TypographyRole::Caption);
+	Style::setSemanticState(*(*stateLabel), Style::SemanticState::Muted);
 	layout->addWidget(*stateLabel);
 
 	*view = new QListView(page);
+	(*view)->setFrameShape(QFrame::NoFrame);
+	(*view)->setAutoFillBackground(false);
+	Style::setSurfaceRole(*(*view), Style::SurfaceRole::ContentTransparent);
+	if (auto *vp = (*view)->viewport()) {
+		vp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+	}
 	(*view)->setModel(model);
 	(*view)->setItemDelegate(new MeetingListDelegate(false, *view));
 	(*view)->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -47,7 +56,6 @@ QWidget *createListPage(
 	(*view)->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	(*view)->setMouseTracking(true);
 	(*view)->setUniformItemSizes(false);
-	MeetingUI::AppTheme::setStyleVariant(*(*view), "meeting-list-dialog-view");
 	layout->addWidget(*view, 1);
 	return page;
 }
@@ -71,47 +79,52 @@ QString stateText(
 	return {};
 }
 
+Window::AppDialogOptions makeListDialogOptions() {
+	Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(720, 620);
+	opts.resizable = true;
+	opts.adaptiveScroll = false;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	return opts;
+}
+
 } // namespace
 
 MeetingListDialog::MeetingListDialog(
 		OpenMeeting::MeetingCatalogController &controller,
 		OpenMeeting::SessionManager &session,
 		QWidget *parent)
-	: QDialog(parent)
+	: AppDialog(parent, makeListDialogOptions())
 	, _controller(controller)
 	, _session(session) {
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "All Meetings"));
-	setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "All Meetings"));
 	setModal(true);
-	resize(720, 620);
 	setMinimumSize(620, 500);
-	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-list-dialog-this");
 
 	_upcomingModel = new MeetingListModel(this);
 	_historyModel = new MeetingListModel(this);
 
-	auto *root = new QVBoxLayout(this);
-	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
-	root->setContentsMargins(24, 20, 24, 20);
+	QWidget *bodyParent = contentWidget();
+	auto *root = contentLayout();
+	root->setContentsMargins(20, 16, 20, 16);
 	root->setSpacing(12);
-	auto *heading = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting Schedule"), this);
-	auto headingFont = heading->font();
-	headingFont.setPixelSize(20);
-	headingFont.setBold(true);
-	heading->setFont(headingFont);
+	auto *heading = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting Schedule"), bodyParent);
+	Style::setTypographyRole(*heading, Style::TypographyRole::Headline);
+	heading->setFont(Style::fontFor(Style::TypographyRole::Headline));
 	root->addWidget(heading);
 
 	auto *toolbar = new QHBoxLayout();
-	_searchEdit = new QLineEdit(this);
+	_searchEdit = new QLineEdit(bodyParent);
 	_searchEdit->setClearButtonEnabled(true);
 	_searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search by meeting title or creator"));
-	_refreshButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh"), this);
+	_refreshButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh"), bodyParent);
 	_refreshButton->setObjectName(QStringLiteral("secondary"));
+	Style::setControlRole(*_refreshButton, Style::ControlRole::Secondary);
 	toolbar->addWidget(_searchEdit, 1);
 	toolbar->addWidget(_refreshButton);
 	root->addLayout(toolbar);
 
-	_tabs = new QTabWidget(this);
+	_tabs = new QTabWidget(bodyParent);
 	_tabs->addTab(
 		createListPage(_upcomingModel, &_upcomingView, &_upcomingState, _tabs),
 		QCoreApplication::translate("MeetingUI", "Upcoming and Active"));
@@ -120,24 +133,26 @@ MeetingListDialog::MeetingListDialog(
 		QCoreApplication::translate("MeetingUI", "My Past Meetings"));
 	root->addWidget(_tabs, 1);
 
-	auto *buttons = new QHBoxLayout();
-	buttons->addStretch();
-	auto *closeButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), this);
+	auto *closeButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Close"),
+		Style::ControlRole::Secondary,
+		false);
 	closeButton->setObjectName(QStringLiteral("secondary"));
-	_viewButton = new QPushButton(QCoreApplication::translate("MeetingUI", "View Details"), this);
+	_viewButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "View Details"),
+		Style::ControlRole::Secondary,
+		false);
 	_viewButton->setObjectName(QStringLiteral("secondary"));
 	_viewButton->setEnabled(false);
-	_joinButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Join Meeting"), this);
+	_joinButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Join Meeting"),
+		Style::ControlRole::Primary,
+		true);
 	_joinButton->setObjectName(QStringLiteral("primary"));
 	_joinButton->setEnabled(false);
-	buttons->addWidget(closeButton);
-	buttons->addWidget(_viewButton);
-	buttons->addWidget(_joinButton);
-	root->addLayout(buttons);
-	AppTheme::makeDialogAdaptive(*this, QSize(720, 620));
+
 	applyThemeTone();
 	AppTheme::observeChanges(*this, [this] { applyThemeTone(); });
-	installNativeDialogDecoration(*this);
 
 	connect(closeButton, &QPushButton::clicked, this, &QDialog::accept);
 	connect(_refreshButton, &QPushButton::clicked, this, [this] { refreshCurrent(); });

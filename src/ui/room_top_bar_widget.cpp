@@ -3,6 +3,9 @@
 #include "src/ui/meeting_layout_controls.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/visual_mode.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include "src/ui/telemetry_dialogs.h"
 
 #include <QtCore/QCoreApplication>
@@ -11,6 +14,8 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QShowEvent>
+#include <QtWidgets/QAccessibleWidget>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QToolTip>
@@ -22,36 +27,128 @@ namespace MeetingUI {
 using ColorRole = AppTheme::ColorRole;
 using detail::themeColor;
 
+class TopBarChromeCanvas final : public QWidget {
+public:
+	explicit TopBarChromeCanvas(RoomTopBarWidget *owner)
+		: QWidget(owner), owner_(owner) {
+		setObjectName(QStringLiteral("RoomTopBarChromeCanvas"));
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setFocusPolicy(Qt::NoFocus);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+		if (!owner_) return;
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setRenderHint(QPainter::TextAntialiasing);
+		owner_->paintChrome(p);
+	}
+
+private:
+	RoomTopBarWidget *owner_ = nullptr;
+};
+
+namespace {
+
+class TopBarUiaProxyButton final : public QPushButton {
+public:
+	explicit TopBarUiaProxyButton(QWidget *parent)
+		: QPushButton(parent) {
+		setFlat(true);
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+	}
+};
+
+class TopBarAccessibleDecoration final : public QAccessibleWidget {
+public:
+	explicit TopBarAccessibleDecoration(QWidget *widget)
+		: QAccessibleWidget(widget, QAccessible::NoRole) {}
+	int childCount() const override { return 0; }
+	QAccessibleInterface *child(int) const override { return nullptr; }
+	int indexOfChild(const QAccessibleInterface *) const override { return -1; }
+	QAccessibleInterface *childAt(int, int) const override { return nullptr; }
+	QRect rect() const override { return {}; }
+	QAccessible::State state() const override {
+		QAccessible::State s;
+		s.invisible = true;
+		return s;
+	}
+};
+
+QAccessibleInterface *topBarDecorationFactory(const QString &, QObject *object) {
+	if (auto *canvas = dynamic_cast<TopBarChromeCanvas *>(object)) {
+		return new TopBarAccessibleDecoration(canvas);
+	}
+	return nullptr;
+}
+
+void ensureTopBarAccessibleFactory() {
+	static const bool installed = [] {
+		QAccessible::installFactory(topBarDecorationFactory);
+		return true;
+	}();
+	Q_UNUSED(installed);
+}
+
+bool hasVisibleRoomEffect(const QWidget *widget) {
+	if (!widget) return false;
+	if (const auto *bg = widget->findChild<QWidget *>(
+			QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly);
+		bg && bg->isVisible()) {
+		return true;
+	}
+	if (const auto *parent = widget->parentWidget()) {
+		if (const auto *bg = parent->findChild<QWidget *>(
+				QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly);
+			bg && bg->isVisible()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+} // namespace
+
 RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
+	ensureTopBarAccessibleFactory();
+	Style::setSurfaceRole(*this, Style::SurfaceRole::HeaderBar);
 	AppTheme::observeChanges(*this, [this] { update(); });
 	setMinimumHeight(44);
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	_chromeCanvas = new TopBarChromeCanvas(this);
 #if COHAVORA_SHOW_CONSOLE_BUTTON
-	_uiaConsole = new QPushButton(this);
+	_uiaConsole = new TopBarUiaProxyButton(this);
 	_uiaConsole->setObjectName(QStringLiteral("meetingConsole"));
 	_uiaConsole->setAccessibleName(QCoreApplication::translate("MeetingUI", "Console"));
-	_uiaConsole->setFlat(true);
-	_uiaConsole->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_uiaConsole->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
 	connect(_uiaConsole, &QPushButton::clicked, this, [this] { _consoleStream.fire({}); });
 #endif
 	_layoutButton = new MeetingLayoutButton(this);
 	connect(_layoutButton, &QToolButton::clicked, this, &RoomTopBarWidget::layoutMenuRequested);
 	_raisedHandsButton = new QPushButton(this);
 	_raisedHandsButton->setObjectName(QStringLiteral("meetingRaisedHands"));
+	Style::setControlRole(*_raisedHandsButton, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_raisedHandsButton, Style::SizeVariant::Compact);
+	Style::setSemanticState(*_raisedHandsButton, Style::SemanticState::Warning);
 	_raisedHandsButton->hide();
 	connect(_raisedHandsButton, &QPushButton::clicked, this, &RoomTopBarWidget::raisedHandsRequested);
-	_uiaTelemetry = new QPushButton(this);
+	_uiaTelemetry = new TopBarUiaProxyButton(this);
 	_uiaTelemetry->setObjectName(QStringLiteral("meetingTelemetry"));
 	_uiaTelemetry->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting telemetry"));
-	_uiaTelemetry->setFlat(true);
-	_uiaTelemetry->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_uiaTelemetry->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
 	connect(_uiaTelemetry, &QPushButton::clicked, this, [this] {
 		emit telemetryDetailsRequested();
 	});
+	syncChromeLayer();
 }
 
 void RoomTopBarWidget::setRaisedHandCount(int count) {
@@ -362,28 +459,73 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	} else {
 		_speakerCapsuleRect = QRect();
 	}
+	syncChromeLayer();
+}
+
+void RoomTopBarWidget::showEvent(QShowEvent *e) {
+	Ui::RpWidget::showEvent(e);
+	syncChromeLayer();
+}
+
+void RoomTopBarWidget::syncChromeLayer() {
+	if (!_chromeCanvas) return;
+	_chromeCanvas->setGeometry(rect());
+	_chromeCanvas->lower();
+	if (auto *bg = findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)) {
+		bg->lower();
+	}
+	_chromeCanvas->update();
 }
 
 void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 	Q_UNUSED(e);
+	const bool roomFxOn = AppTheme::inMeetingVisualEffectsEnabled()
+		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+	if (roomFxOn && hasVisibleRoomEffect(this)) {
+		return;
+	}
 	QPainter p(this);
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setRenderHint(QPainter::TextAntialiasing);
-
-	const int w = width();
-	const int h = height();
-
 	p.fillRect(rect(), themeColor(ColorRole::Surface));
 	p.setPen(themeColor(ColorRole::Border));
-	p.drawLine(0, h - 1, w, h - 1);
+	p.drawLine(0, height() - 1, width(), height() - 1);
+}
+
+void RoomTopBarWidget::paintChrome(QPainter &p) const {
+	const int w = width();
+	const int h = height();
+	const auto gp = Style::resolveGlassPalette();
+	const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+	const bool roomFxOn = AppTheme::inMeetingVisualEffectsEnabled()
+		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+	const bool effectActive = roomFxOn && hasVisibleRoomEffect(this);
+	const auto hoveredGlass = [&](const QColor &base) {
+		QColor c = isDark ? base.lighter(128) : base;
+		c.setAlpha(std::min(255, base.alpha() + (isDark ? 28 : 34)));
+		return c;
+	};
+	if (effectActive) {
+		QColor veil = gp.headerBar;
+		veil.setAlpha(isDark ? 64 : 88);
+		p.fillRect(rect(), veil);
+		p.setPen(gp.borderSubtle.isValid() ? gp.borderSubtle : themeColor(ColorRole::Border));
+		p.drawLine(0, h - 1, w, h - 1);
+	}
 
 	// 1. Left unified meeting info pill
 	if (!_infoPillRect.isEmpty()) {
 		p.save();
 		const bool idHovered = !_meetingIdRect.isEmpty() && _meetingIdRect.contains(mapFromGlobal(QCursor::pos()));
-		p.setPen(QPen(_copiedAnim ? themeColor(ColorRole::Success) : themeColor(ColorRole::Border), 1.0));
-		p.setBrush(_copiedAnim ? themeColor(ColorRole::Success, 20) : themeColor(ColorRole::SurfaceAlt));
-		p.drawRoundedRect(_infoPillRect, 15, 15);
+		if (effectActive) {
+			Style::Primitives::drawGlassSurface(
+				p, QRectF(_infoPillRect), 15.0,
+				_copiedAnim ? themeColor(ColorRole::Success, 28) : gp.toolbar,
+				_copiedAnim ? themeColor(ColorRole::Success) : gp.border,
+				gp.highlightInner);
+		} else {
+			p.setPen(QPen(_copiedAnim ? themeColor(ColorRole::Success) : themeColor(ColorRole::Border), 1.0));
+			p.setBrush(_copiedAnim ? themeColor(ColorRole::Success, 20) : themeColor(ColorRole::SurfaceAlt));
+			p.drawRoundedRect(_infoPillRect, 15, 15);
+		}
 
 		// 1a. 3-bar signal quality indicator
 		const QString availability = _telemetrySnapshot.value(
@@ -451,7 +593,7 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 		QFont timeFont(QStringLiteral("Microsoft YaHei"));
 		timeFont.setPixelSize(12);
 		p.setFont(timeFont);
-		p.setPen(themeColor(ColorRole::TextMuted));
+		p.setPen(themeColor(ColorRole::TextSecondary));
 		const int timeRight = _encrypted ? (_infoPillRect.right() - 26) : (_infoPillRect.right() - 8);
 		if (timeRight > cursorX + 20) {
 			p.drawText(QRect(cursorX, _infoPillRect.top(), timeRight - cursorX, _infoPillRect.height()),
@@ -478,14 +620,21 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 			: (activeSpeechState ? ColorRole::Accent : ColorRole::Success);
 		const bool hovered = (_hoverBtn == HoverBtn::Agent);
 		const QColor pillBg = pillActive
-			? themeColor(accentRole, hovered ? 36 : 22)
-			: (hovered ? themeColor(ColorRole::Hover) : themeColor(ColorRole::SurfaceAlt));
+			? themeColor(accentRole, hovered ? (effectActive ? 42 : 36) : (effectActive ? 26 : 22))
+			: (effectActive
+				? (hovered ? hoveredGlass(gp.toolbar) : gp.toolbar)
+				: (hovered ? themeColor(ColorRole::Hover) : themeColor(ColorRole::SurfaceAlt)));
 		const QColor pillBorder = pillActive
 			? themeColor(accentRole, hovered ? 140 : 95)
-			: (hovered ? themeColor(ColorRole::Accent, 110) : themeColor(ColorRole::Border));
-		p.setPen(QPen(pillBorder, 1.0));
-		p.setBrush(pillBg);
-		p.drawRoundedRect(_agentPillRect, 13, 13);
+			: (hovered ? themeColor(ColorRole::Accent, 110) : (effectActive ? gp.border : themeColor(ColorRole::Border)));
+		if (effectActive) {
+			Style::Primitives::drawGlassSurface(
+				p, QRectF(_agentPillRect), 13.0, pillBg, pillBorder, gp.highlightInner);
+		} else {
+			p.setPen(QPen(pillBorder, 1.0));
+			p.setBrush(pillBg);
+			p.drawRoundedRect(_agentPillRect, 13, 13);
+		}
 
 		// Status indicator dot
 		p.setPen(Qt::NoPen);
@@ -531,9 +680,17 @@ void RoomTopBarWidget::paintEvent(QPaintEvent *e) {
 	auto drawChipBtn = [&](const QRect &r, const QString &text, bool hovered, ColorRole fgRole) {
 		if (r.isEmpty()) return;
 		p.save();
-		p.setPen(QPen(hovered ? themeColor(ColorRole::Border) : Qt::transparent, 1.0));
-		p.setBrush(hovered ? themeColor(ColorRole::Hover) : themeColor(ColorRole::SurfaceAlt));
-		p.drawRoundedRect(r, 7, 7);
+		if (effectActive) {
+			Style::Primitives::drawGlassSurface(
+				p, QRectF(r), 13.0,
+				hovered ? hoveredGlass(gp.toolbar) : gp.toolbar,
+				hovered ? themeColor(ColorRole::Accent, 110) : gp.border,
+				gp.highlightInner);
+		} else {
+			p.setPen(QPen(hovered ? themeColor(ColorRole::Border) : Qt::transparent, 1.0));
+			p.setBrush(hovered ? themeColor(ColorRole::Hover) : themeColor(ColorRole::SurfaceAlt));
+			p.drawRoundedRect(r, 13, 13);
+		}
 		QFont f(QStringLiteral("Microsoft YaHei"));
 		f.setPixelSize(12);
 		p.setFont(f);

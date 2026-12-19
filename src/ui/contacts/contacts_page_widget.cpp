@@ -1,4 +1,3 @@
-#include "src/ui/effect_background.h"
 #include "src/ui/contacts/contacts_page_widget.h"
 
 #include "src/core/contact_catalog_controller.h"
@@ -7,6 +6,8 @@
 #include "src/net/session_manager.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include "src/ui/contacts/contact_item_delegate.h"
 #include "src/ui/contacts/contact_list_model.h"
 #include "src/ui/contacts/contact_viewport_watch.h"
@@ -39,6 +40,7 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QTreeView>
 #include <QtWidgets/QVBoxLayout>
 
@@ -100,6 +102,27 @@ QString deptNamesForProfile(
     return names.join(QStringLiteral(" / "));
 }
 
+class ContactsBadgeLabel final : public QLabel {
+public:
+    using QLabel::QLabel;
+
+    QSize sizeHint() const override {
+        const QSize base = QLabel::sizeHint();
+        return QSize(std::max(16, base.width() + 8), std::max(16, base.height()));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QPainter p(this);
+        Style::Primitives::drawBadge(
+            p,
+            QRectF(rect()),
+            text(),
+            Theme::color(Theme::ColorRole::Accent),
+            Theme::color(Theme::ColorRole::OnAccent));
+    }
+};
+
 } // namespace
 
 ContactsPageWidget::ContactsPageWidget(
@@ -112,6 +135,8 @@ ContactsPageWidget::ContactsPageWidget(
     , _presence(presence)
     , _session(session) {
     setObjectName(QStringLiteral("contactsPageWidget"));
+    setAutoFillBackground(false);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
     _searchDebounce.setSingleShot(true);
     _searchDebounce.setInterval(250);
     connect(&_searchDebounce, &QTimer::timeout, this, [this] {
@@ -234,18 +259,24 @@ void ContactsPageWidget::initUi() {
     auto *leftPane = new QFrame(this);
     leftPane->setObjectName(QStringLiteral("contactsLeftPane"));
     leftPane->setFixedWidth(304);
+    leftPane->setAutoFillBackground(false);
+    Style::setSurfaceRole(*leftPane, Style::SurfaceRole::Sidebar);
     auto *leftLayout = new QVBoxLayout(leftPane);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(0);
 
     // 1. Top Search Bar + '+' Quick Action Button
     auto *topSearchWrap = new QWidget(leftPane);
+    topSearchWrap->setAutoFillBackground(false);
+    Style::setSurfaceRole(*topSearchWrap, Style::SurfaceRole::ContentTransparent);
     auto *searchRow = new QHBoxLayout(topSearchWrap);
     searchRow->setContentsMargins(12, 12, 12, 8);
     searchRow->setSpacing(8);
 
     _searchEdit = new QLineEdit(topSearchWrap);
     _searchEdit->setObjectName(QStringLiteral("contactsSearchEdit"));
+    Style::setSizeVariant(*_searchEdit, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_searchEdit, Style::TypographyRole::Caption);
     _searchEdit->setClearButtonEnabled(true);
     _searchEdit->setFixedHeight(32);
     _searchIconAction = _searchEdit->addAction(
@@ -265,6 +296,9 @@ void ContactsPageWidget::initUi() {
 
     _plusMenuBtn = new QPushButton(QStringLiteral("+"), topSearchWrap);
     _plusMenuBtn->setObjectName(QStringLiteral("contactsPlusBtn"));
+    Style::setControlRole(*_plusMenuBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_plusMenuBtn, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_plusMenuBtn, Style::TypographyRole::Subtitle);
     _plusMenuBtn->setCursor(Qt::PointingHandCursor);
     _plusMenuBtn->setFixedSize(32, 32);
     connect(_plusMenuBtn, &QPushButton::clicked, this, [this] { handlePlusMenu(); });
@@ -273,12 +307,16 @@ void ContactsPageWidget::initUi() {
 
     // 2. Entry Row: New Requests (with badge + right chevron)
     auto *entryWrap = new QWidget(leftPane);
+    entryWrap->setAutoFillBackground(false);
+    Style::setSurfaceRole(*entryWrap, Style::SurfaceRole::ContentTransparent);
     auto *entryWrapLayout = new QVBoxLayout(entryWrap);
     entryWrapLayout->setContentsMargins(8, 0, 8, 8);
     entryWrapLayout->setSpacing(2);
 
     _requestsEntryBtn = new QPushButton(entryWrap);
     _requestsEntryBtn->setObjectName(QStringLiteral("contactsRequestsEntry"));
+    Style::setControlRole(*_requestsEntryBtn, Style::ControlRole::Ghost);
+    Style::setSizeVariant(*_requestsEntryBtn, Style::SizeVariant::Compact);
     _requestsEntryBtn->setCheckable(true);
     _requestsEntryBtn->setCursor(Qt::PointingHandCursor);
     _requestsEntryBtn->setFixedHeight(34);
@@ -288,11 +326,13 @@ void ContactsPageWidget::initUi() {
 
     _requestsEntryTitle = new QLabel(_requestsEntryBtn);
     _requestsEntryTitle->setObjectName(QStringLiteral("contactsRequestsEntryTitle"));
+    Style::setTypographyRole(*_requestsEntryTitle, Style::TypographyRole::BodyMedium);
     _requestsEntryTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     entryRowLayout->addWidget(_requestsEntryTitle, 1);
 
-    _requestsBadgeLabel = new QLabel(_requestsEntryBtn);
+    _requestsBadgeLabel = new ContactsBadgeLabel(_requestsEntryBtn);
     _requestsBadgeLabel->setObjectName(QStringLiteral("contactsRequestsBadge"));
+    Style::setTypographyRole(*_requestsBadgeLabel, Style::TypographyRole::Caption);
     _requestsBadgeLabel->setAlignment(Qt::AlignCenter);
     _requestsBadgeLabel->setFixedHeight(16);
     _requestsBadgeLabel->setMinimumWidth(16);
@@ -302,6 +342,8 @@ void ContactsPageWidget::initUi() {
 
     _requestsChevronLabel = new QLabel(QStringLiteral("›"), _requestsEntryBtn);
     _requestsChevronLabel->setObjectName(QStringLiteral("contactsRequestsChevron"));
+    Style::setTypographyRole(*_requestsChevronLabel, Style::TypographyRole::Subtitle);
+    Style::setSemanticState(*_requestsChevronLabel, Style::SemanticState::Muted);
     _requestsChevronLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     entryRowLayout->addWidget(_requestsChevronLabel);
 
@@ -312,8 +354,11 @@ void ContactsPageWidget::initUi() {
     // Subtle 1px divider
     _topDivider = new QFrame(leftPane);
     _topDivider->setObjectName(QStringLiteral("contactsSidebarDivider"));
+    _topDivider->setFrameShape(QFrame::HLine);
     _topDivider->setFixedHeight(1);
     auto *divWrap = new QWidget(leftPane);
+    divWrap->setAutoFillBackground(false);
+    Style::setSurfaceRole(*divWrap, Style::SurfaceRole::ContentTransparent);
     auto *divLayout = new QVBoxLayout(divWrap);
     divLayout->setContentsMargins(12, 0, 12, 10);
     divLayout->setSpacing(0);
@@ -323,7 +368,11 @@ void ContactsPageWidget::initUi() {
     // 3. Segmented 2-Tab Pill: Contacts | Org Tree (auto-hidden when user has no organization)
     _segTrack = new QFrame(leftPane);
     _segTrack->setObjectName(QStringLiteral("contactsSegTrack"));
+    Style::setSurfaceRole(*_segTrack, Style::SurfaceRole::Banner);
+    Style::setSizeVariant(*_segTrack, Style::SizeVariant::Compact);
     auto *segOuter = new QWidget(leftPane);
+    segOuter->setAutoFillBackground(false);
+    Style::setSurfaceRole(*segOuter, Style::SurfaceRole::ContentTransparent);
     auto *segOuterLayout = new QVBoxLayout(segOuter);
     segOuterLayout->setContentsMargins(12, 0, 12, 8);
     segOuterLayout->setSpacing(0);
@@ -334,6 +383,9 @@ void ContactsPageWidget::initUi() {
     auto makeSegBtn = [this](const QString &objName) {
         auto *btn = new QPushButton(_segTrack);
         btn->setObjectName(objName);
+        Style::setControlRole(*btn, Style::ControlRole::SegmentedTab);
+        Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
+        Style::setTypographyRole(*btn, Style::TypographyRole::Caption);
         btn->setCheckable(true);
         btn->setCursor(Qt::PointingHandCursor);
         btn->setFixedHeight(28);
@@ -352,11 +404,19 @@ void ContactsPageWidget::initUi() {
     // 4. Unified Left Stack: Contacts Tree (0) / Org Directory Tree (1) / Search Results List (2)
     _leftStack = new QStackedWidget(leftPane);
     _leftStack->setObjectName(QStringLiteral("contactsLeftStack"));
+    _leftStack->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_leftStack, Style::SurfaceRole::ContentTransparent);
 
     // Page 0: Collapsible Contacts Tree (Starred -> My Contacts -> Custom Groups -> Blocked)
     _contactsTreeModel = new ContactsTreeModel(this);
     _contactsTreeView = new QTreeView(_leftStack);
     _contactsTreeView->setObjectName(QStringLiteral("contactsTreeView"));
+    _contactsTreeView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_contactsTreeView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _contactsTreeView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _contactsTreeDelegate = new ContactsTreeDelegate(_contactsTreeView, this);
     _contactsTreeView->setModel(_contactsTreeModel);
     _contactsTreeView->setItemDelegate(_contactsTreeDelegate);
@@ -416,6 +476,12 @@ void ContactsPageWidget::initUi() {
     _orgDirModel = new OrgDirectoryTreeModel(this);
     _orgTreeView = new QTreeView(_leftStack);
     _orgTreeView->setObjectName(QStringLiteral("contactsOrgTree"));
+    _orgTreeView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_orgTreeView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _orgTreeView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _orgTreeDelegate = new ContactsTreeDelegate(_orgTreeView, this);
     _orgTreeView->setModel(_orgDirModel);
     _orgTreeView->setItemDelegate(_orgTreeDelegate);
@@ -488,12 +554,16 @@ void ContactsPageWidget::initUi() {
 
     // Page 2: Directory Search Results List
     _searchPage = new QWidget(_leftStack);
+    _searchPage->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_searchPage, Style::SurfaceRole::ContentTransparent);
     auto *searchPageLayout = new QVBoxLayout(_searchPage);
     searchPageLayout->setContentsMargins(6, 0, 6, 8);
     searchPageLayout->setSpacing(6);
 
     _listStatusLabel = new QLabel(_searchPage);
     _listStatusLabel->setObjectName(QStringLiteral("contactsListStatus"));
+    Style::setTypographyRole(*_listStatusLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_listStatusLabel, Style::SemanticState::Muted);
     _listStatusLabel->setWordWrap(true);
     _listStatusLabel->setAlignment(Qt::AlignCenter);
     _listStatusLabel->hide();
@@ -503,6 +573,12 @@ void ContactsPageWidget::initUi() {
     _searchDelegate = new ContactItemDelegate(this);
     _searchListView = new QListView(_searchPage);
     _searchListView->setObjectName(QStringLiteral("contactsListView"));
+    _searchListView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_searchListView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _searchListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _searchListView->setModel(_searchModel);
     _searchListView->setItemDelegate(_searchDelegate);
     _searchListView->setUniformItemSizes(true);
@@ -532,6 +608,7 @@ void ContactsPageWidget::initUi() {
 
     auto *divider = new QFrame(this);
     divider->setObjectName(QStringLiteral("contactsPaneDivider"));
+    divider->setFrameShape(QFrame::VLine);
     divider->setFixedWidth(1);
     rootLayout->addWidget(divider);
 
@@ -540,14 +617,19 @@ void ContactsPageWidget::initUi() {
     // ------------------------------------------------------------
     _rightStack = new QStackedWidget(this);
     _rightStack->setObjectName(QStringLiteral("contactsRightStack"));
+    _rightStack->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_rightStack, Style::SurfaceRole::ContentTransparent);
 
     // Page 0: Empty placeholder
     auto *emptyPage = new QWidget(_rightStack);
-    MeetingUI::installEffect(emptyPage, MeetingUI::EffectScene::Panel);
+    emptyPage->setAutoFillBackground(false);
+    Style::setSurfaceRole(*emptyPage, Style::SurfaceRole::ContentTransparent);
     auto *emptyLayout = new QVBoxLayout(emptyPage);
     emptyLayout->addStretch(1);
     _emptyPlaceholder = new QLabel(emptyPage);
     _emptyPlaceholder->setObjectName(QStringLiteral("contactsEmptyPlaceholder"));
+    Style::setTypographyRole(*_emptyPlaceholder, Style::TypographyRole::Body);
+    Style::setSemanticState(*_emptyPlaceholder, Style::SemanticState::Muted);
     _emptyPlaceholder->setAlignment(Qt::AlignCenter);
     _emptyPlaceholder->setWordWrap(true);
     emptyLayout->addWidget(_emptyPlaceholder);
@@ -558,10 +640,17 @@ void ContactsPageWidget::initUi() {
     auto *detailScroll = new QScrollArea(_rightStack);
     detailScroll->setFrameShape(QFrame::NoFrame);
     detailScroll->setWidgetResizable(true);
+    detailScroll->setAutoFillBackground(false);
+    Style::setSurfaceRole(*detailScroll, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = detailScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _detailPage = new QWidget(detailScroll);
     _detailPage->setObjectName(QStringLiteral("contactsDetailPage"));
+    _detailPage->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_detailPage, Style::SurfaceRole::ContentTransparent);
     auto *detailOuter = new QVBoxLayout(_detailPage);
-    MeetingUI::installEffect(_detailPage, MeetingUI::EffectScene::Hero);
     detailOuter->setContentsMargins(32, 28, 32, 28);
     detailOuter->setSpacing(18);
 
@@ -576,25 +665,29 @@ void ContactsPageWidget::initUi() {
     titleCol->setSpacing(4);
     _detailNameLabel = new QLabel(_detailPage);
     _detailNameLabel->setObjectName(QStringLiteral("contactDetailName"));
-    auto nameFont = _detailNameLabel->font();
-    nameFont.setPixelSize(20);
-    nameFont.setBold(true);
-    _detailNameLabel->setFont(nameFont);
+    Style::setTypographyRole(*_detailNameLabel, Style::TypographyRole::Headline);
+    _detailNameLabel->setFont(Style::fontFor(Style::TypographyRole::Headline));
     _detailNameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     titleCol->addWidget(_detailNameLabel);
 
     _detailPresenceLabel = new QLabel(_detailPage);
     _detailPresenceLabel->setObjectName(QStringLiteral("contactDetailPresence"));
+    Style::setTypographyRole(*_detailPresenceLabel, Style::TypographyRole::BodyMedium);
     titleCol->addWidget(_detailPresenceLabel);
 
     _detailSubtitleLabel = new QLabel(_detailPage);
     _detailSubtitleLabel->setObjectName(QStringLiteral("contactDetailSubtitle"));
+    Style::setTypographyRole(*_detailSubtitleLabel, Style::TypographyRole::Body);
+    Style::setSemanticState(*_detailSubtitleLabel, Style::SemanticState::Muted);
     _detailSubtitleLabel->setWordWrap(true);
     titleCol->addWidget(_detailSubtitleLabel);
     headerRow->addLayout(titleCol, 1);
 
     _detailStarBtn = new QPushButton(_detailPage);
     _detailStarBtn->setObjectName(QStringLiteral("contactDetailStarBtn"));
+    Style::setControlRole(*_detailStarBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_detailStarBtn, Style::SizeVariant::Compact);
+    _detailStarBtn->setCheckable(true);
     _detailStarBtn->setCursor(Qt::PointingHandCursor);
     _detailStarBtn->setFixedHeight(32);
     connect(_detailStarBtn, &QPushButton::clicked, this, [this] { handleToggleFavorite(); });
@@ -602,6 +695,8 @@ void ContactsPageWidget::initUi() {
 
     _detailMoreBtn = new QPushButton(_detailPage);
     _detailMoreBtn->setObjectName(QStringLiteral("contactDetailMoreBtn"));
+    Style::setControlRole(*_detailMoreBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_detailMoreBtn, Style::SizeVariant::Compact);
     _detailMoreBtn->setCursor(Qt::PointingHandCursor);
     _detailMoreBtn->setFixedSize(32, 32);
     _detailMoreBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "More actions"));
@@ -612,6 +707,10 @@ void ContactsPageWidget::initUi() {
     // Blocked banner
     _detailBlockedBanner = new QLabel(_detailPage);
     _detailBlockedBanner->setObjectName(QStringLiteral("contactDetailBlockedBanner"));
+    Style::setSurfaceRole(*_detailBlockedBanner, Style::SurfaceRole::Banner);
+    Style::setTypographyRole(*_detailBlockedBanner, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_detailBlockedBanner, Style::SemanticState::Danger);
+    _detailBlockedBanner->setContentsMargins(12, 8, 12, 8);
     _detailBlockedBanner->setWordWrap(true);
     _detailBlockedBanner->hide();
     detailOuter->addWidget(_detailBlockedBanner);
@@ -621,6 +720,7 @@ void ContactsPageWidget::initUi() {
     actionsRow->setSpacing(10);
     _detailVoiceCallBtn = new QPushButton(_detailPage);
     _detailVoiceCallBtn->setObjectName(QStringLiteral("contactVoiceCallBtn"));
+    Style::setControlRole(*_detailVoiceCallBtn, Style::ControlRole::Secondary);
     _detailVoiceCallBtn->setCursor(Qt::PointingHandCursor);
     _detailVoiceCallBtn->setFixedHeight(38);
     connect(_detailVoiceCallBtn, &QPushButton::clicked, this, [this] {
@@ -630,6 +730,7 @@ void ContactsPageWidget::initUi() {
 
     _detailVideoCallBtn = new QPushButton(_detailPage);
     _detailVideoCallBtn->setObjectName(QStringLiteral("contactVideoCallBtn"));
+    Style::setControlRole(*_detailVideoCallBtn, Style::ControlRole::Primary);
     _detailVideoCallBtn->setCursor(Qt::PointingHandCursor);
     _detailVideoCallBtn->setFixedHeight(38);
     connect(_detailVideoCallBtn, &QPushButton::clicked, this, [this] {
@@ -639,6 +740,7 @@ void ContactsPageWidget::initUi() {
 
     _detailScheduleBtn = new QPushButton(_detailPage);
     _detailScheduleBtn->setObjectName(QStringLiteral("contactScheduleBtn"));
+    Style::setControlRole(*_detailScheduleBtn, Style::ControlRole::Secondary);
     _detailScheduleBtn->setCursor(Qt::PointingHandCursor);
     _detailScheduleBtn->setFixedHeight(38);
     connect(_detailScheduleBtn, &QPushButton::clicked, this, [this] {
@@ -648,6 +750,7 @@ void ContactsPageWidget::initUi() {
 
     _detailAddContactBtn = new QPushButton(_detailPage);
     _detailAddContactBtn->setObjectName(QStringLiteral("contactAddBtn"));
+    Style::setControlRole(*_detailAddContactBtn, Style::ControlRole::Secondary);
     _detailAddContactBtn->setCursor(Qt::PointingHandCursor);
     _detailAddContactBtn->setFixedHeight(38);
     connect(_detailAddContactBtn, &QPushButton::clicked, this, [this] { handleAddOrRequestContact(); });
@@ -655,6 +758,7 @@ void ContactsPageWidget::initUi() {
 
     _detailUnblockBtn = new QPushButton(_detailPage);
     _detailUnblockBtn->setObjectName(QStringLiteral("contactUnblockBtn"));
+    Style::setControlRole(*_detailUnblockBtn, Style::ControlRole::Secondary);
     _detailUnblockBtn->setCursor(Qt::PointingHandCursor);
     _detailUnblockBtn->setFixedHeight(38);
     connect(_detailUnblockBtn, &QPushButton::clicked, this, [this] {
@@ -668,6 +772,7 @@ void ContactsPageWidget::initUi() {
 
     _detailEditProfileBtn = new QPushButton(_detailPage);
     _detailEditProfileBtn->setObjectName(QStringLiteral("contactEditProfileBtn"));
+    Style::setControlRole(*_detailEditProfileBtn, Style::ControlRole::Secondary);
     _detailEditProfileBtn->setCursor(Qt::PointingHandCursor);
     _detailEditProfileBtn->setFixedHeight(38);
     connect(_detailEditProfileBtn, &QPushButton::clicked, this, [this] {
@@ -681,6 +786,8 @@ void ContactsPageWidget::initUi() {
     // Info Card
     auto *infoCard = new QFrame(_detailPage);
     infoCard->setObjectName(QStringLiteral("contactDetailInfoCard"));
+    infoCard->setAutoFillBackground(false);
+    Style::setSurfaceRole(*infoCard, Style::SurfaceRole::Card);
     _detailInfoForm = new QFormLayout(infoCard);
     _detailInfoForm->setContentsMargins(18, 16, 18, 16);
     _detailInfoForm->setHorizontalSpacing(20);
@@ -690,6 +797,8 @@ void ContactsPageWidget::initUi() {
     auto makeValueLabel = [infoCard]() {
         auto *lbl = new QLabel(infoCard);
         lbl->setProperty("contactValue", true);
+        Style::setTypographyRole(*lbl, Style::TypographyRole::BodyMedium);
+        Style::setSemanticState(*lbl, Style::SemanticState::Normal);
         lbl->setWordWrap(true);
         lbl->setTextFormat(Qt::PlainText);
         lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -713,17 +822,23 @@ void ContactsPageWidget::initUi() {
 
     // Remark editor row
     _remarkRow = new QWidget(infoCard);
+    _remarkRow->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_remarkRow, Style::SurfaceRole::ContentTransparent);
     auto *remarkLayout = new QHBoxLayout(_remarkRow);
     remarkLayout->setContentsMargins(0, 0, 0, 0);
     remarkLayout->setSpacing(8);
     _remarkEdit = new QLineEdit(_remarkRow);
     _remarkEdit->setObjectName(QStringLiteral("contactRemarkEdit"));
+    Style::setSizeVariant(*_remarkEdit, Style::SizeVariant::Compact);
     _remarkEdit->setMinimumHeight(34);
     _remarkEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Remark"));
     _remarkEdit->setMaxLength(64);
     _remarkEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Set a personal alias / remark..."));
     _saveRemarkBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save"), _remarkRow);
     _saveRemarkBtn->setObjectName(QStringLiteral("contactSaveRemarkBtn"));
+    Style::setControlRole(*_saveRemarkBtn, Style::ControlRole::Secondary);
+    Style::setSemanticState(*_saveRemarkBtn, Style::SemanticState::Accent);
+    Style::setSizeVariant(*_saveRemarkBtn, Style::SizeVariant::Compact);
     _saveRemarkBtn->setMinimumHeight(34);
     _saveRemarkBtn->setCursor(Qt::PointingHandCursor);
     connect(_saveRemarkBtn, &QPushButton::clicked, this, [this] { handleSaveRemark(); });
@@ -731,26 +846,40 @@ void ContactsPageWidget::initUi() {
     remarkLayout->addWidget(_remarkEdit, 1);
     remarkLayout->addWidget(_saveRemarkBtn);
     _detailInfoForm->addRow(QCoreApplication::translate("MeetingUI", "Remark"), _remarkRow);
+    for (int r = 0; r < _detailInfoForm->rowCount(); ++r) {
+        if (QLayoutItem *labelItem = _detailInfoForm->itemAt(r, QFormLayout::LabelRole)) {
+            if (QWidget *labelWidget = labelItem->widget()) {
+                Style::setTypographyRole(*labelWidget, Style::TypographyRole::Caption);
+                Style::setSemanticState(*labelWidget, Style::SemanticState::Muted);
+            }
+        }
+    }
 
     detailOuter->addWidget(infoCard);
 
     // Self-only Historical Employee Numbers & Org Removal Reasons (MVD: QListView + Model + Delegate)
     _detailSelfHistorySection = new QWidget(_detailPage);
+    _detailSelfHistorySection->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_detailSelfHistorySection, Style::SurfaceRole::ContentTransparent);
     auto *selfHistLayout = new QVBoxLayout(_detailSelfHistorySection);
     selfHistLayout->setContentsMargins(0, 4, 0, 0);
     selfHistLayout->setSpacing(8);
     _detailSelfHistoryTitle = new QLabel(_detailSelfHistorySection);
     _detailSelfHistoryTitle->setObjectName(QStringLiteral("contactDetailHistoryTitle"));
-    auto histTitleFont = _detailSelfHistoryTitle->font();
-    histTitleFont.setPixelSize(13);
-    histTitleFont.setBold(true);
-    _detailSelfHistoryTitle->setFont(histTitleFont);
+    Style::setTypographyRole(*_detailSelfHistoryTitle, Style::TypographyRole::BodyMedium);
+    _detailSelfHistoryTitle->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
     selfHistLayout->addWidget(_detailSelfHistoryTitle);
 
     _detailSelfHistoryModel = new OrgHistoryListModel(this);
     _detailSelfHistoryDelegate = new OrgHistoryItemDelegate(this);
     _detailSelfHistoryView = new QListView(_detailSelfHistorySection);
     _detailSelfHistoryView->setObjectName(QStringLiteral("contactDetailHistoryView"));
+    _detailSelfHistoryView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_detailSelfHistoryView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _detailSelfHistoryView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _detailSelfHistoryView->setModel(_detailSelfHistoryModel);
     _detailSelfHistoryView->setItemDelegate(_detailSelfHistoryDelegate);
     _detailSelfHistoryView->setSelectionMode(QAbstractItemView::NoSelection);
@@ -764,6 +893,8 @@ void ContactsPageWidget::initUi() {
     detailOuter->addWidget(_detailSelfHistorySection);
 
     _detailFeedbackLabel = new QLabel(_detailPage);
+    Style::setTypographyRole(*_detailFeedbackLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_detailFeedbackLabel, Style::SemanticState::Muted);
     _detailFeedbackLabel->setWordWrap(true);
     _detailFeedbackLabel->setTextFormat(Qt::PlainText);
     _detailFeedbackLabel->hide();
@@ -771,39 +902,49 @@ void ContactsPageWidget::initUi() {
     detailOuter->addStretch(1);
 
     detailScroll->setWidget(_detailPage);
+    _detailPage->setAutoFillBackground(false);
+    if (auto *vp = detailScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+    }
     _rightStack->addWidget(detailScroll);
 
     // Page 2: Contact Requests & Add External Contact (View + Model list)
     _requestsPage = new QWidget(_rightStack);
     _requestsPage->setObjectName(QStringLiteral("contactsRequestsPage"));
+    _requestsPage->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_requestsPage, Style::SurfaceRole::ContentTransparent);
     auto *reqOuter = new QVBoxLayout(_requestsPage);
     reqOuter->setContentsMargins(28, 24, 28, 24);
     reqOuter->setSpacing(14);
 
     auto *addCard = new QFrame(_requestsPage);
     addCard->setObjectName(QStringLiteral("contactQuickAddCard"));
+    addCard->setAutoFillBackground(false);
+    Style::setSurfaceRole(*addCard, Style::SurfaceRole::Card);
     addCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
     auto *addLayout = new QVBoxLayout(addCard);
     addLayout->setContentsMargins(16, 14, 16, 14);
     addLayout->setSpacing(10);
     auto *addTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Add External Contact"), addCard);
-    auto tf = addTitle->font();
-    tf.setPixelSize(15);
-    tf.setBold(true);
-    addTitle->setFont(tf);
+    Style::setTypographyRole(*addTitle, Style::TypographyRole::Title);
+    addTitle->setFont(Style::fontFor(Style::TypographyRole::Title));
     addLayout->addWidget(addTitle);
 
     auto *addRow = new QHBoxLayout();
     addRow->setSpacing(8);
     _quickAddAccountEdit = new QLineEdit(addCard);
     _quickAddAccountEdit->setObjectName(QStringLiteral("contactQuickAddAccount"));
+    Style::setSizeVariant(*_quickAddAccountEdit, Style::SizeVariant::Compact);
     _quickAddAccountEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter exact account, email, or employee no."));
     _quickAddGreetingEdit = new QLineEdit(addCard);
     _quickAddGreetingEdit->setObjectName(QStringLiteral("contactQuickAddGreeting"));
+    Style::setSizeVariant(*_quickAddGreetingEdit, Style::SizeVariant::Compact);
     _quickAddGreetingEdit->setMaxLength(120);
     _quickAddGreetingEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Greeting message (optional)"));
     _quickAddSendBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Send Request"), addCard);
     _quickAddSendBtn->setObjectName(QStringLiteral("contactQuickAddSend"));
+    Style::setControlRole(*_quickAddSendBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_quickAddSendBtn, Style::SizeVariant::Compact);
     _quickAddSendBtn->setCursor(Qt::PointingHandCursor);
     _quickAddAccountEdit->setMinimumHeight(34);
     _quickAddGreetingEdit->setMinimumHeight(34);
@@ -815,6 +956,8 @@ void ContactsPageWidget::initUi() {
     addLayout->addLayout(addRow);
 
     _quickAddStatusLabel = new QLabel(addCard);
+    Style::setTypographyRole(*_quickAddStatusLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_quickAddStatusLabel, Style::SemanticState::Muted);
     _quickAddStatusLabel->setWordWrap(true);
     _quickAddStatusLabel->setTextFormat(Qt::PlainText);
     _quickAddStatusLabel->hide();
@@ -823,11 +966,14 @@ void ContactsPageWidget::initUi() {
 
     auto *inboxTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Contact Requests"), _requestsPage);
     inboxTitle->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    inboxTitle->setFont(tf);
+    Style::setTypographyRole(*inboxTitle, Style::TypographyRole::Title);
+    inboxTitle->setFont(Style::fontFor(Style::TypographyRole::Title));
     reqOuter->addWidget(inboxTitle);
 
     _requestsEmptyLabel = new QLabel(QCoreApplication::translate("MeetingUI", "No contact requests yet."), _requestsPage);
     _requestsEmptyLabel->setObjectName(QStringLiteral("contactsRequestsEmpty"));
+    Style::setTypographyRole(*_requestsEmptyLabel, Style::TypographyRole::Body);
+    Style::setSemanticState(*_requestsEmptyLabel, Style::SemanticState::Muted);
     reqOuter->addWidget(_requestsEmptyLabel, 1, Qt::AlignTop);
 
     _requestModel = new ContactRequestListModel(this);
@@ -841,6 +987,12 @@ void ContactsPageWidget::initUi() {
 
     _requestsListView = new QListView(_requestsPage);
     _requestsListView->setObjectName(QStringLiteral("contactsRequestsListView"));
+    _requestsListView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_requestsListView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _requestsListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _requestsListView->setModel(_requestModel);
     _requestsListView->setItemDelegate(_requestDelegate);
     _requestsListView->setUniformItemSizes(true);
@@ -903,71 +1055,6 @@ void ContactsPageWidget::retranslateUi() {
 }
 
 void ContactsPageWidget::refreshTheme() {
-    const auto border = Theme::color(Theme::ColorRole::Border).name();
-    const auto surface = Theme::color(Theme::ColorRole::Surface).name();
-    const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const auto hover = Theme::color(Theme::ColorRole::Hover).name();
-    const auto windowBg = Theme::color(Theme::ColorRole::Window).name();
-    const auto text = Theme::color(Theme::ColorRole::Text).name();
-    const auto textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const auto textMuted = Theme::color(Theme::ColorRole::TextMuted).name();
-    const auto accent = Theme::color(Theme::ColorRole::Accent).name();
-    const auto accentSoft = Theme::color(Theme::ColorRole::AccentSoft).name();
-    const auto onAccent = Theme::color(Theme::ColorRole::OnAccent).name();
-    const auto danger = Theme::color(Theme::ColorRole::Danger).name();
-
-    setStyleSheet(QStringLiteral(
-        "QWidget#contactsPageWidget { background: %1; }"
-        "QFrame#contactsLeftPane { background: %2; color: %4; }"
-        "QWidget#contactsDetailPage, QWidget#contactsRequestsPage { background: %1; color: %4; }"
-        "QFrame#contactDetailInfoCard QLabel { color: %5; background: transparent; }"
-        "QFrame#contactDetailInfoCard QLabel[contactValue=true] { color: %4; font-weight: 500; }"
-        "QPushButton#contactDetailStarBtn, QPushButton#contactDetailMoreBtn, QPushButton#contactSaveRemarkBtn { "
-        "  color: %4; background: %2; border: 1px solid %3; border-radius: 9px; font-size: 13px; padding: 0 12px; }"
-        "QPushButton#contactDetailMoreBtn { padding: 0; }"
-        "QPushButton#contactDetailStarBtn[uiStyle=contactFavorite], QPushButton#contactSaveRemarkBtn { "
-        "  background: %7; color: %6; border-color: %6; font-weight: 600; }"
-        "QPushButton#contactDetailStarBtn:hover, QPushButton#contactDetailMoreBtn:hover, QPushButton#contactSaveRemarkBtn:hover { "
-        "  background: %11; color: %6; border-color: %6; }"
-        "QPushButton#contactDetailStarBtn:pressed, QPushButton#contactDetailMoreBtn:pressed, QPushButton#contactSaveRemarkBtn:pressed { background: %7; }"
-        "QPushButton#contactDetailStarBtn:focus, QPushButton#contactDetailMoreBtn:focus, QPushButton#contactSaveRemarkBtn:focus { border: 2px solid %6; }"
-        "QPushButton#contactDetailStarBtn:disabled, QPushButton#contactSaveRemarkBtn:disabled { color: %12; background: %10; border-color: %3; }"
-        "QLineEdit#contactRemarkEdit { background: %1; color: %4; border: 1px solid %3; border-radius: 8px; padding: 0 10px; }"
-        "QLineEdit#contactRemarkEdit:focus { background: %2; border-color: %6; }"
-        "QFrame#contactsPaneDivider, QFrame#contactsSidebarDivider { background: %3; }"
-        "QLineEdit#contactsSearchEdit { background: %10; color: %4; border: 1px solid transparent; border-radius: 8px; padding: 0 8px; font-size: 12.5px; }"
-        "QLineEdit#contactsSearchEdit:focus { background: %2; border-color: %6; }"
-        "QPushButton#contactsPlusBtn { background: %10; color: %5; border: none; border-radius: 8px; font-size: 18px; font-weight: 400; padding-bottom: 2px; }"
-        "QPushButton#contactsPlusBtn:hover { background: %11; color: %6; }"
-        "QPushButton#contactsRequestsEntry { background: transparent; border: none; border-radius: 8px; text-align: left; }"
-        "QPushButton#contactsRequestsEntry:hover { background: %11; }"
-        "QPushButton#contactsRequestsEntry:checked { background: %7; }"
-        "QLabel#contactsRequestsEntryTitle { color: %4; font-size: 13px; font-weight: 500; background: transparent; }"
-        "QLabel#contactsRequestsBadge { background: %6; color: %8; border-radius: 8px; padding: 0 4px; font-size: 11px; font-weight: 600; }"
-        "QLabel#contactsRequestsChevron { color: %12; font-size: 16px; background: transparent; }"
-        "QFrame#contactsSegTrack { background: %10; border-radius: 8px; }"
-        "QPushButton#contactsSegContacts, QPushButton#contactsSegOrg { "
-        "  background: transparent; color: %5; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; }"
-        "QPushButton#contactsSegContacts:checked, QPushButton#contactsSegOrg:checked { "
-        "  background: %2; color: %6; font-weight: 600; }"
-        "QFrame#contactDetailInfoCard, QFrame#contactQuickAddCard { background: %2; border: 1px solid %3; border-radius: 10px; }"
-        "QLineEdit#contactQuickAddAccount, QLineEdit#contactQuickAddGreeting { background: %2; color: %4; border: 1px solid %3; border-radius: 8px; padding: 0 10px; }"
-        "QLineEdit#contactQuickAddAccount:focus, QLineEdit#contactQuickAddGreeting:focus { border-color: %6; }"
-        "QPushButton#contactQuickAddSend { background: %6; color: %8; border: none; border-radius: 8px; padding: 0 14px; font-weight: 600; }"
-        "QPushButton#contactQuickAddSend:disabled { background: %10; color: %12; }"
-        "QLabel#contactsEmptyPlaceholder, QLabel#contactDetailSubtitle, QLabel#contactsListStatus, QLabel#contactsRequestsEmpty { color: %5; }"
-        "QLabel#contactDetailName, QLabel#contactDetailHistoryTitle { color: %4; }"
-        "QLabel#contactDetailBlockedBanner { background: %3; color: %9; border-radius: 8px; padding: 8px 12px; }"
-        "QPushButton#contactVideoCallBtn { background: %6; color: %8; border: none; border-radius: 8px; padding: 0 16px; font-weight: 600; }"
-        "QPushButton#contactVoiceCallBtn, QPushButton#contactScheduleBtn, QPushButton#contactAddBtn, QPushButton#contactUnblockBtn, QPushButton#contactEditProfileBtn { "
-        "  background: %2; color: %4; border: 1px solid %3; border-radius: 8px; padding: 0 14px; font-weight: 500; }"
-        "QPushButton#contactVoiceCallBtn:hover, QPushButton#contactScheduleBtn:hover, QPushButton#contactAddBtn:hover, QPushButton#contactEditProfileBtn:hover { "
-        "  border-color: %6; color: %6; }"
-        "QTreeView#contactsTreeView, QTreeView#contactsOrgTree, "
-        "QListView#contactsListView, QListView#contactsRequestsListView, QListView#contactDetailHistoryView { "
-        "  background: transparent; border: none; outline: none; }")
-        .arg(windowBg, surface, border, text, textSec, accent, accentSoft, onAccent, danger, surfaceAlt, hover, textMuted));
-
     if (_searchIconAction) {
         _searchIconAction->setIcon(makeSearchIcon(Theme::color(Theme::ColorRole::TextMuted)));
     }
@@ -984,6 +1071,7 @@ void ContactsPageWidget::refreshTheme() {
     if (!_selectedUserId.isEmpty() && _rightStack->currentIndex() == 1) {
         updateDetailPresence();
     }
+    update();
 }
 
 void ContactsPageWidget::openRequestsTab() {
@@ -1330,9 +1418,12 @@ void ContactsPageWidget::showContactDetail(const QString &userId, bool refreshFr
         _detailBlockedBanner->setText(QCoreApplication::translate("MeetingUI", "This user is blocked. Direct calls and contact requests from them are muted."));
     }
 
+    const bool isFavorite = rel && rel->isFavorite;
     _detailStarBtn->setVisible(!isSelf && !isBlocked);
-    Theme::setStyleVariant(*_detailStarBtn, rel && rel->isFavorite ? "contactFavorite" : "contactNormal");
-    _detailStarBtn->setText((rel && rel->isFavorite)
+    _detailStarBtn->setChecked(isFavorite);
+    Style::setSemanticState(*_detailStarBtn, isFavorite ? Style::SemanticState::Accent : Style::SemanticState::Normal);
+    Theme::setStyleVariant(*_detailStarBtn, isFavorite ? "contactFavorite" : "contactNormal");
+    _detailStarBtn->setText(isFavorite
         ? QCoreApplication::translate("MeetingUI", "★ Starred")
         : QCoreApplication::translate("MeetingUI", "☆ Star"));
     _detailStarBtn->setAccessibleName(_detailStarBtn->text().mid(2));
@@ -1444,8 +1535,29 @@ void ContactsPageWidget::updateDetailPresence() {
         _selectedUserId, name, 64, devicePixelRatioF(), status);
     _detailAvatarLabel->setPixmap(icon.pixmap(64, 64));
     _detailPresenceLabel->setText(formatPresenceBadge(status));
-    _detailPresenceLabel->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
-        .arg(InitialsAvatarPainter::presenceColor(status).name()));
+    Style::setTypographyRole(*_detailPresenceLabel, Style::TypographyRole::BodyMedium);
+    Style::SemanticState presenceState = Style::SemanticState::Muted;
+    switch (status) {
+    case OpenMeeting::PresenceStatus::Online:
+        presenceState = Style::SemanticState::Success;
+        break;
+    case OpenMeeting::PresenceStatus::InMeeting:
+        presenceState = Style::SemanticState::Danger;
+        break;
+    case OpenMeeting::PresenceStatus::Away:
+        presenceState = Style::SemanticState::Warning;
+        break;
+    case OpenMeeting::PresenceStatus::Offline:
+    default:
+        presenceState = Style::SemanticState::Muted;
+        break;
+    }
+    Style::setSemanticState(*_detailPresenceLabel, presenceState);
+    if (auto *st = _detailPresenceLabel->style()) {
+        st->unpolish(_detailPresenceLabel);
+        st->polish(_detailPresenceLabel);
+    }
+    _detailPresenceLabel->update();
 }
 
 void ContactsPageWidget::updateRequestsBadge() {

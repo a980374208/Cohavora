@@ -5,6 +5,7 @@
 
 #include "src/telemetry/telemetry_report.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -618,6 +619,8 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 
 	auto *reports = new QListView(dialog);
 	reports->setObjectName(QStringLiteral("telemetryReports"));
+	reports->viewport()->setAutoFillBackground(false);
+	Style::setSurfaceRole(*reports->viewport(), Style::SurfaceRole::ContentTransparent);
 	auto *reportsModel = new TelemetryReportListModel(reports);
 	if (status) {
 		std::vector<TelemetryReportEntry> entries;
@@ -647,11 +650,13 @@ QDialog *OpenPostMeetingTelemetryDialog(QWidget *parent) {
 		dialog->style()->standardIcon(QStyle::SP_DialogSaveButton),
 		QCoreApplication::translate("MeetingUI", "Export latest"), dialog);
 	exportButton->setObjectName(QStringLiteral("telemetryExport"));
+	Style::setControlRole(*exportButton, Style::ControlRole::Secondary);
 	exportButton->setEnabled(reportsModel->rowCount() != 0);
 	auto *clearButton = new QPushButton(
 		dialog->style()->standardIcon(QStyle::SP_TrashIcon),
 		QCoreApplication::translate("MeetingUI", "Clear selected"), dialog);
 	clearButton->setObjectName(QStringLiteral("telemetryClearSelected"));
+	Style::setControlRole(*clearButton, Style::ControlRole::Secondary);
 	clearButton->setEnabled(false);
 	commands->addWidget(exportButton);
 	commands->addWidget(clearButton);

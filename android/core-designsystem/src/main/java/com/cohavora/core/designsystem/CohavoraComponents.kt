@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.PresenceStatus
+import com.cohavora.core.model.VisualEffectMode
 
 enum class MainNavTab(val route: String) {
     Home("home"),
@@ -104,6 +105,7 @@ fun CohavoraLogoMark(
     size: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
+    val isDark = CohavoraThemeTokens.palette.isDark
     Canvas(modifier = modifier.size(size)) {
         val sx = this.size.width / 256f
         val sy = this.size.height / 256f
@@ -111,8 +113,8 @@ fun CohavoraLogoMark(
             scale(sx, sy, pivot = androidx.compose.ui.geometry.Offset.Zero)
             translate(left = 25f, top = 0f)
         }) {
-            val darkTeal = Color(0xFF137A77)
-            val brightTeal = Color(0xFF29A69B)
+            val darkTeal = if (isDark) Color(0xFF28C9BC) else Color(0xFF137A77)
+            val brightTeal = if (isDark) Color(0xFF56EFE0) else Color(0xFF29A69B)
 
             val topArc = Path().apply {
                 moveTo(190f, 32f)
@@ -177,11 +179,12 @@ fun CohavoraCard(
         .fillMaxWidth()
         .clip(shape)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     Surface(
         modifier = mod,
         shape = shape,
-        color = containerColor ?: p.surface,
-        border = BorderStroke(1.dp, borderColor ?: p.border)
+        color = containerColor ?: p.cardGlass,
+        border = BorderStroke(1.dp, borderColor ?: if (isSimpleFx) p.border else p.glassBorder)
     ) {
         Column(
             modifier = Modifier
@@ -198,13 +201,14 @@ fun CohavoraHeroCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
     val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(p.scheduleGlass)
-            .border(1.dp, p.border, shape)
+            .border(1.dp, if (isSimpleFx) p.border else p.glassBorder, shape)
             .padding(16.dp),
         content = content
     )
@@ -334,10 +338,10 @@ fun AvatarCircle(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(11.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-                    .border(2.dp, p.surface, CircleShape)
+                    .size(12.dp)
+                    .background(p.surface, CircleShape)
+                    .padding(1.5.dp)
+                    .background(dotColor, CircleShape)
             )
         }
     }

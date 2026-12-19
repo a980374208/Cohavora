@@ -7,10 +7,12 @@
 #include "src/ui/contacts/contact_list_model.h"
 #include "src/ui/contacts/contact_viewport_watch.h"
 #include "src/ui/contacts/org_tree_model.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QHash>
 #include <QtCore/QItemSelectionModel>
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
@@ -31,7 +33,14 @@ ContactPickerDialog::ContactPickerDialog(
         const QStringList &preselectedUserIds,
         const QSet<QString> &excludedUserIds,
         QWidget *parent)
-    : QDialog(parent)
+    : AppDialog(parent, [] {
+        Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(680, 500);
+        opts.cornerRadius = 12;
+        opts.resizable = true;
+        opts.enableEffectBackdrop = true;
+        return opts;
+    }())
     , _catalog(catalog)
     , _presence(presence)
     , _excludedIds(excludedUserIds) {
@@ -41,45 +50,23 @@ ContactPickerDialog::ContactPickerDialog(
         }
     }
 
-    setWindowTitle(title);
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    setObjectName(QStringLiteral("contactPickerDialog"));
+    setDialogTitle(title);
     setModal(true);
     resize(680, 500);
-    AppTheme::setStyleVariant(*this, "standard-dialog");
 
-    const auto applyTheme = [this]() {
-        AppTheme::setTone(*this, AppTheme::effectiveTheme() == AppTheme::Theme::Dark
-            ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
-        const auto surface = Theme::color(Theme::ColorRole::Surface).name();
-        const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-        const auto border = Theme::color(Theme::ColorRole::Border).name();
-        const auto text = Theme::color(Theme::ColorRole::Text).name();
-        const auto accent = Theme::color(Theme::ColorRole::Accent).name();
-        const auto accentSoft = Theme::color(Theme::ColorRole::AccentSoft).name();
-
-        setStyleSheet(QStringLiteral(
-            "QTreeView#contactPickerOrgTree { background: %1; border: 1px solid %2; border-radius: 8px; color: %3; outline: none; padding: 4px; }"
-            "QTreeView#contactPickerOrgTree::item { height: 28px; border-radius: 6px; padding: 0 6px; }"
-            "QTreeView#contactPickerOrgTree::item:hover { background: %4; }"
-            "QTreeView#contactPickerOrgTree::item:selected { background: %5; color: %6; font-weight: 600; }"
-            "QListView#contactPickerListView { background: %1; border: 1px solid %2; border-radius: 8px; outline: none; padding: 2px; }")
-            .arg(surfaceAlt, border, text, surface, accentSoft, accent));
-        update();
-    };
-    applyTheme();
-    AppTheme::observeChanges(*this, applyTheme);
-
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 16);
+    auto *body = contentWidget();
+    auto *root = contentLayout();
+    root->setContentsMargins(18, 12, 18, 12);
     root->setSpacing(12);
 
-    _searchEdit = new QLineEdit(this);
+    _searchEdit = new QLineEdit(body);
     _searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search contacts or organization members..."));
     _searchEdit->setClearButtonEnabled(true);
     connect(_searchEdit, &QLineEdit::textChanged, this, [this](const QString &) { populateList(); });
     root->addWidget(_searchEdit);
 
-    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    auto *splitter = new QSplitter(Qt::Horizontal, body);
 
     _orgTreeModel = new OrgTreeModel(this);
     _orgTreeView = new QTreeView(splitter);
@@ -89,7 +76,13 @@ ContactPickerDialog::ContactPickerDialog(
     _orgTreeView->setUniformRowHeights(true);
     _orgTreeView->setSelectionMode(QAbstractItemView::SingleSelection);
     _orgTreeView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _orgTreeView->setFrameShape(QFrame::NoFrame);
     _orgTreeView->setMinimumWidth(200);
+    Style::setSurfaceRole(*_orgTreeView, Style::SurfaceRole::Card);
+    if (auto *vp = _orgTreeView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     connect(_orgTreeView->selectionModel(), &QItemSelectionModel::currentChanged, this,
         [this](const QModelIndex &current, const QModelIndex &) {
             if (!current.isValid()) return;
@@ -120,7 +113,13 @@ ContactPickerDialog::ContactPickerDialog(
     _contactListView->setSelectionMode(QAbstractItemView::SingleSelection);
     _contactListView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     _contactListView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    _contactListView->setFrameShape(QFrame::NoFrame);
     _contactListView->setMouseTracking(true);
+    Style::setSurfaceRole(*_contactListView, Style::SurfaceRole::Card);
+    if (auto *vp = _contactListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
 
     splitter->addWidget(_orgTreeView);
     splitter->addWidget(_contactListView);
@@ -128,27 +127,39 @@ ContactPickerDialog::ContactPickerDialog(
     splitter->setStretchFactor(1, 2);
     root->addWidget(splitter, 1);
 
-    auto *footer = new QHBoxLayout();
-    _summaryLabel = new QLabel(this);
-    footer->addWidget(_summaryLabel, 1);
+    auto *infoRow = new QHBoxLayout();
+    _summaryLabel = new QLabel(body);
+    Style::setTypographyRole(*_summaryLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_summaryLabel, Style::SemanticState::Muted);
+    infoRow->addWidget(_summaryLabel, 1);
 
-    _loadMoreBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Load more members"), this);
+    _loadMoreBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Load more members"), body);
     _loadMoreBtn->setAutoDefault(false);
+    Style::setControlRole(*_loadMoreBtn, Style::ControlRole::Secondary);
     _loadMoreBtn->hide();
     connect(_loadMoreBtn, &QPushButton::clicked, this, [this] {
         _catalog.loadMoreDeptMembers(_selectedDeptId);
     });
-    footer->addWidget(_loadMoreBtn);
+    infoRow->addWidget(_loadMoreBtn);
+    root->addLayout(infoRow);
 
-    auto *cancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), this);
+    auto *cancelBtn = addActionButton(
+        QCoreApplication::translate("MeetingUI", "Cancel"),
+        Style::ControlRole::Secondary, false);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    footer->addWidget(cancelBtn);
 
-    _confirmBtn = new QPushButton(confirmText, this);
-    _confirmBtn->setDefault(true);
+    _confirmBtn = addActionButton(confirmText, Style::ControlRole::Primary, true);
     connect(_confirmBtn, &QPushButton::clicked, this, &QDialog::accept);
-    footer->addWidget(_confirmBtn);
-    root->addLayout(footer);
+
+    const auto applyTheme = [this]() {
+        AppTheme::setTone(*this, AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+            ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+        if (_orgTreeView && _orgTreeView->viewport()) _orgTreeView->viewport()->update();
+        if (_contactListView && _contactListView->viewport()) _contactListView->viewport()->update();
+        update();
+    };
+    applyTheme();
+    AppTheme::observeChanges(*this, applyTheme);
 
     connect(&_catalog, &OpenMeeting::ContactCatalogController::orgTreeChanged, this,
             [this]() { rebuildOrgTree(); });

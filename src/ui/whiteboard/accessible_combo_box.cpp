@@ -1,6 +1,7 @@
 #include "accessible_combo_box.h"
 
 #include "src/platform/uia_window_cleanup.h"
+#include "src/ui/style/design_tokens.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QPersistentModelIndex>
 #include <QtCore/QPointer>
@@ -345,7 +346,12 @@ QAccessibleInterface *choicesFactory(const QString &, QObject *object) {
 static void configureAccessibleComboBox(QComboBox *combo) {
     static const bool installed = [] { QAccessible::installFactory(choicesFactory); return true; }();
     Q_UNUSED(installed);
-    combo->setView(new WhiteboardSelectionView(combo));
+    auto *view = new WhiteboardSelectionView(combo);
+    MeetingUI::Style::setSurfaceRole(*view, MeetingUI::Style::SurfaceRole::Popup);
+    if (auto *vp = view->viewport()) {
+        MeetingUI::Style::setSurfaceRole(*vp, MeetingUI::Style::SurfaceRole::ContentTransparent);
+    }
+    combo->setView(view);
 }
 QComboBox *createAccessibleComboBox(QWidget *parent) {
     auto *combo = new QComboBox(parent);

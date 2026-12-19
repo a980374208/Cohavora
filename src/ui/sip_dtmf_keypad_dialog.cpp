@@ -3,7 +3,8 @@
 
 #include "src/core/meeting_coordinator.h"
 #include "src/ui/app_theme.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -52,21 +53,24 @@ protected:
 
 		const bool hovered = isEnabled() && underMouse();
 		const bool pressed = isEnabled() && isDown();
+		const bool focused = isEnabled() && hasFocus();
+		const Style::GlassPalette gp = Style::resolveGlassPalette();
 		const QColor fill = pressed
 			? Theme::color(Theme::ColorRole::AccentSoft)
-			: Theme::color(hovered ? Theme::ColorRole::Hover : Theme::ColorRole::Surface);
+			: (hovered ? Theme::color(Theme::ColorRole::Hover) : gp.card);
 		const QColor border = (hovered || pressed)
 			? Theme::color(Theme::ColorRole::Accent)
-			: Theme::color(Theme::ColorRole::Border);
+			: gp.border;
 
-		const QRectF rf = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-		p.setPen(QPen(border, pressed ? 1.4 : 1.0));
-		p.setBrush(fill);
-		p.drawRoundedRect(rf, 10.0, 10.0);
+		const QRectF rf(rect());
+		Style::Primitives::drawGlassSurface(p, rf, 10.0, fill, border, gp.highlightInner);
+		if (focused) {
+			Style::Primitives::drawFocusRing(p, rf, 10.0, Theme::color(Theme::ColorRole::Accent), 0.72);
+		}
 
-		QFont digitFont = font();
-		digitFont.setPixelSize(_subLabel.isEmpty() && height() <= 44 ? 15 : 18);
-		digitFont.setBold(true);
+		const QFont &digitFont = (_subLabel.isEmpty() && height() <= 44)
+			? Style::fontFor(Style::TypographyRole::Title)
+			: Style::fontFor(Style::TypographyRole::Headline);
 		p.setFont(digitFont);
 		p.setPen(Theme::color(pressed ? Theme::ColorRole::Accent : Theme::ColorRole::Text));
 
@@ -76,9 +80,8 @@ protected:
 			const QRect digitRect(0, 6, width(), 24);
 			p.drawText(digitRect, Qt::AlignHCenter | Qt::AlignVCenter, _digit);
 			if (!_subLabel.isEmpty()) {
-				QFont subFont = font();
-				subFont.setPixelSize(10);
-				subFont.setBold(true);
+				QFont subFont = Style::fontFor(Style::TypographyRole::Caption);
+				subFont.setWeight(QFont::DemiBold);
 				subFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
 				p.setFont(subFont);
 				p.setPen(Theme::color(Theme::ColorRole::TextSecondary));
@@ -109,28 +112,41 @@ bool isRoomE2eeBlocked(const std::shared_ptr<OpenMeeting::MeetingCoordinator> &c
 		manager->encryption_type() != livekit::EncryptionType::NONE;
 }
 
+Window::AppDialogOptions makeDtmfDialogOptions() {
+	Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(350, 488);
+	opts.resizable = false;
+	opts.adaptiveScroll = false;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	return opts;
+}
+
 } // namespace
 
 SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 		std::shared_ptr<OpenMeeting::MeetingCoordinator> coordinator,
 		QWidget *parent)
-	: QDialog(parent)
+	: AppDialog(parent, makeDtmfDialogOptions())
 	, _coordinator(std::move(coordinator)) {
 	setObjectName(QStringLiteral("sipDtmfKeypadDialog"));
-	setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
 	setAttribute(Qt::WA_DeleteOnClose, false);
 	setMinimumWidth(332);
 
-	auto *root = new QVBoxLayout(this);
-	root->setContentsMargins(20, 18, 20, 18);
+	QWidget *bodyParent = contentWidget();
+	auto *root = contentLayout();
+	root->setContentsMargins(20, 14, 20, 12);
 	root->setSpacing(12);
 
 	auto *headerRow = new QHBoxLayout();
 	headerRow->setSpacing(8);
-	_titleLabel = new QLabel(this);
+	_titleLabel = new QLabel(bodyParent);
 	_titleLabel->setObjectName(QStringLiteral("dtmfTitleLabel"));
-	_extToggleBtn = new QPushButton(this);
+	Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Subtitle);
+	_titleLabel->setFont(Style::fontFor(Style::TypographyRole::Subtitle));
+	_extToggleBtn = new QPushButton(bodyParent);
 	_extToggleBtn->setObjectName(QStringLiteral("dtmfSecondaryBtn"));
+	Style::setControlRole(*_extToggleBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_extToggleBtn, Style::SizeVariant::Compact);
 	_extToggleBtn->setCheckable(true);
 	_extToggleBtn->setFixedHeight(28);
 	_extToggleBtn->setCursor(Qt::PointingHandCursor);
@@ -139,12 +155,14 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 	headerRow->addWidget(_extToggleBtn);
 	root->addLayout(headerRow);
 
-	_targetRow = new QWidget(this);
+	_targetRow = new QWidget(bodyParent);
 	auto *targetLayout = new QHBoxLayout(_targetRow);
 	targetLayout->setContentsMargins(0, 0, 0, 0);
 	targetLayout->setSpacing(8);
 	_targetLabel = new QLabel(_targetRow);
 	_targetLabel->setObjectName(QStringLiteral("dtmfFieldLabel"));
+	Style::setTypographyRole(*_targetLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_targetLabel, Style::SemanticState::Muted);
 	_targetCombo = createAccessibleComboBox(_targetRow);
 	_targetCombo->setObjectName(QStringLiteral("dtmfTargetCombo"));
 	targetLayout->addWidget(_targetLabel);
@@ -152,18 +170,26 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 	_targetRow->hide();
 	root->addWidget(_targetRow);
 
-	auto *displayFrame = new QFrame(this);
+	auto *displayFrame = new QFrame(bodyParent);
 	displayFrame->setObjectName(QStringLiteral("dtmfDisplayFrame"));
+	displayFrame->setFrameShape(QFrame::NoFrame);
+	Style::setSurfaceRole(*displayFrame, Style::SurfaceRole::Card);
 	auto *displayRow = new QHBoxLayout(displayFrame);
 	displayRow->setContentsMargins(12, 6, 8, 6);
 	displayRow->setSpacing(8);
 	_maskedDisplay = new QLabel(displayFrame);
 	_maskedDisplay->setObjectName(QStringLiteral("dtmfMaskedDisplay"));
+	Style::setTypographyRole(*_maskedDisplay, Style::TypographyRole::Title);
+	QFont maskedFont = Style::fontFor(Style::TypographyRole::Title);
+	maskedFont.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
+	_maskedDisplay->setFont(maskedFont);
 	_maskedDisplay->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 	_maskedDisplay->setMinimumHeight(30);
 	_maskedDisplay->setTextFormat(Qt::PlainText);
 	_clearBtn = new QPushButton(displayFrame);
 	_clearBtn->setObjectName(QStringLiteral("dtmfSecondaryBtn"));
+	Style::setControlRole(*_clearBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_clearBtn, Style::SizeVariant::Compact);
 	_clearBtn->setFixedHeight(28);
 	_clearBtn->setCursor(Qt::PointingHandCursor);
 	connect(_clearBtn, &QPushButton::clicked, this, [this] { clearDisplay(); });
@@ -190,10 +216,10 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 		{"#", "", 11},
 	}};
 
-	const auto makeKeyButton = [this](const DtmfKeySpec &spec) {
+	const auto makeKeyButton = [this, bodyParent](const DtmfKeySpec &spec) {
 		const QString digit = QString::fromLatin1(spec.digit);
 		const QString subLabel = QString::fromLatin1(spec.subLabel);
-		auto *btn = new DtmfKeyButton(digit, subLabel, this);
+		auto *btn = new DtmfKeyButton(digit, subLabel, bodyParent);
 		btn->setObjectName(QStringLiteral("dtmfKey_%1").arg(digit));
 		btn->setMinimumSize(74, 54);
 		btn->setCursor(Qt::PointingHandCursor);
@@ -212,7 +238,7 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 	}
 	root->addLayout(grid);
 
-	_extRow = new QWidget(this);
+	_extRow = new QWidget(bodyParent);
 	auto *extLayout = new QHBoxLayout(_extRow);
 	extLayout->setContentsMargins(0, 0, 0, 0);
 	extLayout->setSpacing(10);
@@ -236,22 +262,20 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 		adjustSize();
 	});
 
-	_statusLabel = new QLabel(this);
+	_statusLabel = new QLabel(bodyParent);
 	_statusLabel->setObjectName(QStringLiteral("dtmfStatusLabel"));
+	Style::setSurfaceRole(*_statusLabel, Style::SurfaceRole::Banner);
+	Style::setTypographyRole(*_statusLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
+	_statusLabel->setContentsMargins(10, 7, 10, 7);
 	_statusLabel->setWordWrap(true);
 	_statusLabel->setTextFormat(Qt::PlainText);
 	root->addWidget(_statusLabel);
 
-	auto *footerRow = new QHBoxLayout();
-	footerRow->addStretch(1);
-	_closeBtn = new QPushButton(this);
+	_closeBtn = addActionButton(QString(), Style::ControlRole::Secondary, false);
 	_closeBtn->setObjectName(QStringLiteral("dtmfCloseBtn"));
-	_closeBtn->setFixedHeight(34);
 	_closeBtn->setMinimumWidth(88);
-	_closeBtn->setCursor(Qt::PointingHandCursor);
 	connect(_closeBtn, &QPushButton::clicked, this, &QDialog::accept);
-	footerRow->addWidget(_closeBtn);
-	root->addLayout(footerRow);
 
 	if (_coordinator) {
 		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantsUpdated,
@@ -280,8 +304,6 @@ SipDtmfKeypadDialog::SipDtmfKeypadDialog(
 	retranslateUi();
 	applyTheme();
 	Theme::observeChanges(*this, [this] { applyTheme(); });
-	Theme::makeDialogAdaptive(*this, QSize(350, 488));
-	installNativeDialogDecoration(*this);
 	clearDisplay();
 	syncRoomState();
 }
@@ -292,19 +314,19 @@ SipDtmfKeypadDialog::~SipDtmfKeypadDialog() {
 
 void SipDtmfKeypadDialog::done(int r) {
 	clearDisplay();
-	QDialog::done(r);
+	AppDialog::done(r);
 }
 
 void SipDtmfKeypadDialog::changeEvent(QEvent *event) {
-	QDialog::changeEvent(event);
+	AppDialog::changeEvent(event);
 	if (event && event->type() == QEvent::LanguageChange) {
-		retranslateUi();
 		syncRoomState();
 	}
 }
 
 void SipDtmfKeypadDialog::retranslateUi() {
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "Keypad (DTMF)"));
+	AppDialog::retranslateUi();
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "Keypad (DTMF)"));
 	if (_titleLabel) {
 		_titleLabel->setText(QCoreApplication::translate("MeetingUI", "SIP Dialpad (RFC 4733)"));
 	}
@@ -330,34 +352,10 @@ void SipDtmfKeypadDialog::applyTheme() {
 	Theme::setTone(*this, tone);
 	Theme::styleChoiceControls(*this, tone);
 
-	const auto bg = Theme::color(Theme::ColorRole::Window).name();
-	const auto surface = Theme::color(Theme::ColorRole::Surface).name();
-	const auto surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-	const auto border = Theme::color(Theme::ColorRole::Border).name();
-	const auto hover = Theme::color(Theme::ColorRole::Hover).name();
-	const auto text = Theme::color(Theme::ColorRole::Text).name();
-	const auto textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-	const auto accent = Theme::color(Theme::ColorRole::Accent).name();
-	const auto accentSoft = Theme::color(Theme::ColorRole::AccentSoft).name();
-
-	setStyleSheet(QStringLiteral(
-		"QDialog#sipDtmfKeypadDialog { background: %1; color: %6; }"
-		"QLabel#dtmfTitleLabel { color: %6; font-size: 15px; font-weight: 600; }"
-		"QLabel#dtmfFieldLabel { color: %7; font-size: 12px; font-weight: 600; }"
-		"QFrame#dtmfDisplayFrame { background: %3; border: 1px solid %4; border-radius: 10px; }"
-		"QLabel#dtmfMaskedDisplay { background: transparent; color: %6; border: none; padding: 2px 6px; font-size: 17px; font-weight: 600; letter-spacing: 2px; }"
-		"QLabel#dtmfStatusLabel { background: %3; color: %7; border: 1px solid %4; border-radius: 8px; padding: 7px 10px; font-size: 12px; }"
-		"QPushButton#dtmfSecondaryBtn, QPushButton#dtmfCloseBtn {"
-		"  background: %2; color: %6; border: 1px solid %4; border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600;"
-		"}"
-		"QPushButton#dtmfSecondaryBtn:hover:enabled, QPushButton#dtmfCloseBtn:hover:enabled {"
-		"  background: %5; border-color: %8;"
-		"}"
-		"QPushButton#dtmfSecondaryBtn:checked { background: %9; border-color: %8; color: %8; }")
-		.arg(bg, surface, surfaceAlt, border, hover, text, textSec, accent, accentSoft));
 	for (auto *btn : _keyButtons) {
 		if (btn) btn->update();
 	}
+	update();
 }
 
 void SipDtmfKeypadDialog::syncRoomState() {
@@ -407,15 +405,19 @@ void SipDtmfKeypadDialog::syncRoomState() {
 
 	if (_statusLabel) {
 		if (_e2eeBlocked) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Warning);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "DTMF tones are unavailable in end-to-end encrypted (E2EE) meetings."));
 		} else if (!_coordinator->isMeetingReady()) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "Waiting for meeting connection before sending DTMF tones..."));
 		} else if (!hasSipTarget) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "No SIP phone participant is currently in the room; DTMF keypad is disabled."));
 		} else {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "Press keys to send masked DTMF tones."));
 		}
@@ -463,6 +465,7 @@ void SipDtmfKeypadDialog::sendDigit(const QString &digit, quint32 code) {
 			_maskedDisplay->setText(QString(std::min(_toneCount, 24), QChar(0x2022)));
 		}
 		if (_statusLabel) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Success);
 			_statusLabel->setText(QCoreApplication::translate("MeetingUI", "DTMF tone sent."));
 		}
 		break;
@@ -472,17 +475,20 @@ void SipDtmfKeypadDialog::sendDigit(const QString &digit, quint32 code) {
 			if (btn) btn->setEnabled(false);
 		}
 		if (_statusLabel) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Warning);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "DTMF tones are unavailable in end-to-end encrypted (E2EE) meetings."));
 		}
 		break;
 	case livekit::Room::PublishDtmfStatus::InvalidArgument:
 		if (_statusLabel) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Danger);
 			_statusLabel->setText(QCoreApplication::translate("MeetingUI", "Unsupported DTMF key."));
 		}
 		break;
 	case livekit::Room::PublishDtmfStatus::Unavailable:
 		if (_statusLabel) {
+			Style::setSemanticState(*_statusLabel, Style::SemanticState::Warning);
 			_statusLabel->setText(QCoreApplication::translate(
 				"MeetingUI", "Meeting connection is not ready for DTMF."));
 		}
@@ -492,7 +498,7 @@ void SipDtmfKeypadDialog::sendDigit(const QString &digit, quint32 code) {
 
 void SipDtmfKeypadDialog::keyPressEvent(QKeyEvent *event) {
 	if (!event) {
-		QDialog::keyPressEvent(event);
+		AppDialog::keyPressEvent(event);
 		return;
 	}
 	const QString text = event->text().toUpper();
@@ -519,7 +525,7 @@ void SipDtmfKeypadDialog::keyPressEvent(QKeyEvent *event) {
 		clearDisplay();
 		return;
 	}
-	QDialog::keyPressEvent(event);
+	AppDialog::keyPressEvent(event);
 }
 
 } // namespace MeetingUI

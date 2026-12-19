@@ -1,0 +1,63 @@
+#pragma once
+
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_animator.h"
+#include <QtWidgets/QProxyStyle>
+
+class QEvent;
+class QObject;
+class QPainter;
+class QPalette;
+class QStyleOption;
+class QStyleOptionComplex;
+class QWidget;
+
+namespace MeetingUI::Style {
+
+class CohavoraStyle final : public QProxyStyle {
+  Q_OBJECT
+public:
+  CohavoraStyle();
+  ~CohavoraStyle() override;
+
+  StyleAnimator &animator() const { return *animator_; }
+  void applySemanticPalette(QWidget *widget) const;
+
+  void polish(QWidget *widget) override;
+  void unpolish(QWidget *widget) override;
+  void polish(QPalette &palette) override;
+
+  int pixelMetric(PixelMetric metric, const QStyleOption *option = nullptr,
+                  const QWidget *widget = nullptr) const override;
+  QSize sizeFromContents(ContentsType type, const QStyleOption *option,
+                         const QSize &contentsSize,
+                         const QWidget *widget = nullptr) const override;
+  QRect subElementRect(SubElement element, const QStyleOption *option,
+                       const QWidget *widget = nullptr) const override;
+  QRect subControlRect(ComplexControl control, const QStyleOptionComplex *option,
+                       SubControl subControl,
+                       const QWidget *widget = nullptr) const override;
+  int styleHint(StyleHint hint, const QStyleOption *option = nullptr,
+                const QWidget *widget = nullptr,
+                QStyleHintReturn *returnData = nullptr) const override;
+
+  void drawPrimitive(PrimitiveElement element, const QStyleOption *option,
+                     QPainter *painter,
+                     const QWidget *widget = nullptr) const override;
+  void drawControl(ControlElement element, const QStyleOption *option,
+                   QPainter *painter,
+                   const QWidget *widget = nullptr) const override;
+  void drawComplexControl(ComplexControl control,
+                          const QStyleOptionComplex *option, QPainter *painter,
+                          const QWidget *widget = nullptr) const override;
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+  void applyPopupDecoration(QWidget *popup) const;
+
+  StyleAnimator *animator_ = nullptr;
+};
+
+} // namespace MeetingUI::Style

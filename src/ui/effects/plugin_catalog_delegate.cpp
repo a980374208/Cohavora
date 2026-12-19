@@ -3,6 +3,8 @@
 #include "src/plugin/api/cohavora_plugin_api.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/effects/plugin_catalog_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -23,7 +25,6 @@ constexpr int kToggleHeight = 20;
 
 int drawPillBadge(
     QPainter *painter,
-    const QFont &badgeFont,
     int x,
     int y,
     const QString &text,
@@ -32,18 +33,10 @@ int drawPillBadge(
     if (text.isEmpty()) {
         return 0;
     }
-    const QFontMetrics fm(badgeFont);
+    const QFontMetrics fm(Style::fontFor(Style::TypographyRole::Caption));
     const int width = fm.horizontalAdvance(text) + 12;
     const QRect rect(x, y, width, 18);
-
-    painter->save();
-    painter->setFont(badgeFont);
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(bgColor);
-    painter->drawRoundedRect(rect, 4, 4);
-    painter->setPen(fgColor);
-    painter->drawText(rect, Qt::AlignCenter, text);
-    painter->restore();
+    Style::Primitives::drawBadge(*painter, rect, text, bgColor, fgColor);
     return width + 6;
 }
 
@@ -98,28 +91,29 @@ void PluginCatalogDelegate::paint(
     const bool e2eeRequired = index.data(PluginCatalogModel::E2eeRequiredRole).toBool();
     const bool toggleAllowed = index.data(PluginCatalogModel::ToggleAllowedRole).toBool();
 
-    QColor bg = Theme::color(Theme::ColorRole::Surface);
+    const auto gp = Style::resolveGlassPalette();
     if (selected) {
-        bg = Theme::color(Theme::ColorRole::AccentSoft);
+        Style::Primitives::drawPillSelection(
+            *painter, card, 8.0,
+            Theme::color(Theme::ColorRole::AccentSoft),
+            Theme::color(Theme::ColorRole::Accent));
     } else if (hovered) {
-        bg = Theme::color(Theme::ColorRole::Hover);
+        Style::Primitives::drawGlassSurface(
+            *painter, card, 8.0, Theme::color(Theme::ColorRole::Hover), gp.borderSubtle);
+    } else {
+        Style::Primitives::drawGlassSurface(
+            *painter, card, 8.0, gp.card, gp.border, gp.highlightInner);
     }
-
-    painter->setPen(QPen(
-        selected ? Theme::color(Theme::ColorRole::Accent) : Theme::color(Theme::ColorRole::Border),
-        selected ? 1.5 : 1.0));
-    painter->setBrush(bg);
-    painter->drawRoundedRect(card, 8, 8);
+    if (option.state.testFlag(QStyle::State_HasFocus)) {
+        Style::Primitives::drawFocusRing(*painter, card, 8.0, Theme::color(Theme::ColorRole::Accent));
+    }
 
     const QRect swRect = toggleRect(card);
     const int contentLeft = card.left() + 12;
     const int contentRight = swRect.left() - 12;
 
     // Top row: title + version
-    QFont titleFont = option.font;
-    titleFont.setPixelSize(13);
-    titleFont.setBold(true);
-    painter->setFont(titleFont);
+    painter->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
     painter->setPen(toggleAllowed ? Theme::color(Theme::ColorRole::Text) : Theme::color(Theme::ColorRole::TextMuted));
 
     const QString titleWithVer = version.isEmpty()
@@ -132,72 +126,54 @@ void PluginCatalogDelegate::paint(
         painter->fontMetrics().elidedText(titleWithVer, Qt::ElideRight, titleRect.width()));
 
     // Bottom row: E2EE badge + quarantine/safe-mode badge + capability + module label
-    QFont badgeFont = option.font;
-    badgeFont.setPixelSize(11);
-
     int cursorX = contentLeft;
     const int badgeY = card.top() + 34;
 
     if (isQuarantined) {
-        QColor softDanger = Theme::color(Theme::ColorRole::Danger);
-        softDanger.setAlpha(38);
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             QCoreApplication::translate("MeetingUI", "Quarantined"),
-            softDanger,
+            Style::withOpacity(Theme::color(Theme::ColorRole::Danger), 0.15f),
             Theme::color(Theme::ColorRole::Danger));
     } else if (safeModeBlocked) {
-        QColor softWarn = Theme::color(Theme::ColorRole::Warning);
-        softWarn.setAlpha(38);
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             QCoreApplication::translate("MeetingUI", "Safe Mode"),
-            softWarn,
+            Style::withOpacity(Theme::color(Theme::ColorRole::Warning), 0.15f),
             Theme::color(Theme::ColorRole::Warning));
     }
 
     if (isBuiltin) {
-        QColor softSuccess = Theme::color(Theme::ColorRole::Success);
-        softSuccess.setAlpha(36);
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             QCoreApplication::translate("MeetingUI", "Built-in · E2EE"),
-            softSuccess,
+            Style::withOpacity(Theme::color(Theme::ColorRole::Success), 0.14f),
             Theme::color(Theme::ColorRole::Success));
     } else if (isSigned) {
-        QColor softSuccess = Theme::color(Theme::ColorRole::Success);
-        softSuccess.setAlpha(36);
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             QCoreApplication::translate("MeetingUI", "Signed · E2EE"),
-            softSuccess,
+            Style::withOpacity(Theme::color(Theme::ColorRole::Success), 0.14f),
             Theme::color(Theme::ColorRole::Success));
     } else {
-        QColor softWarn = e2eeRequired
-            ? Theme::color(Theme::ColorRole::Danger)
-            : Theme::color(Theme::ColorRole::Warning);
-        softWarn.setAlpha(36);
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             e2eeRequired
                 ? QCoreApplication::translate("MeetingUI", "Unsigned · E2EE Blocked")
                 : QCoreApplication::translate("MeetingUI", "Unsigned"),
-            softWarn,
+            Style::withOpacity(
+                e2eeRequired ? Theme::color(Theme::ColorRole::Danger) : Theme::color(Theme::ColorRole::Warning),
+                0.14f),
             e2eeRequired ? Theme::color(Theme::ColorRole::Danger) : Theme::color(Theme::ColorRole::Warning));
     }
 
@@ -216,7 +192,6 @@ void PluginCatalogDelegate::paint(
     if (!capLabel.isEmpty() && cursorX + 52 < contentRight) {
         cursorX += drawPillBadge(
             painter,
-            badgeFont,
             cursorX,
             badgeY,
             capLabel,
@@ -226,9 +201,7 @@ void PluginCatalogDelegate::paint(
 
     const QString meta = !moduleLabel.isEmpty() ? moduleLabel : pluginId;
     if (!meta.isEmpty() && cursorX + 36 < contentRight) {
-        QFont metaFont = option.font;
-        metaFont.setPixelSize(11);
-        painter->setFont(metaFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::TextMuted));
         const QRect metaRect(cursorX + 2, badgeY, contentRight - cursorX - 2, 18);
         painter->drawText(
@@ -238,28 +211,14 @@ void PluginCatalogDelegate::paint(
     }
 
     // Interactive pill toggle switch
-    QColor trackColor;
-    if (!toggleAllowed) {
-        trackColor = Theme::color(Theme::ColorRole::SurfaceAlt);
-    } else if (active) {
-        trackColor = Theme::color(Theme::ColorRole::Accent);
-    } else {
-        trackColor = Theme::color(Theme::ColorRole::Border);
-    }
-
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(trackColor);
-    painter->drawRoundedRect(QRectF(swRect), kToggleHeight / 2.0, kToggleHeight / 2.0);
-
-    const qreal knobSize = kToggleHeight - 4.0;
-    const qreal knobX = active
-        ? (swRect.right() - knobSize - 2.0)
-        : (swRect.left() + 2.0);
-    const qreal knobY = swRect.top() + 2.0;
-    painter->setBrush(toggleAllowed
-        ? Theme::color(Theme::ColorRole::Surface)
-        : Theme::color(Theme::ColorRole::TextMuted));
-    painter->drawEllipse(QRectF(knobX, knobY, knobSize, knobSize));
+    Style::Primitives::drawSwitch(
+        *painter,
+        QRectF(swRect),
+        active,
+        hovered && toggleAllowed,
+        false,
+        !toggleAllowed,
+        active ? 1.0 : 0.0);
 
     painter->restore();
 }

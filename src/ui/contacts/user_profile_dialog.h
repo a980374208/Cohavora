@@ -1,8 +1,7 @@
 #pragma once
 
 #include "src/net/contact_types.h"
-
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 
 class QLabel;
 class QLineEdit;
@@ -20,7 +19,7 @@ namespace MeetingUI {
 class OrgHistoryItemDelegate;
 class OrgHistoryListModel;
 
-class UserProfileDialog final : public QDialog {
+class UserProfileDialog final : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     UserProfileDialog(

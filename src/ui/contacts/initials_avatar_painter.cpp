@@ -1,6 +1,7 @@
 #include "src/ui/contacts/initials_avatar_painter.h"
 
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtGui/QFont>
@@ -104,7 +105,7 @@ void InitialsAvatarPainter::paintAvatar(
     painter.setBrush(colorForUserId(userId));
     painter.drawEllipse(rect);
 
-    QFont font = painter.font();
+    QFont font = Style::fontFor(Style::TypographyRole::Title);
     font.setPixelSize(std::max(10, static_cast<int>(rect.height() * 0.44)));
     font.setBold(true);
     painter.setFont(font);

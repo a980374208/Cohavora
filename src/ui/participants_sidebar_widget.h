@@ -9,12 +9,19 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
+#include <QtCore/QPointer>
+#include <QtGui/QResizeEvent>
+#include <QtGui/QShowEvent>
 #include <memory>
 #include <optional>
 
 #include "src/core/meeting_coordinator.h"
 #include "src/ui/participants_list_model.h"
 #include "src/ui/participant_item_delegate.h"
+
+namespace MeetingUI::Window {
+class AppSurfaceHost;
+}
 
 namespace OpenMeeting {
 
@@ -36,6 +43,9 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
+    void showEvent(QShowEvent *e) override;
+    void changeEvent(QEvent *e) override;
 
 private slots:
     void onSearchTextChanged(const QString &text);
@@ -48,7 +58,9 @@ private slots:
 
 private:
     void setupUi();
+    void syncStandaloneSurfaceHost();
     void updateHostControlsVisibility();
+    void syncOverlayLayers();
 
     std::shared_ptr<MeetingCoordinator> _coordinator;
 
@@ -60,6 +72,9 @@ private:
     QPushButton *_muteAllBtn = nullptr;
     QPushButton *_unmuteAllBtn = nullptr;
     QPushButton *_lowerAllHandsBtn = nullptr;
+    QWidget *_glassTint = nullptr;
+    QWidget *_leftEdgeShadowStrip = nullptr;
+    QPointer<MeetingUI::Window::AppSurfaceHost> _standaloneSurfaceHost;
 
     ParticipantListModel *_listModel = nullptr;
     ParticipantFilterProxyModel *_proxyModel = nullptr;

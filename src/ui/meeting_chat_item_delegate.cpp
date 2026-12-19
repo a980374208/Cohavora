@@ -2,6 +2,8 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_chat_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -16,20 +18,15 @@
 #include <QtWidgets/QToolTip>
 
 #include <algorithm>
-#include <vector>
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
+namespace Style = MeetingUI::Style;
 
 namespace {
 
 QColor avatarColorForSeed(const QString &seed) {
-    static const std::vector<QColor> kColors = {
-        QColor("#4F46E5"), QColor("#059669"), QColor("#D97706"),
-        QColor("#DC2626"), QColor("#7C3AED"), QColor("#0891B2"),
-        QColor("#DB2777"), QColor("#2563EB")
-    };
-    return kColors[qHash(seed) % kColors.size()];
+    return Style::avatarPaletteColor(qHash(seed));
 }
 
 QString formattedTime(qint64 timestampMs) {
@@ -64,13 +61,7 @@ QString privateBadgeLabel(const ChatMessageItem &item) {
 }
 
 QColor fileExtensionColor(const QString &ext) {
-    if (ext == QLatin1String("PDF")) return QColor("#DC2626");
-    if (ext == QLatin1String("DOC") || ext == QLatin1String("DOCX")) return QColor("#2563EB");
-    if (ext == QLatin1String("XLS") || ext == QLatin1String("XLSX")) return QColor("#059669");
-    if (ext == QLatin1String("ZIP") || ext == QLatin1String("RAR") || ext == QLatin1String("7Z")) {
-        return QColor("#D97706");
-    }
-    return {};
+    return Style::fileExtensionBadgeColor(ext.toUpper());
 }
 
 } // namespace
@@ -305,6 +296,17 @@ void MeetingChatItemDelegate::paint(
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
+    if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
+        const QColor rowFill = Theme::color(option.state & QStyle::State_Selected
+            ? Theme::ColorRole::AccentSoft
+            : Theme::ColorRole::Hover);
+        Style::Primitives::drawPillSelection(*painter, QRectF(option.rect.adjusted(4, 2, -4, -2)), 10.0, rowFill);
+    }
+    if (option.state & QStyle::State_HasFocus) {
+        Style::Primitives::drawFocusRing(
+            *painter, QRectF(option.rect.adjusted(4, 2, -4, -2)), 10.0, Theme::color(Theme::ColorRole::Accent));
+    }
+
     QFont metaFont = option.font;
     metaFont.setPixelSize(11);
     const QFontMetrics metaFm(metaFont);
@@ -315,9 +317,8 @@ void MeetingChatItemDelegate::paint(
     if (item.isRecalled) {
         QColor pillBg = Theme::color(Theme::ColorRole::SurfaceAlt);
         pillBg.setAlpha(180);
-        painter->setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
-        painter->setBrush(pillBg);
-        painter->drawRoundedRect(layout.recalledPillRect, 11, 11);
+        Style::Primitives::drawPillSelection(
+            *painter, QRectF(layout.recalledPillRect), 11.0, pillBg, Theme::color(Theme::ColorRole::Border));
         painter->setFont(metaFont);
         painter->setPen(Theme::color(Theme::ColorRole::TextMuted));
         painter->drawText(layout.recalledPillRect, Qt::AlignCenter, recalledLabel(item));
@@ -327,8 +328,9 @@ void MeetingChatItemDelegate::paint(
 
     if (!item.isMine) {
         const QString seed = item.senderIdentity.isEmpty() ? item.senderName : item.senderIdentity;
+        const QColor avColor = avatarColorForSeed(seed);
         painter->setPen(Qt::NoPen);
-        painter->setBrush(avatarColorForSeed(seed));
+        painter->setBrush(avColor);
         painter->drawEllipse(layout.avatarRect);
 
         QString initial = item.senderName.trimmed();
@@ -338,7 +340,7 @@ void MeetingChatItemDelegate::paint(
         avatarFont.setPixelSize(12);
         avatarFont.setBold(true);
         painter->setFont(avatarFont);
-        painter->setPen(Qt::white);
+        painter->setPen(Style::contrastTextOn(avColor));
         painter->drawText(layout.avatarRect, Qt::AlignCenter, initial);
 
         painter->setFont(metaFont);
@@ -358,9 +360,8 @@ void MeetingChatItemDelegate::paint(
         badgeBg.setAlpha(36);
         QColor badgeBorder = Theme::color(Theme::ColorRole::Warning);
         badgeBorder.setAlpha(150);
-        painter->setPen(QPen(badgeBorder, 1));
-        painter->setBrush(badgeBg);
-        painter->drawRoundedRect(layout.privateBadgeRect, 4, 4);
+        Style::Primitives::drawGlassSurface(
+            *painter, QRectF(layout.privateBadgeRect), 4.0, badgeBg, badgeBorder);
         QFont badgeFont = metaFont;
         badgeFont.setPixelSize(10);
         badgeFont.setBold(true);
@@ -432,8 +433,7 @@ void MeetingChatItemDelegate::paint(
         QString ext = QFileInfo(item.fileName).suffix().toUpper();
         if (ext.isEmpty()) ext = QCoreApplication::translate("MeetingUI", "FILE");
         QColor extColor = fileExtensionColor(ext);
-        const bool hasBrand = extColor.isValid();
-        if (!hasBrand) extColor = Theme::color(Theme::ColorRole::TextSecondary);
+        if (!extColor.isValid()) extColor = Theme::color(Theme::ColorRole::TextSecondary);
         painter->setPen(Qt::NoPen);
         painter->setBrush(extColor);
         painter->drawRoundedRect(layout.fileIconRect, 6, 6);
@@ -442,7 +442,7 @@ void MeetingChatItemDelegate::paint(
         extFont.setPixelSize(10);
         extFont.setBold(true);
         painter->setFont(extFont);
-        painter->setPen(hasBrand ? QColor(Qt::white) : Theme::color(Theme::ColorRole::Surface));
+        painter->setPen(Style::contrastTextOn(extColor));
         painter->drawText(layout.fileIconRect, Qt::AlignCenter, ext.left(4));
 
         painter->setFont(bodyFont);

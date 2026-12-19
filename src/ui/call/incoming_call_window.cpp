@@ -3,6 +3,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/initials_avatar_painter.h"
 #include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEasingCurve>
@@ -21,6 +22,7 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
 #include <utility>
@@ -61,6 +63,8 @@ private:
 IncomingCallWindow::IncomingCallWindow(QWidget *parent)
     : QWidget(parent) {
     setObjectName(QStringLiteral("IncomingCallWindow"));
+    Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
+    AppTheme::markStyleMigrated(*this);
     setWindowTitle(QCoreApplication::translate("MeetingUI", "Incoming Call"));
     const bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
     Qt::WindowFlags flags = Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint;
@@ -85,22 +89,20 @@ IncomingCallWindow::IncomingCallWindow(QWidget *parent)
     auto *infoCol = new QVBoxLayout();
     infoCol->setSpacing(3);
     _callerLabel = new QLabel(this);
-    QFont nameFont = _callerLabel->font();
-    nameFont.setPixelSize(15);
-    nameFont.setBold(true);
-    _callerLabel->setFont(nameFont);
+    Style::setTypographyRole(*_callerLabel, Style::TypographyRole::Title);
+    _callerLabel->setFont(Style::fontFor(Style::TypographyRole::Title));
     infoCol->addWidget(_callerLabel);
 
     _subtitleLabel = new QLabel(this);
-    QFont subFont = _subtitleLabel->font();
-    subFont.setPixelSize(12);
-    _subtitleLabel->setFont(subFont);
+    Style::setTypographyRole(*_subtitleLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_subtitleLabel, Style::SemanticState::Muted);
+    _subtitleLabel->setFont(Style::fontFor(Style::TypographyRole::Caption));
     infoCol->addWidget(_subtitleLabel);
 
     _countdownLabel = new QLabel(this);
-    QFont cdFont = _countdownLabel->font();
-    cdFont.setPixelSize(11);
-    _countdownLabel->setFont(cdFont);
+    Style::setTypographyRole(*_countdownLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_countdownLabel, Style::SemanticState::Muted);
+    _countdownLabel->setFont(Style::fontFor(Style::TypographyRole::Caption));
     infoCol->addWidget(_countdownLabel);
 
     topRow->addLayout(infoCol, 1);
@@ -111,12 +113,14 @@ IncomingCallWindow::IncomingCallWindow(QWidget *parent)
     _rejectBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Decline"), this);
     _rejectBtn->setCursor(Qt::PointingHandCursor);
     _rejectBtn->setFixedHeight(34);
+    Style::setControlRole(*_rejectBtn, Style::ControlRole::Danger);
     connect(_rejectBtn, &QPushButton::clicked, this, &IncomingCallWindow::rejectClicked);
     btnRow->addWidget(_rejectBtn, 1);
 
     _acceptBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Accept"), this);
     _acceptBtn->setCursor(Qt::PointingHandCursor);
     _acceptBtn->setFixedHeight(34);
+    Style::setControlRole(*_acceptBtn, Style::ControlRole::Success);
     connect(_acceptBtn, &QPushButton::clicked, this, &IncomingCallWindow::acceptClicked);
     btnRow->addWidget(_acceptBtn, 1);
     root->addLayout(btnRow);
@@ -140,30 +144,19 @@ IncomingCallWindow::IncomingCallWindow(QWidget *parent)
 }
 
 void IncomingCallWindow::applyThemeStyles() {
-    const QColor textCol = Theme::color(Theme::ColorRole::Text);
-    const QColor mutedCol = Theme::color(Theme::ColorRole::TextSecondary);
-    if (_callerLabel) {
-        _callerLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textCol.name()));
-    }
-    if (_subtitleLabel) {
-        _subtitleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(mutedCol.name()));
-    }
-    if (_countdownLabel) {
-        _countdownLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(mutedCol.name()));
-    }
-    if (_acceptBtn) {
-        const QColor base = Theme::color(Theme::ColorRole::Success);
-        _acceptBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 7px; font-weight: 600; }"
-            "QPushButton:hover { background: %2; }")
-            .arg(base.name(), base.darker(110).name()));
-    }
-    if (_rejectBtn) {
-        const QColor base = Theme::color(Theme::ColorRole::Danger);
-        _rejectBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 7px; font-weight: 600; }"
-            "QPushButton:hover { background: %2; }")
-            .arg(base.name(), base.darker(110).name()));
+    AppTheme::setTone(*this, Theme::effectiveTheme() == Theme::Theme::Dark
+        ? Theme::Tone::Dark : Theme::Tone::Light);
+    for (QWidget *w : {static_cast<QWidget *>(_callerLabel),
+                       static_cast<QWidget *>(_subtitleLabel),
+                       static_cast<QWidget *>(_countdownLabel),
+                       static_cast<QWidget *>(_acceptBtn),
+                       static_cast<QWidget *>(_rejectBtn)}) {
+        if (!w) continue;
+        if (auto *s = w->style()) {
+            s->unpolish(w);
+            s->polish(w);
+        }
+        w->update();
     }
     if (_avatarLabel && (!_session.callerUserId.isEmpty() || !_session.callerNickname.isEmpty())) {
         const QString callerName = _session.callerNickname.trimmed().isEmpty()

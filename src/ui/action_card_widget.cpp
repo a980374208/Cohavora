@@ -1,4 +1,5 @@
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/action_card_widget.h"
 #include "src/media/desktop_capture.h"
@@ -17,11 +18,8 @@ constexpr int kCardTop = 5;
 constexpr int kTitleGap = 12;
 constexpr int kBottomPadding = 8;
 
-QFont CardTitleFont() {
-	QFont font("Microsoft YaHei");
-	font.setPixelSize(14);
-	font.setBold(false);
-	return font;
+const QFont &CardTitleFont() {
+	return MeetingUI::Style::fontFor(MeetingUI::Style::TypographyRole::Subtitle);
 }
 } // namespace
 
@@ -36,6 +34,8 @@ ActionCardWidget::ActionCardWidget(
 	, _hasDropdown(hasDropdown) {
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	setAutoFillBackground(false);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 	_accessibleButton = new QPushButton(this);
 	const auto id = [type] {
 		switch (type) {
@@ -50,7 +50,9 @@ ActionCardWidget::ActionCardWidget(
 	_accessibleButton->setAccessibleName(title);
 	_accessibleButton->setFlat(true);
 	_accessibleButton->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_accessibleButton->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
+	_accessibleButton->setAutoFillBackground(false);
+	Style::setControlRole(*_accessibleButton, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_accessibleButton, Style::SizeVariant::Compact);
 	connect(_accessibleButton, &QPushButton::clicked, this, [this] {
 		if (isEnabled()) _clicks.fire_copy(_type);
 	});
@@ -158,9 +160,7 @@ void ActionCardWidget::paintEvent(QPaintEvent *e) {
 	// Draw large centered card icon
 	drawCardIcon(p, _cardRect);
 	if (!enabled) {
-		auto font = CardTitleFont();
-		font.setPixelSize(12);
-		p.setFont(font);
+		p.setFont(Style::fontFor(Style::TypographyRole::Caption));
 		p.setPen(Theme::color(Theme::ColorRole::TextMuted));
 		p.drawText(_cardRect.adjusted(4, _cardRect.height() * 2 / 3, -4, -8),
 			Qt::AlignCenter | Qt::TextWordWrap, QCoreApplication::translate("MeetingUI", "Not available"));
@@ -364,6 +364,8 @@ void ActionCardWidget::hideEvent(QHideEvent *e) {
 
 ActionGridContainer::ActionGridContainer(QWidget *parent)
 	: Ui::RpWidget(parent) {
+	setAutoFillBackground(false);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 	_joinCard = new ActionCardWidget(this, ActionCardType::JoinMeeting, QCoreApplication::translate("MeetingUI", "Join Meeting"), false);
 	_quickCard = new ActionCardWidget(this, ActionCardType::QuickMeeting, QCoreApplication::translate("MeetingUI", "Start Meeting"), false);
 	_scheduleCard = new ActionCardWidget(this, ActionCardType::ScheduleMeeting, QCoreApplication::translate("MeetingUI", "Schedule Meeting"), false);

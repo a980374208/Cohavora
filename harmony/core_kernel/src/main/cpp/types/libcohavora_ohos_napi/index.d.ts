@@ -38,6 +38,16 @@ export interface RawNapiPlatformIdentity {
   deviceModel: string;
 }
 
+export interface RawNapiThemeValidationResult {
+  ok: boolean;
+  errorCode: string;
+  error: string;
+  name: string;
+  tonePolicy?: number;
+  backgroundRgb?: number;
+  meanLuma?: number;
+}
+
 export interface RawNapiTlsTrustConfig {
   mode: number;
   caPem?: string;
@@ -1497,6 +1507,12 @@ export interface CohavoraOhosNapiModule {
   touchVisualEffect(id: number, x: number, y: number, active: boolean): void;
   detachVisualEffect(id: number): void;
   visualEffectReady(id: number): boolean;
+  validateThemeZip(bytes: Uint8Array | ArrayBuffer): RawNapiThemeValidationResult;
+  validateThemeShareCode(code: string): RawNapiThemeValidationResult;
+  setCustomThemeZip(id: number, bytes: Uint8Array | ArrayBuffer): RawNapiThemeValidationResult;
+  setCustomThemeShareCode(id: number, code: string): RawNapiThemeValidationResult;
+  clearCustomTheme(id: number): void;
+  resolveEffectiveTone(userTone: number, tonePolicy: number, bgRgb: number, meanLuma?: number): number;
   detachXComponentSurface(componentId: string): void;
   xcomponentSubmitVideoFrame(xcomponentId: string, frame: Object): boolean;
   xcomponentSubmitCpuFrame(xcomponentId: string, frame: RawNapiVideoFrameInput): boolean;

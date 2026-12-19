@@ -3,11 +3,14 @@
 #include "src/platform/share_overlay_support.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QScreen>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
@@ -19,19 +22,44 @@
 
 namespace MeetingUI {
 
+namespace {
+
+class ToolPanelGlassSurface final : public QFrame {
+public:
+    explicit ToolPanelGlassSurface(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Sidebar);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        QColor fill = AppTheme::color(AppTheme::ColorRole::Surface);
+        fill.setAlpha(AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? 242 : 248);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            fill, AppTheme::color(AppTheme::ColorRole::Border), gp.highlightInner);
+    }
+};
+
+} // namespace
+
 FloatingToolPanelWindow::FloatingToolPanelWindow(QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint) {
     setObjectName(QStringLiteral("floatingToolPanelWindow"));
     setAttribute(Qt::WA_TranslucentBackground);
     setMinimumSize(320, 420);
     resize(360, 500);
-    AppTheme::setStyleVariant(*this, "floating-tool-panel");
+    AppTheme::markStyleMigrated(*this);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(6, 6, 6, 6);
     outer->setSpacing(0);
 
-    _surface = new QFrame(this);
+    _surface = new ToolPanelGlassSurface(this);
     _surface->setObjectName(QStringLiteral("floatingToolPanelSurface"));
     outer->addWidget(_surface);
 
@@ -41,6 +69,7 @@ FloatingToolPanelWindow::FloatingToolPanelWindow(QWidget *parent)
 
     _header = new QWidget(_surface);
     _header->setObjectName(QStringLiteral("floatingToolPanelHeader"));
+    Style::setSurfaceRole(*_header, Style::SurfaceRole::HeaderBar);
     _header->setFixedHeight(36);
     auto *headerLayout = new QHBoxLayout(_header);
     headerLayout->setContentsMargins(12, 4, 8, 4);
@@ -48,10 +77,13 @@ FloatingToolPanelWindow::FloatingToolPanelWindow(QWidget *parent)
 
     _titleLabel = new QLabel(_header);
     _titleLabel->setObjectName(QStringLiteral("floatingToolPanelTitle"));
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Subtitle);
     headerLayout->addWidget(_titleLabel, 1);
 
     _restoreButton = new QToolButton(_header);
     _restoreButton->setObjectName(QStringLiteral("floatingToolPanelRestore"));
+    Style::setControlRole(*_restoreButton, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_restoreButton, Style::SizeVariant::Compact);
     _restoreButton->setFixedSize(26, 26);
     _restoreButton->setCursor(Qt::PointingHandCursor);
     _restoreButton->setToolTip(QCoreApplication::translate("MeetingUI", "Restore Main Window"));
@@ -61,6 +93,8 @@ FloatingToolPanelWindow::FloatingToolPanelWindow(QWidget *parent)
 
     _closeButton = new QToolButton(_header);
     _closeButton->setObjectName(QStringLiteral("floatingToolPanelClose"));
+    Style::setControlRole(*_closeButton, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeButton, Style::SizeVariant::Compact);
     _closeButton->setFixedSize(26, 26);
     _closeButton->setCursor(Qt::PointingHandCursor);
     _closeButton->setToolTip(QCoreApplication::translate("MeetingUI", "Close"));
@@ -149,6 +183,9 @@ void FloatingToolPanelWindow::positionNear(const QRect &anchorRect, QScreen *scr
 }
 
 void FloatingToolPanelWindow::refreshTheme() {
+    if (_surface) {
+        _surface->update();
+    }
     if (_restoreButton) {
         _restoreButton->setIcon(AppTheme::icon(AppTheme::Icon::RestoreWindow));
     }

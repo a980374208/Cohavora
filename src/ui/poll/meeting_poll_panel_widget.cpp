@@ -5,6 +5,8 @@
 #include "src/ui/poll/poll_draft_option_delegate.h"
 #include "src/ui/poll/poll_draft_options_model.h"
 #include "src/ui/poll/poll_item_delegate.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QCoreApplication>
@@ -19,10 +21,12 @@
 #include <QtGui/QHideEvent>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtGui/QPen>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QShowEvent>
 #include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QAccessibleWidget>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QFileDialog>
@@ -59,6 +63,30 @@ void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
     w->setFont(f);
 }
 
+class PollGlassTint final : public QWidget {
+public:
+    explicit PollGlassTint(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("PollGlassTint"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        const auto *parent = parentWidget();
+        const auto *bg = parent
+            ? parent->findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)
+            : nullptr;
+        if (!bg || !bg->isVisible()) {
+            return;
+        }
+        QPainter p(this);
+        p.fillRect(rect(), Style::resolveGlassPalette().sidebar);
+    }
+};
+
 class PollLeftEdgeShadowStrip final : public QWidget {
 public:
     explicit PollLeftEdgeShadowStrip(QWidget *parent)
@@ -84,6 +112,78 @@ protected:
         shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
         p.fillRect(QRect(1, 0, 8, height()), shadow);
     }
+};
+
+class PollAccessibleDecoration final : public QAccessibleWidget {
+public:
+    explicit PollAccessibleDecoration(QWidget *widget)
+        : QAccessibleWidget(widget, QAccessible::NoRole) {}
+    int childCount() const override { return 0; }
+    QAccessibleInterface *child(int) const override { return nullptr; }
+    int indexOfChild(const QAccessibleInterface *) const override { return -1; }
+    QAccessibleInterface *childAt(int, int) const override { return nullptr; }
+    QRect rect() const override { return {}; }
+    QAccessible::State state() const override {
+        QAccessible::State s;
+        s.invisible = true;
+        return s;
+    }
+};
+
+QAccessibleInterface *pollDecorationFactory(const QString &, QObject *object) {
+    if (auto *tint = dynamic_cast<PollGlassTint *>(object)) {
+        return new PollAccessibleDecoration(tint);
+    }
+    if (auto *strip = dynamic_cast<PollLeftEdgeShadowStrip *>(object)) {
+        return new PollAccessibleDecoration(strip);
+    }
+    return nullptr;
+}
+
+void ensurePollAccessibleFactory() {
+    static const bool installed = [] {
+        QAccessible::installFactory(pollDecorationFactory);
+        return true;
+    }();
+    Q_UNUSED(installed);
+}
+
+class PollFeedbackBannerLabel final : public QLabel {
+public:
+    explicit PollFeedbackBannerLabel(QWidget *parent = nullptr)
+        : QLabel(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Banner);
+        Style::setTypographyRole(*this, Style::TypographyRole::Caption);
+        setContentsMargins(10, 6, 10, 6);
+    }
+
+    void setErrorState(bool isError) {
+        isError_ = isError;
+        Style::setSemanticState(*this,
+            isError ? Style::SemanticState::Danger : Style::SemanticState::Success);
+        QPalette pal = palette();
+        pal.setColor(QPalette::WindowText,
+            Theme::color(isError ? Theme::ColorRole::Danger : Theme::ColorRole::Success));
+        setPalette(pal);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QColor fg = Theme::color(isError_ ? Theme::ColorRole::Danger : Theme::ColorRole::Success);
+        QColor bg = fg;
+        bg.setAlpha(28);
+        QColor border = fg;
+        border.setAlpha(90);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(10.0, 4.0, -10.0, 0.0), 6.0, bg, border);
+        QLabel::paintEvent(event);
+    }
+
+private:
+    bool isError_ = false;
 };
 
 struct VoterDetailRow {
@@ -187,7 +287,9 @@ public:
 
 MeetingPollPanelWidget::MeetingPollPanelWidget(QWidget *parent)
     : QWidget(parent) {
+    ensurePollAccessibleFactory();
     setObjectName(QStringLiteral("meetingPollPanelWidget"));
+    Style::setSurfaceRole(*this, Style::SurfaceRole::Sidebar);
     setMinimumWidth(320);
     _tone = Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark
@@ -208,12 +310,15 @@ MeetingPollPanelWidget::MeetingPollPanelWidget(QWidget *parent)
 }
 
 void MeetingPollPanelWidget::buildUi() {
+    _glassTint = new PollGlassTint(this);
+
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(2, 0, 6, 0);
     root->setSpacing(0);
 
     _headerBar = new QWidget(this);
     _headerBar->setObjectName(QStringLiteral("pollPanelHeaderBar"));
+    Style::setSurfaceRole(*_headerBar, Style::SurfaceRole::HeaderBar);
     _headerBar->setFixedHeight(46);
     auto *hdrLayout = new QHBoxLayout(_headerBar);
     hdrLayout->setContentsMargins(14, 6, 8, 6);
@@ -224,6 +329,8 @@ void MeetingPollPanelWidget::buildUi() {
     _backBtn->setFixedSize(28, 28);
     _backBtn->setIconSize(QSize(14, 14));
     _backBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_backBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_backBtn, Style::SizeVariant::Compact);
     _backBtn->hide();
     connect(_backBtn, &QToolButton::clicked, this, [this]() {
         switchSubPage(SubPage::PollList);
@@ -231,6 +338,7 @@ void MeetingPollPanelWidget::buildUi() {
     hdrLayout->addWidget(_backBtn);
 
     _titleLabel = new QLabel(_headerBar);
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Subtitle);
     setFixedPixelFont(_titleLabel, 14, true);
     hdrLayout->addWidget(_titleLabel, 1);
 
@@ -238,6 +346,8 @@ void MeetingPollPanelWidget::buildUi() {
     _createBtn->setObjectName(QStringLiteral("pollHeaderCreateBtn"));
     _createBtn->setFixedHeight(28);
     _createBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_createBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_createBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_createBtn, 12, true);
     _createBtn->setVisible(_localIsAuthority);
     connect(_createBtn, &QPushButton::clicked, this, &MeetingPollPanelWidget::openCreatePollDialog);
@@ -248,6 +358,8 @@ void MeetingPollPanelWidget::buildUi() {
     _windowModeBtn->setFixedSize(28, 28);
     _windowModeBtn->setIconSize(QSize(14, 14));
     _windowModeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_windowModeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_windowModeBtn, Style::SizeVariant::Compact);
     connect(_windowModeBtn, &QToolButton::clicked, this, [this]() {
         if (_embeddedMode) {
             emit detachWindowRequested();
@@ -262,15 +374,17 @@ void MeetingPollPanelWidget::buildUi() {
     _closeBtn->setFixedSize(28, 28);
     _closeBtn->setIconSize(QSize(14, 14));
     _closeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
     connect(_closeBtn, &QToolButton::clicked, this, &MeetingPollPanelWidget::closeRequested);
     hdrLayout->addWidget(_closeBtn);
 
     root->addWidget(_headerBar);
 
-    _feedbackLabel = new QLabel(this);
+    _feedbackLabel = new PollFeedbackBannerLabel(this);
     setFixedPixelFont(_feedbackLabel, 12);
     _feedbackLabel->setWordWrap(true);
-    _feedbackLabel->setContentsMargins(12, 6, 12, 6);
+    _feedbackLabel->setContentsMargins(16, 8, 16, 6);
     _feedbackLabel->hide();
     root->addWidget(_feedbackLabel);
 
@@ -285,6 +399,8 @@ void MeetingPollPanelWidget::buildUi() {
     });
 
     _pageStack = new QStackedWidget(this);
+    _pageStack->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_pageStack, Style::SurfaceRole::ContentTransparent);
     _pageStack->addWidget(buildListPage());
     _pageStack->addWidget(buildCreatePollPage());
     _pageStack->addWidget(buildVoterDetailPage());
@@ -316,6 +432,8 @@ void MeetingPollPanelWidget::buildUi() {
 
 QWidget *MeetingPollPanelWidget::buildListPage() {
     auto *page = new QWidget(this);
+    page->setAutoFillBackground(false);
+    Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 6, 0, 6);
     layout->setSpacing(0);
@@ -325,6 +443,8 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
     _delegate = new PollItemDelegate(this);
     _listView = new QListView(page);
     _listView->setObjectName(QStringLiteral("meetingPollListView"));
+    _listView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
     _listView->setModel(_model);
     _listView->setItemDelegate(_delegate);
     _listView->setFrameShape(QFrame::NoFrame);
@@ -334,6 +454,8 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
     _listView->setResizeMode(QListView::Adjust);
     _listView->setMouseTracking(true);
     if (_listView->viewport()) {
+        _listView->viewport()->setAutoFillBackground(false);
+        Style::setSurfaceRole(*_listView->viewport(), Style::SurfaceRole::ContentTransparent);
         _listView->viewport()->setMouseTracking(true);
     }
 
@@ -383,23 +505,34 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
 
 QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     auto *page = new QWidget(this);
+    page->setAutoFillBackground(false);
+    Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
     auto *outer = new QVBoxLayout(page);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
     auto *scroll = new QScrollArea(page);
     scroll->setObjectName(QStringLiteral("pollCreateScrollArea"));
+    scroll->setAutoFillBackground(false);
+    Style::setSurfaceRole(*scroll, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = scroll->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     auto *formHost = new QWidget(scroll);
     formHost->setObjectName(QStringLiteral("pollCreateFormHost"));
+    formHost->setAutoFillBackground(false);
+    Style::setSurfaceRole(*formHost, Style::SurfaceRole::ContentTransparent);
     auto *root = new QVBoxLayout(formHost);
     root->setContentsMargins(14, 12, 12, 12);
     root->setSpacing(10);
 
     _draftQuestionLabel = new QLabel(formHost);
+    Style::setTypographyRole(*_draftQuestionLabel, Style::TypographyRole::Caption);
     setFixedPixelFont(_draftQuestionLabel, 12, true);
     root->addWidget(_draftQuestionLabel);
 
@@ -407,12 +540,15 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftTitleEdit->setObjectName(QStringLiteral("pollDraftTitleEdit"));
     _draftTitleEdit->setMaxLength(static_cast<int>(cohavora::poll::kMaxTitleCodepoints));
     _draftTitleEdit->setMinimumHeight(34);
+    Style::setSurfaceRole(*_draftTitleEdit, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*_draftTitleEdit, Style::SizeVariant::Normal);
     setFixedPixelFont(_draftTitleEdit, 13);
     root->addWidget(_draftTitleEdit);
 
     auto *optsHeader = new QHBoxLayout();
     optsHeader->setContentsMargins(0, 2, 0, 0);
     _draftOptionsLabel = new QLabel(formHost);
+    Style::setTypographyRole(*_draftOptionsLabel, Style::TypographyRole::Caption);
     setFixedPixelFont(_draftOptionsLabel, 12, true);
     optsHeader->addWidget(_draftOptionsLabel);
     optsHeader->addStretch(1);
@@ -421,6 +557,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftAddOptionBtn->setObjectName(QStringLiteral("pollSecondaryBtn"));
     _draftAddOptionBtn->setCursor(Qt::PointingHandCursor);
     _draftAddOptionBtn->setFixedHeight(26);
+    Style::setControlRole(*_draftAddOptionBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_draftAddOptionBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftAddOptionBtn, 12, true);
     connect(_draftAddOptionBtn, &QPushButton::clicked, this, [this]() {
         if (!_draftOptionsModel || !_draftOptionsView) {
@@ -441,6 +579,12 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftOptionsDelegate = new PollDraftOptionDelegate(this);
     _draftOptionsView = new QListView(formHost);
     _draftOptionsView->setObjectName(QStringLiteral("pollDraftOptionsListView"));
+    _draftOptionsView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_draftOptionsView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _draftOptionsView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _draftOptionsView->setModel(_draftOptionsModel);
     _draftOptionsView->setItemDelegate(_draftOptionsDelegate);
     _draftOptionsView->setFrameShape(QFrame::NoFrame);
@@ -472,6 +616,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     modeRow->addWidget(_draftModeLabel);
 
     _draftChoiceModeCombo = createAccessibleComboBox(formHost);
+    Style::setControlRole(*_draftChoiceModeCombo, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*_draftChoiceModeCombo, Style::SizeVariant::Compact);
     _draftChoiceModeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Choice Mode"));
     _draftChoiceModeCombo->addItem(QString(), static_cast<int>(cohavora::poll::PollChoiceMode::SingleChoice));
     _draftChoiceModeCombo->addItem(QString(), static_cast<int>(cohavora::poll::PollChoiceMode::MultipleChoice));
@@ -499,6 +645,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftMinSpin = new QSpinBox(_draftMultiBoundsRow);
     _draftMinSpin->setRange(1, 10);
     _draftMinSpin->setValue(1);
+    Style::setSurfaceRole(*_draftMinSpin, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*_draftMinSpin, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftMinSpin, 12);
     boundsLayout->addWidget(_draftMinSpin);
 
@@ -509,6 +657,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftMaxSpin = new QSpinBox(_draftMultiBoundsRow);
     _draftMaxSpin->setRange(1, 10);
     _draftMaxSpin->setValue(2);
+    Style::setSurfaceRole(*_draftMaxSpin, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*_draftMaxSpin, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftMaxSpin, 12);
     boundsLayout->addWidget(_draftMaxSpin);
     boundsLayout->addStretch(1);
@@ -528,6 +678,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     visRow->addWidget(_draftVisLabel);
 
     _draftVisibilityCombo = createAccessibleComboBox(formHost);
+    Style::setControlRole(*_draftVisibilityCombo, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*_draftVisibilityCombo, Style::SizeVariant::Compact);
     _draftVisibilityCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Result Visibility"));
     _draftVisibilityCombo->addItem(QString(), static_cast<int>(cohavora::poll::PollResultVisibility::LivePublic));
     _draftVisibilityCombo->addItem(QString(), static_cast<int>(cohavora::poll::PollResultVisibility::AfterVote));
@@ -542,6 +694,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     durRow->addWidget(_draftDurationLabel);
 
     _draftDurationCombo = createAccessibleComboBox(formHost);
+    Style::setControlRole(*_draftDurationCombo, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*_draftDurationCombo, Style::SizeVariant::Compact);
     _draftDurationCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Duration"));
     for (int secs : {0, 60, 180, 300, 600, 900, 1800}) {
         _draftDurationCombo->addItem(QString(), secs);
@@ -550,18 +704,23 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     root->addLayout(durRow);
 
     _draftAnonymousCheck = new QCheckBox(formHost);
+    Style::setSizeVariant(*_draftAnonymousCheck, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftAnonymousCheck, 12);
     root->addWidget(_draftAnonymousCheck);
 
     _draftAllowChangeCheck = new QCheckBox(formHost);
+    Style::setSizeVariant(*_draftAllowChangeCheck, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftAllowChangeCheck, 12);
     root->addWidget(_draftAllowChangeCheck);
 
     _draftPublishOnCloseCheck = new QCheckBox(formHost);
+    Style::setSizeVariant(*_draftPublishOnCloseCheck, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftPublishOnCloseCheck, 12);
     root->addWidget(_draftPublishOnCloseCheck);
 
     _draftErrorLabel = new QLabel(formHost);
+    Style::setTypographyRole(*_draftErrorLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_draftErrorLabel, Style::SemanticState::Danger);
     setFixedPixelFont(_draftErrorLabel, 12);
     _draftErrorLabel->setWordWrap(true);
     _draftErrorLabel->hide();
@@ -569,10 +728,15 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
 
     root->addStretch(1);
     scroll->setWidget(formHost);
+    formHost->setAutoFillBackground(false);
+    if (auto *vp = scroll->viewport()) {
+        vp->setAutoFillBackground(false);
+    }
     outer->addWidget(scroll, 1);
 
     auto *footer = new QWidget(page);
     footer->setObjectName(QStringLiteral("pollSubPageFooter"));
+    Style::setSurfaceRole(*footer, Style::SurfaceRole::Toolbar);
     auto *footerRow = new QHBoxLayout(footer);
     footerRow->setContentsMargins(14, 10, 12, 10);
     footerRow->setSpacing(8);
@@ -583,6 +747,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftCancelBtn->setFixedHeight(32);
     _draftCancelBtn->setMinimumWidth(76);
     _draftCancelBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_draftCancelBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_draftCancelBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftCancelBtn, 12, true);
     connect(_draftCancelBtn, &QPushButton::clicked, this, [this]() {
         switchSubPage(SubPage::PollList);
@@ -594,6 +760,8 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
     _draftSubmitBtn->setFixedHeight(32);
     _draftSubmitBtn->setMinimumWidth(98);
     _draftSubmitBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_draftSubmitBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_draftSubmitBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_draftSubmitBtn, 12, true);
     connect(_draftSubmitBtn, &QPushButton::clicked, this, &MeetingPollPanelWidget::submitCreateDraft);
     footerRow->addWidget(_draftSubmitBtn);
@@ -604,11 +772,14 @@ QWidget *MeetingPollPanelWidget::buildCreatePollPage() {
 
 QWidget *MeetingPollPanelWidget::buildVoterDetailPage() {
     auto *page = new QWidget(this);
+    page->setAutoFillBackground(false);
+    Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(10, 10, 8, 10);
     layout->setSpacing(8);
 
     _detailSubtitleLabel = new QLabel(page);
+    Style::setTypographyRole(*_detailSubtitleLabel, Style::TypographyRole::BodyMedium);
     setFixedPixelFont(_detailSubtitleLabel, 13, true);
     _detailSubtitleLabel->setWordWrap(true);
     _detailSubtitleLabel->setContentsMargins(4, 0, 4, 2);
@@ -618,6 +789,12 @@ QWidget *MeetingPollPanelWidget::buildVoterDetailPage() {
     auto *detailDelegate = new VoterDetailItemDelegate(this);
     _detailListView = new QListView(page);
     _detailListView->setObjectName(QStringLiteral("pollVoterDetailListView"));
+    _detailListView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_detailListView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _detailListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _detailListView->setModel(detailModel);
     _detailListView->setItemDelegate(detailDelegate);
     _detailListView->setFrameShape(QFrame::NoFrame);
@@ -627,6 +804,8 @@ QWidget *MeetingPollPanelWidget::buildVoterDetailPage() {
 
     _detailMoreBtn = new QPushButton(page);
     _detailMoreBtn->setObjectName(QStringLiteral("pollPrimaryBtn"));
+    Style::setControlRole(*_detailMoreBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_detailMoreBtn, Style::SizeVariant::Compact);
     _detailMoreBtn->setMinimumHeight(32);
     connect(_detailMoreBtn, &QPushButton::clicked, this, &MeetingPollPanelWidget::requestVoterPage);
     layout->addWidget(_detailMoreBtn, 0, Qt::AlignLeft);
@@ -998,6 +1177,12 @@ void MeetingPollPanelWidget::openCreatePollDialog() {
     }
 }
 
+void MeetingPollPanelWidget::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.fillRect(rect(), Theme::color(Theme::ColorRole::Surface));
+}
+
 void MeetingPollPanelWidget::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
     applyToneStyles();
@@ -1035,6 +1220,14 @@ void MeetingPollPanelWidget::changeEvent(QEvent *event) {
 }
 
 void MeetingPollPanelWidget::syncLeftEdgeShadowStrip() {
+    if (_glassTint) {
+        _glassTint->setGeometry(rect());
+        _glassTint->lower();
+        if (auto *bg = findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)) {
+            bg->lower();
+        }
+        _glassTint->update();
+    }
     if (!_leftEdgeShadowStrip) {
         return;
     }
@@ -1090,14 +1283,9 @@ void MeetingPollPanelWidget::showFeedback(const QString &message, bool isError) 
     if (!_feedbackLabel || message.isEmpty()) {
         return;
     }
-    const QColor fg = isError
-        ? Theme::color(Theme::ColorRole::Danger)
-        : Theme::color(Theme::ColorRole::Success);
-    QColor bg = fg;
-    bg.setAlpha(28);
-    _feedbackLabel->setStyleSheet(QStringLiteral(
-        "background: %1; color: %2; border-radius: 6px; padding: 6px 10px; margin: 4px 10px 0 10px;")
-        .arg(bg.name(QColor::HexArgb), fg.name()));
+    if (auto *banner = static_cast<PollFeedbackBannerLabel *>(_feedbackLabel)) {
+        banner->setErrorState(isError);
+    }
     _feedbackLabel->setText(message);
     _feedbackLabel->show();
     if (_feedbackTimer) {
@@ -1260,68 +1448,47 @@ void MeetingPollPanelWidget::applyToneStyles() {
     Theme::applySurfacePalette(*this, _tone);
     Theme::styleChoiceControls(*this, _tone);
 
-    const QString surface = Theme::color(Theme::ColorRole::Surface).name();
-    const QString surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const QString border = Theme::color(Theme::ColorRole::Border).name();
-    const QString hover = Theme::color(Theme::ColorRole::Hover).name();
-    const QString text = Theme::color(Theme::ColorRole::Text).name();
-    const QString textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const QString textMuted = Theme::color(Theme::ColorRole::TextMuted).name();
-    const QString accent = Theme::color(Theme::ColorRole::Accent).name();
-    const QString accentHover = Theme::color(Theme::ColorRole::AccentHover).name();
-    const QString onAccent = Theme::color(Theme::ColorRole::OnAccent).name();
+    const QColor text = Theme::color(Theme::ColorRole::Text);
+    const QColor textMuted = Theme::color(Theme::ColorRole::TextMuted);
+    const QColor surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt);
 
-    setStyleSheet(QStringLiteral(
-        "QWidget#meetingPollPanelWidget, QWidget#pollCreateFormHost { background: %1; color: %5; }"
-        "QScrollArea#pollCreateScrollArea { background: transparent; border: none; }"
-        "QWidget#pollPanelHeaderBar { background: %1; border-bottom: 1px solid %3; }"
-        "QWidget#pollSubPageFooter { background: %1; border-top: 1px solid %3; }"
-        "QListView#meetingPollListView, QListView#pollDraftOptionsListView, QListView#pollVoterDetailListView { background: transparent; border: none; outline: none; }"
-        "QToolButton#pollHeaderIconBtn { background: transparent; border: none; border-radius: 6px; }"
-        "QToolButton#pollHeaderIconBtn:hover { background: %4; }"
-        "QPushButton#pollHeaderCreateBtn, QPushButton#pollPrimaryBtn {"
-        "  background: %6; color: %8; border: none; border-radius: 7px; padding: 0 12px;"
-        "}"
-        "QPushButton#pollHeaderCreateBtn:hover, QPushButton#pollPrimaryBtn:hover { background: %7; }"
-        "QPushButton#pollSecondaryBtn {"
-        "  background: %2; color: %5; border: 1px solid %3; border-radius: 7px; padding: 0 10px;"
-        "}"
-        "QPushButton#pollSecondaryBtn:hover:enabled { background: %4; border-color: %6; }"
-        "QPushButton#pollSecondaryBtn:disabled { background: %2; color: %9; border-color: %3; }"
-        "QLineEdit#pollDraftTitleEdit {"
-        "  background: %2; color: %5; border: 1px solid %3; border-radius: 8px; padding: 6px 10px;"
-        "}"
-        "QLineEdit#pollDraftTitleEdit:focus { border-color: %6; background: %1; }"
-        "QSpinBox {"
-        "  background: %2; color: %5; border: 1px solid %3; border-radius: 6px; padding: 3px 8px; min-height: 24px;"
-        "}"
-        "QSpinBox:focus { border-color: %6; }")
-        .arg(surface, surfaceAlt, border, hover, text, accent, accentHover, onAccent, textMuted));
+    const auto setLabelColor = [](QLabel *lbl, const QColor &c) {
+        if (!lbl) return;
+        QPalette pal = lbl->palette();
+        pal.setColor(QPalette::WindowText, c);
+        lbl->setPalette(pal);
+    };
 
-    if (_titleLabel) {
-        _titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;").arg(text));
+    setLabelColor(_titleLabel, text);
+    setLabelColor(_emptyLabel, textMuted);
+    setLabelColor(_draftErrorLabel, Theme::color(Theme::ColorRole::Danger));
+    setLabelColor(_detailSubtitleLabel, text);
+    setLabelColor(_draftQuestionLabel, text);
+    setLabelColor(_draftOptionsLabel, text);
+    setLabelColor(_draftModeLabel, text);
+    setLabelColor(_draftMinLabel, text);
+    setLabelColor(_draftMaxLabel, text);
+    setLabelColor(_draftVisLabel, text);
+    setLabelColor(_draftDurationLabel, text);
+
+    for (QWidget *input : std::initializer_list<QWidget *>{_draftTitleEdit, _draftMinSpin, _draftMaxSpin}) {
+        if (!input) continue;
+        QPalette pal = input->palette();
+        pal.setColor(QPalette::Base, surfaceAlt);
+        pal.setColor(QPalette::Text, text);
+        pal.setColor(QPalette::PlaceholderText, textMuted);
+        input->setPalette(pal);
     }
+
     if (_backBtn) {
         _backBtn->setIcon(Theme::icon(Theme::Icon::Back, Theme::ColorRole::TextSecondary));
     }
     if (_closeBtn) {
         _closeBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
     }
-    if (_emptyLabel) {
-        _emptyLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textMuted));
-    }
-    if (_draftErrorLabel) {
-        _draftErrorLabel->setStyleSheet(
-            QStringLiteral("color: %1; background: transparent;")
-                .arg(Theme::color(Theme::ColorRole::Danger).name()));
-    }
-    if (_detailSubtitleLabel) {
-        _detailSubtitleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(text));
-    }
     updateWindowModeButtonVisual();
-    if (_leftEdgeShadowStrip) {
-        _leftEdgeShadowStrip->update();
-    }
+    syncLeftEdgeShadowStrip();
+    update();
 }
 
 void MeetingPollPanelWidget::retranslateUi() {

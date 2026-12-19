@@ -2,6 +2,8 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/effects/virtual_bg_list_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QEvent>
 #include <QtGui/QKeyEvent>
@@ -93,9 +95,10 @@ void VirtualBgItemDelegate::paint(
             painter->fillRect(card, Theme::color(Theme::ColorRole::SurfaceAlt));
         }
     } else if (kind == VirtualBgItemKind::Blur) {
+        const auto blurColors = Style::virtualBgPresetColors(QStringLiteral("slate"));
         QLinearGradient grad(card.topLeft(), card.bottomRight());
-        grad.setColorAt(0.0, QColor(QStringLiteral("#354759")));
-        grad.setColorAt(1.0, QColor(QStringLiteral("#617992")));
+        grad.setColorAt(0.0, blurColors.start);
+        grad.setColorAt(1.0, blurColors.end);
         painter->fillRect(card, grad);
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(255, 255, 255, 42));
@@ -105,9 +108,10 @@ void VirtualBgItemDelegate::paint(
         painter->setBrush(QColor(255, 255, 255, 58));
         painter->drawEllipse(QPointF(card.center().x() + 2, card.center().y() - 12), 9, 9);
     } else if (kind == VirtualBgItemKind::Plugin) {
+        const auto pluginColors = Style::virtualBgPresetColors(QStringLiteral("aurora"));
         QLinearGradient grad(card.topLeft(), card.bottomRight());
-        grad.setColorAt(0.0, QColor(QStringLiteral("#2d3a5c")));
-        grad.setColorAt(1.0, QColor(QStringLiteral("#4f6399")));
+        grad.setColorAt(0.0, pluginColors.start);
+        grad.setColorAt(1.0, pluginColors.end);
         painter->fillRect(card, grad);
 
         const QPointF c(card.center().x(), card.top() + 25.0);
@@ -140,8 +144,7 @@ void VirtualBgItemDelegate::paint(
         painter->fillRect(labelRect, QColor(14, 18, 24, 155));
     }
 
-    QFont labelFont = option.font;
-    labelFont.setPixelSize(11);
+    QFont labelFont = Style::fontFor(Style::TypographyRole::Caption);
     labelFont.setWeight(selected ? QFont::DemiBold : QFont::Normal);
     painter->setFont(labelFont);
     painter->setPen(richBg
@@ -164,30 +167,25 @@ void VirtualBgItemDelegate::paint(
         painter->setPen(dashPen);
         painter->setBrush(Qt::NoBrush);
         painter->drawRoundedRect(QRectF(card).adjusted(0.7, 0.7, -0.7, -0.7), 8.0, 8.0);
+    } else if (selected) {
+        Style::Primitives::drawPillSelection(
+            *painter, card, 8.0, QColor(0, 0, 0, 0), Theme::color(Theme::ColorRole::Accent));
     } else {
-        const QColor borderColor = selected
-            ? Theme::color(Theme::ColorRole::Accent)
-            : (hovered ? Theme::color(Theme::ColorRole::AccentHover) : Theme::color(Theme::ColorRole::Border));
-        const qreal borderWidth = selected ? 2.2 : (hovered ? 1.5 : 1.0);
+        const QColor borderColor = hovered ? Theme::color(Theme::ColorRole::AccentHover) : Theme::color(Theme::ColorRole::Border);
+        const qreal borderWidth = hovered ? 1.5 : 1.0;
         painter->setPen(QPen(borderColor, borderWidth));
         painter->setBrush(Qt::NoBrush);
         painter->drawRoundedRect(QRectF(card).adjusted(0.7, 0.7, -0.7, -0.7), 8.0, 8.0);
+    }
+    if (option.state.testFlag(QStyle::State_HasFocus)) {
+        Style::Primitives::drawFocusRing(*painter, card, 8.0, Theme::color(Theme::ColorRole::Accent));
     }
 
     // Selected checkmark badge (top-left)
     if (selected && kind != VirtualBgItemKind::AddCustom) {
         const QRectF badge(card.left() + 5.0, card.top() + 5.0, 16.0, 16.0);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(Theme::color(Theme::ColorRole::Accent));
-        painter->drawEllipse(badge);
-
-        QPainterPath tick;
-        tick.moveTo(badge.left() + 4.2, badge.top() + 8.4);
-        tick.lineTo(badge.left() + 6.9, badge.top() + 11.2);
-        tick.lineTo(badge.left() + 12.0, badge.top() + 5.4);
-        painter->setPen(QPen(Theme::color(Theme::ColorRole::OnAccent), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter->setBrush(Qt::NoBrush);
-        painter->drawPath(tick);
+        Style::Primitives::drawCheckIndicator(
+            *painter, badge, true, false, hovered, !available, 1.0);
     }
 
     // Hover remove badge for custom images (top-right)

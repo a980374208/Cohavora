@@ -1,4 +1,3 @@
-#include "src/ui/effect_background.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/meeting_booking_dialog.h"
@@ -9,7 +8,7 @@
 #include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/contact_picker_dialog.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QTimeZone>
@@ -81,6 +80,15 @@ QString readOnlyRepeatName(const OpenMeeting::MeetingRepeatRule &rule) {
 		: QCoreApplication::translate("MeetingUI", "%1 (Read-Only)").arg(rule.rawType);
 }
 
+Window::AppDialogOptions makeBookingDialogOptions() {
+	Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(560, 660);
+	opts.resizable = true;
+	opts.adaptiveScroll = true;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	return opts;
+}
+
 } // namespace
 
 MeetingBookingDialog::MeetingBookingDialog(
@@ -89,15 +97,13 @@ MeetingBookingDialog::MeetingBookingDialog(
 		QWidget *parent,
 		OpenMeeting::ContactCatalogController *contacts,
 		OpenMeeting::PresenceWatchController *presence)
-	: QDialog(parent)
+	: AppDialog(parent, makeBookingDialogOptions())
 	, _controller(controller)
 	, _session(session)
 	, _contacts(contacts)
 	, _presence(presence) {
 	initUi();
 	populateCreateDefaults();
-	AppTheme::makeDialogAdaptive(*this, QSize(560, 660));
-	installNativeDialogDecoration(*this);
 }
 
 MeetingBookingDialog::MeetingBookingDialog(
@@ -107,7 +113,7 @@ MeetingBookingDialog::MeetingBookingDialog(
 		QWidget *parent,
 		OpenMeeting::ContactCatalogController *contacts,
 		OpenMeeting::PresenceWatchController *presence)
-	: QDialog(parent)
+	: AppDialog(parent, makeBookingDialogOptions())
 	, _controller(controller)
 	, _session(session)
 	, _contacts(contacts)
@@ -115,8 +121,6 @@ MeetingBookingDialog::MeetingBookingDialog(
 	, _original(detail) {
 	initUi();
 	populateEditValues();
-	AppTheme::makeDialogAdaptive(*this, QSize(560, 660));
-	installNativeDialogDecoration(*this);
 }
 
 void MeetingBookingDialog::setPreselectedInvitees(const QStringList &userIds) {
@@ -131,23 +135,18 @@ void MeetingBookingDialog::setPreselectedInvitees(const QStringList &userIds) {
 }
 
 void MeetingBookingDialog::initUi() {
-	setWindowTitle(_original ? QCoreApplication::translate("MeetingUI", "Edit Meeting") : QCoreApplication::translate("MeetingUI", "Schedule Meeting"));
-	setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
+	setDialogTitle(_original ? QCoreApplication::translate("MeetingUI", "Edit Meeting") : QCoreApplication::translate("MeetingUI", "Schedule Meeting"));
 	setModal(true);
-	setMinimumWidth(500);
-	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-booking-dialog-this");
 
-	auto *root = new QVBoxLayout(this);
-	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
-	root->setContentsMargins(28, 24, 28, 24);
+	auto *root = contentLayout();
+	root->setContentsMargins(24, 18, 24, 18);
 	root->setSpacing(16);
 
+	QWidget *bodyParent = contentWidget();
 	auto *title = new QLabel(
-		_original ? QCoreApplication::translate("MeetingUI", "Edit Meeting Schedule") : QCoreApplication::translate("MeetingUI", "Schedule a Meeting"), this);
-	auto titleFont = title->font();
-	titleFont.setPixelSize(20);
-	titleFont.setBold(true);
-	title->setFont(titleFont);
+		_original ? QCoreApplication::translate("MeetingUI", "Edit Meeting Schedule") : QCoreApplication::translate("MeetingUI", "Schedule a Meeting"), bodyParent);
+	Style::setTypographyRole(*title, Style::TypographyRole::Headline);
+	title->setFont(Style::fontFor(Style::TypographyRole::Headline));
 	root->addWidget(title);
 
 	auto *form = new QFormLayout();
@@ -155,24 +154,24 @@ void MeetingBookingDialog::initUi() {
 	form->setVerticalSpacing(12);
 	form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-	_titleEdit = new QLineEdit(this);
+	_titleEdit = new QLineEdit(bodyParent);
 	_titleEdit->setMaxLength(128);
 	_titleEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter a meeting title"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting Title"), _titleEdit);
 
-	_startEdit = new QDateTimeEdit(this);
+	_startEdit = new QDateTimeEdit(bodyParent);
 	_startEdit->setCalendarPopup(true);
 	_startEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm"));
 	_startEdit->setMinimumDate(QDate(2000, 1, 1));
 	_startEdit->setMaximumDate(QDate(2100, 12, 31));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Start Time"), _startEdit);
 
-	_durationEdit = new QSpinBox(this);
+	_durationEdit = new QSpinBox(bodyParent);
 	_durationEdit->setRange(1, 7 * 24 * 60);
 	_durationEdit->setSuffix(QCoreApplication::translate("MeetingUI", " min"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Duration"), _durationEdit);
 
-	_timeZoneEdit = createAccessibleComboBox(this);
+	_timeZoneEdit = createAccessibleComboBox(bodyParent);
 	_timeZoneEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Time Zone"));
 	_timeZoneEdit->setObjectName(QStringLiteral("MeetingBookingTimeZoneCombo"));
 	_timeZoneEdit->setEditable(true);
@@ -184,7 +183,7 @@ void MeetingBookingDialog::initUi() {
 	addTimeZone(_timeZoneEdit, QStringLiteral("Europe/London"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Time Zone"), _timeZoneEdit);
 
-	_repeatTypeEdit = createAccessibleComboBox(this);
+	_repeatTypeEdit = createAccessibleComboBox(bodyParent);
 	_repeatTypeEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Recurrence"));
 	_repeatTypeEdit->addItem(QCoreApplication::translate("MeetingUI", "Does Not Repeat"),
 		static_cast<int>(OpenMeeting::MeetingRepeatType::None));
@@ -198,7 +197,7 @@ void MeetingBookingDialog::initUi() {
 		static_cast<int>(OpenMeeting::MeetingRepeatType::Monthly));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Recurrence"), _repeatTypeEdit);
 
-	auto *repeatEndRow = new QWidget(this);
+	auto *repeatEndRow = new QWidget(bodyParent);
 	auto *repeatEndLayout = new QHBoxLayout(repeatEndRow);
 	repeatEndLayout->setContentsMargins(0, 0, 0, 0);
 	repeatEndLayout->setSpacing(10);
@@ -212,13 +211,13 @@ void MeetingBookingDialog::initUi() {
 	repeatEndLayout->addWidget(_repeatEndEdit, 1);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Repeat Until"), repeatEndRow);
 
-	_passwordEdit = new QLineEdit(this);
+	_passwordEdit = new QLineEdit(bodyParent);
 	_passwordEdit->setEchoMode(QLineEdit::Password);
 	_passwordEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Optional; clear this field to remove the password"));
 	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting Password"), _passwordEdit);
 
 	if (_contacts) {
-		auto *inviteesRow = new QWidget(this);
+		auto *inviteesRow = new QWidget(bodyParent);
 		auto *inviteesLayout = new QHBoxLayout(inviteesRow);
 		inviteesLayout->setContentsMargins(0, 0, 0, 0);
 		inviteesLayout->setSpacing(10);
@@ -227,6 +226,7 @@ void MeetingBookingDialog::initUi() {
 		_inviteesLabel->setTextFormat(Qt::PlainText);
 		_selectInviteesButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Select Contacts..."), inviteesRow);
 		_selectInviteesButton->setObjectName(QStringLiteral("secondary"));
+		Style::setControlRole(*_selectInviteesButton, Style::ControlRole::Secondary);
 		_selectInviteesButton->setCursor(Qt::PointingHandCursor);
 		connect(_selectInviteesButton, &QPushButton::clicked, this, [this] { openInviteePicker(); });
 		inviteesLayout->addWidget(_inviteesLabel, 1);
@@ -235,33 +235,34 @@ void MeetingBookingDialog::initUi() {
 	}
 	root->addLayout(form);
 
-	_cameraOnJoin = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable camera on joining"), this);
+	_cameraOnJoin = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable camera on joining"), bodyParent);
 	_cameraOnJoin->setObjectName(QStringLiteral("bookingCameraOnJoin"));
-	_microphoneOnJoin = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), this);
+	_microphoneOnJoin = new QCheckBox(QCoreApplication::translate("MeetingUI", "Enable microphone on joining"), bodyParent);
 	_microphoneOnJoin->setObjectName(QStringLiteral("bookingMicrophoneOnJoin"));
-	_e2eeOnMeeting = new QCheckBox(QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting"), this);
+	_e2eeOnMeeting = new QCheckBox(QCoreApplication::translate("MeetingUI", "End-to-end encryption (E2EE) for this meeting"), bodyParent);
 	_e2eeOnMeeting->setObjectName(QStringLiteral("bookingE2eeOnMeeting"));
 	root->addWidget(_cameraOnJoin);
 	root->addWidget(_microphoneOnJoin);
 	root->addWidget(_e2eeOnMeeting);
 
-	_statusLabel = new QLabel(this);
+	_statusLabel = new QLabel(bodyParent);
 	_statusLabel->setWordWrap(true);
 	_statusLabel->setTextFormat(Qt::PlainText);
-	MeetingUI::AppTheme::setStyleVariant(*_statusLabel, "meeting-booking-dialog-statuslabel");
+	Style::setTypographyRole(*_statusLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
 	_statusLabel->hide();
 	root->addWidget(_statusLabel);
 
-	auto *buttons = new QHBoxLayout();
-	buttons->addStretch();
-	_cancelButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), this);
+	_cancelButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Cancel"),
+		Style::ControlRole::Secondary,
+		false);
 	_cancelButton->setObjectName(QStringLiteral("secondary"));
-	_submitButton = new QPushButton(
-		_original ? QCoreApplication::translate("MeetingUI", "Save Changes") : QCoreApplication::translate("MeetingUI", "Create Meeting"), this);
+	_submitButton = addActionButton(
+		_original ? QCoreApplication::translate("MeetingUI", "Save Changes") : QCoreApplication::translate("MeetingUI", "Create Meeting"),
+		Style::ControlRole::Primary,
+		true);
 	_submitButton->setObjectName(QStringLiteral("primary"));
-	buttons->addWidget(_cancelButton);
-	buttons->addWidget(_submitButton);
-	root->addLayout(buttons);
 
 	connect(_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 	connect(_submitButton, &QPushButton::clicked, this, [this] { submit(); });
@@ -651,7 +652,7 @@ void MeetingBookingDialog::setBusy(bool busy) {
 		? QCoreApplication::translate("MeetingUI", "Saving...")
 		: (_original ? QCoreApplication::translate("MeetingUI", "Save Changes") : QCoreApplication::translate("MeetingUI", "Create Meeting")));
 	if (busy) {
-		MeetingUI::AppTheme::setStyleVariant(*_statusLabel, "meeting-booking-dialog-statuslabel-2");
+		Style::setSemanticState(*_statusLabel, Style::SemanticState::Accent);
 		_statusLabel->setText(QCoreApplication::translate("MeetingUI", "Saving meeting schedule..."));
 		_statusLabel->show();
 	}
@@ -668,7 +669,7 @@ void MeetingBookingDialog::updateRepeatControls() {
 }
 
 void MeetingBookingDialog::showError(const QString &message) {
-	MeetingUI::AppTheme::setStyleVariant(*_statusLabel, "meeting-booking-dialog-statuslabel-3");
+	Style::setSemanticState(*_statusLabel, Style::SemanticState::Danger);
 	_statusLabel->setText(message);
 	_statusLabel->setVisible(!message.isEmpty());
 }

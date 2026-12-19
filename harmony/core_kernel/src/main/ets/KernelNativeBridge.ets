@@ -20,6 +20,7 @@ import nativeKernel, {
   RawNapiRtcConfig,
   RawNapiScreenCaptureConfig,
   RawNapiSourceCreateResult,
+  RawNapiThemeValidationResult,
   RawNapiVideoEncoderCapsResult,
   RawNapiVideoFrameMetadata,
   RawNapiVideoPlane,
@@ -2455,6 +2456,61 @@ export class KernelNativeBridge {
 
   public static visualEffectReady(id: number): boolean {
     return KernelNativeBridge.requireNativeModule('visualEffectReady').visualEffectReady(id);
+  }
+
+  private static packThemeValidationResult(res: RawNapiThemeValidationResult): Array<string> {
+    return [
+      res.ok ? '1' : '0',
+      res.errorCode ?? '',
+      res.error ?? '',
+      res.name ?? '',
+      String(res.tonePolicy ?? 0),
+      String((res.backgroundRgb ?? 0) >>> 0),
+      String(res.meanLuma !== undefined && Number.isFinite(res.meanLuma) ? res.meanLuma : -1)
+    ];
+  }
+
+  public static validateThemeZip(bytes: Uint8Array): Array<string> {
+    const res: RawNapiThemeValidationResult = KernelNativeBridge
+      .requireNativeModule('validateThemeZip')
+      .validateThemeZip(bytes);
+    return KernelNativeBridge.packThemeValidationResult(res);
+  }
+
+  public static validateThemeShareCode(code: string): Array<string> {
+    const res: RawNapiThemeValidationResult = KernelNativeBridge
+      .requireNativeModule('validateThemeShareCode')
+      .validateThemeShareCode(code);
+    return KernelNativeBridge.packThemeValidationResult(res);
+  }
+
+  public static setCustomThemeZip(id: number, bytes: Uint8Array): Array<string> {
+    const res: RawNapiThemeValidationResult = KernelNativeBridge
+      .requireNativeModule('setCustomThemeZip')
+      .setCustomThemeZip(id, bytes);
+    return KernelNativeBridge.packThemeValidationResult(res);
+  }
+
+  public static setCustomThemeShareCode(id: number, code: string): Array<string> {
+    const res: RawNapiThemeValidationResult = KernelNativeBridge
+      .requireNativeModule('setCustomThemeShareCode')
+      .setCustomThemeShareCode(id, code);
+    return KernelNativeBridge.packThemeValidationResult(res);
+  }
+
+  public static clearCustomTheme(id: number): void {
+    KernelNativeBridge.requireNativeModule('clearCustomTheme').clearCustomTheme(id);
+  }
+
+  public static resolveEffectiveTone(
+    userTone: number,
+    tonePolicy: number,
+    bgRgb: number,
+    meanLuma: number = -1
+  ): number {
+    return KernelNativeBridge
+      .requireNativeModule('resolveEffectiveTone')
+      .resolveEffectiveTone(userTone, tonePolicy, bgRgb >>> 0, Number.isFinite(meanLuma) ? meanLuma : -1);
   }
 
   public static attachXComponentSurface(componentId: string, surfaceId: string): boolean {

@@ -14,7 +14,7 @@
 #include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtWidgets/QBoxLayout>
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QPushButton>
@@ -45,9 +45,14 @@ namespace MeetingApp {
 class AutomationHostBridge;
 }
 
+class QTimer;
 class QVariantAnimation;
 
 namespace MeetingUI {
+
+namespace Window {
+class AppSurfaceHost;
+}
 
 class ContactsPageWidget;
 class IncomingCallWindow;
@@ -87,7 +92,7 @@ private:
 };
 
 // Join meeting dialog
-class JoinMeetingDialog : public QDialog {
+class JoinMeetingDialog : public MeetingUI::Window::AppDialog {
     friend class MeetingEntryEncryptionInspectionAccess;
 	Q_OBJECT
 public:
@@ -273,6 +278,7 @@ private:
 	int copilotDrawerWidth(int totalWidth) const;
 	bool shouldUseCopilotOverlay(int totalWidth, int drawerWidth) const;
 	void updatePresetStripLayout(int availableWidth);
+	void showThemeImportToast(const QString &message, bool isError = false);
 	void retranslateUi();
 
 	static constexpr int kWindowCornerRadius = 12;
@@ -314,7 +320,9 @@ private:
 	QPushButton *_copilotButton = nullptr;
 	QPushButton *_settingsButton = nullptr;
 	QPushButton *_accountButton = nullptr;
-	QWidget *_homeBackdrop = nullptr;
+	MeetingUI::Window::AppSurfaceHost *_homeBackdrop = nullptr;
+	QPointer<QLabel> _themeToastLabel;
+	QPointer<QTimer> _themeToastTimer;
 	QWidget *_centerColumn = nullptr;
 	ContactsPageWidget *_contactsPage = nullptr;
 	bool _showingContactsTab = false;

@@ -1,23 +1,16 @@
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include <algorithm>
 #include <QtCore/QCoreApplication>
 #include "src/ui/participant_item_delegate.h"
 #include "src/ui/participants_list_model.h"
 
 #include <QtGui/QPainterPath>
-#include <QtCore/QCryptographicHash>
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
-
-static const QColor AVATAR_COLORS[] = {
-    QColor("#2563EB"), // Blue
-    QColor("#059669"), // Green
-    QColor("#7C3AED"), // Purple
-    QColor("#DB2777"), // Pink
-    QColor("#D97706"), // Orange
-    QColor("#0891B2")  // Cyan
-};
+namespace Style = MeetingUI::Style;
 
 ParticipantItemDelegate::ParticipantItemDelegate(QObject *parent)
     : QStyledItemDelegate(parent) {
@@ -56,12 +49,16 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     const QRect rect = option.rect;
 
     // 1. Paint hover and selection background
-    if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus)) {
-        painter->setBrush(Theme::color(option.state & QStyle::State_Selected
-            ? Theme::ColorRole::AccentSoft : Theme::ColorRole::Hover));
-        painter->setPen(option.state & QStyle::State_HasFocus
-            ? QPen(Theme::color(Theme::ColorRole::Accent)) : QPen(Qt::NoPen));
-        painter->drawRoundedRect(rect.adjusted(4, 2, -2, -2), 10, 10);
+    const QRectF rowHighlightRect(rect.adjusted(4, 2, -2, -2));
+    if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
+        const QColor fill = Theme::color(option.state & QStyle::State_Selected
+            ? Theme::ColorRole::AccentSoft
+            : Theme::ColorRole::Hover);
+        Style::Primitives::drawPillSelection(*painter, rowHighlightRect, 10.0, fill);
+    }
+    if (option.state & QStyle::State_HasFocus) {
+        Style::Primitives::drawFocusRing(
+            *painter, rowHighlightRect, 10.0, Theme::color(Theme::ColorRole::Accent));
     }
 
     // Fetch item data properties
@@ -84,8 +81,7 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
     int rightControlsWidth = 84; // Reserve width for right-side mic, camera, and more buttons
     int maxTextWidth = rect.width() - textStartX - rightControlsWidth - 10;
 
-    QFont nameFont = option.font;
-    nameFont.setPointSize(10);
+    const QFont &nameFont = Style::fontFor(Style::TypographyRole::Body);
     painter->setFont(nameFont);
     QFontMetrics fm(nameFont);
 
@@ -97,9 +93,7 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 
     int suffixWidth = fm.horizontalAdvance(suffix);
     const auto hostText = QCoreApplication::translate("MeetingUI", "Host");
-    auto tagFont = nameFont;
-    tagFont.setPixelSize(11);
-    tagFont.setWeight(QFont::DemiBold);
+    const QFont &tagFont = Style::fontFor(Style::TypographyRole::Caption);
     const int hostTagWidth = isHost ? QFontMetrics(tagFont).horizontalAdvance(hostText) + 20 : 0;
     int handTagWidth = isHandRaised ? 28 : 0;
     int availableForName = maxTextWidth - suffixWidth - hostTagWidth - handTagWidth;
@@ -129,12 +123,13 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
         int tagY = rect.top() + (rect.height() - tagH) / 2;
         QRect tagRect(currentX, tagY, tagW, tagH);
 
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(Theme::color(Theme::ColorRole::AccentSoft));
-        painter->drawRoundedRect(tagRect, 7, 7);
-        painter->setFont(tagFont);
-        painter->setPen(Theme::color(Theme::ColorRole::Accent));
-        painter->drawText(tagRect, Qt::AlignCenter, hostText);
+        Style::Primitives::drawBadge(
+            *painter,
+            QRectF(tagRect),
+            hostText,
+            Theme::color(Theme::ColorRole::AccentSoft),
+            Theme::color(Theme::ColorRole::Accent));
+        painter->setFont(nameFont);
         currentX += tagW;
     }
 
@@ -148,13 +143,9 @@ void ParticipantItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
         handBorder.setAlpha(160);
         auto handBg = handBorder;
         handBg.setAlpha(45);
-        painter->setPen(handBorder);
-        painter->setBrush(handBg);
-        painter->drawRoundedRect(handRect, 4, 4);
+        Style::Primitives::drawGlassSurface(*painter, QRectF(handRect), 4.0, handBg, handBorder);
 
-        QFont handFont = nameFont;
-        handFont.setPointSize(9);
-        painter->setFont(handFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::Warning));
         painter->drawText(handRect, Qt::AlignCenter, QString::fromUtf8("\xE2\x9C\x8B"));
     }
@@ -178,8 +169,7 @@ void ParticipantItemDelegate::drawAvatar(QPainter *painter, const QRect &rect, c
     }
 
     // Circular background fill color
-    uint hashVal = qHash(name);
-    QColor bgColor = AVATAR_COLORS[hashVal % (sizeof(AVATAR_COLORS) / sizeof(AVATAR_COLORS[0]))];
+    const QColor bgColor = Style::avatarPaletteColor(qHash(name));
 
     painter->setPen(Qt::NoPen);
     painter->setBrush(bgColor);
@@ -196,11 +186,11 @@ void ParticipantItemDelegate::drawAvatar(QPainter *painter, const QRect &rect, c
         }
     }
 
-    QFont f = painter->font();
-    f.setPointSize(initials.length() > 1 ? 8 : 10);
+    QFont f = Style::fontFor(Style::TypographyRole::BodyMedium);
+    f.setPixelSize(initials.length() > 1 ? 11 : 13);
     f.setBold(true);
     painter->setFont(f);
-    painter->setPen(Qt::white);
+    painter->setPen(Style::contrastTextOn(bgColor));
     painter->drawText(rect, Qt::AlignCenter, initials);
 
     painter->restore();

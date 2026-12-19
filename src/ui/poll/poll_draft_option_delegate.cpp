@@ -3,12 +3,14 @@
 #include "src/core/poll/poll_protocol.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/poll/poll_draft_options_model.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QEvent>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtGui/QPen>
 #include <QtWidgets/QLineEdit>
 
@@ -140,10 +142,16 @@ QWidget *PollDraftOptionDelegate::createEditor(
     QFont f = option.font;
     f.setPixelSize(kFontPx);
     edit->setFont(f);
-    edit->setStyleSheet(QStringLiteral(
-        "QLineEdit { background: %1; color: %2; border: none; padding: 0 2px; }")
-        .arg(Theme::color(Theme::ColorRole::Surface).name(),
-             Theme::color(Theme::ColorRole::Text).name()));
+    edit->setAutoFillBackground(true);
+    edit->setTextMargins(2, 0, 2, 0);
+    Style::setSurfaceRole(*edit, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*edit, Style::SizeVariant::Compact);
+    QPalette pal = edit->palette();
+    pal.setColor(QPalette::Base, Theme::color(Theme::ColorRole::Surface));
+    pal.setColor(QPalette::Window, Theme::color(Theme::ColorRole::Surface));
+    pal.setColor(QPalette::Text, Theme::color(Theme::ColorRole::Text));
+    pal.setColor(QPalette::PlaceholderText, Theme::color(Theme::ColorRole::TextMuted));
+    edit->setPalette(pal);
     return edit;
 }
 

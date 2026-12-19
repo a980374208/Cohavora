@@ -1,10 +1,10 @@
-#include "src/ui/effect_background.h"
 #include "src/ui/active_sessions_dialog.h"
 
 #include "src/net/session_manager.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -32,6 +32,15 @@ constexpr int kCardHeight = 76;
 constexpr int kRevokeBtnWidth = 84;
 constexpr int kRevokeBtnHeight = 30;
 constexpr int kCardPadRight = 14;
+
+Window::AppDialogOptions makeSessionsDialogOptions() {
+    Window::AppDialogOptions opts;
+    opts.preferredSize = QSize(560, 460);
+    opts.resizable = true;
+    opts.adaptiveScroll = false;
+    opts.effectScene = Cohavora::Effects::Scene::Panel;
+    return opts;
+}
 } // namespace
 
 ActiveSessionsModel::ActiveSessionsModel(QObject *parent)
@@ -129,12 +138,27 @@ void ActiveSessionItemDelegate::paint(
     const bool isCurrent = index.data(ActiveSessionsModel::IsCurrentRole).toBool();
     const bool selected = option.state.testFlag(QStyle::State_Selected);
     const bool focused = option.state.testFlag(QStyle::State_HasFocus);
+    const bool hoveredRow = option.state.testFlag(QStyle::State_MouseOver);
     const bool highlighted = !isCurrent && (selected || focused);
-    painter->setPen(QPen(
-        Theme::color((isCurrent || highlighted) ? Theme::ColorRole::Accent : Theme::ColorRole::Border),
-        highlighted ? 1.5 : 1.0));
-    painter->setBrush(Theme::color(Theme::ColorRole::Surface));
-    painter->drawRoundedRect(card, 10, 10);
+    const Style::GlassPalette gp = Style::resolveGlassPalette();
+
+    if (highlighted) {
+        Style::Primitives::drawPillSelection(
+            *painter, QRectF(card), 10.0,
+            selected ? Theme::color(Theme::ColorRole::AccentSoft) : gp.card,
+            Theme::color(Theme::ColorRole::Accent));
+    } else {
+        Style::Primitives::drawGlassSurface(
+            *painter, QRectF(card), 10.0,
+            hoveredRow ? Theme::color(Theme::ColorRole::Hover) : gp.card,
+            isCurrent ? Theme::color(Theme::ColorRole::Accent) : gp.border,
+            gp.highlightInner);
+    }
+    if (focused) {
+        Style::Primitives::drawFocusRing(
+            *painter, QRectF(card), 10.0,
+            Theme::color(Theme::ColorRole::Accent), 0.72);
+    }
 
     const QString platform = index.data(ActiveSessionsModel::PlatformRole).toString();
     const QString platformLabel = platformDisplayName(platform);
@@ -154,10 +178,7 @@ void ActiveSessionItemDelegate::paint(
     const int textLeft = card.left() + 14;
     const int textWidth = std::max(60, rightArea.left() - 12 - textLeft);
 
-    QFont titleFont = option.font;
-    titleFont.setPixelSize(13);
-    titleFont.setBold(true);
-    painter->setFont(titleFont);
+    painter->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
     painter->setPen(Theme::color(Theme::ColorRole::Text));
     const QRect titleRect(textLeft, card.top() + 13, textWidth, 20);
     painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
@@ -176,9 +197,7 @@ void ActiveSessionItemDelegate::paint(
             .toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
         metaParts.append(QCoreApplication::translate("MeetingUI", "Last active %1").arg(timeStr));
     }
-    QFont subFont = option.font;
-    subFont.setPixelSize(12);
-    subFont.setBold(false);
+    const QFont &subFont = Style::fontFor(Style::TypographyRole::Caption);
     painter->setFont(subFont);
     painter->setPen(Theme::color(Theme::ColorRole::TextSecondary));
     const QRect subRect(textLeft, card.top() + 36, textWidth, 18);
@@ -186,21 +205,18 @@ void ActiveSessionItemDelegate::paint(
                       painter->fontMetrics().elidedText(metaParts.join(QStringLiteral(" · ")), Qt::ElideRight, subRect.width()));
 
     if (isCurrent) {
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(Theme::color(Theme::ColorRole::AccentSoft));
-        painter->drawRoundedRect(rightArea, 12, 12);
-        QFont badgeFont = option.font;
-        badgeFont.setPixelSize(11);
-        badgeFont.setBold(true);
-        painter->setFont(badgeFont);
-        painter->setPen(Theme::color(Theme::ColorRole::Accent));
-        painter->drawText(rightArea, Qt::AlignCenter,
-                          QCoreApplication::translate("MeetingUI", "This device"));
+        Style::Primitives::drawBadge(
+            *painter, QRectF(rightArea),
+            QCoreApplication::translate("MeetingUI", "This device"),
+            Theme::color(Theme::ColorRole::AccentSoft),
+            Theme::color(Theme::ColorRole::Accent));
     } else {
         const bool hovered = (_hoveredRow == index.row());
-        painter->setPen(QPen(Theme::color(hovered ? Theme::ColorRole::Danger : Theme::ColorRole::Border), 1.0));
-        painter->setBrush(Theme::color(hovered ? Theme::ColorRole::Hover : Theme::ColorRole::Surface));
-        painter->drawRoundedRect(rightArea, 7, 7);
+        Style::Primitives::drawGlassSurface(
+            *painter, QRectF(rightArea), 7.0,
+            hovered ? Theme::color(Theme::ColorRole::Hover) : gp.card,
+            Theme::color(hovered ? Theme::ColorRole::Danger : Theme::ColorRole::Border),
+            gp.highlightInner);
         painter->setFont(subFont);
         painter->setPen(Theme::color(hovered ? Theme::ColorRole::Danger : Theme::ColorRole::Text));
         painter->drawText(rightArea, Qt::AlignCenter,
@@ -251,45 +267,55 @@ bool ActiveSessionItemDelegate::editorEvent(
 }
 
 ActiveSessionsDialog::ActiveSessionsDialog(OpenMeeting::SessionManager &session, QWidget *parent)
-    : QDialog(parent)
+    : AppDialog(parent, makeSessionsDialogOptions())
     , _session(session) {
     setObjectName(QStringLiteral("activeSessionsDialog"));
-    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     setModal(true);
+    setMinimumSize(460, 360);
 
-    auto *root = new QVBoxLayout(this);
-    MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
-    root->setContentsMargins(22, 18, 22, 18);
+    QWidget *bodyParent = contentWidget();
+    auto *root = contentLayout();
+    root->setContentsMargins(20, 16, 20, 16);
     root->setSpacing(12);
 
     auto *headerRow = new QHBoxLayout();
     headerRow->setSpacing(10);
-    _titleLabel = new QLabel(this);
+    _titleLabel = new QLabel(bodyParent);
     _titleLabel->setObjectName(QStringLiteral("sessionsTitleLabel"));
-    QFont tf = font();
-    tf.setPixelSize(17);
-    tf.setBold(true);
-    _titleLabel->setFont(tf);
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Title);
+    _titleLabel->setFont(Style::fontFor(Style::TypographyRole::Title));
     headerRow->addWidget(_titleLabel, 1);
 
-    _refreshButton = new QPushButton(this);
+    _refreshButton = new QPushButton(bodyParent);
     _refreshButton->setObjectName(QStringLiteral("sessionsSecondaryBtn"));
+    Style::setControlRole(*_refreshButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_refreshButton, Style::SizeVariant::Compact);
     _refreshButton->setCursor(Qt::PointingHandCursor);
     _refreshButton->setFixedHeight(32);
     _refreshButton->setIconSize(QSize(14, 14));
     headerRow->addWidget(_refreshButton);
     root->addLayout(headerRow);
 
-    _summaryLabel = new QLabel(this);
+    _summaryLabel = new QLabel(bodyParent);
     _summaryLabel->setObjectName(QStringLiteral("sessionsSummaryBanner"));
+    Style::setSurfaceRole(*_summaryLabel, Style::SurfaceRole::Banner);
+    Style::setTypographyRole(*_summaryLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_summaryLabel, Style::SemanticState::Muted);
+    _summaryLabel->setContentsMargins(12, 8, 12, 8);
     _summaryLabel->setWordWrap(true);
     _summaryLabel->setTextFormat(Qt::PlainText);
     root->addWidget(_summaryLabel);
 
     _model = new ActiveSessionsModel(this);
     _delegate = new ActiveSessionItemDelegate(this);
-    _listView = new QListView(this);
+    _listView = new QListView(bodyParent);
     _listView->setObjectName(QStringLiteral("sessionsListView"));
+    _listView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _listView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _listView->setModel(_model);
     _listView->setItemDelegate(_delegate);
     _listView->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -300,29 +326,21 @@ ActiveSessionsDialog::ActiveSessionsDialog(OpenMeeting::SessionManager &session,
     _listView->installEventFilter(this);
     root->addWidget(_listView, 1);
 
-    _statusLabel = new QLabel(this);
+    _statusLabel = new QLabel(bodyParent);
     _statusLabel->setObjectName(QStringLiteral("sessionsStatusBanner"));
+    Style::setTypographyRole(*_statusLabel, Style::TypographyRole::Caption);
     _statusLabel->setWordWrap(true);
     _statusLabel->setTextFormat(Qt::PlainText);
     _statusLabel->hide();
     root->addWidget(_statusLabel);
 
-    auto *footer = new QHBoxLayout();
-    footer->setSpacing(10);
-    _revokeSelectedButton = new QPushButton(this);
+    _revokeSelectedButton = addActionButton(QString(), Style::ControlRole::Secondary, false);
     _revokeSelectedButton->setObjectName(QStringLiteral("sessionsSecondaryBtn"));
-    _revokeSelectedButton->setCursor(Qt::PointingHandCursor);
-    _revokeSelectedButton->setFixedHeight(34);
     _revokeSelectedButton->setEnabled(false);
-    footer->addWidget(_revokeSelectedButton);
-    footer->addStretch(1);
-    _closeButton = new QPushButton(this);
+
+    _closeButton = addActionButton(QString(), Style::ControlRole::Secondary, false);
     _closeButton->setObjectName(QStringLiteral("sessionsCloseBtn"));
-    _closeButton->setCursor(Qt::PointingHandCursor);
-    _closeButton->setFixedHeight(34);
     _closeButton->setMinimumWidth(92);
-    footer->addWidget(_closeButton);
-    root->addLayout(footer);
 
     connect(_closeButton, &QPushButton::clicked, this, &QDialog::accept);
     connect(_revokeSelectedButton, &QPushButton::clicked, this, [this] { revokeSelectedSession(); });
@@ -350,25 +368,22 @@ ActiveSessionsDialog::ActiveSessionsDialog(OpenMeeting::SessionManager &session,
     retranslateUi();
     applyTheme();
     Theme::observeChanges(*this, [this] { applyTheme(); });
-    Theme::makeDialogAdaptive(*this, QSize(560, 460));
-    setMinimumSize(460, 360);
-    installNativeDialogDecoration(*this);
 
     syncModel(_session.activeSessions());
     refreshFromServer();
 }
 
 void ActiveSessionsDialog::changeEvent(QEvent *event) {
-    QDialog::changeEvent(event);
+    AppDialog::changeEvent(event);
     if (event && event->type() == QEvent::LanguageChange) {
-        retranslateUi();
         syncModel(_session.activeSessions());
     }
 }
 
 void ActiveSessionsDialog::retranslateUi() {
+    AppDialog::retranslateUi();
     const QString title = QCoreApplication::translate("MeetingUI", "Signed-in Devices");
-    setWindowTitle(title);
+    setDialogTitle(title);
     if (_titleLabel) {
         _titleLabel->setText(title);
     }
@@ -403,7 +418,7 @@ bool ActiveSessionsDialog::eventFilter(QObject *watched, QEvent *event) {
             break;
         }
     }
-    return QDialog::eventFilter(watched, event);
+    return AppDialog::eventFilter(watched, event);
 }
 
 void ActiveSessionsDialog::applyTheme() {
@@ -413,38 +428,13 @@ void ActiveSessionsDialog::applyTheme() {
     Theme::setTone(*this, tone);
     Theme::styleChoiceControls(*this, tone);
 
-    const QString winBg = Theme::color(Theme::ColorRole::Window).name();
-    const QString surface = Theme::color(Theme::ColorRole::Surface).name();
-    const QString surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const QString border = Theme::color(Theme::ColorRole::Border).name();
-    const QString hover = Theme::color(Theme::ColorRole::Hover).name();
-    const QString text = Theme::color(Theme::ColorRole::Text).name();
-    const QString textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const QString textMuted = Theme::color(Theme::ColorRole::TextMuted).name();
-    const QString accent = Theme::color(Theme::ColorRole::Accent).name();
-
-    setStyleSheet(QStringLiteral(
-        "QDialog#activeSessionsDialog { background-color: %1; color: %6; }"
-        "QLabel#sessionsTitleLabel { color: %6; background: transparent; }"
-        "QLabel#sessionsSummaryBanner {"
-        "  background-color: %3; color: %7; border: 1px solid %4; border-radius: 8px; padding: 8px 12px; font-size: 12px;"
-        "}"
-        "QListView#sessionsListView { background: transparent; border: none; outline: none; }"
-        "QPushButton#sessionsSecondaryBtn, QPushButton#sessionsCloseBtn {"
-        "  background-color: %2; color: %6; border: 1px solid %4; border-radius: 8px; padding: 0 14px; font-size: 12px; font-weight: 600;"
-        "}"
-        "QPushButton#sessionsSecondaryBtn:hover:enabled, QPushButton#sessionsCloseBtn:hover:enabled {"
-        "  background-color: %5; border-color: %8;"
-        "}"
-        "QPushButton#sessionsSecondaryBtn:disabled { background-color: %3; color: %9; border-color: %4; }")
-        .arg(winBg, surface, surfaceAlt, border, hover, text, textSec, accent, textMuted));
-
     if (_refreshButton) {
         _refreshButton->setIcon(Theme::icon(Theme::Icon::Refresh, Theme::ColorRole::TextSecondary));
     }
     if (_listView && _listView->viewport()) {
         _listView->viewport()->update();
     }
+    update();
 }
 
 void ActiveSessionsDialog::syncModel(const QList<OpenMeeting::ActiveSessionInfo> &sessions) {
@@ -509,8 +499,7 @@ void ActiveSessionsDialog::refreshFromServer() {
             self->_statusLabel->hide();
             self->syncModel(sessions);
         } else if (!errMsg.isEmpty()) {
-            self->_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
-                .arg(Theme::color(Theme::ColorRole::Danger).name()));
+            Style::setSemanticState(*self->_statusLabel, Style::SemanticState::Danger);
             self->_statusLabel->setText(errMsg);
             self->_statusLabel->show();
         }
@@ -546,14 +535,12 @@ void ActiveSessionsDialog::handleRevokeSession(const QString &sessionId) {
         self->_revoking = false;
         self->updateRevokeSelectedButtonState();
         if (ok) {
-            self->_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
-                .arg(Theme::color(Theme::ColorRole::Success).name()));
+            Style::setSemanticState(*self->_statusLabel, Style::SemanticState::Success);
             self->_statusLabel->setText(QCoreApplication::translate("MeetingUI", "Remote device has been signed out."));
             self->_statusLabel->show();
             self->syncModel(self->_session.activeSessions());
         } else {
-            self->_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
-                .arg(Theme::color(Theme::ColorRole::Danger).name()));
+            Style::setSemanticState(*self->_statusLabel, Style::SemanticState::Danger);
             self->_statusLabel->setText(errMsg.isEmpty()
                 ? QCoreApplication::translate("MeetingUI", "Failed to sign out remote device.")
                 : errMsg);

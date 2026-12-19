@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.CancellationSignal
 import android.view.ViewTreeObserver
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,6 +80,11 @@ import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraLogoMark
 import com.cohavora.core.designsystem.EffectBox
 import com.cohavora.core.designsystem.EffectScene
+import com.cohavora.core.designsystem.LocalVisualEffectMode
+import com.cohavora.core.designsystem.cardAltGlass
+import com.cohavora.core.designsystem.cardGlass
+import com.cohavora.core.designsystem.controlPillGlass
+import com.cohavora.core.designsystem.inputGlass
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraSwitchRow
@@ -86,6 +92,7 @@ import com.cohavora.core.designsystem.CohavoraTestTags
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.StatusBadgePill
 import com.cohavora.core.designsystem.tr
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.storage.SavedSessionMetadata
 
 @Composable
@@ -223,31 +230,46 @@ fun LoginScreen(
     var regServerUrl by rememberSaveable(savedMeta.registrationUrl) { mutableStateOf(savedMeta.registrationUrl) }
     var allowInsecureHttp by rememberSaveable(savedMeta.allowInsecureHttp) { mutableStateOf(savedMeta.allowInsecureHttp) }
 
-    Column(
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
+    EffectBox(
+        scene = EffectScene.FullWindow,
         modifier = modifier
             .fillMaxSize()
             .testTag(CohavoraTestTags.LOGIN_SCREEN)
             .background(p.bg)
-            // Shrink the scroll viewport so focused fields stay above the IME.
-            .windowInsetsPadding(WindowInsets.ime.add(WindowInsets(bottom = 12.dp)))
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
     ) {
-        EffectBox(
-            scene = EffectScene.Login,
+        Column(
             modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .statusBarsPadding()
+                // Shrink the scroll viewport so focused fields stay above the IME.
+                .windowInsetsPadding(WindowInsets.ime.add(WindowInsets(bottom = 12.dp)))
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 78.dp, top = 35.dp, bottom = 35.dp),
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .padding(start = 22.dp, end = 78.dp, top = 34.dp, bottom = 22.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 Box(
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(p.surface),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(if (p.isDark) Color(0xFF17272E).copy(alpha = 0.90f) else p.cardGlass)
+                        .border(
+                            1.dp,
+                            when {
+                                p.isDark -> Color(0xFF56EFE0).copy(alpha = 0.28f)
+                                isSimpleFx -> p.border
+                                else -> p.glassBorder
+                            },
+                            RoundedCornerShape(15.dp)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     CohavoraLogoMark(size = 34.dp)
@@ -257,7 +279,6 @@ fun LoginScreen(
                     Text(tr(S.auth_brand_tagline), color = p.textSub, fontSize = 12.sp)
                 }
             }
-        }
 
         Column(
             modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 520.dp)
@@ -449,7 +470,7 @@ fun LoginScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(p.surfaceAlt)
+                        .background(p.cardAltGlass)
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -470,7 +491,7 @@ fun LoginScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .testTag(tabTag)
                                 .semantics { selected = active }
-                                .background(if (active) p.surface else Color.Transparent)
+                                .background(if (active) p.cardGlass else Color.Transparent)
                                 .clickable(enabled = !lockedBusy && !biometricPending) {
                                     localBiometricError = null
                                     selectedTab = idx
@@ -554,7 +575,9 @@ fun LoginScreen(
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = p.accent,
-                                unfocusedBorderColor = p.border
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
                             )
                         )
 
@@ -582,7 +605,9 @@ fun LoginScreen(
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = p.accent,
-                                unfocusedBorderColor = p.border
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
                             )
                         )
 
@@ -645,7 +670,13 @@ fun LoginScreen(
                             label = { Text(tr(S.auth_reg_account_label)) },
                             singleLine = true,
                             enabled = !lockedBusy,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = p.accent,
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
+                            )
                         )
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
@@ -655,7 +686,13 @@ fun LoginScreen(
                             label = { Text(tr(S.auth_reg_nickname_label)) },
                             singleLine = true,
                             enabled = !lockedBusy,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = p.accent,
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
+                            )
                         )
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
@@ -666,7 +703,13 @@ fun LoginScreen(
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             enabled = !lockedBusy,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = p.accent,
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
+                            )
                         )
                         Spacer(Modifier.height(12.dp))
                         CohavoraPrimaryButton(
@@ -726,7 +769,13 @@ fun LoginScreen(
                             .testTag(CohavoraTestTags.LOGIN_SERVER_URL_INPUT),
                         label = { Text(tr(S.auth_server_url_label)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = p.accent,
+                            unfocusedBorderColor = p.border,
+                            focusedContainerColor = p.inputGlass,
+                            unfocusedContainerColor = p.inputGlass
+                        )
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -737,10 +786,16 @@ fun LoginScreen(
                             .testTag(CohavoraTestTags.LOGIN_REG_URL_INPUT),
                         label = { Text(tr(S.auth_reg_server_url_label)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = p.accent,
+                            unfocusedBorderColor = p.border,
+                            focusedContainerColor = p.inputGlass,
+                            unfocusedContainerColor = p.inputGlass
+                        )
                     )
                     Spacer(Modifier.height(6.dp))
-                    CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 12.dp, contentPadding = PaddingValues(0.dp)) {
+                    CohavoraCard(containerColor = p.cardAltGlass, cornerRadius = 12.dp, contentPadding = PaddingValues(0.dp)) {
                         CohavoraSwitchRow(
                             title = tr(S.auth_allow_http_title),
                             subtitle = tr(S.auth_allow_http_subtitle),
@@ -756,14 +811,21 @@ fun LoginScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(p.controlPillGlass)
+                    .then(
+                        if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, RoundedCornerShape(999.dp))
+                        else Modifier
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 StatusBadgePill(text = "E2EE", tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
-                Text("AndroidKeyStore · TLS 1.3", Modifier.weight(1f), color = p.textMuted, fontSize = 11.sp)
-                Text("Cohavora Kernel v1", color = p.textMuted, fontSize = 11.sp)
+                Text("AndroidKeyStore · TLS 1.3", Modifier.weight(1f), color = p.textSub, fontSize = 11.sp)
+                Text("Cohavora Kernel v1", color = p.textSub, fontSize = 11.sp)
             }
         }
+    }
     }
 }

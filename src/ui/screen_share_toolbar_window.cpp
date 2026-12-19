@@ -5,12 +5,15 @@
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/share_popup_privacy.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
 #include <QtGui/QScreen>
 #include <QtWidgets/QActionGroup>
 #include <QtWidgets/QFrame>
@@ -41,6 +44,8 @@ QToolButton *makeToolbarButton(const char *objectName, QWidget *parent) {
     btn->setMinimumSize(50, 42);
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFocusPolicy(Qt::NoFocus);
+    Style::setControlRole(*btn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
     return btn;
 }
 
@@ -54,7 +59,64 @@ QToolButton *makeChevronButton(const char *tooltip, QWidget *parent) {
     btn->setAccessibleName(btn->toolTip());
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFocusPolicy(Qt::NoFocus);
+    Style::setControlRole(*btn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
     return btn;
+}
+
+class ShareToolbarCapsuleFrame final : public QFrame {
+public:
+    explicit ShareToolbarCapsuleFrame(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        const qreal radius = property("collapsed").toBool() ? 14.0 : 12.0;
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius,
+            gp.popup, gp.border, gp.highlightInner);
+    }
+};
+
+class ShareStatusPillFrame final : public QFrame {
+public:
+    explicit ShareStatusPillFrame(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Card);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const bool paused = property("paused").toBool();
+        const QColor border = paused
+            ? AppTheme::color(AppTheme::ColorRole::Warning)
+            : AppTheme::color(AppTheme::ColorRole::Border);
+        QColor fill = AppTheme::color(AppTheme::ColorRole::SurfaceAlt);
+        fill.setAlpha(200);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, fill, border);
+    }
+};
+
+QPixmap makeStatusDotPixmap(qreal dpr, bool paused) {
+    const qreal scale = std::max<qreal>(1.0, dpr);
+    QPixmap pm(qRound(8 * scale), qRound(8 * scale));
+    pm.setDevicePixelRatio(scale);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(AppTheme::color(paused ? AppTheme::ColorRole::Warning : AppTheme::ColorRole::Success));
+    p.drawEllipse(QRectF(0.5, 0.5, 7.0, 7.0));
+    p.end();
+    return pm;
 }
 
 } // namespace
@@ -64,7 +126,8 @@ ScreenShareToolbarWindow::ScreenShareToolbarWindow(QWidget *parent)
     setObjectName(QStringLiteral("screenShareToolbarWindow"));
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    AppTheme::setStyleVariant(*this, "screen-share-toolbar");
+    AppTheme::markStyleMigrated(*this);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
     _canDockTopEdge = Platform::QueryShareOverlayCapabilities().topEdgeFloatingDock;
 
     buildUi();
@@ -102,7 +165,7 @@ void ScreenShareToolbarWindow::buildUi() {
     outer->setContentsMargins(6, 4, 6, 8);
     outer->setSpacing(0);
 
-    _capsule = new QFrame(this);
+    _capsule = new ShareToolbarCapsuleFrame(this);
     _capsule->setObjectName(QStringLiteral("screenShareToolbarCapsule"));
     outer->addWidget(_capsule);
 
@@ -110,7 +173,7 @@ void ScreenShareToolbarWindow::buildUi() {
     _capsuleLayout->setContentsMargins(10, 6, 10, 6);
     _capsuleLayout->setSpacing(6);
 
-    _statusPill = new QFrame(_capsule);
+    _statusPill = new ShareStatusPillFrame(_capsule);
     _statusPill->setObjectName(QStringLiteral("screenShareStatusPill"));
     auto *pillLayout = new QHBoxLayout(_statusPill);
     pillLayout->setContentsMargins(8, 4, 8, 4);
@@ -129,10 +192,13 @@ void ScreenShareToolbarWindow::buildUi() {
 
     _statusLabel = new QLabel(_statusPill);
     _statusLabel->setObjectName(QStringLiteral("screenShareStatusLabel"));
+    Style::setTypographyRole(*_statusLabel, Style::TypographyRole::Caption);
     pillLayout->addWidget(_statusLabel);
 
     _elapsedLabel = new QLabel(_statusPill);
     _elapsedLabel->setObjectName(QStringLiteral("screenShareElapsedLabel"));
+    Style::setTypographyRole(*_elapsedLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_elapsedLabel, Style::SemanticState::Muted);
     pillLayout->addWidget(_elapsedLabel);
 
     _collapsedChevron = new QLabel(_statusPill);
@@ -216,6 +282,8 @@ void ScreenShareToolbarWindow::buildUi() {
 
     _stopButton = new QPushButton(shareUiText("End Share"), _expandedControls);
     _stopButton->setObjectName(QStringLiteral("screenShareStopButton"));
+    Style::setControlRole(*_stopButton, Style::ControlRole::Danger);
+    Style::setSizeVariant(*_stopButton, Style::SizeVariant::Compact);
     _stopButton->setCursor(Qt::PointingHandCursor);
     _stopButton->setFocusPolicy(Qt::NoFocus);
     connect(_stopButton, &QPushButton::clicked, this, &ScreenShareToolbarWindow::stopShareRequested);
@@ -406,8 +474,8 @@ void ScreenShareToolbarWindow::repolishCapsule() {
     }
     if (_statusDot) {
         _statusDot->setProperty("paused", _paused);
-        _statusDot->style()->unpolish(_statusDot);
-        _statusDot->style()->polish(_statusDot);
+        _statusDot->setPixmap(makeStatusDotPixmap(_statusDot->devicePixelRatioF(), _paused));
+        _statusDot->update();
     }
 }
 

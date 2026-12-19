@@ -1,6 +1,8 @@
 #include "src/ui/danmaku/danmaku_composer_bar.h"
 
 #include "src/ui/app_icons.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -8,6 +10,8 @@
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtGui/QShowEvent>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFrame>
@@ -35,6 +39,57 @@ void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
     f.setBold(bold);
     w->setFont(f);
 }
+
+class DanmakuGlassSurface final : public QFrame {
+public:
+    explicit DanmakuGlassSurface(QWidget *parent = nullptr)
+        : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        const bool isDark = Theme::effectiveTheme() == Theme::Theme::Dark;
+        QColor fill = Theme::color(Theme::ColorRole::Surface);
+        fill.setAlpha(isDark ? 236 : 246);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            fill, Theme::color(Theme::ColorRole::Border), gp.highlightInner);
+    }
+};
+
+class DanmakuColorSwatchButton final : public QPushButton {
+public:
+    explicit DanmakuColorSwatchButton(QColor swatchColor, QWidget *parent = nullptr)
+        : QPushButton(parent), swatchColor_(swatchColor) {
+        setFixedSize(18, 18);
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const bool active = isChecked();
+        const QColor borderColor = active
+            ? Theme::color(Theme::ColorRole::Accent)
+            : Theme::color(Theme::ColorRole::Border);
+        p.setPen(QPen(borderColor, active ? 2.0 : 1.0));
+        p.setBrush(swatchColor_);
+        p.drawRoundedRect(r, 8.0, 8.0);
+    }
+
+private:
+    QColor swatchColor_;
+};
 
 } // namespace
 
@@ -65,9 +120,9 @@ void DanmakuComposerBar::buildUi() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(4);
 
-    _surface = new QFrame(this);
+    _surface = new DanmakuGlassSurface(this);
     _surface->setObjectName(QStringLiteral("danmakuComposerSurface"));
-    _surface->setFrameShape(QFrame::StyledPanel);
+    _surface->setFrameShape(QFrame::NoFrame);
     outer->addWidget(_surface);
 
     auto *mainLayout = new QVBoxLayout(_surface);
@@ -85,6 +140,8 @@ void DanmakuComposerBar::buildUi() {
     _visibilityBtn->setFixedSize(26, 26);
     _visibilityBtn->setIconSize(QSize(14, 14));
     _visibilityBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_visibilityBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_visibilityBtn, Style::SizeVariant::Compact);
     connect(_visibilityBtn, &QToolButton::toggled, this, [this](bool checked) {
         if (_localVisible == checked) {
             return;
@@ -96,11 +153,10 @@ void DanmakuComposerBar::buildUi() {
     topRow->addWidget(_visibilityBtn);
 
     for (std::int32_t i = 0; i < cohavora::danmaku::kPaletteSize; ++i) {
-        auto *btn = new QPushButton(_surface);
-        btn->setFixedSize(18, 18);
-        btn->setCheckable(true);
+        const auto hexSv = cohavora::danmaku::PaletteHexColor(i);
+        const QColor swatch(QString::fromLatin1(hexSv.data(), static_cast<int>(hexSv.size())));
+        auto *btn = new DanmakuColorSwatchButton(swatch, _surface);
         btn->setChecked(i == _colorIndex);
-        btn->setCursor(Qt::PointingHandCursor);
         btn->setAccessibleName(QStringLiteral("Color %1").arg(i));
         connect(btn, &QPushButton::clicked, this, [this, i]() {
             _colorIndex = i;
@@ -114,6 +170,8 @@ void DanmakuComposerBar::buildUi() {
     _sizeBtn->setCheckable(true);
     _sizeBtn->setFixedHeight(24);
     _sizeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_sizeBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_sizeBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_sizeBtn, 12, true);
     connect(_sizeBtn, &QPushButton::toggled, this, [this](bool large) {
         _sizeTier = large
@@ -127,6 +185,8 @@ void DanmakuComposerBar::buildUi() {
     _pinBtn->setCheckable(true);
     _pinBtn->setFixedHeight(24);
     _pinBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_pinBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_pinBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_pinBtn, 12, true);
     connect(_pinBtn, &QPushButton::toggled, this, [this](bool pinned) {
         _style = pinned
@@ -139,6 +199,8 @@ void DanmakuComposerBar::buildUi() {
 
     _hostEnableCheck = new QCheckBox(_surface);
     _hostEnableCheck->setChecked(_policyEnabled);
+    Style::setSizeVariant(*_hostEnableCheck, Style::SizeVariant::Compact);
+    Style::setSemanticState(*_hostEnableCheck, Style::SemanticState::Muted);
     setFixedPixelFont(_hostEnableCheck, 11);
     connect(_hostEnableCheck, &QCheckBox::toggled, this, [this](bool checked) {
         _policyEnabled = checked;
@@ -149,6 +211,8 @@ void DanmakuComposerBar::buildUi() {
 
     _hostOnlyCheck = new QCheckBox(_surface);
     _hostOnlyCheck->setChecked(_hostOnly);
+    Style::setSizeVariant(*_hostOnlyCheck, Style::SizeVariant::Compact);
+    Style::setSemanticState(*_hostOnlyCheck, Style::SemanticState::Muted);
     setFixedPixelFont(_hostOnlyCheck, 11);
     connect(_hostOnlyCheck, &QCheckBox::toggled, this, [this](bool checked) {
         _hostOnly = checked;
@@ -161,6 +225,8 @@ void DanmakuComposerBar::buildUi() {
     _closeBtn->setFixedSize(22, 22);
     _closeBtn->setIconSize(QSize(13, 13));
     _closeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
     connect(_closeBtn, &QToolButton::clicked, this, &DanmakuComposerBar::closeRequested);
     topRow->addWidget(_closeBtn);
 
@@ -174,6 +240,8 @@ void DanmakuComposerBar::buildUi() {
     _inputEdit = new QLineEdit(_surface);
     _inputEdit->setMaxLength(160); // Server/runtime enforces 1..80 Unicode codepoints cleanly
     _inputEdit->setMinimumHeight(30);
+    Style::setSurfaceRole(*_inputEdit, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*_inputEdit, Style::SizeVariant::Compact);
     setFixedPixelFont(_inputEdit, 13);
     connect(_inputEdit, &QLineEdit::returnPressed, this, &DanmakuComposerBar::onSendTriggered);
     inputRow->addWidget(_inputEdit, 1);
@@ -182,6 +250,8 @@ void DanmakuComposerBar::buildUi() {
     _sendBtn->setFixedHeight(30);
     _sendBtn->setMinimumWidth(68);
     _sendBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_sendBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_sendBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_sendBtn, 12, true);
     connect(_sendBtn, &QPushButton::clicked, this, &DanmakuComposerBar::onSendTriggered);
     inputRow->addWidget(_sendBtn);
@@ -189,6 +259,8 @@ void DanmakuComposerBar::buildUi() {
     mainLayout->addLayout(inputRow);
 
     _hintLabel = new QLabel(_surface);
+    Style::setSemanticState(*_hintLabel, Style::SemanticState::Warning);
+    Style::setTypographyRole(*_hintLabel, Style::TypographyRole::Caption);
     setFixedPixelFont(_hintLabel, 11);
     _hintLabel->setWordWrap(false);
     _hintLabel->hide();
@@ -359,14 +431,7 @@ void DanmakuComposerBar::updateColorSwatchStyles() {
         }
         const QSignalBlocker b(btn);
         btn->setChecked(i == _colorIndex);
-        const auto hexSv = cohavora::danmaku::PaletteHexColor(i);
-        const QString hex = QString::fromLatin1(hexSv.data(), static_cast<int>(hexSv.size()));
-        const QString border = (i == _colorIndex)
-            ? QStringLiteral("2px solid %1").arg(accentHex)
-            : QStringLiteral("1px solid %1").arg(borderHex);
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { background: %1; border: %2; border-radius: 9px; padding: 0px; }")
-            .arg(hex, border));
+        btn->update();
     }
 }
 
@@ -384,65 +449,32 @@ void DanmakuComposerBar::updateVisibilityButtonVisual() {
 
 void DanmakuComposerBar::applyToneStyles() {
     Theme::setTone(*this, _tone);
-    Theme::styleChoiceControls(*this, _tone);
-    QColor bg = Theme::color(Theme::ColorRole::Surface);
-    bg.setAlpha(_tone == Theme::Tone::Dark ? 236 : 246);
-    const QColor surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt);
-    const QColor border = Theme::color(Theme::ColorRole::Border);
-    const QColor hover = Theme::color(Theme::ColorRole::Hover);
-    const QColor text = Theme::color(Theme::ColorRole::Text);
-    const QColor muted = Theme::color(Theme::ColorRole::TextSecondary);
-    const QColor accent = Theme::color(Theme::ColorRole::Accent);
-    const QColor accentHover = Theme::color(Theme::ColorRole::AccentHover);
-    const QColor accentSoft = Theme::color(Theme::ColorRole::AccentSoft);
-    const QColor onAccent = Theme::color(Theme::ColorRole::OnAccent);
+    Theme::applySurfacePalette(*this, _tone);
 
     if (_surface) {
-        _surface->setStyleSheet(QStringLiteral(
-            "QFrame#danmakuComposerSurface { background: %1; border: 1px solid %2; border-radius: 10px; }"
-            "QFrame#danmakuComposerSurface QToolButton { background: transparent; border: none; border-radius: 6px; }"
-            "QFrame#danmakuComposerSurface QToolButton:hover { background: %3; }")
-            .arg(bg.name(QColor::HexArgb), border.name(QColor::HexArgb), hover.name(QColor::HexArgb)));
+        _surface->update();
     }
     if (_inputEdit) {
-        _inputEdit->setStyleSheet(QStringLiteral(
-            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px 10px; }"
-            "QLineEdit:focus { border-color: %4; background: %5; }")
-            .arg(surfaceAlt.name(), text.name(), border.name(QColor::HexArgb), accent.name(),
-                 Theme::color(Theme::ColorRole::Surface).name()));
+        QPalette pal = _inputEdit->palette();
+        pal.setColor(QPalette::Base, Theme::color(Theme::ColorRole::SurfaceAlt));
+        pal.setColor(QPalette::Text, Theme::color(Theme::ColorRole::Text));
+        pal.setColor(QPalette::PlaceholderText, Theme::color(Theme::ColorRole::TextMuted));
+        _inputEdit->setPalette(pal);
     }
     if (_hintLabel) {
-        _hintLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-            .arg(Theme::color(Theme::ColorRole::Warning).name()));
+        QPalette pal = _hintLabel->palette();
+        pal.setColor(QPalette::WindowText, Theme::color(Theme::ColorRole::Warning));
+        _hintLabel->setPalette(pal);
     }
     if (_closeBtn) {
         _closeBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
     }
-    if (_sendBtn) {
-        _sendBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 0 14px; }"
-            "QPushButton:hover:enabled { background: %3; }"
-            "QPushButton:disabled { background: %4; color: %5; }")
-            .arg(accent.name(), onAccent.name(), accentHover.name(),
-                 surfaceAlt.name(), Theme::color(Theme::ColorRole::TextMuted).name()));
-    }
-    const QString pillBtnQss = QStringLiteral(
-        "QPushButton { color: %1; border: 1px solid %2; border-radius: 6px; padding: 0 8px; background: transparent; }"
-        "QPushButton:hover:enabled { background: %3; border-color: %4; }"
-        "QPushButton:checked { background: %5; border-color: %4; color: %4; }")
-        .arg(text.name(), border.name(QColor::HexArgb), hover.name(QColor::HexArgb),
-             accent.name(), accentSoft.name(QColor::HexArgb));
-    if (_sizeBtn) {
-        _sizeBtn->setStyleSheet(pillBtnQss);
-    }
-    if (_pinBtn) {
-        _pinBtn->setStyleSheet(pillBtnQss);
-    }
-    if (_hostEnableCheck) {
-        _hostEnableCheck->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(muted.name()));
-    }
-    if (_hostOnlyCheck) {
-        _hostOnlyCheck->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(muted.name()));
+    for (auto *check : {_hostEnableCheck, _hostOnlyCheck}) {
+        if (check) {
+            QPalette pal = check->palette();
+            pal.setColor(QPalette::WindowText, Theme::color(Theme::ColorRole::TextSecondary));
+            check->setPalette(pal);
+        }
     }
     updateColorSwatchStyles();
     updateVisibilityButtonVisual();

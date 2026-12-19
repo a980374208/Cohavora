@@ -215,9 +215,63 @@ fun CohavoraTheme(
 }
 
 val CohavoraPalette.scheduleGlass: Color
-    @Composable get() = surface.copy(alpha = when {
-        LocalVisualEffectMode.current == VisualEffectMode.Simple -> 1f
-        isDark -> 0.55f
-        accent.green > accent.blue -> 0.60f
-        else -> 0.65f
-    })
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surface
+        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.78f else 0.85f)
+        else -> surface.copy(alpha = when {
+            isDark -> 0.68f
+            accent.green > accent.blue -> 0.73f
+            else -> 0.78f
+        })
+    }
+
+val CohavoraPalette.cardGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surface
+        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.80f else 0.86f)
+        else -> surface.copy(alpha = when {
+            isDark -> 0.72f
+            accent.green > accent.blue -> 0.78f
+            else -> 0.82f
+        })
+    }
+
+val CohavoraPalette.cardAltGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surfaceAlt
+        VisualEffectMode.Custom -> surfaceAlt.copy(alpha = if (isDark) 0.84f else 0.88f)
+        else -> surfaceAlt.copy(alpha = if (isDark) 0.76f else 0.82f)
+    }
+
+val CohavoraPalette.headerGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surface
+        VisualEffectMode.Custom -> if (isDark) bg.copy(alpha = 0.42f) else surface.copy(alpha = 0.54f)
+        else -> if (isDark) bg.copy(alpha = 0.28f) else surface.copy(alpha = 0.40f)
+    }
+
+val CohavoraPalette.controlPillGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> Color.Transparent
+        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.76f else 0.86f)
+        else -> surface.copy(alpha = if (isDark) 0.56f else 0.72f)
+    }
+
+val CohavoraPalette.inputGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surface
+        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.86f else 0.92f)
+        else -> surface.copy(alpha = if (isDark) 0.80f else 0.88f)
+    }

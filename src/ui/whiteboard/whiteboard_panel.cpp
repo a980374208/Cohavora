@@ -4,12 +4,15 @@
 #include "ink_color_picker.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include "src/core/whiteboard/whiteboard_runtime.h"
 #include <QtCore/QEvent>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
+#include <QtGui/QPainter>
 #include <QtGui/QResizeEvent>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
@@ -71,16 +74,41 @@ private:
     QFileDialog &dialog_;
 };
 
+class WbGlassCapsule final : public QFrame {
+public:
+    explicit WbGlassCapsule(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            gp.toolbar, gp.border, gp.highlightInner);
+    }
+};
+
+class WbDividerLine final : public QFrame {
+public:
+    explicit WbDividerLine(QWidget *parent = nullptr) : QFrame(parent) {}
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.fillRect(rect(), AppTheme::color(AppTheme::ColorRole::Border));
+    }
+};
+
 QFrame *makeCapsule(QWidget *parent, const char *name) {
-    auto *frame = new QFrame(parent);
+    auto *frame = new WbGlassCapsule(parent);
     frame->setObjectName(QString::fromLatin1(name));
     frame->setProperty("wbCapsule", true);
-    frame->setAttribute(Qt::WA_StyledBackground);
     return frame;
 }
 
 QFrame *makeDivider(bool vertical, QWidget *parent) {
-    auto *divider = new QFrame(parent);
+    auto *divider = new WbDividerLine(parent);
     divider->setProperty("wbDivider", true);
     if (vertical) divider->setFixedSize(1, 18);
     else divider->setFixedHeight(1);
@@ -92,6 +120,8 @@ QPushButton *makeIconButton(QBoxLayout *row, const QString &tooltip, const char 
     auto *result = new QPushButton(parent);
     result->setObjectName(QString::fromLatin1(name));
     result->setProperty("wbIconBtn", true);
+    Style::setControlRole(*result, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*result, Style::SizeVariant::Compact);
     result->setFixedSize(boxSize, boxSize);
     result->setIconSize({iconPx, iconPx});
     result->setCursor(Qt::PointingHandCursor);
@@ -105,6 +135,8 @@ QPushButton *makeCompactButton(QBoxLayout *row, const QString &text, const char 
     auto *result = new QPushButton(text, parent);
     result->setObjectName(QString::fromLatin1(name));
     result->setProperty("wbCompactBtn", true);
+    Style::setControlRole(*result, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*result, Style::SizeVariant::Compact);
     result->setCursor(Qt::PointingHandCursor);
     row->addWidget(result);
     return result;
@@ -121,9 +153,8 @@ QSize measureWidget(QWidget *widget) {
 WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     : QWidget(parent), document_(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString()) {
     setObjectName(QStringLiteral("localWhiteboard"));
-    setAttribute(Qt::WA_StyledBackground);
     AppTheme::setTone(*this, AppTheme::Tone::Light);
-    AppTheme::setStyleVariant(*this, "whiteboard-panel");
+    Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
 
     canvas_ = new WhiteboardCanvas(document_, this);
 
@@ -134,9 +165,12 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     topLeftLayout->setSpacing(6);
     title_ = new QLabel(tr("Local whiteboard"), topLeftBar_);
     title_->setObjectName(QStringLiteral("whiteboardTitle"));
+    Style::setTypographyRole(*title_, Style::TypographyRole::BodyMedium);
     topLeftLayout->addWidget(title_);
     mode_ = new QLabel(tr("Only visible to you"), topLeftBar_);
     mode_->setObjectName(QStringLiteral("whiteboardLocalNotice"));
+    Style::setTypographyRole(*mode_, Style::TypographyRole::Caption);
+    Style::setSemanticState(*mode_, Style::SemanticState::Muted);
     topLeftLayout->addWidget(mode_);
 
     // Top-center style & history capsule
@@ -150,6 +184,8 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     options->addWidget(makeDivider(true, optionsBar_));
     auto *width = new QSpinBox(optionsBar_);
     width->setObjectName(QStringLiteral("whiteboardInkWidth"));
+    Style::setSurfaceRole(*width, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*width, Style::SizeVariant::Compact);
     width->setRange(1, 32);
     width->setValue(4);
     width->setFixedWidth(54);
@@ -160,6 +196,8 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     connect(width, qOverload<int>(&QSpinBox::valueChanged), canvas_, &WhiteboardCanvas::setInkWidth);
     auto *font = new QSpinBox(optionsBar_);
     font->setObjectName(QStringLiteral("whiteboardTextSize"));
+    Style::setSurfaceRole(*font, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*font, Style::SizeVariant::Compact);
     font->setRange(8, 96);
     font->setValue(28);
     font->setFixedWidth(56);
@@ -177,6 +215,7 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
     clear_ = makeIconButton(options, tr("Clear page"), "whiteboardClear", 28, 15, optionsBar_);
     clear_->setProperty("wbDangerBtn", true);
+    Style::setSemanticState(*clear_, Style::SemanticState::Danger);
     connect(clear_, &QPushButton::clicked, this, &WhiteboardPanel::confirmClear);
 
     // Top-right collaboration & close capsule
@@ -229,7 +268,8 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     pageLayout->setSpacing(4);
     pages_ = createAccessibleWhiteboardComboBox(pageBar_);
     pages_->setObjectName(QStringLiteral("whiteboardPages"));
-    AppTheme::setStyleVariant(*pages_, "compact-choice");
+    Style::setControlRole(*pages_, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*pages_, Style::SizeVariant::Compact);
     pages_->setAccessibleName(tr("Page"));
     pages_->setMinimumWidth(96);
     pages_->setMaximumWidth(150);
@@ -252,6 +292,8 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     statusLayout->setSpacing(0);
     status_ = new QLabel(tr("Content is kept only for this meeting window. Export before leaving."), statusBar_);
     status_->setObjectName(QStringLiteral("whiteboardStatus"));
+    Style::setTypographyRole(*status_, Style::TypographyRole::Caption);
+    Style::setSemanticState(*status_, Style::SemanticState::Muted);
     status_->setWordWrap(false);
     status_->setToolTip(status_->text());
     statusLayout->addWidget(status_);
@@ -265,7 +307,8 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     viewLayout->setSpacing(4);
     zoom_ = createAccessibleWhiteboardComboBox(viewBar_);
     zoom_->setObjectName(QStringLiteral("whiteboardZoom"));
-    AppTheme::setStyleVariant(*zoom_, "compact-choice");
+    Style::setControlRole(*zoom_, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*zoom_, Style::SizeVariant::Compact);
     zoom_->setAccessibleName(tr("Zoom relative to page fit"));
     zoom_->setMinimumWidth(84);
     for (const auto percent : {50, 75, 100, 125, 150, 200}) zoom_->addItem(QString::number(percent) + '%', percent / 100.0);
@@ -289,7 +332,6 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     export_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
     connect(export_, &QPushButton::clicked, this, &WhiteboardPanel::exportPng);
 
-    AppTheme::setStyleVariant(*this, "whiteboard-panel");
     AppTheme::styleChoiceControls(*this, AppTheme::Tone::Light);
     updateThemeIcons();
     AppTheme::observeChanges(*this, [this] {

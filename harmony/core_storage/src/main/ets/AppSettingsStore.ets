@@ -1,7 +1,8 @@
-import { CohavoraLogger } from 'core_kernel';
+import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import { preferences } from '@kit.ArkData';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { JSON } from '@kit.ArkTS';
 import {
   AiAgentProfile,
@@ -77,6 +78,26 @@ const MIN_VAD_THRESHOLD_DB: number = -70;
 const MAX_VAD_THRESHOLD_DB: number = -15;
 const MIN_VAD_SILENCE_COMMIT_MS: number = 200;
 const MAX_VAD_SILENCE_COMMIT_MS: number = 3000;
+const MAX_CUSTOM_THEME_ARCHIVE_BYTES: number = 20 * 1024 * 1024;
+const VALID_VISUAL_EFFECT_MODES: Array<string> = [
+  'off',
+  'nebula',
+  // legacy 'moonlight' (code 2) is reserved and normalized to 'nebula'
+  'tide',
+  'aurora',
+  'orbit',
+  'bokeh',
+  'contours',
+  'custom'
+];
+const CUSTOM_THEME_NAME_KEY: string = 'cohavora_custom_theme_name';
+const CUSTOM_THEME_REV_KEY: string = 'cohavora_custom_theme_rev';
+const CUSTOM_THEME_LOADED_KEY: string = 'cohavora_custom_theme_loaded';
+const CUSTOM_THEME_TONE_POLICY_KEY: string = 'cohavora_custom_theme_tone_policy';
+const CUSTOM_THEME_BG_RGB_KEY: string = 'cohavora_custom_theme_bg_rgb';
+const CUSTOM_THEME_MEAN_LUMA_KEY: string = 'cohavora_custom_theme_mean_luma';
+const POINTER_FILE: string = 'active_theme.ptr';
+const LEGACY_ACTIVE_SOURCE_FILE: string = 'active_source.txt';
 
 /**
  * Preferences-backed user settings store (with API 18+ GSKV storage, multi-profile AI migration,
@@ -85,9 +106,14 @@ const MAX_VAD_SILENCE_COMMIT_MS: number = 3000;
 export class AppSettingsStore {
   private static sharedInstance: AppSettingsStore | null = null;
   private readonly prefs: preferences.Preferences;
+  private readonly filesDir: string;
   private memoryPresetE2eeKey: string = '';
   private lastLoadedOrSaved: UserSettings | null = null;
   private lastSavedPrefsDigest: string = '';
+  private customThemeRestoreDone: boolean = false;
+  private customThemeLoadedCache: boolean = false;
+  private customThemeRestoreInFlight: Promise<boolean> | null = null;
+  private customThemeRequestSeq: number = 0;
 
   public static getShared(context: common.Context): AppSettingsStore {
     if (AppSettingsStore.sharedInstance === null) {
@@ -106,7 +132,215 @@ export class AppSettingsStore {
   }
 
   constructor(context: common.Context) {
+    this.filesDir = typeof context.filesDir === 'string' ? context.filesDir : '';
     this.prefs = AppSettingsStore.openPreferencesStore(context);
+  }
+
+  private normalizeVisualEffectMode(raw: string): string {
+    const clean: string = raw.trim().toLowerCase();
+    return VALID_VISUAL_EFFECT_MODES.indexOf(clean) >= 0 ? clean : 'nebula';
+  }
+
+  public beginCustomThemeMutation(): number {
+    this.customThemeRequestSeq += 1;
+    this.customThemeRestoreInFlight = null;
+    return this.customThemeRequestSeq;
+  }
+
+  public currentCustomThemeRequestSeq(): number {
+    return this.customThemeRequestSeq;
+  }
+
+  public markCustomThemeState(loaded: boolean, expectedSeq?: number): void {
+    if (expectedSeq !== undefined && expectedSeq !== this.customThemeRequestSeq) {
+      return;
+    }
+    this.customThemeRestoreDone = true;
+    this.customThemeLoadedCache = loaded;
+    this.customThemeRestoreInFlight = null;
+  }
+
+  private isSafeSingleSegmentName(name: string): boolean {
+    return name.length > 0 &&
+      name.indexOf('/') < 0 &&
+      name.indexOf('\\') < 0 &&
+      name.indexOf('..') < 0 &&
+      name.indexOf('\0') < 0;
+  }
+
+  private async tryRestoreZipAsync(zipPath: string, expectedSeq: number): Promise<Array<string> | null> {
+    try {
+      if (!(await fileIo.access(zipPath))) {
+        return null;
+      }
+      const stat: fileIo.Stat = await fileIo.stat(zipPath);
+      if (stat.size <= 0 || stat.size > MAX_CUSTOM_THEME_ARCHIVE_BYTES) {
+        return null;
+      }
+      const file: fileIo.File = await fileIo.open(zipPath, fileIo.OpenMode.READ_ONLY);
+      const out: Uint8Array = new Uint8Array(stat.size);
+      const chunkSize: number = 262144;
+      const chunkBuf: ArrayBuffer = new ArrayBuffer(Math.min(chunkSize, stat.size));
+      let totalRead: number = 0;
+      try {
+        while (totalRead < stat.size) {
+          const want: number = Math.min(chunkSize, stat.size - totalRead);
+          const n: number = await fileIo.read(file.fd, chunkBuf, { offset: totalRead, length: want });
+          if (n <= 0) {
+            break;
+          }
+          out.set(new Uint8Array(chunkBuf, 0, n), totalRead);
+          totalRead += n;
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      if (totalRead !== stat.size) {
+        return null;
+      }
+      const check: Array<string> = KernelNativeBridge.validateThemeZip(out);
+      if (check[0] !== '1' || expectedSeq !== this.customThemeRequestSeq) {
+        return null;
+      }
+      return KernelNativeBridge.setCustomThemeZip(0, out);
+    } catch (zipErr) {
+      CohavoraLogger.warn('AppSettingsStore', 'restorePersistedCustomTheme zip read', zipErr as Object);
+      return null;
+    }
+  }
+
+  private async tryRestoreShareAsync(sharePath: string, expectedSeq: number): Promise<Array<string> | null> {
+    try {
+      if (!(await fileIo.access(sharePath))) {
+        return null;
+      }
+      const code: string = (await fileIo.readText(sharePath)).trim();
+      if (code.length === 0) {
+        return null;
+      }
+      const check: Array<string> = KernelNativeBridge.validateThemeShareCode(code);
+      if (check[0] !== '1' || expectedSeq !== this.customThemeRequestSeq) {
+        return null;
+      }
+      return KernelNativeBridge.setCustomThemeShareCode(0, code);
+    } catch (shareErr) {
+      CohavoraLogger.warn('AppSettingsStore', 'restorePersistedCustomTheme share read', shareErr as Object);
+      return null;
+    }
+  }
+
+  public async restorePersistedCustomThemeIfNeeded(effectMode: string, force: boolean = false): Promise<boolean> {
+    const normalized: string = this.normalizeVisualEffectMode(effectMode);
+    if (this.customThemeRestoreDone) {
+      return this.customThemeLoadedCache;
+    }
+    if (!force && normalized !== 'custom') {
+      return this.customThemeLoadedCache;
+    }
+    if (this.customThemeRestoreInFlight !== null) {
+      return this.customThemeRestoreInFlight;
+    }
+    if (this.filesDir.length === 0) {
+      this.customThemeRestoreDone = true;
+      this.customThemeLoadedCache = false;
+      return false;
+    }
+    const mySeq: number = this.customThemeRequestSeq;
+    const task: Promise<boolean> = (async (): Promise<boolean> => {
+      const dir: string = `${this.filesDir}/visual_effects`;
+      const ptrPath: string = `${dir}/${POINTER_FILE}`;
+      let hasPtr: boolean = false;
+      try {
+        hasPtr = await fileIo.access(ptrPath);
+      } catch (_) {
+        hasPtr = false;
+      }
+
+      let res: Array<string> | null = null;
+      if (hasPtr) {
+        let ptr: string = '';
+        try {
+          ptr = (await fileIo.readText(ptrPath)).trim();
+        } catch (_) {
+          ptr = '';
+        }
+        if (mySeq !== this.customThemeRequestSeq) {
+          return this.customThemeLoadedCache;
+        }
+        if (ptr.startsWith('zip:')) {
+          const name: string = ptr.substring('zip:'.length).trim();
+          if (this.isSafeSingleSegmentName(name)) {
+            res = await this.tryRestoreZipAsync(`${dir}/${name}`, mySeq);
+          }
+        } else if (ptr.startsWith('share:')) {
+          const name: string = ptr.substring('share:'.length).trim();
+          if (this.isSafeSingleSegmentName(name)) {
+            res = await this.tryRestoreShareAsync(`${dir}/${name}`, mySeq);
+          }
+        }
+      } else {
+        // Legacy fallback strictly when active_theme.ptr has never been created.
+        const zipPath: string = `${dir}/custom_theme.cohatheme`;
+        const sharePath: string = `${dir}/custom_theme.share`;
+        const activeSourcePath: string = `${dir}/${LEGACY_ACTIVE_SOURCE_FILE}`;
+        let activeSource: string = '';
+        try {
+          if (await fileIo.access(activeSourcePath)) {
+            activeSource = (await fileIo.readText(activeSourcePath)).trim().toLowerCase();
+          }
+        } catch (_) {
+          activeSource = '';
+        }
+        if (activeSource === 'share') {
+          res = await this.tryRestoreShareAsync(sharePath, mySeq);
+          if ((res === null || res[0] !== '1') && mySeq === this.customThemeRequestSeq) {
+            res = await this.tryRestoreZipAsync(zipPath, mySeq);
+          }
+        } else {
+          res = await this.tryRestoreZipAsync(zipPath, mySeq);
+          if ((res === null || res[0] !== '1') && mySeq === this.customThemeRequestSeq) {
+            res = await this.tryRestoreShareAsync(sharePath, mySeq);
+          }
+        }
+      }
+
+      if (mySeq !== this.customThemeRequestSeq) {
+        return this.customThemeLoadedCache;
+      }
+      if (res !== null && res[0] === '1') {
+        const name: string = res.length > 3 ? res[3] : '';
+        const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+        const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+        const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+        const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+        AppStorage.setOrCreate(CUSTOM_THEME_LOADED_KEY, true);
+        AppStorage.setOrCreate(CUSTOM_THEME_NAME_KEY, name);
+        AppStorage.setOrCreate(CUSTOM_THEME_TONE_POLICY_KEY, tonePolicy);
+        AppStorage.setOrCreate(CUSTOM_THEME_BG_RGB_KEY, bgRgb);
+        AppStorage.setOrCreate(CUSTOM_THEME_MEAN_LUMA_KEY, meanLuma);
+        const rev: number = AppStorage.get<number>(CUSTOM_THEME_REV_KEY) ?? 0;
+        AppStorage.setOrCreate(CUSTOM_THEME_REV_KEY, rev + 1);
+        this.customThemeLoadedCache = true;
+        this.customThemeRestoreDone = true;
+        return true;
+      }
+      AppStorage.setOrCreate(CUSTOM_THEME_LOADED_KEY, false);
+      AppStorage.setOrCreate(CUSTOM_THEME_NAME_KEY, '');
+      AppStorage.setOrCreate(CUSTOM_THEME_TONE_POLICY_KEY, 0);
+      AppStorage.setOrCreate(CUSTOM_THEME_BG_RGB_KEY, 0);
+      AppStorage.setOrCreate(CUSTOM_THEME_MEAN_LUMA_KEY, -1);
+      this.customThemeLoadedCache = false;
+      this.customThemeRestoreDone = true;
+      return false;
+    })();
+    this.customThemeRestoreInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.customThemeRestoreInFlight === task) {
+        this.customThemeRestoreInFlight = null;
+      }
+    }
   }
 
   private static openPreferencesStore(context: common.Context): preferences.Preferences {
@@ -176,11 +410,13 @@ export class AppSettingsStore {
     const activeSpeechLang: string = activeSpeech.language.trim();
     const resolvedSpeechLang: string = activeSpeechLang.length > 0 ? activeSpeechLang : 'auto';
 
+    const resolvedEffect: string = this.normalizeVisualEffectMode(effect);
+
     const loaded: UserSettings = {
       serverUrl: String(this.prefs.getSync('serverUrl', d.serverUrl)),
       allowHttpCleartext: Boolean(this.prefs.getSync('allowHttpCleartext', d.allowHttpCleartext)),
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
-      visualEffectMode: effect === 'off' || effect === 'moonlight' ? effect : 'nebula',
+      visualEffectMode: resolvedEffect,
       appearanceMode: appearanceModeFromStorage(rawAppearance),
       appLanguage: AppLocale.appLanguageFromStorage(rawLang),
       defaultMicOn: Boolean(this.prefs.getSync('defaultMicOn', d.defaultMicOn)),

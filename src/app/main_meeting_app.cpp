@@ -589,14 +589,6 @@ int RunMeetingApp(int argc, char *argv[]) {
 			style::StopManager();
 		}
 	} uiLifecycleGuard;
-	if (!QFile::exists(QStringLiteral(":/meeting-ui/styles/widgets.qss")) ||
-		!QFile::exists(QStringLiteral(":/meeting-ui/styles/application.qss"))) {
-		ShowStartupFailureNotice(
-			!IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled),
-			QCoreApplication::translate("MeetingUI", "Startup Failed"),
-			QCoreApplication::translate("MeetingUI", "Application theme resources are missing or corrupted. Please reinstall Cohavora."));
-		return 4;
-	}
 	MeetingUI::AppTheme::install(app);
 
 	// Initialize session and user authentication

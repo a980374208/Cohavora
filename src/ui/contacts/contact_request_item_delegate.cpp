@@ -4,6 +4,8 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/contact_request_list_model.h"
 #include "src/ui/contacts/initials_avatar_painter.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -52,10 +54,11 @@ void ContactRequestItemDelegate::paint(
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
     const QRect card = cardRectForItem(option.rect);
-    const QColor cardBg = Theme::color(Theme::ColorRole::Surface);
-    painter->setPen(QPen(Theme::color(Theme::ColorRole::Border), 1.0));
-    painter->setBrush(cardBg);
-    painter->drawRoundedRect(card, 10, 10);
+    const auto gp = Style::resolveGlassPalette();
+    Style::Primitives::drawGlassSurface(*painter, card, 10.0, gp.card, gp.border, gp.highlightInner);
+    if (option.state.testFlag(QStyle::State_HasFocus)) {
+        Style::Primitives::drawFocusRing(*painter, card, 10.0, Theme::color(Theme::ColorRole::Accent));
+    }
 
     const QString peerId = index.data(RequestPeerUserIdRole).toString();
     const QString peerName = index.data(RequestPeerNameRole).toString();
@@ -66,7 +69,7 @@ void ContactRequestItemDelegate::paint(
 
     const QRectF avatarRect(card.left() + 14, card.top() + (card.height() - 40) / 2.0, 40, 40);
     InitialsAvatarPainter::paintAvatar(
-        *painter, avatarRect, peerId, peerName, OpenMeeting::PresenceStatus::Offline, cardBg);
+        *painter, avatarRect, peerId, peerName, OpenMeeting::PresenceStatus::Offline, Theme::color(Theme::ColorRole::Surface));
 
     const bool showActionButtons = (status == OpenMeeting::ContactRequestStatus::Pending && incoming);
     const QRect acceptRect = acceptButtonRect(card);
@@ -82,10 +85,7 @@ void ContactRequestItemDelegate::paint(
         ? QCoreApplication::translate("MeetingUI", "%1 wants to add you").arg(peerName)
         : QCoreApplication::translate("MeetingUI", "Request sent to %1").arg(peerName);
 
-    QFont titleFont = option.font;
-    titleFont.setPixelSize(13);
-    titleFont.setBold(true);
-    painter->setFont(titleFont);
+    painter->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
     painter->setPen(Theme::color(Theme::ColorRole::Text));
 
     if (greeting.isEmpty()) {
@@ -97,9 +97,7 @@ void ContactRequestItemDelegate::paint(
         painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
                           painter->fontMetrics().elidedText(titleText, Qt::ElideRight, titleRect.width()));
 
-        QFont greetFont = option.font;
-        greetFont.setPixelSize(12);
-        painter->setFont(greetFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::TextSecondary));
         const QRect greetRect(textLeft, card.top() + 36, textWidth, 18);
         painter->drawText(greetRect, Qt::AlignLeft | Qt::AlignVCenter,
@@ -107,26 +105,22 @@ void ContactRequestItemDelegate::paint(
     }
 
     if (showActionButtons) {
-        QFont btnFont = option.font;
-        btnFont.setPixelSize(12);
-        btnFont.setBold(true);
-        painter->setFont(btnFont);
-
         const bool acceptHover = (_hoveredRow == index.row() && _hoveredButton == 1);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(acceptHover
+        const QColor acceptBg = acceptHover
             ? Theme::color(Theme::ColorRole::Accent).lighter(108)
-            : Theme::color(Theme::ColorRole::Accent));
-        painter->drawRoundedRect(acceptRect, 7, 7);
+            : Theme::color(Theme::ColorRole::Accent);
+        Style::Primitives::drawGlassSurface(*painter, acceptRect, 7.0, acceptBg, acceptBg);
+        painter->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
         painter->setPen(Theme::color(Theme::ColorRole::OnAccent));
         painter->drawText(acceptRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Accept"));
 
-        btnFont.setBold(false);
-        painter->setFont(btnFont);
         const bool declineHover = (_hoveredRow == index.row() && _hoveredButton == 2);
-        painter->setPen(QPen(declineHover ? Theme::color(Theme::ColorRole::Accent) : Theme::color(Theme::ColorRole::Border), 1.0));
-        painter->setBrush(declineHover ? Theme::color(Theme::ColorRole::Hover) : Theme::color(Theme::ColorRole::Surface));
-        painter->drawRoundedRect(declineRect, 7, 7);
+        Style::Primitives::drawGlassSurface(
+            *painter, declineRect, 7.0,
+            declineHover ? Theme::color(Theme::ColorRole::Hover) : gp.card,
+            declineHover ? Theme::color(Theme::ColorRole::Accent) : gp.border,
+            gp.highlightInner);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::Text));
         painter->drawText(declineRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Decline"));
     } else {
@@ -140,9 +134,7 @@ void ContactRequestItemDelegate::paint(
         } else {
             statusText = QCoreApplication::translate("MeetingUI", "Pending");
         }
-        QFont statusFont = option.font;
-        statusFont.setPixelSize(12);
-        painter->setFont(statusFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::TextMuted));
         const QRect statusRect(rightAreaLeft, card.top(), card.right() - kCardPaddingRight - rightAreaLeft, card.height());
         painter->drawText(statusRect, Qt::AlignRight | Qt::AlignVCenter, statusText);

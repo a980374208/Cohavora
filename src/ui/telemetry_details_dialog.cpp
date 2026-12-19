@@ -13,6 +13,7 @@
 #include "src/ui/telemetry_mvd_models.h"
 #include "src/ui/detail/meeting_room_helpers.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/telemetry/telemetry_report.h"
 #include "directory_icon_provider.h"
 
@@ -521,9 +522,13 @@ QDialog *OpenTelemetryDetailsDialog(
 	layout->setSpacing(12);
 	auto *headline=new QFrame(dialog);
     headline->setObjectName(QStringLiteral("telemetryHealth"));
+    Style::setSurfaceRole(*headline, Style::SurfaceRole::Banner);
     auto *head=new QHBoxLayout(headline);
     auto *title=new QLabel(QCoreApplication::translate("MeetingUI", "Snapshot"),headline);
     title->setObjectName(QStringLiteral("telemetryBadge"));
+    Style::setSurfaceRole(*title, Style::SurfaceRole::Banner);
+    Style::setSizeVariant(*title, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*title, Style::TypographyRole::Caption);
     head->addWidget(title);
     auto *summary=new QLabel(QCoreApplication::translate("MeetingUI", "Session %1    Admission %2    Reconnects %3    Path switches %4")
         .arg(TelemetryValue(snapshot,"sessionDurationMs","ms"),TelemetryValue(snapshot,"admissionToUsableMs","ms"),
@@ -531,6 +536,7 @@ QDialog *OpenTelemetryDetailsDialog(
                 ? TelemetryValue(snapshot,"mediaPathSwitches") : QStringLiteral("--")),headline);
     summary->setObjectName(QStringLiteral("telemetryLiveSummary"));
     summary->setWordWrap(true);
+    Style::setTypographyRole(*summary, Style::TypographyRole::Body);
     head->addWidget(summary,1);
     layout->addWidget(headline);
     auto *tabs = new QTabWidget(dialog);
@@ -576,7 +582,11 @@ QDialog *OpenTelemetryDetailsDialog(
             ftScroll->setWidgetResizable(true);
             ftScroll->setFrameShape(QFrame::NoFrame);
             ftScroll->setObjectName(QStringLiteral("telemetrySnapshotFrameTrace"));
+            ftScroll->viewport()->setAutoFillBackground(false);
+            Style::setSurfaceRole(*ftScroll->viewport(), Style::SurfaceRole::ContentTransparent);
             auto *ftContent = new QWidget(ftScroll);
+            ftContent->setAutoFillBackground(false);
+            Style::setSurfaceRole(*ftContent, Style::SurfaceRole::ContentTransparent);
             auto *ftLayout = new QVBoxLayout(ftContent);
             ftLayout->setSpacing(10);
 
@@ -1337,11 +1347,13 @@ QDialog *OpenTelemetryDetailsDialog(
 		dialog->style()->standardIcon(QStyle::SP_DialogSaveButton),
 		QCoreApplication::translate("MeetingUI", "Export"), historyPage);
 	exportButton->setObjectName(QStringLiteral("telemetryExport"));
+	Style::setControlRole(*exportButton, Style::ControlRole::Secondary);
 	exportButton->setEnabled(activeReportIndex().isValid());
 	auto *clearButton = new QPushButton(
 		dialog->style()->standardIcon(QStyle::SP_TrashIcon),
 		QCoreApplication::translate("MeetingUI", "Clear selected"), historyPage);
 	clearButton->setObjectName(QStringLiteral("telemetryClearSelected"));
+	Style::setControlRole(*clearButton, Style::ControlRole::Secondary);
 	clearButton->setEnabled(activeReportIndex().isValid());
 	historyButtons->addWidget(exportButton);
 	historyButtons->addWidget(clearButton);
@@ -1465,6 +1477,8 @@ QDialog *OpenTelemetryDetailsDialog(
     auto *save=new QPushButton(QCoreApplication::translate("MeetingUI", "Save JSON"),dialog);
     copy->setObjectName(QStringLiteral("telemetrySnapshotCopy"));
     save->setObjectName(QStringLiteral("telemetrySnapshotSave"));
+    Style::setControlRole(*copy, Style::ControlRole::Secondary);
+    Style::setControlRole(*save, Style::ControlRole::Secondary);
     auto *feedback=new QLabel(dialog);
     const auto safe=OpenMeeting::SafeTelemetrySummary(snapshot);
     copy->setEnabled(!safe.isEmpty());

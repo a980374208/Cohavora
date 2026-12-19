@@ -111,6 +111,7 @@ public:
 	bool inRecovery() const { return _inRecovery; }
 
 protected:
+	void showEvent(QShowEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -119,6 +120,9 @@ protected:
 	void hideEvent(QHideEvent *e) override;
 
 private:
+	void paintChrome(QPainter &p) const;
+	void syncChromeLayer();
+	friend class BottomBarChromeCanvas;
 	friend class ::CameraOwnerInspectionAccess;
 	friend class ::ParticipantWindowInspectionAccess;
 	enum class DeviceKind { Microphone, Speaker, Camera };
@@ -190,6 +194,7 @@ private:
 	int _activeSidebarId = 0;
 	bool _compactDockLabels = false;
 	std::array<QRect, 4> _dockGroupRects{};
+	QWidget *_chromeCanvas = nullptr;
 
 	QPushButton *_uiaParticipants = nullptr;
 	QPushButton *_uiaChat = nullptr;

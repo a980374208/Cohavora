@@ -1,12 +1,18 @@
 #pragma once
 #include "meeting_encryption_dialog.h"
 #include "src/e2ee/media_encryption_status.h"
+#include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
+#include "src/ui/visual_mode.h"
 #include <QtCore/QAbstractTableModel>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QLinearGradient>
+#include <QtGui/QPaintEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QTableView>
@@ -109,8 +115,9 @@ public:
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         QStyleOptionViewItem opt = option;
         initStyleOption(&opt, index);
+        const QFont& bodyFont = Style::fontFor(Style::TypographyRole::Body);
         const QSize base = QStyledItemDelegate::sizeHint(opt, index);
-        const QFontMetrics fm(opt.font);
+        const QFontMetrics fm(bodyFont);
         const int minW = fm.horizontalAdvance(opt.text) + kPadX * 2 + 6;
         const int minH = std::max(28, fm.height() + kPadY * 2);
         return QSize(std::max(base.width(), minW), std::max(base.height(), minH));
@@ -125,38 +132,41 @@ public:
 
         const bool selected = opt.state.testFlag(QStyle::State_Selected);
         const bool hovered = opt.state.testFlag(QStyle::State_MouseOver);
+        const bool focused = opt.state.testFlag(QStyle::State_HasFocus);
         const bool alternate = opt.features.testFlag(QStyleOptionViewItem::Alternate);
         const bool disabled = !opt.state.testFlag(QStyle::State_Enabled);
         const QPalette::ColorGroup cg = disabled ? QPalette::Disabled : QPalette::Active;
 
-        QColor bg = alternate
-            ? opt.palette.color(cg, QPalette::AlternateBase)
-            : opt.palette.color(cg, QPalette::Base);
         if (selected) {
-            bg = opt.palette.color(cg, QPalette::Highlight);
+            Style::Primitives::drawPillSelection(
+                *painter, QRectF(opt.rect).adjusted(2.0, 1.0, -2.0, -1.0), 5.0,
+                AppTheme::color(AppTheme::ColorRole::AccentSoft));
         } else if (hovered) {
-            const QColor highlight = opt.palette.color(cg, QPalette::Highlight);
-            if (highlight.isValid() && bg.isValid()) {
-                bg = QColor(
-                    (bg.red() * 65 + highlight.red() * 35) / 100,
-                    (bg.green() * 65 + highlight.green() * 35) / 100,
-                    (bg.blue() * 65 + highlight.blue() * 35) / 100,
-                    bg.alpha());
-            }
+            Style::Primitives::drawPillSelection(
+                *painter, QRectF(opt.rect).adjusted(2.0, 1.0, -2.0, -1.0), 5.0,
+                AppTheme::color(AppTheme::ColorRole::Hover));
+        } else if (alternate) {
+            QColor altBg = AppTheme::color(AppTheme::ColorRole::SurfaceAlt);
+            altBg.setAlphaF(0.45);
+            painter->fillRect(opt.rect, altBg);
         }
-        if (bg.isValid()) {
-            painter->fillRect(opt.rect, bg);
+        if (focused) {
+            Style::Primitives::drawFocusRing(
+                *painter, QRectF(opt.rect).adjusted(2.0, 1.0, -2.0, -1.0), 5.0,
+                AppTheme::color(AppTheme::ColorRole::Accent), 0.72);
         }
 
-        const QColor fg = selected
-            ? opt.palette.color(cg, QPalette::HighlightedText)
-            : opt.palette.color(cg, QPalette::Text);
-        painter->setFont(opt.font);
+        const QColor fg = disabled
+            ? AppTheme::color(AppTheme::ColorRole::TextMuted)
+            : (selected ? AppTheme::color(AppTheme::ColorRole::Accent)
+                        : opt.palette.color(cg, QPalette::Text));
+        const QFont& bodyFont = Style::fontFor(Style::TypographyRole::Body);
+        painter->setFont(bodyFont);
         painter->setPen(fg);
 
         const QRect textRect = opt.rect.adjusted(kPadX, kPadY, -kPadX, -kPadY);
         if (textRect.isValid() && !opt.text.isEmpty()) {
-            const QFontMetrics fm(opt.font);
+            const QFontMetrics fm(bodyFont);
             const QString elided = fm.elidedText(opt.text, Qt::ElideRight, std::max(0, textRect.width()));
             painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elided);
         }
@@ -221,40 +231,73 @@ public:
             unencryptedNoticeDismissed_ = true;
             hide();
         });
-        AppTheme::applySurfacePalette(*this, AppTheme::Tone::Dark);
+        setAutoFillBackground(false);
+        setAttribute(Qt::WA_StyledBackground, false);
+        Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
         auto* row = new QHBoxLayout(this);
         row->setContentsMargins(12, 4, 12, 4);
         label_ = new QLabel(this);
         label_->setObjectName(QStringLiteral("encryptionPolicyStatus"));
+        label_->setAutoFillBackground(false);
+        Style::setSemanticState(*label_, Style::SemanticState::Normal);
         label_->setWordWrap(true);
         row->addWidget(label_, 1);
         media_ = new QLabel(this);
         media_->setObjectName(QStringLiteral("encryptionMediaStatus"));
+        media_->setAutoFillBackground(false);
+        Style::setSemanticState(*media_, Style::SemanticState::Normal);
         media_->setWordWrap(true);
         row->addWidget(media_, 1);
+        syncTextColors();
+        AppTheme::observeChanges(*this, [this] {
+            syncTextColors();
+            update();
+        });
         details_ = new QPushButton(trText("Protection details"), this);
         details_->setObjectName(QStringLiteral("encryptionProtectionDetails"));
+        Style::setControlRole(*details_, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*details_, Style::SizeVariant::Compact);
         row->addWidget(details_);
         connect(details_, &QPushButton::clicked, this, [this] {
             if (!required_ || !connected_) return;
             if (detailsDialog_) { detailsDialog_->raise(); detailsDialog_->activateWindow(); return; }
-            auto* dialog = new QDialog(this);
+            Window::AppDialogOptions opts;
+            opts.preferredSize = QSize(820, 360);
+            opts.resizable = true;
+            opts.showMinimizeButton = true;
+            opts.showMaximizeButton = true;
+            opts.adaptiveScroll = false;
+            opts.effectScene = Cohavora::Effects::Scene::Panel;
+            auto* dialog = new Window::AppDialog(this, opts);
             detailsDialog_ = dialog;
             dialog->setObjectName(QStringLiteral("encryptionProtectionDetailsDialog"));
-            dialog->setWindowTitle(trText("Protection details"));
+            dialog->setWindowFlags((dialog->windowFlags() & ~Qt::WindowType_Mask) | Qt::Window);
+            dialog->setModal(false);
+            dialog->setWindowModality(Qt::NonModal);
+            dialog->setDialogTitle(trText("Protection details"));
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             connect(dialog, &QDialog::finished, this, [this, dialog](int) {
                 if (detailsDialog_ == dialog) { detailsDialog_.clear(); table_.clear(); tableModel_.clear(); }
             });
-            AppTheme::configureModelessWindow(*dialog);
-            AppTheme::applySurfacePalette(*dialog, AppTheme::Tone::Dark);
-            AppTheme::setStyleVariant(*dialog, "telemetry-panel");
-            auto* layout = new QVBoxLayout(dialog);
-            auto* scope = new QLabel(trText("Only this client's active media is shown. This does not verify every participant or the whole room."), dialog);
+            AppTheme::setTone(*dialog, AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+                ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+            auto* layout = dialog->contentLayout();
+            layout->setContentsMargins(16, 14, 16, 14);
+            layout->setSpacing(10);
+            auto* scope = new QLabel(trText("Only this client's active media is shown. This does not verify every participant or the whole room."), dialog->contentWidget());
+            Style::setTypographyRole(*scope, Style::TypographyRole::Caption);
+            Style::setSemanticState(*scope, Style::SemanticState::Muted);
             scope->setWordWrap(true);
             layout->addWidget(scope);
-            table_ = new QTableView(dialog);
+            table_ = new QTableView(dialog->contentWidget());
             table_->setObjectName(QStringLiteral("encryptionProtectionTracks"));
+            table_->setFrameShape(QFrame::NoFrame);
+            table_->setAutoFillBackground(false);
+            Style::setSurfaceRole(*table_, Style::SurfaceRole::ContentTransparent);
+            if (auto* vp = table_->viewport()) {
+                vp->setAutoFillBackground(false);
+                Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+            }
             tableModel_ = new EncryptionTracksTableModel(table_);
             tableModel_->setHeaders({trText("Participant"), trText("Track"), trText("Direction"), trText("Media"), trText("Protection")});
             table_->setModel(tableModel_);
@@ -266,14 +309,15 @@ public:
             table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
             table_->horizontalHeader()->setStretchLastSection(true);
             table_->verticalHeader()->hide();
-            layout->addWidget(table_);
+            layout->addWidget(table_, 1);
             populateDetails();
-            AppTheme::makeDialogAdaptive(*dialog, QSize(820, 360));
             dialog->show();
         });
         recover_ = new QPushButton(trText("Re-enter encryption key"), this);
         recover_->setObjectName(QStringLiteral("reenterEncryptionKey"));
         recover_->setProperty("meetingUiRole", "secondary");
+        Style::setControlRole(*recover_, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*recover_, Style::SizeVariant::Compact);
         row->addWidget(recover_);
         connect(recover_, &QPushButton::clicked, this, [this] {
             if (!canRecover_ || dialog_) return;
@@ -372,7 +416,50 @@ public:
         media_->clear();
         populateDetails();
     }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        const auto gp = Style::resolveGlassPalette();
+        const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+        const bool roomFxOn = AppTheme::inMeetingVisualEffectsEnabled()
+            && AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+        bool hasParentFx = false;
+        if (const auto* parent = parentWidget()) {
+            if (const auto* bg = parent->findChild<QWidget*>(
+                    QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly);
+                bg && bg->isVisible()) {
+                hasParentFx = true;
+            }
+        }
+        if (roomFxOn && hasParentFx) {
+            QColor tint = gp.banner;
+            tint.setAlpha(isDark ? 58 : 84);
+            p.fillRect(rect(), tint);
+            p.setPen(gp.borderSubtle.isValid() ? gp.borderSubtle : gp.border);
+            p.drawLine(0, height() - 1, width(), height() - 1);
+        } else {
+            p.fillRect(rect(), AppTheme::color(AppTheme::ColorRole::Surface));
+            p.setPen(AppTheme::color(AppTheme::ColorRole::Border));
+            p.drawLine(0, height() - 1, width(), height() - 1);
+        }
+    }
 private:
+    void syncTextColors() {
+        const QColor primary = AppTheme::color(AppTheme::ColorRole::Text);
+        const QColor secondary = AppTheme::color(AppTheme::ColorRole::TextSecondary);
+        if (label_) {
+            QPalette pal = label_->palette();
+            pal.setColor(QPalette::WindowText, primary);
+            pal.setColor(QPalette::Text, primary);
+            label_->setPalette(pal);
+        }
+        if (media_) {
+            QPalette pal = media_->palette();
+            pal.setColor(QPalette::WindowText, secondary);
+            pal.setColor(QPalette::Text, secondary);
+            media_->setPalette(pal);
+        }
+    }
     void restoreDismissedNotice() {
         if (!unencryptedNoticeDismissed_) return;
         unencryptedNoticeDismissed_ = false;

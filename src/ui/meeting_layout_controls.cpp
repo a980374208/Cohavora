@@ -2,6 +2,8 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/app_icons.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -38,9 +40,10 @@ QString layoutText(const char *source) {
 void paintSurface(QWidget &widget) {
     QPainter painter(&widget);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(AppTheme::color(AppTheme::ColorRole::Border));
-    painter.setBrush(AppTheme::color(AppTheme::ColorRole::Surface));
-    painter.drawRoundedRect(QRectF(widget.rect()).adjusted(.5, .5, -.5, -.5), 9, 9);
+    const auto gp = Style::resolveGlassPalette();
+    Style::Primitives::drawGlassSurface(
+        painter, QRectF(widget.rect()).adjusted(.5, .5, -.5, -.5), 9.0,
+        gp.popup, AppTheme::color(AppTheme::ColorRole::Border), gp.highlightInner);
 }
 
 // A separate popup HWND stays above the native video canvas. Owning it from
@@ -51,7 +54,7 @@ public:
         : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint) {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_NoMouseReplay);
-        AppTheme::setStyleVariant(*this, "meeting-layout-popup");
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
         AppTheme::observeChanges(*this, [this] { update(); });
     }
 
@@ -95,6 +98,8 @@ QToolButton *textButton(QWidget *parent, const QString &text, const char *name) 
     button->setAccessibleName(text);
     button->setCursor(Qt::PointingHandCursor);
     button->setFocusPolicy(Qt::StrongFocus);
+    Style::setControlRole(*button, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*button, Style::SizeVariant::Compact);
     return button;
 }
 
@@ -242,7 +247,8 @@ MeetingLayoutButton::MeetingLayoutButton(QWidget *parent)
     setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);
-    AppTheme::setStyleVariant(*this, "meeting-layout-trigger");
+    Style::setControlRole(*this, Style::ControlRole::CompactChoice);
+    Style::setSizeVariant(*this, Style::SizeVariant::Compact);
     AppTheme::observeChanges(*this, [this] { requestGeometryUpdate(); });
     refreshCaption();
 }
@@ -348,18 +354,20 @@ MeetingLayoutPopup::MeetingLayoutPopup(QWidget *parent)
     // Closing on an outside click must not replay that click onto the layout
     // trigger and immediately open the same popup again.
     setAttribute(Qt::WA_NoMouseReplay);
-    AppTheme::setStyleVariant(*this, "meeting-layout-popup");
+    Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(14, 12, 14, 12);
     root->setSpacing(10);
     auto *heading = new QHBoxLayout;
     auto *title = new QLabel(layoutText("Layout"), this);
+    Style::setTypographyRole(*title, Style::TypographyRole::Subtitle);
     auto font = title->font();
     font.setBold(true);
     title->setFont(font);
     heading->addWidget(title);
     heading->addStretch();
     auto *close = textButton(this, QString::fromUtf8("×"), "closeMeetingLayoutPopup");
+    Style::setControlRole(*close, Style::ControlRole::IconButton);
     close->setAccessibleName(layoutText("Close"));
     close->setFixedSize(26, 26);
     connect(close, &QToolButton::clicked, this, &QWidget::hide);
@@ -435,6 +443,7 @@ MeetingLayoutPopup::MeetingLayoutPopup(QWidget *parent)
     root->addLayout(collection);
     speakingOnly_ = new WrappingCheckBox(layoutText("Show only speaking people in the member list"), this);
     speakingOnly_->setObjectName(QStringLiteral("layoutSpeakingOnly"));
+    Style::setSizeVariant(*speakingOnly_, Style::SizeVariant::Compact);
     root->addWidget(speakingOnly_);
     connect(speakingOnly_, &QCheckBox::toggled, this, [this](bool checked) {
         if (speakingOnlyChanged) speakingOnlyChanged(checked);
@@ -581,12 +590,13 @@ void MeetingLayoutPopup::hideEvent(QHideEvent *event) {
 MeetingVideoPager::MeetingVideoPager(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("videoPagingControls"));
     setAccessibleName(layoutText("Video pages"));
-    AppTheme::setStyleVariant(*this, "meeting-video-pager");
+    Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 2, 0, 2);
     layout->setSpacing(4);
     layout->addStretch();
     previous_ = textButton(this, QString::fromUtf8("‹"), "previousVideoPage");
+    Style::setControlRole(*previous_, Style::ControlRole::IconButton);
     previous_->setAccessibleName(layoutText("Previous video page"));
     previous_->setToolTip(previous_->accessibleName());
     previous_->setFixedSize(28, 28);
@@ -594,6 +604,7 @@ MeetingVideoPager::MeetingVideoPager(QWidget *parent) : QWidget(parent) {
     indicator_->setMinimumSize(64, 28);
     indicator_->setToolTip(layoutText("Jump to page"));
     next_ = textButton(this, QString::fromUtf8("›"), "nextVideoPage");
+    Style::setControlRole(*next_, Style::ControlRole::IconButton);
     next_->setAccessibleName(layoutText("Next video page"));
     next_->setToolTip(next_->accessibleName());
     next_->setFixedSize(28, 28);
@@ -638,18 +649,25 @@ void MeetingVideoPager::showJumpPopup() {
         jumpInput_ = new QLineEdit(jumpPopup_);
         jumpInput_->setObjectName(QStringLiteral("videoPageJumpInput"));
         jumpInput_->setAccessibleName(layoutText("Page number"));
+        Style::setSurfaceRole(*jumpInput_, Style::SurfaceRole::InputField);
+        Style::setSizeVariant(*jumpInput_, Style::SizeVariant::Compact);
         jumpInput_->setMaximumWidth(92);
         jumpInput_->setMaxLength(10);
         jumpInput_->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[0-9]{0,10}")), jumpInput_));
         auto *submit = textButton(jumpPopup_, layoutText("Go"), "videoPageJumpSubmit");
+        Style::setControlRole(*submit, Style::ControlRole::Primary);
         row->addWidget(jumpInput_);
         row->addWidget(submit);
         root->addLayout(row);
         jumpRange_ = new QLabel(jumpPopup_);
         jumpRange_->setObjectName(QStringLiteral("videoPageJumpRange"));
+        Style::setTypographyRole(*jumpRange_, Style::TypographyRole::Caption);
+        Style::setSemanticState(*jumpRange_, Style::SemanticState::Muted);
         root->addWidget(jumpRange_);
         jumpError_ = new QLabel(jumpPopup_);
         jumpError_->setObjectName(QStringLiteral("videoPageJumpError"));
+        Style::setTypographyRole(*jumpError_, Style::TypographyRole::Caption);
+        Style::setSemanticState(*jumpError_, Style::SemanticState::Danger);
         jumpError_->setWordWrap(true);
         jumpError_->setMaximumWidth(230);
         jumpError_->hide();

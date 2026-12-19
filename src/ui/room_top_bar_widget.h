@@ -69,6 +69,7 @@ signals:
 
 protected:
 	bool eventHook(QEvent *event) override;
+	void showEvent(QShowEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -76,7 +77,10 @@ protected:
 	void leaveEventHook(QEvent *e) override;
 
 private:
+	void paintChrome(QPainter &p) const;
+	void syncChromeLayer();
 	friend class ::ParticipantWindowInspectionAccess;
+	friend class TopBarChromeCanvas;
 	enum class HoverBtn {
 		None, Quality, Agent, Layout, Console, Simulate, Min, Max, Close
 	};
@@ -116,6 +120,7 @@ private:
 	QRect _closeRect;
 	QRect _speakerCapsuleRect;
 	QRect _meetingIdRect;
+	QWidget *_chromeCanvas = nullptr;
 
 	rpl::event_stream<VideoViewMode> _viewModeStream;
 	rpl::event_stream<> _consoleStream;

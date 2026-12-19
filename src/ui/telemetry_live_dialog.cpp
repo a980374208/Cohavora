@@ -1,5 +1,7 @@
 #include "src/platform/uia_window_cleanup.h"
 #include "telemetry_live_dialog.h"
+#include "src/ui/window/app_dialog.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/core/room.h"
 #include "src/telemetry/frame_trace_controller.h"
 #include "frame_trace_table.h"
@@ -46,63 +48,91 @@ QString PipelineStreamLabel(bool local, const QString &user, livekit::TrackSourc
 }
 
 namespace {
-class LiveTelemetryDialog final : public QDialog {
+class LiveTelemetryDialog final : public MeetingUI::Window::AppDialog {
 public:
     LiveTelemetryDialog(QWidget *parent,SessionKey key,
         std::weak_ptr<livekit::telemetry::TelemetryHistoryStore> store, std::function<void()> openSettings, std::weak_ptr<livekit::Room> room)
-    :QDialog(parent),key_(std::move(key)),room_(std::move(room)) {
+    :AppDialog(parent, [] {
+        Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(1040, 760);
+        opts.cornerRadius = 12;
+        opts.resizable = true;
+        opts.showMinimizeButton = false;
+        opts.showMaximizeButton = true;
+        opts.showCloseButton = true;
+        opts.useBuiltInTitleBar = true;
+        opts.adaptiveScroll = false;
+        opts.enableEffectBackdrop = true;
+        return opts;
+    }()),key_(std::move(key)),room_(std::move(room)) {
         setObjectName(QStringLiteral("telemetryLiveDialog"));setAttribute(Qt::WA_DeleteOnClose);
-        AppTheme::configureModelessWindow(*this);AppTheme::applySurfacePalette(*this,AppTheme::Tone::Dark);
-        setWindowFlag(Qt::WindowMinimizeButtonHint,false);
+        setWindowFlags((windowFlags() & ~Qt::WindowType_Mask) | Qt::Window);
+        setModal(false);
+        setWindowModality(Qt::NonModal);
+        AppTheme::setTone(*this,AppTheme::Tone::Dark);
         AppTheme::setStyleVariant(*this,"telemetry-panel");
-        setWindowTitle(QCoreApplication::translate("MeetingUI", "Meeting Telemetry · Live"));resize(1040,760);setMinimumSize(680,480);
-        auto *layout=new QVBoxLayout(this);
+        setDialogTitle(QCoreApplication::translate("MeetingUI", "Meeting Telemetry · Live"));resize(1040,760);setMinimumSize(680,480);
+        auto *body=contentWidget();
+        auto *layout=contentLayout();
         layout->setContentsMargins(16,12,16,14);
         layout->setSpacing(10);
-        auto *header = new QFrame(this);
+        auto *header = new QFrame(body);
         header->setObjectName(QStringLiteral("telemetryHealth"));
+        Style::setSurfaceRole(*header, Style::SurfaceRole::Banner);
         auto *headline = new QHBoxLayout(header);
         headline->setContentsMargins(16,12,16,12);
         badge_ = new QLabel(header);
         badge_->setObjectName(QStringLiteral("telemetryBadge"));
+        Style::setSurfaceRole(*badge_, Style::SurfaceRole::Banner);
+        Style::setSizeVariant(*badge_, Style::SizeVariant::Compact);
+        Style::setTypographyRole(*badge_, Style::TypographyRole::Caption);
         headline->addWidget(badge_);
         summary_=new QLabel(header);
         summary_->setWordWrap(true);
         summary_->setObjectName(QStringLiteral("telemetryLiveSummary"));
+        Style::setTypographyRole(*summary_, Style::TypographyRole::Body);
         headline->addWidget(summary_,1);
         settings_ = new QPushButton(QCoreApplication::translate("MeetingUI", "General settings"),header);
         settings_->setObjectName(QStringLiteral("telemetrySamplingSettings"));
         settings_->setAutoDefault(false);
+        Style::setControlRole(*settings_, Style::ControlRole::Secondary);
         settings_->setEnabled(bool(openSettings));
         if (openSettings) connect(settings_, &QPushButton::clicked, this, std::move(openSettings));
         headline->addWidget(settings_);
         layout->addWidget(header);
         auto *toolbar=new QHBoxLayout;
-        range_=createAccessibleComboBox(this);range_->setObjectName(QStringLiteral("telemetryTimeWindow"));
+        range_=createAccessibleComboBox(body);range_->setObjectName(QStringLiteral("telemetryTimeWindow"));
         range_->addItem(QCoreApplication::translate("MeetingUI", "Default"),0);
         range_->addItem(QCoreApplication::translate("MeetingUI", "60 seconds"),60);range_->addItem(QCoreApplication::translate("MeetingUI", "5 minutes"),300);
         range_->setToolTip(QCoreApplication::translate("MeetingUI", "Default uses the existing history cache; fixed durations use dedicated chart caches that accumulate over time."));
         range_->setAccessibleName(QCoreApplication::translate("MeetingUI", "Telemetry time range"));toolbar->addWidget(range_);
-        persistent_=new QCheckBox(QCoreApplication::translate("MeetingUI", "Persist"),this);
+        persistent_=new QCheckBox(QCoreApplication::translate("MeetingUI", "Persist"),body);
         persistent_->setObjectName(QStringLiteral("telemetryPersistHistory"));
         persistent_->setToolTip(QCoreApplication::translate("MeetingUI", "This meeting only: continue sampling after closing this window and keep the selected range and charts until leaving; never saved to disk."));
         toolbar->addWidget(persistent_);
-        retained_=new QLabel(this);retained_->setObjectName(QStringLiteral("telemetryRetainedHistory"));toolbar->addWidget(retained_,1);
-        filter_ = createElidedAccessibleComboBox(this);
+        retained_=new QLabel(body);retained_->setObjectName(QStringLiteral("telemetryRetainedHistory"));
+        Style::setTypographyRole(*retained_, Style::TypographyRole::Caption);
+        Style::setSemanticState(*retained_, Style::SemanticState::Muted);
+        toolbar->addWidget(retained_,1);
+        filter_ = createElidedAccessibleComboBox(body);
         filter_->setObjectName(QStringLiteral("telemetryStreamFilter"));
         filter_->setAccessibleName(QCoreApplication::translate("MeetingUI", "Pipeline stream"));
         filter_->setMinimumContentsLength(12);
         filter_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         filter_->hide();
         toolbar->addWidget(filter_);
-        auto *legacy=new QPushButton(QCoreApplication::translate("MeetingUI", "Full Metrics, Export & History..."),this);
+        auto *legacy=new QPushButton(QCoreApplication::translate("MeetingUI", "Full Metrics, Export & History..."),body);
+        Style::setControlRole(*legacy, Style::ControlRole::Secondary);
         auto *footer=new QHBoxLayout;
-        auto *copy=new QPushButton(QCoreApplication::translate("MeetingUI", "Copy safe summary"),this);
+        auto *copy=new QPushButton(QCoreApplication::translate("MeetingUI", "Copy safe summary"),body);
         copy->setObjectName(QStringLiteral("telemetryCopySummary"));
         copy->setAutoDefault(false);
+        Style::setControlRole(*copy, Style::ControlRole::Secondary);
         footer->addWidget(copy);
-        auto *notice = new QLabel(this);
+        auto *notice = new QLabel(body);
         notice->setObjectName(QStringLiteral("telemetryCopyStatus"));
+        Style::setTypographyRole(*notice, Style::TypographyRole::Caption);
+        Style::setSemanticState(*notice, Style::SemanticState::Muted);
         footer->addWidget(notice,1);
         footer->addWidget(legacy);
         connect(copy,&QPushButton::clicked,this,[this,notice] {
@@ -115,25 +145,31 @@ public:
             QTimer::singleShot(3000,notice,&QLabel::clear);
         });
         legacy->setObjectName(QStringLiteral("telemetryShowSnapshot"));
-        auto *closeButton=new QPushButton(QCoreApplication::translate("MeetingUI", "Close"),this);
+        auto *closeButton=new QPushButton(QCoreApplication::translate("MeetingUI", "Close"),body);
         closeButton->setObjectName(QStringLiteral("telemetryLiveClose"));
         closeButton->setAutoDefault(false);
+        Style::setControlRole(*closeButton, Style::ControlRole::Secondary);
         connect(closeButton,&QPushButton::clicked,this,&QDialog::close);
-        auto *freeze = new QPushButton(QCoreApplication::translate("MeetingUI", "Freeze view"),this);
+        auto *freeze = new QPushButton(QCoreApplication::translate("MeetingUI", "Freeze view"),body);
         freeze->setObjectName(QStringLiteral("telemetryFreeze"));
         freeze->setCheckable(true);
         freeze->setAutoDefault(false);
+        Style::setControlRole(*freeze, Style::ControlRole::Secondary);
         toolbar->addWidget(freeze);
         footer->addWidget(closeButton);
         layout->addLayout(toolbar);
-        tabs_=new QTabWidget(this);tabs_->setObjectName(QStringLiteral("telemetryLiveTabs"));layout->addWidget(tabs_,1);
+        tabs_=new QTabWidget(body);tabs_->setObjectName(QStringLiteral("telemetryLiveTabs"));layout->addWidget(tabs_,1);
         auto *overview = new QScrollArea(tabs_);
         overview->setFrameShape(QFrame::NoFrame);
         overview->setWidgetResizable(true);
-        auto *body = new QWidget(overview);
-        auto *overviewGrid = new QGridLayout(body);
+        overview->viewport()->setAutoFillBackground(false);
+        Style::setSurfaceRole(*overview->viewport(), Style::SurfaceRole::ContentTransparent);
+        auto *bodyOverview = new QWidget(overview);
+        bodyOverview->setAutoFillBackground(false);
+        Style::setSurfaceRole(*bodyOverview, Style::SurfaceRole::ContentTransparent);
+        auto *overviewGrid = new QGridLayout(bodyOverview);
         overviewGrid->setSpacing(12);
-        overview->setWidget(body);
+        overview->setWidget(bodyOverview);
         tabs_->addTab(overview, QCoreApplication::translate("MeetingUI", "Overview"));
         auto *cards = new QGridLayout;
         cards->setSpacing(10);
@@ -141,10 +177,10 @@ public:
         const QStringList labels = {QCoreApplication::translate("MeetingUI", "Session duration"),QCoreApplication::translate("MeetingUI", "Admission to usable meeting"),
             QCoreApplication::translate("MeetingUI", "Reconnect episodes"),QCoreApplication::translate("MeetingUI", "Process CPU"),QCoreApplication::translate("MeetingUI", "Private memory"),QCoreApplication::translate("MeetingUI", "UI probe delay")};
         for (int i=0;i<labels.size();++i)
-            cards->addWidget(Card(body,labels[i],overviewValues_[i]),i/3,i%3);
+            cards->addWidget(Card(bodyOverview,labels[i],overviewValues_[i]),i/3,i%3);
         for (int i=0;i<3;++i) cards->setColumnStretch(i,1);
         const auto trend = [&](std::initializer_list<MetricId> ids,int row,int column,int span) {
-            auto *widget = new TelemetryTimeSeriesWidget(body);
+            auto *widget = new TelemetryTimeSeriesWidget(bodyOverview);
             overviewGrid->addWidget(widget,row,column,1,span);
             charts_.push_back({-1,widget,std::vector<MetricId>(ids)});
         };
@@ -162,7 +198,11 @@ public:
             QCoreApplication::translate("MeetingUI", "Session Timeline")};
         for(int page=0;page<5;++page) {
             auto *scroll=new QScrollArea(tabs_);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
-            auto *content=new QWidget(scroll);auto *vertical=new QVBoxLayout(content);auto *grid=new QGridLayout;
+            scroll->viewport()->setAutoFillBackground(false);
+            Style::setSurfaceRole(*scroll->viewport(), Style::SurfaceRole::ContentTransparent);
+            auto *content=new QWidget(scroll);content->setAutoFillBackground(false);
+            Style::setSurfaceRole(*content, Style::SurfaceRole::ContentTransparent);
+            auto *vertical=new QVBoxLayout(content);auto *grid=new QGridLayout;
             grid->setSpacing(10);
             if (page>=1 && page<=4) {
                 auto *cards=new QHBoxLayout;
@@ -302,6 +342,7 @@ public:
             detailTables_[page]=details;
             detailModels_[page]=detailsModel;
             auto *toggle=new QPushButton(QCoreApplication::translate("MeetingUI", "Show Metric Definitions"),content);toggle->setCheckable(true);
+            Style::setControlRole(*toggle, Style::ControlRole::Secondary);
             connect(toggle,&QPushButton::toggled,details,&QWidget::setVisible);
             connect(toggle,&QPushButton::toggled,this,[this,toggle](bool shown){
                 toggle->setText(shown
@@ -320,7 +361,11 @@ public:
         ftScroll->setWidgetResizable(true);
         ftScroll->setFrameShape(QFrame::NoFrame);
         ftScroll->setObjectName(QStringLiteral("telemetryFrameTracePage"));
+        ftScroll->viewport()->setAutoFillBackground(false);
+        Style::setSurfaceRole(*ftScroll->viewport(), Style::SurfaceRole::ContentTransparent);
         auto *ftContent = new QWidget(ftScroll);
+        ftContent->setAutoFillBackground(false);
+        Style::setSurfaceRole(*ftContent, Style::SurfaceRole::ContentTransparent);
         auto *ftLayout = new QVBoxLayout(ftContent);
         ftLayout->setSpacing(10);
 
@@ -361,11 +406,13 @@ public:
         frameTraceRefresh_ = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh"), ftContent);
         frameTraceRefresh_->setObjectName(QStringLiteral("telemetryFrameTraceRefresh"));
         frameTraceRefresh_->setAutoDefault(false);
+        Style::setControlRole(*frameTraceRefresh_, Style::ControlRole::Secondary);
         ftControls->addWidget(frameTraceRefresh_);
 
         frameTraceExport_ = new QPushButton(QCoreApplication::translate("MeetingUI", "Save JSON"), ftContent);
         frameTraceExport_->setObjectName(QStringLiteral("telemetryFrameTraceExport"));
         frameTraceExport_->setAutoDefault(false);
+        Style::setControlRole(*frameTraceExport_, Style::ControlRole::Secondary);
         frameTraceExport_->setEnabled(false);
         ftControls->addWidget(frameTraceExport_);
         ftLayout->addLayout(ftControls);
@@ -526,32 +573,36 @@ public:
     }
 protected:
     void showEvent(QShowEvent *e) override {
-        QDialog::showEvent(e);
+        AppDialog::showEvent(e);
         controller_->SetPresentationVisible(!isMinimized());
         if (!isMinimized() && Page() == 6 && !frozen_ && (!frameTraceLoaded_ || frameTraceActive_)) {
             RefreshFrameTrace(true);
         }
     }
-    void hideEvent(QHideEvent *e) override {controller_->SetPresentationVisible(false);QDialog::hideEvent(e);}
+    void hideEvent(QHideEvent *e) override {controller_->SetPresentationVisible(false);AppDialog::hideEvent(e);}
     void changeEvent(QEvent *e) override {
-        QDialog::changeEvent(e);
+        AppDialog::changeEvent(e);
         if(controller_ && e->type()==QEvent::WindowStateChange)controller_->SetPresentationVisible(isVisible()&&!isMinimized());
     }
-    void closeEvent(QCloseEvent *e) override {if(!persistent_->isChecked())controller_->Stop();QDialog::closeEvent(e);}
-    void done(int result) override {if(!persistent_->isChecked())controller_->Stop();QDialog::done(result);}
+    void closeEvent(QCloseEvent *e) override {if(!persistent_->isChecked())controller_->Stop();AppDialog::closeEvent(e);}
+    void done(int result) override {if(!persistent_->isChecked())controller_->Stop();AppDialog::done(result);}
 private:
     int Page() const { return tabs_->currentIndex()-1; }
     static QWidget *Card(QWidget *parent,const QString &title,QLabel *&value) {
         auto *card = new QFrame(parent);
         card->setObjectName(QStringLiteral("telemetryCard"));
+        Style::setSurfaceRole(*card, Style::SurfaceRole::Card);
         auto *layout = new QVBoxLayout(card);
         layout->setContentsMargins(14,10,14,10);
         layout->setSpacing(4);
         auto *label = new QLabel(title,card);
         label->setObjectName(QStringLiteral("telemetryCaption"));
+        Style::setTypographyRole(*label, Style::TypographyRole::Caption);
+        Style::setSemanticState(*label, Style::SemanticState::Muted);
         layout->addWidget(label);
         value = new QLabel(QStringLiteral("—"),card);
         value->setObjectName(QStringLiteral("telemetryValue"));
+        Style::setTypographyRole(*value, Style::TypographyRole::Title);
         label->setBuddy(value);
         layout->addWidget(value);
         return card;
@@ -626,6 +677,9 @@ private:
             : timeout ? QCoreApplication::translate("MeetingUI", "Sampling timeout") : stale ? QCoreApplication::translate("MeetingUI", "Stale")
             : frame->waiting ? QCoreApplication::translate("MeetingUI", "Waiting for data") : QCoreApplication::translate("MeetingUI", "Sampling on"));
         AppTheme::setStyleVariant(*badge_,stalled ? "critical" : (timeout || stale) ? "caution" : "neutral");
+        Style::setSemanticState(*badge_, stalled ? Style::SemanticState::Danger
+            : (timeout || stale) ? Style::SemanticState::Warning
+            : Style::SemanticState::Success);
         settings_->setVisible(disabled);
         summary_->setText(disabled
             ? QCoreApplication::translate("MeetingUI", "WebRTC sampling is off. Enable “Continuously collect WebRTC stats every second” in General settings. Resource monitoring continues.")

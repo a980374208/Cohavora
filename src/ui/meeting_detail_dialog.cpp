@@ -2,7 +2,7 @@
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/effect_background.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/ui/meeting_detail_dialog.h"
 
 #include "src/agent/meeting_minutes_service.h"
@@ -89,6 +89,15 @@ QString cancelFailureText(const OpenMeeting::HttpError &error) {
 		"Unable to cancel. A network interruption may leave the result unknown. Refresh the meeting list before trying again.");
 }
 
+Window::AppDialogOptions makeDetailDialogOptions(const QSize &preferredSize, bool adaptiveScroll) {
+	Window::AppDialogOptions opts;
+	opts.preferredSize = preferredSize;
+	opts.resizable = true;
+	opts.adaptiveScroll = adaptiveScroll;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	return opts;
+}
+
 } // namespace
 
 MeetingDetailDialog::MeetingDetailDialog(
@@ -99,7 +108,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 		OpenMeeting::ContactCatalogController *contacts,
 		OpenMeeting::PresenceWatchController *presence,
 		OpenMeeting::AgentCoordinator *agentCoordinator)
-	: QDialog(parent)
+	: AppDialog(parent, makeDetailDialogOptions(QSize(640, 520), true))
 	, _meetingId(meetingId)
 	, _controller(controller)
 	, _session(session)
@@ -107,21 +116,17 @@ MeetingDetailDialog::MeetingDetailDialog(
 	, _presence(presence)
 	, _agentCoordinator(agentCoordinator)
 	, _authGeneration(session.authGeneration()) {
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "Meeting Details"));
-	setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "Meeting Details"));
 	setModal(true);
 	setMinimumWidth(540);
-	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-detail-dialog-this");
 
-	auto *root = new QVBoxLayout(this);
-	MeetingUI::installEffect(this, MeetingUI::EffectScene::Panel);
-	root->setContentsMargins(28, 24, 28, 24);
+	QWidget *bodyParent = contentWidget();
+	auto *root = contentLayout();
+	root->setContentsMargins(24, 18, 24, 18);
 	root->setSpacing(15);
-	_titleLabel = detailValue(this);
-	auto titleFont = _titleLabel->font();
-	titleFont.setPixelSize(21);
-	titleFont.setBold(true);
-	_titleLabel->setFont(titleFont);
+	_titleLabel = detailValue(bodyParent);
+	Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Headline);
+	_titleLabel->setFont(Style::fontFor(Style::TypographyRole::Headline));
 	_titleLabel->setText(QCoreApplication::translate("MeetingUI", "Loading meeting..."));
 	root->addWidget(_titleLabel);
 
@@ -129,14 +134,14 @@ MeetingDetailDialog::MeetingDetailDialog(
 	form->setHorizontalSpacing(18);
 	form->setVerticalSpacing(11);
 	form->setLabelAlignment(Qt::AlignRight | Qt::AlignTop);
-	_meetingIdLabel = detailValue(this);
-	_creatorLabel = detailValue(this);
-	_timeLabel = detailValue(this);
-	_durationLabel = detailValue(this);
-	_timeZoneLabel = detailValue(this);
-	_meetingStatusLabel = detailValue(this);
-	_repeatLabel = detailValue(this);
-	_encryptionLabel = detailValue(this);
+	_meetingIdLabel = detailValue(bodyParent);
+	_creatorLabel = detailValue(bodyParent);
+	_timeLabel = detailValue(bodyParent);
+	_durationLabel = detailValue(bodyParent);
+	_timeZoneLabel = detailValue(bodyParent);
+	_meetingStatusLabel = detailValue(bodyParent);
+	_repeatLabel = detailValue(bodyParent);
+	_encryptionLabel = detailValue(bodyParent);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting ID"), _meetingIdLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Created By"), _creatorLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Scheduled For"), _timeLabel);
@@ -147,43 +152,58 @@ MeetingDetailDialog::MeetingDetailDialog(
 	form->addRow(QCoreApplication::translate("MeetingUI", "Encryption"), _encryptionLabel);
 	root->addLayout(form);
 
-	_stateLabel = new QLabel(this);
+	_stateLabel = new QLabel(bodyParent);
 	_stateLabel->setWordWrap(true);
 	_stateLabel->setTextFormat(Qt::PlainText);
-	MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel");
+	Style::setTypographyRole(*_stateLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_stateLabel, Style::SemanticState::Muted);
 	root->addWidget(_stateLabel);
 
-	_retryButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Retry"), this);
+	_retryButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Retry"), bodyParent);
 	_retryButton->setObjectName(QStringLiteral("secondary"));
+	Style::setControlRole(*_retryButton, Style::ControlRole::Secondary);
 	_retryButton->hide();
 	root->addWidget(_retryButton, 0, Qt::AlignLeft);
 
-	auto *buttons = new QHBoxLayout();
-	_copyButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Copy Meeting ID"), this);
+	auto *utilityRow = new QHBoxLayout();
+	utilityRow->setSpacing(8);
+	_copyButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Copy Meeting ID"), bodyParent);
 	_copyButton->setObjectName(QStringLiteral("secondary"));
-	_chatHistoryButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Chat History"), this);
+	Style::setControlRole(*_copyButton, Style::ControlRole::Secondary);
+	_chatHistoryButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Chat History"), bodyParent);
 	_chatHistoryButton->setObjectName(QStringLiteral("secondary"));
+	Style::setControlRole(*_chatHistoryButton, Style::ControlRole::Secondary);
 	_chatHistoryButton->hide();
-	_minutesButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Transcript & Minutes"), this);
+	_minutesButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Transcript & Minutes"), bodyParent);
 	_minutesButton->setObjectName(QStringLiteral("secondary"));
+	Style::setControlRole(*_minutesButton, Style::ControlRole::Secondary);
 	_minutesButton->hide();
-	_joinButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Join Meeting"), this);
-	_joinButton->setObjectName(QStringLiteral("primary"));
-	_editButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), this);
-	_editButton->setObjectName(QStringLiteral("secondary"));
-	_cancelMeetingButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel Meeting"), this);
+	utilityRow->addWidget(_copyButton);
+	utilityRow->addWidget(_chatHistoryButton);
+	utilityRow->addWidget(_minutesButton);
+	utilityRow->addStretch(1);
+	root->addLayout(utilityRow);
+
+	_cancelMeetingButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Cancel Meeting"),
+		Style::ControlRole::Danger,
+		false);
 	_cancelMeetingButton->setObjectName(QStringLiteral("danger"));
-	auto *closeButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), this);
+	_editButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Edit"),
+		Style::ControlRole::Secondary,
+		false);
+	_editButton->setObjectName(QStringLiteral("secondary"));
+	auto *closeButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Close"),
+		Style::ControlRole::Secondary,
+		false);
 	closeButton->setObjectName(QStringLiteral("secondary"));
-	buttons->addWidget(_copyButton);
-	buttons->addWidget(_chatHistoryButton);
-	buttons->addWidget(_minutesButton);
-	buttons->addStretch();
-	buttons->addWidget(_cancelMeetingButton);
-	buttons->addWidget(_editButton);
-	buttons->addWidget(closeButton);
-	buttons->addWidget(_joinButton);
-	root->addLayout(buttons);
+	_joinButton = addActionButton(
+		QCoreApplication::translate("MeetingUI", "Join Meeting"),
+		Style::ControlRole::Primary,
+		true);
+	_joinButton->setObjectName(QStringLiteral("primary"));
 
 	connect(closeButton, &QPushButton::clicked, this, &QDialog::accept);
 	connect(_retryButton, &QPushButton::clicked, this,
@@ -207,10 +227,8 @@ MeetingDetailDialog::MeetingDetailDialog(
 	connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
 		this, [this](quint64) { reject(); });
 
-	AppTheme::makeDialogAdaptive(*this, QSize(640, 520));
 	applyThemeTone();
 	AppTheme::observeChanges(*this, [this] { applyThemeTone(); });
-	installNativeDialogDecoration(*this);
 	setActionsEnabled(false);
 	{
 		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
@@ -236,10 +254,10 @@ void MeetingDetailDialog::updateDetail() {
 		populate(*state.detail, freshForJoin);
 		_retryButton->hide();
 		if (state.refreshing) {
-			MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-2");
+			Style::setSemanticState(*_stateLabel, Style::SemanticState::Accent);
 			_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Refreshing details..."));
 		} else if (state.error.code != 0) {
-			MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-3");
+			Style::setSemanticState(*_stateLabel, Style::SemanticState::Warning);
 			_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Refresh failed. Showing the last available results."));
 		}
 		return;
@@ -248,12 +266,12 @@ void MeetingDetailDialog::updateDetail() {
 	setActionsEnabled(false);
 	if (state.state == OpenMeeting::MeetingCatalogLoadState::Loading || state.refreshing) {
 		_titleLabel->setText(QCoreApplication::translate("MeetingUI", "Loading meeting..."));
-		MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-4");
+		Style::setSemanticState(*_stateLabel, Style::SemanticState::Accent);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Loading the latest meeting details..."));
 		_retryButton->hide();
 	} else if (state.state == OpenMeeting::MeetingCatalogLoadState::Error) {
 		_titleLabel->setText(QCoreApplication::translate("MeetingUI", "Unable to Load Meeting"));
-		MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-5");
+		Style::setSemanticState(*_stateLabel, Style::SemanticState::Warning);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Unable to load meeting details. Check your network and try again."));
 		_retryButton->show();
 	}
@@ -307,13 +325,13 @@ void MeetingDetailDialog::populate(
 	_editButton->setEnabled(canManage);
 	_cancelMeetingButton->setEnabled(canManage);
 	if (!singleMeeting && !_cancelling) {
-		MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-6");
+		Style::setSemanticState(*_stateLabel, Style::SemanticState::Muted);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Recurring meetings are currently read-only."));
 	} else if (!ownsMeeting && !_cancelling) {
-		MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-7");
+		Style::setSemanticState(*_stateLabel, Style::SemanticState::Muted);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Only the meeting creator can edit or cancel this meeting."));
 	} else if (!scheduled && !_cancelling) {
-		MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-8");
+		Style::setSemanticState(*_stateLabel, Style::SemanticState::Muted);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Meeting details are read-only in the current state."));
 	}
 }
@@ -329,7 +347,7 @@ void MeetingDetailDialog::handleWriteState() {
 		return;
 	}
 	if (_detail) populate(*_detail, false);
-	MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-9");
+	Style::setSemanticState(*_stateLabel, Style::SemanticState::Warning);
 	_stateLabel->setText(cancelFailureText(result.error));
 }
 
@@ -356,7 +374,7 @@ void MeetingDetailDialog::cancelMeeting() {
 
 	_cancelling = true;
 	setActionsEnabled(false);
-	MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-10");
+	Style::setSemanticState(*_stateLabel, Style::SemanticState::Accent);
 	_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Canceling meeting..."));
 	if (!_controller.cancelMeeting(_meetingId)) {
 		_cancelling = false;
@@ -367,7 +385,7 @@ void MeetingDetailDialog::cancelMeeting() {
 void MeetingDetailDialog::copyMeetingId() {
 	if (!_detail) return;
 	QApplication::clipboard()->setText(_detail->record.meetingId);
-	MeetingUI::AppTheme::setStyleVariant(*_stateLabel, "meeting-detail-dialog-statelabel-11");
+	Style::setSemanticState(*_stateLabel, Style::SemanticState::Success);
 	_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Meeting ID copied."));
 }
 
@@ -379,28 +397,33 @@ void MeetingDetailDialog::openChatHistory() {
 		? _detail->record.title.trimmed()
 		: QCoreApplication::translate("MeetingUI", "Meeting Chat History");
 
-	QDialog dialog(this);
-	AppTheme::setTone(dialog, AppTheme::Tone::Dark);
-	AppTheme::setStyleVariant(dialog, "meeting-chat-sidebar-widget-this-3");
-	dialog.setWindowTitle(QCoreApplication::translate("MeetingUI", "Chat History - %1").arg(title));
-	dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+	Window::AppDialog dialog(this, makeDetailDialogOptions(QSize(540, 560), false));
+	AppTheme::setTone(dialog, AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+	dialog.setDialogTitle(QCoreApplication::translate("MeetingUI", "Chat History - %1").arg(title));
 
-	auto *layout = new QVBoxLayout(&dialog);
-	layout->setContentsMargins(16, 16, 16, 16);
+	auto *layout = dialog.contentLayout();
+	layout->setContentsMargins(16, 14, 16, 14);
 	layout->setSpacing(12);
 
 	auto *header = new QLabel(
 		QCoreApplication::translate("MeetingUI", "%1 (%2 messages)")
 			.arg(title)
 			.arg(messages.size()),
-		&dialog);
-	AppTheme::setStyleVariant(*header, "meeting-chat-sidebar-widget-titlelabel");
+		dialog.contentWidget());
+	Style::setTypographyRole(*header, Style::TypographyRole::Subtitle);
 	layout->addWidget(header);
 
 	auto *model = new OpenMeeting::MeetingChatModel(&dialog);
 	model->setMessages(messages);
-	auto *listView = new QListView(&dialog);
+	auto *listView = new QListView(dialog.contentWidget());
 	listView->setObjectName(QStringLiteral("MessageListView"));
+	listView->setFrameShape(QFrame::NoFrame);
+	listView->setAutoFillBackground(false);
+	Style::setSurfaceRole(*listView, Style::SurfaceRole::ContentTransparent);
+	if (auto *vp = listView->viewport()) {
+		vp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+	}
 	listView->setModel(model);
 	listView->setUniformItemSizes(false);
 	listView->setLayoutMode(QListView::SinglePass);
@@ -411,8 +434,10 @@ void MeetingDetailDialog::openChatHistory() {
 	listView->setItemDelegate(new OpenMeeting::MeetingChatItemDelegate(listView));
 	layout->addWidget(listView, 1);
 
-	auto *btnRow = new QHBoxLayout();
-	auto *exportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export Markdown"), &dialog);
+	auto *exportBtn = dialog.addActionButton(
+		QCoreApplication::translate("MeetingUI", "Export Markdown"),
+		Style::ControlRole::Secondary,
+		false);
 	exportBtn->setObjectName(QStringLiteral("secondary"));
 	exportBtn->setEnabled(!messages.isEmpty());
 	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -434,16 +459,12 @@ void MeetingDetailDialog::openChatHistory() {
 		}
 	});
 
-	auto *closeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), &dialog);
+	auto *closeBtn = dialog.addActionButton(
+		QCoreApplication::translate("MeetingUI", "Close"),
+		Style::ControlRole::Secondary,
+		false);
 	closeBtn->setObjectName(QStringLiteral("secondary"));
 	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
-	btnRow->addWidget(exportBtn);
-	btnRow->addStretch();
-	btnRow->addWidget(closeBtn);
-	layout->addLayout(btnRow);
-
-	AppTheme::makeDialogAdaptive(dialog, QSize(540, 560));
-	installNativeDialogDecoration(dialog);
 	dialog.exec();
 }
 
@@ -469,25 +490,24 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 			_meetingId, title, archive.entries);
 	}
 
-	QDialog dialog(this);
-	AppTheme::setTone(dialog, AppTheme::Tone::Dark);
-	AppTheme::setStyleVariant(dialog, "meeting-chat-sidebar-widget-this-3");
-	dialog.setWindowTitle(QCoreApplication::translate("MeetingUI", "Transcript & Minutes - %1").arg(title));
-	dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+	Window::AppDialog dialog(this, makeDetailDialogOptions(QSize(720, 600), false));
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? AppTheme::Tone::Dark : AppTheme::Tone::Light;
+	AppTheme::setTone(dialog, tone);
+	dialog.setDialogTitle(QCoreApplication::translate("MeetingUI", "Transcript & Minutes - %1").arg(title));
 
-	auto *layout = new QVBoxLayout(&dialog);
-	layout->setContentsMargins(16, 16, 16, 16);
+	auto *layout = dialog.contentLayout();
+	layout->setContentsMargins(16, 14, 16, 14);
 	layout->setSpacing(10);
 
 	auto *header = new QLabel(
 		QCoreApplication::translate("MeetingUI", "%1 (%2 segments)")
 			.arg(title)
 			.arg(archive.entries.size()),
-		&dialog);
-	AppTheme::setStyleVariant(*header, "meeting-chat-sidebar-widget-titlelabel");
+		dialog.contentWidget());
+	Style::setTypographyRole(*header, Style::TypographyRole::Subtitle);
 	layout->addWidget(header);
 
-	auto *tabs = new QTabWidget(&dialog);
+	auto *tabs = new QTabWidget(dialog.contentWidget());
 	layout->addWidget(tabs, 1);
 
 	// Tab 1: Structured Minutes
@@ -497,16 +517,19 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	minutesLayout->setSpacing(8);
 
 	auto *minutesMeta = new QLabel(minutesTab);
-	AppTheme::setStyleVariant(*minutesMeta, "meeting-chat-sidebar-widget-timelabel");
+	Style::setTypographyRole(*minutesMeta, Style::TypographyRole::Caption);
+	Style::setSemanticState(*minutesMeta, Style::SemanticState::Muted);
 	minutesLayout->addWidget(minutesMeta);
 
 	auto *minutesToolbar = new QHBoxLayout();
 	minutesToolbar->setSpacing(8);
 	auto *regenBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "AI Regenerate"), minutesTab);
 	regenBtn->setObjectName(QStringLiteral("primary"));
+	Style::setControlRole(*regenBtn, Style::ControlRole::Primary);
 	regenBtn->setEnabled(!archive.entries.isEmpty());
 	auto *editBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), minutesTab);
 	editBtn->setObjectName(QStringLiteral("secondary"));
+	Style::setControlRole(*editBtn, Style::ControlRole::Secondary);
 	minutesToolbar->addWidget(regenBtn);
 	minutesToolbar->addWidget(editBtn);
 	minutesToolbar->addStretch();
@@ -605,7 +628,8 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 
 	// Tab 2: Multi-speaker Transcript (MVD)
 	auto *transcriptTab = new QWidget(tabs);
-	MeetingUI::installEffect(transcriptTab, MeetingUI::EffectScene::Panel);
+	transcriptTab->setAutoFillBackground(false);
+	Style::setSurfaceRole(*transcriptTab, Style::SurfaceRole::ContentTransparent);
 	auto *tLayout = new QVBoxLayout(transcriptTab);
 	tLayout->setContentsMargins(10, 10, 10, 10);
 	tLayout->setSpacing(8);
@@ -618,7 +642,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	auto *speakerCombo = createAccessibleComboBox(transcriptTab);
 	speakerCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Transcript Speaker Filter"));
 	speakerCombo->addItem(QCoreApplication::translate("MeetingUI", "All Speakers"), QString());
-	AppTheme::styleChoiceControls(*speakerCombo, AppTheme::Tone::Dark);
+	AppTheme::styleChoiceControls(*speakerCombo, tone);
 	filterRow->addWidget(searchEdit, 1);
 	filterRow->addWidget(speakerCombo);
 	tLayout->addLayout(filterRow);
@@ -633,6 +657,13 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 
 	auto *tView = new QListView(transcriptTab);
 	tView->setObjectName(QStringLiteral("TranscriptListView"));
+	tView->setFrameShape(QFrame::NoFrame);
+	tView->setAutoFillBackground(false);
+	Style::setSurfaceRole(*tView, Style::SurfaceRole::ContentTransparent);
+	if (auto *vp = tView->viewport()) {
+		vp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+	}
 	tView->setModel(tProxy);
 	tView->setUniformItemSizes(false);
 	tView->setLayoutMode(QListView::SinglePass);
@@ -649,8 +680,10 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		tProxy->setSpeakerFilter(speakerCombo->itemData(idx).toString());
 	});
 
-	auto *btnRow = new QHBoxLayout();
-	auto *exportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export Markdown"), &dialog);
+	auto *exportBtn = dialog.addActionButton(
+		QCoreApplication::translate("MeetingUI", "Export Markdown"),
+		Style::ControlRole::Secondary,
+		false);
 	exportBtn->setObjectName(QStringLiteral("secondary"));
 	exportBtn->setEnabled(!archive.isEmpty());
 	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
@@ -672,16 +705,13 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		}
 	});
 
-	auto *closeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), &dialog);
+	auto *closeBtn = dialog.addActionButton(
+		QCoreApplication::translate("MeetingUI", "Close"),
+		Style::ControlRole::Secondary,
+		false);
 	closeBtn->setObjectName(QStringLiteral("secondary"));
 	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
-	btnRow->addWidget(exportBtn);
-	btnRow->addStretch();
-	btnRow->addWidget(closeBtn);
-	layout->addLayout(btnRow);
 
-	AppTheme::makeDialogAdaptive(dialog, QSize(720, 600));
-	installNativeDialogDecoration(dialog);
 	dialog.exec();
 }
 

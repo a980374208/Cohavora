@@ -2,6 +2,8 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_transcript_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -11,20 +13,15 @@
 #include <QtWidgets/QAbstractItemView>
 
 #include <algorithm>
-#include <vector>
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
+namespace Style = MeetingUI::Style;
 
 namespace {
 
 QColor speakerAvatarColor(const QString &seed) {
-    static const std::vector<QColor> kColors = {
-        QColor("#4F46E5"), QColor("#059669"), QColor("#D97706"),
-        QColor("#DC2626"), QColor("#7C3AED"), QColor("#0891B2"),
-        QColor("#DB2777"), QColor("#2563EB")
-    };
-    return kColors[qHash(seed) % kColors.size()];
+    return Style::avatarPaletteColor(qHash(seed));
 }
 
 void resolveDisplayTexts(
@@ -214,27 +211,34 @@ void MeetingTranscriptItemDelegate::paint(
     const QRect bounds(option.rect.left(), option.rect.top(), effectiveWidth(option), option.rect.height());
     const ItemLayout layout = computeLayout(bounds, option.font, item, mode);
 
+    const bool selected = option.state.testFlag(QStyle::State_Selected);
     const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
-    const QColor cardBg = hovered
-        ? Theme::color(Theme::ColorRole::Hover)
-        : Theme::color(Theme::ColorRole::SurfaceAlt);
-    painter->setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
-    painter->setBrush(cardBg);
-    painter->drawRoundedRect(layout.cardRect, 8, 8);
+    const QColor cardBg = selected
+        ? Theme::color(Theme::ColorRole::AccentSoft)
+        : (hovered
+            ? Theme::color(Theme::ColorRole::Hover)
+            : Theme::color(Theme::ColorRole::SurfaceAlt));
+    Style::Primitives::drawGlassSurface(
+        *painter, QRectF(layout.cardRect), 8.0, cardBg, Theme::color(Theme::ColorRole::Border));
+    if (option.state.testFlag(QStyle::State_HasFocus)) {
+        Style::Primitives::drawFocusRing(
+            *painter, QRectF(layout.cardRect), 8.0, Theme::color(Theme::ColorRole::Accent));
+    }
 
     // 1. Speaker initials avatar
     const QString avatarSeed = item.speakerIdentity.trimmed().isEmpty()
         ? layout.speakerDisplay
         : item.speakerIdentity.trimmed();
+    const QColor avColor = speakerAvatarColor(avatarSeed);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(speakerAvatarColor(avatarSeed));
+    painter->setBrush(avColor);
     painter->drawEllipse(layout.avatarRect);
 
     QFont avatarFont = option.font;
     avatarFont.setPixelSize(12);
     avatarFont.setBold(true);
     painter->setFont(avatarFont);
-    painter->setPen(Qt::white);
+    painter->setPen(Style::contrastTextOn(avColor));
     const QString initial = layout.speakerDisplay.trimmed().isEmpty()
         ? QStringLiteral("?")
         : layout.speakerDisplay.trimmed().left(1).toUpper();
@@ -260,21 +264,23 @@ void MeetingTranscriptItemDelegate::paint(
     painter->setFont(badgeFont);
 
     if (!layout.aiBadgeRect.isEmpty()) {
-        QColor aiBg = Theme::color(Theme::ColorRole::AccentSoft);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(aiBg);
-        painter->drawRoundedRect(layout.aiBadgeRect, 4, 4);
-        painter->setPen(Theme::color(Theme::ColorRole::Accent));
-        painter->drawText(layout.aiBadgeRect, Qt::AlignCenter, QStringLiteral("AI"));
+        Style::Primitives::drawBadge(
+            *painter,
+            QRectF(layout.aiBadgeRect),
+            QStringLiteral("AI"),
+            Theme::color(Theme::ColorRole::AccentSoft),
+            Theme::color(Theme::ColorRole::Accent));
+        painter->setFont(badgeFont);
     }
 
     if (!layout.liveBadgeRect.isEmpty()) {
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(Theme::color(Theme::ColorRole::Accent));
-        painter->drawRoundedRect(layout.liveBadgeRect, 4, 4);
-        painter->setPen(Theme::color(Theme::ColorRole::OnAccent));
-        painter->drawText(layout.liveBadgeRect, Qt::AlignCenter,
-            QCoreApplication::translate("MeetingUI", "Live"));
+        Style::Primitives::drawBadge(
+            *painter,
+            QRectF(layout.liveBadgeRect),
+            QCoreApplication::translate("MeetingUI", "Live"),
+            Theme::color(Theme::ColorRole::Accent),
+            Theme::color(Theme::ColorRole::OnAccent));
+        painter->setFont(badgeFont);
     }
 
     painter->setPen(Theme::color(Theme::ColorRole::TextMuted));

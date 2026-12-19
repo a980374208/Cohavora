@@ -95,5 +95,7 @@ Thumbs.db
 
 # Generated header
 include/livekit/build.h
-web/
+web/*
+!web/theme_designer/
+!web/theme_designer/**
 user_stories

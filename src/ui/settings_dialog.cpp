@@ -1,4 +1,3 @@
-#include "src/ui/effect_background.h"
 #include "src/ui/visual_mode.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include <QtCore/QCoreApplication>
@@ -11,9 +10,13 @@
 #include "src/platform/uia_window_cleanup.h"
 #include "src/ui/copilot_settings_page.h"
 #include "src/ui/detail/settings_ui_helpers.h"
-#include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/screen_share_quality_controls.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
+#include "src/ui/theme_gallery_delegate.h"
+#include "src/ui/theme_gallery_model.h"
 #include "src/update/update_service.h"
+#include "src/visual_effects/theme_package.h"
 #include <QtWidgets/QFileDialog>
 
 #include "src/core/room.h"
@@ -33,6 +36,7 @@
 #include "src/plugin/video/video_effect_controller.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QPointer>
@@ -40,6 +44,7 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtCore/qscopeguard.h>
+#include <QtGui/QClipboard>
 #include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
@@ -62,6 +67,7 @@
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QScopedValueRollback>
+#include <QtCore/QSettings>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QListView>
 #include <QtWidgets/QLineEdit>
@@ -72,10 +78,12 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QRadioButton>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSlider>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStackedLayout>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOptionViewItem>
 #include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QToolTip>
@@ -109,8 +117,60 @@ constexpr auto kWidthRole = Qt::UserRole;
 constexpr auto kHeightRole = Qt::UserRole + 1;
 constexpr auto kFpsRole = Qt::UserRole + 2;
 constexpr auto kSurfaceRadius = 12;
-constexpr auto kShadowMargin = 0;
 constexpr auto kTitleBarHeight = 56;
+
+Window::AppDialogOptions settingsDialogOptions() {
+	Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(900, 680);
+	opts.cornerRadius = kSurfaceRadius;
+	opts.resizable = true;
+	opts.showMinimizeButton = false;
+	opts.showMaximizeButton = false;
+	opts.showCloseButton = true;
+	opts.useBuiltInTitleBar = false;
+	opts.adaptiveScroll = true;
+	opts.enableEffectBackdrop = true;
+	opts.effectScene = Cohavora::Effects::Scene::FullWindow;
+	opts.coverage = Window::SurfaceCoverage::FullWindow;
+	return opts;
+}
+
+void setLegacyVariantAndSemantic(
+		QWidget *widget,
+		const char *,
+		Style::SemanticState semanticState) {
+	if (!widget) {
+		return;
+	}
+	Style::setSemanticState(*widget, semanticState);
+}
+
+constexpr int kBasePanelOpacityPercent = 72;
+constexpr int kMinPanelOpacityPercent = 40;
+constexpr int kMaxPanelOpacityPercent = 100;
+
+int panelOpacityPercentFromDelta(int deltaPercent) {
+	return std::clamp(kBasePanelOpacityPercent + deltaPercent,
+		kMinPanelOpacityPercent, kMaxPanelOpacityPercent);
+}
+
+int panelOpacityDeltaFromPercent(int opacityPercent) {
+	return std::clamp(opacityPercent, kMinPanelOpacityPercent, kMaxPanelOpacityPercent)
+		- kBasePanelOpacityPercent;
+}
+
+QString formatPanelOpacityPercent(int opacityPercent) {
+	return QStringLiteral("%1%").arg(
+		std::clamp(opacityPercent, kMinPanelOpacityPercent, kMaxPanelOpacityPercent));
+}
+
+void persistPanelOpacityDeltaIfChanged(int deltaPercent) {
+	QSettings settings;
+	const QString key = QStringLiteral("ui/panelOpacityDelta");
+	if (!settings.contains(key) || settings.value(key).toInt() != deltaPercent) {
+		settings.setValue(key, deltaPercent);
+	}
+}
 
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
 QString linuxEncoderCapabilityHint(const livekit::VideoEncoderBackendCapability& capability) {
@@ -145,20 +205,16 @@ public:
 
 QLabel *makePageTitle(const QString &text, QWidget *parent) {
 	auto *label = new QLabel(text, parent);
-	auto font = label->font();
-	font.setPixelSize(18);
-	font.setBold(true);
-	label->setFont(font);
+	Style::setTypographyRole(*label, Style::TypographyRole::Title);
+	label->setFont(Style::fontFor(Style::TypographyRole::Title));
 	label->setObjectName(QStringLiteral("pageTitle"));
 	return label;
 }
 
 QLabel *makeSectionTitle(const QString &text, QWidget *parent) {
 	auto *label = new QLabel(text, parent);
-	auto font = label->font();
-	font.setPixelSize(14);
-	font.setBold(true);
-	label->setFont(font);
+	Style::setTypographyRole(*label, Style::TypographyRole::Subtitle);
+	label->setFont(Style::fontFor(Style::TypographyRole::Subtitle));
 	label->setObjectName(QStringLiteral("sectionTitle"));
 	return label;
 }
@@ -261,15 +317,15 @@ public:
 		p->setRenderHint(QPainter::TextAntialiasing);
 
 		QRect itemRect = option.rect.adjusted(2, 1, -2, -1);
+		const Style::GlassPalette gp = Style::resolveGlassPalette();
+		const Style::PreviewSwatch swatch = Style::themePreviewSwatch(AppTheme::effectiveTheme());
+
 		const QString groupTitle = index.data(kNavGroupHeaderRole).toString();
 		if (!groupTitle.isEmpty()) {
 			const int headerH = index.row() == 0 ? 22 : 28;
 			const QRect headerRect(itemRect.left() + 10, itemRect.top() + (index.row() == 0 ? 2 : 8),
 				itemRect.width() - 16, 18);
-			QFont hf = option.font;
-			hf.setPixelSize(11);
-			hf.setBold(true);
-			p->setFont(hf);
+			p->setFont(Style::fontFor(Style::TypographyRole::Caption));
 			p->setPen(AppTheme::color(AppTheme::ColorRole::TextMuted));
 			p->drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, groupTitle);
 			itemRect.setTop(itemRect.top() + headerH + 2);
@@ -277,14 +333,17 @@ public:
 
 		const bool selected = option.state.testFlag(QStyle::State_Selected);
 		const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+		const bool focused = option.state.testFlag(QStyle::State_HasFocus);
 		if (selected) {
-			p->setPen(Qt::NoPen);
-			p->setBrush(AppTheme::color(AppTheme::ColorRole::AccentSoft));
-			p->drawRoundedRect(itemRect, 8, 8);
+			QColor selBorder = swatch.accent;
+			selBorder.setAlpha(60);
+			Style::Primitives::drawPillSelection(
+				*p, QRectF(itemRect), 8.0,
+				AppTheme::color(AppTheme::ColorRole::AccentSoft), selBorder);
 		} else if (hovered) {
-			p->setPen(Qt::NoPen);
-			p->setBrush(AppTheme::color(AppTheme::ColorRole::Hover));
-			p->drawRoundedRect(itemRect, 8, 8);
+			Style::Primitives::drawPillSelection(
+				*p, QRectF(itemRect), 8.0,
+				AppTheme::color(AppTheme::ColorRole::Hover));
 		}
 
 		const auto iconKind = static_cast<AppTheme::Icon>(index.data(kNavIconKindRole).toInt());
@@ -293,13 +352,14 @@ public:
 		const QRect iconRect(itemRect.left() + 10, itemRect.center().y() - 7, 15, 15);
 		ic.paint(p, iconRect);
 
-		QFont tf = option.font;
-		tf.setPixelSize(13);
-		tf.setBold(selected);
-		p->setFont(tf);
-		p->setPen(AppTheme::color(selected ? AppTheme::ColorRole::Accent : AppTheme::ColorRole::Text));
+		p->setFont(Style::fontFor(selected ? Style::TypographyRole::BodyMedium : Style::TypographyRole::Body));
+		p->setPen(selected ? swatch.accent : AppTheme::color(AppTheme::ColorRole::Text));
 		const QRect textRect(iconRect.right() + 10, itemRect.top(), itemRect.right() - iconRect.right() - 16, itemRect.height());
 		p->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, index.data(Qt::DisplayRole).toString());
+
+		if (focused) {
+			Style::Primitives::drawFocusRing(*p, QRectF(itemRect), 8.0, swatch.accent, 0.9);
+		}
 
 		p->restore();
 	}
@@ -308,44 +368,37 @@ public:
 namespace {
 
 QIcon buildThemeSwatchIcon(AppTheme::Theme theme, qreal dpr) {
-	const int size = 18;
+	const int size = 14;
 	const qreal scale = std::max<qreal>(1.0, dpr);
 	QPixmap pix(static_cast<int>(size * scale), static_cast<int>(size * scale));
 	pix.setDevicePixelRatio(scale);
 	pix.fill(Qt::transparent);
 
 	QPainter p(&pix);
-	p.setRenderHint(QPainter::Antialiasing);
-	const QRectF r(0.5, 0.5, size - 1.0, size - 1.0);
-	QPainterPath clip;
-	clip.addRoundedRect(r, 5.0, 5.0);
-	p.setClipPath(clip);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	const QRectF r(1.5, 1.5, size - 3.0, size - 3.0);
 
 	if (theme == AppTheme::Theme::System) {
-		p.fillRect(QRectF(0, 0, size / 2.0, size), QColor(QStringLiteral("#f5f7fa")));
-		p.fillRect(QRectF(size / 2.0, 0, size / 2.0, size), QColor(QStringLiteral("#171a20")));
-		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(QStringLiteral("#0969da")));
-		p.drawEllipse(QPointF(size / 2.0, size / 2.0), 3.2, 3.2);
+		const auto lightSwatch = Style::themePreviewSwatch(AppTheme::Theme::Light);
+		const auto darkSwatch = Style::themePreviewSwatch(AppTheme::Theme::Dark);
+		QPainterPath clip;
+		clip.addEllipse(r);
+		p.setClipPath(clip);
+		p.fillRect(QRectF(0, 0, size / 2.0, size), lightSwatch.window);
+		p.fillRect(QRectF(size / 2.0, 0, size / 2.0, size), darkSwatch.window);
+		p.setClipping(false);
+		p.setPen(QPen(AppTheme::color(AppTheme::ColorRole::TextSecondary), 1.0));
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(r);
 	} else {
-		QColor bg(QStringLiteral("#f5f7fa"));
-		QColor accent(QStringLiteral("#0969da"));
-		if (theme == AppTheme::Theme::Dark) {
-			bg = QColor(QStringLiteral("#171a20"));
-			accent = QColor(QStringLiteral("#65b5ff"));
-		} else if (theme == AppTheme::Theme::Teal) {
-			bg = QColor(QStringLiteral("#eaf4f0"));
-			accent = QColor(QStringLiteral("#087f65"));
-		}
-		p.fillRect(r, bg);
-		p.setPen(Qt::NoPen);
-		p.setBrush(accent);
-		p.drawEllipse(QPointF(size / 2.0, size / 2.0), 3.8, 3.8);
+		const auto swatch = Style::themePreviewSwatch(theme);
+		const QColor dotColor = (theme == AppTheme::Theme::Dark)
+			? swatch.window
+			: swatch.accent;
+		p.setPen(QPen(AppTheme::color(AppTheme::ColorRole::Border), 1.0));
+		p.setBrush(dotColor);
+		p.drawEllipse(r);
 	}
-	p.setClipping(false);
-	p.setPen(QPen(AppTheme::color(AppTheme::ColorRole::Border), 1.0));
-	p.setBrush(Qt::NoBrush);
-	p.drawRoundedRect(r, 5.0, 5.0);
 	return QIcon(pix);
 }
 
@@ -460,30 +513,23 @@ SettingsDialog::SettingsDialog(
 		OpenMeeting::SessionManager &session,
 		QWidget *parent,
 		CameraDeviceDiscovery::Clock::time_point clickedAt)
-	: QDialog(parent)
+	: Window::AppDialog(parent, settingsDialogOptions())
 	, _session(session)
 	, _clickedAt(clickedAt)
 	, _paintTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
 		livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Settings, clickedAt)) {
 	setObjectName(QStringLiteral("settingsDialog"));
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "Settings"));
-	setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint);
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "Settings"));
 	setModal(true);
 	AppTheme::setTone(
 		*this,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light);
-	resize(820, 650);
-	setMinimumSize(700, 540);
 	buildUi();
 	const QPointer<QWidget> titleBar = findChild<QWidget *>(QStringLiteral("titleBar"));
 	const QPointer<QWidget> sidebarTitleBar = findChild<QWidget *>(QStringLiteral("sidebarTitleBar"));
-	FramelessDialogFrameOptions frameOptions;
-	frameOptions.radius = kSurfaceRadius;
-	frameOptions.resizeMargin = 6;
-	frameOptions.resizable = true;
-	frameOptions.captionHitTest = [this, titleBar, sidebarTitleBar](QPoint point) {
+	setCaptionHitTestOverride([this, titleBar, sidebarTitleBar](QPoint point) {
 		const auto checkBar = [this, point](QWidget *bar) {
 			if (!bar || !bar->isVisibleTo(this)) return false;
 			const auto local = bar->mapFrom(this, point);
@@ -495,8 +541,12 @@ SettingsDialog::SettingsDialog(
 			return true;
 		};
 		return checkBar(titleBar) || checkBar(sidebarTitleBar);
-	};
-	installFramelessDialogFrame(*this, std::move(frameOptions));
+	});
+	if (auto *host = surfaceHost()) {
+		host->setDropEnabled(true);
+		connect(host, &Window::AppSurfaceHost::themePackageDropped,
+			this, &SettingsDialog::handleDroppedThemeFile);
+	}
 	syncThemeControls();
 	refreshDialogThemeVisuals();
 	AppTheme::observeChanges(*this, [this] {
@@ -505,8 +555,36 @@ SettingsDialog::SettingsDialog(
 	});
 	connect(_visualEffectCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 		this, [this](int index) {
-			if (index >= 0 && index < 3) AppTheme::setVisualMode(static_cast<AppTheme::VisualMode>(index));
+			if (_updatingUi || _retranslating) return;
+			if (index >= 0) {
+				const auto mode = AppTheme::visualModeFromId(
+					_visualEffectCombo->itemData(index).toString());
+				if (mode == AppTheme::VisualMode::Custom && !AppTheme::hasSavedCustomTheme()) {
+					setCustomThemeFeedback(
+						QCoreApplication::translate(
+							"MeetingUI",
+							"Import a .cohatheme package, paste a share code, or choose a local wallpaper below."),
+						Style::SemanticState::Muted);
+					if (_wallpaperPanel && !_wallpaperPanel->isVisible()) {
+						_wallpaperPanel->setVisible(true);
+						if (_wallpaperToggleBtn) {
+							const QSignalBlocker b(_wallpaperToggleBtn);
+							_wallpaperToggleBtn->setChecked(true);
+						}
+					}
+					syncThemeControls();
+					return;
+				}
+				AppTheme::setVisualMode(mode);
+				syncThemeControls();
+			}
 		});
+	if (_inMeetingVisualEffects) {
+		connect(_inMeetingVisualEffects, &QCheckBox::toggled, this, [this](bool checked) {
+			if (_updatingUi || _retranslating) return;
+			AppTheme::setInMeetingVisualEffectsEnabled(checked);
+		});
+	}
 	_languageCombo->setCurrentIndex(_languageCombo->findData(
 		AppTranslation::languageId(AppTranslation::selectedLanguage())));
 	connect(_languageCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
@@ -625,7 +703,11 @@ void SettingsDialog::done(int result) {
 	if (_updateService) _updateService->cancel();
 	clearSecurityEditor();
 	cancelDeviceDiscovery();
-	QDialog::done(result);
+	if (_panelOpacityPersistTimer) {
+		_panelOpacityPersistTimer->stop();
+	}
+	persistPanelOpacityDeltaIfChanged(Style::previewGlassOpacityDelta());
+	Window::AppDialog::done(result);
 }
 
 void SettingsDialog::cancelDeviceDiscovery() {
@@ -635,10 +717,20 @@ void SettingsDialog::cancelDeviceDiscovery() {
 }
 
 void SettingsDialog::changeEvent(QEvent *event) {
-	if (event && event->type() == QEvent::LanguageChange) {
-		retranslateUi();
-	}
-	QDialog::changeEvent(event);
+	Window::AppDialog::changeEvent(event);
+}
+
+void SettingsDialog::showEvent(QShowEvent *event) {
+	syncMinimumDialogSize();
+	Window::AppDialog::showEvent(event);
+}
+
+void SettingsDialog::hideEvent(QHideEvent *event) {
+	Window::AppDialog::hideEvent(event);
+}
+
+void SettingsDialog::keyPressEvent(QKeyEvent *event) {
+	Window::AppDialog::keyPressEvent(event);
 }
 
 void SettingsDialog::bindTranslatedText(QWidget *widget, const char *key) {
@@ -690,7 +782,7 @@ bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
 		}
 	}
 	if (event->type() != QEvent::Paint || _firstPaintScheduled || _closed || !isVisible()) {
-		return QDialog::eventFilter(watched, event);
+		return Window::AppDialog::eventFilter(watched, event);
 	}
 	_firstPaintScheduled = true;
 	// The translucent top-level itself can be completely covered and never
@@ -706,36 +798,30 @@ bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
 			livekit::diagnostic::Event::SettingsPaint(elapsed));
 		startDeviceDiscovery(_forceDeviceRefresh);
 	});
-	return QDialog::eventFilter(watched, event);
+	return Window::AppDialog::eventFilter(watched, event);
 }
 
 void SettingsDialog::buildUi() {
-	MeetingUI::AppTheme::setStyleVariant(*this, "settings-dialog-this");
-
-	auto *root = new QVBoxLayout(this);
-	root->setContentsMargins(
-		kShadowMargin,
-		kShadowMargin,
-		kShadowMargin,
-		kShadowMargin);
+	auto *root = contentLayout();
+	root->setContentsMargins(0, 0, 0, 0);
 	root->setSpacing(0);
-	// Establish the final scroll/stylesheet ancestry before adding controls.
-	// Moving populated pages through temporary parents repeatedly resolves
-	// inherited QSS fonts and palettes for every descendant.
-	AppTheme::makeDialogAdaptive(*this, QSize(820 + kShadowMargin * 2, 650 + kShadowMargin * 2));
-	auto *content = root->parentWidget();
+	auto *content = contentWidget();
 
 	auto *surface = new RoundedSurface(content);
 	surface->setObjectName(QStringLiteral("settingsSurface"));
-	surface->setProperty("linuxWindowFrameSurface", true);
+	surface->setMinimumSize(0, 0);
+	surface->setAutoFillBackground(false);
+	Style::setSurfaceRole(*surface, Style::SurfaceRole::ContentTransparent);
 	auto *surfaceLayout = new QHBoxLayout(surface);
 	surfaceLayout->setContentsMargins(0, 0, 0, 0);
 	surfaceLayout->setSpacing(0);
-	root->addWidget(surface);
+	root->addWidget(surface, 1);
 
 	// 1. Left category navigation rail (Plan 2: title + quick search + preference/advanced pill nav)
 	auto *sidebar = new QFrame(surface);
 	sidebar->setObjectName(QStringLiteral("settingsSidebar"));
+	sidebar->setAutoFillBackground(false);
+	Style::setSurfaceRole(*sidebar, Style::SurfaceRole::Sidebar);
 	sidebar->setFixedWidth(206);
 	auto *sidebarLayout = new QVBoxLayout(sidebar);
 	sidebarLayout->setContentsMargins(0, 0, 0, 10);
@@ -743,6 +829,8 @@ void SettingsDialog::buildUi() {
 
 	auto *sidebarTitleBar = new QWidget(sidebar);
 	sidebarTitleBar->setObjectName(QStringLiteral("sidebarTitleBar"));
+	sidebarTitleBar->setAutoFillBackground(false);
+	Style::setSurfaceRole(*sidebarTitleBar, Style::SurfaceRole::ContentTransparent);
 	sidebarTitleBar->setFixedHeight(kTitleBarHeight);
 	auto *sidebarTitleLayout = new QHBoxLayout(sidebarTitleBar);
 	sidebarTitleLayout->setContentsMargins(16, 0, 14, 0);
@@ -751,12 +839,16 @@ void SettingsDialog::buildUi() {
 	_sidebarTitleLabel->setObjectName(QStringLiteral("settingsSidebarTitle"));
 	_sidebarTitleLabel->setWordWrap(false);
 	_sidebarTitleLabel->setProperty("keepSingleLine", true);
+	Style::setTypographyRole(*_sidebarTitleLabel, Style::TypographyRole::Title);
+	_sidebarTitleLabel->setFont(Style::fontFor(Style::TypographyRole::Title));
 	sidebarTitleLayout->addWidget(_sidebarTitleLabel);
 	sidebarTitleLayout->addStretch(1);
 	sidebarLayout->addWidget(sidebarTitleBar);
 
 	auto *searchWrap = new QWidget(sidebar);
 	searchWrap->setObjectName(QStringLiteral("settingsSearchWrap"));
+	searchWrap->setAutoFillBackground(false);
+	Style::setSurfaceRole(*searchWrap, Style::SurfaceRole::ContentTransparent);
 	auto *searchLayout = new QVBoxLayout(searchWrap);
 	searchLayout->setContentsMargins(12, 4, 12, 8);
 	searchLayout->setSpacing(0);
@@ -765,6 +857,7 @@ void SettingsDialog::buildUi() {
 	_searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search settings..."));
 	_searchEdit->setClearButtonEnabled(true);
 	_searchEdit->setFixedHeight(32);
+	Style::setSizeVariant(*_searchEdit, Style::SizeVariant::Compact);
 	searchLayout->addWidget(_searchEdit);
 	sidebarLayout->addWidget(searchWrap);
 
@@ -772,6 +865,12 @@ void SettingsDialog::buildUi() {
 	_navigation = new QListView(sidebar);
 	_navigation->viewport()->installEventFilter(this);
 	_navigation->setObjectName(QStringLiteral("settingsNavigation"));
+	_navigation->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_navigation, Style::SurfaceRole::ContentTransparent);
+	if (auto *navVp = _navigation->viewport()) {
+		navVp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*navVp, Style::SurfaceRole::ContentTransparent);
+	}
 	_navigation->setAccessibleName(QCoreApplication::translate("MeetingUI", "Settings sections"));
 	_navigation->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	_navigation->setWordWrap(false);
@@ -801,22 +900,28 @@ void SettingsDialog::buildUi() {
 	sidebarLayout->addWidget(_navigation, 1);
 	surfaceLayout->addWidget(sidebar);
 
-	// 2. Right main content pane (soft Window background hosting grouped rounded cards)
+	// 2. Right main content pane (transparent over single window-level AppSurfaceHost)
 	auto *mainPane = new QWidget(surface);
 	mainPane->setObjectName(QStringLiteral("settingsMainPane"));
+	mainPane->setAutoFillBackground(false);
+	Style::setSurfaceRole(*mainPane, Style::SurfaceRole::ContentTransparent);
 	auto *mainPaneLayout = new QVBoxLayout(mainPane);
 	mainPaneLayout->setContentsMargins(0, 0, 0, 0);
 	mainPaneLayout->setSpacing(0);
 
 	auto *titleBar = new QWidget(mainPane);
 	titleBar->setObjectName(QStringLiteral("titleBar"));
+	titleBar->setAutoFillBackground(false);
+	Style::setSurfaceRole(*titleBar, Style::SurfaceRole::HeaderBar);
 	titleBar->setFixedHeight(kTitleBarHeight);
 	auto *titleLayout = new QHBoxLayout(titleBar);
 	titleLayout->setContentsMargins(20, 0, 12, 0);
 	_pageHeaderLabel = new QLabel(QCoreApplication::translate("MeetingUI", "General"), titleBar);
 	_pageHeaderLabel->setObjectName(QStringLiteral("dialogTitle"));
+	Style::setTypographyRole(*_pageHeaderLabel, Style::TypographyRole::Title);
+	_pageHeaderLabel->setFont(Style::fontFor(Style::TypographyRole::Title));
 	titleLayout->addWidget(_pageHeaderLabel);
-	auto *headerEffect = installHeaderEffect(titleBar, titleLayout);
+	titleLayout->addStretch(1);
 	_closeButton = new QPushButton(titleBar);
 	_closeButton->setObjectName(QStringLiteral("closeButton"));
 	_closeButton->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextSecondary));
@@ -824,12 +929,16 @@ void SettingsDialog::buildUi() {
 	_closeButton->setAccessibleName(_closeButton->toolTip());
 	_closeButton->setCursor(Qt::PointingHandCursor);
 	_closeButton->setFixedSize(28, 28);
+	Style::setControlRole(*_closeButton, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_closeButton, Style::SizeVariant::Compact);
 	titleLayout->addWidget(_closeButton);
 	connect(_closeButton, &QPushButton::clicked, this, &QDialog::accept);
 	mainPaneLayout->addWidget(titleBar);
 
 	_pages = new QStackedWidget(mainPane);
 	_pages->setObjectName(QStringLiteral("settingsPages"));
+	_pages->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_pages, Style::SurfaceRole::ContentTransparent);
 	_pages->addWidget(buildGeneralPage());
 	_pages->addWidget(buildVideoPage());
 	_pages->addWidget(buildAudioPage());
@@ -837,9 +946,6 @@ void SettingsDialog::buildUi() {
 	_pages->addWidget(buildCopilotPage());
 	auto *about = buildAboutPage();
 	_pages->addWidget(about);
-	connect(_pages, &QStackedWidget::currentChanged, headerEffect, [this, about, headerEffect] {
-		headerEffect->setVisible(_pages->currentWidget() != about);
-	});
 	mainPaneLayout->addWidget(_pages, 1);
 	surfaceLayout->addWidget(mainPane, 1);
 
@@ -893,6 +999,28 @@ void SettingsDialog::buildUi() {
 				label->setWordWrap(true);
 			}
 		}
+	}
+	if (auto *outerScroll = findChild<QScrollArea *>(QStringLiteral("adaptiveDialogScroll"))) {
+		outerScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		outerScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	}
+	syncMinimumDialogSize();
+}
+
+void SettingsDialog::syncMinimumDialogSize() {
+	constexpr QSize kMinDialogSize(860, 620);
+	QSize targetMin = kMinDialogSize;
+	if (auto *scr = screen() ? screen() : QGuiApplication::primaryScreen()) {
+		const QSize limit = scr->availableGeometry().size() - QSize(32, 64);
+		if (limit.width() > 0 && limit.height() > 0) {
+			targetMin = QSize(
+				std::max(std::min(320, limit.width()), std::min(targetMin.width(), limit.width())),
+				std::max(std::min(240, limit.height()), std::min(targetMin.height(), limit.height())));
+		}
+	}
+	setMinimumSize(targetMin);
+	if (width() < targetMin.width() || height() < targetMin.height()) {
+		resize(size().expandedTo(targetMin));
 	}
 }
 
@@ -1015,33 +1143,8 @@ void SettingsDialog::refreshDialogThemeVisuals() {
 	if (_audioDenoiseSchemaForm) {
 		_audioDenoiseSchemaForm->setTone(tone);
 	}
-	const QString textSec = AppTheme::color(AppTheme::ColorRole::TextSecondary).name();
-	const QString text = AppTheme::color(AppTheme::ColorRole::Text).name();
-	const QString hover = AppTheme::color(AppTheme::ColorRole::Hover).name();
-	const QString border = AppTheme::color(AppTheme::ColorRole::Border).name();
-	const QString surface = AppTheme::color(AppTheme::ColorRole::Surface).name();
-	const QString surfaceAlt = AppTheme::color(AppTheme::ColorRole::SurfaceAlt).name();
-	const QString textMuted = AppTheme::color(AppTheme::ColorRole::TextMuted).name();
-	const QString accent = AppTheme::color(AppTheme::ColorRole::Accent).name();
-	if (_audioDenoiseAdvancedToggleBtn) {
-		_audioDenoiseAdvancedToggleBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: transparent; border: none; border-radius: 6px; padding: 4px 6px;"
-			"  color: %1; font-size: 12px; font-weight: 600; text-align: left; }"
-			"QPushButton:hover { background: %2; color: %3; }"
-			"QPushButton:checked { color: %4; }")
-			.arg(textSec, hover, text, accent));
-	}
-	if (_audioDenoiseResetBtn) {
-		_audioDenoiseResetBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px;"
-			"  padding: 2px 10px; min-height: 26px; font-size: 12px; }"
-			"QPushButton:hover:enabled { background: %4; border-color: %5; }"
-			"QPushButton:disabled { background: %6; color: %7; border-color: %3; }")
-			.arg(surface, text, border, hover, accent, surfaceAlt, textMuted));
-	}
-	if (_audioDenoiseAdvancedTitle) {
-		_audioDenoiseAdvancedTitle->setStyleSheet(QStringLiteral(
-			"color: %1; background: transparent; font-size: 12px; font-weight: 600;").arg(text));
+	if (_audioDenoiseSchemaForm) {
+		_audioDenoiseSchemaForm->setTone(tone);
 	}
 	updateVideoEffectsSummaryUi();
 	const std::array<AppTheme::Theme, 4> themes = {
@@ -1052,6 +1155,12 @@ void SettingsDialog::refreshDialogThemeVisuals() {
 		if (auto *btn = _themeSwatchButtons[i]) {
 			btn->setIcon(buildThemeSwatchIcon(themes[i], dpr));
 		}
+	}
+	if (_themeGalleryModel) {
+		_themeGalleryModel->refreshActiveMode();
+	}
+	if (_themeGalleryView && _themeGalleryView->viewport()) {
+		_themeGalleryView->viewport()->update();
 	}
 	if (_navigation && _navigation->viewport()) {
 		_navigation->viewport()->update();
@@ -1064,18 +1173,25 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	auto *content = scroll->widget();
 	auto *layout = static_cast<QVBoxLayout *>(content->layout());
 
-	// Card 1: Appearance & Language (visual theme swatches + independent effects + language)
+	// Card 1: Appearance & Language (visual theme swatches + MVD gallery + custom theme + language)
 	_visualEffectCombo = createAccessibleComboBox(content);
 	_visualEffectCombo->setObjectName(QStringLiteral("settingsVisualEffectCombo"));
 	_visualEffectCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Background effects"));
 	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Simple"), QStringLiteral("off"));
 	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Nebula"), QStringLiteral("nebula"));
-	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Moonlight"), QStringLiteral("moonlight"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Tide"), QStringLiteral("tide"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Aurora"), QStringLiteral("aurora"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Orbit"), QStringLiteral("orbit"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Bokeh"), QStringLiteral("bokeh"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Contours"), QStringLiteral("contours"));
+	_visualEffectCombo->addItem(QCoreApplication::translate("MeetingUI", "Custom"), QStringLiteral("custom"));
 	_visualEffectCombo->setMinimumWidth(132);
 
 	const auto immediateChangeHint = QCoreApplication::translate(
 		"MeetingUI", "Changes apply immediately and are saved for the next launch.");
 	auto *appearanceHeaderRight = new QWidget(content);
+	appearanceHeaderRight->setAutoFillBackground(false);
+	Style::setSurfaceRole(*appearanceHeaderRight, Style::SurfaceRole::ContentTransparent);
 	auto *appearanceHeaderRightLayout = new QHBoxLayout(appearanceHeaderRight);
 	appearanceHeaderRightLayout->setContentsMargins(0, 0, 0, 0);
 	appearanceHeaderRightLayout->setSpacing(6);
@@ -1094,6 +1210,39 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		content, &appearanceBody, appearanceHeaderRight);
 	bindCardTitle(appearanceCard, QT_TRANSLATE_NOOP("MeetingUI", "Appearance & Language"));
 
+	_crashFallbackBanner = new QFrame(appearanceCard);
+	_crashFallbackBanner->setObjectName(QStringLiteral("settingsCrashFallbackBanner"));
+	Style::setSurfaceRole(*_crashFallbackBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_crashFallbackBanner, Style::SemanticState::Warning);
+	auto *crashBannerLayout = new QHBoxLayout(_crashFallbackBanner);
+	crashBannerLayout->setContentsMargins(10, 8, 10, 8);
+	crashBannerLayout->setSpacing(8);
+	_crashFallbackLabel = new QLabel(
+		QCoreApplication::translate(
+			"MeetingUI",
+			"A custom theme caused an unexpected exit on the previous launch and was safely reset to Nebula."),
+		_crashFallbackBanner);
+	_crashFallbackLabel->setWordWrap(true);
+	Style::setTypographyRole(*_crashFallbackLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_crashFallbackLabel, Style::SemanticState::Warning);
+	crashBannerLayout->addWidget(_crashFallbackLabel, 1);
+	_crashFallbackDismissBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Acknowledge"),
+		_crashFallbackBanner);
+	_crashFallbackDismissBtn->setObjectName(QStringLiteral("settingsCrashFallbackDismissBtn"));
+	_crashFallbackDismissBtn->setAccessibleName(_crashFallbackDismissBtn->text());
+	_crashFallbackDismissBtn->setAutoDefault(false);
+	_crashFallbackDismissBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_crashFallbackDismissBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_crashFallbackDismissBtn, Style::SizeVariant::Compact);
+	connect(_crashFallbackDismissBtn, &QPushButton::clicked, this, [this] {
+		AppTheme::acknowledgeCustomThemeCrashFallback();
+		syncThemeControls();
+	});
+	crashBannerLayout->addWidget(_crashFallbackDismissBtn, 0, Qt::AlignVCenter);
+	_crashFallbackBanner->setVisible(AppTheme::customThemeCrashFallbackTriggered());
+	appearanceBody->addWidget(_crashFallbackBanner);
+
 	auto *swatchRow = new QHBoxLayout();
 	swatchRow->setContentsMargins(0, 0, 0, 0);
 	swatchRow->setSpacing(8);
@@ -1110,8 +1259,10 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		btn->setAutoDefault(false);
 		btn->setCursor(Qt::PointingHandCursor);
 		btn->setFixedHeight(36);
-		btn->setIconSize(QSize(18, 18));
+		btn->setIconSize(QSize(14, 14));
 		btn->setIcon(buildThemeSwatchIcon(swatchSpecs[i].first, devicePixelRatioF()));
+		Style::setControlRole(*btn, Style::ControlRole::Secondary);
+		Style::setSizeVariant(*btn, Style::SizeVariant::Normal);
 		const auto targetTheme = swatchSpecs[i].first;
 		connect(btn, &QPushButton::toggled, this, [this, targetTheme](bool checked) {
 			// UIA Toggle changes checked state without emitting clicked. The selected
@@ -1123,6 +1274,451 @@ QWidget *SettingsDialog::buildGeneralPage() {
 		swatchRow->addWidget(btn, 1);
 	}
 	appearanceBody->addLayout(swatchRow);
+
+	_themeGalleryModel = new ThemeGalleryModel(appearanceCard);
+	_themeGalleryView = new QListView(appearanceCard);
+	_themeGalleryView->setObjectName(QStringLiteral("settingsThemeGalleryView"));
+	_themeGalleryView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme gallery"));
+	_themeGalleryView->setAccessibleDescription(QCoreApplication::translate(
+		"MeetingUI", "Choose a built-in ambient visual effect or custom theme package"));
+	_themeGalleryView->setFrameShape(QFrame::NoFrame);
+	_themeGalleryView->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_themeGalleryView, Style::SurfaceRole::ContentTransparent);
+	if (auto *galleryVp = _themeGalleryView->viewport()) {
+		galleryVp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*galleryVp, Style::SurfaceRole::ContentTransparent);
+	}
+	_themeGalleryView->setViewMode(QListView::IconMode);
+	_themeGalleryView->setFlow(QListView::LeftToRight);
+	_themeGalleryView->setWrapping(true);
+	_themeGalleryView->setResizeMode(QListView::Adjust);
+	_themeGalleryView->setUniformItemSizes(true);
+	_themeGalleryView->setGridSize(QSize(138, 110));
+	_themeGalleryView->setSpacing(2);
+	_themeGalleryView->setMovement(QListView::Static);
+	_themeGalleryView->setSelectionMode(QAbstractItemView::SingleSelection);
+	_themeGalleryView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	_themeGalleryView->setMouseTracking(true);
+	_themeGalleryView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	_themeGalleryView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	_themeGalleryView->setMinimumHeight(228);
+	_themeGalleryView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+	_themeGalleryView->setModel(_themeGalleryModel);
+	_themeGalleryView->setItemDelegate(new ThemeGalleryDelegate(_themeGalleryView));
+	appearanceBody->addWidget(_themeGalleryView);
+
+	const auto activateGalleryIndex = [this](const QModelIndex &idx) {
+		if (!idx.isValid() || _updatingUi || _retranslating || !_themeGalleryModel) {
+			return;
+		}
+		const auto mode = static_cast<AppTheme::VisualMode>(
+			idx.data(ThemeGalleryModel::ModeRole).toInt());
+		if (mode == AppTheme::VisualMode::Custom && !AppTheme::hasSavedCustomTheme()) {
+			setCustomThemeFeedback(
+				QCoreApplication::translate(
+					"MeetingUI",
+					"Import a .cohatheme package, paste a share code, or choose a local wallpaper below."),
+				Style::SemanticState::Muted);
+			if (_wallpaperPanel && !_wallpaperPanel->isVisible()) {
+				_wallpaperPanel->setVisible(true);
+				if (_wallpaperToggleBtn) {
+					const QSignalBlocker b(_wallpaperToggleBtn);
+					_wallpaperToggleBtn->setChecked(true);
+				}
+			}
+			syncThemeControls();
+			return;
+		}
+		if (AppTheme::visualMode() != mode) {
+			AppTheme::setVisualMode(mode);
+		}
+		syncThemeControls();
+	};
+	connect(_themeGalleryView, &QListView::clicked, this, activateGalleryIndex);
+	connect(_themeGalleryView, &QListView::activated, this, activateGalleryIndex);
+	if (auto *sel = _themeGalleryView->selectionModel()) {
+		connect(sel, &QItemSelectionModel::currentChanged, this,
+			[activateGalleryIndex](const QModelIndex &current, const QModelIndex &) {
+				activateGalleryIndex(current);
+			});
+	}
+
+	auto *themeActionRow = new QHBoxLayout();
+	themeActionRow->setContentsMargins(0, 0, 0, 0);
+	themeActionRow->setSpacing(8);
+
+	_importThemeBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Import Theme..."),
+		appearanceCard);
+	_importThemeBtn->setObjectName(QStringLiteral("settingsImportThemeBtn"));
+	_importThemeBtn->setAccessibleName(_importThemeBtn->text());
+	_importThemeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Import .cohatheme or .json theme package"));
+	_importThemeBtn->setAutoDefault(false);
+	_importThemeBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_importThemeBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_importThemeBtn, Style::SizeVariant::Compact);
+	connect(_importThemeBtn, &QPushButton::clicked, this, [this] {
+		const QString path = QFileDialog::getOpenFileName(
+			this,
+			QCoreApplication::translate("MeetingUI", "Import Theme Package"),
+			QString(),
+			QCoreApplication::translate("MeetingUI", "Theme Packages (*.cohatheme *.json);;All Files (*)"));
+		if (!path.isEmpty()) {
+			handleDroppedThemeFile(path);
+		}
+	});
+	themeActionRow->addWidget(_importThemeBtn);
+
+	_pasteShareCodeBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Share Code..."),
+		appearanceCard);
+	_pasteShareCodeBtn->setObjectName(QStringLiteral("settingsPasteShareCodeBtn"));
+	_pasteShareCodeBtn->setAccessibleName(_pasteShareCodeBtn->text());
+	_pasteShareCodeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Paste a cohatheme1: share code"));
+	_pasteShareCodeBtn->setAutoDefault(false);
+	_pasteShareCodeBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_pasteShareCodeBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_pasteShareCodeBtn, Style::SizeVariant::Compact);
+	themeActionRow->addWidget(_pasteShareCodeBtn);
+
+	_wallpaperToggleBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Local Wallpaper..."),
+		appearanceCard);
+	_wallpaperToggleBtn->setObjectName(QStringLiteral("settingsWallpaperToggleBtn"));
+	_wallpaperToggleBtn->setAccessibleName(_wallpaperToggleBtn->text());
+	_wallpaperToggleBtn->setCheckable(true);
+	_wallpaperToggleBtn->setChecked(false);
+	_wallpaperToggleBtn->setAutoDefault(false);
+	_wallpaperToggleBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_wallpaperToggleBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_wallpaperToggleBtn, Style::SizeVariant::Compact);
+	themeActionRow->addWidget(_wallpaperToggleBtn);
+
+	themeActionRow->addStretch(1);
+
+	_clearCustomThemeBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Clear Custom"),
+		appearanceCard);
+	_clearCustomThemeBtn->setObjectName(QStringLiteral("settingsClearCustomThemeBtn"));
+	_clearCustomThemeBtn->setAccessibleName(_clearCustomThemeBtn->text());
+	_clearCustomThemeBtn->setAutoDefault(false);
+	_clearCustomThemeBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_clearCustomThemeBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_clearCustomThemeBtn, Style::SizeVariant::Compact);
+	connect(_clearCustomThemeBtn, &QPushButton::clicked, this, [this] {
+		AppTheme::clearCustomTheme();
+		if (_themeGalleryModel) {
+			_themeGalleryModel->rebuild();
+		}
+		syncThemeControls();
+		refreshDialogThemeVisuals();
+		setCustomThemeFeedback(
+			QCoreApplication::translate("MeetingUI", "Custom theme cleared."),
+			Style::SemanticState::Muted);
+	});
+	themeActionRow->addWidget(_clearCustomThemeBtn);
+	appearanceBody->addLayout(themeActionRow);
+
+	_shareCodeRow = new QWidget(appearanceCard);
+	_shareCodeRow->setObjectName(QStringLiteral("settingsShareCodeRow"));
+	_shareCodeRow->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_shareCodeRow, Style::SurfaceRole::ContentTransparent);
+	auto *shareCodeLayout = new QHBoxLayout(_shareCodeRow);
+	shareCodeLayout->setContentsMargins(0, 0, 0, 0);
+	shareCodeLayout->setSpacing(8);
+	_shareCodeEdit = new QLineEdit(_shareCodeRow);
+	_shareCodeEdit->setObjectName(QStringLiteral("settingsShareCodeEdit"));
+	_shareCodeEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme share code"));
+	_shareCodeEdit->setPlaceholderText(QStringLiteral("cohatheme1:..."));
+	_shareCodeEdit->setClearButtonEnabled(true);
+	Style::setSizeVariant(*_shareCodeEdit, Style::SizeVariant::Compact);
+	shareCodeLayout->addWidget(_shareCodeEdit, 1);
+	_applyShareCodeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Apply"), _shareCodeRow);
+	_applyShareCodeBtn->setObjectName(QStringLiteral("settingsApplyShareCodeBtn"));
+	_applyShareCodeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Apply share code"));
+	_applyShareCodeBtn->setAutoDefault(false);
+	_applyShareCodeBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_applyShareCodeBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_applyShareCodeBtn, Style::SizeVariant::Compact);
+	shareCodeLayout->addWidget(_applyShareCodeBtn);
+	_shareCodeRow->hide();
+	appearanceBody->addWidget(_shareCodeRow);
+
+	const auto applyShareCodeText = [this](const QString &raw) {
+		const QString trimmed = raw.trimmed();
+		if (trimmed.isEmpty()) {
+			if (_shareCodeRow) _shareCodeRow->show();
+			if (_shareCodeEdit) _shareCodeEdit->setFocus();
+			setCustomThemeFeedback(
+				QCoreApplication::translate("MeetingUI", "Paste a cohatheme1: share code and click Apply."),
+				Style::SemanticState::Muted);
+			return;
+		}
+		const auto res = AppTheme::importThemeFromShareCode(trimmed);
+		if (res.ok) {
+			if (_themeGalleryModel) _themeGalleryModel->rebuild();
+			syncThemeControls();
+			refreshDialogThemeVisuals();
+			setCustomThemeFeedback(
+				QCoreApplication::translate("MeetingUI", "Custom theme applied from share code."),
+				Style::SemanticState::Success);
+		} else {
+			if (_shareCodeRow) _shareCodeRow->show();
+			setCustomThemeFeedback(
+				res.safeMessage.empty()
+					? QCoreApplication::translate("MeetingUI", "Invalid theme share code.")
+					: QString::fromStdString(res.safeMessage),
+				Style::SemanticState::Danger);
+		}
+	};
+	connect(_pasteShareCodeBtn, &QPushButton::clicked, this, [this, applyShareCodeText] {
+		const QString clip = QApplication::clipboard()
+			? QApplication::clipboard()->text().trimmed()
+			: QString();
+		const bool validCandidate =
+			clip.startsWith(QStringLiteral("cohatheme1:")) &&
+			clip.size() <= static_cast<int>(Cohavora::Effects::kMaxShareCodeChars);
+		if (validCandidate) {
+			if (_shareCodeEdit) {
+				_shareCodeEdit->setText(clip);
+			}
+			applyShareCodeText(clip);
+		} else if (_shareCodeRow) {
+			const bool nextVisible = !_shareCodeRow->isVisible();
+			if (nextVisible && _shareCodeEdit) {
+				_shareCodeEdit->clear();
+			}
+			_shareCodeRow->setVisible(nextVisible);
+			if (nextVisible && _shareCodeEdit) {
+				_shareCodeEdit->setFocus();
+			}
+		}
+	});
+	connect(_applyShareCodeBtn, &QPushButton::clicked, this, [this, applyShareCodeText] {
+		applyShareCodeText(_shareCodeEdit ? _shareCodeEdit->text() : QString());
+	});
+
+	_wallpaperPanel = new QFrame(appearanceCard);
+	_wallpaperPanel->setObjectName(QStringLiteral("settingsWallpaperPanel"));
+	Style::setSurfaceRole(*_wallpaperPanel, Style::SurfaceRole::Banner);
+	auto *wpLayout = new QVBoxLayout(_wallpaperPanel);
+	wpLayout->setContentsMargins(12, 10, 12, 10);
+	wpLayout->setSpacing(8);
+
+	_wallpaperTitleLabel = new QLabel(
+		QCoreApplication::translate("MeetingUI", "Local Wallpaper"),
+		_wallpaperPanel);
+	Style::setTypographyRole(*_wallpaperTitleLabel, Style::TypographyRole::BodyMedium);
+	wpLayout->addWidget(_wallpaperTitleLabel);
+
+	auto *wpFileRow = new QHBoxLayout();
+	wpFileRow->setSpacing(8);
+	_wallpaperPathEdit = new QLineEdit(_wallpaperPanel);
+	_wallpaperPathEdit->setObjectName(QStringLiteral("settingsWallpaperPathEdit"));
+	_wallpaperPathEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Wallpaper image path"));
+	_wallpaperPathEdit->setReadOnly(true);
+	_wallpaperPathEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Choose PNG, JPG, or WebP image..."));
+	Style::setSizeVariant(*_wallpaperPathEdit, Style::SizeVariant::Compact);
+	wpFileRow->addWidget(_wallpaperPathEdit, 1);
+
+	_wallpaperBrowseBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Choose Image..."),
+		_wallpaperPanel);
+	_wallpaperBrowseBtn->setObjectName(QStringLiteral("settingsWallpaperBrowseBtn"));
+	_wallpaperBrowseBtn->setAccessibleName(_wallpaperBrowseBtn->text());
+	_wallpaperBrowseBtn->setAutoDefault(false);
+	_wallpaperBrowseBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_wallpaperBrowseBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_wallpaperBrowseBtn, Style::SizeVariant::Compact);
+	connect(_wallpaperBrowseBtn, &QPushButton::clicked, this, [this] {
+		const QString path = QFileDialog::getOpenFileName(
+			this,
+			QCoreApplication::translate("MeetingUI", "Choose Wallpaper Image"),
+			QString(),
+			QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp);;All Files (*)"));
+		if (!path.isEmpty() && _wallpaperPathEdit) {
+			_wallpaperPathEdit->setText(path);
+		}
+	});
+	wpFileRow->addWidget(_wallpaperBrowseBtn);
+	wpLayout->addLayout(wpFileRow);
+
+	auto *wpSlidersGrid = new QGridLayout();
+	wpSlidersGrid->setHorizontalSpacing(10);
+	wpSlidersGrid->setVerticalSpacing(6);
+
+	_wallpaperBlurLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Blur Radius"), _wallpaperPanel);
+	_wallpaperBlurLabel->setProperty("keepSingleLine", true);
+	_wallpaperBlurSlider = new QSlider(Qt::Horizontal, _wallpaperPanel);
+	_wallpaperBlurSlider->setObjectName(QStringLiteral("settingsWallpaperBlurSlider"));
+	_wallpaperBlurSlider->setAccessibleName(_wallpaperBlurLabel->text());
+	_wallpaperBlurSlider->setRange(0, 24);
+	_wallpaperBlurSlider->setValue(6);
+	_wallpaperBlurValueLabel = new QLabel(QStringLiteral("6 px"), _wallpaperPanel);
+	_wallpaperBlurValueLabel->setProperty("keepSingleLine", true);
+	_wallpaperBlurValueLabel->setMinimumWidth(42);
+	_wallpaperBlurValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	Style::setTypographyRole(*_wallpaperBlurValueLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_wallpaperBlurValueLabel, Style::SemanticState::Muted);
+	connect(_wallpaperBlurSlider, &QSlider::valueChanged, this, [this](int value) {
+		if (_wallpaperBlurValueLabel) {
+			_wallpaperBlurValueLabel->setText(QStringLiteral("%1 px").arg(value));
+		}
+	});
+	wpSlidersGrid->addWidget(_wallpaperBlurLabel, 0, 0);
+	wpSlidersGrid->addWidget(_wallpaperBlurSlider, 0, 1);
+	wpSlidersGrid->addWidget(_wallpaperBlurValueLabel, 0, 2);
+
+	_wallpaperBrightnessLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Brightness"), _wallpaperPanel);
+	_wallpaperBrightnessLabel->setProperty("keepSingleLine", true);
+	_wallpaperBrightnessSlider = new QSlider(Qt::Horizontal, _wallpaperPanel);
+	_wallpaperBrightnessSlider->setObjectName(QStringLiteral("settingsWallpaperBrightnessSlider"));
+	_wallpaperBrightnessSlider->setAccessibleName(_wallpaperBrightnessLabel->text());
+	_wallpaperBrightnessSlider->setRange(40, 130);
+	_wallpaperBrightnessSlider->setValue(100);
+	_wallpaperBrightnessValueLabel = new QLabel(QStringLiteral("100%"), _wallpaperPanel);
+	_wallpaperBrightnessValueLabel->setProperty("keepSingleLine", true);
+	_wallpaperBrightnessValueLabel->setMinimumWidth(42);
+	_wallpaperBrightnessValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	Style::setTypographyRole(*_wallpaperBrightnessValueLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_wallpaperBrightnessValueLabel, Style::SemanticState::Muted);
+	connect(_wallpaperBrightnessSlider, &QSlider::valueChanged, this, [this](int value) {
+		if (_wallpaperBrightnessValueLabel) {
+			_wallpaperBrightnessValueLabel->setText(QStringLiteral("%1%").arg(value));
+		}
+	});
+	wpSlidersGrid->addWidget(_wallpaperBrightnessLabel, 1, 0);
+	wpSlidersGrid->addWidget(_wallpaperBrightnessSlider, 1, 1);
+	wpSlidersGrid->addWidget(_wallpaperBrightnessValueLabel, 1, 2);
+	wpSlidersGrid->setColumnStretch(1, 1);
+	wpLayout->addLayout(wpSlidersGrid);
+
+	auto *wpOverlayRow = new QHBoxLayout();
+	wpOverlayRow->setSpacing(10);
+	_wallpaperOverlayLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Overlay Effect"), _wallpaperPanel);
+	_wallpaperOverlayLabel->setProperty("keepSingleLine", true);
+	wpOverlayRow->addWidget(_wallpaperOverlayLabel);
+	_wallpaperOverlayCombo = createAccessibleComboBox(_wallpaperPanel);
+	_wallpaperOverlayCombo->setObjectName(QStringLiteral("settingsWallpaperOverlayCombo"));
+	_wallpaperOverlayCombo->setAccessibleName(_wallpaperOverlayLabel->text());
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "None"), static_cast<int>(Cohavora::Effects::LayerType::Gradient));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Tide"), static_cast<int>(Cohavora::Effects::LayerType::Tide));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Nebula"), static_cast<int>(Cohavora::Effects::LayerType::Nebula));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Aurora"), static_cast<int>(Cohavora::Effects::LayerType::Aurora));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Orbit"), static_cast<int>(Cohavora::Effects::LayerType::Orbit));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Bokeh"), static_cast<int>(Cohavora::Effects::LayerType::Bokeh));
+	_wallpaperOverlayCombo->addItem(QCoreApplication::translate("MeetingUI", "Contours"), static_cast<int>(Cohavora::Effects::LayerType::Contours));
+	_wallpaperOverlayCombo->setCurrentIndex(1);
+	_wallpaperOverlayLabel->setBuddy(_wallpaperOverlayCombo);
+	wpOverlayRow->addWidget(_wallpaperOverlayCombo, 1);
+
+	_wallpaperRepelCheck = new QCheckBox(QCoreApplication::translate("MeetingUI", "Pointer repel"), _wallpaperPanel);
+	_wallpaperRepelCheck->setObjectName(QStringLiteral("settingsWallpaperRepelCheck"));
+	_wallpaperRepelCheck->setAccessibleName(_wallpaperRepelCheck->text());
+	_wallpaperRepelCheck->setChecked(true);
+	wpOverlayRow->addWidget(_wallpaperRepelCheck);
+
+	_applyWallpaperBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Apply Wallpaper"), _wallpaperPanel);
+	_applyWallpaperBtn->setObjectName(QStringLiteral("settingsApplyWallpaperBtn"));
+	_applyWallpaperBtn->setAccessibleName(_applyWallpaperBtn->text());
+	_applyWallpaperBtn->setAutoDefault(false);
+	_applyWallpaperBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_applyWallpaperBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_applyWallpaperBtn, Style::SizeVariant::Compact);
+	connect(_applyWallpaperBtn, &QPushButton::clicked, this, [this] {
+		const QString path = _wallpaperPathEdit ? _wallpaperPathEdit->text().trimmed() : QString();
+		if (path.isEmpty()) {
+			setCustomThemeFeedback(
+				QCoreApplication::translate("MeetingUI", "Choose an image file first."),
+				Style::SemanticState::Warning);
+			return;
+		}
+		importWallpaperFromPath(path);
+	});
+	wpOverlayRow->addWidget(_applyWallpaperBtn);
+	wpLayout->addLayout(wpOverlayRow);
+
+	_wallpaperPanel->hide();
+	appearanceBody->addWidget(_wallpaperPanel);
+	connect(_wallpaperToggleBtn, &QPushButton::toggled, this, [this](bool checked) {
+		if (_wallpaperPanel) {
+			_wallpaperPanel->setVisible(checked);
+		}
+	});
+
+	auto *opacityRow = new QHBoxLayout();
+	opacityRow->setContentsMargins(0, 0, 0, 0);
+	opacityRow->setSpacing(10);
+	_panelOpacityLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Panel Opacity"), appearanceCard);
+	_panelOpacityLabel->setProperty("keepSingleLine", true);
+	opacityRow->addWidget(_panelOpacityLabel);
+	_panelOpacitySlider = new QSlider(Qt::Horizontal, appearanceCard);
+	_panelOpacitySlider->setObjectName(QStringLiteral("settingsPanelOpacitySlider"));
+	_panelOpacitySlider->setAccessibleName(_panelOpacityLabel->text());
+	_panelOpacitySlider->setRange(kMinPanelOpacityPercent, kMaxPanelOpacityPercent);
+	const int initialOpacityPercent = panelOpacityPercentFromDelta(Style::previewGlassOpacityDelta());
+	_panelOpacitySlider->setValue(initialOpacityPercent);
+	opacityRow->addWidget(_panelOpacitySlider, 1);
+	_panelOpacityValueLabel = new QLabel(
+		formatPanelOpacityPercent(initialOpacityPercent),
+		appearanceCard);
+	_panelOpacityValueLabel->setProperty("keepSingleLine", true);
+	_panelOpacityValueLabel->setMinimumWidth(44);
+	_panelOpacityValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	Style::setTypographyRole(*_panelOpacityValueLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_panelOpacityValueLabel, Style::SemanticState::Muted);
+	opacityRow->addWidget(_panelOpacityValueLabel);
+	_panelOpacityPersistTimer = new QTimer(this);
+	_panelOpacityPersistTimer->setSingleShot(true);
+	_panelOpacityPersistTimer->setInterval(120);
+	connect(_panelOpacityPersistTimer, &QTimer::timeout, this, [this] {
+		if (_panelOpacitySlider) {
+			persistPanelOpacityDeltaIfChanged(panelOpacityDeltaFromPercent(_panelOpacitySlider->value()));
+		}
+	});
+	connect(_panelOpacitySlider, &QSlider::valueChanged, this, [this](int percent) {
+		if (_panelOpacityValueLabel) {
+			_panelOpacityValueLabel->setText(formatPanelOpacityPercent(percent));
+		}
+		if (!_updatingUi && !_retranslating) {
+			Style::setPreviewGlassOpacityDelta(panelOpacityDeltaFromPercent(percent));
+			AppTheme::notifyGlassOpacityChanged();
+			if (_panelOpacityPersistTimer) {
+				_panelOpacityPersistTimer->start();
+			}
+		}
+	});
+	connect(_panelOpacitySlider, &QSlider::sliderReleased, this, [this] {
+		if (_panelOpacityPersistTimer) {
+			_panelOpacityPersistTimer->stop();
+		}
+		if (_panelOpacitySlider) {
+			persistPanelOpacityDeltaIfChanged(panelOpacityDeltaFromPercent(_panelOpacitySlider->value()));
+		}
+	});
+	appearanceBody->addLayout(opacityRow);
+
+	_customThemeStatusLabel = new QLabel(appearanceCard);
+	_customThemeStatusLabel->setObjectName(QStringLiteral("settingsCustomThemeStatus"));
+	_customThemeStatusLabel->setWordWrap(true);
+	_customThemeStatusLabel->setTextFormat(Qt::PlainText);
+	Style::setTypographyRole(*_customThemeStatusLabel, Style::TypographyRole::Caption);
+	_customThemeStatusLabel->hide();
+	appearanceBody->addWidget(_customThemeStatusLabel);
+
+	_inMeetingVisualEffects = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Enable dynamic background effects in meetings"),
+		appearanceCard);
+	_inMeetingVisualEffects->setObjectName(QStringLiteral("settingsInMeetingVisualEffects"));
+	bindTranslatedText(_inMeetingVisualEffects, QT_TRANSLATE_NOOP("MeetingUI", "Enable dynamic background effects in meetings"));
+	const auto inMeetingEffectsHintText = QCoreApplication::translate("MeetingUI",
+		"Render theme background effects on the meeting top bar, bottom toolbar, and sidebars (excludes the video canvas). Disable to reduce GPU/CPU usage during meetings.");
+	auto *inMeetingEffectsHintIcon = makeHintIcon(
+		_inMeetingVisualEffects->text(), inMeetingEffectsHintText, appearanceCard);
+	inMeetingEffectsHintIcon->setObjectName(QStringLiteral("settingsInMeetingVisualEffectsHintIcon"));
+	_inMeetingVisualEffects->setAccessibleDescription(inMeetingEffectsHintText);
+	_inMeetingVisualEffects->setChecked(AppTheme::inMeetingVisualEffectsEnabled());
+	appearanceBody->addLayout(makeTitleWithHintRow(_inMeetingVisualEffects, inMeetingEffectsHintIcon));
 
 	auto *langDivider = new QFrame(appearanceCard);
 	langDivider->setObjectName(QStringLiteral("settingsRowDivider"));
@@ -1317,6 +1913,8 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_screenShareCapabilityHint = new QLabel(shareCard);
 	_screenShareCapabilityHint->setObjectName(QStringLiteral("hintLabel"));
 	_screenShareCapabilityHint->setWordWrap(true);
+	Style::setTypographyRole(*_screenShareCapabilityHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_screenShareCapabilityHint, Style::SemanticState::Muted);
 	_screenShareCapabilityHint->setVisible(false);
 	shareBody->addWidget(_screenShareCapabilityHint);
 
@@ -1329,9 +1927,44 @@ QWidget *SettingsDialog::buildGeneralPage() {
 
 void SettingsDialog::syncThemeControls() {
 	const auto selected = AppTheme::selectedTheme();
+	const auto currentVisualMode = AppTheme::visualMode();
 	if (_visualEffectCombo) {
 		const QSignalBlocker blocker(_visualEffectCombo);
-		_visualEffectCombo->setCurrentIndex(static_cast<int>(AppTheme::visualMode()));
+		const int comboIdx = _visualEffectCombo->findData(AppTheme::visualModeId(currentVisualMode));
+		_visualEffectCombo->setCurrentIndex(comboIdx >= 0 ? comboIdx : 0);
+	}
+	if (_inMeetingVisualEffects) {
+		const QSignalBlocker blocker(_inMeetingVisualEffects);
+		_inMeetingVisualEffects->setChecked(AppTheme::inMeetingVisualEffectsEnabled());
+	}
+	if (_themeGalleryModel) {
+		_themeGalleryModel->refreshActiveMode();
+	}
+	if (_themeGalleryView && _themeGalleryModel) {
+		const int targetRow = _themeGalleryModel->rowForMode(currentVisualMode);
+		const QModelIndex targetIdx = _themeGalleryModel->index(targetRow, 0);
+		if (auto *sel = _themeGalleryView->selectionModel()) {
+			const QSignalBlocker blocker(sel);
+			if (targetIdx.isValid()) {
+				sel->setCurrentIndex(targetIdx, QItemSelectionModel::ClearAndSelect);
+			} else {
+				sel->clearSelection();
+			}
+		}
+	}
+	if (_crashFallbackBanner) {
+		_crashFallbackBanner->setVisible(AppTheme::customThemeCrashFallbackTriggered());
+	}
+	if (_clearCustomThemeBtn) {
+		_clearCustomThemeBtn->setEnabled(AppTheme::hasSavedCustomTheme());
+	}
+	if (_panelOpacitySlider) {
+		const QSignalBlocker blocker(_panelOpacitySlider);
+		const int percent = panelOpacityPercentFromDelta(Style::previewGlassOpacityDelta());
+		_panelOpacitySlider->setValue(percent);
+		if (_panelOpacityValueLabel) {
+			_panelOpacityValueLabel->setText(formatPanelOpacityPercent(percent));
+		}
 	}
 	const std::array<AppTheme::Theme, 4> themes = {
 		AppTheme::Theme::System, AppTheme::Theme::Light, AppTheme::Theme::Dark, AppTheme::Theme::Teal
@@ -1345,6 +1978,152 @@ void SettingsDialog::syncThemeControls() {
 			}
 		}
 	}
+}
+
+void SettingsDialog::setCustomThemeFeedback(const QString &message, Style::SemanticState state) {
+	if (!_customThemeStatusLabel) {
+		return;
+	}
+	Style::setSemanticState(*_customThemeStatusLabel, state);
+	_customThemeStatusLabel->setText(message);
+	_customThemeStatusLabel->setVisible(!message.trimmed().isEmpty());
+}
+
+void SettingsDialog::handleDroppedThemeFile(const QString &filePath) {
+	const QString trimmed = filePath.trimmed();
+	if (trimmed.isEmpty()) {
+		return;
+	}
+	const QString suffix = QFileInfo(trimmed).suffix().toLower();
+	if (suffix == QStringLiteral("png") ||
+		suffix == QStringLiteral("jpg") ||
+		suffix == QStringLiteral("jpeg") ||
+		suffix == QStringLiteral("webp")) {
+		if (_wallpaperPathEdit) {
+			_wallpaperPathEdit->setText(trimmed);
+		}
+		if (_wallpaperPanel && !_wallpaperPanel->isVisible()) {
+			_wallpaperPanel->setVisible(true);
+			if (_wallpaperToggleBtn) {
+				const QSignalBlocker blocker(_wallpaperToggleBtn);
+				_wallpaperToggleBtn->setChecked(true);
+			}
+		}
+		importWallpaperFromPath(trimmed);
+		return;
+	}
+
+	const uint64_t reqId = AppTheme::beginCustomThemeRequest();
+	_activeThemeImportJobId = reqId;
+	if (_importThemeBtn) _importThemeBtn->setEnabled(false);
+	setCustomThemeFeedback(
+		QCoreApplication::translate("MeetingUI", "Importing theme package..."),
+		Style::SemanticState::Muted);
+	const QPointer<SettingsDialog> selfGuard(this);
+	QCoreApplication *app = QCoreApplication::instance();
+	if (!app) {
+		if (_importThemeBtn) _importThemeBtn->setEnabled(true);
+		return;
+	}
+	QThreadPool::globalInstance()->start([app, selfGuard, reqId, trimmed] {
+		auto prepared = std::make_shared<AppTheme::PreparedThemeFile>(
+			AppTheme::prepareThemeFromFile(trimmed));
+		QMetaObject::invokeMethod(app, [selfGuard, reqId, prepared] {
+			if (!selfGuard || selfGuard->_closed) {
+				return;
+			}
+			if (reqId == selfGuard->_activeThemeImportJobId) {
+				if (selfGuard->_importThemeBtn) selfGuard->_importThemeBtn->setEnabled(true);
+				if (selfGuard->_applyWallpaperBtn) selfGuard->_applyWallpaperBtn->setEnabled(true);
+				if (selfGuard->_wallpaperBrowseBtn) selfGuard->_wallpaperBrowseBtn->setEnabled(true);
+			}
+			if (reqId != AppTheme::currentCustomThemeRequestId()) {
+				return;
+			}
+			const auto res = AppTheme::commitPreparedThemeFile(std::move(*prepared), reqId);
+			if (res.errorCode == "STALE_REQUEST") {
+				return;
+			}
+			if (res.ok) {
+				if (selfGuard->_themeGalleryModel) {
+					selfGuard->_themeGalleryModel->rebuild();
+				}
+				selfGuard->syncThemeControls();
+				selfGuard->refreshDialogThemeVisuals();
+				selfGuard->setCustomThemeFeedback(
+					QCoreApplication::translate("MeetingUI", "Custom theme package applied."),
+					Style::SemanticState::Success);
+			} else {
+				selfGuard->setCustomThemeFeedback(
+					res.safeMessage.empty()
+						? QCoreApplication::translate("MeetingUI", "Failed to import theme package.")
+						: QString::fromStdString(res.safeMessage),
+					Style::SemanticState::Danger);
+			}
+		}, Qt::QueuedConnection);
+	});
+}
+
+void SettingsDialog::importWallpaperFromPath(const QString &imagePath) {
+	const int blurPx = _wallpaperBlurSlider ? _wallpaperBlurSlider->value() : 0;
+	const int brightness = _wallpaperBrightnessSlider ? _wallpaperBrightnessSlider->value() : 100;
+	const auto overlay = _wallpaperOverlayCombo
+		? static_cast<Cohavora::Effects::LayerType>(_wallpaperOverlayCombo->currentData().toInt())
+		: Cohavora::Effects::LayerType::Tide;
+	const bool enableRepel = !_wallpaperRepelCheck || _wallpaperRepelCheck->isChecked();
+	const uint64_t reqId = AppTheme::beginCustomThemeRequest();
+	_activeThemeImportJobId = reqId;
+	if (_applyWallpaperBtn) _applyWallpaperBtn->setEnabled(false);
+	if (_wallpaperBrowseBtn) _wallpaperBrowseBtn->setEnabled(false);
+	setCustomThemeFeedback(
+		QCoreApplication::translate("MeetingUI", "Preparing wallpaper..."),
+		Style::SemanticState::Muted);
+	const QPointer<SettingsDialog> selfGuard(this);
+	QCoreApplication *app = QCoreApplication::instance();
+	if (!app) {
+		if (_applyWallpaperBtn) _applyWallpaperBtn->setEnabled(true);
+		if (_wallpaperBrowseBtn) _wallpaperBrowseBtn->setEnabled(true);
+		return;
+	}
+	QThreadPool::globalInstance()->start(
+		[app, selfGuard, reqId, imagePath, blurPx, brightness, overlay, enableRepel] {
+			auto prepared = std::make_shared<AppTheme::PreparedLocalWallpaper>(
+				AppTheme::prepareLocalWallpaper(
+					imagePath, blurPx, brightness, overlay, enableRepel));
+			QMetaObject::invokeMethod(app, [selfGuard, reqId, prepared] {
+				if (!selfGuard || selfGuard->_closed) {
+					return;
+				}
+				if (reqId == selfGuard->_activeThemeImportJobId) {
+					if (selfGuard->_importThemeBtn) selfGuard->_importThemeBtn->setEnabled(true);
+					if (selfGuard->_applyWallpaperBtn) selfGuard->_applyWallpaperBtn->setEnabled(true);
+					if (selfGuard->_wallpaperBrowseBtn) selfGuard->_wallpaperBrowseBtn->setEnabled(true);
+				}
+				if (reqId != AppTheme::currentCustomThemeRequestId()) {
+					return;
+				}
+				const auto res = AppTheme::commitPreparedLocalWallpaper(std::move(*prepared), reqId);
+				if (res.errorCode == "STALE_REQUEST") {
+					return;
+				}
+				if (res.ok) {
+					if (selfGuard->_themeGalleryModel) {
+						selfGuard->_themeGalleryModel->rebuild();
+					}
+					selfGuard->syncThemeControls();
+					selfGuard->refreshDialogThemeVisuals();
+					selfGuard->setCustomThemeFeedback(
+						QCoreApplication::translate("MeetingUI", "Wallpaper applied."),
+						Style::SemanticState::Success);
+				} else {
+					selfGuard->setCustomThemeFeedback(
+						res.safeMessage.empty()
+							? QCoreApplication::translate("MeetingUI", "Failed to load wallpaper image.")
+							: QString::fromStdString(res.safeMessage),
+						Style::SemanticState::Danger);
+				}
+			}, Qt::QueuedConnection);
+		});
 }
 
 QWidget *SettingsDialog::buildVideoPage() {
@@ -1407,6 +2186,8 @@ QWidget *SettingsDialog::buildVideoPage() {
 	_openEffectsDialogBtn->setObjectName(QStringLiteral("secondaryButton"));
 	_openEffectsDialogBtn->setCursor(Qt::PointingHandCursor);
 	_openEffectsDialogBtn->setMinimumHeight(34);
+	Style::setControlRole(*_openEffectsDialogBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_openEffectsDialogBtn, Style::SizeVariant::Compact);
 	bindTranslatedText(_openEffectsDialogBtn, QT_TRANSLATE_NOOP("MeetingUI", "Beauty"));
 	connect(_openEffectsDialogBtn, &QPushButton::clicked, this, &SettingsDialog::openVideoEffectsDialog);
 	cameraRow->addWidget(_openEffectsDialogBtn, 0, Qt::AlignVCenter);
@@ -1415,6 +2196,8 @@ QWidget *SettingsDialog::buildVideoPage() {
 	_effectsSummaryLabel = new QLabel(cameraCard);
 	_effectsSummaryLabel->setObjectName(QStringLiteral("hintLabel"));
 	_effectsSummaryLabel->setWordWrap(true);
+	Style::setTypographyRole(*_effectsSummaryLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_effectsSummaryLabel, Style::SemanticState::Muted);
 	_effectsSummaryLabel->hide();
 	cameraBody->addWidget(_effectsSummaryLabel);
 
@@ -1599,6 +2382,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_speakerTestButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Test Speaker"), deviceCard);
 	_speakerTestButton->setObjectName(QStringLiteral("secondaryButton"));
 	_speakerTestButton->setMinimumWidth(108);
+	Style::setControlRole(*_speakerTestButton, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_speakerTestButton, Style::SizeVariant::Compact);
 	speakerRow->addWidget(_speakerCombo, 1);
 	speakerRow->addWidget(_speakerTestButton);
 	deviceBody->addLayout(speakerRow);
@@ -1621,6 +2406,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_microphoneTestButton->setObjectName(QStringLiteral("secondaryButton"));
 	_microphoneTestButton->setCheckable(true);
 	_microphoneTestButton->setMinimumWidth(108);
+	Style::setControlRole(*_microphoneTestButton, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_microphoneTestButton, Style::SizeVariant::Compact);
 	microphoneRow->addWidget(_microphoneCombo, 1);
 	microphoneRow->addWidget(_microphoneTestButton);
 	deviceBody->addLayout(microphoneRow);
@@ -1633,6 +2420,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_audioStatus = new QLabel(deviceCard);
 	_audioStatus->setObjectName(QStringLiteral("hintLabel"));
 	_audioStatus->setWordWrap(true);
+	Style::setTypographyRole(*_audioStatus, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_audioStatus, Style::SemanticState::Muted);
 	_audioStatus->hide();
 	deviceBody->addWidget(_audioStatus);
 	layout->addWidget(deviceCard);
@@ -1700,6 +2489,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_noiseSuppressionBackendHint->setObjectName(QStringLiteral("noiseSuppressionBackendHint"));
 	_noiseSuppressionBackendHint->setContentsMargins(22, 0, 0, 0);
 	_noiseSuppressionBackendHint->setWordWrap(true);
+	Style::setTypographyRole(*_noiseSuppressionBackendHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_noiseSuppressionBackendHint, Style::SemanticState::Muted);
 
 	_autoGainControl = new QCheckBox(QCoreApplication::translate("MeetingUI", "Automatic gain control (AGC)"), enhanceCard);
 	_autoGainControl->setObjectName(QStringLiteral("autoGainControlCheckBox"));
@@ -1724,12 +2515,17 @@ QWidget *SettingsDialog::buildAudioPage() {
 	_audioDenoiseAdvancedToggleBtn->setChecked(false);
 	_audioDenoiseAdvancedToggleBtn->setAutoDefault(false);
 	_audioDenoiseAdvancedToggleBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_audioDenoiseAdvancedToggleBtn, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_audioDenoiseAdvancedToggleBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_audioDenoiseAdvancedToggleBtn, Style::TypographyRole::Caption);
 	advToggleRow->addWidget(_audioDenoiseAdvancedToggleBtn);
 	advToggleRow->addStretch(1);
 	enhanceBody->addLayout(advToggleRow);
 
 	_audioDenoiseAdvancedBody = new QWidget(enhanceCard);
 	_audioDenoiseAdvancedBody->setObjectName(QStringLiteral("audioDenoiseAdvancedBody"));
+	_audioDenoiseAdvancedBody->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_audioDenoiseAdvancedBody, Style::SurfaceRole::ContentTransparent);
 	auto *advBodyLayout = new QVBoxLayout(_audioDenoiseAdvancedBody);
 	advBodyLayout->setContentsMargins(22, 4, 0, 2);
 	advBodyLayout->setSpacing(8);
@@ -1739,12 +2535,15 @@ QWidget *SettingsDialog::buildAudioPage() {
 	advHeaderRow->setSpacing(8);
 	_audioDenoiseAdvancedTitle = new QLabel(
 		QCoreApplication::translate("MeetingUI", "AI Audio Denoise"), _audioDenoiseAdvancedBody);
+	Style::setTypographyRole(*_audioDenoiseAdvancedTitle, Style::TypographyRole::BodyMedium);
 	bindTranslatedText(_audioDenoiseAdvancedTitle, QT_TRANSLATE_NOOP("MeetingUI", "AI Audio Denoise"));
 	_audioDenoiseResetBtn = new QPushButton(
 		QCoreApplication::translate("MeetingUI", "Reset to Defaults"), _audioDenoiseAdvancedBody);
 	_audioDenoiseResetBtn->setObjectName(QStringLiteral("audioDenoiseResetBtn"));
 	_audioDenoiseResetBtn->setAutoDefault(false);
 	_audioDenoiseResetBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_audioDenoiseResetBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_audioDenoiseResetBtn, Style::SizeVariant::Compact);
 	bindTranslatedText(_audioDenoiseResetBtn, QT_TRANSLATE_NOOP("MeetingUI", "Reset to Defaults"));
 	advHeaderRow->addWidget(_audioDenoiseAdvancedTitle);
 	advHeaderRow->addStretch(1);
@@ -1758,6 +2557,8 @@ QWidget *SettingsDialog::buildAudioPage() {
 		_audioDenoiseAdvancedBody);
 	_audioDenoiseAdvancedHint->setObjectName(QStringLiteral("hintLabel"));
 	_audioDenoiseAdvancedHint->setWordWrap(true);
+	Style::setTypographyRole(*_audioDenoiseAdvancedHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_audioDenoiseAdvancedHint, Style::SemanticState::Muted);
 	bindTranslatedText(
 		_audioDenoiseAdvancedHint,
 		QT_TRANSLATE_NOOP(
@@ -1855,7 +2656,7 @@ void SettingsDialog::connectDeviceControllers() {
 			_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Microphone, endpoint,
 				cohavora::media::DeviceCheckStatus::Failed);
 			setMicrophoneTestActive(false);
-			MeetingUI::AppTheme::setStyleVariant(*_audioStatus, "settings-dialog-audiostatus");
+			setLegacyVariantAndSemantic(_audioStatus, "settings-dialog-audiostatus", Style::SemanticState::Accent);
 			_audioStatus->setText(message);
 			_audioStatus->show();
 		});
@@ -1868,7 +2669,10 @@ void SettingsDialog::connectDeviceControllers() {
 				_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Speaker, endpoint,
 					cohavora::media::DeviceCheckStatus::Failed);
 			}
-			MeetingUI::AppTheme::setStyleVariant(*_audioStatus, success ? "settings-dialog-audiostatus-2-active" : "settings-dialog-audiostatus-2-normal");
+			setLegacyVariantAndSemantic(
+				_audioStatus,
+				success ? "settings-dialog-audiostatus-2-active" : "settings-dialog-audiostatus-2-normal",
+				success ? Style::SemanticState::Success : Style::SemanticState::Danger);
 			_audioStatus->setText(success
 				? QCoreApplication::translate("MeetingUI", "Speaker test complete")
 				: message);
@@ -1886,7 +2690,7 @@ void SettingsDialog::connectDeviceControllers() {
 					combo->setItemText(0, QCoreApplication::translate("MeetingUI", "Failed to list audio devices"));
 				}
 			}
-			MeetingUI::AppTheme::setStyleVariant(*_audioStatus, "settings-dialog-audiostatus-3");
+			setLegacyVariantAndSemantic(_audioStatus, "settings-dialog-audiostatus-3", Style::SemanticState::Danger);
 			_audioStatus->setText(message);
 			_audioStatus->show();
 		});
@@ -2030,7 +2834,6 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	// Retain one overflow character so an overlong paste is rejected rather
 	// than silently accepted as a different encryption key.
 	_e2eeKey->setMaxLength(4097);
-	AppTheme::setStyleVariant(*_e2eeKey, "meeting-main-window-this");
 	keyBody->addWidget(_e2eeKey);
 
 	auto *keyButtons = new QHBoxLayout();
@@ -2038,10 +2841,14 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_e2eeSaveKey = new QPushButton(QCoreApplication::translate("MeetingUI", "Save key"), keyCard);
 	_e2eeSaveKey->setObjectName(QStringLiteral("settingsE2eeSaveKey"));
 	_e2eeSaveKey->setAutoDefault(false);
+	Style::setControlRole(*_e2eeSaveKey, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_e2eeSaveKey, Style::SizeVariant::Compact);
 	bindTranslatedText(_e2eeSaveKey, QT_TRANSLATE_NOOP("MeetingUI", "Save key"));
 	_e2eeClearKey = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear key"), keyCard);
 	_e2eeClearKey->setObjectName(QStringLiteral("settingsE2eeClearKey"));
 	_e2eeClearKey->setAutoDefault(false);
+	Style::setControlRole(*_e2eeClearKey, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_e2eeClearKey, Style::SizeVariant::Compact);
 	bindTranslatedText(_e2eeClearKey, QT_TRANSLATE_NOOP("MeetingUI", "Clear key"));
 	keyButtons->addWidget(_e2eeSaveKey);
 	keyButtons->addWidget(_e2eeClearKey);
@@ -2051,6 +2858,8 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_e2eeStatus = new QLabel(keyCard);
 	_e2eeStatus->setObjectName(QStringLiteral("settingsE2eeStatus"));
 	_e2eeStatus->setWordWrap(true);
+	Style::setTypographyRole(*_e2eeStatus, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_e2eeStatus, Style::SemanticState::Muted);
 	keyBody->addWidget(_e2eeStatus);
 	layout->addWidget(keyCard);
 
@@ -2061,6 +2870,8 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_passwordToggleBtn->setObjectName(QStringLiteral("secondaryButton"));
 	_passwordToggleBtn->setCheckable(true);
 	_passwordToggleBtn->setAutoDefault(false);
+	Style::setControlRole(*_passwordToggleBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_passwordToggleBtn, Style::SizeVariant::Compact);
 	bindTranslatedText(_passwordToggleBtn, QT_TRANSLATE_NOOP("MeetingUI", "Change Login Password"));
 
 	auto *pwdCard = makeSettingsCard(
@@ -2076,10 +2887,14 @@ QWidget *SettingsDialog::buildSecurityPage() {
 		pwdCard);
 	pwdHint->setObjectName(QStringLiteral("hintLabel"));
 	pwdHint->setWordWrap(true);
+	Style::setTypographyRole(*pwdHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*pwdHint, Style::SemanticState::Muted);
 	bindTranslatedText(pwdHint, QT_TRANSLATE_NOOP("MeetingUI", "Verify your current password to set a new login password while keeping this session signed in."));
 	pwdBodyLayout->addWidget(pwdHint);
 
 	_passwordBody = new QWidget(pwdCard);
+	_passwordBody->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_passwordBody, Style::SurfaceRole::ContentTransparent);
 	auto *pwdForm = new QFormLayout(_passwordBody);
 	pwdForm->setContentsMargins(0, 4, 0, 0);
 	pwdForm->setHorizontalSpacing(14);
@@ -2093,7 +2908,6 @@ QWidget *SettingsDialog::buildSecurityPage() {
 		edit->setContextMenuPolicy(Qt::NoContextMenu);
 		edit->setMaxLength(OpenMeeting::kMaxPasswordLength);
 		edit->setPlaceholderText(placeholder);
-		AppTheme::setStyleVariant(*edit, "meeting-main-window-this");
 		return edit;
 	};
 	_pwdCurrentEdit = makePwdField(
@@ -2121,6 +2935,8 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	_pwdStatusLabel->setObjectName(QStringLiteral("settingsPasswordStatus"));
 	_pwdStatusLabel->setWordWrap(true);
 	_pwdStatusLabel->setTextFormat(Qt::PlainText);
+	Style::setTypographyRole(*_pwdStatusLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_pwdStatusLabel, Style::SemanticState::Muted);
 	_pwdStatusLabel->hide();
 	pwdForm->addRow(QString(), _pwdStatusLabel);
 
@@ -2130,6 +2946,8 @@ QWidget *SettingsDialog::buildSecurityPage() {
 		QCoreApplication::translate("MeetingUI", "Update Password"), _passwordBody);
 	_pwdSubmitBtn->setObjectName(QStringLiteral("primaryButton"));
 	_pwdSubmitBtn->setAutoDefault(false);
+	Style::setControlRole(*_pwdSubmitBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_pwdSubmitBtn, Style::SizeVariant::Compact);
 	bindTranslatedText(_pwdSubmitBtn, QT_TRANSLATE_NOOP("MeetingUI", "Update Password"));
 	pwdActionRow->addWidget(_pwdSubmitBtn);
 	pwdActionRow->addStretch(1);
@@ -2237,8 +3055,10 @@ void SettingsDialog::updateSecurityKeyControls() {
 		: QCoreApplication::translate("MeetingUI", "ASCII encryption key (not the meeting password)"));
 	_e2eeSaveKey->setEnabled(enabled && !_e2eeKey->text().isEmpty());
 	_e2eeClearKey->setEnabled(hasKey);
-	AppTheme::setStyleVariant(*_e2eeStatus, hasKey
-		? "settings-dialog-audiostatus-2-active" : "");
+	setLegacyVariantAndSemantic(
+		_e2eeStatus,
+		hasKey ? "settings-dialog-audiostatus-2-active" : "",
+		hasKey ? Style::SemanticState::Success : Style::SemanticState::Muted);
 	_e2eeStatus->setText(hasKey
 		? QCoreApplication::translate("MeetingUI", "Encryption key configured.")
 		: QCoreApplication::translate("MeetingUI", "Without a saved encryption key, E2EE is off. You can create or join meetings normally."));
@@ -2259,7 +3079,7 @@ void SettingsDialog::saveSecurityKey() {
 		_session.setMeetingEncryptionKey(std::vector<uint8_t>(bytes.begin(), bytes.end()));
 		updateSecurityKeyControls();
 	} catch (const livekit::EncryptionRequestException&) {
-		AppTheme::setStyleVariant(*_e2eeStatus, "settings-dialog-audiostatus-3");
+		setLegacyVariantAndSemantic(_e2eeStatus, "settings-dialog-audiostatus-3", Style::SemanticState::Danger);
 		_e2eeStatus->setText(QCoreApplication::translate("MeetingUI", "Enter 1 to 4096 printable ASCII characters. Unicode keys are not supported."));
 		_e2eeStatus->show();
 	}
@@ -2299,7 +3119,7 @@ void SettingsDialog::handleChangePassword() {
 	if (validation != OpenMeeting::PasswordUpdateValidationError::None) {
 		wipeQString(currentPwd);
 		wipeQString(newPwd);
-		AppTheme::setStyleVariant(*_pwdStatusLabel, "settings-dialog-audiostatus-3");
+		setLegacyVariantAndSemantic(_pwdStatusLabel, "settings-dialog-audiostatus-3", Style::SemanticState::Danger);
 		_pwdStatusLabel->setText(OpenMeeting::passwordUpdateValidationMessage(validation));
 		_pwdStatusLabel->show();
 		return;
@@ -2310,7 +3130,7 @@ void SettingsDialog::handleChangePassword() {
 	_pwdCurrentEdit->setEnabled(false);
 	_pwdNewEdit->setEnabled(false);
 	_pwdConfirmEdit->setEnabled(false);
-	AppTheme::setStyleVariant(*_pwdStatusLabel, "settings-dialog-audiostatus");
+	setLegacyVariantAndSemantic(_pwdStatusLabel, "settings-dialog-audiostatus", Style::SemanticState::Accent);
 	_pwdStatusLabel->setText(QCoreApplication::translate("MeetingUI", "Updating login password..."));
 	_pwdStatusLabel->show();
 
@@ -2329,13 +3149,13 @@ void SettingsDialog::handleChangePassword() {
 			self->_pwdNewEdit->setEnabled(true);
 			self->_pwdConfirmEdit->setEnabled(true);
 			if (ok) {
-				AppTheme::setStyleVariant(*self->_pwdStatusLabel, "settings-dialog-audiostatus-2");
+				setLegacyVariantAndSemantic(self->_pwdStatusLabel, "settings-dialog-audiostatus-2", Style::SemanticState::Success);
 				self->_pwdStatusLabel->setText(QCoreApplication::translate(
 					"MeetingUI", "Login password updated. Keep your new password safe."));
 				self->_pwdStatusLabel->show();
 				self->accept();
 			} else {
-				AppTheme::setStyleVariant(*self->_pwdStatusLabel, "settings-dialog-audiostatus-3");
+				setLegacyVariantAndSemantic(self->_pwdStatusLabel, "settings-dialog-audiostatus-3", Style::SemanticState::Danger);
 				self->_pwdStatusLabel->setText(errMsg.isEmpty()
 					? QCoreApplication::translate("MeetingUI", "Failed to update password.")
 					: errMsg);
@@ -2377,7 +3197,6 @@ QWidget *SettingsDialog::buildAboutPage() {
 
 	QVBoxLayout *aboutBody = nullptr;
 	auto *aboutCard = makeSettingsCard(QString(), content, &aboutBody);
-	MeetingUI::installEffect(aboutCard, MeetingUI::EffectScene::Panel);
 	aboutBody->setContentsMargins(24, 28, 24, 28);
 	aboutBody->setSpacing(12);
 
@@ -2386,10 +3205,8 @@ QWidget *SettingsDialog::buildAboutPage() {
 		productName->setText(AppBranding::name());
 	}
 	productName->setAlignment(Qt::AlignCenter);
-	auto nameFont = productName->font();
-	nameFont.setPixelSize(22);
-	nameFont.setBold(true);
-	productName->setFont(nameFont);
+	Style::setTypographyRole(*productName, Style::TypographyRole::Headline);
+	productName->setFont(Style::fontFor(Style::TypographyRole::Headline));
 	aboutBody->addWidget(productName);
 
 	auto version = QCoreApplication::applicationVersion().trimmed();
@@ -2399,6 +3216,8 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_aboutVersionLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Version %1").arg(version), aboutCard);
 	_aboutVersionLabel->setObjectName(QStringLiteral("hintLabel"));
 	_aboutVersionLabel->setAlignment(Qt::AlignCenter);
+	Style::setTypographyRole(*_aboutVersionLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_aboutVersionLabel, Style::SemanticState::Muted);
 	aboutBody->addWidget(_aboutVersionLabel);
 
 	_updateService = new Cohavora::Update::UpdateService(
@@ -2408,6 +3227,8 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_updateCheck->setObjectName(QStringLiteral("secondaryButton"));
 	_updateCheck->setAccessibleName(QCoreApplication::translate("MeetingUI", "Check for Updates"));
 	_updateCheck->setMinimumWidth(220);
+	Style::setControlRole(*_updateCheck, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_updateCheck, Style::SizeVariant::Normal);
 	bindTranslatedText(_updateCheck, QT_TRANSLATE_NOOP("MeetingUI", "Check for Updates"));
 	aboutBody->addWidget(_updateCheck, 0, Qt::AlignHCenter);
 
@@ -2415,6 +3236,8 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_diagnosticConsoleBtn->setObjectName(QStringLiteral("secondaryButton"));
 	_diagnosticConsoleBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Diagnostic Logs..."));
 	_diagnosticConsoleBtn->setMinimumWidth(220);
+	Style::setControlRole(*_diagnosticConsoleBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_diagnosticConsoleBtn, Style::SizeVariant::Normal);
 	bindTranslatedText(_diagnosticConsoleBtn, QT_TRANSLATE_NOOP("MeetingUI", "Diagnostic Logs..."));
 	aboutBody->addWidget(_diagnosticConsoleBtn, 0, Qt::AlignHCenter);
 	connect(_diagnosticConsoleBtn, &QPushButton::clicked, this, [this] {
@@ -2425,12 +3248,16 @@ QWidget *SettingsDialog::buildAboutPage() {
 	_updateStatus->setAlignment(Qt::AlignCenter);
 	_updateStatus->setWordWrap(true);
 	_updateStatus->setTextFormat(Qt::PlainText);
+	Style::setTypographyRole(*_updateStatus, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_updateStatus, Style::SemanticState::Muted);
 	aboutBody->addWidget(_updateStatus);
 	_updateNotes = new QLabel(aboutCard);
 	_updateNotes->setObjectName(QStringLiteral("hintLabel"));
 	_updateNotes->setWordWrap(true);
 	_updateNotes->setTextFormat(Qt::PlainText);
 	_updateNotes->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	Style::setTypographyRole(*_updateNotes, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_updateNotes, Style::SemanticState::Muted);
 	aboutBody->addWidget(_updateNotes);
 	_updateProgress = new QProgressBar(aboutCard);
 	_updateProgress->setRange(0, 100);
@@ -2439,8 +3266,12 @@ QWidget *SettingsDialog::buildAboutPage() {
 	auto *actions = new QHBoxLayout();
 	_updateAction = new QPushButton(aboutCard);
 	_updateAction->setObjectName(QStringLiteral("secondaryButton"));
+	Style::setControlRole(*_updateAction, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_updateAction, Style::SizeVariant::Compact);
 	_updateCancel = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), aboutCard);
 	_updateCancel->setObjectName(QStringLiteral("secondaryButton"));
+	Style::setControlRole(*_updateCancel, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_updateCancel, Style::SizeVariant::Compact);
 	bindTranslatedText(_updateCancel, QT_TRANSLATE_NOOP("MeetingUI", "Cancel"));
 	actions->addStretch();
 	actions->addWidget(_updateAction);
@@ -4011,7 +4842,10 @@ void SettingsDialog::setVideoPreviewMessage(const QString &message, bool error) 
 		return;
 	}
 	_previewMessage->setText(message);
-	MeetingUI::AppTheme::setStyleVariant(*_previewMessage, error ? "settings-dialog-previewmessage-active" : "settings-dialog-previewmessage-normal");
+	setLegacyVariantAndSemantic(
+		_previewMessage,
+		error ? "settings-dialog-previewmessage-active" : "settings-dialog-previewmessage-normal",
+		error ? Style::SemanticState::Danger : Style::SemanticState::Muted);
 	_previewMessage->setVisible(true);
 	if (!_usingExternalPreview) {
 		_cameraPreview->setVisible(false);
@@ -4022,10 +4856,11 @@ void SettingsDialog::retranslateUi() {
 	if (!_pages || _retranslating) {
 		return;
 	}
+	Window::AppDialog::retranslateUi();
 	const QScopedValueRollback<bool> retranslateGuard(_retranslating, true);
 	const QScopedValueRollback<bool> updateGuard(_updatingUi, true);
 
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "Settings"));
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "Settings"));
 	if (_sidebarTitleLabel) {
 		_sidebarTitleLabel->setText(QCoreApplication::translate("MeetingUI", "Settings"));
 	}
@@ -4080,9 +4915,129 @@ void SettingsDialog::retranslateUi() {
 	if (_visualEffectCombo) {
 		const QSignalBlocker blocker(_visualEffectCombo);
 		_visualEffectCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Background effects"));
-		_visualEffectCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Simple"));
-		_visualEffectCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Nebula"));
-		_visualEffectCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Moonlight"));
+		for (int i = 0; i < _visualEffectCombo->count(); ++i) {
+			const QString id = _visualEffectCombo->itemData(i).toString();
+			if (id == QStringLiteral("off") || id == QStringLiteral("simple")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Simple"));
+			} else if (id == QStringLiteral("nebula")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Nebula"));
+			} else if (id == QStringLiteral("tide")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Tide"));
+			} else if (id == QStringLiteral("aurora")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Aurora"));
+			} else if (id == QStringLiteral("orbit")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Orbit"));
+			} else if (id == QStringLiteral("bokeh")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Bokeh"));
+			} else if (id == QStringLiteral("contours")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Contours"));
+			} else if (id == QStringLiteral("custom")) {
+				_visualEffectCombo->setItemText(i, QCoreApplication::translate("MeetingUI", "Custom"));
+			}
+		}
+	}
+	if (_themeGalleryModel) {
+		_themeGalleryModel->rebuild();
+	}
+	if (_themeGalleryView && _themeGalleryModel) {
+		_themeGalleryView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme gallery"));
+		_themeGalleryView->setAccessibleDescription(QCoreApplication::translate(
+			"MeetingUI", "Choose a built-in ambient visual effect or custom theme package"));
+		const int row = _themeGalleryModel->rowForMode(AppTheme::visualMode());
+		const QModelIndex idx = _themeGalleryModel->index(row, 0);
+		if (auto *sel = _themeGalleryView->selectionModel()) {
+			const QSignalBlocker blocker(sel);
+			if (idx.isValid()) {
+				sel->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
+			}
+		}
+	}
+	if (_crashFallbackLabel) {
+		_crashFallbackLabel->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"A custom theme caused an unexpected exit on the previous launch and was safely reset to Nebula."));
+	}
+	if (_crashFallbackDismissBtn) {
+		_crashFallbackDismissBtn->setText(QCoreApplication::translate("MeetingUI", "Acknowledge"));
+		_crashFallbackDismissBtn->setAccessibleName(_crashFallbackDismissBtn->text());
+	}
+	if (_importThemeBtn) {
+		_importThemeBtn->setText(QCoreApplication::translate("MeetingUI", "Import Theme..."));
+		_importThemeBtn->setAccessibleName(_importThemeBtn->text());
+		_importThemeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Import .cohatheme or .json theme package"));
+	}
+	if (_pasteShareCodeBtn) {
+		_pasteShareCodeBtn->setText(QCoreApplication::translate("MeetingUI", "Share Code..."));
+		_pasteShareCodeBtn->setAccessibleName(_pasteShareCodeBtn->text());
+		_pasteShareCodeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Paste a cohatheme1: share code"));
+	}
+	if (_wallpaperToggleBtn) {
+		_wallpaperToggleBtn->setText(QCoreApplication::translate("MeetingUI", "Local Wallpaper..."));
+		_wallpaperToggleBtn->setAccessibleName(_wallpaperToggleBtn->text());
+	}
+	if (_clearCustomThemeBtn) {
+		_clearCustomThemeBtn->setText(QCoreApplication::translate("MeetingUI", "Clear Custom"));
+		_clearCustomThemeBtn->setAccessibleName(_clearCustomThemeBtn->text());
+	}
+	if (_shareCodeEdit) {
+		_shareCodeEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Theme share code"));
+	}
+	if (_applyShareCodeBtn) {
+		_applyShareCodeBtn->setText(QCoreApplication::translate("MeetingUI", "Apply"));
+		_applyShareCodeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Apply share code"));
+	}
+	if (_wallpaperTitleLabel) {
+		_wallpaperTitleLabel->setText(QCoreApplication::translate("MeetingUI", "Local Wallpaper"));
+	}
+	if (_wallpaperPathEdit) {
+		_wallpaperPathEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Wallpaper image path"));
+		_wallpaperPathEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Choose PNG, JPG, or WebP image..."));
+	}
+	if (_wallpaperBrowseBtn) {
+		_wallpaperBrowseBtn->setText(QCoreApplication::translate("MeetingUI", "Choose Image..."));
+		_wallpaperBrowseBtn->setAccessibleName(_wallpaperBrowseBtn->text());
+	}
+	if (_wallpaperBlurLabel) {
+		_wallpaperBlurLabel->setText(QCoreApplication::translate("MeetingUI", "Blur Radius"));
+	}
+	if (_wallpaperBlurSlider && _wallpaperBlurLabel) {
+		_wallpaperBlurSlider->setAccessibleName(_wallpaperBlurLabel->text());
+	}
+	if (_wallpaperBrightnessLabel) {
+		_wallpaperBrightnessLabel->setText(QCoreApplication::translate("MeetingUI", "Brightness"));
+	}
+	if (_wallpaperBrightnessSlider && _wallpaperBrightnessLabel) {
+		_wallpaperBrightnessSlider->setAccessibleName(_wallpaperBrightnessLabel->text());
+	}
+	if (_wallpaperOverlayLabel) {
+		_wallpaperOverlayLabel->setText(QCoreApplication::translate("MeetingUI", "Overlay Effect"));
+	}
+	if (_wallpaperOverlayCombo && _wallpaperOverlayLabel) {
+		const QSignalBlocker blocker(_wallpaperOverlayCombo);
+		_wallpaperOverlayCombo->setAccessibleName(_wallpaperOverlayLabel->text());
+		if (_wallpaperOverlayCombo->count() >= 7) {
+			_wallpaperOverlayCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "None"));
+			_wallpaperOverlayCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Tide"));
+			_wallpaperOverlayCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Nebula"));
+			_wallpaperOverlayCombo->setItemText(3, QCoreApplication::translate("MeetingUI", "Aurora"));
+			_wallpaperOverlayCombo->setItemText(4, QCoreApplication::translate("MeetingUI", "Orbit"));
+			_wallpaperOverlayCombo->setItemText(5, QCoreApplication::translate("MeetingUI", "Bokeh"));
+			_wallpaperOverlayCombo->setItemText(6, QCoreApplication::translate("MeetingUI", "Contours"));
+		}
+	}
+	if (_wallpaperRepelCheck) {
+		_wallpaperRepelCheck->setText(QCoreApplication::translate("MeetingUI", "Pointer repel"));
+		_wallpaperRepelCheck->setAccessibleName(_wallpaperRepelCheck->text());
+	}
+	if (_applyWallpaperBtn) {
+		_applyWallpaperBtn->setText(QCoreApplication::translate("MeetingUI", "Apply Wallpaper"));
+		_applyWallpaperBtn->setAccessibleName(_applyWallpaperBtn->text());
+	}
+	if (_panelOpacityLabel) {
+		_panelOpacityLabel->setText(QCoreApplication::translate("MeetingUI", "Panel Opacity"));
+	}
+	if (_panelOpacitySlider && _panelOpacityLabel) {
+		_panelOpacitySlider->setAccessibleName(_panelOpacityLabel->text());
 	}
 	if (_languageCombo) {
 		const QSignalBlocker blocker(_languageCombo);
@@ -4132,6 +5087,16 @@ void SettingsDialog::retranslateUi() {
 		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsContinuousStatsSamplingHintIcon"))) {
 			icon->setAccessibleName(_continuousStatsSampling->text());
 			setHintIcon(icon, statsHint);
+		}
+	}
+
+	if (_inMeetingVisualEffects) {
+		const QString effectsHint = QCoreApplication::translate("MeetingUI",
+			"Render theme background effects on the meeting top bar, bottom toolbar, and sidebars (excludes the video canvas). Disable to reduce GPU/CPU usage during meetings.");
+		_inMeetingVisualEffects->setAccessibleDescription(effectsHint);
+		if (auto *icon = findChild<QToolButton *>(QStringLiteral("settingsInMeetingVisualEffectsHintIcon"))) {
+			icon->setAccessibleName(_inMeetingVisualEffects->text());
+			setHintIcon(icon, effectsHint);
 		}
 	}
 
@@ -4398,51 +5363,19 @@ void SettingsDialog::retranslateUi() {
 	if (_updateService) {
 		syncUpdateControls();
 	}
+	syncMinimumDialogSize();
 }
 
 void SettingsDialog::mousePressEvent(QMouseEvent *event) {
-#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
-	const QRect titleBarRect(
-		kShadowMargin,
-		kShadowMargin,
-		width() - kShadowMargin * 2,
-		kTitleBarHeight);
-	if (event->button() == Qt::LeftButton && titleBarRect.contains(event->pos())) {
-		_dragging = true;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-		_dragOffset = event->globalPosition().toPoint() - frameGeometry().topLeft();
-#else
-		_dragOffset = event->globalPos() - frameGeometry().topLeft();
-#endif
-		event->accept();
-		return;
-	}
-#endif
-	QDialog::mousePressEvent(event);
+	Window::AppDialog::mousePressEvent(event);
 }
 
 void SettingsDialog::mouseMoveEvent(QMouseEvent *event) {
-#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
-	if (_dragging && (event->buttons() & Qt::LeftButton)) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-		move(event->globalPosition().toPoint() - _dragOffset);
-#else
-		move(event->globalPos() - _dragOffset);
-#endif
-		event->accept();
-		return;
-	}
-#endif
-	QDialog::mouseMoveEvent(event);
+	Window::AppDialog::mouseMoveEvent(event);
 }
 
 void SettingsDialog::mouseReleaseEvent(QMouseEvent *event) {
-#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
-	if (event->button() == Qt::LeftButton) {
-		_dragging = false;
-	}
-#endif
-	QDialog::mouseReleaseEvent(event);
+	Window::AppDialog::mouseReleaseEvent(event);
 }
 
 } // namespace MeetingUI

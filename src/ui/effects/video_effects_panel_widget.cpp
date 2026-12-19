@@ -6,6 +6,7 @@
 #include "src/ui/app_icons.h"
 #include "src/ui/effects/plugin_catalog_delegate.h"
 #include "src/ui/effects/virtual_bg_item_delegate.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -23,6 +24,7 @@
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -36,20 +38,11 @@ namespace {
 
 constexpr int kSliderScale = 100;
 
-void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
-    if (!w) {
-        return;
-    }
-    QFont f = w->font();
-    f.setPixelSize(px);
-    f.setBold(bold);
-    w->setFont(f);
-}
-
 QFrame *makeCardFrame(QWidget *parent) {
     auto *card = new QFrame(parent);
     card->setObjectName(QStringLiteral("settingsCard"));
     card->setFrameShape(QFrame::StyledPanel);
+    Style::setSurfaceRole(*card, Style::SurfaceRole::Card);
     return card;
 }
 
@@ -98,7 +91,8 @@ void VideoEffectsPanelWidget::buildUi() {
         btn->setObjectName(QStringLiteral("settingsThemeSwatch"));
         btn->setMinimumHeight(32);
         btn->setIconSize(QSize(15, 15));
-        setFixedPixelFont(btn, 12, true);
+        Style::setControlRole(*btn, Style::ControlRole::SegmentedTab);
+        Style::setTypographyRole(*btn, Style::TypographyRole::BodyMedium);
         _tabButtons[i] = btn;
         tabRow->addWidget(btn, 1);
         connect(btn, &QPushButton::clicked, this, [this, i]() {
@@ -108,6 +102,8 @@ void VideoEffectsPanelWidget::buildUi() {
     root->addLayout(tabRow);
 
     _pages = new QStackedWidget(this);
+    _pages->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_pages, Style::SurfaceRole::ContentTransparent);
     _pages->addWidget(buildBackgroundPage());
     _pages->addWidget(buildBeautyReshapePage());
     _pages->addWidget(buildAudioPluginsPage());
@@ -118,6 +114,8 @@ void VideoEffectsPanelWidget::buildUi() {
 
 QWidget *VideoEffectsPanelWidget::buildBackgroundPage() {
     auto *page = new QWidget(this);
+    page->setAutoFillBackground(false);
+    Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(10);
@@ -145,6 +143,12 @@ QWidget *VideoEffectsPanelWidget::buildBackgroundPage() {
     _bgListView->setMouseTracking(true);
     _bgListView->setFrameShape(QFrame::NoFrame);
     _bgListView->setMinimumHeight(180);
+    _bgListView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_bgListView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _bgListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     cardLayout->addWidget(_bgListView, 1);
 
     connect(_bgModel, &VirtualBgListModel::selectionChanged, this, &VideoEffectsPanelWidget::onBgItemSelected);
@@ -161,12 +165,16 @@ QWidget *VideoEffectsPanelWidget::buildBackgroundPage() {
 
     _addBgButton = new QPushButton(card);
     _addBgButton->setObjectName(QStringLiteral("secondaryButton"));
-    setFixedPixelFont(_addBgButton, 12, false);
+    Style::setControlRole(*_addBgButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_addBgButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_addBgButton, Style::TypographyRole::Caption);
     connect(_addBgButton, &QPushButton::clicked, this, &VideoEffectsPanelWidget::handleCustomImagePickerTrigger);
 
     _removeBgButton = new QPushButton(card);
     _removeBgButton->setObjectName(QStringLiteral("secondaryButton"));
-    setFixedPixelFont(_removeBgButton, 12, false);
+    Style::setControlRole(*_removeBgButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_removeBgButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_removeBgButton, Style::TypographyRole::Caption);
     _removeBgButton->setEnabled(false);
     connect(_removeBgButton, &QPushButton::clicked, this, [this]() {
         if (const auto *sel = _bgModel ? _bgModel->selectedItem() : nullptr) {
@@ -212,7 +220,8 @@ QWidget *VideoEffectsPanelWidget::buildBackgroundPage() {
     cardLayout->addWidget(_edgeFeatherRow.slider->parentWidget());
 
     _bgHintLabel = new QLabel(card);
-    setFixedPixelFont(_bgHintLabel, 11, false);
+    Style::setTypographyRole(*_bgHintLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_bgHintLabel, Style::SemanticState::Muted);
     _bgHintLabel->setWordWrap(true);
     cardLayout->addWidget(_bgHintLabel);
 
@@ -225,9 +234,15 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
     _beautyScroll->setWidgetResizable(true);
     _beautyScroll->setFrameShape(QFrame::NoFrame);
     _beautyScroll->setObjectName(QStringLiteral("settingsScrollArea"));
+    if (auto *vp = _beautyScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
 
     auto *container = new QWidget(_beautyScroll);
     container->setObjectName(QStringLiteral("settingsScrollContent"));
+    container->setAutoFillBackground(false);
+    Style::setSurfaceRole(*container, Style::SurfaceRole::ContentTransparent);
     auto *layout = new QVBoxLayout(container);
     layout->setContentsMargins(0, 0, 4, 0);
     layout->setSpacing(10);
@@ -241,17 +256,19 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
     auto *bHeader = new QHBoxLayout();
     _beautyCardTitle = new QLabel(_beautyCard);
     _beautyCardTitle->setObjectName(QStringLiteral("settingsCardTitle"));
-    setFixedPixelFont(_beautyCardTitle, 13, true);
+    Style::setTypographyRole(*_beautyCardTitle, Style::TypographyRole::BodyMedium);
     _resetBeautyButton = new QPushButton(_beautyCard);
     _resetBeautyButton->setObjectName(QStringLiteral("secondaryButton"));
-    setFixedPixelFont(_resetBeautyButton, 11, false);
+    Style::setControlRole(*_resetBeautyButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_resetBeautyButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_resetBeautyButton, Style::TypographyRole::Caption);
     connect(_resetBeautyButton, &QPushButton::clicked, this, &VideoEffectsPanelWidget::resetBeauty);
     bHeader->addWidget(_beautyCardTitle, 1);
     bHeader->addWidget(_resetBeautyButton);
     bLayout->addLayout(bHeader);
 
     _beautyEnabledCheck = new QCheckBox(_beautyCard);
-    setFixedPixelFont(_beautyEnabledCheck, 12, false);
+    Style::setTypographyRole(*_beautyEnabledCheck, Style::TypographyRole::Caption);
     connect(_beautyEnabledCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (_updatingUi) {
             return;
@@ -317,10 +334,12 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
     auto *rHeader = new QHBoxLayout();
     _reshapeCardTitle = new QLabel(_reshapeCard);
     _reshapeCardTitle->setObjectName(QStringLiteral("settingsCardTitle"));
-    setFixedPixelFont(_reshapeCardTitle, 13, true);
+    Style::setTypographyRole(*_reshapeCardTitle, Style::TypographyRole::BodyMedium);
     _resetReshapeButton = new QPushButton(_reshapeCard);
     _resetReshapeButton->setObjectName(QStringLiteral("secondaryButton"));
-    setFixedPixelFont(_resetReshapeButton, 11, false);
+    Style::setControlRole(*_resetReshapeButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_resetReshapeButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_resetReshapeButton, Style::TypographyRole::Caption);
     connect(_resetReshapeButton, &QPushButton::clicked, this, &VideoEffectsPanelWidget::resetReshape);
     rHeader->addWidget(_reshapeCardTitle, 1);
     rHeader->addWidget(_resetReshapeButton);
@@ -328,7 +347,7 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
 
     auto *rModeRow = new QHBoxLayout();
     _reshapeEnabledCheck = new QCheckBox(_reshapeCard);
-    setFixedPixelFont(_reshapeEnabledCheck, 12, false);
+    Style::setTypographyRole(*_reshapeEnabledCheck, Style::TypographyRole::Caption);
     connect(_reshapeEnabledCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (_updatingUi) return;
         _config.reshape.enabled = checked;
@@ -336,7 +355,7 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
     });
 
     _maxFacesLabel = new QLabel(_reshapeCard);
-    setFixedPixelFont(_maxFacesLabel, 12, false);
+    Style::setTypographyRole(*_maxFacesLabel, Style::TypographyRole::Caption);
     _maxFacesCombo = createAccessibleComboBox(_reshapeCard);
     _maxFacesCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Face Target"));
     _maxFacesCombo->addItem(QString(), 1);
@@ -422,12 +441,18 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
 
     _resetAllButton = new QPushButton(container);
     _resetAllButton->setObjectName(QStringLiteral("secondaryButton"));
-    setFixedPixelFont(_resetAllButton, 12, false);
+    Style::setControlRole(*_resetAllButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_resetAllButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_resetAllButton, Style::TypographyRole::Caption);
     connect(_resetAllButton, &QPushButton::clicked, this, &VideoEffectsPanelWidget::resetAllEffects);
     layout->addWidget(_resetAllButton);
     layout->addStretch(1);
 
     _beautyScroll->setWidget(container);
+    container->setAutoFillBackground(false);
+    if (auto *vp = _beautyScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+    }
     return _beautyScroll;
 }
 
@@ -436,9 +461,15 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
     _pluginsScroll->setWidgetResizable(true);
     _pluginsScroll->setFrameShape(QFrame::NoFrame);
     _pluginsScroll->setObjectName(QStringLiteral("settingsScrollArea"));
+    if (auto *vp = _pluginsScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
 
     auto *container = new QWidget(_pluginsScroll);
     container->setObjectName(QStringLiteral("settingsScrollContent"));
+    container->setAutoFillBackground(false);
+    Style::setSurfaceRole(*container, Style::SurfaceRole::ContentTransparent);
     auto *layout = new QVBoxLayout(container);
     layout->setContentsMargins(0, 0, 4, 0);
     layout->setSpacing(10);
@@ -451,12 +482,12 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
 
     _audioCardTitle = new QLabel(_audioCard);
     _audioCardTitle->setObjectName(QStringLiteral("settingsCardTitle"));
-    setFixedPixelFont(_audioCardTitle, 13, true);
+    Style::setTypographyRole(*_audioCardTitle, Style::TypographyRole::BodyMedium);
     aLayout->addWidget(_audioCardTitle);
 
     auto *aModeRow = new QHBoxLayout();
     _audioModeLabel = new QLabel(_audioCard);
-    setFixedPixelFont(_audioModeLabel, 12, false);
+    Style::setTypographyRole(*_audioModeLabel, Style::TypographyRole::Caption);
     _audioModeCombo = createAccessibleComboBox(_audioCard);
     _audioModeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Denoise Engine"));
     _audioModeCombo->addItem(QString(), static_cast<int>(AudioDenoiseUiMode::Off));
@@ -478,7 +509,8 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
     aLayout->addLayout(aModeRow);
 
     _audioDiagLabel = new QLabel(_audioCard);
-    setFixedPixelFont(_audioDiagLabel, 11, false);
+    Style::setTypographyRole(*_audioDiagLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_audioDiagLabel, Style::SemanticState::Muted);
     _audioDiagLabel->setWordWrap(true);
     _audioDiagLabel->hide();
     aLayout->addWidget(_audioDiagLabel);
@@ -493,22 +525,28 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
     auto *pHeader = new QHBoxLayout();
     _pluginCardTitle = new QLabel(_pluginCard);
     _pluginCardTitle->setObjectName(QStringLiteral("settingsCardTitle"));
-    setFixedPixelFont(_pluginCardTitle, 13, true);
+    Style::setTypographyRole(*_pluginCardTitle, Style::TypographyRole::BodyMedium);
 
     _e2eeBadgeLabel = new QLabel(_pluginCard);
-    setFixedPixelFont(_e2eeBadgeLabel, 11, true);
+    Style::setSurfaceRole(*_e2eeBadgeLabel, Style::SurfaceRole::Banner);
+    Style::setSizeVariant(*_e2eeBadgeLabel, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_e2eeBadgeLabel, Style::TypographyRole::Caption);
     _e2eeBadgeLabel->setContentsMargins(6, 2, 6, 2);
 
     _importPackButton = new QPushButton(_pluginCard);
     _importPackButton->setObjectName(QStringLiteral("secondaryButton"));
     _importPackButton->setIconSize(QSize(14, 14));
-    setFixedPixelFont(_importPackButton, 11, false);
+    Style::setControlRole(*_importPackButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_importPackButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_importPackButton, Style::TypographyRole::Caption);
     connect(_importPackButton, &QPushButton::clicked, this, &VideoEffectsPanelWidget::handleImportChvpackTrigger);
 
     _refreshCatalogButton = new QPushButton(_pluginCard);
     _refreshCatalogButton->setObjectName(QStringLiteral("secondaryButton"));
     _refreshCatalogButton->setIconSize(QSize(14, 14));
-    setFixedPixelFont(_refreshCatalogButton, 11, false);
+    Style::setControlRole(*_refreshCatalogButton, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_refreshCatalogButton, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_refreshCatalogButton, Style::TypographyRole::Caption);
     connect(_refreshCatalogButton, &QPushButton::clicked, this, [this]() {
         emit catalogRefreshRequested();
         syncCatalogFromPluginHost();
@@ -531,10 +569,17 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
     _pluginListView->setMouseTracking(true);
     _pluginListView->setFrameShape(QFrame::NoFrame);
     _pluginListView->setMinimumHeight(148);
+    _pluginListView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_pluginListView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _pluginListView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     pLayout->addWidget(_pluginListView);
 
     _pluginStatusLabel = new QLabel(_pluginCard);
-    setFixedPixelFont(_pluginStatusLabel, 11, false);
+    Style::setTypographyRole(*_pluginStatusLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_pluginStatusLabel, Style::SemanticState::Warning);
     _pluginStatusLabel->setWordWrap(true);
     _pluginStatusLabel->hide();
     pLayout->addWidget(_pluginStatusLabel);
@@ -577,7 +622,7 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
 
     _schemaCardTitle = new QLabel(_schemaCard);
     _schemaCardTitle->setObjectName(QStringLiteral("settingsCardTitle"));
-    setFixedPixelFont(_schemaCardTitle, 13, true);
+    Style::setTypographyRole(*_schemaCardTitle, Style::TypographyRole::BodyMedium);
     sLayout->addWidget(_schemaCardTitle);
 
     _schemaForm = new EffectsSchemaFormWidget(_schemaCard);
@@ -602,6 +647,10 @@ QWidget *VideoEffectsPanelWidget::buildAudioPluginsPage() {
     layout->addStretch(1);
 
     _pluginsScroll->setWidget(container);
+    container->setAutoFillBackground(false);
+    if (auto *vp = _pluginsScroll->viewport()) {
+        vp->setAutoFillBackground(false);
+    }
     return _pluginsScroll;
 }
 
@@ -621,10 +670,10 @@ VideoEffectsPanelWidget::SliderRow VideoEffectsPanelWidget::createSliderRow(
     top->setContentsMargins(0, 0, 0, 0);
 
     auto *titleLbl = new QLabel(label, rowWidget);
-    setFixedPixelFont(titleLbl, 12, false);
+    Style::setTypographyRole(*titleLbl, Style::TypographyRole::Caption);
 
     auto *valLbl = new QLabel(rowWidget);
-    setFixedPixelFont(valLbl, 12, false);
+    Style::setTypographyRole(*valLbl, Style::TypographyRole::Caption);
     valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     top->addWidget(titleLbl, 1);
@@ -835,15 +884,13 @@ void VideoEffectsPanelWidget::setE2eeRequired(bool required) {
         _e2eeBadgeLabel->setText(required
             ? QCoreApplication::translate("MeetingUI", "E2EE Required")
             : QCoreApplication::translate("MeetingUI", "Standard Room"));
-        const QColor fg = required
-            ? Theme::color(Theme::ColorRole::Accent)
-            : Theme::color(Theme::ColorRole::TextSecondary);
-        QColor bg = required
-            ? Theme::color(Theme::ColorRole::AccentSoft)
-            : Theme::color(Theme::ColorRole::SurfaceAlt);
-        _e2eeBadgeLabel->setStyleSheet(QStringLiteral(
-            "QLabel { color: %1; background: %2; border-radius: 4px; padding: 2px 6px; }")
-            .arg(fg.name(), bg.name()));
+        Style::setSemanticState(*_e2eeBadgeLabel,
+            required ? Style::SemanticState::Accent : Style::SemanticState::Muted);
+        if (auto *s = _e2eeBadgeLabel->style()) {
+            s->unpolish(_e2eeBadgeLabel);
+            s->polish(_e2eeBadgeLabel);
+        }
+        _e2eeBadgeLabel->update();
     }
 }
 
@@ -1182,33 +1229,19 @@ void VideoEffectsPanelWidget::applyToneStyles() {
     }
 
     Theme::setTone(*this, _tone);
-    Theme::setStyleVariant(*this, "settings-dialog-this");
-    Theme::applySurfacePalette(*this, _tone);
     Theme::styleChoiceControls(*this, _tone);
-
-    const QString accent = Theme::color(Theme::ColorRole::Accent).name();
-    const QString surface = Theme::color(Theme::ColorRole::Surface).name();
-    const QString surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const QString border = Theme::color(Theme::ColorRole::Border).name();
-    const QString hover = Theme::color(Theme::ColorRole::Hover).name();
-    const QString text = Theme::color(Theme::ColorRole::Text).name();
-    const QString textMuted = Theme::color(Theme::ColorRole::TextMuted).name();
-    const QString sliderQss = QStringLiteral(
-        "QListView#bgListView, QListView#pluginListView { background: transparent; border: none; outline: none; }"
-        "QSlider::groove:horizontal { height: 5px; background: %3; border-radius: 2px; }"
-        "QSlider::sub-page:horizontal { background: %1; border-radius: 2px; }"
-        "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %2; border: 2px solid %1; }"
-        "QSlider::handle:horizontal:disabled { border-color: %4; background: %3; }"
-        "QPushButton#secondaryButton { background: %2; color: %6; border: 1px solid %4; border-radius: 7px; padding: 4px 10px; min-height: 24px; }"
-        "QPushButton#secondaryButton:hover:enabled { background: %5; border-color: %1; }"
-        "QPushButton#secondaryButton:disabled { background: %3; color: %7; border-color: %4; }")
-        .arg(accent, surface, surfaceAlt, border, hover, text, textMuted);
-    setStyleSheet(sliderQss);
 
     if (_schemaForm) {
         _schemaForm->setTone(_tone);
     }
     setE2eeRequired(_e2eeRequired);
+    if (_bgListView && _bgListView->viewport()) {
+        _bgListView->viewport()->update();
+    }
+    if (_pluginListView && _pluginListView->viewport()) {
+        _pluginListView->viewport()->update();
+    }
+    update();
 
     if (_audioDiagLabel) {
         if (_pendingAudioDiagnostics.isEmpty()) {

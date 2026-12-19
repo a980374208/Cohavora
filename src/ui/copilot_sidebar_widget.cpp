@@ -3,7 +3,10 @@
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
-#include "src/ui/effect_background.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
+#include "src/ui/window/app_dialog.h"
+#include "src/ui/window/app_surface_host.h"
 #include "src/ui/copilot_chat_canvas_widget.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
@@ -34,7 +37,6 @@
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QActionGroup>
 #include <QtWidgets/QApplication>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLineEdit>
@@ -53,6 +55,7 @@
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
+namespace Style = MeetingUI::Style;
 namespace {
 
 constexpr int kMinInputHeight = 38;
@@ -477,15 +480,12 @@ public:
 		: QStyledItemDelegate(parent) {}
 
 	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-		QFont titleFont = option.font;
-		titleFont.setPixelSize(12);
-		const QFontMetrics titleFm(titleFont);
+		Q_UNUSED(index);
+		const QFontMetrics titleFm(Style::fontFor(Style::TypographyRole::BodyMedium));
 		const QString subtitle = index.data(kHistorySubtitleRole).toString();
 		int contentH = titleFm.height();
 		if (!subtitle.isEmpty()) {
-			QFont subFont = option.font;
-			subFont.setPixelSize(11);
-			const QFontMetrics subFm(subFont);
+			const QFontMetrics subFm(Style::fontFor(Style::TypographyRole::Caption));
 			contentH += 3 + subFm.height();
 		}
 		const int h = 8 + contentH + 8 + 6;
@@ -506,25 +506,29 @@ public:
 
 		const bool selected = option.state.testFlag(QStyle::State_Selected);
 		const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+		const auto gp = Style::resolveGlassPalette();
 		const QColor bg = selected
 			? Theme::color(Theme::ColorRole::AccentSoft)
 			: (hovered
 				? Theme::color(Theme::ColorRole::Hover)
-				: Theme::color(Theme::ColorRole::Surface));
+				: gp.card);
 		const QColor borderColor = selected
 			? Theme::color(Theme::ColorRole::Accent)
-			: Theme::color(Theme::ColorRole::Border);
+			: gp.borderSubtle;
 
-		painter->setPen(QPen(borderColor, 1.0));
-		painter->setBrush(bg);
-		painter->drawRoundedRect(QRectF(cardRect).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
+		Style::Primitives::drawGlassSurface(
+			*painter,
+			QRectF(cardRect),
+			8.0,
+			bg,
+			borderColor,
+			selected ? QColor() : gp.highlightInner);
 
 		const QRect inner = cardRect.adjusted(10, 8, -10, -8);
 		const QString title = index.data(kHistoryTitleRole).toString();
 		const QString subtitle = index.data(kHistorySubtitleRole).toString();
 
-		QFont titleFont = option.font;
-		titleFont.setPixelSize(12);
+		const QFont &titleFont = Style::fontFor(Style::TypographyRole::BodyMedium);
 		const QFontMetrics titleFm(titleFont);
 		painter->setFont(titleFont);
 		painter->setPen(selected
@@ -539,8 +543,7 @@ public:
 			const QString elidedTitle = titleFm.elidedText(title, Qt::ElideRight, std::max(0, titleRect.width()));
 			painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, elidedTitle);
 
-			QFont subFont = option.font;
-			subFont.setPixelSize(11);
+			const QFont &subFont = Style::fontFor(Style::TypographyRole::Caption);
 			const QFontMetrics subFm(subFont);
 			painter->setFont(subFont);
 			painter->setPen(selected
@@ -651,9 +654,7 @@ public:
 		: QStyledItemDelegate(parent) {}
 
 	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override {
-		QFont font = option.font;
-		font.setPixelSize(12);
-		const QFontMetrics fm(font);
+		const QFontMetrics fm(Style::fontFor(Style::TypographyRole::Caption));
 		const int h = std::max(28, fm.height() + 10);
 		const int w = option.rect.width() > 0 ? option.rect.width() : 200;
 		return QSize(w, h);
@@ -679,11 +680,9 @@ public:
 		const QString command = index.data(kCompletionCommandRole).toString();
 		const QString description = index.data(kCompletionDescriptionRole).toString();
 
-		QFont font = option.font;
-		font.setPixelSize(12);
+		const QFont &font = Style::fontFor(Style::TypographyRole::Caption);
 		if (!command.isEmpty() && !description.isEmpty()) {
-			QFont cmdFont = font;
-			cmdFont.setBold(true);
+			const QFont &cmdFont = Style::fontFor(Style::TypographyRole::BodyMedium);
 			const QFontMetrics cmdFm(cmdFont);
 			const int cmdW = std::min(textRect.width(), cmdFm.horizontalAdvance(command));
 			painter->setFont(cmdFont);
@@ -726,7 +725,8 @@ CopilotSidebarWidget::CopilotSidebarWidget(AgentCoordinator *coordinator, QWidge
 	, _coordinator(coordinator)
 	, _callbackGate(QtCallbackGate<CopilotSidebarWidget>::Create(this)) {
 	setObjectName(QStringLiteral("CopilotSidebar"));
-	setAttribute(Qt::WA_StyledBackground, true);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::Sidebar);
+	setAutoFillBackground(false);
 	setAcceptDrops(true);
 	installEventFilter(this);
 	Theme::setStyleVariant(*this, "copilot-sidebar-widget");
@@ -750,6 +750,7 @@ CopilotSidebarWidget::CopilotSidebarWidget(AgentCoordinator *coordinator, QWidge
 		}
 	});
 	buildUi();
+	syncSurfaceHost();
 	bindSpeechService();
 	Theme::observeChanges(*this, [this] {
 		syncThemeVisuals();
@@ -839,17 +840,21 @@ void CopilotSidebarWidget::buildUi() {
 	// 1. Layer 1: Primary Tab & Action Bar
 	auto *primaryHeader = new QWidget(this);
 	primaryHeader->setObjectName(QStringLiteral("CopilotHeader"));
-	MeetingUI::installEffect(primaryHeader, MeetingUI::EffectScene::Assistant);
+	Style::setSurfaceRole(*primaryHeader, Style::SurfaceRole::ContentTransparent);
+	primaryHeader->setAutoFillBackground(false);
 	auto *primaryLayout = new QHBoxLayout(primaryHeader);
 	primaryLayout->setContentsMargins(12, 4, 8, 4);
 	primaryLayout->setSpacing(4);
 
 	_chatTabLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Chat"), primaryHeader);
 	_chatTabLabel->setObjectName(QStringLiteral("CopilotChatTabLabel"));
+	Style::setTypographyRole(*_chatTabLabel, Style::TypographyRole::BodyMedium);
 	primaryLayout->addWidget(_chatTabLabel);
 
 	_moreActionsBtn = new QPushButton(primaryHeader);
 	_moreActionsBtn->setObjectName(QStringLiteral("CopilotMoreBtn"));
+	Style::setControlRole(*_moreActionsBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_moreActionsBtn, Style::SizeVariant::Compact);
 	_moreActionsBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "More Copilot actions"));
 	_moreActionsBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Clear, export, or open settings"));
 	_moreActionsBtn->setIcon(Theme::icon(Theme::Icon::MoreHorizontal, Theme::ColorRole::TextSecondary));
@@ -864,6 +869,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_newChatBtn = new QPushButton(primaryHeader);
 	_newChatBtn->setObjectName(QStringLiteral("CopilotNewChatBtn"));
+	Style::setControlRole(*_newChatBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_newChatBtn, Style::SizeVariant::Compact);
 	_newChatBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "New chat"));
 	_newChatBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Start a new Copilot conversation"));
 	_newChatBtn->setIcon(Theme::icon(Theme::Icon::Plus, Theme::ColorRole::TextSecondary));
@@ -876,6 +883,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_settingsBtn = new QPushButton(primaryHeader);
 	_settingsBtn->setObjectName(QStringLiteral("CopilotSettingsBtn"));
+	Style::setControlRole(*_settingsBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_settingsBtn, Style::SizeVariant::Compact);
 	_settingsBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Open Copilot settings"));
 	_settingsBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Open Copilot settings"));
 	_settingsBtn->setIcon(Theme::icon(Theme::Icon::Settings, Theme::ColorRole::TextSecondary));
@@ -888,6 +897,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_expandBtn = new QPushButton(primaryHeader);
 	_expandBtn->setObjectName(QStringLiteral("CopilotExpandBtn"));
+	Style::setControlRole(*_expandBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_expandBtn, Style::SizeVariant::Compact);
 	_expandBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Expand panel width"));
 	_expandBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Expand panel width"));
 	_expandBtn->setIcon(Theme::icon(Theme::Icon::Expand, Theme::ColorRole::TextSecondary));
@@ -900,6 +911,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_closeBtn = new QPushButton(primaryHeader);
 	_closeBtn->setObjectName(QStringLiteral("CopilotCloseBtn"));
+	Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
 	_closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close Copilot"));
 	_closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Close Copilot"));
 	_closeBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
@@ -915,12 +928,17 @@ void CopilotSidebarWidget::buildUi() {
 	// 2. Layer 2: Session Sub-header (Back + Session Title + History Drawer toggle)
 	auto *sessionHeader = new QWidget(this);
 	sessionHeader->setObjectName(QStringLiteral("CopilotSessionHeader"));
+	Style::setSurfaceRole(*sessionHeader, Style::SurfaceRole::ContentTransparent);
+	sessionHeader->setAutoFillBackground(false);
 	auto *sessionLayout = new QHBoxLayout(sessionHeader);
 	sessionLayout->setContentsMargins(10, 4, 8, 4);
 	sessionLayout->setSpacing(6);
 
 	_backSessionsBtn = new QPushButton(sessionHeader);
 	_backSessionsBtn->setObjectName(QStringLiteral("CopilotBackBtn"));
+	_backSessionsBtn->setCheckable(true);
+	Style::setControlRole(*_backSessionsBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_backSessionsBtn, Style::SizeVariant::Compact);
 	_backSessionsBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Toggle conversation history"));
 	_backSessionsBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Browse saved conversations"));
 	_backSessionsBtn->setIcon(Theme::icon(Theme::Icon::Back, Theme::ColorRole::TextSecondary));
@@ -933,12 +951,16 @@ void CopilotSidebarWidget::buildUi() {
 
 	_sessionTitleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "AI Copilot"), sessionHeader);
 	_sessionTitleLabel->setObjectName(QStringLiteral("CopilotSessionTitle"));
+	Style::setTypographyRole(*_sessionTitleLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_sessionTitleLabel, Style::SemanticState::Muted);
 	_sessionTitleLabel->setTextFormat(Qt::PlainText);
 	_sessionTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	sessionLayout->addWidget(_sessionTitleLabel, 1);
 
 	_sessionsBtn = new QPushButton(sessionHeader);
 	_sessionsBtn->setObjectName(QStringLiteral("CopilotSessionsBtn"));
+	Style::setControlRole(*_sessionsBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_sessionsBtn, Style::SizeVariant::Compact);
 	_sessionsBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Chat history and actions"));
 	_sessionsBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Switch saved conversations"));
 	_sessionsBtn->setIcon(Theme::icon(Theme::Icon::SidebarRight, Theme::ColorRole::TextSecondary));
@@ -954,12 +976,17 @@ void CopilotSidebarWidget::buildUi() {
 	// 3. Context bar: E2EE authorization gate & persistent history storage retry
 	_contextBar = new QWidget(this);
 	_contextBar->setObjectName(QStringLiteral("CopilotContextBar"));
+	Style::setSurfaceRole(*_contextBar, Style::SurfaceRole::ContentTransparent);
+	_contextBar->setAutoFillBackground(false);
 	auto *contextLayout = new QVBoxLayout(_contextBar);
 	contextLayout->setContentsMargins(12, 6, 12, 6);
 	contextLayout->setSpacing(6);
 
 	_e2eeBanner = new QWidget(_contextBar);
 	_e2eeBanner->setObjectName(QStringLiteral("CopilotE2eeBanner"));
+	Style::setSurfaceRole(*_e2eeBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_e2eeBanner, Style::SemanticState::Warning);
+	_e2eeBanner->setAutoFillBackground(false);
 	auto *e2eeLayout = new QHBoxLayout(_e2eeBanner);
 	e2eeLayout->setContentsMargins(8, 6, 8, 6);
 	e2eeLayout->setSpacing(8);
@@ -968,6 +995,7 @@ void CopilotSidebarWidget::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Encrypted meeting: context is withheld until allowed."),
 		_e2eeBanner);
 	_e2eeBannerLabel->setObjectName(QStringLiteral("CopilotE2eeLabel"));
+	Style::setTypographyRole(*_e2eeBannerLabel, Style::TypographyRole::Caption);
 	_e2eeBannerLabel->setWordWrap(true);
 	e2eeLayout->addWidget(_e2eeBannerLabel, 1);
 
@@ -975,6 +1003,9 @@ void CopilotSidebarWidget::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Allow"),
 		_e2eeBanner);
 	_e2eeAuthorizeBtn->setObjectName(QStringLiteral("CopilotAllowE2eeBtn"));
+	Style::setControlRole(*_e2eeAuthorizeBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_e2eeAuthorizeBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_e2eeAuthorizeBtn, Style::TypographyRole::Caption);
 	_e2eeAuthorizeBtn->setCursor(Qt::PointingHandCursor);
 	_e2eeAuthorizeBtn->setAutoDefault(false);
 	connect(_e2eeAuthorizeBtn, &QPushButton::clicked, this, [this] {
@@ -989,6 +1020,10 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyRetryBtn = new QPushButton(_contextBar);
 	_historyRetryBtn->setObjectName(QStringLiteral("CopilotHistoryRetryBtn"));
+	Style::setControlRole(*_historyRetryBtn, Style::ControlRole::Link);
+	Style::setSemanticState(*_historyRetryBtn, Style::SemanticState::Warning);
+	Style::setSizeVariant(*_historyRetryBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_historyRetryBtn, Style::TypographyRole::Caption);
 	_historyRetryBtn->setCursor(Qt::PointingHandCursor);
 	_historyRetryBtn->setAutoDefault(false);
 	_historyRetryBtn->hide();
@@ -1003,20 +1038,32 @@ void CopilotSidebarWidget::buildUi() {
 	// 4. Body stack: Page 0 = Chat stream, Page 1 = Inline Session History
 	_bodyStack = new QStackedWidget(this);
 	_bodyStack->setObjectName(QStringLiteral("CopilotBodyStack"));
+	Style::setSurfaceRole(*_bodyStack, Style::SurfaceRole::ContentTransparent);
+	_bodyStack->setAutoFillBackground(false);
 
 	_chatStreamPage = new QWidget(_bodyStack);
+	Style::setSurfaceRole(*_chatStreamPage, Style::SurfaceRole::ContentTransparent);
+	_chatStreamPage->setAutoFillBackground(false);
 	auto *streamPageLayout = new QVBoxLayout(_chatStreamPage);
 	streamPageLayout->setContentsMargins(0, 0, 0, 0);
 	streamPageLayout->setSpacing(0);
 
 	_scrollArea = new QScrollArea(_chatStreamPage);
 	_scrollArea->setObjectName(QStringLiteral("CopilotMessageScroll"));
+	Style::setSurfaceRole(*_scrollArea, Style::SurfaceRole::ContentTransparent);
+	_scrollArea->setAutoFillBackground(false);
 	_scrollArea->setWidgetResizable(true);
 	_scrollArea->setFrameShape(QFrame::NoFrame);
 	_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	if (_scrollArea->viewport()) {
+		Style::setSurfaceRole(*_scrollArea->viewport(), Style::SurfaceRole::ContentTransparent);
+		_scrollArea->viewport()->setAutoFillBackground(false);
+	}
 
 	_scrollContent = new QWidget(_scrollArea);
 	_scrollContent->setObjectName(QStringLiteral("CopilotScrollContent"));
+	Style::setSurfaceRole(*_scrollContent, Style::SurfaceRole::ContentTransparent);
+	_scrollContent->setAutoFillBackground(false);
 	auto *contentRoot = new QVBoxLayout(_scrollContent);
 	contentRoot->setContentsMargins(12, 12, 12, 12);
 	contentRoot->setSpacing(10);
@@ -1024,6 +1071,8 @@ void CopilotSidebarWidget::buildUi() {
 	// Unconfigured CTA card
 	_unconfiguredCard = new QWidget(_scrollContent);
 	_unconfiguredCard->setObjectName(QStringLiteral("CopilotUnconfiguredCard"));
+	Style::setSurfaceRole(*_unconfiguredCard, Style::SurfaceRole::Card);
+	_unconfiguredCard->setAutoFillBackground(false);
 	auto *unconfLayout = new QVBoxLayout(_unconfiguredCard);
 	unconfLayout->setContentsMargins(14, 14, 14, 14);
 	unconfLayout->setSpacing(8);
@@ -1032,6 +1081,7 @@ void CopilotSidebarWidget::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Connect your Agent API"),
 		_unconfiguredCard);
 	_unconfiguredTitle->setObjectName(QStringLiteral("CopilotCardTitle"));
+	Style::setTypographyRole(*_unconfiguredTitle, Style::TypographyRole::BodyMedium);
 	_unconfiguredTitle->setWordWrap(true);
 
 	_unconfiguredBody = new QLabel(
@@ -1039,12 +1089,17 @@ void CopilotSidebarWidget::buildUi() {
 			"Configure an OpenAI-compatible API, custom REST webhook, or local model server to chat with AI Copilot."),
 		_unconfiguredCard);
 	_unconfiguredBody->setObjectName(QStringLiteral("CopilotCardBody"));
+	Style::setTypographyRole(*_unconfiguredBody, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_unconfiguredBody, Style::SemanticState::Muted);
 	_unconfiguredBody->setWordWrap(true);
 
 	_configureBtn = new QPushButton(
 		QCoreApplication::translate("MeetingUI", "Configure Copilot"),
 		_unconfiguredCard);
 	_configureBtn->setObjectName(QStringLiteral("CopilotConfigureBtn"));
+	Style::setControlRole(*_configureBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_configureBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_configureBtn, Style::TypographyRole::Caption);
 	_configureBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Configure Copilot"));
 	_configureBtn->setCursor(Qt::PointingHandCursor);
 	_configureBtn->setAutoDefault(false);
@@ -1058,6 +1113,8 @@ void CopilotSidebarWidget::buildUi() {
 	// Configured empty hint card
 	_emptyCard = new QWidget(_scrollContent);
 	_emptyCard->setObjectName(QStringLiteral("CopilotEmptyCard"));
+	Style::setSurfaceRole(*_emptyCard, Style::SurfaceRole::Card);
+	_emptyCard->setAutoFillBackground(false);
 	auto *emptyLayout = new QVBoxLayout(_emptyCard);
 	emptyLayout->setContentsMargins(12, 10, 12, 10);
 	_emptyLabel = new QLabel(
@@ -1065,6 +1122,8 @@ void CopilotSidebarWidget::buildUi() {
 			"Ask AI Copilot to summarize notes, draft agendas, or answer technical questions."),
 		_emptyCard);
 	_emptyLabel->setObjectName(QStringLiteral("CopilotCardBody"));
+	Style::setTypographyRole(*_emptyLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_emptyLabel, Style::SemanticState::Muted);
 	_emptyLabel->setWordWrap(true);
 	emptyLayout->addWidget(_emptyLabel);
 	contentRoot->addWidget(_emptyCard);
@@ -1102,6 +1161,10 @@ void CopilotSidebarWidget::buildUi() {
 	contentRoot->addStretch(1);
 
 	_scrollArea->setWidget(_scrollContent);
+	_scrollContent->setAutoFillBackground(false);
+	if (_scrollArea->viewport()) {
+		_scrollArea->viewport()->setAutoFillBackground(false);
+	}
 	_scrollArea->setAcceptDrops(true);
 	_scrollArea->installEventFilter(this);
 	if (_scrollArea->viewport()) {
@@ -1121,6 +1184,8 @@ void CopilotSidebarWidget::buildUi() {
 	// Floating jump-to-bottom pill button over the scroll viewport
 	_scrollToBottomBtn = new QPushButton(_scrollArea);
 	_scrollToBottomBtn->setObjectName(QStringLiteral("CopilotScrollBottomBtn"));
+	Style::setControlRole(*_scrollToBottomBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_scrollToBottomBtn, Style::SizeVariant::Compact);
 	_scrollToBottomBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Jump to latest message"));
 	_scrollToBottomBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Jump to bottom"));
 	_scrollToBottomBtn->setIcon(Theme::icon(Theme::Icon::ArrowDown, Theme::ColorRole::Accent));
@@ -1138,6 +1203,8 @@ void CopilotSidebarWidget::buildUi() {
 	// History page
 	_historyPage = new QWidget(_bodyStack);
 	_historyPage->setObjectName(QStringLiteral("CopilotHistoryPage"));
+	Style::setSurfaceRole(*_historyPage, Style::SurfaceRole::ContentTransparent);
+	_historyPage->setAutoFillBackground(false);
 	auto *historyLayout = new QVBoxLayout(_historyPage);
 	historyLayout->setContentsMargins(12, 10, 12, 10);
 	historyLayout->setSpacing(8);
@@ -1147,10 +1214,14 @@ void CopilotSidebarWidget::buildUi() {
 	historyHdr->setSpacing(6);
 	auto *historyTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Conversations"), _historyPage);
 	historyTitle->setObjectName(QStringLiteral("CopilotHistoryHeaderLabel"));
+	Style::setTypographyRole(*historyTitle, Style::TypographyRole::BodyMedium);
 	historyHdr->addWidget(historyTitle, 1);
 
 	_historyNewBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "+ New Chat"), _historyPage);
 	_historyNewBtn->setObjectName(QStringLiteral("CopilotHistoryNewBtn"));
+	Style::setControlRole(*_historyNewBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_historyNewBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_historyNewBtn, Style::TypographyRole::Caption);
 	_historyNewBtn->setCursor(Qt::PointingHandCursor);
 	_historyNewBtn->setAutoDefault(false);
 	connect(_historyNewBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::onNewChatClicked);
@@ -1159,7 +1230,13 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyList = new QListView(_historyPage);
 	_historyList->setObjectName(QStringLiteral("CopilotHistoryList"));
+	Style::setSurfaceRole(*_historyList, Style::SurfaceRole::ContentTransparent);
+	_historyList->setAutoFillBackground(false);
 	_historyList->setFrameShape(QFrame::NoFrame);
+	if (_historyList->viewport()) {
+		Style::setSurfaceRole(*_historyList->viewport(), Style::SurfaceRole::ContentTransparent);
+		_historyList->viewport()->setAutoFillBackground(false);
+	}
 	_historyList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	_historyList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	_historyList->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1187,6 +1264,9 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyRenameBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Rename..."), _historyPage);
 	_historyRenameBtn->setObjectName(QStringLiteral("CopilotHistoryActionBtn"));
+	Style::setControlRole(*_historyRenameBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_historyRenameBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_historyRenameBtn, Style::TypographyRole::Caption);
 	_historyRenameBtn->setCursor(Qt::PointingHandCursor);
 	_historyRenameBtn->setAutoDefault(false);
 	connect(_historyRenameBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::onRenameActiveSession);
@@ -1194,6 +1274,10 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyDeleteBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Delete"), _historyPage);
 	_historyDeleteBtn->setObjectName(QStringLiteral("CopilotHistoryActionBtn"));
+	Style::setControlRole(*_historyDeleteBtn, Style::ControlRole::Secondary);
+	Style::setSemanticState(*_historyDeleteBtn, Style::SemanticState::Danger);
+	Style::setSizeVariant(*_historyDeleteBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_historyDeleteBtn, Style::TypographyRole::Caption);
 	_historyDeleteBtn->setCursor(Qt::PointingHandCursor);
 	_historyDeleteBtn->setAutoDefault(false);
 	connect(_historyDeleteBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::onDeleteActiveSession);
@@ -1203,6 +1287,9 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyExportBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Export .md"), _historyPage);
 	_historyExportBtn->setObjectName(QStringLiteral("CopilotHistoryActionBtn"));
+	Style::setControlRole(*_historyExportBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_historyExportBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_historyExportBtn, Style::TypographyRole::Caption);
 	_historyExportBtn->setCursor(Qt::PointingHandCursor);
 	_historyExportBtn->setAutoDefault(false);
 	connect(_historyExportBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::onExportConversationClicked);
@@ -1215,6 +1302,8 @@ void CopilotSidebarWidget::buildUi() {
 	// 5. Bottom Dock: Banners + Dictation Card + Unified Composer Card + Status/Mode Footer
 	_inputPanel = new QWidget(this);
 	_inputPanel->setObjectName(QStringLiteral("CopilotInputPanel"));
+	Style::setSurfaceRole(*_inputPanel, Style::SurfaceRole::ContentTransparent);
+	_inputPanel->setAutoFillBackground(false);
 	_inputPanel->setAcceptDrops(true);
 	_inputPanel->installEventFilter(this);
 	auto *inputLayout = new QVBoxLayout(_inputPanel);
@@ -1223,18 +1312,26 @@ void CopilotSidebarWidget::buildUi() {
 
 	_errorBanner = new QWidget(_inputPanel);
 	_errorBanner->setObjectName(QStringLiteral("CopilotErrorBanner"));
+	Style::setSurfaceRole(*_errorBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_errorBanner, Style::SemanticState::Danger);
+	_errorBanner->setAutoFillBackground(false);
 	auto *errLayout = new QHBoxLayout(_errorBanner);
 	errLayout->setContentsMargins(8, 6, 8, 6);
 	errLayout->setSpacing(6);
 
 	_errorBannerLabel = new QLabel(_errorBanner);
 	_errorBannerLabel->setObjectName(QStringLiteral("CopilotErrorLabel"));
+	Style::setTypographyRole(*_errorBannerLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_errorBannerLabel, Style::SemanticState::Danger);
 	_errorBannerLabel->setTextFormat(Qt::PlainText);
 	_errorBannerLabel->setWordWrap(true);
 	errLayout->addWidget(_errorBannerLabel, 1);
 
 	_errorSettingsBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Settings"), _errorBanner);
 	_errorSettingsBtn->setObjectName(QStringLiteral("CopilotErrorSettingsBtn"));
+	Style::setControlRole(*_errorSettingsBtn, Style::ControlRole::Link);
+	Style::setSizeVariant(*_errorSettingsBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_errorSettingsBtn, Style::TypographyRole::Caption);
 	_errorSettingsBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Open Copilot settings"));
 	_errorSettingsBtn->setCursor(Qt::PointingHandCursor);
 	_errorSettingsBtn->setAutoDefault(false);
@@ -1244,6 +1341,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_errorDismissBtn = new QPushButton(_errorBanner);
 	_errorDismissBtn->setObjectName(QStringLiteral("CopilotErrorDismissBtn"));
+	Style::setControlRole(*_errorDismissBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_errorDismissBtn, Style::SizeVariant::Compact);
 	_errorDismissBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Dismiss error"));
 	_errorDismissBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
 	_errorDismissBtn->setIconSize(QSize(12, 12));
@@ -1258,6 +1357,9 @@ void CopilotSidebarWidget::buildUi() {
 
 	_editingBanner = new QWidget(_inputPanel);
 	_editingBanner->setObjectName(QStringLiteral("CopilotEditingBanner"));
+	Style::setSurfaceRole(*_editingBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_editingBanner, Style::SemanticState::Accent);
+	_editingBanner->setAutoFillBackground(false);
 	auto *editBannerLayout = new QHBoxLayout(_editingBanner);
 	editBannerLayout->setContentsMargins(8, 5, 8, 5);
 	editBannerLayout->setSpacing(6);
@@ -1266,12 +1368,16 @@ void CopilotSidebarWidget::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Editing previous message — sending will re-run from here"),
 		_editingBanner);
 	_editingBannerLabel->setObjectName(QStringLiteral("CopilotEditingLabel"));
+	Style::setTypographyRole(*_editingBannerLabel, Style::TypographyRole::Caption);
 	_editingBannerLabel->setTextFormat(Qt::PlainText);
 	_editingBannerLabel->setWordWrap(true);
 	editBannerLayout->addWidget(_editingBannerLabel, 1);
 
 	_editingCancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), _editingBanner);
 	_editingCancelBtn->setObjectName(QStringLiteral("CopilotEditingCancelBtn"));
+	Style::setControlRole(*_editingCancelBtn, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_editingCancelBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_editingCancelBtn, Style::TypographyRole::Caption);
 	_editingCancelBtn->setCursor(Qt::PointingHandCursor);
 	_editingCancelBtn->setAutoDefault(false);
 	connect(_editingCancelBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::cancelEditingMessage);
@@ -1283,6 +1389,8 @@ void CopilotSidebarWidget::buildUi() {
 	// Dictation floating card (UI placeholder with real mic device selector & high-density symmetric waveform)
 	_dictationCard = new QFrame(_inputPanel);
 	_dictationCard->setObjectName(QStringLiteral("CopilotDictationCard"));
+	Style::setSurfaceRole(*_dictationCard, Style::SurfaceRole::Card);
+	_dictationCard->setAutoFillBackground(false);
 	_dictationCard->setFrameShape(QFrame::NoFrame);
 	auto *dictLayout = new QVBoxLayout(_dictationCard);
 	dictLayout->setContentsMargins(12, 10, 10, 10);
@@ -1293,10 +1401,13 @@ void CopilotSidebarWidget::buildUi() {
 	dictHeaderRow->setSpacing(6);
 	auto *dictTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Dictation"), _dictationCard);
 	dictTitle->setObjectName(QStringLiteral("CopilotDictationTitle"));
+	Style::setTypographyRole(*dictTitle, Style::TypographyRole::BodyMedium);
 	dictHeaderRow->addWidget(dictTitle, 1);
 
 	_dictationCloseBtn = new QPushButton(_dictationCard);
 	_dictationCloseBtn->setObjectName(QStringLiteral("CopilotDictationCloseBtn"));
+	Style::setControlRole(*_dictationCloseBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_dictationCloseBtn, Style::SizeVariant::Compact);
 	_dictationCloseBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close Dictation"));
 	_dictationCloseBtn->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
 	_dictationCloseBtn->setIconSize(QSize(13, 13));
@@ -1315,6 +1426,8 @@ void CopilotSidebarWidget::buildUi() {
 			"Speak and it becomes text. Adjust <a href=\"cohavora://settings/copilot/asr\">settings</a> or <a href=\"cohavora://dictation/info\">how it works</a>."),
 		_dictationCard);
 	_dictationSubtitle->setObjectName(QStringLiteral("CopilotDictationSubtitle"));
+	Style::setTypographyRole(*_dictationSubtitle, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_dictationSubtitle, Style::SemanticState::Muted);
 	_dictationSubtitle->setTextFormat(Qt::RichText);
 	_dictationSubtitle->setOpenExternalLinks(false);
 	_dictationSubtitle->setWordWrap(true);
@@ -1326,6 +1439,8 @@ void CopilotSidebarWidget::buildUi() {
 	_dictationMicCombo = MeetingUI::createAccessibleComboBox(_dictationCard);
 	_dictationMicCombo->setObjectName(QStringLiteral("CopilotDictationMicCombo"));
 	Theme::setStyleVariant(*_dictationMicCombo, "compact-choice");
+	Style::setControlRole(*_dictationMicCombo, Style::ControlRole::CompactChoice);
+	Style::setSizeVariant(*_dictationMicCombo, Style::SizeVariant::Compact);
 	_dictationMicCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Dictation microphone"));
 	_dictationMicCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	_dictationMicCombo->setMinimumContentsLength(10);
@@ -1343,6 +1458,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_dictationStatusHint = new QLabel(_dictationCard);
 	_dictationStatusHint->setObjectName(QStringLiteral("CopilotDictationHint"));
+	Style::setTypographyRole(*_dictationStatusHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_dictationStatusHint, Style::SemanticState::Muted);
 	_dictationStatusHint->setTextFormat(Qt::PlainText);
 	_dictationStatusHint->setProperty("error", false);
 	_dictationStatusHint->setWordWrap(true);
@@ -1356,6 +1473,8 @@ void CopilotSidebarWidget::buildUi() {
 	// Unified Composer Card
 	_composerCard = new QFrame(_inputPanel);
 	_composerCard->setObjectName(QStringLiteral("CopilotComposerCard"));
+	Style::setSurfaceRole(*_composerCard, Style::SurfaceRole::InputField);
+	_composerCard->setAutoFillBackground(false);
 	_composerCard->setFrameShape(QFrame::NoFrame);
 	_composerCard->setProperty("focused", false);
 	auto *composerLayout = new QVBoxLayout(_composerCard);
@@ -1364,6 +1483,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_contextChipsStrip = new QWidget(_composerCard);
 	_contextChipsStrip->setObjectName(QStringLiteral("CopilotContextChipsStrip"));
+	Style::setSurfaceRole(*_contextChipsStrip, Style::SurfaceRole::ContentTransparent);
+	_contextChipsStrip->setAutoFillBackground(false);
 	_contextChipsRowsLayout = new QVBoxLayout(_contextChipsStrip);
 	_contextChipsRowsLayout->setContentsMargins(0, 0, 0, 0);
 	_contextChipsRowsLayout->setSpacing(4);
@@ -1372,6 +1493,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_attachmentStrip = new QWidget(_composerCard);
 	_attachmentStrip->setObjectName(QStringLiteral("CopilotAttachmentStrip"));
+	Style::setSurfaceRole(*_attachmentStrip, Style::SurfaceRole::ContentTransparent);
+	_attachmentStrip->setAutoFillBackground(false);
 	auto *stripLayout = new QVBoxLayout(_attachmentStrip);
 	stripLayout->setContentsMargins(6, 5, 6, 5);
 	stripLayout->setSpacing(4);
@@ -1387,12 +1510,16 @@ void CopilotSidebarWidget::buildUi() {
 
 	_attachmentSummaryLabel = new QLabel(_attachmentStrip);
 	_attachmentSummaryLabel->setObjectName(QStringLiteral("CopilotAttachmentSummary"));
+	Style::setTypographyRole(*_attachmentSummaryLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_attachmentSummaryLabel, Style::SemanticState::Muted);
 	_attachmentSummaryLabel->setTextFormat(Qt::PlainText);
 	cardsRow->addWidget(_attachmentSummaryLabel, 0, Qt::AlignVCenter);
 	stripLayout->addLayout(cardsRow);
 
 	_attachmentWarningLabel = new QLabel(_attachmentStrip);
 	_attachmentWarningLabel->setObjectName(QStringLiteral("CopilotAttachmentWarning"));
+	Style::setTypographyRole(*_attachmentWarningLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_attachmentWarningLabel, Style::SemanticState::Warning);
 	_attachmentWarningLabel->setTextFormat(Qt::PlainText);
 	_attachmentWarningLabel->setWordWrap(true);
 	_attachmentWarningLabel->hide();
@@ -1403,6 +1530,14 @@ void CopilotSidebarWidget::buildUi() {
 
 	_inputEdit = new QPlainTextEdit(_composerCard);
 	_inputEdit->setObjectName(QStringLiteral("CopilotInputEdit"));
+	_inputEdit->setFrameShape(QFrame::NoFrame);
+	Style::setSurfaceRole(*_inputEdit, Style::SurfaceRole::ContentTransparent);
+	Style::setTypographyRole(*_inputEdit, Style::TypographyRole::Body);
+	_inputEdit->setAutoFillBackground(false);
+	if (_inputEdit->viewport()) {
+		Style::setSurfaceRole(*_inputEdit->viewport(), Style::SurfaceRole::ContentTransparent);
+		_inputEdit->viewport()->setAutoFillBackground(false);
+	}
 	_inputEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copilot message input"));
 	_inputEdit->setPlaceholderText(QCoreApplication::translate(
 		"MeetingUI",
@@ -1440,6 +1575,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_addContextBtn = new QPushButton(_composerCard);
 	_addContextBtn->setObjectName(QStringLiteral("CopilotAddContextBtn"));
+	Style::setControlRole(*_addContextBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_addContextBtn, Style::SizeVariant::Compact);
 	_addContextBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Attach context"));
 	_addContextBtn->setToolTip(QCoreApplication::translate(
 		"MeetingUI",
@@ -1454,6 +1591,9 @@ void CopilotSidebarWidget::buildUi() {
 
 	_modelSwitchBtn = new QPushButton(_composerCard);
 	_modelSwitchBtn->setObjectName(QStringLiteral("CopilotModelSwitchBtn"));
+	Style::setControlRole(*_modelSwitchBtn, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_modelSwitchBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_modelSwitchBtn, Style::TypographyRole::Caption);
 	_modelSwitchBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Switch AI model and reasoning"));
 	_modelSwitchBtn->setIcon(Theme::icon(Theme::Icon::Sparkle, Theme::ColorRole::Accent));
 	_modelSwitchBtn->setIconSize(QSize(14, 14));
@@ -1466,6 +1606,9 @@ void CopilotSidebarWidget::buildUi() {
 
 	_dictationBtn = new QPushButton(_composerCard);
 	_dictationBtn->setObjectName(QStringLiteral("CopilotDictationBtn"));
+	_dictationBtn->setCheckable(true);
+	Style::setControlRole(*_dictationBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_dictationBtn, Style::SizeVariant::Compact);
 	_dictationBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Toggle voice dictation"));
 	_dictationBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Voice dictation (speak into message box)"));
 	_dictationBtn->setIcon(Theme::icon(Theme::Icon::Microphone, Theme::ColorRole::TextSecondary));
@@ -1479,6 +1622,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_actionBtn = new QPushButton(_composerCard);
 	_actionBtn->setObjectName(QStringLiteral("CopilotActionBtn"));
+	Style::setControlRole(*_actionBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_actionBtn, Style::SizeVariant::Compact);
 	_actionBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Send"));
 	_actionBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Send message (Enter)"));
 	_actionBtn->setIcon(Theme::icon(Theme::Icon::Send, Theme::ColorRole::OnAccent));
@@ -1495,12 +1640,17 @@ void CopilotSidebarWidget::buildUi() {
 	// Bottom Mode / Permission & Connection Status Footer
 	auto *footerBar = new QWidget(_inputPanel);
 	footerBar->setObjectName(QStringLiteral("CopilotFooterBar"));
+	Style::setSurfaceRole(*footerBar, Style::SurfaceRole::ContentTransparent);
+	footerBar->setAutoFillBackground(false);
 	auto *footerLayout = new QHBoxLayout(footerBar);
 	footerLayout->setContentsMargins(2, 0, 2, 0);
 	footerLayout->setSpacing(6);
 
 	_modePermBtn = new QPushButton(footerBar);
 	_modePermBtn->setObjectName(QStringLiteral("CopilotModePermBtn"));
+	Style::setControlRole(*_modePermBtn, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_modePermBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_modePermBtn, Style::TypographyRole::Caption);
 	_modePermBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copilot mode and tool permissions"));
 	_modePermBtn->setIcon(Theme::icon(Theme::Icon::ChatMode, Theme::ColorRole::TextSecondary));
 	_modePermBtn->setIconSize(QSize(13, 13));
@@ -1513,6 +1663,8 @@ void CopilotSidebarWidget::buildUi() {
 
 	_statusIndicatorBtn = new QPushButton(footerBar);
 	_statusIndicatorBtn->setObjectName(QStringLiteral("CopilotStatusIndicatorBtn"));
+	Style::setControlRole(*_statusIndicatorBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_statusIndicatorBtn, Style::SizeVariant::Compact);
 	_statusIndicatorBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copilot connection status"));
 	_statusIndicatorBtn->setIcon(Theme::icon(Theme::Icon::Antenna, Theme::ColorRole::TextMuted));
 	_statusIndicatorBtn->setIconSize(QSize(14, 14));
@@ -1528,13 +1680,21 @@ void CopilotSidebarWidget::buildUi() {
 	// Non-activating inline completion popup for /commands and #context chips
 	_completionPopup = new QFrame(this);
 	_completionPopup->setObjectName(QStringLiteral("CopilotCompletionPopup"));
+	Style::setSurfaceRole(*_completionPopup, Style::SurfaceRole::Popup);
+	_completionPopup->setAutoFillBackground(false);
 	_completionPopup->setFrameShape(QFrame::NoFrame);
 	auto *popupLayout = new QVBoxLayout(_completionPopup);
 	popupLayout->setContentsMargins(4, 4, 4, 4);
 	popupLayout->setSpacing(0);
 	_completionList = new QListView(_completionPopup);
 	_completionList->setObjectName(QStringLiteral("CopilotCompletionList"));
+	Style::setSurfaceRole(*_completionList, Style::SurfaceRole::ContentTransparent);
+	_completionList->setAutoFillBackground(false);
 	_completionList->setFrameShape(QFrame::NoFrame);
+	if (_completionList->viewport()) {
+		Style::setSurfaceRole(*_completionList->viewport(), Style::SurfaceRole::ContentTransparent);
+		_completionList->viewport()->setAutoFillBackground(false);
+	}
 	_completionList->setFocusPolicy(Qt::NoFocus);
 	_completionList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	_completionList->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1727,10 +1887,90 @@ void CopilotSidebarWidget::updateModePermLabel() {
 	_modePermBtn->setText(elided);
 }
 
+void CopilotSidebarWidget::refreshSurfaceHost() {
+	syncSurfaceHost();
+	syncEffectStreamingState();
+}
+
+void CopilotSidebarWidget::syncSurfaceHost() {
+	if (property("cohavoraSuppressStandaloneEffect").toBool()) {
+		if (_standaloneSurfaceHost) {
+			_standaloneSurfaceHost->retire();
+			_standaloneSurfaceHost->deleteLater();
+			_standaloneSurfaceHost.clear();
+		}
+		return;
+	}
+	MeetingUI::Window::AppSurfaceHost *coveringHost = nullptr;
+	const auto isCoveringHost = [this](const MeetingUI::Window::AppSurfaceHost *h, QWidget *anc) {
+		if (!h) {
+			return false;
+		}
+		return h->hostWidget() == this ||
+			(h->hostWidget() == anc &&
+			 h->coverage() == MeetingUI::Window::SurfaceCoverage::FullWindow);
+	};
+	for (QWidget *anc = this; anc; anc = anc->parentWidget()) {
+		const auto hosts = anc->findChildren<MeetingUI::Window::AppSurfaceHost *>(
+			QString(), Qt::FindDirectChildrenOnly);
+		for (auto *h : hosts) {
+			if (h && h != _standaloneSurfaceHost.data() && isCoveringHost(h, anc)) {
+				coveringHost = h;
+				break;
+			}
+		}
+		if (coveringHost) {
+			break;
+		}
+	}
+	if (coveringHost) {
+		if (_standaloneSurfaceHost) {
+			_standaloneSurfaceHost->retire();
+			_standaloneSurfaceHost->deleteLater();
+			_standaloneSurfaceHost.clear();
+		}
+	} else if (!_standaloneSurfaceHost) {
+		_standaloneSurfaceHost = new MeetingUI::Window::AppSurfaceHost(
+			this,
+			Cohavora::Effects::Scene::Assistant,
+			MeetingUI::Window::SurfaceCoverage::FullSidebar,
+			this);
+	}
+}
+
+MeetingUI::Window::AppSurfaceHost *CopilotSidebarWidget::resolveActiveSurfaceHost() const {
+	const auto isCoveringHost = [this](const MeetingUI::Window::AppSurfaceHost *h, QWidget *anc) {
+		if (!h) {
+			return false;
+		}
+		return h->hostWidget() == this ||
+			(h->hostWidget() == anc &&
+			 h->coverage() == MeetingUI::Window::SurfaceCoverage::FullWindow);
+	};
+	for (QWidget *anc = const_cast<CopilotSidebarWidget *>(this); anc; anc = anc->parentWidget()) {
+		const auto hosts = anc->findChildren<MeetingUI::Window::AppSurfaceHost *>(
+			QString(), Qt::FindDirectChildrenOnly);
+		for (auto *h : hosts) {
+			if (h && isCoveringHost(h, anc)) {
+				return h;
+			}
+		}
+	}
+	return _standaloneSurfaceHost.data();
+}
+
+void CopilotSidebarWidget::syncEffectStreamingState() {
+	if (auto *host = resolveActiveSurfaceHost()) {
+		const bool streaming = !_coordinator.isNull() && _coordinator->isStreaming();
+		host->setEffectState(streaming
+			? Cohavora::Effects::State::Processing
+			: Cohavora::Effects::State::Idle);
+	}
+}
+
 void CopilotSidebarWidget::syncHeaderAndState() {
 	const bool hasCoord = !_coordinator.isNull();
-	MeetingUI::setEffectState(_chatTabLabel->parentWidget(), hasCoord && _coordinator->isStreaming()
-		? MeetingUI::EffectState::Processing : MeetingUI::EffectState::Idle);
+	syncEffectStreamingState();
 	const auto historyError = hasCoord ? _coordinator->historyError() : AgentCoordinator::HistoryError::None;
 	const bool hasHistoryError = historyError != AgentCoordinator::HistoryError::None;
 	_historyRetryBtn->setVisible(hasHistoryError);
@@ -1901,6 +2141,8 @@ void CopilotSidebarWidget::syncActionButton() {
 	const bool configured = _coordinator && _coordinator->isConfigured();
 	const bool streaming = _coordinator && _coordinator->isStreaming();
 	_actionBtn->setProperty("stopMode", streaming);
+	Style::setControlRole(*_actionBtn,
+		streaming ? Style::ControlRole::Danger : Style::ControlRole::Primary);
 	if (auto *st = _actionBtn->style()) {
 		st->unpolish(_actionBtn);
 		st->polish(_actionBtn);
@@ -2025,18 +2267,23 @@ void CopilotSidebarWidget::appendPendingActionUi(const AgentPendingToolAction &a
 	QWidget *cardParent = _chatCanvas ? static_cast<QWidget *>(_chatCanvas) : _scrollContent;
 	auto *card = new QWidget(cardParent);
 	card->setObjectName(QStringLiteral("CopilotActionCard"));
+	Style::setSurfaceRole(*card, Style::SurfaceRole::MessageBubble);
+	card->setAutoFillBackground(false);
 	auto *cardLayout = new QVBoxLayout(card);
 	cardLayout->setContentsMargins(12, 10, 12, 10);
 	cardLayout->setSpacing(6);
 
 	auto *titleLabel = new QLabel(action.title, card);
 	titleLabel->setObjectName(QStringLiteral("CopilotActionTitle"));
+	Style::setTypographyRole(*titleLabel, Style::TypographyRole::BodyMedium);
 	titleLabel->setTextFormat(Qt::PlainText);
 	titleLabel->setWordWrap(true);
 	cardLayout->addWidget(titleLabel);
 
 	auto *summaryLabel = new QLabel(action.summary, card);
 	summaryLabel->setObjectName(QStringLiteral("CopilotActionSummary"));
+	Style::setTypographyRole(*summaryLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*summaryLabel, Style::SemanticState::Muted);
 	summaryLabel->setTextFormat(Qt::PlainText);
 	summaryLabel->setWordWrap(true);
 	cardLayout->addWidget(summaryLabel);
@@ -2047,11 +2294,17 @@ void CopilotSidebarWidget::appendPendingActionUi(const AgentPendingToolAction &a
 
 	auto *confirmBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Confirm"), card);
 	confirmBtn->setObjectName(QStringLiteral("CopilotActionConfirmBtn"));
+	Style::setControlRole(*confirmBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*confirmBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*confirmBtn, Style::TypographyRole::Caption);
 	confirmBtn->setCursor(Qt::PointingHandCursor);
 	confirmBtn->setAutoDefault(false);
 
 	auto *rejectBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), card);
 	rejectBtn->setObjectName(QStringLiteral("CopilotActionRejectBtn"));
+	Style::setControlRole(*rejectBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*rejectBtn, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*rejectBtn, Style::TypographyRole::Caption);
 	rejectBtn->setCursor(Qt::PointingHandCursor);
 	rejectBtn->setAutoDefault(false);
 
@@ -2074,6 +2327,8 @@ void CopilotSidebarWidget::appendPendingActionUi(const AgentPendingToolAction &a
 
 	auto *statusLabel = new QLabel(card);
 	statusLabel->setObjectName(QStringLiteral("CopilotActionStatus"));
+	Style::setTypographyRole(*statusLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*statusLabel, Style::SemanticState::Muted);
 	statusLabel->setTextFormat(Qt::PlainText);
 	statusLabel->setWordWrap(true);
 	cardLayout->addWidget(statusLabel);
@@ -2371,10 +2626,13 @@ void CopilotSidebarWidget::rebuildAttachmentPreviewStrip() {
 
 		auto *card = new QWidget(_attachmentStrip);
 		card->setObjectName(QStringLiteral("CopilotAttachmentCard"));
+		Style::setSurfaceRole(*card, Style::SurfaceRole::Card);
+		card->setAutoFillBackground(false);
 		card->setFixedSize(56, 56);
 
 		auto *thumbBtn = new QPushButton(card);
 		thumbBtn->setObjectName(QStringLiteral("CopilotAttachmentThumbBtn"));
+		Style::setControlRole(*thumbBtn, Style::ControlRole::Ghost);
 		thumbBtn->setGeometry(0, 0, 56, 56);
 		thumbBtn->setCursor(Qt::PointingHandCursor);
 		thumbBtn->setAutoDefault(false);
@@ -2395,6 +2653,8 @@ void CopilotSidebarWidget::rebuildAttachmentPreviewStrip() {
 
 		auto *removeBtn = new QPushButton(QStringLiteral("✕"), card);
 		removeBtn->setObjectName(QStringLiteral("CopilotAttachmentRemoveBtn"));
+		Style::setControlRole(*removeBtn, Style::ControlRole::IconButton);
+		Style::setSizeVariant(*removeBtn, Style::SizeVariant::Compact);
 		removeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Remove image"));
 		removeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Remove image"));
 		removeBtn->setCursor(Qt::PointingHandCursor);
@@ -2712,6 +2972,7 @@ void CopilotSidebarWidget::setDictationVisible(bool visible) {
 		_dictationCard->setVisible(_dictationVisible);
 	}
 	if (_dictationBtn) {
+		_dictationBtn->setChecked(_dictationVisible);
 		_dictationBtn->setProperty("active", _dictationVisible);
 		_dictationBtn->setIcon(Theme::icon(
 			Theme::Icon::Microphone,
@@ -2948,6 +3209,8 @@ void CopilotSidebarWidget::updateDictationStatusHint(const QString &statusText, 
 		}
 	}
 	_dictationStatusHint->setProperty("error", resolvedError);
+	Style::setSemanticState(*_dictationStatusHint,
+		resolvedError ? Style::SemanticState::Danger : Style::SemanticState::Muted);
 	if (auto *st = _dictationStatusHint->style()) {
 		st->unpolish(_dictationStatusHint);
 		st->polish(_dictationStatusHint);
@@ -2985,6 +3248,7 @@ void CopilotSidebarWidget::setHistoryViewVisible(bool visible) {
 		_bodyStack->setCurrentIndex(_historyVisible ? 1 : 0);
 	}
 	if (_backSessionsBtn) {
+		_backSessionsBtn->setChecked(_historyVisible);
 		_backSessionsBtn->setProperty("active", _historyVisible);
 		if (auto *st = _backSessionsBtn->style()) {
 			st->unpolish(_backSessionsBtn);
@@ -3009,33 +3273,35 @@ void CopilotSidebarWidget::onRenameActiveSession() {
 			break;
 		}
 	}
-	auto *dlg = new QDialog(window());
+	MeetingUI::Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(340, 150);
+	opts.resizable = false;
+	opts.showCloseButton = true;
+	opts.useBuiltInTitleBar = true;
+	opts.adaptiveScroll = false;
+	opts.enableEffectBackdrop = true;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	auto *dlg = new MeetingUI::Window::AppDialog(window(), opts);
 	Theme::setTone(*dlg, resolvedCurrentTone(this));
 	Theme::setStyleVariant(*dlg, "meeting-chat-sidebar-widget-dlg");
-	dlg->setWindowTitle(QCoreApplication::translate("MeetingUI", "Rename Conversation"));
-	dlg->resize(340, 130);
+	dlg->setDialogTitle(QCoreApplication::translate("MeetingUI", "Rename Conversation"));
 
-	auto *lay = new QVBoxLayout(dlg);
-	lay->setContentsMargins(16, 16, 16, 16);
-	lay->setSpacing(10);
-
-	auto *edit = new QLineEdit(activeTitle, dlg);
+	auto *edit = new QLineEdit(activeTitle, dlg->contentWidget());
 	edit->selectAll();
-	lay->addWidget(edit);
+	dlg->contentLayout()->addWidget(edit);
 
-	auto *btns = new QHBoxLayout();
-	btns->addStretch(1);
-	auto *cancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel"), dlg);
+	auto *cancelBtn = dlg->addActionButton(
+		QCoreApplication::translate("MeetingUI", "Cancel"),
+		Style::ControlRole::Secondary,
+		false);
 	cancelBtn->setAutoDefault(false);
-	auto *saveBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save"), dlg);
-	saveBtn->setDefault(true);
-	btns->addWidget(cancelBtn);
-	btns->addWidget(saveBtn);
-	lay->addLayout(btns);
+	auto *saveBtn = dlg->addActionButton(
+		QCoreApplication::translate("MeetingUI", "Save"),
+		Style::ControlRole::Primary,
+		true);
 
-	connect(cancelBtn, &QPushButton::clicked, dlg, &QDialog::reject);
-	connect(saveBtn, &QPushButton::clicked, dlg, &QDialog::accept);
-	Theme::makeDialogAdaptive(*dlg, dlg->size());
+	connect(cancelBtn, &QPushButton::clicked, dlg, &MeetingUI::Window::AppDialog::reject);
+	connect(saveBtn, &QPushButton::clicked, dlg, &MeetingUI::Window::AppDialog::accept);
 	if (dlg->exec() == QDialog::Accepted) {
 		_coordinator->renameSession(activeId, edit->text());
 	}
@@ -3202,6 +3468,10 @@ void CopilotSidebarWidget::rebuildContextChipsStrip() {
 			QStringLiteral("%1  ✕").arg(chip.label),
 			_contextChipsStrip);
 		btn->setObjectName(QStringLiteral("CopilotContextChipBtn"));
+		Style::setControlRole(*btn, Style::ControlRole::Secondary);
+		Style::setSemanticState(*btn, Style::SemanticState::Accent);
+		Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
+		Style::setTypographyRole(*btn, Style::TypographyRole::Caption);
 		btn->setAccessibleName(
 			QCoreApplication::translate("MeetingUI", "Remove context chip %1").arg(chip.label));
 		btn->setCursor(Qt::PointingHandCursor);
@@ -3552,6 +3822,8 @@ void CopilotSidebarWidget::changeEvent(QEvent *event) {
 			_innerLeftEdgeShadow->update();
 		}
 	} else if (event->type() == QEvent::ParentChange) {
+		syncSurfaceHost();
+		syncEffectStreamingState();
 		syncLeftEdgeShadow();
 		syncInnerLeftEdgeShadow();
 	} else if (event->type() == QEvent::LanguageChange) {
@@ -3665,6 +3937,8 @@ void CopilotSidebarWidget::retranslateUi() {
 
 void CopilotSidebarWidget::showEvent(QShowEvent *event) {
 	QWidget::showEvent(event);
+	syncSurfaceHost();
+	syncEffectStreamingState();
 	updateChoiceCombosTheme();
 	updateSessionTitleText();
 	updateModelSwitchLabel();
@@ -3715,6 +3989,7 @@ bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
 	if (watched == _inputEdit && event->type() == QEvent::FocusIn) {
 		if (_composerCard) {
 			_composerCard->setProperty("focused", true);
+			Style::setSemanticState(*_composerCard, Style::SemanticState::Accent);
 			if (auto *st = _composerCard->style()) {
 				st->unpolish(_composerCard);
 				st->polish(_composerCard);
@@ -3725,6 +4000,7 @@ bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
 	if (watched == _inputEdit && event->type() == QEvent::FocusOut) {
 		if (_composerCard) {
 			_composerCard->setProperty("focused", false);
+			Style::setSemanticState(*_composerCard, Style::SemanticState::Normal);
 			if (auto *st = _composerCard->style()) {
 				st->unpolish(_composerCard);
 				st->polish(_composerCard);

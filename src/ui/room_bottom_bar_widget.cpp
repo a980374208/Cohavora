@@ -2,7 +2,10 @@
 #include "src/ui/detail/meeting_room_helpers.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/visual_mode.h"
 #include "src/ui/share_popup_privacy.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
@@ -10,6 +13,8 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPalette>
+#include <QtGui/QShowEvent>
+#include <QtWidgets/QAccessibleWidget>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenu>
@@ -23,7 +28,77 @@ using ColorRole = AppTheme::ColorRole;
 using detail::ShowMeetingWarning;
 using detail::themeColor;
 
+class BottomBarChromeCanvas final : public QWidget {
+public:
+	explicit BottomBarChromeCanvas(RoomBottomBarWidget *owner)
+		: QWidget(owner), owner_(owner) {
+		setObjectName(QStringLiteral("RoomBottomBarChromeCanvas"));
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setFocusPolicy(Qt::NoFocus);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+		if (!owner_) return;
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setRenderHint(QPainter::TextAntialiasing);
+		owner_->paintChrome(p);
+	}
+
+private:
+	RoomBottomBarWidget *owner_ = nullptr;
+};
+
 namespace {
+
+class BottomBarUiaProxyButton final : public QPushButton {
+public:
+	explicit BottomBarUiaProxyButton(QWidget *parent)
+		: QPushButton(parent) {
+		setFlat(true);
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Q_UNUSED(e);
+	}
+};
+
+class BottomBarAccessibleDecoration final : public QAccessibleWidget {
+public:
+	explicit BottomBarAccessibleDecoration(QWidget *widget)
+		: QAccessibleWidget(widget, QAccessible::NoRole) {}
+	int childCount() const override { return 0; }
+	QAccessibleInterface *child(int) const override { return nullptr; }
+	int indexOfChild(const QAccessibleInterface *) const override { return -1; }
+	QAccessibleInterface *childAt(int, int) const override { return nullptr; }
+	QRect rect() const override { return {}; }
+	QAccessible::State state() const override {
+		QAccessible::State s;
+		s.invisible = true;
+		return s;
+	}
+};
+
+QAccessibleInterface *bottomBarDecorationFactory(const QString &, QObject *object) {
+	if (auto *canvas = dynamic_cast<BottomBarChromeCanvas *>(object)) {
+		return new BottomBarAccessibleDecoration(canvas);
+	}
+	return nullptr;
+}
+
+void ensureBottomBarAccessibleFactory() {
+	static const bool installed = [] {
+		QAccessible::installFactory(bottomBarDecorationFactory);
+		return true;
+	}();
+	Q_UNUSED(installed);
+}
 
 // The popup owns only a cancellable subscription, never a native driver job.
 // Even cached results are queued so no action is populated before popup().
@@ -99,6 +174,8 @@ QString formatRecordingDuration(int totalSeconds) {
 
 RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
+	ensureBottomBarAccessibleFactory();
+	Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
 	AppTheme::observeChanges(*this, [this] {
 		updateDanmakuInputStyle();
 		update();
@@ -106,14 +183,12 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	setMinimumHeight(kBottomBarHeight);
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	_chromeCanvas = new BottomBarChromeCanvas(this);
 
 	const auto accessibleTool = [this](const char *id, const QString &name) {
-		auto *button = new QPushButton(this);
+		auto *button = new BottomBarUiaProxyButton(this);
 		button->setObjectName(QString::fromLatin1(id));
 		button->setAccessibleName(name);
-		button->setFlat(true);
-		button->setAttribute(Qt::WA_TransparentForMouseEvents);
-		button->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
 		return button;
 	};
 	_uiaParticipants = accessibleTool("meetingParticipants", QCoreApplication::translate("MeetingUI", "Participants"));
@@ -126,7 +201,10 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	_danmakuInput->setObjectName(QStringLiteral("meetingDanmakuInput"));
 	_danmakuInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Send Danmaku"));
 	_danmakuInput->setMaxLength(80);
-	_danmakuInput->setFrame(false);
+	_danmakuInput->setFrame(true);
+	Style::setSurfaceRole(*_danmakuInput, Style::SurfaceRole::InputField);
+	Style::setSizeVariant(*_danmakuInput, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_danmakuInput, Style::TypographyRole::Caption);
 	{
 		QFont inputFont(QStringLiteral("Microsoft YaHei"));
 		inputFont.setPixelSize(12);
@@ -500,39 +578,18 @@ void RoomBottomBarWidget::updateDanmakuInputStyle() {
 	if (!_danmakuInput) {
 		return;
 	}
-	const QColor bg = themeColor(ColorRole::SurfaceAlt);
-	const QColor focusBg = themeColor(ColorRole::Surface);
-	const QColor border = themeColor(ColorRole::Border);
-	const QColor accent = themeColor(ColorRole::Accent);
-	const QColor text = themeColor(ColorRole::Text);
-	const QColor muted = themeColor(ColorRole::TextSecondary);
-	const QColor disabledText = themeColor(ColorRole::TextMuted);
-	_danmakuInput->setStyleSheet(QStringLiteral(
-		"QLineEdit#meetingDanmakuInput {"
-		" background: %1;"
-		" border: 1px solid %2;"
-		" border-radius: 10px;"
-		" padding: 0 10px;"
-		" color: %3;"
-		"}"
-		"QLineEdit#meetingDanmakuInput:focus {"
-		" background: %4;"
-		" border-color: %5;"
-		"}"
-		"QLineEdit#meetingDanmakuInput:disabled {"
-		" background: %1;"
-		" color: %6;"
-		" border-color: %2;"
-		"}")
-		.arg(bg.name(QColor::HexArgb),
-			border.name(QColor::HexArgb),
-			text.name(QColor::HexArgb),
-			focusBg.name(QColor::HexArgb),
-			accent.name(QColor::HexArgb),
-			disabledText.name(QColor::HexArgb)));
 	QPalette pal = _danmakuInput->palette();
-	pal.setColor(QPalette::PlaceholderText, muted);
+	pal.setColor(QPalette::Base, themeColor(ColorRole::SurfaceAlt));
+	pal.setColor(QPalette::Window, themeColor(ColorRole::SurfaceAlt));
+	pal.setColor(QPalette::Text, themeColor(ColorRole::Text));
+	pal.setColor(QPalette::Disabled, QPalette::Text, themeColor(ColorRole::TextMuted));
+	pal.setColor(QPalette::PlaceholderText, themeColor(ColorRole::TextSecondary));
 	_danmakuInput->setPalette(pal);
+	if (auto *s = _danmakuInput->style()) {
+		s->unpolish(_danmakuInput);
+		s->polish(_danmakuInput);
+	}
+	_danmakuInput->update();
 }
 
 void RoomBottomBarWidget::submitInlineDanmaku() {
@@ -705,28 +762,66 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 
 	_endMeetingRect = QRect(cursorX, dockY, endW, dockH);
 	_uiaEnd->setGeometry(_endMeetingRect);
+	syncChromeLayer();
+}
+
+void RoomBottomBarWidget::showEvent(QShowEvent *e) {
+	Ui::RpWidget::showEvent(e);
+	syncChromeLayer();
+}
+
+void RoomBottomBarWidget::syncChromeLayer() {
+	if (!_chromeCanvas) return;
+	_chromeCanvas->setGeometry(rect());
+	_chromeCanvas->lower();
+	if (auto *bg = findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)) {
+		bg->lower();
+	}
+	_chromeCanvas->update();
 }
 
 void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 	Q_UNUSED(e);
+	const bool roomFxOn = AppTheme::inMeetingVisualEffectsEnabled()
+		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+	if (roomFxOn) {
+		if (const auto *bg = findChild<QWidget *>(
+				QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly);
+			bg && bg->isVisible()) {
+			return;
+		}
+	}
 	QPainter p(this);
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setRenderHint(QPainter::TextAntialiasing);
-
-	// 1. Seamless Stage-matched background for a floating island look without overlapping the DX11 canvas
 	p.fillRect(rect(), themeColor(ColorRole::Stage));
+}
 
-	// 2. Draw 3 floating pill island containers
-	const QColor islandShadow(0, 0, 0, AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? 45 : 18);
+void RoomBottomBarWidget::paintChrome(QPainter &p) const {
+	// Leave the bar background fully transparent so ambient effects show through;
+	// frosted glass is painted only on the floating pill clusters below.
+	const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+	const auto gp = Style::resolveGlassPalette();
+	const bool roomFxOn = AppTheme::inMeetingVisualEffectsEnabled()
+		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+	bool hasBg = false;
+	if (roomFxOn) {
+		if (const auto *bg = findChild<QWidget *>(
+				QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly);
+			bg && bg->isVisible()) {
+			hasBg = true;
+		}
+	}
+	const bool glassFx = roomFxOn && hasBg;
+
+	// Draw floating pill island containers
+	const QColor islandShadow(0, 0, 0, isDark ? 45 : 18);
 	for (const auto &gr : _dockGroupRects) {
 		if (gr.isEmpty()) continue;
 		p.save();
 		p.setPen(Qt::NoPen);
 		p.setBrush(islandShadow);
 		p.drawRoundedRect(gr.translated(0, 2), 15, 15);
-		p.setPen(QPen(themeColor(ColorRole::Border), 1.0));
-		p.setBrush(themeColor(ColorRole::Surface));
-		p.drawRoundedRect(gr, 15, 15);
+		Style::Primitives::drawGlassSurface(
+			p, QRectF(gr), 15.0, gp.toolbar, gp.border, gp.highlightInner);
 		p.restore();
 	}
 
@@ -789,7 +884,12 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 				fg = themeColor(ColorRole::Danger);
 				iconRole = ColorRole::Danger;
 			} else {
-				fill = themeColor(hovered ? ColorRole::Hover : ColorRole::SurfaceAlt);
+				if (glassFx) {
+					fill = themeColor(ColorRole::SurfaceAlt, hovered ? 150 : 95);
+					border = hovered ? gp.border : gp.borderSubtle;
+				} else {
+					fill = themeColor(hovered ? ColorRole::Hover : ColorRole::SurfaceAlt);
+				}
 				fg = themeColor(ColorRole::Text);
 				iconRole = ColorRole::Text;
 			}
@@ -816,7 +916,12 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 				fg = themeColor(ColorRole::Danger);
 				iconRole = ColorRole::Danger;
 			} else {
-				fill = themeColor(hovered ? ColorRole::Hover : ColorRole::SurfaceAlt);
+				if (glassFx) {
+					fill = themeColor(ColorRole::SurfaceAlt, hovered ? 150 : 95);
+					border = hovered ? gp.border : gp.borderSubtle;
+				} else {
+					fill = themeColor(hovered ? ColorRole::Hover : ColorRole::SurfaceAlt);
+				}
 				fg = themeColor(ColorRole::Text);
 				iconRole = ColorRole::Text;
 			}
@@ -1095,10 +1200,11 @@ void RoomBottomBarWidget::paintEvent(QPaintEvent *e) {
 		p.setBrush(islandShadow);
 		p.drawRoundedRect(_endMeetingRect.translated(0, 2), 15, 15);
 
-		QColor dangerBg = themeColor(ColorRole::Danger);
+		const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+		QColor dangerBg = isDark ? QColor(220, 38, 48) : themeColor(ColorRole::Danger);
 		if (_endHovered) {
-			dangerBg = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
-				? dangerBg.lighter(112)
+			dangerBg = isDark
+				? QColor(235, 58, 68)
 				: dangerBg.darker(110);
 		}
 		p.setBrush(dangerBg);

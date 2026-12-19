@@ -2,6 +2,9 @@
 
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
+#include "src/ui/window/app_dialog.h"
 #include "emoji.h"
 #include "styles/style_basic.h"
 #include "ui/painter.h"
@@ -20,7 +23,6 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
-#include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLayout>
@@ -36,6 +38,7 @@
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
+namespace Style = MeetingUI::Style;
 namespace {
 
 constexpr int kItemSpacing = 12;
@@ -43,8 +46,8 @@ constexpr int kUserLeftIndent = 40;
 constexpr int kAssistantRightIndent = 6;
 constexpr int kBubblePadH = 12;
 constexpr int kBubblePadV = 8;
-constexpr int kAssistantPadH = 2;
-constexpr int kAssistantPadV = 2;
+constexpr int kAssistantPadH = 10;
+constexpr int kAssistantPadV = 8;
 constexpr int kSectionGap = 6;
 constexpr int kBubbleRadius = 10;
 constexpr int kThumbGap = 6;
@@ -397,6 +400,8 @@ CopilotChatCanvasWidget::CopilotChatCanvasWidget(QWidget *parent)
 	: QWidget(parent)
 	, _theme(std::make_unique<ThemePaletteHolder>()) {
 	setObjectName(QStringLiteral("CopilotChatCanvas"));
+	Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
+	setAutoFillBackground(false);
 	setMouseTracking(true);
 	setFocusPolicy(Qt::ClickFocus);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -462,11 +467,12 @@ void CopilotChatCanvasWidget::rebuildThemeResources() {
 	_userMetaFg = Theme::color(Theme::ColorRole::OnAccent);
 	_userTextFg = Theme::color(Theme::ColorRole::OnAccent);
 
-	_assistantBubbleBg = Theme::color(Theme::ColorRole::Surface);
-	_assistantBubbleBorder = Theme::color(Theme::ColorRole::Border);
+	const auto gp = Style::resolveGlassPalette();
+	_assistantBubbleBg = gp.messageBubble;
+	_assistantBubbleBorder = gp.borderSubtle;
 	_assistantMetaFg = Theme::color(Theme::ColorRole::TextSecondary);
 	_assistantTextFg = Theme::color(Theme::ColorRole::Text);
-	_surfaceAltColor = Theme::color(Theme::ColorRole::SurfaceAlt);
+	_surfaceAltColor = gp.banner;
 	_hoverColor = Theme::color(Theme::ColorRole::Hover);
 	_accentColor = Theme::color(Theme::ColorRole::Accent);
 	_accentSoftColor = Theme::color(Theme::ColorRole::AccentSoft);
@@ -587,38 +593,48 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 	if (img.isNull()) {
 		return;
 	}
-	auto *dlg = new QDialog(parent);
+	MeetingUI::Window::AppDialogOptions opts;
+	opts.preferredSize = QSize(
+		std::min(1000, std::max(400, img.width() + 40)),
+		std::min(800, std::max(300, img.height() + 100)));
+	opts.resizable = true;
+	opts.showCloseButton = true;
+	opts.useBuiltInTitleBar = true;
+	opts.adaptiveScroll = false;
+	opts.enableEffectBackdrop = true;
+	opts.effectScene = Cohavora::Effects::Scene::Panel;
+	auto *dlg = new MeetingUI::Window::AppDialog(parent, opts);
 	const bool isDark = parent && parent->window() &&
 		parent->window()->palette().color(QPalette::Window).lightness() < 128;
 	Theme::setTone(*dlg, isDark ? Theme::Tone::Dark : Theme::Tone::Light);
-	dlg->setWindowTitle(title.isEmpty()
+	dlg->setDialogTitle(title.isEmpty()
 		? QCoreApplication::translate("MeetingUI", "Image Preview")
 		: title);
-	dlg->resize(
-		std::min(1000, std::max(400, img.width() + 40)),
-		std::min(800, std::max(300, img.height() + 80)));
 	Theme::setStyleVariant(*dlg, "meeting-chat-sidebar-widget-dlg");
 
-	auto *layout = new QVBoxLayout(dlg);
-	layout->setContentsMargins(16, 16, 16, 16);
-	layout->setSpacing(12);
-
-	auto *scroll = new QScrollArea(dlg);
+	auto *scroll = new QScrollArea(dlg->contentWidget());
 	Theme::setStyleVariant(*scroll, "meeting-chat-sidebar-widget-scroll");
+	Style::setSurfaceRole(*scroll, Style::SurfaceRole::ContentTransparent);
+	scroll->setAutoFillBackground(false);
+	scroll->setFrameShape(QFrame::NoFrame);
+	if (scroll->viewport()) {
+		Style::setSurfaceRole(*scroll->viewport(), Style::SurfaceRole::ContentTransparent);
+		scroll->viewport()->setAutoFillBackground(false);
+	}
 	scroll->setAlignment(Qt::AlignCenter);
 
 	auto *imgLabel = new QLabel(scroll);
 	imgLabel->setPixmap(QPixmap::fromImage(img).scaled(
-		dlg->size() - QSize(60, 100),
+		opts.preferredSize - QSize(60, 120),
 		Qt::KeepAspectRatio,
 		Qt::SmoothTransformation));
 	scroll->setWidget(imgLabel);
-	layout->addWidget(scroll, 1);
+	dlg->contentLayout()->addWidget(scroll, 1);
 
-	auto *bottomRow = new QHBoxLayout();
-	bottomRow->addStretch();
-
-	auto *saveBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save As..."), dlg);
+	auto *saveBtn = dlg->addActionButton(
+		QCoreApplication::translate("MeetingUI", "Save As..."),
+		Style::ControlRole::Secondary,
+		false);
 	Theme::setStyleVariant(*saveBtn, "meeting-chat-sidebar-widget-savebtn");
 	QObject::connect(saveBtn, &QPushButton::clicked, [dlg, img, title] {
 		const QString defaultName = title.isEmpty() ? QStringLiteral("image.png") : title;
@@ -638,16 +654,14 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 				QCoreApplication::translate("MeetingUI", "Image saved to:\n%1").arg(savePath));
 		}
 	});
-	bottomRow->addWidget(saveBtn);
 
-	auto *closeBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Close"), dlg);
+	auto *closeBtn = dlg->addActionButton(
+		QCoreApplication::translate("MeetingUI", "Close"),
+		Style::ControlRole::Primary,
+		true);
 	Theme::setStyleVariant(*closeBtn, "meeting-chat-sidebar-widget-closebtn");
-	QObject::connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::accept);
-	bottomRow->addWidget(closeBtn);
+	QObject::connect(closeBtn, &QPushButton::clicked, dlg, &MeetingUI::Window::AppDialog::accept);
 
-	layout->addLayout(bottomRow);
-
-	Theme::makeDialogAdaptive(*dlg, dlg->size());
 	dlg->setAttribute(Qt::WA_DeleteOnClose);
 	dlg->show();
 }
@@ -1122,9 +1136,7 @@ void CopilotChatCanvasWidget::layoutSingleItem(CanvasMessageItem &item, int canv
 	const int itemIdx = _idToIndex.value(item.id, -1);
 	const bool isLastBubble = (itemIdx >= 0 && itemIdx == _lastMessageItemIndex);
 
-	QFont smallFont = font();
-	smallFont.setPixelSize(11);
-	const QFontMetrics smallFm(smallFont);
+	const QFontMetrics smallFm(Style::fontFor(Style::TypographyRole::Caption));
 
 	int leftMargin = 0;
 	int bubbleW = 0;
@@ -1414,10 +1426,7 @@ void CopilotChatCanvasWidget::layoutSingleItem(CanvasMessageItem &item, int canv
 		int px = startX;
 		int py = cursorY;
 		constexpr int kBtnH = 28;
-		QFont btnFont = font();
-		btnFont.setPixelSize(12);
-		btnFont.setBold(true);
-		const QFontMetrics btnFm(btnFont);
+		const QFontMetrics btnFm(Style::fontFor(Style::TypographyRole::BodyMedium));
 		for (auto &pill : item.actionPills) {
 			const int pw = std::min(innerW, (pill.isPrimary ? btnFm : smallFm).horizontalAdvance(pill.label) + 24);
 			if (px > startX && px + pw > startX + innerW) {
@@ -1958,15 +1967,10 @@ void CopilotChatCanvasWidget::paintEvent(QPaintEvent *event) {
 	Painter p(this);
 	p.setRenderHint(QPainter::Antialiasing, true);
 
-	QFont metaFont = font();
-	metaFont.setPixelSize(11);
-	metaFont.setBold(true);
-
-	QFont statusFont = font();
-	statusFont.setPixelSize(11);
-
-	QFont pillFont = font();
-	pillFont.setPixelSize(11);
+	const QFont &metaFont = Style::fontFor(Style::TypographyRole::BodyMedium);
+	const QFont &statusFont = Style::fontFor(Style::TypographyRole::Caption);
+	const QFont &pillFont = Style::fontFor(Style::TypographyRole::Caption);
+	const auto gp = Style::resolveGlassPalette();
 
 	const int firstIdx = findFirstVisibleIndex(clip.top());
 	const crl::time now = crl::now();
@@ -1998,6 +2002,14 @@ void CopilotChatCanvasWidget::paintEvent(QPaintEvent *event) {
 			QPainterPath bubblePath;
 			bubblePath.addRoundedRect(QRectF(item.bubbleRect), kBubbleRadius, kBubbleRadius);
 			p.fillPath(bubblePath, _userBubbleBg);
+		} else {
+			Style::Primitives::drawGlassSurface(
+				p,
+				QRectF(item.bubbleRect),
+				kBubbleRadius,
+				_assistantBubbleBg,
+				_assistantBubbleBorder,
+				gp.highlightInner);
 		}
 
 		if (isUser && _actionsEnabled && i == _hoveredItemIndex && !item.headerActionRect.isEmpty()) {
@@ -2314,9 +2326,7 @@ void CopilotChatCanvasWidget::paintEvent(QPaintEvent *event) {
 		// Action pills (Retry / Open Settings)
 		if (!item.actionPills.isEmpty()) {
 			p.save();
-			QFont primaryBtnFont = font();
-			primaryBtnFont.setPixelSize(12);
-			primaryBtnFont.setBold(true);
+			const QFont &primaryBtnFont = Style::fontFor(Style::TypographyRole::BodyMedium);
 			for (const auto &pill : item.actionPills) {
 				if (pill.rect.isEmpty() || !pill.rect.intersects(clip)) {
 					continue;

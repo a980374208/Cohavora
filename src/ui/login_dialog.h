@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QtWidgets/QDialog>
+#include "src/ui/window/app_dialog.h"
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QPushButton>
@@ -9,6 +9,7 @@
 #include <QtWidgets/QTabWidget>
 #include <array>
 
+class QKeyEvent;
 class QVariantAnimation;
 class QVBoxLayout;
 
@@ -16,7 +17,7 @@ namespace OpenMeeting { class SessionManager; }
 
 namespace MeetingUI {
 
-class LoginDialog : public QDialog {
+class LoginDialog : public MeetingUI::Window::AppDialog {
     Q_OBJECT
 public:
     explicit LoginDialog(QWidget *parent = nullptr);
@@ -27,6 +28,9 @@ public:
 protected:
     void showEvent(QShowEvent *e) override;
     void hideEvent(QHideEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+    void changeEvent(QEvent *e) override;
+    void retranslateUi() override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;

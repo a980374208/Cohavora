@@ -4,9 +4,12 @@
 #include "src/ui/meeting_list_delegate.h"
 
 #include "src/ui/meeting_list_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
+#include <algorithm>
 
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
@@ -33,10 +36,7 @@ void MeetingListDelegate::paint(
 
 	auto content = option.rect.adjusted(4, 0, -4, -4);
 	if (index.data(MeetingShowDateHeaderRole).toBool()) {
-		QFont headerFont = option.font;
-		headerFont.setPixelSize(12);
-		headerFont.setBold(true);
-		painter->setFont(headerFont);
+		painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
 		painter->setPen(Theme::color(Theme::ColorRole::TextSecondary));
 		painter->drawText(
 			QRect(content.left() + 4, content.top(), content.width() - 8, 22),
@@ -49,62 +49,77 @@ void MeetingListDelegate::paint(
 
 	const bool selected = option.state.testFlag(QStyle::State_Selected);
 	const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+	const bool focused = option.state.testFlag(QStyle::State_HasFocus);
 	const auto status = index.data(MeetingStatusRole).toString();
 	const bool inProgress = status == QCoreApplication::translate("MeetingUI", "In Progress");
-	QColor baseBg = _compact
-		? (inProgress ? Theme::color(Theme::ColorRole::AccentSoft) : Theme::color(Theme::ColorRole::Window))
-		: Theme::color(Theme::ColorRole::Surface);
-	if (_compact && !inProgress && Theme::visualMode() != Theme::VisualMode::Simple) baseBg.setAlpha(72);
-	const QColor borderColor = (selected || (_compact && inProgress))
-		? Theme::color(Theme::ColorRole::Accent)
-		: Theme::color(Theme::ColorRole::Border);
-	painter->setPen(QPen(borderColor, 1));
-	painter->setBrush(selected
-		? Theme::color(Theme::ColorRole::AccentSoft)
-		: (hovered ? Theme::color(Theme::ColorRole::Hover) : baseBg));
-	painter->drawRoundedRect(content, _compact ? 9 : 7, _compact ? 9 : 7);
+	const Style::GlassPalette gp = Style::resolveGlassPalette();
+	const qreal radius = _compact ? 9.0 : 7.0;
+
+	if (selected) {
+		Style::Primitives::drawPillSelection(
+			*painter, QRectF(content), radius,
+			Theme::color(Theme::ColorRole::AccentSoft),
+			Theme::color(Theme::ColorRole::Accent));
+	} else {
+		const QColor fill = hovered
+			? Theme::color(Theme::ColorRole::Hover)
+			: ((_compact && inProgress) ? Theme::color(Theme::ColorRole::AccentSoft) : gp.card);
+		const QColor border = (_compact && inProgress)
+			? Theme::color(Theme::ColorRole::Accent)
+			: gp.border;
+		Style::Primitives::drawGlassSurface(
+			*painter, QRectF(content), radius, fill, border, gp.highlightInner);
+	}
+	if (focused) {
+		Style::Primitives::drawFocusRing(
+			*painter, QRectF(content), radius,
+			Theme::color(Theme::ColorRole::Accent), 0.72);
+	}
 
 	const auto title = index.data(MeetingTitleRole).toString();
 	const auto creator = index.data(MeetingCreatorRole).toString();
 
 	const int left = content.left() + 13;
 	const int right = content.right() - 13;
-	QFont timeFont = option.font;
-	timeFont.setPixelSize(14);
-	timeFont.setBold(true);
-	painter->setFont(timeFont);
+	painter->setFont(Style::fontFor(Style::TypographyRole::Subtitle));
 	painter->setPen(Theme::color(Theme::ColorRole::Accent));
 	painter->drawText(
 		QRect(left, content.top() + 8, 52, 23),
 		Qt::AlignLeft | Qt::AlignVCenter,
 		index.data(MeetingTimeDisplayRole).toString());
 
-	QFont titleFont = option.font;
-	titleFont.setPixelSize(14);
-	titleFont.setBold(true);
-	painter->setFont(titleFont);
-	painter->setPen(Theme::color(Theme::ColorRole::Text));
-	painter->drawText(
-		QRect(left + 60, content.top() + 8, right - left - 120, 23),
-		Qt::AlignLeft | Qt::AlignVCenter,
-		painter->fontMetrics().elidedText(title, Qt::ElideRight, right - left - 120));
-
-	QFont stateFont = option.font;
-	stateFont.setPixelSize(11);
-	stateFont.setBold(false);
-	painter->setFont(stateFont);
 	const bool isInvited = index.data(MeetingIsInvitedRole).toBool();
 	const QString statusBadge = isInvited
 		? QCoreApplication::translate("MeetingUI", "Invited · %1").arg(status)
 		: status;
-	painter->setPen(status == QCoreApplication::translate("MeetingUI", "In Progress")
-		? Theme::color(Theme::ColorRole::Success)
-		: (isInvited ? Theme::color(Theme::ColorRole::Accent) : Theme::color(Theme::ColorRole::TextSecondary)));
-	painter->drawText(
-		QRect(right - 110, content.top() + 8, 110, 23),
-		Qt::AlignRight | Qt::AlignVCenter,
-		statusBadge);
+	const QFont &badgeFont = Style::fontFor(Style::TypographyRole::Caption);
+	const QFontMetrics badgeFm(badgeFont);
+	const int badgeWidth = std::clamp(badgeFm.horizontalAdvance(statusBadge) + 16, 48, 128);
+	const QRectF badgeRect(right - badgeWidth, content.top() + 9, badgeWidth, 21);
+	QColor badgeBg = Theme::color(Theme::ColorRole::SurfaceAlt);
+	QColor badgeFg = Theme::color(Theme::ColorRole::TextSecondary);
+	if (inProgress) {
+		badgeBg = Theme::color(Theme::ColorRole::Success);
+		badgeBg.setAlpha(36);
+		badgeFg = Theme::color(Theme::ColorRole::Success);
+	} else if (isInvited) {
+		badgeBg = Theme::color(Theme::ColorRole::AccentSoft);
+		badgeFg = Theme::color(Theme::ColorRole::Accent);
+	}
+	Style::Primitives::drawBadge(
+		*painter, badgeRect,
+		badgeFm.elidedText(statusBadge, Qt::ElideRight, std::max(16, badgeWidth - 10)),
+		badgeBg, badgeFg);
 
+	painter->setFont(Style::fontFor(Style::TypographyRole::Subtitle));
+	painter->setPen(Theme::color(Theme::ColorRole::Text));
+	const int titleWidth = std::max(40, right - left - 60 - badgeWidth - 8);
+	painter->drawText(
+		QRect(left + 60, content.top() + 8, titleWidth, 23),
+		Qt::AlignLeft | Qt::AlignVCenter,
+		painter->fontMetrics().elidedText(title, Qt::ElideRight, titleWidth));
+
+	painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
 	auto subtitle = creator.trimmed().isEmpty()
 		? QCoreApplication::translate("MeetingUI", "Meeting ID %1").arg(index.data(MeetingIdRole).toString())
 		: QCoreApplication::translate("MeetingUI", "%1 · Meeting ID %2").arg(creator, index.data(MeetingIdRole).toString());

@@ -1,33 +1,141 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/participants_sidebar_widget.h"
 #include "src/ui/app_theme.h"
-#include "src/ui/effect_background.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/window/app_surface_host.h"
 #include "src/net/session_manager.h"
 
 #include <QtCore/QDebug>
-#include <QtWidgets/QAction>
+#include <QtCore/QEvent>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
+#include <QtWidgets/QAccessibleWidget>
+#include <QtWidgets/QAction>
+#include <QtWidgets/QFrame>
 
 namespace OpenMeeting {
 namespace Theme = MeetingUI::AppTheme;
+namespace Style = MeetingUI::Style;
+
+namespace {
+
+class ParticipantsGlassTint final : public QWidget {
+public:
+    explicit ParticipantsGlassTint(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("ParticipantsGlassTint"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        const auto *parent = parentWidget();
+        const auto *bg = parent
+            ? parent->findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)
+            : nullptr;
+        if (!bg || !bg->isVisible()) {
+            return;
+        }
+        QPainter p(this);
+        p.fillRect(rect(), Style::resolveGlassPalette().sidebar);
+    }
+};
+
+class ParticipantsLeftEdgeShadowStrip final : public QWidget {
+public:
+    explicit ParticipantsLeftEdgeShadowStrip(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("ParticipantsLeftEdgeShadow"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        Q_UNUSED(event);
+        if (width() <= 0 || height() <= 0) {
+            return;
+        }
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, false);
+
+        const QColor borderColor = Theme::color(Theme::ColorRole::Border);
+        p.setPen(QPen(borderColor, 1));
+        p.drawLine(0, 0, 0, height());
+        p.drawLine(1, 0, 1, height());
+
+        QLinearGradient shadow(2, 0, 10, 0);
+        shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
+        shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
+        p.fillRect(QRect(2, 0, 8, height()), shadow);
+    }
+};
+
+class ParticipantsAccessibleDecoration final : public QAccessibleWidget {
+public:
+    explicit ParticipantsAccessibleDecoration(QWidget *widget)
+        : QAccessibleWidget(widget, QAccessible::NoRole) {}
+    int childCount() const override { return 0; }
+    QAccessibleInterface *child(int) const override { return nullptr; }
+    int indexOfChild(const QAccessibleInterface *) const override { return -1; }
+    QAccessibleInterface *childAt(int, int) const override { return nullptr; }
+    QRect rect() const override { return {}; }
+    QAccessible::State state() const override {
+        QAccessible::State s;
+        s.invisible = true;
+        return s;
+    }
+};
+
+QAccessibleInterface *participantsDecorationFactory(const QString &, QObject *object) {
+    if (auto *tint = dynamic_cast<ParticipantsGlassTint *>(object)) {
+        return new ParticipantsAccessibleDecoration(tint);
+    }
+    if (auto *strip = dynamic_cast<ParticipantsLeftEdgeShadowStrip *>(object)) {
+        return new ParticipantsAccessibleDecoration(strip);
+    }
+    return nullptr;
+}
+
+void ensureParticipantsAccessibleFactory() {
+    static const bool installed = [] {
+        QAccessible::installFactory(participantsDecorationFactory);
+        return true;
+    }();
+    Q_UNUSED(installed);
+}
+
+} // namespace
 
 ParticipantsSidebarWidget::ParticipantsSidebarWidget(std::shared_ptr<MeetingCoordinator> coordinator, QWidget *parent)
     : QWidget(parent)
     , _coordinator(coordinator) {
-    MeetingUI::AppTheme::setTone(*this, MeetingUI::AppTheme::Tone::Dark);
+    ensureParticipantsAccessibleFactory();
+    Theme::setTone(*this, Theme::Tone::Dark);
     setupUi();
+    Theme::observeChanges(*this, [this]() {
+        syncOverlayLayers();
+        update();
+    });
 
     if (_coordinator) {
         connect(_coordinator.get(), &MeetingCoordinator::participantsUpdated,
                 this, &ParticipantsSidebarWidget::updateParticipants);
         updateParticipants(_coordinator->participants());
     }
+    syncStandaloneSurfaceHost();
 }
 
 void ParticipantsSidebarWidget::setupUi() {
     setMinimumWidth(280);
-    MeetingUI::AppTheme::setStyleVariant(*this, "participants-sidebar-widget-this");
     setObjectName("ParticipantsSidebar");
+    Style::setSurfaceRole(*this, Style::SurfaceRole::Sidebar);
+
+    _glassTint = new ParticipantsGlassTint(this);
 
     auto *mainLayout = new QVBoxLayout(this);
     // Keep the 6 DIP scrollbar outside the meeting window's 8 DIP resize band.
@@ -36,6 +144,7 @@ void ParticipantsSidebarWidget::setupUi() {
 
     // 1. Header
     auto *headerWidget = new QWidget(this);
+    Style::setSurfaceRole(*headerWidget, Style::SurfaceRole::ContentTransparent);
     headerWidget->setMinimumHeight(56);
     headerWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *headerLayout = new QHBoxLayout(headerWidget);
@@ -44,21 +153,25 @@ void ParticipantsSidebarWidget::setupUi() {
     _titleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Participants (0)"), headerWidget);
     _titleLabel->setObjectName("SidebarTitle");
     _titleLabel->setWordWrap(true);
+    Style::setTypographyRole(*_titleLabel, Style::TypographyRole::Subtitle);
 
     _closeBtn = new QPushButton(QString::fromUtf8("✕"), headerWidget);
     _closeBtn->setObjectName("CloseBtn");
     _closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
     _closeBtn->setToolTip(_closeBtn->accessibleName());
     _closeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
     connect(_closeBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::closeRequested);
 
     headerLayout->addWidget(_titleLabel);
-    MeetingUI::installHeaderEffect(headerWidget, headerLayout);
+    headerLayout->addStretch(1);
     headerLayout->addWidget(_closeBtn);
     mainLayout->addWidget(headerWidget);
 
     // 2. Search box
     auto *searchContainer = new QWidget(this);
+    Style::setSurfaceRole(*searchContainer, Style::SurfaceRole::ContentTransparent);
     auto *searchLayout = new QHBoxLayout(searchContainer);
     searchLayout->setContentsMargins(12, 4, 12, 8);
 
@@ -67,6 +180,8 @@ void ParticipantsSidebarWidget::setupUi() {
     _searchEdit->setMinimumHeight(34);
     _searchEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search participants..."));
     _searchEdit->setClearButtonEnabled(true);
+    Style::setSurfaceRole(*_searchEdit, Style::SurfaceRole::InputField);
+    Style::setSizeVariant(*_searchEdit, Style::SizeVariant::Normal);
     connect(_searchEdit, &QLineEdit::textChanged, this, &ParticipantsSidebarWidget::onSearchTextChanged);
     searchLayout->addWidget(_searchEdit);
     mainLayout->addWidget(searchContainer);
@@ -75,6 +190,7 @@ void ParticipantsSidebarWidget::setupUi() {
     _mediaStatusLabel->setObjectName("participantLocalMediaStatus");
     _mediaStatusLabel->setWordWrap(true);
     _mediaStatusLabel->setContentsMargins(12, 0, 12, 8);
+    Style::setTypographyRole(*_mediaStatusLabel, Style::TypographyRole::Caption);
     _mediaStatusLabel->hide();
     mainLayout->addWidget(_mediaStatusLabel);
 
@@ -85,6 +201,13 @@ void ParticipantsSidebarWidget::setupUi() {
 
     _listView = new QListView(this);
     _listView->setObjectName("ParticipantList");
+    _listView->setFrameShape(QFrame::NoFrame);
+    _listView->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = _listView->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
     _listView->setModel(_proxyModel);
     _listView->setUniformItemSizes(true);
     // Keep the full scroll range during media-state relayouts. Batched layout
@@ -106,6 +229,7 @@ void ParticipantsSidebarWidget::setupUi() {
     _bottomPanel = new QWidget(this);
     _bottomPanel->setObjectName("BottomPanel");
     _bottomPanel->setMinimumHeight(52);
+    Style::setSurfaceRole(*_bottomPanel, Style::SurfaceRole::ContentTransparent);
     auto *bottomLayout = new QHBoxLayout(_bottomPanel);
     bottomLayout->setContentsMargins(12, 0, 12, 0);
     bottomLayout->setSpacing(10);
@@ -113,16 +237,22 @@ void ParticipantsSidebarWidget::setupUi() {
     _muteAllBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Mute All"), _bottomPanel);
     _muteAllBtn->setObjectName("MuteAllBtn");
     _muteAllBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_muteAllBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_muteAllBtn, Style::SizeVariant::Compact);
     connect(_muteAllBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::onMuteAllClicked);
 
     _unmuteAllBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Unmute"), _bottomPanel);
     _unmuteAllBtn->setObjectName("UnmuteAllBtn");
     _unmuteAllBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_unmuteAllBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_unmuteAllBtn, Style::SizeVariant::Compact);
     connect(_unmuteAllBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::onUnmuteAllClicked);
 
     _lowerAllHandsBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Lower All Hands"), _bottomPanel);
     _lowerAllHandsBtn->setObjectName("LowerAllHandsBtn");
     _lowerAllHandsBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_lowerAllHandsBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_lowerAllHandsBtn, Style::SizeVariant::Compact);
     connect(_lowerAllHandsBtn, &QPushButton::clicked, this, &ParticipantsSidebarWidget::onLowerAllHandsClicked);
 
     bottomLayout->addWidget(_muteAllBtn, 1);
@@ -130,6 +260,8 @@ void ParticipantsSidebarWidget::setupUi() {
     bottomLayout->addWidget(_lowerAllHandsBtn, 1);
     mainLayout->addWidget(_bottomPanel);
 
+    _leftEdgeShadowStrip = new ParticipantsLeftEdgeShadowStrip(this);
+    syncOverlayLayers();
     updateHostControlsVisibility();
 }
 
@@ -324,25 +456,59 @@ void ParticipantsSidebarWidget::onLowerAllHandsClicked() {
 void ParticipantsSidebarWidget::paintEvent(QPaintEvent *e) {
     Q_UNUSED(e);
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, false);
-
-    // 1. Fill main background color
     p.fillRect(rect(), Theme::color(Theme::ColorRole::Surface));
+}
 
-    // 2. Prominent yet subtle 3D dual-layer divider
-    // Stage-side deep shadow baseline (x=0)
-    p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
-    p.drawLine(0, 0, 0, height());
+void ParticipantsSidebarWidget::resizeEvent(QResizeEvent *e) {
+    QWidget::resizeEvent(e);
+    syncOverlayLayers();
+}
 
-    // Sidebar-side medium cool-gray highlight divider (x=1) - clearly defines panel edge
-    p.setPen(QPen(Theme::color(Theme::ColorRole::Border), 1));
-    p.drawLine(1, 0, 1, height());
+void ParticipantsSidebarWidget::showEvent(QShowEvent *e) {
+    QWidget::showEvent(e);
+    syncStandaloneSurfaceHost();
+    syncOverlayLayers();
+}
 
-    // 3. Subtle edge ambient depth shadow (x=2 ~ 10)
-    QLinearGradient shadow(2, 0, 10, 0);
-    shadow.setColorAt(0.0, QColor(0, 0, 0, 45));
-    shadow.setColorAt(1.0, QColor(0, 0, 0, 0));
-    p.fillRect(QRect(2, 0, 8, height()), shadow);
+void ParticipantsSidebarWidget::changeEvent(QEvent *e) {
+    QWidget::changeEvent(e);
+    if (e && e->type() == QEvent::ParentChange) {
+        syncStandaloneSurfaceHost();
+    }
+}
+
+void ParticipantsSidebarWidget::syncStandaloneSurfaceHost() {
+    if (parentWidget() != nullptr) {
+        if (_standaloneSurfaceHost) {
+            _standaloneSurfaceHost->retire();
+            _standaloneSurfaceHost->deleteLater();
+            _standaloneSurfaceHost.clear();
+        }
+    } else if (!_standaloneSurfaceHost) {
+        _standaloneSurfaceHost = new MeetingUI::Window::AppSurfaceHost(
+            this,
+            Cohavora::Effects::Scene::FullSidebar,
+            MeetingUI::Window::SurfaceCoverage::FullSidebar,
+            this);
+    }
+    syncOverlayLayers();
+}
+
+void ParticipantsSidebarWidget::syncOverlayLayers() {
+    if (_glassTint) {
+        _glassTint->setGeometry(rect());
+        _glassTint->lower();
+        if (auto *bg = findChild<QWidget *>(QStringLiteral("cohavoraEffectBackground"), Qt::FindDirectChildrenOnly)) {
+            bg->lower();
+        }
+        _glassTint->update();
+    }
+    if (_leftEdgeShadowStrip) {
+        constexpr int kShadowStripWidth = 10;
+        _leftEdgeShadowStrip->setGeometry(0, 0, kShadowStripWidth, height());
+        _leftEdgeShadowStrip->raise();
+        _leftEdgeShadowStrip->update();
+    }
 }
 
 } // namespace OpenMeeting

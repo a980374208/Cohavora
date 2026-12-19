@@ -1,7 +1,8 @@
 #pragma once
 
+#include "src/ui/window/app_dialog.h"
+
 #include <QtCore/QVector>
-#include <QtWidgets/QDialog>
 
 #include <memory>
 
@@ -17,7 +18,7 @@ class MeetingCoordinator;
 
 namespace MeetingUI {
 
-class SipDtmfKeypadDialog final : public QDialog {
+class SipDtmfKeypadDialog final : public MeetingUI::Window::AppDialog {
 	Q_OBJECT
 public:
 	explicit SipDtmfKeypadDialog(
@@ -29,12 +30,12 @@ public:
 	void syncRoomState();
 
 protected:
+	void retranslateUi() override;
 	void keyPressEvent(QKeyEvent *event) override;
 	void changeEvent(QEvent *event) override;
 
 private:
 	void applyTheme();
-	void retranslateUi();
 	[[nodiscard]] QString selectedSipTargetIdentity() const;
 	void sendDigit(const QString &digit, quint32 code);
 	void clearDisplay();

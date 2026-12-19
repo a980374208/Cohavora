@@ -127,6 +127,10 @@ export interface SettingsCallbacks {
   onClearAiHistory?: () => boolean;
   onNavigateBackToCaller?: () => void;
   onConsumeNavRequest?: () => void;
+  onCustomThemeStateChanged?: (loaded: boolean, expectedSeq?: number) => void;
+  onEnsureCustomThemeRestored?: () => void;
+  onBeginCustomThemeMutation?: () => number;
+  onGetCustomThemeRequestSeq?: () => number;
 }
 
 export function createDefaultSettingsCallbacks(): SettingsCallbacks {

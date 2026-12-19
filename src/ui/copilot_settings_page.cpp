@@ -1,5 +1,6 @@
 #include "src/ui/copilot_settings_page.h"
 #include "src/ui/detail/settings_ui_helpers.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
@@ -70,6 +71,28 @@ QString keyEndpointMismatchWarningText(
 QString defaultCopilotModelHint() {
 	return QCoreApplication::translate("MeetingUI",
 		"Click Refresh Models to fetch available chat models from the endpoint, or enter a model name manually.");
+}
+
+Style::SemanticState statusToneToSemantic(const QString &tone) {
+	if (tone == QStringLiteral("ok") || tone == QStringLiteral("success")) {
+		return Style::SemanticState::Success;
+	}
+	if (tone == QStringLiteral("warning")) {
+		return Style::SemanticState::Warning;
+	}
+	if (tone == QStringLiteral("error") || tone == QStringLiteral("danger")) {
+		return Style::SemanticState::Danger;
+	}
+	if (tone == QStringLiteral("pending") || tone == QStringLiteral("accent")) {
+		return Style::SemanticState::Accent;
+	}
+	return Style::SemanticState::Muted;
+}
+
+AppTheme::Tone activeDialogTone() {
+	return AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
 }
 
 } // namespace
@@ -164,6 +187,7 @@ void CopilotSettingsPage::refreshThemeVisuals() {
 	if (!_uiBuilt) {
 		return;
 	}
+	AppTheme::styleChoiceControls(*this, activeDialogTone());
 	if (_copilotNewProfileBtn) {
 		_copilotNewProfileBtn->setIcon(AppTheme::icon(AppTheme::Icon::Plus, AppTheme::ColorRole::Text));
 	}
@@ -588,8 +612,11 @@ void CopilotSettingsPage::setAgentCoordinator(OpenMeeting::AgentCoordinator *coo
 }
 
 void CopilotSettingsPage::buildUi() {
+	const auto activeTone = activeDialogTone();
 	auto *page = this;
 	page->setObjectName(QStringLiteral("settingsCopilotRoot"));
+	page->setAutoFillBackground(false);
+	Style::setSurfaceRole(*page, Style::SurfaceRole::ContentTransparent);
 	auto *rootLayout = new QVBoxLayout(page);
 	rootLayout->setContentsMargins(0, 0, 0, 0);
 	rootLayout->setSpacing(0);
@@ -597,12 +624,15 @@ void CopilotSettingsPage::buildUi() {
 	// Fixed top 3-segment sub-tab switcher bar
 	auto *tabBarWrap = new QWidget(page);
 	tabBarWrap->setObjectName(QStringLiteral("settingsCopilotTabBarWrap"));
+	tabBarWrap->setAutoFillBackground(false);
+	Style::setSurfaceRole(*tabBarWrap, Style::SurfaceRole::ContentTransparent);
 	auto *tabBarWrapLayout = new QVBoxLayout(tabBarWrap);
 	tabBarWrapLayout->setContentsMargins(20, 10, 20, 6);
 	tabBarWrapLayout->setSpacing(0);
 
 	auto *segmentedFrame = new QFrame(tabBarWrap);
 	segmentedFrame->setObjectName(QStringLiteral("settingsSegmentedControl"));
+	Style::setSurfaceRole(*segmentedFrame, Style::SurfaceRole::Toolbar);
 	auto *segLayout = new QHBoxLayout(segmentedFrame);
 	segLayout->setContentsMargins(3, 3, 3, 3);
 	segLayout->setSpacing(4);
@@ -623,6 +653,8 @@ void CopilotSettingsPage::buildUi() {
 		btn->setAutoDefault(false);
 		btn->setCursor(Qt::PointingHandCursor);
 		btn->setChecked(i == 0);
+		Style::setControlRole(*btn, Style::ControlRole::SegmentedTab);
+		Style::setSizeVariant(*btn, Style::SizeVariant::Compact);
 		tabGroup->addButton(btn, static_cast<int>(i));
 		segLayout->addWidget(btn, 1);
 		_copilotSubTabButtons[i] = btn;
@@ -632,6 +664,8 @@ void CopilotSettingsPage::buildUi() {
 
 	_copilotSubPages = new QStackedWidget(page);
 	_copilotSubPages->setObjectName(QStringLiteral("settingsCopilotSubPages"));
+	_copilotSubPages->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_copilotSubPages, Style::SurfaceRole::ContentTransparent);
 	rootLayout->addWidget(_copilotSubPages, 1);
 
 	const auto makeSubScrollPage = [this] {
@@ -647,6 +681,8 @@ void CopilotSettingsPage::buildUi() {
 
 	const auto makeScopeAccessory = [](QToolButton *hintIcon, const QString &badgeText, const QString &tone, QWidget *parent, QLabel **outBadge = nullptr) {
 		auto *wrap = new QWidget(parent);
+		wrap->setAutoFillBackground(false);
+		Style::setSurfaceRole(*wrap, Style::SurfaceRole::ContentTransparent);
 		auto *h = new QHBoxLayout(wrap);
 		h->setContentsMargins(0, 0, 0, 0);
 		h->setSpacing(6);
@@ -659,6 +695,9 @@ void CopilotSettingsPage::buildUi() {
 		badge->setProperty("badgeTone", tone);
 		badge->setWordWrap(false);
 		badge->setProperty("keepSingleLine", true);
+		Style::setControlRole(*badge, Style::ControlRole::StatusBadge);
+		Style::setTypographyRole(*badge, Style::TypographyRole::Caption);
+		Style::setSemanticState(*badge, statusToneToSemantic(tone));
 		h->addWidget(badge, 0, Qt::AlignVCenter);
 		if (outBadge) {
 			*outBadge = badge;
@@ -668,6 +707,8 @@ void CopilotSettingsPage::buildUi() {
 
 	const auto makeFieldBlock = [](QWidget *labelOrRowWidget, QWidget *field, QWidget *parent) {
 		auto *block = new QWidget(parent);
+		block->setAutoFillBackground(false);
+		Style::setSurfaceRole(*block, Style::SurfaceRole::ContentTransparent);
 		auto *vbox = new QVBoxLayout(block);
 		vbox->setContentsMargins(0, 0, 0, 0);
 		vbox->setSpacing(4);
@@ -691,7 +732,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotProfileSelector = createElidedAccessibleComboBox(chatContent);
 	_copilotProfileSelector->setObjectName(QStringLiteral("settingsCopilotProfileSelector"));
 	_copilotProfileSelector->setAccessibleName(profileSelectorLabel->text());
-	AppTheme::styleChoiceControls(*_copilotProfileSelector, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotProfileSelector, activeTone);
 	profileSelectorLabel->setBuddy(_copilotProfileSelector);
 	profileToolbarRow->addWidget(_copilotProfileSelector, 1);
 
@@ -700,6 +741,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotNewProfileBtn->setAutoDefault(false);
 	_copilotNewProfileBtn->setIconSize(QSize(13, 13));
 	_copilotNewProfileBtn->setIcon(AppTheme::icon(AppTheme::Icon::Plus, AppTheme::ColorRole::Text));
+	Style::setControlRole(*_copilotNewProfileBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotNewProfileBtn, Style::SizeVariant::Compact);
 	profileToolbarRow->addWidget(_copilotNewProfileBtn);
 
 	_copilotProfileMoreBtn = new QToolButton(chatContent);
@@ -710,6 +753,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotProfileMoreBtn->setIcon(AppTheme::icon(AppTheme::Icon::MoreHorizontal, AppTheme::ColorRole::Text));
 	_copilotProfileMoreBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Duplicate or delete profile"));
 	_copilotProfileMoreBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Profile actions"));
+	Style::setControlRole(*_copilotProfileMoreBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_copilotProfileMoreBtn, Style::SizeVariant::Compact);
 	profileToolbarRow->addWidget(_copilotProfileMoreBtn);
 	chatOuter->addLayout(profileToolbarRow);
 
@@ -727,6 +772,9 @@ void CopilotSettingsPage::buildUi() {
 	_copilotTestBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Test chat model connection"));
 	_copilotTestBtn->setAccessibleName(_copilotTestBtn->toolTip());
 	_copilotTestBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotTestBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotTestBtn, Style::SizeVariant::Compact);
+	Style::setSemanticState(*_copilotTestBtn, Style::SemanticState::Accent);
 
 	QVBoxLayout *chatLayout = nullptr;
 	auto *chatCard = makeSettingsCard(
@@ -747,6 +795,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotTestStatus->setObjectName(QStringLiteral("settingsCopilotStatus"));
 	_copilotTestStatus->setTextFormat(Qt::PlainText);
 	_copilotTestStatus->setWordWrap(true);
+	Style::setTypographyRole(*_copilotTestStatus, Style::TypographyRole::Caption);
 	_copilotTestStatus->hide();
 	chatLayout->addWidget(_copilotTestStatus);
 
@@ -784,7 +833,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotProtocolCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Custom Webhook (JSON / SSE)"),
 		static_cast<int>(OpenMeeting::AgentProtocolDialect::CustomWebhookJson));
-	AppTheme::styleChoiceControls(*_copilotProtocolCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotProtocolCombo, activeTone);
 	protocolLabel->setBuddy(_copilotProtocolCombo);
 	nameProtoRow->addWidget(makeFieldBlock(protocolLabel, _copilotProtocolCombo, chatCard), 7);
 	chatLayout->addLayout(nameProtoRow);
@@ -822,11 +871,15 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSaveKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save Key"), chatCard);
 	_copilotSaveKeyBtn->setObjectName(QStringLiteral("settingsCopilotSaveKey"));
 	_copilotSaveKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotSaveKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotSaveKeyBtn, Style::SizeVariant::Compact);
 	keyRow->addWidget(_copilotSaveKeyBtn);
 
 	_copilotClearKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear Key"), chatCard);
 	_copilotClearKeyBtn->setObjectName(QStringLiteral("settingsCopilotClearKey"));
 	_copilotClearKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotClearKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotClearKeyBtn, Style::SizeVariant::Compact);
 	keyRow->addWidget(_copilotClearKeyBtn);
 
 	auto *keyBlockLayout = new QVBoxLayout();
@@ -845,7 +898,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotModelCombo->setAccessibleName(modelLabel->text());
 	_copilotModelCombo->setEditable(true);
 	_copilotModelCombo->setInsertPolicy(QComboBox::NoInsert);
-	AppTheme::styleChoiceControls(*_copilotModelCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotModelCombo, activeTone);
 	if (auto *edit = _copilotModelCombo->lineEdit()) {
 		edit->setPlaceholderText(QStringLiteral("gpt-4o-mini / qwen-plus"));
 	}
@@ -855,6 +908,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotRefreshModelsBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh Models"), chatCard);
 	_copilotRefreshModelsBtn->setObjectName(QStringLiteral("settingsCopilotRefreshModels"));
 	_copilotRefreshModelsBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotRefreshModelsBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotRefreshModelsBtn, Style::SizeVariant::Compact);
 	modelRow->addWidget(_copilotRefreshModelsBtn);
 
 	auto *modelBlockLayout = new QVBoxLayout();
@@ -886,7 +941,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotReasoningCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Extra (xhigh)"),
 		static_cast<int>(OpenMeeting::AgentReasoningEffort::Extra));
-	AppTheme::styleChoiceControls(*_copilotReasoningCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotReasoningCombo, activeTone);
 	reasoningLabel->setBuddy(_copilotReasoningCombo);
 	reasoningRow->addLayout(makeTitleWithHintRow(reasoningLabel, _copilotReasoningHintIcon, false));
 	reasoningRow->addWidget(_copilotReasoningCombo, 1);
@@ -976,6 +1031,7 @@ void CopilotSettingsPage::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Privacy & Local Storage"),
 		_copilotChatAdvSection->bodyWidget());
 	privacyGroupTitle->setObjectName(QStringLiteral("settingsSubGroupTitle"));
+	Style::setTypographyRole(*privacyGroupTitle, Style::TypographyRole::BodyMedium);
 	chatAdvLayout->addWidget(privacyGroupTitle);
 
 	_copilotEncryptKeyCheck = new QCheckBox(
@@ -1004,6 +1060,8 @@ void CopilotSettingsPage::buildUi() {
 		_copilotChatAdvSection->bodyWidget());
 	_copilotClearHistoryBtn->setObjectName(QStringLiteral("settingsCopilotClearHistory"));
 	_copilotClearHistoryBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotClearHistoryBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotClearHistoryBtn, Style::SizeVariant::Compact);
 	historyRow->addWidget(_copilotClearHistoryBtn);
 	chatAdvLayout->addLayout(historyRow);
 
@@ -1023,6 +1081,7 @@ void CopilotSettingsPage::buildUi() {
 
 	auto *speechModeFrame = new QFrame(sttContent);
 	speechModeFrame->setObjectName(QStringLiteral("settingsSpeechModeControl"));
+	Style::setSurfaceRole(*speechModeFrame, Style::SurfaceRole::Toolbar);
 	auto *speechModeLayout = new QHBoxLayout(speechModeFrame);
 	speechModeLayout->setContentsMargins(2, 2, 2, 2);
 	speechModeLayout->setSpacing(3);
@@ -1038,6 +1097,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttModeFollowBtn->setAutoDefault(false);
 	_copilotSttModeFollowBtn->setCursor(Qt::PointingHandCursor);
 	_copilotSttModeFollowBtn->setChecked(true);
+	Style::setControlRole(*_copilotSttModeFollowBtn, Style::ControlRole::SegmentedTab);
+	Style::setSizeVariant(*_copilotSttModeFollowBtn, Style::SizeVariant::Compact);
 	speechModeGroup->addButton(_copilotSttModeFollowBtn, static_cast<int>(OpenMeeting::AgentSpeechSourceMode::FollowChat));
 	speechModeLayout->addWidget(_copilotSttModeFollowBtn, 1);
 
@@ -1049,6 +1110,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttModeCustomBtn->setCheckable(true);
 	_copilotSttModeCustomBtn->setAutoDefault(false);
 	_copilotSttModeCustomBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_copilotSttModeCustomBtn, Style::ControlRole::SegmentedTab);
+	Style::setSizeVariant(*_copilotSttModeCustomBtn, Style::SizeVariant::Compact);
 	speechModeGroup->addButton(_copilotSttModeCustomBtn, static_cast<int>(OpenMeeting::AgentSpeechSourceMode::CustomProfile));
 	speechModeLayout->addWidget(_copilotSttModeCustomBtn, 1);
 
@@ -1056,6 +1119,8 @@ void CopilotSettingsPage::buildUi() {
 	sttOuter->addLayout(speechModeRow);
 
 	_copilotSttProfileToolbar = new QWidget(sttContent);
+	_copilotSttProfileToolbar->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_copilotSttProfileToolbar, Style::SurfaceRole::ContentTransparent);
 	auto *sttToolbarLayout = new QHBoxLayout(_copilotSttProfileToolbar);
 	sttToolbarLayout->setContentsMargins(0, 0, 0, 0);
 	sttToolbarLayout->setSpacing(8);
@@ -1068,7 +1133,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttProfileSelector = createElidedAccessibleComboBox(_copilotSttProfileToolbar);
 	_copilotSttProfileSelector->setObjectName(QStringLiteral("settingsCopilotSttProfileSelector"));
 	_copilotSttProfileSelector->setAccessibleName(sttProfileSelectorLabel->text());
-	AppTheme::styleChoiceControls(*_copilotSttProfileSelector, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotSttProfileSelector, activeTone);
 	sttProfileSelectorLabel->setBuddy(_copilotSttProfileSelector);
 	sttToolbarLayout->addWidget(_copilotSttProfileSelector, 1);
 
@@ -1077,6 +1142,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttNewProfileBtn->setAutoDefault(false);
 	_copilotSttNewProfileBtn->setIconSize(QSize(13, 13));
 	_copilotSttNewProfileBtn->setIcon(AppTheme::icon(AppTheme::Icon::Plus, AppTheme::ColorRole::Text));
+	Style::setControlRole(*_copilotSttNewProfileBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotSttNewProfileBtn, Style::SizeVariant::Compact);
 	sttToolbarLayout->addWidget(_copilotSttNewProfileBtn);
 
 	_copilotSttProfileMoreBtn = new QToolButton(_copilotSttProfileToolbar);
@@ -1087,6 +1154,8 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttProfileMoreBtn->setIcon(AppTheme::icon(AppTheme::Icon::MoreHorizontal, AppTheme::ColorRole::Text));
 	_copilotSttProfileMoreBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Duplicate or delete speech profile"));
 	_copilotSttProfileMoreBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Speech profile actions"));
+	Style::setControlRole(*_copilotSttProfileMoreBtn, Style::ControlRole::IconButton);
+	Style::setSizeVariant(*_copilotSttProfileMoreBtn, Style::SizeVariant::Compact);
 	sttToolbarLayout->addWidget(_copilotSttProfileMoreBtn);
 	_copilotSttProfileToolbar->hide();
 	sttOuter->addWidget(_copilotSttProfileToolbar);
@@ -1108,6 +1177,9 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttTestBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Test speech-to-text model connection"));
 	_copilotSttTestBtn->setAccessibleName(_copilotSttTestBtn->toolTip());
 	_copilotSttTestBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotSttTestBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotSttTestBtn, Style::SizeVariant::Compact);
+	Style::setSemanticState(*_copilotSttTestBtn, Style::SemanticState::Accent);
 
 	QVBoxLayout *sttLayout = nullptr;
 	auto *sttCard = makeSettingsCard(
@@ -1129,18 +1201,22 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttTestStatus->setObjectName(QStringLiteral("settingsCopilotSttStatus"));
 	_copilotSttTestStatus->setTextFormat(Qt::PlainText);
 	_copilotSttTestStatus->setWordWrap(true);
+	Style::setTypographyRole(*_copilotSttTestStatus, Style::TypographyRole::Caption);
 	_copilotSttTestStatus->hide();
 	sttLayout->addWidget(_copilotSttTestStatus);
 
 	// Show current chat profile summary in follow/reuse mode
 	_copilotSttFollowBanner = new QFrame(sttCard);
 	_copilotSttFollowBanner->setObjectName(QStringLiteral("settingsInlineBanner"));
+	Style::setSurfaceRole(*_copilotSttFollowBanner, Style::SurfaceRole::Banner);
 	auto *followBannerLayout = new QHBoxLayout(_copilotSttFollowBanner);
 	followBannerLayout->setContentsMargins(10, 7, 10, 7);
 	followBannerLayout->setSpacing(8);
 	_copilotSttFollowLabel = new QLabel(_copilotSttFollowBanner);
 	_copilotSttFollowLabel->setObjectName(QStringLiteral("hintLabel"));
 	_copilotSttFollowLabel->setWordWrap(true);
+	Style::setTypographyRole(*_copilotSttFollowLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_copilotSttFollowLabel, Style::SemanticState::Muted);
 	followBannerLayout->addWidget(_copilotSttFollowLabel, 1);
 	sttLayout->addWidget(_copilotSttFollowBanner);
 
@@ -1148,6 +1224,9 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttKeyWarningBanner->setObjectName(QStringLiteral("settingsInlineWarning"));
 	_copilotSttKeyWarningBanner->setWordWrap(true);
 	_copilotSttKeyWarningBanner->setTextFormat(Qt::PlainText);
+	Style::setSurfaceRole(*_copilotSttKeyWarningBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_copilotSttKeyWarningBanner, Style::SemanticState::Warning);
+	Style::setTypographyRole(*_copilotSttKeyWarningBanner, Style::TypographyRole::Caption);
 	_copilotSttKeyWarningBanner->hide();
 	sttLayout->addWidget(_copilotSttKeyWarningBanner);
 
@@ -1167,6 +1246,8 @@ void CopilotSettingsPage::buildUi() {
 	sttNameProtoRow->addWidget(_copilotSttProfileNameBlock, 5);
 
 	auto *sttProtoBlock = new QWidget(sttCard);
+	sttProtoBlock->setAutoFillBackground(false);
+	Style::setSurfaceRole(*sttProtoBlock, Style::SurfaceRole::ContentTransparent);
 	auto *sttProtoBlockLayout = new QVBoxLayout(sttProtoBlock);
 	sttProtoBlockLayout->setContentsMargins(0, 0, 0, 0);
 	sttProtoBlockLayout->setSpacing(4);
@@ -1222,7 +1303,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttProtocolCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Google Gemini Live (WebSocket)"),
 		static_cast<int>(OpenMeeting::AgentSpeechProtocolMode::GeminiLiveWs));
-	AppTheme::styleChoiceControls(*_copilotSttProtocolCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotSttProtocolCombo, activeTone);
 	sttProtoLabel->setBuddy(_copilotSttProtocolCombo);
 	sttProtoBlockLayout->addLayout(makeTitleWithHintRow(sttProtoLabel, sttProtoHintIcon));
 	sttProtoBlockLayout->addWidget(_copilotSttProtocolCombo);
@@ -1231,6 +1312,8 @@ void CopilotSettingsPage::buildUi() {
 
 	// Custom speech endpoint and API key container (shown only in custom speech profile mode)
 	_copilotSttEndpointContainer = new QWidget(sttCard);
+	_copilotSttEndpointContainer->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_copilotSttEndpointContainer, Style::SurfaceRole::ContentTransparent);
 	auto *sttEpLayout = new QVBoxLayout(_copilotSttEndpointContainer);
 	sttEpLayout->setContentsMargins(0, 0, 0, 0);
 	sttEpLayout->setSpacing(8);
@@ -1272,11 +1355,15 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSaveSttKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save Key"), _copilotSttEndpointContainer);
 	_copilotSaveSttKeyBtn->setObjectName(QStringLiteral("settingsCopilotSaveSttKey"));
 	_copilotSaveSttKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotSaveSttKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotSaveSttKeyBtn, Style::SizeVariant::Compact);
 	sttKeyRow->addWidget(_copilotSaveSttKeyBtn);
 
 	_copilotClearSttKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear Key"), _copilotSttEndpointContainer);
 	_copilotClearSttKeyBtn->setObjectName(QStringLiteral("settingsCopilotClearSttKey"));
 	_copilotClearSttKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotClearSttKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotClearSttKeyBtn, Style::SizeVariant::Compact);
 	sttKeyRow->addWidget(_copilotClearSttKeyBtn);
 
 	auto *sttKeyBlockLayout = new QVBoxLayout();
@@ -1288,6 +1375,8 @@ void CopilotSettingsPage::buildUi() {
 	// Volcengine SAUC v3 auxiliary container (App Key + Resource ID)
 	_copilotSttVolcContainer = new QWidget(_copilotSttEndpointContainer);
 	_copilotSttVolcContainer->setObjectName(QStringLiteral("settingsCopilotSttVolcContainer"));
+	_copilotSttVolcContainer->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_copilotSttVolcContainer, Style::SurfaceRole::ContentTransparent);
 	auto *volcLayout = new QVBoxLayout(_copilotSttVolcContainer);
 	volcLayout->setContentsMargins(0, 0, 0, 0);
 	volcLayout->setSpacing(8);
@@ -1311,11 +1400,15 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSaveSttAppKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Save"), _copilotSttVolcContainer);
 	_copilotSaveSttAppKeyBtn->setObjectName(QStringLiteral("settingsCopilotSaveSttAppKey"));
 	_copilotSaveSttAppKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotSaveSttAppKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotSaveSttAppKeyBtn, Style::SizeVariant::Compact);
 	volcAppKeyRow->addWidget(_copilotSaveSttAppKeyBtn);
 
 	_copilotClearSttAppKeyBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear"), _copilotSttVolcContainer);
 	_copilotClearSttAppKeyBtn->setObjectName(QStringLiteral("settingsCopilotClearSttAppKey"));
 	_copilotClearSttAppKeyBtn->setAutoDefault(false);
+	Style::setControlRole(*_copilotClearSttAppKeyBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_copilotClearSttAppKeyBtn, Style::SizeVariant::Compact);
 	volcAppKeyRow->addWidget(_copilotClearSttAppKeyBtn);
 
 	auto *volcKeyBlock = new QVBoxLayout();
@@ -1336,7 +1429,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttResourceIdCombo->addItem(QStringLiteral("volc.seedasr.sauc.concurrent"));
 	_copilotSttResourceIdCombo->addItem(QStringLiteral("volc.bigasr.sauc.duration"));
 	_copilotSttResourceIdCombo->addItem(QStringLiteral("volc.bigasr.sauc.concurrent"));
-	AppTheme::styleChoiceControls(*_copilotSttResourceIdCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotSttResourceIdCombo, activeTone);
 	volcResLabel->setBuddy(_copilotSttResourceIdCombo);
 	volcLayout->addWidget(makeFieldBlock(volcResLabel, _copilotSttResourceIdCombo, _copilotSttVolcContainer));
 	_copilotSttVolcContainer->hide();
@@ -1345,6 +1438,8 @@ void CopilotSettingsPage::buildUi() {
 	// DashScope Workspace ID auxiliary container
 	_copilotSttWorkspaceContainer = new QWidget(_copilotSttEndpointContainer);
 	_copilotSttWorkspaceContainer->setObjectName(QStringLiteral("settingsCopilotSttWorkspaceContainer"));
+	_copilotSttWorkspaceContainer->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_copilotSttWorkspaceContainer, Style::SurfaceRole::ContentTransparent);
 	auto *wsLabel = new QLabel(
 		QCoreApplication::translate("MeetingUI", "DashScope Workspace ID"),
 		_copilotSttWorkspaceContainer);
@@ -1375,7 +1470,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotSttModelCombo->setAccessibleName(sttModelLabel->text());
 	_copilotSttModelCombo->setEditable(true);
 	_copilotSttModelCombo->setInsertPolicy(QComboBox::NoInsert);
-	AppTheme::styleChoiceControls(*_copilotSttModelCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotSttModelCombo, activeTone);
 	if (auto *sttEdit = _copilotSttModelCombo->lineEdit()) {
 		sttEdit->setPlaceholderText(QCoreApplication::translate(
 			"MeetingUI",
@@ -1402,7 +1497,7 @@ void CopilotSettingsPage::buildUi() {
 	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "English (en)"), QStringLiteral("en"));
 	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Japanese (ja)"), QStringLiteral("ja"));
 	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Korean (ko)"), QStringLiteral("ko"));
-	AppTheme::styleChoiceControls(*_copilotDictationLangCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_copilotDictationLangCombo, activeTone);
 	if (auto *langEdit = _copilotDictationLangCombo->lineEdit()) {
 		langEdit->setPlaceholderText(QStringLiteral("zh / en / auto"));
 	}
@@ -1536,7 +1631,7 @@ void CopilotSettingsPage::buildUi() {
 	_translationRoleModeCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Also act as room Agent when available"),
 		static_cast<int>(OpenMeeting::MeetingTranslationRoleMode::RoomAgentIfAvailable));
-	AppTheme::styleChoiceControls(*_translationRoleModeCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_translationRoleModeCombo, activeTone);
 	trRoleLabel->setBuddy(_translationRoleModeCombo);
 	trLayout->addWidget(makeFieldBlock(trRoleLabel, _translationRoleModeCombo, trCard));
 
@@ -1555,6 +1650,8 @@ void CopilotSettingsPage::buildUi() {
 	_captionStyleReuseHint->setObjectName(QStringLiteral("hintLabel"));
 	_captionStyleReuseHint->setWordWrap(false);
 	_captionStyleReuseHint->setProperty("keepSingleLine", true);
+	Style::setTypographyRole(*_captionStyleReuseHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_captionStyleReuseHint, Style::SemanticState::Muted);
 	captionHeaderRow->addWidget(_captionStyleReuseHint);
 
 	_captionDisplayModeCombo = createAccessibleComboBox(trCard);
@@ -1569,7 +1666,7 @@ void CopilotSettingsPage::buildUi() {
 	_captionDisplayModeCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Original only"),
 		static_cast<int>(OpenMeeting::LiveCaptionDisplayMode::OriginalOnly));
-	AppTheme::styleChoiceControls(*_captionDisplayModeCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_captionDisplayModeCombo, activeTone);
 	captionDispLabel->setBuddy(_captionDisplayModeCombo);
 	auto *captionBlockLayout = new QVBoxLayout();
 	captionBlockLayout->setSpacing(4);
@@ -1590,6 +1687,7 @@ void CopilotSettingsPage::buildUi() {
 	// Dynamic container linked to translation toggle
 	auto *translatePanel = new QFrame(trCard);
 	translatePanel->setObjectName(QStringLiteral("settingsSubPanel"));
+	Style::setSurfaceRole(*translatePanel, Style::SurfaceRole::Banner);
 	auto *translatePanelLayout = new QVBoxLayout(translatePanel);
 	translatePanelLayout->setContentsMargins(12, 8, 12, 8);
 	translatePanelLayout->setSpacing(8);
@@ -1601,6 +1699,8 @@ void CopilotSettingsPage::buildUi() {
 	translatePanelLayout->addWidget(_translationEnableOutput);
 
 	_translationTargetContainer = new QWidget(translatePanel);
+	_translationTargetContainer->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_translationTargetContainer, Style::SurfaceRole::ContentTransparent);
 	auto *trTargetLayout = new QVBoxLayout(_translationTargetContainer);
 	trTargetLayout->setContentsMargins(0, 4, 0, 0);
 	trTargetLayout->setSpacing(4);
@@ -1617,7 +1717,7 @@ void CopilotSettingsPage::buildUi() {
 	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "French (fr)"), QStringLiteral("fr"));
 	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "German (de)"), QStringLiteral("de"));
 	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Spanish (es)"), QStringLiteral("es"));
-	AppTheme::styleChoiceControls(*_translationTargetLangCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_translationTargetLangCombo, activeTone);
 	if (auto *trLangEdit = _translationTargetLangCombo->lineEdit()) {
 		trLangEdit->setPlaceholderText(QStringLiteral("zh / en / ja / pt-BR"));
 	}
@@ -1646,6 +1746,7 @@ void CopilotSettingsPage::buildUi() {
 	overrideGroupTitle->setObjectName(QStringLiteral("settingsSubGroupTitle"));
 	overrideGroupTitle->setWordWrap(false);
 	overrideGroupTitle->setProperty("keepSingleLine", true);
+	Style::setTypographyRole(*overrideGroupTitle, Style::TypographyRole::BodyMedium);
 	overrideHeaderRow->addWidget(overrideGroupTitle);
 	overrideHeaderRow->addStretch(1);
 	_translationOverrideInactiveHint = new QLabel(
@@ -1654,10 +1755,14 @@ void CopilotSettingsPage::buildUi() {
 	_translationOverrideInactiveHint->setObjectName(QStringLiteral("hintLabel"));
 	_translationOverrideInactiveHint->setWordWrap(false);
 	_translationOverrideInactiveHint->setProperty("keepSingleLine", true);
+	Style::setTypographyRole(*_translationOverrideInactiveHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_translationOverrideInactiveHint, Style::SemanticState::Muted);
 	overrideHeaderRow->addWidget(_translationOverrideInactiveHint);
 	trAdvLayout->addLayout(overrideHeaderRow);
 
 	_translationOverrideGroup = new QWidget(_copilotTrAdvSection->bodyWidget());
+	_translationOverrideGroup->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_translationOverrideGroup, Style::SurfaceRole::ContentTransparent);
 	auto *overrideGroupLayout = new QVBoxLayout(_translationOverrideGroup);
 	overrideGroupLayout->setContentsMargins(0, 0, 0, 0);
 	overrideGroupLayout->setSpacing(8);
@@ -1670,7 +1775,7 @@ void CopilotSettingsPage::buildUi() {
 	_translationProfileCombo->setAccessibleName(trProfileLabel->text());
 	_translationProfileCombo->addItem(
 		QCoreApplication::translate("MeetingUI", "Follow Active Copilot Profile"), QString());
-	AppTheme::styleChoiceControls(*_translationProfileCombo, AppTheme::Tone::Light);
+	AppTheme::styleChoiceControls(*_translationProfileCombo, activeTone);
 	trProfileLabel->setBuddy(_translationProfileCombo);
 	overrideGroupLayout->addWidget(makeFieldBlock(trProfileLabel, _translationProfileCombo, _translationOverrideGroup));
 
@@ -1715,6 +1820,7 @@ void CopilotSettingsPage::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Streaming Concurrency & Idle Release"),
 		_copilotTrAdvSection->bodyWidget());
 	streamGroupTitle->setObjectName(QStringLiteral("settingsSubGroupTitle"));
+	Style::setTypographyRole(*streamGroupTitle, Style::TypographyRole::BodyMedium);
 	trAdvLayout->addWidget(streamGroupTitle);
 
 	auto *trConcurrencyGrid = new QGridLayout();
@@ -2044,6 +2150,7 @@ void CopilotSettingsPage::setCopilotTestStatus(const QString &tone, const QStrin
 		return;
 	}
 	_copilotTestStatus->setProperty("statusTone", tone);
+	Style::setSemanticState(*_copilotTestStatus, statusToneToSemantic(tone));
 	if (auto *st = _copilotTestStatus->style()) {
 		st->unpolish(_copilotTestStatus);
 		st->polish(_copilotTestStatus);
@@ -2067,6 +2174,7 @@ void CopilotSettingsPage::setCopilotSttTestStatus(const QString &tone, const QSt
 		return;
 	}
 	_copilotSttTestStatus->setProperty("statusTone", tone);
+	Style::setSemanticState(*_copilotSttTestStatus, statusToneToSemantic(tone));
 	if (auto *st = _copilotSttTestStatus->style()) {
 		st->unpolish(_copilotSttTestStatus);
 		st->polish(_copilotSttTestStatus);
@@ -3247,6 +3355,9 @@ void CopilotSettingsPage::updateCopilotSttModeUi() {
 			: QCoreApplication::translate("MeetingUI", "Follows Chat"));
 		_copilotSttScopeBadge->setProperty("badgeTone",
 			isCustomMode ? QStringLiteral("accent") : QStringLiteral("muted"));
+		Style::setSemanticState(
+			*_copilotSttScopeBadge,
+			isCustomMode ? Style::SemanticState::Accent : Style::SemanticState::Muted);
 		if (auto *st = _copilotSttScopeBadge->style()) {
 			st->unpolish(_copilotSttScopeBadge);
 			st->polish(_copilotSttScopeBadge);

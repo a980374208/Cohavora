@@ -2,6 +2,7 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/initials_avatar_painter.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
@@ -19,39 +20,51 @@ namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
 
 OutgoingCallOverlay::OutgoingCallOverlay(QWidget *parent)
-    : QDialog(parent) {
+    : AppDialog(parent, [] {
+        Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(320, 230);
+        opts.cornerRadius = 12;
+        opts.resizable = false;
+        opts.showCloseButton = false;
+        opts.useBuiltInTitleBar = false;
+        opts.adaptiveScroll = false;
+        opts.enableEffectBackdrop = true;
+        return opts;
+    }()) {
+    setObjectName(QStringLiteral("outgoingCallOverlay"));
     setWindowTitle(QCoreApplication::translate("MeetingUI", "Calling"));
-    setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::CustomizeWindowHint);
+    setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
     setModal(false);
     setFixedSize(320, 230);
 
-    auto *root = new QVBoxLayout(this);
+    auto *body = contentWidget();
+    auto *root = contentLayout();
     root->setContentsMargins(24, 24, 24, 24);
     root->setSpacing(12);
     root->setAlignment(Qt::AlignCenter);
 
-    _avatarLabel = new QLabel(this);
+    _avatarLabel = new QLabel(body);
     _avatarLabel->setFixedSize(64, 64);
     _avatarLabel->setAlignment(Qt::AlignCenter);
     root->addWidget(_avatarLabel, 0, Qt::AlignHCenter);
 
-    _nameLabel = new QLabel(this);
-    QFont nf = _nameLabel->font();
-    nf.setPixelSize(16);
-    nf.setBold(true);
-    _nameLabel->setFont(nf);
+    _nameLabel = new QLabel(body);
+    Style::setTypographyRole(*_nameLabel, Style::TypographyRole::Title);
     _nameLabel->setAlignment(Qt::AlignCenter);
     root->addWidget(_nameLabel);
 
-    _statusLabel = new QLabel(this);
+    _statusLabel = new QLabel(body);
+    Style::setTypographyRole(*_statusLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_statusLabel, Style::SemanticState::Muted);
     _statusLabel->setAlignment(Qt::AlignCenter);
     root->addWidget(_statusLabel);
 
     root->addSpacing(6);
 
-    _cancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel Call"), this);
+    _cancelBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Cancel Call"), body);
     _cancelBtn->setCursor(Qt::PointingHandCursor);
     _cancelBtn->setFixedSize(140, 36);
+    Style::setControlRole(*_cancelBtn, Style::ControlRole::Danger);
     connect(_cancelBtn, &QPushButton::clicked, this, &OutgoingCallOverlay::cancelClicked);
     root->addWidget(_cancelBtn, 0, Qt::AlignHCenter);
 }
@@ -67,9 +80,6 @@ void OutgoingCallOverlay::presentOutgoing(
     _avatarLabel->setPixmap(icon.pixmap(64, 64));
     updateCountdown(remainingSeconds);
 
-    _cancelBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 8px; font-weight: 600; }")
-        .arg(Theme::color(Theme::ColorRole::Danger).name()));
     AppTheme::setTone(*this, Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark : Theme::Tone::Light);
     stopPulse();
@@ -107,7 +117,7 @@ void OutgoingCallOverlay::dismiss() {
 
 void OutgoingCallOverlay::hideEvent(QHideEvent *event) {
     stopPulse();
-    QDialog::hideEvent(event);
+    AppDialog::hideEvent(event);
 }
 
 void OutgoingCallOverlay::stopPulse() {
@@ -125,7 +135,7 @@ QRect OutgoingCallOverlay::pulseDirtyRect() const {
 }
 
 void OutgoingCallOverlay::paintEvent(QPaintEvent *event) {
-    QDialog::paintEvent(event);
+    AppDialog::paintEvent(event);
     if (!_pulseTimer || !_pulseTimer->isActive() || !_avatarLabel || !AppTheme::animationsEnabled()) {
         return;
     }
@@ -150,7 +160,7 @@ void OutgoingCallOverlay::keyPressEvent(QKeyEvent *event) {
         emit cancelClicked();
         return;
     }
-    QDialog::keyPressEvent(event);
+    AppDialog::keyPressEvent(event);
 }
 
 } // namespace MeetingUI

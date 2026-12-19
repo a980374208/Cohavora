@@ -27,6 +27,10 @@
 
 #include <memory>
 
+namespace MeetingUI::Window {
+class AppSurfaceHost;
+}
+
 namespace OpenMeeting {
 
 class CopilotChatCanvasWidget;
@@ -46,6 +50,7 @@ public:
 	void setExpanded(bool expanded);
 	[[nodiscard]] bool isExpanded() const { return _expanded; }
 	void focusInput();
+	void refreshSurfaceHost();
 
 signals:
 	void closeRequested();
@@ -131,6 +136,9 @@ private:
 	void cancelEditingMessage();
 	void syncLeftEdgeShadow();
 	void syncInnerLeftEdgeShadow();
+	void syncSurfaceHost();
+	MeetingUI::Window::AppSurfaceHost *resolveActiveSurfaceHost() const;
+	void syncEffectStreamingState();
 
 	QPointer<AgentCoordinator> _coordinator;
 	QVector<QMetaObject::Connection> _coordinatorConnections;
@@ -142,6 +150,7 @@ private:
 	bool _pendingModelsRefreshMenu = false;
 	QPointer<QWidget> _leftEdgeShadow;
 	QPointer<QWidget> _innerLeftEdgeShadow;
+	QPointer<MeetingUI::Window::AppSurfaceHost> _standaloneSurfaceHost;
 	std::shared_ptr<QtCallbackGate<CopilotSidebarWidget>> _callbackGate;
 	MeetingUI::AudioDeviceDiscovery::Request _micDiscoveryRequest;
 

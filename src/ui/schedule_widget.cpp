@@ -4,8 +4,11 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_list_delegate.h"
 #include "src/ui/meeting_list_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtGui/QPainter>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
@@ -17,9 +20,37 @@
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
 
+namespace {
+
+class ScheduleCountBadgeLabel final : public QLabel {
+public:
+	using QLabel::QLabel;
+
+	QSize sizeHint() const override {
+		const QSize base = QLabel::sizeHint();
+		return QSize(std::max(20, base.width() + 14), std::max(20, base.height()));
+	}
+
+protected:
+	void paintEvent(QPaintEvent *event) override {
+		QPainter p(this);
+		const auto gp = Style::resolveGlassPalette();
+		Style::Primitives::drawBadge(
+			p,
+			QRectF(rect()),
+			text(),
+			gp.banner,
+			Theme::color(AppTheme::ColorRole::TextSecondary));
+	}
+};
+
+} // namespace
+
 ScheduleWidget::ScheduleWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
 	setObjectName(QStringLiteral("scheduleCardHost"));
+	setAutoFillBackground(false);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 	Theme::setStyleVariant(*this, "schedule-card-widget");
 
 	auto *rootLayout = new QVBoxLayout(this);
@@ -28,6 +59,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_cardFrame = new QFrame(this);
 	_cardFrame->setObjectName(QStringLiteral("scheduleCardFrame"));
+	_cardFrame->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_cardFrame, Style::SurfaceRole::Card);
 	rootLayout->addWidget(_cardFrame);
 
 	auto *cardLayout = new QVBoxLayout(_cardFrame);
@@ -37,6 +70,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	// Card Header
 	auto *header = new QWidget(_cardFrame);
 	header->setObjectName(QStringLiteral("scheduleCardHeader"));
+	header->setAutoFillBackground(false);
+	Style::setSurfaceRole(*header, Style::SurfaceRole::ContentTransparent);
 	header->setFixedHeight(44);
 	auto *headerLayout = new QHBoxLayout(header);
 	headerLayout->setContentsMargins(16, 0, 12, 0);
@@ -44,12 +79,16 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_titleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Upcoming Meetings"), header);
 	_titleLabel->setObjectName(QStringLiteral("scheduleCardTitle"));
+	Style::setTypographyRole(*_titleLabel, Style::TypographyRole::BodyMedium);
 	headerLayout->addWidget(_titleLabel);
 
-	_countBadge = new QLabel(QStringLiteral("0"), header);
+	_countBadge = new ScheduleCountBadgeLabel(QStringLiteral("0"), header);
 	_countBadge->setObjectName(QStringLiteral("scheduleCountBadge"));
+	Style::setTypographyRole(*_countBadge, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_countBadge, Style::SemanticState::Muted);
 	_countBadge->setAlignment(Qt::AlignCenter);
 	_countBadge->setFixedHeight(20);
+	_countBadge->setMinimumWidth(20);
 	_countBadge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	headerLayout->addWidget(_countBadge, 0, Qt::AlignVCenter);
 
@@ -57,6 +96,9 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_refreshButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh"), header);
 	_refreshButton->setObjectName(QStringLiteral("scheduleRefreshBtn"));
+	Style::setControlRole(*_refreshButton, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_refreshButton, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_refreshButton, Style::TypographyRole::Caption);
 	_refreshButton->setCursor(Qt::PointingHandCursor);
 	_refreshButton->setIconSize(QSize(13, 13));
 	connect(_refreshButton, &QPushButton::clicked, this, [this] {
@@ -66,6 +108,9 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_allMeetingsButton = new QPushButton(QCoreApplication::translate("MeetingUI", "All Meetings"), header);
 	_allMeetingsButton->setObjectName(QStringLiteral("scheduleAllMeetingsBtn"));
+	Style::setControlRole(*_allMeetingsButton, Style::ControlRole::Link);
+	Style::setSizeVariant(*_allMeetingsButton, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_allMeetingsButton, Style::TypographyRole::Caption);
 	_allMeetingsButton->setCursor(Qt::PointingHandCursor);
 	_allMeetingsButton->setLayoutDirection(Qt::RightToLeft);
 	_allMeetingsButton->setIconSize(QSize(13, 13));
@@ -77,9 +122,20 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	cardLayout->addWidget(header);
 
+	auto *headerDivider = new QFrame(_cardFrame);
+	headerDivider->setObjectName(QStringLiteral("scheduleCardDivider"));
+	headerDivider->setFrameShape(QFrame::HLine);
+	headerDivider->setFixedHeight(1);
+	headerDivider->setVisible(true);
+	cardLayout->addWidget(headerDivider);
+
 	// Optional status banner when list has items and is refreshing / failed
 	_bannerLabel = new QLabel(_cardFrame);
 	_bannerLabel->setObjectName(QStringLiteral("scheduleBannerLabel"));
+	Style::setSurfaceRole(*_bannerLabel, Style::SurfaceRole::Banner);
+	Style::setTypographyRole(*_bannerLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_bannerLabel, Style::SemanticState::Muted);
+	_bannerLabel->setContentsMargins(16, 6, 16, 6);
 	_bannerLabel->setWordWrap(true);
 	_bannerLabel->setTextFormat(Qt::PlainText);
 	_bannerLabel->hide();
@@ -88,6 +144,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	// Content Host
 	auto *body = new QWidget(_cardFrame);
 	body->setObjectName(QStringLiteral("scheduleCardBody"));
+	body->setAutoFillBackground(false);
+	Style::setSurfaceRole(*body, Style::SurfaceRole::ContentTransparent);
 	auto *bodyLayout = new QVBoxLayout(body);
 	bodyLayout->setContentsMargins(10, 10, 10, 10);
 	bodyLayout->setSpacing(0);
@@ -95,6 +153,13 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	_model = new MeetingListModel(this);
 	_listView = new QListView(body);
 	_listView->setObjectName(QStringLiteral("scheduleListView"));
+	_listView->setFrameShape(QFrame::NoFrame);
+	_listView->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
+	if (auto *vp = _listView->viewport()) {
+		vp->setAutoFillBackground(false);
+		Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+	}
 	_listView->setModel(_model);
 	_listView->setItemDelegate(new MeetingListDelegate(true, _listView));
 	_listView->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -113,6 +178,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	// Clean minimalist empty panel
 	_emptyPanel = new QWidget(body);
 	_emptyPanel->setObjectName(QStringLiteral("scheduleEmptyPanel"));
+	_emptyPanel->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_emptyPanel, Style::SurfaceRole::ContentTransparent);
 	auto *emptyLayout = new QVBoxLayout(_emptyPanel);
 	emptyLayout->setContentsMargins(24, 20, 24, 20);
 	emptyLayout->setSpacing(8);
@@ -120,6 +187,7 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_emptyIconLabel = new QLabel(_emptyPanel);
 	_emptyIconLabel->setObjectName(QStringLiteral("scheduleEmptyIcon"));
+	Style::setSurfaceRole(*_emptyIconLabel, Style::SurfaceRole::Banner);
 	_emptyIconLabel->setFixedSize(44, 44);
 	_emptyIconLabel->setAlignment(Qt::AlignCenter);
 	emptyLayout->addWidget(_emptyIconLabel, 0, Qt::AlignHCenter);
@@ -129,12 +197,15 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	_emptyTitleLabel = new QLabel(
 		QCoreApplication::translate("MeetingUI", "No meetings scheduled today"), _emptyPanel);
 	_emptyTitleLabel->setObjectName(QStringLiteral("scheduleEmptyTitle"));
+	Style::setTypographyRole(*_emptyTitleLabel, Style::TypographyRole::BodyMedium);
 	_emptyTitleLabel->setAlignment(Qt::AlignCenter);
 	emptyLayout->addWidget(_emptyTitleLabel);
 
 	_emptySubtitleLabel = new QLabel(
 		QCoreApplication::translate("MeetingUI", "Scheduled meetings will appear here in chronological order."), _emptyPanel);
 	_emptySubtitleLabel->setObjectName(QStringLiteral("scheduleEmptySubtitle"));
+	Style::setTypographyRole(*_emptySubtitleLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_emptySubtitleLabel, Style::SemanticState::Muted);
 	_emptySubtitleLabel->setAlignment(Qt::AlignCenter);
 	_emptySubtitleLabel->setWordWrap(true);
 	emptyLayout->addWidget(_emptySubtitleLabel);
@@ -144,6 +215,9 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	_emptyScheduleButton = new QPushButton(
 		QCoreApplication::translate("MeetingUI", "Schedule a Meeting"), _emptyPanel);
 	_emptyScheduleButton->setObjectName(QStringLiteral("scheduleEmptyActionBtn"));
+	Style::setControlRole(*_emptyScheduleButton, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_emptyScheduleButton, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_emptyScheduleButton, Style::TypographyRole::Caption);
 	_emptyScheduleButton->setCursor(Qt::PointingHandCursor);
 	_emptyScheduleButton->setIconSize(QSize(13, 13));
 	connect(_emptyScheduleButton, &QPushButton::clicked, this, [this] {
@@ -157,6 +231,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	// Loading / Error centered state panel (when list is empty)
 	_statePanel = new QWidget(body);
 	_statePanel->setObjectName(QStringLiteral("scheduleStatePanel"));
+	_statePanel->setAutoFillBackground(false);
+	Style::setSurfaceRole(*_statePanel, Style::SurfaceRole::ContentTransparent);
 	auto *stateLayout = new QVBoxLayout(_statePanel);
 	stateLayout->setContentsMargins(24, 20, 24, 20);
 	stateLayout->setSpacing(10);
@@ -164,6 +240,8 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 
 	_stateMessageLabel = new QLabel(_statePanel);
 	_stateMessageLabel->setObjectName(QStringLiteral("scheduleStateMessage"));
+	Style::setTypographyRole(*_stateMessageLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_stateMessageLabel, Style::SemanticState::Muted);
 	_stateMessageLabel->setAlignment(Qt::AlignCenter);
 	_stateMessageLabel->setWordWrap(true);
 	_stateMessageLabel->setTextFormat(Qt::PlainText);
@@ -172,6 +250,9 @@ ScheduleWidget::ScheduleWidget(QWidget *parent)
 	_stateRetryButton = new QPushButton(
 		QCoreApplication::translate("MeetingUI", "Refresh"), _statePanel);
 	_stateRetryButton->setObjectName(QStringLiteral("scheduleStateRetryBtn"));
+	Style::setControlRole(*_stateRetryButton, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_stateRetryButton, Style::SizeVariant::Compact);
+	Style::setTypographyRole(*_stateRetryButton, Style::TypographyRole::Caption);
 	_stateRetryButton->setCursor(Qt::PointingHandCursor);
 	_stateRetryButton->setIconSize(QSize(13, 13));
 	connect(_stateRetryButton, &QPushButton::clicked, this, [this] {

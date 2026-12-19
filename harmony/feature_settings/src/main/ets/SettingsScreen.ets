@@ -1,5 +1,8 @@
+import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { CustomThemePersistence } from './CustomThemePersistence';
 import {
   BusinessNativeBridge,
   KernelCapabilitySummary,
@@ -550,6 +553,12 @@ export struct SettingsScreen {
   @State pendingDeleteProfileScope: AiSettingsProfileScope = 'chat';
   @State pendingDeleteProfileId: string = '';
   @State pendingDeleteProfileName: string = '';
+  @StorageLink('cohavora_custom_theme_name') customThemeName: string = '';
+  @State customThemeShareDraft: string = '';
+  @State customThemeErrorText: string = '';
+  @State customThemeBusy: boolean = false;
+  private customThemeFallbackReqSeq: number = 0;
+  private readonly customThemePersistence: CustomThemePersistence = new CustomThemePersistence();
 
   // Kernel & Diagnostics state
   @State kernelSummary: KernelCapabilitySummary | null = null;
@@ -653,6 +662,10 @@ export struct SettingsScreen {
 
     this.previewFrontCamera = this.settings.preferFrontCamera;
     this.isWideLayout = this.isExpandedLayout;
+    CohavoraTheme.setToneResolver((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number): number => {
+      return KernelNativeBridge.resolveEffectiveTone(userTone, tonePolicy, bgRgb, meanLuma);
+    });
+    this.callbacks.onEnsureCustomThemeRestored?.();
     if (this.returnToCallerOnBack) {
       this.localReturnToCaller = true;
     }
@@ -1135,6 +1148,285 @@ export struct SettingsScreen {
     this.patchSettings((draft: UserSettings) => {
       draft.appearanceMode = mode;
     });
+  }
+
+  private beginCustomThemeSeq(): number {
+    if (this.callbacks.onBeginCustomThemeMutation !== undefined) {
+      return this.callbacks.onBeginCustomThemeMutation();
+    }
+    this.customThemeFallbackReqSeq += 1;
+    return this.customThemeFallbackReqSeq;
+  }
+
+  private currentCustomThemeSeq(): number {
+    if (this.callbacks.onGetCustomThemeRequestSeq !== undefined) {
+      return this.callbacks.onGetCustomThemeRequestSeq();
+    }
+    return this.customThemeFallbackReqSeq;
+  }
+
+  private selectVisualEffectMode(mode: string): void {
+    const normalized: string = CohavoraTheme.normalizeVisualEffectMode(mode);
+    if (normalized === 'custom' && !CohavoraTheme.hasCustomThemeLoaded()) {
+      this.customThemeErrorText = this.t('fx_custom_sub_empty');
+      return;
+    }
+    if (normalized !== 'custom') {
+      this.beginCustomThemeSeq();
+      this.customThemeBusy = false;
+    }
+    CohavoraTheme.setVisualEffectMode(normalized);
+    if (this.settings.visualEffectMode !== normalized) {
+      this.patchSettings((draft: UserSettings) => {
+        draft.visualEffectMode = normalized;
+      });
+    }
+  }
+
+  private customThemeDir(ctx: common.Context): string {
+    return `${ctx.filesDir}/visual_effects`;
+  }
+
+  private ensureCustomThemeDir(ctx: common.Context): string {
+    const dir: string = this.customThemeDir(ctx);
+    try {
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+    } catch (_) {
+      try {
+        fileIo.mkdirSync(dir, true);
+      } catch (_) {
+      }
+    }
+    return dir;
+  }
+
+  private deleteFileQuietly(path: string): void {
+    try {
+      if (fileIo.accessSync(path)) {
+        fileIo.unlinkSync(path);
+      }
+    } catch (_) {
+    }
+  }
+
+  private async commitVersionedThemeAsync(
+    ctx: common.Context,
+    kind: string,
+    payload: Uint8Array,
+    reqSeq: number
+  ): Promise<Array<string> | null> {
+    const dir: string = this.ensureCustomThemeDir(ctx);
+    return this.customThemePersistence.commitVersionedThemeAsync(
+      dir,
+      kind,
+      payload,
+      reqSeq,
+      (): number => this.currentCustomThemeSeq()
+    );
+  }
+
+  private async pickAndImportCustomThemeZip(): Promise<void> {
+    if (this.customThemeBusy) {
+      return;
+    }
+    const reqSeq: number = this.beginCustomThemeSeq();
+    this.customThemeBusy = true;
+    this.customThemeErrorText = '';
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const selectOpts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      selectOpts.maxSelectNumber = 1;
+      selectOpts.fileSuffixFilters = ['.cohatheme', '.zip', '.*'];
+      const uris: Array<string> = await docPicker.select(selectOpts);
+      if (reqSeq !== this.currentCustomThemeSeq() || uris.length === 0 || uris[0].length === 0) {
+        return;
+      }
+      const maxArchiveBytes: number = 20 * 1024 * 1024;
+      const srcFile: fileIo.File = await fileIo.open(uris[0], fileIo.OpenMode.READ_ONLY);
+      let bytes: Uint8Array | null = null;
+      try {
+        const stat: fileIo.Stat = await fileIo.stat(srcFile.fd);
+        if (stat.size <= 0 || stat.size > maxArchiveBytes) {
+          if (reqSeq === this.currentCustomThemeSeq()) {
+            this.customThemeErrorText = this.t('fx_custom_read_failed');
+          }
+          return;
+        }
+        bytes = await this.customThemePersistence.readAllBytesFromFileAsync(srcFile, stat.size);
+      } finally {
+        await fileIo.close(srcFile);
+      }
+      if (reqSeq !== this.currentCustomThemeSeq()) {
+        return;
+      }
+      if (bytes === null || bytes.byteLength <= 0) {
+        this.customThemeErrorText = this.t('fx_custom_read_failed');
+        return;
+      }
+      const checkRes: Array<string> = KernelNativeBridge.validateThemeZip(bytes);
+      if (checkRes[0] !== '1') {
+        const reason: string = checkRes.length > 2 && checkRes[2].length > 0 ? checkRes[2] : (checkRes[1] ?? '');
+        this.customThemeErrorText = `${this.t('fx_custom_invalid_prefix')}${reason}`;
+        return;
+      }
+      const res: Array<string> | null = await this.commitVersionedThemeAsync(ctx, 'zip', bytes, reqSeq);
+      if (reqSeq !== this.currentCustomThemeSeq()) {
+        return;
+      }
+      if (res === null) {
+        this.customThemeErrorText = this.t('fx_custom_save_failed');
+        return;
+      }
+      if (res[0] === '1') {
+        const resolvedName: string = res.length > 3 && res[3].length > 0 ? res[3] : this.t('fx_custom_unnamed');
+        const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+        const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+        const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+        const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+        CohavoraTheme.setCustomThemeMeta(true, resolvedName, tonePolicy, bgRgb, meanLuma);
+        CohavoraTheme.bumpCustomThemeRevision();
+        this.callbacks.onCustomThemeStateChanged?.(true, reqSeq);
+        CohavoraTheme.setVisualEffectMode('custom');
+        if (this.settings.visualEffectMode !== 'custom') {
+          this.patchSettings((draft: UserSettings) => {
+            draft.visualEffectMode = 'custom';
+          });
+        }
+        this.showToastMsg(this.t('fx_custom_applied_toast'));
+      } else if (res[1] !== 'STALE_REQUEST') {
+        const reason: string = res.length > 2 && res[2].length > 0 ? res[2] : (res[1] ?? '');
+        this.customThemeErrorText = `${this.t('fx_custom_invalid_prefix')}${reason}`;
+      }
+    } catch (_) {
+      if (reqSeq === this.currentCustomThemeSeq()) {
+        this.customThemeErrorText = this.t('fx_custom_read_failed');
+      }
+    } finally {
+      if (reqSeq === this.currentCustomThemeSeq()) {
+        this.customThemeBusy = false;
+      }
+    }
+  }
+
+  private async applyCustomThemeShareCode(rawCode: string): Promise<boolean> {
+    const code: string = rawCode.trim();
+    this.customThemeErrorText = '';
+    if (code.length === 0) {
+      this.customThemeErrorText = this.t('fx_custom_code_placeholder');
+      return false;
+    }
+    const checkRes: Array<string> = KernelNativeBridge.validateThemeShareCode(code);
+    if (checkRes[0] !== '1') {
+      const reason: string = checkRes.length > 2 && checkRes[2].length > 0 ? checkRes[2] : (checkRes[1] ?? '');
+      this.customThemeErrorText = `${this.t('fx_custom_invalid_prefix')}${reason}`;
+      return false;
+    }
+    const reqSeq: number = this.beginCustomThemeSeq();
+    this.customThemeBusy = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const codeBytes: Uint8Array = this.customThemePersistence.encodeUtf8Bytes(code);
+      const res: Array<string> | null = await this.commitVersionedThemeAsync(ctx, 'share', codeBytes, reqSeq);
+      if (reqSeq !== this.currentCustomThemeSeq()) {
+        return false;
+      }
+      if (res === null) {
+        this.customThemeErrorText = this.t('fx_custom_save_failed');
+        return false;
+      }
+      if (res[0] === '1') {
+        const resolvedName: string = res.length > 3 && res[3].length > 0 ? res[3] : this.t('fx_custom_unnamed');
+        const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+        const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+        const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+        const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+        CohavoraTheme.setCustomThemeMeta(true, resolvedName, tonePolicy, bgRgb, meanLuma);
+        CohavoraTheme.bumpCustomThemeRevision();
+        this.callbacks.onCustomThemeStateChanged?.(true, reqSeq);
+        CohavoraTheme.setVisualEffectMode('custom');
+        if (this.settings.visualEffectMode !== 'custom') {
+          this.patchSettings((draft: UserSettings) => {
+            draft.visualEffectMode = 'custom';
+          });
+        }
+        this.closeAiSheet();
+        this.showToastMsg(this.t('fx_custom_applied_toast'));
+        return true;
+      }
+      if (res[1] !== 'STALE_REQUEST') {
+        const reason: string = res.length > 2 && res[2].length > 0 ? res[2] : (res[1] ?? '');
+        this.customThemeErrorText = `${this.t('fx_custom_invalid_prefix')}${reason}`;
+      }
+      return false;
+    } catch (_) {
+      if (reqSeq === this.currentCustomThemeSeq()) {
+        this.customThemeErrorText = this.t('fx_custom_save_failed');
+      }
+      return false;
+    } finally {
+      if (reqSeq === this.currentCustomThemeSeq()) {
+        this.customThemeBusy = false;
+      }
+    }
+  }
+
+  private async pasteCustomThemeShareCode(): Promise<void> {
+    try {
+      const sysPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+      const data: pasteboard.PasteData = await sysPasteboard.getData();
+      const text: string = data.getPrimaryText().replace(/[\r\n]+/g, '').trim();
+      if (text.length === 0 || !text.startsWith('cohatheme1:') || text.length > 16384) {
+        this.customThemeShareDraft = '';
+        this.showToastMsg(this.t('fx_custom_paste_empty'));
+        return;
+      }
+      this.customThemeShareDraft = text;
+      this.customThemeErrorText = '';
+      this.showToastMsg(this.t('fx_custom_pasted_toast'));
+    } catch (_) {
+      this.showToastMsg(this.t('fx_custom_paste_empty'));
+    }
+  }
+
+  private async clearCustomThemePackage(): Promise<void> {
+    const reqSeq: number = this.beginCustomThemeSeq();
+    this.customThemeBusy = false;
+    KernelNativeBridge.clearCustomTheme(0);
+    CohavoraTheme.setCustomThemeMeta(false, '', 0, 0, -1);
+    CohavoraTheme.bumpCustomThemeRevision();
+    this.callbacks.onCustomThemeStateChanged?.(false, reqSeq);
+    this.customThemeErrorText = '';
+    this.customThemeShareDraft = '';
+    if (this.settings.visualEffectMode === 'custom') {
+      CohavoraTheme.setVisualEffectMode('nebula');
+      this.patchSettings((draft: UserSettings) => {
+        draft.visualEffectMode = 'nebula';
+      });
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = this.ensureCustomThemeDir(ctx);
+      await this.customThemePersistence.clearPersistedThemeAsync(
+        dir,
+        reqSeq,
+        (): number => this.currentCustomThemeSeq()
+      );
+    } catch (_) {
+    }
+    if (reqSeq === this.currentCustomThemeSeq()) {
+      this.showToastMsg(this.t('fx_custom_cleared_toast'));
+    }
+  }
+
+  private buildVisualEffectTitles(): Array<string> {
+    const out: Array<string> = [];
+    for (let i: number = 0; i < CohavoraTheme.VISUAL_EFFECT_MODES.length; i++) {
+      out.push(this.t('fx_' + CohavoraTheme.VISUAL_EFFECT_MODES[i]));
+    }
+    return out;
   }
 
   private selectLanguage(lang: AppLanguage): void {
@@ -3837,21 +4129,88 @@ export struct SettingsScreen {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textSub)
         CohavoraCard({ cardPadding: 12, cardRadius: 18 }) {
-          SettingsComboBox({
-            themeMode: this.themeMode,
-            selectedTitle: this.t('fx_' + this.settings.visualEffectMode),
-            selectedSubtitle: '',
-            items: this.settingsChoiceItems(['off', 'nebula', 'moonlight'],
-              [this.t('fx_off'), this.t('fx_nebula'), this.t('fx_moonlight')], this.settings.visualEffectMode),
-            triggerTag: 'cohavora_settings_visual_effect',
-            onChoose: (id: string) => {
-              if (this.settings.visualEffectMode !== id) {
-                this.patchSettings((draft: UserSettings) => {
-                  draft.visualEffectMode = id;
-                });
+          Column({ space: 10 }) {
+            SettingsComboBox({
+              themeMode: this.themeMode,
+              selectedTitle: this.t('fx_' + CohavoraTheme.normalizeVisualEffectMode(this.settings.visualEffectMode)),
+              selectedSubtitle: '',
+              items: this.settingsChoiceItems(
+                CohavoraTheme.VISUAL_EFFECT_MODES,
+                this.buildVisualEffectTitles(),
+                CohavoraTheme.normalizeVisualEffectMode(this.settings.visualEffectMode)
+              ),
+              triggerTag: 'cohavora_settings_visual_effect',
+              onChoose: (id: string) => {
+                this.selectVisualEffectMode(id);
+              }
+            })
+
+            Text(
+              this.customThemeName.length > 0
+                ? `${this.t('fx_custom_loaded_prefix')}${this.customThemeName}`
+                : this.t('fx_custom_sub_empty')
+            )
+              .fontSize(11.5)
+              .fontColor(this.customThemeName.length > 0 ? this.palette().textSub : this.palette().textMuted)
+              .width('100%')
+
+            if (this.customThemeErrorText.length > 0) {
+              Text(this.customThemeErrorText)
+                .fontSize(11.5)
+                .fontColor(this.palette().danger)
+                .width('100%')
+            }
+
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+              Button(this.t('fx_custom_import_zip'))
+                .id('cohavora_settings_fx_import_zip_btn')
+                .height(34)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().onAccent)
+                .backgroundColor(this.palette().accent)
+                .borderRadius(10)
+                .padding({ left: 12, right: 12 })
+                .margin({ right: 8, top: 4 })
+                .enabled(!this.customThemeBusy)
+                .onClick(() => {
+                  this.pickAndImportCustomThemeZip();
+                })
+
+              Button(this.t('fx_custom_import_code'))
+                .id('cohavora_settings_fx_import_code_btn')
+                .height(34)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().text)
+                .backgroundColor(this.palette().surfaceAlt)
+                .borderRadius(10)
+                .padding({ left: 12, right: 12 })
+                .margin({ right: 8, top: 4 })
+                .onClick(() => {
+                  this.customThemeErrorText = '';
+                  this.openAiSheet('custom_theme_share');
+                })
+
+              if (this.customThemeName.length > 0 || this.settings.visualEffectMode === 'custom') {
+                Button(this.t('fx_custom_clear'))
+                  .id('cohavora_settings_fx_clear_btn')
+                  .height(34)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette().danger)
+                  .backgroundColor(this.palette().dangerSoft)
+                  .borderRadius(10)
+                  .padding({ left: 12, right: 12 })
+                  .margin({ top: 4 })
+                  .onClick(() => {
+                    this.clearCustomThemePackage();
+                  })
               }
             }
-          })
+            .width('100%')
+          }
+          .width('100%')
         }
       }
       .width('100%')
@@ -8262,6 +8621,85 @@ export struct SettingsScreen {
             this.closeAiSheet();
           }
         })
+      } else if (this.aiActiveSheetKind === 'custom_theme_share') {
+        Text(this.t('fx_custom_sheet_title'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+          .width('100%')
+        Text(this.t('fx_custom_sheet_desc'))
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(this.palette().textSub)
+          .width('100%')
+        Row({ space: 8 }) {
+          TextInput({
+            text: this.customThemeShareDraft,
+            placeholder: this.t('fx_custom_code_placeholder')
+          })
+            .id('cohavora_settings_fx_share_input')
+            .layoutWeight(1)
+            .height(42)
+            .borderRadius(10)
+            .backgroundColor(this.palette().surfaceAlt)
+            .fontColor(this.palette().text)
+            .onChange((val: string) => {
+              this.customThemeShareDraft = val.slice(0, 16384);
+              if (this.customThemeErrorText.length > 0) {
+                this.customThemeErrorText = '';
+              }
+            })
+
+          PasteButton({
+            icon: PasteIconStyle.LINES,
+            text: PasteDescription.PASTE,
+            buttonType: ButtonType.Capsule
+          })
+            .fontSize(11.5)
+            .iconSize(13)
+            .fontColor(this.palette().onAccent)
+            .iconColor(this.palette().onAccent)
+            .backgroundColor(this.palette().accent)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .height(36)
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+              if (result === PasteButtonOnClickResult.SUCCESS) {
+                this.pasteCustomThemeShareCode();
+              }
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.customThemeErrorText.length > 0) {
+          Text(this.customThemeErrorText)
+            .fontSize(11.5)
+            .fontColor(this.palette().danger)
+            .width('100%')
+        }
+
+        Row({ space: 10 }) {
+          Button(this.t('common_cancel'))
+            .layoutWeight(1)
+            .height(40)
+            .fontColor(this.palette().text)
+            .backgroundColor(this.palette().surfaceAlt)
+            .borderRadius(10)
+            .onClick(() => {
+              this.closeAiSheet();
+            })
+          Button(this.t('fx_custom_apply'))
+            .id('cohavora_settings_fx_apply_code_btn')
+            .layoutWeight(1)
+            .height(40)
+            .fontColor(this.palette().onAccent)
+            .backgroundColor(this.palette().accent)
+            .borderRadius(10)
+            .onClick(() => {
+              this.applyCustomThemeShareCode(this.customThemeShareDraft);
+            })
+        }
+        .width('100%')
       }
     }
     .width('100%')

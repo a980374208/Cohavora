@@ -2,8 +2,9 @@
 
 #include "src/net/meeting_types.h"
 
+#include "src/ui/window/app_dialog.h"
+
 #include <QtCore/QStringList>
-#include <QtWidgets/QDialog>
 
 #include <optional>
 
@@ -25,7 +26,7 @@ class SessionManager;
 
 namespace MeetingUI {
 
-class MeetingBookingDialog final : public QDialog {
+class MeetingBookingDialog final : public MeetingUI::Window::AppDialog {
 public:
 	MeetingBookingDialog(
 		OpenMeeting::MeetingCatalogController &controller,

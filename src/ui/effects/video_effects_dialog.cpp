@@ -8,7 +8,7 @@
 #include "src/render/local_video_render_input.h"
 #include "src/render/qt_cpu_video_renderer.h"
 #include "src/ui/app_icons.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -31,7 +31,7 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
-#include <QtWidgets/QToolButton>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -46,31 +46,19 @@ namespace {
 constexpr int kDialogRadius = 12;
 constexpr int kPreviewFirstFrameTimeoutMs = 5000;
 
-void setFixedPixelFont(QWidget *w, int px, bool bold = false) {
-    if (!w) {
-        return;
-    }
-    QFont f = w->font();
-    f.setPixelSize(px);
-    f.setBold(bold);
-    w->setFont(f);
-}
-
 QImage buildPresetGradientBackground(const QString &presetUri) {
-    QColor start(QStringLiteral("#234e70"));
-    QColor end(QStringLiteral("#4c86b5"));
+    QString presetKey = QStringLiteral("studio");
     if (presetUri.contains(QStringLiteral("warm_office"))) {
-        start = QColor(QStringLiteral("#6a4c3b"));
-        end = QColor(QStringLiteral("#c28e6b"));
+        presetKey = QStringLiteral("warm");
     } else if (presetUri.contains(QStringLiteral("mint_glass"))) {
-        start = QColor(QStringLiteral("#1d5b4f"));
-        end = QColor(QStringLiteral("#56ab91"));
+        presetKey = QStringLiteral("nature");
     }
+    const auto colors = Style::virtualBgPresetColors(presetKey);
     QImage img(640, 360, QImage::Format_RGBA8888);
     QPainter p(&img);
     QLinearGradient grad(0, 0, img.width(), img.height());
-    grad.setColorAt(0.0, start);
-    grad.setColorAt(1.0, end);
+    grad.setColorAt(0.0, colors.start);
+    grad.setColorAt(1.0, colors.end);
     p.fillRect(img.rect(), grad);
     return img;
 }
@@ -168,6 +156,7 @@ public:
             QWidget *parent = nullptr)
         : QWidget(parent)
         , _controller(std::move(controller)) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::MediaCanvasExcluded);
         setMinimumSize(320, 200);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         _renderTimer.setInterval(33);
@@ -352,9 +341,7 @@ protected:
         }
 
         if (!_statusText.isEmpty() && _frame.isNull()) {
-            QFont f = font();
-            f.setPixelSize(12);
-            painter.setFont(f);
+            painter.setFont(Style::fontFor(Style::TypographyRole::Caption));
             painter.setPen(_statusError
                 ? Theme::color(Theme::ColorRole::Danger)
                 : Theme::color(Theme::ColorRole::TextSecondary));
@@ -425,13 +412,24 @@ private:
 VideoEffectsDialog::VideoEffectsDialog(
         std::shared_ptr<cohavora::plugin::VideoEffectController> controller,
         QWidget *parent)
-    : QDialog(parent)
+    : AppDialog(parent, [] {
+        Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(820, 560);
+        opts.cornerRadius = kDialogRadius;
+        opts.resizable = true;
+        opts.showCloseButton = true;
+        opts.useBuiltInTitleBar = true;
+        opts.adaptiveScroll = false;
+        opts.enableEffectBackdrop = true;
+        return opts;
+    }())
     , _controller(controller
         ? std::move(controller)
         : std::make_shared<cohavora::plugin::VideoEffectController>()) {
     setObjectName(QStringLiteral("videoEffectsDialog"));
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint);
     setModal(false);
+    setMinimumSize(680, 480);
+    resize(820, 560);
 
     _tone = Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark
@@ -443,32 +441,6 @@ VideoEffectsDialog::VideoEffectsDialog(
     retranslateUi();
     applyThemeVisuals();
     updateActiveSummaryBadge();
-
-    Theme::makeDialogAdaptive(*this, QSize(820, 560));
-    setMinimumSize(680, 480);
-
-    const QPointer<QWidget> titleBar(_titleBar);
-    FramelessDialogFrameOptions frameOptions;
-    frameOptions.radius = kDialogRadius;
-    frameOptions.resizeMargin = 6;
-    frameOptions.resizable = true;
-    frameOptions.captionHitTest = [this, titleBar](QPoint point) {
-        if (!titleBar || !titleBar->isVisibleTo(this)) {
-            return false;
-        }
-        const QPoint local = titleBar->mapFrom(this, point);
-        if (!titleBar->rect().contains(local)) {
-            return false;
-        }
-        for (QWidget *child = titleBar->childAt(local); child && child != titleBar;
-             child = child->parentWidget()) {
-            if (qobject_cast<QAbstractButton *>(child) || child->focusPolicy() != Qt::NoFocus) {
-                return false;
-            }
-        }
-        return true;
-    };
-    installFramelessDialogFrame(*this, std::move(frameOptions));
 
     Theme::observeChanges(*this, [this]() {
         _tone = Theme::effectiveTheme() == Theme::Theme::Dark
@@ -483,56 +455,49 @@ VideoEffectsDialog::~VideoEffectsDialog() {
 }
 
 void VideoEffectsDialog::buildUi() {
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
+    if (auto *titleBar = titleBarWidget()) {
+        if (auto *titleLayout = qobject_cast<QHBoxLayout *>(titleBar->layout())) {
+            _headerIconLabel = new QLabel(titleBar);
+            _headerIconLabel->setFixedSize(18, 18);
+            _headerIconLabel->setAlignment(Qt::AlignCenter);
+            titleLayout->insertWidget(0, _headerIconLabel, 0, Qt::AlignVCenter);
+
+            if (auto *titleLbl = titleBar->findChild<QLabel *>(QStringLiteral("appDialogTitleLabel"))) {
+                titleLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+            }
+            titleLayout->setStretch(1, 0);
+
+            _activeBadgeLabel = new QLabel(titleBar);
+            _activeBadgeLabel->setObjectName(QStringLiteral("effectsStatusBadge"));
+            Style::setSurfaceRole(*_activeBadgeLabel, Style::SurfaceRole::Banner);
+            Style::setSizeVariant(*_activeBadgeLabel, Style::SizeVariant::Compact);
+            Style::setTypographyRole(*_activeBadgeLabel, Style::TypographyRole::Caption);
+            _activeBadgeLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            _activeBadgeLabel->setFixedHeight(22);
+            _activeBadgeLabel->setContentsMargins(9, 0, 9, 0);
+            _activeBadgeLabel->setAlignment(Qt::AlignCenter);
+            titleLayout->insertWidget(2, _activeBadgeLabel, 0, Qt::AlignVCenter);
+            titleLayout->insertStretch(3, 1);
+        }
+    }
+
+    auto *bodyHost = contentWidget();
+    auto *root = contentLayout();
+    root->setContentsMargins(18, 12, 18, 8);
     root->setSpacing(0);
 
-    // 1. Unified 48px Frameless Title Bar
-    _titleBar = new QWidget(this);
-    _titleBar->setObjectName(QStringLiteral("effectsDialogTitleBar"));
-    _titleBar->setFixedHeight(48);
-    auto *titleLayout = new QHBoxLayout(_titleBar);
-    titleLayout->setContentsMargins(18, 0, 14, 0);
-    titleLayout->setSpacing(10);
-
-    _headerIconLabel = new QLabel(_titleBar);
-    _headerIconLabel->setFixedSize(18, 18);
-    _headerIconLabel->setAlignment(Qt::AlignCenter);
-    titleLayout->addWidget(_headerIconLabel, 0, Qt::AlignVCenter);
-
-    _titleLabel = new QLabel(_titleBar);
-    setFixedPixelFont(_titleLabel, 15, true);
-    titleLayout->addWidget(_titleLabel, 0, Qt::AlignVCenter);
-
-    _activeBadgeLabel = new QLabel(_titleBar);
-    _activeBadgeLabel->setObjectName(QStringLiteral("effectsStatusBadge"));
-    setFixedPixelFont(_activeBadgeLabel, 11, false);
-    _activeBadgeLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    _activeBadgeLabel->setFixedHeight(22);
-    _activeBadgeLabel->setAlignment(Qt::AlignCenter);
-    titleLayout->addWidget(_activeBadgeLabel, 0, Qt::AlignVCenter);
-
-    titleLayout->addStretch(1);
-
-    _closeButton = new QToolButton(_titleBar);
-    _closeButton->setObjectName(QStringLiteral("effectsDialogCloseBtn"));
-    _closeButton->setFixedSize(30, 30);
-    _closeButton->setIconSize(QSize(14, 14));
-    _closeButton->setCursor(Qt::PointingHandCursor);
-    connect(_closeButton, &QToolButton::clicked, this, &QDialog::accept);
-    titleLayout->addWidget(_closeButton);
-
-    root->addWidget(_titleBar);
-
-    // 2. Main Two-Column Content Area (Left: Live Preview, Right: Beauty/BG/Plugin Controls)
-    auto *bodyWidget = new QWidget(this);
+    // Main Two-Column Content Area (Left: Live Preview, Right: Beauty/BG/Plugin Controls)
+    auto *bodyWidget = new QWidget(bodyHost);
+    bodyWidget->setAutoFillBackground(false);
+    Style::setSurfaceRole(*bodyWidget, Style::SurfaceRole::ContentTransparent);
     auto *bodyLayout = new QHBoxLayout(bodyWidget);
-    bodyLayout->setContentsMargins(18, 14, 18, 10);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(16);
 
     // Left Column: Preview Card
     _previewCard = new QFrame(bodyWidget);
     _previewCard->setObjectName(QStringLiteral("effectsPreviewCard"));
+    Style::setSurfaceRole(*_previewCard, Style::SurfaceRole::Card);
     _previewCard->setMinimumWidth(330);
     _previewCard->setMaximumWidth(420);
     auto *previewCol = new QVBoxLayout(_previewCard);
@@ -543,7 +508,8 @@ void VideoEffectsDialog::buildUi() {
     previewCol->addWidget(_previewSurface, 1);
 
     _previewHintLabel = new QLabel(_previewCard);
-    setFixedPixelFont(_previewHintLabel, 12, false);
+    Style::setTypographyRole(*_previewHintLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_previewHintLabel, Style::SemanticState::Muted);
     _previewHintLabel->setWordWrap(true);
     _previewHintLabel->hide();
     previewCol->addWidget(_previewHintLabel);
@@ -554,7 +520,7 @@ void VideoEffectsDialog::buildUi() {
 
     _mirrorCheck = new QCheckBox(_previewCard);
     _mirrorCheck->setChecked(true);
-    setFixedPixelFont(_mirrorCheck, 12, false);
+    Style::setTypographyRole(*_mirrorCheck, Style::TypographyRole::Caption);
     connect(_mirrorCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (_previewSurface) {
             _previewSurface->setMirrored(checked);
@@ -568,7 +534,9 @@ void VideoEffectsDialog::buildUi() {
     _resetAllBtn->setObjectName(QStringLiteral("effectsResetAllBtn"));
     _resetAllBtn->setCursor(Qt::PointingHandCursor);
     _resetAllBtn->setFixedHeight(30);
-    setFixedPixelFont(_resetAllBtn, 12, false);
+    Style::setControlRole(*_resetAllBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_resetAllBtn, Style::SizeVariant::Compact);
+    Style::setTypographyRole(*_resetAllBtn, Style::TypographyRole::Caption);
     previewToolsRow->addWidget(_resetAllBtn);
 
     previewCol->addLayout(previewToolsRow);
@@ -601,32 +569,22 @@ void VideoEffectsDialog::buildUi() {
 
     root->addWidget(bodyWidget, 1);
 
-    // 3. Footer Bar
-    auto *footerBar = new QWidget(this);
-    footerBar->setObjectName(QStringLiteral("effectsDialogFooter"));
-    auto *footerLayout = new QHBoxLayout(footerBar);
-    footerLayout->setContentsMargins(18, 8, 18, 14);
-    footerLayout->setSpacing(12);
-
-    _footerStatusLabel = new QLabel(footerBar);
-    setFixedPixelFont(_footerStatusLabel, 12, false);
-    _footerStatusLabel->setWordWrap(true);
-    _footerStatusLabel->hide();
-    footerLayout->addWidget(_footerStatusLabel, 1);
-
-    footerLayout->addStretch(1);
-
-    _doneButton = new QPushButton(footerBar);
+    _doneButton = addActionButton(QString(), Style::ControlRole::Primary, true);
     _doneButton->setObjectName(QStringLiteral("effectsDialogDoneBtn"));
     _doneButton->setCursor(Qt::PointingHandCursor);
     _doneButton->setFixedHeight(34);
     _doneButton->setMinimumWidth(96);
-    _doneButton->setDefault(true);
-    setFixedPixelFont(_doneButton, 13, true);
     connect(_doneButton, &QPushButton::clicked, this, &QDialog::accept);
-    footerLayout->addWidget(_doneButton);
 
-    root->addWidget(footerBar);
+    if (QWidget *footerBar = _doneButton->parentWidget()) {
+        _footerStatusLabel = new QLabel(footerBar);
+        Style::setTypographyRole(*_footerStatusLabel, Style::TypographyRole::Caption);
+        _footerStatusLabel->setWordWrap(true);
+        _footerStatusLabel->hide();
+        if (auto *footerLayout = qobject_cast<QHBoxLayout *>(footerBar->layout())) {
+            footerLayout->insertWidget(0, _footerStatusLabel, 1);
+        }
+    }
 }
 
 void VideoEffectsDialog::setExternalPipeline(
@@ -768,33 +726,35 @@ void VideoEffectsDialog::showStatusFeedback(const QString &message, bool isError
         _footerStatusLabel->hide();
         return;
     }
-    _footerStatusLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
-        .arg(Theme::color(isError ? Theme::ColorRole::Danger : Theme::ColorRole::TextSecondary).name()));
+    Style::setSemanticState(*_footerStatusLabel,
+        isError ? Style::SemanticState::Danger : Style::SemanticState::Muted);
+    if (auto *s = _footerStatusLabel->style()) {
+        s->unpolish(_footerStatusLabel);
+        s->polish(_footerStatusLabel);
+    }
     _footerStatusLabel->setText(message);
     _footerStatusLabel->show();
+    _footerStatusLabel->update();
 }
 
 void VideoEffectsDialog::done(int result) {
     stopPreview();
-    QDialog::done(result);
+    AppDialog::done(result);
 }
 
 void VideoEffectsDialog::changeEvent(QEvent *event) {
-    QDialog::changeEvent(event);
-    if (event && event->type() == QEvent::LanguageChange) {
-        retranslateUi();
-    }
+    AppDialog::changeEvent(event);
 }
 
 void VideoEffectsDialog::hideEvent(QHideEvent *event) {
-    QDialog::hideEvent(event);
+    AppDialog::hideEvent(event);
     if (_previewSurface) {
         _previewSurface->setTimerPaused(true);
     }
 }
 
 void VideoEffectsDialog::showEvent(QShowEvent *event) {
-    QDialog::showEvent(event);
+    AppDialog::showEvent(event);
     if (_previewSurface) {
         _previewSurface->setTimerPaused(false);
     }
@@ -822,32 +782,17 @@ void VideoEffectsDialog::updateActiveSummaryBadge() {
     _activeBadgeLabel->setText(active
         ? QCoreApplication::translate("MeetingUI", "Effects On")
         : QCoreApplication::translate("MeetingUI", "Original Video"));
-    const QColor accent = Theme::color(Theme::ColorRole::Accent);
-    const QColor textMuted = Theme::color(Theme::ColorRole::TextSecondary);
-    const QColor surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt);
-    const QColor border = Theme::color(Theme::ColorRole::Border);
-    QColor fg = active ? accent : textMuted;
-    QColor bg = surfaceAlt;
-    QColor badgeBorder = border;
-    if (active) {
-        bg = accent;
-        bg.setAlphaF(0.14);
-        badgeBorder = accent;
-        badgeBorder.setAlphaF(0.35);
+    Style::setSemanticState(*_activeBadgeLabel,
+        active ? Style::SemanticState::Accent : Style::SemanticState::Muted);
+    if (auto *s = _activeBadgeLabel->style()) {
+        s->unpolish(_activeBadgeLabel);
+        s->polish(_activeBadgeLabel);
     }
-    _activeBadgeLabel->setStyleSheet(QStringLiteral(
-        "QLabel { color: %1; background: %2; border: 1px solid %3; border-radius: 11px;"
-        "  padding: 0px 9px; font-weight: %4; }")
-        .arg(
-            fg.name(QColor::HexArgb),
-            bg.name(QColor::HexArgb),
-            badgeBorder.name(QColor::HexArgb),
-            active ? QStringLiteral("600") : QStringLiteral("500")));
+    _activeBadgeLabel->update();
 }
 
 void VideoEffectsDialog::applyThemeVisuals() {
     Theme::setTone(*this, _tone);
-    Theme::applySurfacePalette(*this, _tone);
     Theme::styleChoiceControls(*this, _tone);
 
     if (_panel) {
@@ -857,51 +802,14 @@ void VideoEffectsDialog::applyThemeVisuals() {
         _headerIconLabel->setPixmap(
             Theme::icon(Theme::Icon::Sparkle, Theme::ColorRole::Accent).pixmap(16, 16));
     }
-    if (_closeButton) {
-        _closeButton->setIcon(Theme::icon(Theme::Icon::Close, Theme::ColorRole::TextSecondary));
-    }
-
-    const QString winBg = Theme::color(Theme::ColorRole::Window).name();
-    const QString surface = Theme::color(Theme::ColorRole::Surface).name();
-    const QString border = Theme::color(Theme::ColorRole::Border).name();
-    const QString hover = Theme::color(Theme::ColorRole::Hover).name();
-    const QString text = Theme::color(Theme::ColorRole::Text).name();
-    const QString textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const QString accent = Theme::color(Theme::ColorRole::Accent).name();
-    const QString accentHover = Theme::color(Theme::ColorRole::AccentHover).name();
-    const QString onAccent = Theme::color(Theme::ColorRole::OnAccent).name();
-
-    setStyleSheet(QStringLiteral(
-        "QDialog#videoEffectsDialog { background: %1; color: %5; }"
-        "QWidget#effectsDialogTitleBar { background: %2; border-bottom: 1px solid %3; }"
-        "QWidget#effectsDialogFooter { background: %1; border-top: 1px solid %3; }"
-        "QFrame#effectsPreviewCard { background: %2; border: 1px solid %3; border-radius: 10px; }"
-        "QToolButton#effectsDialogCloseBtn { background: transparent; border: none; border-radius: 7px; }"
-        "QToolButton#effectsDialogCloseBtn:hover { background: %4; }"
-        "QPushButton#effectsResetAllBtn { background: %2; color: %5; border: 1px solid %3; border-radius: 8px; padding: 0 12px; }"
-        "QPushButton#effectsResetAllBtn:hover { background: %4; border-color: %6; }"
-        "QPushButton#effectsDialogDoneBtn { background: %6; color: %8; border: none; border-radius: 8px; padding: 0 18px; }"
-        "QPushButton#effectsDialogDoneBtn:hover { background: %7; }")
-        .arg(winBg, surface, border, hover, text, accent, accentHover, onAccent));
-
-    if (_titleLabel) {
-        _titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(text));
-    }
-    if (_previewHintLabel) {
-        _previewHintLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textSec));
-    }
     updateActiveSummaryBadge();
+    update();
 }
 
 void VideoEffectsDialog::retranslateUi() {
+    AppDialog::retranslateUi();
     const QString title = QCoreApplication::translate("MeetingUI", "Beauty & Video Effects");
-    setWindowTitle(title);
-    if (_titleLabel) {
-        _titleLabel->setText(title);
-    }
-    if (_closeButton) {
-        _closeButton->setToolTip(QCoreApplication::translate("MeetingUI", "Close"));
-    }
+    setDialogTitle(title);
     if (_mirrorCheck) {
         _mirrorCheck->setText(QCoreApplication::translate("MeetingUI", "Mirror preview"));
     }

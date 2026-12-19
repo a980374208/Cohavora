@@ -13,7 +13,7 @@
     <string name="home_join_by_id">输入会议号</string>
     <string name="home_schedule_pill">预约会议</string>
     <string name="home_wireless_share">无线共享</string>
-    <string name="home_assistant_card_subtitle">会前查日程、查设备、查更新、调偏好或一键入会</string>
+    <string name="home_assistant_card_subtitle">查日程、查设备、查更新或一键入会</string>
     <string name="home_status_pending_confirm">待确认</string>
     <string name="home_status_processing">处理中</string>
     <string name="home_action_open">打开</string>

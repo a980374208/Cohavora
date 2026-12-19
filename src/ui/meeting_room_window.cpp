@@ -22,6 +22,9 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/share_popup_privacy.h"
 #include "src/ui/app_icons.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
+#include "src/ui/window/app_dialog.h"
 #include "src/core/call_invite_controller.h"
 #include "src/core/contact_catalog_controller.h"
 #include "src/core/presence_watch_controller.h"
@@ -45,12 +48,13 @@
 #include "src/telemetry/telemetry_report.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include <QtGui/QKeyEvent>
+#include <QtGui/QMoveEvent>
+#include <QtGui/QPalette>
 #include <QtGui/QTextDocument>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDateTimeEdit>
 #include <QtWidgets/QDialog>
-#include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QFileDialog>
 #include "directory_icon_provider.h"
 #include <QtWidgets/QVBoxLayout>
@@ -197,6 +201,27 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *event) override {
+		{
+			QPainter bg(this);
+			bg.setRenderHint(QPainter::Antialiasing, true);
+			const auto gp = Style::resolveGlassPalette();
+			const auto sem = Style::semanticState(*this);
+			QColor accent = AppTheme::color(AppTheme::ColorRole::Border);
+			QColor fill = gp.popup;
+			if (sem == Style::SemanticState::Warning) {
+				accent = AppTheme::color(AppTheme::ColorRole::Warning);
+				fill = Style::withOpacity(accent, 0.14);
+			} else if (sem == Style::SemanticState::Success) {
+				accent = AppTheme::color(AppTheme::ColorRole::Success);
+				fill = Style::withOpacity(accent, 0.14);
+			} else if (sem == Style::SemanticState::Danger) {
+				accent = AppTheme::color(AppTheme::ColorRole::Danger);
+				fill = Style::withOpacity(accent, 0.14);
+			}
+			Style::Primitives::drawGlassSurface(
+				bg, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8.0,
+				fill, accent, gp.highlightInner);
+		}
 		QLabel::paintEvent(event);
 		if (!_spinning) {
 			return;
@@ -220,6 +245,48 @@ private:
 	bool _spinning = false;
 	QTimer *_timer = nullptr;
 	QElapsedTimer _clock;
+};
+
+class RoomStageBannerLabel final : public QLabel {
+public:
+	explicit RoomStageBannerLabel(Style::SurfaceRole role, QWidget *parent = nullptr)
+		: QLabel(parent), role_(role) {
+		Style::setSurfaceRole(*this, role);
+		Style::setTypographyRole(*this, Style::TypographyRole::Caption);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *event) override {
+		{
+			QPainter p(this);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			const auto gp = Style::resolveGlassPalette();
+			const auto sem = Style::semanticState(*this);
+			QColor fill = (role_ == Style::SurfaceRole::Popup) ? gp.popup : gp.banner;
+			QColor border = gp.border;
+			if (sem == Style::SemanticState::Success) {
+				border = AppTheme::color(AppTheme::ColorRole::Success);
+				fill = Style::withOpacity(border, 0.15);
+			} else if (sem == Style::SemanticState::Warning) {
+				border = AppTheme::color(AppTheme::ColorRole::Warning);
+				fill = Style::withOpacity(border, 0.15);
+			} else if (sem == Style::SemanticState::Danger) {
+				border = AppTheme::color(AppTheme::ColorRole::Danger);
+				fill = Style::withOpacity(border, 0.15);
+			} else if (sem == Style::SemanticState::Accent) {
+				fill = AppTheme::color(AppTheme::ColorRole::AccentSoft);
+				border = AppTheme::color(AppTheme::ColorRole::Accent);
+			}
+			const qreal radius = (role_ == Style::SurfaceRole::Popup) ? 8.0 : 0.0;
+			Style::Primitives::drawGlassSurface(
+				p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius,
+				fill, border, gp.highlightInner);
+		}
+		QLabel::paintEvent(event);
+	}
+
+private:
+	Style::SurfaceRole role_;
 };
 
 void setRecoveryBannerSpinning(QLabel *banner, bool spinning) {
@@ -359,8 +426,14 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 	, _coordinator(std::move(coordinator)) {
 	closeStandaloneNotices();
 	setObjectName("MeetingRoomWindow");
+	AppTheme::markStyleMigrated(*this);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
 	AppTheme::setTone(*this, AppTheme::Tone::Dark);
 	AppTheme::observeChanges(*this, [this] {
+		syncPerimeterSurfaceHosts();
+		if (_topBar) _topBar->update();
+		if (_encryptionPanel) _encryptionPanel->update();
+		if (_bottomBar) _bottomBar->update();
 		update();
 		if (_stageContainer) _stageContainer->update();
 	});
@@ -497,8 +570,14 @@ MeetingRoomWindow::MeetingRoomWindow(
 	// Isolated presentation fixture: the bindings, tile operations and CPU
 	// renderer are production paths; no device capture or account singleton.
 	setObjectName("MeetingRoomWindowParticipantFixture");
+	AppTheme::markStyleMigrated(*this);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
 	AppTheme::setTone(*this, AppTheme::Tone::Dark);
 	AppTheme::observeChanges(*this, [this] {
+		syncPerimeterSurfaceHosts();
+		if (_topBar) _topBar->update();
+		if (_encryptionPanel) _encryptionPanel->update();
+		if (_bottomBar) _bottomBar->update();
 		update();
 		if (_stageContainer) _stageContainer->update();
 	});
@@ -507,6 +586,7 @@ MeetingRoomWindow::MeetingRoomWindow(
 	} else {
 		_topBar = new RoomTopBarWidget(this);
 		_stageContainer = new QWidget(this);
+		Style::setSurfaceRole(*_stageContainer, Style::SurfaceRole::MediaCanvasExcluded);
 		_bottomBar = new RoomBottomBarWidget(this);
 		_localTile = new VideoTileWidget(_config.displayName, true, _stageContainer);
 		_localTile->setIdentity("local");
@@ -549,13 +629,20 @@ MeetingRoomWindow::MeetingRoomWindow(
 	_config(config),
 	_cameraManager(std::move(cameraManager)) {
 	setObjectName("MeetingRoomWindowCameraOwnerFixture");
+	AppTheme::markStyleMigrated(*this);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::WindowRoot);
 	AppTheme::setTone(*this, AppTheme::Tone::Dark);
 	AppTheme::observeChanges(*this, [this] {
+		syncPerimeterSurfaceHosts();
+		if (_topBar) _topBar->update();
+		if (_encryptionPanel) _encryptionPanel->update();
+		if (_bottomBar) _bottomBar->update();
 		update();
 		if (_stageContainer) _stageContainer->update();
 	});
 	_topBar = new RoomTopBarWidget(this);
 	_stageContainer = new QWidget(this);
+	Style::setSurfaceRole(*_stageContainer, Style::SurfaceRole::MediaCanvasExcluded);
 	_bottomBar = new RoomBottomBarWidget(this);
 	_localTile = new VideoTileWidget(
 		QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(_config.displayName),
@@ -600,6 +687,7 @@ MeetingRoomWindow::~MeetingRoomWindow() {
 	syncMainWindowCaptureExclusion();
 	retireVideoEffectsDialog(true);
 	retirePollStandaloneWindow(true);
+	retirePerimeterSurfaceHosts();
 	if (_agentCoordinator && _coordinator &&
 		_agentCoordinator->attachedMeeting() == _coordinator.get()) {
 		_agentCoordinator->attachMeeting(nullptr);
@@ -627,6 +715,8 @@ void MeetingRoomWindow::showEvent(QShowEvent *e) {
 	updateStageGeometry();
 	setupNativeWindow();
 	tryActivateGpuBackend();
+	syncPerimeterSurfaceHosts();
+	syncPerimeterMediaLoadFreeze();
 	scheduleViewportIntent(true);
 	updateVideoLayout();
 }
@@ -639,9 +729,15 @@ void MeetingRoomWindow::hideEvent(QHideEvent *e) {
 	if (_layoutPopup) _layoutPopup->hide();
 	if (_videoPagingControls) _videoPagingControls->hide();
 	if (_danmakuOverlay) _danmakuOverlay->syncGeometry();
+	retirePerimeterSurfaceHosts();
 	scheduleViewportIntent(true);
 	updateVideoLayout();
 	Ui::RpWidget::hideEvent(e);
+}
+
+void MeetingRoomWindow::moveEvent(QMoveEvent *e) {
+	Ui::RpWidget::moveEvent(e);
+	syncPerimeterSurfaceOrigins();
 }
 
 void MeetingRoomWindow::changeEvent(QEvent *e) {
@@ -671,6 +767,7 @@ void MeetingRoomWindow::changeEvent(QEvent *e) {
 
 void MeetingRoomWindow::closeEvent(QCloseEvent *e) {
 	dismissDepartureNotice();
+	retirePerimeterSurfaceHosts();
 	if (!_closeRequested) {
 		_closeRequested = true;
 		const bool requestLeave = !_closingForSessionInvalidation &&
@@ -733,8 +830,9 @@ void MeetingRoomWindow::initLayout() {
 		setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora - Meeting ID: %1").arg(mId));
 	}
 	_stageContainer = new QWidget(this);
-	MeetingUI::AppTheme::setStyleVariant(*_stageContainer, "meeting-room-window-stagecontainer");
+	Style::setSurfaceRole(*_stageContainer, Style::SurfaceRole::MediaCanvasExcluded);
 	if ((_videoCanvas = livekit::render::CreateVideoCanvas(_stageContainer, &_renderDiagnostics))) {
+		Style::setSurfaceRole(*_videoCanvas, Style::SurfaceRole::MediaCanvasExcluded);
 		_videoCanvas->setGeometry(_stageContainer->rect());
 		_videoCanvas->hide();
 		connect(_videoCanvas, &livekit::render::VideoCanvas::rendererUnavailable,
@@ -1018,7 +1116,7 @@ void MeetingRoomWindow::initLayout() {
 	_localTile->setAudioMuted(_config.audioMuted);
 	_localTile->setVideoActive(_config.videoEnabled);
 
-	_localRecordingBanner = new QLabel(this);
+	_localRecordingBanner = new RoomStageBannerLabel(Style::SurfaceRole::Banner, this);
 	_localRecordingBanner->setObjectName(QStringLiteral("meetingLocalRecordingBanner"));
 	_localRecordingBanner->setAlignment(Qt::AlignCenter);
 	_localRecordingBanner->setWordWrap(true);
@@ -1036,11 +1134,15 @@ void MeetingRoomWindow::initLayout() {
 		}
 	});
 
-	_inviteHintBanner = new QLabel(QCoreApplication::translate("MeetingUI", "Waiting for more participants..."), _stageContainer);
+	_inviteHintBanner = new RoomStageBannerLabel(Style::SurfaceRole::Popup, _stageContainer);
+	_inviteHintBanner->setText(QCoreApplication::translate("MeetingUI", "Waiting for more participants..."));
 	_inviteHintBanner->setAlignment(Qt::AlignCenter);
+	Style::setSemanticState(*_inviteHintBanner, Style::SemanticState::Muted);
 	MeetingUI::AppTheme::setStyleVariant(*_inviteHintBanner, "meeting-room-window-invitehintbanner");
 
 	_recoveryBanner = new RecoveryBannerLabel(_stageContainer);
+	Style::setSurfaceRole(*_recoveryBanner, Style::SurfaceRole::Popup);
+	Style::setTypographyRole(*_recoveryBanner, Style::TypographyRole::Caption);
 	_recoveryBanner->setAlignment(Qt::AlignCenter);
 	_recoveryBanner->hide();
 	setupVideoPagingControls();
@@ -1865,7 +1967,29 @@ void MeetingRoomWindow::switchSidebar(ActiveSidebar target) {
 			title = QCoreApplication::translate("MeetingUI", "Polls");
 		}
 		if (panel && id != 0) {
+			if (panel == _participantsSidebar && _participantsSurfaceHost) {
+				_participantsSurfaceHost->retire();
+				_participantsSurfaceHost->deleteLater();
+				_participantsSurfaceHost.clear();
+			} else if (panel == _chatSidebar && _chatSurfaceHost) {
+				_chatSurfaceHost->retire();
+				_chatSurfaceHost->deleteLater();
+				_chatSurfaceHost.clear();
+			} else if (panel == _transcriptSidebar && _transcriptSurfaceHost) {
+				_transcriptSurfaceHost->retire();
+				_transcriptSurfaceHost->deleteLater();
+				_transcriptSurfaceHost.clear();
+			} else if (panel == _copilotSidebar && _copilotSurfaceHost) {
+				_copilotSurfaceHost->retire();
+				_copilotSurfaceHost->deleteLater();
+				_copilotSurfaceHost.clear();
+			} else if (panel == _pollPanel && _pollSurfaceHost) {
+				_pollSurfaceHost->retire();
+				_pollSurfaceHost->deleteLater();
+				_pollSurfaceHost.clear();
+			}
 			_sharePresentationController->toggleFloatingToolPanel(id, panel, title, this);
+			syncPerimeterSurfaceHosts();
 			updateChatUnread();
 			if (_sharePresentationController->floatingToolPanelSidebarId() == 3 && _copilotSidebar) {
 				_copilotSidebar->focusInput();
@@ -1984,6 +2108,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		}
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		setRecoveryBannerSpinning(_recoveryBanner, true);
+		Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Normal);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Preparing audio and video devices..."));
 		_recoveryBanner->show();
@@ -1995,6 +2120,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 	case OpenMeeting::MeetingState::StartingLocalMedia: {
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		setRecoveryBannerSpinning(_recoveryBanner, true);
+		Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Normal);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Connecting to the meeting..."));
 		_recoveryBanner->show();
@@ -2006,6 +2132,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 		setRecoveryBannerSpinning(_recoveryBanner, true);
 		_wasReconnecting = true;
+		Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Warning);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-2");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Connection interrupted. Reconnecting to the meeting..."));
 		_recoveryBanner->show();
@@ -2018,12 +2145,14 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		setRecoveryBannerSpinning(_recoveryBanner, false);
 		if (!_mediaPreparationError.isEmpty()) {
 			if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+			Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Danger);
 			MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-4");
 			_recoveryBanner->setText(_mediaPreparationError);
 			_recoveryBanner->show();
 			_recoveryBanner->raise();
 		} else if (_wasReconnecting) {
 			_wasReconnecting = false;
+			Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Success);
 			MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-3");
 			_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Meeting connection restored"));
 			_recoveryBanner->show();
@@ -2042,6 +2171,7 @@ void MeetingRoomWindow::updateRecoveryStateUi(OpenMeeting::MeetingState state, c
 		setRecoveryBannerSpinning(_recoveryBanner, false);
 		_wasReconnecting = false;
 		if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
+		Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Danger);
 		MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner-4");
 		_recoveryBanner->setText(QCoreApplication::translate("MeetingUI", "Meeting connection failed: %1").arg(detail.isEmpty() ? QCoreApplication::translate("MeetingUI", "Network or authentication error") : detail));
 		_recoveryBanner->show();
@@ -2123,6 +2253,7 @@ void MeetingRoomWindow::renderOsNetworkHint() {
 	_recoveryBannerHiding = false;
 	if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
 	setRecoveryBannerSpinning(_recoveryBanner, false);
+	Style::setSemanticState(*_recoveryBanner, Style::SemanticState::Warning);
 	MeetingUI::AppTheme::setStyleVariant(*_recoveryBanner, "meeting-room-window-recoverybanner");
 	_recoveryBanner->setText(text);
 	const int stageW = _stageContainer ? _stageContainer->width() : width();
@@ -2573,6 +2704,7 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 	if (_encryptionPanel) _encryptionPanel->setGeometry(body.x(), body.y() + topBarH + shareBannerH, w, encryptionH);
 	if (_localRecordingBanner) _localRecordingBanner->setGeometry(body.x(), body.y() + topBarH + shareBannerH + encryptionH, w, recordingH);
 	const int stageTop = body.y() + topBarH + shareBannerH + encryptionH + recordingH;
+	_topBandRect = QRect(body.x(), body.y(), w, std::max(0, stageTop - body.y()));
 	const int stageH = std::max(0, body.y() + h - stageTop - bottomBarH);
 	if (_screenShareBanner) _screenShareBanner->setGeometry(body.x(), body.y() + topBarH, w, shareBannerH);
     if (_screenQualityButton && shareBannerH > 0) {
@@ -2630,11 +2762,13 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 							return;
 						}
 						_slidingSidebar->move(_slidingSidebarTargetX + v.toInt(), _slidingSidebarY);
+						syncPerimeterSurfaceOrigins();
 					});
 					connect(_sidebarSlideAnim, &QVariantAnimation::finished, this, [this] {
 						if (_slidingSidebar) {
 							_slidingSidebar->move(_slidingSidebarTargetX, _slidingSidebarY);
 						}
+						syncPerimeterSurfaceOrigins();
 					});
 				}
 				_sidebarSlideAnim->stop();
@@ -2672,6 +2806,9 @@ void MeetingRoomWindow::resizeEvent(QResizeEvent *e) {
 	layoutPanel(_transcriptSidebar);
 	layoutPanel(_copilotSidebar);
 	layoutPanel(_pollPanel);
+
+	syncPerimeterSurfaceHosts();
+	syncPerimeterSurfaceOrigins();
 
 	if (_encryptionPanelShadow) {
 		if (_encryptionPanel && !_encryptionPanel->isHidden() && encryptionH > 0) {
@@ -3293,11 +3430,12 @@ void MeetingRoomWindow::setupLiveCaptionBanner() {
 	if (_liveCaptionBanner) {
 		return;
 	}
-	_liveCaptionBanner = new QLabel(this);
+	_liveCaptionBanner = new RoomStageBannerLabel(Style::SurfaceRole::Popup, this);
 	_liveCaptionBanner->setObjectName(QStringLiteral("MeetingLiveCaptionBanner"));
 	_liveCaptionBanner->setTextFormat(Qt::PlainText);
 	_liveCaptionBanner->setWordWrap(false);
 	_liveCaptionBanner->setAlignment(Qt::AlignCenter);
+	Style::setSemanticState(*_liveCaptionBanner, Style::SemanticState::Normal);
 	MeetingUI::AppTheme::setStyleVariant(*_liveCaptionBanner, "meeting-room-window-captionbanner");
 	_liveCaptionBanner->hide();
 
@@ -4350,6 +4488,178 @@ void MeetingRoomWindow::updateVideoLayout() {
 		}
 	}
 	syncVideoCanvasLayout(allTiles);
+	syncPerimeterMediaLoadFreeze();
+}
+
+QRect MeetingRoomWindow::computeTopBandRect() const {
+	const auto body = contentsRect();
+	const int w = body.width();
+	if (_topBandRect.isValid() && _topBandRect.topLeft() == body.topLeft()
+		&& _topBandRect.width() == w) {
+		return _topBandRect;
+	}
+	const int topBarH = _topBar ? _topBar->heightForWidth(w) : 0;
+	const int shareBannerH = _screenShareBanner && !_screenShareBanner->isHidden()
+		? std::max(44, _screenShareBanner->heightForWidth(w)) : 0;
+	const int encryptionH = _encryptionPanel && !_encryptionPanel->isHidden()
+		? std::max(44, _encryptionPanel->sizeHint().height()) : 0;
+	const int recordingH = _localRecordingBanner && !_localRecordingBanner->isHidden()
+		? std::max(34, _localRecordingBanner->heightForWidth(w)) : 0;
+	return QRect(body.x(), body.y(), w, std::max(0, topBarH + shareBannerH + encryptionH + recordingH));
+}
+
+void MeetingRoomWindow::syncPerimeterSurfaceHosts() {
+	const bool windowActive = !_closeRequested && isVisible();
+	const bool roomEffectsEnabled = windowActive
+		&& AppTheme::inMeetingVisualEffectsEnabled()
+		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
+	const QRect topBandRect = computeTopBandRect();
+	const bool validTopBand = roomEffectsEnabled && _topBar && _topBar->parentWidget() == this
+		&& !_topBar->isHidden() && topBandRect.width() > 0 && topBandRect.height() > 0;
+	if (!validTopBand) {
+		if (_topBarSurfaceHost) {
+			_topBarSurfaceHost->retire();
+			_topBarSurfaceHost->deleteLater();
+			_topBarSurfaceHost.clear();
+		}
+	} else {
+		if (!_topBarSurfaceHost) {
+			_topBarSurfaceHost = new MeetingUI::Window::AppSurfaceHost(
+				this,
+				Cohavora::Effects::Scene::RoomPerimeter,
+				MeetingUI::Window::SurfaceCoverage::RoomPerimeter,
+				this);
+			_topBarSurfaceHost->setCornerRadii({});
+			_topBarSurfaceHost->setMediaLoadFrozen(_perimeterMediaLoadFrozen);
+		}
+		if (auto *bg = _topBarSurfaceHost->effectLayer(); !bg || bg->geometry() != topBandRect) {
+			_topBarSurfaceHost->setManualGeometry(topBandRect);
+		}
+		_topBarSurfaceHost->setOriginInWindow(QPoint(0, 0), topBandRect.size());
+		if (auto *bg = _topBarSurfaceHost->effectLayer()) {
+			bg->lower();
+		}
+	}
+
+	const auto syncHost = [this, roomEffectsEnabled](
+			QPointer<MeetingUI::Window::AppSurfaceHost> &slot,
+			QWidget *panel,
+			bool enabled) {
+		const bool validDocked = roomEffectsEnabled && enabled && panel
+			&& panel->parentWidget() == this && !panel->isHidden();
+		if (!validDocked) {
+			if (slot) {
+				slot->retire();
+				slot->deleteLater();
+				slot.clear();
+			}
+			return;
+		}
+		if (!slot) {
+			slot = new MeetingUI::Window::AppSurfaceHost(
+				panel,
+				Cohavora::Effects::Scene::RoomPerimeter,
+				MeetingUI::Window::SurfaceCoverage::RoomPerimeter,
+				this);
+			slot->setMediaLoadFrozen(_perimeterMediaLoadFrozen);
+		}
+		if (panel->isVisible()) {
+			slot->setOriginInWindow(QPoint(0, 0), panel->size());
+		}
+	};
+
+	syncHost(_bottomBarSurfaceHost, _bottomBar, true);
+	syncHost(_participantsSurfaceHost, _participantsSidebar, _activeSidebar == ActiveSidebar::Participants);
+	syncHost(_chatSurfaceHost, _chatSidebar, _activeSidebar == ActiveSidebar::Chat);
+	syncHost(_transcriptSurfaceHost, _transcriptSidebar, _activeSidebar == ActiveSidebar::Transcript);
+	syncHost(_copilotSurfaceHost, _copilotSidebar, _activeSidebar == ActiveSidebar::Copilot);
+	syncHost(_pollSurfaceHost, _pollPanel, !_pollDetached && _activeSidebar == ActiveSidebar::Polls);
+	if (_copilotSidebar) {
+		const bool dockedInRoom = (_copilotSidebar->parentWidget() == this);
+		_copilotSidebar->setProperty("cohavoraSuppressStandaloneEffect",
+			dockedInRoom ? QVariant(!roomEffectsEnabled) : QVariant());
+		_copilotSidebar->refreshSurfaceHost();
+	}
+}
+
+void MeetingRoomWindow::syncPerimeterSurfaceOrigins() {
+	if (_topBarSurfaceHost && _topBar && _topBar->parentWidget() == this && _topBar->isVisible()) {
+		const QRect topBandRect = computeTopBandRect();
+		if (topBandRect.width() > 0 && topBandRect.height() > 0) {
+			_topBarSurfaceHost->setOriginInWindow(QPoint(0, 0), topBandRect.size());
+		}
+	}
+	const auto syncOne = [this](
+			const QPointer<MeetingUI::Window::AppSurfaceHost> &slot,
+			QWidget *panel) {
+		if (!slot || !panel || panel->parentWidget() != this || !panel->isVisible()) {
+			return;
+		}
+		slot->setOriginInWindow(QPoint(0, 0), panel->size());
+	};
+	syncOne(_bottomBarSurfaceHost, _bottomBar);
+	syncOne(_participantsSurfaceHost, _participantsSidebar);
+	syncOne(_chatSurfaceHost, _chatSidebar);
+	syncOne(_transcriptSurfaceHost, _transcriptSidebar);
+	syncOne(_copilotSurfaceHost, _copilotSidebar);
+	syncOne(_pollSurfaceHost, _pollPanel);
+}
+
+void MeetingRoomWindow::syncPerimeterMediaLoadFreeze() {
+	int activeStreams = 0;
+	if (_config.videoEnabled && _localTile && _localTile->isVideoActive() && !_localTile->isVideoStreamPaused()) {
+		++activeStreams;
+	}
+	for (const auto &[_, tile] : _remoteTiles) {
+		if (tile && tile->isVideoActive() && !tile->isVideoStreamPaused()) {
+			++activeStreams;
+		}
+	}
+	for (const auto &[_, tile] : _remoteScreenTiles) {
+		if (tile && tile->isVideoActive() && !tile->isVideoStreamPaused()) {
+			++activeStreams;
+		}
+	}
+	if (_localScreenTile && _localScreenTile->isVideoActive() && !_localScreenTile->isVideoStreamPaused()) {
+		++activeStreams;
+	}
+	const bool screenSharing = _screenShareActive
+		|| (_localScreenTile != nullptr && _screenShareBannerNeeded)
+		|| !_remoteScreenTiles.empty()
+		|| (_acceptedVideoPlan.detached_share.has_value() && _acceptedVideoPlan.detached_share->width > 0);
+	const bool frozen = (activeStreams >= 4) || screenSharing;
+	const bool shouldRegisterGlobal = frozen && _logicalWindowVisible && !_closingForSessionInvalidation;
+	if (_registeredHighLoadMeeting != shouldRegisterGlobal) {
+		_registeredHighLoadMeeting = shouldRegisterGlobal;
+		MeetingUI::Window::AppSurfaceHost::setGlobalHighLoadMeetingActive(_registeredHighLoadMeeting);
+	}
+	if (_perimeterMediaLoadFrozen == frozen) {
+		return;
+	}
+	_perimeterMediaLoadFrozen = frozen;
+	for (const auto &slot : {_topBarSurfaceHost, _bottomBarSurfaceHost,
+			_participantsSurfaceHost, _chatSurfaceHost, _transcriptSurfaceHost,
+			_copilotSurfaceHost, _pollSurfaceHost}) {
+		if (slot) {
+			slot->setMediaLoadFrozen(_perimeterMediaLoadFrozen);
+		}
+	}
+}
+
+void MeetingRoomWindow::retirePerimeterSurfaceHosts() {
+	if (_registeredHighLoadMeeting) {
+		_registeredHighLoadMeeting = false;
+		MeetingUI::Window::AppSurfaceHost::setGlobalHighLoadMeetingActive(false);
+	}
+	for (auto *slot : {&_topBarSurfaceHost, &_bottomBarSurfaceHost,
+			&_participantsSurfaceHost, &_chatSurfaceHost, &_transcriptSurfaceHost,
+			&_copilotSurfaceHost, &_pollSurfaceHost}) {
+		if (*slot) {
+			(*slot)->retire();
+			(*slot)->deleteLater();
+			slot->clear();
+		}
+	}
 }
 
 void MeetingRoomWindow::paintEvent(QPaintEvent *e) {
@@ -4587,67 +4897,23 @@ void MeetingRoomWindow::handleScreenShareSources(
 		return;
 	}
 
-	auto *dialog = new QDialog(shareOverlayDialogParent());
+	auto *dialog = new MeetingUI::Window::AppDialog(shareOverlayDialogParent(), [] {
+		MeetingUI::Window::AppDialogOptions opts;
+		opts.preferredSize = QSize(520, 460);
+		opts.resizable = true;
+		opts.showCloseButton = true;
+		return opts;
+	}());
 	_screenSharePickerDialog = dialog;
 	dialog->setObjectName(QStringLiteral("screen-share-picker"));
 	dialog->setAttribute(Qt::WA_DeleteOnClose);
-	dialog->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint);
-	dialog->setWindowTitle(QCoreApplication::translate("MeetingUI", "Select a Source to Share"));
-	dialog->setAutoFillBackground(true);
+	dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Select a Source to Share"));
 
-	auto *outerLayout = new QVBoxLayout(dialog);
-	outerLayout->setContentsMargins(0, 0, 0, 0);
-	outerLayout->setSpacing(0);
-
-	auto *titleBar = new QWidget(dialog);
-	titleBar->setObjectName(QStringLiteral("sharePickerTitleBar"));
-	titleBar->setFixedHeight(48);
-	auto *titleLayout = new QHBoxLayout(titleBar);
-	titleLayout->setContentsMargins(18, 0, 12, 0);
-	titleLayout->setSpacing(10);
-
-	auto *headerIcon = new QLabel(titleBar);
-	headerIcon->setFixedSize(18, 18);
-	headerIcon->setAlignment(Qt::AlignCenter);
-	titleLayout->addWidget(headerIcon, 0, Qt::AlignVCenter);
-
-	auto *titleLabel = new QLabel(
-		QCoreApplication::translate("MeetingUI", "Select a Source to Share"),
-		titleBar);
-	QFont titleFont = titleLabel->font();
-	titleFont.setPixelSize(15);
-	titleFont.setWeight(QFont::DemiBold);
-	titleLabel->setFont(titleFont);
-	titleLayout->addWidget(titleLabel, 0, Qt::AlignVCenter);
-	titleLayout->addStretch(1);
-
-	auto *closeBtn = new QToolButton(titleBar);
-	closeBtn->setObjectName(QStringLiteral("sharePickerCloseBtn"));
-	closeBtn->setFixedSize(30, 30);
-	closeBtn->setIconSize(QSize(14, 14));
-	closeBtn->setCursor(Qt::PointingHandCursor);
-	closeBtn->setAutoRaise(true);
-	closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Close"));
-	closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
-	connect(closeBtn, &QToolButton::clicked, dialog, &QDialog::reject);
-	titleLayout->addWidget(closeBtn, 0, Qt::AlignVCenter);
-	outerLayout->addWidget(titleBar);
-
-	auto *titleDivider = new QFrame(dialog);
-	titleDivider->setFixedHeight(1);
-	titleDivider->setFrameShape(QFrame::NoFrame);
-	titleDivider->setAutoFillBackground(true);
-	outerLayout->addWidget(titleDivider);
-
-	auto *bodyWidget = new QWidget(dialog);
-	bodyWidget->setObjectName(QStringLiteral("sharePickerBody"));
-	bodyWidget->setAutoFillBackground(true);
-	auto *layout = new QVBoxLayout(bodyWidget);
-	layout->setContentsMargins(20, 16, 20, 18);
+	auto *layout = dialog->contentLayout();
+	layout->setContentsMargins(0, 4, 0, 4);
 	layout->setSpacing(10);
-	outerLayout->addWidget(bodyWidget, 1);
 
-	auto *sourceLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Select a screen or window (video only):"), bodyWidget);
+	auto *sourceLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Select a screen or window (video only):"), dialog->contentWidget());
 #ifdef Q_OS_LINUX
 	sourceLabel->setText(QCoreApplication::translate("MeetingUI",
 		"Choose screen or window, then allow sharing in the system picker."));
@@ -4802,26 +5068,43 @@ void MeetingRoomWindow::handleScreenShareSources(
 			"Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.")
 		: QCoreApplication::translate("MeetingUI",
 			"Excluding Cohavora windows from captured frames is not supported by the current display backend or OS version.");
-	auto *excludeHint = new QLabel(excludeHintText, dialog);
+	auto *excludeHint = new QLabel(excludeHintText, dialog->contentWidget());
 	excludeHint->setObjectName(QStringLiteral("screenShareExcludeHint"));
+	Style::setTypographyRole(*excludeHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*excludeHint, Style::SemanticState::Muted);
 	excludeHint->setWordWrap(true);
 	excludeSelfCheck->setAccessibleDescription(excludeHintText);
 	layout->addWidget(excludeHint);
 
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
-	layout->addSpacing(4);
-	layout->addWidget(buttons);
-	buttons->button(QDialogButtonBox::Ok)->setObjectName(QStringLiteral("screenShareAccept"));
-	buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("screenShareCancel"));
-	AppTheme::setStyleVariant(*dialog, "screen-share-picker");
+	auto *cancelBtn = dialog->addActionButton(
+		QCoreApplication::translate("MeetingUI", "Cancel"),
+		Style::ControlRole::Secondary,
+		false);
+	cancelBtn->setObjectName(QStringLiteral("screenShareCancel"));
+	auto *acceptBtn = dialog->addActionButton(
+		QCoreApplication::translate("MeetingUI", "OK"),
+		Style::ControlRole::Primary,
+		true);
+	acceptBtn->setObjectName(QStringLiteral("screenShareAccept"));
+
+	Style::setTypographyRole(*resolutionHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*resolutionHint, Style::SemanticState::Muted);
+	if (audioHint) {
+		Style::setTypographyRole(*audioHint, Style::TypographyRole::Caption);
+		Style::setSemanticState(*audioHint, Style::SemanticState::Muted);
+	}
+	for (auto *combo : {sourceCombo, resolutionCombo, fpsCombo}) {
+		Style::setSizeVariant(*combo, Style::SizeVariant::Normal);
+	}
+	if (audioOutput) {
+		Style::setSizeVariant(*audioOutput, Style::SizeVariant::Normal);
+	}
 
 	QLabel *audioHintLabel = nullptr;
 #if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
 	audioHintLabel = audioHint;
 #endif
-	const auto applyPickerTheme = [dialog, titleBar, titleDivider, bodyWidget,
-									headerIcon, titleLabel, closeBtn,
-									resolutionHint, audioHintLabel, excludeHint]() {
+	const auto applyPickerTheme = [dialog, resolutionHint, audioHintLabel, excludeHint]() {
 		const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light;
@@ -4829,31 +5112,12 @@ void MeetingRoomWindow::handleScreenShareSources(
 		AppTheme::applySurfacePalette(*dialog, tone);
 		AppTheme::styleChoiceControls(*dialog, tone);
 
-		const QString winBg = AppTheme::color(AppTheme::ColorRole::Window).name();
-		const QString surface = AppTheme::color(AppTheme::ColorRole::Surface).name();
-		const QString border = AppTheme::color(AppTheme::ColorRole::Border).name();
-		const QString hover = AppTheme::color(AppTheme::ColorRole::Hover).name();
-		const QString text = AppTheme::color(AppTheme::ColorRole::Text).name();
-		const QString textSec = AppTheme::color(AppTheme::ColorRole::TextSecondary).name();
-
-		headerIcon->setPixmap(
-			AppTheme::icon(AppTheme::Icon::ScreenShare, AppTheme::ColorRole::Accent).pixmap(16, 16));
-		closeBtn->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextSecondary));
-		titleBar->setStyleSheet(QStringLiteral(
-			"QWidget#sharePickerTitleBar { background: %1; }"
-			"QToolButton#sharePickerCloseBtn { background: transparent; border: none; border-radius: 7px; }"
-			"QToolButton#sharePickerCloseBtn:hover { background: %2; }")
-			.arg(surface, hover));
-		titleLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(text));
-		titleDivider->setStyleSheet(QStringLiteral("background: %1;").arg(border));
-		bodyWidget->setStyleSheet(QStringLiteral("QWidget#sharePickerBody { background: %1; }").arg(winBg));
-
-		const QString hintStyle = QStringLiteral("color: %1; font-size: 12px; background: transparent;").arg(textSec);
-		resolutionHint->setStyleSheet(hintStyle);
-		if (audioHintLabel) audioHintLabel->setStyleSheet(hintStyle);
-		excludeHint->setStyleSheet(hintStyle);
-		for (auto *w : dialog->findChildren<QWidget *>()) {
-			w->update();
+		const QColor textSec = AppTheme::color(AppTheme::ColorRole::TextSecondary);
+		for (auto *hintLbl : {resolutionHint, audioHintLabel, excludeHint}) {
+			if (!hintLbl) continue;
+			QPalette pal = hintLbl->palette();
+			pal.setColor(QPalette::WindowText, textSec);
+			hintLbl->setPalette(pal);
 		}
 		dialog->update();
 	};
@@ -4861,37 +5125,12 @@ void MeetingRoomWindow::handleScreenShareSources(
 	AppTheme::observeChanges(*dialog, applyPickerTheme);
 
 	const int preferredH = shareAudio ? (audioOutput ? 560 : 510) : 440;
-	AppTheme::makeDialogAdaptive(*dialog, QSize(520, preferredH));
-	dialog->setMaximumWidth((std::min)(560, dialog->maximumWidth()));
-	const int minW = (std::min)(480, dialog->maximumWidth());
-	const int minH = (std::min)(shareAudio ? (audioOutput ? 490 : 450) : 390, dialog->maximumHeight());
-	dialog->setMinimumSize(minW, minH);
+	dialog->resize(520, preferredH);
+	dialog->setMaximumWidth(560);
+	dialog->setMinimumSize(480, shareAudio ? (audioOutput ? 490 : 450) : 390);
 
-	const QPointer<QWidget> titleBarGuard(titleBar);
-	FramelessDialogFrameOptions frameOptions;
-	frameOptions.radius = 12;
-	frameOptions.resizeMargin = 6;
-	frameOptions.resizable = true;
-	frameOptions.captionHitTest = [dialog, titleBarGuard](QPoint point) {
-		if (!titleBarGuard || !titleBarGuard->isVisibleTo(dialog)) {
-			return false;
-		}
-		const QPoint local = titleBarGuard->mapFrom(dialog, point);
-		if (!titleBarGuard->rect().contains(local)) {
-			return false;
-		}
-		for (QWidget *child = titleBarGuard->childAt(local); child && child != titleBarGuard;
-			 child = child->parentWidget()) {
-			if (qobject_cast<QAbstractButton *>(child) || child->focusPolicy() != Qt::NoFocus) {
-				return false;
-			}
-		}
-		return true;
-	};
-	installFramelessDialogFrame(*dialog, std::move(frameOptions));
-
-	connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
-	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+	connect(acceptBtn, &QPushButton::clicked, dialog, &QDialog::accept);
+	connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
 	QPointer<OpenMeeting::MeetingCoordinator> coordinator(_coordinator.get());
 	const std::weak_ptr<livekit::Room> room = _coordinator->room();
 	const bool excludeSupported = overlayCaps.excludeFromCapture;
@@ -4967,29 +5206,35 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
         existing->activateWindow();
         return;
     }
-    auto *dialog = new QDialog(shareOverlayDialogParent());
+    const bool supportsOutputSelection = _coordinator->systemAudioSupportsOutputSelection();
+    auto *dialog = new MeetingUI::Window::AppDialog(shareOverlayDialogParent(), [supportsOutputSelection] {
+        MeetingUI::Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(520, supportsOutputSelection ? 330 : 220);
+        opts.resizable = true;
+        return opts;
+    }());
     _screenShareAudioPickerDialog = dialog;
     dialog->setObjectName(QStringLiteral("screen-share-audio-picker"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    dialog->setWindowTitle(QCoreApplication::translate("MeetingUI", "Share system audio"));
-    AppTheme::setTone(*dialog, AppTheme::Tone::Dark);
-    AppTheme::setStyleVariant(*dialog, "screen-share-picker");
-    auto *layout = new QVBoxLayout(dialog);
-    const bool supportsOutputSelection = _coordinator->systemAudioSupportsOutputSelection();
+    dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Share system audio"));
+    auto *layout = dialog->contentLayout();
+    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setSpacing(10);
     QComboBox *output = nullptr;
     QLabel *status = nullptr;
     QPushButton *refresh = nullptr;
     if (supportsOutputSelection) {
-        auto *label = new QLabel(QCoreApplication::translate("MeetingUI", "System audio output to share"), dialog);
+        auto *label = new QLabel(QCoreApplication::translate("MeetingUI", "System audio output to share"), dialog->contentWidget());
         layout->addWidget(label);
-        output = createElidedAccessibleComboBox(dialog);
+        output = createElidedAccessibleComboBox(dialog->contentWidget());
         output->setObjectName(QStringLiteral("screenShareAudioRestartOutput"));
         output->setAccessibleName(label->text());
         label->setBuddy(output);
         layout->addWidget(output);
-        status = new QLabel(dialog);
+        status = new QLabel(dialog->contentWidget());
         status->setObjectName(QStringLiteral("screenShareAudioOutputStatus"));
+        Style::setTypographyRole(*status, Style::TypographyRole::Caption);
+        Style::setSemanticState(*status, Style::SemanticState::Muted);
         status->setWordWrap(true);
         layout->addWidget(status);
     }
@@ -4999,22 +5244,30 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
                 "Shares other applications playing through the selected output. Cohavora and streams with no known application are excluded. Audio is independent of the selected screen or window.")
             : QCoreApplication::translate("MeetingUI",
                 "Shares audio from other applications across playback devices. Cohavora meeting audio is excluded. Audio is independent of the selected screen or window."),
-        dialog);
+        dialog->contentWidget());
     hint->setObjectName(QStringLiteral("screenShareAudioHint"));
+    Style::setTypographyRole(*hint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*hint, Style::SemanticState::Muted);
     hint->setWordWrap(true);
     layout->addWidget(hint);
     if (supportsOutputSelection) {
-        refresh = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh audio outputs"), dialog);
+        refresh = new QPushButton(QCoreApplication::translate("MeetingUI", "Refresh audio outputs"), dialog->contentWidget());
         refresh->setObjectName(QStringLiteral("screenShareAudioRefresh"));
+        Style::setControlRole(*refresh, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*refresh, Style::SizeVariant::Compact);
         layout->addWidget(refresh);
     }
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
-    auto *start = buttons->button(QDialogButtonBox::Ok);
+    auto *cancelAudio = dialog->addActionButton(
+        QCoreApplication::translate("MeetingUI", "Cancel"),
+        Style::ControlRole::Secondary,
+        false);
+    cancelAudio->setObjectName(QStringLiteral("screenShareAudioCancel"));
+    auto *start = dialog->addActionButton(
+        QCoreApplication::translate("MeetingUI", "Start sharing audio"),
+        Style::ControlRole::Primary,
+        true);
     start->setObjectName(QStringLiteral("screenShareAudioStart"));
-    start->setText(QCoreApplication::translate("MeetingUI", "Start sharing audio"));
     start->setEnabled(!supportsOutputSelection);
-    buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("screenShareAudioCancel"));
-    layout->addWidget(buttons);
     QPointer<OpenMeeting::MeetingCoordinator> coordinator(_coordinator.get());
     const std::weak_ptr<livekit::Room> room = _coordinator->room();
     const auto request = std::make_shared<uint64_t>(0);
@@ -5064,8 +5317,8 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
         });
         connect(refresh, &QPushButton::clicked, dialog, refreshOutputs);
     }
-    connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(start, &QPushButton::clicked, dialog, &QDialog::accept);
+    connect(cancelAudio, &QPushButton::clicked, dialog, &QDialog::reject);
     connect(dialog, &QDialog::accepted, this, [coordinator, supportsOutputSelection, output, run, audioEpoch, isCurrent] {
         if (!isCurrent()) return;
         livekit::ScreenShareAudioOptions options;
@@ -5083,8 +5336,9 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
         [dialog](OpenMeeting::MeetingState state, const QString&) {
             if (state != OpenMeeting::MeetingState::InMeeting) dialog->reject();
         });
-    AppTheme::makeDialogAdaptive(*dialog, QSize(520, supportsOutputSelection ? 330 : 220));
     dialog->setMaximumWidth(560);
+    AppTheme::styleChoiceControls(*dialog,
+        AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
     if (!prepareSharePopup(*dialog, _screenShareActive && _sharePresentationController &&
         _sharePresentationController->shouldExcludeSelfWindows())) {
         dialog->deleteLater();
@@ -5535,15 +5789,21 @@ void MeetingRoomWindow::openScreenShareQualityDialog() {
     const auto state = _coordinator->screenShareSnapshot();
     QWidget* owner = _sharedWindow && _detachedShareIntent && _detachedShareIntent->local
         ? static_cast<QWidget*>(_sharedWindow.get()) : shareOverlayDialogParent();
-    auto* dialog = new QDialog(owner);
+    auto* dialog = new MeetingUI::Window::AppDialog(owner, [] {
+        MeetingUI::Window::AppDialogOptions opts;
+        opts.preferredSize = QSize(420, 260);
+        opts.resizable = false;
+        return opts;
+    }());
     _screenShareQualityDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName(QStringLiteral("screenShareQualityDialog"));
-    dialog->setWindowTitle(QCoreApplication::translate("MeetingUI", "Screen share quality"));
-    AppTheme::setTone(*dialog, AppTheme::Tone::Dark);
-    auto* layout = new QVBoxLayout(dialog);
-    layout->addWidget(new QLabel(QCoreApplication::translate("MeetingUI", "Resolution (keeps aspect ratio; smaller sources are not enlarged)"), dialog));
-    auto* resolution = createElidedAccessibleComboBox(dialog);
+    dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Screen share quality"));
+    auto* layout = dialog->contentLayout();
+    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setSpacing(10);
+    layout->addWidget(new QLabel(QCoreApplication::translate("MeetingUI", "Resolution (keeps aspect ratio; smaller sources are not enlarged)"), dialog->contentWidget()));
+    auto* resolution = createElidedAccessibleComboBox(dialog->contentWidget());
     resolution->setObjectName(QStringLiteral("activeScreenShareResolution"));
     resolution->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share resolution"));
     const auto pixels = state.source_kind == livekit::DesktopSourceKind::Screen && state.annotation_binding
@@ -5554,14 +5814,16 @@ void MeetingRoomWindow::openScreenShareQualityDialog() {
     populateScreenShareResolutionChoices(*resolution, pixels);
     selectScreenShareResolution(*resolution, static_cast<int>(state.requested_quality.resolution));
     layout->addWidget(resolution);
-    auto* fps = createElidedAccessibleComboBox(dialog);
+    auto* fps = createElidedAccessibleComboBox(dialog->contentWidget());
     fps->setObjectName(QStringLiteral("activeScreenShareFps"));
     fps->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share frame rate"));
     for (int rate : {15, 20, 30}) fps->addItem(QString::number(rate) + " FPS", rate);
     fps->setCurrentIndex(fps->findData(state.requested_quality.fps));
     layout->addWidget(fps);
-    auto* qualityHint = new QLabel(dialog);
+    auto* qualityHint = new QLabel(dialog->contentWidget());
     qualityHint->setObjectName(QStringLiteral("activeScreenShareQualityHint"));
+    Style::setTypographyRole(*qualityHint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*qualityHint, Style::SemanticState::Muted);
     qualityHint->setWordWrap(true);
     qualityHint->setVisible(false);
     layout->addWidget(qualityHint);
@@ -5593,17 +5855,31 @@ void MeetingRoomWindow::openScreenShareQualityDialog() {
         [updateActiveQualityHints](int) { updateActiveQualityHints(); });
     connect(fps, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog,
         [updateActiveQualityHints](int) { updateActiveQualityHints(); });
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Close, dialog);
-    layout->addWidget(buttons);
-    buttons->button(QDialogButtonBox::Apply)->setObjectName(QStringLiteral("screenShareQualityApply"));
-    AppTheme::setStyleVariant(*dialog, "screen-share-picker");
-    AppTheme::makeDialogAdaptive(*dialog, QSize(420, 260));
+    auto* closeBtn = dialog->addActionButton(
+        QCoreApplication::translate("MeetingUI", "Close"),
+        Style::ControlRole::Secondary,
+        false);
+    auto* applyBtn = dialog->addActionButton(
+        QCoreApplication::translate("MeetingUI", "Apply"),
+        Style::ControlRole::Primary,
+        true);
+    applyBtn->setObjectName(QStringLiteral("screenShareQualityApply"));
     dialog->setMaximumWidth(560);
-    connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, dialog, [this, resolution, fps, dialog] {
+    const auto syncQualityTheme = [dialog] {
+        const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+            ? AppTheme::Tone::Dark
+            : AppTheme::Tone::Light;
+        AppTheme::setTone(*dialog, tone);
+        AppTheme::applySurfacePalette(*dialog, tone);
+        AppTheme::styleChoiceControls(*dialog, tone);
+    };
+    syncQualityTheme();
+    AppTheme::observeChanges(*dialog, syncQualityTheme);
+    connect(applyBtn, &QPushButton::clicked, dialog, [this, resolution, fps, dialog] {
         if (_coordinator) _coordinator->setScreenShareQuality({static_cast<livekit::ScreenShareResolution>(resolution->currentData().toInt()), fps->currentData().toInt()});
         dialog->accept();
     });
-    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::reject);
     if (!prepareSharePopup(*dialog, _screenShareActive && _sharePresentationController &&
         _sharePresentationController->shouldExcludeSelfWindows())) {
         dialog->deleteLater();
@@ -5731,17 +6007,22 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 	using State = livekit::ScreenShareState;
 	_bottomBar->setScreenShareState(snapshot.state);
 	if (!_screenShareBanner) {
-		_screenShareBanner = new QLabel(this);
+		_screenShareBanner = new RoomStageBannerLabel(Style::SurfaceRole::Banner, this);
         _screenShareBanner->setObjectName(QStringLiteral("screenShareBanner"));
+		Style::setSemanticState(*_screenShareBanner, Style::SemanticState::Accent);
 		_screenShareBanner->setTextFormat(Qt::PlainText);
 		_screenShareBanner->setWordWrap(true);
 		_screenShareBanner->setAlignment(Qt::AlignCenter);
         _screenShareBanner->setContentsMargins(136, 0, 110, 0);
         _screenQualityButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Share quality"), _screenShareBanner);
         _screenQualityButton->setObjectName(QStringLiteral("screenShareQuality"));
+        Style::setControlRole(*_screenQualityButton, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*_screenQualityButton, Style::SizeVariant::Compact);
         connect(_screenQualityButton, &QPushButton::clicked, this, &MeetingRoomWindow::openScreenShareQualityDialog);
         _screenPauseButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Pause"), _screenShareBanner);
         _screenPauseButton->setObjectName(QStringLiteral("screenSharePause"));
+        Style::setControlRole(*_screenPauseButton, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*_screenPauseButton, Style::SizeVariant::Compact);
         connect(_screenPauseButton, &QPushButton::clicked, this, [this] {
             if (!_coordinator || _coordinator->state() != OpenMeeting::MeetingState::InMeeting) return;
             const bool nextPaused = !_coordinator->screenShareSnapshot().paused;
@@ -5753,15 +6034,21 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 		MeetingUI::AppTheme::setStyleVariant(*_screenShareBanner, "meeting-room-window-screensharebanner");
 		_annotationButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Annotate"), _screenShareBanner);
 		_annotationButton->setObjectName(QStringLiteral("screenShareAnnotation"));
+		Style::setControlRole(*_annotationButton, Style::ControlRole::Secondary);
+		Style::setSizeVariant(*_annotationButton, Style::SizeVariant::Compact);
 		connect(_annotationButton, &QPushButton::clicked,
 			this, &MeetingRoomWindow::openAnnotationOverlay);
         _remoteControlStopButton = new QPushButton(tr("Stop Control"), _screenShareBanner);
         _remoteControlStopButton->setObjectName(QStringLiteral("remoteControlStop"));
+        Style::setControlRole(*_remoteControlStopButton, Style::ControlRole::Danger);
+        Style::setSizeVariant(*_remoteControlStopButton, Style::SizeVariant::Compact);
         connect(_remoteControlStopButton, &QPushButton::clicked, this, [this] {
             if (_remoteControlUi) _remoteControlUi->stop();
         });
         _screenAudioButton = new QPushButton(QCoreApplication::translate("MeetingUI", "Shared audio"), _screenShareBanner);
         _screenAudioButton->setObjectName(QStringLiteral("screenShareAudioControls"));
+        Style::setControlRole(*_screenAudioButton, Style::ControlRole::Secondary);
+        Style::setSizeVariant(*_screenAudioButton, Style::SizeVariant::Compact);
         connect(_screenAudioButton, &QPushButton::clicked, this, [this] {
             if (!_screenAudioButton) return;
             showScreenShareAudioMenu(
@@ -5944,6 +6231,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
     syncScreenShareControls();
 	QResizeEvent layout(size(), size());
 	resizeEvent(&layout);
+	syncPerimeterMediaLoadFreeze();
 	scheduleViewportIntent(true);
 }
 
@@ -7094,13 +7382,34 @@ void MeetingRoomWindow::setupInvitationBinding() {
 void MeetingRoomWindow::showSilentMissedCallBanner(const OpenMeeting::CallSession &session) {
 	if (!_stageContainer || _closeRequested) return;
 	if (!_missedCallBanner) {
-		_missedCallBanner = new QLabel(_stageContainer);
+		class ToastBannerLabel final : public QLabel {
+		public:
+			explicit ToastBannerLabel(QWidget *parent) : QLabel(parent) {
+				Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+				Style::setTypographyRole(*this, Style::TypographyRole::Caption);
+				setContentsMargins(14, 8, 14, 8);
+			}
+		protected:
+			void paintEvent(QPaintEvent *event) override {
+				QPainter p(this);
+				p.setRenderHint(QPainter::Antialiasing, true);
+				const auto gp = Style::resolveGlassPalette();
+				QColor fill = gp.popup;
+				fill.setAlpha(235);
+				Style::Primitives::drawGlassSurface(
+					p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8.0,
+					fill, gp.border, gp.highlightInner);
+				QLabel::paintEvent(event);
+			}
+		};
+		_missedCallBanner = new ToastBannerLabel(_stageContainer);
 		_missedCallBanner->setObjectName(QStringLiteral("MeetingMissedCallBanner"));
 		_missedCallBanner->setTextFormat(Qt::PlainText);
 		_missedCallBanner->setWordWrap(true);
 		_missedCallBanner->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-		_missedCallBanner->setStyleSheet(QStringLiteral(
-			"background: rgba(24, 24, 28, 225); color: #ffffff; border-radius: 8px; padding: 8px 14px; font-size: 12px;"));
+		QPalette pal = _missedCallBanner->palette();
+		pal.setColor(QPalette::WindowText, AppTheme::color(AppTheme::ColorRole::Text));
+		_missedCallBanner->setPalette(pal);
 		_missedCallBanner->hide();
 	}
 	if (!_missedCallBannerTimer) {
@@ -7348,6 +7657,7 @@ void MeetingRoomWindow::attachCoordinatorSession() {
 void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	Q_ASSERT(thread() == QThread::currentThread());
 	_screenShareActive = false;
+	retirePerimeterSurfaceHosts();
 	syncMainWindowCaptureExclusion();
 	endPushToTalk();
 	if (_screenLockMonitor) {
@@ -8291,6 +8601,15 @@ void MeetingRoomWindow::showLocalRecordingBanner(
 		const QString nextVariant = QString::fromLatin1(styleVariant);
 		if (_localRecordingBannerVariant != nextVariant) {
 			_localRecordingBannerVariant = nextVariant;
+			if (nextVariant.contains(QStringLiteral("paused"))) {
+				Style::setSemanticState(*_localRecordingBanner, Style::SemanticState::Warning);
+			} else if (nextVariant.contains(QStringLiteral("error")) || nextVariant.contains(QStringLiteral("failed"))) {
+				Style::setSemanticState(*_localRecordingBanner, Style::SemanticState::Danger);
+			} else if (nextVariant.contains(QStringLiteral("saved")) || nextVariant.contains(QStringLiteral("active"))) {
+				Style::setSemanticState(*_localRecordingBanner, Style::SemanticState::Success);
+			} else {
+				Style::setSemanticState(*_localRecordingBanner, Style::SemanticState::Normal);
+			}
 			MeetingUI::AppTheme::setStyleVariant(*_localRecordingBanner, styleVariant);
 		}
 	}
@@ -8939,11 +9258,17 @@ void MeetingRoomWindow::detachPollPanelToWindow() {
 		_activeSidebar = ActiveSidebar::None;
 	}
 
-	class PollDetachedContainerDialog final : public QDialog {
+	class PollDetachedContainerDialog final : public MeetingUI::Window::AppDialog {
 	public:
 		std::function<void()> onNativeClosed;
 		explicit PollDetachedContainerDialog(QWidget *parent)
-			: QDialog(parent) {}
+			: MeetingUI::Window::AppDialog(parent, [] {
+				  MeetingUI::Window::AppDialogOptions opts;
+				  opts.preferredSize = QSize(390, 560);
+				  opts.resizable = true;
+				  opts.useBuiltInTitleBar = false;
+				  return opts;
+			  }()) {}
 	protected:
 		void closeEvent(QCloseEvent *ev) override {
 			if (onNativeClosed) {
@@ -8951,35 +9276,36 @@ void MeetingRoomWindow::detachPollPanelToWindow() {
 				onNativeClosed();
 				return;
 			}
-			QDialog::closeEvent(ev);
+			MeetingUI::Window::AppDialog::closeEvent(ev);
 		}
 	};
 
+	if (_pollSurfaceHost) {
+		_pollSurfaceHost->retire();
+		_pollSurfaceHost->deleteLater();
+		_pollSurfaceHost.clear();
+	}
+
 	auto *win = new PollDetachedContainerDialog(shareOverlayDialogParent());
 	win->setObjectName(QStringLiteral("pollStandaloneWindow"));
-	win->setWindowTitle(QCoreApplication::translate("MeetingUI", "Polls"));
-	win->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint);
+	win->setDialogTitle(QCoreApplication::translate("MeetingUI", "Polls"));
 	win->setModal(false);
+	win->setFooterVisible(false);
 
-	auto *vbox = new QVBoxLayout(win);
+	auto *vbox = win->contentLayout();
 	vbox->setContentsMargins(0, 0, 0, 0);
 	vbox->setSpacing(0);
 
 	_pollPanel->hide();
 	_pollPanel->setEmbeddedMode(false);
-	_pollPanel->setParent(win);
+	_pollPanel->setParent(win->contentWidget());
 	vbox->addWidget(_pollPanel, 1);
 	_pollPanel->show();
 
-	AppTheme::makeDialogAdaptive(*win, QSize(390, 560));
 	win->setMinimumSize(330, 420);
 
 	const QPointer<QWidget> headerBar(_pollPanel->headerBar());
-	FramelessDialogFrameOptions frameOptions;
-	frameOptions.radius = 12;
-	frameOptions.resizeMargin = 6;
-	frameOptions.resizable = true;
-	frameOptions.captionHitTest = [win, headerBar](QPoint point) {
+	win->setCaptionHitTestOverride([win, headerBar](QPoint point) {
 		if (!headerBar || !headerBar->isVisibleTo(win)) {
 			return false;
 		}
@@ -8994,8 +9320,7 @@ void MeetingRoomWindow::detachPollPanelToWindow() {
 			}
 		}
 		return true;
-	};
-	installFramelessDialogFrame(*win, std::move(frameOptions));
+	});
 
 	win->onNativeClosed = [this]() {
 		embedPollPanelFromWindow(false);
@@ -9020,7 +9345,9 @@ void MeetingRoomWindow::embedPollPanelFromWindow(bool showInSidebar) {
 	_pollStandaloneWindow.clear();
 
 	if (_pollPanel) {
-		if (oldWin && oldWin->layout()) {
+		if (auto *appDlg = qobject_cast<MeetingUI::Window::AppDialog *>(oldWin.data())) {
+			appDlg->contentLayout()->removeWidget(_pollPanel);
+		} else if (oldWin && oldWin->layout()) {
 			oldWin->layout()->removeWidget(_pollPanel);
 		}
 		_pollPanel->hide();
@@ -9057,7 +9384,9 @@ void MeetingRoomWindow::retirePollStandaloneWindow(bool immediateDelete) {
 	_pollStandaloneWindow.clear();
 
 	if (_pollPanel && _pollPanel->parentWidget() != this) {
-		if (oldWin && oldWin->layout()) {
+		if (auto *appDlg = qobject_cast<MeetingUI::Window::AppDialog *>(oldWin.data())) {
+			appDlg->contentLayout()->removeWidget(_pollPanel);
+		} else if (oldWin && oldWin->layout()) {
 			oldWin->layout()->removeWidget(_pollPanel);
 		}
 		_pollPanel->hide();

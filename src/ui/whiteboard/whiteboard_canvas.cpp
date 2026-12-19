@@ -1,5 +1,7 @@
 #include "whiteboard_canvas.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
 #include <QtCore/QtMath>
@@ -10,6 +12,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPaintEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QApplication>
@@ -23,6 +26,22 @@ namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
 namespace wb = livekit::whiteboard;
 namespace {
+class WbTextBoxSurface final : public QWidget {
+public:
+    explicit WbTextBoxSurface(QWidget *parent = nullptr) : QWidget(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            gp.popup, gp.border, gp.highlightInner);
+    }
+};
+
 constexpr qint64 MaxBackgroundCacheBytes = 96LL * 1024 * 1024;
 std::string newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(); }
 QPointF point(const wb::Point &p) { return {p.x, p.y}; }
@@ -502,15 +521,16 @@ void WhiteboardCanvas::openTextEditor(QPointF position) {
     object.color = color_.rgb() & 0xffffff;
     object.fontSize = textSize_;
     object.points = {{position.x(), position.y()}, {end.x(), end.y()}};
-    textBox_ = new QWidget(this);
+    textBox_ = new WbTextBoxSurface(this);
     textBox_->setObjectName(QStringLiteral("whiteboardTextBox"));
     AppTheme::setTone(*textBox_, AppTheme::Tone::Light);
-    AppTheme::setStyleVariant(*textBox_, "whiteboard-panel");
     auto *layout = new QVBoxLayout(textBox_);
     layout->setContentsMargins(8, 8, 8, 8);
     textEdit_ = new QPlainTextEdit(textBox_);
     textEdit_->setObjectName(QStringLiteral("whiteboardTextEditor"));
     textEdit_->setPlaceholderText(tr("Enter text (Ctrl+Enter to apply, Esc to cancel)"));
+    Style::setSurfaceRole(*textEdit_, Style::SurfaceRole::InputField);
+    Style::setTypographyRole(*textEdit_, Style::TypographyRole::Body);
     textEdit_->installEventFilter(this);
     textEdit_->setTabChangesFocus(true);
     connect(textEdit_, &QPlainTextEdit::textChanged, this, [this] {
@@ -526,7 +546,11 @@ void WhiteboardCanvas::openTextEditor(QPointF position) {
     auto *buttons = new QHBoxLayout;
     auto *save = new QPushButton(tr("Apply text"), textBox_);
     save->setObjectName(QStringLiteral("whiteboardApplyText"));
+    Style::setControlRole(*save, Style::ControlRole::Primary);
+    Style::setSizeVariant(*save, Style::SizeVariant::Compact);
     auto *cancel = new QPushButton(tr("Cancel"), textBox_);
+    Style::setControlRole(*cancel, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*cancel, Style::SizeVariant::Compact);
     buttons->addWidget(save);
     buttons->addWidget(cancel);
     layout->addLayout(buttons);

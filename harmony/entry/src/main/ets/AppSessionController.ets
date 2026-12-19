@@ -555,6 +555,9 @@ export class AppSessionController
     );
 
     const initialSettings: UserSettings = this.settingsStore.load();
+    CohavoraTheme.setToneResolver((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number): number => {
+      return KernelNativeBridge.resolveEffectiveTone(userTone, tonePolicy, bgRgb, meanLuma);
+    });
     const initialShare: ShareProtectionOptions = this.loadShareOptions();
     try {
       const bInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
@@ -1118,6 +1121,10 @@ export class AppSessionController
       CohavoraLogger.warn(LOG_TAG, 'bootstrap.clearHostE2eeKey', err as Object);
     }
     const settings: UserSettings = this.settingsStore.load();
+    await this.ensureCustomThemeRestoredAsync(settings.visualEffectMode, false);
+    if (settings.visualEffectMode === 'custom' && !CohavoraTheme.hasCustomThemeLoaded()) {
+      settings.visualEffectMode = 'nebula';
+    }
     await this.copilotCoord.preloadProfileSecrets(settings);
     this.runSnapshotBatch(() => {
       this.patchSnapshot({ settings: settings });
@@ -1563,6 +1570,23 @@ export class AppSessionController
     } else {
       this.emitSnapshot();
     }
+  }
+
+  private async ensureCustomThemeRestoredAsync(effectMode: string, force: boolean = false): Promise<void> {
+    const mySeq: number = this.settingsStore.currentCustomThemeRequestSeq();
+    const loaded: boolean = await this.settingsStore.restorePersistedCustomThemeIfNeeded(effectMode, force);
+    if (mySeq !== this.settingsStore.currentCustomThemeRequestSeq()) {
+      return;
+    }
+    CohavoraTheme.syncEffectiveAppearanceMode();
+    if (effectMode === 'custom' && !loaded && this.snapshot.settings.visualEffectMode === 'custom') {
+      const next: UserSettings = copyUserSettings(this.snapshot.settings);
+      next.visualEffectMode = 'nebula';
+      await this.handleUpdateSettings(next);
+      return;
+    }
+    const palette = CohavoraTheme.currentPalette();
+    EntryRuntimeBridge.updateSystemBarAppearance(this.snapshot.inMeeting || palette.isDark);
   }
 
   private applySettingsSideEffects(next: UserSettings): void {
@@ -4310,6 +4334,23 @@ export class AppSessionController
         this.handleUpdateSettings(next).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectAppearance', err);
         });
+      },
+      onCustomThemeStateChanged: (loaded: boolean, expectedSeq?: number) => {
+        this.settingsStore.markCustomThemeState(loaded, expectedSeq);
+        CohavoraTheme.syncEffectiveAppearanceMode();
+        const palette = CohavoraTheme.currentPalette();
+        EntryRuntimeBridge.updateSystemBarAppearance(this.snapshot.inMeeting || palette.isDark);
+      },
+      onEnsureCustomThemeRestored: () => {
+        this.ensureCustomThemeRestoredAsync(this.snapshot.settings.visualEffectMode, true).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.ensureCustomTheme', err);
+        });
+      },
+      onBeginCustomThemeMutation: (): number => {
+        return this.settingsStore.beginCustomThemeMutation();
+      },
+      onGetCustomThemeRequestSeq: (): number => {
+        return this.settingsStore.currentCustomThemeRequestSeq();
       },
       onSelectLanguage: (lang: AppLanguage) => {
         const next: UserSettings = copyUserSettings(this.snapshot.settings);

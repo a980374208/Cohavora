@@ -68,6 +68,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -87,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
@@ -100,13 +102,20 @@ import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraOutlineButton
 import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.LocalVisualEffectMode
 import com.cohavora.core.designsystem.StatusBadgePill
+import com.cohavora.core.designsystem.cardAltGlass
+import com.cohavora.core.designsystem.cardGlass
+import com.cohavora.core.designsystem.controlPillGlass
+import com.cohavora.core.designsystem.headerGlass
+import com.cohavora.core.designsystem.inputGlass
 import com.cohavora.core.designsystem.cohavoraSemanticsRoot
 import com.cohavora.core.designsystem.hasCompactImeViewport
 import com.cohavora.core.designsystem.rememberIsExpandedLayout
 import com.cohavora.core.designsystem.rememberReduceMotionEnabled
 import com.cohavora.core.designsystem.tr
 import com.cohavora.core.model.AppStrings
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.ContactGroupUi
 import com.cohavora.core.model.ContactRequestUi
 import com.cohavora.core.model.ContactUi
@@ -268,7 +277,13 @@ fun ContactsScreen(
                     placeholder = { Text(tr(S.contacts_search_placeholder), fontSize = 12.5.sp) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = p.accent,
+                        unfocusedBorderColor = p.border,
+                        focusedContainerColor = p.inputGlass,
+                        unfocusedContainerColor = p.inputGlass
+                    )
                 )
             }
 
@@ -411,7 +426,7 @@ fun ContactsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(p.surfaceAlt)
+                        .background(p.cardAltGlass)
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -422,7 +437,7 @@ fun ContactsScreen(
                                 .weight(1f)
                                 .height(34.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) p.surface else Color.Transparent)
+                                .background(if (active) p.cardGlass else Color.Transparent)
                                 .clickable { activeTab = idx },
                             contentAlignment = Alignment.Center
                         ) {
@@ -581,35 +596,77 @@ fun ContactsScreen(
         )
     }
 
-    Column(
+    val isSimpleFx = LocalVisualEffectMode.current == VisualEffectMode.Simple
+    EffectBox(
+        scene = EffectScene.FullWindow,
         modifier = modifier
             .fillMaxSize()
-            .background(p.bg)
+            .background(p.bg),
+        renderBackground = !compactIme
     ) {
-        if (compactIme) Spacer(Modifier.statusBarsPadding()) else EffectBox(EffectScene.Panel, renderBackground = true) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.surface.copy(alpha = 0.18f))
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(tr(S.contacts_title), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showManageGroupsSheet = true }) {
-                        Text(tr(S.contacts_manage_groups_btn), color = p.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    IconButton(onClick = onRefreshContacts) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = tr(S.contacts_refresh_cd), tint = p.text)
-                    }
-                    IconButton(onClick = { showRequests = !showRequests }) {
-                        Icon(Icons.Rounded.Add, contentDescription = tr(S.contacts_requests_cd), tint = p.text)
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (compactIme) Spacer(Modifier.statusBarsPadding()) else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isSimpleFx) Modifier.background(p.surface)
+                            else Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        p.headerGlass,
+                                        p.headerGlass.copy(alpha = p.headerGlass.alpha * 0.5f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(tr(S.contacts_title), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val actionPillShape = RoundedCornerShape(999.dp)
+                        Box(
+                            modifier = Modifier
+                                .clip(actionPillShape)
+                                .background(p.controlPillGlass)
+                                .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, actionPillShape) else Modifier)
+                                .clickable { showManageGroupsSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(tr(S.contacts_manage_groups_btn), color = p.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(actionPillShape)
+                                .background(p.controlPillGlass)
+                                .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, actionPillShape) else Modifier)
+                                .clickable(onClick = onRefreshContacts),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = tr(S.contacts_refresh_cd), tint = p.text, modifier = Modifier.size(19.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(actionPillShape)
+                                .background(p.controlPillGlass)
+                                .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, actionPillShape) else Modifier)
+                                .clickable { showRequests = !showRequests },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = tr(S.contacts_requests_cd), tint = p.text, modifier = Modifier.size(19.dp))
+                        }
                     }
                 }
             }
-        }
 
         LaunchedEffect(statusMessage) {
             if (statusMessage != null) {
@@ -682,6 +739,7 @@ fun ContactsScreen(
                     .weight(1f)
             )
         }
+    }
     }
 
     if (!isWide && latestSelected != null) {
@@ -1154,8 +1212,8 @@ private fun ContactMemberItem(
 ) {
     val p = CohavoraThemeTokens.palette
     CohavoraCard(
-        containerColor = if (selected) p.accentSoft else p.surface,
-        borderColor = if (selected) p.accent else p.border,
+        containerColor = if (selected) p.accentSoft else p.cardGlass,
+        borderColor = if (selected) p.accent else p.glassBorder,
         cornerRadius = 14.dp,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
@@ -1248,7 +1306,7 @@ private fun OrgTreeDepartmentRow(
     ) {
         CohavoraCard(
             modifier = Modifier.fillMaxWidth(),
-            containerColor = if (row.depth == 0) p.surfaceAlt else p.surface,
+            containerColor = if (row.depth == 0) p.cardAltGlass else p.cardGlass,
             cornerRadius = 14.dp,
             onClick = onToggle,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
@@ -1357,7 +1415,7 @@ private fun OrgTreeNoticeRow(row: OrgTreeRow.Notice) {
     ) {
         CohavoraCard(
             modifier = Modifier.fillMaxWidth(),
-            containerColor = p.surfaceAlt,
+            containerColor = p.cardAltGlass,
             cornerRadius = 12.dp,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
         ) {

@@ -1,7 +1,25 @@
 import { AppearanceMode } from 'core_model';
 
 export const COHAVORA_EFFECT_KEY: string = 'cohavora_visual_effect';
+export const COHAVORA_CUSTOM_THEME_NAME_KEY: string = 'cohavora_custom_theme_name';
+export const COHAVORA_CUSTOM_THEME_REV_KEY: string = 'cohavora_custom_theme_rev';
+export const COHAVORA_CUSTOM_THEME_LOADED_KEY: string = 'cohavora_custom_theme_loaded';
+export const COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY: string = 'cohavora_custom_theme_tone_policy';
+export const COHAVORA_CUSTOM_THEME_BG_RGB_KEY: string = 'cohavora_custom_theme_bg_rgb';
+export const COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY: string = 'cohavora_custom_theme_mean_luma';
+export const COHAVORA_USER_THEME_MODE_KEY: string = 'cohavora_user_appearance_mode';
 export const COHAVORA_THEME_MODE_KEY: string = 'cohavora_appearance_mode';
+export const COHAVORA_VISUAL_EFFECT_MODES: Array<string> = [
+  'off',
+  'nebula',
+  // code 2 (legacy 'moonlight') is reserved and falls back to 'nebula' (1)
+  'tide',
+  'aurora',
+  'orbit',
+  'bokeh',
+  'contours',
+  'custom'
+];
 export const COHAVORA_BOTTOM_INSET_VP_KEY: string = 'cohavora_bottom_avoid_inset_vp';
 export const COHAVORA_TOP_INSET_VP_KEY: string = 'cohavora_top_avoid_inset_vp';
 export const COHAVORA_WINDOW_WIDTH_VP_KEY: string = 'cohavora_window_width_vp';
@@ -128,12 +146,26 @@ export function paletteForMode(mode: AppearanceMode): CohavoraPalette {
 }
 
 export class CohavoraTheme {
+  private static toneResolver: ((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number) => number) | null = null;
+
+  public static setToneResolver(
+    fn: ((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number) => number) | null
+  ): void {
+    CohavoraTheme.toneResolver = fn;
+    CohavoraTheme.syncEffectiveAppearanceMode();
+  }
+
   public static initDefaults(
     mode: AppearanceMode = AppearanceMode.TEAL,
     topInsetVp: number = 0,
     bottomInsetVp: number = 0
   ): void {
+    AppStorage.setOrCreate(COHAVORA_USER_THEME_MODE_KEY, mode);
     AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_LOADED_KEY, false);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY, 0);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_BG_RGB_KEY, 0);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY, -1);
     AppStorage.setOrCreate(COHAVORA_TOP_INSET_VP_KEY, topInsetVp);
     AppStorage.setOrCreate(COHAVORA_BOTTOM_INSET_VP_KEY, bottomInsetVp);
     AppStorage.setOrCreate(COHAVORA_WINDOW_WIDTH_VP_KEY, 390);
@@ -149,12 +181,133 @@ export class CohavoraTheme {
     );
   }
 
+  public static readonly VISUAL_EFFECT_MODES: Array<string> = COHAVORA_VISUAL_EFFECT_MODES;
+
   public static setVisualEffectMode(mode: string): void {
-    AppStorage.setOrCreate(COHAVORA_EFFECT_KEY, mode);
+    AppStorage.setOrCreate(COHAVORA_EFFECT_KEY, CohavoraTheme.normalizeVisualEffectMode(mode));
+    CohavoraTheme.syncEffectiveAppearanceMode();
+  }
+
+  public static normalizeVisualEffectMode(raw: string | undefined | null): string {
+    const normalized: string = (raw ?? '').trim().toLowerCase();
+    return COHAVORA_VISUAL_EFFECT_MODES.indexOf(normalized) >= 0 ? normalized : 'nebula';
+  }
+
+  public static visualEffectModeCode(raw: string | undefined | null): number {
+    switch (CohavoraTheme.normalizeVisualEffectMode(raw)) {
+      case 'off':
+        return 0;
+      case 'nebula':
+        return 1;
+      // code 2 (legacy 'moonlight') is reserved and falls back to 1
+      case 'tide':
+        return 3;
+      case 'aurora':
+        return 4;
+      case 'orbit':
+        return 5;
+      case 'bokeh':
+        return 6;
+      case 'contours':
+        return 7;
+      case 'custom':
+        return 8;
+      default:
+        return 1;
+    }
+  }
+
+  public static setCustomThemeName(name: string): void {
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_NAME_KEY, name);
+  }
+
+  public static getCustomThemeName(): string {
+    return AppStorage.get<string>(COHAVORA_CUSTOM_THEME_NAME_KEY) ?? '';
+  }
+
+  public static hasCustomThemeLoaded(): boolean {
+    return AppStorage.get<boolean>(COHAVORA_CUSTOM_THEME_LOADED_KEY) ?? false;
+  }
+
+  public static setCustomThemeMeta(
+    loaded: boolean,
+    name: string,
+    tonePolicy: number,
+    bgRgb: number,
+    meanLuma: number = -1
+  ): void {
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_LOADED_KEY, loaded);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_NAME_KEY, loaded ? name : '');
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY, loaded ? tonePolicy : 0);
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_BG_RGB_KEY, loaded ? (bgRgb >>> 0) : 0);
+    AppStorage.setOrCreate(
+      COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY,
+      loaded && Number.isFinite(meanLuma) ? meanLuma : -1
+    );
+    CohavoraTheme.syncEffectiveAppearanceMode();
+  }
+
+  public static bumpCustomThemeRevision(): void {
+    const cur: number = AppStorage.get<number>(COHAVORA_CUSTOM_THEME_REV_KEY) ?? 0;
+    AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_REV_KEY, cur + 1);
+  }
+
+  public static getUserAppearanceMode(): AppearanceMode {
+    const raw: AppearanceMode | undefined = AppStorage.get<AppearanceMode>(COHAVORA_USER_THEME_MODE_KEY);
+    if (raw !== undefined) {
+      return raw;
+    }
+    const fallback: AppearanceMode | undefined = AppStorage.get<AppearanceMode>(COHAVORA_THEME_MODE_KEY);
+    return fallback !== undefined ? fallback : AppearanceMode.TEAL;
+  }
+
+  private static appearanceToTone(mode: AppearanceMode): number {
+    switch (mode) {
+      case AppearanceMode.OBSIDIAN:
+        return 1;
+      case AppearanceMode.TEAL:
+        return 2;
+      default:
+        return 0;
+    }
+  }
+
+  private static toneToAppearance(tone: number): AppearanceMode {
+    switch (tone) {
+      case 1:
+        return AppearanceMode.OBSIDIAN;
+      case 2:
+        return AppearanceMode.TEAL;
+      default:
+        return AppearanceMode.BUSINESS_LIGHT;
+    }
+  }
+
+  public static syncEffectiveAppearanceMode(): void {
+    const userMode: AppearanceMode = CohavoraTheme.getUserAppearanceMode();
+    const effectMode: string = CohavoraTheme.normalizeVisualEffectMode(
+      AppStorage.get<string>(COHAVORA_EFFECT_KEY)
+    );
+    const hasCustom: boolean = CohavoraTheme.hasCustomThemeLoaded();
+    let effective: AppearanceMode = userMode;
+    if (effectMode === 'custom' && hasCustom && CohavoraTheme.toneResolver !== null) {
+      const policy: number = AppStorage.get<number>(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY) ?? 0;
+      const bgRgb: number = (AppStorage.get<number>(COHAVORA_CUSTOM_THEME_BG_RGB_KEY) ?? 0) >>> 0;
+      const meanLuma: number = AppStorage.get<number>(COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY) ?? -1;
+      const resolvedTone: number = CohavoraTheme.toneResolver(
+        CohavoraTheme.appearanceToTone(userMode),
+        policy,
+        bgRgb,
+        Number.isFinite(meanLuma) ? meanLuma : -1
+      );
+      effective = CohavoraTheme.toneToAppearance(resolvedTone);
+    }
+    AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, effective);
   }
 
   public static setAppearanceMode(mode: AppearanceMode): void {
-    AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
+    AppStorage.setOrCreate(COHAVORA_USER_THEME_MODE_KEY, mode);
+    CohavoraTheme.syncEffectiveAppearanceMode();
   }
 
   public static getAppearanceMode(): AppearanceMode {

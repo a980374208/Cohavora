@@ -100,6 +100,8 @@ import androidx.navigation.compose.rememberNavController
 import com.cohavora.core.designsystem.CohavoraNavigationRail
 import com.cohavora.core.designsystem.CohavoraTheme
 import com.cohavora.core.designsystem.CohavoraThemeTokens
+import com.cohavora.core.designsystem.CustomThemeHost
+import com.cohavora.core.designsystem.EffectBridge
 import com.cohavora.core.designsystem.FloatingGlassNavBar
 import com.cohavora.core.designsystem.LocalAppLanguage
 import com.cohavora.core.designsystem.MainNavTab
@@ -144,6 +146,7 @@ import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.VideoFrameSize
 import com.cohavora.core.model.VideoRendererMetrics
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.VoiceInputPhase
 import com.cohavora.core.model.VoiceInputTarget
 import java.util.concurrent.atomic.AtomicBoolean
@@ -346,7 +349,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by settingsStore.state.collectAsState()
             val startupReady by app.startupReady.collectAsState()
-            val palette = paletteFor(settings.appearanceMode)
+            LaunchedEffect(settings.visualEffectMode) {
+                if (settings.visualEffectMode == VisualEffectMode.Custom) {
+                    val seq = CustomThemeHost.currentRequestSeq()
+                    val status = withContext(Dispatchers.IO) {
+                        CustomThemeHost.restoreIfSavedDetailed(this@MainActivity)
+                    }
+                    if (status == com.cohavora.core.designsystem.CustomThemeRestoreStatus.EmptyOrInvalid &&
+                        seq == CustomThemeHost.currentRequestSeq() &&
+                        settingsStore.state.value.visualEffectMode == VisualEffectMode.Custom
+                    ) {
+                        settingsStore.setVisualEffectMode(VisualEffectMode.Nebula)
+                    }
+                }
+            }
+            LaunchedEffect(settings.backgroundIdlePowerSave) {
+                EffectBridge.setMobileIdlePowerSave(settings.backgroundIdlePowerSave)
+            }
+            val effectiveAppearance = CustomThemeHost.resolveEffectiveAppearance(
+                settings.appearanceMode,
+                settings.visualEffectMode
+            )
+            val palette = paletteFor(effectiveAppearance)
             val systemLocale = systemLocaleState.value
             val effectiveLanguage = AppLocale.resolveEffectiveLanguage(settings.appLanguage, systemLocale)
             val effectiveLocale = AppLocale.localeFor(settings.appLanguage, systemLocale)
@@ -372,6 +396,9 @@ class MainActivity : ComponentActivity() {
                     SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isStatusBarContrastEnforced = false
+                }
             }
 
             CompositionLocalProvider(
@@ -379,7 +406,7 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localizedConfig,
                 LocalAppLanguage provides effectiveLanguage
             ) {
-                CohavoraTheme(appearanceMode = settings.appearanceMode, visualEffectMode = settings.visualEffectMode) {
+                CohavoraTheme(appearanceMode = effectiveAppearance, visualEffectMode = settings.visualEffectMode) {
                     if (startupReady) {
                         val (meetingEngine, sessionController) = remember(app) {
                             bindEngineAndSessionRefs(app)
@@ -2819,6 +2846,7 @@ private fun CohavoraNavRoot(
                     activeMeetingCode = roomState.meetingCode.takeIf { roomState.isRealMeetingActive && it.isNotBlank() },
                     onSelectAppearance = settingsStore::setAppearanceMode,
                     onSelectVisualEffect = settingsStore::setVisualEffectMode,
+                    onToggleBackgroundIdlePowerSave = settingsStore::setBackgroundIdlePowerSave,
                     onSelectLanguage = onSelectLanguage,
                     onSetMeetingKey = sessionController::setMeetingKey,
                     onUpdateSettings = settingsStore::update,

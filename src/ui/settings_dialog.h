@@ -3,28 +3,32 @@
 
 #include "src/net/session_manager.h"
 #include "src/ui/camera_device_discovery.h"
+#include "src/ui/window/app_dialog.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QPoint>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QVector>
-#include <QtWidgets/QDialog>
 #include <array>
 #include <memory>
 #include <vector>
 
 class QCheckBox;
 class QComboBox;
-class QComboBox;
 class QFrame;
+class QHideEvent;
+class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QListView;
 class QProgressBar;
 class QPushButton;
 class QRadioButton;
+class QShowEvent;
+class QSlider;
 class QStackedWidget;
+class QTimer;
 class QToolButton;
 
 namespace OpenMeeting {
@@ -42,9 +46,10 @@ class CameraPreviewWidget;
 class CopilotSettingsPage;
 class EffectsSchemaFormWidget;
 class SettingsNavModel;
+class ThemeGalleryModel;
 class VideoEffectsDialog;
 
-class SettingsDialog final : public QDialog {
+class SettingsDialog final : public MeetingUI::Window::AppDialog {
 	Q_OBJECT
 
 public:
@@ -110,6 +115,10 @@ signals:
 
 protected:
 	void changeEvent(QEvent *event) override;
+	void showEvent(QShowEvent *event) override;
+	void hideEvent(QHideEvent *event) override;
+	void keyPressEvent(QKeyEvent *event) override;
+	void retranslateUi() override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 	void mousePressEvent(QMouseEvent *event) override;
 	void mouseMoveEvent(QMouseEvent *event) override;
@@ -128,7 +137,7 @@ private:
 	};
 
 	void buildUi();
-	void retranslateUi();
+	void syncMinimumDialogSize();
 	void bindTranslatedText(QWidget *widget, const char *key);
 	void bindCardTitle(QFrame *card, const char *key);
 	void applyVideoEncoderCapabilities(const livekit::VideoEncoderCapabilities &capabilities);
@@ -142,6 +151,9 @@ private:
 	QWidget *buildAboutPage();
 	void syncUpdateControls();
 	void syncThemeControls();
+	void handleDroppedThemeFile(const QString &filePath);
+	void importWallpaperFromPath(const QString &imagePath);
+	void setCustomThemeFeedback(const QString &message, Style::SemanticState state);
 	void syncNavigationHeader();
 	void filterNavigation(const QString &query);
 	void selectNavigationRow(int row);
@@ -204,6 +216,38 @@ private:
 	bool _retranslating = false;
 
 	QComboBox *_visualEffectCombo = nullptr;
+	ThemeGalleryModel *_themeGalleryModel = nullptr;
+	QListView *_themeGalleryView = nullptr;
+	QFrame *_crashFallbackBanner = nullptr;
+	QLabel *_crashFallbackLabel = nullptr;
+	QPushButton *_crashFallbackDismissBtn = nullptr;
+	QPushButton *_importThemeBtn = nullptr;
+	QPushButton *_pasteShareCodeBtn = nullptr;
+	QPushButton *_wallpaperToggleBtn = nullptr;
+	QPushButton *_clearCustomThemeBtn = nullptr;
+	QWidget *_shareCodeRow = nullptr;
+	QLineEdit *_shareCodeEdit = nullptr;
+	QPushButton *_applyShareCodeBtn = nullptr;
+	QFrame *_wallpaperPanel = nullptr;
+	QLabel *_wallpaperTitleLabel = nullptr;
+	QLineEdit *_wallpaperPathEdit = nullptr;
+	QPushButton *_wallpaperBrowseBtn = nullptr;
+	QLabel *_wallpaperBlurLabel = nullptr;
+	QSlider *_wallpaperBlurSlider = nullptr;
+	QLabel *_wallpaperBlurValueLabel = nullptr;
+	QLabel *_wallpaperBrightnessLabel = nullptr;
+	QSlider *_wallpaperBrightnessSlider = nullptr;
+	QLabel *_wallpaperBrightnessValueLabel = nullptr;
+	QLabel *_wallpaperOverlayLabel = nullptr;
+	QComboBox *_wallpaperOverlayCombo = nullptr;
+	QCheckBox *_wallpaperRepelCheck = nullptr;
+	QPushButton *_applyWallpaperBtn = nullptr;
+	uint64_t _activeThemeImportJobId = 0;
+	QLabel *_panelOpacityLabel = nullptr;
+	QSlider *_panelOpacitySlider = nullptr;
+	QLabel *_panelOpacityValueLabel = nullptr;
+	QTimer *_panelOpacityPersistTimer = nullptr;
+	QLabel *_customThemeStatusLabel = nullptr;
 	QComboBox *_languageCombo = nullptr;
 	QComboBox *_participantNameDisplayCombo = nullptr;
 	QCheckBox *_generalCamera = nullptr;
@@ -214,6 +258,7 @@ private:
 	QCheckBox *_showLiveCaptions = nullptr;
 	QCheckBox *_stayWhenLocked = nullptr;
 	QCheckBox *_continuousStatsSampling = nullptr;
+	QCheckBox *_inMeetingVisualEffects = nullptr;
 	QComboBox *_screenSharePresentationMode = nullptr;
 	QCheckBox *_screenShareExcludeSelfWindows = nullptr;
 	QCheckBox *_screenShareShowRegionBorder = nullptr;

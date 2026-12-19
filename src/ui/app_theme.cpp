@@ -5,21 +5,28 @@
 #include <QtCore/QEasingCurve>
 #include <QtCore/QVariantAnimation>
 #include <QtGui/QGuiApplication>
+#include <atomic>
 
 #include <QtCore/QChildEvent>
+#include <QtCore/QDir>
 #include <QtCore/QEvent>
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
 #include <QtCore/QScopedValueRollback>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtGui/QCursor>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
+#include <QtGui/QImageReader>
 #include <QtGui/QPaintEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
@@ -46,6 +53,8 @@
 #include <QtWidgets/QWidget>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -59,6 +68,11 @@
 #include <windows.h>
 #endif
 
+#if defined(COHAVORA_HAS_COHAVORA_STYLE)
+#include "src/ui/style/cohavora_style.h"
+#include "src/ui/style/design_tokens.h"
+#endif
+
 namespace MeetingUI::AppTheme {
 namespace {
 
@@ -70,13 +84,141 @@ constexpr auto kDialogStyledToneProperty = "meetingUiDialogStyledTone";
 constexpr auto kCenteredProperty = "meetingUiCentered";
 constexpr auto kAdaptiveSizedProperty = "meetingUiAdaptiveSized";
 constexpr auto kSurfacePaletteProperty = "meetingUiSurfacePalette";
-constexpr auto kComboPopupCleanupProperty = "meetingUiComboPopupCleanup";
 constexpr auto kAutoChromeProperty = "meetingUiAutoChrome";
 constexpr auto kNoAutoChromeProperty = "meetingUiNoAutoChrome";
+constexpr auto kStyleMigratedProperty = "meetingUiStyleMigrated";
 constexpr int kAutoTitleBarHeight = 40;
 constexpr auto kVisualModeSetting = "ui/visualEffectMode";
+constexpr auto kInMeetingVisualEffectsSetting = "ui/inMeetingVisualEffectsEnabled";
+constexpr auto kCustomThemePathSetting = "ui/customThemePath";
+constexpr auto kCustomThemeShareSetting = "ui/customShareCode";
+constexpr auto kPendingCustomThemeSetting = "ui/pendingCustomTheme";
 VisualMode currentMode = VisualMode::Nebula;
+bool inMeetingVisualEffectsEnabledState = true;
 constexpr auto kThemeSetting = "ui/theme";
+
+void writeSettingIfChanged(QSettings &settings, const char *key, const QString &value) {
+	const QString qKey = QString::fromLatin1(key);
+	if (value.isEmpty()) {
+		if (settings.contains(qKey)) settings.remove(qKey);
+	} else if (settings.value(qKey).toString() != value) {
+		settings.setValue(qKey, value);
+	}
+}
+
+void writeSettingIfChanged(QSettings &settings, const char *key, bool value) {
+	const QString qKey = QString::fromLatin1(key);
+	if (!settings.contains(qKey) || settings.value(qKey).toBool() != value) {
+		settings.setValue(qKey, value);
+	}
+}
+
+void boxBlurRgbaHorizontal(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
+	const int div = radius * 2 + 1;
+	for (int y = 0; y < h; ++y) {
+		const uint8_t *row = src + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+		uint8_t *out = dst + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+		int sumR = 0, sumG = 0, sumB = 0, sumA = 0;
+		for (int i = -radius; i <= radius; ++i) {
+			const int sx = std::clamp(i, 0, w - 1);
+			const uint8_t *p = row + static_cast<size_t>(sx) * 4u;
+			sumR += p[0];
+			sumG += p[1];
+			sumB += p[2];
+			sumA += p[3];
+		}
+		for (int x = 0; x < w; ++x) {
+			uint8_t *o = out + static_cast<size_t>(x) * 4u;
+			o[0] = static_cast<uint8_t>(sumR / div);
+			o[1] = static_cast<uint8_t>(sumG / div);
+			o[2] = static_cast<uint8_t>(sumB / div);
+			o[3] = static_cast<uint8_t>(sumA / div);
+			const int addX = std::clamp(x + radius + 1, 0, w - 1);
+			const int remX = std::clamp(x - radius, 0, w - 1);
+			const uint8_t *pa = row + static_cast<size_t>(addX) * 4u;
+			const uint8_t *pr = row + static_cast<size_t>(remX) * 4u;
+			sumR += int(pa[0]) - int(pr[0]);
+			sumG += int(pa[1]) - int(pr[1]);
+			sumB += int(pa[2]) - int(pr[2]);
+			sumA += int(pa[3]) - int(pr[3]);
+		}
+	}
+}
+
+void boxBlurRgbaVertical(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
+	const int div = radius * 2 + 1;
+	const size_t stride = static_cast<size_t>(w) * 4u;
+	for (int x = 0; x < w; ++x) {
+		int sumR = 0, sumG = 0, sumB = 0, sumA = 0;
+		for (int i = -radius; i <= radius; ++i) {
+			const int sy = std::clamp(i, 0, h - 1);
+			const uint8_t *p = src + static_cast<size_t>(sy) * stride + static_cast<size_t>(x) * 4u;
+			sumR += p[0];
+			sumG += p[1];
+			sumB += p[2];
+			sumA += p[3];
+		}
+		for (int y = 0; y < h; ++y) {
+			uint8_t *o = dst + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4u;
+			o[0] = static_cast<uint8_t>(sumR / div);
+			o[1] = static_cast<uint8_t>(sumG / div);
+			o[2] = static_cast<uint8_t>(sumB / div);
+			o[3] = static_cast<uint8_t>(sumA / div);
+			const int addY = std::clamp(y + radius + 1, 0, h - 1);
+			const int remY = std::clamp(y - radius, 0, h - 1);
+			const uint8_t *pa = src + static_cast<size_t>(addY) * stride + static_cast<size_t>(x) * 4u;
+			const uint8_t *pr = src + static_cast<size_t>(remY) * stride + static_cast<size_t>(x) * 4u;
+			sumR += int(pa[0]) - int(pr[0]);
+			sumG += int(pa[1]) - int(pr[1]);
+			sumB += int(pa[2]) - int(pr[2]);
+			sumA += int(pa[3]) - int(pr[3]);
+		}
+	}
+}
+
+void blur3PassRgba(std::vector<uint8_t> &rgba, int w, int h, int radiusPx) {
+	if (radiusPx <= 0 || w <= 1 || h <= 1) return;
+	const int r = std::clamp(radiusPx, 1, 32);
+	std::vector<uint8_t> scratch(rgba.size());
+	for (int pass = 0; pass < 3; ++pass) {
+		boxBlurRgbaHorizontal(rgba.data(), scratch.data(), w, h, r);
+		boxBlurRgbaVertical(scratch.data(), rgba.data(), w, h, r);
+	}
+}
+
+QSize boundedScaledSize(const QSize &orig, int maxW, int maxH, uint64_t maxPixels) {
+	if (!orig.isValid() || orig.isEmpty()) return QSize(maxW, maxH);
+	double scale = 1.0;
+	if (orig.width() > maxW) scale = std::min(scale, double(maxW) / double(orig.width()));
+	if (orig.height() > maxH) scale = std::min(scale, double(maxH) / double(orig.height()));
+	const double pixels = double(orig.width()) * scale * double(orig.height()) * scale;
+	if (pixels > double(maxPixels)) {
+		scale *= std::sqrt(double(maxPixels) / pixels);
+	}
+	return QSize(
+		std::max(1, static_cast<int>(std::floor(orig.width() * scale))),
+		std::max(1, static_cast<int>(std::floor(orig.height() * scale))));
+}
+
+QString themesStorageDirectory() {
+	QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+	if (base.isEmpty()) {
+		base = QDir::tempPath() + QStringLiteral("/Cohavora");
+	}
+	const QString dirPath = base + QStringLiteral("/themes");
+	QDir().mkpath(dirPath);
+	return dirPath;
+}
+
+bool saveBytesAtomically(const QString &targetPath, const uint8_t *data, size_t size) {
+	QSaveFile file(targetPath);
+	if (!file.open(QIODevice::WriteOnly)) return false;
+	if (size > 0 && file.write(reinterpret_cast<const char *>(data), static_cast<qint64>(size)) != static_cast<qint64>(size)) {
+		file.cancelWriting();
+		return false;
+	}
+	return file.commit();
+}
 
 class ThemeRuntime;
 QPointer<ThemeRuntime> runtime;
@@ -139,51 +281,6 @@ QPalette applicationPalette() {
 	return palette;
 }
 
-QString renderSheet(QString sheet) {
-	static constexpr std::array<const char *, 20> names = {
-		"window", "surface", "surface-alt", "hover", "pressed",
-		"text", "text-secondary", "text-muted", "border",
-		"accent", "accent-hover", "accent-pressed", "accent-soft", "on-accent",
-		"success", "warning", "danger", "stage", "tile", "letterbox",
-	};
-	for (size_t i = 0; i != names.size(); ++i) {
-		sheet.replace(QStringLiteral("@%1@").arg(QString::fromLatin1(names[i])),
-			color(static_cast<ColorRole>(i)).name());
-	}
-	for (const auto &entry : {std::pair{"success", ColorRole::Success},
-		std::pair{"warning", ColorRole::Warning}, std::pair{"danger", ColorRole::Danger}}) {
-		const auto foreground = color(entry.second);
-		const auto background = color(ColorRole::Surface);
-		const QColor soft((foreground.red()*12 + background.red()*88)/100,
-			(foreground.green()*12 + background.green()*88)/100,
-			(foreground.blue()*12 + background.blue()*88)/100);
-		sheet.replace(QStringLiteral("@%1-soft@").arg(QString::fromLatin1(entry.first)), soft.name());
-		sheet.replace(QStringLiteral("@%1-hover@").arg(QString::fromLatin1(entry.first)),
-			effectiveTheme() == Theme::Dark ? foreground.lighter(112).name() : foreground.darker(110).name());
-		sheet.replace(QStringLiteral("@%1-pressed@").arg(QString::fromLatin1(entry.first)),
-			foreground.darker(115).name());
-	}
-	const auto rgba = [](const QColor &value) {
-		return QStringLiteral("%1, %2, %3").arg(value.red()).arg(value.green()).arg(value.blue());
-	};
-	sheet.replace(QStringLiteral("@text-rgb@"), rgba(color(ColorRole::Text)));
-	const auto surface = color(ColorRole::Surface);
-	const auto accent = color(ColorRole::Accent);
-	const int glassAlpha = currentMode == VisualMode::Simple ? 255 : surface.lightness() < 128 ? 140 : (accent.green() > accent.blue() ? 153 : 166);
-	sheet.replace(QStringLiteral("@panel-glass@"), QStringLiteral("rgba(%1, %2)")
-		.arg(rgba(surface)).arg(std::min(255, glassAlpha + 55)));
-	sheet.replace(QStringLiteral("@schedule-glass@"),
-		QStringLiteral("rgba(%1, %2)").arg(rgba(surface)).arg(glassAlpha));
-	sheet.replace(QStringLiteral("@surface-rgb@"), rgba(color(ColorRole::Surface)));
-	sheet.replace(QStringLiteral("@accent-rgb@"), rgba(color(ColorRole::Accent)));
-	sheet.replace(QStringLiteral("@success-rgb@"), rgba(color(ColorRole::Success)));
-	sheet.replace(QStringLiteral("@warning-rgb@"), rgba(color(ColorRole::Warning)));
-	sheet.replace(QStringLiteral("@danger-rgb@"), rgba(color(ColorRole::Danger)));
-	sheet.replace(QStringLiteral("@arrow-tone@"), effectiveTheme() == Theme::Dark
-		? QStringLiteral("dark") : QStringLiteral("light"));
-	return sheet;
-}
-
 std::optional<Theme> platformTheme() {
 #if defined(Q_OS_WIN)
 	QSettings settings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
@@ -222,34 +319,6 @@ void refreshStyle(QWidget &widget) {
 		style->polish(&widget);
 	}
 	widget.update();
-}
-
-void ensureComboPopupStyleCleanup(QComboBox *combo) {
-	if (!combo || combo->property(kComboPopupCleanupProperty).toBool()) {
-		return;
-	}
-	combo->setProperty(kComboPopupCleanupProperty, true);
-	QObject::connect(combo, &QObject::destroyed, [](QObject *object) {
-		// Work around Qt 5.15 QStyleSheetStyle::initObject() skipping
-		// QComboBoxPrivateContainer while its parent is a QComboBox with an
-		// empty local styleSheet: renderRule() still populates
-		// renderRulesCache without connecting QStyleSheetStyleCaches::objectDestroyed().
-		// During QObject::~QObject() of the QComboBox, object->metaObject() is
-		// already QObject (no longer QComboBox), while popup children are still
-		// valid QWidgets before deleteChildren(). Calling style->polish(popup)
-		// lets initObject(popup) succeed and connect destroyed -> objectDestroyed,
-		// so deleteChildren() immediately evicts all QStyleSheetStyle caches.
-		for (auto *child : object->children()) {
-			auto *popup = qobject_cast<QWidget *>(child);
-			if (!popup || !popup->windowFlags().testFlag(Qt::Popup)) {
-				continue;
-			}
-			if (auto *style = popup->style();
-					style && !popup->testAttribute(Qt::WA_StyleSheetTarget)) {
-				style->polish(popup);
-			}
-		}
-	});
 }
 
 QScreen *screenForWindow(const QWidget &window) {
@@ -881,23 +950,14 @@ public:
 
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override {
-		if (event->type() == QEvent::ChildAdded) {
-			if (auto *choice = qobject_cast<QComboBox *>(watched)) {
-				auto *childEvent = static_cast<QChildEvent *>(event);
-				if (auto *popup = qobject_cast<QWidget *>(childEvent->child());
-						popup && popup->windowFlags().testFlag(Qt::Popup)) {
-					ensureComboPopupStyleCleanup(choice);
-				}
-			}
-			return QObject::eventFilter(watched, event);
-		}
+#if !defined(COHAVORA_HAS_COHAVORA_STYLE)
 		if (event->type() == QEvent::Polish && !stylingChoice_) {
 			if (auto *choice = qobject_cast<QComboBox *>(watched)) {
 				QScopedValueRollback<bool> guard(stylingChoice_, true);
-				ensureComboPopupStyleCleanup(choice);
 				styleChoiceControls(*choice, toneFromWidget(choice));
 			}
 		}
+#endif
 		if (auto *menu = qobject_cast<QMenu *>(watched)) {
 			if (event->type() != QEvent::Polish && event->type() != QEvent::Show) {
 				return QObject::eventFilter(watched, event);
@@ -997,14 +1057,20 @@ class ThemeRuntime final : public QObject, public QAbstractNativeEventFilter {
 public:
 	ThemeRuntime(QApplication &application, InstallOptions options)
 		: QObject(&application), application_(application), options_(std::move(options)) {
-		for (const auto *path : {":/meeting-ui/styles/widgets.qss", ":/meeting-ui/styles/application.qss"}) {
-			QFile file(QString::fromLatin1(path));
-			if (!file.open(QIODevice::ReadOnly)) qFatal("Cannot load the application theme resource");
-			sheet_ += QString::fromUtf8(file.readAll()) + QLatin1Char('\n');
-		}
+#if defined(COHAVORA_HAS_COHAVORA_STYLE)
+		options_.zeroQssMode = true;
+		application_.setStyle(new MeetingUI::Style::CohavoraStyle());
+		application_.setFont(MeetingUI::Style::fontFor(MeetingUI::Style::TypographyRole::Body));
+		const int savedOpacityDelta = std::clamp(
+			QSettings().value(QStringLiteral("ui/panelOpacityDelta"), 0).toInt(),
+			-32, 28);
+		MeetingUI::Style::setPreviewGlassOpacityDelta(savedOpacityDelta);
+#endif
 		const auto mode = QSettings().value(QString::fromLatin1(kVisualModeSetting)).toString();
-		currentMode = mode == QStringLiteral("off") ? VisualMode::Simple
-			: mode == QStringLiteral("moonlight") ? VisualMode::Moonlight : VisualMode::Nebula;
+		currentMode = visualModeFromId(mode);
+		inMeetingVisualEffectsEnabledState =
+			QSettings().value(QString::fromLatin1(kInMeetingVisualEffectsSetting), true).toBool();
+		loadPersistedCustomThemeLocked();
 		const auto saved = QSettings().value(QString::fromLatin1(kThemeSetting), QStringLiteral("system")).toString();
 		selected = themeFromId(saved);
 		if (saved != themeId(selected)) QSettings().setValue(QString::fromLatin1(kThemeSetting), themeId(selected));
@@ -1018,7 +1084,8 @@ public:
 		}
 #endif
 		probeSystem();
-		effective = selected == Theme::System ? system_ : selected;
+		effective = resolveEffectiveTheme();
+		syncActiveBackdropTokens();
 		application_.installNativeEventFilter(this);
 		application_.installEventFilter(this);
 	}
@@ -1037,8 +1104,98 @@ public:
 		probeSystem();
 		if (selected == Theme::System) apply(false);
 	}
+	Theme resolveEffectiveTheme() const {
+		const auto base = selected == Theme::System ? system_ : selected;
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+		if (currentMode == VisualMode::Custom && savedCustomPackage_) {
+			const auto toEffectiveTone = [](Theme t) {
+				switch (t) {
+				case Theme::Dark: return Cohavora::Effects::EffectiveTone::Dark;
+				case Theme::Teal: return Cohavora::Effects::EffectiveTone::Teal;
+				case Theme::Light:
+				default: return Cohavora::Effects::EffectiveTone::Light;
+				}
+			};
+			const auto fromEffectiveTone = [](Cohavora::Effects::EffectiveTone t) {
+				switch (t) {
+				case Cohavora::Effects::EffectiveTone::Dark: return Theme::Dark;
+				case Cohavora::Effects::EffectiveTone::Teal: return Theme::Teal;
+				case Cohavora::Effects::EffectiveTone::Light:
+				default: return Theme::Light;
+				}
+			};
+			const auto resolved = Cohavora::Effects::resolveEffectiveTone(
+				toEffectiveTone(base),
+				savedCustomPackage_->tonePolicy,
+				savedCustomPackage_->backgroundRgb,
+				savedCustomPackage_->luminance.meanLuma);
+			return fromEffectiveTone(resolved);
+		}
+#endif
+		return base;
+	}
+	void syncActiveBackdropTokens() {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE)
+		if (currentMode == VisualMode::Custom && savedCustomPackage_) {
+			MeetingUI::Style::setActiveCustomGlassOverrides(savedCustomPackage_->glass);
+			const auto &pkg = *savedCustomPackage_;
+			if (pkg.luminance.meanLuma >= 0.f) {
+				MeetingUI::Style::setActiveBackgroundLuminance(
+					pkg.luminance.meanLuma, pkg.luminance.variance);
+				return;
+			}
+			const auto sha = pkg.sha256;
+			const bool hasSha = std::any_of(sha.begin(), sha.end(),
+				[](uint8_t b) { return b != 0; });
+			if (hasSha && hasCachedCustomLuma_ && cachedCustomLumaSha_ == sha) {
+				MeetingUI::Style::setActiveBackgroundLuminance(
+					cachedCustomMeanLuma_, cachedCustomVariance_);
+				return;
+			}
+			float meanLuma = -1.f;
+			float variance = 0.f;
+			const auto *imgBytes = !pkg.posterWebp.empty()
+				? &pkg.posterWebp
+				: (!pkg.bgDesktopWebp.empty() ? &pkg.bgDesktopWebp : nullptr);
+			if (imgBytes) {
+				std::vector<uint8_t> rgba;
+				int tw = 0, th = 0;
+				if (Cohavora::Effects::decodeWebpToRgbaBounded(
+						imgBytes->data(), imgBytes->size(), 256, 256,
+						rgba, tw, th) &&
+					tw > 0 && th > 0 &&
+					rgba.size() >= static_cast<size_t>(tw) * static_cast<size_t>(th) * 4u) {
+					const auto stats = Cohavora::Effects::computeLuminanceStatsRgba(
+						rgba.data(), tw, th);
+					meanLuma = stats.meanLuma;
+					variance = stats.variance;
+				}
+				std::vector<uint8_t>{}.swap(rgba);
+			}
+			if (meanLuma < 0.f) {
+				const auto c = Cohavora::Effects::Color::rgb(pkg.backgroundRgb);
+				meanLuma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+				variance = 0.f;
+			}
+			if (hasSha) {
+				cachedCustomLumaSha_ = sha;
+				cachedCustomMeanLuma_ = meanLuma;
+				cachedCustomVariance_ = variance;
+				hasCachedCustomLuma_ = true;
+			}
+			MeetingUI::Style::setActiveBackgroundLuminance(meanLuma, variance);
+			return;
+		}
+		MeetingUI::Style::clearActiveCustomGlassOverrides();
+		const auto winColor = color(ColorRole::Window);
+		const float luma = static_cast<float>(
+			0.2126 * winColor.redF() + 0.7152 * winColor.greenF() +
+			0.0722 * winColor.blueF());
+		MeetingUI::Style::setActiveBackgroundLuminance(luma, 0.f);
+#endif
+	}
 	void apply(bool notifySelection = false, bool initial = false) {
-		const auto next = selected == Theme::System ? system_ : selected;
+		const auto next = resolveEffectiveTheme();
 		if (applying_) {
 			pendingNotify_ = pendingNotify_ || notifySelection;
 			if (!applyQueued_) {
@@ -1053,27 +1210,193 @@ public:
 		}
 		QScopedValueRollback<bool> guard(applying_, true);
 		if (!initial && effective == next) {
+			syncActiveBackdropTokens();
 			if (notifySelection) notifyObservers();
 			return;
 		}
 		effective = next;
+		syncActiveBackdropTokens();
 		++generation;
+		const auto tone = currentTone();
+		const char *nextToneName = toneName(tone);
+		for (auto *win : QApplication::topLevelWidgets()) {
+			if (win && win->property(kToneProperty).toByteArray() != nextToneName) {
+				win->setProperty(kToneProperty, nextToneName);
+			}
+		}
+		application_.setPalette(applicationPalette());
+#if defined(COHAVORA_HAS_COHAVORA_STYLE)
+		std::vector<QPointer<QWidget>> paletteWidgets;
+		std::vector<QPointer<QWidget>> styledPaletteWidgets;
+		for (auto *widget : QApplication::allWidgets()) {
+			if (!widget) continue;
+			if (widget->property(kSurfacePaletteProperty).toBool()) {
+				paletteWidgets.emplace_back(widget);
+			} else if (widget->property("cohavoraStyledPalette").toBool()) {
+				styledPaletteWidgets.emplace_back(widget);
+			}
+		}
+		for (const auto &widget : paletteWidgets) {
+			if (widget) applySurfacePalette(*widget, tone);
+		}
+		if (auto *cohavoraStyle = qobject_cast<MeetingUI::Style::CohavoraStyle *>(QApplication::style())) {
+			for (const auto &widget : styledPaletteWidgets) {
+				if (widget) {
+					cohavoraStyle->applySemanticPalette(widget);
+					if (widget->isVisible()) widget->update();
+				}
+			}
+		}
+		for (auto *win : QApplication::topLevelWidgets()) {
+			if (win && win->isVisible()) {
+				applyNativeCorners(*win, tone);
+				win->update();
+			}
+		}
+#else
 		std::vector<QPointer<QWidget>> widgets;
 		for (auto *widget : QApplication::allWidgets()) widgets.emplace_back(widget);
-		for (const auto &widget : widgets) if (widget) widget->setProperty(kToneProperty, toneName(currentTone()));
-		application_.setPalette(applicationPalette());
-		application_.setStyleSheet(renderSheet(sheet_));
 		for (const auto &widget : widgets) {
 			if (!widget) continue;
-			// QSS also sets WA_SetPalette. Only replace palettes owned by this API;
-			// overriding every explicit palette would undo freshly polished menu colors.
-			if (widget->property(kSurfacePaletteProperty).toBool()) applySurfacePalette(*widget, currentTone());
-			if (auto *combo = qobject_cast<QComboBox *>(widget.data())) styleChoiceControls(*combo, currentTone());
-			if (widget->isWindow() && widget->isVisible()) applyNativeCorners(*widget, currentTone());
+			if (widget->property(kSurfacePaletteProperty).toBool()) applySurfacePalette(*widget, tone);
+			if (auto *combo = qobject_cast<QComboBox *>(widget.data())) styleChoiceControls(*combo, tone);
+			if (widget->isWindow() && widget->isVisible()) applyNativeCorners(*widget, tone);
 			widget->update();
+		}
+#endif
+		notifyObservers();
+	}
+	bool zeroQssMode() const { return options_.zeroQssMode; }
+	void refreshGlassOpacityFast() {
+		for (auto *win : QApplication::topLevelWidgets()) {
+			if (win && win->isVisible() && !win->isMinimized()) {
+				win->update();
+			}
+		}
+	}
+	void refreshMetricsFast() {
+		++generation;
+		application_.setPalette(applicationPalette());
+		for (auto *widget : QApplication::topLevelWidgets()) {
+			if (widget && widget->isVisible()) {
+				widget->update();
+				for (auto *child : widget->findChildren<QWidget *>()) {
+					if (child && child->isVisible()) {
+						child->update();
+					}
+				}
+			}
 		}
 		notifyObservers();
 	}
+	void notifyObserversPublic() { notifyObservers(); }
+	std::shared_ptr<const Cohavora::Effects::ThemePackage> activeCustomPackage() const {
+		return currentMode == VisualMode::Custom ? savedCustomPackage_ : nullptr;
+	}
+	bool hasSavedCustomPackage() const { return savedCustomPackage_ != nullptr; }
+	QString customThemePath() const { return customThemePath_; }
+	QString customThemeDisplayName() const {
+		if (savedCustomPackage_ && !savedCustomPackage_->name.empty()) {
+			return QString::fromUtf8(savedCustomPackage_->name.c_str(),
+									 int(savedCustomPackage_->name.size()));
+		}
+		if (!customThemePath_.isEmpty()) return QFileInfo(customThemePath_).completeBaseName();
+		return {};
+	}
+	bool crashFallbackTriggered() const { return crashFallbackTriggered_; }
+	void acknowledgeCrashFallback() { crashFallbackTriggered_ = false; }
+
+	void setSavedCustomTheme(std::shared_ptr<const Cohavora::Effects::ThemePackage> pkg,
+							 const QString &storedPath,
+							 const QString &storedShareCode) {
+		beginCustomThemeRequest();
+		savedCustomPackage_ = std::move(pkg);
+		hasCachedCustomLuma_ = false;
+		customThemePath_ = storedPath;
+		customThemeShareCode_ = storedShareCode;
+		crashFallbackTriggered_ = false;
+		currentMode = VisualMode::Custom;
+		QSettings settings;
+		writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
+		writeSettingIfChanged(settings, kCustomThemePathSetting, customThemePath_);
+		writeSettingIfChanged(settings, kCustomThemeShareSetting, customThemeShareCode_);
+		if (settings.contains(QString::fromLatin1(kPendingCustomThemeSetting))) {
+			settings.remove(QString::fromLatin1(kPendingCustomThemeSetting));
+		}
+		apply(true, true);
+	}
+
+	void clearSavedCustomTheme() {
+		beginCustomThemeRequest();
+		savedCustomPackage_.reset();
+		hasCachedCustomLuma_ = false;
+		customThemePath_.clear();
+		customThemeShareCode_.clear();
+		QSettings settings;
+		writeSettingIfChanged(settings, kCustomThemePathSetting, QString());
+		writeSettingIfChanged(settings, kCustomThemeShareSetting, QString());
+		if (currentMode == VisualMode::Custom) {
+			currentMode = VisualMode::Nebula;
+			writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
+		}
+		apply(true, true);
+	}
+
+	void loadPersistedCustomThemeLocked() {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+		QSettings settings;
+		customThemePath_ = settings.value(QString::fromLatin1(kCustomThemePathSetting)).toString().trimmed();
+		customThemeShareCode_ = settings.value(QString::fromLatin1(kCustomThemeShareSetting)).toString().trimmed();
+		const QString pending = settings.value(QString::fromLatin1(kPendingCustomThemeSetting)).toString().trimmed();
+		std::shared_ptr<Cohavora::Effects::ThemePackage> loaded;
+
+		if (!customThemePath_.isEmpty() && QFileInfo::exists(customThemePath_)) {
+			QFile f(customThemePath_);
+			if (f.open(QIODevice::ReadOnly) && f.size() <= qint64(Cohavora::Effects::kMaxArchiveBytes)) {
+				const QByteArray bytes = f.readAll();
+				auto pkg = std::make_shared<Cohavora::Effects::ThemePackage>();
+				if (Cohavora::Effects::parseThemePackageFromZip(
+						reinterpret_cast<const uint8_t *>(bytes.constData()),
+						static_cast<size_t>(bytes.size()), *pkg).ok) {
+					loaded = std::move(pkg);
+				}
+			}
+		} else if (!customThemeShareCode_.isEmpty()) {
+			auto pkg = std::make_shared<Cohavora::Effects::ThemePackage>();
+			const QByteArray utf8 = customThemeShareCode_.toUtf8();
+			if (Cohavora::Effects::parseThemeShareCode(
+					std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+					*pkg).ok) {
+				loaded = std::move(pkg);
+			}
+		}
+
+		if (!pending.isEmpty() && currentMode == VisualMode::Custom) {
+			bool hashMatches = !loaded;
+			if (loaded) {
+				const auto loadedHash = Cohavora::Effects::effectivePackageHash(*loaded);
+				const QString loadedHashHex = QString::fromLatin1(
+					QByteArray(reinterpret_cast<const char *>(loadedHash.data()),
+							   static_cast<int>(loadedHash.size())).toHex());
+				hashMatches = (pending.compare(loadedHashHex, Qt::CaseInsensitive) == 0);
+			}
+			settings.remove(QString::fromLatin1(kPendingCustomThemeSetting));
+			if (hashMatches) {
+				currentMode = VisualMode::Nebula;
+				writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
+				crashFallbackTriggered_ = true;
+				savedCustomPackage_.reset();
+				return;
+			}
+		}
+		savedCustomPackage_ = std::move(loaded);
+		if (currentMode == VisualMode::Custom && !savedCustomPackage_) {
+			currentMode = VisualMode::Nebula;
+			writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
+		}
+#endif
+	}
+
 	void observe(QObject &context, std::function<void()> callback) {
 		const auto id = ++observerId_;
 		observers_.push_back({id, &context,
@@ -1132,13 +1455,20 @@ private:
 	}
 	QApplication &application_;
 	InstallOptions options_;
-	QString sheet_;
 	Theme system_ = Theme::Light;
 #if defined(Q_OS_LINUX)
 	LinuxSystemTheme *linuxSystemTheme_ = nullptr;
 #endif
 	std::vector<Observer> observers_;
 	quint64 observerId_ = 0;
+	std::shared_ptr<const Cohavora::Effects::ThemePackage> savedCustomPackage_;
+	std::array<uint8_t, 32> cachedCustomLumaSha_{};
+	float cachedCustomMeanLuma_ = -1.f;
+	float cachedCustomVariance_ = 0.f;
+	bool hasCachedCustomLuma_ = false;
+	QString customThemePath_;
+	QString customThemeShareCode_;
+	bool crashFallbackTriggered_ = false;
 	bool probeQueued_ = false, applying_ = false, applyQueued_ = false, pendingNotify_ = false;
 };
 
@@ -1176,6 +1506,10 @@ void makeDialogAdaptive(QDialog &dialog, QSize preferredSize) {
 	scroll->viewport()->setAutoFillBackground(false);
 	content->setAutoFillBackground(false);
 	scroll->setWidget(content);
+	content->setAutoFillBackground(false);
+	if (auto *vp = scroll->viewport()) {
+		vp->setAutoFillBackground(false);
+	}
 	auto *root = new QVBoxLayout(&dialog);
 	root->setContentsMargins(0, 0, 0, 0);
 	root->addWidget(scroll);
@@ -1226,17 +1560,433 @@ QColor color(ColorRole role) {
 	return QColor(QString::fromLatin1(colors[index < colors.size() ? index : 5]));
 }
 
+VisualMode visualModeFromId(const QString &id) {
+	if (id == QStringLiteral("off") || id == QStringLiteral("simple")) return VisualMode::Simple;
+	// Value 2 (former "moonlight") is reserved/removed; fall back safely to Nebula.
+	if (id == QStringLiteral("moonlight")) return VisualMode::Nebula;
+	if (id == QStringLiteral("tide")) return VisualMode::Tide;
+	if (id == QStringLiteral("aurora")) return VisualMode::Aurora;
+	if (id == QStringLiteral("orbit")) return VisualMode::Orbit;
+	if (id == QStringLiteral("bokeh")) return VisualMode::Bokeh;
+	if (id == QStringLiteral("contours")) return VisualMode::Contours;
+	if (id == QStringLiteral("custom")) return VisualMode::Custom;
+	return VisualMode::Nebula;
+}
+
+QString visualModeId(VisualMode mode) {
+	switch (mode) {
+	case VisualMode::Simple: return QStringLiteral("off");
+	case VisualMode::Tide: return QStringLiteral("tide");
+	case VisualMode::Aurora: return QStringLiteral("aurora");
+	case VisualMode::Orbit: return QStringLiteral("orbit");
+	case VisualMode::Bokeh: return QStringLiteral("bokeh");
+	case VisualMode::Contours: return QStringLiteral("contours");
+	case VisualMode::Custom: return QStringLiteral("custom");
+	case VisualMode::Nebula:
+	default: return QStringLiteral("nebula");
+	}
+}
+
 VisualMode visualMode() { return currentMode; }
 
 void setVisualMode(VisualMode mode) {
 	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	beginCustomThemeRequest();
 	if (!runtime || mode == currentMode) return;
-	const bool restyle = mode == VisualMode::Simple || currentMode == VisualMode::Simple;
 	currentMode = mode;
-	QSettings().setValue(QString::fromLatin1(kVisualModeSetting),
-		mode == VisualMode::Simple ? QStringLiteral("off") :
-		mode == VisualMode::Moonlight ? QStringLiteral("moonlight") : QStringLiteral("nebula"));
-	runtime->apply(true, restyle);
+	const QString modeId = visualModeId(mode);
+	QSettings settings;
+	if (settings.value(QString::fromLatin1(kVisualModeSetting)).toString() != modeId) {
+		settings.setValue(QString::fromLatin1(kVisualModeSetting), modeId);
+	}
+	runtime->apply(true, true);
+}
+
+bool inMeetingVisualEffectsEnabled() {
+	return inMeetingVisualEffectsEnabledState;
+}
+
+void setInMeetingVisualEffectsEnabled(bool enabled) {
+	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	if (!runtime || inMeetingVisualEffectsEnabledState == enabled) return;
+	inMeetingVisualEffectsEnabledState = enabled;
+	QSettings settings;
+	writeSettingIfChanged(settings, kInMeetingVisualEffectsSetting, enabled);
+	runtime->apply(false, true);
+}
+
+bool isZeroQssMode() { return runtime && runtime->zeroQssMode(); }
+
+bool isHighContrastActive() {
+#if defined(Q_OS_WIN)
+	HIGHCONTRASTW hc{};
+	hc.cbSize = sizeof(hc);
+	if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+		return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+	}
+#endif
+	return false;
+}
+
+void markStyleMigrated(QWidget &topLevelWindow) {
+	topLevelWindow.setProperty(kStyleMigratedProperty, true);
+	topLevelWindow.setProperty(kNoAutoChromeProperty, true);
+}
+
+void notifyVisualMetricsChanged() {
+	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	if (!runtime) return;
+	runtime->refreshMetricsFast();
+}
+
+void notifyGlassOpacityChanged() {
+	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	if (!runtime) return;
+	runtime->refreshGlassOpacityFast();
+}
+
+std::shared_ptr<const Cohavora::Effects::ThemePackage> activeThemePackage() {
+	return runtime ? runtime->activeCustomPackage() : nullptr;
+}
+
+bool hasSavedCustomTheme() {
+	return runtime && runtime->hasSavedCustomPackage();
+}
+
+QString customThemePath() {
+	return runtime ? runtime->customThemePath() : QString();
+}
+
+QString customThemeDisplayName() {
+	return runtime ? runtime->customThemeDisplayName() : QString();
+}
+
+static std::atomic<uint64_t> g_customThemeRequestSeq{0};
+
+uint64_t beginCustomThemeRequest() {
+	return g_customThemeRequestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+uint64_t currentCustomThemeRequestId() {
+	return g_customThemeRequestSeq.load(std::memory_order_acquire);
+}
+
+PreparedThemeFile prepareThemeFromFile(const QString &filePath) {
+	PreparedThemeFile out;
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	const QFileInfo fi(filePath);
+	if (!fi.exists() || !fi.isFile()) {
+		out.result = {false, "FILE_NOT_FOUND", "Theme file does not exist."};
+		return out;
+	}
+	if (fi.size() <= 0 || fi.size() > qint64(Cohavora::Effects::kMaxArchiveBytes)) {
+		out.result = {false, "ARCHIVE_TOO_LARGE", "Theme file exceeds 20 MB size limit."};
+		return out;
+	}
+	QFile f(filePath);
+	if (!f.open(QIODevice::ReadOnly)) {
+		out.result = {false, "FILE_OPEN_FAILED", "Failed to read theme file."};
+		return out;
+	}
+	const QByteArray raw = f.readAll();
+	if (raw.size() <= 0 || raw.size() > qint64(Cohavora::Effects::kMaxArchiveBytes)) {
+		out.result = {false, "ARCHIVE_TOO_LARGE", "Theme file exceeds 20 MB size limit."};
+		return out;
+	}
+	std::vector<uint8_t> canonicalZip;
+	if (fi.suffix().compare(QLatin1String("json"), Qt::CaseInsensitive) == 0) {
+		Cohavora::Effects::ThemePackage parsedJson;
+		auto res = Cohavora::Effects::parseThemePackageFromJson(
+			std::string_view(raw.constData(), static_cast<size_t>(raw.size())), parsedJson);
+		if (!res.ok) {
+			out.result = res;
+			return out;
+		}
+		res = Cohavora::Effects::encodeThemePackageToZip(parsedJson, canonicalZip);
+		if (!res.ok) {
+			out.result = res;
+			return out;
+		}
+	} else {
+		canonicalZip.assign(
+			reinterpret_cast<const uint8_t *>(raw.constData()),
+			reinterpret_cast<const uint8_t *>(raw.constData()) + raw.size());
+	}
+	auto verified = std::make_shared<Cohavora::Effects::ThemePackage>();
+	const auto zipRes = Cohavora::Effects::parseThemePackageFromZip(
+		canonicalZip.data(), canonicalZip.size(), *verified);
+	if (!zipRes.ok) {
+		out.result = zipRes;
+		return out;
+	}
+	out.zipBytes = std::move(canonicalZip);
+	out.verifiedPackage = std::move(verified);
+	out.result = {true, "", ""};
+	return out;
+#else
+	Q_UNUSED(filePath);
+	out.result = {false, "UNAVAILABLE", "Custom themes are unavailable in this configuration."};
+	return out;
+#endif
+}
+
+Cohavora::Effects::ValidationResult commitPreparedThemeFile(
+	PreparedThemeFile &&prepared, uint64_t requestId) {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	if (requestId != 0 && requestId != currentCustomThemeRequestId()) {
+		return {false, "STALE_REQUEST", ""};
+	}
+	if (!prepared.result.ok || prepared.zipBytes.empty() || !prepared.verifiedPackage) {
+		return prepared.result.ok
+			? Cohavora::Effects::ValidationResult{false, "INVALID_PACKAGE", "Prepared theme package is empty."}
+			: prepared.result;
+	}
+	const QString destPath = themesStorageDirectory() + QStringLiteral("/active_custom.cohatheme");
+	if (!saveBytesAtomically(destPath, prepared.zipBytes.data(), prepared.zipBytes.size())) {
+		return {false, "WRITE_FAILED", "Failed to store imported theme package."};
+	}
+	std::vector<uint8_t>{}.swap(prepared.zipBytes);
+	if (runtime) {
+		runtime->setSavedCustomTheme(std::move(prepared.verifiedPackage), destPath, QString());
+	}
+	return {true, "", ""};
+#else
+	Q_UNUSED(prepared);
+	Q_UNUSED(requestId);
+	return {false, "UNAVAILABLE", "Custom themes are unavailable in this configuration."};
+#endif
+}
+
+Cohavora::Effects::ValidationResult importThemeFromFile(const QString &filePath) {
+	return commitPreparedThemeFile(prepareThemeFromFile(filePath), 0);
+}
+
+Cohavora::Effects::ValidationResult importThemeFromShareCode(const QString &shareCode) {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	const QString trimmed = shareCode.trimmed();
+	const QByteArray utf8 = trimmed.toUtf8();
+	auto pkg = std::make_shared<Cohavora::Effects::ThemePackage>();
+	const auto res = Cohavora::Effects::parseThemeShareCode(
+		std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())), *pkg);
+	if (!res.ok) return res;
+	if (runtime) {
+		runtime->setSavedCustomTheme(std::move(pkg), QString(), trimmed);
+	}
+	return {true, "", ""};
+#else
+	Q_UNUSED(shareCode);
+	return {false, "UNAVAILABLE", "Custom themes are unavailable in this configuration."};
+#endif
+}
+
+PreparedLocalWallpaper prepareLocalWallpaper(
+	const QString &imagePath,
+	int blurRadiusPx,
+	int brightnessPercent,
+	Cohavora::Effects::LayerType overlayEffect,
+	bool enablePointerRepel) {
+	PreparedLocalWallpaper out;
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	const QFileInfo fi(imagePath);
+	if (!fi.exists() || !fi.isFile()) {
+		out.result = {false, "FILE_NOT_FOUND", "Wallpaper image does not exist."};
+		return out;
+	}
+	QImageReader reader(imagePath);
+	reader.setAutoTransform(true);
+	if (!reader.canRead()) {
+		out.result = {false, "UNSUPPORTED_IMAGE", "Unsupported wallpaper image format."};
+		return out;
+	}
+	const QSize origSize = reader.size();
+	if (origSize.isValid()) {
+		const QSize scaled = boundedScaledSize(
+			origSize, 2560, 1440, static_cast<uint64_t>(Cohavora::Effects::kMaxImagePixels));
+		reader.setScaledSize(scaled);
+	}
+	QImage decoded = reader.read();
+	if (decoded.isNull()) {
+		out.result = {false, "DECODE_FAILED", "Failed to decode wallpaper image."};
+		return out;
+	}
+	if (decoded.width() > 2560 || decoded.height() > 1440 ||
+		uint64_t(decoded.width()) * uint64_t(decoded.height()) >
+			static_cast<uint64_t>(Cohavora::Effects::kMaxImagePixels)) {
+		decoded = decoded.scaled(
+			boundedScaledSize(decoded.size(), 2560, 1440,
+							  static_cast<uint64_t>(Cohavora::Effects::kMaxImagePixels)),
+			Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+
+	QImage rgbaImg = decoded.convertToFormat(QImage::Format_RGBA8888);
+	decoded = QImage{};
+	if (rgbaImg.isNull()) {
+		out.result = {false, "CONVERT_FAILED", "Failed to prepare RGBA image."};
+		return out;
+	}
+
+	const int w = rgbaImg.width();
+	const int h = rgbaImg.height();
+	std::vector<uint8_t> desktopRgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+	for (int y = 0; y < h; ++y) {
+		std::memcpy(desktopRgba.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u,
+					rgbaImg.constScanLine(y), static_cast<size_t>(w) * 4u);
+	}
+	rgbaImg = QImage{};
+
+	const int clampedBright = std::clamp(brightnessPercent, 20, 150);
+	if (clampedBright != 100) {
+		const float factor = static_cast<float>(clampedBright) / 100.f;
+		for (size_t i = 0; i + 3 < desktopRgba.size(); i += 4) {
+			desktopRgba[i + 0] = static_cast<uint8_t>(std::clamp(desktopRgba[i + 0] * factor, 0.f, 255.f));
+			desktopRgba[i + 1] = static_cast<uint8_t>(std::clamp(desktopRgba[i + 1] * factor, 0.f, 255.f));
+			desktopRgba[i + 2] = static_cast<uint8_t>(std::clamp(desktopRgba[i + 2] * factor, 0.f, 255.f));
+		}
+	}
+	if (blurRadiusPx > 0) {
+		blur3PassRgba(desktopRgba, w, h, blurRadiusPx);
+	}
+
+	Cohavora::Effects::ThemePackage pkg;
+	pkg.version = 1;
+	pkg.id = "local-wallpaper";
+	pkg.name = fi.completeBaseName().left(64).toUtf8().toStdString();
+	if (pkg.name.empty()) pkg.name = "Local Wallpaper";
+	pkg.author = "User";
+	pkg.tonePolicy = Cohavora::Effects::TonePolicy::Auto;
+	pkg.backgroundRgb = 0xFF0A1424u;
+	pkg.luminance = Cohavora::Effects::computeLuminanceStatsRgba(desktopRgba.data(), w, h);
+
+	if (!Cohavora::Effects::encodeRgbaToWebp(desktopRgba.data(), w, h, w * 4, 86.f, pkg.bgDesktopWebp)) {
+		out.result = {false, "WEBP_ENCODE_FAILED", "Failed to encode wallpaper image."};
+		return out;
+	}
+
+	QImage tempDesktop(desktopRgba.data(), w, h, w * 4, QImage::Format_RGBA8888);
+	const QSize posterSize = boundedScaledSize(QSize(w, h), 320, 180, 320u * 180u);
+	QImage posterImg = tempDesktop.scaled(posterSize, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+						   .convertToFormat(QImage::Format_RGBA8888);
+	if (!posterImg.isNull()) {
+		Cohavora::Effects::encodeRgbaToWebp(posterImg.constBits(), posterImg.width(),
+											posterImg.height(), posterImg.bytesPerLine(),
+											80.f, pkg.posterWebp);
+	}
+	posterImg = QImage{};
+
+	if (w > 1080 || h > 1920) {
+		const QSize mobileSize = boundedScaledSize(QSize(w, h), 1080, 1920, 1080u * 1920u);
+		QImage mobileImg = tempDesktop.scaled(mobileSize, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+							   .convertToFormat(QImage::Format_RGBA8888);
+		if (!mobileImg.isNull()) {
+			Cohavora::Effects::encodeRgbaToWebp(mobileImg.constBits(), mobileImg.width(),
+												mobileImg.height(), mobileImg.bytesPerLine(),
+												82.f, pkg.bgMobileWebp);
+		}
+		mobileImg = QImage{};
+	}
+	tempDesktop = QImage{};
+	std::vector<uint8_t>{}.swap(desktopRgba);
+
+	Cohavora::Effects::LayerSpec imgLayer;
+	imgLayer.type = Cohavora::Effects::LayerType::Image;
+	imgLayer.assetPath = "assets/bg_desktop.webp";
+	imgLayer.opacity = 1.f;
+	imgLayer.blend = Cohavora::Effects::BlendMode::Normal;
+	imgLayer.title = "Wallpaper";
+	pkg.layers.push_back(std::move(imgLayer));
+
+	if (overlayEffect != Cohavora::Effects::LayerType::Image &&
+		overlayEffect != Cohavora::Effects::LayerType::Gradient) {
+		Cohavora::Effects::LayerSpec fxLayer;
+		fxLayer.type = overlayEffect;
+		fxLayer.blend = Cohavora::Effects::BlendMode::Screen;
+		fxLayer.opacity = 0.6f;
+		fxLayer.count = 450;
+		fxLayer.reaction = enablePointerRepel
+			? Cohavora::Effects::PointerReaction::Repel
+			: Cohavora::Effects::PointerReaction::None;
+		fxLayer.title = "Dynamic Overlay";
+		pkg.layers.push_back(std::move(fxLayer));
+	}
+
+	const auto packRes = Cohavora::Effects::encodeThemePackageToZip(pkg, out.zipBytes);
+	if (!packRes.ok) {
+		std::vector<uint8_t>{}.swap(out.zipBytes);
+		out.result = packRes;
+		return out;
+	}
+
+	auto verified = std::make_shared<Cohavora::Effects::ThemePackage>();
+	const auto parseRes = Cohavora::Effects::parseThemePackageFromZip(
+		out.zipBytes.data(), out.zipBytes.size(), *verified);
+	if (!parseRes.ok) {
+		std::vector<uint8_t>{}.swap(out.zipBytes);
+		out.result = parseRes;
+		return out;
+	}
+
+	out.verifiedPackage = std::move(verified);
+	out.result = {true, "", ""};
+	return out;
+#else
+	Q_UNUSED(imagePath);
+	Q_UNUSED(blurRadiusPx);
+	Q_UNUSED(brightnessPercent);
+	Q_UNUSED(overlayEffect);
+	Q_UNUSED(enablePointerRepel);
+	out.result = {false, "UNAVAILABLE", "Wallpaper import is unavailable in this configuration."};
+	return out;
+#endif
+}
+
+Cohavora::Effects::ValidationResult commitPreparedLocalWallpaper(
+	PreparedLocalWallpaper &&prepared, uint64_t requestId) {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	if (requestId != 0 && requestId != currentCustomThemeRequestId()) {
+		return {false, "STALE_REQUEST", ""};
+	}
+	if (!prepared.result.ok || prepared.zipBytes.empty() || !prepared.verifiedPackage) {
+		return prepared.result.ok
+			? Cohavora::Effects::ValidationResult{false, "INVALID_PACKAGE", "Prepared wallpaper package is empty."}
+			: prepared.result;
+	}
+	const QString destPath = themesStorageDirectory() + QStringLiteral("/custom_wallpaper.cohatheme");
+	if (!saveBytesAtomically(destPath, prepared.zipBytes.data(), prepared.zipBytes.size())) {
+		return {false, "WRITE_FAILED", "Failed to save baked wallpaper theme."};
+	}
+	std::vector<uint8_t>{}.swap(prepared.zipBytes);
+	if (runtime) {
+		runtime->setSavedCustomTheme(std::move(prepared.verifiedPackage), destPath, QString());
+	}
+	return {true, "", ""};
+#else
+	Q_UNUSED(prepared);
+	return {false, "UNAVAILABLE", "Wallpaper import is unavailable in this configuration."};
+#endif
+}
+
+Cohavora::Effects::ValidationResult importLocalWallpaper(
+	const QString &imagePath,
+	int blurRadiusPx,
+	int brightnessPercent,
+	Cohavora::Effects::LayerType overlayEffect,
+	bool enablePointerRepel) {
+	auto prepared = prepareLocalWallpaper(
+		imagePath, blurRadiusPx, brightnessPercent, overlayEffect, enablePointerRepel);
+	return commitPreparedLocalWallpaper(std::move(prepared));
+}
+
+void clearCustomTheme() {
+	Q_ASSERT(!qApp || QThread::currentThread() == qApp->thread());
+	if (runtime) runtime->clearSavedCustomTheme();
+}
+
+bool customThemeCrashFallbackTriggered() {
+	return runtime && runtime->crashFallbackTriggered();
+}
+
+void acknowledgeCustomThemeCrashFallback() {
+	if (runtime) runtime->acknowledgeCrashFallback();
 }
 
 void setTheme(Theme theme) {
@@ -1304,7 +2054,6 @@ void styleChoiceControls(QWidget &widget, Tone tone) {
 		choices.push_front(choice);
 	}
 	for (auto *choice : choices) {
-		ensureComboPopupStyleCleanup(choice);
 		setTone(*choice, tone);
 		auto *view = choice->view();
 		if (!view || !view->viewport()) continue;

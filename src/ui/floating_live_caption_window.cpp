@@ -3,11 +3,15 @@
 #include "src/platform/share_overlay_support.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainter>
+#include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtGui/QShowEvent>
 #include <QtWidgets/QFrame>
@@ -19,18 +23,43 @@
 
 namespace MeetingUI {
 
+namespace {
+
+class LiveCaptionGlassSurface final : public QFrame {
+public:
+    explicit LiveCaptionGlassSurface(QWidget *parent = nullptr) : QFrame(parent) {
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto gp = Style::resolveGlassPalette();
+        QColor fill = AppTheme::color(AppTheme::ColorRole::Surface);
+        fill.setAlpha(AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? 228 : 242);
+        Style::Primitives::drawGlassSurface(
+            p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0,
+            fill, gp.border, gp.highlightInner);
+    }
+};
+
+} // namespace
+
 FloatingLiveCaptionWindow::FloatingLiveCaptionWindow(QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus) {
     setObjectName(QStringLiteral("floatingLiveCaptionWindow"));
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    AppTheme::setStyleVariant(*this, "floating-live-caption");
+    AppTheme::markStyleMigrated(*this);
+    Style::setSurfaceRole(*this, Style::SurfaceRole::ContentTransparent);
 
     auto *outer = new QHBoxLayout(this);
     outer->setContentsMargins(6, 4, 6, 4);
     outer->setSpacing(0);
 
-    _surface = new QFrame(this);
+    _surface = new LiveCaptionGlassSurface(this);
     _surface->setObjectName(QStringLiteral("floatingLiveCaptionSurface"));
     outer->addWidget(_surface);
 
@@ -40,6 +69,7 @@ FloatingLiveCaptionWindow::FloatingLiveCaptionWindow(QWidget *parent)
 
     _textLabel = new QLabel(_surface);
     _textLabel->setObjectName(QStringLiteral("floatingLiveCaptionLabel"));
+    Style::setTypographyRole(*_textLabel, Style::TypographyRole::Body);
     _textLabel->setAlignment(Qt::AlignCenter);
     _textLabel->setTextFormat(Qt::PlainText);
     _textLabel->setWordWrap(false);
@@ -47,13 +77,28 @@ FloatingLiveCaptionWindow::FloatingLiveCaptionWindow(QWidget *parent)
 
     _closeButton = new QToolButton(_surface);
     _closeButton->setObjectName(QStringLiteral("floatingLiveCaptionClose"));
-    _closeButton->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::OnAccent));
+    Style::setControlRole(*_closeButton, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeButton, Style::SizeVariant::Compact);
     _closeButton->setFixedSize(22, 22);
     _closeButton->setFocusPolicy(Qt::NoFocus);
     _closeButton->setCursor(Qt::PointingHandCursor);
     _closeButton->setToolTip(QCoreApplication::translate("MeetingUI", "Hide"));
     connect(_closeButton, &QToolButton::clicked, this, &FloatingLiveCaptionWindow::hideRequested);
     row->addWidget(_closeButton);
+
+    const auto syncTheme = [this] {
+        if (_textLabel) {
+            QPalette pal = _textLabel->palette();
+            pal.setColor(QPalette::WindowText, AppTheme::color(AppTheme::ColorRole::Text));
+            _textLabel->setPalette(pal);
+        }
+        if (_closeButton) {
+            _closeButton->setIcon(AppTheme::icon(AppTheme::Icon::Close, AppTheme::ColorRole::TextSecondary));
+        }
+        if (_surface) _surface->update();
+    };
+    AppTheme::observeChanges(*this, syncTheme);
+    syncTheme();
 }
 
 FloatingLiveCaptionWindow::~FloatingLiveCaptionWindow() = default;

@@ -3,6 +3,7 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/meeting_log_console.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/telemetry/crash_evidence_provider.h"
 #include "src/telemetry/diagnostic_pipeline.h"
@@ -269,18 +270,32 @@ MeetingLogConsoleWindow::sharedQueue() {
 }
 
 MeetingLogConsoleWindow::MeetingLogConsoleWindow(QWidget *parent)
-	: QDialog(parent)
+	: AppDialog(parent, [] {
+		Window::AppDialogOptions opts;
+		opts.preferredSize = QSize(780, 520);
+		opts.cornerRadius = 12;
+		opts.resizable = true;
+		opts.showMinimizeButton = true;
+		opts.showMaximizeButton = true;
+		opts.showCloseButton = true;
+		opts.useBuiltInTitleBar = true;
+		opts.adaptiveScroll = false;
+		opts.enableEffectBackdrop = true;
+		return opts;
+	}())
 	, _diagnosticRoot(g_consoleStorageRoots ? g_consoleStorageRoots->diagnostics
 		: cohavora::platform::PathFromQString(QDir(QStandardPaths::writableLocation(
 			QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("diagnostics"))))
 	, _crashRoot(g_consoleStorageRoots ? g_consoleStorageRoots->crashEvidence
 		: livekit::telemetry::CrashEvidenceProvider::DefaultRoot()) {
 	setObjectName(QStringLiteral("meetingLogConsole"));
-	AppTheme::configureModelessWindow(*this);
+	setWindowFlags((windowFlags() & ~Qt::WindowType_Mask) | Qt::Window);
+	setModal(false);
+	setWindowModality(Qt::NonModal);
 	AppTheme::setTone(*this, AppTheme::Tone::Dark);
-	setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora Console / Debug Logs"));
-	resize(780, 520);
+	setDialogTitle(QCoreApplication::translate("MeetingUI", "Cohavora Console / Debug Logs"));
 	setMinimumSize(600, 380);
+	resize(780, 520);
 	initUi();
 	_refreshThemeProjection = [this, previousColors = ConsoleThemeColors()]() mutable {
 		const auto colors = ConsoleThemeColors();
@@ -320,7 +335,6 @@ MeetingLogConsoleWindow::MeetingLogConsoleWindow(QWidget *parent)
 	Theme::observeChanges(*this, [this] {
 		if (isVisible()) _refreshThemeProjection();
 	});
-	AppTheme::makeDialogAdaptive(*this, QSize(780, 520));
 	{
 		std::lock_guard<std::mutex> lock(g_activeConsoleMutex);
 		g_activeConsole.store(this, std::memory_order_release);
@@ -338,22 +352,22 @@ MeetingLogConsoleWindow::~MeetingLogConsoleWindow() {
 }
 
 void MeetingLogConsoleWindow::initUi() {
-	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-log-console-this");
-
-	auto mainLayout = new QVBoxLayout(this);
-	mainLayout->setContentsMargins(12, 12, 12, 12);
+	auto *body = contentWidget();
+	auto *mainLayout = contentLayout();
+	mainLayout->setContentsMargins(12, 8, 12, 12);
 	mainLayout->setSpacing(10);
 
 	// Top toolbar
 	auto topLayout = new QHBoxLayout();
-	_statusLabel = new QLabel(QCoreApplication::translate("MeetingUI", "● Console Ready"), this);
+	_statusLabel = new QLabel(QCoreApplication::translate("MeetingUI", "● Console Ready"), body);
 	_statusLabel->setObjectName(QStringLiteral("consoleLossStatus"));
-	MeetingUI::AppTheme::setStyleVariant(*_statusLabel, "meeting-log-console-statuslabel");
+	Style::setTypographyRole(*_statusLabel, Style::TypographyRole::BodyMedium);
+	Style::setSemanticState(*_statusLabel, Style::SemanticState::Success);
 	topLayout->addWidget(_statusLabel);
 
 	topLayout->addStretch();
 
-	_filterInput = new QLineEdit(this);
+	_filterInput = new QLineEdit(body);
 	_filterInput->setObjectName(QStringLiteral("consoleTextFilter"));
 	_filterInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Search or filter logs..."));
 	_filterInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Search or filter logs..."));
@@ -361,28 +375,31 @@ void MeetingLogConsoleWindow::initUi() {
 	_filterInput->setMinimumWidth(200);
 	topLayout->addWidget(_filterInput);
 
-	_autoScrollBox = new QCheckBox(QCoreApplication::translate("MeetingUI", "Auto-scroll"), this);
+	_autoScrollBox = new QCheckBox(QCoreApplication::translate("MeetingUI", "Auto-scroll"), body);
 	_autoScrollBox->setObjectName(QStringLiteral("consoleAutoScroll"));
 	_autoScrollBox->setChecked(true);
 	topLayout->addWidget(_autoScrollBox);
 
-	_copyScope = createAccessibleComboBox(this);
+	_copyScope = createAccessibleComboBox(body);
 	_copyScope->setObjectName(QStringLiteral("consoleCopyScope"));
 	_copyScope->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copy scope"));
 	_copyScope->addItem(QCoreApplication::translate("MeetingUI", "Visible results"));
 	_copyScope->addItem(QCoreApplication::translate("MeetingUI", "Selection"));
+	Style::setControlRole(*_copyScope, Style::ControlRole::CompactChoice);
 	_copyBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("edit-copy")),
-		QCoreApplication::translate("MeetingUI", "Copy"), this);
-	_clearBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear"), this);
+		QCoreApplication::translate("MeetingUI", "Copy"), body);
+	_clearBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Clear"), body);
 	_copyBtn->setObjectName(QStringLiteral("consoleCopy"));
 	_clearBtn->setObjectName(QStringLiteral("consoleClear"));
+	Style::setControlRole(*_copyBtn, Style::ControlRole::Secondary);
+	Style::setControlRole(*_clearBtn, Style::ControlRole::Secondary);
 	topLayout->addWidget(_copyScope);
 	topLayout->addWidget(_copyBtn);
 	topLayout->addWidget(_clearBtn);
 
 	mainLayout->addLayout(topLayout);
 	auto *filters = new QHBoxLayout();
-	_severityFilter = createAccessibleComboBox(this);
+	_severityFilter = createAccessibleComboBox(body);
 	_severityFilter->setObjectName(QStringLiteral("consoleSeverityFilter"));
 	_severityFilter->setAccessibleName(QCoreApplication::translate("MeetingUI", "Severity filter"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "All levels"));
@@ -392,7 +409,8 @@ void MeetingLogConsoleWindow::initUi() {
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Warning"), QStringLiteral("warning"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Error"), QStringLiteral("error"));
 	_severityFilter->addItem(QCoreApplication::translate("MeetingUI", "Fatal"), QStringLiteral("fatal"));
-	_componentFilter = createAccessibleComboBox(this);
+	Style::setControlRole(*_severityFilter, Style::ControlRole::CompactChoice);
+	_componentFilter = createAccessibleComboBox(body);
 	_componentFilter->setObjectName(QStringLiteral("consoleComponentFilter"));
 	_componentFilter->setAccessibleName(QCoreApplication::translate("MeetingUI", "Component filter"));
 	_componentFilter->addItem(QCoreApplication::translate("MeetingUI", "All components"));
@@ -409,12 +427,13 @@ void MeetingLogConsoleWindow::initUi() {
 	_componentFilter->addItem(QCoreApplication::translate("MeetingUI", "Media"), QStringLiteral("media"));
 	_componentFilter->addItem(QCoreApplication::translate("MeetingUI", "Render"), QStringLiteral("render"));
 	_componentFilter->addItem(QCoreApplication::translate("MeetingUI", "RTC"), QStringLiteral("rtc"));
-	_sessionInput = new QLineEdit(this);
+	Style::setControlRole(*_componentFilter, Style::ControlRole::CompactChoice);
+	_sessionInput = new QLineEdit(body);
 	_sessionInput->setObjectName(QStringLiteral("consoleSessionFilter"));
 	_sessionInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Session ID"));
 	_sessionInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Session ID"));
 	_sessionInput->setClearButtonEnabled(true);
-	_operationInput = new QLineEdit(this);
+	_operationInput = new QLineEdit(body);
 	_operationInput->setObjectName(QStringLiteral("consoleOperationFilter"));
 	_operationInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Operation ID"));
 	_operationInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Operation ID"));
@@ -429,7 +448,7 @@ void MeetingLogConsoleWindow::initUi() {
 	const std::weak_ptr<livekit::diagnostic::DiagnosticPipeline> weakPipeline =
 		pipeline;
 	_saveLogsBox = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Save local logs"), this);
+		QCoreApplication::translate("MeetingUI", "Save local logs"), body);
 	_saveLogsBox->setObjectName(QStringLiteral("consoleSaveLogs"));
 	_saveLogsBox->setChecked(pipeline && pipeline->GetStatus().retention_enabled);
 	_saveLogsBox->setEnabled(pipeline != nullptr);
@@ -437,7 +456,7 @@ void MeetingLogConsoleWindow::initUi() {
 	if (qApp->arguments().contains(QStringLiteral("--debug")) &&
 		qEnvironmentVariable("LIVEKIT_UIA_LOG_PAIR") == QStringLiteral("1")) {
 		auto* production = new QCheckBox(QCoreApplication::translate(
-			"MeetingUI", "Collect diagnostic events"), this);
+			"MeetingUI", "Collect diagnostic events"), body);
 		production->setObjectName(QStringLiteral("consoleCollectDiagnostics"));
 		production->setChecked(true);
 		// The frozen calibration window may exceed the legacy 60 second lease.
@@ -463,11 +482,12 @@ void MeetingLogConsoleWindow::initUi() {
 		});
 	}
 	_clearSavedBtn = new QPushButton(
-		QCoreApplication::translate("MeetingUI", "Clear previous logs"), this);
+		QCoreApplication::translate("MeetingUI", "Clear previous logs"), body);
 	_clearSavedBtn->setObjectName(QStringLiteral("consoleClearPreviousLogs"));
+	Style::setControlRole(*_clearSavedBtn, Style::ControlRole::Secondary);
 	retention->addWidget(_clearSavedBtn);
 	_crashCollectionBox = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Crash metadata next run"), this);
+		QCoreApplication::translate("MeetingUI", "Crash metadata next run"), body);
 	_crashCollectionBox->setObjectName(QStringLiteral("consoleCrashCollection"));
 	const auto crashRoot = _crashRoot;
 	_crashCollectionBox->setChecked(!crashRoot.empty() &&
@@ -475,7 +495,7 @@ void MeetingLogConsoleWindow::initUi() {
 	_crashCollectionBox->setEnabled(!crashRoot.empty());
 	retention->addWidget(_crashCollectionBox);
 	_diagnosticModeBox = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Diagnostic mode"), this);
+		QCoreApplication::translate("MeetingUI", "Diagnostic mode"), body);
 	_diagnosticModeBox->setObjectName(QStringLiteral("consoleDiagnosticMode"));
 	_diagnosticModeBox->setChecked(pipeline && pipeline->DiagnosticWindowActive());
 	_diagnosticModeBox->setEnabled(pipeline != nullptr);
@@ -484,8 +504,10 @@ void MeetingLogConsoleWindow::initUi() {
 	mainLayout->addLayout(retention);
 	_storageStatusLabel = new QLabel(
 		QCoreApplication::translate("MeetingUI",
-			"Capture: all levels and components"), this);
+			"Capture: all levels and components"), body);
 	_storageStatusLabel->setWordWrap(true);
+	Style::setTypographyRole(*_storageStatusLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_storageStatusLabel, Style::SemanticState::Muted);
 	mainLayout->addWidget(_storageStatusLabel);
 	connect(_saveLogsBox, &QCheckBox::toggled, this,
 		[this, weakPipeline](bool enabled) {
@@ -536,12 +558,14 @@ void MeetingLogConsoleWindow::initUi() {
 		});
 
 	// Console text area
-	_logView = new QPlainTextEdit(this);
+	_logView = new QPlainTextEdit(body);
 	_logView->setObjectName(QStringLiteral("consoleLogView"));
 	_logView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Debug Logs"));
 	_logView->setReadOnly(true);
 	_logView->setMaximumBlockCount(static_cast<int>(kMaxLogEntries));
+	Style::setSurfaceRole(*_logView, Style::SurfaceRole::Card);
 	mainLayout->addWidget(_logView);
+	AppTheme::styleChoiceControls(*this, AppTheme::Tone::Dark);
 	connect(_autoScrollBox, &QCheckBox::toggled, this, [this](bool enabled) {
 		if (enabled) {
 			auto *scroll = _logView->verticalScrollBar();
@@ -1149,11 +1173,11 @@ void MeetingLogConsoleWindow::tryCopyTextToClipboard(QString text,
 }
 
 void MeetingLogConsoleWindow::resizeEvent(QResizeEvent *e) {
-	QDialog::resizeEvent(e);
+	AppDialog::resizeEvent(e);
 }
 
 void MeetingLogConsoleWindow::showEvent(QShowEvent *e) {
-	QDialog::showEvent(e);
+	AppDialog::showEvent(e);
 	trimVisible();
 	if (_refreshThemeProjection) _refreshThemeProjection();
 	if (_pendingRebuild || (_filterTimer && _filterTimer->isActive())) rebuildLogView();

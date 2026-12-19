@@ -3,6 +3,8 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/contacts_tree_model.h"
 #include "src/ui/contacts/initials_avatar_painter.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -177,13 +179,17 @@ void ContactsTreeDelegate::paint(
     const int depth = std::max(0, index.data(TreeDepthRole).toInt());
     const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
     const bool selected = option.state.testFlag(QStyle::State_Selected);
+    const bool focused = option.state.testFlag(QStyle::State_HasFocus);
+    const auto gp = Style::resolveGlassPalette();
 
     if (kind == ContactsTreeNodeKind::Group || kind == ContactsTreeNodeKind::Department) {
         const QRect rowRect = option.rect.adjusted(6, 1, -6, -1);
         if (hovered) {
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(Theme::color(Theme::ColorRole::Hover));
-            painter->drawRoundedRect(rowRect, 7, 7);
+            Style::Primitives::drawGlassSurface(
+                *painter, rowRect, 7.0, Theme::color(Theme::ColorRole::Hover), gp.borderSubtle);
+        }
+        if (focused) {
+            Style::Primitives::drawFocusRing(*painter, rowRect, 7.0, Theme::color(Theme::ColorRole::Accent));
         }
 
         const int indent = depth * kDepthIndentPx;
@@ -192,11 +198,9 @@ void ContactsTreeDelegate::paint(
         paintChevron(*painter, chevRect, chevronProgressFor(index, expanded), Theme::color(Theme::ColorRole::TextMuted));
 
         const QString rightText = index.data(TreeRightTextRole).toString();
-        const bool restricted = index.data(TreeIsRestrictedRole).toBool();
         int rightReserved = 8;
         if (!rightText.isEmpty()) {
-            QFont countFont = option.font;
-            countFont.setPixelSize(restricted ? 11 : 12);
+            const QFont &countFont = Style::fontFor(Style::TypographyRole::Caption);
             painter->setFont(countFont);
             const QFontMetrics cfm(countFont);
             const int rw = cfm.horizontalAdvance(rightText);
@@ -207,10 +211,7 @@ void ContactsTreeDelegate::paint(
         }
 
         const QString title = index.data(TreeTitleRole).toString();
-        QFont titleFont = option.font;
-        titleFont.setPixelSize(13);
-        titleFont.setBold(false);
-        painter->setFont(titleFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Body));
         painter->setPen(Theme::color(Theme::ColorRole::Text));
         const int textLeft = static_cast<int>(chevRect.right()) + 6;
         const int textWidth = std::max(24, rowRect.right() - rightReserved - textLeft);
@@ -225,15 +226,15 @@ void ContactsTreeDelegate::paint(
     if (kind == ContactsTreeNodeKind::Notice || loadMore) {
         const QRect rowRect = option.rect.adjusted(6, 1, -6, -1);
         if (loadMore && (hovered || selected)) {
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(Theme::color(Theme::ColorRole::Hover));
-            painter->drawRoundedRect(rowRect, 7, 7);
+            Style::Primitives::drawGlassSurface(
+                *painter, rowRect, 7.0, Theme::color(Theme::ColorRole::Hover), gp.borderSubtle);
+        }
+        if (focused) {
+            Style::Primitives::drawFocusRing(*painter, rowRect, 7.0, Theme::color(Theme::ColorRole::Accent));
         }
         const int textLeft = rowRect.left() + 18 + std::max(0, depth - 1) * kDepthIndentPx;
         const int textWidth = std::max(40, rowRect.right() - 10 - textLeft);
-        QFont noticeFont = option.font;
-        noticeFont.setPixelSize(11);
-        painter->setFont(noticeFont);
+        painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(loadMore ? Theme::ColorRole::Accent : Theme::ColorRole::TextMuted));
         const QString text = index.data(TreeTitleRole).toString();
         painter->drawText(QRect(textLeft, rowRect.top(), textWidth, rowRect.height()),
@@ -248,13 +249,14 @@ void ContactsTreeDelegate::paint(
     QColor bg = Theme::color(Theme::ColorRole::Surface);
     if (selected) {
         bg = Theme::color(Theme::ColorRole::AccentSoft);
+        Style::Primitives::drawPillSelection(
+            *painter, card, 8.0, bg, Theme::color(Theme::ColorRole::Accent));
     } else if (hovered) {
         bg = Theme::color(Theme::ColorRole::Hover);
+        Style::Primitives::drawGlassSurface(*painter, card, 8.0, bg, gp.borderSubtle);
     }
-    if (selected || hovered) {
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(bg);
-        painter->drawRoundedRect(card, 8, 8);
+    if (focused) {
+        Style::Primitives::drawFocusRing(*painter, card, 8.0, Theme::color(Theme::ColorRole::Accent));
     }
 
     const QString userId = index.data(TreeNodeIdRole).toString();
@@ -282,35 +284,24 @@ void ContactsTreeDelegate::paint(
 
     int badgeReserved = 0;
     if (!badgeText.isEmpty()) {
-        QFont badgeFont = option.font;
-        badgeFont.setPixelSize(10);
-        badgeFont.setBold(true);
-        const QFontMetrics bfm(badgeFont);
+        const QFontMetrics bfm(Style::fontFor(Style::TypographyRole::Caption));
         const int bw = bfm.horizontalAdvance(badgeText) + 12;
         const QRect badgeRect(textRight - bw, card.top() + 8, bw, 17);
-        painter->save();
-        painter->setFont(badgeFont);
-        painter->setPen(Qt::NoPen);
         if (isBlocked) {
-            QColor bgErr = Theme::color(Theme::ColorRole::Danger);
-            bgErr.setAlpha(28);
-            painter->setBrush(bgErr);
-            painter->drawRoundedRect(badgeRect, 4, 4);
-            painter->setPen(Theme::color(Theme::ColorRole::Danger));
+            Style::Primitives::drawBadge(
+                *painter, badgeRect, badgeText,
+                Style::withOpacity(Theme::color(Theme::ColorRole::Danger), 0.14f),
+                Theme::color(Theme::ColorRole::Danger));
         } else {
-            painter->setBrush(selected ? Theme::color(Theme::ColorRole::Surface) : Theme::color(Theme::ColorRole::AccentSoft));
-            painter->drawRoundedRect(badgeRect, 4, 4);
-            painter->setPen(Theme::color(Theme::ColorRole::Accent));
+            Style::Primitives::drawBadge(
+                *painter, badgeRect, badgeText,
+                selected ? Theme::color(Theme::ColorRole::Surface) : Theme::color(Theme::ColorRole::AccentSoft),
+                Theme::color(Theme::ColorRole::Accent));
         }
-        painter->drawText(badgeRect, Qt::AlignCenter, badgeText);
-        painter->restore();
         badgeReserved = bw + 6;
     }
 
-    QFont nameFont = option.font;
-    nameFont.setPixelSize(13);
-    nameFont.setBold(selected);
-    painter->setFont(nameFont);
+    painter->setFont(Style::fontFor(selected ? Style::TypographyRole::BodyMedium : Style::TypographyRole::Body));
     painter->setPen(selected ? Theme::color(Theme::ColorRole::Accent) : Theme::color(Theme::ColorRole::Text));
     const QString displayTitle = isSelf
         ? QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(name)
@@ -319,9 +310,7 @@ void ContactsTreeDelegate::paint(
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                       painter->fontMetrics().elidedText(displayTitle, Qt::ElideRight, nameRect.width()));
 
-    QFont subFont = option.font;
-    subFont.setPixelSize(11);
-    painter->setFont(subFont);
+    painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
     const QString statusText = InitialsAvatarPainter::presenceLabel(presence);
     const QString subLine = subtitle.isEmpty() ? statusText : (statusText + QStringLiteral(" · ") + subtitle);
     painter->setPen(presence == OpenMeeting::PresenceStatus::InMeeting

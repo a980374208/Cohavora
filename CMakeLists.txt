@@ -770,6 +770,10 @@ if(COHAVORA_ENABLE_LIBSOXR)
     endif()
 endif()
 
+if(COHAVORA_BUILD_JNI OR COHAVORA_BUILD_OHOS_NAPI OR COHAVORA_BUILD_MEETING_APP)
+    find_package(WebP CONFIG QUIET)
+endif()
+
 include(cmake/CohavoraKernelC.cmake)
 include(cmake/CohavoraKernelJni.cmake)
 include(cmake/CohavoraOhosNapi.cmake)

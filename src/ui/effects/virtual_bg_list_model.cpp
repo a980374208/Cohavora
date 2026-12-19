@@ -1,4 +1,5 @@
 #include "src/ui/effects/virtual_bg_list_model.h"
+#include "src/ui/style/design_tokens.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFileInfo>
@@ -18,6 +19,9 @@ QString makeCustomImageId(const QString &filePath) {
 }
 
 std::vector<VirtualBgItem> builtinDefaultPresets() {
+    const auto studio = MeetingUI::Style::virtualBgPresetColors(QStringLiteral("studio"));
+    const auto warm = MeetingUI::Style::virtualBgPresetColors(QStringLiteral("warm"));
+    const auto nature = MeetingUI::Style::virtualBgPresetColors(QStringLiteral("nature"));
     return {
         VirtualBgItem{
             QStringLiteral("preset:studio_blue"),
@@ -25,8 +29,8 @@ std::vector<VirtualBgItem> builtinDefaultPresets() {
             QCoreApplication::translate("MeetingUI", "Soft Studio"),
             QStringLiteral("preset://studio_blue"),
             {},
-            QColor(QStringLiteral("#234e70")),
-            QColor(QStringLiteral("#4c86b5")),
+            studio.start,
+            studio.end,
             false,
             true,
             false,
@@ -37,8 +41,8 @@ std::vector<VirtualBgItem> builtinDefaultPresets() {
             QCoreApplication::translate("MeetingUI", "Warm Office"),
             QStringLiteral("preset://warm_office"),
             {},
-            QColor(QStringLiteral("#6a4c3b")),
-            QColor(QStringLiteral("#c28e6b")),
+            warm.start,
+            warm.end,
             false,
             true,
             false,
@@ -49,8 +53,8 @@ std::vector<VirtualBgItem> builtinDefaultPresets() {
             QCoreApplication::translate("MeetingUI", "Mint Glass"),
             QStringLiteral("preset://mint_glass"),
             {},
-            QColor(QStringLiteral("#1d5b4f")),
-            QColor(QStringLiteral("#56ab91")),
+            nature.start,
+            nature.end,
             false,
             true,
             false,
@@ -157,14 +161,15 @@ void VirtualBgListModel::resetWithDefaults(const std::vector<VirtualBgItem> &pre
         true,
         true,
     });
+    const auto blurColors = MeetingUI::Style::virtualBgPresetColors(QStringLiteral("slate"));
     _items.push_back(VirtualBgItem{
         QStringLiteral("blur"),
         VirtualBgItemKind::Blur,
         QCoreApplication::translate("MeetingUI", "Blur"),
         {},
         {},
-        QColor(QStringLiteral("#3a4b5c")),
-        QColor(QStringLiteral("#647c94")),
+        blurColors.start,
+        blurColors.end,
         false,
         true,
         false,
@@ -296,8 +301,9 @@ void VirtualBgListModel::setActivePluginEntry(const QString &pluginId, const QSt
     pluginItem.kind = VirtualBgItemKind::Plugin;
     pluginItem.title = displayTitle;
     pluginItem.pluginId = trimmedId;
-    pluginItem.swatchStart = QColor(QStringLiteral("#3b4261"));
-    pluginItem.swatchEnd = QColor(QStringLiteral("#5f6caf"));
+    const auto pluginColors = MeetingUI::Style::virtualBgPresetColors(QStringLiteral("aurora"));
+    pluginItem.swatchStart = pluginColors.start;
+    pluginItem.swatchEnd = pluginColors.end;
     pluginItem.available = available;
     pluginItem.selected = false;
 
@@ -462,12 +468,9 @@ QPixmap VirtualBgListModel::generateSwatchPixmap(const VirtualBgItem &item) cons
     QPixmap pix(kThumbnailDecodeSize);
     pix.fill(Qt::transparent);
 
-    const QColor start = item.swatchStart.isValid()
-        ? item.swatchStart
-        : QColor(QStringLiteral("#2c3e50"));
-    const QColor end = item.swatchEnd.isValid()
-        ? item.swatchEnd
-        : QColor(QStringLiteral("#4ca1af"));
+    const auto fallbackColors = MeetingUI::Style::virtualBgPresetColors(QString());
+    const QColor start = item.swatchStart.isValid() ? item.swatchStart : fallbackColors.start;
+    const QColor end = item.swatchEnd.isValid() ? item.swatchEnd : fallbackColors.end;
 
     QPainter painter(&pix);
     painter.setRenderHint(QPainter::Antialiasing, true);

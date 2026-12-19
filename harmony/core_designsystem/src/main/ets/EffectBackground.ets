@@ -2,10 +2,26 @@ import { accessibility } from '@kit.AccessibilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppearanceMode } from 'core_model';
-import { COHAVORA_EFFECT_KEY, COHAVORA_THEME_MODE_KEY, paletteForMode } from './CohavoraTheme';
+import {
+  COHAVORA_CUSTOM_THEME_REV_KEY,
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_THEME_MODE_KEY,
+  CohavoraTheme,
+  paletteForMode
+} from './CohavoraTheme';
 
 // Values follow visual_effects/effect.h. Native ownership stays in the entry module.
-export enum EffectScene { LOGIN = 0, HOME = 1, HERO = 2, ASSISTANT = 3, MINUTES = 4, PANEL = 5 }
+export enum EffectScene {
+  LOGIN = 0,
+  HOME = 1,
+  HERO = 2,
+  ASSISTANT = 3,
+  MINUTES = 4,
+  PANEL = 5,
+  FULL_WINDOW = 6,
+  FULL_SIDEBAR = 7,
+  ROOM_PERIMETER = 8
+}
 export enum EffectState { IDLE = 0, PROCESSING = 1, COMPLETED = 2, FAILED = 3, SUSPENDED = 4 }
 
 export interface EffectHost {
@@ -26,7 +42,13 @@ export class EffectInput {
     if (this.id === 0) return;
     const point = event.touches[0];
     if (point !== undefined && (event.type === TouchType.Down || event.type === TouchType.Move)) {
-      EffectInput.host?.touch(this.id, point.x / this.widthVp, point.y / this.heightVp, true);
+      const w: number = Math.max(1, this.widthVp);
+      const h: number = Math.max(1, this.heightVp);
+      const nx: number = Math.max(0, Math.min(1, point.x / w));
+      const ny: number = Math.max(0, Math.min(1, point.y / h));
+      if (Number.isFinite(nx) && Number.isFinite(ny)) {
+        EffectInput.host?.touch(this.id, nx, ny, true);
+      }
     } else {
       EffectInput.host?.touch(this.id, 0, 0, false);
     }
@@ -48,6 +70,7 @@ export struct EffectBackground {
   @Prop scene: EffectScene = EffectScene.LOGIN;
   @Prop @Watch('refresh') phase: EffectState = EffectState.IDLE;
   @StorageLink(COHAVORA_EFFECT_KEY) @Watch('refresh') effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_CUSTOM_THEME_REV_KEY) @Watch('refresh') customThemeRev: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) @Watch('refresh') themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink('cohavora_app_foreground') @Watch('refresh') foreground: boolean = true;
   @State private displayed: boolean = false;
@@ -124,8 +147,17 @@ export struct EffectBackground {
     }
     const p = paletteForMode(this.themeMode);
     const state = this.visible && this.foreground ? this.phase : EffectState.SUSPENDED;
-    EffectInput.host?.configure(id, state, Number.parseInt((this.scene === EffectScene.HOME || this.scene === EffectScene.LOGIN ? p.bg : p.surface).substring(1), 16),
-      Number.parseInt(p.accent.substring(1), 16), this.getUIContext().vp2px(1), this.effectMode === 'moonlight' ? 2 : 1);
+    const _rev: number = this.customThemeRev;
+    if (_rev < 0) return;
+    const modeCode: number = CohavoraTheme.visualEffectModeCode(this.effectMode);
+    EffectInput.host?.configure(
+      id,
+      state,
+      Number.parseInt((this.scene === EffectScene.HOME || this.scene === EffectScene.LOGIN || this.scene === EffectScene.FULL_WINDOW || this.scene === EffectScene.ROOM_PERIMETER ? p.bg : p.surface).substring(1), 16),
+      Number.parseInt(p.accent.substring(1), 16),
+      this.getUIContext().vp2px(1),
+      modeCode
+    );
     if (!this.displayed && this.timer < 0 && state !== EffectState.SUSPENDED) this.firstFrame(id, 40);
   }
 

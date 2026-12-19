@@ -4,7 +4,8 @@
 #include "src/ui/app_icons.h"
 #include "src/ui/app_branding.h"
 #include "src/ui/effect_background.h"
-#include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 #include "src/ui/login_dialog.h"
 #include <QtWidgets/QAbstractButton>
 #include <utility>
@@ -18,6 +19,7 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariantAnimation>
 #include <QtGui/QHideEvent>
+#include <QtGui/QKeyEvent>
 #include <cmath>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QHBoxLayout>
@@ -139,12 +141,16 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
         const QRectF arcRect(2.0, 2.0, 12.0, 12.0);
-        p.setPen(QPen(QColor(255, 255, 255, 70), 2.0, Qt::SolidLine, Qt::RoundCap));
+        QColor trackColor = AppTheme::color(AppTheme::ColorRole::OnAccent);
+        trackColor.setAlpha(70);
+        p.setPen(QPen(trackColor, 2.0, Qt::SolidLine, Qt::RoundCap));
         p.drawEllipse(arcRect);
         const int angle = AppTheme::animationsEnabled()
             ? -static_cast<int>((_clock.elapsed() * 360 / 900) % 360)
             : -45;
-        p.setPen(QPen(QColor(255, 255, 255, 235), 2.0, Qt::SolidLine, Qt::RoundCap));
+        QColor arcColor = AppTheme::color(AppTheme::ColorRole::OnAccent);
+        arcColor.setAlpha(235);
+        p.setPen(QPen(arcColor, 2.0, Qt::SolidLine, Qt::RoundCap));
         p.drawArc(arcRect, angle * 16, 100 * 16);
     }
 
@@ -168,25 +174,17 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
 
-        QColor bgColor(QStringLiteral("#f1f7f6"));
-        QColor borderColor(QStringLiteral("#d7e6e3"));
-        switch (AppTheme::effectiveTheme()) {
-        case AppTheme::Theme::Dark:
-            bgColor = QColor(QStringLiteral("#2c3440"));
-            borderColor = QColor(QStringLiteral("#3d4859"));
-            break;
-        case AppTheme::Theme::Teal:
-            bgColor = QColor(QStringLiteral("#e4f4ee"));
-            borderColor = QColor(QStringLiteral("#bfd9ce"));
-            break;
-        case AppTheme::Theme::Light:
-        case AppTheme::Theme::System:
-            break;
-        }
-
-        p.setPen(QPen(borderColor, 1.0));
-        p.setBrush(bgColor);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 15.0, 15.0);
+        const auto swatch = Style::themePreviewSwatch(AppTheme::effectiveTheme());
+        const auto glass = Style::resolveGlassPalette();
+        const QColor bgColor = glass.card.isValid() ? glass.card : swatch.surface;
+        const QColor borderColor = glass.border.isValid() ? glass.border : swatch.border;
+        Style::Primitives::drawGlassSurface(
+            p,
+            QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+            15.0,
+            bgColor,
+            borderColor,
+            glass.highlightInner);
 
         const QRect iconRect(10, 10, 36, 36);
         if (!_logoIcon.isNull()) {
@@ -247,9 +245,27 @@ QVBoxLayout *makeFieldGroup(const QString &labelText, QWidget *field, QWidget *p
     auto *label = new QLabel(labelText, parent);
     label->setObjectName(QStringLiteral("loginFieldLabel"));
     label->setWordWrap(false);
+    Style::setTypographyRole(*label, Style::TypographyRole::Caption);
+    Style::setSemanticState(*label, Style::SemanticState::Muted);
     group->addWidget(label);
     group->addWidget(field);
     return group;
+}
+
+Window::AppDialogOptions loginDialogOptions() {
+    Window::AppDialogOptions opts;
+    opts.preferredSize = QSize(512, 580);
+    opts.cornerRadius = kLoginFrameRadius;
+    opts.resizable = false;
+    opts.showMinimizeButton = false;
+    opts.showMaximizeButton = false;
+    opts.showCloseButton = true;
+    opts.useBuiltInTitleBar = false;
+    opts.adaptiveScroll = false;
+    opts.enableEffectBackdrop = true;
+    opts.effectScene = Cohavora::Effects::Scene::FullWindow;
+    opts.coverage = Window::SurfaceCoverage::FullWindow;
+    return opts;
 }
 
 void repolishLoginWidget(QWidget *w) {
@@ -278,13 +294,10 @@ LoginDialog::LoginDialog(QWidget *parent)
 }
 
 LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
-    : QDialog(parent), _session(session) {
-    setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora Sign In"));
-    resize(512, 580);
-    setWindowFlags(windowFlags() | Qt::FramelessWindowHint);
+    : Window::AppDialog(parent, loginDialogOptions()), _session(session) {
+    setDialogTitle(QCoreApplication::translate("MeetingUI", "Cohavora Sign In"));
 
     initUI();
-    AppTheme::makeDialogAdaptive(*this, QSize(512, 580));
     for (auto *label : findChildren<QLabel *>()) {
         const auto name = label->objectName();
         if (name != QStringLiteral("loginStatus")
@@ -294,10 +307,7 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
         }
     }
     const QPointer<QWidget> card = findChild<QWidget *>(QStringLiteral("loginCard"));
-    FramelessDialogFrameOptions frameOptions;
-    frameOptions.radius = kLoginFrameRadius;
-    frameOptions.resizable = false;
-    frameOptions.captionHitTest = [this, card](QPoint point) {
+    setCaptionHitTestOverride([this, card](QPoint point) {
         if (!card || !card->isVisibleTo(this) || !_segmentBar) return false;
         const auto local = card->mapFrom(this, point);
         if (!card->rect().contains(local) || local.y() >= _segmentBar->mapTo(card, QPoint()).y()) return false;
@@ -308,8 +318,7 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
             if (qobject_cast<QAbstractButton *>(child) || child->focusPolicy() != Qt::NoFocus) return false;
         }
         return true;
-    };
-    installFramelessDialogFrame(*this, std::move(frameOptions));
+    });
     AppTheme::observeChanges(*this, [this] { refreshThemeVisuals(); });
     loadSavedData();
     connect(_rememberBox, &QCheckBox::toggled, this, [this](bool checked) {
@@ -359,20 +368,46 @@ void LoginDialog::cancelLogin() {
 
 void LoginDialog::reject() {
     cancelLogin();
-    QDialog::reject();
+    Window::AppDialog::reject();
 }
 
 void LoginDialog::initUI() {
-    MeetingUI::AppTheme::setStyleVariant(*this, "login-dialog-this");
-
-    auto rootLayout = new QVBoxLayout(this);
+    auto *rootLayout = contentLayout();
     rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
 
-    auto card = new QWidget(this);
+    auto *scroll = new QScrollArea(contentWidget());
+    scroll->setObjectName(QStringLiteral("adaptiveDialogScroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setAutoFillBackground(false);
+    Style::setSurfaceRole(*scroll, Style::SurfaceRole::ContentTransparent);
+    if (auto *vp = scroll->viewport()) {
+        vp->setAutoFillBackground(false);
+        Style::setSurfaceRole(*vp, Style::SurfaceRole::ContentTransparent);
+    }
+
+    auto *scrollContent = new QWidget(scroll->viewport());
+    scrollContent->setObjectName(QStringLiteral("adaptiveDialogContent"));
+    scrollContent->setAutoFillBackground(false);
+    Style::setSurfaceRole(*scrollContent, Style::SurfaceRole::ContentTransparent);
+    auto *scrollContentLayout = new QVBoxLayout(scrollContent);
+    scrollContentLayout->setContentsMargins(0, 0, 0, 0);
+    scrollContentLayout->setSpacing(0);
+    scroll->setWidget(scrollContent);
+    scrollContent->setAutoFillBackground(false);
+    if (auto *vp = scroll->viewport()) {
+        vp->setAutoFillBackground(false);
+    }
+    rootLayout->addWidget(scroll);
+
+    auto card = new QWidget(scrollContent);
     card->setObjectName("loginCard");
-    card->setAttribute(Qt::WA_StyledBackground, true);
-    card->setProperty("linuxWindowFrameSurface", true);
-    rootLayout->addWidget(card);
+    card->setAutoFillBackground(false);
+    Style::setSurfaceRole(*card, Style::SurfaceRole::ContentTransparent);
+    scrollContentLayout->addWidget(card);
 
     auto cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(0, 0, 0, 0);
@@ -380,6 +415,8 @@ void LoginDialog::initUI() {
 
     auto *body = new QWidget(card);
     body->setObjectName(QStringLiteral("loginBody"));
+    body->setAutoFillBackground(false);
+    Style::setSurfaceRole(*body, Style::SurfaceRole::ContentTransparent);
     _bodyLayout = new QVBoxLayout(body);
     _bodyLayout->setContentsMargins(36, 26, 36, 22);
     _bodyLayout->setSpacing(18);
@@ -408,6 +445,8 @@ void LoginDialog::initUI() {
     _closeBtn->setCursor(Qt::PointingHandCursor);
     _closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Close"));
     _closeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
+    Style::setControlRole(*_closeBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Normal);
     connect(_closeBtn, &QPushButton::clicked, this, &QDialog::reject);
     headerTopRow->addWidget(_closeBtn, 0, 2, Qt::AlignRight | Qt::AlignTop);
     headerLayout->addLayout(headerTopRow);
@@ -418,15 +457,14 @@ void LoginDialog::initUI() {
     auto *title = new QLabel(AppBranding::name(), body);
     title->setObjectName(QStringLiteral("loginTitle"));
     title->setAlignment(Qt::AlignHCenter);
-    QFont tf = title->font();
-    tf.setPixelSize(21);
-    tf.setBold(true);
-    title->setFont(tf);
+    Style::setTypographyRole(*title, Style::TypographyRole::Headline);
+    title->setFont(Style::fontFor(Style::TypographyRole::Headline));
 
     auto *subtitle = new QLabel(AppBranding::tagline(), body);
     subtitle->setObjectName(QStringLiteral("loginSubtitle"));
     subtitle->setAlignment(Qt::AlignHCenter);
-    MeetingUI::AppTheme::setStyleVariant(*subtitle, "login-dialog-subtitle");
+    Style::setTypographyRole(*subtitle, Style::TypographyRole::Caption);
+    Style::setSemanticState(*subtitle, Style::SemanticState::Muted);
     subtitle->setWordWrap(false);
 
     titleBox->addWidget(title);
@@ -437,6 +475,7 @@ void LoginDialog::initUI() {
     // Pill segmented switcher bar (drives CurrentPageTabWidget with hidden TabBar)
     _segmentBar = new QFrame(body);
     _segmentBar->setObjectName(QStringLiteral("loginSegmentBar"));
+    Style::setSurfaceRole(*_segmentBar, Style::SurfaceRole::Sidebar);
     auto segLayout = new QHBoxLayout(_segmentBar);
     segLayout->setContentsMargins(3, 3, 3, 3);
     segLayout->setSpacing(3);
@@ -452,6 +491,8 @@ void LoginDialog::initUI() {
         btn->setFixedHeight(38);
         btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         btn->setCursor(Qt::PointingHandCursor);
+        Style::setControlRole(*btn, Style::ControlRole::SegmentedTab);
+        Style::setSizeVariant(*btn, Style::SizeVariant::Normal);
         connect(btn, &QPushButton::clicked, this, [this, i] {
             if (_tabWidget) _tabWidget->setCurrentIndex(i);
         });
@@ -459,15 +500,18 @@ void LoginDialog::initUI() {
         _segmentButtons[static_cast<size_t>(i)] = btn;
     }
     _bodyLayout->addWidget(_segmentBar);
-    installEffect(body, EffectScene::Login, _segmentBar);
 
     // Tab content area: Account Sign-In vs User Registration vs Guest Trial
     _tabWidget = new CurrentPageTabWidget(body);
     _tabWidget->setDocumentMode(true);
+    _tabWidget->setAutoFillBackground(false);
+    Style::setSurfaceRole(*_tabWidget, Style::SurfaceRole::ContentTransparent);
     _tabWidget->tabBar()->hide();
 
     // --- Tab 1: Account Sign-In ---
     auto accountTab = new QWidget(_tabWidget);
+    accountTab->setAutoFillBackground(false);
+    Style::setSurfaceRole(*accountTab, Style::SurfaceRole::ContentTransparent);
     auto accLayout = new QVBoxLayout(accountTab);
     accLayout->setContentsMargins(0, 2, 0, 0);
     accLayout->setSpacing(14);
@@ -475,6 +519,7 @@ void LoginDialog::initUI() {
     // Saved session quick-continue card
     _savedSessionCard = new QFrame(accountTab);
     _savedSessionCard->setObjectName(QStringLiteral("loginSavedSessionCard"));
+    Style::setSurfaceRole(*_savedSessionCard, Style::SurfaceRole::Card);
     auto savedLayout = new QHBoxLayout(_savedSessionCard);
     savedLayout->setContentsMargins(14, 10, 14, 10);
     savedLayout->setSpacing(10);
@@ -483,6 +528,8 @@ void LoginDialog::initUI() {
     _savedAvatarLabel->setObjectName(QStringLiteral("loginSavedAvatar"));
     _savedAvatarLabel->setFixedSize(36, 36);
     _savedAvatarLabel->setAlignment(Qt::AlignCenter);
+    Style::setTypographyRole(*_savedAvatarLabel, Style::TypographyRole::Subtitle);
+    Style::setSemanticState(*_savedAvatarLabel, Style::SemanticState::Accent);
     savedLayout->addWidget(_savedAvatarLabel, 0, Qt::AlignVCenter);
 
     auto savedTextLayout = new QVBoxLayout();
@@ -490,8 +537,11 @@ void LoginDialog::initUI() {
     savedTextLayout->setSpacing(1);
     _savedAccountLabel = new QLabel(_savedSessionCard);
     _savedAccountLabel->setObjectName(QStringLiteral("loginSavedAccount"));
+    Style::setTypographyRole(*_savedAccountLabel, Style::TypographyRole::BodyMedium);
     auto savedHint = new QLabel(QCoreApplication::translate("MeetingUI", "Saved session on this device"), _savedSessionCard);
     savedHint->setObjectName(QStringLiteral("loginSavedHint"));
+    Style::setTypographyRole(*savedHint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*savedHint, Style::SemanticState::Muted);
     savedTextLayout->addWidget(_savedAccountLabel);
     savedTextLayout->addWidget(savedHint);
     savedLayout->addLayout(savedTextLayout, 1);
@@ -501,6 +551,8 @@ void LoginDialog::initUI() {
     _resumeBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Continue with Saved Account"));
     _resumeBtn->setMinimumHeight(32);
     _resumeBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_resumeBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_resumeBtn, Style::SizeVariant::Compact);
     savedLayout->addWidget(_resumeBtn, 0, Qt::AlignVCenter);
     connect(_resumeBtn, &QPushButton::clicked, this, [this] {
         if (_accountInput->text().trimmed() != _session.savedAccount() ||
@@ -548,6 +600,7 @@ void LoginDialog::initUI() {
     _accountInput = new QLineEdit(accountTab);
     _accountInput->setObjectName("loginAccount");
     _accountInput->setMinimumHeight(44);
+    Style::setSizeVariant(*_accountInput, Style::SizeVariant::Large);
     _accountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Phone number or account (%1 to %2 characters)")
         .arg(OpenMeeting::kMinAccountLength).arg(OpenMeeting::kMaxAccountLength));
     _accountInput->setAccessibleName(_accountInput->placeholderText());
@@ -557,12 +610,15 @@ void LoginDialog::initUI() {
     _pwdBox = new QFrame(accountTab);
     _pwdBox->setObjectName(QStringLiteral("loginInputBox"));
     _pwdBox->setProperty("focused", false);
+    Style::setSurfaceRole(*_pwdBox, Style::SurfaceRole::InputField);
     auto pwdLayout = new QHBoxLayout(_pwdBox);
     pwdLayout->setContentsMargins(0, 0, 6, 0);
     pwdLayout->setSpacing(2);
     _passwordInput = new QLineEdit(_pwdBox);
     _passwordInput->setObjectName("loginPassword");
+    _passwordInput->setFrame(false);
     _passwordInput->setMinimumHeight(42);
+    Style::setSizeVariant(*_passwordInput, Style::SizeVariant::Large);
     _passwordInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Password (%1 to %2 characters)")
         .arg(OpenMeeting::kMinPasswordLength).arg(OpenMeeting::kMaxPasswordLength));
     _passwordInput->setAccessibleName(_passwordInput->placeholderText());
@@ -577,6 +633,8 @@ void LoginDialog::initUI() {
     _togglePwdBtn->setCursor(Qt::PointingHandCursor);
     _togglePwdBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Show or hide password"));
     _togglePwdBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Show or hide password"));
+    Style::setControlRole(*_togglePwdBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_togglePwdBtn, Style::SizeVariant::Compact);
     connect(_togglePwdBtn, &QPushButton::clicked, this, &LoginDialog::togglePasswordVisibility);
     pwdLayout->addWidget(_togglePwdBtn, 0, Qt::AlignVCenter);
     accLayout->addLayout(makeFieldGroup(
@@ -605,6 +663,8 @@ void LoginDialog::initUI() {
     _loginBtn->setObjectName("primaryBtn");
     _loginBtn->setMinimumHeight(46);
     _loginBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_loginBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_loginBtn, Style::SizeVariant::Large);
     _loginBtn->installEventFilter(this);
     _loginSpinner = new LoginSpinnerBadge(_loginBtn);
     connect(_loginBtn, &QPushButton::clicked, this, &LoginDialog::onLoginClicked);
@@ -615,6 +675,8 @@ void LoginDialog::initUI() {
 
     // --- Tab 2: New User Registration ---
     auto regTab = new QWidget(_tabWidget);
+    regTab->setAutoFillBackground(false);
+    Style::setSurfaceRole(*regTab, Style::SurfaceRole::ContentTransparent);
     auto regLayout = new QVBoxLayout(regTab);
     regLayout->setContentsMargins(0, 2, 0, 0);
     regLayout->setSpacing(12);
@@ -626,6 +688,7 @@ void LoginDialog::initUI() {
     _regAccountInput = new QLineEdit(regTab);
     _regAccountInput->setObjectName("registerAccount");
     _regAccountInput->setMinimumHeight(42);
+    Style::setSizeVariant(*_regAccountInput, Style::SizeVariant::Large);
     _regAccountInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "%1 to %2 characters")
         .arg(OpenMeeting::kMinAccountLength).arg(OpenMeeting::kMaxAccountLength));
     _regAccountInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Account or phone number (%1 to %2 characters)")
@@ -636,6 +699,7 @@ void LoginDialog::initUI() {
     _regNicknameInput = new QLineEdit(regTab);
     _regNicknameInput->setObjectName("registerNickname");
     _regNicknameInput->setMinimumHeight(42);
+    Style::setSizeVariant(*_regNicknameInput, Style::SizeVariant::Large);
     _regNicknameInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Name shown in meetings"));
     _regNicknameInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Display Nickname"));
     regTopRow->addLayout(makeFieldGroup(
@@ -645,13 +709,16 @@ void LoginDialog::initUI() {
     _regPwdBox = new QFrame(regTab);
     _regPwdBox->setObjectName(QStringLiteral("loginInputBox"));
     _regPwdBox->setProperty("focused", false);
+    Style::setSurfaceRole(*_regPwdBox, Style::SurfaceRole::InputField);
     auto regPwdLayout = new QHBoxLayout(_regPwdBox);
     regPwdLayout->setContentsMargins(0, 0, 6, 0);
     regPwdLayout->setSpacing(2);
     _regPasswordInput = new QLineEdit(_regPwdBox);
     _regPasswordInput->setObjectName("registerPassword");
+    _regPasswordInput->setFrame(false);
     _regPasswordInput->setAccessibleName(_passwordInput->accessibleName());
     _regPasswordInput->setMinimumHeight(40);
+    Style::setSizeVariant(*_regPasswordInput, Style::SizeVariant::Large);
     _regPasswordInput->setPlaceholderText(_passwordInput->placeholderText());
     _regPasswordInput->setEchoMode(QLineEdit::Password);
     _regPasswordInput->installEventFilter(this);
@@ -664,6 +731,8 @@ void LoginDialog::initUI() {
     _toggleRegPwdBtn->setCursor(Qt::PointingHandCursor);
     _toggleRegPwdBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Show or hide password"));
     _toggleRegPwdBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Show or hide password"));
+    Style::setControlRole(*_toggleRegPwdBtn, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*_toggleRegPwdBtn, Style::SizeVariant::Compact);
     connect(_toggleRegPwdBtn, &QPushButton::clicked, this, &LoginDialog::toggleRegPasswordVisibility);
     regPwdLayout->addWidget(_toggleRegPwdBtn, 0, Qt::AlignVCenter);
     regLayout->addLayout(makeFieldGroup(
@@ -672,6 +741,7 @@ void LoginDialog::initUI() {
     _regConfirmPwdInput = new QLineEdit(regTab);
     _regConfirmPwdInput->setObjectName("registerConfirmPassword");
     _regConfirmPwdInput->setMinimumHeight(42);
+    Style::setSizeVariant(*_regConfirmPwdInput, Style::SizeVariant::Large);
     _regConfirmPwdInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Confirm password"));
     _regConfirmPwdInput->setAccessibleName(_regConfirmPwdInput->placeholderText());
     _regConfirmPwdInput->setEchoMode(QLineEdit::Password);
@@ -682,6 +752,8 @@ void LoginDialog::initUI() {
     _registerBtn->setObjectName("primaryBtn");
     _registerBtn->setMinimumHeight(44);
     _registerBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_registerBtn, Style::ControlRole::Primary);
+    Style::setSizeVariant(*_registerBtn, Style::SizeVariant::Large);
     _registerBtn->installEventFilter(this);
     _registerSpinner = new LoginSpinnerBadge(_registerBtn);
     connect(_registerBtn, &QPushButton::clicked, this, &LoginDialog::onRegisterClicked);
@@ -692,6 +764,8 @@ void LoginDialog::initUI() {
 
     // --- Tab 3: Guest / Debug Trial ---
     auto guestTab = new QWidget(_tabWidget);
+    guestTab->setAutoFillBackground(false);
+    Style::setSurfaceRole(*guestTab, Style::SurfaceRole::ContentTransparent);
     auto guestLayout = new QVBoxLayout(guestTab);
     guestLayout->setContentsMargins(0, 2, 0, 0);
     guestLayout->setSpacing(16);
@@ -699,11 +773,13 @@ void LoginDialog::initUI() {
     auto guestDesc = new QLabel(QCoreApplication::translate("MeetingUI", "Enter a display name to join a meeting or test local RTC features without creating an account."), guestTab);
     guestDesc->setObjectName(QStringLiteral("loginGuestNotice"));
     guestDesc->setWordWrap(true);
-    MeetingUI::AppTheme::setStyleVariant(*guestDesc, "login-dialog-guestdesc");
+    Style::setTypographyRole(*guestDesc, Style::TypographyRole::Body);
+    Style::setSemanticState(*guestDesc, Style::SemanticState::Muted);
     guestLayout->addWidget(guestDesc);
 
     _guestNicknameInput = new QLineEdit(guestTab);
     _guestNicknameInput->setMinimumHeight(44);
+    Style::setSizeVariant(*_guestNicknameInput, Style::SizeVariant::Large);
     _guestNicknameInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Display name (e.g. Alice)"));
     _guestNicknameInput->setAccessibleName(_guestNicknameInput->placeholderText());
     guestLayout->addLayout(makeFieldGroup(
@@ -713,6 +789,8 @@ void LoginDialog::initUI() {
     _guestBtn->setObjectName("guestBtn");
     _guestBtn->setMinimumHeight(46);
     _guestBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_guestBtn, Style::ControlRole::Secondary);
+    Style::setSizeVariant(*_guestBtn, Style::SizeVariant::Large);
     connect(_guestBtn, &QPushButton::clicked, this, &LoginDialog::onGuestLoginClicked);
     guestLayout->addWidget(_guestBtn);
     guestLayout->addStretch();
@@ -724,7 +802,8 @@ void LoginDialog::initUI() {
     // Error/success status label (auto-wraps to prevent clipping by card edges)
     _errorLabel = new QLabel(body);
     _errorLabel->setObjectName("loginStatus");
-    MeetingUI::AppTheme::setStyleVariant(*_errorLabel, "login-dialog-errorlabel");
+    Style::setSurfaceRole(*_errorLabel, Style::SurfaceRole::Banner);
+    Style::setTypographyRole(*_errorLabel, Style::TypographyRole::Caption);
     _errorLabel->setAlignment(Qt::AlignCenter);
     _errorLabel->setWordWrap(true);
     _errorLabel->setMinimumHeight(34);
@@ -736,6 +815,7 @@ void LoginDialog::initUI() {
     // Dedicated footer strip (service endpoint config + transport security status pill)
     _footerBar = new QFrame(card);
     _footerBar->setObjectName(QStringLiteral("loginFooterBar"));
+    Style::setSurfaceRole(*_footerBar, Style::SurfaceRole::Sidebar);
     _footerLayout = new QVBoxLayout(_footerBar);
     _footerLayout->setContentsMargins(28, 12, 28, 12);
     _footerLayout->setSpacing(10);
@@ -747,13 +827,15 @@ void LoginDialog::initUI() {
     _advancedToggleBtn->setObjectName("serverSettingsToggle");
     _advancedToggleBtn->setIconSize(QSize(14, 14));
     _advancedToggleBtn->setCursor(Qt::PointingHandCursor);
-    MeetingUI::AppTheme::setStyleVariant(*_advancedToggleBtn, "login-dialog-advancedtogglebtn");
+    Style::setControlRole(*_advancedToggleBtn, Style::ControlRole::Link);
+    Style::setSizeVariant(*_advancedToggleBtn, Style::SizeVariant::Compact);
     connect(_advancedToggleBtn, &QPushButton::clicked, this, &LoginDialog::toggleAdvancedSettings);
     footerTopRow->addWidget(_advancedToggleBtn);
     footerTopRow->addStretch();
 
     _transportBadge = new QFrame(_footerBar);
     _transportBadge->setObjectName(QStringLiteral("loginTransportBadge"));
+    Style::setSurfaceRole(*_transportBadge, Style::SurfaceRole::Banner);
     auto *badgeLayout = new QHBoxLayout(_transportBadge);
     badgeLayout->setContentsMargins(8, 3, 8, 3);
     badgeLayout->setSpacing(4);
@@ -762,33 +844,41 @@ void LoginDialog::initUI() {
     badgeLayout->addWidget(_transportGlyph, 0, Qt::AlignVCenter);
     _transportBadgeLabel = new QLabel(_transportBadge);
     _transportBadgeLabel->setObjectName(QStringLiteral("loginTransportBadgeLabel"));
+    Style::setTypographyRole(*_transportBadgeLabel, Style::TypographyRole::Caption);
     badgeLayout->addWidget(_transportBadgeLabel, 0, Qt::AlignVCenter);
     footerTopRow->addWidget(_transportBadge, 0, Qt::AlignVCenter);
     _footerLayout->addLayout(footerTopRow);
 
     auto *advCard = new QFrame(_footerBar);
     advCard->setObjectName(QStringLiteral("loginAdvancedCard"));
+    Style::setSurfaceRole(*advCard, Style::SurfaceRole::Card);
     _advancedWidget = advCard;
     auto advLayout = new QGridLayout(_advancedWidget);
     advLayout->setContentsMargins(14, 12, 14, 12);
     advLayout->setHorizontalSpacing(10);
     advLayout->setVerticalSpacing(8);
     auto advLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Meeting service:"), _advancedWidget);
-    MeetingUI::AppTheme::setStyleVariant(*advLabel, "login-dialog-advlabel");
+    Style::setTypographyRole(*advLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*advLabel, Style::SemanticState::Muted);
     _serverUrlInput = new QLineEdit(_advancedWidget);
     _serverUrlInput->setObjectName("serverBaseUrl");
     _serverUrlInput->setMinimumHeight(34);
+    Style::setSizeVariant(*_serverUrlInput, Style::SizeVariant::Normal);
     _serverUrlInput->setPlaceholderText(QString::fromUtf8("https://api.example.com"));
     _serverUrlInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting service"));
+    _serverUrlInput->installEventFilter(this);
     advLayout->addWidget(advLabel, 0, 0);
     advLayout->addWidget(_serverUrlInput, 0, 1);
 
     auto registrationLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Registration service:"), _advancedWidget);
-    MeetingUI::AppTheme::setStyleVariant(*registrationLabel, "login-dialog-advlabel");
+    Style::setTypographyRole(*registrationLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*registrationLabel, Style::SemanticState::Muted);
     _registrationServerUrlInput = new QLineEdit(_advancedWidget);
     _registrationServerUrlInput->setObjectName("registrationServerBaseUrl");
     _registrationServerUrlInput->setMinimumHeight(34);
+    Style::setSizeVariant(*_registrationServerUrlInput, Style::SizeVariant::Normal);
     _registrationServerUrlInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Leave empty to use the default"));
+    _registrationServerUrlInput->installEventFilter(this);
     advLayout->addWidget(registrationLabel, 1, 0);
     advLayout->addWidget(_registrationServerUrlInput, 1, 1);
     advLayout->setColumnStretch(1, 1);
@@ -796,7 +886,8 @@ void LoginDialog::initUI() {
     auto registrationHint = new QLabel(QCoreApplication::translate("MeetingUI",
         "Default registration port: 11022. You can set a separate service or reverse-proxy base URL."), _advancedWidget);
     registrationHint->setObjectName(QStringLiteral("loginRegHint"));
-    MeetingUI::AppTheme::setStyleVariant(*registrationHint, "login-dialog-advlabel");
+    Style::setTypographyRole(*registrationHint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*registrationHint, Style::SemanticState::Muted);
     registrationHint->setWordWrap(true);
     advLayout->addWidget(registrationHint, 2, 0, 1, 2);
     _advancedWidget->setVisible(false);
@@ -846,13 +937,37 @@ bool LoginDialog::eventFilter(QObject *watched, QEvent *event) {
             _regPwdBox->setProperty("focused", focused);
             repolishLoginWidget(_regPwdBox);
         }
+        if (focused && (watched == _serverUrlInput || watched == _registrationServerUrlInput)) {
+            const QPointer<QWidget> target = qobject_cast<QWidget *>(watched);
+            QTimer::singleShot(0, this, [this, target] {
+                if (!target || !isVisible()) return;
+                if (auto *scroll = findChild<QScrollArea *>(QStringLiteral("adaptiveDialogScroll"))) {
+                    if (scroll->verticalScrollBar() && scroll->verticalScrollBar()->maximum() > 0) {
+                        scroll->ensureWidgetVisible(target, 16, 16);
+                    }
+                }
+            });
+        }
     }
-    return QDialog::eventFilter(watched, event);
+    return Window::AppDialog::eventFilter(watched, event);
 }
 
 void LoginDialog::hideEvent(QHideEvent *e) {
     stopFeedbackAnimations();
-    QDialog::hideEvent(e);
+    Window::AppDialog::hideEvent(e);
+}
+
+void LoginDialog::keyPressEvent(QKeyEvent *e) {
+    Window::AppDialog::keyPressEvent(e);
+}
+
+void LoginDialog::changeEvent(QEvent *e) {
+    Window::AppDialog::changeEvent(e);
+}
+
+void LoginDialog::retranslateUi() {
+    Window::AppDialog::retranslateUi();
+    setDialogTitle(QCoreApplication::translate("MeetingUI", "Cohavora Sign In"));
 }
 
 void LoginDialog::updateButtonSpinnerLayout() {
@@ -1031,17 +1146,23 @@ void LoginDialog::updateEndpointOptions() {
         auto *glyph = static_cast<LoginTransportGlyph *>(_transportGlyph);
         if (policy.status == OpenMeeting::ServiceEndpointStatus::DebugHttpAllowed) {
             _transportBadge->setProperty("mode", QStringLiteral("warning"));
+            Style::setSemanticState(*_transportBadge, Style::SemanticState::Warning);
+            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Warning);
             glyph->setWarning(true);
             _transportBadgeLabel->setText(QCoreApplication::translate("MeetingUI", "Debug HTTP (Unencrypted)"));
             _transportBadge->setToolTip(QCoreApplication::translate("MeetingUI", "Debug HTTP traffic is unencrypted."));
             _transportBadge->setVisible(true);
         } else if (policy.status == OpenMeeting::ServiceEndpointStatus::HttpsAllowed) {
             _transportBadge->setProperty("mode", QStringLiteral("secure"));
+            Style::setSemanticState(*_transportBadge, Style::SemanticState::Success);
+            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Success);
             glyph->setWarning(false);
             _transportBadgeLabel->setText(QCoreApplication::translate("MeetingUI", "HTTPS Encrypted"));
             _transportBadge->setToolTip(QCoreApplication::translate("MeetingUI", "Sign-in traffic uses HTTPS encryption."));
             _transportBadge->setVisible(true);
         } else {
+            Style::setSemanticState(*_transportBadge, Style::SemanticState::Normal);
+            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Normal);
             _transportBadge->setVisible(false);
         }
         repolishLoginWidget(_transportBadge);
@@ -1068,7 +1189,7 @@ void LoginDialog::toggleAdvancedSettings() {
 }
 
 void LoginDialog::showEvent(QShowEvent *e) {
-    QDialog::showEvent(e);
+    Window::AppDialog::showEvent(e);
     scheduleFormFit();
 }
 
@@ -1124,16 +1245,19 @@ void LoginDialog::fitFormToScreen() {
         content->layout()->invalidate();
         content->layout()->activate();
     };
+    const QMargins frameMargins = layout() ? layout()->contentsMargins() : QMargins();
+    const int marginW = frameMargins.left() + frameMargins.right();
+    const int marginH = frameMargins.top() + frameMargins.bottom();
     const auto measuredSize = [&](int scrollBarWidth) {
         auto *formLayout = content->layout();
         const auto minimum = formLayout->totalMinimumSize();
-        const int width = qMin(available.width(), qMax(512, minimum.width()) + scrollBarWidth);
-        const int formWidth = qMax(1, width - scrollBarWidth);
+        const int width = qMin(available.width(), qMax(512, minimum.width() + marginW) + scrollBarWidth);
+        const int formWidth = qMax(1, width - scrollBarWidth - marginW);
         // QLabel wrapping depends on the final viewport width; sizeHint alone
         // can still describe the old, wider form after adding an error message.
         const int height = formLayout->hasHeightForWidth()
             ? formLayout->totalHeightForWidth(formWidth) : formLayout->totalSizeHint().height();
-        return QSize(width, qMax(minimum.height(), height));
+        return QSize(width, qMax(minimum.height(), height) + marginH);
     };
     applyDensity(false);
     auto desired = measuredSize(0);
@@ -1231,7 +1355,7 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
 
 void LoginDialog::showError(const QString &msg, QLineEdit *endpointInput) {
     _endpointErrorInput = msg.isEmpty() ? nullptr : endpointInput;
-    MeetingUI::AppTheme::setStyleVariant(*_errorLabel, "login-dialog-errorlabel-2");
+    Style::setSemanticState(*_errorLabel, msg.isEmpty() ? Style::SemanticState::Normal : Style::SemanticState::Danger);
     _errorLabel->setText(msg);
     _errorLabel->setVisible(!msg.isEmpty());
     scheduleFormFit();
@@ -1249,7 +1373,7 @@ void LoginDialog::showSuccess(const QString &msg) {
         _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
     }
     _endpointErrorInput = nullptr;
-    MeetingUI::AppTheme::setStyleVariant(*_errorLabel, "login-dialog-errorlabel-3");
+    Style::setSemanticState(*_errorLabel, msg.isEmpty() ? Style::SemanticState::Normal : Style::SemanticState::Success);
     _errorLabel->setText(msg);
     _errorLabel->setVisible(!msg.isEmpty());
     scheduleFormFit();
@@ -1385,26 +1509,11 @@ void LoginDialog::onGuestLoginClicked() {
 }
 
 void LoginDialog::mousePressEvent(QMouseEvent *e) {
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    QDialog::mousePressEvent(e);
-#else
-    if (e->button() == Qt::LeftButton) {
-        _isDragging = true;
-        _dragPosition = e->globalPos() - frameGeometry().topLeft();
-        e->accept();
-    }
-#endif
+    Window::AppDialog::mousePressEvent(e);
 }
 
 void LoginDialog::mouseMoveEvent(QMouseEvent *e) {
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    QDialog::mouseMoveEvent(e);
-#else
-    if (_isDragging && (e->buttons() & Qt::LeftButton)) {
-        move(e->globalPos() - _dragPosition);
-        e->accept();
-    }
-#endif
+    Window::AppDialog::mouseMoveEvent(e);
 }
 
 } // namespace MeetingUI

@@ -2,6 +2,8 @@
 
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/org_history_list_model.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -55,9 +57,7 @@ QSize OrgHistoryItemDelegate::sizeHint(const QStyleOptionViewItem &option, const
     const QString reasonText = buildReasonText(isRemoved, index.data(HistoryRemovedReasonRole).toString());
 
     const int availableWidth = std::max(220, option.rect.width() - 36);
-    QFont bodyFont = option.font;
-    bodyFont.setPixelSize(12);
-    const QFontMetrics fm(bodyFont);
+    const QFontMetrics fm(Style::fontFor(Style::TypographyRole::Caption));
 
     int h = 10 + 24 + 6 + 18; // outer top + badge row + gap + time row
     if (!metaText.isEmpty()) {
@@ -78,9 +78,8 @@ void OrgHistoryItemDelegate::paint(
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
     const QRect card = option.rect.adjusted(0, 4, 0, -4);
-    painter->setPen(QPen(Theme::color(Theme::ColorRole::Border), 1.0));
-    painter->setBrush(Theme::color(Theme::ColorRole::Surface));
-    painter->drawRoundedRect(card, 8, 8);
+    const auto gp = Style::resolveGlassPalette();
+    Style::Primitives::drawGlassSurface(*painter, card, 8.0, gp.card, gp.border, gp.highlightInner);
 
     const QString empNo = index.data(HistoryEmployeeNoRole).toString();
     const bool isRemoved = (index.data(HistoryStatusRole).toInt() == 2);
@@ -96,20 +95,15 @@ void OrgHistoryItemDelegate::paint(
     const int contentWidth = std::max(120, card.width() - 24);
 
     // Row 1: Employee No badge + Status pill
-    QFont badgeFont = option.font;
-    badgeFont.setPixelSize(12);
-    badgeFont.setBold(true);
-    painter->setFont(badgeFont);
-    const QFontMetrics badgeFm(badgeFont);
+    const QFontMetrics badgeFm(Style::fontFor(Style::TypographyRole::Caption));
 
     const QString empLabel = empNo.isEmpty() ? QStringLiteral("—") : empNo;
     const int empPillW = badgeFm.horizontalAdvance(empLabel) + 16;
     const QRect empRect(x, y, empPillW, 22);
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(Theme::color(Theme::ColorRole::AccentSoft));
-    painter->drawRoundedRect(empRect, 6, 6);
-    painter->setPen(Theme::color(Theme::ColorRole::Accent));
-    painter->drawText(empRect, Qt::AlignCenter, empLabel);
+    Style::Primitives::drawBadge(
+        *painter, empRect, empLabel,
+        Theme::color(Theme::ColorRole::AccentSoft),
+        Theme::color(Theme::ColorRole::Accent));
 
     const QString statusLabel = isRemoved
         ? QCoreApplication::translate("MeetingUI", "Removed from Org")
@@ -117,26 +111,21 @@ void OrgHistoryItemDelegate::paint(
     const int statusPillW = badgeFm.horizontalAdvance(statusLabel) + 16;
     const QRect statusRect(empRect.right() + 8, y, statusPillW, 22);
     if (isRemoved) {
-        QColor bg = Theme::color(Theme::ColorRole::Danger);
-        bg.setAlpha(28);
-        painter->setBrush(bg);
-        painter->setPen(Qt::NoPen);
-        painter->drawRoundedRect(statusRect, 6, 6);
-        painter->setPen(Theme::color(Theme::ColorRole::Danger));
+        Style::Primitives::drawBadge(
+            *painter, statusRect, statusLabel,
+            Style::withOpacity(Theme::color(Theme::ColorRole::Danger), 0.14f),
+            Theme::color(Theme::ColorRole::Danger));
     } else {
-        painter->setBrush(Theme::color(Theme::ColorRole::SurfaceAlt));
-        painter->setPen(Qt::NoPen);
-        painter->drawRoundedRect(statusRect, 6, 6);
-        painter->setPen(Theme::color(Theme::ColorRole::TextSecondary));
+        Style::Primitives::drawBadge(
+            *painter, statusRect, statusLabel,
+            Theme::color(Theme::ColorRole::SurfaceAlt),
+            Theme::color(Theme::ColorRole::TextSecondary));
     }
-    painter->drawText(statusRect, Qt::AlignCenter, statusLabel);
 
     y += 28;
 
     // Row 2: Join / Remove timestamps
-    QFont subFont = option.font;
-    subFont.setPixelSize(12);
-    painter->setFont(subFont);
+    painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
     painter->setPen(Theme::color(Theme::ColorRole::TextSecondary));
 
     QString timeText = QCoreApplication::translate("MeetingUI", "Joined: %1").arg(formatTimestamp(joinedAt));

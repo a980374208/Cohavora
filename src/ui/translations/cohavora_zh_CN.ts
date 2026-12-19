@@ -324,11 +324,7 @@
     </message>
     <message>
         <source>Nebula</source>
-        <translation>星云</translation>
-    </message>
-    <message>
-        <source>Moonlight</source>
-        <translation>星月</translation>
+        <translation>环绕星云</translation>
     </message>
     <message>
         <source>Background effects follow the theme and use fewer resources during meetings. Changes apply immediately.</source>
@@ -3210,6 +3206,14 @@ Do you confirm broadcasting captions to the room?</source>
     <message>
         <source>Continuously collect WebRTC stats every second</source>
         <translation>每秒持续采集 WebRTC 统计信息</translation>
+    </message>
+    <message>
+        <source>Enable dynamic background effects in meetings</source>
+        <translation>会中开启动态背景效果</translation>
+    </message>
+    <message>
+        <source>Render theme background effects on the meeting top bar, bottom toolbar, and sidebars (excludes the video canvas). Disable to reduce GPU/CPU usage during meetings.</source>
+        <translation>在会中顶栏、底部工具栏和侧边栏显示主题动态背景（不包含视频画布）。关闭可降低会议期间的 GPU/CPU 占用。</translation>
     </message>
     <message>
         <source>Disabled by default to reduce periodic stats polling and track parsing overhead. Enable to populate real-time network and media stats in the telemetry panel.</source>
@@ -8936,6 +8940,17 @@ The host can launch a live poll during the meeting.</source><translation>暂无�
     <message><source>Reset to Defaults</source><translation>恢复默认</translation></message>
     <message><source>AI Audio Denoise parameters take effect when AI Enhanced noise suppression mode is selected.</source><translation>仅在开启噪声抑制并选择“AI 增强”模式时生效。</translation></message>
     <message><source>Signed-in Devices</source><translation>已登录设备</translation></message>
+    <message><source>Signed-in Devices (%1)...</source><translation>已登录设备（%1）…</translation></message>
+    <message><source>Signed-in Devices...</source><translation>已登录设备…</translation></message>
+    <message><source>Reconnecting · %1</source><translation>正在重连 · %1</translation></message>
+    <message><source>In Meeting · %1</source><translation>会议中 · %1</translation></message>
+    <message><source>Password Changed</source><translation>密码已修改</translation></message>
+    <message><source>Your password was changed. Please sign in again with your new password.</source><translation>您的密码已被修改，请使用新密码重新登录。</translation></message>
+    <message><source>Account Disabled</source><translation>账号已停用</translation></message>
+    <message><source>This account has been disabled by an administrator.</source><translation>该账号已被管理员停用。</translation></message>
+    <message><source>Device Signed Out</source><translation>设备已下线</translation></message>
+    <message><source>This device session was revoked. Please sign in again.</source><translation>当前设备的登录会话已被下线，请重新登录。</translation></message>
+    <message><source>Your long-lived sign-in session has expired. Please sign in again.</source><translation>您的长期登录会话已过期，请重新登录。</translation></message>
     <message><source>Unknown device</source><translation>未知设备</translation></message>
     <message><source>Last active %1</source><translation>最近活跃 %1</translation></message>
     <message><source>This device</source><translation>当前设备</translation></message>
@@ -9059,6 +9074,10 @@ The host can launch a live poll during the meeting.</source><translation>暂无�
     <message><source>Sign Out Selected Device</source><translation>下线所选设备</translation></message>
     <message><source>%1 (%2) · This device</source><translation>%1 (%2) · 当前设备</translation></message>
     <message><source>%1 (%2) · Remote session</source><translation>%1 (%2) · 远端会话</translation></message>
+    <message><source>%1 (%2, %3) · This device</source><translation>%1（%2，%3）· 当前设备</translation></message>
+    <message><source>%1 (%2, %3) · Remote session</source><translation>%1（%2，%3）· 远端会话</translation></message>
+    <message><source>%1 online device(s) (%2 signed-in record(s)). You can sign out any remote session below.</source><translation>当前有 %1 台设备在线（共 %2 条登录记录），您可以在下方下线任意远端会话。</translation></message>
+    <message><source>Only this device is currently online (%1 other offline signed-in device record(s)).</source><translation>当前仅本设备在线（另有 %1 条离线登录设备记录）。</translation></message>
     <message><source>Meeting Telemetry · Live</source><translation>会议遥测 · 实时</translation></message>
     <message><source>60 seconds</source><translation>60 秒</translation></message>
     <message><source>Default uses the existing history cache; fixed durations use dedicated chart caches that accumulate over time.</source><translation>默认使用现有历史缓存；固定时长使用独立图表缓存，数据不足时逐步积累。</translation></message>
@@ -9274,6 +9293,61 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>E2E T01→T19</source><translation>E2E 提交 T01→T19</translation></message>
     <message><source>E2E T01→T20</source><translation>E2E 上屏 T01→T20</translation></message>
     <message><source>Sampled frames · Independent of rolling window</source><translation>同帧抽样 · 独立于滚动图窗</translation></message>
+    <message><source>Tide</source><translation>星潮</translation></message>
+    <message><source>Aurora</source><translation>极光帷幕</translation></message>
+    <message><source>Orbit</source><translation>星环</translation></message>
+    <message><source>Bokeh</source><translation>琉璃光斑</translation></message>
+    <message><source>Contours</source><translation>山海等高线</translation></message>
+    <message><source>In Use</source><translation>使用中</translation></message>
+    <message><source>Selected</source><translation>已选中</translation></message>
+    <message><source>Apply</source><translation>应用</translation></message>
+    <message><source>Clean solid tint</source><translation>纯净静谧纯色</translation></message>
+    <message><source>Soft luminous mist</source><translation>柔和流动星云光带</translation></message>
+    <message><source>Diagonal starlight stream</source><translation>斜向星河粒子避让</translation></message>
+    <message><source>Polar curtain glow</source><translation>极地光幕流光溢彩</translation></message>
+    <message><source>Layered glass rings</source><translation>椭圆星轨行星环绕</translation></message>
+    <message><source>Soft optical bokeh discs</source><translation>柔和虚化光斑景深</translation></message>
+    <message><source>Topographic ridge lines</source><translation>山海起伏等高线</translation></message>
+    <message><source>Import or wallpaper</source><translation>主题包或本地壁纸</translation></message>
+    <message><source>Custom theme package</source><translation>自定义主题包</translation></message>
+    <message><source>Theme gallery</source><translation>主题画廊</translation></message>
+    <message><source>Choose a built-in ambient visual effect or custom theme package</source><translation>选择内置动态视觉主题或导入自定义主题包</translation></message>
+    <message><source>Import Theme...</source><translation>导入主题包</translation></message>
+    <message><source>Import .cohatheme or .json theme package</source><translation>导入 .cohatheme 或 .json 主题包</translation></message>
+    <message><source>Import Theme Package</source><translation>导入主题包</translation></message>
+    <message><source>Theme Packages (*.cohatheme *.json);;All Files (*)</source><translation>主题包 (*.cohatheme *.json);;所有文件 (*)</translation></message>
+    <message><source>Share Code...</source><translation>粘贴分享码</translation></message>
+    <message><source>Paste a cohatheme1: share code</source><translation>粘贴 cohatheme1: 分享码</translation></message>
+    <message><source>Local Wallpaper...</source><translation>本地壁纸...</translation></message>
+    <message><source>Clear Custom</source><translation>清除自定义</translation></message>
+    <message><source>Theme share code</source><translation>主题分享码</translation></message>
+    <message><source>Apply share code</source><translation>应用分享码</translation></message>
+    <message><source>Paste a cohatheme1: share code and click Apply.</source><translation>请粘贴 cohatheme1: 分享码后点击应用。</translation></message>
+    <message><source>Custom theme applied from share code.</source><translation>已通过分享码应用自定义主题。</translation></message>
+    <message><source>Invalid theme share code.</source><translation>主题分享码无效。</translation></message>
+    <message><source>Custom theme cleared.</source><translation>已清除自定义主题。</translation></message>
+    <message><source>Import a .cohatheme package, paste a share code, or choose a local wallpaper below.</source><translation>可在下方导入 .cohatheme 主题包、粘贴分享码或选择本地壁纸。</translation></message>
+    <message><source>Local Wallpaper</source><translation>本地壁纸</translation></message>
+    <message><source>Wallpaper image path</source><translation>壁纸图片路径</translation></message>
+    <message><source>Choose PNG, JPG, or WebP image...</source><translation>选择 PNG、JPG 或 WebP 图片...</translation></message>
+    <message><source>Choose Image...</source><translation>选择图片...</translation></message>
+    <message><source>Choose Wallpaper Image</source><translation>选择壁纸图片</translation></message>
+    <message><source>Images (*.png *.jpg *.jpeg *.webp);;All Files (*)</source><translation>图片文件 (*.png *.jpg *.jpeg *.webp);;所有文件 (*)</translation></message>
+    <message><source>Blur Radius</source><translation>模糊半径</translation></message>
+    <message><source>Brightness</source><translation>亮度</translation></message>
+    <message><source>Overlay Effect</source><translation>叠加特效</translation></message>
+    <message><source>Pointer repel</source><translation>鼠标避让</translation></message>
+    <message><source>Apply Wallpaper</source><translation>应用壁纸</translation></message>
+    <message><source>Choose an image file first.</source><translation>请先选择图片文件。</translation></message>
+    <message><source>Panel Opacity</source><translation>面板不透明度</translation></message>
+    <message><source>A custom theme caused an unexpected exit on the previous launch and was safely reset to Nebula.</source><translation>上次启动时自定义主题导致异常退出，已安全恢复为环绕星云。</translation></message>
+    <message><source>Acknowledge</source><translation>知道了</translation></message>
+    <message><source>Theme applied: %1</source><translation>已应用主题：%1</translation></message>
+    <message><source>Failed to import dropped theme.</source><translation>导入拖入的主题失败。</translation></message>
+    <message><source>Custom theme package applied.</source><translation>已应用自定义主题包。</translation></message>
+    <message><source>Failed to import theme package.</source><translation>导入主题包失败。</translation></message>
+    <message><source>Wallpaper applied.</source><translation>已应用本地壁纸。</translation></message>
+    <message><source>Failed to load wallpaper image.</source><translation>加载壁纸图片失败。</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

@@ -8,14 +8,13 @@
     "protobuf",
     "spdlog",
     "zlib",
-    "nlohmann-json"
+    "nlohmann-json",
+    "libwebp"
   ],
   "features": {
     "desktop-ui": {
       "description": "Desktop Qt UI image decoding dependencies",
-      "dependencies": [
-        "libwebp"
-      ]
+      "dependencies": []
     }
   }
 }

@@ -58,6 +58,10 @@ add_executable(cohavora_app
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_main_window.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_main_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/detail/settings_ui_helpers.h
+    ${PROJECT_SOURCE_DIR}/src/ui/theme_gallery_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/theme_gallery_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/theme_gallery_delegate.h
+    ${PROJECT_SOURCE_DIR}/src/ui/theme_gallery_delegate.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/copilot_settings_page.h
     ${PROJECT_SOURCE_DIR}/src/ui/copilot_settings_page.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/settings_dialog.cpp

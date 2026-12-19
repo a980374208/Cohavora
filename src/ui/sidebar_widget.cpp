@@ -1,4 +1,5 @@
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
 #include <QtCore/QCoreApplication>
 #include "src/ui/sidebar_widget.h"
 #include "src/net/session_manager.h"
@@ -15,12 +16,16 @@ SidebarWidget::SidebarWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
+	setAutoFillBackground(false);
+	Style::setSurfaceRole(*this, Style::SurfaceRole::Sidebar);
 	_accessibleAvatar = new QPushButton(this);
 	_accessibleAvatar->setObjectName(QStringLiteral("mainAccountMenu"));
 	_accessibleAvatar->setAccessibleName(QCoreApplication::translate("MeetingUI", "Account menu"));
 	_accessibleAvatar->setFlat(true);
 	_accessibleAvatar->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_accessibleAvatar->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
+	_accessibleAvatar->setAutoFillBackground(false);
+	Style::setControlRole(*_accessibleAvatar, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_accessibleAvatar, Style::SizeVariant::Compact);
 	connect(_accessibleAvatar, &QPushButton::clicked, this, [this] { _avatarClicks.fire({}); });
 	_accessibleSettings = new QPushButton(this);
 	_accessibleSettings->setObjectName(QStringLiteral("mainSettings"));
@@ -28,7 +33,9 @@ SidebarWidget::SidebarWidget(QWidget *parent)
 	_accessibleSettings->setToolTip(QCoreApplication::translate("MeetingUI", "Settings"));
 	_accessibleSettings->setFlat(true);
 	_accessibleSettings->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_accessibleSettings->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
+	_accessibleSettings->setAutoFillBackground(false);
+	Style::setControlRole(*_accessibleSettings, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_accessibleSettings, Style::SizeVariant::Compact);
 	connect(_accessibleSettings, &QPushButton::clicked, this, [this] {
 		_bottomItemClicks.fire_copy(BottomItemType::Settings);
 	});
@@ -38,7 +45,9 @@ SidebarWidget::SidebarWidget(QWidget *parent)
 	_accessibleCopilot->setToolTip(QCoreApplication::translate("MeetingUI", "AI Copilot"));
 	_accessibleCopilot->setFlat(true);
 	_accessibleCopilot->setAttribute(Qt::WA_TransparentForMouseEvents);
-	_accessibleCopilot->setStyleSheet(QStringLiteral("QPushButton { background: transparent; border: 0; }"));
+	_accessibleCopilot->setAutoFillBackground(false);
+	Style::setControlRole(*_accessibleCopilot, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_accessibleCopilot, Style::SizeVariant::Compact);
 	connect(_accessibleCopilot, &QPushButton::clicked, this, [this] {
 		_bottomItemClicks.fire_copy(BottomItemType::Copilot);
 	});
@@ -169,6 +178,7 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 
 	const int w = width();
 	const int h = height();
+	const auto gp = Style::resolveGlassPalette();
 
 	// Background: smooth rounded top-left and bottom-left corners, square top-right and bottom-right corners flush with the right main workspace
 	if (_cornerRadius > 0) {
@@ -180,13 +190,13 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 		bgPath.arcTo(0, h - _cornerRadius * 2, _cornerRadius * 2, _cornerRadius * 2, 180, 90);
 		bgPath.lineTo(w, h);
 		bgPath.closeSubpath();
-		p.fillPath(bgPath, Theme::color(Theme::ColorRole::SurfaceAlt));
+		p.fillPath(bgPath, gp.sidebar);
 	} else {
-		p.fillRect(rect(), Theme::color(Theme::ColorRole::SurfaceAlt));
+		p.fillRect(rect(), gp.sidebar);
 	}
 
 	// Right-side divider
-	p.setPen(Theme::color(Theme::ColorRole::Border));
+	p.setPen(gp.borderSubtle);
 	p.drawLine(w - 1, 0, w - 1, h);
 
 	// Draw avatar
@@ -223,11 +233,7 @@ void SidebarWidget::paintEvent(QPaintEvent *e) {
 		drawNavIcon(p, item.type, iconRect, isActive, isHovered);
 
 		// Label text
-		QFont font = p.font();
-		font.setFamily("Microsoft YaHei");
-		font.setPixelSize(11);
-		font.setBold(isActive);
-		p.setFont(font);
+		p.setFont(Style::fontFor(isActive ? Style::TypographyRole::BodyMedium : Style::TypographyRole::Caption));
 
 		p.setPen(isActive ? Theme::color(Theme::ColorRole::Accent) : (isHovered ? Theme::color(Theme::ColorRole::Text) : Theme::color(Theme::ColorRole::TextSecondary)));
 		p.drawText(QRect(item.rect.x(), item.rect.y() + 32, item.rect.width(), 20), Qt::AlignCenter, item.text);
@@ -281,11 +287,7 @@ void SidebarWidget::drawAvatar(QPainter &p, const QRect &r) {
 	QString name = session.nickname();
 
 	if (isLogged && !name.isEmpty()) {
-		QFont f = p.font();
-		f.setFamily("Microsoft YaHei");
-		f.setPixelSize(14);
-		f.setBold(true);
-		p.setFont(f);
+		p.setFont(Style::fontFor(Style::TypographyRole::Subtitle));
 		p.setPen(Theme::color(Theme::ColorRole::Accent));
 		QString letter = name.left(1).toUpper();
 		p.drawText(innerRect, Qt::AlignCenter, letter);

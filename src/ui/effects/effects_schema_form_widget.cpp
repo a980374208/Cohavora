@@ -1,4 +1,5 @@
 #include "src/ui/effects/effects_schema_form_widget.h"
+#include "src/ui/style/design_tokens.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
 #include <QtCore/QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QSpinBox>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -27,16 +29,6 @@ namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
 
 namespace {
-
-void setFixedPixelSize(QWidget *w, int px, bool bold = false) {
-    if (!w) {
-        return;
-    }
-    QFont f = w->font();
-    f.setPixelSize(px);
-    f.setBold(bold);
-    w->setFont(f);
-}
 
 QJsonValue lookupPath(const QJsonObject &obj, const QString &path) {
     if (obj.contains(path)) {
@@ -85,14 +77,15 @@ EffectsSchemaFormWidget::EffectsSchemaFormWidget(QWidget *parent)
     _rootLayout->setSpacing(8);
 
     _headerLabel = new QLabel(this);
-    setFixedPixelSize(_headerLabel, 13, true);
+    Style::setTypographyRole(*_headerLabel, Style::TypographyRole::BodyMedium);
     _headerLabel->hide();
     _rootLayout->addWidget(_headerLabel);
 
     _emptyLabel = new QLabel(
         QCoreApplication::translate("MeetingUI", "No configurable parameters for the selected plugin."),
         this);
-    setFixedPixelSize(_emptyLabel, 12, false);
+    Style::setTypographyRole(*_emptyLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_emptyLabel, Style::SemanticState::Muted);
     _emptyLabel->setWordWrap(true);
     _rootLayout->addWidget(_emptyLabel);
 }
@@ -449,7 +442,7 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
 
         if (field.kind == FieldKind::Boolean) {
             auto *cb = new QCheckBox(field.labelText, row);
-            setFixedPixelSize(cb, 12, false);
+            Style::setTypographyRole(*cb, Style::TypographyRole::Caption);
             if (!field.description.isEmpty()) {
                 cb->setToolTip(field.description);
             }
@@ -467,9 +460,9 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
             auto *top = new QHBoxLayout();
             top->setContentsMargins(0, 0, 0, 0);
             auto *lbl = new QLabel(field.labelText, row);
-            setFixedPixelSize(lbl, 12, false);
+            Style::setTypographyRole(*lbl, Style::TypographyRole::Caption);
             auto *valLbl = new QLabel(row);
-            setFixedPixelSize(valLbl, 12, false);
+            Style::setTypographyRole(*valLbl, Style::TypographyRole::Caption);
             valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
             top->addWidget(lbl, 1);
             top->addWidget(valLbl);
@@ -511,9 +504,10 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
             auto *rowH = new QHBoxLayout();
             rowH->setContentsMargins(0, 0, 0, 0);
             auto *lbl = new QLabel(field.labelText, row);
-            setFixedPixelSize(lbl, 12, false);
+            Style::setTypographyRole(*lbl, Style::TypographyRole::Caption);
             auto *spin = new QSpinBox(row);
-            setFixedPixelSize(spin, 12, false);
+            Style::setTypographyRole(*spin, Style::TypographyRole::Caption);
+            Style::setSizeVariant(*spin, Style::SizeVariant::Compact);
             spin->setRange(static_cast<int>(std::lround(field.minVal)), static_cast<int>(std::lround(field.maxVal)));
             spin->setSingleStep(static_cast<int>(std::lround(field.stepVal)));
             if (!field.description.isEmpty()) {
@@ -538,7 +532,7 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
             auto *rowH = new QHBoxLayout();
             rowH->setContentsMargins(0, 0, 0, 0);
             auto *lbl = new QLabel(field.labelText, row);
-            setFixedPixelSize(lbl, 12, false);
+            Style::setTypographyRole(*lbl, Style::TypographyRole::Caption);
             auto *combo = createAccessibleComboBox(row);
             combo->setAccessibleName(field.labelText);
             for (const auto &opt : field.options) {
@@ -566,14 +560,15 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
             });
         } else {
             auto *lbl = new QLabel(field.labelText, row);
-            setFixedPixelSize(lbl, 12, false);
+            Style::setTypographyRole(*lbl, Style::TypographyRole::Caption);
             rowLayout->addWidget(lbl);
 
             auto *editRow = new QHBoxLayout();
             editRow->setContentsMargins(0, 0, 0, 0);
             editRow->setSpacing(6);
             auto *edit = new QLineEdit(row);
-            setFixedPixelSize(edit, 12, false);
+            Style::setTypographyRole(*edit, Style::TypographyRole::Caption);
+            Style::setSizeVariant(*edit, Style::SizeVariant::Compact);
             if (!field.description.isEmpty()) {
                 edit->setToolTip(field.description);
             }
@@ -586,7 +581,9 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
                     QCoreApplication::translate("MeetingUI", "Browse..."),
                     row);
                 browseBtn->setObjectName(QStringLiteral("secondaryButton"));
-                setFixedPixelSize(browseBtn, 12, false);
+                Style::setControlRole(*browseBtn, Style::ControlRole::Secondary);
+                Style::setSizeVariant(*browseBtn, Style::SizeVariant::Compact);
+                Style::setTypographyRole(*browseBtn, Style::TypographyRole::Caption);
                 editRow->addWidget(browseBtn);
                 field.browseButton = browseBtn;
                 connect(browseBtn, &QPushButton::clicked, this, [this, idx]() {
@@ -741,31 +738,13 @@ void EffectsSchemaFormWidget::applyToneToControls() {
     Theme::setTone(*this, _tone);
     Theme::styleChoiceControls(*this, _tone);
 
-    const QString surface = Theme::color(Theme::ColorRole::Surface).name();
-    const QString surfaceAlt = Theme::color(Theme::ColorRole::SurfaceAlt).name();
-    const QString border = Theme::color(Theme::ColorRole::Border).name();
-    const QString hover = Theme::color(Theme::ColorRole::Hover).name();
-    const QString text = Theme::color(Theme::ColorRole::Text).name();
-    const QString textSec = Theme::color(Theme::ColorRole::TextSecondary).name();
-    const QString accent = Theme::color(Theme::ColorRole::Accent).name();
-
-    setStyleSheet(QStringLiteral(
-        "QSlider::groove:horizontal { height: 5px; background: %2; border-radius: 2px; }"
-        "QSlider::sub-page:horizontal { background: %6; border-radius: 2px; }"
-        "QSlider::sub-page:horizontal:disabled { background: %3; }"
-        "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %1; border: 2px solid %6; }"
-        "QSlider::handle:horizontal:disabled { border-color: %3; background: %2; }"
-        "QLineEdit, QSpinBox {"
-        "  background: %2; color: %5; border: 1px solid %3; border-radius: 7px; padding: 4px 8px; min-height: 24px;"
-        "}"
-        "QLineEdit:focus, QSpinBox:focus { border-color: %6; background: %1; }"
-        "QPushButton {"
-        "  background: %1; color: %5; border: 1px solid %3; border-radius: 7px; padding: 4px 10px; min-height: 24px;"
-        "}"
-        "QPushButton:hover:enabled { background: %4; border-color: %6; }")
-        .arg(surface, surfaceAlt, border, hover, text, accent));
     if (_emptyLabel) {
-        _emptyLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(textSec));
+        Style::setSemanticState(*_emptyLabel, Style::SemanticState::Muted);
+        if (auto *s = _emptyLabel->style()) {
+            s->unpolish(_emptyLabel);
+            s->polish(_emptyLabel);
+        }
+        _emptyLabel->update();
     }
 
     for (const auto &field : _fields) {
@@ -773,6 +752,7 @@ void EffectsSchemaFormWidget::applyToneToControls() {
             Theme::styleChoiceControls(*field.comboBox, _tone);
         }
     }
+    update();
 }
 
 void EffectsSchemaFormWidget::retranslateUi() {

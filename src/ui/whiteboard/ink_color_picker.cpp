@@ -1,6 +1,8 @@
 #include "ink_color_picker.h"
 
 #include "src/ui/app_theme.h"
+#include "src/ui/style/design_tokens.h"
+#include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QRegularExpression>
@@ -217,6 +219,44 @@ private:
     qreal saturation_ = 0;
     qreal value_ = 0;
 };
+
+class HueSlider final : public QSlider {
+public:
+    explicit HueSlider(QWidget *parent = nullptr)
+        : QSlider(Qt::Horizontal, parent) {
+        setFixedHeight(22);
+        setCursor(Qt::PointingHandCursor);
+        Style::setSizeVariant(*this, Style::SizeVariant::Compact);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const int span = maximum() - minimum();
+        const qreal ratio = span > 0
+            ? std::clamp(static_cast<qreal>(value() - minimum()) / span, 0.0, 1.0)
+            : 0.0;
+        const qreal handleDia = 14.0;
+        const qreal padX = handleDia * 0.5 + 1.0;
+        const QRectF groove(padX, height() * 0.5 - 3.5, std::max(1.0, width() - 2.0 * padX), 7.0);
+
+        QLinearGradient rainbow(groove.left(), 0.0, groove.right(), 0.0);
+        for (int i = 0; i <= 6; ++i) {
+            rainbow.setColorAt(i / 6.0, QColor::fromHsv((i * 60) % 360, 255, 255));
+        }
+        p.setPen(QPen(AppTheme::color(AppTheme::ColorRole::Border), 1.0));
+        p.setBrush(rainbow);
+        p.drawRoundedRect(groove, 3.5, 3.5);
+
+        const qreal handleX = groove.left() + ratio * groove.width();
+        const QPointF center(handleX, groove.center().y());
+        const QRectF handleRect(center.x() - handleDia * 0.5, center.y() - handleDia * 0.5, handleDia, handleDia);
+        p.setPen(QPen(AppTheme::color(hasFocus() ? AppTheme::ColorRole::Accent : AppTheme::ColorRole::Text), 2.0));
+        p.setBrush(QColor::fromHsv(std::clamp(value(), 0, 359), 255, 255));
+        p.drawEllipse(handleRect);
+    }
+};
 } // namespace
 
 class InkSwatchView final : public QListView {
@@ -318,13 +358,15 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_NoMouseReplay);
         AppTheme::setTone(*this, AppTheme::Tone::Light);
-        AppTheme::setStyleVariant(*this, "ink-color-popup");
+        Style::setSurfaceRole(*this, Style::SurfaceRole::Popup);
 
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(12, 10, 12, 10);
         layout->setSpacing(5);
         const auto presetText = InkColorPicker::tr("Preset colors");
-        layout->addWidget(new QLabel(presetText, this));
+        auto *presetLbl = new QLabel(presetText, this);
+        Style::setTypographyRole(*presetLbl, Style::TypographyRole::Caption);
+        layout->addWidget(presetLbl);
         presets_ = new InkSwatchView(2, presetText, this);
         presets_->setObjectName(QStringLiteral("inkColorPresets"));
         presets_->setColors(presetColors(static_cast<int>(Presets.size())));
@@ -332,15 +374,18 @@ public:
 
         const auto recentText = InkColorPicker::tr("Recent colors");
         recentLabel_ = new QLabel(recentText, this);
+        Style::setTypographyRole(*recentLabel_, Style::TypographyRole::Caption);
         layout->addWidget(recentLabel_);
         recent_ = new InkSwatchView(1, recentText, this);
         recent_->setObjectName(QStringLiteral("inkColorRecent"));
         layout->addWidget(recent_);
 
-        layout->addWidget(new QLabel(InkColorPicker::tr("Custom color"), this));
+        auto *customLbl = new QLabel(InkColorPicker::tr("Custom color"), this);
+        Style::setTypographyRole(*customLbl, Style::TypographyRole::Caption);
+        layout->addWidget(customLbl);
         plane_ = new ColorPlane(this);
         layout->addWidget(plane_);
-        hue_ = new QSlider(Qt::Horizontal, this);
+        hue_ = new HueSlider(this);
         hue_->setObjectName(QStringLiteral("inkColorHue"));
         hue_->setAccessibleName(InkColorPicker::tr("Hue"));
         hue_->setRange(0, 359);
@@ -356,13 +401,19 @@ public:
         hex_->setAccessibleName(InkColorPicker::tr("Hex color"));
         hex_->setPlaceholderText(QStringLiteral("#RRGGBB"));
         hex_->setMinimumWidth(85);
+        Style::setSurfaceRole(*hex_, Style::SurfaceRole::InputField);
+        Style::setSizeVariant(*hex_, Style::SizeVariant::Compact);
         row->addWidget(hex_, 1);
         apply_ = new QPushButton(InkColorPicker::tr("Apply"), this);
         apply_->setObjectName(QStringLiteral("inkColorApply"));
+        Style::setControlRole(*apply_, Style::ControlRole::Primary);
+        Style::setSizeVariant(*apply_, Style::SizeVariant::Compact);
         row->addWidget(apply_);
         layout->addLayout(row);
         error_ = new QLabel(InkColorPicker::tr("Enter a color as #RRGGBB."), this);
         error_->setObjectName(QStringLiteral("inkColorError"));
+        Style::setTypographyRole(*error_, Style::TypographyRole::Caption);
+        Style::setSemanticState(*error_, Style::SemanticState::Danger);
         error_->setWordWrap(true);
         auto errorPolicy = error_->sizePolicy();
         errorPolicy.setRetainSizeWhenHidden(true);
@@ -446,9 +497,10 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(AppTheme::color(AppTheme::ColorRole::Border));
-        painter.setBrush(AppTheme::color(AppTheme::ColorRole::Surface));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 9, 9);
+        const auto gp = Style::resolveGlassPalette();
+        Style::Primitives::drawGlassSurface(
+            painter, QRectF(rect()).adjusted(.5, .5, -.5, -.5), 9.0,
+            gp.popup, AppTheme::color(AppTheme::ColorRole::Border), gp.highlightInner);
     }
 
 private:
@@ -494,6 +546,8 @@ InkColorPicker::InkColorPicker(const QString &buttonId, QColor initialColor, QWi
     button_->setFocusPolicy(Qt::TabFocus);
     button_->setIconSize({18, 18});
     button_->setProperty("wbIconBtn", true);
+    Style::setControlRole(*button_, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*button_, Style::SizeVariant::Compact);
     shortcuts_->setObjectName(QStringLiteral("inkColorShortcuts"));
     shortcuts_->setColors(presetColors(Columns));
     shortcuts_->showSelection(current_);
