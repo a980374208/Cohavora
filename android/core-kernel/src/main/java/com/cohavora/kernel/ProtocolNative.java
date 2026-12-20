@@ -110,4 +110,49 @@ public final class ProtocolNative {
         int platform,
         String rawPrefsJson,
         String labelsJson);
+
+    public static native String followupBuildSystemPrompt();
+    public static native long followupFilterCreate();
+    public static native void followupFilterDestroy(long handle);
+    public static native void followupFilterReset(long handle);
+    public static native String followupFilterFeed(long handle, String utf8Delta);
+    public static native String followupFilterFlushJson(long handle);
+
+    public static native long followupEngineCreate();
+    public static native void followupEngineDestroy(long handle);
+    public static native void followupEngineClear(long handle);
+    public static native void followupEngineRecordTool(
+        long handle,
+        long turnGen,
+        String toolId,
+        String argsJson,
+        String resultJson);
+    public static native String followupEngineEvaluateJson(
+        long handle,
+        String evalReqJson,
+        int platform,
+        boolean inMeeting,
+        boolean allowInMeetingTools,
+        boolean writesEnabled,
+        boolean isHost,
+        boolean accountDirAllowed,
+        boolean clientPrefsAllowed,
+        boolean encryptedMeeting,
+        boolean e2eeAuthorized);
+    public static native void followupEngineRecordEvent(
+        long handle,
+        String itemId,
+        int eventKind);
+    public static native boolean followupEngineValidateClick(
+        long handle,
+        String clickReqJson,
+        int platform,
+        boolean inMeeting,
+        boolean allowInMeetingTools,
+        boolean writesEnabled,
+        boolean isHost,
+        boolean accountDirAllowed,
+        boolean clientPrefsAllowed,
+        boolean encryptedMeeting,
+        boolean e2eeAuthorized);
 }

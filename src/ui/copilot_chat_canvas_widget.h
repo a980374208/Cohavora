@@ -14,11 +14,14 @@
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QColor>
+#include <QtGui/QIcon>
 #include <QtGui/QImage>
 #include <QtGui/QPixmap>
 #include <QtWidgets/QLabel>
+#include <QtWidgets/QPushButton>
 #include <QtWidgets/QWidget>
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -53,6 +56,10 @@ public:
 	void appendOrUpdateActionCard(const QString &actionId, QWidget *cardWidget);
 	void clearMessages();
 	void setActionsEnabled(bool enabled);
+	void setComposerObstructionState(
+		bool hasDraftOrAttachment,
+		bool isEditingHistory,
+		bool hasPendingConfirmations);
 
 	[[nodiscard]] int totalContentHeight() const { return _totalHeight; }
 	[[nodiscard]] bool hasSelectedText() const;
@@ -63,6 +70,7 @@ signals:
 	void retryRequested();
 	void openSettingsRequested();
 	void followupClicked(const QString &prompt);
+	void followupSuggestionActivated(const OpenMeeting::AgentFollowupSuggestion &suggestion);
 	void internalActionTriggered(const QUrl &url);
 	void editMessageRequested(
 		const QString &messageId,
@@ -177,7 +185,9 @@ private:
 		std::vector<CanvasSegment> segments;
 		QVector<CanvasImageThumb> imageThumbs;
 		QVector<CanvasButtonPill> actionPills;
-		QVector<CanvasButtonPill> followupPills;
+		QVector<AgentFollowupSuggestion> followups;
+		QRect followupAreaRect;
+		QVector<QRect> followupButtonRects;
 		uint16 totalSelectableSymbols = 0;
 
 		int y = 0;
@@ -206,6 +216,8 @@ private:
 	void relayoutFromIndex(int startIndex);
 	void layoutSingleItem(CanvasMessageItem &item, int canvasWidth, int topY);
 	void refreshFollowupVisibility();
+	void syncFollowupBarWidget();
+	void refreshFollowupThemeIconsAndStyles();
 	void syncUiaProxy(const CanvasMessageItem &item);
 	void clearUiaProxies();
 
@@ -226,6 +238,25 @@ private:
 	int _lastMessageItemIndex = -1;
 	int _hoveredItemIndex = -1;
 	bool _actionsEnabled = true;
+	bool _composerHasDraftOrAttachment = false;
+	bool _editingHistory = false;
+	bool _hasPendingConfirmations = false;
+
+	struct FollowupButtonCache {
+		QString text;
+		QString accessibleName;
+		int visualKind = -1; // 0=Send, 1=Prefill, 2=Write, 3=Confirm
+		bool dimmed = false;
+	};
+	QWidget *_followupBar = nullptr;
+	std::array<QPushButton*, 3> _followupBtns{nullptr, nullptr, nullptr};
+	std::array<FollowupButtonCache, 3> _followupBtnCache{};
+	QVector<AgentFollowupSuggestion> _activeFollowups;
+	QIcon _followupSendIcon;
+	QIcon _followupPrefillIcon;
+	QIcon _followupWriteIcon;
+	QIcon _followupConfirmIcon;
+	bool _followupStylesDirty = true;
 
 	std::unique_ptr<ThemePaletteHolder> _theme;
 	QColor _userBubbleBg;

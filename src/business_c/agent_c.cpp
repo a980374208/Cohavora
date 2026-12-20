@@ -1,5 +1,7 @@
 #include "business_c_common.h"
 
+#include "src/core/agent_core/followup_engine.h"
+#include "src/core/agent_core/followup_stream_filter.h"
 #include "src/core/agent_core/meeting_tool_specs.h"
 #include "src/core/agent_core/openai_stream_parser.h"
 #include "src/core/agent_core/streaming_asr_protocol.h"
@@ -203,6 +205,20 @@ struct cohavora_ai_stream_parser {
         : initial_dialect(dialect)
         , content_type(std::move(ct))
         , impl(dialect, content_type) {}
+};
+
+struct cohavora_followup_stream_filter {
+    FollowupTagStreamFilter impl;
+    std::string last_clean_out;
+    bool has_cached_clean_out = false;
+    std::string last_flush_json;
+    bool has_cached_flush_json = false;
+};
+
+struct cohavora_followup_engine {
+    FollowupEngine impl;
+    std::string last_eval_json;
+    bool has_cached_eval_json = false;
 };
 
 extern "C" {
@@ -485,6 +501,199 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_client_pre
             SafeStringView(raw_prefs_json),
             SafeStringView(labels_json));
         return WriteStringBuffer(details, out_buf, out_cap, out_len);
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_followup_system_prompt(
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        return WriteStringBuffer(BuildFollowupProtocolSystemPrompt(), out_buf, out_cap, out_len);
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_followup_stream_filter* cohavora_followup_filter_create(void) {
+    return GuardValue<cohavora_followup_stream_filter*>(nullptr, []() {
+        return new cohavora_followup_stream_filter();
+    });
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_followup_filter_destroy(
+    cohavora_followup_stream_filter* filter) {
+    GuardVoid([&]() {
+        delete filter;
+    });
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_followup_filter_reset(
+    cohavora_followup_stream_filter* filter) {
+    GuardVoid([&]() {
+        if (!filter) return;
+        filter->impl.Reset();
+        filter->last_clean_out.clear();
+        filter->has_cached_clean_out = false;
+        filter->last_flush_json.clear();
+        filter->has_cached_flush_json = false;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_filter_feed(
+    cohavora_followup_stream_filter* filter,
+    const char* utf8_bytes,
+    size_t len,
+    char* out_clean_buf,
+    size_t out_clean_cap,
+    size_t* out_clean_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!filter || (!utf8_bytes && len > 0)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        // Support two-pass buffer sizing (FetchBusinessString retry on BUFFER_TOO_SMALL)
+        // without double-feeding the stateful stream filter.
+        if (!filter->has_cached_clean_out) {
+            filter->last_clean_out.clear();
+            filter->impl.Feed(std::string_view(utf8_bytes ? utf8_bytes : "", len), filter->last_clean_out);
+            filter->has_cached_clean_out = true;
+        }
+        const cohavora_business_status st = WriteStringBuffer(
+            filter->last_clean_out, out_clean_buf, out_clean_cap, out_clean_len);
+        if (st == COHAVORA_BIZ_STATUS_OK) {
+            filter->last_clean_out.clear();
+            filter->has_cached_clean_out = false;
+        }
+        return st;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_filter_flush(
+    cohavora_followup_stream_filter* filter,
+    char* out_json_buf,
+    size_t out_json_cap,
+    size_t* out_json_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!filter) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        if (!filter->has_cached_flush_json) {
+            std::string tail;
+            FollowupParseResult parsed;
+            filter->impl.Flush(tail, parsed);
+            nlohmann::json obj = {
+                {"cleanTail", tail},
+                {"status", static_cast<int32_t>(parsed.status)},
+                {"rawJson", parsed.raw_json},
+            };
+            filter->last_flush_json = obj.dump();
+            filter->has_cached_flush_json = true;
+        }
+        const cohavora_business_status st = WriteStringBuffer(
+            filter->last_flush_json, out_json_buf, out_json_cap, out_json_len);
+        if (st == COHAVORA_BIZ_STATUS_OK) {
+            filter->last_flush_json.clear();
+            filter->has_cached_flush_json = false;
+        }
+        return st;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_followup_engine* cohavora_followup_engine_create(void) {
+    return GuardValue<cohavora_followup_engine*>(nullptr, []() {
+        return new cohavora_followup_engine();
+    });
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_followup_engine_destroy(
+    cohavora_followup_engine* engine) {
+    GuardVoid([&]() {
+        delete engine;
+    });
+}
+
+COHAVORA_BUSINESS_C_API void cohavora_followup_engine_clear(
+    cohavora_followup_engine* engine) {
+    GuardVoid([&]() {
+        if (!engine) return;
+        engine->impl.ClearSession();
+        engine->last_eval_json.clear();
+        engine->has_cached_eval_json = false;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_record_tool(
+    cohavora_followup_engine* engine,
+    uint64_t turn_generation,
+    const char* tool_id,
+    const char* args_json,
+    const char* result_json) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!engine || !tool_id) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        engine->impl.RecordToolResult(
+            turn_generation,
+            SafeStringView(tool_id),
+            SafeStringView(args_json),
+            SafeStringView(result_json));
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_evaluate(
+    cohavora_followup_engine* engine,
+    const char* eval_req_json,
+    const cohavora_meeting_tool_filter* filter,
+    char* out_json_buf,
+    size_t out_json_cap,
+    size_t* out_json_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!engine || !eval_req_json) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        if (!engine->has_cached_eval_json) {
+            engine->last_eval_json = engine->impl.EvaluateJson(
+                SafeStringView(eval_req_json), ToToolFilter(filter));
+            engine->has_cached_eval_json = true;
+        }
+        const cohavora_business_status st = WriteStringBuffer(
+            engine->last_eval_json, out_json_buf, out_json_cap, out_json_len);
+        if (st == COHAVORA_BIZ_STATUS_OK) {
+            engine->last_eval_json.clear();
+            engine->has_cached_eval_json = false;
+        }
+        return st;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_record_event(
+    cohavora_followup_engine* engine,
+    const char* item_id,
+    int32_t event_kind) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!engine || !item_id) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        const auto ev = event_kind == 1
+            ? FollowupInteractionEvent::Clicked
+            : (event_kind == 2 ? FollowupInteractionEvent::Completed : FollowupInteractionEvent::Shown);
+        engine->impl.RecordInteraction(SafeStringView(item_id), ev);
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_validate_click(
+    cohavora_followup_engine* engine,
+    const char* click_req_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_allowed) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!engine || !click_req_json || !out_allowed) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        const bool ok = engine->impl.ValidateClickJson(
+            SafeStringView(click_req_json), ToToolFilter(filter));
+        *out_allowed = ok ? 1u : 0u;
+        return COHAVORA_BIZ_STATUS_OK;
     });
 }
 

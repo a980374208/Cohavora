@@ -672,6 +672,227 @@ napi_value NapiBuildClientPreferencesUiDetails(napi_env env, napi_callback_info 
     return out.empty() ? MakeString(env, "{}") : MakeStringView(env, out);
 }
 
+cohavora_meeting_tool_filter ReadNapiToolFilter(napi_env env, napi_value* argv, size_t start_idx, size_t argc) {
+    cohavora_meeting_tool_filter f{};
+    f.struct_size = sizeof(f);
+    int32_t plat = COHAVORA_TOOL_PLATFORM_MOBILE;
+    bool in_meeting = false;
+    bool allow_in_meeting = true;
+    bool writes = true;
+    bool is_host = false;
+    bool account_dir = false;
+    bool client_prefs = true;
+    bool encrypted = false;
+    bool e2ee_auth = true;
+    if (argc > start_idx + 0) GetInt32(env, argv[start_idx + 0], &plat);
+    if (argc > start_idx + 1) GetBool(env, argv[start_idx + 1], &in_meeting);
+    if (argc > start_idx + 2) GetBool(env, argv[start_idx + 2], &allow_in_meeting);
+    if (argc > start_idx + 3) GetBool(env, argv[start_idx + 3], &writes);
+    if (argc > start_idx + 4) GetBool(env, argv[start_idx + 4], &is_host);
+    if (argc > start_idx + 5) GetBool(env, argv[start_idx + 5], &account_dir);
+    if (argc > start_idx + 6) GetBool(env, argv[start_idx + 6], &client_prefs);
+    if (argc > start_idx + 7) GetBool(env, argv[start_idx + 7], &encrypted);
+    if (argc > start_idx + 8) GetBool(env, argv[start_idx + 8], &e2ee_auth);
+    f.platform = plat;
+    f.in_meeting = in_meeting ? 1u : 0u;
+    f.allow_in_meeting_tools = allow_in_meeting ? 1u : 0u;
+    f.writes_enabled = writes ? 1u : 0u;
+    f.is_host = is_host ? 1u : 0u;
+    f.account_directory_allowed = account_dir ? 1u : 0u;
+    f.client_prefs_allowed = client_prefs ? 1u : 0u;
+    f.encrypted_meeting = encrypted ? 1u : 0u;
+    f.e2ee_context_authorized = e2ee_auth ? 1u : 0u;
+    return f;
+}
+
+napi_value NapiFollowupBuildSystemPrompt(napi_env env, napi_callback_info) {
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_agent_build_followup_system_prompt(buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, "");
+    }
+    return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
+}
+
+napi_value NapiFollowupFilterCreate(napi_env env, napi_callback_info) {
+    auto* f = cohavora_followup_filter_create();
+    if (!f) return MakeNull(env);
+    return WrapHandle(env, HandleMagic::kFollowupStreamFilter, f, [](void* p) {
+        cohavora_followup_filter_destroy(static_cast<cohavora_followup_stream_filter*>(p));
+    });
+}
+
+napi_value NapiFollowupFilterDestroy(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        auto* f = static_cast<cohavora_followup_stream_filter*>(
+            ClearHandle(env, argv[0], HandleMagic::kFollowupStreamFilter));
+        if (f) cohavora_followup_filter_destroy(f);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupFilterReset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        auto* f = UnwrapHandle<cohavora_followup_stream_filter>(
+            env, argv[0], HandleMagic::kFollowupStreamFilter);
+        if (f) cohavora_followup_filter_reset(f);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupFilterFeed(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 2) return MakeString(env, "");
+    auto* f = UnwrapHandle<cohavora_followup_stream_filter>(
+        env, argv[0], HandleMagic::kFollowupStreamFilter);
+    if (!f) return MakeString(env, "");
+    std::string input;
+    GetUtf8(env, argv[1], &input);
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_followup_filter_feed(f, input.data(), input.size(), buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, "");
+    }
+    return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
+}
+
+napi_value NapiFollowupFilterFlushJson(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 1) return MakeString(env, R"({"cleanTail":"","status":0,"rawJson":""})");
+    auto* f = UnwrapHandle<cohavora_followup_stream_filter>(
+        env, argv[0], HandleMagic::kFollowupStreamFilter);
+    if (!f) return MakeString(env, R"({"cleanTail":"","status":0,"rawJson":""})");
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_followup_filter_flush(f, buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, R"({"cleanTail":"","status":0,"rawJson":""})");
+    }
+    return out.empty() ? MakeString(env, R"({"cleanTail":"","status":0,"rawJson":""})") : MakeStringView(env, out);
+}
+
+napi_value NapiFollowupEngineCreate(napi_env env, napi_callback_info) {
+    auto* eng = cohavora_followup_engine_create();
+    if (!eng) return MakeNull(env);
+    return WrapHandle(env, HandleMagic::kFollowupEngine, eng, [](void* p) {
+        cohavora_followup_engine_destroy(static_cast<cohavora_followup_engine*>(p));
+    });
+}
+
+napi_value NapiFollowupEngineDestroy(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        auto* eng = static_cast<cohavora_followup_engine*>(
+            ClearHandle(env, argv[0], HandleMagic::kFollowupEngine));
+        if (eng) cohavora_followup_engine_destroy(eng);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupEngineClear(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc >= 1) {
+        auto* eng = UnwrapHandle<cohavora_followup_engine>(
+            env, argv[0], HandleMagic::kFollowupEngine);
+        if (eng) cohavora_followup_engine_clear(eng);
+    }
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupEngineRecordTool(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 5) return MakeUndefined(env);
+    auto* eng = UnwrapHandle<cohavora_followup_engine>(
+        env, argv[0], HandleMagic::kFollowupEngine);
+    if (!eng) return MakeUndefined(env);
+    int64_t turn_gen = 0;
+    std::string tool_id;
+    std::string args_json;
+    std::string res_json;
+    GetInt64(env, argv[1], &turn_gen);
+    GetUtf8(env, argv[2], &tool_id);
+    GetUtf8(env, argv[3], &args_json);
+    GetUtf8(env, argv[4], &res_json);
+    cohavora_followup_engine_record_tool(
+        eng,
+        turn_gen >= 0 ? static_cast<uint64_t>(turn_gen) : 0u,
+        tool_id.c_str(),
+        args_json.c_str(),
+        res_json.c_str());
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupEngineEvaluateJson(napi_env env, napi_callback_info info) {
+    size_t argc = 11;
+    napi_value argv[11]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 11) return MakeString(env, "[]");
+    auto* eng = UnwrapHandle<cohavora_followup_engine>(
+        env, argv[0], HandleMagic::kFollowupEngine);
+    if (!eng) return MakeString(env, "[]");
+    std::string req_json;
+    GetUtf8(env, argv[1], &req_json);
+    const cohavora_meeting_tool_filter filter = ReadNapiToolFilter(env, argv, 2, argc);
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_followup_engine_evaluate(eng, req_json.c_str(), &filter, buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, "[]");
+    }
+    return out.empty() ? MakeString(env, "[]") : MakeStringView(env, out);
+}
+
+napi_value NapiFollowupEngineRecordEvent(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 3) return MakeUndefined(env);
+    auto* eng = UnwrapHandle<cohavora_followup_engine>(
+        env, argv[0], HandleMagic::kFollowupEngine);
+    if (!eng) return MakeUndefined(env);
+    std::string item_id;
+    int32_t event_kind = 0;
+    GetUtf8(env, argv[1], &item_id);
+    GetInt32(env, argv[2], &event_kind);
+    cohavora_followup_engine_record_event(eng, item_id.c_str(), event_kind);
+    return MakeUndefined(env);
+}
+
+napi_value NapiFollowupEngineValidateClick(napi_env env, napi_callback_info info) {
+    size_t argc = 11;
+    napi_value argv[11]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 11) return MakeBool(env, false);
+    auto* eng = UnwrapHandle<cohavora_followup_engine>(
+        env, argv[0], HandleMagic::kFollowupEngine);
+    if (!eng) return MakeBool(env, false);
+    std::string click_json;
+    GetUtf8(env, argv[1], &click_json);
+    const cohavora_meeting_tool_filter filter = ReadNapiToolFilter(env, argv, 2, argc);
+    uint8_t allowed = 0;
+    const cohavora_business_status st = cohavora_followup_engine_validate_click(
+        eng, click_json.c_str(), &filter, &allowed);
+    return MakeBool(env, st == COHAVORA_BIZ_STATUS_OK && allowed != 0);
+}
+
 } // namespace
 
 void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& out) {
@@ -697,6 +918,19 @@ void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& ou
     out.push_back(MakeMethod("transcriptAggregatorEntriesJson", &NapiTranscriptAggregatorEntriesJson));
     out.push_back(MakeMethod("buildUiNavigationGuide", &NapiBuildUiNavigationGuide));
     out.push_back(MakeMethod("buildClientPreferencesUiDetails", &NapiBuildClientPreferencesUiDetails));
+    out.push_back(MakeMethod("followupBuildSystemPrompt", &NapiFollowupBuildSystemPrompt));
+    out.push_back(MakeMethod("followupFilterCreate", &NapiFollowupFilterCreate));
+    out.push_back(MakeMethod("followupFilterDestroy", &NapiFollowupFilterDestroy));
+    out.push_back(MakeMethod("followupFilterReset", &NapiFollowupFilterReset));
+    out.push_back(MakeMethod("followupFilterFeed", &NapiFollowupFilterFeed));
+    out.push_back(MakeMethod("followupFilterFlushJson", &NapiFollowupFilterFlushJson));
+    out.push_back(MakeMethod("followupEngineCreate", &NapiFollowupEngineCreate));
+    out.push_back(MakeMethod("followupEngineDestroy", &NapiFollowupEngineDestroy));
+    out.push_back(MakeMethod("followupEngineClear", &NapiFollowupEngineClear));
+    out.push_back(MakeMethod("followupEngineRecordTool", &NapiFollowupEngineRecordTool));
+    out.push_back(MakeMethod("followupEngineEvaluateJson", &NapiFollowupEngineEvaluateJson));
+    out.push_back(MakeMethod("followupEngineRecordEvent", &NapiFollowupEngineRecordEvent));
+    out.push_back(MakeMethod("followupEngineValidateClick", &NapiFollowupEngineValidateClick));
 }
 
 } // namespace cohavora::ohos_napi

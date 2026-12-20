@@ -148,6 +148,8 @@ private:
 	bool _historyVisible = false;
 	bool _dictationVisible = false;
 	bool _pendingModelsRefreshMenu = false;
+	bool _stickToBottom = true;
+	bool _applyingAutoScroll = false;
 	QPointer<QWidget> _leftEdgeShadow;
 	QPointer<QWidget> _innerLeftEdgeShadow;
 	QPointer<MeetingUI::Window::AppSurfaceHost> _standaloneSurfaceHost;

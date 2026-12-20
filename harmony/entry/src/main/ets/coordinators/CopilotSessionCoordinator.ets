@@ -16,6 +16,7 @@ import {
   CallType,
   ContactUser,
   CopilotContextChipKind,
+  CopilotFollowupUi,
   CopilotConversationUiState,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -1105,6 +1106,29 @@ export class CopilotSessionCoordinator {
 
   public askCopilot(prompt: string): void {
     this.sendCopilotPrompt(prompt, this.assistantSession.getActiveChips());
+  }
+
+  public sendCopilotFollowup(followup: CopilotFollowupUi): void {
+    // Dedicated follow-up path: validates generation/permissions and NEVER consumes
+    // copilotPendingImages, active composer chips, or user draft text.
+    const executor = this.host.getAssistantExecutor();
+    if (!this.assistantSession.validateAndRecordFollowupClick(followup, executor)) {
+      return;
+    }
+    const s: UserSettings = this.host.getSettings();
+    const profile: AiAgentProfile = activeChatProfile(s);
+    const apiKey: string = this.resolveChatSecretForProfile(s, profile);
+    this.assistantSession.askWithProfile(
+      followup.prompt,
+      executor,
+      profile,
+      apiKey,
+      [],
+      undefined,
+      []
+    ).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'sendCopilotFollowup', err);
+    });
   }
 
   public sendCopilotPrompt(prompt: string, contextChips?: Array<CopilotContextChipKind>): void {

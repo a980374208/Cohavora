@@ -103,6 +103,9 @@ import androidx.compose.ui.unit.sp
 import com.cohavora.core.model.AiChatMode
 import com.cohavora.core.model.CopilotContextChipKind
 import com.cohavora.core.model.CopilotConversationUiState
+import com.cohavora.core.model.CopilotFollowupEffect
+import com.cohavora.core.model.CopilotFollowupSubmitMode
+import com.cohavora.core.model.CopilotFollowupUi
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotMessageRole
 import com.cohavora.core.model.CopilotMessageUi
@@ -134,6 +137,7 @@ fun CopilotChatPanel(
     onPickImages: (() -> Unit)? = null,
     onRemovePendingImage: (String) -> Unit = {},
     onSendPrompt: (text: String, chips: List<CopilotContextChipKind>) -> Unit,
+    onSendFollowup: ((CopilotFollowupUi) -> Unit)? = null,
     onStopGenerating: () -> Unit,
     onResolvePendingAction: (pendingId: Long, approved: Boolean) -> Unit,
     onChangeChatMode: (AiChatMode) -> Unit,
@@ -384,6 +388,9 @@ fun CopilotChatPanel(
                     }
                 }
 
+                val latestCompletedAssistantId = conversation.messages
+                    .lastOrNull { it.role == CopilotMessageRole.Assistant && !it.isStreaming }
+                    ?.id
                 items(conversation.messages, key = { it.id }) { msg ->
                     when (msg.role) {
                         CopilotMessageRole.User -> {
@@ -401,18 +408,38 @@ fun CopilotChatPanel(
                         CopilotMessageRole.Assistant -> {
                             val isThinkingExpanded = toggledThinking[msg.id]
                                 ?: (msg.isStreaming && msg.content.isBlank())
+                            val showFollowups = msg.id == latestCompletedAssistantId &&
+                                conversation.pendingActions.isEmpty() &&
+                                editingMessageId == null
+                            val dimFollowups = draftText.isNotBlank() || pendingImages.isNotEmpty()
                             CopilotAssistantBubble(
                                 message = msg,
                                 thinkingExpanded = isThinkingExpanded,
                                 canInteract = canInteract && !conversation.busy && conversation.pendingActions.isEmpty(),
                                 canRetryLastTurn = conversation.canRetryLastTurn,
+                                showFollowups = showFollowups,
+                                dimFollowups = dimFollowups,
                                 onToggleThinking = {
                                     toggledThinking = toggledThinking + (msg.id to !isThinkingExpanded)
                                 },
                                 onRegenerate = { onRegenerateMessage(msg.id) },
                                 onRetry = onRetryLastTurn,
-                                onSelectFollowup = { followupPrompt ->
-                                    onSendPrompt(followupPrompt, emptyList())
+                                onSelectFollowup = { followup ->
+                                    if (followup.submitMode == CopilotFollowupSubmitMode.Prefill) {
+                                        // Non-destructive prefill: preserve existing non-empty draft.
+                                        draftText = if (draftText.isBlank()) {
+                                            followup.prompt.take(2000)
+                                        } else {
+                                            (draftText.trimEnd() + "\n" + followup.prompt).take(2000)
+                                        }
+                                    } else {
+                                        val dedicated = onSendFollowup
+                                        if (dedicated != null) {
+                                            dedicated(followup)
+                                        } else {
+                                            onSendPrompt(followup.prompt, emptyList())
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -1447,10 +1474,12 @@ private fun CopilotAssistantBubble(
     thinkingExpanded: Boolean,
     canInteract: Boolean,
     canRetryLastTurn: Boolean,
+    showFollowups: Boolean,
+    dimFollowups: Boolean,
     onToggleThinking: () -> Unit,
     onRegenerate: () -> Unit,
     onRetry: () -> Unit,
-    onSelectFollowup: (String) -> Unit
+    onSelectFollowup: (CopilotFollowupUi) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
@@ -1635,23 +1664,34 @@ private fun CopilotAssistantBubble(
                 }
             }
 
-            if (message.followups.isNotEmpty() && !message.isStreaming) {
+            if (showFollowups && message.followups.isNotEmpty() && !message.isStreaming) {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     message.followups.forEach { followup ->
-                        val isPrimary = followup.primary
+                        val isPrimary = followup.primary || followup.effect == CopilotFollowupEffect.ConfirmContinue
+                        val isWrite = !isPrimary && followup.effect == CopilotFollowupEffect.WriteProposal
+                        val isPrefill = !isPrimary && followup.submitMode == CopilotFollowupSubmitMode.Prefill
                         val bg = if (isPrimary) {
                             if (canInteract) p.accent else p.surfaceAlt
+                        } else if (dimFollowups) {
+                            p.surfaceAlt
                         } else {
                             p.surface
                         }
                         val fg = if (isPrimary) {
                             if (canInteract) p.onAccent else p.textMuted
+                        } else if (dimFollowups || !canInteract) {
+                            p.textMuted
                         } else {
-                            if (canInteract) p.accent else p.textMuted
+                            p.accent
+                        }
+                        val borderAlpha = when {
+                            dimFollowups -> 0.22f
+                            isWrite -> 0.85f
+                            else -> 0.45f
                         }
                         Row(
                             modifier = Modifier
@@ -1668,10 +1708,14 @@ private fun CopilotAssistantBubble(
                                     if (isPrimary) {
                                         Modifier
                                     } else {
-                                        Modifier.border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        Modifier.border(
+                                            if (isWrite) 1.25.dp else 1.dp,
+                                            p.accent.copy(alpha = borderAlpha),
+                                            RoundedCornerShape(999.dp)
+                                        )
                                     }
                                 )
-                                .clickable(enabled = canInteract) { onSelectFollowup(followup.prompt) }
+                                .clickable(enabled = canInteract) { onSelectFollowup(followup) }
                                 .padding(horizontal = if (isPrimary) 12.dp else 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1683,16 +1727,30 @@ private fun CopilotAssistantBubble(
                                     tint = fg,
                                     modifier = Modifier.size(14.dp)
                                 )
+                            } else if (isWrite) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else if (isPrefill) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(13.dp)
+                                )
                             }
                             Text(
                                 text = followup.label,
                                 color = fg,
                                 fontSize = 11.5.sp,
-                                fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.SemiBold,
+                                fontWeight = if (isPrimary || isWrite) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (!isPrimary) {
+                            if (!isPrimary && !isPrefill) {
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,

@@ -452,8 +452,42 @@ CopilotChatCanvasWidget::CopilotChatCanvasWidget(QWidget *parent)
 	};
 
 	rebuildThemeResources();
+
+	// Single persistent trailing follow-up bar with 3 fixed reusable QPushButtons
+	// (zero per-turn QWidget allocation; native keyboard focus & Windows UIA support).
+	_followupBar = new QWidget(this);
+	_followupBar->setObjectName(QStringLiteral("CopilotFollowupBar"));
+	Style::setSurfaceRole(*_followupBar, Style::SurfaceRole::ContentTransparent);
+	_followupBar->setAutoFillBackground(false);
+	_followupBar->hide();
+	for (size_t i = 0; i < _followupBtns.size(); ++i) {
+		auto *btn = new QPushButton(_followupBar);
+		btn->setObjectName(QStringLiteral("CopilotFollowupBtn%1").arg(i));
+		btn->setFocusPolicy(Qt::StrongFocus);
+		btn->setCursor(Qt::PointingHandCursor);
+		btn->setAutoDefault(false);
+		btn->setDefault(false);
+		btn->setIconSize(QSize(13, 13));
+		btn->hide();
+		connect(btn, &QPushButton::clicked, this, [this, i] {
+			if (!_actionsEnabled || _editingHistory || _hasPendingConfirmations) {
+				return;
+			}
+			const int idx = static_cast<int>(i);
+			if (idx >= 0 && idx < _activeFollowups.size()) {
+				const AgentFollowupSuggestion sug = _activeFollowups[idx];
+				emit followupSuggestionActivated(sug);
+				emit followupClicked(sug.prompt);
+			}
+		});
+		_followupBtns[i] = btn;
+	}
+	refreshFollowupThemeIconsAndStyles();
+
 	Theme::observeChanges(*this, [this] {
 		rebuildThemeResources();
+		refreshFollowupThemeIconsAndStyles();
+		syncFollowupBarWidget();
 		update();
 	});
 }
@@ -815,6 +849,8 @@ void CopilotChatCanvasWidget::clearMessages() {
 	clearUiaProxies();
 	_lastMessageItemIndex = -1;
 	_totalHeight = 0;
+	_activeFollowups.clear();
+	syncFollowupBarWidget();
 	setFixedHeight(0);
 	update();
 }
@@ -824,7 +860,186 @@ void CopilotChatCanvasWidget::setActionsEnabled(bool enabled) {
 		return;
 	}
 	_actionsEnabled = enabled;
+	if (!_items.empty()) {
+		relayoutFromIndex(std::max(0, _lastMessageItemIndex));
+	} else {
+		syncFollowupBarWidget();
+	}
 	update();
+}
+
+void CopilotChatCanvasWidget::setComposerObstructionState(
+		bool hasDraftOrAttachment,
+		bool isEditingHistory,
+		bool hasPendingConfirmations) {
+	const bool layoutChanged = (_editingHistory != isEditingHistory) ||
+		(_hasPendingConfirmations != hasPendingConfirmations);
+	const bool dimChanged = (_composerHasDraftOrAttachment != hasDraftOrAttachment);
+	if (!layoutChanged && !dimChanged) {
+		return;
+	}
+	_composerHasDraftOrAttachment = hasDraftOrAttachment;
+	_editingHistory = isEditingHistory;
+	_hasPendingConfirmations = hasPendingConfirmations;
+	if (layoutChanged && !_items.empty()) {
+		relayoutFromIndex(std::max(0, _lastMessageItemIndex));
+	} else {
+		syncFollowupBarWidget();
+	}
+	update();
+}
+
+void CopilotChatCanvasWidget::refreshFollowupThemeIconsAndStyles() {
+	_followupSendIcon = Theme::icon(Theme::Icon::ChevronRight, Theme::ColorRole::Accent);
+	_followupPrefillIcon = Theme::icon(Theme::Icon::Edit, Theme::ColorRole::Accent);
+	_followupWriteIcon = Theme::icon(Theme::Icon::Sparkle, Theme::ColorRole::Accent);
+	_followupConfirmIcon = Theme::icon(Theme::Icon::Check, Theme::ColorRole::OnAccent);
+	_followupStylesDirty = true;
+}
+
+void CopilotChatCanvasWidget::syncFollowupBarWidget() {
+	if (!_followupBar) {
+		return;
+	}
+	const bool canShow = _actionsEnabled &&
+		!_editingHistory &&
+		!_hasPendingConfirmations &&
+		_lastMessageItemIndex >= 0 &&
+		_lastMessageItemIndex < static_cast<int>(_items.size());
+
+	const CanvasMessageItem *target = canShow ? &_items[_lastMessageItemIndex] : nullptr;
+	const bool hasVisibleButtons = target &&
+		target->role == AgentChatMessage::Role::Assistant &&
+		target->status == AgentChatMessage::Status::Complete &&
+		!target->followups.isEmpty() &&
+		!target->followupAreaRect.isEmpty() &&
+		!target->followupButtonRects.isEmpty();
+
+	if (!hasVisibleButtons) {
+		_activeFollowups.clear();
+		if (_followupBar->isVisible()) {
+			_followupBar->hide();
+			for (QPushButton *btn : _followupBtns) {
+				if (btn && btn->isVisible()) {
+					btn->hide();
+				}
+			}
+		}
+		return;
+	}
+
+	const int count = std::min<int>(
+		static_cast<int>(_followupBtns.size()),
+		std::min<int>(target->followups.size(), target->followupButtonRects.size()));
+	_activeFollowups.clear();
+	_activeFollowups.reserve(count);
+	for (int i = 0; i < count; ++i) {
+		_activeFollowups.push_back(target->followups[i]);
+	}
+
+	if (_followupBar->geometry() != target->followupAreaRect) {
+		_followupBar->setGeometry(target->followupAreaRect);
+	}
+
+	const QColor borderSoft(_accentColor.red(), _accentColor.green(), _accentColor.blue(), _composerHasDraftOrAttachment ? 48 : 96);
+	const QColor borderWrite(_accentColor.red(), _accentColor.green(), _accentColor.blue(), _composerHasDraftOrAttachment ? 90 : 170);
+	const QColor fgNormal = _composerHasDraftOrAttachment ? _statusMutedFg : _accentColor;
+	const QColor bgNormal = _composerHasDraftOrAttachment ? _assistantBubbleBg : _accentSoftColor;
+
+	for (int i = 0; i < static_cast<int>(_followupBtns.size()); ++i) {
+		QPushButton *btn = _followupBtns[static_cast<size_t>(i)];
+		if (!btn) continue;
+		if (i >= count) {
+			// Guard: never mutate text/style/geometry of hidden buttons.
+			if (btn->isVisible()) {
+				btn->hide();
+			}
+			continue;
+		}
+
+		const AgentFollowupSuggestion &sug = target->followups[i];
+		int visualKind = 0; // Send
+		if (sug.effect == AgentFollowupEffect::ConfirmContinue || sug.primary) {
+			visualKind = 3;
+		} else if (sug.effect == AgentFollowupEffect::WriteProposal) {
+			visualKind = 2;
+		} else if (sug.submitMode == AgentFollowupSubmitMode::Prefill) {
+			visualKind = 1;
+		}
+
+		QString accName;
+		if (visualKind == 3) {
+			accName = QCoreApplication::translate("MeetingUI", "Continue action: %1").arg(sug.label);
+		} else if (visualKind == 2) {
+			accName = QCoreApplication::translate("MeetingUI", "Action proposal: %1").arg(sug.label);
+		} else if (visualKind == 1) {
+			accName = QCoreApplication::translate("MeetingUI", "Fill input with suggestion: %1").arg(sug.label);
+		} else {
+			accName = QCoreApplication::translate("MeetingUI", "Follow-up suggestion: %1").arg(sug.label);
+		}
+
+		auto &cache = _followupBtnCache[static_cast<size_t>(i)];
+		if (cache.text != sug.label) {
+			btn->setText(sug.label);
+			cache.text = sug.label;
+		}
+		if (cache.accessibleName != accName) {
+			btn->setAccessibleName(accName);
+			btn->setAccessibleDescription(sug.prompt);
+			cache.accessibleName = accName;
+		}
+		if (_followupStylesDirty || cache.visualKind != visualKind || cache.dimmed != _composerHasDraftOrAttachment) {
+			if (visualKind == 3) {
+				btn->setIcon(_followupConfirmIcon);
+				btn->setStyleSheet(QStringLiteral(
+					"QPushButton { background-color: %1; color: %2; border: 2px solid transparent; border-radius: 14px; "
+					"padding: 3px 11px; font-size: 12px; font-weight: 600; text-align: left; } "
+					"QPushButton:hover { background-color: %3; } "
+					"QPushButton:focus { border: 2px solid %2; }")
+					.arg(_accentColor.name(QColor::HexArgb),
+						_onAccentColor.name(QColor::HexArgb),
+						Theme::color(Theme::ColorRole::AccentHover).name(QColor::HexArgb)));
+			} else if (visualKind == 2) {
+				btn->setIcon(_followupWriteIcon);
+				btn->setStyleSheet(QStringLiteral(
+					"QPushButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 14px; "
+					"padding: 4px 11px; font-size: 12px; font-weight: 600; text-align: left; } "
+					"QPushButton:hover { background-color: %4; } "
+					"QPushButton:focus { border: 2px solid %5; padding: 3px 10px; }")
+					.arg(bgNormal.name(QColor::HexArgb),
+						fgNormal.name(QColor::HexArgb),
+						borderWrite.name(QColor::HexArgb),
+						_hoverColor.name(QColor::HexArgb),
+						_accentColor.name(QColor::HexArgb)));
+			} else {
+				btn->setIcon(visualKind == 1 ? _followupPrefillIcon : _followupSendIcon);
+				btn->setStyleSheet(QStringLiteral(
+					"QPushButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 14px; "
+					"padding: 4px 11px; font-size: 12px; text-align: left; } "
+					"QPushButton:hover { background-color: %4; } "
+					"QPushButton:focus { border: 2px solid %5; padding: 3px 10px; }")
+					.arg(bgNormal.name(QColor::HexArgb),
+						fgNormal.name(QColor::HexArgb),
+						borderSoft.name(QColor::HexArgb),
+						_hoverColor.name(QColor::HexArgb),
+						_accentColor.name(QColor::HexArgb)));
+			}
+			cache.visualKind = visualKind;
+			cache.dimmed = _composerHasDraftOrAttachment;
+		}
+
+		const QRect relRect = target->followupButtonRects[i].translated(-target->followupAreaRect.topLeft());
+		if (btn->geometry() != relRect) {
+			btn->setGeometry(relRect);
+		}
+		if (!btn->isVisible()) {
+			btn->show();
+		}
+	}
+	_followupStylesDirty = false;
+	if (!_followupBar->isVisible()) {
+		_followupBar->show();
+	}
 }
 
 bool CopilotChatCanvasWidget::isThinkingExpanded(const CanvasMessageItem &item) const {
@@ -1070,12 +1285,15 @@ void CopilotChatCanvasWidget::applyMessageContent(CanvasMessageItem &item, const
 		}
 	}
 
-	item.followupPills.clear();
+	item.followups.clear();
 	if (src.role == AgentChatMessage::Role::Assistant &&
 		src.status == AgentChatMessage::Status::Complete) {
 		for (const auto &sug : src.followups) {
 			if (!sug.label.trimmed().isEmpty() && !sug.prompt.trimmed().isEmpty()) {
-				item.followupPills.push_back({ sug.label.trimmed(), sug.prompt.trimmed(), {} });
+				item.followups.push_back(sug);
+				if (item.followups.size() >= 3) {
+					break;
+				}
 			}
 		}
 	}
@@ -1443,29 +1661,6 @@ void CopilotChatCanvasWidget::layoutSingleItem(CanvasMessageItem &item, int canv
 		}
 	}
 
-	// Follow-up suggestions on latest complete Assistant turn only
-	if (!isUser && isLastBubble && !item.followupPills.isEmpty()) {
-		advanceSection(8);
-		int fx = startX;
-		int fy = cursorY;
-		constexpr int kPillH = 24;
-		for (auto &pill : item.followupPills) {
-			const QString disp = pill.label + QStringLiteral("  ›");
-			const int pw = std::min(innerW, smallFm.horizontalAdvance(disp) + 18);
-			if (fx > startX && fx + pw > startX + innerW) {
-				fx = startX;
-				fy += kPillH + 6;
-			}
-			pill.rect = QRect(fx, fy, pw, kPillH);
-			fx += pw + 6;
-		}
-		cursorY = fy + kPillH;
-	} else {
-		for (auto &pill : item.followupPills) {
-			pill.rect = {};
-		}
-	}
-
 	// Bottom assistant action bar (Copy + Regenerate)
 	const bool showBottomBar = !isUser &&
 		item.status != AgentChatMessage::Status::Streaming &&
@@ -1482,6 +1677,41 @@ void CopilotChatCanvasWidget::layoutSingleItem(CanvasMessageItem &item, int canv
 	} else {
 		item.copyBtnRect = {};
 		item.regenerateBtnRect = {};
+	}
+
+	// Follow-up suggestion bar positioned BELOW Copy/Regenerate on latest completed assistant reply only.
+	item.followupAreaRect = {};
+	item.followupButtonRects.clear();
+	if (!isUser && isLastBubble && _actionsEnabled &&
+		!_editingHistory && !_hasPendingConfirmations &&
+		item.status == AgentChatMessage::Status::Complete &&
+		!item.followups.isEmpty()) {
+		advanceSection(8);
+		const int areaTop = cursorY;
+		const bool verticalStack = (innerW < 260);
+		constexpr int kBtnH = 28;
+		constexpr int kGap = 6;
+		int fx = startX;
+		int fy = areaTop;
+		const int count = std::min<int>(3, item.followups.size());
+		item.followupButtonRects.reserve(count);
+		for (int i = 0; i < count; ++i) {
+			const int textW = smallFm.horizontalAdvance(item.followups[i].label) + 40;
+			const int pw = verticalStack ? innerW : std::min(innerW, std::max(76, textW));
+			if (!verticalStack && fx > startX && fx + pw > startX + innerW) {
+				fx = startX;
+				fy += kBtnH + kGap;
+			}
+			item.followupButtonRects.push_back(QRect(fx, fy, pw, kBtnH));
+			if (verticalStack) {
+				fy += kBtnH + kGap;
+			} else {
+				fx += pw + kGap;
+			}
+		}
+		const int bottomY = verticalStack ? (fy - kGap) : (fy + kBtnH);
+		item.followupAreaRect = QRect(startX, areaTop, innerW, std::max(kBtnH, bottomY - areaTop));
+		cursorY = areaTop + item.followupAreaRect.height();
 	}
 
 	const int bubbleH = (cursorY + padV) - topY;
@@ -1515,6 +1745,7 @@ void CopilotChatCanvasWidget::relayoutFromIndex(int startIndex) {
 	}
 	_totalHeight = curY;
 	setFixedHeight(std::max(0, _totalHeight));
+	syncFollowupBarWidget();
 }
 
 void CopilotChatCanvasWidget::syncUiaProxy(const CanvasMessageItem &item) {
@@ -1660,12 +1891,6 @@ bool CopilotChatCanvasWidget::hitTestInteractiveElement(const QPoint &pos, int *
 		}
 	}
 	for (const auto &pill : item.actionPills) {
-		if (pill.rect.contains(pos)) {
-			if (outItemIdx) *outItemIdx = idx;
-			return true;
-		}
-	}
-	for (const auto &pill : item.followupPills) {
 		if (pill.rect.contains(pos)) {
 			if (outItemIdx) *outItemIdx = idx;
 			return true;
@@ -2350,25 +2575,8 @@ void CopilotChatCanvasWidget::paintEvent(QPaintEvent *event) {
 			p.restore();
 		}
 
-		// Follow-up suggestion pills
-		if (!item.followupPills.isEmpty()) {
-			p.save();
-			p.setFont(pillFont);
-			for (const auto &pill : item.followupPills) {
-				if (pill.rect.isEmpty() || !pill.rect.intersects(clip)) {
-					continue;
-				}
-				p.setPen(QPen(QColor(_accentColor.red(), _accentColor.green(), _accentColor.blue(), 80), 1.0));
-				p.setBrush(_accentSoftColor);
-				p.drawRoundedRect(pill.rect, 11, 11);
-				p.setPen(_accentColor);
-				p.drawText(
-					pill.rect,
-					Qt::AlignCenter | Qt::TextSingleLine,
-					pill.label + QStringLiteral("  ›"));
-			}
-			p.restore();
-		}
+		// Follow-up suggestions are rendered by the persistent 3-button QPushButton bar
+		// below the Copy/Regenerate row (native focus ring, keyboard & Windows UIA).
 
 		// Bottom Assistant Action Bar (Copy + Regenerate)
 		if (!item.copyBtnRect.isEmpty() && item.copyBtnRect.intersects(clip)) {
@@ -2588,12 +2796,6 @@ void CopilotChatCanvasWidget::mouseReleaseEvent(QMouseEvent *event) {
 					} else if (pill.payload == QStringLiteral("settings")) {
 						emit openSettingsRequested();
 					}
-					return;
-				}
-			}
-			for (const auto &pill : item.followupPills) {
-				if (pill.rect.contains(event->pos())) {
-					emit followupClicked(pill.payload);
 					return;
 				}
 			}

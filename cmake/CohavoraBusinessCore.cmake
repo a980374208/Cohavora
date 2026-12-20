@@ -57,6 +57,10 @@ add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/streaming_asr_protocol.cpp
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/ui_grounding_core.h
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/ui_grounding_core.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_stream_filter.h
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_stream_filter.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_engine.h
+    ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_engine.cpp
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.h
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.cpp)
 target_include_directories(cohavora_business_core PUBLIC "${PROJECT_SOURCE_DIR}")

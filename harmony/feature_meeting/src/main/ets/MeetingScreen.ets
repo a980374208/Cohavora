@@ -18,6 +18,7 @@ import {
   CohavoraLazyDataSource,
   CopilotActionItemUi,
   CopilotContextChipKind,
+  CopilotFollowupUi,
   CopilotConversationUiState,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -838,6 +839,7 @@ export struct MeetingScreen {
   onRejectCopilotAction: (actionId: string) => void = (_id: string) => {};
   onClearCopilot: () => void = () => {};
   onSendCopilotPrompt?: (text: string, chips: Array<CopilotContextChipKind>) => void;
+  onSendCopilotFollowup?: (followup: CopilotFollowupUi) => void;
   onChangeCopilotChatMode?: (mode: AiChatMode) => void;
   onToggleCopilotE2eeAuth?: (authorized: boolean) => void;
   onCreateCopilotSession?: () => void;
@@ -5499,6 +5501,15 @@ export struct MeetingScreen {
                 this.onSendCopilotPrompt(text, chips);
               } else {
                 this.onAskCopilot(text);
+              }
+            },
+            onSendFollowup: (followup: CopilotFollowupUi) => {
+              if (this.onSendCopilotFollowup !== undefined) {
+                this.onSendCopilotFollowup(followup);
+              } else if (this.onSendCopilotPrompt !== undefined) {
+                this.onSendCopilotPrompt(followup.prompt, []);
+              } else {
+                this.onAskCopilot(followup.prompt);
               }
             },
             onStop: () => {

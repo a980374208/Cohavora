@@ -2313,6 +2313,43 @@ export interface CohavoraOhosNapiModule {
   transcriptAggregatorEntriesJson(handle: Object): string;
   buildUiNavigationGuide(platform: number, labelsJson: string, showConsoleButton: boolean): string;
   buildClientPreferencesUiDetails(platform: number, rawPrefsJson: string, labelsJson: string): string;
+  followupBuildSystemPrompt(): string;
+  followupFilterCreate(): Object | null;
+  followupFilterDestroy(handle: Object): void;
+  followupFilterReset(handle: Object): void;
+  followupFilterFeed(handle: Object, utf8Delta: string): string;
+  followupFilterFlushJson(handle: Object): string;
+  followupEngineCreate(): Object | null;
+  followupEngineDestroy(handle: Object): void;
+  followupEngineClear(handle: Object): void;
+  followupEngineRecordTool(handle: Object, turnGen: number, toolId: string, argsJson: string, resultJson: string): void;
+  followupEngineEvaluateJson(
+    handle: Object,
+    evalReqJson: string,
+    platform: number,
+    inMeeting: boolean,
+    allowInMeetingTools: boolean,
+    writesEnabled: boolean,
+    isHost: boolean,
+    accountDirAllowed: boolean,
+    clientPrefsAllowed: boolean,
+    encryptedMeeting: boolean,
+    e2eeAuthorized: boolean
+  ): string;
+  followupEngineRecordEvent(handle: Object, itemId: string, eventKind: number): void;
+  followupEngineValidateClick(
+    handle: Object,
+    clickReqJson: string,
+    platform: number,
+    inMeeting: boolean,
+    allowInMeetingTools: boolean,
+    writesEnabled: boolean,
+    isHost: boolean,
+    accountDirAllowed: boolean,
+    clientPrefsAllowed: boolean,
+    encryptedMeeting: boolean,
+    e2eeAuthorized: boolean
+  ): boolean;
 
   mediaPluginRegisterPackDir(runtime: Object, dirPath: string): number;
   mediaPluginImportChvpack(

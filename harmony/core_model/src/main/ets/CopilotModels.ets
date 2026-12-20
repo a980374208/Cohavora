@@ -169,6 +169,7 @@ export interface AiAgentProfile {
   temperature: number;
   maxContextMessages: number;
   persistHistory: boolean;
+  enableSemanticFollowups?: boolean;
   secretPolicy: AiSecretStoragePolicy;
   customHeaders: Record<string, string>;
   connectTimeoutMs: number;
@@ -218,6 +219,7 @@ export function createDefaultAiAgentProfile(id: string = DEFAULT_AI_AGENT_PROFIL
     temperature: 0.7,
     maxContextMessages: 16,
     persistHistory: true,
+    enableSemanticFollowups: true,
     secretPolicy: AiSecretStoragePolicy.ENCRYPTED_STORE,
     customHeaders: {},
     connectTimeoutMs: 10000,
@@ -377,10 +379,34 @@ export interface CopilotToolStepUi {
   pendingId?: string;
 }
 
+export enum CopilotFollowupSubmitMode {
+  SEND = 0,
+  PREFILL = 1,
+  CONTINUE_TURN = 2
+}
+
+export enum CopilotFollowupEffect {
+  READ = 0,
+  WRITE_PROPOSAL = 1,
+  CONFIRM_CONTINUE = 2
+}
+
 export interface CopilotFollowupUi {
   label: string;
   prompt: string;
   primary?: boolean;
+  id?: string;
+  intent?: string;
+  submitMode?: CopilotFollowupSubmitMode;
+  effect?: CopilotFollowupEffect;
+  targetToolId?: string;
+  requiredArgsJson?: string;
+  contextSource?: string;
+  sessionId?: string;
+  assistantMessageId?: string;
+  turnGen?: number;
+  meetingGen?: number;
+  authGen?: number;
 }
 
 export interface CopilotPendingActionUi {

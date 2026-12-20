@@ -115,6 +115,8 @@ AgentProfile loadSingleProfileFromPrefix(
 		prefix + QStringLiteral("sendMeetingContextByDefault"), false).toBool();
 	prof.persistChatHistory = settings.value(
 		prefix + QStringLiteral("persistChatHistory"), true).toBool();
+	prof.enableSemanticFollowups = settings.value(
+		prefix + QStringLiteral("enableSemanticFollowups"), true).toBool();
 	prof.reasoningEffort = reasoningEffortFromInt(
 		settings.value(prefix + QStringLiteral("reasoningEffort"),
 			static_cast<int>(AgentReasoningEffort::Default)).toInt());
@@ -153,6 +155,8 @@ void saveSingleProfileToPrefix(QSettings &settings, const QString &prefix, const
 		prof.sendMeetingContextByDefault);
 	settings.setValue(prefix + QStringLiteral("persistChatHistory"),
 		prof.persistChatHistory);
+	settings.setValue(prefix + QStringLiteral("enableSemanticFollowups"),
+		prof.enableSemanticFollowups);
 	settings.setValue(prefix + QStringLiteral("reasoningEffort"),
 		static_cast<int>(prof.reasoningEffort));
 
@@ -1218,6 +1222,7 @@ void AgentCoordinator::attachMeeting(MeetingCoordinator *coordinator) {
 	_recentMeetingChat.clear();
 	_recentTranscripts.clear();
 	_latestTelemetrySnapshot.clear();
+	invalidateFollowups(true, false, false);
 
 	if (_meeting) {
 		for (const auto &t : _meeting->recentTranscripts()) {
@@ -1291,6 +1296,7 @@ void AgentCoordinator::authorizeE2eeContextForCurrentMeeting(bool authorized) {
 	_e2eeAuthorized = authorized;
 	_e2eeAuthorizedSession = authorized ? _meetingAttachmentGeneration : 0;
 	_e2eeAuthorizedMeetingId = authorized ? _meeting->currentMeetingId() : QString();
+	invalidateFollowups(false, true, false);
 	emit contextStateChanged();
 }
 
@@ -1308,6 +1314,7 @@ void AgentCoordinator::setChatMode(AgentChatMode mode) {
 	}
 	_chatMode = mode;
 	_settings->setValue(QStringLiteral("agent/chatMode"), static_cast<int>(_chatMode));
+	invalidateFollowups(false, true, false);
 	const int activeIdx = indexOfSession(_activeSessionId);
 	if (activeIdx >= 0) {
 		_sessions[activeIdx].summary.chatMode = _chatMode;
@@ -2667,6 +2674,7 @@ void AgentCoordinator::sendUserMessage(
 	}
 	++_conversationNonce;
 	_activeToolRound.reset();
+	invalidateFollowups(false, false, false);
 
 	const auto secret = _secretStore.loadApiKey(_profile.id, _profile.keyStorage);
 	if (secret.status == AgentSecretStore::Status::Corrupted) {
@@ -2706,6 +2714,47 @@ void AgentCoordinator::sendUserMessage(
 
 	const SessionGenerationToken token = currentGenerationToken();
 	dispatchChatRequest(token, secret.apiKey, 0);
+}
+
+bool AgentCoordinator::validateAndRecordFollowupClick(const AgentFollowupSuggestion &suggestion) {
+	if (suggestion.prompt.trimmed().isEmpty()) {
+		return false;
+	}
+	cohavora::agent_core::FollowupClickValidationRequest req;
+	req.item_stamp.session_id = suggestion.sessionId.toStdString();
+	req.item_stamp.assistant_message_id = suggestion.assistantMessageId.toStdString();
+	req.item_stamp.turn_generation = suggestion.turnGen;
+	req.item_stamp.meeting_generation = suggestion.meetingGen;
+	req.item_stamp.auth_generation = suggestion.authGen;
+	req.target_tool_id = suggestion.targetToolId.toStdString();
+	req.required_args_json = suggestion.requiredArgsJson.toStdString();
+	req.context_source = suggestion.contextSource.toStdString();
+	req.canonical_intent = suggestion.intent.toStdString();
+	req.effect = static_cast<cohavora::agent_core::FollowupEffect>(static_cast<int>(suggestion.effect));
+	req.current_stamp = currentFollowupStamp(suggestion.assistantMessageId);
+
+	const bool ok = _followupEngine.ValidateClick(req, buildFollowupToolFilter());
+	if (!ok) {
+		invalidateFollowups(false, false, false);
+		return false;
+	}
+	if (!suggestion.id.isEmpty()) {
+		_followupEngine.RecordInteraction(
+			suggestion.id.toStdString(),
+			cohavora::agent_core::FollowupInteractionEvent::Clicked);
+	}
+	return true;
+}
+
+bool AgentCoordinator::sendFollowupMessage(const AgentFollowupSuggestion &suggestion) {
+	if (!isConfigured() || isStreaming()) {
+		return false;
+	}
+	if (!validateAndRecordFollowupClick(suggestion)) {
+		return false;
+	}
+	sendUserMessage(suggestion.prompt, {}, {});
+	return true;
 }
 
 bool AgentCoordinator::canRetryLastTurn() const {
@@ -2770,6 +2819,7 @@ bool AgentCoordinator::restartFromUserIndex(
 
 	++_conversationNonce;
 	_activeToolRound.reset();
+	invalidateFollowups(false, false, false);
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Turn retried."));
 
 	if (editedText || editedChips) {
@@ -3033,6 +3083,7 @@ void AgentCoordinator::dispatchChatRequest(
 	req.apiKey = apiKey;
 	req.mode = _chatMode;
 	req.stream = (_profile.protocol != AgentProtocolDialect::CustomWebhookJson);
+	req.enableFollowupExtraction = true;
 
 	const int maxMsgs = qBound(2, _profile.maxContextMessages, 64);
 	QVector<bool> msgFollowedByFailedTurn;
@@ -3151,9 +3202,34 @@ void AgentCoordinator::dispatchChatRequest(
 				}
 			}
 			if (!delta.textDelta.isEmpty()) {
-				_pendingDeltaBuffer.append(delta.textDelta);
+				if (delta.followupFiltered) {
+					_streamFollowupFilteredByTransport = true;
+					_pendingDeltaBuffer.append(delta.textDelta);
+				} else if (_profile.enableSemanticFollowups) {
+					const QByteArray utf8 = delta.textDelta.toUtf8();
+					std::string cleanOut;
+					_fallbackFollowupFilter.Feed(
+						std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+						cleanOut);
+					if (!cleanOut.empty()) {
+						_pendingDeltaBuffer.append(QString::fromUtf8(cleanOut.data(), static_cast<int>(cleanOut.size())));
+					}
+				} else {
+					_pendingDeltaBuffer.append(delta.textDelta);
+				}
 				if (!_deltaFlushTimer.isActive()) {
 					_deltaFlushTimer.start();
+				}
+			}
+			if (delta.followupFiltered) {
+				_streamFollowupFilteredByTransport = true;
+				const auto st = static_cast<cohavora::agent_core::FollowupParseStatus>(delta.followupParseStatus);
+				if (st == cohavora::agent_core::FollowupParseStatus::ValidList && !delta.followupPayloadJson.isEmpty()) {
+					_pendingModelFollowups = cohavora::agent_core::ParseFollowupPayloadJson(
+						delta.followupPayloadJson.toStdString());
+				} else {
+					_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
+					_pendingModelFollowups.status = st;
 				}
 			}
 			if (!delta.toolCalls.isEmpty()) {
@@ -3179,6 +3255,15 @@ void AgentCoordinator::dispatchChatRequest(
 			if (nonce != _requestNonce) {
 				return;
 			}
+			if (!_streamFollowupFilteredByTransport && _profile.enableSemanticFollowups) {
+				std::string tailClean;
+				cohavora::agent_core::FollowupParseResult parsed;
+				_fallbackFollowupFilter.Flush(tailClean, parsed);
+				if (!tailClean.empty()) {
+					_pendingDeltaBuffer.append(QString::fromUtf8(tailClean.data(), static_cast<int>(tailClean.size())));
+				}
+				_pendingModelFollowups = std::move(parsed);
+			}
 			flushPendingDeltas();
 
 			const int idx = indexOfMessage(_streamingMessageId);
@@ -3199,7 +3284,9 @@ void AgentCoordinator::dispatchChatRequest(
 
 			QVector<AgentToolCall> completedCalls = _pendingToolCalls;
 			QVector<AgentThinkingBlock> completedThinkingBlocks = _pendingThinkingBlocks;
+			cohavora::agent_core::FollowupParseResult completedModelFollowups = std::move(_pendingModelFollowups);
 			resetStreamingBuffers();
+			_pendingModelFollowups = std::move(completedModelFollowups);
 			for (auto &tc : completedCalls) {
 				if (tc.id.trimmed().isEmpty()) {
 					tc.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -3228,6 +3315,7 @@ void AgentCoordinator::dispatchChatRequest(
 				}
 				emit messageUpdated(_messages[idx]);
 			}
+			_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
 			_thinkingStartMs = 0;
 			_streamingMessageId.clear();
 			syncActiveSessionSnapshot(true);
@@ -3347,6 +3435,11 @@ void AgentCoordinator::handleCompletedToolCalls(
 			errObj.insert(QStringLiteral("error"), argErr);
 			toolMsg.content = QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
 			_messages.push_back(toolMsg);
+			_followupEngine.RecordToolResult(
+				_conversationNonce,
+				rawCall.name.toStdString(),
+				rawCall.argumentsJson.toStdString(),
+				toolMsg.content.toStdString());
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, {}, false);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3367,6 +3460,11 @@ void AgentCoordinator::handleCompletedToolCalls(
 			const AgentToolResult res = _toolRegistry.executeReadOnly(rawCall.name, args, viewCtx);
 			toolMsg.content = res.content;
 			_messages.push_back(toolMsg);
+			_followupEngine.RecordToolResult(
+				_conversationNonce,
+				rawCall.name.toStdString(),
+				QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString(),
+				res.content.toStdString());
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, args, res.success);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3403,6 +3501,11 @@ void AgentCoordinator::handleCompletedToolCalls(
 			errObj.insert(QStringLiteral("error"), descErr);
 			toolMsg.content = QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
 			_messages.push_back(toolMsg);
+			_followupEngine.RecordToolResult(
+				_conversationNonce,
+				rawCall.name.toStdString(),
+				rawCall.argumentsJson.toStdString(),
+				toolMsg.content.toStdString());
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, args, false);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3794,6 +3897,11 @@ bool AgentCoordinator::finalizeActionOutcome(const QString &actionId, const Tool
 		(action.concurrencyGroup == AgentConcurrencyGroup::MeetingTransition) && res.success;
 	const QString executedActionId = action.actionId;
 	updateToolMessageForAction(executedActionId, res.content);
+	_followupEngine.RecordToolResult(
+		_conversationNonce,
+		action.toolName.toStdString(),
+		QJsonDocument(action.arguments).toJson(QJsonDocument::Compact).toStdString(),
+		res.content.toStdString());
 	{
 		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, res.success);
 		updateToolInvocationPartForAction(
@@ -4014,8 +4122,241 @@ void AgentCoordinator::updateToolInvocationPartForAction(
 	}
 }
 
+cohavora::agent_core::MeetingToolFilter AgentCoordinator::buildFollowupToolFilter() const {
+	cohavora::agent_core::MeetingToolFilter f;
+	f.platform = cohavora::agent_core::ToolPlatformProfile::Desktop;
+	f.in_meeting = isInMeeting();
+	f.allow_in_meeting_tools = true;
+	f.writes_enabled = (_chatMode == AgentChatMode::Agent);
+	f.is_host = (_meeting && _meeting->state() == MeetingState::InMeeting && _meeting->isHost());
+	f.account_directory_allowed = (_sessionManager.isLoggedIn() && _catalog != nullptr);
+	f.client_prefs_allowed = true;
+	f.encrypted_meeting = isEncryptedMeeting();
+	f.e2ee_context_authorized = isE2eeContextAuthorized();
+	return f;
+}
+
+cohavora::agent_core::FollowupGenerationStamp AgentCoordinator::currentFollowupStamp(
+		const QString &assistantMessageId) const {
+	cohavora::agent_core::FollowupGenerationStamp st;
+	st.session_id = _activeSessionId.toStdString();
+	st.assistant_message_id = assistantMessageId.toStdString();
+	st.turn_generation = _conversationNonce;
+	st.meeting_generation = _followupMeetingGen;
+	st.auth_generation = _followupAuthGen;
+	return st;
+}
+
+void AgentCoordinator::invalidateFollowups(bool bumpMeetingGen, bool bumpAuthGen, bool clearMemory) {
+	if (bumpMeetingGen) {
+		++_followupMeetingGen;
+	}
+	if (bumpAuthGen) {
+		++_followupAuthGen;
+	}
+	if (clearMemory) {
+		_followupEngine.ClearSession();
+	}
+	for (int i = _messages.size() - 1; i >= 0; --i) {
+		if (!_messages[i].followups.isEmpty()) {
+			_messages[i].followups.clear();
+			emit messageUpdated(_messages[i]);
+		}
+	}
+}
+
+namespace {
+
+std::pair<QString, QString> localizeFollowupTemplate(const QString &templateId, const QString &arg) {
+	if (templateId == QStringLiteral("tpl_continue_confirm")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Confirm & continue"),
+			QCoreApplication::translate("MeetingUI", "Yes, please proceed with the action.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_continue_modify_details")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Modify details"),
+			QCoreApplication::translate("MeetingUI", "Please adjust the details before proceeding: ")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_recover_retry_tool")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Retry query"),
+			QCoreApplication::translate("MeetingUI", "Please retry the previous query.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_recover_e2ee_help")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "How to authorize E2EE"),
+			QCoreApplication::translate("MeetingUI", "Explain how to authorize AI context sharing in an encrypted meeting.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_recover_load_more_schedule")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Show more meetings"),
+			QCoreApplication::translate("MeetingUI", "List more of my upcoming scheduled meetings.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_view_conflicts")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Inspect conflicts"),
+			arg.isEmpty()
+				? QCoreApplication::translate("MeetingUI", "Show details of the conflicting meetings in my schedule.")
+				: QCoreApplication::translate("MeetingUI", "Show details of the %1 conflicting meeting overlap(s) in my schedule.").arg(arg)
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_find_free_slot")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Find free slots"),
+			QCoreApplication::translate("MeetingUI", "Find available free time slots in my schedule.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_draft_reschedule")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Draft reschedule notice"),
+			QCoreApplication::translate("MeetingUI", "Draft a reschedule notice for the conflicting meeting, proposing to move it to: ")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_book_meeting")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Schedule a meeting"),
+			QCoreApplication::translate("MeetingUI", "Schedule a new meeting titled: ")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_view_week")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "View week schedule"),
+			QCoreApplication::translate("MeetingUI", "List all my scheduled meetings for this week.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_check_after_tomorrow")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Check next few days"),
+			QCoreApplication::translate("MeetingUI", "Check my scheduled meetings for the next three days.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_schedule_summarize_priorities")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Summarize schedule priorities"),
+			QCoreApplication::translate("MeetingUI", "Summarize the key priorities and preparation needed for my upcoming meetings.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_net_mitigate_loss")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "How to reduce packet loss"),
+			QCoreApplication::translate("MeetingUI", "Based on the current telemetry, what concrete steps can I take to reduce packet loss and video stutter?")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_net_check_av_settings")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Check A/V settings"),
+			QCoreApplication::translate("MeetingUI", "Show my current audio/video and encoder settings.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_net_recheck_telemetry")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Recheck network"),
+			QCoreApplication::translate("MeetingUI", "Recheck current audio/video telemetry and network quality.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_net_check_participants_media")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Check participants media"),
+			QCoreApplication::translate("MeetingUI", "List current meeting participants and their audio/video status.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_net_explain_metrics")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Explain metrics"),
+			QCoreApplication::translate("MeetingUI", "Explain what the current RTT, jitter, and bitrate metrics mean for call quality.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_transcript_extract_actions")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Extract action items"),
+			QCoreApplication::translate("MeetingUI", "Extract the key decisions and action items from the spoken meeting transcripts.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_transcript_group_by_owner")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Group tasks by owner"),
+			QCoreApplication::translate("MeetingUI", "Organize the tasks discussed in the spoken transcripts by owner.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_transcript_open_questions")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "List open questions"),
+			QCoreApplication::translate("MeetingUI", "List unresolved questions from the spoken meeting transcripts.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_chat_extract_actions")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Extract chat action items"),
+			QCoreApplication::translate("MeetingUI", "Extract key decisions and action items from the meeting chat messages.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_chat_unresolved_questions")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "List unresolved chat topics"),
+			QCoreApplication::translate("MeetingUI", "List unanswered questions or open items from the meeting chat.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_tasks_prioritize")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Prioritize action items"),
+			QCoreApplication::translate("MeetingUI", "Sort the extracted action items by priority and impact.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_tasks_deadlines")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Organize deadlines"),
+			QCoreApplication::translate("MeetingUI", "Organize the action items with owners and target deadlines.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_tasks_group_by_owner")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Group by owner"),
+			QCoreApplication::translate("MeetingUI", "Group the extracted action items by responsible person.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_tasks_draft_notice")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Draft follow-up notice"),
+			QCoreApplication::translate("MeetingUI", "Draft a concise post-meeting follow-up notice summarizing decisions and tasks for: ")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_prefs_explain_options")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Explain preference options"),
+			QCoreApplication::translate("MeetingUI", "Explain how my current client and join-media preferences affect meetings.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_prefs_adjust_join_media")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Adjust join media defaults"),
+			QCoreApplication::translate("MeetingUI", "Update my join-media preferences to: ")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_participants_diagnose_av")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Diagnose A/V quality"),
+			QCoreApplication::translate("MeetingUI", "Check current audio/video telemetry and network quality.")
+		};
+	}
+	if (templateId == QStringLiteral("tpl_participants_summarize_chat")) {
+		return {
+			QCoreApplication::translate("MeetingUI", "Summarize meeting chat"),
+			QCoreApplication::translate("MeetingUI", "Summarize the recent meeting chat messages.")
+		};
+	}
+	return {};
+}
+
+} // namespace
+
 QVector<AgentFollowupSuggestion> AgentCoordinator::generateFollowupSuggestions(
-		int assistantMessageIndex) const {
+		int assistantMessageIndex) {
 	if (assistantMessageIndex < 0 || assistantMessageIndex >= _messages.size()) {
 		return {};
 	}
@@ -4027,82 +4368,62 @@ QVector<AgentFollowupSuggestion> AgentCoordinator::generateFollowupSuggestions(
 	}
 
 	QString lastUserPrompt;
-	QSet<QString> ranTools;
 	for (int i = assistantMessageIndex; i >= 0; --i) {
-		if (_messages[i].role == AgentChatMessage::Role::Tool && !_messages[i].toolName.isEmpty()) {
-			ranTools.insert(_messages[i].toolName);
-		} else if (_messages[i].role == AgentChatMessage::Role::User) {
+		if (_messages[i].role == AgentChatMessage::Role::User) {
 			lastUserPrompt = _messages[i].content.trimmed();
 			break;
 		}
 	}
 
-	QVector<AgentFollowupSuggestion> candidates;
-	if (ranTools.contains(QStringLiteral("get_telemetry_snapshot"))) {
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Check participants"),
-			QCoreApplication::translate("MeetingUI", "List the current meeting participants and their media status.")
-		});
-		if (_chatMode == AgentChatMode::Agent) {
-			candidates.push_back({
-				QCoreApplication::translate("MeetingUI", "Adjust join media settings"),
-				QCoreApplication::translate("MeetingUI", "Show my join media preferences.")
-			});
-		}
-	} else if (ranTools.contains(QStringLiteral("list_scheduled_meetings")) ||
-		ranTools.contains(QStringLiteral("schedule_meeting"))) {
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Join media defaults"),
-			QCoreApplication::translate("MeetingUI", "Show my default microphone, camera, and speaker settings for joining meetings.")
-		});
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Check app preferences"),
-			QCoreApplication::translate("MeetingUI", "Show my current client preferences.")
-		});
-	} else if (ranTools.contains(QStringLiteral("get_recent_chat"))) {
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Extract action items"),
-			QCoreApplication::translate("MeetingUI", "List the key decisions and action items from the recent meeting chat.")
-		});
-	} else if (isInMeeting() && (!isEncryptedMeeting() || isE2eeContextAuthorized())) {
-		if (!ranTools.contains(QStringLiteral("get_telemetry_snapshot"))) {
-			candidates.push_back({
-				QCoreApplication::translate("MeetingUI", "Diagnose A/V quality"),
-				QCoreApplication::translate("MeetingUI", "Check current audio/video telemetry and network quality.")
-			});
-		}
-		if (!ranTools.contains(QStringLiteral("get_recent_chat"))) {
-			candidates.push_back({
-				QCoreApplication::translate("MeetingUI", "Summarize chat"),
-				QCoreApplication::translate("MeetingUI", "Summarize the recent meeting chat messages.")
-			});
-		}
-	} else if (_sessionManager.isLoggedIn() && _catalog) {
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Upcoming schedule"),
-			QCoreApplication::translate("MeetingUI", "List my upcoming scheduled meetings.")
-		});
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Check client preferences"),
-			QCoreApplication::translate("MeetingUI", "Show my current client preferences.")
-		});
-	} else {
-		candidates.push_back({
-			QCoreApplication::translate("MeetingUI", "Check client preferences"),
-			QCoreApplication::translate("MeetingUI", "Show my current client preferences.")
-		});
-	}
-
-	QVector<AgentFollowupSuggestion> out;
-	for (const auto &c : candidates) {
-		if (!lastUserPrompt.isEmpty() &&
-			QString::compare(c.prompt.trimmed(), lastUserPrompt, Qt::CaseInsensitive) == 0) {
-			continue;
-		}
-		out.push_back(c);
-		if (out.size() >= 2) {
+	bool hasPending = false;
+	for (const auto &pa : _pendingActions) {
+		if (pa.status == AgentPendingActionStatus::Pending) {
+			hasPending = true;
 			break;
 		}
+	}
+
+	cohavora::agent_core::FollowupEvaluateRequest evalReq;
+	evalReq.user_prompt = lastUserPrompt.toStdString();
+	evalReq.assistant_content = msg.content.toStdString();
+	evalReq.has_pending_confirmation = hasPending;
+	evalReq.model_parse = _pendingModelFollowups;
+	evalReq.stamp = currentFollowupStamp(msg.id);
+
+	const auto evaluated = _followupEngine.Evaluate(evalReq, buildFollowupToolFilter());
+	QVector<AgentFollowupSuggestion> out;
+	out.reserve(static_cast<int>(evaluated.size()));
+	for (const auto &d : evaluated) {
+		QString label = QString::fromUtf8(d.label.data(), static_cast<int>(d.label.size()));
+		QString prompt = QString::fromUtf8(d.prompt.data(), static_cast<int>(d.prompt.size()));
+		if (d.origin == cohavora::agent_core::FollowupOrigin::RuleTemplate) {
+			const auto loc = localizeFollowupTemplate(
+				QString::fromUtf8(d.template_id.data(), static_cast<int>(d.template_id.size())),
+				QString::fromUtf8(d.template_arg.data(), static_cast<int>(d.template_arg.size())));
+			label = loc.first;
+			prompt = loc.second;
+		}
+		if (label.trimmed().isEmpty() || prompt.trimmed().isEmpty()) {
+			continue;
+		}
+		AgentFollowupSuggestion sug;
+		sug.label = label.trimmed();
+		sug.prompt = prompt;
+		sug.id = QString::fromUtf8(d.id.data(), static_cast<int>(d.id.size()));
+		sug.intent = QString::fromUtf8(d.canonical_intent.data(), static_cast<int>(d.canonical_intent.size()));
+		sug.category = static_cast<int>(d.category);
+		sug.submitMode = static_cast<AgentFollowupSubmitMode>(static_cast<int>(d.submit_mode));
+		sug.effect = static_cast<AgentFollowupEffect>(static_cast<int>(d.effect));
+		sug.primary = d.primary;
+		sug.targetToolId = QString::fromUtf8(d.target_tool_id.data(), static_cast<int>(d.target_tool_id.size()));
+		sug.requiredArgsJson = QString::fromUtf8(d.required_args_json.data(), static_cast<int>(d.required_args_json.size()));
+		sug.contextSource = QString::fromUtf8(d.context_source.data(), static_cast<int>(d.context_source.size()));
+		sug.sessionId = QString::fromUtf8(d.stamp.session_id.data(), static_cast<int>(d.stamp.session_id.size()));
+		sug.assistantMessageId = QString::fromUtf8(d.stamp.assistant_message_id.data(), static_cast<int>(d.stamp.assistant_message_id.size()));
+		sug.turnGen = d.stamp.turn_generation;
+		sug.meetingGen = d.stamp.meeting_generation;
+		sug.authGen = d.stamp.auth_generation;
+		out.push_back(std::move(sug));
 	}
 	return out;
 }
@@ -4167,6 +4488,9 @@ void AgentCoordinator::resetStreamingBuffers() {
 	_thinkingStartMs = 0;
 	_pendingToolCalls.clear();
 	_pendingThinkingBlocks.clear();
+	_fallbackFollowupFilter.Reset();
+	_streamFollowupFilteredByTransport = false;
+	_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
 }
 
 void AgentCoordinator::cancelActiveRequestWithReason(
@@ -4209,6 +4533,7 @@ void AgentCoordinator::cancelActiveRequestWithReason(
 void AgentCoordinator::stopActiveRequest() {
 	++_conversationNonce;
 	_activeToolRound.reset();
+	invalidateFollowups(false, false, false);
 	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 		QStringLiteral("Stopped by user."));
 }
@@ -4220,6 +4545,7 @@ void AgentCoordinator::clearHistory() {
 	_inFlightActionByGroup.clear();
 	_pendingActions.clear();
 	_messages.clear();
+	_followupEngine.ClearSession();
 	resetStreamingBuffers();
 
 	const int activeIdx = indexOfSession(_activeSessionId);
@@ -4254,6 +4580,7 @@ void AgentCoordinator::onMeetingEnded() {
 	_recentMeetingChat.clear();
 	_recentTranscripts.clear();
 	_latestTelemetrySnapshot.clear();
+	invalidateFollowups(true, false, false);
 	emit contextStateChanged();
 }
 
@@ -4261,6 +4588,7 @@ void AgentCoordinator::onAuthSessionChanged() {
 	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 		QStringLiteral("Account session changed."));
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Account session changed."));
+	invalidateFollowups(false, true, true);
 	_persistTimer.stop();
 	drainHistoryWrites();
 	if (_historyError != HistoryError::None && _profile.persistChatHistory) {
@@ -4519,6 +4847,7 @@ QString AgentCoordinator::createNewSession() {
 	_sessions.push_front(std::move(fresh));
 	_activeSessionId = _sessions.front().summary.sessionId;
 	_messages.clear();
+	_followupEngine.ClearSession();
 	resetStreamingBuffers();
 
 	flushPersistSessions();
@@ -4557,6 +4886,7 @@ bool AgentCoordinator::switchSession(const QString &sessionId) {
 	_activeSessionId = sessionId;
 	_messages = _sessions[nextIdx].messages;
 	trimStoredMessagesToLimit();
+	_followupEngine.ClearSession();
 	resetStreamingBuffers();
 
 	if (_sessions[nextIdx].summary.chatMode != _chatMode) {

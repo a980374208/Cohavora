@@ -7,6 +7,8 @@ import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.ChatMessageKind
 import com.cohavora.core.model.CopilotContextChipKind
 import com.cohavora.core.model.CopilotConversationUiState
+import com.cohavora.core.model.CopilotFollowupEffect
+import com.cohavora.core.model.CopilotFollowupSubmitMode
 import com.cohavora.core.model.CopilotFollowupUi
 import com.cohavora.core.model.CopilotImageAttachment
 import com.cohavora.core.model.CopilotMessageRole
@@ -53,47 +55,7 @@ internal class MeetingAssistantSession(
         private const val MAX_CONTEXT_IMAGES = 6
         private const val MAX_CONTEXT_IMAGE_BYTES = 8L * 1024L * 1024L
         private val WEEKDAYS = arrayOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
-        private val PLAIN_TEXT_CONFIRMATION_PATTERNS = listOf(
-            "请确认",
-            "确认以上",
-            "确认上述",
-            "确认后",
-            "是否确认",
-            "确认无误",
-            "确认创建",
-            "确认预约",
-            "确认发起",
-            "需要我立即",
-            "需要我现在",
-            "要我立即",
-            "要我现在",
-            "帮你创建吗",
-            "帮您创建吗",
-            "为你创建吗",
-            "为您创建吗",
-            "帮你预约吗",
-            "帮您预约吗",
-            "为你预约吗",
-            "为您预约吗",
-            "please confirm",
-            "confirm the above",
-            "confirm these details",
-            "once you confirm",
-            "after you confirm",
-            "would you like me to",
-            "do you want me to",
-            "shall i schedule",
-            "shall i create",
-            "shall i start",
-            "shall i proceed",
-            "should i go ahead",
-        )
-
-        internal fun looksLikePlainTextConfirmationPrompt(text: String): Boolean {
-            val normalized = text.trim().lowercase(Locale.ROOT)
-            if (normalized.isEmpty()) return false
-            return PLAIN_TEXT_CONFIRMATION_PATTERNS.any { pattern -> normalized.contains(pattern) }
-        }
+        private const val TOOL_PLATFORM_MOBILE = 2
     }
 
     private data class InternalTurnRecord(
@@ -261,6 +223,11 @@ internal class MeetingAssistantSession(
     private var cachedSessionSummaries: List<CopilotSessionSummaryUi>? = null
 
     private var roundGen = 0L
+    private var followupMeetingGen = 1L
+    private var followupAuthGen = 1L
+    private var followupEngineHandle = 0L
+    private var lastKnownInMeeting: Boolean? = null
+    private var lastKnownHost: Boolean? = null
     private var asyncReadSeq = 0L
     private var pendingIdSeq = 0L
     private var answerSeq = 0L
@@ -301,6 +268,7 @@ internal class MeetingAssistantSession(
         val ui = synchronized(lock) {
             if (chatMode == mode) return
             chatMode = mode
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = true, clearMemory = false)
             buildUiSnapshotLocked(busy = isBusyLocked(), answer = lastLegacyAnswer)
         }
         project(ui)
@@ -310,9 +278,78 @@ internal class MeetingAssistantSession(
         val ui = synchronized(lock) {
             if (e2eeContextAuthorized == authorized) return
             e2eeContextAuthorized = authorized
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = true, clearMemory = false)
             buildUiSnapshotLocked(busy = isBusyLocked(), answer = lastLegacyAnswer)
         }
         project(ui)
+    }
+
+    fun validateAndConsumeFollowupClick(
+        followup: CopilotFollowupUi,
+        inMeeting: Boolean,
+        writes: Boolean,
+        host: Boolean,
+        accountDirAllowed: Boolean,
+        encryptedMeeting: Boolean,
+    ): Boolean {
+        if (followup.prompt.isBlank()) return false
+        var invalidatedUi: MeetingAssistantUi? = null
+        val allowed = synchronized(lock) {
+            val handle = ensureFollowupEngineHandleLocked()
+            if (handle == 0L) return@synchronized false
+            val clickJson = JSONObject()
+                .put(
+                    "itemStamp",
+                    JSONObject()
+                        .put("sessionId", followup.sessionId)
+                        .put("assistantMessageId", followup.assistantMessageId)
+                        .put("turnGen", followup.turnGen)
+                        .put("meetingGen", followup.meetingGen)
+                        .put("authGen", followup.authGen)
+                )
+                .put(
+                    "currentStamp",
+                    JSONObject()
+                        .put("sessionId", activeSessionId)
+                        .put("assistantMessageId", followup.assistantMessageId)
+                        .put("turnGen", roundGen)
+                        .put("meetingGen", followupMeetingGen)
+                        .put("authGen", followupAuthGen)
+                )
+                .put("targetToolId", followup.targetToolId)
+                .put("requiredArgsJson", followup.requiredArgsJson)
+                .put("contextSource", followup.contextSource)
+                .put("intent", followup.intent)
+                .put("effect", followup.effect.ordinal)
+                .toString()
+            val effectiveWrites = writes && chatMode == AiChatMode.Agent
+            val allowInMeetingData = inMeeting && (!encryptedMeeting || e2eeContextAuthorized)
+            val ok = com.cohavora.kernel.ProtocolNative.followupEngineValidateClick(
+                handle,
+                clickJson,
+                TOOL_PLATFORM_MOBILE,
+                inMeeting,
+                allowInMeetingData,
+                effectiveWrites,
+                host,
+                accountDirAllowed,
+                true,
+                encryptedMeeting,
+                e2eeContextAuthorized,
+            )
+            if (!ok) {
+                invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = false)
+                invalidatedUi = buildUiSnapshotLocked(busy = isBusyLocked(), answer = lastLegacyAnswer)
+                false
+            } else {
+                if (followup.id.isNotBlank()) {
+                    com.cohavora.kernel.ProtocolNative.followupEngineRecordEvent(handle, followup.id, 1)
+                }
+                true
+            }
+        }
+        invalidatedUi?.let { project(it) }
+        return allowed
     }
 
     fun setSessions(activeId: String, loaded: List<CopilotSessionData>) {
@@ -341,6 +378,7 @@ internal class MeetingAssistantSession(
             }
             val matched = sessions.firstOrNull { it.sessionId == activeId.trim() } ?: sessions.first()
             activeSessionId = matched.sessionId
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = true)
             lastLegacyAnswer = null
             invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
@@ -369,6 +407,7 @@ internal class MeetingAssistantSession(
             }
             activeSessionId = fresh.sessionId
             createdId = fresh.sessionId
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = true)
             lastLegacyAnswer = null
             invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
@@ -392,6 +431,7 @@ internal class MeetingAssistantSession(
             )
             expireAllPendingLocked(AppStrings.get(S.media_assistant_session_switched_expired))
             activeSessionId = cleanId
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = true)
             lastLegacyAnswer = null
             ui = buildUiSnapshotLocked(busy = false, answer = null)
             snapshot = capturePersistenceSnapshotLocked()
@@ -466,6 +506,7 @@ internal class MeetingAssistantSession(
             active.turns.clear()
             active.title = AppStrings.get(S.media_assistant_new_chat)
             active.updatedAtMs = clockMs()
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = true)
             lastLegacyAnswer = null
             invalidateSessionSummariesLocked()
             ui = buildUiSnapshotLocked(busy = false, answer = null)
@@ -581,6 +622,15 @@ internal class MeetingAssistantSession(
             if (chatMode != null) {
                 this.chatMode = chatMode
             }
+            if (lastKnownInMeeting != null && lastKnownInMeeting != inMeeting) {
+                ++followupMeetingGen
+            }
+            if (lastKnownHost != null && lastKnownHost != host) {
+                ++followupAuthGen
+            }
+            lastKnownInMeeting = inMeeting
+            lastKnownHost = host
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = false)
             if (pendingEntries.isNotEmpty()) {
                 expireAllPendingLocked(AppStrings.get(S.media_assistant_action_expired))
             }
@@ -1082,6 +1132,7 @@ internal class MeetingAssistantSession(
                 markCancelled = true,
                 reason = AppStrings.get(S.media_assistant_stopped_by_user),
             )
+            invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = false)
             lastLegacyAnswer = null
             ui = buildUiSnapshotLocked(busy = false, answer = null)
             snapshot = capturePersistenceSnapshotLocked()
@@ -1099,6 +1150,7 @@ internal class MeetingAssistantSession(
             )
             expireAllPendingLocked(AppStrings.get(S.media_assistant_action_expired))
             e2eeContextAuthorized = false
+            invalidateFollowupsLocked(bumpMeeting = true, bumpAuth = true, clearMemory = true)
             lastRuntimeConfig = null
             lastLegacyAnswer = null
             ui = buildUiSnapshotLocked(busy = false, answer = null)
@@ -1366,6 +1418,7 @@ internal class MeetingAssistantSession(
             protocol = config.profile.protocol,
             apiKey = config.apiKey,
             callFactory = callFactoryForStream,
+            enableFollowupExtraction = config.profile.enableSemanticFollowups,
             onDelta = { delta ->
                 post {
                     val uiUpdate: MeetingAssistantUi? = synchronized(lock) {
@@ -1568,9 +1621,26 @@ internal class MeetingAssistantSession(
                 activeStreamCancel = null
                 val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
                 val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
-                val roundText = SafeLogRedactor.redactText(
-                    completed.content.ifBlank { roundStreamedContent }
-                ).trim().take(8000)
+                var rawRoundText = completed.content.ifBlank { roundStreamedContent }
+                var followupParseStatus = completed.followupParseStatus
+                var followupRawJson = completed.followupRawJson
+                if (config.profile.enableSemanticFollowups && !completed.followupFiltered && rawRoundText.isNotEmpty()) {
+                    val fh = com.cohavora.kernel.ProtocolNative.followupFilterCreate()
+                    if (fh != 0L) {
+                        try {
+                            val cleanPart = com.cohavora.kernel.ProtocolNative.followupFilterFeed(fh, rawRoundText)
+                            val flushObj = runCatching {
+                                JSONObject(com.cohavora.kernel.ProtocolNative.followupFilterFlushJson(fh))
+                            }.getOrNull()
+                            rawRoundText = cleanPart + flushObj?.optString("cleanTail", "").orEmpty()
+                            followupParseStatus = flushObj?.optInt("status", 0) ?: 0
+                            followupRawJson = flushObj?.optString("rawJson", "").orEmpty()
+                        } finally {
+                            com.cohavora.kernel.ProtocolNative.followupFilterDestroy(fh)
+                        }
+                    }
+                }
+                val roundText = SafeLogRedactor.redactText(rawRoundText).trim().take(8000)
                 val roundThinking = SafeLogRedactor.redactText(
                     completed.thinking.ifBlank { roundStreamedThinking }
                 ).trim()
@@ -1592,12 +1662,18 @@ internal class MeetingAssistantSession(
                 val followups = if (!isEmpty) {
                     generateFollowupSuggestionsLocked(
                         session = session,
+                        assistantMsgId = assistantMsgId,
                         assistantContent = mergedContent,
                         mode = chatMode,
                         hasPendingConfirmation = hasPendingConfirmation,
                         inMeeting = config.inMeeting,
                         allowMeetingData = allowMeetingData,
+                        writesAllowed = config.writes,
+                        host = config.host,
+                        encryptedMeeting = config.current()?.e2eeEnabled ?: false,
                         context = config.context,
+                        modelParseStatus = followupParseStatus,
+                        modelRawJson = followupRawJson,
                     )
                 } else emptyList()
 
@@ -1787,14 +1863,18 @@ internal class MeetingAssistantSession(
                         ),
                         summary = safeErr,
                     )
+                    val errPayload = JSONObject().put("ok", false).put("error", safeErr).toString()
                     pendingToolTurns.add(
                         InternalTurnRecord(
                             role = TurnRole.Tool,
                             toolCallId = inv.id,
                             toolName = inv.tool.id,
-                            content = JSONObject().put("ok", false).put("error", safeErr).toString(),
+                            content = errPayload,
                         )
                     )
+                    synchronized(lock) {
+                        recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), errPayload)
+                    }
                     roundState.hadFailureOrRejection = true
                     roundState.hasReadOnlyResults = true
                 } else {
@@ -1857,14 +1937,18 @@ internal class MeetingAssistantSession(
                         ),
                         summary = safeErr,
                     )
+                    val errPayload = JSONObject().put("ok", false).put("error", safeErr).toString()
                     pendingToolTurns.add(
                         InternalTurnRecord(
                             role = TurnRole.Tool,
                             toolCallId = inv.id,
                             toolName = inv.tool.id,
-                            content = JSONObject().put("ok", false).put("error", safeErr).toString(),
+                            content = errPayload,
                         )
                     )
+                    synchronized(lock) {
+                        recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), errPayload)
+                    }
                     roundState.hasReadOnlyResults = true
                 } else {
                     val syncJson = readOutcome.getOrThrow()
@@ -1884,14 +1968,18 @@ internal class MeetingAssistantSession(
                             summary = summarizeToolJson(syncJson),
                         )
                     }
+                    val resPayload = syncJson.toString()
                     pendingToolTurns.add(
                         InternalTurnRecord(
                             role = TurnRole.Tool,
                             toolCallId = inv.id,
                             toolName = inv.tool.id,
-                            content = syncJson.toString(),
+                            content = resPayload,
                         )
                     )
+                    synchronized(lock) {
+                        recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), resPayload)
+                    }
                     roundState.hasReadOnlyResults = true
                 }
             }
@@ -2188,6 +2276,12 @@ internal class MeetingAssistantSession(
         }
 
         blocks.add(buildMobileUiNavigationGuide(context.uiGroundingLabelsJson))
+        if (profile.enableSemanticFollowups) {
+            val fuPrompt = com.cohavora.kernel.ProtocolNative.followupBuildSystemPrompt()
+            if (fuPrompt.isNotBlank()) {
+                blocks.add(fuPrompt)
+            }
+        }
         return blocks.joinToString("\n\n")
     }
 
@@ -2405,92 +2499,219 @@ internal class MeetingAssistantSession(
         }
     }
 
+    private fun ensureFollowupEngineHandleLocked(): Long {
+        if (followupEngineHandle == 0L) {
+            followupEngineHandle = com.cohavora.kernel.ProtocolNative.followupEngineCreate()
+        }
+        return followupEngineHandle
+    }
+
+    private fun recordFollowupToolResultLocked(
+        turnGen: Long,
+        toolId: String,
+        argsJson: String,
+        resultJson: String,
+    ) {
+        val handle = ensureFollowupEngineHandleLocked()
+        if (handle != 0L) {
+            com.cohavora.kernel.ProtocolNative.followupEngineRecordTool(
+                handle,
+                turnGen,
+                toolId,
+                argsJson,
+                resultJson,
+            )
+        }
+    }
+
+    private fun invalidateFollowupsLocked(
+        bumpMeeting: Boolean,
+        bumpAuth: Boolean,
+        clearMemory: Boolean,
+    ) {
+        if (bumpMeeting) ++followupMeetingGen
+        if (bumpAuth) ++followupAuthGen
+        if (clearMemory && followupEngineHandle != 0L) {
+            com.cohavora.kernel.ProtocolNative.followupEngineClear(followupEngineHandle)
+        }
+        val session = sessions.firstOrNull { it.sessionId == activeSessionId } ?: return
+        for (i in session.uiMessages.indices) {
+            val m = session.uiMessages[i]
+            if (m.followups.isNotEmpty()) {
+                session.uiMessages[i] = m.copy(followups = emptyList())
+            }
+        }
+    }
+
+    private fun localizeFollowupTemplate(templateId: String, arg: String): Pair<String, String>? {
+        return when (templateId) {
+            "tpl_continue_confirm" -> AppStrings.get(S.media_assistant_followup_confirm_execute_label) to
+                AppStrings.get(S.media_assistant_followup_confirm_execute_prompt)
+            "tpl_continue_modify_details" -> AppStrings.get(S.media_assistant_followup_modify_details_label) to
+                AppStrings.get(S.media_assistant_followup_modify_details_prompt)
+            "tpl_recover_retry_tool" -> AppStrings.get(S.media_assistant_followup_retry_tool_label) to
+                AppStrings.get(S.media_assistant_followup_retry_tool_prompt)
+            "tpl_recover_e2ee_help" -> AppStrings.get(S.media_assistant_followup_e2ee_help_label) to
+                AppStrings.get(S.media_assistant_followup_e2ee_help_prompt)
+            "tpl_recover_load_more_schedule" -> AppStrings.get(S.media_assistant_followup_load_more_schedule_label) to
+                AppStrings.get(S.media_assistant_followup_load_more_schedule_prompt)
+            "tpl_schedule_view_conflicts" -> AppStrings.get(S.media_assistant_followup_schedule_conflicts_label) to
+                if (arg.isNotBlank()) AppStrings.get(S.media_assistant_followup_schedule_conflicts_count_prompt, arg)
+                else AppStrings.get(S.media_assistant_followup_schedule_conflicts_prompt)
+            "tpl_schedule_find_free_slot" -> AppStrings.get(S.media_assistant_followup_find_free_slot_label) to
+                AppStrings.get(S.media_assistant_followup_find_free_slot_prompt)
+            "tpl_schedule_draft_reschedule" -> AppStrings.get(S.media_assistant_followup_draft_reschedule_label) to
+                AppStrings.get(S.media_assistant_followup_draft_reschedule_prompt)
+            "tpl_schedule_book_meeting" -> AppStrings.get(S.media_assistant_followup_book_meeting_label) to
+                AppStrings.get(S.media_assistant_followup_book_meeting_prompt)
+            "tpl_schedule_view_week" -> AppStrings.get(S.media_assistant_followup_view_week_label) to
+                AppStrings.get(S.media_assistant_followup_view_week_prompt)
+            "tpl_schedule_check_after_tomorrow" -> AppStrings.get(S.media_assistant_followup_after_tomorrow_label) to
+                AppStrings.get(S.media_assistant_followup_after_tomorrow_prompt)
+            "tpl_schedule_summarize_priorities" -> AppStrings.get(S.media_assistant_followup_schedule_priorities_label) to
+                AppStrings.get(S.media_assistant_followup_schedule_priorities_prompt)
+            "tpl_net_mitigate_loss" -> AppStrings.get(S.media_assistant_followup_net_mitigate_label) to
+                AppStrings.get(S.media_assistant_followup_net_mitigate_prompt)
+            "tpl_net_check_av_settings" -> AppStrings.get(S.media_assistant_followup_net_av_settings_label) to
+                AppStrings.get(S.media_assistant_followup_net_av_settings_prompt)
+            "tpl_net_recheck_telemetry" -> AppStrings.get(S.media_assistant_followup_net_recheck_label) to
+                AppStrings.get(S.media_assistant_followup_net_recheck_prompt)
+            "tpl_net_check_participants_media" -> AppStrings.get(S.media_assistant_followup_participants_label) to
+                AppStrings.get(S.media_assistant_followup_participants_prompt)
+            "tpl_net_explain_metrics" -> AppStrings.get(S.media_assistant_followup_net_explain_label) to
+                AppStrings.get(S.media_assistant_followup_net_explain_prompt)
+            "tpl_transcript_extract_actions" -> AppStrings.get(S.media_assistant_followup_transcript_actions_label) to
+                AppStrings.get(S.media_assistant_followup_transcript_actions_prompt)
+            "tpl_transcript_group_by_owner" -> AppStrings.get(S.media_assistant_followup_transcript_owner_label) to
+                AppStrings.get(S.media_assistant_followup_transcript_owner_prompt)
+            "tpl_transcript_open_questions" -> AppStrings.get(S.media_assistant_followup_transcript_questions_label) to
+                AppStrings.get(S.media_assistant_followup_transcript_questions_prompt)
+            "tpl_chat_extract_actions" -> AppStrings.get(S.media_assistant_followup_action_items_label) to
+                AppStrings.get(S.media_assistant_followup_action_items_prompt)
+            "tpl_chat_unresolved_questions" -> AppStrings.get(S.media_assistant_followup_chat_questions_label) to
+                AppStrings.get(S.media_assistant_followup_chat_questions_prompt)
+            "tpl_tasks_prioritize" -> AppStrings.get(S.media_assistant_followup_tasks_prioritize_label) to
+                AppStrings.get(S.media_assistant_followup_tasks_prioritize_prompt)
+            "tpl_tasks_deadlines" -> AppStrings.get(S.media_assistant_followup_tasks_deadlines_label) to
+                AppStrings.get(S.media_assistant_followup_tasks_deadlines_prompt)
+            "tpl_tasks_group_by_owner" -> AppStrings.get(S.media_assistant_followup_tasks_owner_label) to
+                AppStrings.get(S.media_assistant_followup_tasks_owner_prompt)
+            "tpl_tasks_draft_notice" -> AppStrings.get(S.media_assistant_followup_tasks_notice_label) to
+                AppStrings.get(S.media_assistant_followup_tasks_notice_prompt)
+            "tpl_prefs_explain_options" -> AppStrings.get(S.media_assistant_followup_prefs_explain_label) to
+                AppStrings.get(S.media_assistant_followup_prefs_explain_prompt)
+            "tpl_prefs_adjust_join_media" -> AppStrings.get(S.media_assistant_followup_prefs_adjust_label) to
+                AppStrings.get(S.media_assistant_followup_prefs_adjust_prompt)
+            "tpl_participants_diagnose_av" -> AppStrings.get(S.media_assistant_followup_diagnose_label) to
+                AppStrings.get(S.media_assistant_followup_diagnose_prompt)
+            "tpl_participants_summarize_chat" -> AppStrings.get(S.media_assistant_followup_summarize_chat_label) to
+                AppStrings.get(S.media_assistant_followup_summarize_chat_prompt)
+            else -> null
+        }
+    }
+
     private fun generateFollowupSuggestionsLocked(
         session: ManagedSession,
+        assistantMsgId: String,
         assistantContent: String,
         mode: AiChatMode,
         hasPendingConfirmation: Boolean,
         inMeeting: Boolean,
         allowMeetingData: Boolean,
+        writesAllowed: Boolean,
+        host: Boolean,
+        encryptedMeeting: Boolean,
         context: MeetingAssistantReadContext,
+        modelParseStatus: Int,
+        modelRawJson: String,
     ): List<CopilotFollowupUi> {
-        if (mode == AiChatMode.Agent &&
-            !hasPendingConfirmation &&
-            looksLikePlainTextConfirmationPrompt(assistantContent)
-        ) {
-            return listOf(
-                CopilotFollowupUi(
-                    label = AppStrings.get(S.media_assistant_followup_confirm_execute_label),
-                    prompt = AppStrings.get(S.media_assistant_followup_confirm_execute_prompt),
-                    primary = true,
-                ),
-                CopilotFollowupUi(
-                    label = AppStrings.get(S.media_assistant_followup_modify_details_label),
-                    prompt = AppStrings.get(S.media_assistant_followup_modify_details_prompt),
-                    primary = false,
-                ),
-            )
-        }
+        val handle = ensureFollowupEngineHandleLocked()
+        if (handle == 0L) return emptyList()
+
         var lastUserPrompt = ""
-        val ranTools = HashSet<String>()
         for (i in session.turns.lastIndex downTo 0) {
             val t = session.turns[i]
-            if (t.role == TurnRole.Tool && t.toolName.isNotBlank()) {
-                ranTools.add(t.toolName)
-            } else if (t.role == TurnRole.User) {
+            if (t.role == TurnRole.User) {
                 lastUserPrompt = t.content.trim()
                 break
             }
         }
-        val candidates = ArrayList<CopilotFollowupUi>()
-        fun add(labelRes: com.cohavora.core.model.AppStringRef, promptRes: com.cohavora.core.model.AppStringRef) {
-            candidates.add(CopilotFollowupUi(AppStrings.get(labelRes), AppStrings.get(promptRes)))
-        }
-        when {
-            "get_telemetry_snapshot" in ranTools -> {
-                add(S.media_assistant_followup_participants_label, S.media_assistant_followup_participants_prompt)
-                add(S.media_assistant_followup_join_media_label, S.media_assistant_followup_join_media_prompt)
-                add(S.media_assistant_followup_prefs_label, S.media_assistant_followup_prefs_prompt)
+
+        val reqObj = JSONObject()
+            .put("userPrompt", lastUserPrompt)
+            .put("assistantContent", assistantContent)
+            .put("hasPendingConfirmation", hasPendingConfirmation)
+            .put("modelParseStatus", modelParseStatus)
+            .put("modelRawJson", modelRawJson)
+            .put(
+                "stamp",
+                JSONObject()
+                    .put("sessionId", session.sessionId)
+                    .put("assistantMessageId", assistantMsgId)
+                    .put("turnGen", roundGen)
+                    .put("meetingGen", followupMeetingGen)
+                    .put("authGen", followupAuthGen)
+            )
+        val effectiveWrites = writesAllowed && mode == AiChatMode.Agent
+        val rawArr = com.cohavora.kernel.ProtocolNative.followupEngineEvaluateJson(
+            handle,
+            reqObj.toString(),
+            TOOL_PLATFORM_MOBILE,
+            inMeeting,
+            allowMeetingData,
+            effectiveWrites,
+            host,
+            context.accountDirectoryAllowed,
+            true,
+            encryptedMeeting,
+            e2eeContextAuthorized,
+        )
+        val arr = runCatching { JSONArray(rawArr) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<CopilotFollowupUi>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val origin = item.optInt("origin", 0)
+            var label = item.optString("label", "")
+            var prompt = item.optString("prompt", "")
+            if (origin == 0) {
+                val loc = localizeFollowupTemplate(
+                    item.optString("templateId", ""),
+                    item.optString("templateArg", ""),
+                ) ?: continue
+                label = loc.first
+                prompt = loc.second
             }
-            "list_scheduled_meetings" in ranTools || "schedule_meeting" in ranTools -> {
-                add(S.media_assistant_followup_join_media_label, S.media_assistant_followup_join_media_prompt)
-                add(S.media_assistant_followup_prefs_label, S.media_assistant_followup_prefs_prompt)
-                add(S.media_assistant_followup_updates_label, S.media_assistant_followup_updates_prompt)
+            if (label.isBlank() || prompt.isBlank()) continue
+            val submitMode = when (item.optInt("submitMode", 0)) {
+                1 -> CopilotFollowupSubmitMode.Prefill
+                2 -> CopilotFollowupSubmitMode.ContinueTurn
+                else -> CopilotFollowupSubmitMode.Send
             }
-            "get_recent_chat" in ranTools || "get_recent_transcripts" in ranTools -> {
-                add(S.media_assistant_followup_action_items_label, S.media_assistant_followup_action_items_prompt)
-                add(S.media_assistant_followup_participants_label, S.media_assistant_followup_participants_prompt)
-                add(S.media_assistant_followup_diagnose_label, S.media_assistant_followup_diagnose_prompt)
+            val effect = when (item.optInt("effect", 0)) {
+                1 -> CopilotFollowupEffect.WriteProposal
+                2 -> CopilotFollowupEffect.ConfirmContinue
+                else -> CopilotFollowupEffect.Read
             }
-            inMeeting && allowMeetingData -> {
-                if ("get_telemetry_snapshot" !in ranTools) {
-                    add(S.media_assistant_followup_diagnose_label, S.media_assistant_followup_diagnose_prompt)
-                }
-                if ("get_recent_chat" !in ranTools) {
-                    add(S.media_assistant_followup_summarize_chat_label, S.media_assistant_followup_summarize_chat_prompt)
-                }
-                if ("get_recent_transcripts" !in ranTools) {
-                    add(S.media_assistant_followup_transcript_label, S.media_assistant_followup_transcript_prompt)
-                }
-            }
-            context.accountDirectoryAllowed -> {
-                add(S.media_assistant_followup_schedule_label, S.media_assistant_followup_schedule_prompt)
-                add(S.media_assistant_followup_join_media_label, S.media_assistant_followup_join_media_prompt)
-                add(S.media_assistant_followup_prefs_label, S.media_assistant_followup_prefs_prompt)
-            }
-            else -> {
-                add(S.media_assistant_followup_join_media_label, S.media_assistant_followup_join_media_prompt)
-                add(S.media_assistant_followup_prefs_label, S.media_assistant_followup_prefs_prompt)
-                add(S.media_assistant_followup_updates_label, S.media_assistant_followup_updates_prompt)
-            }
-        }
-        val out = ArrayList<CopilotFollowupUi>(3)
-        for (c in candidates) {
-            if (lastUserPrompt.isNotEmpty() && c.prompt.trim().equals(lastUserPrompt, ignoreCase = true)) {
-                continue
-            }
-            out.add(c)
-            if (out.size >= 3) break
+            val stamp = item.optJSONObject("stamp")
+            out.add(
+                CopilotFollowupUi(
+                    label = label.trim(),
+                    prompt = prompt,
+                    primary = item.optBoolean("primary", false),
+                    id = item.optString("id", ""),
+                    intent = item.optString("intent", ""),
+                    submitMode = submitMode,
+                    effect = effect,
+                    targetToolId = item.optString("targetToolId", ""),
+                    requiredArgsJson = item.optString("requiredArgsJson", ""),
+                    contextSource = item.optString("contextSource", ""),
+                    sessionId = stamp?.optString("sessionId", session.sessionId) ?: session.sessionId,
+                    assistantMessageId = stamp?.optString("assistantMessageId", assistantMsgId) ?: assistantMsgId,
+                    turnGen = stamp?.optLong("turnGen", roundGen) ?: roundGen,
+                    meetingGen = stamp?.optLong("meetingGen", followupMeetingGen) ?: followupMeetingGen,
+                    authGen = stamp?.optLong("authGen", followupAuthGen) ?: followupAuthGen,
+                )
+            )
         }
         return out
     }

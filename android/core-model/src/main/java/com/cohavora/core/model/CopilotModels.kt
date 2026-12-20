@@ -105,6 +105,7 @@ data class AiAgentProfile(
     val keyStoragePolicy: AiKeyStoragePolicy = AiKeyStoragePolicy.EncryptedStore,
     val reasoningEffort: AiReasoningEffort = AiReasoningEffort.Default,
     val persistHistory: Boolean = true,
+    val enableSemanticFollowups: Boolean = true,
     val customHeaders: Map<String, String> = emptyMap(),
     val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     val idleTimeoutMs: Int = DEFAULT_IDLE_TIMEOUT_MS,
@@ -399,10 +400,34 @@ data class CopilotToolStepUi(
     val summary: String = "",
 )
 
+enum class CopilotFollowupSubmitMode {
+    Send,
+    Prefill,
+    ContinueTurn,
+}
+
+enum class CopilotFollowupEffect {
+    Read,
+    WriteProposal,
+    ConfirmContinue,
+}
+
 data class CopilotFollowupUi(
     val label: String,
     val prompt: String,
     val primary: Boolean = false,
+    val id: String = "",
+    val intent: String = "",
+    val submitMode: CopilotFollowupSubmitMode = CopilotFollowupSubmitMode.Send,
+    val effect: CopilotFollowupEffect = CopilotFollowupEffect.Read,
+    val targetToolId: String = "",
+    val requiredArgsJson: String = "",
+    val contextSource: String = "",
+    val sessionId: String = "",
+    val assistantMessageId: String = "",
+    val turnGen: Long = 0L,
+    val meetingGen: Long = 0L,
+    val authGen: Long = 0L,
 )
 
 enum class CopilotMessageRole {

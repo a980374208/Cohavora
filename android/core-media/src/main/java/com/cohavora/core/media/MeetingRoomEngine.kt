@@ -2752,6 +2752,87 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
+    fun sendMeetingAssistantFollowup(
+        meetingId: String,
+        endpoint: String,
+        model: String,
+        key: String,
+        followup: com.cohavora.core.model.CopilotFollowupUi,
+        allowActions: Boolean,
+        host: Boolean,
+        context: MeetingAssistantReadContext,
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        profile: AiAgentProfile? = null,
+        chatMode: AiChatMode = meetingAssistant.currentChatMode(),
+        accountCurrent: () -> Boolean,
+    ) = post {
+        if (assistantExternalActionBusy) return@post
+        val curState = mutableUiState.value
+        val allowed = meetingAssistant.validateAndConsumeFollowupClick(
+            followup = followup,
+            inMeeting = true,
+            writes = allowActions,
+            host = host,
+            accountDirAllowed = context.accountDirectoryAllowed,
+            encryptedMeeting = curState.e2eeEnabled,
+        )
+        if (!allowed) return@post
+        askMeetingAssistant(
+            meetingId = meetingId,
+            endpoint = endpoint,
+            model = model,
+            key = key,
+            prompt = followup.prompt,
+            allowActions = allowActions,
+            host = host,
+            context = context,
+            onCheckUpdates = onCheckUpdates,
+            profile = profile,
+            images = emptyList(),
+            contextChips = emptyList(),
+            chatMode = chatMode,
+            accountCurrent = accountCurrent,
+        )
+    }
+
+    fun sendLobbyAssistantFollowup(
+        endpoint: String,
+        model: String,
+        key: String,
+        followup: com.cohavora.core.model.CopilotFollowupUi,
+        allowActions: Boolean,
+        context: MeetingAssistantReadContext,
+        onCheckUpdates: (((AssistantAppUpdateSnapshot) -> Unit) -> (() -> Unit)?)? = null,
+        profile: AiAgentProfile? = null,
+        chatMode: AiChatMode = meetingAssistant.currentChatMode(),
+        accountCurrent: () -> Boolean,
+    ) = post {
+        if (assistantExternalActionBusy) return@post
+        val allowed = meetingAssistant.validateAndConsumeFollowupClick(
+            followup = followup,
+            inMeeting = false,
+            writes = allowActions,
+            host = false,
+            accountDirAllowed = context.accountDirectoryAllowed,
+            encryptedMeeting = false,
+        )
+        if (!allowed) return@post
+        askLobbyAssistant(
+            endpoint = endpoint,
+            model = model,
+            key = key,
+            prompt = followup.prompt,
+            allowActions = allowActions,
+            context = context,
+            onCheckUpdates = onCheckUpdates,
+            profile = profile,
+            images = emptyList(),
+            contextChips = emptyList(),
+            chatMode = chatMode,
+            accountCurrent = accountCurrent,
+        )
+    }
+
     fun askMeetingAssistant(
         meetingId: String,
         endpoint: String,

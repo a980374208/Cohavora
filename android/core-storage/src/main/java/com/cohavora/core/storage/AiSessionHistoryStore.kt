@@ -350,19 +350,7 @@ class AiSessionHistoryStore internal constructor(
             obj.put("toolSteps", stepsArr)
         }
 
-        if (msg.followups.isNotEmpty()) {
-            val followupsArr = JSONArray()
-            for (fu in msg.followups) {
-                followupsArr.put(
-                    JSONObject()
-                        .put("label", fu.label)
-                        .put("prompt", fu.prompt)
-                        .put("primary", fu.primary)
-                )
-            }
-            obj.put("followups", followupsArr)
-        }
-
+        // Dynamic follow-up suggestions stay in-memory only and are intentionally not persisted.
         return obj
     }
 
@@ -434,22 +422,8 @@ class AiSessionHistoryStore internal constructor(
             emptyList()
         }
 
-        val followupsArr = obj.optJSONArray("followups")
-        val followups = if (followupsArr != null) {
-            val list = ArrayList<CopilotFollowupUi>(followupsArr.length())
-            for (i in 0 until followupsArr.length()) {
-                val fuObj = followupsArr.optJSONObject(i) ?: continue
-                val label = fuObj.safeString("label")
-                val prompt = fuObj.safeString("prompt")
-                val primary = fuObj.optBoolean("primary", false)
-                if (label.isNotEmpty() || prompt.isNotEmpty()) {
-                    list.add(CopilotFollowupUi(label = label, prompt = prompt, primary = primary))
-                }
-            }
-            list
-        } else {
-            emptyList()
-        }
+        // Intentionally ignore legacy persisted followups on history reload.
+        val followups: List<CopilotFollowupUi> = emptyList()
 
         return CopilotMessageUi(
             id = obj.safeString("id"),

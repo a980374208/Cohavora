@@ -68,6 +68,9 @@ data class StreamCompletedMessage(
     val toolCalls: List<StreamToolCall> = emptyList(),
     val thinkingBlocks: List<ThinkingBlockPayload> = emptyList(),
     val finishReason: String = "",
+    val followupFiltered: Boolean = false,
+    val followupParseStatus: Int = 0,
+    val followupRawJson: String = "",
 )
 
 object AiStreamingTransport {
@@ -276,6 +279,7 @@ object AiStreamingTransport {
         protocol: AiProtocolDialect,
         apiKey: String,
         callFactory: ((Request) -> Call)? = null,
+        enableFollowupExtraction: Boolean = false,
         onDelta: (StreamDelta) -> Unit,
         onComplete: (Result<StreamCompletedMessage>) -> Unit,
     ): () -> Unit {
@@ -287,6 +291,7 @@ object AiStreamingTransport {
             connectTimeoutMs = timeoutCfg?.connectTimeoutMs ?: AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
             idleTimeoutMs = timeoutCfg?.idleTimeoutMs ?: AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
             callFactory = callFactory,
+            enableFollowupExtraction = enableFollowupExtraction,
             onDelta = onDelta,
             onComplete = onComplete,
         )
@@ -299,6 +304,7 @@ object AiStreamingTransport {
         connectTimeoutMs: Int,
         idleTimeoutMs: Int,
         callFactory: ((Request) -> Call)? = null,
+        enableFollowupExtraction: Boolean = false,
         onDelta: (StreamDelta) -> Unit,
         onComplete: (Result<StreamCompletedMessage>) -> Unit,
     ): () -> Unit {
@@ -394,6 +400,7 @@ object AiStreamingTransport {
                         handleJsonBody(
                             source = body.source(),
                             cleanKey = cleanKey,
+                            enableFollowupExtraction = enableFollowupExtraction,
                             onDelta = onDelta,
                             onSuccess = ::finishSuccess,
                             onFailure = ::finishFailure,
@@ -405,6 +412,7 @@ object AiStreamingTransport {
                         source = body.source(),
                         protocol = protocol,
                         cleanKey = cleanKey,
+                        enableFollowupExtraction = enableFollowupExtraction,
                         isCancelled = { call.isCanceled() || cancelledByCaller.get() },
                         onDelta = onDelta,
                         onSuccess = ::finishSuccess,
@@ -609,6 +617,7 @@ object AiStreamingTransport {
     private fun handleJsonBody(
         source: BufferedSource,
         cleanKey: String,
+        enableFollowupExtraction: Boolean,
         onDelta: (StreamDelta) -> Unit,
         onSuccess: (StreamCompletedMessage) -> Unit,
         onFailure: (Throwable) -> Unit,
@@ -618,13 +627,14 @@ object AiStreamingTransport {
             return
         }
         val payload = source.readUtf8()
-        parseNonStreamingJsonPayload(payload, cleanKey, onDelta, onSuccess, onFailure)
+        parseNonStreamingJsonPayload(payload, cleanKey, enableFollowupExtraction, onDelta, onSuccess, onFailure)
     }
 
     private fun handleSseOrFallbackBody(
         source: BufferedSource,
         protocol: AiProtocolDialect,
         cleanKey: String,
+        enableFollowupExtraction: Boolean,
         isCancelled: () -> Boolean,
         onDelta: (StreamDelta) -> Unit,
         onSuccess: (StreamCompletedMessage) -> Unit,
@@ -632,6 +642,14 @@ object AiStreamingTransport {
     ) {
         val state = SseParseState()
         val thinkFilter = ThinkTagStreamFilter()
+        val followupFilterHandle = if (enableFollowupExtraction) {
+            com.cohavora.kernel.ProtocolNative.followupFilterCreate()
+        } else {
+            0L
+        }
+        var followupFlushed = false
+        var followupStatus = 0
+        var followupRawJson = ""
         val contentOut = StringBuilder()
         val thinkingOut = StringBuilder()
         val thinkingBlocksOut = ArrayList<ThinkingBlockPayload>()
@@ -642,6 +660,16 @@ object AiStreamingTransport {
         var firstLineChecked = false
         val jsonFallbackBuf = StringBuilder()
         var readingJsonFallback = false
+
+        fun flushFollowupFilterOnce(): String {
+            if (followupFilterHandle == 0L || followupFlushed) return ""
+            followupFlushed = true
+            val flushStr = com.cohavora.kernel.ProtocolNative.followupFilterFlushJson(followupFilterHandle)
+            val flushObj = runCatching { JSONObject(flushStr) }.getOrNull()
+            followupStatus = flushObj?.optInt("status", 0) ?: 0
+            followupRawJson = flushObj?.optString("rawJson", "").orEmpty()
+            return flushObj?.optString("cleanTail", "").orEmpty()
+        }
 
         fun emitFiltered(rawContent: String, rawThinking: String, tools: List<StreamToolCall>, blocks: List<ThinkingBlockPayload>, reason: String, isDone: Boolean) {
             var cDelta = rawContent
@@ -655,6 +683,15 @@ object AiStreamingTransport {
                 val (tc, tt) = thinkFilter.flush()
                 if (tc.isNotEmpty()) cDelta += tc
                 if (tt.isNotEmpty()) tDelta += tt
+            }
+            if (followupFilterHandle != 0L) {
+                if (cDelta.isNotEmpty()) {
+                    cDelta = com.cohavora.kernel.ProtocolNative.followupFilterFeed(followupFilterHandle, cDelta)
+                }
+                if (isDone) {
+                    val tail = flushFollowupFilterOnce()
+                    if (tail.isNotEmpty()) cDelta += tail
+                }
             }
             if (cDelta.isNotEmpty()) contentOut.append(cDelta)
             if (tDelta.isNotEmpty()) thinkingOut.append(tDelta)
@@ -743,109 +780,147 @@ object AiStreamingTransport {
         }
 
         try {
-            while (!isCancelled()) {
-                val rawLine = source.readUtf8Line() ?: break
-                var line = rawLine
-                if (!firstLineChecked) {
-                    firstLineChecked = true
-                    if (line.startsWith("\uFEFF")) {
-                        line = line.substring(1)
+            try {
+                while (!isCancelled()) {
+                    val rawLine = source.readUtf8Line() ?: break
+                    var line = rawLine
+                    if (!firstLineChecked) {
+                        firstLineChecked = true
+                        if (line.startsWith("\uFEFF")) {
+                            line = line.substring(1)
+                        }
+                        val trimmedLead = line.trimStart()
+                        if (trimmedLead.startsWith("{")) {
+                            readingJsonFallback = true
+                        }
                     }
-                    val trimmedLead = line.trimStart()
-                    if (trimmedLead.startsWith("{")) {
-                        readingJsonFallback = true
-                    }
-                }
-                if (readingJsonFallback) {
-                    if (jsonFallbackBuf.length + line.length + 1 > MAX_NON_STREAM_BODY_BYTES) {
-                        onFailure(AssistantHttpException("Agent response exceeded maximum allowed size."))
-                        return
-                    }
-                    jsonFallbackBuf.append(line).append('\n')
-                    continue
-                }
-                if (line.isEmpty()) {
-                    if (!dispatchBufferedEvent()) break
-                    continue
-                }
-                if (line.startsWith(":")) continue
-
-                val colon = line.indexOf(':')
-                val field = if (colon >= 0) line.substring(0, colon) else line
-                var value = if (colon >= 0) line.substring(colon + 1) else ""
-                if (value.startsWith(" ")) {
-                    value = value.substring(1)
-                }
-                when (field) {
-                    "data" -> {
-                        if (dataBuf.length + value.length + 1 > MAX_SSE_EVENT_BYTES) {
-                            onFailure(AssistantHttpException("SSE event payload exceeded maximum allowed size."))
+                    if (readingJsonFallback) {
+                        if (jsonFallbackBuf.length + line.length + 1 > MAX_NON_STREAM_BODY_BYTES) {
+                            onFailure(AssistantHttpException("Agent response exceeded maximum allowed size."))
                             return
                         }
-                        if (hasData) dataBuf.append('\n')
-                        dataBuf.append(value)
-                        hasData = true
+                        jsonFallbackBuf.append(line).append('\n')
+                        continue
                     }
-                    "event" -> currentEvent = value
+                    if (line.isEmpty()) {
+                        if (!dispatchBufferedEvent()) break
+                        continue
+                    }
+                    if (line.startsWith(":")) continue
+
+                    val colon = line.indexOf(':')
+                    val field = if (colon >= 0) line.substring(0, colon) else line
+                    var value = if (colon >= 0) line.substring(colon + 1) else ""
+                    if (value.startsWith(" ")) {
+                        value = value.substring(1)
+                    }
+                    when (field) {
+                        "data" -> {
+                            if (dataBuf.length + value.length + 1 > MAX_SSE_EVENT_BYTES) {
+                                onFailure(AssistantHttpException("SSE event payload exceeded maximum allowed size."))
+                                return
+                            }
+                            if (hasData) dataBuf.append('\n')
+                            dataBuf.append(value)
+                            hasData = true
+                        }
+                        "event" -> currentEvent = value
+                    }
+                }
+            } catch (ex: IOException) {
+                val msg = if (isCancelled()) {
+                    "Request cancelled."
+                } else {
+                    AiModelCatalogClient.sanitizeErrorMessage(
+                        ex.message ?: "Stream read failed.",
+                        apiKey = cleanKey,
+                    )
+                }
+                onFailure(IOException(msg))
+                return
+            }
+
+            if (isCancelled()) {
+                onFailure(IOException("Request cancelled."))
+                return
+            }
+
+            if (readingJsonFallback) {
+                parseNonStreamingJsonPayload(
+                    jsonFallbackBuf.toString(),
+                    cleanKey,
+                    enableFollowupExtraction,
+                    onDelta,
+                    onSuccess,
+                    onFailure,
+                )
+                return
+            }
+
+            if (hasData) {
+                dispatchBufferedEvent()
+            } else {
+                var (tailC, tailT) = thinkFilter.flush()
+                if (followupFilterHandle != 0L) {
+                    if (tailC.isNotEmpty()) {
+                        tailC = com.cohavora.kernel.ProtocolNative.followupFilterFeed(followupFilterHandle, tailC)
+                    }
+                    val fTail = flushFollowupFilterOnce()
+                    if (fTail.isNotEmpty()) tailC += fTail
+                }
+                if (tailC.isNotEmpty() || tailT.isNotEmpty()) {
+                    if (tailC.isNotEmpty()) contentOut.append(tailC)
+                    if (tailT.isNotEmpty()) thinkingOut.append(tailT)
+                    onDelta(
+                        StreamDelta(
+                            contentDelta = tailC,
+                            thinkingDelta = tailT,
+                            toolCalls = state.snapshotToolCalls(),
+                            finishReason = finishReason,
+                            isDone = true,
+                        )
+                    )
                 }
             }
-        } catch (ex: IOException) {
-            val msg = if (isCancelled()) {
-                "Request cancelled."
-            } else {
-                AiModelCatalogClient.sanitizeErrorMessage(
-                    ex.message ?: "Stream read failed.",
-                    apiKey = cleanKey,
-                )
-            }
-            onFailure(IOException(msg))
-            return
-        }
-
-        if (isCancelled()) {
-            onFailure(IOException("Request cancelled."))
-            return
-        }
-
-        if (readingJsonFallback) {
-            parseNonStreamingJsonPayload(jsonFallbackBuf.toString(), cleanKey, onDelta, onSuccess, onFailure)
-            return
-        }
-
-        if (hasData) {
-            dispatchBufferedEvent()
-        } else {
-            val (tailC, tailT) = thinkFilter.flush()
-            if (tailC.isNotEmpty() || tailT.isNotEmpty()) {
-                if (tailC.isNotEmpty()) contentOut.append(tailC)
-                if (tailT.isNotEmpty()) thinkingOut.append(tailT)
-                onDelta(
-                    StreamDelta(
-                        contentDelta = tailC,
-                        thinkingDelta = tailT,
-                        toolCalls = state.snapshotToolCalls(),
-                        finishReason = finishReason,
-                        isDone = true,
+            if (followupFilterHandle != 0L && !followupFlushed) {
+                val fTail = flushFollowupFilterOnce()
+                if (fTail.isNotEmpty()) {
+                    contentOut.append(fTail)
+                    onDelta(
+                        StreamDelta(
+                            contentDelta = fTail,
+                            toolCalls = state.snapshotToolCalls(),
+                            finishReason = finishReason,
+                            isDone = true,
+                        )
                     )
+                }
+            }
+
+            val finalTools = state.finalizeToolCalls()
+            onSuccess(
+                StreamCompletedMessage(
+                    content = contentOut.toString(),
+                    thinking = thinkingOut.toString(),
+                    toolCalls = finalTools,
+                    thinkingBlocks = thinkingBlocksOut.toList(),
+                    finishReason = finishReason,
+                    followupFiltered = followupFilterHandle != 0L,
+                    followupParseStatus = followupStatus,
+                    followupRawJson = followupRawJson,
                 )
+            )
+        } finally {
+            if (followupFilterHandle != 0L) {
+                com.cohavora.kernel.ProtocolNative.followupFilterDestroy(followupFilterHandle)
             }
         }
-
-        val finalTools = state.finalizeToolCalls()
-        onSuccess(
-            StreamCompletedMessage(
-                content = contentOut.toString(),
-                thinking = thinkingOut.toString(),
-                toolCalls = finalTools,
-                thinkingBlocks = thinkingBlocksOut.toList(),
-                finishReason = finishReason,
-            )
-        )
     }
 
     private fun parseNonStreamingJsonPayload(
         payload: String,
         cleanKey: String,
+        enableFollowupExtraction: Boolean,
         onDelta: (StreamDelta) -> Unit,
         onSuccess: (StreamCompletedMessage) -> Unit,
         onFailure: (Throwable) -> Unit,
@@ -1000,7 +1075,7 @@ object AiStreamingTransport {
             }
         }
 
-        val finalContent: String
+        var finalContent: String
         val finalThinking: String
         if (rawThinking.isEmpty() && rawText.isNotEmpty()) {
             val filter = ThinkTagStreamFilter()
@@ -1011,6 +1086,25 @@ object AiStreamingTransport {
         } else {
             finalContent = rawText
             finalThinking = rawThinking
+        }
+
+        var followupStatus = 0
+        var followupRawJson = ""
+        if (enableFollowupExtraction) {
+            val fh = com.cohavora.kernel.ProtocolNative.followupFilterCreate()
+            if (fh != 0L) {
+                try {
+                    val c1 = com.cohavora.kernel.ProtocolNative.followupFilterFeed(fh, finalContent)
+                    val flushObj = runCatching {
+                        JSONObject(com.cohavora.kernel.ProtocolNative.followupFilterFlushJson(fh))
+                    }.getOrNull()
+                    finalContent = c1 + flushObj?.optString("cleanTail", "").orEmpty()
+                    followupStatus = flushObj?.optInt("status", 0) ?: 0
+                    followupRawJson = flushObj?.optString("rawJson", "").orEmpty()
+                } finally {
+                    com.cohavora.kernel.ProtocolNative.followupFilterDestroy(fh)
+                }
+            }
         }
 
         if (finalContent.isNotEmpty() || finalThinking.isNotEmpty() || toolCalls.isNotEmpty()) {
@@ -1032,6 +1126,9 @@ object AiStreamingTransport {
                 toolCalls = toolCalls.toList(),
                 thinkingBlocks = thinkingBlocks.toList(),
                 finishReason = finishReason,
+                followupFiltered = enableFollowupExtraction,
+                followupParseStatus = followupStatus,
+                followupRawJson = followupRawJson,
             )
         )
     }

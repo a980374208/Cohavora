@@ -85,9 +85,35 @@ struct AgentContextChip {
 	bool operator==(const AgentContextChip &other) const = default;
 };
 
+enum class AgentFollowupSubmitMode {
+	Send = 0,
+	Prefill = 1,
+	ContinueTurn = 2,
+};
+
+enum class AgentFollowupEffect {
+	Read = 0,
+	WriteProposal = 1,
+	ConfirmContinue = 2,
+};
+
 struct AgentFollowupSuggestion {
 	QString label;
 	QString prompt;
+	QString id;
+	QString intent;
+	int category = 3; // 0=Recover, 1=Understand, 2=Transform, 3=Advance
+	AgentFollowupSubmitMode submitMode = AgentFollowupSubmitMode::Send;
+	AgentFollowupEffect effect = AgentFollowupEffect::Read;
+	bool primary = false;
+	QString targetToolId;
+	QString requiredArgsJson;
+	QString contextSource;
+	QString sessionId;
+	QString assistantMessageId;
+	uint64_t turnGen = 0;
+	uint64_t meetingGen = 0;
+	uint64_t authGen = 0;
 
 	bool operator==(const AgentFollowupSuggestion &other) const = default;
 };
@@ -169,6 +195,7 @@ struct AgentProfile {
 	KeyStoragePolicy keyStorage = KeyStoragePolicy::EncryptedStore;
 	bool sendMeetingContextByDefault = false;
 	bool persistChatHistory = true;
+	bool enableSemanticFollowups = true;
 	AgentReasoningEffort reasoningEffort = AgentReasoningEffort::Default;
 
 	[[nodiscard]] bool hasSameConnectionConfig(const AgentProfile &other) const {

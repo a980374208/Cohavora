@@ -2184,6 +2184,28 @@ private fun CohavoraNavRoot(
                             ),
                         )
                     },
+                    onSendLobbyAssistantFollowup = { followup ->
+                        // Dedicated follow-up path: never consumes pendingAssistantImages or composer draft.
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        val contextData = buildAssistantContext(curSettings.aiAssistantAllowDirectory)
+                        meetingEngine.sendLobbyAssistantFollowup(
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            followup = followup,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            context = contextData,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            profile = curProfile,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
                     reopenAssistantNonce = reopenLobbyAssistantNonce,
                     onConsumeReopenAssistant = { reopenLobbyAssistantNonce = 0L },
                     activeSessions = sessionState.activeSessions,
@@ -2438,6 +2460,30 @@ private fun CohavoraNavRoot(
                             profile = curProfile,
                             images = imgs,
                             contextChips = chips,
+                            chatMode = curSettings.aiChatMode,
+                            accountCurrent = snapshotAccountMatch(
+                                accountState.currentUser?.userId,
+                                accountState.currentUser?.serverBaseUrl,
+                            ),
+                        )
+                    },
+                    onSendMeetingAssistantFollowup = { id, followup ->
+                        // Dedicated follow-up path: never consumes pendingAssistantImages or composer draft.
+                        val accountState = sessionController.uiState.value
+                        val curSettings = settingsStore.state.value
+                        val curProfile = curSettings.activeAiProfile()
+                        val contextData = buildAssistantContext(curSettings.aiAssistantAllowDirectory)
+                        meetingEngine.sendMeetingAssistantFollowup(
+                            meetingId = id,
+                            endpoint = curProfile.endpoint,
+                            model = curProfile.model,
+                            key = sessionController.aiAssistantApiKey.value,
+                            followup = followup,
+                            allowActions = curSettings.aiAssistantAllowActions,
+                            host = accountState.isActiveMeetingHost,
+                            context = contextData,
+                            onCheckUpdates = checkUpdatesForAssistant,
+                            profile = curProfile,
                             chatMode = curSettings.aiChatMode,
                             accountCurrent = snapshotAccountMatch(
                                 accountState.currentUser?.userId,

@@ -8,6 +8,8 @@ import {
   ChatMessage,
   CopilotContextChipKind,
   CopilotConversationUiState,
+  CopilotFollowupEffect,
+  CopilotFollowupSubmitMode,
   CopilotFollowupUi,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -99,42 +101,6 @@ const WEEKDAYS: Array<string> = [
   'Thursday',
   'Friday',
   'Saturday'
-];
-
-const PLAIN_TEXT_CONFIRMATION_PATTERNS: Array<string> = [
-  '请确认',
-  '确认以上',
-  '确认上述',
-  '确认后',
-  '是否确认',
-  '确认无误',
-  '确认创建',
-  '确认预约',
-  '确认发起',
-  '需要我立即',
-  '需要我现在',
-  '要我立即',
-  '要我现在',
-  '帮你创建吗',
-  '帮您创建吗',
-  '为你创建吗',
-  '为您创建吗',
-  '帮你预约吗',
-  '帮您预约吗',
-  '为你预约吗',
-  '为您预约吗',
-  'please confirm',
-  'confirm the above',
-  'confirm these details',
-  'once you confirm',
-  'after you confirm',
-  'would you like me to',
-  'do you want me to',
-  'shall i schedule',
-  'shall i create',
-  'shall i start',
-  'shall i proceed',
-  'should i go ahead'
 ];
 
 interface InternalTurnRecord {
@@ -328,6 +294,11 @@ export class MeetingAssistantSession {
   private lastDispatchContext: LastTurnDispatchContext | null = null;
 
   private sessionGeneration: number = 0;
+  private followupMeetingGen: number = 1;
+  private followupAuthGen: number = 1;
+  private followupEngineHandle: Object | null = null;
+  private lastKnownInMeeting: boolean | null = null;
+  private lastKnownHost: boolean | null = null;
   private activeStreamHandle: StreamCancelHandle | null = null;
   private streamFlushTimerId: number = -1;
   private busy: boolean = false;
@@ -344,19 +315,6 @@ export class MeetingAssistantSession {
     const initial: ManagedCopilotSession = this.createFreshSessionObject();
     this.sessions.push(initial);
     this.activeSessionId = initial.id;
-  }
-
-  public static looksLikePlainTextConfirmationPrompt(text: string): boolean {
-    const normalized: string = text.trim().toLowerCase();
-    if (normalized.length === 0) {
-      return false;
-    }
-    for (let i: number = 0; i < PLAIN_TEXT_CONFIRMATION_PATTERNS.length; i++) {
-      if (normalized.indexOf(PLAIN_TEXT_CONFIRMATION_PATTERNS[i]) >= 0) {
-        return true;
-      }
-    }
-    return false;
   }
 
   public setListener(cb: ((messages: Array<CopilotMessageUi>, busy: boolean) => void) | null): void {
@@ -405,6 +363,7 @@ export class MeetingAssistantSession {
       return;
     }
     this.chatMode = mode;
+    this.invalidateFollowups(false, true, false);
     this.notify();
   }
 
@@ -417,7 +376,73 @@ export class MeetingAssistantSession {
       return;
     }
     this.e2eeContextAuthorized = authorized;
+    this.invalidateFollowups(false, true, false);
     this.notify();
+  }
+
+  public invalidateMeetingContext(bumpMeeting: boolean = true, bumpAuth: boolean = false): void {
+    this.invalidateFollowups(bumpMeeting, bumpAuth, false);
+    this.notify();
+  }
+
+  public validateAndRecordFollowupClick(
+    followup: CopilotFollowupUi,
+    executor: AssistantHostExecutor
+  ): boolean {
+    if (followup.prompt.trim().length === 0) {
+      return false;
+    }
+    const handle: Object | null = this.ensureFollowupEngineHandle();
+    if (handle === null) {
+      return false;
+    }
+    const inMeeting: boolean = executor.isInMeeting();
+    const encrypted: boolean = inMeeting && executor.getMeetingState().e2eeEnabled;
+    const allowMeetingData: boolean = inMeeting && !MeetingAssistantTools.isE2eeBlocked(executor, this.e2eeContextAuthorized);
+    const writesEnabled: boolean = this.chatMode === AiChatMode.AGENT && executor.areActionsAllowed();
+    const clickObj: Record<string, Object> = {};
+    const itemStamp: Record<string, Object> = {};
+    itemStamp['sessionId'] = followup.sessionId ?? '';
+    itemStamp['assistantMessageId'] = followup.assistantMessageId ?? '';
+    itemStamp['turnGen'] = followup.turnGen ?? 0;
+    itemStamp['meetingGen'] = followup.meetingGen ?? 0;
+    itemStamp['authGen'] = followup.authGen ?? 0;
+    const curStamp: Record<string, Object> = {};
+    curStamp['sessionId'] = this.activeSessionId;
+    curStamp['assistantMessageId'] = followup.assistantMessageId ?? '';
+    curStamp['turnGen'] = this.sessionGeneration;
+    curStamp['meetingGen'] = this.followupMeetingGen;
+    curStamp['authGen'] = this.followupAuthGen;
+    clickObj['itemStamp'] = itemStamp;
+    clickObj['currentStamp'] = curStamp;
+    clickObj['targetToolId'] = followup.targetToolId ?? '';
+    clickObj['requiredArgsJson'] = followup.requiredArgsJson ?? '';
+    clickObj['contextSource'] = followup.contextSource ?? '';
+    clickObj['intent'] = followup.intent ?? '';
+    clickObj['effect'] = followup.effect !== undefined ? followup.effect : 0;
+
+    const ok: boolean = BusinessNativeBridge.followupEngineValidateClick(
+      handle,
+      JSON.stringify(clickObj),
+      2, // Mobile
+      inMeeting,
+      allowMeetingData,
+      writesEnabled,
+      executor.isHost(),
+      executor.areAccountToolsAllowed(),
+      true,
+      encrypted,
+      this.e2eeContextAuthorized
+    );
+    if (!ok) {
+      this.invalidateFollowups(false, false, false);
+      this.notify();
+      return false;
+    }
+    if (followup.id !== undefined && followup.id.length > 0) {
+      BusinessNativeBridge.followupEngineRecordEvent(handle, followup.id, 1);
+    }
+    return true;
   }
 
   public getActiveChips(): Array<CopilotContextChipKind> {
@@ -543,7 +568,7 @@ export class MeetingAssistantSession {
       }
     }
     this.activeSessionId = matchedId;
-    this.followupSuggestions = [];
+    this.invalidateFollowups(false, false, true);
     this.statusText = '';
     this.invalidateSessionSummaries();
     this.notify();
@@ -563,7 +588,7 @@ export class MeetingAssistantSession {
       this.sessions.pop();
     }
     this.activeSessionId = fresh.id;
-    this.followupSuggestions = [];
+    this.invalidateFollowups(false, false, true);
     this.statusText = '';
     this.invalidateSessionSummaries();
     this.notify();
@@ -586,7 +611,7 @@ export class MeetingAssistantSession {
     this.cancelActiveTurnInternal(MeetingAssistantSession.stoppedLabel());
     this.expireAllPendingActions('Session switched; pending action expired.');
     this.activeSessionId = cleanId;
-    this.followupSuggestions = [];
+    this.invalidateFollowups(false, false, true);
     this.statusText = '';
     this.notify();
     this.notifyPersistence();
@@ -1371,96 +1396,162 @@ export class MeetingAssistantSession {
     return out;
   }
 
+  private ensureFollowupEngineHandle(): Object | null {
+    if (this.followupEngineHandle === null) {
+      this.followupEngineHandle = BusinessNativeBridge.followupEngineCreate();
+    }
+    return this.followupEngineHandle;
+  }
+
+  private invalidateFollowups(bumpMeeting: boolean, bumpAuth: boolean, clearMemory: boolean): void {
+    if (bumpMeeting) {
+      this.followupMeetingGen += 1;
+    }
+    if (bumpAuth) {
+      this.followupAuthGen += 1;
+    }
+    if (clearMemory && this.followupEngineHandle !== null) {
+      BusinessNativeBridge.followupEngineClear(this.followupEngineHandle);
+    }
+    this.followupSuggestions = [];
+    const session: ManagedCopilotSession = this.getCurrentSession();
+    for (let i: number = 0; i < session.uiMessages.length; i++) {
+      const m: CopilotMessageUi = session.uiMessages[i];
+      if (m.followups !== undefined && m.followups.length > 0) {
+        session.uiMessages[i] = {
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          createdAtMs: m.createdAtMs,
+          images: m.images,
+          pendingActions: m.pendingActions,
+          thinking: m.thinking,
+          thinkingDurationMs: m.thinkingDurationMs,
+          toolSteps: m.toolSteps,
+          followups: undefined,
+          streaming: m.streaming,
+          canceled: m.canceled,
+          errorText: m.errorText,
+          contextChips: m.contextChips
+        };
+      }
+    }
+  }
+
   public generateFollowupSuggestions(
     assistantContent: string,
     executor: AssistantHostExecutor,
-    hasPendingConfirmation: boolean = false
+    hasPendingConfirmation: boolean = false,
+    assistantMessageId: string = '',
+    modelParseStatus: number = 0,
+    modelRawJson: string = ''
   ): Array<CopilotFollowupUi> {
-    if (
-      this.chatMode === AiChatMode.AGENT &&
-      !hasPendingConfirmation &&
-      MeetingAssistantSession.looksLikePlainTextConfirmationPrompt(assistantContent)
-    ) {
-      return [
-        {
-          label: CoreMediaStrings.followupConfirmLabel(),
-          prompt: CoreMediaStrings.followupConfirmPrompt(),
-          primary: true
-        },
-        {
-          label: CoreMediaStrings.followupModifyLabel(),
-          prompt: CoreMediaStrings.followupModifyPrompt(),
-          primary: false
-        }
-      ];
+    const handle: Object | null = this.ensureFollowupEngineHandle();
+    if (handle === null) {
+      return [];
     }
-
     const session: ManagedCopilotSession = this.getCurrentSession();
     let lastUserPrompt: string = '';
-    const ranTools: Set<string> = new Set<string>();
     for (let i: number = session.turns.length - 1; i >= 0; i--) {
       const t: InternalTurnRecord = session.turns[i];
-      if (t.role === TurnRole.TOOL && t.toolName.length > 0) {
-        ranTools.add(t.toolName);
-      } else if (t.role === TurnRole.USER) {
+      if (t.role === TurnRole.USER) {
         lastUserPrompt = t.content.trim();
         break;
       }
     }
 
     const inMeeting: boolean = executor.isInMeeting();
-    const allowMeetingData: boolean = inMeeting && !MeetingAssistantTools.isE2eeBlocked(executor, this.e2eeContextAuthorized);
-    const candidates: Array<CopilotFollowupUi> = [];
-    const addCandidate = (label: string, prompt: string): void => {
-      candidates.push({
-        label: label,
-        prompt: prompt,
-        primary: false
-      });
-    };
-
-    if (ranTools.has('get_telemetry_snapshot')) {
-      addCandidate(CoreMediaStrings.followupListParticipantsLabel(), CoreMediaStrings.followupListParticipantsDetailedPrompt());
-      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
-      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
-    } else if (ranTools.has('list_scheduled_meetings') || ranTools.has('schedule_meeting')) {
-      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
-      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
-      addCandidate(CoreMediaStrings.followupCheckUpdatesLabel(), CoreMediaStrings.followupCheckUpdatesPrompt());
-    } else if (ranTools.has('get_recent_chat') || ranTools.has('get_recent_transcripts')) {
-      addCandidate(CoreMediaStrings.followupExtractActionsLabel(), CoreMediaStrings.followupExtractActionsPrompt());
-      addCandidate(CoreMediaStrings.followupListParticipantsLabel(), CoreMediaStrings.followupListParticipantsShortPrompt());
-      addCandidate(CoreMediaStrings.followupDiagnoseLabel(), CoreMediaStrings.followupDiagnosePrompt());
-    } else if (inMeeting && allowMeetingData) {
-      if (!ranTools.has('get_telemetry_snapshot')) {
-        addCandidate(CoreMediaStrings.followupDiagnoseLabel(), CoreMediaStrings.followupDiagnoseDevicesPrompt());
-      }
-      if (!ranTools.has('get_recent_chat')) {
-        addCandidate(CoreMediaStrings.followupSummarizeChatLabel(), CoreMediaStrings.followupSummarizeChatPrompt());
-      }
-      if (!ranTools.has('get_recent_transcripts')) {
-        addCandidate(CoreMediaStrings.followupSummarizeCaptionsLabel(), CoreMediaStrings.followupSummarizeCaptionsPrompt());
-      }
-    } else if (executor.areAccountToolsAllowed()) {
-      addCandidate(CoreMediaStrings.followupScheduleLabel(), CoreMediaStrings.followupSchedulePrompt());
-      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
-      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
-    } else {
-      addCandidate(CoreMediaStrings.followupJoinPrefsLabel(), CoreMediaStrings.followupJoinPrefsPrompt());
-      addCandidate(CoreMediaStrings.followupClientSettingsLabel(), CoreMediaStrings.followupClientSettingsPrompt());
-      addCandidate(CoreMediaStrings.followupCheckUpdatesLabel(), CoreMediaStrings.followupCheckUpdatesPrompt());
+    if (this.lastKnownInMeeting !== null && this.lastKnownInMeeting !== inMeeting) {
+      this.followupMeetingGen += 1;
     }
+    const curHost: boolean = executor.isHost();
+    if (this.lastKnownHost !== null && this.lastKnownHost !== curHost) {
+      this.followupAuthGen += 1;
+    }
+    this.lastKnownInMeeting = inMeeting;
+    this.lastKnownHost = curHost;
 
+    const encrypted: boolean = inMeeting && executor.getMeetingState().e2eeEnabled;
+    const allowMeetingData: boolean = inMeeting && !MeetingAssistantTools.isE2eeBlocked(executor, this.e2eeContextAuthorized);
+    const writesEnabled: boolean = this.chatMode === AiChatMode.AGENT && executor.areActionsAllowed();
+
+    const stampObj: Record<string, Object> = {};
+    stampObj['sessionId'] = session.id;
+    stampObj['assistantMessageId'] = assistantMessageId;
+    stampObj['turnGen'] = this.sessionGeneration;
+    stampObj['meetingGen'] = this.followupMeetingGen;
+    stampObj['authGen'] = this.followupAuthGen;
+
+    const reqObj: Record<string, Object> = {};
+    reqObj['userPrompt'] = lastUserPrompt;
+    reqObj['assistantContent'] = assistantContent;
+    reqObj['hasPendingConfirmation'] = hasPendingConfirmation;
+    reqObj['modelParseStatus'] = modelParseStatus;
+    reqObj['modelRawJson'] = modelRawJson;
+    reqObj['stamp'] = stampObj;
+
+    const rawJson: string = BusinessNativeBridge.followupEngineEvaluateJson(
+      handle,
+      JSON.stringify(reqObj),
+      2, // Mobile
+      inMeeting,
+      allowMeetingData,
+      writesEnabled,
+      curHost,
+      executor.areAccountToolsAllowed(),
+      true,
+      encrypted,
+      this.e2eeContextAuthorized
+    );
+    const parsedArr: Array<Object> = JsonFieldReader.parseArray(rawJson);
     const out: Array<CopilotFollowupUi> = [];
-    const lastLower: string = lastUserPrompt.toLowerCase();
-    for (let i: number = 0; i < candidates.length; i++) {
-      if (lastLower.length > 0 && candidates[i].prompt.trim().toLowerCase() === lastLower) {
+    for (let i: number = 0; i < parsedArr.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(parsedArr[i]);
+      if (rec === null) {
         continue;
       }
-      out.push(candidates[i]);
-      if (out.length >= 3) {
-        break;
+      const origin: number = JsonFieldReader.num(rec, 'origin', 0);
+      let label: string = JsonFieldReader.str(rec, 'label', '');
+      let prompt: string = JsonFieldReader.str(rec, 'prompt', '');
+      if (origin === 0) {
+        const tplId: string = JsonFieldReader.str(rec, 'templateId', '');
+        const tplArg: string = JsonFieldReader.str(rec, 'templateArg', '');
+        const loc: Array<string> | null = CoreMediaStrings.resolveFollowupTemplate(tplId, tplArg);
+        if (loc === null || loc.length < 2) {
+          continue;
+        }
+        label = loc[0];
+        prompt = loc[1];
       }
+      if (label.trim().length === 0 || prompt.trim().length === 0) {
+        continue;
+      }
+      const rawSubmit: number = JsonFieldReader.num(rec, 'submitMode', 0);
+      const submitMode: CopilotFollowupSubmitMode = rawSubmit === 1
+        ? CopilotFollowupSubmitMode.PREFILL
+        : (rawSubmit === 2 ? CopilotFollowupSubmitMode.CONTINUE_TURN : CopilotFollowupSubmitMode.SEND);
+      const rawEffect: number = JsonFieldReader.num(rec, 'effect', 0);
+      const effect: CopilotFollowupEffect = rawEffect === 1
+        ? CopilotFollowupEffect.WRITE_PROPOSAL
+        : (rawEffect === 2 ? CopilotFollowupEffect.CONFIRM_CONTINUE : CopilotFollowupEffect.READ);
+      const stRec: Record<string, Object> | null = JsonFieldReader.obj(rec, 'stamp');
+      out.push({
+        label: label.trim(),
+        prompt: prompt,
+        primary: JsonFieldReader.bool(rec, 'primary', false),
+        id: JsonFieldReader.str(rec, 'id', ''),
+        intent: JsonFieldReader.str(rec, 'intent', ''),
+        submitMode: submitMode,
+        effect: effect,
+        targetToolId: JsonFieldReader.str(rec, 'targetToolId', ''),
+        requiredArgsJson: JsonFieldReader.str(rec, 'requiredArgsJson', ''),
+        contextSource: JsonFieldReader.str(rec, 'contextSource', ''),
+        sessionId: stRec !== null ? JsonFieldReader.str(stRec, 'sessionId', session.id) : session.id,
+        assistantMessageId: stRec !== null ? JsonFieldReader.str(stRec, 'assistantMessageId', assistantMessageId) : assistantMessageId,
+        turnGen: stRec !== null ? JsonFieldReader.num(stRec, 'turnGen', this.sessionGeneration) : this.sessionGeneration,
+        meetingGen: stRec !== null ? JsonFieldReader.num(stRec, 'meetingGen', this.followupMeetingGen) : this.followupMeetingGen,
+        authGen: stRec !== null ? JsonFieldReader.num(stRec, 'authGen', this.followupAuthGen) : this.followupAuthGen
+      });
     }
     return out;
   }
@@ -1810,7 +1901,8 @@ export class MeetingAssistantSession {
             completedMsg = msg;
             streamError = errText;
             resolve();
-          }
+          },
+          profile.enableSemanticFollowups !== false
         );
         if (myGen === this.sessionGeneration && session.id === this.activeSessionId && !streamSettled) {
           this.activeStreamHandle = handle;
@@ -1889,14 +1981,33 @@ export class MeetingAssistantSession {
       const totalDur: number = baselineThinkingDurMs + finalRoundDur;
 
       if (comp.toolCalls.length === 0 || !allowToolRound) {
-        const displayContent: string = mergedContent.length > 0
-          ? mergedContent
+        let modelParseStatus: number = comp.followupParseStatus ?? 0;
+        let modelRawJson: string = comp.followupRawJson ?? '';
+        let cleanedMergedContent: string = mergedContent;
+        if (profile.enableSemanticFollowups !== false && comp.followupFiltered !== true && cleanedMergedContent.length > 0) {
+          const fh: Object | null = BusinessNativeBridge.followupFilterCreate();
+          if (fh !== null) {
+            try {
+              const part: string = BusinessNativeBridge.followupFilterFeed(fh, cleanedMergedContent);
+              const flushStr: string = BusinessNativeBridge.followupFilterFlushJson(fh);
+              const flushRec: Record<string, Object> | null = JsonFieldReader.parseRecord(flushStr);
+              const tail: string = flushRec !== null ? JsonFieldReader.str(flushRec, 'cleanTail', '') : '';
+              cleanedMergedContent = (part + tail).trim().slice(0, 8000);
+              modelParseStatus = flushRec !== null ? JsonFieldReader.num(flushRec, 'status', 0) : 0;
+              modelRawJson = flushRec !== null ? JsonFieldReader.str(flushRec, 'rawJson', '') : '';
+            } finally {
+              BusinessNativeBridge.followupFilterDestroy(fh);
+            }
+          }
+        }
+        const displayContent: string = cleanedMergedContent.length > 0
+          ? cleanedMergedContent
           : (baselinePendingActions.length > 0 ? baselineContent : 'No response received.');
         if (finalRoundText.length > 0) {
           this.appendTurnToSession(session, {
             id: `${assistantMsgId}_r${round}`,
             role: TurnRole.ASSISTANT,
-            content: finalRoundText,
+            content: cleanedMergedContent.length > 0 ? cleanedMergedContent : finalRoundText,
             images: [],
             toolCalls: [],
             toolCallId: '',
@@ -1907,8 +2018,18 @@ export class MeetingAssistantSession {
             contextChips: []
           });
         }
-        const followups: Array<CopilotFollowupUi> = mergedContent.length > 0
-          ? this.generateFollowupSuggestions(mergedContent, executor, baselinePendingActions.length > 0)
+        const hasUnresolvedPending: boolean = baselinePendingActions.some(
+          (pa: CopilotPendingActionUi): boolean => pa.status === 'pending'
+        );
+        const followups: Array<CopilotFollowupUi> = cleanedMergedContent.length > 0
+          ? this.generateFollowupSuggestions(
+              cleanedMergedContent,
+              executor,
+              hasUnresolvedPending,
+              assistantMsgId,
+              modelParseStatus,
+              modelRawJson
+            )
           : [];
         this.followupSuggestions = followups;
         const cur: CopilotMessageUi | null = this.findUiMessageInSession(session, assistantMsgId);
@@ -2208,6 +2329,19 @@ export class MeetingAssistantSession {
         const turnRec: InternalTurnRecord | null = roundToolTurns[t];
         if (turnRec !== null) {
           this.appendTurnToSession(session, turnRec);
+          if (turnRec.pendingId.length === 0 && turnRec.toolName.length > 0) {
+            const fuHandle: Object | null = this.ensureFollowupEngineHandle();
+            if (fuHandle !== null) {
+              const argsJson: string = t < roundToolCalls.length ? roundToolCalls[t].argumentsJson : '{}';
+              BusinessNativeBridge.followupEngineRecordTool(
+                fuHandle,
+                this.sessionGeneration,
+                turnRec.toolName,
+                argsJson,
+                turnRec.content
+              );
+            }
+          }
         }
       }
 
@@ -2384,6 +2518,12 @@ export class MeetingAssistantSession {
       blocks.push(this.buildLocalTimeAndToolRulesPrompt());
     }
     blocks.push(this.buildMobileUiNavigationGuide(executor));
+    if (profile.enableSemanticFollowups !== false) {
+      const fuPrompt: string = BusinessNativeBridge.followupBuildSystemPrompt();
+      if (fuPrompt.length > 0) {
+        blocks.push(fuPrompt);
+      }
+    }
 
     return blocks.join('\n\n');
   }

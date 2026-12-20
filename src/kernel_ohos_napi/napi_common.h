@@ -50,6 +50,8 @@ enum class HandleMagic : uint32_t {
     kTranscriptAggregator = 0x43545241u,
     kTokenSource = 0x43544B53u,
     kInviteKey = 0x43494E56u,
+    kFollowupStreamFilter = 0x4346464Cu,
+    kFollowupEngine = 0x4346454Eu,
 };
 
 struct TaggedBox {

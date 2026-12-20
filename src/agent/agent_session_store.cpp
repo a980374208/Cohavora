@@ -254,16 +254,8 @@ QJsonObject serializeMessage(const AgentChatMessage &msg) {
 		}
 		obj.insert(QStringLiteral("parts"), partsArr);
 	}
-	if (!msg.followups.isEmpty()) {
-		QJsonArray fuArr;
-		for (const auto &fu : msg.followups) {
-			QJsonObject f;
-			f.insert(QStringLiteral("label"), fu.label);
-			f.insert(QStringLiteral("prompt"), fu.prompt);
-			fuArr.push_back(f);
-		}
-		obj.insert(QStringLiteral("followups"), fuArr);
-	}
+	// Dynamic follow-up suggestions stay memory-only for the active session
+	// and are intentionally never persisted to disk.
 	return obj;
 }
 
@@ -335,18 +327,8 @@ AgentChatMessage deserializeMessage(const QJsonObject &obj) {
 			msg.parts.push_back(deserializeResponsePart(val.toObject()));
 		}
 	}
-	for (const auto &val : obj.value(QStringLiteral("followups")).toArray()) {
-		if (val.isObject()) {
-			const auto fo = val.toObject();
-			AgentFollowupSuggestion sug{
-				fo.value(QStringLiteral("label")).toString(),
-				fo.value(QStringLiteral("prompt")).toString(),
-			};
-			if (!sug.label.isEmpty() && !sug.prompt.isEmpty()) {
-				msg.followups.push_back(std::move(sug));
-			}
-		}
-	}
+	// Intentionally ignore legacy persisted "followups" on history reload.
+	msg.followups.clear();
 	return msg;
 }
 

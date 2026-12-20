@@ -1,6 +1,7 @@
 #include "src/agent/openai_compatible_transport.h"
 
 #include "src/agent/agent_ui_grounding.h"
+#include "src/core/agent_core/followup_stream_filter.h"
 #include "src/telemetry/log_redaction.h"
 
 #include <QtCore/QCoreApplication>
@@ -1034,6 +1035,9 @@ QString buildCombinedSystemPrompt(const AgentChatRequest &req, bool includeClien
 	}
 	if (includeClientUiGuide) {
 		appendBlock(buildClientUiNavigationGuidePrompt());
+	}
+	if (req.enableFollowupExtraction && req.profile.enableSemanticFollowups) {
+		appendBlock(QString::fromUtf8(cohavora::agent_core::BuildFollowupProtocolSystemPrompt()));
 	}
 	return combinedSystem;
 }
@@ -2630,13 +2634,15 @@ public:
 		int connectTimeoutMs,
 		int idleTimeoutMs,
 		QObject *parent = nullptr,
-		AgentKeyEndpointMismatch keyMismatch = AgentKeyEndpointMismatch::None)
+		AgentKeyEndpointMismatch keyMismatch = AgentKeyEndpointMismatch::None,
+		bool enableFollowupExtraction = false)
 		: AgentRequestHandle(parent)
 		, _reply(reply)
 		, _dialect(dialect)
 		, _expectStream(expectStream)
 		, _probeOnly(probeOnly)
-		, _keyMismatch(keyMismatch) {
+		, _keyMismatch(keyMismatch)
+		, _enableFollowupExtraction(enableFollowupExtraction) {
 		if (_reply) {
 			_reply->setParent(this);
 		}
@@ -2807,6 +2813,27 @@ private:
 					delta.reasoningDelta.append(tailReasoning);
 				}
 			}
+			if (_enableFollowupExtraction && !_probeOnly) {
+				if (!delta.textDelta.isEmpty()) {
+					const QByteArray utf8 = delta.textDelta.toUtf8();
+					std::string cleanOut;
+					_followupFilter.Feed(
+						std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+						cleanOut);
+					delta.textDelta = QString::fromUtf8(cleanOut.data(), static_cast<int>(cleanOut.size()));
+				}
+				if (delta.isDone) {
+					std::string tailClean;
+					cohavora::agent_core::FollowupParseResult parsed;
+					_followupFilter.Flush(tailClean, parsed);
+					if (!tailClean.empty()) {
+						delta.textDelta.append(QString::fromUtf8(tailClean.data(), static_cast<int>(tailClean.size())));
+					}
+					delta.followupFiltered = true;
+					delta.followupParseStatus = static_cast<int>(parsed.status);
+					delta.followupPayloadJson = QString::fromUtf8(parsed.raw_json.data(), static_cast<int>(parsed.raw_json.size()));
+				}
+			}
 			if (delta.isDone ||
 				delta.finishReason == QStringLiteral("tool_calls") ||
 				delta.finishReason == QStringLiteral("tool_use")) {
@@ -2918,6 +2945,19 @@ private:
 					delta.textDelta = rawText;
 					delta.reasoningDelta = std::move(nonStreamReasoning);
 				}
+				if (_enableFollowupExtraction) {
+					const QByteArray utf8 = delta.textDelta.toUtf8();
+					std::string cleanOut;
+					cohavora::agent_core::FollowupParseResult parsed;
+					_followupFilter.Feed(
+						std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+						cleanOut);
+					_followupFilter.Flush(cleanOut, parsed);
+					delta.textDelta = QString::fromUtf8(cleanOut.data(), static_cast<int>(cleanOut.size()));
+					delta.followupFiltered = true;
+					delta.followupParseStatus = static_cast<int>(parsed.status);
+					delta.followupPayloadJson = QString::fromUtf8(parsed.raw_json.data(), static_cast<int>(parsed.raw_json.size()));
+				}
 				delta.toolCalls = std::move(nonStreamTools);
 				delta.thinkingBlocks = std::move(nonStreamThinkingBlocks);
 				delta.isDone = true;
@@ -2926,6 +2966,21 @@ private:
 		} else if (!_sawDoneMarker && !_probeOnly) {
 			AgentStreamDelta doneDelta;
 			_thinkFilter.flush(doneDelta.textDelta, doneDelta.reasoningDelta);
+			if (_enableFollowupExtraction) {
+				const QByteArray utf8 = doneDelta.textDelta.toUtf8();
+				std::string cleanOut;
+				cohavora::agent_core::FollowupParseResult parsed;
+				if (!utf8.isEmpty()) {
+					_followupFilter.Feed(
+						std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
+						cleanOut);
+				}
+				_followupFilter.Flush(cleanOut, parsed);
+				doneDelta.textDelta = QString::fromUtf8(cleanOut.data(), static_cast<int>(cleanOut.size()));
+				doneDelta.followupFiltered = true;
+				doneDelta.followupParseStatus = static_cast<int>(parsed.status);
+				doneDelta.followupPayloadJson = QString::fromUtf8(parsed.raw_json.data(), static_cast<int>(parsed.raw_json.size()));
+			}
 			flushAccumulatedToolCalls(doneDelta);
 			doneDelta.isDone = true;
 			emit deltaReceived(doneDelta);
@@ -2949,6 +3004,7 @@ private:
 	AgentKeyEndpointMismatch _keyMismatch = AgentKeyEndpointMismatch::None;
 	bool _expectStream = true;
 	bool _probeOnly = false;
+	bool _enableFollowupExtraction = false;
 	bool _headersReceived = false;
 	bool _isSseResponse = true;
 	bool _sawDoneMarker = false;
@@ -2958,6 +3014,7 @@ private:
 	QTimer _idleTimer;
 	SseEventFramer _framer;
 	ThinkTagStreamFilter _thinkFilter;
+	cohavora::agent_core::FollowupTagStreamFilter _followupFilter;
 	QByteArray _errorOrJsonBuffer;
 	SseParseState _sseState;
 };
@@ -3269,7 +3326,8 @@ AgentRequestHandle *OpenAiCompatibleTransport::sendChat(const AgentChatRequest &
 		request.profile.connectTimeoutMs,
 		request.profile.idleTimeoutMs,
 		parent,
-		keyMismatch);
+		keyMismatch,
+		request.enableFollowupExtraction);
 }
 
 AgentRequestHandle *OpenAiCompatibleTransport::probe(

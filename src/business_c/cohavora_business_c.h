@@ -2652,6 +2652,60 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_client_pre
     size_t out_cap,
     size_t* out_len);
 
+typedef struct cohavora_followup_stream_filter cohavora_followup_stream_filter;
+typedef struct cohavora_followup_engine cohavora_followup_engine;
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_agent_build_followup_system_prompt(
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API cohavora_followup_stream_filter* cohavora_followup_filter_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_followup_filter_destroy(
+    cohavora_followup_stream_filter* filter);
+COHAVORA_BUSINESS_C_API void cohavora_followup_filter_reset(
+    cohavora_followup_stream_filter* filter);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_filter_feed(
+    cohavora_followup_stream_filter* filter,
+    const char* utf8_bytes,
+    size_t len,
+    char* out_clean_buf,
+    size_t out_clean_cap,
+    size_t* out_clean_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_filter_flush(
+    cohavora_followup_stream_filter* filter,
+    char* out_json_buf,
+    size_t out_json_cap,
+    size_t* out_json_len);
+
+COHAVORA_BUSINESS_C_API cohavora_followup_engine* cohavora_followup_engine_create(void);
+COHAVORA_BUSINESS_C_API void cohavora_followup_engine_destroy(
+    cohavora_followup_engine* engine);
+COHAVORA_BUSINESS_C_API void cohavora_followup_engine_clear(
+    cohavora_followup_engine* engine);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_record_tool(
+    cohavora_followup_engine* engine,
+    uint64_t turn_generation,
+    const char* tool_id,
+    const char* args_json,
+    const char* result_json);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_evaluate(
+    cohavora_followup_engine* engine,
+    const char* eval_req_json,
+    const cohavora_meeting_tool_filter* filter,
+    char* out_json_buf,
+    size_t out_json_cap,
+    size_t* out_json_len);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_record_event(
+    cohavora_followup_engine* engine,
+    const char* item_id,
+    int32_t event_kind);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_followup_engine_validate_click(
+    cohavora_followup_engine* engine,
+    const char* click_req_json,
+    const cohavora_meeting_tool_filter* filter,
+    uint8_t* out_allowed);
+
 COHAVORA_BUSINESS_C_API int32_t cohavora_asr_expected_sample_rate(
     int32_t protocol,
     const char* model);

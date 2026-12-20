@@ -614,4 +614,207 @@ Java_com_cohavora_kernel_ProtocolNative_buildClientPreferencesUiDetails(
     });
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupBuildSystemPrompt(
+    JNIEnv* env, jclass) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_agent_build_followup_system_prompt(buf, cap, out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, "");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupFilterCreate(
+    JNIEnv* env, jclass) {
+    return JniBoundary<jlong>(env, 0, [&]() -> jlong {
+        return reinterpret_cast<jlong>(cohavora_followup_filter_create());
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupFilterDestroy(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        cohavora_followup_filter_destroy(reinterpret_cast<cohavora_followup_stream_filter*>(handle));
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupFilterReset(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        cohavora_followup_filter_reset(reinterpret_cast<cohavora_followup_stream_filter*>(handle));
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupFilterFeed(
+    JNIEnv* env, jclass, jlong handle, jstring utf8Delta) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        auto* filter = reinterpret_cast<cohavora_followup_stream_filter*>(handle);
+        if (!filter) return SafeNewStringUtf(env, "");
+        const std::string input = JStringToUtf8(env, utf8Delta);
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_followup_filter_feed(
+                    filter, input.data(), input.size(), buf, cap, out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, "");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupFilterFlushJson(
+    JNIEnv* env, jclass, jlong handle) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        auto* filter = reinterpret_cast<cohavora_followup_stream_filter*>(handle);
+        if (!filter) return SafeNewStringUtf(env, R"({"cleanTail":"","status":0,"rawJson":""})");
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_followup_filter_flush(filter, buf, cap, out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, R"({"cleanTail":"","status":0,"rawJson":""})");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineCreate(
+    JNIEnv* env, jclass) {
+    return JniBoundary<jlong>(env, 0, [&]() -> jlong {
+        return reinterpret_cast<jlong>(cohavora_followup_engine_create());
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineDestroy(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        cohavora_followup_engine_destroy(reinterpret_cast<cohavora_followup_engine*>(handle));
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineClear(
+    JNIEnv* env, jclass, jlong handle) {
+    JniBoundaryVoid(env, [&]() {
+        cohavora_followup_engine_clear(reinterpret_cast<cohavora_followup_engine*>(handle));
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineRecordTool(
+    JNIEnv* env, jclass, jlong handle, jlong turnGen, jstring toolId, jstring argsJson, jstring resultJson) {
+    JniBoundaryVoid(env, [&]() {
+        auto* engine = reinterpret_cast<cohavora_followup_engine*>(handle);
+        if (!engine) return;
+        const std::string tid = JStringToUtf8(env, toolId);
+        const std::string args = JStringToUtf8(env, argsJson);
+        const std::string res = JStringToUtf8(env, resultJson);
+        cohavora_followup_engine_record_tool(
+            engine,
+            turnGen >= 0 ? static_cast<uint64_t>(turnGen) : 0u,
+            tid.c_str(),
+            args.c_str(),
+            res.c_str());
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineEvaluateJson(
+    JNIEnv* env,
+    jclass,
+    jlong handle,
+    jstring evalReqJson,
+    jint platform,
+    jboolean inMeeting,
+    jboolean allowInMeetingTools,
+    jboolean writesEnabled,
+    jboolean isHost,
+    jboolean accountDirAllowed,
+    jboolean clientPrefsAllowed,
+    jboolean encryptedMeeting,
+    jboolean e2eeAuthorized) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        auto* engine = reinterpret_cast<cohavora_followup_engine*>(handle);
+        if (!engine) return SafeNewStringUtf(env, "[]");
+        const std::string req = JStringToUtf8(env, evalReqJson);
+        cohavora_meeting_tool_filter filter{};
+        filter.struct_size = sizeof(filter);
+        filter.platform = static_cast<int32_t>(platform);
+        filter.in_meeting = inMeeting == JNI_TRUE ? 1u : 0u;
+        filter.allow_in_meeting_tools = allowInMeetingTools == JNI_TRUE ? 1u : 0u;
+        filter.writes_enabled = writesEnabled == JNI_TRUE ? 1u : 0u;
+        filter.is_host = isHost == JNI_TRUE ? 1u : 0u;
+        filter.account_directory_allowed = accountDirAllowed == JNI_TRUE ? 1u : 0u;
+        filter.client_prefs_allowed = clientPrefsAllowed == JNI_TRUE ? 1u : 0u;
+        filter.encrypted_meeting = encryptedMeeting == JNI_TRUE ? 1u : 0u;
+        filter.e2ee_context_authorized = e2eeAuthorized == JNI_TRUE ? 1u : 0u;
+        std::string out;
+        if (!FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_followup_engine_evaluate(
+                    engine, req.c_str(), &filter, buf, cap, out_len);
+            }, out)) {
+            return SafeNewStringUtf(env, "[]");
+        }
+        return SafeNewStringUtf(env, out);
+    });
+}
+
+JNIEXPORT void JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineRecordEvent(
+    JNIEnv* env, jclass, jlong handle, jstring itemId, jint eventKind) {
+    JniBoundaryVoid(env, [&]() {
+        auto* engine = reinterpret_cast<cohavora_followup_engine*>(handle);
+        if (!engine) return;
+        const std::string id = JStringToUtf8(env, itemId);
+        cohavora_followup_engine_record_event(engine, id.c_str(), static_cast<int32_t>(eventKind));
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_ProtocolNative_followupEngineValidateClick(
+    JNIEnv* env,
+    jclass,
+    jlong handle,
+    jstring clickReqJson,
+    jint platform,
+    jboolean inMeeting,
+    jboolean allowInMeetingTools,
+    jboolean writesEnabled,
+    jboolean isHost,
+    jboolean accountDirAllowed,
+    jboolean clientPrefsAllowed,
+    jboolean encryptedMeeting,
+    jboolean e2eeAuthorized) {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+        auto* engine = reinterpret_cast<cohavora_followup_engine*>(handle);
+        if (!engine) return JNI_FALSE;
+        const std::string req = JStringToUtf8(env, clickReqJson);
+        cohavora_meeting_tool_filter filter{};
+        filter.struct_size = sizeof(filter);
+        filter.platform = static_cast<int32_t>(platform);
+        filter.in_meeting = inMeeting == JNI_TRUE ? 1u : 0u;
+        filter.allow_in_meeting_tools = allowInMeetingTools == JNI_TRUE ? 1u : 0u;
+        filter.writes_enabled = writesEnabled == JNI_TRUE ? 1u : 0u;
+        filter.is_host = isHost == JNI_TRUE ? 1u : 0u;
+        filter.account_directory_allowed = accountDirAllowed == JNI_TRUE ? 1u : 0u;
+        filter.client_prefs_allowed = clientPrefsAllowed == JNI_TRUE ? 1u : 0u;
+        filter.encrypted_meeting = encryptedMeeting == JNI_TRUE ? 1u : 0u;
+        filter.e2ee_context_authorized = e2eeAuthorized == JNI_TRUE ? 1u : 0u;
+        uint8_t allowed = 0;
+        const cohavora_business_status st = cohavora_followup_engine_validate_click(
+            engine, req.c_str(), &filter, &allowed);
+        return (st == COHAVORA_BIZ_STATUS_OK && allowed != 0) ? JNI_TRUE : JNI_FALSE;
+    });
+}
+
 } // extern "C"

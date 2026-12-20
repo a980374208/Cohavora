@@ -646,13 +646,7 @@ export class AiSessionHistoryStore {
       }
       normalized.toolSteps = clonedSteps;
     }
-    if (msg.followups !== undefined && msg.followups.length > 0) {
-      const clonedFollowups: Array<CopilotFollowupUi> = [];
-      for (let i: number = 0; i < msg.followups.length; i++) {
-        clonedFollowups.push(this.cloneFollowup(msg.followups[i]));
-      }
-      normalized.followups = clonedFollowups;
-    }
+    // Dynamic follow-up suggestions stay in-memory only and are intentionally not persisted.
     if (typeof msg.canceled === 'boolean') {
       normalized.canceled = msg.canceled;
     }
@@ -710,13 +704,6 @@ export class AiSessionHistoryStore {
         arr.push(this.toolStepToRecord(clean.toolSteps[i]));
       }
       obj['toolSteps'] = arr;
-    }
-    if (clean.followups !== undefined && clean.followups.length > 0) {
-      const arr: Array<Record<string, Object>> = [];
-      for (let i: number = 0; i < clean.followups.length; i++) {
-        arr.push(this.followupToRecord(clean.followups[i]));
-      }
-      obj['followups'] = arr;
     }
     if (clean.canceled !== undefined) {
       obj['canceled'] = clean.canceled;
@@ -790,23 +777,7 @@ export class AiSessionHistoryStore {
       }
     }
 
-    const followupsList: Array<Object> = this.readArr(rec, 'followups');
-    if (followupsList.length > 0) {
-      const parsedFollowups: Array<CopilotFollowupUi> = [];
-      for (let i: number = 0; i < followupsList.length; i++) {
-        const fRec: Record<string, Object> | null = this.asRecord(followupsList[i]);
-        if (fRec !== null) {
-          const fu: CopilotFollowupUi = this.recordToFollowup(fRec);
-          if (fu.label.length > 0 || fu.prompt.length > 0) {
-            parsedFollowups.push(fu);
-          }
-        }
-      }
-      if (parsedFollowups.length > 0) {
-        msg.followups = parsedFollowups;
-      }
-    }
-
+    // Intentionally ignore legacy persisted followups on history reload.
     if (rec['canceled'] !== undefined && rec['canceled'] !== null) {
       msg.canceled = this.readBool(rec, 'canceled', false);
     }

@@ -9,6 +9,8 @@ import {
   CohavoraLazyDataSource,
   CopilotContextChipKind,
   CopilotConversationUiState,
+  CopilotFollowupEffect,
+  CopilotFollowupSubmitMode,
   CopilotFollowupUi,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -675,6 +677,8 @@ export struct CopilotPanelMessageDelegate {
   @Param thinkingExpanded: boolean = false;
   @Param canInteract: boolean = true;
   @Param canRetryLastTurn: boolean = false;
+  @Param showFollowups: boolean = false;
+  @Param dimFollowups: boolean = false;
 
   @Event onToggleThinking: (messageId: string) => void = (_id: string) => {};
   @Event onConfirmAction: (actionId: string) => void = (_id: string) => {};
@@ -682,7 +686,7 @@ export struct CopilotPanelMessageDelegate {
   @Event onRegenerate: (messageId: string) => void = (_id: string) => {};
   @Event onRetryLastTurn: () => void = () => {};
   @Event onEditAndResend: (msg: CopilotMessageUi) => void = (_m: CopilotMessageUi) => {};
-  @Event onSelectFollowup: (prompt: string) => void = (_p: string) => {};
+  @Event onSelectFollowup: (followup: CopilotFollowupUi) => void = (_f: CopilotFollowupUi) => {};
 
   @Local private copied: boolean = false;
   private copyTimerId: number = -1;
@@ -1252,6 +1256,7 @@ export struct CopilotPanelMessageDelegate {
           }
 
           if (
+            this.showFollowups &&
             this.message.streaming !== true &&
             this.message.followups !== undefined &&
             this.message.followups.length > 0
@@ -1259,37 +1264,56 @@ export struct CopilotPanelMessageDelegate {
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
               Repeat<CopilotFollowupUi>(this.message.followups)
                 .each((ri: RepeatItem<CopilotFollowupUi>) => {
-                  Button(ri.item.primary === true ? `✓ ${ri.item.label}` : `${ri.item.label} ›`)
-                    .id(ri.item.primary === true ? CohavoraTestTags.COPILOT_CONFIRM_FOLLOWUP_CHIP : undefined)
+                  Button(
+                    (ri.item.primary === true || ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE)
+                      ? `✓ ${ri.item.label}`
+                      : (ri.item.submitMode === CopilotFollowupSubmitMode.PREFILL
+                        ? `✎ ${ri.item.label}`
+                        : `${ri.item.label} ›`)
+                  )
+                    .id(
+                      (ri.item.primary === true || ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE)
+                        ? CohavoraTestTags.COPILOT_CONFIRM_FOLLOWUP_CHIP
+                        : undefined
+                    )
                     .height(30)
                     .borderRadius(999)
                     .padding({ left: 11, right: 11 })
                     .margin({ right: 6, bottom: 6 })
                     .fontSize(11.5)
-                    .fontWeight(ri.item.primary === true ? FontWeight.Bold : FontWeight.Medium)
+                    .fontWeight(
+                      (ri.item.primary === true ||
+                        ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE ||
+                        ri.item.effect === CopilotFollowupEffect.WRITE_PROPOSAL)
+                        ? FontWeight.Bold
+                        : FontWeight.Medium
+                    )
                     .fontColor(
-                      ri.item.primary === true
+                      (ri.item.primary === true || ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE)
                         ? (this.canInteract ? this.palette().onAccent : this.palette().textMuted)
-                        : (this.canInteract ? this.palette().accent : this.palette().textMuted)
+                        : ((this.canInteract && !this.dimFollowups) ? this.palette().accent : this.palette().textMuted)
                     )
                     .backgroundColor(
-                      ri.item.primary === true
+                      (ri.item.primary === true || ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE)
                         ? (this.canInteract ? this.palette().accent : this.palette().surfaceAlt)
-                        : this.palette().surface
+                        : (this.dimFollowups ? this.palette().surfaceAlt : this.palette().surface)
                     )
                     .border(
-                      ri.item.primary === true
+                      (ri.item.primary === true || ri.item.effect === CopilotFollowupEffect.CONFIRM_CONTINUE)
                         ? { width: 0 }
-                        : { width: 1, color: this.palette().accent }
+                        : {
+                            width: ri.item.effect === CopilotFollowupEffect.WRITE_PROPOSAL ? 1.5 : 1,
+                            color: this.dimFollowups ? this.palette().border : this.palette().accent
+                          }
                     )
                     .enabled(this.canInteract)
                     .onClick(() => {
                       if (this.canInteract) {
-                        this.onSelectFollowup(ri.item.prompt);
+                        this.onSelectFollowup(ri.item);
                       }
                     })
                 })
-                .key((f: CopilotFollowupUi, idx: number) => `${idx}_${f.label}_${f.primary === true ? 1 : 0}`)
+                .key((f: CopilotFollowupUi, idx: number) => `${idx}_${f.id ?? ''}_${f.label}_${f.primary === true ? 1 : 0}_${this.dimFollowups ? 1 : 0}`)
             }
             .width('100%')
           }
@@ -1336,6 +1360,7 @@ export struct CopilotChatPanel {
 
   @Event onSend: (text: string, chips: Array<CopilotContextChipKind>) => void =
     (_t: string, _c: Array<CopilotContextChipKind>) => {};
+  @Event onSendFollowup: ((followup: CopilotFollowupUi) => void) | undefined = undefined;
   @Event onStop: () => void = () => {};
   @Event onConfirmAction: (actionId: string) => void = (_id: string) => {};
   @Event onRejectAction: (actionId: string) => void = (_id: string) => {};
@@ -1761,17 +1786,19 @@ export struct CopilotChatPanel {
     return last.streaming !== true;
   }
 
-  private resolvedTrailingFollowups(): Array<CopilotFollowupUi> {
-    if (this.isStreamingBusy() || this.conversationState.followupSuggestions.length === 0) {
-      return [];
-    }
-    if (this.messagesSnapshot.length > 0) {
-      const last: CopilotMessageUi = this.messagesSnapshot[this.messagesSnapshot.length - 1];
-      if (last.followups !== undefined && last.followups.length > 0) {
-        return [];
+  private latestCompletedAssistantMessageId(): string {
+    for (let i: number = this.messagesSnapshot.length - 1; i >= 0; i--) {
+      const m: CopilotMessageUi = this.messagesSnapshot[i];
+      if (m.role === 'assistant' && m.streaming !== true) {
+        return m.id;
       }
     }
-    return this.conversationState.followupSuggestions;
+    return '';
+  }
+
+  private resolvedTrailingFollowups(): Array<CopilotFollowupUi> {
+    // Follow-ups are rendered exclusively inside the latest completed assistant message bubble.
+    return [];
   }
 
   @Builder
@@ -2412,6 +2439,10 @@ export struct CopilotChatPanel {
                     thinkingExpanded: this.resolveThinkingExpanded(ri.item),
                     canInteract: this.canCompose(),
                     canRetryLastTurn: this.conversationState.canRetryLastTurn,
+                    showFollowups: ri.item.id === this.latestCompletedAssistantMessageId() &&
+                      !this.hasUnresolvedPendingAction() &&
+                      this.editingMessageId.length === 0,
+                    dimFollowups: this.draftText.trim().length > 0 || this.pendingImages.length > 0,
                     onToggleThinking: (messageId: string) => {
                       this.toggleThinkingExpanded(messageId);
                     },
@@ -2432,14 +2463,23 @@ export struct CopilotChatPanel {
                       this.draftText = msg.content.slice(0, 2000);
                       this.selectedChips = msg.contextChips !== undefined ? msg.contextChips.slice() : [];
                     },
-                    onSelectFollowup: (prompt: string) => {
-                      this.onSend(prompt, this.selectedChips.slice());
+                    onSelectFollowup: (followup: CopilotFollowupUi) => {
+                      if (followup.submitMode === CopilotFollowupSubmitMode.PREFILL) {
+                        const existing: string = this.draftText.trimEnd();
+                        this.draftText = existing.length === 0
+                          ? followup.prompt.slice(0, 2000)
+                          : `${existing}\n${followup.prompt}`.slice(0, 2000);
+                      } else if (this.onSendFollowup !== undefined) {
+                        this.onSendFollowup(followup);
+                      } else {
+                        this.onSend(followup.prompt, []);
+                      }
                     }
                   })
                 }
               })
               .key((msg: CopilotMessageUi) =>
-                `${msg.id}_${this.thinkingVersion}_${this.resolveThinkingExpanded(msg) ? 1 : 0}_${this.canCompose() ? 1 : 0}_${this.conversationState.canRetryLastTurn ? 1 : 0}`
+                `${msg.id}_${this.thinkingVersion}_${this.resolveThinkingExpanded(msg) ? 1 : 0}_${this.canCompose() ? 1 : 0}_${this.conversationState.canRetryLastTurn ? 1 : 0}_${msg.id === this.latestCompletedAssistantMessageId() ? 1 : 0}_${this.draftText.trim().length > 0 || this.pendingImages.length > 0 ? 1 : 0}`
               )
               .virtualScroll(buildRepeatVirtualScrollOptions(this.messagesSnapshot.length, true))
 

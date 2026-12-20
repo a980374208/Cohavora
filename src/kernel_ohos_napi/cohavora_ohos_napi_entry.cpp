@@ -71,7 +71,7 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
     MaybeRegisterXComponentFromExports(env, exports);
 
     std::vector<napi_property_descriptor> props;
-    props.reserve(240);
+    props.reserve(260);
     cohavora::ohos_napi::RegisterKernelCNapiMethods(props);
     cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
     cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);

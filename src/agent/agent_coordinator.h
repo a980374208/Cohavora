@@ -5,6 +5,8 @@
 #include "src/agent/agent_speech_service.h"
 #include "src/agent/agent_transport.h"
 #include "src/agent/agent_types.h"
+#include "src/core/agent_core/followup_engine.h"
+#include "src/core/agent_core/followup_stream_filter.h"
 #include "src/agent/meeting_tool_registry.h"
 #include "src/agent/streaming_asr_session.h"
 
@@ -215,6 +217,8 @@ public:
 		const QString &text,
 		const QVector<AgentImageAttachment> &images = {},
 		const QVector<AgentContextChip> &contextChips = {});
+	[[nodiscard]] bool validateAndRecordFollowupClick(const AgentFollowupSuggestion &suggestion);
+	bool sendFollowupMessage(const AgentFollowupSuggestion &suggestion);
 	bool retryLastTurn();
 	bool regenerateFromAssistantMessage(const QString &assistantMessageId);
 	bool editAndResendUserMessage(
@@ -338,7 +342,11 @@ private:
 		const QString &pastTenseMessage,
 		const QString &resultSummary);
 	[[nodiscard]] QVector<AgentFollowupSuggestion> generateFollowupSuggestions(
-		int assistantMessageIndex) const;
+		int assistantMessageIndex);
+	[[nodiscard]] cohavora::agent_core::MeetingToolFilter buildFollowupToolFilter() const;
+	[[nodiscard]] cohavora::agent_core::FollowupGenerationStamp currentFollowupStamp(
+		const QString &assistantMessageId = QString()) const;
+	void invalidateFollowups(bool bumpMeetingGen, bool bumpAuthGen, bool clearMemory);
 	void flushPendingDeltas();
 	void resetStreamingBuffers();
 	void cancelActiveRequestWithReason(AgentChatMessage::Status terminalStatus, const QString &reason);
@@ -452,6 +460,12 @@ private:
 	uint64_t _meetingAttachmentGeneration = 0;
 	uint64_t _requestNonce = 0;
 	uint64_t _conversationNonce = 0;
+	uint64_t _followupMeetingGen = 1;
+	uint64_t _followupAuthGen = 1;
+	cohavora::agent_core::FollowupEngine _followupEngine;
+	cohavora::agent_core::FollowupTagStreamFilter _fallbackFollowupFilter;
+	bool _streamFollowupFilteredByTransport = false;
+	cohavora::agent_core::FollowupParseResult _pendingModelFollowups;
 	SessionGenerationToken _activeRequestToken;
 	PendingToolRoundState _activeToolRound;
 };

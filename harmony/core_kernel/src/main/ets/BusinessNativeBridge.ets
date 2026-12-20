@@ -2755,6 +2755,94 @@ export class BusinessNativeBridge {
       .buildClientPreferencesUiDetails(platform, rawPrefsJson, labelsJson);
   }
 
+  public static followupBuildSystemPrompt(): string {
+    return BusinessNativeBridge.mod('followupBuildSystemPrompt').followupBuildSystemPrompt();
+  }
+
+  public static followupFilterCreate(): Object | null {
+    return BusinessNativeBridge.mod('followupFilterCreate').followupFilterCreate();
+  }
+
+  public static followupFilterDestroy(handle: Object): void {
+    BusinessNativeBridge.mod('followupFilterDestroy').followupFilterDestroy(handle);
+  }
+
+  public static followupFilterReset(handle: Object): void {
+    BusinessNativeBridge.mod('followupFilterReset').followupFilterReset(handle);
+  }
+
+  public static followupFilterFeed(handle: Object, utf8Delta: string): string {
+    return BusinessNativeBridge.mod('followupFilterFeed').followupFilterFeed(handle, utf8Delta);
+  }
+
+  public static followupFilterFlushJson(handle: Object): string {
+    return BusinessNativeBridge.mod('followupFilterFlushJson').followupFilterFlushJson(handle);
+  }
+
+  public static followupEngineCreate(): Object | null {
+    return BusinessNativeBridge.mod('followupEngineCreate').followupEngineCreate();
+  }
+
+  public static followupEngineDestroy(handle: Object): void {
+    BusinessNativeBridge.mod('followupEngineDestroy').followupEngineDestroy(handle);
+  }
+
+  public static followupEngineClear(handle: Object): void {
+    BusinessNativeBridge.mod('followupEngineClear').followupEngineClear(handle);
+  }
+
+  public static followupEngineRecordTool(
+    handle: Object,
+    turnGen: number,
+    toolId: string,
+    argsJson: string,
+    resultJson: string
+  ): void {
+    BusinessNativeBridge.mod('followupEngineRecordTool').followupEngineRecordTool(
+      handle, turnGen, toolId, argsJson, resultJson);
+  }
+
+  public static followupEngineEvaluateJson(
+    handle: Object,
+    evalReqJson: string,
+    platform: number,
+    inMeeting: boolean,
+    allowInMeetingTools: boolean,
+    writesEnabled: boolean,
+    isHost: boolean,
+    accountDirAllowed: boolean,
+    clientPrefsAllowed: boolean,
+    encryptedMeeting: boolean,
+    e2eeAuthorized: boolean
+  ): string {
+    return BusinessNativeBridge.mod('followupEngineEvaluateJson').followupEngineEvaluateJson(
+      handle, evalReqJson, platform, inMeeting, allowInMeetingTools, writesEnabled,
+      isHost, accountDirAllowed, clientPrefsAllowed, encryptedMeeting, e2eeAuthorized);
+  }
+
+  public static followupEngineRecordEvent(handle: Object, itemId: string, eventKind: number): void {
+    BusinessNativeBridge.mod('followupEngineRecordEvent').followupEngineRecordEvent(
+      handle, itemId, eventKind);
+  }
+
+  public static followupEngineValidateClick(
+    handle: Object,
+    clickReqJson: string,
+    platform: number,
+    inMeeting: boolean,
+    allowInMeetingTools: boolean,
+    writesEnabled: boolean,
+    isHost: boolean,
+    accountDirAllowed: boolean,
+    clientPrefsAllowed: boolean,
+    encryptedMeeting: boolean,
+    e2eeAuthorized: boolean
+  ): boolean {
+    return BusinessNativeBridge.mod('followupEngineValidateClick').followupEngineValidateClick(
+      handle, clickReqJson, platform, inMeeting, allowInMeetingTools, writesEnabled,
+      isHost, accountDirAllowed, clientPrefsAllowed, encryptedMeeting, e2eeAuthorized);
+  }
+
   private static mapSessionSnapshot(
     snap: RawNapiSessionSnapshot,
     rec: SessionLifecycleRecord | undefined

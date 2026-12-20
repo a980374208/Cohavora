@@ -1142,12 +1142,32 @@ void CopilotSidebarWidget::buildUi() {
 	});
 	connect(_chatCanvas, &CopilotChatCanvasWidget::openSettingsRequested,
 		this, &CopilotSidebarWidget::openSettingsRequested);
-	connect(_chatCanvas, &CopilotChatCanvasWidget::followupClicked, this, [this](const QString &prompt) {
-		if (_coordinator && _coordinator->isConfigured() && !_coordinator->isStreaming()) {
+	connect(_chatCanvas, &CopilotChatCanvasWidget::followupSuggestionActivated, this,
+		[this](const AgentFollowupSuggestion &sug) {
+			if (!_coordinator || !_coordinator->isConfigured() || _coordinator->isStreaming()) {
+				return;
+			}
 			clearRequestError();
-			_coordinator->sendUserMessage(prompt);
-		}
-	});
+			if (sug.submitMode == AgentFollowupSubmitMode::Prefill) {
+				if (!_coordinator->validateAndRecordFollowupClick(sug)) {
+					return;
+				}
+				if (_inputEdit) {
+					QTextCursor cursor = _inputEdit->textCursor();
+					if (_inputEdit->toPlainText().trimmed().isEmpty()) {
+						cursor.select(QTextCursor::Document);
+						cursor.insertText(sug.prompt);
+					} else {
+						cursor.movePosition(QTextCursor::End);
+						cursor.insertText(QStringLiteral("\n") + sug.prompt);
+					}
+					_inputEdit->setTextCursor(cursor);
+					_inputEdit->setFocus();
+				}
+				return;
+			}
+			_coordinator->sendFollowupMessage(sug);
+		});
 	connect(_chatCanvas, &CopilotChatCanvasWidget::internalActionTriggered,
 		this, &CopilotSidebarWidget::handleInternalActionUrl);
 	connect(_chatCanvas, &CopilotChatCanvasWidget::editMessageRequested,
@@ -1177,10 +1197,22 @@ void CopilotSidebarWidget::buildUi() {
 		_scrollArea->viewport()->installEventFilter(this);
 	}
 	if (QScrollBar *vbar = _scrollArea->verticalScrollBar()) {
-		connect(vbar, &QScrollBar::valueChanged, this, [this] {
+		connect(vbar, &QScrollBar::valueChanged, this, [this](int val) {
+			if (!_applyingAutoScroll) {
+				if (const QScrollBar *bar = _scrollArea ? _scrollArea->verticalScrollBar() : nullptr) {
+					_stickToBottom = (bar->maximum() - val <= 48);
+				}
+			}
 			updateScrollToBottomButton();
 		});
-		connect(vbar, &QScrollBar::rangeChanged, this, [this] {
+		connect(vbar, &QScrollBar::rangeChanged, this, [this](int, int maxVal) {
+			if (_stickToBottom && maxVal > 0) {
+				if (QScrollBar *bar = _scrollArea ? _scrollArea->verticalScrollBar() : nullptr) {
+					_applyingAutoScroll = true;
+					bar->setValue(maxVal);
+					_applyingAutoScroll = false;
+				}
+			}
 			updateScrollToBottomButton();
 		});
 	}
@@ -1765,7 +1797,7 @@ void CopilotSidebarWidget::bindCoordinator() {
 		}));
 	_coordinatorConnections.push_back(connect(_coordinator, &AgentCoordinator::messageAdded, this,
 		[this](const AgentChatMessage &msg) {
-			const bool follow = isNearBottom();
+			const bool follow = (msg.role == AgentChatMessage::Role::User) || isNearBottom();
 			if (_chatCanvas) {
 				_chatCanvas->appendOrUpdateMessage(msg);
 			}
@@ -1818,11 +1850,13 @@ void CopilotSidebarWidget::bindCoordinator() {
 		[this](const AgentPendingToolAction &action) {
 			const bool follow = isNearBottom();
 			appendPendingActionUi(action);
+			syncActionButton();
 			scrollToBottomIfFollowing(follow);
 		}));
 	_coordinatorConnections.push_back(connect(_coordinator, &AgentCoordinator::pendingActionUpdated, this,
 		[this](const AgentPendingToolAction &action) {
 			updatePendingActionUi(action);
+			syncActionButton();
 		}));
 }
 
@@ -2140,6 +2174,23 @@ void CopilotSidebarWidget::syncHeaderAndState() {
 }
 
 void CopilotSidebarWidget::syncActionButton() {
+	if (_chatCanvas) {
+		const bool hasDraft = (_inputEdit && !_inputEdit->toPlainText().trimmed().isEmpty()) ||
+			!_pendingImages.isEmpty();
+		bool hasPendingActions = false;
+		if (_coordinator) {
+			for (const auto &pa : _coordinator->pendingActions()) {
+				if (pa.status == AgentPendingActionStatus::Pending) {
+					hasPendingActions = true;
+					break;
+				}
+			}
+		}
+		_chatCanvas->setComposerObstructionState(
+			hasDraft,
+			!_editingMessageId.isEmpty(),
+			hasPendingActions);
+	}
 	if (!_actionBtn) {
 		return;
 	}
@@ -2367,6 +2418,9 @@ bool CopilotSidebarWidget::isNearBottom() const {
 	if (!_scrollArea) {
 		return true;
 	}
+	if (_stickToBottom) {
+		return true;
+	}
 	const QScrollBar *bar = _scrollArea->verticalScrollBar();
 	return !bar || (bar->maximum() - bar->value() <= 48);
 }
@@ -2375,13 +2429,26 @@ void CopilotSidebarWidget::scrollToBottomIfFollowing(bool force) {
 	if (!force && !isNearBottom()) {
 		return;
 	}
+	_stickToBottom = true;
 	QTimer::singleShot(0, this, [this] {
-		if (!_scrollArea) {
+		if (!_scrollArea || !_stickToBottom) {
 			return;
 		}
-		if (QScrollBar *bar = _scrollArea->verticalScrollBar()) {
-			bar->setValue(bar->maximum());
+		if (_scrollContent) {
+			if (QLayout *lay = _scrollContent->layout()) {
+				lay->activate();
+			}
+			_scrollContent->adjustSize();
+			_scrollContent->updateGeometry();
+			QCoreApplication::sendPostedEvents(_scrollContent, QEvent::LayoutRequest);
 		}
+		QCoreApplication::sendPostedEvents(_scrollArea, QEvent::LayoutRequest);
+		if (QScrollBar *bar = _scrollArea->verticalScrollBar()) {
+			_applyingAutoScroll = true;
+			bar->setValue(bar->maximum());
+			_applyingAutoScroll = false;
+		}
+		updateScrollToBottomButton();
 	});
 }
 
@@ -3765,6 +3832,7 @@ void CopilotSidebarWidget::cancelEditingMessage() {
 	if (_editingBanner) {
 		_editingBanner->hide();
 	}
+	syncActionButton();
 }
 
 void CopilotSidebarWidget::syncLeftEdgeShadow() {

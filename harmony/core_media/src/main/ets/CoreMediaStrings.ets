@@ -69,8 +69,162 @@ export class CoreMediaStrings {
 
   public static followupModifyPrompt(): string {
     return CoreMediaStrings.isZh()
-      ? '我想修改上述参数细节：'
-      : 'I want to modify those details: ';
+      ? '请先按以下要求调整细节后再继续：'
+      : 'Please adjust the details before proceeding: ';
+  }
+
+  public static resolveFollowupTemplate(templateId: string, arg: string): Array<string> | null {
+    const zh: boolean = CoreMediaStrings.isZh();
+    switch (templateId) {
+      case 'tpl_continue_confirm':
+        return [
+          zh ? '确认并继续' : 'Confirm & continue',
+          zh ? '好的，请继续执行上述操作。' : 'Yes, please proceed with the action.'
+        ];
+      case 'tpl_continue_modify_details':
+        return [CoreMediaStrings.followupModifyLabel(), CoreMediaStrings.followupModifyPrompt()];
+      case 'tpl_recover_retry_tool':
+        return [
+          zh ? '重新尝试' : 'Retry query',
+          zh ? '请重新尝试上一次查询。' : 'Please retry the previous query.'
+        ];
+      case 'tpl_recover_e2ee_help':
+        return [
+          zh ? '如何授权加密会议' : 'How to authorize E2EE',
+          zh ? '请说明如何在端到端加密会议中授权 AI 上下文共享。' : 'Explain how to authorize AI context sharing in an encrypted meeting.'
+        ];
+      case 'tpl_recover_load_more_schedule':
+        return [
+          zh ? '查看更多日程' : 'Show more meetings',
+          zh ? '列出我更多即将开始的日程安排。' : 'List more of my upcoming scheduled meetings.'
+        ];
+      case 'tpl_schedule_view_conflicts':
+        return [
+          zh ? '查看冲突详情' : 'Inspect conflicts',
+          arg.length > 0
+            ? (zh ? `请列出日程中 ${arg} 处时间冲突的会议详情。` : `Show details of the ${arg} conflicting meeting overlap(s) in my schedule.`)
+            : (zh ? '请列出日程中存在时间冲突的会议详情。' : 'Show details of the conflicting meetings in my schedule.')
+        ];
+      case 'tpl_schedule_find_free_slot':
+        return [
+          zh ? '查找空闲时间' : 'Find free slots',
+          zh ? '帮我查找近期日程中可用的空闲时间段。' : 'Find available free time slots in my schedule.'
+        ];
+      case 'tpl_schedule_draft_reschedule':
+        return [
+          zh ? '起草改期通知' : 'Draft reschedule notice',
+          zh ? '帮我为冲突会议起草改期通知，建议调整到：' : 'Draft a reschedule notice for the conflicting meeting, proposing to move it to: '
+        ];
+      case 'tpl_schedule_book_meeting':
+        return [
+          zh ? '预约新会议' : 'Schedule a meeting',
+          zh ? '帮我预约一场新会议，主题为：' : 'Schedule a new meeting titled: '
+        ];
+      case 'tpl_schedule_view_week':
+        return [
+          zh ? '查看本周日程' : 'View week schedule',
+          zh ? '列出我本周所有的日程安排。' : 'List all my scheduled meetings for this week.'
+        ];
+      case 'tpl_schedule_check_after_tomorrow':
+        return [
+          zh ? '查询近几天安排' : 'Check next few days',
+          zh ? '帮我查询未来三天的会议日程安排。' : 'Check my scheduled meetings for the next three days.'
+        ];
+      case 'tpl_schedule_summarize_priorities':
+        return [
+          zh ? '梳理日程重点' : 'Summarize priorities',
+          zh ? '帮我梳理接下来这些会议的重点与会前准备事项。' : 'Summarize the key priorities and preparation needed for my upcoming meetings.'
+        ];
+      case 'tpl_net_mitigate_loss':
+        return [
+          zh ? '如何降低丢包影响' : 'How to reduce packet loss',
+          zh ? '根据当前网络遥测结果，我该如何降低丢包和视频卡顿影响？' : 'Based on the current telemetry, what concrete steps can I take to reduce packet loss and video stutter?'
+        ];
+      case 'tpl_net_check_av_settings':
+        return [
+          zh ? '检查音视频设置' : 'Check A/V settings',
+          zh ? '查看我当前的音视频和编码器设置。' : 'Show my current audio/video and encoder settings.'
+        ];
+      case 'tpl_net_recheck_telemetry':
+        return [
+          zh ? '重新检测网络' : 'Recheck network',
+          zh ? '重新检测当前会议的音视频遥测与网络质量。' : 'Recheck current audio/video telemetry and network quality.'
+        ];
+      case 'tpl_net_check_participants_media':
+        return [CoreMediaStrings.followupListParticipantsLabel(), CoreMediaStrings.followupListParticipantsDetailedPrompt()];
+      case 'tpl_net_explain_metrics':
+        return [
+          zh ? '解读网络指标' : 'Explain metrics',
+          zh ? '请通俗解释当前 RTT、抖动和码率指标对通话体验的影响。' : 'Explain what the current RTT, jitter, and bitrate metrics mean for call quality.'
+        ];
+      case 'tpl_transcript_extract_actions':
+        return [
+          zh ? '提取待办事项' : 'Extract action items',
+          zh ? '从刚才的会议语音转写中提取关键决定和待办事项。' : 'Extract the key decisions and action items from the spoken meeting transcripts.'
+        ];
+      case 'tpl_transcript_group_by_owner':
+        return [
+          zh ? '按负责人整理任务' : 'Group tasks by owner',
+          zh ? '根据会议语音转写内容，按负责人整理各项任务。' : 'Organize the tasks discussed in the spoken transcripts by owner.'
+        ];
+      case 'tpl_transcript_open_questions':
+        return [
+          zh ? '列出尚未解决的问题' : 'List open questions',
+          zh ? '列出会议语音转写中尚未形成明确结论的问题。' : 'List unresolved questions from the spoken meeting transcripts.'
+        ];
+      case 'tpl_chat_extract_actions':
+        return [
+          zh ? '提取聊天行动项' : 'Extract chat action items',
+          zh ? '从会议聊天记录中提取关键决定和行动项待办。' : 'Extract key decisions and action items from the meeting chat messages.'
+        ];
+      case 'tpl_chat_unresolved_questions':
+        return [
+          zh ? '列出聊天未决问题' : 'List open chat topics',
+          zh ? '列出会议聊天记录中尚未解答或待跟进的问题。' : 'List unanswered questions or open items from the meeting chat.'
+        ];
+      case 'tpl_tasks_prioritize':
+        return [
+          zh ? '按优先级排序' : 'Prioritize tasks',
+          zh ? '将已提取的待办事项按优先级和影响程度排序。' : 'Sort the extracted action items by priority and impact.'
+        ];
+      case 'tpl_tasks_deadlines':
+        return [
+          zh ? '整理截止时间' : 'Organize deadlines',
+          zh ? '为已提取的待办事项整理对应的负责人和截止时间。' : 'Organize the action items with owners and target deadlines.'
+        ];
+      case 'tpl_tasks_group_by_owner':
+        return [
+          zh ? '按负责人分类' : 'Group by owner',
+          zh ? '将已提取的待办事项按负责人分类整理。' : 'Group the extracted action items by responsible person.'
+        ];
+      case 'tpl_tasks_draft_notice':
+        return [
+          zh ? '生成会后通知草稿' : 'Draft follow-up notice',
+          zh ? '根据上述结论和待办生成一份简洁的会后通知草稿，发送对象为：' : 'Draft a concise post-meeting follow-up notice summarizing decisions and tasks for: '
+        ];
+      case 'tpl_prefs_explain_options':
+        return [
+          zh ? '解读偏好设置' : 'Explain preferences',
+          zh ? '说明我当前的客户端及入会媒体偏好设置对参会体验的影响。' : 'Explain how my current client and join-media preferences affect meetings.'
+        ];
+      case 'tpl_prefs_adjust_join_media':
+        return [
+          zh ? '调整入会默认设置' : 'Adjust join defaults',
+          zh ? '帮我调整入会媒体偏好设置为：' : 'Update my join-media preferences to: '
+        ];
+      case 'tpl_participants_diagnose_av':
+        return [
+          zh ? '诊断音视频质量' : 'Diagnose A/V quality',
+          zh ? '检查当前音视频遥测与网络质量并给出建议。' : 'Check current audio/video telemetry and network quality.'
+        ];
+      case 'tpl_participants_summarize_chat':
+        return [
+          zh ? '总结聊天记录' : 'Summarize chat',
+          zh ? '总结最近的会议聊天消息。' : 'Summarize the recent meeting chat messages.'
+        ];
+      default:
+        return null;
+    }
   }
 
   public static followupListParticipantsLabel(): string {
