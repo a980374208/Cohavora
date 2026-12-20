@@ -15,7 +15,12 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
+#include <QtCore/qglobal.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QtGui/QActionGroup>
+#else
 #include <QtWidgets/QActionGroup>
+#endif
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -773,7 +778,11 @@ void ScreenShareToolbarWindow::resizeEvent(QResizeEvent *event) {
     }
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+void ScreenShareToolbarWindow::enterEvent(QEnterEvent *event) {
+#else
 void ScreenShareToolbarWindow::enterEvent(QEvent *event) {
+#endif
     QWidget::enterEvent(event);
     cancelIdleCollapse();
     if (_collapsed) {

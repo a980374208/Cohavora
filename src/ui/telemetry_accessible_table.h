@@ -9,10 +9,10 @@
 
 namespace MeetingUI {
 
-// Qt 5 Windows exposes a writable, empty ValuePattern for ordinary table
+// Qt Windows exposes a writable, empty ValuePattern for ordinary table
 // cells even when the view and model both reject edits. Limit the adapter
 // to telemetry's flat, read-only models.
-#if defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if defined(Q_OS_WIN)
 class TelemetryReadOnlyView final : public QTableView {
 public:
     using QTableView::QTableView;
@@ -148,7 +148,7 @@ public:
     }
     QAccessibleInterface *childAt(int x,int y) const override {
         if (!view_) return nullptr;
-        const auto index=view_->indexAt(view_->viewport()->mapFromGlobal({x,y}));
+        const auto index=view_->indexAt(view_->viewport()->mapFromGlobal(QPoint(x,y)));
         return cellAt(index.row(),index.column());
     }
     QAccessibleInterface *focusChild() const override {
@@ -204,7 +204,7 @@ public:
 #endif
 
 inline QTableView *MakeAccessibleTelemetryView(QWidget *parent) {
-#if defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if defined(Q_OS_WIN)
     static const bool installed=[] {
         QAccessible::installFactory([](const QString &,QObject *object)->QAccessibleInterface * {
             if (auto *view=dynamic_cast<TelemetryReadOnlyView *>(object)) return new TelemetryAccessibleGrid(view);

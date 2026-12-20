@@ -9,6 +9,7 @@
 #include "src/core/session_shutdown_service.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QHash>
+#include <QtCore/QRandomGenerator>
 #include "src/core/meeting_chat_store.h"
 #include "src/core/meeting_transcript_store.h"
 #include "src/ui/meeting_transcript_model.h"
@@ -20,6 +21,7 @@
 #include "src/ui/remote_control_ui.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/share_popup_privacy.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/style/design_tokens.h"
@@ -509,22 +511,35 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 	setupCoordinatorBindings();
 	_coordinator->setLocalAudioMuted(_config.audioMuted);
 	_coordinator->setLocalVideoEnabled(_config.videoEnabled);
+	_videoRenderUiGate = OpenMeeting::QtCallbackGate<MeetingRoomWindow>::Create(this);
+	_remoteRenderCoalesceTimer = new QTimer(this);
+	_remoteRenderCoalesceTimer->setSingleShot(true);
+	_remoteRenderCoalesceTimer->setTimerType(Qt::PreciseTimer);
+	connect(_remoteRenderCoalesceTimer, &QTimer::timeout, this, &MeetingRoomWindow::onRemoteRenderTick);
 	_remoteRenderSession = std::make_unique<livekit::render::VideoRenderSession>(
 		[this](const std::string &identity, const QImage &image,
 		       livekit::render::VideoRenderFrame::Ptr frame) {
 			receiveRenderedVideoFrame(
 				image, QString::fromStdString(identity), std::move(frame));
 		});
+	_remoteRenderSession->SetFrameReadyNotification(makeVideoRenderReadyNotifier());
 	_remoteRenderTimer = new QTimer(this);
 	_remoteRenderTimer->setTimerType(Qt::PreciseTimer);
 	connect(_remoteRenderTimer, &QTimer::timeout, this, &MeetingRoomWindow::onRemoteRenderTick);
-	_remoteRenderTimer->start(33);
+	_remoteRenderTimer->start(100);
 
 	// 3. Reuse Coordinator's local audio and video sources to ensure device capture connects through to WebRTC send channels
 	bindLocalMediaSources();
 
 	const auto captureUiCallbacks = _captureUiCallbacks;
-	_localAudioSource->addSink([captureUiCallbacks](const livekit::AudioFrame &frame) {
+	struct LocalSpeakingThrottleState {
+		std::mutex mutex;
+		bool lastSpeaking = false;
+		float lastLevel = 0.0f;
+		std::chrono::steady_clock::time_point lastPost{};
+	};
+	auto speakingThrottle = std::make_shared<LocalSpeakingThrottleState>();
+	_localAudioSource->addSink([captureUiCallbacks, speakingThrottle](const livekit::AudioFrame &frame) {
 		if (!captureUiCallbacks->active()) return;
 		const auto &samples = frame.data();
 		if (!samples.empty()) {
@@ -535,6 +550,20 @@ MeetingRoomWindow::MeetingRoomWindow(const Config &config,
 			double rms = std::sqrt(sum / static_cast<double>(samples.size()));
 			float level = static_cast<float>(std::clamp(rms / 2200.0, 0.0, 1.0));
 			bool speaking = (level > 0.02f);
+			const auto now = std::chrono::steady_clock::now();
+			{
+				std::lock_guard<std::mutex> lock(speakingThrottle->mutex);
+				const bool stateChanged = (speaking != speakingThrottle->lastSpeaking);
+				const bool levelStepReady = speaking &&
+					(now - speakingThrottle->lastPost >= std::chrono::milliseconds(50)) &&
+					(std::abs(level - speakingThrottle->lastLevel) >= 0.03f);
+				if (!stateChanged && !levelStepReady) {
+					return;
+				}
+				speakingThrottle->lastSpeaking = speaking;
+				speakingThrottle->lastLevel = speaking ? level : 0.0f;
+				speakingThrottle->lastPost = now;
+			}
 			captureUiCallbacks->Post([speaking, level](MeetingRoomWindow *window) {
 				if (window->_sessionRunning.load(std::memory_order_acquire) &&
 					window->_localTile && !window->_config.audioMuted) {
@@ -713,10 +742,10 @@ void MeetingRoomWindow::showEvent(QShowEvent *e) {
 	_logicalWindowVisible = true;
 	updateChatUnread();
 	updateStageGeometry();
-	setupNativeWindow();
-	tryActivateGpuBackend();
 	syncPerimeterSurfaceHosts();
 	syncPerimeterMediaLoadFreeze();
+	setupNativeWindow();
+	tryActivateGpuBackend();
 	scheduleViewportIntent(true);
 	updateVideoLayout();
 }
@@ -976,7 +1005,7 @@ void MeetingRoomWindow::initLayout() {
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::messageSent, this, [this](const QString &text) {
 		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
 		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
-		QString msgId = QString("msg_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
+		QString msgId = QString("msg_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(QRandomGenerator::global()->bounded(1000));
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
 		item.id = msgId;
@@ -1006,7 +1035,7 @@ void MeetingRoomWindow::initLayout() {
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::imageSent, this, [this](const QString &fileName, const QByteArray &data) {
 		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
 		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
-		QString msgId = QString("img_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
+		QString msgId = QString("img_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(QRandomGenerator::global()->bounded(1000));
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
 		item.id = msgId;
@@ -1037,7 +1066,7 @@ void MeetingRoomWindow::initLayout() {
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::fileSent, this, [this](const QString &fileName, const QByteArray &data) {
 		const QString recipientId = _chatSidebar ? _chatSidebar->currentRecipientIdentity() : QString();
 		const QString recipientName = _chatSidebar ? _chatSidebar->currentRecipientName() : QString();
-		QString msgId = QString("file_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(qrand() % 1000);
+		QString msgId = QString("file_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(QRandomGenerator::global()->bounded(1000));
 		int64_t seq = _coordinator ? _coordinator->nextSequenceNumber() : (QDateTime::currentMSecsSinceEpoch() * 1000);
 		OpenMeeting::ChatMessageItem item;
 		item.id = msgId;
@@ -1565,7 +1594,60 @@ void MeetingRoomWindow::onTimerTick() {
 	}
 }
 
+std::function<void()> MeetingRoomWindow::makeVideoRenderReadyNotifier() {
+	if (!_videoRenderUiGate) {
+		_videoRenderUiGate = OpenMeeting::QtCallbackGate<MeetingRoomWindow>::Create(this);
+	}
+	const auto gate = _videoRenderUiGate;
+	const auto queued = _remoteRenderPullQueued;
+	return [gate, queued]() {
+		if (!gate || !gate->active() || !queued) return;
+		if (!queued->exchange(true, std::memory_order_acq_rel)) {
+			if (!gate->Post([queued](MeetingRoomWindow *window) {
+				queued->store(false, std::memory_order_release);
+				window->onProactiveRemoteRenderWake();
+			})) {
+				queued->store(false, std::memory_order_release);
+			}
+		}
+	};
+}
+
+void MeetingRoomWindow::scheduleRemoteRenderPull() {
+	onProactiveRemoteRenderWake();
+}
+
+void MeetingRoomWindow::onProactiveRemoteRenderWake() {
+	const bool remoteVisible = _remoteRenderSession &&
+		(isVideoStageVisible() || isSharedScreenVisible() || isFloatingListVisible());
+	const bool screenPreviewActive = _localScreenPreview && localScreenPreviewVisible();
+	if (!remoteVisible && !screenPreviewActive) {
+		return;
+	}
+	constexpr auto kMinProactivePullInterval = std::chrono::milliseconds(4);
+	const auto now = std::chrono::steady_clock::now();
+	if (_lastRemoteRenderPullSteady != std::chrono::steady_clock::time_point{} &&
+		now > _lastRemoteRenderPullSteady &&
+		(now - _lastRemoteRenderPullSteady) < kMinProactivePullInterval) {
+		if (_remoteRenderCoalesceTimer && !_remoteRenderCoalesceTimer->isActive()) {
+			const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				kMinProactivePullInterval - (now - _lastRemoteRenderPullSteady)).count();
+			const int delayMs = std::max(1, static_cast<int>((remainingUs + 999) / 1000));
+			_remoteRenderCoalesceTimer->start(delayMs);
+		}
+		return;
+	}
+	if (_remoteRenderCoalesceTimer && _remoteRenderCoalesceTimer->isActive()) {
+		_remoteRenderCoalesceTimer->stop();
+	}
+	onRemoteRenderTick();
+}
+
 void MeetingRoomWindow::onRemoteRenderTick() {
+	_lastRemoteRenderPullSteady = std::chrono::steady_clock::now();
+	if (_remoteRenderCoalesceTimer && _remoteRenderCoalesceTimer->isActive()) {
+		_remoteRenderCoalesceTimer->stop();
+	}
 	if (_remoteRenderSession && (isVideoStageVisible() || isSharedScreenVisible() || isFloatingListVisible())) {
 		_remoteRenderSession->RenderLatestFrames();
 		const auto nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -4313,8 +4395,12 @@ bool MeetingRoomWindow::localScreenPreviewVisible() const {
 }
 
 void MeetingRoomWindow::updateLocalScreenPreviewDemand() {
-    if (_localScreenPreview && !localScreenPreviewVisible()) {
-        _localScreenPreview->DiscardLatest("screen", _localScreenPreview->generation());
+    if (_localScreenPreview) {
+        if (!localScreenPreviewVisible()) {
+            _localScreenPreview->DiscardLatest("screen", _localScreenPreview->generation());
+        } else {
+            scheduleRemoteRenderPull();
+        }
     }
 }
 
@@ -4424,6 +4510,7 @@ void MeetingRoomWindow::updateVideoLayout() {
 
 	const int N = static_cast<int>(allTiles.size());
 	if (N == 0) {
+		if (_remoteRenderSession) _remoteRenderSession->ClearTargetSizeHints();
 		syncVideoCanvasLayout({});
 		return;
 	}
@@ -4485,6 +4572,21 @@ void MeetingRoomWindow::updateVideoLayout() {
 		} else {
 			tile->setVisible(rect.width > 0 && rect.height > 0 && !tile->layoutClipRect().isEmpty());
 			if (!gallery) tile->raise();
+		}
+	}
+	if (_remoteRenderSession) {
+		_remoteRenderSession->ClearTargetSizeHints();
+		if (!usingGpuCanvas) {
+			const qreal dpr = std::max(1.0, devicePixelRatioF());
+			for (auto *tile : allTiles) {
+				if (tile && !tile->isScreenShare() && tile->isVisible() &&
+					tile->width() > 0 && tile->height() > 0) {
+					_remoteRenderSession->SetTargetSizeHint(
+						tile->renderKey().toStdString(),
+						QSize(std::max(2, qRound(tile->width() * dpr)),
+						      std::max(2, qRound(tile->height() * dpr))));
+				}
+			}
 		}
 	}
 	syncVideoCanvasLayout(allTiles);
@@ -4629,6 +4731,13 @@ void MeetingRoomWindow::syncPerimeterMediaLoadFreeze() {
 		|| (_acceptedVideoPlan.detached_share.has_value() && _acceptedVideoPlan.detached_share->width > 0);
 	const bool frozen = (activeStreams >= 4) || screenSharing;
 	const bool shouldRegisterGlobal = frozen && _logicalWindowVisible && !_closingForSessionInvalidation;
+	const int effectiveMediaLoad = (_logicalWindowVisible && !_closingForSessionInvalidation)
+		? (screenSharing ? std::max(activeStreams, 4) : activeStreams)
+		: 0;
+	if (_reportedEffectMediaStreams != effectiveMediaLoad) {
+		MeetingUI::adjustEffectGlobalMediaStreamLoad(effectiveMediaLoad - _reportedEffectMediaStreams);
+		_reportedEffectMediaStreams = effectiveMediaLoad;
+	}
 	if (_registeredHighLoadMeeting != shouldRegisterGlobal) {
 		_registeredHighLoadMeeting = shouldRegisterGlobal;
 		MeetingUI::Window::AppSurfaceHost::setGlobalHighLoadMeetingActive(_registeredHighLoadMeeting);
@@ -4647,6 +4756,10 @@ void MeetingRoomWindow::syncPerimeterMediaLoadFreeze() {
 }
 
 void MeetingRoomWindow::retirePerimeterSurfaceHosts() {
+	if (_reportedEffectMediaStreams != 0) {
+		MeetingUI::adjustEffectGlobalMediaStreamLoad(-_reportedEffectMediaStreams);
+		_reportedEffectMediaStreams = 0;
+	}
 	if (_registeredHighLoadMeeting) {
 		_registeredHighLoadMeeting = false;
 		MeetingUI::Window::AppSurfaceHost::setGlobalHighLoadMeetingActive(false);
@@ -6201,10 +6314,14 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 		_coordinator && _coordinator->state() == OpenMeeting::MeetingState::InMeeting);
     auto nextPreview = active ? snapshot.preview : nullptr;
     if (_localScreenPreview && _localScreenPreview != nextPreview) {
+        _localScreenPreview->SetFrameReadyCallback({});
         _localScreenPreview->DiscardLatest("screen", _localScreenPreview->generation());
         if (_localScreenTile) _localScreenTile->clearShareAnnotations();
     }
     _localScreenPreview = std::move(nextPreview);
+    if (_localScreenPreview) {
+        _localScreenPreview->SetFrameReadyCallback(makeVideoRenderReadyNotifier());
+    }
 	if (active && !_localScreenTile) {
 		_localScreenTile = std::make_unique<VideoTileWidget>(QCoreApplication::translate("MeetingUI", "My Screen Share"), true, _stageContainer, true);
 		_localScreenTile->setIdentity(QStringLiteral("local-screen"));
@@ -6334,10 +6451,8 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		this, [this] {
             stopLiveKitSession(false);
         }, Qt::DirectConnection);
-	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::telemetrySnapshotChanged,
-		this, [this](const QVariantMap &snapshot) {
-			_topBar->setTelemetrySnapshot(snapshot);
-		});
+	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::topBarTelemetryChanged,
+		_topBar, &RoomTopBarWidget::setTelemetrySummary);
 	_bottomBar->shareScreenClicked() | rpl::on_next([this] { requestScreenShare(); }, lifetime());
 	_bottomBar->setScreenShareAvailable(_coordinator->canStartScreenShare());
 	_bottomBar->setWhiteboardHasContent(_coordinator->whiteboardHasContent());
@@ -7713,17 +7828,21 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_whiteboardPanel) _whiteboardPanel->canvas()->setEditingEnabled(false);
 	cancelMediaPreparation();
 	if (_captureUiCallbacks) _captureUiCallbacks->Revoke();
+	if (_videoRenderUiGate) _videoRenderUiGate->Revoke();
+	if (_remoteRenderPullQueued) _remoteRenderPullQueued->store(false, std::memory_order_release);
 	invalidateCameraCompletion();
 	cancelDeviceSwitchTelemetry();
 	closeAnnotationOverlay();
 	_annotationBinding.reset();
     if (_localScreenPreview) {
+        _localScreenPreview->SetFrameReadyCallback({});
         _localScreenPreview->DiscardLatest("screen", _localScreenPreview->generation());
     }
 	_localScreenPreview.reset();
 	if (_remoteRenderSession) _remoteRenderSession->Deactivate();
 	if (_meetingTimer) _meetingTimer->stop();
 	if (_remoteRenderTimer) _remoteRenderTimer->stop();
+	if (_remoteRenderCoalesceTimer) _remoteRenderCoalesceTimer->stop();
 	if (_recoveryBannerFadeTimer) _recoveryBannerFadeTimer->stop();
 	if (_localRecordingToastTimer) _localRecordingToastTimer->stop();
 	if (_localRecorderUiGate) _localRecorderUiGate->Revoke();

@@ -2,6 +2,7 @@
 // Timeline and ramp data belong to the editor, never to the native theme schema.
 window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, changed,
   renderInspector, renderBezierOverlay, selectLayers, ensureCustomModeForLayerEdits, refreshThumbs, picked, renderMockupOverlay}) {
+  const limits = window.CohavoraClientTheme.limits;
   const $ = id => document.getElementById(id);
   const records = new WeakMap();
   const fields = ['opacity','scale','offsetX','offsetY','angle','size','glow'];
@@ -10,7 +11,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     return records.get(layer);
   };
   let tick = 0, playing = false, last = 0, activeStop = 0, stopLayer;
-  const seconds = () => Math.min(60,Math.max(1,Number($('seconds').value)||8));
+  const seconds = () => Math.min(limits.maxDurationSec,Math.max(limits.minDurationSec,Number($('seconds').value)||8));
   const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
   const keys = layer => record(layer).keys;
   const at = layer => keys(layer).find(k => k.at === tick);
@@ -66,14 +67,18 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
   function restore(doc={}) {
     playing=false;
     tick=Number.isInteger(doc.tick)?clamp(doc.tick,0,1000):0;
-    $('seconds').value=clamp(Number(doc.duration)||8,1,60);
+    $('seconds').value=clamp(Number(doc.duration)||8,limits.minDurationSec,limits.maxDurationSec);
     $('loop-track').checked=doc.loop!==false;
     $('show-guides').checked=!!doc.guides;
     $('snap-guides').checked=!!doc.snap;
     $('guides').hidden=!doc.guides;
     $('timeline').hidden=!doc.timeline;
     $('timeline-toggle').setAttribute('aria-expanded',String(!!doc.timeline));
-    state.theme.layers.forEach((l,i)=>{
+    attachMotion(state.theme.layers,doc);
+  }
+  // Version previews and exports attach data to detached layers, never to the live timeline.
+  function attachMotion(layers,doc) {
+    layers.forEach((l,i)=>{
       const data=doc.motion?.[i];
       if (!Array.isArray(data?.keys)||!Array.isArray(data.stops)) return;
       const r=record(l);
@@ -83,9 +88,17 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
         fields.every(name=>Number.isFinite(k[name]))&&Array.isArray(k.bezierPoints)&&
         k.bezierPoints.length===8&&k.bezierPoints.every(Number.isFinite)).slice(0,1001);
       r.stops=data.stops.filter((s,j,arr)=>Number.isInteger(s?.pos)&&s.pos>0&&s.pos<100&&
-        (!j||s.pos>arr[j-1]?.pos)&&/^#[a-f0-9]{6}$/i.test(s.color)).slice(0,6);
+        (!j||s.pos>arr[j-1]?.pos)&&/^#[a-f0-9]{6}$/i.test(s.color)).slice(0,limits.maxGradientStops);
       r.uniforms=null;
     });
+  }
+  function prepareMotion(data) {
+    // Reuse draft validation without touching the live record until the edit is accepted.
+    const candidate = {};
+    attachMotion([candidate], {motion:[data]});
+    const parsed = record(candidate);
+    if (parsed.keys.length !== data.keys.length || parsed.stops.length !== data.stops.length) return null;
+    return layer => records.set(layer,parsed);
   }
   function duplicate(src,dst) {
     const {keys,stops,behavior}=record(src);
@@ -98,7 +111,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     $('time-output').textContent=(tick*seconds()/1000).toFixed(2)+'s';
     $('tracks').style.setProperty('--playhead',tick/10+'%');
     const key=l&&at(l);
-    $('key-add').disabled=!l||l.locked||!!key||keys(l).length>=64;
+    $('key-add').disabled=!l||l.locked||!!key||keys(l).length>=limits.maxKeyframesPerLayer;
     $('key-remove').disabled=!key||l.locked;
     $('ease').disabled=!l||l.locked;
     $('ease').querySelector('[value="custom"]').hidden=!key?.curve;
@@ -186,27 +199,27 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
   $('key-add').onclick=()=>{
     const l=currentLayer();
     if(!l||l.locked||at(l))return;
-    playing=false;checkpoint();ensureCustomModeForLayerEdits();
+    playing=false;checkpoint(null, 'key');ensureCustomModeForLayerEdits();
     writeKey(l,frameData(l));seek(tick);
   };
   $('key-remove').onclick=()=>{
     const l=currentLayer();
     if(!l||l.locked||!at(l))return;
-    checkpoint();
+    checkpoint(null, 'removeKey');
     const list=keys(l);
     list.splice(list.indexOf(at(l)),1);
     seek(tick);drawTracks();
   };
   $('ease').onchange=()=>{
     const l=currentLayer();
-    if(l&&!l.locked&&at(l)){checkpoint();delete at(l).curve;at(l).ease=$('ease').value;studio.sync()}
+    if(l&&!l.locked&&at(l)){checkpoint(null, 'curve');delete at(l).curve;at(l).ease=$('ease').value;studio.sync()}
   };
   function edit(l,property){
     if(!keys(l).length||(!fields.includes(property)&&property!=='bezierPoints'))return l;
     playing=false;
     if(!at(l)){
-      if(keys(l).length>=64){
-        $('studio-note').textContent='每层最多 64 帧，请先删除一帧';
+      if(keys(l).length>=limits.maxKeyframesPerLayer){
+        $('studio-note').textContent='每层最多 '+limits.maxKeyframesPerLayer+' 帧，请先删除一帧';
         requestAnimationFrame(renderInspector);
         return frameData(l);
       }
@@ -282,7 +295,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     $('stop-color').value=list[activeStop].color;
     $('stop-at').value=list[activeStop].pos;
     $('stop-at').disabled=$('stop-del').disabled=fixed;
-    $('stop-add').disabled=list.length>=8;
+    $('stop-add').disabled=list.length>=limits.maxGradientStops+2;
   }
   function percent(e){
     const rect=ramp.getBoundingClientRect();
@@ -297,14 +310,14 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     const list=stops(l),i=activeStop;
     if(!i||i>=list.length-1||l.locked)return;
     const pos=clamp(Math.round(value),list[i-1].pos+1,list[i+1].pos-1);
-    if(pos!==list[i].pos){checkpoint(source);list[i].pos=pos}
+    if(pos!==list[i].pos){checkpoint(source, 'stop');list[i].pos=pos}
     paintRamp(l);
   }
   function insert(pos){
     const l=currentLayer();
     if(!l||l.locked)return;
     const list=stops(l);
-    if(list.length>=8)return;
+    if(list.length>=limits.maxGradientStops+2)return;
     if(pos===undefined){
       let width=0;
       list.slice(1).forEach((s,i)=>{
@@ -312,7 +325,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
       });
     }
     if(pos<=0||pos>=100||list.some(s=>s.pos===pos))return;
-    checkpoint();activeStop=list.findIndex(s=>s.pos>pos);
+    checkpoint(null, 'addStop');activeStop=list.findIndex(s=>s.pos>pos);
     record(l).stops.splice(activeStop-1,0,{pos,color:'#48c9be'});
     paintRamp(l,true);
   }
@@ -320,12 +333,12 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
   $('stop-add').onclick=()=>insert();
   $('stop-del').onclick=()=>{
     const l=currentLayer();
-    checkpoint();record(l).stops.splice(activeStop-1,1);activeStop--;paintRamp(l,true);
+    checkpoint(null, 'removeStop');record(l).stops.splice(activeStop-1,1);activeStop--;paintRamp(l,true);
   };
   $('stop-at').onchange=e=>moveStop(currentLayer(),Number(e.target.value),null);
   $('stop-color').oninput=e=>{
     const l=currentLayer(),list=stops(l);
-    checkpoint(e.target);
+    checkpoint(e.target, 'stop');
     const color=e.target.value.toUpperCase();
     if(activeStop===0||activeStop===list.length-1){
       if(!activeStop)l.colorStart=color;
@@ -375,9 +388,9 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     }
     return false;
   }
-  function exportTimeline(list) {
+  function exportTimeline(list, source) {
     if (!Array.isArray(list) || !list.some(l => keys(l).length > 0)) return null;
-    return { durationSec: seconds(), loop: $('loop-track').checked };
+    return { durationSec: source?.duration ?? seconds(), loop: source?.loop ?? $('loop-track').checked };
   }
   function restoreLayerMotion(layer, sourceLayer) {
     if (!layer || !sourceLayer) return;
@@ -386,7 +399,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
       ? sourceLayer.gradientStops
           .filter((s, j, arr) => Number.isFinite(s?.pos) && s.pos > 0 && s.pos < 100 &&
             (!j || s.pos > arr[j - 1]?.pos) && /^#[a-f0-9]{6}$/i.test(s.color))
-          .slice(0, 6)
+          .slice(0,limits.maxGradientStops)
           .map(s => ({ pos: Math.round(s.pos), color: s.color.slice(0, 7).toUpperCase() }))
       : [];
     const baseBezier = Array.isArray(layer.bezierPoints) && layer.bezierPoints.length === 8
@@ -396,7 +409,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
       ? sourceLayer.keyframes
           .filter((k, j, arr) => Number.isInteger(k?.at) && k.at >= 0 && k.at <= 1000 &&
             (!j || k.at > arr[j - 1]?.at) && ['hold', 'smooth', 'linear'].includes(k.ease))
-          .slice(0, 64)
+          .slice(0,limits.maxKeyframesPerLayer)
           .map(k => {
             const out = {
               at: k.at,
@@ -419,7 +432,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     playing = false;
     tick = 0;
     if (theme?.timeline && typeof theme.timeline === 'object') {
-      $('seconds').value = clamp(Number(theme.timeline.durationSec) || 8, 1, 60);
+      $('seconds').value = clamp(Number(theme.timeline.durationSec) || 8, limits.minDurationSec, limits.maxDurationSec);
       $('loop-track').checked = theme.timeline.loop !== false;
     } else {
       $('seconds').value = 8;
@@ -438,7 +451,7 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
     drawTracks();
   }
   function prepareExport(list){
-    if(list.some(l=>keys(l).length>64)){alert('每层最多导出 64 帧，请精简后重试');return null}
+    if(list.some(l=>keys(l).length>limits.maxKeyframesPerLayer)){alert('每层最多导出 ' + limits.maxKeyframesPerLayer + ' 帧，请精简后重试');return null}
     const shifted=l=>['nebula','tide','aurora','orbit','bokeh','contours'].includes(l.type)&&
       [l,...keys(l)].some(x=>x.offsetX!==.5||x.offsetY!==.5);
     if(list.some(l=>shifted(l)||record(l).behavior||keys(l).some(k=>k.curve||k.props))&&
@@ -449,11 +462,11 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
       delete plain.gradientStops;
       delete plain.keyframes;
       if(r.stops.length>0&&l.type==='gradient'){
-        plain.gradientStops=r.stops.slice(0,6).map(s=>({pos:s.pos,color:s.color.slice(0,7).toUpperCase()}));
+        plain.gradientStops=r.stops.slice(0,limits.maxGradientStops).map(s=>({pos:s.pos,color:s.color.slice(0,7).toUpperCase()}));
       }
       if(r.keys.length>0){
         const needsBezier=l.type==='ribbon'||l.type==='path'||l.type==='particles';
-        plain.keyframes=r.keys.slice(0,64).map(k=>{
+        plain.keyframes=r.keys.slice(0,limits.maxKeyframesPerLayer).map(k=>{
           const item={at:k.at,ease:k.curve?"linear":k.ease};
           k=sample(l,k.at);
           for(const name of fields)item[name]=k[name];
@@ -469,5 +482,5 @@ window.createMotionEditor = function ({state, el, t, currentLayer, checkpoint, c
   const studio=window.createStudio({state,el,record,keys,at,currentLayer,checkpoint,changed,drawTracks,seek,
     selectLayers,picked,edit,sample,frameData,fields,renderInspector,renderBezierOverlay,refreshThumbs,
     ensureCustomModeForLayerEdits,renderMockupOverlay,clamp,snap,time:()=>tick,stop:()=>{playing=false}});
-  return {sync:studio.sync,restore,snapshot,duplicate,sample,edit,advance,drawTracks,rampView,snap,prepareExport,exportTimeline,restoreFromTheme,restoreLayerMotion};
+  return {sync:studio.sync,isPlaying:()=>playing,isInteracting:now=>playing||studio.isAnimating(now),restore,snapshot,duplicate,sample,edit,advance,drawTracks,rampView,snap,attachMotion,prepareMotion,prepareExport,exportTimeline,restoreFromTheme,restoreLayerMotion};
 };

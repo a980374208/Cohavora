@@ -10,7 +10,9 @@
     return;
   }
 
+  const client = window.CohavoraClientTheme;
   const t = (key, vars) => I18n.t(key, vars);
+  let requestRender = () => {};
 
   const GLASS_KEYS = [
     ['headerOpacity', 'glass.header'],
@@ -348,8 +350,9 @@
       loginServerOpen: false,
       contactsTab: 0,
       meetingMulti: false,
+      meetingEffects: true,
       meetingSide: '',
-      micOn: true,
+      micOn: false,
       camOn: false,
       e2eeOn: false,
     },
@@ -490,7 +493,8 @@
       el.modeSelect.value = '8';
       state.renderer.mode = 8;
       updateCanvasLabel();
-      applyMockupGlassVars();
+      if(state.overlay==='settings')renderMockupOverlay();
+      else applyMockupGlassVars();
       renderBezierOverlay();
     }
   }
@@ -542,11 +546,12 @@
       el.modeSelect.value = '1';
     }
     state.renderer.themeSpec = state.theme;
-    state.renderer.tone = state.tone;
+    state.renderer.tone = effectiveTone();
     state.renderer.mobile = state.mobile;
     state.renderer.mode = modeVal;
     state.renderer.globalIntensity = Number(el.hudIntensity.value);
     state.renderer.trailReachScale = Number(el.hudReach.value);
+    requestRender();
   }
 
   function totalAllocatedParticles() {
@@ -589,6 +594,7 @@
       out.textContent = enabled ? val.toFixed(2) : t('glass.auto');
 
       chk.addEventListener('change', () => {
+        checkpoint(chk, 'glass');
         if (!state.theme.glass) state.theme.glass = {};
         if (chk.checked) {
           state.theme.glass[key] = Number(rng.value);
@@ -599,14 +605,17 @@
           rng.disabled = true;
           out.textContent = t('glass.auto');
         }
+        ensureCustomModeForLayerEdits();
         applyMockupGlassVars();
       });
 
       rng.addEventListener('input', () => {
+        checkpoint(rng, 'glass');
         if (!state.theme.glass) state.theme.glass = {};
         const v = Number(rng.value);
         state.theme.glass[key] = v;
         out.textContent = v.toFixed(2);
+        ensureCustomModeForLayerEdits();
         applyMockupGlassVars();
       });
 
@@ -638,6 +647,7 @@
   function setActiveTone(tone, skipRender) {
     state.tone = tone;
     document.documentElement.dataset.tone = tone;
+    applyClientTokens();
     document.querySelectorAll('[data-tone-btn]').forEach((b) => {
       b.classList.toggle('active', b.dataset.toneBtn === tone);
     });
@@ -646,6 +656,7 @@
 
   function setActiveOverlay(overlay) {
     changed();
+    if(overlay==='meeting')state.mock.inMeeting=true;
     state.overlay = overlay;
     if (el.overlaySelect) el.overlaySelect.value = overlay;
     renderMockupOverlay();
@@ -672,7 +683,7 @@
     const preset = SCENE_PRESETS[presetKey];
     if (!preset) return;
     state.themeGeneration += 1;
-    resetLayerHistory();
+    checkpoint(null, 'preset', t(preset.titleKey));
     changed();
     state.activePreset = presetKey;
     wallpaperBlob = null;
@@ -694,79 +705,123 @@
     showToast(t('toast.appliedPreset', { title: t(preset.titleKey) }));
   }
 
+  const panelOpacity = document.getElementById('preview-opacity');
+  const clientBase = document.getElementById('client-base');
+  function emptyClientScene() {
+    return state.overlay !== 'none' && Number(el.modeSelect.value) === 8 && !state.theme.layers.length;
+  }
+  function useClientBase() {
+    return (state.overlay==='meeting' && !state.mock.meetingEffects) || (emptyClientScene() && clientBase.checked);
+  }
+  clientBase.addEventListener('change', applyMockupGlassVars);
+
+  function effectiveTone() {
+    if (Number(el.modeSelect.value) !== 8 || useClientBase()) return state.tone;
+    return themeTone(state.theme, state.tone);
+  }
+
+  function themeTone({tonePolicy, luminance, background}, tone) {
+    const forced = {forceDark:'dark', forceLight:'light', forceTeal:'teal'}[tonePolicy];
+    if (forced) return forced;
+    const [r,g,b] = hexToRgbArray(background);
+    const mean = luminance?.meanLuma >= 0 ? luminance.meanLuma : (.2126*r+.7152*g+.0722*b)/255;
+    return mean < client.darkThreshold ? 'dark' : tone;
+  }
+
   function applyMockupGlassVars() {
-    const pal = Engine.TONE_PALETTES[state.tone] || Engine.TONE_PALETTES.dark;
-    const isDark = state.tone === 'dark';
-    const isTeal = state.tone === 'teal';
-    const g = state.theme.glass || {};
-    const modeVal = Number(el.modeSelect.value);
+    const tone = effectiveTone();
+    if (state.renderer) state.renderer.tone = tone;
+    el.mockupContainer.dataset.tone = tone;
+    applyClientTokens(el.mockupContainer.style, tone);
+    const pal = Engine.TONE_PALETTES[effectiveTone()] || Engine.TONE_PALETTES.dark;
+    const isDark = tone === 'dark';
+    const mode = Number(el.modeSelect.value);
+    const plain = mode === 0 || useClientBase();
+    const custom = mode === 8 && !plain;
+    const scene = state.overlay !== 'none';
+    el.stageFrame.classList.toggle('client-window', scene);
+    el.stageFrame.dataset.scene=state.overlay;
+    document.getElementById('empty-base-option').hidden = !emptyClientScene();
+    el.mockupContainer.classList.toggle('plain-client', plain);
+    for (const [id, value] of [['preview-aurora',4],['preview-custom',8]]) {
+      const btn=document.getElementById(id);
+      btn.hidden=!scene;
+      btn.setAttribute('aria-pressed',mode===value);
+    }
+    panelOpacity.parentElement.hidden=!scene;
+    byId('preview-custom').title=t('preview.exportHint');
+    for(const input of document.querySelectorAll('.panel-alpha input')){
+      input.min=client.panel.min;
+      input.max=client.panel.max;
+      input.value=panelOpacity.value;
+      input.style.setProperty('--fill', ((input.value-input.min)/(input.max-input.min)*100)+'%');
+      input.nextElementSibling.textContent=input.value+'%';
+      input.setAttribute('aria-valuetext',input.value+'%');
+      input.disabled=plain;
+    }
 
-    // Determine effective canvas background luminance for smart light-over-dark glass protection
-    const lum = state.theme.luminance;
-    const activeBgHex = modeVal === 8 ? (state.theme.background || pal.surface) : pal.surface;
-    const bgLuma = (lum && lum.meanLuma >= 0 && modeVal === 8 && state.wallpaperImage)
-      ? lum.meanLuma
-      : relativeLuminanceFromRgb(hexToRgbArray(activeBgHex));
-    const lightOverDark = !isDark && bgLuma < 0.30;
-
-    const baseRgbArr = lightOverDark
-      ? (isTeal ? [246, 255, 252] : [255, 255, 255])
-      : hexToRgbArray(pal.surfaceCard, isDark ? [36, 40, 49] : [255, 255, 255]);
-    const surfRgb = baseRgbArr.join(', ');
-    const winRgb = hexToRgbArray(pal.surface, isDark ? [23, 26, 32] : [245, 247, 250]).join(', ');
-
-    const headerDefault = lightOverDark ? 0.80 : (isDark ? 0.44 : 0.58);
-    const sideDefault = lightOverDark ? 0.82 : (isDark ? 0.56 : 0.68);
-    const cardDefault = lightOverDark ? 0.86 : (isDark ? 0.68 : 0.78);
-    const bubbleDefault = lightOverDark ? 0.90 : (isDark ? 0.78 : 0.86);
-    const inputDefault = lightOverDark ? 0.94 : (isDark ? 0.84 : 0.91);
-    const popupDefault = lightOverDark ? 0.88 : (isDark ? 0.64 : 0.82);
-
-    const headerA = g.headerOpacity !== undefined ? g.headerOpacity : headerDefault;
-    const sideA = g.sidebarOpacity !== undefined ? g.sidebarOpacity : sideDefault;
-    const cardA = g.cardOpacity !== undefined ? g.cardOpacity : cardDefault;
-    const bubbleA = g.bubbleOpacity !== undefined ? g.bubbleOpacity : bubbleDefault;
-    const inputA = g.inputOpacity !== undefined ? g.inputOpacity : inputDefault;
-    const popupA = g.popupOpacity !== undefined ? g.popupOpacity : popupDefault;
-
-    const ink = lightOverDark ? '#14223a' : pal.text;
-    const sub = lightOverDark ? '#3c4d66' : pal.textSecondary;
-    const edge = lightOverDark
-      ? 'rgba(255, 255, 255, 0.74)'
-      : (isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.12)');
-    const highlight = lightOverDark
-      ? 'rgba(255, 255, 255, 0.62)'
-      : (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.50)');
-    const soft = lightOverDark
-      ? (isTeal ? 'rgba(217, 241, 231, 0.78)' : 'rgba(226, 234, 246, 0.72)')
-      : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)');
-    const tint = lightOverDark
-      ? (isTeal ? 'rgba(212, 242, 231, 0.90)' : 'rgba(224, 238, 255, 0.90)')
-      : pal.accentSoft;
-    const shadow = lightOverDark
-      ? '0 10px 30px rgba(4, 15, 35, 0.18)'
-      : (isDark ? '0 10px 32px rgba(0, 0, 0, 0.28)' : '0 8px 24px rgba(15, 42, 82, 0.10)');
-
-    const rootStyle = el.mockupContainer.style;
-    rootStyle.setProperty('--mk-top', `rgba(${surfRgb}, ${headerA})`);
-    rootStyle.setProperty('--mk-side', `rgba(${surfRgb}, ${sideA})`);
-    rootStyle.setProperty('--mk-sheet', `rgba(${surfRgb}, ${cardA})`);
-    rootStyle.setProperty('--mk-bubble', `rgba(${surfRgb}, ${bubbleA})`);
-    rootStyle.setProperty('--mk-field', `rgba(${surfRgb}, ${inputA})`);
-    rootStyle.setProperty('--mk-popup', `rgba(${surfRgb}, ${popupA})`);
-    rootStyle.setProperty('--mk-ink', ink);
-    rootStyle.setProperty('--mk-sub', sub);
-    rootStyle.setProperty('--mk-edge', edge);
-    rootStyle.setProperty('--mk-highlight', highlight);
-    rootStyle.setProperty('--mk-soft', soft);
-    rootStyle.setProperty('--mk-tint', tint);
-    rootStyle.setProperty('--mk-accent', pal.accent);
-    rootStyle.setProperty('--mk-accent-ink', isDark ? '#0e2238' : '#ffffff');
-    rootStyle.setProperty('--mk-shadow', shadow);
-    rootStyle.setProperty('--mk-blur', 'blur(8px) saturate(125%)');
-
-    const scrimA = lum && lum.meanLuma >= 0 ? Math.min(0.45, lum.recommendedMinScrim * 0.45) : 0;
-    rootStyle.setProperty('--mk-scrim', scrimA > 0 ? `rgba(${winRgb}, ${scrimA.toFixed(3)})` : 'transparent');
+    // Mirror resolveGlassPalette in src/ui/style/design_tokens.cpp.
+    const g = custom ? state.theme.glass || {} : {};
+    const delta = (Number(panelOpacity.value)-client.panel.base)/100;
+    const surface = hexToRgbArray(pal.surfaceCard);
+    const luminance = custom && state.wallpaperImage ? state.theme.luminance : null;
+    const bg = hexToRgbArray(custom ? state.theme.background : pal.surface);
+    const mean = luminance?.meanLuma >= 0 ? luminance.meanLuma :
+      custom ? (bg[0]*.2126+bg[1]*.7152+bg[2]*.0722)/255 : relativeLuminanceFromRgb(bg);
+    const spread = Math.min(.5,luminance?.variance || 0);
+    const text = relativeLuminanceFromRgb(hexToRgbArray(pal.text));
+    const backdrop = hexToRgbArray(isDark ? pal.surface : pal.surfaceCard);
+    const mix = (a,b,f)=>a.map((v,i)=>v*f+b[i]*(1-f));
+    const worst = [mean-spread,mean+spread].map(v=>{
+      const x=Math.max(0,Math.min(1,v));
+      return Array(3).fill(255*(x<=.0031308?12.92*x:1.055*Math.pow(x,1/2.4)-.055));
+    });
+    let scrim=0;
+    function alpha(role){
+      if(plain)return 1;
+      const {key, dark, light, min, max, scale} = client.glass[role];
+      const base = g[key] >= 0 ? g[key] : isDark ? dark : light;
+      const initial=Math.max(min,Math.min(max,base+delta*scale));
+      if(role==='popup')return initial;
+      let value=initial;
+      function readable(shade){
+        return worst.every(gray=>{
+          const y=relativeLuminanceFromRgb(mix(surface,mix(backdrop,gray,shade),value));
+          return (Math.max(y,text)+.05)/(Math.min(y,text)+.05)>=4.5;
+        });
+      }
+      if(!readable(0)){
+        while(value<max&&!readable(0))value=Math.min(max,value+.02);
+        scrim=Math.max(scrim,(value-initial)*.5);
+        while(scrim<.85&&!readable(scrim))scrim=Math.min(.85,scrim+.04);
+      }
+      return value;
+    }
+    const roles={
+      sheet:alpha('card'), top:alpha('header'), side:alpha('sidebar'),
+      bubble:alpha('bubble'), field:alpha('input'), popup:alpha('popup'),
+      toolbar:alpha('toolbar'), banner:alpha('banner'),
+    };
+    const border=hexToRgbArray(pal.pressed);
+    const style=el.mockupContainer.style;
+    const set=(name,value)=>style.setProperty('--mk-'+name,value);
+    for(const [role,a] of Object.entries(roles))set(role,`rgba(${surface},${a})`);
+    set('edge',`rgba(${border},${plain ? 1 : client.borderAlpha[isDark?'dark':'light']})`);
+    set('scrim',`rgba(${backdrop},${scrim})`);
+    set('ink',pal.text);
+    set('sub',pal.textSecondary);
+    set('soft',pal.surfaceAlt);
+    set('pressed',pal.pressed);
+    set('tint',pal.accentSoft);
+    set('accent',pal.accent);
+    set('accent-ink',pal.onAccent);
+    set('banner',`rgba(${hexToRgbArray(pal.surfaceAlt)},${roles.banner})`);
+    const variant = isDark ? 'dark' : 'light';
+    set('room-notice', 'rgba('+hexToRgbArray(pal.surfaceAlt)+','+(client.roomTint.notice[variant]/255)+')');
+    set('room-header', 'rgba('+surface+','+(client.roomTint.header[variant]/255)+')');
+    set('shadow','none');
+    set('highlight','transparent');
+    set('blur','none');
   }
 
   // --- Inline SVG Icons (matching cohavora-room.html crisp strokes) ---
@@ -895,11 +950,11 @@
   function buildLoginCard() {
     const tab = state.mock.loginTab;
     const showPw = state.mock.loginShowPw;
-    const pwVal = showPw ? 'Demo-2026' : '•••••••••';
+    const pwVal = tab === 0 ? '' : 'Demo-2026';
     const pwField = (lbl) => `
       <label class="mk-auth-field">${lbl}
         <div class="mk-pw-wrap">
-          <input class="mk-auth-input" type="${showPw ? 'text' : 'password'}" readonly value="${pwVal}">
+          <input class="mk-auth-input" type="${showPw ? 'text' : 'password'}" readonly placeholder="${escapeAttr(t('mock.login.passwordHint'))}" value="${pwVal}">
           <button type="button" class="mk-pw-eye" data-mk-act="togglePw">${showPw ? t('mock.login.hidePw') : t('mock.login.showPw')}</button>
         </div>
       </label>
@@ -943,11 +998,11 @@
     const serverOpen = state.mock.loginServerOpen;
     return `
       <div class="mk-auth-center">
-        <div class="mk-auth-card">
+        <div class="mk-auth-card" data-login-tab="${tab}">
           <button type="button" class="mk-auth-close" data-mk-nav="home" aria-label="${escapeAttr(t('mock.login.closeAria'))}">×</button>
           <div class="mk-auth-inner">
             <div class="mk-auth-brand">
-              <div class="mk-auth-logo">${mkSvg('video')}</div>
+              <div class="mk-auth-logo"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#107e78" d="M30 2H18Q8 2 4 10L10 14Q13 8 18 8H30ZM4 22Q8 30 18 30H30V24H18Q13 24 10 18ZM2 13L9 16 2 19Z"/></svg></div>
               <b>Cohavora</b>
               <small>${t('mock.login.subtitle')}</small>
             </div>
@@ -1015,7 +1070,35 @@
     `;
   }
 
+  const effectModes = Object.keys(Engine.MODE_NAMES).map(Number);
+  function modeLabel(id) {
+    const key = 'mode.' + id;
+    return t(key) === key ? id + ' · ' + Engine.MODE_NAMES[id] : t(key);
+  }
+  function populateModes(){
+    const selected = el.modeSelect.value || String(Engine.SCHEMA.enums.Mode.Aurora);
+    el.modeSelect.replaceChildren(...effectModes.map(id=>new Option(modeLabel(id),String(id))));
+    el.modeSelect.value = selected;
+    for(const menu of [el.inpType,byId('add-layer-type')]){
+      const current = menu.value;
+      menu.replaceChildren(...ZipBake.LAYER_TYPES.map(type=>{
+        const key = 'layerType.' + type;
+        return new Option(t(key)===key ? type : t(key),type);
+      }));
+      menu.value = current || 'particles';
+    }
+  }
+  const pendingModes=new Set();
+  const initialTheme = JSON.stringify(state.theme);
+  function showCustomTile() {
+    return Number(el.modeSelect.value) === Engine.SCHEMA.enums.Mode.Custom ||
+      JSON.stringify(state.theme) !== initialTheme;
+  }
+  function effectName(id){
+    return id===8 ? (showCustomTile() && state.theme.name || t('preview.empty')) : modeLabel(id).replace(/^\d+\s*·\s*/,'');
+  }
   function buildSettingsCardsHtml() {
+    const mode=Number(el.modeSelect.value);
     const toneBtns = [
       ['system', t('mock.settings.toneSystem'), false],
       ['light', t('mock.settings.toneLight'), state.tone === 'light'],
@@ -1026,19 +1109,37 @@
       <div class="mk-glass-card mk-settings-card">
         <div class="mk-settings-card-head">
           <b>${t('mock.settings.cardAppearance')}</b>
-          <span class="mk-select-pill">${t('mock.settings.themeLabel')} ⌄</span>
+          <select class="mk-select-pill" data-effect-select aria-label="${t('mock.settings.cardAppearance')}">
+            ${effectModes.map(id=>`<option value="${id}" ${id===mode?'selected':''}>${escapeAttr(id===8 ? t('preview.empty') : effectName(id))}</option>`).join('')}
+          </select>
         </div>
         <div class="mk-tone-grid">
           ${toneBtns.map(([key, label, active]) => `
-            <button type="button" class="mk-tone-opt ${active ? 'active' : ''}" data-mk-tone="${key}">
+            <button type="button" class="mk-tone-opt ${active ? 'active' : ''}" data-mk-tone="${key}" aria-pressed="${active}">
               <span class="mk-tone-dot"></span>${label}
             </button>
           `).join('')}
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;">
-          <span class="mk-muted">${t('mock.settings.langLabel')}</span>
-          <span class="mk-select-pill">${t('mock.settings.langFollow')} ⌄</span>
+        <div class="mk-effects">
+          ${effectModes.map(id=>`
+            <button class="mk-effect" data-effect="${id}" aria-pressed="${id===mode}">
+              <canvas width="224" height="88" aria-hidden="true"></canvas>
+              ${id===mode?`<span>${t('preview.active')}</span>`:''}
+              <b>${escapeAttr(effectName(id))}</b>
+              <small>${id===8 && !showCustomTile() ? t('preview.emptyHint') : t('preview.'+id)==='preview.'+id ? Engine.MODE_NAMES[id] : t('preview.'+id)}</small>
+            </button>`).join('')}
         </div>
+        <div class="mk-file-actions">
+          ${['btn-import','btn-share-code','wallpaper-file-input'].map((id,i)=>`<button data-forward="${id}">${t(['preview.package','preview.share','preview.wallpaper'][i])}</button>`).join('')}
+        </div>
+        <label class="panel-alpha"><span>${t('preview.alpha')}</span><input type="range" min="40" max="100" value="${panelOpacity.value}"><output>${panelOpacity.value}%</output></label>
+        <label class="mk-check-row"><input type="checkbox" data-mk-pref="motion" ${state.mock.meetingEffects?'checked':''}> ${t('preview.motion')}</label>
+        <label class="mk-language">
+          <span>${t('mock.settings.langLabel')}</span>
+          <select class="mk-select-pill" data-client-lang>
+            ${Array.from(el.langSelect.options,o=>`<option value="${o.value}" ${o.selected?'selected':''}>${escapeAttr(o.textContent)}</option>`).join('')}
+          </select>
+        </label>
       </div>
       <div class="mk-glass-card mk-settings-card">
         <div class="mk-settings-card-head">
@@ -1145,13 +1246,147 @@
   }
 
   // --- 5 UI Mockup Overlays + Mobile Frame + Pure Background ---
+  function controlGallery() {
+    const label = key => escapeAttr(t('gallery.' + key));
+    const choice = (type, id, text, checked = false) =>
+      `<label class="sample-choice"><input type="${type}" id="sample-${id}" ${type==='radio'?'name="sample-output"':''} ${checked?'checked':''}>${label(text)}</label>`;
+    return `<div class="mk-shell"><section class="control-sample" aria-label="${label('title')}">
+      <header><strong>${label('title')}</strong><button type="button" class="mk-primary-btn" data-mk-nav="meeting">${label('enter')}</button></header>
+      <div class="sample-grid">
+        <div class="sample-fields">
+          <label for="sample-name">${label('name')}</label>
+          <div class="sample-line">
+            <input id="sample-name" maxlength="64" aria-haspopup="menu" value="${label('example')}">
+            <button type="button" id="sample-more" aria-controls="sample-menu" aria-expanded="false" aria-haspopup="menu" aria-label="${label('actions')}">•••</button>
+          </div>
+          <label>${label('device')}<select><option>${label('system')}</option><option>${label('headphones')}</option></select></label>
+          <label for="sample-volume">${label('volume')} <output for="sample-volume"></output></label>
+          <input id="sample-volume" type="range" min="0" max="100" value="60">
+          ${choice('checkbox','mute','mute')}
+          <fieldset><legend>${label('output')}</legend>${choice('radio','speaker','speaker')}${choice('radio','phones','headphones',true)}</fieldset>
+        </div>
+        <div class="sample-list"><strong>${label('meetings')}</strong>
+          <div id="sample-scroll" tabindex="0" role="region" aria-label="${label('meetings')}">
+            ${Array.from({length:16},(_,i)=>`<div>${String(8+Math.floor(i/2)).padStart(2,'0')}:${i%2?'30':'00'} · ${label('example')}</div>`).join('')}
+          </div>
+          <p>${label('hint')}</p>
+          <button type="button" id="sample-clear">${label('reset')}</button>
+        </div>
+      </div>
+      <div class="sample-status">
+        <label>${label('preview.state')}<select id="sample-state">
+          ${['normal','disabled','slider','checkbox','radio','input','scrollbar','menu','confirm'].map(key =>
+            `<option value="${key}">${label('preview.'+key)}</option>`).join('')}
+        </select></label>
+        <div role="alert" id="sample-feedback"></div>
+      </div>
+      <div id="sample-menu" role="menu" aria-label="${label('actions')}" popover="auto">
+        ${['copy','edit','clear'].map(action=>`<button type="button" role="menuitem" tabindex="-1" data-command="${action}">${label(action)}</button>`).join('')}
+      </div>
+      <dialog id="sample-confirm" aria-labelledby="sample-title" aria-describedby="sample-question">
+        <form method="dialog">
+          <header><strong id="sample-title">${label('titleConfirm')}</strong><button type="button" aria-label="${label('cancel')}">×</button></header>
+          <p id="sample-question">${label('question')}</p>
+          <footer><button value="ok" autofocus>${label('ok')}</button><button value="cancel">${label('cancel')}</button></footer>
+        </form>
+      </dialog>
+    </section></div>`;
+  }
+
+  function bindControlGallery(root) {
+    const get = key => root.querySelector('#sample-' + key);
+    const volume = get('volume'), name = get('name'), menu = get('menu');
+    const more = get('more'), dialog = get('confirm');
+    volume.oninput = () => {
+      volume.style.setProperty('--fill', volume.value + '%');
+      root.querySelector('output').value = volume.value + '%';
+    };
+    volume.oninput();
+    const items = Array.from(menu.querySelectorAll('button'));
+    const preview = get('state'), feedback = get('feedback'), scroll = get('scroll');
+    const targets = {slider:volume, checkbox:get('mute'), radio:get('speaker'), input:name,
+      scrollbar:scroll, menu:more, confirm:get('clear')};
+    preview.onchange = () => {
+      const disabled = preview.value === 'disabled';
+      for (const item of [volume, name, get('mute'), get('speaker'), get('phones'), items[1],
+                          dialog.querySelector('[value=ok]')]) item.disabled = disabled;
+      scroll.inert = disabled;
+      scroll.setAttribute('aria-disabled', String(disabled));
+      for (const target of Object.values(targets)) target.removeAttribute('aria-describedby');
+      const target = targets[preview.value];
+      if (target) target.setAttribute('aria-describedby', feedback.id);
+      feedback.textContent = target ? t('gallery.preview.' + preview.value) : '';
+      name.setAttribute('aria-invalid', String(target === name));
+    };
+    let owner;
+    function openMenu(trigger, x, y) {
+      owner = trigger;
+      const rect = trigger.getBoundingClientRect();
+      menu.showPopover();
+      menu.style.left = Math.max(0, Math.min(x ?? rect.left, innerWidth-menu.offsetWidth)) + 'px';
+      menu.style.top = Math.max(0, Math.min(y ?? rect.bottom, innerHeight-menu.offsetHeight)) + 'px';
+      more.setAttribute('aria-expanded','true');
+      items[0].focus();
+    }
+    menu.ontoggle = () => more.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
+    more.onclick = () => openMenu(more);
+    name.oncontextmenu = e => {
+      e.preventDefault();
+      openMenu(name, e.clientX || undefined, e.clientY || undefined);
+    };
+    name.onkeydown = e => {
+      if (e.key==='ContextMenu' || (e.shiftKey && e.key==='F10')) {
+        e.preventDefault();
+        openMenu(name);
+      }
+    };
+    menu.onkeydown = e => {
+      const i = items.indexOf(document.activeElement);
+      const next = {ArrowDown:i+1, ArrowUp:i-1, Home:0, End:items.length-1}[e.key];
+      if (next !== undefined) {
+        e.preventDefault();
+        let index = next;
+        if (items[(index+items.length)%items.length].disabled) index += e.key==='ArrowUp' ? -1 : 1;
+        items[(index+items.length)%items.length].focus();
+      } else if (e.key==='Escape') {
+        e.preventDefault();
+        menu.hidePopover();
+        owner.focus();
+      }
+    };
+    function confirmClear() {
+      dialog.returnValue = '';
+      dialog.showModal();
+    }
+    get('clear').onclick = confirmClear;
+    dialog.querySelector('header button').onclick = () => dialog.close('cancel');
+    dialog.onclose = () => {
+      if (dialog.returnValue==='ok') {
+        name.value = '';
+        name.focus();
+      }
+    };
+    menu.onclick = async e => {
+      const action = e.target.dataset.command;
+      if (!action) return;
+      menu.hidePopover();
+      owner.focus();
+      if (action==='clear') confirmClear();
+      if (action==='edit') name.select();
+      if (action==='copy') {
+        try { await navigator.clipboard.writeText(name.value); }
+        catch { name.select(); showToast(t('gallery.manual')); }
+      }
+    };
+  }
+
   function renderMockupOverlay() {
     const mode = state.overlay;
     motionEditor.sync();
+    pendingModes.clear();
     el.mockupContainer.innerHTML = '';
-    if (mode === 'none') return;
-
     applyMockupGlassVars();
+    if (mode === 'none') return;
     const scrim = document.createElement('div');
     scrim.className = 'mk-scrim';
     el.mockupContainer.appendChild(scrim);
@@ -1160,14 +1395,7 @@
     let html = '';
 
     if (mode === 'controls') {
-      html = `<div class="mk-shell"><section class="control-sample">
-        <strong>控件预览</strong>
-        <label>会议名称 <input placeholder="输入会议名称"></label>
-        <label>音频设备 <select><option>系统默认</option><option>耳机</option></select></label>
-        <label>音量 <input type="range"></label>
-        <label><input type="checkbox" checked> 入会时开启麦克风</label>
-        <button class="mk-primary-btn" data-mk-nav="meeting">进入会议</button>
-      </section></div>`;
+      html = controlGallery();
     } else if (isMobile) {
       if (mode === 'login') {
         html = `<div class="mk-shell mk-mobile">${buildMobileStatusBar()}${buildLoginCard()}</div>`;
@@ -1206,7 +1434,7 @@
               <div class="mk-brand"><span class="mk-logo-badge">${mkSvg('video')}</span><span>Cohavora</span></div>
               <span class="mk-user-pill"><span class="mk-user-avatar">T</span><span>${t('mock.bar.user')}</span></span>
             </div>
-            ${buildLiveBanner()}
+            ${state.mock.inMeeting ? buildLiveBanner() : ''}
             <div class="mk-mobile-body">
               <div class="mk-glass-card mk-mobile-hero">
                 <div class="mk-mobile-hero-head">
@@ -1256,7 +1484,7 @@
       html = `
         <div class="mk-shell">
           ${buildMockTopbar('home')}
-          ${buildLiveBanner()}
+          ${state.mock.inMeeting ? buildLiveBanner() : ''}
           <div class="mk-workspace">
             <div class="mk-home-main">
               <div class="mk-home-inner">
@@ -1275,20 +1503,20 @@
                 </div>
                 <div class="mk-glass-card mk-upcoming-card">
                   <div class="mk-card-head">
-                    <div class="mk-card-title-row"><b>${t('mock.home.upcomingTitle')}</b><span class="mk-count-pill">1</span></div>
+                    <div class="mk-card-title-row"><b>${t('mock.home.upcomingTitle')}</b><span class="mk-count-pill">2</span></div>
                     <button type="button" class="mk-muted" style="font-size:11.5px;" data-mk-act="noop">${mkSvg('refresh')} ${t('mock.home.refresh')}</button>
                   </div>
                   <div class="mk-upcoming-body">
                     <div class="mk-date-heading">${t('mock.home.dateHeading')}</div>
-                    <div class="mk-meeting-row">
-                      <time>18:11</time>
-                      <div class="mk-meeting-rule"></div>
-                      <div class="mk-meeting-meta">
-                        <b>${t('mock.home.itemTitle')}</b>
-                        <small>${t('mock.home.itemMeta')}</small>
-                      </div>
-                      <button type="button" class="mk-soft-pill-btn" data-mk-nav="meeting">${t('mock.home.joinBtn')}</button>
-                    </div>
+                    ${['000000856','000000857'].map(id=>`
+                      <button class="mk-meeting-row mk-live-item" data-mk-nav="meeting">
+                        <time>13:03</time>
+                        <span class="mk-meeting-meta">
+                          <b>${t('mock.home.itemTitle')}</b>
+                          <small>${t('mock.home.itemMeta').replace('000000839',id)}</small>
+                        </span>
+                        <span class="mk-live-tag">${t('preview.live')}</span>
+                      </button>`).join('')}
                     <div class="mk-upcoming-air"></div>
                   </div>
                 </div>
@@ -1310,7 +1538,7 @@
       html = `
         <div class="mk-shell">
           ${buildMockTopbar('contacts')}
-          ${buildLiveBanner()}
+          ${state.mock.inMeeting ? buildLiveBanner() : ''}
           <div class="mk-workspace">
             ${buildContactsListHtml()}
             <div class="mk-contacts-canvas-area">
@@ -1351,6 +1579,11 @@
     }
 
     el.mockupContainer.insertAdjacentHTML('beforeend', html);
+    if (mode==='controls') bindControlGallery(el.mockupContainer);
+    if(mode==='settings'){
+      el.mockupContainer.querySelectorAll('.mk-effect canvas').forEach(c=>pendingModes.add(c));
+      applyMockupGlassVars();
+    }
     const draftArea = el.mockupContainer.querySelector('[data-mk-draft]');
     if (draftArea) {
       draftArea.addEventListener('input', () => {
@@ -1360,54 +1593,224 @@
   }
 
   // --- Layer List & Inspector Rendering ---
-  // Layer history owns only plain schema data. Never retain decoded bitmaps or GL resources.
-  const undoLayers = [];
-  const redoLayers = [];
-  let editSource = null;
+  // Immutable source blobs are shared between steps. Never retain decoded images or GPU resources.
+  const undoLayers = [], redoLayers = [];
+  let editSource = null, restoring = false;
+
+  const historyPanel = document.getElementById('edit-history');
+  const historySteps = document.getElementById('history-steps');
+  const historyPosition = document.getElementById('history-position');
+  const thumbnail = document.createElement('canvas');
+  thumbnail.width = 144;
+  thumbnail.height = 90;
+  let currentStep = { action:'initial', date:Date.now() };
+  let historyDirty = false, thumbnailTimer;
+
+  function captureStep() {
+    if (currentStep.image || !state.renderer) return;
+    const ctx = thumbnail.getContext('2d');
+    ctx.fillStyle = state.theme.background;
+    ctx.fillRect(0, 0, thumbnail.width, thumbnail.height);
+    const mode = Number(el.modeSelect.value);
+    if (state.engineState !== 'unavailable') {
+      state.renderer.drawThumbnail(thumbnail, null, mode, mode === 8 ? {
+        background: state.theme.background, layers: state.theme.layers.map(l => motionEditor.sample(l))
+      } : null);
+      requestRender();
+    }
+    currentStep.image = thumbnail.toDataURL('image/webp', .8);
+  }
+
+  function renderHistory() {
+    historyPosition.textContent = (undoLayers.length + 1) + ' / ' + (undoLayers.length + redoLayers.length + 1);
+    if (!historyPanel.open) {
+      historySteps.replaceChildren();
+      return;
+    }
+    const focused = historySteps.contains(document.activeElement);
+    const steps = [...undoLayers.map(s => s.step), currentStep, ...redoLayers.map(s => s.step).reverse()];
+    const list = document.createDocumentFragment();
+    for (let i = steps.length - 1; i >= 0; --i) {
+      const step = steps[i], row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.index = i;
+      button.tabIndex = step === currentStep ? 0 : -1;
+      if (step === currentStep) button.setAttribute('aria-current','step');
+      const image = document.createElement('img');
+      image.alt = '';
+      if (step.image) image.src = step.image;
+      const info = document.createElement('span');
+      const title = document.createElement('strong');
+      title.textContent = t('history.' + step.action) + (step.detail ? ' · ' + step.detail : '');
+      const time = document.createElement('time');
+      const date = new Date(step.date);
+      time.dateTime = date.toISOString();
+      const status = i === undoLayers.length ? t('history.current') : i > undoLayers.length ? t('history.future') : '';
+      const day = date.toDateString() === new Date().toDateString() ? '' : (date.getMonth()+1) + '/' + date.getDate() + ' ';
+      time.textContent = [day + date.toTimeString().slice(0,8), status].filter(Boolean).join(' · ');
+      button.title = title.textContent + ' · ' + date.toLocaleString();
+      info.append(title, time);
+      button.append(image, info);
+      row.append(button);
+      list.append(row);
+    }
+    historySteps.replaceChildren(list);
+    const active = historySteps.querySelector('[aria-current]');
+    if (focused) active.focus({preventScroll:true});
+    const y = active.getBoundingClientRect().top - historySteps.getBoundingClientRect().top;
+    if (y < 0 || y + active.offsetHeight > historySteps.clientHeight) historySteps.scrollTop += y;
+  }
+
+  historyPanel.ontoggle = () => {
+    if (historyPanel.open) captureStep();
+    renderHistory();
+  };
+  historySteps.onkeydown = e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const row = e.target.closest('li');
+    if (!row) return;
+    const next = {ArrowUp:row.previousElementSibling, ArrowDown:row.nextElementSibling,
+      Home:historySteps.firstElementChild, End:historySteps.lastElementChild}[e.key];
+    if (!next) return;
+    e.preventDefault();
+    next.querySelector('button').focus();
+  };
+  historySteps.onclick = e => {
+    const button = e.target.closest('button[data-index]');
+    if (button) jumpHistory(Number(button.dataset.index));
+  };
 
   function syncHistoryButtons() {
-    el.undoLayer.disabled = !undoLayers.length;
-    el.redoLayer.disabled = !redoLayers.length;
+    historySteps.setAttribute('aria-busy', String(restoring));
+    renderHistory();
+    el.undoLayer.disabled = restoring || !undoLayers.length;
+    el.redoLayer.disabled = restoring || !redoLayers.length;
+    el.undoLayer.title = t('layers.undo') + ' (Ctrl+Z) · ' + undoLayers.length;
+    el.redoLayer.title = t('layers.redo') + ' (Ctrl+Shift+Z) · ' + redoLayers.length;
   }
 
-  function resetLayerHistory() {
-    undoLayers.length = redoLayers.length = 0;
-    editSource = null;
-    state.draggingPt = -1;
-    syncHistoryButtons();
+  function documentSnapshot() {
+    return { ...editorData(), step: currentStep, theme: JSON.stringify(state.theme), selected: state.selectedLayerIdx,
+      mode: el.modeSelect.value, preset: state.activePreset, tone: state.tone, solo,
+      blob: wallpaperBlob, name: state.wallpaperName, blur: state.bakeBlurPx,
+      brightness: state.bakeBrightnessPct, intensity: Number(el.hudIntensity.value) };
   }
 
-  function layerSnapshot() {
-    return { ...editorData(), layers: JSON.stringify(state.theme.layers), selected: state.selectedLayerIdx };
-  }
-
-  function checkpoint(source = null) {
+  function checkpoint(source = null, action = "edit", detail = "") {
     changed();
     refreshThumbs();
-    if (source && source === editSource) return;
+    historyDirty = true;
+    clearTimeout(thumbnailTimer);
+    thumbnailTimer = setTimeout(() => {
+      captureStep();
+      const img = historySteps.querySelector('[aria-current] img');
+      if (img) img.src = currentStep.image;
+    }, 180);
+    if (source && source === editSource) {
+      currentStep.image = '';
+      return;
+    }
+    captureStep();
     editSource = source;
-    if (undoLayers.length >= 50) undoLayers.shift();
-    undoLayers.push(layerSnapshot());
     redoLayers.length = 0;
+    undoLayers.push(documentSnapshot());
+    currentStep = {action, detail, date:Date.now()};
+    const assets = new Set();
+    let bytes = 0;
+    for (let i = undoLayers.length - 1; i >= 0; i--) {
+      const {blob} = undoLayers[i];
+      if (blob && !assets.has(blob)) {
+        assets.add(blob);
+        bytes += blob.size;
+      }
+      if (undoLayers.length - i > 50 || (bytes > 32 * 1024 * 1024 && i < undoLayers.length - 1)) {
+        undoLayers.splice(0, i + 1);
+        break;
+      }
+    }
     syncHistoryButtons();
   }
 
   function stepHistory(redo) {
-    const from = redo ? redoLayers : undoLayers;
-    if (!from.length || state.draggingPt >= 0) return;
-    (redo ? undoLayers : redoLayers).push(layerSnapshot());
-    changed();
-    const snapshot = from.pop();
-    state.theme.layers = JSON.parse(snapshot.layers);
+    return jumpHistory(undoLayers.length + (redo ? 1 : -1));
+  }
+
+  async function decodeWallpaper(blob) {
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return image;
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  async function jumpHistory(index, saved = null) {
+    if (restoring || index === undoLayers.length || state.draggingPt >= 0) return;
+    const snapshot = saved || (index < undoLayers.length ? undoLayers[index] :
+      redoLayers[undoLayers.length + redoLayers.length - index]);
+    if (!snapshot) return;
+    const revision = draftRevision, generation = state.themeGeneration;
+    let image = state.wallpaperImage;
+    if (snapshot.blob && snapshot.blob !== wallpaperBlob) {
+      restoring = true;
+      syncHistoryButtons();
+      try {
+        image = await decodeWallpaper(snapshot.blob);
+      } catch {
+        showToast(t('toast.wallpaperDecodeFail'));
+        return;
+      } finally {
+        restoring = false;
+        syncHistoryButtons();
+      }
+      if (generation !== state.themeGeneration || revision !== draftRevision) return;
+    }
+    // Move the cursor in one transaction, decoding only the destination wallpaper.
+    if (saved) {
+      checkpoint(null, 'restoreVersion', saved.label);
+    } else {
+      captureStep();
+      const timeline = [...undoLayers, documentSnapshot(), ...redoLayers.slice().reverse()];
+      undoLayers.splice(0, undoLayers.length, ...timeline.slice(0, index));
+      redoLayers.splice(0, redoLayers.length, ...timeline.slice(index + 1).reverse());
+      currentStep = snapshot.step;
+    }
+    historyDirty = true;
+    state.themeGeneration++;
+    state.theme = JSON.parse(snapshot.theme);
     state.selectedLayerIdx = snapshot.selected;
-    restoreEditor(snapshot);
+    solo = snapshot.solo;
+    restoreEditor(saved ? structuredClone(snapshot) : snapshot);
     editSource = null;
-    ensureCustomModeForLayerEdits();
+    if (snapshot.blob !== wallpaperBlob) {
+      wallpaperBlob = snapshot.blob;
+      state.wallpaperName = snapshot.name;
+      state.wallpaperImage = wallpaperBlob ? image : null;
+      if (wallpaperBlob) state.renderer.setWallpaperFromSource(image);
+      else state.renderer.clearWallpaper();
+    }
+    el.bakeBlur.value = state.bakeBlurPx = snapshot.blur;
+    el.bakeBright.value = state.bakeBrightnessPct = snapshot.brightness;
+    el.valBakeBlur.textContent = snapshot.blur + ' px';
+    el.valBakeBright.textContent = snapshot.brightness + '%';
+    if (snapshot.intensity != null) el.hudIntensity.value = snapshot.intensity;
+    state.activePreset = snapshot.preset;
+    el.modeSelect.value = snapshot.mode;
+    setActiveTone(snapshot.tone, true);
+    buildGlassControls();
+    updatePresetChipStates();
     syncHistoryButtons();
-    renderLayers();
+    renderAll();
+    refreshSolo();
+    changed();
+    return true;
   }
 
   function renderLayers() {
+    applyMockupGlassVars();
     state.draggingPt = -1;
     renderLayerList();
     renderInspector();
@@ -1715,6 +2118,7 @@
     renderMockupOverlay();
     updateBudgetMeter();
     updateEngineBadge();
+    requestRender();
   }
 
   // --- Layer Operations ---
@@ -1726,7 +2130,7 @@
     const remaining = remainingParticleBudgetForIndex(-1);
     const layer = ZipBake.createDefaultLayer(type, overrides);
     if (layer.count > remaining) layer.count = remaining;
-    checkpoint();
+    checkpoint(null, 'add', layer.title || t('layerType.' + layer.type));
     state.theme.layers.push(layer);
     state.selectedLayerIdx = state.theme.layers.length - 1;
     ensureCustomModeForLayerEdits();
@@ -1740,7 +2144,7 @@
     if (!sorted) return;
     const arr = state.theme.layers;
     const selected = currentLayer();
-    checkpoint();
+    checkpoint(null, 'move');
     arr.splice(0, arr.length, ...sorted);
     state.selectedLayerIdx = arr.indexOf(selected);
     ensureCustomModeForLayerEdits();
@@ -1759,7 +2163,7 @@
     copy.locked = false;
     const rem = remainingParticleBudgetForIndex(-1);
     copy.count = Math.min(copy.count || 0, rem);
-    checkpoint();
+    checkpoint(null, 'copy', src.title);
     state.theme.layers.splice(idx + 1, 0, copy);
     state.selectedLayerIdx = idx + 1;
     ensureCustomModeForLayerEdits();
@@ -1767,14 +2171,14 @@
   }
 
   function toggleLayerLock(idx) {
-    checkpoint();
+    checkpoint(null, 'lock');
     state.theme.layers[idx].locked = !state.theme.layers[idx].locked;
     renderLayers();
   }
 
   function toggleLayerVisible(idx) {
     if (state.theme.layers[idx].locked) return;
-    checkpoint();
+    checkpoint(null, 'visibility');
     state.theme.layers[idx].visible = state.theme.layers[idx].visible === false;
     ensureCustomModeForLayerEdits();
     renderLayers();
@@ -1782,7 +2186,7 @@
 
   function deleteLayer(idx) {
     if (state.theme.layers[idx].locked) return;
-    checkpoint();
+    checkpoint(null, 'delete');
     state.theme.layers.splice(idx, 1);
     if (idx === state.selectedLayerIdx && state.theme.layers.some(l => picked.has(l))) {
       state.selectedLayerIdx = state.theme.layers.findIndex(l => picked.has(l));
@@ -1834,7 +2238,7 @@
       state.wallpaperLoadingCount = Math.max(0, state.wallpaperLoadingCount - 1);
       updateExportButtonState();
       if (gen !== state.themeGeneration) return;
-      resetLayerHistory();
+      checkpoint(null, 'wallpaper', file.name);
       wallpaperBlob = file;
       changed();
       state.wallpaperImage = img;
@@ -1877,14 +2281,12 @@
       state.wallpaperLoadingCount = Math.max(0, state.wallpaperLoadingCount - 1);
       updateExportButtonState();
       if (gen !== state.themeGeneration) return;
-      clearWallpaper();
       showToast(t('toast.wallpaperDecodeFail'));
     };
     img.src = url;
   }
 
   function clearWallpaper() {
-    resetLayerHistory();
     changed();
     state.themeGeneration += 1;
     wallpaperBlob = null;
@@ -1963,65 +2365,80 @@
     return row;
   }
 
+  function versionTheme(snapshot) {
+    const theme = JSON.parse(snapshot.theme);
+    motionEditor.attachMotion(theme.layers, snapshot);
+    return theme;
+  }
+
+  async function buildThemePackage(snapshot = null) {
+    const source = snapshot ? versionTheme(snapshot) : state.theme;
+    const exportLayers = motionEditor.prepareExport(source.layers);
+    if (!exportLayers) return;
+    const themeCopy = structuredClone(source);
+    themeCopy.layers = exportLayers;
+    const tl = motionEditor.exportTimeline(source.layers, snapshot);
+    if (tl) themeCopy.timeline = tl;
+    else delete themeCopy.timeline;
+    const blur = snapshot?.blur ?? state.bakeBlurPx;
+    const brightness = snapshot?.brightness ?? state.bakeBrightnessPct;
+    const image = snapshot ? await decodeWallpaper(snapshot.blob) : state.wallpaperImage;
+    const assets = {};
+    let bakeNote = t('modal.bakeProcedural');
+    const hasImageLayer = Array.isArray(themeCopy.layers) && themeCopy.layers.some((l) => l && l.type === 'image');
+
+    if (image && hasImageLayer) {
+      showToast(t('toast.bakingAssets'), 4000);
+      const baked = await ZipBake.bakeWallpaperAssets(image, {
+        blurRadiusPx: blur,
+        brightnessPercent: brightness,
+      });
+      assets.bgDesktopWebp = baked.bgDesktopWebp;
+      assets.bgMobileWebp = baked.bgMobileWebp;
+      assets.posterWebp = baked.posterWebp;
+      themeCopy.luminance = baked.luminance;
+      bakeNote = t('modal.bakeDetail', {
+        dw: baked.desktopWidth,
+        dh: baked.desktopHeight,
+        dkb: (baked.bgDesktopWebp.length / 1024).toFixed(1),
+        mw: baked.mobileWidth,
+        mh: baked.mobileHeight,
+        mkb: (baked.bgMobileWebp.length / 1024).toFixed(1),
+        pw: baked.posterWidth,
+        ph: baked.posterHeight,
+        pkb: (baked.posterWebp.length / 1024).toFixed(1),
+      });
+    } else {
+      // Ensure image layers don't dangle missing assetPath when no wallpaper is attached
+      themeCopy.layers.forEach((l) => {
+        if (l.type === 'image') l.assetPath = '';
+      });
+    }
+
+    const built = ZipBake.buildCohathemeZip(themeCopy, assets);
+    if (!built.ok) {
+      throw new Error(t('toast.exportFail', { code: built.errorCode, message: built.safeMessage }));
+    }
+
+    const wasmRes = validateWithWasmIfPresent('zip', built.zipBytes);
+    if (wasmRes.checked && !wasmRes.ok) {
+      throw new Error(t('toast.wasmFail', { message: wasmRes.message }));
+    }
+    return {built, wasmRes, bakeNote};
+  }
+
   async function handleExportZip() {
     if (state.wallpaperLoadingCount > 0) return;
     try {
-      const exportLayers = motionEditor.prepareExport(state.theme.layers);
-      if (!exportLayers) return;
-      const themeCopy = structuredClone(state.theme);
-      themeCopy.layers = exportLayers;
-      const tl = motionEditor.exportTimeline(state.theme.layers);
-      if (tl) themeCopy.timeline = tl;
-      else delete themeCopy.timeline;
-      const assets = {};
-      let bakeNote = t('modal.bakeProcedural');
-      const hasImageLayer = Array.isArray(themeCopy.layers) && themeCopy.layers.some((l) => l && l.type === 'image');
-
-      if (state.wallpaperImage && hasImageLayer) {
-        showToast(t('toast.bakingAssets'), 4000);
-        const baked = await ZipBake.bakeWallpaperAssets(state.wallpaperImage, {
-          blurRadiusPx: state.bakeBlurPx,
-          brightnessPercent: state.bakeBrightnessPct,
-        });
-        assets.bgDesktopWebp = baked.bgDesktopWebp;
-        assets.bgMobileWebp = baked.bgMobileWebp;
-        assets.posterWebp = baked.posterWebp;
-        themeCopy.luminance = baked.luminance;
-        bakeNote = t('modal.bakeDetail', {
-          dw: baked.desktopWidth,
-          dh: baked.desktopHeight,
-          dkb: (baked.bgDesktopWebp.length / 1024).toFixed(1),
-          mw: baked.mobileWidth,
-          mh: baked.mobileHeight,
-          mkb: (baked.bgMobileWebp.length / 1024).toFixed(1),
-          pw: baked.posterWidth,
-          ph: baked.posterHeight,
-          pkb: (baked.posterWebp.length / 1024).toFixed(1),
-        });
-      } else {
-        // Ensure image layers don't dangle missing assetPath when no wallpaper is attached
-        themeCopy.layers.forEach((l) => {
-          if (l.type === 'image') l.assetPath = '';
-        });
-      }
-
-      const built = ZipBake.buildCohathemeZip(themeCopy, assets);
-      if (!built.ok) {
-        showToast(t('toast.exportFail', { code: built.errorCode, message: built.safeMessage }), 4000);
-        return;
-      }
-
-      const wasmRes = validateWithWasmIfPresent('zip', built.zipBytes);
-      if (wasmRes.checked && !wasmRes.ok) {
-        showToast(t('toast.wasmFail', { message: wasmRes.message }), 4500);
-        return;
-      }
-
+      const result = await buildThemePackage();
+      if (!result) return;
+      const {built, wasmRes, bakeNote} = result;
       const wrap = document.createElement('div');
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
       wrap.style.gap = '8px';
       const info = document.createElement('div');
+      if (el.modeSelect.value !== '8') info.append(createInfoRow(t('preview.custom'), t('preview.exportHint')));
       info.append(
         createInfoRow(t('modal.archiveSize'), t('modal.archiveSizeValue', { kb: (built.zipBytes.length / 1024).toFixed(2) })),
         createInfoRow(t('modal.bakeStatus'), bakeNote),
@@ -2085,6 +2502,7 @@
     const note = document.createElement('div');
     note.className = 'mock-muted';
     note.textContent = t('modal.shareNote');
+    if (el.modeSelect.value !== '8') info.append(createInfoRow(t('preview.custom'), t('preview.exportHint')));
     info.append(
       createInfoRow(t('modal.shareLen'), t('modal.shareLenValue', { len: res.code.length, max: ZipBake.LIMITS.maxShareCodeChars })),
       createInfoRow(t('modal.validator'), wasmRes.message),
@@ -2191,7 +2609,7 @@
   }
 
   function applyImportedTheme(themeObj, assets) {
-    resetLayerHistory();
+    checkpoint(null, 'import', themeObj.name);
     const gen = ++state.themeGeneration;
     changed();
     solo = false;
@@ -2250,7 +2668,6 @@
         state.wallpaperImage = null;
         state.wallpaperName = '';
         if (state.renderer) state.renderer.clearWallpaper();
-        resetLayerHistory();
         state.theme.layers.forEach((l) => {
           if (l && l.type === 'image') l.assetPath = '';
         });
@@ -2269,6 +2686,18 @@
       I18n.setPreference(el.langSelect.value);
     });
 
+    function chooseMode(value){
+      el.modeSelect.value=String(value);
+      el.modeSelect.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    byId('preview-aurora').onclick=()=>chooseMode(4);
+    byId('preview-custom').onclick=()=>chooseMode(8);
+    document.addEventListener('input',e=>{
+      if(!e.target.matches('.panel-alpha input'))return;
+      panelOpacity.value=e.target.value;
+      applyMockupGlassVars();
+      changed();
+    });
     el.modeSelect.addEventListener('change', () => {
       if (solo) {
         solo = false;
@@ -2280,8 +2709,10 @@
         el.modeSelect.value = '1';
       }
       state.renderer.mode = modeVal;
+      changed();
       updateCanvasLabel();
-      applyMockupGlassVars();
+      if(state.overlay==='settings')renderMockupOverlay();
+      else applyMockupGlassVars();
       renderBezierOverlay();
     });
 
@@ -2328,8 +2759,18 @@
 
     // Interactive Mockup Overlay Delegation
     el.mockupContainer.addEventListener('click', (e) => {
+      const forward=e.target.closest('[data-forward]');
+      if(forward){byId(forward.dataset.forward).click();return}
+      const card=e.target.closest('[data-effect]');
+      if(card){
+        const id=card.dataset.effect;
+        chooseMode(id);
+        el.mockupContainer.querySelector(`[data-effect="${id}"]`)?.focus();
+        return;
+      }
       const navTarget = e.target.closest('[data-mk-nav]');
       if (navTarget) {
+        if(navTarget.classList.contains('mk-leave-btn'))state.mock.inMeeting=false;
         setActiveOverlay(navTarget.dataset.mkNav);
         return;
       }
@@ -2381,7 +2822,18 @@
     });
 
     el.mockupContainer.addEventListener('change', (e) => {
+      if(e.target.matches('[data-effect-select]')){
+        chooseMode(e.target.value);
+        el.mockupContainer.querySelector('[data-effect-select]')?.focus();
+        return;
+      }
       const pref = e.target && e.target.dataset && e.target.dataset.mkPref;
+      if(e.target.matches('[data-client-lang]')){
+        el.langSelect.value=e.target.value;
+        el.langSelect.dispatchEvent(new Event('change'));
+        el.mockupContainer.querySelector('[data-client-lang]')?.focus();
+      }
+      if(pref==='motion'){state.mock.meetingEffects=e.target.checked;changed()}
       if (pref === 'cam') state.mock.camOn = e.target.checked;
       else if (pref === 'mic') state.mock.micOn = e.target.checked;
     });
@@ -2395,10 +2847,17 @@
     });
 
     // Metadata
+    for (const [field, action] of [[el.metaName,'name'], [el.metaAuthor,'author'], [el.metaId,'id'],
+                                   [el.metaBgColor,'background'], [el.bakeBlur,'blur'], [el.bakeBright,'brightness']]) {
+      field.addEventListener('input', () => checkpoint(field, action));
+    }
+    document.addEventListener('change', () => { editSource = null; });
+    document.addEventListener('focusout', () => { editSource = null; });
     el.metaName.addEventListener('input', () => { state.theme.name = el.metaName.value; });
     el.metaId.addEventListener('input', () => { state.theme.id = el.metaId.value; });
     el.metaAuthor.addEventListener('input', () => { state.theme.author = el.metaAuthor.value; });
     el.metaTonePolicy.addEventListener('change', () => {
+      checkpoint(null, 'policy');
       state.theme.tonePolicy = el.metaTonePolicy.value;
       renderMockupOverlay();
     });
@@ -2413,6 +2872,7 @@
       refreshThumbs();
       const norm = ZipBake.parseColorArgb(el.metaBgHex.value);
       if (norm !== null) {
+        checkpoint(null, 'background');
         state.theme.background = ZipBake.formatHexColor(norm);
         refreshSolo();
         el.metaBgColor.value = state.theme.background.slice(0, 7);
@@ -2423,6 +2883,7 @@
     });
 
     document.getElementById('btn-reset-theme').addEventListener('click', () => {
+      checkpoint(null, 'reset');
       solo = false;
       state.theme = createDefaultThemeState();
       motionEditor.restore();
@@ -2460,14 +2921,13 @@
       if (f) loadWallpaperFile(f);
       el.wallpaperInput.value = '';
     });
-    el.btnClearWallpaper.addEventListener('click', clearWallpaper);
+    el.btnClearWallpaper.addEventListener('click', () => { checkpoint(null, 'remove'); clearWallpaper(); });
 
     el.bakeBlur.addEventListener('input', () => {
       state.bakeBlurPx = Number(el.bakeBlur.value);
       el.valBakeBlur.textContent = `${state.bakeBlurPx} px`;
       const images = state.theme.layers.filter((l) => l.type === 'image' && !l.locked);
       if (images.length) {
-        resetLayerHistory();
         images.forEach((l) => { l.blurAmount = state.bakeBlurPx; });
       }
       if (state.wallpaperImage) {
@@ -2572,7 +3032,8 @@
     function editLayer(fn, source = null, property = null) {
       const layer = currentLayer();
       if (!layer || layer.locked) return;
-      checkpoint(source);
+      const field = source?.closest('label, .color-row')?.querySelector('[data-i18n]');
+      checkpoint(source, 'edit', field?.textContent || layer.title || t('layerType.' + layer.type));
       fn(motionEditor.edit(layer,property));
       if ([el.inpCStart,el.inpCEnd,el.inpCStartHex,el.inpCEndHex].includes(source)) motionEditor.rampView(layer);
       if (source === el.inpTitle || source === el.inpType) motionEditor.drawTracks();
@@ -2711,7 +3172,7 @@
       let yPct = Math.round(Math.max(-50, Math.min(150, ((e.clientY - rect.top) / rect.height) * 100)) * 10) / 10;
       xPct = motionEditor.snap(xPct,false,e.altKey);
       yPct = motionEditor.snap(yPct,true,e.altKey);
-      checkpoint(el.bezierOverlay);
+      checkpoint(el.bezierOverlay, 'path');
       const target = motionEditor.edit(layer,'bezierPoints');
       target.bezierPoints[state.draggingPt * 2] = xPct;
       target.bezierPoints[state.draggingPt * 2 + 1] = yPct;
@@ -2741,6 +3202,7 @@
       const nx = (e.clientX - rect.left) / rect.width;
       const ny = (e.clientY - rect.top) / rect.height;
       state.renderer.motion.point(nx, ny, active);
+      requestRender();
     }
     el.stageFrame.addEventListener('pointermove', (e) => feedCanvasPointer(e, true));
     el.stageFrame.addEventListener('pointerdown', (e) => feedCanvasPointer(e, true));
@@ -2775,6 +3237,7 @@
       if (state.renderer && await state.renderer.tryInitWasm()) {
         state.engineState = 'wasm';
         updateEngineBadge();
+        requestRender();
       }
     } catch (_) {
       // Standalone mode without local cohavora_effects.wasm
@@ -2783,23 +3246,177 @@
 
   function startRenderLoop() {
     let lastBudgetTick = 0;
-    function frame(nowMs) {
-      const sel = currentLayer();
-      const rebound = sel && sel.reboundMs ? sel.reboundMs : 750;
-      drawPendingThumb();
-      motionEditor.advance(nowMs,preview);
-      state.renderer.renderFrame(nowMs, rebound, preview);
-      if (nowMs - lastBudgetTick >= 350) {
-        updateBudgetMeter();
-        lastBudgetTick = nowMs;
-      }
-      state.rafId = requestAnimationFrame(frame);
+    let inFrame = false;
+    let renderRequestedInFrame = false;
+
+    function specHasProceduralTime(mode, spec) {
+      if (mode === 0) return false;
+      if (mode !== 8) return true;
+      const layers = (spec && Array.isArray(spec.layers) ? spec.layers : []).slice(0, Engine.SCHEMA.limits.maxLayers);
+      return layers.some((l) => (
+        l && l.visible !== false && l.type !== 'gradient' && l.type !== 'image' &&
+        !(l.type === 'particles' && (l.count || 0) <= 0)
+      ));
     }
-    state.rafId = requestAnimationFrame(frame);
+
+    function specUsesPointer(mode, spec) {
+      if (mode === 0) return false;
+      if (mode !== 8) return true;
+      const layers = (spec && Array.isArray(spec.layers) ? spec.layers : []).slice(0, Engine.SCHEMA.limits.maxLayers);
+      return layers.some((l) => (
+        l && l.visible !== false && l.type !== 'gradient' && l.type !== 'image' &&
+        !(l.type === 'particles' && (l.count || 0) <= 0) && l.reaction !== 'none'
+      ));
+    }
+
+    function sceneNeedsContinuousClock() {
+      if (!state.renderer) return false;
+      // When the timeline is open or keyframes exist and playback is paused,
+      // preview.timeSec is frozen at the playhead tick so shaders are time-invariant.
+      if (preview.timeSec !== null && preview.timeSec !== undefined) return false;
+      const effectiveMode = preview.clientBase ? 0 : preview.solo ? 8 : state.renderer.mode;
+      const currentSpec = preview.animated || preview.solo || state.theme;
+      if (specHasProceduralTime(effectiveMode, currentSpec)) return true;
+      if (preview.before && specHasProceduralTime(preview.before.mode, preview.before.spec)) return true;
+      return false;
+    }
+
+    function pointerMotionActive() {
+      const m = state.renderer && state.renderer.motion;
+      if (!m) return false;
+      const effectiveMode = preview.clientBase ? 0 : preview.solo ? 8 : state.renderer.mode;
+      const currentSpec = preview.animated || preview.solo || state.theme;
+      const usesPointer = specUsesPointer(effectiveMode, currentSpec) ||
+        (preview.before ? specUsesPointer(preview.before.mode, preview.before.spec) : false);
+      if (!usesPointer) return false;
+      if (m.trail.some((tp) => tp.strength > 0)) return true;
+      const targetInfluence = m.active ? 1.0 : 0.0;
+      if (Math.abs(targetInfluence - m.influence) > 0.003) return true;
+      if (m.active && (Math.abs(m.targetX - m.x) > 0.0005 || Math.abs(m.targetY - m.y) > 0.0005)) return true;
+      return false;
+    }
+
+    function frame(nowMs) {
+      state.rafId = 0;
+      inFrame = true;
+      renderRequestedInFrame = false;
+      try {
+        const sel = currentLayer();
+        const rebound = sel && sel.reboundMs ? sel.reboundMs : 750;
+        drawPendingThumb();
+        motionEditor.advance(nowMs, preview);
+        preview.clientBase = useClientBase();
+        preview.editingCanvas = state.overlay === 'none';
+        preview.roomBands = state.overlay === 'meeting' && !state.mobile ? {
+          top: el.mockupContainer.querySelector('.mk-meet-top-band')?.offsetHeight,
+          bottom: el.mockupContainer.querySelector('.mk-meet-bottom-band')?.offsetHeight
+        } : null;
+        state.renderer.renderFrame(nowMs, rebound, preview);
+        if (nowMs - lastBudgetTick >= 350) {
+          updateBudgetMeter();
+          lastBudgetTick = nowMs;
+        }
+      } finally {
+        inFrame = false;
+      }
+
+      const keepRunning = Boolean(window.captureFrame) || (
+        !document.hidden && (
+          renderRequestedInFrame ||
+          pendingModes.size > 0 ||
+          pendingThumbs.size > 0 ||
+          state.draggingPt >= 0 ||
+          motionEditor.isInteracting(nowMs) ||
+          pointerMotionActive() ||
+          sceneNeedsContinuousClock()
+        )
+      );
+      if (keepRunning) {
+        state.rafId = requestAnimationFrame(frame);
+      } else if (state.renderer) {
+        state.renderer.fpsCounter.value = 0;
+        state.renderer.fpsCounter.frames = 0;
+        state.renderer._lastFrameMs = 0;
+        updateBudgetMeter();
+      }
+    }
+
+    requestRender = function () {
+      if (inFrame) {
+        renderRequestedInFrame = true;
+        return;
+      }
+      if (state.rafId || (document.hidden && !window.captureFrame)) return;
+      state.rafId = requestAnimationFrame(frame);
+    };
+
+    // Visual regression scripts toggle window.captureFrame = true directly.
+    let captureFrameFlag = Boolean(window.captureFrame);
+    try {
+      Object.defineProperty(window, 'captureFrame', {
+        configurable: true,
+        enumerable: true,
+        get() { return captureFrameFlag; },
+        set(val) {
+          captureFrameFlag = val;
+          if (val) requestRender();
+        },
+      });
+    } catch (_) {
+      // Ignore if host locks window.captureFrame.
+    }
+
+    for (const ev of ['input', 'change', 'click', 'pointerdown', 'keydown']) {
+      document.addEventListener(ev, requestRender, true);
+    }
+    document.addEventListener('wheel', requestRender, { capture: true, passive: true });
+    window.addEventListener('pointermove', (e) => {
+      if (state.draggingPt >= 0 || e.buttons !== 0) requestRender();
+    }, { capture: true, passive: true });
+    window.addEventListener('resize', requestRender);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) requestRender();
+    });
+
+    requestRender();
   }
 
-  // One local workspace per origin. Keep the original blob out of history and
-  // avoid rewriting the wallpaper for every slider movement.
+  // History and draft share a transaction. Snapshots reference the active wallpaper
+  // by marker so that ordinary layer edits never copy its bytes into the journal.
+  function historyRecord() {
+    captureStep();
+    const pack = entry => entry.blob && entry.blob === wallpaperBlob
+      ? {...entry, blob:null, usesCurrent:true} : entry;
+    return {version:1, past:undoLayers.map(pack), future:redoLayers.map(pack), current:currentStep};
+  }
+
+  function restoreHistory(record) {
+    if (!record) return true; // Draft created before history was persisted.
+    const validStep = step => typeof step?.action === 'string' && Number.isFinite(step.date) &&
+      Number.isFinite(new Date(step.date).getTime()) &&
+      (!step.image || (typeof step.image === 'string' && /^data:image\/(webp|png);base64,/.test(step.image)));
+    if (record.version !== 1 || !validStep(record.current) || !Array.isArray(record.past) ||
+        !Array.isArray(record.future) || record.past.length + record.future.length > 50) return false;
+    const entries = [...record.past, ...record.future];
+    try {
+      for (const entry of entries) {
+        if (!validStep(entry.step) || !['light','dark','teal'].includes(entry.tone) ||
+            !Array.from(el.modeSelect.options).some(o => o.value === entry.mode) ||
+            !ZipBake.validateAndNormalizeTheme(JSON.parse(entry.theme)).ok) return false;
+        if (entry.usesCurrent) {
+          if (!wallpaperBlob) return false;
+          entry.blob = wallpaperBlob;
+          delete entry.usesCurrent;
+        }
+        if (entry.blob && !(entry.blob instanceof Blob)) return false;
+      }
+    } catch { return false; }
+    undoLayers.push(...record.past);
+    redoLayers.push(...record.future);
+    currentStep = record.current;
+    return true;
+  }
+
   let draftDB, draftTimer, draftRevision = 0, draftDirty = false;
   let wallpaperBlob = null, storedBlob = null;
   const draftLabel = document.getElementById('draft-status');
@@ -2814,6 +3431,7 @@
   function changed() {
     draftRevision++;
     draftDirty = true;
+    requestRender();
     if (!draftDB) return;
     clearTimeout(draftTimer);
     draftTimer = setTimeout(saveDraft, 450);
@@ -2824,11 +3442,12 @@
     const revision = draftRevision;
     const blob = state.wallpaperImage ? wallpaperBlob : null;
     try {
+      const history = historyDirty ? historyRecord() : null;
       const tx = draftDB.transaction('workspace', 'readwrite');
       const store = tx.objectStore('workspace');
       store.put({
         ...editorData(), version: 1, theme: state.theme, selected: state.selectedLayerIdx,
-        mode: el.modeSelect.value, mobile: state.mobile, overlay: state.overlay, tone: state.tone,
+        meetingEffects:state.mock.meetingEffects, panelOpacity: Number(panelOpacity.value), mode: el.modeSelect.value, mobile: state.mobile, overlay: state.overlay, tone: state.tone,
         name: state.wallpaperName, blur: state.bakeBlurPx, brightness: state.bakeBrightnessPct,
         intensity: el.hudIntensity.value, reach: el.hudReach.value, handles: state.showBezierManual,
         folds: Array.from(document.querySelectorAll('.fold'), d => d.open),
@@ -2836,6 +3455,10 @@
       if (blob !== storedBlob) {
         if (blob) store.put(blob, 'image');
         else store.delete('image');
+      }
+      if (history) {
+        store.put(history, 'history');
+        historyDirty = false;
       }
       storedBlob = blob;
       draftDirty = false;
@@ -2846,7 +3469,7 @@
       };
       tx.onabort = () => {
         storedBlob = undefined;
-        draftDirty = true;
+        historyDirty = draftDirty = true;
         draftStatus('failed');
       };
       // Start committing now, even if pagehide is the last task in this document.
@@ -2854,7 +3477,7 @@
     } catch { draftStatus('failed'); }
   }
 
-  async function restoreDraft(doc, blob) {
+  async function restoreDraft(doc, blob, history) {
     if (!doc || draftRevision) return;
     const checked = ZipBake.validateAndNormalizeTheme(doc.theme);
     if (doc.version !== 1 || !checked.ok || !['light','dark','teal'].includes(doc.tone) ||
@@ -2891,6 +3514,8 @@
     el.hudIntensity.value = doc.intensity;
     el.hudReach.value = doc.reach;
     state.showBezierManual = el.hudShowBezier.checked = !!doc.handles;
+    state.mock.meetingEffects=doc.meetingEffects!==false;
+    panelOpacity.value = doc.panelOpacity ?? 90;
     el.modeSelect.value = doc.mode;
     state.overlay = el.overlaySelect.value = doc.overlay;
     state.mobile = !!doc.mobile;
@@ -2903,36 +3528,171 @@
     buildGlassControls();
     renderAll();
     pinBackground();
-    draftStatus('restored');
+    const valid = restoreHistory(history);
+    if (!valid) historyDirty = true;
+    syncHistoryButtons();
+    draftStatus(valid ? 'restored' : 'invalid');
   }
 
+  async function restoreVersionLayer(source, index) {
+    const revision = draftRevision, generation = state.themeGeneration;
+    const {existing, insert} = window.CohavoraVersionDiff.destination(source, index, documentSnapshot());
+    const layers = state.theme.layers;
+    const old = layers[existing];
+    const layer = JSON.parse(source.theme).layers[index];
+    if (!layer || !ZipBake.validateAndNormalizeLayer(layer).ok) throw new Error(t('diff.invalid'));
+    if (old?.locked) throw new Error(t('diff.lockedTarget'));
+    if (!old && layers.length >= ZipBake.LIMITS.maxLayers) {
+      throw new Error(t('toast.maxLayers', {max:ZipBake.LIMITS.maxLayers}));
+    }
+    if (layer.count > remainingParticleBudgetForIndex(existing)) throw new Error(t('diff.budget'));
+
+    // The client has one shared wallpaper and one animation clock per theme.
+    const imageLayer = layer.type === 'image';
+    let image = state.wallpaperImage;
+    if (imageLayer) {
+      const shared = layers.some(l => l !== old && l.type === 'image');
+      const different = await window.CohavoraVersionDiff.assetKey(source.blob) !==
+        await window.CohavoraVersionDiff.assetKey(wallpaperBlob);
+      if (shared && (different || source.blur !== state.bakeBlurPx || source.brightness !== state.bakeBrightnessPct)) {
+        throw new Error(t('diff.shared'));
+      }
+      if (different) image = await decodeWallpaper(source.blob);
+    }
+    if (revision !== draftRevision || generation !== state.themeGeneration || state.wallpaperLoadingCount) {
+      throw new Error(t('diff.stale'));
+    }
+    // Copy just the selected layer's records; the live editor may mutate them afterwards.
+    motionEditor.attachMotion([layer], {motion:[structuredClone(source.motion?.[index])]});
+    const identity = source.layerIds?.[index];
+    if (old) layerIds.set(layer, layerId(old));
+    else if (typeof identity === 'string' && identity) layerIds.set(layer, identity);
+    if (old && membership.has(old)) membership.set(layer, membership.get(old));
+    checkpoint(null, 'restoreLayer', layer.title || t('layerType.' + layer.type));
+    if (old) layers.splice(existing, 1);
+    layers.splice(insert, 0, layer);
+    if (imageLayer) {
+      wallpaperBlob = source.blob || null;
+      state.wallpaperImage = image;
+      state.wallpaperName = source.name || '';
+      el.bakeBlur.value = state.bakeBlurPx = source.blur;
+      el.bakeBright.value = state.bakeBrightnessPct = source.brightness;
+      el.valBakeBlur.textContent = source.blur + ' px';
+      el.valBakeBright.textContent = source.brightness + '%';
+      if (image) {
+        state.renderer.setWallpaperFromSource(image);
+        updatePreviewLuminanceFromImage(image);
+      } else {
+        state.renderer.clearWallpaper();
+        state.theme.luminance = {meanLuma:-1, variance:0, recommendedMinScrim:0};
+      }
+    }
+    ensureCustomModeForLayerEdits();
+    selectLayers([layer]);
+    if (imageLayer) renderAll();
+    showToast(t('diff.restored'));
+    return true;
+  }
+
+  function prepareParameters(source, index, selected, live, layers) {
+    const diff = window.CohavoraVersionDiff;
+    const plan = diff.parameterPlan(source, index, live);
+    if (plan.error) throw new Error(t('diff.' + plan.error));
+    const patch = diff.parameterPatch(plan, selected, live.motion[plan.index]);
+    if (patch.error) throw new Error(t('diff.' + patch.error));
+    const layer = layers[plan.index];
+    const applyMotion = patch.changes.some(change => change.at !== null)
+      ? motionEditor.prepareMotion(patch.motion) : () => {};
+    if (!applyMotion || !ZipBake.validateAndNormalizeLayer({...layer, ...patch.fields}).ok) {
+      throw new Error(t('diff.invalid'));
+    }
+    return {layer, apply() {
+      Object.assign(layer, patch.fields);
+      applyMotion(layer);
+    }};
+  }
+
+  function previewParameters(source, index, selected, live) {
+    const theme = versionTheme(live);
+    prepareParameters(source, index, selected, live, theme.layers).apply();
+    return theme;
+  }
+
+  function restoreParameters(source, index, selected, base) {
+    if (base.step !== currentStep || base.revision !== draftRevision) throw new Error(t('diff.stale'));
+    if (state.wallpaperLoadingCount || restoring || state.draggingPt >= 0) throw new Error(t('diff.stale'));
+    const {layer, apply} = prepareParameters(source, index, selected, documentSnapshot(), state.theme.layers);
+    const title = layer.title || t('layerType.' + layer.type);
+    checkpoint(null, 'parameters', title + ' · ' + selected.size);
+    apply();
+    ensureCustomModeForLayerEdits();
+    renderLayers();
+    showToast(t('diff.applied', {count:selected.size}));
+    return true;
+  }
+
+  const versions = window.createVersionPanel({
+    restoreParameters, previewParameters,
+    restoreLayer: restoreVersionLayer,
+    t, themeTone, versionTheme, decodeWallpaper, showToast,
+    storage: () => draftDB,
+    ready: () => !state.wallpaperLoadingCount && !restoring && state.draggingPt < 0,
+    sample: (layer,tick) => motionEditor.sample(layer,tick),
+    history() {
+      captureStep();
+      return [...undoLayers, {...documentSnapshot(), current:true, revision:draftRevision}, ...redoLayers.slice().reverse()];
+    },
+    restore: item => item.id ? jumpHistory(-1,item) : jumpHistory(item.index),
+    async exportPackage(item, label) {
+      const result = await buildThemePackage(item);
+      if (!result) return false;
+      const slug = label.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0,80) || 'theme';
+      downloadBlob(result.built.zipBytes, slug + '.cohatheme', 'application/zip');
+      return true;
+    }
+  });
+
   function initDraft() {
+    const versionButton = document.getElementById('open-versions');
+    versionButton.disabled = true;
+    const storageFailed = () => { draftStatus('failed'); versionButton.disabled = false; };
     clearDraft.disabled = true;
     try {
       const open = indexedDB.open('cohavora-theme-studio', 1);
       open.onupgradeneeded = () => open.result.createObjectStore('workspace');
-      open.onerror = () => draftStatus('failed');
+      open.onerror = storageFailed;
       open.onsuccess = () => {
         draftDB = open.result;
         const tx = draftDB.transaction('workspace');
         const store = tx.objectStore('workspace');
-        const data = store.get('document'), image = store.get('image');
-        tx.onabort = () => draftStatus('failed');
-        tx.oncomplete = () => {
+        const snapshots = store.getAll(IDBKeyRange.bound('snapshot:', 'snapshot:~'));
+        const data = store.get('document'), image = store.get('image'), history = store.get('history');
+        tx.onabort = storageFailed;
+        tx.oncomplete = async () => {
+          versions.load(snapshots.result);
           clearDraft.disabled = !data.result;
           storedBlob = image.result || null;
-          if (draftRevision) saveDraft();
-          else restoreDraft(data.result, storedBlob).catch(() => draftStatus('invalid'));
+          try {
+            if (draftRevision) saveDraft();
+            else await restoreDraft(data.result, storedBlob, history.result);
+          } catch { draftStatus('invalid'); }
+          finally { versionButton.disabled = false; }
         };
       };
-    } catch { draftStatus('failed'); }
+    } catch { storageFailed(); }
     clearDraft.onclick = () => {
       if (!draftDB || !confirm(t('studio.confirm'))) return;
       clearTimeout(draftTimer);
       draftRevision++;
       draftDirty = false;
       const tx = draftDB.transaction('workspace','readwrite');
-      tx.objectStore('workspace').clear();
+      for (const key of ['document','history','image']) tx.objectStore('workspace').delete(key);
+      clearTimeout(thumbnailTimer);
+      undoLayers.length = redoLayers.length = 0;
+      editSource = null;
+      currentStep = {action:'initial', date:Date.now()};
+      historyDirty = false;
+      syncHistoryButtons();
       storedBlob = null;
       tx.oncomplete = () => { clearDraft.disabled = true; draftStatus('cleared'); };
       tx.onabort = () => draftStatus('failed');
@@ -2975,10 +3735,100 @@
 
   function refreshThumbs() {
     clearTimeout(thumbTimer);
-    thumbTimer = setTimeout(() => state.theme.layers.forEach(layerThumb), 120);
+    thumbTimer = setTimeout(() => {
+      state.theme.layers.forEach(layerThumb);
+      const tile = el.mockupContainer.querySelector('[data-effect="8"] canvas');
+      if (tile) pendingModes.add(tile);
+      requestRender();
+    }, 120);
+  }
+
+  // Match the symbolic gallery tiles used by ThemeGalleryDelegate.
+  function drawGallerySymbol(canvas, mode) {
+    const modes = Engine.SCHEMA.enums.Mode;
+    if (mode !== modes.Orbit && mode !== modes.Simple && mode !== modes.Tide && mode !== modes.Custom) return false;
+    const colors = Engine.TONE_PALETTES[effectiveTone()];
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.setTransform(canvas.width / 112, 0, 0, canvas.height / 44, 0, 0);
+    const gradient = ctx.createLinearGradient(0, 0, 112, 44);
+    const orbit = mode === modes.Orbit;
+    gradient.addColorStop(0, orbit ? '#303c60' : colors.surface);
+    gradient.addColorStop(1, orbit ? '#607891' : colors.surfaceCard);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 112, 44);
+    ctx.fillStyle = colors.accent;
+    if (orbit) {
+      ctx.strokeStyle = colors.onAccent;
+      ctx.globalAlpha = 125 / 255;
+      ctx.lineWidth = 1.3;
+      for (const [rx, ry] of [[26,12],[15,7]]) {
+        ctx.beginPath();
+        ctx.ellipse(56,22,rx,ry,0,0,2*Math.PI);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(76,16,3.4,0,2*Math.PI);
+      ctx.fill();
+    } else if (mode === modes.Custom && showCustomTile() && !state.wallpaperImage) {
+      const layer = state.theme.layers.find(l => l.colorStart || l.colorEnd);
+      const poster = ctx.createLinearGradient(0,0,112,44);
+      poster.addColorStop(0,state.theme.background);
+      poster.addColorStop(1,layer?.colorStart || layer?.colorEnd || colors.accent);
+      ctx.fillStyle = poster;
+      ctx.fillRect(0,0,112,44);
+    } else if (mode === modes.Tide) {
+      const dark = effectiveTone() === 'dark';
+      const palette = [colors.accent, dark ? '#b2a6ff' : '#8593ec', '#edab51', dark ? '#fff' : colors.accent];
+      const arc = (u,k) => .76-.54*u+.11*Math.sin(6.4*u+.4)+k*(.20-.36*u);
+      ctx.fillStyle = dark ? '#061220' : colors.surface;
+      ctx.fillRect(0,0,112,44);
+      for (let k=0; k<2; k++) {
+        for (let i=0; i<6; i++) {
+          const x = 112*i/5, y = 44*arc(i/5,k);
+          const mist = ctx.createRadialGradient(x,y,0,x,y,16);
+          mist.addColorStop(0, palette[k + Number(i>=3)]);
+          mist.addColorStop(1, 'transparent');
+          ctx.fillStyle = mist;
+          ctx.globalAlpha = dark ? .19 : .10;
+          ctx.fillRect(x-16,y-16,32,32);
+        }
+      }
+      for (let i=0; i<56; i++) {
+        const u = i*.61803398875%1, n = (i*.38196601125+.17)%1;
+        const v = arc(u,Number(i%4===0))+(n-.5)*(i%6===0?.82:.34);
+        ctx.fillStyle = palette[i%13===0 ? 2 : i%4];
+        ctx.globalAlpha = (dark ? 140+i*23%105 : 105+i*19%110)/255;
+        ctx.beginPath();
+        ctx.arc(112*u,44*Math.max(.06,Math.min(.94,v)),i%9===0 ? 1.45 : i%3===0 ? 1.05 : .72,0,2*Math.PI);
+        ctx.fill();
+      }
+    } else if (mode === modes.Simple) {
+      ctx.globalAlpha = .18;
+      ctx.beginPath();
+      ctx.arc(97,14,14,0,2*Math.PI);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = colors.textMuted;
+      ctx.fillRect(49,21,14,1.5);
+      ctx.fillRect(55,15,1.5,14);
+    }
+    ctx.restore();
+    return true;
   }
 
   function drawPendingThumb() {
+    if(pendingModes.size){
+      const canvas=pendingModes.values().next().value;
+      pendingModes.delete(canvas);
+      const mode=Number(canvas.parentElement.dataset.effect);
+      if (!(mode === 8 && state.wallpaperImage) && drawGallerySymbol(canvas, mode)) return;
+      state.renderer.drawThumbnail(canvas,null,mode,mode===8 ? {
+        background:state.theme.background,layers:state.theme.layers.map(l=>motionEditor.sample(l))
+      }:null);
+      return;
+    }
     const layer = pendingThumbs.values().next().value;
     if (!layer) return;
     pendingThumbs.delete(layer);
@@ -2998,9 +3848,16 @@
   let split = 50;
   const preview = { solo: null, before: null, split: 0.5 };
 
+  const layerIds = new WeakMap();
+  function layerId(layer) {
+    if (!layerIds.has(layer)) layerIds.set(layer, crypto.randomUUID());
+    return layerIds.get(layer);
+  }
+
   function editorData() {
     return {
       ...motionEditor.snapshot(),
+      layerIds: state.theme.layers.map(layerId),
       groups: state.theme.layers.map(l => membership.get(l) || 0),
       picked: state.theme.layers.map(l => picked.has(l)),
     };
@@ -3011,6 +3868,8 @@
     picked.clear();
     rangeAnchor = currentLayer();
     state.theme.layers.forEach((l, i) => {
+      const identity = data.layerIds?.[i];
+      if (typeof identity === 'string' && identity && data.layerIds.indexOf(identity) === i) layerIds.set(l, identity);
       const id = data.groups?.[i];
       if (Number.isInteger(id) && id > 0 && id <= ZipBake.LIMITS.maxLayers) membership.set(l, id);
       if (data.picked?.[i]) picked.add(l);
@@ -3091,17 +3950,17 @@
       const used = new Set(state.theme.layers.map(l => membership.get(l)));
       let id = 1;
       while (used.has(id)) id++;
-      checkpoint();
+      checkpoint(null, 'group');
       picked.forEach(l => membership.set(l,id));
       renderLayers();
     };
     byId('group-release').onclick = () => {
-      checkpoint();
+      checkpoint(null, 'ungroup');
       picked.forEach(l => membership.delete(l));
       renderLayers();
     };
     byId('multi-visible').onclick = () => {
-      checkpoint();
+      checkpoint(null, 'visibility');
       const show = [...picked].some(l => l.visible === false);
       picked.forEach(l => { l.visible = show; });
       ensureCustomModeForLayerEdits();
@@ -3135,7 +3994,7 @@
           ...motionEditor.sample(l), visible: isolated ? true : l.visible,
         })),
       }),
-      mode: isolated ? 8 : Number(el.modeSelect.value), tone: state.tone,
+      mode: isolated ? 8 : useClientBase() ? 0 : Number(el.modeSelect.value), tone: state.tone,
       intensity: Number(el.hudIntensity.value), reach: Number(el.hudReach.value),
     };
     baselineAsset = wallpaperBlob;
@@ -3353,16 +4212,44 @@
     selectLayers, ensureCustomModeForLayerEdits, refreshThumbs, picked, renderMockupOverlay,
   });
 
+  function applyClientTokens(style = document.documentElement.style, keyTone = state.tone){
+    const tone = client.colors[keyTone];
+    const colors = {
+      'bg-window':'Window','bg-surface':'Surface','bg-surface-alt':'SurfaceAlt','bg-hover':'Hover',
+      text:'Text','text-secondary':'TextSecondary','text-muted':'TextMuted',border:'Border',
+      accent:'Accent','accent-soft':'AccentSoft','on-accent':'OnAccent',success:'Success',
+      warning:'Warning',danger:'Danger','mk-room-edge':'Stage','mk-room-tile':'Tile',
+    };
+    for (const [key,role] of Object.entries(colors)) style.setProperty('--'+key,tone[role]);
+    for (const [key,toneColors] of Object.entries(client.colors)) {
+      style.setProperty('--'+key+'-accent',toneColors.Accent);
+    }
+    for (const [variant,metrics] of Object.entries(client.metrics)){
+      for (const [key,px] of Object.entries(metrics)) style.setProperty('--'+variant+'-'+key,px+'px');
+    }
+    for (const [role,[px,weight]] of Object.entries(client.fonts)){
+      style.setProperty('--'+role+'-size',px+'px');
+      style.setProperty('--'+role+'-weight',weight);
+    }
+  }
+
   function bootstrap() {
+    applyClientTokens();
+    byId('seconds').min=client.limits.minDurationSec;
+    byId('seconds').max=client.limits.maxDurationSec;
     const size = document.getElementById('canvas-size');
     new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
       size.textContent = Math.round(width) + ' × ' + Math.round(height);
+      requestRender();
     }).observe(el.stageFrame);
     const pref = I18n.getPreference();
     I18n.applyDocument(document);
+    populateModes();
     el.langSelect.value = pref;
     I18n.onChange(() => {
+      syncHistoryButtons();
+      populateModes();
       buildGlassControls();
       renderAll();
     });

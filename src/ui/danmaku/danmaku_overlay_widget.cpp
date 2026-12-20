@@ -366,13 +366,34 @@ bool DanmakuOverlayWidget::eventFilter(QObject *watched, QEvent *event) {
     return QWidget::eventFilter(watched, event);
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool DanmakuOverlayWidget::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
+    long nativeResult = 0;
+    if (handleNativePassThrough(message, &nativeResult)) {
+        if (result) {
+            *result = static_cast<qintptr>(nativeResult);
+        }
+        return true;
+    }
+    return QWidget::nativeEvent(eventType, message, result);
+}
+
+bool DanmakuOverlayWidget::handleNativePassThrough(void *message, long *result) {
+#else
 bool DanmakuOverlayWidget::nativeEvent(const QByteArray &eventType, void *message, long *result) {
+#endif
 #if defined(_WIN32)
     if (!_stripFallbackMode && Platform::HandleDanmakuOverlayNativeEvent(message, result)) {
         return true;
     }
 #endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    (void)message;
+    (void)result;
+    return false;
+#else
     return QWidget::nativeEvent(eventType, message, result);
+#endif
 }
 
 void DanmakuOverlayWidget::applyPlatformOverlayAttributes() {

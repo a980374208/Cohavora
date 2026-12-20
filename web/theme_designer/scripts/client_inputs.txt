@@ -1,0 +1,13 @@
+src/ui/app_theme.h
+src/ui/app_theme.cpp
+src/ui/style/design_tokens.h
+src/ui/style/design_tokens.cpp
+src/ui/settings_dialog.cpp
+src/visual_effects/effect.h
+src/visual_effects/effect.cpp
+src/visual_effects/theme_package.h
+src/visual_effects/theme_package.cpp
+src/visual_effects/renderer.h
+src/visual_effects/shaders.h
+src/ui/meeting_encryption_panel.h
+src/ui/room_top_bar_widget.cpp

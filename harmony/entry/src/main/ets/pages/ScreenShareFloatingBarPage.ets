@@ -19,19 +19,18 @@ struct ScreenShareFloatingBarPage {
   }
 
   private pauseLabel(): string {
-    const en: boolean = AppStrings.currentLanguageCode() === 'en';
     if (this.paused) {
-      return en ? 'Resume' : '恢复';
+      return AppStrings.get('share_bar_resume');
     }
-    return en ? 'Pause' : '暂停';
+    return AppStrings.get('share_bar_pause');
   }
 
   private annotateLabel(): string {
-    return AppStrings.currentLanguageCode() === 'en' ? 'Annotate' : '批注';
+    return AppStrings.get('share_bar_annotate');
   }
 
   private stopLabel(): string {
-    return AppStrings.currentLanguageCode() === 'en' ? 'Stop' : '结束';
+    return AppStrings.get('share_bar_stop');
   }
 
   build() {

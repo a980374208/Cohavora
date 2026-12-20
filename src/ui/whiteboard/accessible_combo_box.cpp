@@ -47,13 +47,23 @@ public:
             const int row = target->currentIndex();
             const QString text = target->currentText();
             emit target->activated(row);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            if (target) emit target->textActivated(text);
+#else
             if (target) emit target->activated(text);
+#endif
         });
         return true;
     }
 
 protected:
     void showEvent(QShowEvent *event) override {
+        if (combo) {
+            const auto selected = option(combo->currentIndex());
+            if (selected.isValid() && currentIndex() != selected) {
+                setCurrentIndex(selected);
+            }
+        }
         QListView::showEvent(event);
         doItemsLayout();
         // QComboBox temporarily disables popup updates while opening it.
@@ -304,7 +314,7 @@ public:
     }
     QAccessibleInterface *childAt(int x, int y) const override {
         if (!view_ || !view_->isVisible()) return nullptr;
-        const auto index = view_->indexAt(view_->viewport()->mapFromGlobal({x, y}));
+        const auto index = view_->indexAt(view_->viewport()->mapFromGlobal(QPoint(x, y)));
         return index.isValid() ? child(index.row()) : nullptr;
     }
     QAccessibleInterface *focusChild() const override { return selectedCellCount() ? child(view_->combo->currentIndex()) : nullptr; }

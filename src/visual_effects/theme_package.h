@@ -206,6 +206,41 @@ EvaluatedLayerParams evaluateLayerAtTime(const LayerSpec &layer,
                                          float durationSec,
                                          bool loop);
 
+inline bool isThemePackageTimeAnimated(const ThemePackage &pkg) noexcept {
+  const size_t n =
+      pkg.layers.size() < size_t(kMaxLayers) ? pkg.layers.size() : size_t(kMaxLayers);
+  for (size_t i = 0; i < n; ++i) {
+    const auto &layer = pkg.layers[i];
+    if (!layer.visible)
+      continue;
+    if (layer.keyframes.size() > 1)
+      return true;
+    if (layer.type == LayerType::Gradient || layer.type == LayerType::Image)
+      continue;
+    if (layer.type == LayerType::Particles && layer.count <= 0)
+      continue;
+    return true;
+  }
+  return false;
+}
+
+inline bool isThemePackagePointerReactive(const ThemePackage &pkg) noexcept {
+  const size_t n =
+      pkg.layers.size() < size_t(kMaxLayers) ? pkg.layers.size() : size_t(kMaxLayers);
+  for (size_t i = 0; i < n; ++i) {
+    const auto &layer = pkg.layers[i];
+    if (!layer.visible)
+      continue;
+    if (layer.type == LayerType::Gradient || layer.type == LayerType::Image)
+      continue;
+    if (layer.type == LayerType::Particles && layer.count <= 0)
+      continue;
+    if (layer.reaction != PointerReaction::None && layer.strength > 0.f)
+      return true;
+  }
+  return false;
+}
+
 } // namespace Cohavora::Effects
 
 extern "C" {

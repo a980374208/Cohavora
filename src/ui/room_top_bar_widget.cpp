@@ -195,6 +195,23 @@ void RoomTopBarWidget::setMeetingId(const QString &meetingId) {
 	update();
 }
 
+void RoomTopBarWidget::setTelemetrySummary(const OpenMeeting::TopBarTelemetrySummary &summary) {
+	if (summary.hasData && _telemetrySummary.hasData &&
+		summary.sessionGeneration == _telemetrySummary.sessionGeneration &&
+		summary.revision < _telemetrySummary.revision) {
+		return;
+	}
+	const bool visualChanged = !_telemetrySummary.sameVisualState(summary);
+	_telemetrySummary = summary;
+	_telemetrySnapshot.clear();
+	if (_hoverBtn == HoverBtn::Quality) {
+		setToolTip(buildQualityTooltipText());
+	}
+	if (visualChanged) {
+		update();
+	}
+}
+
 void RoomTopBarWidget::setTelemetrySnapshot(const QVariantMap &snapshot) {
 	if (!snapshot.isEmpty() && !_telemetrySnapshot.isEmpty() &&
 		snapshot.value(QStringLiteral("sessionGeneration")).toULongLong() ==
@@ -203,8 +220,30 @@ void RoomTopBarWidget::setTelemetrySnapshot(const QVariantMap &snapshot) {
 			_telemetrySnapshot.value(QStringLiteral("revision")).toULongLong()) {
 		return;
 	}
+	OpenMeeting::TopBarTelemetrySummary next;
+	if (!snapshot.isEmpty()) {
+		next.hasData = true;
+		next.sessionGeneration = snapshot.value(QStringLiteral("sessionGeneration")).toULongLong();
+		next.revision = snapshot.value(QStringLiteral("revision")).toULongLong();
+		next.availability = OpenMeeting::ParseTelemetryAvailability(
+			snapshot.value(QStringLiteral("availability"), QStringLiteral("UNKNOWN")).toString());
+		next.coverage = snapshot.value(QStringLiteral("coverage"), 0.0).toDouble();
+		next.sampleAgeMs = snapshot.value(QStringLiteral("sampleAgeMs"), -1).toLongLong();
+		next.statsSamplingEnabled = snapshot.value(QStringLiteral("statsSamplingEnabled"), false).toBool();
+		next.reconnectVideoAvailability = OpenMeeting::ParseTelemetryAvailability(
+			snapshot.value(QStringLiteral("reconnectVideoAvailability"), QStringLiteral("UNKNOWN")).toString());
+		next.reconnectVideoRecovered = snapshot.value(QStringLiteral("reconnectVideoRecovered")).toULongLong();
+		next.reconnectVideoExpected = snapshot.value(QStringLiteral("reconnectVideoExpected")).toULongLong();
+	}
+	const bool visualChanged = !_telemetrySummary.sameVisualState(next);
 	_telemetrySnapshot = snapshot;
-	update();
+	_telemetrySummary = next;
+	if (_hoverBtn == HoverBtn::Quality) {
+		setToolTip(buildQualityTooltipText());
+	}
+	if (visualChanged) {
+		update();
+	}
 }
 
 void RoomTopBarWidget::setLayoutSelection(VideoViewMode mode, livekit::SpeakerLayout speakerLayout) {
@@ -528,25 +567,24 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 		}
 
 		// 1a. 3-bar signal quality indicator
-		const QString availability = _telemetrySnapshot.value(
-			QStringLiteral("availability"), QStringLiteral("UNKNOWN")).toString();
+		using livekit::telemetry::Availability;
+		const Availability availability = _telemetrySummary.hasData
+			? _telemetrySummary.availability
+			: Availability::Unknown;
 		QColor qualityColor = themeColor(ColorRole::TextMuted);
-		if (availability == QStringLiteral("VALID")) qualityColor = themeColor(ColorRole::Success);
-		else if (availability == QStringLiteral("WARMING_UP")) qualityColor = themeColor(ColorRole::Accent);
-		else if (availability == QStringLiteral("STALE")) qualityColor = themeColor(ColorRole::Warning);
-		else if (availability == QStringLiteral("TIMEOUT") ||
-			availability == QStringLiteral("INVALID") ||
-			availability == QStringLiteral("UNSUPPORTED")) qualityColor = themeColor(ColorRole::Danger);
+		if (availability == Availability::Valid) qualityColor = themeColor(ColorRole::Success);
+		else if (availability == Availability::WarmingUp) qualityColor = themeColor(ColorRole::Accent);
+		else if (availability == Availability::Stale) qualityColor = themeColor(ColorRole::Warning);
+		else if (availability == Availability::Timeout ||
+			availability == Availability::Invalid ||
+			availability == Availability::Unsupported) qualityColor = themeColor(ColorRole::Danger);
 
 		if (_hoverBtn == HoverBtn::Quality) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(themeColor(ColorRole::Hover));
 			p.drawRoundedRect(_qualityRect, 10, 10);
 		}
-		const double coverage = _telemetrySnapshot.value(QStringLiteral("coverage"), 0.0).toDouble();
-		const int activeBars = availability == QStringLiteral("VALID")
-			? (coverage >= 0.66 ? 3 : (coverage >= 0.33 ? 2 : 1))
-			: (availability == QStringLiteral("WARMING_UP") ? 1 : 0);
+		const int activeBars = _telemetrySummary.activeBars();
 		const int sigX = _qualityRect.left() + 6;
 		const int sigY = _qualityRect.center().y() + 5;
 		p.setPen(Qt::NoPen);
@@ -759,6 +797,47 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 	p.restore();
 }
 
+QString RoomTopBarWidget::buildQualityTooltipText() const {
+	using livekit::telemetry::Availability;
+	const Availability availEnum = _telemetrySummary.hasData
+		? _telemetrySummary.availability
+		: Availability::Unknown;
+	const QString availability = QString::fromLatin1(livekit::telemetry::AvailabilityName(availEnum));
+	const auto age = _telemetrySummary.hasData ? _telemetrySummary.sampleAgeMs : -1;
+	const bool statsSamplingEnabled = _telemetrySummary.hasData && _telemetrySummary.statsSamplingEnabled;
+	QString tooltip;
+	if (!statsSamplingEnabled && age < 0) {
+		tooltip = QCoreApplication::translate(
+			"MeetingUI",
+			"Telemetry: Continuous stats sampling is off (enable in Settings)");
+	} else {
+		tooltip = age >= 0
+			? QCoreApplication::translate("MeetingUI", "Telemetry: %1, age %2 ms")
+				.arg(LocalizeTelemetryDisplayText(availability)).arg(age)
+			: QCoreApplication::translate("MeetingUI", "Telemetry: %1")
+				.arg(LocalizeTelemetryDisplayText(availability));
+		if (!statsSamplingEnabled) {
+			tooltip += QStringLiteral("\n") + QCoreApplication::translate(
+				"MeetingUI",
+				"Continuous stats sampling is off (enable in Settings)");
+		}
+	}
+	const Availability reconnectEnum = _telemetrySummary.hasData
+		? _telemetrySummary.reconnectVideoAvailability
+		: Availability::Unknown;
+	if (reconnectEnum == Availability::WarmingUp ||
+		reconnectEnum == Availability::Timeout) {
+		const QString reconnectVideo = QString::fromLatin1(
+			livekit::telemetry::AvailabilityName(reconnectEnum));
+		tooltip += QStringLiteral("\n") +
+			QCoreApplication::translate("MeetingUI", "Video recovery: %1 (%2/%3 stable)")
+				.arg(LocalizeTelemetryDisplayText(reconnectVideo),
+					 QString::number(_telemetrySummary.reconnectVideoRecovered),
+					 QString::number(_telemetrySummary.reconnectVideoExpected));
+	}
+	return tooltip;
+}
+
 void RoomTopBarWidget::mouseMoveEvent(QMouseEvent *e) {
 	const QPoint pos = e->pos();
 	HoverBtn next = HoverBtn::None;
@@ -779,40 +858,7 @@ void RoomTopBarWidget::mouseMoveEvent(QMouseEvent *e) {
 		setToolTip(QCoreApplication::translate("MeetingUI", "Click to copy meeting ID: %1").arg(_meetingId));
 	} else if (next == HoverBtn::Quality) {
 		setCursor(Qt::PointingHandCursor);
-		const auto availability = _telemetrySnapshot.value(
-			QStringLiteral("availability"), QStringLiteral("UNKNOWN")).toString();
-		const auto age = _telemetrySnapshot.value(
-			QStringLiteral("sampleAgeMs"), -1).toLongLong();
-		const bool statsSamplingEnabled = _telemetrySnapshot.value(
-			QStringLiteral("statsSamplingEnabled"), false).toBool();
-		QString tooltip;
-		if (!statsSamplingEnabled && age < 0) {
-			tooltip = QCoreApplication::translate(
-				"MeetingUI",
-				"Telemetry: Continuous stats sampling is off (enable in Settings)");
-		} else {
-			tooltip = age >= 0
-				? QCoreApplication::translate("MeetingUI", "Telemetry: %1, age %2 ms")
-					.arg(LocalizeTelemetryDisplayText(availability)).arg(age)
-				: QCoreApplication::translate("MeetingUI", "Telemetry: %1")
-					.arg(LocalizeTelemetryDisplayText(availability));
-			if (!statsSamplingEnabled) {
-				tooltip += QStringLiteral("\n") + QCoreApplication::translate(
-					"MeetingUI",
-					"Continuous stats sampling is off (enable in Settings)");
-			}
-		}
-		const auto reconnectVideo = _telemetrySnapshot.value(
-			QStringLiteral("reconnectVideoAvailability"), QStringLiteral("UNKNOWN")).toString();
-		if (reconnectVideo == QStringLiteral("WARMING_UP") ||
-			reconnectVideo == QStringLiteral("TIMEOUT")) {
-			tooltip += QStringLiteral("\n") +
-				QCoreApplication::translate("MeetingUI", "Video recovery: %1 (%2/%3 stable)")
-					.arg(LocalizeTelemetryDisplayText(reconnectVideo),
-						 _telemetrySnapshot.value(QStringLiteral("reconnectVideoRecovered")).toString(),
-						 _telemetrySnapshot.value(QStringLiteral("reconnectVideoExpected")).toString());
-		}
-		setToolTip(tooltip);
+		setToolTip(buildQualityTooltipText());
 	} else if (next == HoverBtn::Agent) {
 		setCursor(Qt::PointingHandCursor);
 		setToolTip(agentTooltipText());

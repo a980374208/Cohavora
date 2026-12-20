@@ -3,6 +3,7 @@
 #include "ui/widgets/rp_window.h"
 #include "src/core/room.h"
 #include "src/core/video_demand_types.h"
+#include "src/telemetry/top_bar_telemetry_summary.h"
 
 #include <QtCore/QVariantMap>
 #include <QtWidgets/QPushButton>
@@ -35,6 +36,7 @@ public:
 	void showRaisedHandsNotice(const QString &name, int count);
 	void setActiveSpeaker(const QString &speakerName);
 	void setMeetingId(const QString &meetingId);
+	void setTelemetrySummary(const OpenMeeting::TopBarTelemetrySummary &summary);
 	void setTelemetrySnapshot(const QVariantMap &snapshot);
 	void setLayoutSelection(VideoViewMode mode, livekit::SpeakerLayout speakerLayout);
 	void setEncrypted(bool encrypted);
@@ -89,7 +91,9 @@ private:
 	int _durationSeconds = 0;
 	QString _speakerName;
 	QString _meetingId;
+	OpenMeeting::TopBarTelemetrySummary _telemetrySummary;
 	QVariantMap _telemetrySnapshot;
+	QString buildQualityTooltipText() const;
 	bool _copiedAnim = false;
 	bool _encrypted = false;
 	bool _agentOnline = false;

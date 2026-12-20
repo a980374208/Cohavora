@@ -13,7 +13,12 @@
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QMenu>
+#include <QtCore/qglobal.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QtGui/QShortcut>
+#else
 #include <QtWidgets/QShortcut>
+#endif
 #include "render/video_canvas.h"
 #include "src/ui/video_tile_widget.h"
 #include <QtCore/QTimer>

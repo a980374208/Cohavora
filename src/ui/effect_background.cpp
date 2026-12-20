@@ -10,22 +10,38 @@
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
 #include <QtGui/QImage>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+#include <QtWidgets/QRhiWidget>
+#else
 #include <QtGui/QOpenGLExtraFunctions>
+#include <QtWidgets/QOpenGLWidget>
+#endif
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QAccessibleWidget>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QBoxLayout>
 #include <QtWidgets/QLineEdit>
-#include <QtWidgets/QOpenGLWidget>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+#include "src/visual_effects/rhi_renderer.h"
+static void ensureEffectQsbResources() {
+  static const bool registered = [] {
+    Q_INIT_RESOURCE(effect_qsb_shaders);
+    return true;
+  }();
+  Q_UNUSED(registered);
+}
+#else
 #include "src/visual_effects/renderer.h"
+#endif
 
 namespace MeetingUI {
 namespace {
@@ -248,7 +264,9 @@ public:
   QTimer timer;
   QElapsedTimer clock;
   QList<Surface *> clients;
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
   QHash<QOpenGLContextGroup *, Renderer::Cache> caches;
+#endif
   Scheduler() {
     clock.start();
     timer.setSingleShot(true);
@@ -261,17 +279,260 @@ public:
   }
   void tick();
 };
+int g_activeMediaStreamLoad = 0;
+std::weak_ptr<Scheduler> g_currentScheduler;
+
+Quality capQualityByMediaLoad(Quality q, int activeStreams) noexcept {
+  if (q >= Quality::Static)
+    return q;
+  if (activeStreams >= 4)
+    return std::max(q, Quality::Low);
+  if (activeStreams >= 2)
+    return std::max(q, Quality::Medium);
+  return q;
+}
+
 std::shared_ptr<Scheduler> scheduler() {
   // GUI-thread only. No GL resource or timer outlives the last surface.
-  static std::weak_ptr<Scheduler> current;
-  auto s = current.lock();
+  auto s = g_currentScheduler.lock();
   if (!s) {
     s = std::make_shared<Scheduler>();
-    current = s;
+    g_currentScheduler = s;
   }
   return s;
 }
 
+void wakeSchedulerIfAlive() {
+  if (auto s = g_currentScheduler.lock())
+    s->wake();
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+class Surface final : public QRhiWidget {
+public:
+  explicit Surface(QWidget *parent, Scene scene) : QRhiWidget(nullptr) {
+    ensureEffectQsbResources();
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFocusPolicy(Qt::NoFocus);
+    setObjectName("cohavoraEffectSurface");
+    motion.frame.scene = scene;
+#ifdef Q_OS_WIN
+    setApi(QRhiWidget::Api::Direct3D11);
+#endif
+    if (parent)
+      setParent(parent);
+    owner->clients.append(this);
+    connect(this, &QRhiWidget::frameSubmitted, this, [this] { onFrameSwapped(); });
+    connect(this, &QRhiWidget::renderFailed, this, [this] {
+      ready = false;
+      QTimer::singleShot(0, this, [this] {
+        if (!ready)
+          hide();
+      });
+    });
+  }
+  ~Surface() override {
+    owner->clients.removeOne(this);
+    owner->wake();
+    cleanup();
+  }
+  void cleanup() {
+    owner->clients.removeOne(this);
+    ready = false;
+    renderer.release();
+    firstFrameDrawn = false;
+    customPackageDirty = customPackage != nullptr;
+  }
+  void releaseResources() override {
+    ready = false;
+    renderer.release();
+    firstFrameDrawn = false;
+    customPackageDirty = customPackage != nullptr;
+  }
+  Mode resolvedMode() const {
+    if (customPackage && !customPackageBlocked)
+      return Mode::Custom;
+    const Mode globalMode = AppTheme::visualMode();
+    return globalMode == Mode::Custom ? Mode::Nebula : globalMode;
+  }
+  bool hasCustomMultiLayerPipeline() const noexcept {
+    return renderer.hasCustomMultiLayerPipeline();
+  }
+  bool isStaticCustomTheme() const noexcept {
+    return resolvedMode() == Mode::Custom && customPackage &&
+           !customPackageBlocked && renderer.hasCustomMultiLayerPipeline() &&
+           !isThemePackageTimeAnimated(*customPackage);
+  }
+  void setCustomPackage(std::shared_ptr<const ThemePackage> pkg, bool blocked) {
+    if (customPackage == pkg && customPackageBlocked == blocked)
+      return;
+    customPackage = std::move(pkg);
+    customPackageBlocked = blocked;
+    customPackageDirty = true;
+    pendingVerifyActive = false;
+    verifyTimerScheduled = false;
+    wake();
+  }
+  void onFrameSwapped() {
+    if (!pendingVerifyActive)
+      return;
+    const Sha256Digest hash = pendingVerifyHash;
+    pendingVerifyActive = false;
+    auto &guard = guardState();
+    if (!containsHash(guard.inFlightHashes, hash))
+      return;
+    pushBoundedHash(guard.swappedHashes, hash);
+    if (!verifyTimerScheduled && qApp) {
+      verifyTimerScheduled = true;
+      QTimer::singleShot(300, qApp, [hash] { markCustomThemeVerified(hash); });
+    }
+  }
+  void initialize(QRhiCommandBuffer *cb) override {
+    (void)cb;
+    ready = renderer.initialize(rhi());
+    if (!ready) {
+      qWarning("Visual effect QRhi unavailable");
+      QTimer::singleShot(0, this, [this] { hide(); });
+      return;
+    }
+    if (!renderer.hasCustomMultiLayerPipeline()) {
+      qWarning("Visual effect custom multi-layer QRhi shader pipeline unavailable");
+    }
+    customPackageDirty = (customPackage != nullptr && !customPackageBlocked);
+    owner->wake();
+  }
+  void render(QRhiCommandBuffer *cb) override {
+    if (!ready)
+      return;
+    QElapsedTimer paintTimer;
+    paintTimer.start();
+
+    const ThemePackage *activePkg =
+        (customPackage && !customPackageBlocked) ? customPackage.get() : nullptr;
+    if (activePkg) {
+      const Sha256Digest activeHash = effectivePackageHash(*activePkg);
+      auto &guard = guardState();
+      if (!containsHash(guard.verifiedHashes, activeHash)) {
+        armCustomThemePendingGuard(activeHash);
+      }
+    }
+    if (customPackageDirty || renderer.needsCustomTextureReupload(activePkg)) {
+      renderer.setCustomPackage(activePkg);
+      customPackageDirty = false;
+    }
+
+    motion.frame.mode = resolvedMode();
+
+    const float reactScale = std::clamp(pointerReactionScale, 0.f, 2.f);
+    Frame scaledFrame = motion.frame;
+#ifdef COHAVORA_VISUAL_REGRESSION
+    const bool visualRegressionFixed =
+        qApp && qApp->property("cohavoraVisualTimeMs").isValid();
+    if (!visualRegressionFixed) {
+      scaledFrame.quality =
+          capQualityByMediaLoad(scaledFrame.quality, g_activeMediaStreamLoad);
+    }
+#else
+    scaledFrame.quality =
+        capQualityByMediaLoad(scaledFrame.quality, g_activeMediaStreamLoad);
+#endif
+    scaledFrame.influence *= reactScale;
+    std::array<TrailPoint, Motion::kMaxTrailPoints> scaledTrail = motion.trail;
+    for (auto &tp : scaledTrail) {
+      tp.strength *= reactScale;
+    }
+
+    DrawOptions opts;
+    opts.dpr = float(devicePixelRatioF());
+    opts.corners = corners;
+    opts.origin = origin;
+    opts.trail = scaledTrail.data();
+    opts.trailCount = static_cast<int>(scaledTrail.size());
+    opts.trailReachScale = motion.trailReachScale;
+    opts.globalIntensity = isSubduedScene(motion.frame.scene) ? 0.65f : 1.0f;
+
+    const auto palette = Palette::resolve(
+        colorOf(isWindowBaseScene(motion.frame.scene) ? Role::Window : Role::Surface),
+        colorOf(Role::Accent));
+    float seconds = float(animationMs % 3600000) / 1000.f;
+#ifdef COHAVORA_VISUAL_REGRESSION
+    const auto fixedTime = qApp->property("cohavoraVisualTimeMs");
+    if (fixedTime.isValid()) {
+      seconds = fixedTime.toInt() / 1000.f;
+      scaledFrame.elapsed = seconds;
+      scaledFrame.x = scaledFrame.y = .5f;
+      scaledFrame.influence = 0.f;
+      scaledFrame.recoveryBlend = 1.f;
+      scaledTrail.fill({});
+      if (property("cohavoraPaintedMs") != fixedTime)
+        setProperty("cohavoraPaintedMs", fixedTime);
+    }
+#endif
+    renderer.drawWithOptions(rhi(), cb, renderTarget(), sampleCount(),
+                             scaledFrame, palette, float(width()),
+                             float(height()), seconds, opts);
+
+    if (activePkg) {
+      const Sha256Digest activeHash = effectivePackageHash(*activePkg);
+      auto &guard = guardState();
+      if (!containsHash(guard.verifiedHashes, activeHash) &&
+          containsHash(guard.inFlightHashes, activeHash)) {
+        pendingVerifyHash = activeHash;
+        pendingVerifyActive = true;
+        pushBoundedHash(guard.swappedHashes, activeHash);
+      }
+    }
+
+    firstFrameDrawn = true;
+    lastPaintCostMs = float(paintTimer.nsecsElapsed()) / 1000000.f;
+  }
+  void wake() {
+    next = 0;
+    owner->wake();
+    update();
+  }
+  bool canWakeFromInput() const noexcept {
+    if (isStaticCustomTheme() && firstFrameDrawn &&
+        !customPackageDirty && !pendingVerifyActive)
+      return false;
+    if (motion.frame.quality == Quality::Disabled)
+      return false;
+    if (motion.frame.quality == Quality::Static) {
+      if (g_activeMediaStreamLoad > 0 || motion.isStaticPermanentlyLatched())
+        return false;
+      const float pendingSec =
+          (last > 0)
+              ? float(std::max<qint64>(0, owner->clock.elapsed() - last)) / 1000.f
+              : 0.f;
+      return motion.canRecoverFromStaticAfter(pendingSec);
+    }
+    return true;
+  }
+  QPointer<QBoxLayout> titleRow;
+  int gapIndex = -1;
+  Motion motion;
+  CornerRadii corners{};
+  SurfaceOrigin origin{};
+  float pointerReactionScale = 1.0f;
+  std::shared_ptr<const ThemePackage> customPackage;
+  Sha256Digest pendingVerifyHash{};
+  bool pendingVerifyActive = false;
+  bool verifyTimerScheduled = false;
+  bool customPackageBlocked = false;
+  bool customPackageDirty = false;
+  std::shared_ptr<Scheduler> owner = scheduler();
+  QPoint lastPointer;
+  qint64 movedAt = 0;
+  qint64 next = 0, last = 0;
+  qint64 animationMs = 0;
+  double homeDeadline = 0;
+  float lastPaintCostMs = 0.f;
+  bool ready = false, throttled = false, firstFrameDrawn = false;
+
+private:
+  RhiRenderer renderer;
+};
+#else
 class Surface final : public QOpenGLWidget {
 public:
   explicit Surface(QWidget *parent, Scene scene) : QOpenGLWidget(parent) {
@@ -335,6 +596,14 @@ public:
     const Mode globalMode = AppTheme::visualMode();
     return globalMode == Mode::Custom ? Mode::Nebula : globalMode;
   }
+  bool hasCustomMultiLayerPipeline() const noexcept {
+    return renderer.hasCustomMultiLayerPipeline();
+  }
+  bool isStaticCustomTheme() const noexcept {
+    return resolvedMode() == Mode::Custom && customPackage &&
+           !customPackageBlocked && renderer.hasCustomMultiLayerPipeline() &&
+           !isThemePackageTimeAnimated(*customPackage);
+  }
   void setCustomPackage(std::shared_ptr<const ThemePackage> pkg, bool blocked) {
     if (customPackage == pkg && customPackageBlocked == blocked)
       return;
@@ -385,6 +654,8 @@ public:
   void paintGL() override {
     if (!ready)
       return;
+    QElapsedTimer paintTimer;
+    paintTimer.start();
     auto *gl = context()->extraFunctions();
     if (vao)
       gl->glBindVertexArray(vao);
@@ -407,6 +678,17 @@ public:
 
     const float reactScale = std::clamp(pointerReactionScale, 0.f, 2.f);
     Frame scaledFrame = motion.frame;
+#ifdef COHAVORA_VISUAL_REGRESSION
+    const bool visualRegressionFixed =
+        qApp && qApp->property("cohavoraVisualTimeMs").isValid();
+    if (!visualRegressionFixed) {
+      scaledFrame.quality =
+          capQualityByMediaLoad(scaledFrame.quality, g_activeMediaStreamLoad);
+    }
+#else
+    scaledFrame.quality =
+        capQualityByMediaLoad(scaledFrame.quality, g_activeMediaStreamLoad);
+#endif
     scaledFrame.influence *= reactScale;
     std::array<TrailPoint, Motion::kMaxTrailPoints> scaledTrail = motion.trail;
     for (auto &tp : scaledTrail) {
@@ -436,9 +718,24 @@ public:
     const auto palette = Palette::resolve(
         colorOf(isWindowBaseScene(motion.frame.scene) ? Role::Window : Role::Surface),
         colorOf(Role::Accent));
+    float seconds = float(animationMs % 3600000) / 1000.f;
+#ifdef COHAVORA_VISUAL_REGRESSION
+    // Only the private desktop fixture sets this property. Freeze both time
+    // and pointer inputs so grabbing the widget never advances the scene.
+    const auto fixedTime = qApp->property("cohavoraVisualTimeMs");
+    if (fixedTime.isValid()) {
+      seconds = fixedTime.toInt() / 1000.f;
+      scaledFrame.elapsed = seconds;
+      scaledFrame.x = scaledFrame.y = .5f;
+      scaledFrame.influence = 0.f;
+      scaledFrame.recoveryBlend = 1.f;
+      scaledTrail.fill({});
+      if (property("cohavoraPaintedMs") != fixedTime)
+        setProperty("cohavoraPaintedMs", fixedTime);
+    }
+#endif
     renderer.drawWithOptions(
-        *gl, scaledFrame, palette, float(width()), float(height()),
-        float(animationMs % 3600000) / 1000.f, opts);
+        *gl, scaledFrame, palette, float(width()), float(height()), seconds, opts);
 
     if (activePkg) {
       const Sha256Digest activeHash = effectivePackageHash(*activePkg);
@@ -454,11 +751,29 @@ public:
     if (vao)
       gl->glBindVertexArray(0);
     firstFrameDrawn = true;
+    lastPaintCostMs = float(paintTimer.nsecsElapsed()) / 1000000.f;
   }
   void wake() {
     next = 0;
     owner->wake();
     update();
+  }
+  bool canWakeFromInput() const noexcept {
+    if (isStaticCustomTheme() && firstFrameDrawn &&
+        !customPackageDirty && !pendingVerifyActive)
+      return false;
+    if (motion.frame.quality == Quality::Disabled)
+      return false;
+    if (motion.frame.quality == Quality::Static) {
+      if (g_activeMediaStreamLoad > 0 || motion.isStaticPermanentlyLatched())
+        return false;
+      const float pendingSec =
+          (last > 0)
+              ? float(std::max<qint64>(0, owner->clock.elapsed() - last)) / 1000.f
+              : 0.f;
+      return motion.canRecoverFromStaticAfter(pendingSec);
+    }
+    return true;
   }
   QPointer<QBoxLayout> titleRow;
   int gapIndex = -1;
@@ -478,6 +793,7 @@ public:
   qint64 next = 0, last = 0;
   qint64 animationMs = 0;
   double homeDeadline = 0;
+  float lastPaintCostMs = 0.f;
   bool ready = false, throttled = false, firstFrameDrawn = false;
 
 private:
@@ -485,6 +801,7 @@ private:
   GLuint vao = 0;
   QMetaObject::Connection lost;
 };
+#endif
 
 void Scheduler::tick() {
   const auto now = clock.elapsed();
@@ -507,8 +824,13 @@ void Scheduler::tick() {
     if (s->next < 0)
       continue;
     if (now >= s->next) {
-      if (s->next > 0)
-        s->motion.observeDelay(float(now - s->next));
+      const bool wasStaticBeforeTick = (f.quality == Quality::Static);
+      const float wallDeltaSec =
+          (s->last > 0 && now > s->last) ? float(now - s->last) / 1000.f : 0.f;
+      const float delayMs = (s->next > 0) ? float(now - s->next) : 0.f;
+      const float paintMs = std::exchange(s->lastPaintCostMs, 0.f);
+      if (s->next > 0 || paintMs > 0.f)
+        s->motion.observeDelay(std::max(delayMs, paintMs));
       const QPoint p = s->mapFromGlobal(QCursor::pos());
       const bool interactive =
           s->rect().contains(p) && s->window()->isActiveWindow();
@@ -524,9 +846,16 @@ void Scheduler::tick() {
       s->animationMs = continuousClock ? s->animationMs + delta : now;
       s->motion.advance(float(delta) / 1000);
       s->last = now;
-      int fps = f.fps(ai);
       const bool activeThrottled =
           (continuousClock || f.scene == Scene::Panel);
+      if (wasStaticBeforeTick && f.quality == Quality::Static &&
+          !s->isStaticCustomTheme()) {
+        const bool canRecover =
+            !ai && g_activeMediaStreamLoad == 0 &&
+            (s->window()->isActiveWindow() || !activeThrottled);
+        s->motion.tryRecoverFromStatic(wallDeltaSec, canRecover);
+      }
+      int fps = f.fps(ai);
       if (activeThrottled) {
         if (interactive && s->lastPointer != p) {
           s->lastPointer = p;
@@ -534,12 +863,26 @@ void Scheduler::tick() {
         }
         if (!s->window()->isActiveWindow() && f.state != State::Processing)
           fps = 0;
-        else if (now - s->movedAt > 500 && f.state == State::Idle)
+        else if (now - s->movedAt > 500 && f.state == State::Idle) {
           fps = std::min(fps, continuousClock ? profile(f.scene, false).idleFps : 8);
+          if (continuousClock && now - s->movedAt > 4000 && f.influence <= .003f)
+            fps = std::min(fps, 15);
+        }
+      }
+      if (f.state != State::Processing) {
+        if (g_activeMediaStreamLoad >= 4)
+          fps = std::min(fps, 10);
+        else if (g_activeMediaStreamLoad >= 2)
+          fps = std::min(fps, 12);
+        else if (g_activeMediaStreamLoad >= 1)
+          fps = std::min(fps, 20);
       }
       if (f.scene == Scene::Login && !interactive &&
           qobject_cast<QLineEdit *>(QApplication::focusWidget()))
         fps = std::min(fps, 8);
+      if (s->isStaticCustomTheme() && s->firstFrameDrawn &&
+          !s->customPackageDirty && !s->pendingVerifyActive)
+        fps = 0;
       s->update();
       if (!fps) {
         s->next = -1;
@@ -826,7 +1169,14 @@ protected:
         break;
       case QEvent::Enter:
       case QEvent::Leave:
-        if (surface_)
+        if (surface_ && surface_->canWakeFromInput())
+          surface_->wake();
+        break;
+      case QEvent::HoverMove:
+      case QEvent::MouseMove:
+        if (surface_ && surface_->canWakeFromInput() &&
+            (surface_->next < 0 ||
+             surface_->owner->clock.elapsed() - surface_->movedAt > 500))
           surface_->wake();
         break;
       case QEvent::WindowActivate:
@@ -871,8 +1221,10 @@ protected:
   }
 
   void refresh() {
-    const bool minimized = window() && window()->isMinimized();
-    if (!isVisible() || minimized ||
+    const QWidget *topWin = window();
+    const bool minimized = topWin && topWin->isMinimized();
+    const bool offscreenHidden = topWin && topWin->testAttribute(Qt::WA_DontShowOnScreen);
+    if (!isVisible() || minimized || offscreenHidden ||
         AppTheme::visualMode() == Mode::Simple ||
         !AppTheme::animationsEnabled()) {
       retire();
@@ -882,8 +1234,21 @@ protected:
       retireSurfaceOnly();
       return;
     }
-    if (!surface_) {
-      surface_ = new Surface(this, scene_);
+    if (!surface_ && !creatingSurface_) {
+      creatingSurface_ = true;
+      auto *created = new Surface(this, scene_);
+      creatingSurface_ = false;
+      const QWidget *postWin = window();
+      if (!isVisible() || (postWin && postWin->isMinimized()) ||
+          (postWin && postWin->testAttribute(Qt::WA_DontShowOnScreen)) ||
+          AppTheme::visualMode() == Mode::Simple ||
+          !AppTheme::animationsEnabled() || mediaFrozen_) {
+        created->cleanup();
+        created->hide();
+        created->deleteLater();
+        return;
+      }
+      surface_ = created;
       surface_->titleRow = titleRow;
       surface_->gapIndex = gapIndex;
       surface_->corners = corners_;
@@ -1007,6 +1372,7 @@ private:
   bool legacyGeometry_ = true;
   bool hasManualGeometry_ = false;
   bool mediaFrozen_ = false;
+  bool creatingSurface_ = false;
   bool customPackageBlocked_ = false;
   bool posterDecodedAttempted_ = false;
   std::shared_ptr<const ThemePackage> customPackage_;
@@ -1175,4 +1541,30 @@ float effectPointerReactionScale(const QWidget *host) {
     return bg->pointerReactionScale();
   return 1.0f;
 }
+
+void adjustEffectGlobalMediaStreamLoad(int deltaActiveStreams) {
+  const int prev = g_activeMediaStreamLoad;
+  const int next = std::max(0, prev + deltaActiveStreams);
+  if (next == prev)
+    return;
+  g_activeMediaStreamLoad = next;
+  if (auto s = g_currentScheduler.lock()) {
+    if (prev > 0 && next == 0) {
+      const qint64 now = s->clock.elapsed();
+      for (auto *client : s->clients) {
+        if (!client || client->motion.frame.quality != Quality::Static)
+          continue;
+        const float pendingSec =
+            (client->last > 0 && now > client->last)
+                ? float(now - client->last) / 1000.f
+                : 0.f;
+        if (client->motion.canRecoverFromStaticAfter(pendingSec))
+          client->next = 0;
+      }
+    }
+    s->wake();
+  }
+}
+
+int effectGlobalMediaStreamLoad() { return g_activeMediaStreamLoad; }
 } // namespace MeetingUI

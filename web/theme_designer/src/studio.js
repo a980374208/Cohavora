@@ -2,6 +2,7 @@
 window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,changed,drawTracks,seek,
   selectLayers,picked,edit,sample,frameData,fields,renderInspector,renderBezierOverlay,refreshThumbs,
   ensureCustomModeForLayerEdits,renderMockupOverlay,clamp,snap,time,stop}){
+  const limits = window.CohavoraClientTheme.limits;
   const $=id=>document.getElementById(id);
   const note=s=>$('studio-note').textContent=s;
   const button=(parent,text,click)=>{
@@ -49,7 +50,7 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
     const group=keys(l).filter(x=>selected.has(x));
     const delta=clamp(dest-k.at,-group[0].at,1000-group.at(-1).at);
     if(group.some(x=>keys(l).some(y=>!selected.has(y)&&y.at===x.at)))return note('目标位置已有关键帧');
-    checkpoint();
+    checkpoint(null, 'moveKey');
     group.forEach(x=>x.at+=delta);keys(l).sort((a,b)=>a.at-b.at);
   }
   $('all-keys').onclick=()=>{
@@ -64,18 +65,18 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
   $('paste-keys').onclick=()=>{
     const l=currentLayer();if(!l||l.locked||!clipboard.length)return;
     const list=keys(l),copies=structuredClone(clipboard);
-    if(list.length+copies.length>64)return note('每层最多 64 帧');
+    if(list.length+copies.length>limits.maxKeyframesPerLayer)return note('每层最多 '+limits.maxKeyframesPerLayer+' 帧');
     const delta=time()-copies[0].at;
     for(const k of copies){
       k.at+=delta;
       if(k.at>1000||list.some(x=>x.at===k.at))return note('目标超出时长或已有关键帧');
     }
-    checkpoint();selected.clear();copies.forEach(k=>selected.add(k));
+    checkpoint(null, 'copyKey');selected.clear();copies.forEach(k=>selected.add(k));
     list.push(...copies);list.sort((a,b)=>a.at-b.at);seek(time());drawTracks();
   };
   $('del-keys').onclick=()=>{
     const l=currentLayer();if(!l||l.locked)return;
-    checkpoint();record(l).keys=keys(l).filter(k=>!selected.has(k));seek(time());drawTracks();
+    checkpoint(null, 'removeKey');record(l).keys=keys(l).filter(k=>!selected.has(k));seek(time());drawTracks();
   };
   toggle('channels',on=>{expanded=on;drawTracks();note('双击轨道添加属性帧，点击菱形定位，− 移除当前属性帧')});
   function channels(host,l){
@@ -86,8 +87,8 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
       function toggleKey(){
         if(l.locked)return;
         const k=at(l),list=keys(l);
-        if(!k&&list.length>=64)return note('每层最多 64 帧');
-        checkpoint();ensureCustomModeForLayerEdits();
+        if(!k&&list.length>=limits.maxKeyframesPerLayer)return note('每层最多 '+limits.maxKeyframesPerLayer+' 帧');
+        checkpoint(null, 'key');ensureCustomModeForLayerEdits();
         if(!k)list.push({...frameData(l),props:[p]});
         else{
           k.props??=[...props];
@@ -128,7 +129,7 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
   let curve=curves[0],dragPoint=null;
   function setCurve(c,source){
     const l=currentLayer();if(!l||l.locked||!at(l))return;
-    checkpoint(source);stop();
+    checkpoint(source, 'curve');stop();
     const targets=selected.has(at(l))?selected:[at(l)];
     for(const k of targets)k.curve=c.slice();
     sync();changed();
@@ -247,7 +248,7 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
   function start(e,mode){
     if(e.button!==0||drag)return;
     const l=currentLayer();if(!l||l.locked)return;
-    e.stopPropagation();e.preventDefault();stop();checkpoint();
+    e.stopPropagation();e.preventDefault();stop();checkpoint(null, 'transform');
     const items=new Map();
     for(const x of new Set([...picked,l]))if(visible(x)&&!x.locked)items.set(x,{...sample(x)});
     const rect=world.getBoundingClientRect(),v=items.get(l);
@@ -297,7 +298,7 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
   const defaults={trigger:'',action:'away',power:55,reach:65};
   for(const id of controls)$(id).oninput=()=>{
     const l=currentLayer();if(!l||l.locked)return;
-    checkpoint($(id));ensureCustomModeForLayerEdits();
+    checkpoint($(id), 'behavior');ensureCustomModeForLayerEdits();
     record(l).behavior=$('trigger').value?Object.fromEntries(controls.map(n=>[n,$(n).value])):null;
     sync();
   };
@@ -367,5 +368,17 @@ window.createStudio=function({state,el,record,keys,at,currentLayer,checkpoint,ch
     }
     showCurve(k,!l||l.locked);
   }
-  return {expanded:()=>expanded,sync,paint,react,channels,mark,pick,prune,interpolate};
+  function isAnimating(now){
+    if(drag)return true;
+    for(const l of state.theme.layers){
+      if(!visible(l))continue;
+      const b=record(l).behavior;
+      if(!b)continue;
+      if(now-pointer.trial<1250&&l===currentLayer())return true;
+      if(b.trigger==='click'&&now-pointer.click<900)return true;
+      if(b.trigger==='idle'&&pointer.last>-Infinity&&now-pointer.last<2600)return true;
+    }
+    return false;
+  }
+  return {expanded:()=>expanded,isAnimating,sync,paint,react,channels,mark,pick,prune,interpolate};
 };

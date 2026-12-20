@@ -221,7 +221,11 @@ protected:
         p.setPen(AppTheme::color(isChecked() ? Role::Accent : Role::Text));
         p.drawText(QRect(4, 78, width() - 8, 24), Qt::AlignCenter, text());
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEnterEvent *event) override { QAbstractButton::enterEvent(event); update(); }
+#else
     void enterEvent(QEvent *event) override { QAbstractButton::enterEvent(event); update(); }
+#endif
     void leaveEvent(QEvent *event) override { QAbstractButton::leaveEvent(event); update(); }
     void keyPressEvent(QKeyEvent *event) override {
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {

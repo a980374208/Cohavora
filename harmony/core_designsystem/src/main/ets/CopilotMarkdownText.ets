@@ -616,14 +616,14 @@ struct MarkdownCodeBlockCard {
     if (clean.length > 0) {
       return clean;
     }
-    return this.appLangCode === 'en' ? 'Code' : '代码';
+    return AppStrings.getForLang('copilot_code_badge', this.appLangCode);
   }
 
   private copyButtonLabel(): string {
     if (this.copied) {
-      return this.appLangCode === 'en' ? 'Copied' : '已复制';
+      return AppStrings.getForLang('copilot_copied_btn', this.appLangCode);
     }
-    return this.appLangCode === 'en' ? 'Copy' : '复制';
+    return AppStrings.getForLang('copilot_copy_btn', this.appLangCode);
   }
 
   private isDarkTheme(): boolean {

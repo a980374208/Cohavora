@@ -71,20 +71,8 @@ WAVE3B_DEFAULT_STRING_BLOCKS: Dict[str, Tuple[str, ...]] = {
     "DanmakuStageOverlay.ets": ("DEFAULT_DANMAKU_STRINGS",),
 }
 
-# Temporary ceilings for files being cleaned in parallel Wave 1 (W1-OH-MEDIA) or Wave 2
-# (W2-OH-ENGINE-UI / W2-OH-CTRL) or outside Wave 1/2 ownership. Any regression above
-# these counts (or any hit in already-cleaned files such as CopilotChatPanel.ets) fails hard.
-PENDING_INLINE_ZH_CEILINGS: Dict[str, int] = {
-    "core_media/src/main/ets/AiMeetingMinutes.ets": 4,
-    "core_media/src/main/ets/MeetingAssistantTools.ets": 164,
-    "core_media/src/main/ets/NativeRemoteControlSession.ets": 12,
-    "feature_meeting/src/main/ets/MeetingScreen.ets": 12,
-    "entry/src/main/ets/AppSessionController.ets": 4,
-    "core_designsystem/src/main/ets/CopilotMarkdownText.ets": 3,
-    "entry/src/main/ets/CallNotificationController.ets": 4,
-    "entry/src/main/ets/CallOverlay.ets": 2,
-    "entry/src/main/ets/pages/ScreenShareFloatingBarPage.ets": 3,
-}
+# All legacy inline-Chinese language branches have been migrated to AppStrings / *Strings.ets.
+PENDING_INLINE_ZH_CEILINGS: Dict[str, int] = {}
 
 A11Y_GOVERNED_FILES: Tuple[str, ...] = (
     "entry/src/main/ets/pages/Index.ets",
@@ -100,10 +88,8 @@ A11Y_GOVERNED_FILES: Tuple[str, ...] = (
     "core_designsystem/src/main/ets/CohavoraNavigationRail.ets",
 )
 
-# Pending Wave 2 (W2-OH-ENGINE-UI) interactive/symbol icon baseline in MeetingScreen.ets.
-PENDING_A11Y_CEILINGS: Dict[str, int] = {
-    "feature_meeting/src/main/ets/MeetingScreen.ets": 3,
-}
+# All governed interactive/symbol icons satisfy accessibility labeling requirements.
+PENDING_A11Y_CEILINGS: Dict[str, int] = {}
 
 
 def strip_comments_and_strings_for_code_scan(source: str) -> str:
@@ -443,11 +429,12 @@ def strip_comments_preserving_strings(source: str) -> str:
     return "".join(out)
 
 
-def find_matching_brace_line(lines: List[str], start_idx: int) -> int:
+def find_matching_brace_line(lines: List[str], start_idx: int, start_col: int = 0) -> int:
     depth = 0
     started = False
     for idx in range(start_idx, len(lines)):
-        for ch in lines[idx]:
+        segment = lines[idx][start_col:] if idx == start_idx else lines[idx]
+        for ch in segment:
             if ch == "{":
                 depth += 1
                 started = True
@@ -527,8 +514,9 @@ def check_interactive_icon_a11y(
         hits: List[Tuple[int, str]] = []
         for idx, line in enumerate(lines):
             # 1. Empty Button() without a Text() child
-            if re.search(r"(?<![A-Za-z0-9_.])Button\s*\(\s*(?:\{[^}]*\})?\s*\)\s*\{", line):
-                end_idx = find_matching_brace_line(lines, idx)
+            btn_match = re.search(r"(?<![A-Za-z0-9_.])Button\s*\(\s*(?:\{[^}]*\})?\s*\)\s*\{", line)
+            if btn_match:
+                end_idx = find_matching_brace_line(lines, idx, start_col=btn_match.end() - 1)
                 body = "\n".join(lines[idx : end_idx + 1])
                 mods = "\n".join(lines[end_idx : min(len(lines), end_idx + 20)])
                 if (

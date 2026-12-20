@@ -598,7 +598,7 @@ QDialog *OpenTelemetryDetailsDialog(
             for (const auto &sid : initialView.trackSids) {
                 ftTrackCombo->addItem(sid, sid);
             }
-            ftTrackCombo->setCurrentIndex(std::max(0, initialView.trackSids.indexOf(initialView.selectedTrackSid)));
+            ftTrackCombo->setCurrentIndex(std::max<int>(0, static_cast<int>(initialView.trackSids.indexOf(initialView.selectedTrackSid))));
             ftTrackCombo->setVisible(initialView.trackSids.size() > 1);
             ftLayout->addWidget(ftTrackCombo);
 

@@ -12,9 +12,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import sys
+import tempfile
+import time
+
+from client_tokens import client_payload, layer_defaults as extract_layer_defaults
 
 
 REQUIRED_UNIFORMS = (
@@ -34,7 +39,7 @@ REQUIRED_UNIFORMS = (
     "uBgTex",
     "uCornerClip",
     "uViewport",
-    "uTrail[24]",
+    "uTrail[",
 )
 
 
@@ -100,16 +105,9 @@ def extract_constexpr_int(text: str, name: str) -> int:
     expr = m.group(1).strip()
     # Clean C++ integer suffixes like 20u, 1024u
     expr_clean = re.sub(r"(\d+)[uUlL]+\b", r"\1", expr)
-    return int(eval(expr_clean, {"__builtins__": {}}, {}))
-
-
-def extract_optional_constexpr_int(text: str, names: tuple[str, ...], default: int) -> int:
-    for name in names:
-        try:
-            return extract_constexpr_int(text, name)
-        except ValueError:
-            continue
-    return default
+    if not re.fullmatch(r"\d+(?:\s*\*\s*\d+)*", expr_clean):
+        raise ValueError(f"Expected an integer or product for {name}, got {expr}")
+    return math.prod(int(term) for term in expr_clean.split("*"))
 
 
 def extract_scene_profiles(effect_cpp: str, scenes: dict[str, int]) -> dict[str, dict[str, dict[str, float | int]]]:
@@ -221,6 +219,8 @@ def build_payload(repo_root: Path) -> str:
     modes = extract_enum_members(effect_h, "Mode")
     # Mode::Moonlight (2) is retired/reserved; keep Simple=0, Nebula=1, Tide=3, Aurora=4, Orbit=5, Bokeh=6, Contours=7, Custom=8.
     modes.pop("Moonlight", None)
+    if len(set(modes.values())) != len(modes) or 2 in modes.values():
+        raise ValueError("Duplicate or reserved active Mode ID")
     scenes = extract_enum_members(effect_h, "Scene")
     states = extract_enum_members(effect_h, "State")
     qualities = extract_enum_members(effect_h, "Quality")
@@ -252,8 +252,8 @@ def build_payload(repo_root: Path) -> str:
         "maxShareCodeChars": extract_constexpr_int(pkg_h, "kMaxShareCodeChars"),
         "maxTrailPoints": extract_constexpr_int(effect_h, "kMaxTrailPoints"),
         "meshSegments": extract_constexpr_int(effect_h, "segments"),
-        "meshMaxCurves": extract_optional_constexpr_int(effect_h, ("maxCurves", "kMaxCurves"), 96),
-        "meshMaxParticles": extract_optional_constexpr_int(effect_h, ("maxParticles", "kMaxParticles"), 6000),
+        "meshMaxCurves": extract_constexpr_int(effect_h, "maxCurves"),
+        "meshMaxParticles": extract_constexpr_int(effect_h, "maxParticles"),
         "maxThemeJsonBytes": extract_constexpr_int(pkg_cpp, "kMaxThemeJsonBytes"),
         "maxShareJsonBytes": extract_constexpr_int(pkg_cpp, "kMaxShareJsonBytes"),
         "maxZipEntries": extract_constexpr_int(pkg_cpp, "kMaxZipEntries"),
@@ -262,35 +262,10 @@ def build_payload(repo_root: Path) -> str:
     profiles = extract_scene_profiles(effect_cpp, scenes)
     mesh_consts = extract_mesh_constants(effect_cpp)
 
-    layer_defaults = {
-        "type": "gradient",
-        "visible": True,
-        "locked": False,
-        "opacity": 1.0,
-        "blend": "normal",
-        "speed": 1.0,
-        "colorStart": "#08172E",
-        "colorEnd": "#283363",
-        "angle": 130.0,
-        "scale": 1.0,
-        "offsetX": 0.5,
-        "offsetY": 0.5,
-        "blurAmount": 0.0,
-        "count": 550,
-        "size": 3.0,
-        "glow": 0.65,
-        "spread": 0.25,
-        "density": 1.0,
-        "motion": "float",
-        "shape": "dot",
-        "reaction": "repel",
-        "radius": 156.0,
-        "strength": 0.8,
-        "reboundMs": 750,
-        "bezierPoints": [5.0, 78.0, 28.0, 6.0, 68.0, 94.0, 95.0, 19.0],
-        "title": "",
-        "assetPath": "",
-    }
+    layer_defaults = extract_layer_defaults(pkg_h, {
+        "LayerType": layer_names, "BlendMode": blend_names, "ParticleMotion": motion_names,
+        "ParticleShape": shape_names, "PointerReaction": reaction_names,
+    })
 
     schema = {
         "sharePrefix": "cohatheme1:",
@@ -353,31 +328,63 @@ def build_payload(repo_root: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sync Cohavora GLSL shaders & schema to Web Theme Designer.")
     parser.add_argument("--repo", default=None, help="Path to Cohavora repository root.")
-    parser.add_argument("--check", action="store_true", help="Verify generated_shaders.js is up to date without writing.")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--watch", action="store_true", help="Monitor client sources and refresh offline files.")
+    operation.add_argument("--check", action="store_true", help="Verify both offline snapshots without writing.")
     parser.add_argument("--quiet", action="store_true", help="Suppress informational output.")
     args = parser.parse_args(argv)
 
     repo_root = resolve_repo_root(args.repo)
-    target = repo_root / "web" / "theme_designer" / "src" / "generated_shaders.js"
-    generated = build_payload(repo_root)
+    if not args.watch:
+        return synchronize(repo_root, args)
 
-    if args.check:
-        if not target.is_file():
-            print(f"MISSING: {target}", file=sys.stderr)
-            return 1
-        current = target.read_text(encoding="utf-8")
-        if current != generated:
-            print(f"OUT_OF_SYNC: {target} differs from src/visual_effects/*", file=sys.stderr)
-            return 1
-        if not args.quiet:
-            print(f"OK: {target} is in sync with src/visual_effects/")
+    manifest = Path(__file__).with_name("client_inputs.txt")
+    files = [repo_root / name for name in manifest.read_text(encoding="utf-8").splitlines() if name]
+    previous = None
+    try:
+        while True:
+            try:
+                revision = tuple(path.stat().st_mtime_ns for path in files)
+                if previous != revision:
+                    previous = revision
+                    synchronize(repo_root, args)
+            except (OSError, ValueError, KeyError) as exc:
+                print(f"Web theme sync failed: {exc}", file=sys.stderr, flush=True)
+            time.sleep(0.75)
+    except KeyboardInterrupt:
         return 0
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(generated, encoding="utf-8", newline="\n")
-    if not args.quiet:
-        print(f"WROTE: {target} ({len(generated)} bytes)")
-    return 0
+
+def synchronize(repo_root: Path, args: argparse.Namespace) -> int:
+    directory = repo_root / "web/theme_designer/src"
+    # Parse and validate all client inputs before replacing either offline asset.
+    outputs = {
+        "generated_shaders.js": build_payload(repo_root),
+        "client_theme.js": client_payload(repo_root, extract_raw_glsl),
+    }
+    stale = False
+    for filename, data in outputs.items():
+        target = directory / filename
+        if target.is_file() and target.read_text(encoding="utf-8") == data:
+            if not args.quiet:
+                print(f"OK: {target}")
+            continue
+        if args.check:
+            print(f"OUT_OF_SYNC: {target}", file=sys.stderr)
+            stale = True
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(data.encode("utf-8"))
+        try:
+            tmp.chmod(0o644)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        if not args.quiet:
+            print(f"WROTE: {target}")
+    return int(stale)
 
 
 if __name__ == "__main__":

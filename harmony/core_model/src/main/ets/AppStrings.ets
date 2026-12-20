@@ -381,6 +381,192 @@ reg('a11y_meeting_polls', '会议投票', 'Meeting polls');
 reg('a11y_meeting_copilot', 'AI 副驾与纪要', 'AI Copilot and minutes');
 reg('a11y_meeting_leave', '离开会议', 'Leave meeting');
 
+// Incoming Call Notification & Overlay & Screen Share Floating Bar
+reg('call_meeting_invitation_title', '邀请你加入会议', 'Meeting Invitation');
+reg('call_meeting_invite_badge', '会议邀请', 'Meeting Invite');
+reg('call_incoming_default_caller', '新来电', 'Incoming Call');
+reg('call_meeting_invite_body_with_title', '{0} 邀请你加入「{1}」', '{0} invited you to "{1}"');
+reg('call_meeting_invite_body_generic', '{0} 发起会议邀请', '{0} · Meeting Invitation');
+reg('share_bar_resume', '恢复', 'Resume');
+reg('share_bar_pause', '暂停', 'Pause');
+reg('share_bar_annotate', '批注', 'Annotate');
+reg('share_bar_stop', '结束', 'Stop');
+
+// Meeting Assistant Tools Values, Errors & Previews
+reg('tool_val_yes', '是', 'Yes');
+reg('tool_val_no', '否', 'No');
+reg('tool_val_on', '开启', 'On');
+reg('tool_val_off', '关闭', 'Off');
+reg('tool_val_muted', '静音', 'Muted');
+reg('tool_val_none', '无', 'None');
+reg('tool_val_cleared', '已清空', 'Cleared');
+reg('tool_val_current_setting', '当前设置', 'Current');
+reg('tool_list_sep', '、', ', ');
+
+reg('tool_err_action_unavailable', '当前状态下无法执行该操作。', 'Action is unavailable in the current state.');
+reg('tool_err_args_too_long', '工具参数超过 4096 字符上限。', 'Tool arguments exceed 4096 character limit.');
+reg('tool_err_invalid_json_args', '工具参数不是有效的 JSON 对象。', 'Invalid JSON arguments.');
+reg('tool_err_unsupported_share_quality', '不支持的屏幕共享画质预设。', 'Unsupported screen share quality preset.');
+reg('tool_err_unsupported_collab_action', '不支持的协作控制动作。', 'Unsupported collaboration action.');
+reg('tool_err_host_only_end_all', '仅主持人可结束全员会议。', 'Only the host can end the meeting for everyone.');
+reg('tool_err_host_only_moderation', '仅主持人可在会议中执行管控操作。', 'Host moderation is only available to the host in a meeting.');
+reg('tool_err_whiteboard_flag_required', '请至少指定白板锁定或协作写入开关。', 'whiteboard_locked or whiteboard_writers_open is required.');
+reg('tool_err_unsupported_moderation_action', '不支持的参会者管控动作。', 'Unsupported moderation action.');
+reg('tool_err_unsupported_update_action', '不支持的应用更新操作。', 'Unsupported app update action.');
+reg('tool_err_update_package_unavailable', '暂无可用的更新包。', 'Update package is unavailable.');
+reg('tool_err_cannot_call_self', '不能向自己发起通话。', 'Cannot call yourself.');
+reg('tool_err_invalid_media_type', 'media_type 仅支持 audio 或 video。', 'media_type must be audio or video.');
+reg('tool_err_invalid_mirror_mode', '无效的镜像模式取值。', 'Invalid mirror_mode value.');
+reg('tool_err_unsupported_video_codec', '不支持的视频编码格式。', 'Unsupported video codec.');
+reg('tool_err_unsupported_share_combo', '不支持的屏幕共享分辨率或帧率组合。', 'Unsupported screen share quality preset.');
+reg('tool_err_unsupported_theme', '不支持的主题样式。', 'Unsupported theme.');
+reg('tool_err_unsupported_audio_route', '不支持的音频输出路由。', 'Unsupported audio route.');
+reg('tool_err_pref_field_required', '请至少提供一项需要更新的偏好设置。', 'At least one preference field is required.');
+reg('tool_err_already_in_meeting', '当前已在会议中，无法再次入会或发起快速会议。', 'You are already in an active meeting.');
+reg('tool_err_join_no_duration', '加入已有会议时不支持传入 duration_minutes。', 'duration_minutes is not valid for join mode.');
+reg('tool_err_meeting_id_required', '请提供有效的会议号。', 'meeting_id is required.');
+reg('tool_err_quick_no_id_or_pwd', '发起快速会议时不支持传入 meeting_id 或 password。', 'quick_meeting does not accept meeting_id or password.');
+reg('tool_err_quick_duration_range', '快速会议时长需在 15~480 分钟之间。', 'duration_minutes must be between 15 and 480.');
+reg('tool_err_unsupported_join_mode', '不支持的 join_or_start_meeting 模式。', 'Unsupported join_or_start_meeting mode.');
+reg('tool_err_start_time_required', '请提供有效的会议开始时间 start_time。', 'start_time is required.');
+reg('tool_err_schedule_duration_range', '会议时长必须在 1~10080 分钟之间。', 'duration_minutes must be between 1 and 10080.');
+reg('tool_err_meeting_field_required', '请至少提供一项会议信息修改。', 'At least one meeting field is required.');
+reg('tool_err_group_exists', '联系人分组已存在。', 'Contact group already exists.');
+reg('tool_err_group_same_name', '新分组名称与当前名称相同。', 'New group name matches current name.');
+reg('tool_err_group_duplicate_name', '已有同名联系人分组。', 'Another group already uses that name.');
+reg('tool_err_group_sort_negative', 'sort_order 不能为负数。', 'sort_order must be >= 0.');
+reg('tool_err_unsupported_group_action', '不支持的分组操作。', 'Unsupported group action.');
+reg('tool_err_cannot_edit_self_relation', '不能修改自己的联系人关系。', 'Cannot modify relation with yourself.');
+reg('tool_err_contact_not_found', '该用户不在您的好友列表中。', 'Target user is not in your contacts.');
+reg('tool_err_unsupported_relation_action', '不支持的联系人关系操作。', 'Unsupported contact relation action.');
+reg('tool_err_group_replace_delta_conflict', '不能同时使用全量分组替换与增量增删分组字段。', 'Cannot combine group_ids/group_names with add/remove group fields.');
+reg('tool_err_contact_field_required', '请至少提供一项联系人属性变更。', 'At least one contact field update is required.');
+reg('tool_err_request_target_required', '请提供目标用户 ID 或搜索关键词。', 'target_user_id or account_or_keyword is required.');
+reg('tool_err_cannot_request_self', '不能向自己发送好友申请。', 'Cannot send contact request to yourself.');
+reg('tool_err_contact_already_exists', '该用户已经是您的好友。', 'Target user is already in your contacts.');
+reg('tool_err_request_id_required', '请提供 request_id 或 from_user_id。', 'request_id or from_user_id is required.');
+reg('tool_err_request_not_found', '未找到待处理的对应好友申请。', 'Pending contact request not found.');
+reg('tool_err_unsupported_request_action', '不支持的好友申请操作。', 'Unsupported contact request action.');
+reg('tool_err_profile_readonly_fields', '工号与职位不支持个人自助修改。', 'Employee ID and job title cannot be self-edited.');
+reg('tool_err_profile_field_required', '请至少提供一项需要修改的个人资料字段。', 'At least one profile field is required.');
+reg('tool_err_invalid_timestamp', '时间格式无效，请使用 ISO-8601 或 YYYY-MM-DD HH:mm 格式。', 'Invalid timestamp format. Expected ISO-8601 or YYYY-MM-DD HH:mm.');
+reg('tool_err_unsupported_repeat_type', '不支持的 repeat_type 重复类型。', 'Unsupported repeat_type.');
+reg('tool_err_repeat_end_before_start', 'repeat_end_time 不能早于会议开始时间。', 'repeat_end_time must not precede start_time.');
+reg('tool_err_invalid_repeat_unit', '无效的 repeat_unit 单位。', 'Invalid repeat_unit.');
+reg('tool_err_repeat_interval_range', 'repeat_interval 需在 1~365 之间。', 'repeat_interval must be between 1 and 365.');
+reg('tool_err_repeat_times_range', 'repeat_times 需在 1~1000 之间。', 'repeat_times must be between 1 and 1000.');
+reg('tool_err_repeat_days_not_array', 'repeat_days_of_week 必须是整数数组。', 'repeat_days_of_week must be an array.');
+reg('tool_err_repeat_day_invalid', 'repeat_days_of_week 包含非法星期值。', 'Invalid day of week.');
+reg('tool_err_repeat_day_range', '星期取值需为 0~7。', 'Day of week must be 0..7.');
+
+reg('tool_preview_mic_mute', '将您的麦克风静音', 'Mute your microphone');
+reg('tool_preview_mic_unmute', '取消您的麦克风静音', 'Unmute your microphone');
+reg('tool_preview_camera_on', '开启您的摄像头', 'Turn your camera ON');
+reg('tool_preview_camera_off', '关闭您的摄像头', 'Turn your camera OFF');
+reg('tool_preview_send_chat', '发送全员聊天消息：{0}', 'Send public meeting chat: {0}');
+reg('tool_preview_stop_share', '停止当前屏幕共享', 'Stop active screen sharing');
+reg('tool_preview_activate_whiteboard', '打开协作白板', 'Open collaborative whiteboard');
+reg('tool_preview_set_share_quality', '调整屏幕共享画质为 {0} {1}fps', 'Set screen share quality to {0} {1}fps');
+reg('tool_preview_end_meeting_all', '为所有参会者结束本场会议', 'End the meeting for all participants');
+reg('tool_preview_leave_meeting', '离开当前会议', 'Leave the current meeting');
+reg('tool_preview_moderate_unmute_all', '取消全体静音限制', 'Ask all participants to unmute');
+reg('tool_label_wb_locked', '已锁定', 'Locked');
+reg('tool_label_wb_unlocked', '已解锁', 'Unlocked');
+reg('tool_label_wb_writers_all', '允许成员批注', 'All can draw');
+reg('tool_label_wb_writers_host', '仅主持人批注', 'Host only');
+reg('tool_label_all_participants', '全体参会者', 'All participants');
+reg('tool_preview_moderate_mic_on', '邀请参会者 {0} 开启麦克风', 'Ask {0} to unmute microphone');
+reg('tool_preview_moderate_mic_off', '将参会者 {0} 静音', 'Mute microphone for {0}');
+reg('tool_preview_moderate_transfer_host', '将主持人权限移交给 {0}', 'Transfer host role to {0}');
+reg('tool_preview_kick_reason_suffix', '（原因：{0}）', ' (reason: {0})');
+reg('tool_preview_update_download_ver', '下载客户端更新 v{0}', 'Download app update v{0}');
+reg('tool_preview_update_download_latest', '下载最新客户端更新', 'Download latest app update');
+reg('tool_preview_update_install_ver', '安装客户端更新 v{0}', 'Install app update v{0}');
+reg('tool_preview_update_install_downloaded', '安装已下载的客户端更新', 'Install downloaded app update');
+reg('tool_preview_update_cancel', '取消正在进行的更新下载', 'Cancel ongoing app update download');
+reg('tool_preview_cancel_schedule_titled', '取消预约会议「{0}」({1})', 'Cancel scheduled meeting "{0}" ({1})');
+reg('tool_preview_cancel_schedule_id', '取消预约会议 {0}', 'Cancel scheduled meeting {0}');
+reg('tool_preview_invite_meeting', '邀请 {0} 加入当前会议', 'Invite {0} into the active meeting');
+reg('tool_preview_call_audio', '向 {0} 发起语音通话', 'Start audio call with {0}');
+reg('tool_preview_call_video', '向 {0} 发起视频通话', 'Start video call with {0}');
+
+reg('tool_device_front_camera', '前置摄像头', 'Front Camera');
+reg('tool_device_back_camera', '后置摄像头', 'Back Camera');
+reg('tool_device_system_mic', '系统麦克风', 'System Microphone');
+
+reg('tool_pref_mic_on_join', '入会默认开启麦克风', 'Mic on join');
+reg('tool_pref_camera_on_join', '入会默认开启摄像头', 'Camera on join');
+reg('tool_pref_keep_screen_on', '会议中屏幕常亮', 'Keep screen on');
+reg('tool_pref_front_camera', '优先使用前置摄像头', 'Prefer front camera');
+reg('tool_pref_auto_captions', '入会后自动开启实时字幕', 'Auto captions on join');
+reg('tool_pref_live_translate', '启用字幕实时翻译', 'Live caption translation');
+reg('tool_pref_auto_minutes', '离会自动保存 AI 纪要', 'Auto-save AI minutes');
+reg('tool_pref_share_privacy_shield', '屏幕共享隐私遮罩', 'Screen share privacy shield');
+reg('tool_pref_e2ee_all', '会议默认端到端加密', 'Default E2EE for meetings');
+reg('tool_pref_e2ee_quick', '快速会议默认端到端加密', 'Default E2EE for quick meetings');
+reg('tool_pref_camera_mirror', '本地摄像头镜像', 'Camera mirror');
+reg('tool_pref_video_codec', '视频编码格式与策略', 'Video codec');
+reg('tool_pref_share_quality', '屏幕共享画质', 'Screen share quality');
+reg('tool_pref_theme', '界面主题', 'Theme');
+reg('tool_pref_audio_route', '音频输出设备', 'Audio route');
+reg('tool_preview_update_prefs_header', '更新客户端偏好设置：', 'Update client preferences:');
+
+reg('tool_preview_mic_line', '麦克风：{0}', 'Microphone: {0}');
+reg('tool_preview_camera_line', '摄像头：{0}', 'Camera: {0}');
+reg('tool_preview_join_meeting_line', '加入会议：{0}', 'Join meeting: {0}');
+reg('tool_preview_meeting_title_line', '会议主题：{0}', 'Title: {0}');
+reg('tool_preview_join_password_provided', '入会密码：（已提供）', 'Password: (provided)');
+reg('tool_preview_quick_meeting_header', '立即发起快速会议：', 'Start instant quick meeting:');
+reg('tool_preview_title_line', '主题：{0}', 'Title: {0}');
+reg('tool_preview_duration_min', '时长：{0} 分钟', 'Duration: {0} min');
+reg('tool_preview_start_time_line', '开始时间：{0}（{1}）', 'Start: {0} ({1})');
+reg('tool_preview_password_cleared', '密码：已清除', 'Password: Cleared');
+reg('tool_preview_password_set', '密码：已设置', 'Password: Set');
+reg('tool_schedule_disable_camera', '入会时关闭摄像头', 'Disable camera on join');
+reg('tool_schedule_disable_mic', '入会时静音', 'Disable microphone on join');
+reg('tool_schedule_allow_early_join', '允许提前入会', 'Allow early join');
+reg('tool_preview_kv_line', '{0}：{1}', '{0}: {1}');
+reg('tool_preview_invitees_cleared', '受邀人：已清空', 'Invitees: Cleared');
+reg('tool_preview_invitees_line', '受邀人：{0}', 'Invitees: {0}');
+reg('tool_preview_repeat_line', '重复周期：{0}', 'Repeat: {0}');
+reg('tool_preview_update_schedule_header', '更新预约会议 {0}：', 'Update scheduled meeting {0}:');
+reg('tool_preview_new_schedule_header', '预约新会议：', 'Schedule new meeting:');
+
+reg('tool_preview_group_create', '创建联系人分组「{0}」', 'Create contact group "{0}"');
+reg('tool_preview_group_rename', '将联系人分组「{0}」重命名为「{1}」', 'Rename contact group "{0}" to "{1}"');
+reg('tool_preview_group_reorder', '调整联系人分组「{0}」排序为 {1}', 'Reorder contact group "{0}" to position {1}');
+reg('tool_preview_group_delete', '删除联系人分组「{0}」', 'Delete contact group "{0}"');
+reg('tool_preview_contact_remove', '删除联系人 {0}', 'Remove contact {0}');
+reg('tool_label_starred', '星标', 'Starred');
+reg('tool_label_remark', '备注', 'Remark');
+reg('tool_preview_groups_line', '所属分组：{0}', 'Groups: {0}');
+reg('tool_preview_update_contact_header', '更新联系人 {0}：', 'Update contact {0}:');
+reg('tool_preview_friend_req_user_greeting', '向 {0} 发送好友申请（附言：{1}）', 'Send friend request to {0} ({1})');
+reg('tool_preview_friend_req_user', '向 {0} 发送好友申请', 'Send friend request to {0}');
+reg('tool_preview_friend_req_kw_greeting', '向账号「{0}」发送好友申请（附言：{1}）', 'Send friend request to "{0}" ({1})');
+reg('tool_preview_friend_req_kw', '向账号「{0}」发送好友申请', 'Send friend request to "{0}"');
+reg('tool_preview_friend_req_accept', '同意来自 {0} 的好友申请', 'Accept friend request from {0}');
+reg('tool_preview_friend_req_reject', '拒绝来自 {0} 的好友申请', 'Reject friend request from {0}');
+reg('tool_label_nickname', '昵称', 'Nickname');
+reg('tool_label_email', '邮箱', 'Email');
+reg('tool_label_phone', '手机号', 'Phone');
+reg('tool_label_signature', '个性签名', 'Signature');
+reg('tool_preview_update_profile_header', '修改个人资料：', 'Update my profile:');
+
+reg('tool_repeat_none', '不重复', 'No repeat');
+reg('tool_repeat_daily', '每天', 'Daily');
+reg('tool_repeat_weekly', '每周', 'Weekly');
+reg('tool_repeat_weekdays', '工作日', 'Weekdays');
+reg('tool_repeat_monthly', '每月', 'Monthly');
+reg('tool_repeat_every_weeks', '每 {0} 周', 'Every {0} week(s)');
+reg('tool_repeat_every_months', '每 {0} 月', 'Every {0} month(s)');
+reg('tool_repeat_every_days', '每 {0} 天', 'Every {0} day(s)');
+
+reg('tool_default_quick_meeting_owner', '{0}的快速会议', '{0} Quick Meeting');
+reg('tool_default_meeting_owner', '{0}的会议', '{0} Meeting');
+reg('tool_default_quick_meeting', '快速会议', 'Quick Meeting');
+reg('tool_default_meeting', 'Cohavora 会议', 'Cohavora Meeting');
+
 export class AppStrings {
   private static currentPreference: AppLanguage = AppLanguage.SYSTEM;
   private static systemLocaleHint: string = '';
@@ -398,8 +584,7 @@ export class AppStrings {
     return AppLocale.resolveLanguageCode(AppStrings.currentPreference, AppStrings.systemLocaleHint);
   }
 
-  public static get(key: string): string {
-    const lang: 'zh' | 'en' = AppStrings.currentLanguageCode();
+  public static getForLang(key: string, lang: string): string {
     const primary: Map<string, string> = lang === 'en' ? EN_STRINGS : ZH_STRINGS;
     const val: string | undefined = primary.get(key);
     if (val !== undefined) {
@@ -407,6 +592,10 @@ export class AppStrings {
     }
     const fallback: string | undefined = EN_STRINGS.get(key);
     return fallback !== undefined ? fallback : key;
+  }
+
+  public static get(key: string): string {
+    return AppStrings.getForLang(key, AppStrings.currentLanguageCode());
   }
 
   public static format(key: string, ...args: Array<string | number>): string {

@@ -704,26 +704,20 @@ export class MeetingAssistantTools {
     ) {
       return {
         action: null,
-        errorMessage: AppStrings.currentLanguageCode() === 'en'
-          ? 'Action is unavailable in the current state.'
-          : '当前状态下无法执行该操作。'
+        errorMessage: AppStrings.get('tool_err_action_unavailable')
       };
     }
     if (rawArgsJson.length > MAX_RAW_TOOL_ARGS_LEN) {
       return {
         action: null,
-        errorMessage: AppStrings.currentLanguageCode() === 'en'
-          ? 'Tool arguments exceed 4096 character limit.'
-          : '工具参数超过 4096 字符上限。'
+        errorMessage: AppStrings.get('tool_err_args_too_long')
       };
     }
     const args: Record<string, Object> | null = JsonFieldReader.parseRecord(rawArgsJson);
     if (args === null) {
       return {
         action: null,
-        errorMessage: AppStrings.currentLanguageCode() === 'en'
-          ? 'Invalid JSON arguments.'
-          : '工具参数不是有效的 JSON 对象。'
+        errorMessage: AppStrings.get('tool_err_invalid_json_args')
       };
     }
 
@@ -751,7 +745,6 @@ export class MeetingAssistantTools {
     executor: AssistantHostExecutor
   ): PreparedAssistantAction {
     const inMeeting: boolean = executor.isInMeeting();
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const norm: Record<string, Object> = {};
     let preview: string = '';
 
@@ -759,61 +752,53 @@ export class MeetingAssistantTools {
       MeetingAssistantTools.assertOnlyKeys(args, ['muted']);
       const muted: boolean = MeetingAssistantTools.requireBoolArg(args, 'muted');
       norm['muted'] = muted;
-      preview = muted
-        ? (isEn ? 'Mute your microphone' : '将您的麦克风静音')
-        : (isEn ? 'Unmute your microphone' : '取消您的麦克风静音');
+      preview = AppStrings.get(muted ? 'tool_preview_mic_mute' : 'tool_preview_mic_unmute');
     } else if (toolId === 'set_camera_enabled') {
       MeetingAssistantTools.assertOnlyKeys(args, ['enabled']);
       const enabled: boolean = MeetingAssistantTools.requireBoolArg(args, 'enabled');
       norm['enabled'] = enabled;
-      preview = enabled
-        ? (isEn ? 'Turn your camera ON' : '开启您的摄像头')
-        : (isEn ? 'Turn your camera OFF' : '关闭您的摄像头');
+      preview = AppStrings.get(enabled ? 'tool_preview_camera_on' : 'tool_preview_camera_off');
     } else if (toolId === 'send_meeting_chat') {
       MeetingAssistantTools.assertOnlyKeys(args, ['message']);
       const message: string = MeetingAssistantTools.requireTextArg(args, 'message', 1000, true);
       norm['message'] = message;
       const safeSnippet: string = SafeLogRedactor.redactText(message.slice(0, 160));
-      preview = isEn ? `Send public meeting chat: ${safeSnippet}` : `发送全员聊天消息：${safeSnippet}`;
+      preview = AppStrings.format('tool_preview_send_chat', safeSnippet);
     } else if (toolId === 'control_collaboration_state') {
       const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 48, false).toLowerCase();
       if (act === 'stop_screen_share') {
         MeetingAssistantTools.assertOnlyKeys(args, ['action']);
         norm['action'] = act;
-        preview = isEn ? 'Stop active screen sharing' : '停止当前屏幕共享';
+        preview = AppStrings.get('tool_preview_stop_share');
       } else if (act === 'activate_whiteboard') {
         MeetingAssistantTools.assertOnlyKeys(args, ['action']);
         norm['action'] = act;
-        preview = isEn ? 'Open collaborative whiteboard' : '打开协作白板';
+        preview = AppStrings.get('tool_preview_activate_whiteboard');
       } else if (act === 'set_screen_share_quality') {
         MeetingAssistantTools.assertOnlyKeys(args, ['action', 'resolution', 'fps']);
         const res: string = MeetingAssistantTools.requireTextArg(args, 'resolution', 16, false).toLowerCase();
         const fps: number = MeetingAssistantTools.requireExactIntArg(args, 'fps');
         if (!((res === '1080p' && fps === 30) || (res === '1440p' && fps === 20))) {
-          throw new AssistantPolicyError(isEn ? 'Unsupported screen share quality preset.' : '不支持的屏幕共享画质预设。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_share_quality'));
         }
         norm['action'] = act;
         norm['resolution'] = res;
         norm['fps'] = fps;
-        preview = isEn
-          ? `Set screen share quality to ${res} ${fps}fps`
-          : `调整屏幕共享画质为 ${res} ${fps}fps`;
+        preview = AppStrings.format('tool_preview_set_share_quality', res, fps);
       } else {
-        throw new AssistantPolicyError(isEn ? 'Unsupported collaboration action.' : '不支持的协作控制动作。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_collab_action'));
       }
     } else if (toolId === 'leave_meeting') {
       MeetingAssistantTools.assertOnlyKeys(args, ['end_for_all']);
       const endAll: boolean = MeetingAssistantTools.optionalBoolArg(args, 'end_for_all', false);
       if (endAll && !executor.isHost()) {
-        throw new AssistantPolicyError(isEn ? 'Only the host can end the meeting for everyone.' : '仅主持人可结束全员会议。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_host_only_end_all'));
       }
       norm['end_for_all'] = endAll;
-      preview = endAll
-        ? (isEn ? 'End the meeting for all participants' : '为所有参会者结束本场会议')
-        : (isEn ? 'Leave the current meeting' : '离开当前会议');
+      preview = AppStrings.get(endAll ? 'tool_preview_end_meeting_all' : 'tool_preview_leave_meeting');
     } else if (toolId === 'moderate_participants') {
       if (!executor.isHost() || !inMeeting) {
-        throw new AssistantPolicyError(isEn ? 'Host moderation is only available to the host in a meeting.' : '仅主持人可在会议中执行管控操作。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_host_only_moderation'));
       }
       const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 48, false).toLowerCase();
       norm['action'] = act;
@@ -826,26 +811,26 @@ export class MeetingAssistantTools {
         const allowLabel: string = MeetingAssistantTools.yesNoLabel(allowSelf);
         preview = muted
           ? AppStrings.format('tool_preview_moderate_mute_all', allowLabel)
-          : (isEn ? 'Ask all participants to unmute' : '取消全体静音限制');
+          : AppStrings.get('tool_preview_moderate_unmute_all');
       } else if (act === 'whiteboard_access') {
         MeetingAssistantTools.assertOnlyKeys(args, ['action', 'whiteboard_locked', 'whiteboard_writers_open']);
         const hasLocked: boolean = args['whiteboard_locked'] !== undefined && args['whiteboard_locked'] !== null;
         const hasOpen: boolean = args['whiteboard_writers_open'] !== undefined && args['whiteboard_writers_open'] !== null;
         if (!hasLocked && !hasOpen) {
-          throw new AssistantPolicyError(isEn ? 'whiteboard_locked or whiteboard_writers_open is required.' : '请至少指定白板锁定或协作写入开关。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_whiteboard_flag_required'));
         }
         const descParts: Array<string> = [];
         if (hasLocked) {
           const locked: boolean = MeetingAssistantTools.requireBoolArg(args, 'whiteboard_locked');
           norm['whiteboard_locked'] = locked;
-          descParts.push(locked ? (isEn ? 'Locked' : '已锁定') : (isEn ? 'Unlocked' : '已解锁'));
+          descParts.push(AppStrings.get(locked ? 'tool_label_wb_locked' : 'tool_label_wb_unlocked'));
         }
         if (hasOpen) {
           const writersOpen: boolean = MeetingAssistantTools.requireBoolArg(args, 'whiteboard_writers_open');
           norm['whiteboard_writers_open'] = writersOpen;
-          descParts.push(writersOpen ? (isEn ? 'All can draw' : '允许成员批注') : (isEn ? 'Host only' : '仅主持人批注'));
+          descParts.push(AppStrings.get(writersOpen ? 'tool_label_wb_writers_all' : 'tool_label_wb_writers_host'));
         }
-        const wbTargetLabel: string = isEn ? 'All participants' : '全体参会者';
+        const wbTargetLabel: string = AppStrings.get('tool_label_all_participants');
         preview = AppStrings.format('tool_preview_moderate_whiteboard', wbTargetLabel, descParts.join(' / '));
       } else if (
         act === 'set_participant_mic' ||
@@ -885,9 +870,10 @@ export class MeetingAssistantTools {
           MeetingAssistantTools.assertOnlyKeys(args, ['action', 'target_user_id', 'enabled']);
           const enabled: boolean = MeetingAssistantTools.requireBoolArg(args, 'enabled');
           norm['enabled'] = enabled;
-          preview = enabled
-            ? (isEn ? `Ask ${displayName} to unmute microphone` : `邀请参会者 ${displayName} 开启麦克风`)
-            : (isEn ? `Mute microphone for ${displayName}` : `将参会者 ${displayName} 静音`);
+          preview = AppStrings.format(
+            enabled ? 'tool_preview_moderate_mic_on' : 'tool_preview_moderate_mic_off',
+            displayName
+          );
         } else if (act === 'set_participant_camera') {
           MeetingAssistantTools.assertOnlyKeys(args, ['action', 'target_user_id', 'enabled']);
           const enabled: boolean = MeetingAssistantTools.requireBoolArg(args, 'enabled');
@@ -898,9 +884,7 @@ export class MeetingAssistantTools {
           );
         } else if (act === 'transfer_host') {
           MeetingAssistantTools.assertOnlyKeys(args, ['action', 'target_user_id']);
-          preview = isEn
-            ? `Transfer host role to ${displayName}`
-            : `将主持人权限移交给 ${displayName}`;
+          preview = AppStrings.format('tool_preview_moderate_transfer_host', displayName);
         } else {
           MeetingAssistantTools.assertOnlyKeys(args, ['action', 'target_user_id', 'reason']);
           const reason: string = MeetingAssistantTools.optionalTextArg(args, 'reason', 128);
@@ -908,12 +892,12 @@ export class MeetingAssistantTools {
             norm['reason'] = reason;
           }
           const safeReasonSuffix: string = reason.length > 0
-            ? (isEn ? ` (reason: ${SafeLogRedactor.redactText(reason)})` : `（原因：${SafeLogRedactor.redactText(reason)}）`)
+            ? AppStrings.format('tool_preview_kick_reason_suffix', SafeLogRedactor.redactText(reason))
             : '';
           preview = AppStrings.format('tool_preview_moderate_kick', displayName, safeReasonSuffix);
         }
       } else {
-        throw new AssistantPolicyError(isEn ? 'Unsupported moderation action.' : '不支持的参会者管控动作。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_moderation_action'));
       }
     } else if (toolId === 'update_client_preferences') {
       const outcome: PreparedAssistantAction = MeetingAssistantTools.prepareUpdatePreferences(
@@ -926,7 +910,7 @@ export class MeetingAssistantTools {
       MeetingAssistantTools.assertOnlyKeys(args, ['action']);
       const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 16, false).toLowerCase();
       if (act !== 'download' && act !== 'install' && act !== 'cancel') {
-        throw new AssistantPolicyError(isEn ? 'Unsupported app update action.' : '不支持的应用更新操作。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_update_action'));
       }
       if (act === 'install' && (inMeeting || executor.getMeetingState().connected)) {
         throw new AssistantPolicyError(AppStrings.get('tool_err_update_blocked_in_meeting'));
@@ -935,7 +919,7 @@ export class MeetingAssistantTools {
       if (updateState.phase === AppUpdateCheckPhase.ERROR && act !== 'cancel' && updateState.info === null) {
         throw new AssistantPolicyError(updateState.errorMessage.trim().length > 0
           ? updateState.errorMessage
-          : (isEn ? 'Update package is unavailable.' : '暂无可用的更新包。'));
+          : AppStrings.get('tool_err_update_package_unavailable'));
       }
       const ver: string = updateState.info !== null && updateState.info.latestVersionName.trim().length > 0
         ? SafeLogRedactor.redactText(updateState.info.latestVersionName.trim())
@@ -943,14 +927,14 @@ export class MeetingAssistantTools {
       norm['action'] = act;
       if (act === 'download') {
         preview = ver.length > 0
-          ? (isEn ? `Download app update v${ver}` : `下载客户端更新 v${ver}`)
-          : (isEn ? 'Download latest app update' : '下载最新客户端更新');
+          ? AppStrings.format('tool_preview_update_download_ver', ver)
+          : AppStrings.get('tool_preview_update_download_latest');
       } else if (act === 'install') {
         preview = ver.length > 0
-          ? (isEn ? `Install app update v${ver}` : `安装客户端更新 v${ver}`)
-          : (isEn ? 'Install downloaded app update' : '安装已下载的客户端更新');
+          ? AppStrings.format('tool_preview_update_install_ver', ver)
+          : AppStrings.get('tool_preview_update_install_downloaded');
       } else {
-        preview = isEn ? 'Cancel ongoing app update download' : '取消正在进行的更新下载';
+        preview = AppStrings.get('tool_preview_update_cancel');
       }
     } else if (toolId === 'join_or_start_meeting') {
       return MeetingAssistantTools.prepareJoinOrStartMeeting(args, toolCallId, executor);
@@ -979,8 +963,8 @@ export class MeetingAssistantTools {
       norm['meeting_id'] = meetingId;
       const safeTitle: string = SafeLogRedactor.redactText(resolvedTitle);
       preview = safeTitle.length > 0
-        ? (isEn ? `Cancel scheduled meeting "${safeTitle}" (${meetingId})` : `取消预约会议「${safeTitle}」(${meetingId})`)
-        : (isEn ? `Cancel scheduled meeting ${meetingId}` : `取消预约会议 ${meetingId}`);
+        ? AppStrings.format('tool_preview_cancel_schedule_titled', safeTitle, meetingId)
+        : AppStrings.format('tool_preview_cancel_schedule_id', meetingId);
     } else if (toolId === 'manage_contact_group') {
       return MeetingAssistantTools.prepareManageContactGroup(args, toolCallId, executor);
     } else if (toolId === 'update_contact_relation') {
@@ -994,7 +978,7 @@ export class MeetingAssistantTools {
       const targetId: string = MeetingAssistantTools.requireTextArg(args, 'target_user_id', 128, false);
       const selfProfile: UserProfile | null = executor.getProfile();
       if (selfProfile !== null && selfProfile.userId === targetId) {
-        throw new AssistantPolicyError(isEn ? 'Cannot call yourself.' : '不能向自己发起通话。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_cannot_call_self'));
       }
       const contacts: Array<ContactUser> = executor.getContacts();
       for (let i: number = 0; i < contacts.length; i++) {
@@ -1004,7 +988,7 @@ export class MeetingAssistantTools {
       }
       const mediaType: string = MeetingAssistantTools.optionalTextArg(args, 'media_type', 16, 'video').toLowerCase();
       if (mediaType !== 'audio' && mediaType !== 'video') {
-        throw new AssistantPolicyError(isEn ? 'media_type must be audio or video.' : 'media_type 仅支持 audio 或 video。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_invalid_media_type'));
       }
       const displayName: string = MeetingAssistantTools.resolveTargetDisplayName(executor, targetId);
       const safeName: string = SafeLogRedactor.redactText(displayName);
@@ -1013,11 +997,11 @@ export class MeetingAssistantTools {
       norm['mode'] = inMeeting ? 'meeting_invite' : 'direct_call';
       norm['display_name'] = safeName;
       if (inMeeting) {
-        preview = isEn ? `Invite ${safeName} into the active meeting` : `邀请 ${safeName} 加入当前会议`;
+        preview = AppStrings.format('tool_preview_invite_meeting', safeName);
       } else if (mediaType === 'audio') {
-        preview = isEn ? `Start audio call with ${safeName}` : `向 ${safeName} 发起语音通话`;
+        preview = AppStrings.format('tool_preview_call_audio', safeName);
       } else {
-        preview = isEn ? `Start video call with ${safeName}` : `向 ${safeName} 发起视频通话`;
+        preview = AppStrings.format('tool_preview_call_video', safeName);
       }
     } else {
       throw new AssistantPolicyError(`Unsupported write tool: ${toolId}`);
@@ -1185,17 +1169,11 @@ export class MeetingAssistantTools {
   }
 
   private static yesNoLabel(val: boolean): string {
-    if (AppStrings.currentLanguageCode() === 'en') {
-      return val ? 'Yes' : 'No';
-    }
-    return val ? '是' : '否';
+    return AppStrings.get(val ? 'tool_val_yes' : 'tool_val_no');
   }
 
   private static onOffLabel(val: boolean): string {
-    if (AppStrings.currentLanguageCode() === 'en') {
-      return val ? 'On' : 'Off';
-    }
-    return val ? '开启' : '关闭';
+    return AppStrings.get(val ? 'tool_val_on' : 'tool_val_off');
   }
 
   private static formatPrefDiff(label: string, oldVal: string, newVal: string): string {
@@ -1223,13 +1201,13 @@ export class MeetingAssistantTools {
     } else {
       const frontRow: Record<string, Object> = {};
       frontRow['id'] = 'front';
-      frontRow['name'] = AppStrings.currentLanguageCode() === 'en' ? 'Front Camera' : '前置摄像头';
+      frontRow['name'] = AppStrings.get('tool_device_front_camera');
       frontRow['isDefault'] = summary.cameraFacing === 'front';
       frontRow['facing'] = 'front';
       camerasOut.push(frontRow);
       const backRow: Record<string, Object> = {};
       backRow['id'] = 'back';
-      backRow['name'] = AppStrings.currentLanguageCode() === 'en' ? 'Back Camera' : '后置摄像头';
+      backRow['name'] = AppStrings.get('tool_device_back_camera');
       backRow['isDefault'] = summary.cameraFacing !== 'front';
       backRow['facing'] = 'back';
       camerasOut.push(backRow);
@@ -1252,7 +1230,7 @@ export class MeetingAssistantTools {
     } else {
       const micRow: Record<string, Object> = {};
       micRow['id'] = 'default_mic';
-      micRow['name'] = AppStrings.currentLanguageCode() === 'en' ? 'System Microphone' : '系统麦克风';
+      micRow['name'] = AppStrings.get('tool_device_system_mic');
       micRow['isDefault'] = true;
       micRow['type'] = 'built_in';
       micsOut.push(micRow);
@@ -1472,7 +1450,6 @@ export class MeetingAssistantTools {
       'copilot_translate',
       'copilot_auto_minutes'
     ]);
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const cur: UserSettings = executor.getSettings();
     const norm: Record<string, Object> = {};
     const lines: Array<string> = [];
@@ -1480,8 +1457,7 @@ export class MeetingAssistantTools {
     const addBoolDiff = (
       argKey: string,
       normKey: string,
-      zhLabel: string,
-      enLabel: string,
+      labelKey: string,
       curVal: boolean
     ): void => {
       if (!MeetingAssistantTools.hasArg(args, argKey)) {
@@ -1491,28 +1467,28 @@ export class MeetingAssistantTools {
       norm[normKey] = nextVal;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? enLabel : zhLabel,
+          AppStrings.get(labelKey),
           MeetingAssistantTools.onOffLabel(curVal),
           MeetingAssistantTools.onOffLabel(nextVal)
         )
       );
     };
 
-    addBoolDiff('enable_microphone_on_join', 'enable_microphone_on_join', '入会默认开启麦克风', 'Mic on join', cur.defaultMicOn);
-    addBoolDiff('enable_camera_on_join', 'enable_camera_on_join', '入会默认开启摄像头', 'Camera on join', cur.defaultCameraOn);
-    addBoolDiff('keep_screen_on', 'keep_screen_on', '会议中屏幕常亮', 'Keep screen on', cur.keepScreenOnInMeeting);
-    addBoolDiff('prefer_front_camera', 'prefer_front_camera', '优先使用前置摄像头', 'Prefer front camera', cur.preferFrontCamera);
-    addBoolDiff('copilot_auto_captions', 'copilot_auto_captions', '入会后自动开启实时字幕', 'Auto captions on join', cur.copilotAutoCaptions);
-    addBoolDiff('copilot_translate', 'copilot_translate', '启用字幕实时翻译', 'Live caption translation', cur.copilotTranslateEnabled);
-    addBoolDiff('copilot_auto_minutes', 'copilot_auto_minutes', '离会自动保存 AI 纪要', 'Auto-save AI minutes', cur.copilotAutoMinutes);
+    addBoolDiff('enable_microphone_on_join', 'enable_microphone_on_join', 'tool_pref_mic_on_join', cur.defaultMicOn);
+    addBoolDiff('enable_camera_on_join', 'enable_camera_on_join', 'tool_pref_camera_on_join', cur.defaultCameraOn);
+    addBoolDiff('keep_screen_on', 'keep_screen_on', 'tool_pref_keep_screen_on', cur.keepScreenOnInMeeting);
+    addBoolDiff('prefer_front_camera', 'prefer_front_camera', 'tool_pref_front_camera', cur.preferFrontCamera);
+    addBoolDiff('copilot_auto_captions', 'copilot_auto_captions', 'tool_pref_auto_captions', cur.copilotAutoCaptions);
+    addBoolDiff('copilot_translate', 'copilot_translate', 'tool_pref_live_translate', cur.copilotTranslateEnabled);
+    addBoolDiff('copilot_auto_minutes', 'copilot_auto_minutes', 'tool_pref_auto_minutes', cur.copilotAutoMinutes);
 
     if (MeetingAssistantTools.hasArg(args, 'share_privacy_shield')) {
       const shield: boolean = MeetingAssistantTools.requireBoolArg(args, 'share_privacy_shield');
       norm['share_privacy_shield'] = shield;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Screen share privacy shield' : '屏幕共享隐私遮罩',
-          isEn ? 'Current' : '当前设置',
+          AppStrings.get('tool_pref_share_privacy_shield'),
+          AppStrings.get('tool_val_current_setting'),
           MeetingAssistantTools.onOffLabel(shield)
         )
       );
@@ -1524,7 +1500,7 @@ export class MeetingAssistantTools {
       norm['e2ee_default'] = e2ee;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Default E2EE for meetings' : '会议默认端到端加密',
+          AppStrings.get('tool_pref_e2ee_all'),
           MeetingAssistantTools.onOffLabel(cur.e2eeEnabled),
           MeetingAssistantTools.onOffLabel(e2ee)
         )
@@ -1536,7 +1512,7 @@ export class MeetingAssistantTools {
       norm['e2ee_default'] = e2ee;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Default E2EE for quick meetings' : '快速会议默认端到端加密',
+          AppStrings.get('tool_pref_e2ee_quick'),
           MeetingAssistantTools.onOffLabel(cur.e2eeEnabled),
           MeetingAssistantTools.onOffLabel(e2ee)
         )
@@ -1557,13 +1533,13 @@ export class MeetingAssistantTools {
       ) {
         mirrorBool = true;
       } else {
-        throw new AssistantPolicyError(isEn ? 'Invalid mirror_mode value.' : '无效的镜像模式取值。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_invalid_mirror_mode'));
       }
       norm['mirror_mode'] = mirrorBool ? 'local_only' : 'off';
       norm['cam_mirror'] = mirrorBool;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Camera mirror' : '本地摄像头镜像',
+          AppStrings.get('tool_pref_camera_mirror'),
           MeetingAssistantTools.onOffLabel(cur.mirrorLocalCamera),
           MeetingAssistantTools.onOffLabel(mirrorBool)
         )
@@ -1573,12 +1549,12 @@ export class MeetingAssistantTools {
     if (MeetingAssistantTools.hasArg(args, 'camera_video_codec')) {
       const rawCodec: string = MeetingAssistantTools.requireTextArg(args, 'camera_video_codec', 24, false).toLowerCase();
       if (['auto', 'h264', 'h.264', 'avc', 'h265', 'h.265', 'hevc', 'vp8', 'vp9', 'av1'].indexOf(rawCodec) < 0) {
-        throw new AssistantPolicyError(isEn ? 'Unsupported video codec.' : '不支持的视频编码格式。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_video_codec'));
       }
       norm['camera_video_codec'] = rawCodec;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Video codec' : '视频编码格式与策略',
+          AppStrings.get('tool_pref_video_codec'),
           `${cur.videoCodecPreference} (mode=${cur.videoEncoderMode})`,
           rawCodec
         )
@@ -1602,15 +1578,15 @@ export class MeetingAssistantTools {
         targetRes = '1440p';
         targetFps = 20;
       } else {
-        throw new AssistantPolicyError(isEn ? 'Unsupported screen share quality preset.' : '不支持的屏幕共享分辨率或帧率组合。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_share_combo'));
       }
       norm['screen_share_resolution'] = targetRes;
       norm['screen_share_fps'] = targetFps;
       norm['share_quality_mode'] = targetMode;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Screen share quality' : '屏幕共享画质',
-          isEn ? 'Current' : '当前设置',
+          AppStrings.get('tool_pref_share_quality'),
+          AppStrings.get('tool_val_current_setting'),
           `${targetRes} ${targetFps}fps`
         )
       );
@@ -1619,12 +1595,12 @@ export class MeetingAssistantTools {
     if (MeetingAssistantTools.hasArg(args, 'theme')) {
       const rawTheme: string = MeetingAssistantTools.requireTextArg(args, 'theme', 24, false).toLowerCase();
       if (['dark', 'obsidian', 'teal', 'light', 'business_light'].indexOf(rawTheme) < 0) {
-        throw new AssistantPolicyError(isEn ? 'Unsupported theme.' : '不支持的主题样式。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_theme'));
       }
       norm['theme'] = rawTheme;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Theme' : '界面主题',
+          AppStrings.get('tool_pref_theme'),
           String(cur.appearanceMode),
           rawTheme
         )
@@ -1637,12 +1613,12 @@ export class MeetingAssistantTools {
         'speaker', 'bluetooth', 'bluetooth_sco', 'earpiece', 'system', 'system_default',
         'wired', 'wired_headset', 'nearlink', 'usb', 'usb_audio'
       ].indexOf(rawRoute) < 0) {
-        throw new AssistantPolicyError(isEn ? 'Unsupported audio route.' : '不支持的音频输出路由。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_audio_route'));
       }
       norm['audio_route'] = rawRoute;
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Audio route' : '音频输出设备',
+          AppStrings.get('tool_pref_audio_route'),
           executor.getMediaDeviceSummary().audioRoute,
           rawRoute
         )
@@ -1650,9 +1626,9 @@ export class MeetingAssistantTools {
     }
 
     if (lines.length === 0) {
-      throw new AssistantPolicyError(isEn ? 'At least one preference field is required.' : '请至少提供一项需要更新的偏好设置。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_pref_field_required'));
     }
-    const header: string = isEn ? 'Update client preferences:' : '更新客户端偏好设置：';
+    const header: string = AppStrings.get('tool_preview_update_prefs_header');
     return {
       id: util.generateRandomUUID(true),
       toolId: 'update_client_preferences',
@@ -1667,9 +1643,8 @@ export class MeetingAssistantTools {
     toolCallId: string,
     executor: AssistantHostExecutor
   ): PreparedAssistantAction {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     if (executor.isInMeeting() || executor.getMeetingState().connected) {
-      throw new AssistantPolicyError(isEn ? 'You are already in an active meeting.' : '当前已在会议中，无法再次入会或发起快速会议。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_already_in_meeting'));
     }
     MeetingAssistantTools.assertOnlyKeys(args, [
       'mode',
@@ -1694,41 +1669,39 @@ export class MeetingAssistantTools {
       const mic: boolean = MeetingAssistantTools.requireBoolArg(args, 'enable_microphone_on_join');
       norm['enable_microphone_on_join'] = mic;
       lines.push(
-        (isEn ? 'Microphone: ' : '麦克风：') +
-        (mic ? (isEn ? 'On' : '开启') : (isEn ? 'Muted' : '静音'))
+        AppStrings.format('tool_preview_mic_line', AppStrings.get(mic ? 'tool_val_on' : 'tool_val_muted'))
       );
     }
     if (MeetingAssistantTools.hasArg(args, 'enable_camera_on_join')) {
       const cam: boolean = MeetingAssistantTools.requireBoolArg(args, 'enable_camera_on_join');
       norm['enable_camera_on_join'] = cam;
       lines.push(
-        (isEn ? 'Camera: ' : '摄像头：') +
-        MeetingAssistantTools.onOffLabel(cam)
+        AppStrings.format('tool_preview_camera_line', MeetingAssistantTools.onOffLabel(cam))
       );
     }
 
     if (mode === 'join') {
       if (MeetingAssistantTools.hasArg(args, 'duration_minutes')) {
-        throw new AssistantPolicyError(isEn ? 'duration_minutes is not valid for join mode.' : '加入已有会议时不支持传入 duration_minutes。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_join_no_duration'));
       }
       const rawMeetingId: string = MeetingAssistantTools.requireTextArg(args, 'meeting_id', 64, false);
       const cleanMeetingId: string = rawMeetingId.split('-').join('').split(' ').join('');
       if (cleanMeetingId.length === 0) {
-        throw new AssistantPolicyError(isEn ? 'meeting_id is required.' : '请提供有效的会议号。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_meeting_id_required'));
       }
       norm['meeting_id'] = cleanMeetingId;
       const previewLines: Array<string> = [
-        isEn ? `Join meeting: ${SafeLogRedactor.redactText(cleanMeetingId)}` : `加入会议：${SafeLogRedactor.redactText(cleanMeetingId)}`
+        AppStrings.format('tool_preview_join_meeting_line', SafeLogRedactor.redactText(cleanMeetingId))
       ];
       const title: string = MeetingAssistantTools.optionalTextArg(args, 'title', 128);
       if (title.length > 0) {
         norm['title'] = title;
-        previewLines.push((isEn ? 'Title: ' : '会议主题：') + SafeLogRedactor.redactText(title));
+        previewLines.push(AppStrings.format('tool_preview_meeting_title_line', SafeLogRedactor.redactText(title)));
       }
       const pwd: string = MeetingAssistantTools.optionalTextArg(args, 'password', 64);
       if (pwd.length > 0) {
         norm['password'] = pwd;
-        previewLines.push(isEn ? 'Password: (provided)' : '入会密码：（已提供）');
+        previewLines.push(AppStrings.get('tool_preview_join_password_provided'));
       }
       for (let i: number = 0; i < lines.length; i++) {
         previewLines.push(lines[i]);
@@ -1744,7 +1717,7 @@ export class MeetingAssistantTools {
 
     if (mode === 'quick_meeting') {
       if (MeetingAssistantTools.hasArg(args, 'meeting_id') || MeetingAssistantTools.hasArg(args, 'password')) {
-        throw new AssistantPolicyError(isEn ? 'quick_meeting does not accept meeting_id or password.' : '发起快速会议时不支持传入 meeting_id 或 password。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_quick_no_id_or_pwd'));
       }
       const rawTitle: string = MeetingAssistantTools.optionalTextArg(args, 'title', 128);
       const effectiveTitle: string = rawTitle.length > 0
@@ -1754,14 +1727,14 @@ export class MeetingAssistantTools {
         ? MeetingAssistantTools.requireExactIntArg(args, 'duration_minutes')
         : 60;
       if (mins < 15 || mins > 480) {
-        throw new AssistantPolicyError(isEn ? 'duration_minutes must be between 15 and 480.' : '快速会议时长需在 15~480 分钟之间。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_quick_duration_range'));
       }
       norm['title'] = effectiveTitle;
       norm['duration_minutes'] = mins;
       const previewLines: Array<string> = [
-        isEn ? 'Start instant quick meeting:' : '立即发起快速会议：',
-        (isEn ? 'Title: ' : '主题：') + SafeLogRedactor.redactText(effectiveTitle),
-        isEn ? `Duration: ${mins} min` : `时长：${mins} 分钟`
+        AppStrings.get('tool_preview_quick_meeting_header'),
+        AppStrings.format('tool_preview_title_line', SafeLogRedactor.redactText(effectiveTitle)),
+        AppStrings.format('tool_preview_duration_min', mins)
       ];
       for (let i: number = 0; i < lines.length; i++) {
         previewLines.push(lines[i]);
@@ -1775,7 +1748,7 @@ export class MeetingAssistantTools {
       };
     }
 
-    throw new AssistantPolicyError(isEn ? 'Unsupported join_or_start_meeting mode.' : '不支持的 join_or_start_meeting 模式。');
+    throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_join_mode'));
   }
 
   private static prepareScheduleMeeting(
@@ -1785,7 +1758,6 @@ export class MeetingAssistantTools {
     executor: AssistantHostExecutor,
     isUpdate: boolean
   ): PreparedAssistantAction {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const allowed: Array<string> = [
       'title',
       'start_time',
@@ -1827,7 +1799,7 @@ export class MeetingAssistantTools {
       if (hasTitle) {
         const title: string = MeetingAssistantTools.requireTextArg(args, 'title', 128, false);
         norm['title'] = title;
-        lines.push((isEn ? 'Title: ' : '主题：') + SafeLogRedactor.redactText(title));
+        lines.push(AppStrings.format('tool_preview_title_line', SafeLogRedactor.redactText(title)));
       }
     } else {
       const rawTitle: string = MeetingAssistantTools.optionalTextArg(args, 'title', 128);
@@ -1835,57 +1807,55 @@ export class MeetingAssistantTools {
         ? rawTitle
         : MeetingAssistantTools.defaultMeetingTitle(executor, false);
       norm['title'] = effectiveTitle;
-      lines.push((isEn ? 'Title: ' : '主题：') + SafeLogRedactor.redactText(effectiveTitle));
+      lines.push(AppStrings.format('tool_preview_title_line', SafeLogRedactor.redactText(effectiveTitle)));
     }
 
     let startSec: number = 0;
     const hasStart: boolean = MeetingAssistantTools.hasArg(args, 'start_time');
     if (!isUpdate || hasStart) {
       if (!hasStart) {
-        throw new AssistantPolicyError(isEn ? 'start_time is required.' : '请提供有效的会议开始时间 start_time。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_start_time_required'));
       }
       const rawStartVal: Object | undefined = args['start_time'];
       if (rawStartVal === undefined || rawStartVal === null) {
-        throw new AssistantPolicyError(isEn ? 'start_time is required.' : '请提供有效的会议开始时间 start_time。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_start_time_required'));
       }
       startSec = MeetingAssistantTools.parseFlexibleTimestamp(rawStartVal, canonicalTz, 0);
       norm['scheduled_time_seconds'] = startSec;
       norm['start_time'] = new Date(startSec * 1000).toISOString();
       const displayTime: string = MeetingAssistantTools.formatLocalTimestamp(startSec, canonicalTz);
-      lines.push(isEn ? `Start: ${displayTime} (${canonicalTz})` : `开始时间：${displayTime}（${canonicalTz}）`);
+      lines.push(AppStrings.format('tool_preview_start_time_line', displayTime, canonicalTz));
     }
 
     const hasDuration: boolean = MeetingAssistantTools.hasArg(args, 'duration_minutes');
     if (!isUpdate || hasDuration) {
       const mins: number = hasDuration ? MeetingAssistantTools.requireExactIntArg(args, 'duration_minutes') : 60;
       if (mins < 1 || mins > 10080) {
-        throw new AssistantPolicyError(isEn ? 'duration_minutes must be between 1 and 10080.' : '会议时长必须在 1~10080 分钟之间。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_schedule_duration_range'));
       }
       norm['duration_minutes'] = mins;
-      lines.push(isEn ? `Duration: ${mins} min` : `时长：${mins} 分钟`);
+      lines.push(AppStrings.format('tool_preview_duration_min', mins));
     }
 
     if (MeetingAssistantTools.hasArg(args, 'password')) {
       const pwd: string = MeetingAssistantTools.optionalTextArg(args, 'password', 64);
       norm['password'] = pwd;
       lines.push(
-        pwd.length === 0
-          ? (isEn ? 'Password: Cleared' : '密码：已清除')
-          : (isEn ? 'Password: Set' : '密码：已设置')
+        AppStrings.get(pwd.length === 0 ? 'tool_preview_password_cleared' : 'tool_preview_password_set')
       );
     }
 
-    const addScheduleBool = (key: string, zhLabel: string, enLabel: string): void => {
+    const addScheduleBool = (key: string, labelKey: string): void => {
       if (!MeetingAssistantTools.hasArg(args, key)) {
         return;
       }
       const v: boolean = MeetingAssistantTools.requireBoolArg(args, key);
       norm[key] = v;
-      lines.push(`${isEn ? enLabel : zhLabel}: ${MeetingAssistantTools.onOffLabel(v)}`);
+      lines.push(AppStrings.format('tool_preview_kv_line', AppStrings.get(labelKey), MeetingAssistantTools.onOffLabel(v)));
     };
-    addScheduleBool('disable_camera_on_join', '入会时关闭摄像头', 'Disable camera on join');
-    addScheduleBool('disable_microphone_on_join', '入会时静音', 'Disable microphone on join');
-    addScheduleBool('allow_early_join', '允许提前入会', 'Allow early join');
+    addScheduleBool('disable_camera_on_join', 'tool_schedule_disable_camera');
+    addScheduleBool('disable_microphone_on_join', 'tool_schedule_disable_mic');
+    addScheduleBool('allow_early_join', 'tool_schedule_allow_early_join');
 
     if (MeetingAssistantTools.hasArg(args, 'invitee_user_ids')) {
       const rawInvitees: Array<string> = MeetingAssistantTools.requireStringArrayArg(args, 'invitee_user_ids', 100, 128);
@@ -1903,8 +1873,8 @@ export class MeetingAssistantTools {
       norm['invitee_user_ids'] = dedupIds;
       lines.push(
         names.length === 0
-          ? (isEn ? 'Invitees: Cleared' : '受邀人：已清空')
-          : `${isEn ? 'Invitees' : '受邀人'}：${names.join(isEn ? ', ' : '、')}`
+          ? AppStrings.get('tool_preview_invitees_cleared')
+          : AppStrings.format('tool_preview_invitees_line', names.join(AppStrings.get('tool_list_sep')))
       );
     }
 
@@ -1931,17 +1901,17 @@ export class MeetingAssistantTools {
       norm['repeat_end_seconds'] = repeatSpec.endSeconds;
       norm['repeat_times'] = repeatSpec.times;
       norm['repeat_days_of_week'] = repeatSpec.days;
-      lines.push((isEn ? 'Repeat: ' : '重复周期：') + repeatSpec.summary);
+      lines.push(AppStrings.format('tool_preview_repeat_line', repeatSpec.summary));
     } else if (!isUpdate) {
       norm['repeat_type'] = 'None';
     }
 
     if (lines.length === 0) {
-      throw new AssistantPolicyError(isEn ? 'At least one meeting field is required.' : '请至少提供一项会议信息修改。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_meeting_field_required'));
     }
     const header: string = isUpdate
-      ? (isEn ? `Update scheduled meeting ${String(norm['meeting_id'])}:` : `更新预约会议 ${String(norm['meeting_id'])}：`)
-      : (isEn ? 'Schedule new meeting:' : '预约新会议：');
+      ? AppStrings.format('tool_preview_update_schedule_header', String(norm['meeting_id']))
+      : AppStrings.get('tool_preview_new_schedule_header');
     return {
       id: util.generateRandomUUID(true),
       toolId: toolId,
@@ -1957,7 +1927,6 @@ export class MeetingAssistantTools {
     executor: AssistantHostExecutor
   ): PreparedAssistantAction {
     MeetingAssistantTools.assertOnlyKeys(args, ['action', 'name', 'group_id', 'current_name', 'sort_order']);
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 16, false).toLowerCase();
     const norm: Record<string, Object> = {};
     norm['action'] = act;
@@ -1968,14 +1937,14 @@ export class MeetingAssistantTools {
       const nameLower: string = name.toLowerCase();
       for (let i: number = 0; i < groups.length; i++) {
         if (groups[i].groupName.trim().toLowerCase() === nameLower) {
-          throw new AssistantPolicyError(isEn ? 'Contact group already exists.' : '联系人分组已存在。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_group_exists'));
         }
       }
       norm['name'] = name;
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_group',
-        preview: isEn ? `Create contact group "${SafeLogRedactor.redactText(name)}"` : `创建联系人分组「${SafeLogRedactor.redactText(name)}」`,
+        preview: AppStrings.format('tool_preview_group_create', SafeLogRedactor.redactText(name)),
         argsJson: JSON.stringify(norm),
         toolCallId: toolCallId
       };
@@ -1987,12 +1956,12 @@ export class MeetingAssistantTools {
       const curName: string = MeetingAssistantTools.optionalTextArg(args, 'current_name', 32);
       const grp: GroupInfo = MeetingAssistantTools.findGroup(groups, groupId, curName);
       if (grp.groupName.trim() === newName) {
-        throw new AssistantPolicyError(isEn ? 'New group name matches current name.' : '新分组名称与当前名称相同。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_group_same_name'));
       }
       const newLower: string = newName.toLowerCase();
       for (let i: number = 0; i < groups.length; i++) {
         if (groups[i].groupId !== grp.groupId && groups[i].groupName.trim().toLowerCase() === newLower) {
-          throw new AssistantPolicyError(isEn ? 'Another group already uses that name.' : '已有同名联系人分组。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_group_duplicate_name'));
         }
       }
       norm['group_id'] = grp.groupId;
@@ -2001,9 +1970,11 @@ export class MeetingAssistantTools {
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_group',
-        preview: isEn
-          ? `Rename contact group "${SafeLogRedactor.redactText(grp.groupName)}" to "${SafeLogRedactor.redactText(newName)}"`
-          : `将联系人分组「${SafeLogRedactor.redactText(grp.groupName)}」重命名为「${SafeLogRedactor.redactText(newName)}」`,
+        preview: AppStrings.format(
+          'tool_preview_group_rename',
+          SafeLogRedactor.redactText(grp.groupName),
+          SafeLogRedactor.redactText(newName)
+        ),
         argsJson: JSON.stringify(norm),
         toolCallId: toolCallId
       };
@@ -2016,7 +1987,7 @@ export class MeetingAssistantTools {
       const grp: GroupInfo = MeetingAssistantTools.findGroup(groups, groupId, fallbackName);
       const order: number = MeetingAssistantTools.requireExactIntArg(args, 'sort_order');
       if (order < 0) {
-        throw new AssistantPolicyError(isEn ? 'sort_order must be >= 0.' : 'sort_order 不能为负数。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_group_sort_negative'));
       }
       norm['group_id'] = grp.groupId;
       norm['name'] = grp.groupName;
@@ -2024,9 +1995,11 @@ export class MeetingAssistantTools {
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_group',
-        preview: isEn
-          ? `Reorder contact group "${SafeLogRedactor.redactText(grp.groupName)}" to position ${order}`
-          : `调整联系人分组「${SafeLogRedactor.redactText(grp.groupName)}」排序为 ${order}`,
+        preview: AppStrings.format(
+          'tool_preview_group_reorder',
+          SafeLogRedactor.redactText(grp.groupName),
+          order
+        ),
         argsJson: JSON.stringify(norm),
         toolCallId: toolCallId
       };
@@ -2042,15 +2015,13 @@ export class MeetingAssistantTools {
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_group',
-        preview: isEn
-          ? `Delete contact group "${SafeLogRedactor.redactText(grp.groupName)}"`
-          : `删除联系人分组「${SafeLogRedactor.redactText(grp.groupName)}」`,
+        preview: AppStrings.format('tool_preview_group_delete', SafeLogRedactor.redactText(grp.groupName)),
         argsJson: JSON.stringify(norm),
         toolCallId: toolCallId
       };
     }
 
-    throw new AssistantPolicyError(isEn ? 'Unsupported group action.' : '不支持的分组操作。');
+    throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_group_action'));
   }
 
   private static prepareUpdateContactRelation(
@@ -2071,11 +2042,10 @@ export class MeetingAssistantTools {
       'remove_group_ids',
       'remove_group_names'
     ]);
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const targetId: string = MeetingAssistantTools.requireTextArg(args, 'target_user_id', 128, false);
     const selfId: string = executor.getProfile()?.userId.trim() ?? '';
     if (selfId.length > 0 && targetId === selfId) {
-      throw new AssistantPolicyError(isEn ? 'Cannot modify relation with yourself.' : '不能修改自己的联系人关系。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_cannot_edit_self_relation'));
     }
     const act: string = MeetingAssistantTools.optionalTextArg(args, 'action', 16, 'update').toLowerCase();
     const contacts: Array<ContactUser> = executor.getContacts();
@@ -2091,7 +2061,7 @@ export class MeetingAssistantTools {
 
     if (act === 'remove') {
       if (existing === null) {
-        throw new AssistantPolicyError(isEn ? 'Target user is not in your contacts.' : '该用户不在您的好友列表中。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_contact_not_found'));
       }
       const rmNorm: Record<string, Object> = {};
       rmNorm['action'] = 'remove';
@@ -2100,14 +2070,14 @@ export class MeetingAssistantTools {
       return {
         id: util.generateRandomUUID(true),
         toolId: 'update_contact_relation',
-        preview: isEn ? `Remove contact ${displayName}` : `删除联系人 ${displayName}`,
+        preview: AppStrings.format('tool_preview_contact_remove', displayName),
         argsJson: JSON.stringify(rmNorm),
         toolCallId: toolCallId
       };
     }
 
     if (act !== 'update') {
-      throw new AssistantPolicyError(isEn ? 'Unsupported contact relation action.' : '不支持的联系人关系操作。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_relation_action'));
     }
 
     const norm: Record<string, Object> = {};
@@ -2121,7 +2091,7 @@ export class MeetingAssistantTools {
       norm['is_favorite'] = fav;
       changes.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Starred' : '星标',
+          AppStrings.get('tool_label_starred'),
           MeetingAssistantTools.yesNoLabel(executor.isStarredContact(targetId)),
           MeetingAssistantTools.yesNoLabel(fav)
         )
@@ -2133,12 +2103,12 @@ export class MeetingAssistantTools {
       norm['remark'] = remark;
       const oldRemark: string = existing !== null && existing.remark.trim().length > 0
         ? SafeLogRedactor.redactText(existing.remark.trim())
-        : (isEn ? 'None' : '无');
+        : AppStrings.get('tool_val_none');
       const nextRemark: string = remark.length > 0
         ? SafeLogRedactor.redactText(remark)
-        : (isEn ? 'Cleared' : '已清空');
+        : AppStrings.get('tool_val_cleared');
       changes.push(
-        MeetingAssistantTools.formatPrefDiff(isEn ? 'Remark' : '备注', oldRemark, nextRemark)
+        MeetingAssistantTools.formatPrefDiff(AppStrings.get('tool_label_remark'), oldRemark, nextRemark)
       );
     }
 
@@ -2159,9 +2129,7 @@ export class MeetingAssistantTools {
       MeetingAssistantTools.hasArg(args, 'remove_group_ids') ||
       MeetingAssistantTools.hasArg(args, 'remove_group_names');
     if (hasReplace && hasDelta) {
-      throw new AssistantPolicyError(isEn
-        ? 'Cannot combine group_ids/group_names with add/remove group fields.'
-        : '不能同时使用全量分组替换与增量增删分组字段。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_group_replace_delta_conflict'));
     }
 
     if (hasReplace || hasDelta) {
@@ -2242,15 +2210,17 @@ export class MeetingAssistantTools {
         labels.push(SafeLogRedactor.redactText(gName !== undefined ? gName : finalIds[i]));
       }
       changes.push(
-        (isEn ? 'Groups: ' : '所属分组：') +
-        (labels.length === 0 ? (isEn ? 'None' : '无') : labels.join(isEn ? ', ' : '、'))
+        AppStrings.format(
+          'tool_preview_groups_line',
+          labels.length === 0 ? AppStrings.get('tool_val_none') : labels.join(AppStrings.get('tool_list_sep'))
+        )
       );
     }
 
     if (changes.length === 0) {
-      throw new AssistantPolicyError(isEn ? 'At least one contact field update is required.' : '请至少提供一项联系人属性变更。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_contact_field_required'));
     }
-    const header: string = isEn ? `Update contact ${displayName}:` : `更新联系人 ${displayName}：`;
+    const header: string = AppStrings.format('tool_preview_update_contact_header', displayName);
     return {
       id: util.generateRandomUUID(true),
       toolId: 'update_contact_relation',
@@ -2273,7 +2243,6 @@ export class MeetingAssistantTools {
       'request_id',
       'from_user_id'
     ]);
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const act: string = MeetingAssistantTools.requireTextArg(args, 'action', 16, false).toLowerCase();
     const norm: Record<string, Object> = {};
     norm['action'] = act;
@@ -2283,7 +2252,7 @@ export class MeetingAssistantTools {
       const keyword: string = MeetingAssistantTools.optionalTextArg(args, 'account_or_keyword', 128);
       const greeting: string = MeetingAssistantTools.optionalTextArg(args, 'greeting', 120);
       if (targetId.length === 0 && keyword.length === 0) {
-        throw new AssistantPolicyError(isEn ? 'target_user_id or account_or_keyword is required.' : '请提供目标用户 ID 或搜索关键词。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_request_target_required'));
       }
       if (greeting.length > 0) {
         norm['greeting'] = greeting;
@@ -2291,12 +2260,12 @@ export class MeetingAssistantTools {
       if (targetId.length > 0) {
         const selfId: string = executor.getProfile()?.userId.trim() ?? '';
         if (selfId.length > 0 && targetId === selfId) {
-          throw new AssistantPolicyError(isEn ? 'Cannot send contact request to yourself.' : '不能向自己发送好友申请。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_cannot_request_self'));
         }
         const contacts: Array<ContactUser> = executor.getContacts();
         for (let i: number = 0; i < contacts.length; i++) {
           if (contacts[i].userId === targetId) {
-            throw new AssistantPolicyError(isEn ? 'Target user is already in your contacts.' : '该用户已经是您的好友。');
+            throw new AssistantPolicyError(AppStrings.get('tool_err_contact_already_exists'));
           }
         }
         const safeName: string = SafeLogRedactor.redactText(
@@ -2305,8 +2274,8 @@ export class MeetingAssistantTools {
         norm['target_user_id'] = targetId;
         norm['display_name'] = safeName;
         const preview: string = greeting.length > 0
-          ? (isEn ? `Send friend request to ${safeName} (${SafeLogRedactor.redactText(greeting)})` : `向 ${safeName} 发送好友申请（附言：${SafeLogRedactor.redactText(greeting)}）`)
-          : (isEn ? `Send friend request to ${safeName}` : `向 ${safeName} 发送好友申请`);
+          ? AppStrings.format('tool_preview_friend_req_user_greeting', safeName, SafeLogRedactor.redactText(greeting))
+          : AppStrings.format('tool_preview_friend_req_user', safeName);
         return {
           id: util.generateRandomUUID(true),
           toolId: 'manage_contact_request',
@@ -2318,8 +2287,8 @@ export class MeetingAssistantTools {
       norm['account_or_keyword'] = keyword;
       const safeKw: string = SafeLogRedactor.redactText(keyword);
       const preview: string = greeting.length > 0
-        ? (isEn ? `Send friend request to "${safeKw}" (${SafeLogRedactor.redactText(greeting)})` : `向账号「${safeKw}」发送好友申请（附言：${SafeLogRedactor.redactText(greeting)}）`)
-        : (isEn ? `Send friend request to "${safeKw}"` : `向账号「${safeKw}」发送好友申请`);
+        ? AppStrings.format('tool_preview_friend_req_kw_greeting', safeKw, SafeLogRedactor.redactText(greeting))
+        : AppStrings.format('tool_preview_friend_req_kw', safeKw);
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_request',
@@ -2333,7 +2302,7 @@ export class MeetingAssistantTools {
       const reqId: string = MeetingAssistantTools.optionalTextArg(args, 'request_id', 128);
       const fromId: string = MeetingAssistantTools.optionalTextArg(args, 'from_user_id', 128);
       if (reqId.length === 0 && fromId.length === 0) {
-        throw new AssistantPolicyError(isEn ? 'request_id or from_user_id is required.' : '请提供 request_id 或 from_user_id。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_request_id_required'));
       }
       const reqs: Array<FriendRequestItem> = executor.getContactRequests();
       let matched: FriendRequestItem | null = null;
@@ -2348,7 +2317,7 @@ export class MeetingAssistantTools {
         }
       }
       if (matched === null) {
-        throw new AssistantPolicyError(isEn ? 'Pending contact request not found.' : '未找到待处理的对应好友申请。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_request_not_found'));
       }
       const peerRaw: string = matched.fromNickname.trim().length > 0
         ? matched.fromNickname.trim()
@@ -2356,9 +2325,10 @@ export class MeetingAssistantTools {
       const peerName: string = SafeLogRedactor.redactText(peerRaw);
       norm['request_id'] = matched.requestId;
       norm['peer_name'] = peerName;
-      const preview: string = act === 'accept'
-        ? (isEn ? `Accept friend request from ${peerName}` : `同意来自 ${peerName} 的好友申请`)
-        : (isEn ? `Reject friend request from ${peerName}` : `拒绝来自 ${peerName} 的好友申请`);
+      const preview: string = AppStrings.format(
+        act === 'accept' ? 'tool_preview_friend_req_accept' : 'tool_preview_friend_req_reject',
+        peerName
+      );
       return {
         id: util.generateRandomUUID(true),
         toolId: 'manage_contact_request',
@@ -2368,7 +2338,7 @@ export class MeetingAssistantTools {
       };
     }
 
-    throw new AssistantPolicyError(isEn ? 'Unsupported contact request action.' : '不支持的好友申请操作。');
+    throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_request_action'));
   }
 
   private static prepareUpdateMyProfile(
@@ -2376,14 +2346,13 @@ export class MeetingAssistantTools {
     toolCallId: string,
     executor: AssistantHostExecutor
   ): PreparedAssistantAction {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     if (
       args['employee_no'] !== undefined ||
       args['employeeNo'] !== undefined ||
       args['job_title'] !== undefined ||
       args['jobTitle'] !== undefined
     ) {
-      throw new AssistantPolicyError(isEn ? 'Employee ID and job title cannot be self-edited.' : '工号与职位不支持个人自助修改。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_profile_readonly_fields'));
     }
     MeetingAssistantTools.assertOnlyKeys(args, ['nickname', 'email', 'phone', 'signature', 'bio']);
     const cur: UserProfile | null = executor.getProfile();
@@ -2395,7 +2364,7 @@ export class MeetingAssistantTools {
       norm['nickname'] = nick;
       changes.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Nickname' : '昵称',
+          AppStrings.get('tool_label_nickname'),
           SafeLogRedactor.redactText(cur?.nickname ?? ''),
           SafeLogRedactor.redactText(nick)
         )
@@ -2406,9 +2375,9 @@ export class MeetingAssistantTools {
       norm['email'] = email;
       changes.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Email' : '邮箱',
+          AppStrings.get('tool_label_email'),
           SafeLogRedactor.redactText(cur?.email ?? ''),
-          email.length > 0 ? SafeLogRedactor.redactText(email) : (isEn ? 'Cleared' : '已清空')
+          email.length > 0 ? SafeLogRedactor.redactText(email) : AppStrings.get('tool_val_cleared')
         )
       );
     }
@@ -2417,9 +2386,9 @@ export class MeetingAssistantTools {
       norm['phone'] = phone;
       changes.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Phone' : '手机号',
+          AppStrings.get('tool_label_phone'),
           SafeLogRedactor.redactText(cur?.phoneNumber ?? ''),
-          phone.length > 0 ? SafeLogRedactor.redactText(phone) : (isEn ? 'Cleared' : '已清空')
+          phone.length > 0 ? SafeLogRedactor.redactText(phone) : AppStrings.get('tool_val_cleared')
         )
       );
     }
@@ -2431,17 +2400,17 @@ export class MeetingAssistantTools {
       norm['signature'] = sig;
       changes.push(
         MeetingAssistantTools.formatPrefDiff(
-          isEn ? 'Signature' : '个性签名',
+          AppStrings.get('tool_label_signature'),
           SafeLogRedactor.redactText(cur?.signature ?? ''),
-          sig.length > 0 ? SafeLogRedactor.redactText(sig) : (isEn ? 'Cleared' : '已清空')
+          sig.length > 0 ? SafeLogRedactor.redactText(sig) : AppStrings.get('tool_val_cleared')
         )
       );
     }
 
     if (changes.length === 0) {
-      throw new AssistantPolicyError(isEn ? 'At least one profile field is required.' : '请至少提供一项需要修改的个人资料字段。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_profile_field_required'));
     }
-    const header: string = isEn ? 'Update my profile:' : '修改个人资料：';
+    const header: string = AppStrings.get('tool_preview_update_profile_header');
     return {
       id: util.generateRandomUUID(true),
       toolId: 'update_my_profile',
@@ -2537,10 +2506,7 @@ export class MeetingAssistantTools {
   }
 
   private static parseFlexibleTimestamp(rawVal: Object, timeZoneId: string, referenceSec: number): number {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
-    const invalidMsg: string = isEn
-      ? 'Invalid timestamp format. Expected ISO-8601 or YYYY-MM-DD HH:mm.'
-      : '时间格式无效，请使用 ISO-8601 或 YYYY-MM-DD HH:mm 格式。';
+    const invalidMsg: string = AppStrings.get('tool_err_invalid_timestamp');
 
     const directNum: number | null = (typeof rawVal === 'number' && Number.isFinite(rawVal) && Number.isInteger(rawVal))
       ? rawVal
@@ -2660,7 +2626,6 @@ export class MeetingAssistantTools {
     startSeconds: number,
     timeZoneId: string
   ): RepeatRuleSpec {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const rawType: string = MeetingAssistantTools.optionalTextArg(args, 'repeat_type', 24).toLowerCase();
     let type: string;
     if (rawType.length === 0 || rawType === 'none' || rawType === 'once') {
@@ -2676,7 +2641,7 @@ export class MeetingAssistantTools {
     } else if (rawType === 'custom') {
       type = 'Custom';
     } else {
-      throw new AssistantPolicyError(isEn ? 'Unsupported repeat_type.' : '不支持的 repeat_type 重复类型。');
+      throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_repeat_type'));
     }
 
     const hasUnit: boolean = MeetingAssistantTools.hasArg(args, 'repeat_unit');
@@ -2706,7 +2671,7 @@ export class MeetingAssistantTools {
       if (rawEnd !== undefined && rawEnd !== null) {
         endSec = MeetingAssistantTools.parseFlexibleTimestamp(rawEnd, timeZoneId, startSeconds);
         if (startSeconds > 0 && endSec < startSeconds) {
-          throw new AssistantPolicyError(isEn ? 'repeat_end_time must not precede start_time.' : 'repeat_end_time 不能早于会议开始时间。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_end_before_start'));
         }
       }
     }
@@ -2726,35 +2691,35 @@ export class MeetingAssistantTools {
         } else if (rawUnit === 'month' || rawUnit === 'months' || rawUnit === 'monthly') {
           unit = 'Month';
         } else {
-          throw new AssistantPolicyError(isEn ? 'Invalid repeat_unit.' : '无效的 repeat_unit 单位。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_invalid_repeat_unit'));
         }
       }
       interval = hasInterval ? reqInterval : 1;
       if (interval < 1 || interval > 365) {
-        throw new AssistantPolicyError(isEn ? 'repeat_interval must be between 1 and 365.' : 'repeat_interval 需在 1~365 之间。');
+        throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_interval_range'));
       }
       if (hasTimes) {
         times = MeetingAssistantTools.requireExactIntArg(args, 'repeat_times');
         if (times < 1 || times > 1000) {
-          throw new AssistantPolicyError(isEn ? 'repeat_times must be between 1 and 1000.' : 'repeat_times 需在 1~1000 之间。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_times_range'));
         }
       }
       if (hasDays) {
         const rawDaysVal: Object | undefined = args['repeat_days_of_week'];
         if (!Array.isArray(rawDaysVal)) {
-          throw new AssistantPolicyError(isEn ? 'repeat_days_of_week must be an array.' : 'repeat_days_of_week 必须是整数数组。');
+          throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_days_not_array'));
         }
         const daysArr: Array<Object> = rawDaysVal as Array<Object>;
         for (let i: number = 0; i < daysArr.length; i++) {
           let d: number | null = MeetingAssistantTools.parseExactIntValue(daysArr[i]);
           if (d === null) {
-            throw new AssistantPolicyError(isEn ? 'Invalid day of week.' : 'repeat_days_of_week 包含非法星期值。');
+            throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_day_invalid'));
           }
           if (d === 7) {
             d = 0;
           }
           if (d < 0 || d > 6) {
-            throw new AssistantPolicyError(isEn ? 'Day of week must be 0..7.' : '星期取值需为 0~7。');
+            throw new AssistantPolicyError(AppStrings.get('tool_err_repeat_day_range'));
           }
           if (days.indexOf(d) < 0) {
             days.push(d);
@@ -2766,21 +2731,21 @@ export class MeetingAssistantTools {
 
     let summary: string;
     if (type === 'None') {
-      summary = isEn ? 'No repeat' : '不重复';
+      summary = AppStrings.get('tool_repeat_none');
     } else if (type === 'Daily') {
-      summary = isEn ? 'Daily' : '每天';
+      summary = AppStrings.get('tool_repeat_daily');
     } else if (type === 'Weekly') {
-      summary = isEn ? 'Weekly' : '每周';
+      summary = AppStrings.get('tool_repeat_weekly');
     } else if (type === 'WeekDay') {
-      summary = isEn ? 'Weekdays' : '工作日';
+      summary = AppStrings.get('tool_repeat_weekdays');
     } else if (type === 'Monthly') {
-      summary = isEn ? 'Monthly' : '每月';
+      summary = AppStrings.get('tool_repeat_monthly');
     } else if (unit === 'Week') {
-      summary = isEn ? `Every ${interval} week(s)` : `每 ${interval} 周`;
+      summary = AppStrings.format('tool_repeat_every_weeks', interval);
     } else if (unit === 'Month') {
-      summary = isEn ? `Every ${interval} month(s)` : `每 ${interval} 月`;
+      summary = AppStrings.format('tool_repeat_every_months', interval);
     } else {
-      summary = isEn ? `Every ${interval} day(s)` : `每 ${interval} 天`;
+      summary = AppStrings.format('tool_repeat_every_days', interval);
     }
 
     return {
@@ -2936,9 +2901,12 @@ export class MeetingAssistantTools {
     const p: UserProfile | null = executor.getProfile();
     const owner: string = p !== null && p.nickname.trim().length > 0 ? p.nickname.trim() : '';
     if (owner.length > 0) {
-      return isQuick ? `${owner}的快速会议` : `${owner}的会议`;
+      return AppStrings.format(
+        isQuick ? 'tool_default_quick_meeting_owner' : 'tool_default_meeting_owner',
+        owner
+      );
     }
-    return isQuick ? 'Quick Meeting' : 'Cohavora Meeting';
+    return AppStrings.get(isQuick ? 'tool_default_quick_meeting' : 'tool_default_meeting');
   }
 
   private static buildToolDescriptor(meta: AssistantToolMeta): Record<string, Object> {

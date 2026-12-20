@@ -35,7 +35,12 @@
 #include <QtGui/QPainterPath>
 #include <QtGui/QShowEvent>
 #include <QtGui/QTextCursor>
+#include <QtCore/qglobal.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QtGui/QActionGroup>
+#else
 #include <QtWidgets/QActionGroup>
+#endif
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>

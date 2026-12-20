@@ -10,7 +10,12 @@
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtWidgets/QAccessibleWidget>
+#include <QtCore/qglobal.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QtGui/QAction>
+#else
 #include <QtWidgets/QAction>
+#endif
 #include <QtWidgets/QFrame>
 
 namespace OpenMeeting {
@@ -214,6 +219,7 @@ void ParticipantsSidebarWidget::setupUi() {
     // temporarily reports only its first 100 rows and clamps a scrolled view.
     _listView->setLayoutMode(QListView::SinglePass);
     _listView->setSelectionMode(QAbstractItemView::NoSelection);
+    _listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     _listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
     _itemDelegate = new ParticipantItemDelegate(this);

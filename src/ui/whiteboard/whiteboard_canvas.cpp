@@ -288,12 +288,16 @@ wb::Result WhiteboardCanvas::apply(const wb::Command &value) {
     if (result.changed()) {
         if (value.kind == wb::CommandKind::Add || value.kind == wb::CommandKind::Redo) {
             items_.push_back(WhiteboardRendering::compile(document_.page().objects.back()));
-            invalidateCache(transform().mapRect(items_.back().bounds));
+            const auto &b = items_.back().bounds;
+            rtree_.Insert(static_cast<std::uint32_t>(items_.size() - 1u),
+                          wb::Box2d{b.left(), b.top(), b.right(), b.bottom()});
+            invalidateCache(transform().mapRect(b));
         } else if (value.kind == wb::CommandKind::Erase || value.kind == wb::CommandKind::Undo) {
             const auto it = std::find_if(items_.begin(), items_.end(), [&](const auto &item) { return item.id == result.objectId; });
             if (it != items_.end()) {
                 const auto bounds = transform().mapRect(it->bounds);
                 items_.erase(it);
+                rebuildSpatialIndex();
                 invalidateCache(bounds);
             }
         } else refreshItems();
@@ -308,9 +312,21 @@ wb::Result WhiteboardCanvas::apply(const wb::Command &value) {
     }
     return result;
 }
+void WhiteboardCanvas::rebuildSpatialIndex() {
+    std::vector<wb::WhiteboardRTree::Entry> entries;
+    entries.reserve(items_.size());
+    for (std::size_t i = 0; i < items_.size(); ++i) {
+        const auto &b = items_[i].bounds;
+        entries.push_back({wb::Box2d{b.left(), b.top(), b.right(), b.bottom()},
+                           static_cast<std::uint32_t>(i)});
+    }
+    rtree_.Build(std::move(entries));
+}
 void WhiteboardCanvas::refreshItems() {
     items_.clear();
+    items_.reserve(document_.page().objects.size());
     for (const auto &object : document_.page().objects) items_.push_back(WhiteboardRendering::compile(object));
+    rebuildSpatialIndex();
     invalidateCache();
 }
 void WhiteboardCanvas::invalidateCache(QRectF area) {
@@ -338,8 +354,22 @@ void WhiteboardCanvas::paintCommitted(QPainter &painter, QRect clip) {
         painter.drawImage(pageRect, background);
     }
     const auto documentClip = transform().inverted().mapRect(QRectF(clip));
-    for (const auto &item : items_)
-        if (item.bounds.intersects(documentClip)) WhiteboardRendering::draw(painter, item);
+    if (items_.size() >= 64u && rtree_.Size() == items_.size()) {
+        paintCandidates_.clear();
+        rtree_.QueryRect(
+            wb::Box2d{documentClip.left(), documentClip.top(),
+                      documentClip.right(), documentClip.bottom()},
+            [this](std::uint32_t idx) { paintCandidates_.push_back(idx); });
+        std::sort(paintCandidates_.begin(), paintCandidates_.end());
+        for (const std::uint32_t idx : paintCandidates_) {
+            if (idx < items_.size()) {
+                WhiteboardRendering::draw(painter, items_[idx]);
+            }
+        }
+    } else {
+        for (const auto &item : items_)
+            if (item.bounds.intersects(documentClip)) WhiteboardRendering::draw(painter, item);
+    }
     for (const auto &pending : pendingItems_)
         if (pending.item.bounds.intersects(documentClip)) WhiteboardRendering::draw(painter, pending.item);
     painter.restore();
@@ -483,6 +513,22 @@ void WhiteboardCanvas::finishGesture() {
 }
 void WhiteboardCanvas::eraseAt(QPointF position) {
     const auto tolerance = 6 / transform().m11();
+    if (rtree_.Size() == items_.size() && !items_.empty()) {
+        std::size_t best_idx = items_.size();
+        rtree_.QueryPoint(position.x(), position.y(), tolerance, [&](std::uint32_t idx) {
+            if (idx < items_.size() &&
+                (best_idx == items_.size() || idx > best_idx) &&
+                WhiteboardRendering::hit(items_[idx], position, tolerance)) {
+                best_idx = idx;
+            }
+        });
+        if (best_idx < items_.size()) {
+            auto value = command(wb::CommandKind::Erase);
+            value.target = items_[best_idx].id;
+            apply(value);
+        }
+        return;
+    }
     for (auto it = items_.rbegin(); it != items_.rend(); ++it) {
         if (!WhiteboardRendering::hit(*it, position, tolerance)) continue;
         auto value = command(wb::CommandKind::Erase);

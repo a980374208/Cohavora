@@ -1,6 +1,7 @@
 #pragma once
 
 #include "whiteboard_renderer.h"
+#include "src/core/whiteboard/whiteboard_rtree.h"
 #include <QtCore/QTimer>
 #include <QtGui/QTransform>
 #include <QtWidgets/QWidget>
@@ -72,6 +73,7 @@ private:
     void clampPan();
     void invalidateCache(QRectF area = {});
     void refreshItems();
+    void rebuildSpatialIndex();
     livekit::whiteboard::Command command(livekit::whiteboard::CommandKind kind) const;
     livekit::whiteboard::Result apply(const livekit::whiteboard::Command &command);
     void finishGesture();
@@ -104,6 +106,8 @@ private:
     std::optional<livekit::whiteboard::Command> gesture_;
     std::optional<WhiteboardRendering::Item> strokePreview_;
     std::vector<WhiteboardRendering::Item> items_;
+    livekit::whiteboard::WhiteboardRTree rtree_;
+    std::vector<std::uint32_t> paintCandidates_;
     // Display only: the document and export remain authority-confirmed.
     std::vector<PendingItem> pendingItems_;
     QImage cache_;

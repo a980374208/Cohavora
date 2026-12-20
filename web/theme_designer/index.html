@@ -22,14 +22,6 @@
         <label class="ctrl-inline" title="Built-in shader mode (0, 1, 3..8; 2 reserved)" data-i18n-title="topbar.modeTitle">
           <span class="ctrl-label" data-i18n="topbar.mode">Mode</span>
           <select id="mode-select" aria-label="Visual Effect Mode" data-i18n-aria="topbar.modeAria">
-            <option value="0" data-i18n="mode.0">0 · Simple</option>
-            <option value="1" data-i18n="mode.1">1 · Nebula</option>
-            <option value="3" data-i18n="mode.3">3 · Tide</option>
-            <option value="4" data-i18n="mode.4">4 · Aurora</option>
-            <option value="5" data-i18n="mode.5">5 · Orbit</option>
-            <option value="6" data-i18n="mode.6">6 · Bokeh</option>
-            <option value="7" data-i18n="mode.7">7 · Contours</option>
-            <option value="8" data-i18n="mode.8" selected>8 · Custom (Layers)</option>
           </select>
         </label>
 
@@ -78,6 +70,15 @@
           <span id="draft-status" role="status" data-i18n="studio.local">Local draft</span>
           <button type="button" id="draft-clear" class="btn-link" data-i18n="studio.clear">Clear</button>
         </div>
+        <details id="edit-history">
+          <summary><span data-i18n="history.heading">History</span><span id="history-position" class="pill">1 / 1</span></summary>
+          <div class="versions-entry">
+            <button class="btn btn-secondary btn-sm" id="open-versions" aria-haspopup="dialog" data-i18n="version.open">Snapshots &amp; comparison</button>
+            <span id="version-count" class="pill">0</span>
+          </div>
+          <ol id="history-steps" reversed aria-label="History" data-i18n-aria="history.heading"></ol>
+          <small data-i18n="history.hint">Editing an earlier step replaces the steps after it.</small>
+        </details>
         <section class="panel-section panel-layers-section">
           <div class="section-header">
             <h2><span data-i18n="layers.heading">Layers</span> <span id="layer-count-pill" class="pill">0 / 8</span></h2>
@@ -87,19 +88,7 @@
             </div>
           </div>
           <div class="layer-add-wrap">
-            <select id="add-layer-type" aria-label="New layer type" data-i18n-aria="layers.addAria">
-              <option value="particles" data-i18n="layerType.particles">Particles</option>
-              <option value="gradient" data-i18n="layerType.gradient">Gradient</option>
-              <option value="image" data-i18n="layerType.image">Image</option>
-              <option value="aurora" data-i18n="layerType.aurora">Aurora</option>
-              <option value="nebula" data-i18n="layerType.nebula">Nebula</option>
-              <option value="tide" data-i18n="layerType.tide">Tide</option>
-              <option value="orbit" data-i18n="layerType.orbit">Orbit</option>
-              <option value="bokeh" data-i18n="layerType.bokeh">Bokeh</option>
-              <option value="contours" data-i18n="layerType.contours">Contours</option>
-              <option value="ribbon" data-i18n="layerType.ribbon">Ribbon</option>
-              <option value="path" data-i18n="layerType.path">Path (Bezier)</option>
-            </select>
+            <select id="add-layer-type" aria-label="New layer type" data-i18n-aria="layers.addAria"></select>
             <button type="button" id="btn-add-layer" class="btn btn-sm btn-primary" data-i18n="layers.addBtn">+ Add</button>
           </div>
 
@@ -275,6 +264,12 @@
           <button id="transform-tool" aria-pressed="false">变换</button>
           <button id="behavior-tool" aria-expanded="false">交互行为</button>
           <button id="scene-tool" aria-expanded="false">场景预览</button>
+          <button id="preview-aurora" data-i18n="mode.4">Aurora</button>
+          <button id="preview-custom" data-i18n="preview.custom">Custom layers</button>
+          <label class="panel-alpha"><span data-i18n="preview.alpha">Panel opacity</span><input id="preview-opacity" type="range" min="40" max="100" value="90"><output>90%</output></label>
+          <label id="empty-base-option" hidden><input id="client-base" type="checkbox" checked>
+            <span data-i18n="overlay.clientBase">Preview empty scene with client background</span>
+          </label>
           <output id="studio-note" aria-live="polite"></output>
         </div>
         <div class="studio-bar" id="behavior-panel" hidden>
@@ -388,19 +383,7 @@
               </label>
               <label class="field">
                 <span data-i18n="inspector.type">Type</span>
-                <select id="inp-type">
-                  <option value="gradient" data-i18n="layerType.gradient">Gradient</option>
-                  <option value="image" data-i18n="layerType.image">Image</option>
-                  <option value="nebula" data-i18n="layerType.nebula">Nebula</option>
-                  <option value="tide" data-i18n="layerType.tide">Tide</option>
-                  <option value="aurora" data-i18n="layerType.aurora">Aurora</option>
-                  <option value="orbit" data-i18n="layerType.orbit">Orbit</option>
-                  <option value="bokeh" data-i18n="layerType.bokeh">Bokeh</option>
-                  <option value="contours" data-i18n="layerType.contours">Contours</option>
-                  <option value="particles" data-i18n="layerType.particles">Particles</option>
-                  <option value="ribbon" data-i18n="layerType.ribbon">Ribbon</option>
-                  <option value="path" data-i18n="layerType.path">Path (Bezier)</option>
-                </select>
+                <select id="inp-type"></select>
               </label>
               <label class="field">
                 <span data-i18n="inspector.blend">Blend Mode</span>
@@ -587,6 +570,43 @@
   </div>
 
   <!-- Import / Export / Share Modal -->
+  <dialog id="versions" aria-labelledby="version-title">
+    <header class="modal-header">
+      <h2 id="version-title" data-i18n="version.title">Version comparison</h2>
+      <button type="button" class="btn btn-secondary btn-xs" data-i18n="modal.closeBtn" id="version-close">Close</button>
+    </header>
+    <div class="versions-inner">
+      <div class="version-columns"></div>
+      <div class="version-scrub">
+        <label for="version-time" data-i18n="version.time">Shared time</label>
+        <input id="version-time" type="range" min="0" max="8" step="0.01" value="0">
+        <output for="version-time" id="version-seconds"></output>
+      </div>
+      <section id="version-diff" aria-labelledby="diff-heading">
+        <header><h3 id="diff-heading" data-i18n="diff.heading">Changes · A → B</h3><span role="status" id="diff-counts"></span></header>
+        <div id="diff-rows"></div>
+      </section>
+      <p id="version-status" role="status"></p>
+    </div>
+  </dialog>
+  <template id="version-pane">
+    <section class="version-pane">
+      <label class="version-choice"><b></b><select></select></label>
+      <div class="version-picture"><canvas></canvas><span></span></div>
+      <p class="version-meta"></p>
+      <div class="version-name">
+        <input type="text" maxlength="60" autocomplete="off">
+        <button class="btn btn-secondary" data-act="save"></button>
+      </div>
+      <div class="version-actions">
+        <button class="btn btn-secondary" data-act="pin"></button>
+        <button class="btn btn-secondary" data-act="remove"></button>
+        <button class="btn btn-secondary" data-act="restore"></button>
+        <button class="btn btn-primary" data-act="export"></button>
+      </div>
+    </section>
+  </template>
+
   <div id="modal-backdrop" class="modal-backdrop" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-header">
@@ -600,12 +620,15 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+  <script defer src="src/client_theme.js"></script>
   <script defer src="src/generated_shaders.js"></script>
   <script defer src="src/zip_bake.js"></script>
   <script defer src="src/webgl_engine.js"></script>
   <script defer src="src/i18n.js"></script>
   <script defer src="src/studio.js"></script>
   <script defer src="src/motion_editor.js"></script>
+  <script defer src="src/version_diff.js"></script>
+  <script defer src="src/versions.js"></script>
   <script defer src="src/app.js"></script>
 </body>
 </html>

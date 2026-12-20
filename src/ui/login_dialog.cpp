@@ -73,7 +73,11 @@ public:
             ? page->heightForWidth(pageWidth) : page->sizeHint().height();
         const int barHeight = tabBar()->isHidden() ? 0 : tabBar()->sizeHint().height();
         const int height = qMax(page->minimumSize().height(), pageHeight) + barHeight + padding.height();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        return qMax(height, 0);
+#else
         return qMax(height, QApplication::globalStrut().height());
+#endif
     }
 
 private:
@@ -85,8 +89,12 @@ private:
         QStyleOptionTabWidgetFrame option;
         initStyleOption(&option);
         option.state = QStyle::State_None;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        return style()->sizeFromContents(QStyle::CT_TabWidget, &option, contents, this);
+#else
         return style()->sizeFromContents(QStyle::CT_TabWidget, &option, contents, this)
             .expandedTo(QApplication::globalStrut());
+#endif
     }
 };
 

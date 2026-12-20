@@ -1025,10 +1025,11 @@ public:
     if (!resources_ || w < 1.f || h < 1.f)
       return;
     auto &r = *resources_;
-    const float scale = f.quality == Quality::High     ? 1.f
-                        : f.quality == Quality::Medium ? .65f
-                        : f.quality == Quality::Low    ? .35f
-                                                       : 0.f;
+    const float baseScale = f.quality == Quality::High     ? 1.f
+                            : f.quality == Quality::Medium ? .65f
+                            : f.quality == Quality::Low    ? .35f
+                                                           : 0.f;
+    const float scale = baseScale * std::clamp(f.recoveryBlend, 0.f, 1.f);
     const float dpr = (std::max)(0.5f, opts.dpr);
     const float totalW = opts.origin.totalW > 0.f ? opts.origin.totalW : w;
     const float totalH = opts.origin.totalH > 0.f ? opts.origin.totalH : h;

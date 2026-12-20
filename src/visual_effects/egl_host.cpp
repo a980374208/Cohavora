@@ -251,7 +251,13 @@ class Host {
         if (t.revision != in.revision && t.due == Clock::time_point::max())
           t.due = std::max(now, t.last + 34ms);
         if (now >= t.due) {
-          if (t.revision == in.revision)
+          const bool wasStaticBeforeTick =
+              (t.motion.frame.quality == Quality::Static);
+          const float wallDeltaSec =
+              (t.revision != 0 && now > t.last)
+                  ? std::chrono::duration<float>(now - t.last).count()
+                  : 0.f;
+          if (t.revision == in.revision && !wasStaticBeforeTick)
             t.motion.observeDelay(
                 std::chrono::duration<float, std::milli>(now - t.due).count());
           auto &m = t.motion;
@@ -269,6 +275,10 @@ class Host {
           m.advance(std::min(
               .1f, std::chrono::duration<float>(now - t.last).count()));
           t.last = now;
+          if (wasStaticBeforeTick && m.frame.quality == Quality::Static) {
+            m.tryRecoverFromStatic(wallDeltaSec,
+                                   !busy && in.state != State::Suspended);
+          }
           int fps = m.frame.fps(busy);
           t.due = fps ? now + std::chrono::milliseconds((999 + fps) / fps)
                       : Clock::time_point::max();

@@ -177,7 +177,7 @@ export class CallNotificationController {
 
   private static buildNotificationTitle(isMeetingInvite: boolean, isVideo: boolean): string {
     if (isMeetingInvite) {
-      return AppStrings.currentLanguageCode() === 'en' ? 'Meeting Invitation' : '邀请你加入会议';
+      return AppStrings.get('call_meeting_invitation_title');
     }
     return EntryStrings.incomingCallTitle(isVideo);
   }
@@ -188,17 +188,14 @@ export class CallNotificationController {
     isVideo: boolean,
     meetingTitle: string
   ): string {
-    const isEn: boolean = AppStrings.currentLanguageCode() === 'en';
     const safeCaller: string = callerName.length > 0
       ? callerName
-      : (isEn ? 'Incoming Call' : '新来电');
+      : AppStrings.get('call_incoming_default_caller');
     if (isMeetingInvite) {
       if (meetingTitle.length > 0) {
-        return isEn
-          ? `${safeCaller} invited you to "${meetingTitle}"`
-          : `${safeCaller} 邀请你加入「${meetingTitle}」`;
+        return AppStrings.format('call_meeting_invite_body_with_title', safeCaller, meetingTitle);
       }
-      return isEn ? `${safeCaller} · Meeting Invitation` : `${safeCaller} 发起会议邀请`;
+      return AppStrings.format('call_meeting_invite_body_generic', safeCaller);
     }
     const baseBody: string = EntryStrings.notifyIncomingCallBody(safeCaller, isVideo);
     if (meetingTitle.length > 0) {

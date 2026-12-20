@@ -570,6 +570,9 @@ public:
         persistent_->setChecked(false);
         controller_->Stop();
         close();
+        if (testAttribute(Qt::WA_DeleteOnClose)) {
+            deleteLater();
+        }
     }
 protected:
     void showEvent(QShowEvent *e) override {
@@ -643,7 +646,7 @@ private:
             const auto selected=streamScopes_.value(filter_->currentIndex());
             filter_->clear();
             filter_->addItems(names);
-            filter_->setCurrentIndex(std::max(0,scopes.indexOf(selected)));
+            filter_->setCurrentIndex(std::max<int>(0,static_cast<int>(scopes.indexOf(selected))));
             streamScopes_=scopes;
             streamNames_=names;
         }

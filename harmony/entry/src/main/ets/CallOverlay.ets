@@ -199,13 +199,13 @@ export struct CallOverlay {
 
   private resolveBannerSubtitle(banner: IncomingCallBannerState): string {
     if (this.isBannerMeetingInvite()) {
-      return AppStrings.currentLanguageCode() === 'en' ? 'Meeting Invitation' : '邀请你加入会议';
+      return AppStrings.get('call_meeting_invitation_title');
     }
     return EntryStrings.incomingCallTitle(banner.callType === CallType.VIDEO);
   }
 
   private meetingInviteBadgeLabel(): string {
-    return AppStrings.currentLanguageCode() === 'en' ? 'Meeting Invite' : '会议邀请';
+    return AppStrings.get('call_meeting_invite_badge');
   }
 
   private shouldShowFullCallStage(): boolean {

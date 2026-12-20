@@ -45,4 +45,6 @@ void setEffectManualGeometry(QWidget *host, const QRect &rect);
 void setEffectInset(QWidget *host, int inset);
 void setEffectPointerReactionScale(QWidget *host, float scale);
 float effectPointerReactionScale(const QWidget *host);
+void adjustEffectGlobalMediaStreamLoad(int deltaActiveStreams);
+int effectGlobalMediaStreamLoad();
 } // namespace MeetingUI

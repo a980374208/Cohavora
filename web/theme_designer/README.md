@@ -6,7 +6,8 @@ Independent offline WebGL 1/2 shader studio, Bake-on-Export `.cohatheme` package
 
 - `index.html`, `src/styles.css`, `src/i18n.js`, `src/app.js` — Standalone 3-column studio UI (8 active built-in modes with mode `2` retired/reserved and auto-falling back to Nebula, up to 8 composable layers, Light/Dark/Teal surface tones, 5 Cohavora UI mockup overlays including excluded central video stage in Meeting Perimeter, interactive SVG Bezier path handles, GPU budget meter, and built-in English/Simplified Chinese localization).
 - `src/generated_shaders.js` — **Auto-generated** GLSL ES2/WebGL shaders and C++ enum/schema constants extracted from `src/visual_effects/`.
-- `scripts/sync_shaders.py` — Synchronizer & `--check` validator reading `shaders.h`, `effect.h`, `effect.cpp`, `theme_package.h`, `theme_package.cpp`.
+- `src/client_theme.js` — Offline snapshot of the client design tokens, custom quad and particle shaders, motion parameters and render budgets.
+- `scripts/sync_shaders.py` — Synchronizer and validator for both snapshots.
 - `src/webgl_engine.js` — WebGL 1/2 renderer running all 8 active C++ modes (`Simple=0`, `Nebula=1`, `Tide=3`, `Aurora=4`, `Orbit=5`, `Bokeh=6`, `Contours=7`, `Custom=8`; `Moonlight=2` retired/reserved and safely falls back to `Nebula`) plus composable layers (`gradient`, `image`, `nebula`, `tide`, `aurora`, `orbit`, `bokeh`, `contours`, `particles`, `ribbon`, `path`), 4 shapes (`dot`, `star`, `snowflake`, `streak`), 5 motions (`float`, `meteor`, `snow`, `galaxy`, `alongPath`), 96-curve / 6000-particle mesh parity, and 24-slot `uTrail[24]` cursor reactions.
 - `src/zip_bake.js` — Dual-mode (Browser + Node.js) Bake-on-Export processor (desktop `<=2560x1440`, mobile `<=1080x1920`, poster `<=320x180`, 3-pass separable blur, RGBA luminance & scrim stats, PKZIP CRC-32 builder/parser, and synchronous pure-JS RFC 1950/1951 zlib `cohatheme1:` share code codec).
 - `CMakeLists.txt` & `wasm_bridge.cpp` — Optional Emscripten WASM build compiling `src/visual_effects/effect.cpp`, `src/visual_effects/theme_package.cpp`, and `wasm_bridge.cpp`.
@@ -48,15 +49,21 @@ Wait for the saved indicator before closing the tab. Private browsing, storage q
 
 ---
 
-## 2. Syncing Shaders & Schema from C++
+## 2. Client theme synchronization
 
-Whenever `src/visual_effects/shaders.h`, `effect.h`, `effect.cpp`, `theme_package.h`, or `theme_package.cpp` change, regenerate `src/generated_shaders.js`:
+Desktop UI and designer WASM builds run the incremental `cohavora_web_theme_sync` target with host Python 3.10+. The target refreshes the offline files in this checkout when inputs listed in `scripts/client_inputs.txt` change. If Python is unavailable, CMake warns and the previous snapshots stay in use. Set `COHAVORA_SYNC_WEB_THEME=OFF` for read-only builds.
+
+From the repository root, run one of these commands for development or verification.
 
 ```powershell
-$env:PYTHONPYCACHEPREFIX = "E:/vsSource/WebRTC/Cohavora-private/.cache/python"
-python web/theme_designer/scripts/sync_shaders.py
-python web/theme_designer/scripts/sync_shaders.py --check
+python -B web/theme_designer/scripts/sync_shaders.py --watch
+python -B web/theme_designer/scripts/sync_shaders.py
+python -B web/theme_designer/scripts/sync_shaders.py --check
 ```
+
+Watch mode polls client sources until Ctrl+C. Reload the open designer after a refresh. The check command never writes snapshots and returns a nonzero status for stale data.
+
+Edit client declarations in AppTheme, design_tokens, settings_dialog and visual_effects. The exporter builds `src/client_theme.js` and `src/generated_shaders.js` before replacing changed files. Existing control variants, color roles, glass settings, mode and layer lists, GLSL, scene profiles and draw budgets use these snapshots. New standard shader modes use the C++ enum name until translations are provided. New rendering passes, widget structures, shader interfaces and unsupported C++ expressions need adapter changes. Verify these against the desktop client.
 
 ---
 

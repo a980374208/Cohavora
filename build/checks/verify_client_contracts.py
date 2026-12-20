@@ -16,6 +16,30 @@ CPP_SUFFIXES = {".h", ".hpp", ".c", ".cpp"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 FORMAT_SPEC_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
 HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+ANDROID_STRING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+ANDROID_LINKAGE_RE = re.compile(r"\b(LinkageError|UnsatisfiedLinkError)\b")
+ANDROID_JAVA_THROW_UNSATISFIED_RE = re.compile(r"\bthrow\s+new\s+UnsatisfiedLinkError\s*\(")
+ANDROID_LINKAGE_ALLOWLIST: Dict[str, int] = {
+    "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt": 1,
+    "core-media/src/main/java/com/cohavora/core/media/OfflineMeetingSpeech.kt": 1,
+    "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt": 2,
+    "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt": 1,
+}
+ANDROID_FORBIDDEN_FALLBACK_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    ("legacy pipeline telemetry", re.compile(r"\bpipelineLatency\b")),
+    (
+        "local QoS fallback",
+        re.compile(
+            r"\b(hasNativeV2|prevBytesSent|prevBytesReceived|prevPacketsLost|"
+            r"prevAudioConcealed|lastValidUpKbps|lastValidDownKbps)\b"
+        ),
+    ),
+    ("jvm-fallback", re.compile(r"jvm-fallback")),
+    ("JvmFallback", re.compile(r"\bJvmFallback\w*\b")),
+    ("JvmSessionLifecycleDriver", re.compile(r"\bJvmSessionLifecycleDriver\b")),
+    ("JvmMediaIntentDriver", re.compile(r"\bJvmMediaIntentDriver\b")),
+    ("enableNative toggle", re.compile(r"\benableNative\s*:\s*Boolean\b")),
+]
 
 
 def strip_cpp_comments(source: str) -> str:
@@ -152,7 +176,7 @@ def check_ohos_gates(repo_root: Path, errors: List[str]) -> str:
         errors.append(f"[ohos-gates] Missing {script}")
         return "ohos-gates(missing)"
     proc = subprocess.run(
-        [sys.executable, str(script)],
+        [sys.executable, "-B", str(script)],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
@@ -166,15 +190,63 @@ def check_ohos_gates(repo_root: Path, errors: List[str]) -> str:
     return "ohos-gates(ok)"
 
 
-def extract_printf_specifiers(text: str, formatted: bool = True) -> Tuple[List[str], bool]:
+def check_android_fallbacks(
+    repo_root: Path,
+    errors: List[str],
+    *,
+    android_root: Path | None = None,
+) -> str:
+    root = android_root if android_root is not None else (repo_root / "android")
+    if not root.is_dir():
+        return "android-fallbacks(skipped)"
+
+    source_files: List[Path] = []
+    for mod_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        src_main = mod_dir / "src" / "main"
+        if not src_main.is_dir():
+            continue
+        for candidate in src_main.rglob("*"):
+            if candidate.is_file() and candidate.suffix in (".kt", ".java"):
+                source_files.append(candidate)
+    source_files.sort(key=lambda p: p.relative_to(root).as_posix())
+
+    for src_file in source_files:
+        rel_path = src_file.relative_to(root).as_posix()
+        text = src_file.read_text(encoding="utf-8")
+        # A Java ABI check that throws immediately is not a fallback.
+        if src_file.suffix == ".java":
+            linkage_text = ANDROID_JAVA_THROW_UNSATISFIED_RE.sub("", text)
+        else:
+            linkage_text = text
+        linkage_count = len(ANDROID_LINKAGE_RE.findall(linkage_text))
+        max_allowed = ANDROID_LINKAGE_ALLOWLIST.get(rel_path, 0)
+        if linkage_count > max_allowed:
+            errors.append(
+                f"[android-fallbacks] {rel_path}: found {linkage_count} "
+                f"LinkageError/UnsatisfiedLinkError references (allowed <= {max_allowed})"
+            )
+        for label, pattern in ANDROID_FORBIDDEN_FALLBACK_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"[android-fallbacks] {rel_path}: forbidden fallback pattern [{label}]")
+
+    return f"android-fallbacks({len(source_files)} files)"
+
+
+def extract_printf_specifiers(text: str, formatted: bool = True) -> Tuple[List[str], bool, bool, bool]:
     if not formatted:
-        return [], False
+        return [], False, False, False
     no_escaped = text.replace("%%", "")
     specs: List[str] = []
     matched_spans: List[Tuple[int, int]] = []
+    has_positional = False
+    has_non_positional = False
     for m in FORMAT_SPEC_RE.finditer(no_escaped):
         matched_spans.append(m.span())
         pos_group = m.group(1)
+        if pos_group is not None:
+            has_positional = True
+        else:
+            has_non_positional = True
         conv = m.group(0)[-1]
         arg_idx = pos_group if pos_group is not None else str(len(specs) + 1)
         specs.append(f"{arg_idx}:{conv}")
@@ -183,7 +255,7 @@ def extract_printf_specifiers(text: str, formatted: bool = True) -> Tuple[List[s
         if ch == "%" and not any(start <= idx < end for start, end in matched_spans):
             stray_percent = True
             break
-    return specs, stray_percent
+    return specs, has_positional, has_non_positional, stray_percent
 
 
 def extract_ohos_placeholders(text: str) -> List[str]:
@@ -191,63 +263,129 @@ def extract_ohos_placeholders(text: str) -> List[str]:
     return [m.group(0) for m in re.finditer(r"%(?:\d+\$)?[sdifux]", no_escaped)]
 
 
-def parse_android_strings(xml_path: Path, rel_path: Path, errors: List[str]) -> Dict[str, Tuple[str, List[str], bool]]:
-    entries: Dict[str, Tuple[str, List[str], bool]] = {}
+def has_unescaped_android_apostrophe(raw: str) -> bool:
+    trimmed = raw.strip()
+    is_quoted = len(trimmed) >= 2 and trimmed.startswith('"') and trimmed.endswith('"')
+    if is_quoted:
+        return False
+    idx = 0
+    while idx < len(raw):
+        ch = raw[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == "'":
+            return True
+        idx += 1
+    return False
+
+
+def parse_android_strings(
+    xml_path: Path,
+    rel_path: Path,
+    errors: List[str],
+) -> Dict[str, Tuple[str, List[str], bool, bool, bool]]:
+    entries: Dict[str, Tuple[str, List[str], bool, bool, bool]] = {}
     root = ET.parse(xml_path).getroot()
     for elem in root.findall("string"):
         key = (elem.attrib.get("name") or "").strip()
         if not key:
-            errors.append(f"[i18n] {rel_path}: <string> missing 'name' attribute")
+            errors.append(f"[i18n] {rel_path.as_posix()}: <string> missing 'name' attribute")
+            continue
+        if not ANDROID_STRING_KEY_RE.match(key):
+            errors.append(
+                f"[i18n] {rel_path.as_posix()}: invalid string key '{key}' (must match [a-z][a-z0-9_]*)"
+            )
             continue
         if key in entries:
-            errors.append(f"[i18n] {rel_path}: duplicate string key '{key}'")
+            errors.append(f"[i18n] {rel_path.as_posix()}: duplicate string key '{key}'")
             continue
         value = "".join(elem.itertext())
+        if has_unescaped_android_apostrophe(value):
+            errors.append(
+                f"[i18n] {rel_path.as_posix()}: unescaped apostrophe in '{key}' "
+                "(use \\' or wrap in double quotes)"
+            )
         formatted = elem.attrib.get("formatted", "true") != "false"
-        specs, stray = extract_printf_specifiers(value, formatted=formatted)
-        entries[key] = (value, specs, stray)
+        specs, has_pos, has_non_pos, stray = extract_printf_specifiers(value, formatted=formatted)
+        entries[key] = (value, specs, has_pos, has_non_pos, stray)
     return entries
 
 
-def check_android_i18n(repo_root: Path, errors: List[str]) -> int:
-    android_root = repo_root / "android"
-    if not android_root.is_dir():
+def check_android_i18n(
+    repo_root: Path,
+    errors: List[str],
+    *,
+    android_root: Path | None = None,
+) -> int:
+    root = android_root if android_root is not None else (repo_root / "android")
+    if not root.is_dir():
         return 0
     pair_count = 0
     global_keys: Dict[str, str] = {}
-    for mod_dir in sorted(p for p in android_root.iterdir() if p.is_dir()):
+    for mod_dir in sorted(p for p in root.iterdir() if p.is_dir()):
         en_file = mod_dir / "src" / "main" / "res" / "values" / "strings.xml"
         zh_file = mod_dir / "src" / "main" / "res" / "values-zh" / "strings.xml"
         if not en_file.exists() and not zh_file.exists():
             continue
         if en_file.exists() != zh_file.exists():
-            errors.append(f"[i18n] android/{mod_dir.name}: paired values/strings.xml and values-zh/strings.xml required")
+            errors.append(
+                f"[i18n] android/{mod_dir.name}: paired values/strings.xml and values-zh/strings.xml required"
+            )
             continue
         pair_count += 1
-        en_entries = parse_android_strings(en_file, en_file.relative_to(repo_root), errors)
-        zh_entries = parse_android_strings(zh_file, zh_file.relative_to(repo_root), errors)
+        en_rel = en_file.relative_to(repo_root) if en_file.is_relative_to(repo_root) else en_file.relative_to(root)
+        zh_rel = zh_file.relative_to(repo_root) if zh_file.is_relative_to(repo_root) else zh_file.relative_to(root)
+        en_entries = parse_android_strings(en_file, en_rel, errors)
+        zh_entries = parse_android_strings(zh_file, zh_rel, errors)
         missing_in_zh = sorted(set(en_entries) - set(zh_entries))
         extra_in_zh = sorted(set(zh_entries) - set(en_entries))
         if missing_in_zh:
-            errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml missing keys: {', '.join(missing_in_zh)}")
+            errors.append(
+                f"[i18n] android/{mod_dir.name}/values-zh/strings.xml missing keys: {', '.join(missing_in_zh)}"
+            )
         if extra_in_zh:
-            errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml extra keys: {', '.join(extra_in_zh)}")
-        for key, (en_val, en_specs, en_stray) in en_entries.items():
+            errors.append(
+                f"[i18n] android/{mod_dir.name}/values-zh/strings.xml extra keys: {', '.join(extra_in_zh)}"
+            )
+        for key, (en_val, en_specs, en_has_pos, en_has_non_pos, en_stray) in en_entries.items():
             prev = global_keys.setdefault(key, mod_dir.name)
             if prev != mod_dir.name:
-                errors.append(f"[i18n] Android duplicate key '{key}' across modules '{prev}' and '{mod_dir.name}'")
+                errors.append(
+                    f"[i18n] Android duplicate key '{key}' across modules '{prev}' and '{mod_dir.name}'"
+                )
             if HAN_RE.search(en_val):
-                errors.append(f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' contains Han characters")
+                errors.append(
+                    f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' contains Han characters"
+                )
             if en_stray:
-                errors.append(f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' has unescaped '%'")
+                errors.append(
+                    f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' "
+                    "has unescaped '%' (use %% or formatted=\"false\")"
+                )
+            if len(en_specs) >= 2 and en_has_non_pos:
+                errors.append(
+                    f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' "
+                    "has >=2 placeholders without positional indices (use %1$s, %2$d, ...)"
+                )
             if key in zh_entries:
-                _, zh_specs, zh_stray = zh_entries[key]
+                _, zh_specs, zh_has_pos, zh_has_non_pos, zh_stray = zh_entries[key]
                 if zh_stray:
-                    errors.append(f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' has unescaped '%'")
+                    errors.append(
+                        f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' "
+                        "has unescaped '%' (use %% or formatted=\"false\")"
+                    )
                 if sorted(en_specs) != sorted(zh_specs):
                     errors.append(
-                        f"[i18n] android/{mod_dir.name} key '{key}' format specifier mismatch: en={en_specs} vs zh={zh_specs}"
+                        f"[i18n] android/{mod_dir.name} key '{key}' format specifier mismatch: "
+                        f"en={en_specs} vs zh={zh_specs}"
                     )
+                if (len(en_specs) >= 2 or len(zh_specs) >= 2) and zh_has_non_pos:
+                    errors.append(
+                        f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' "
+                        "has >=2 placeholders without positional indices (use %1$s, %2$d, ...)"
+                    )
+                _ = (en_has_pos, zh_has_pos)
     return pair_count
 
 
@@ -300,10 +438,12 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
     return checked_modules
 
 
-def check_i18n(repo_root: Path, errors: List[str]) -> str:
+def check_i18n(repo_root: Path, errors: List[str], *, include_harmony: bool = True) -> str:
     android_pairs = check_android_i18n(repo_root, errors)
-    ohos_mods = check_harmony_i18n(repo_root, errors)
-    return f"i18n(android={android_pairs} modules, harmony={ohos_mods} modules)"
+    if include_harmony:
+        ohos_mods = check_harmony_i18n(repo_root, errors)
+        return f"i18n(android={android_pairs} modules, harmony={ohos_mods} modules)"
+    return f"i18n(android={android_pairs} modules, harmony=covered by ohos-gates)"
 
 
 def check_acceptance_directory(repo_root: Path, errors: List[str]) -> str:
@@ -396,7 +536,7 @@ def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify client ABI boundaries, OHOS contracts, and i18n parity.")
     parser.add_argument(
         "--check",
-        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "i18n", "acceptance"],
+        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "android-fallbacks", "i18n", "acceptance"],
         default="all",
         help="Check scope to run (default: all)",
     )
@@ -412,8 +552,10 @@ def main(argv: List[str] | None = None) -> int:
         summaries.append(check_napi_abi(repo_root, errors))
     if args.check in ("all", "ohos-gates"):
         summaries.append(check_ohos_gates(repo_root, errors))
+    if args.check in ("all", "android-fallbacks"):
+        summaries.append(check_android_fallbacks(repo_root, errors))
     if args.check in ("all", "i18n"):
-        summaries.append(check_i18n(repo_root, errors))
+        summaries.append(check_i18n(repo_root, errors, include_harmony=(args.check == "i18n")))
     if args.check in ("all", "acceptance"):
         summaries.append(check_acceptance_directory(repo_root, errors))
 

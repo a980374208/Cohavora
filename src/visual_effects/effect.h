@@ -91,12 +91,22 @@ struct Frame {
   bool mobileIdlePowerSave = true;
   Mode mode = Mode::Nebula;
   float x = .5f, y = .5f, influence = 0, elapsed = 0;
+  float recoveryBlend = 1.f;
   int fps(bool busy) const;
 };
 
 class Motion {
 public:
   static constexpr int kMaxTrailPoints = 24;
+  static constexpr int kSlowFramesToDegrade = 5;
+  static constexpr int kSlowFramesLowToStatic = 12;
+  static constexpr int kStableFramesToPromote = 120;
+  static constexpr int kMaxStaticTripsBeforeLatch = 3;
+  static constexpr float kFirstStaticCooldownSec = 15.f;
+  static constexpr float kSecondStaticCooldownSec = 60.f;
+  static constexpr float kRecoveryFadeDurationSec = 0.6f;
+  static constexpr float kRecoveryInitialBlend = 0.08f;
+
   Frame frame;
   std::array<TrailPoint, kMaxTrailPoints> trail{};
   float trailReachScale = 1.f;
@@ -106,6 +116,19 @@ public:
   void advance(float seconds);
   // Scheduling lateness is a pressure signal, not a GPU timing measurement.
   void observeDelay(float millis);
+  // Returns true if Static recovery cooldown has elapsed without hitting the
+  // permanent 3-trip circuit-breaker latch.
+  bool canRecoverFromStaticAfter(float additionalSec = 0.f) const noexcept;
+  // Accumulates real wall-clock idle time spent in Quality::Static and, when
+  // allowRecover is true and cooldown has elapsed (up to 2 recoveries),
+  // transitions Static -> Low with soft particle fade-in.
+  bool tryRecoverFromStatic(float wallDeltaSec, bool allowRecover = true);
+  int staticTrips() const noexcept { return staticTrips_; }
+  float staticHoldSec() const noexcept { return staticHoldSec_; }
+  bool isStaticPermanentlyLatched() const noexcept {
+    return frame.quality == Quality::Static &&
+           staticTrips_ >= kMaxStaticTripsBeforeLatch;
+  }
 
 private:
   float x_ = .5f, y_ = .5f;
@@ -114,6 +137,8 @@ private:
   int trailHead_ = 0;
   bool active_ = false;
   int slow_ = 0, stable_ = 0;
+  int staticTrips_ = 0;
+  float staticHoldSec_ = 0.f;
 };
 
 struct Vertex {

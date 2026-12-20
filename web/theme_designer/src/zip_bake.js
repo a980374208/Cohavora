@@ -2,70 +2,15 @@
 // Dual-mode UMD module: runs offline in Browser (<script>) and in Node.js (require).
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    let shadersMod = null;
-    try {
-      shadersMod = require('./generated_shaders.js');
-    } catch (_) {
-      shadersMod = null;
-    }
-    module.exports = factory(shadersMod);
+    module.exports = factory(require('./generated_shaders.js'), require('./client_theme.js'));
   } else {
-    root.CohavoraZipBake = factory(root.CohavoraShaders || null);
+    root.CohavoraZipBake = factory(root.CohavoraShaders, root.CohavoraClientTheme);
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (shadersModule) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (shadersModule, client) {
   'use strict';
 
-  const SCHEMA = (shadersModule && shadersModule.SCHEMA) || {
-    sharePrefix: 'cohatheme1:',
-    limits: {
-      maxArchiveBytes: 20 * 1024 * 1024,
-      maxUnpackedBytes: 64 * 1024 * 1024,
-      maxLayers: 8,
-      maxParticlesDesktop: 4000,
-      maxParticlesMobile: 600,
-      maxImagePixels: 8000000,
-      maxShareCodeChars: 16384,
-      maxThemeJsonBytes: 2 * 1024 * 1024,
-      maxShareJsonBytes: 512 * 1024,
-      maxZipEntries: 256,
-    },
-    layerDefaults: {
-      type: 'gradient',
-      visible: true,
-      locked: false,
-      opacity: 1.0,
-      blend: 'normal',
-      speed: 1.0,
-      colorStart: '#08172E',
-      colorEnd: '#283363',
-      angle: 130.0,
-      scale: 1.0,
-      offsetX: 0.5,
-      offsetY: 0.5,
-      blurAmount: 0.0,
-      count: 550,
-      size: 3.0,
-      glow: 0.65,
-      spread: 0.25,
-      density: 1.0,
-      motion: 'float',
-      shape: 'dot',
-      reaction: 'repel',
-      radius: 156.0,
-      strength: 0.8,
-      reboundMs: 750,
-      bezierPoints: [5.0, 78.0, 28.0, 6.0, 68.0, 94.0, 95.0, 19.0],
-      title: '',
-      assetPath: '',
-    },
-  };
-
-  const LIMITS = Object.assign({
-    maxGradientStops: 6,
-    maxKeyframesPerLayer: 64,
-    minDurationSec: 1,
-    maxDurationSec: 60,
-  }, SCHEMA.limits);
+  const SCHEMA = shadersModule.SCHEMA;
+  const LIMITS = Object.assign({}, SCHEMA.limits, client.limits);
   const LAYER_DEFAULTS = SCHEMA.layerDefaults;
   const SHARE_PREFIX = SCHEMA.sharePrefix || 'cohatheme1:';
   const KEYFRAME_EASES = ['linear', 'smooth', 'hold'];
@@ -96,20 +41,21 @@
     return true;
   }
 
-  const LAYER_TYPES = [
-    'gradient', 'image', 'nebula', 'tide', 'aurora', 'orbit',
-    'bokeh', 'contours', 'particles', 'ribbon', 'path',
-  ];
-  // Legacy numeric enum IDs match C++ LayerType (Moonlight=8 reserved -> 'nebula').
-  const LAYER_TYPE_BY_ENUM_ID = [
-    'gradient', 'image', 'nebula', 'tide', 'aurora', 'orbit',
-    'bokeh', 'contours', 'nebula', 'particles', 'ribbon', 'path',
-  ];
-  const BLEND_MODES = ['normal', 'additive', 'screen', 'multiply'];
-  const PARTICLE_MOTIONS = ['float', 'meteor', 'snow', 'galaxy', 'alongPath'];
-  const PARTICLE_SHAPES = ['dot', 'star', 'snowflake', 'streak'];
-  const POINTER_REACTIONS = ['none', 'repel', 'attract', 'follow'];
-  const TONE_POLICIES = ['auto', 'forceLight', 'forceDark', 'forceTeal'];
+  function wireNames(enumName, family) {
+    const names = [];
+    for(const [key,id] of Object.entries(SCHEMA.enums[enumName])) {
+      names[id] = SCHEMA.canonicalNames[family][key];
+    }
+    return names;
+  }
+  const LAYER_TYPE_BY_ENUM_ID = wireNames('LayerType','layerType');
+  const LAYER_TYPES = LAYER_TYPE_BY_ENUM_ID.filter(Boolean);
+  LAYER_TYPE_BY_ENUM_ID[8] = 'nebula'; // retired Moonlight
+  const BLEND_MODES = wireNames('BlendMode','blend');
+  const PARTICLE_MOTIONS = wireNames('ParticleMotion','motion');
+  const PARTICLE_SHAPES = wireNames('ParticleShape','shape');
+  const POINTER_REACTIONS = wireNames('PointerReaction','reaction');
+  const TONE_POLICIES = wireNames('TonePolicy','tonePolicy');
 
   const utf8Encoder = typeof TextEncoder !== 'undefined'
     ? new TextEncoder()
@@ -225,7 +171,7 @@
     const s = val.trim().toLowerCase();
     // Mode 2 (Moonlight) is retired/reserved; historical 'moonlight' imports safely map to 'nebula'.
     if (s === 'moonlight') return 'nebula';
-    return LAYER_TYPES.indexOf(s) !== -1 ? s : null;
+    return LAYER_TYPES.find(type=>type.toLowerCase()===s) || null;
   }
 
   function parseBlendMode(val) {
@@ -423,7 +369,7 @@
       assetPath = raw.assetPath;
     }
 
-    const maxStops = LIMITS.maxGradientStops || 6;
+    const maxStops = LIMITS.maxGradientStops;
     let gradientStops = null;
     if (raw.gradientStops !== undefined) {
       if (!Array.isArray(raw.gradientStops) || raw.gradientStops.length > maxStops) {
@@ -452,7 +398,7 @@
       }
     }
 
-    const maxKeyframes = LIMITS.maxKeyframesPerLayer || 64;
+    const maxKeyframes = LIMITS.maxKeyframesPerLayer;
     let keyframes = null;
     if (raw.keyframes !== undefined) {
       if (!Array.isArray(raw.keyframes) || raw.keyframes.length > maxKeyframes) {
@@ -673,8 +619,8 @@
       if (!raw.timeline || typeof raw.timeline !== 'object' || Array.isArray(raw.timeline)) {
         return { ok: false, errorCode: 'INVALID_TIMELINE', safeMessage: 'timeline must be an object.' };
       }
-      const minDur = LIMITS.minDurationSec || 1;
-      const maxDur = LIMITS.maxDurationSec || 60;
+      const minDur = LIMITS.minDurationSec;
+      const maxDur = LIMITS.maxDurationSec;
       let durationSec = 8;
       if (raw.timeline.durationSec !== undefined) {
         if (typeof raw.timeline.durationSec !== 'number' || !Number.isFinite(raw.timeline.durationSec)) {

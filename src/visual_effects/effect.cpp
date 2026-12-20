@@ -79,26 +79,62 @@ void Motion::change(State state) {
     return;
   frame.state = state;
   frame.elapsed = 0;
-  if (frame.quality == Quality::Static && state == State::Processing)
+  if (frame.quality == Quality::Static && state == State::Processing) {
     frame.quality = Quality::Low;
+    frame.recoveryBlend = kRecoveryInitialBlend;
+    slow_ = 0;
+    stable_ = 0;
+    staticHoldSec_ = 0.f;
+  }
 }
 void Motion::observeDelay(float millis) {
   if (frame.quality >= Quality::Static)
     return;
   if (millis > 12.f) {
     stable_ = 0;
-    if (++slow_ >= 5) {
+    const int limit = (frame.quality == Quality::Low)
+                          ? kSlowFramesLowToStatic
+                          : kSlowFramesToDegrade;
+    if (++slow_ >= limit) {
       frame.quality = Quality(int(frame.quality) + 1);
       slow_ = 0;
+      if (frame.quality == Quality::Static) {
+        ++staticTrips_;
+        staticHoldSec_ = 0.f;
+        frame.recoveryBlend = 1.f;
+      }
     }
   } else {
     slow_ = std::max(0, slow_ - 1);
-    if (++stable_ >= 120) {
+    if (++stable_ >= kStableFramesToPromote) {
       if (frame.quality != Quality::High)
         frame.quality = Quality(int(frame.quality) - 1);
       stable_ = 0;
     }
   }
+}
+bool Motion::canRecoverFromStaticAfter(float additionalSec) const noexcept {
+  if (frame.quality != Quality::Static ||
+      staticTrips_ >= kMaxStaticTripsBeforeLatch)
+    return false;
+  const float totalHold = staticHoldSec_ + std::max(0.f, additionalSec);
+  const float requiredCooldownSec =
+      (staticTrips_ <= 1) ? kFirstStaticCooldownSec : kSecondStaticCooldownSec;
+  return totalHold >= requiredCooldownSec;
+}
+bool Motion::tryRecoverFromStatic(float wallDeltaSec, bool allowRecover) {
+  if (frame.quality != Quality::Static)
+    return false;
+  if (wallDeltaSec > 0.f)
+    staticHoldSec_ = std::min(86400.f, staticHoldSec_ + wallDeltaSec);
+  if (!allowRecover || !canRecoverFromStaticAfter(0.f))
+    return false;
+  frame.quality = Quality::Low;
+  frame.recoveryBlend = kRecoveryInitialBlend;
+  slow_ = 0;
+  stable_ = 0;
+  staticHoldSec_ = 0.f;
+  return true;
 }
 void Motion::point(float x, float y, bool active) {
   active_ = active;
@@ -136,6 +172,10 @@ void Motion::advance(float seconds) {
                      (1.f - std::exp(-dt * 11.f));
   if (!active_ && frame.influence < .003f)
     frame.influence = 0.f;
+  if (frame.recoveryBlend < 1.f) {
+    frame.recoveryBlend =
+        std::min(1.f, frame.recoveryBlend + dt / kRecoveryFadeDurationSec);
+  }
   emitCooldown_ = std::max(0.f, emitCooldown_ - dt);
   const float trailDecay = std::exp(-dt * 4.6f);
   for (auto &tp : trail) {

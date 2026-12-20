@@ -51,6 +51,10 @@ void ParticipantListModel::setParticipants(const std::vector<ParticipantInfo> &p
     bool sameIdentities = participants.size() == _items.size();
     int firstChanged = -1;
     int lastChanged = -1;
+    QVector<int> changedRoles;
+    auto addRole = [&changedRoles](int role) {
+        if (!changedRoles.contains(role)) changedRoles.push_back(role);
+    };
     if (sameIdentities) {
         for (int row = 0; row != static_cast<int>(participants.size()); ++row) {
             const auto &before = _items[row];
@@ -59,10 +63,16 @@ void ParticipantListModel::setParticipants(const std::vector<ParticipantInfo> &p
                 sameIdentities = false;
                 break;
             }
-            if (before.name != after.name || before.isLocal != after.isLocal ||
-                before.isHost != after.isHost || before.isAudioMuted != after.isAudioMuted ||
-                before.isVideoEnabled != after.isVideoEnabled || before.isSpeaking != after.isSpeaking ||
-                before.audioLevel != after.audioLevel) {
+            bool rowChanged = false;
+            if (before.name != after.name) { rowChanged = true; addRole(Qt::DisplayRole); addRole(NameRole); }
+            if (before.isLocal != after.isLocal) { rowChanged = true; addRole(IsLocalRole); }
+            if (before.isHost != after.isHost) { rowChanged = true; addRole(IsHostRole); }
+            if (before.isHandRaised != after.isHandRaised) { rowChanged = true; addRole(IsHandRaisedRole); }
+            if (before.isAudioMuted != after.isAudioMuted) { rowChanged = true; addRole(IsAudioMutedRole); }
+            if (before.isVideoEnabled != after.isVideoEnabled) { rowChanged = true; addRole(IsVideoEnabledRole); }
+            if (before.isSpeaking != after.isSpeaking) { rowChanged = true; addRole(IsSpeakingRole); }
+            if (before.audioLevel != after.audioLevel) { rowChanged = true; addRole(AudioLevelRole); }
+            if (rowChanged) {
                 if (firstChanged < 0) firstChanged = row;
                 lastChanged = row;
             }
@@ -72,7 +82,7 @@ void ParticipantListModel::setParticipants(const std::vector<ParticipantInfo> &p
         // Media/speaking snapshots do not replace participant identities. Keep
         // view indexes and the scroll position, including inside a menu's loop.
         _items = participants;
-        if (firstChanged >= 0) emit dataChanged(index(firstChanged), index(lastChanged));
+        if (firstChanged >= 0) emit dataChanged(index(firstChanged), index(lastChanged), changedRoles);
         return;
     }
     beginResetModel();

@@ -14,7 +14,7 @@ else()
         ../platform/linux/share_overlay_support.cpp)
 endif()
 target_include_directories(cohavora_share_overlay_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
-target_link_libraries(cohavora_share_overlay_platform PUBLIC Qt5::Gui)
+target_link_libraries(cohavora_share_overlay_platform PUBLIC ${COHAVORA_QT_NS}::Gui)
 set_target_properties(cohavora_share_overlay_platform PROPERTIES AUTOMOC OFF FOLDER "platform")
 if(MSVC)
     target_compile_options(cohavora_share_overlay_platform PRIVATE /utf-8)
@@ -35,7 +35,10 @@ if(WIN32)
         ../platform/win/desktop_notification_win.cpp
         ../platform/win/os_network_monitor_win.cpp
         ../platform/win/uia_window_cleanup_win.cpp)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32 iphlpapi Qt5::Gui)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32 iphlpapi ${COHAVORA_QT_NS}::Gui)
+    if(COHAVORA_QT_NS STREQUAL "Qt6")
+        target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt6::CorePrivate)
+    endif()
 else()
     target_sources(cohavora_desktop_shell_platform PRIVATE
         ../platform/linux/screen_lock_monitor_linux.cpp
@@ -46,7 +49,7 @@ else()
     target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt5::DBus)
 endif()
 target_include_directories(cohavora_desktop_shell_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
-target_link_libraries(cohavora_desktop_shell_platform PUBLIC Qt5::Core)
+target_link_libraries(cohavora_desktop_shell_platform PUBLIC ${COHAVORA_QT_NS}::Core)
 set_target_properties(cohavora_desktop_shell_platform PROPERTIES AUTOMOC ON FOLDER "platform")
 if(MSVC)
     target_compile_options(cohavora_desktop_shell_platform PRIVATE /utf-8)
@@ -81,7 +84,40 @@ foreach(livekit_desktop_target IN ITEMS
     set_property(TARGET ${livekit_desktop_target} PROPERTY FOLDER "desktop")
 endforeach()
 
-qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
+cohavora_qt_add_resources(cohavora_ui_theme_resources app_theme.qrc)
+set(cohavora_ui_qsb_resources)
+if(COHAVORA_QT_NS STREQUAL "Qt6")
+    find_program(COHAVORA_QSB_EXECUTABLE NAMES qsb PATHS "${QT_PATH}/bin" NO_DEFAULT_PATH REQUIRED)
+    set(cohavora_qsb_src_dir "${LIVEKIT_PROJECT_SOURCE_DIR}/src/visual_effects/qsb")
+    set(cohavora_qsb_bin_dir "${CMAKE_CURRENT_BINARY_DIR}/qsb_shaders")
+    set(cohavora_qsb_files
+        effect_core.vert
+        effect_core.frag
+        effect_custom_quad.vert
+        effect_custom_quad.frag
+        effect_custom_particle.vert
+        effect_custom_particle.frag)
+    set(cohavora_qsb_outputs)
+    set(cohavora_qsb_qrc_entries "")
+    foreach(qsb_name IN LISTS cohavora_qsb_files)
+        set(qsb_in "${cohavora_qsb_src_dir}/${qsb_name}")
+        set(qsb_out "${cohavora_qsb_bin_dir}/${qsb_name}.qsb")
+        add_custom_command(
+            OUTPUT "${qsb_out}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${cohavora_qsb_bin_dir}"
+            COMMAND "${COHAVORA_QSB_EXECUTABLE}" --glsl "100es,120,150" --hlsl 50 --msl 12 -o "${qsb_out}" "${qsb_in}"
+            DEPENDS "${qsb_in}" "${COHAVORA_QSB_EXECUTABLE}"
+            COMMENT "Compiling QRhi shader ${qsb_name} via qsb"
+            VERBATIM)
+        list(APPEND cohavora_qsb_outputs "${qsb_out}")
+        string(APPEND cohavora_qsb_qrc_entries "    <file alias=\"${qsb_name}.qsb\">${qsb_out}</file>\n")
+    endforeach()
+    set(cohavora_qsb_qrc "${cohavora_qsb_bin_dir}/effect_qsb_shaders.qrc")
+    file(WRITE "${cohavora_qsb_qrc}"
+        "<RCC>\n  <qresource prefix=\"/cohavora/qsb\">\n${cohavora_qsb_qrc_entries}  </qresource>\n</RCC>\n")
+    cohavora_qt_add_resources(cohavora_ui_qsb_resources "${cohavora_qsb_qrc}")
+    set_source_files_properties(${cohavora_ui_qsb_resources} PROPERTIES OBJECT_DEPENDS "${cohavora_qsb_outputs}")
+endif()
 add_library(cohavora_visual_effects STATIC
     ../visual_effects/effect.cpp
     ../visual_effects/effect.h
@@ -119,20 +155,23 @@ add_library(cohavora_ui_theme OBJECT
     window/app_surface_host.h
     window/app_dialog.cpp
     window/app_dialog.h
-    ${cohavora_ui_theme_resources})
+    ${cohavora_ui_theme_resources}
+    ${cohavora_ui_qsb_resources})
 target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform cohavora_visual_effects)
 target_link_libraries(cohavora_ui_theme PRIVATE
-    Qt5::Core
-    Qt5::Gui
-    Qt5::Widgets)
+    ${COHAVORA_QT_NS}::Core
+    ${COHAVORA_QT_NS}::Gui
+    ${COHAVORA_QT_NS}::Widgets)
+if(COHAVORA_QT_NS STREQUAL "Qt6")
+    target_link_libraries(cohavora_ui_theme PRIVATE Qt6::GuiPrivate Qt6::OpenGL Qt6::OpenGLWidgets)
+endif()
 target_compile_definitions(cohavora_ui_theme PRIVATE COHAVORA_HAS_COHAVORA_STYLE=1)
 set_target_properties(cohavora_ui_theme PROPERTIES AUTOMOC ON FOLDER "resources")
 if(MSVC)
     target_compile_options(cohavora_ui_theme PRIVATE /utf-8)
 endif()
 if(WIN32)
-    target_include_directories(cohavora_ui_theme PRIVATE ${TDESKTOP_LIBS_DIR}/tg_angle/include)
     target_sources(cohavora_ui_theme PRIVATE
         win/frameless_dialog_frame_win.cpp)
     target_link_libraries(cohavora_ui_theme PUBLIC user32 dwmapi)
@@ -179,7 +218,7 @@ else()
     target_sources(cohavora_whiteboard_ui PRIVATE ../platform/linux/annotation_window_support.cpp)
 endif()
 target_include_directories(cohavora_whiteboard_ui PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
-target_link_libraries(cohavora_whiteboard_ui PUBLIC cohavora_whiteboard_model Qt5::Core Qt5::Gui Qt5::Widgets)
+target_link_libraries(cohavora_whiteboard_ui PUBLIC cohavora_whiteboard_model ${COHAVORA_QT_NS}::Core ${COHAVORA_QT_NS}::Gui ${COHAVORA_QT_NS}::Widgets)
 set_target_properties(cohavora_whiteboard_ui PROPERTIES AUTOMOC ON FOLDER "whiteboard")
 if(MSVC)
     target_compile_options(cohavora_whiteboard_ui PRIVATE /utf-8)

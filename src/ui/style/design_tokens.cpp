@@ -66,7 +66,7 @@ QColor grayFromLuminance(double luma) {
 }
 
 QColor alphaBlendOver(const QColor &fg, const QColor &bg) {
-  const double a = std::clamp(fg.alphaF(), 0.0, 1.0);
+  const double a = std::clamp(static_cast<double>(fg.alphaF()), 0.0, 1.0);
   const double invA = 1.0 - a;
   QColor out;
   out.setRgbF(

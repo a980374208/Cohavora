@@ -20,6 +20,8 @@ set(COHAVORA_FX_SOURCES
 )
 
 add_executable(cohavora_effects ${COHAVORA_FX_SOURCES})
+include(SyncTheme.cmake)
+cohavora_sync_web_theme(cohavora_effects)
 set_target_properties(cohavora_effects PROPERTIES OUTPUT_NAME "cohavora_effects")
 
 target_include_directories(cohavora_effects PRIVATE

@@ -27,7 +27,16 @@ inline QSize screenShareDisplayPixelSize(const QScreen *screen) {
     const auto device = screen->name().toStdWString();
     if (!device.empty() && EnumDisplaySettingsExW(device.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0))
         return QSize(int(mode.dmPelsWidth), int(mode.dmPelsHeight));
-    return {};
+    const QPoint center = screen->geometry().center();
+    const HMONITOR monitor = MonitorFromPoint(POINT{center.x(), center.y()}, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (monitor && GetMonitorInfoW(monitor, &info) &&
+        EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0))
+        return QSize(int(mode.dmPelsWidth), int(mode.dmPelsHeight));
+    const auto size = screen->size();
+    const auto ratio = screen->devicePixelRatio();
+    return QSize(qRound(size.width() * ratio), qRound(size.height() * ratio));
 #else
     const auto size = screen->size();
     const auto ratio = screen->devicePixelRatio();

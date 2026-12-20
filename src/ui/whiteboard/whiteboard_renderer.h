@@ -4,6 +4,7 @@
 #include <QtGui/QColor>
 #include <QtGui/QImage>
 #include <QtGui/QPainterPath>
+#include <vector>
 
 class QPainter;
 
@@ -17,6 +18,11 @@ struct Item {
     QColor color;
     double width = 4, fontSize = 28;
     QString text;
+    // Flat pre-simplified hit geometry (eliminates QPainterPathStroker heap allocations on hit()).
+    std::vector<QPointF> hitPoints;
+    QPointF arrowWingA;
+    QPointF arrowWingB;
+    bool hasArrowHead = false;
 };
 Item compile(const livekit::whiteboard::Object &object);
 void draw(QPainter &painter, const Item &item);

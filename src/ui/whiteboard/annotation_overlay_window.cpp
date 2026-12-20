@@ -565,9 +565,21 @@ bool AnnotationOverlayWindow::eventFilter(QObject *watched, QEvent *event) {
     return QWidget::eventFilter(watched, event);
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool AnnotationOverlayWindow::nativeEvent(
+        const QByteArray &eventType, void *message, qintptr *result) {
+    long nativeResult = 0;
+    if (Platform::HandleAnnotationNativeEvent(message, &nativeResult, desktopMode_)) {
+        if (result) *result = static_cast<qintptr>(nativeResult);
+        return true;
+    }
+    return QWidget::nativeEvent(eventType, message, result);
+}
+#else
 bool AnnotationOverlayWindow::nativeEvent(
         const QByteArray &eventType, void *message, long *result) {
     if (Platform::HandleAnnotationNativeEvent(message, result, desktopMode_)) return true;
     return QWidget::nativeEvent(eventType, message, result);
 }
+#endif
 }

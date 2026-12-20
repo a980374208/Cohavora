@@ -560,7 +560,12 @@ QSize CohavoraStyle::sizeFromContents(ContentsType type,
   case CT_ProgressBar:
     if (const auto *pb =
             qstyleoption_cast<const QStyleOptionProgressBar *>(option)) {
-      if (pb->orientation == Qt::Horizontal && !pb->textVisible) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+      const bool horizontal = (pb->state & QStyle::State_Horizontal) != 0;
+#else
+      const bool horizontal = (pb->orientation == Qt::Horizontal);
+#endif
+      if (horizontal && !pb->textVisible) {
         sz.setHeight(8);
       }
     }
@@ -1612,11 +1617,16 @@ void CohavoraStyle::drawControl(ControlElement element,
         static_cast<qreal>(pb->progress - pb->minimum) /
             static_cast<qreal>(span),
         0.0, 1.0);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const bool horizontal = (pb->state & QStyle::State_Horizontal) != 0;
+#else
+    const bool horizontal = (pb->orientation == Qt::Horizontal);
+#endif
     const qreal fillLen =
-        (pb->orientation == Qt::Horizontal ? rect.width() : rect.height()) *
+        (horizontal ? rect.width() : rect.height()) *
         ratio;
     QRectF chunk = rect;
-    if (pb->orientation == Qt::Horizontal) {
+    if (horizontal) {
       if (pb->invertedAppearance) {
         chunk.setLeft(rect.right() - fillLen);
       } else {
