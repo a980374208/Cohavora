@@ -103,6 +103,7 @@ struct VideoEffectPipelineOptions {
     uint32_t recovery_fast_frames = 15;           // consecutive <=20ms frames to restore 30fps
     bool e2ee_required = false;
     bool enable_cpu_fallback = true;
+    std::string optimized_model_cache_dir;
 };
 
 struct VideoEffectPipelineDiagnostics {
@@ -197,11 +198,20 @@ public:
     // native GPU frames without GPU readback on the capture thread.
     void SubmitInferenceHintFrame(const cohavora_video_cpu_frame_v1& lowres_cpu_frame);
 
+    // Non-blocking submission of a GPU-resident native frame into the async inference mailbox.
+    // When transfer_lease is true and native_frame.release_fn is set, the pipeline invokes
+    // release_fn when the frame is superseded, completed, or stopped.
+    void SubmitNativeInferenceFrame(const lk_native_frame_descriptor& native_frame,
+                                    bool transfer_lease = false);
+
     [[nodiscard]] VideoEffectPipelineDiagnostics GetDiagnostics() const;
 
 private:
     struct PendingInferenceSlot {
         bool has_frame = false;
+        bool has_native_frame = false;
+        bool owns_native_lease = false;
+        lk_native_frame_descriptor native_frame{};
         uint32_t width = 0;
         uint32_t height = 0;
         int64_t timestamp_us = 0;
@@ -211,6 +221,15 @@ private:
         uint32_t max_faces = kDefaultMaxReshapeFaces;
         FaceReshapeParams reshape_params{};
         std::vector<uint8_t> rgb24;
+
+        void ReleaseNativeLease() noexcept {
+            if (owns_native_lease && native_frame.release_fn) {
+                native_frame.release_fn(native_frame.release_owner, nullptr);
+            }
+            owns_native_lease = false;
+            has_native_frame = false;
+            native_frame = {};
+        }
     };
 
     struct ExternalPluginInstanceState {
@@ -223,6 +242,8 @@ private:
 
         void Release() noexcept;
     };
+
+    struct CpuEffectCache;
 
     void EnsureWorkerStarted();
     void InferenceWorkerLoop();
@@ -286,10 +307,9 @@ private:
     std::vector<InferencePoint2f> solver_points_tmp_;
 
     mutable std::mutex result_mutex_;
-    SegmentationResult latest_seg_result_{};
+    std::shared_ptr<const SegmentationResult> latest_seg_result_;
     uint64_t latest_seg_revision_ = 0;
-    FaceReshapeMeshOutput latest_mesh_{};
-    bool has_latest_mesh_ = false;
+    std::shared_ptr<const FaceReshapeMeshOutput> latest_mesh_;
     std::shared_ptr<const std::vector<uint8_t>> bg_image_rgba_;
     std::string bg_source_key_;
     uint32_t bg_image_w_ = 0;
@@ -300,10 +320,11 @@ private:
     uint32_t lut_image_h_ = 0;
     uint64_t lut_image_rev_ = 0;
 
-    // CPU fallback staging buffers (freed with swap() on Stop).
+    // CPU fallback staging buffers & lazy cache (freed with swap()/reset() on Stop).
     std::vector<uint8_t> cpu_out_storage_;
     std::vector<uint8_t> cpu_temp_storage_;
     std::vector<uint8_t> cpu_mask_upsampled_;
+    std::unique_ptr<CpuEffectCache> cpu_effect_cache_;
 
     mutable std::mutex plugin_mutex_;
     ExternalPluginInstanceState ext_plugin_;

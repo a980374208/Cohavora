@@ -5,6 +5,21 @@
 #include <system_error>
 #include <utility>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace cohavora::plugin {
 namespace {
 
@@ -33,6 +48,116 @@ bool HasParentTraversal(const std::filesystem::path& path) {
 }
 
 } // namespace
+
+struct ModelPackManager::MappedFileSlice {
+    const std::uint8_t* base = nullptr;
+    std::size_t mapped_len = 0;
+    std::size_t slice_offset = 0;
+    std::size_t slice_size = 0;
+#if defined(_WIN32)
+    HANDLE file_handle = INVALID_HANDLE_VALUE;
+    HANDLE mapping_handle = nullptr;
+#endif
+
+    ~MappedFileSlice() {
+#if defined(_WIN32)
+        if (base) {
+            UnmapViewOfFile(base);
+            base = nullptr;
+        }
+        if (mapping_handle) {
+            CloseHandle(mapping_handle);
+            mapping_handle = nullptr;
+        }
+        if (file_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(file_handle);
+            file_handle = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (base && mapped_len > 0) {
+            munmap(const_cast<std::uint8_t*>(base), mapped_len);
+            base = nullptr;
+        }
+#endif
+    }
+
+    const std::uint8_t* data() const noexcept {
+        return base ? (base + slice_offset) : nullptr;
+    }
+
+    std::size_t size() const noexcept {
+        return slice_size;
+    }
+
+    static std::shared_ptr<const MappedFileSlice> Create(
+        const std::filesystem::path& path,
+        std::uint64_t offset,
+        std::uint64_t length) noexcept {
+        if (length == 0) {
+            return {};
+        }
+        std::error_code ec;
+        if (std::filesystem::is_symlink(path, ec) || ec ||
+            !std::filesystem::is_regular_file(path, ec) || ec) {
+            return {};
+        }
+        const std::uint64_t fsize = std::filesystem::file_size(path, ec);
+        if (ec || fsize == 0 || offset > fsize || length > (fsize - offset)) {
+            return {};
+        }
+        auto slice = std::make_shared<MappedFileSlice>();
+#if defined(_WIN32)
+        const std::wstring wpath = path.wstring();
+        slice->file_handle = CreateFileW(
+            wpath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (slice->file_handle == INVALID_HANDLE_VALUE) {
+            return {};
+        }
+        slice->mapping_handle = CreateFileMappingW(
+            slice->file_handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!slice->mapping_handle) {
+            return {};
+        }
+        void* view = MapViewOfFile(slice->mapping_handle, FILE_MAP_READ, 0, 0, 0);
+        if (!view) {
+            return {};
+        }
+        slice->base = static_cast<const std::uint8_t*>(view);
+        slice->mapped_len = static_cast<std::size_t>(fsize);
+        slice->slice_offset = static_cast<std::size_t>(offset);
+        slice->slice_size = static_cast<std::size_t>(length);
+        return slice;
+#else
+        const std::string pstr = PathToUtf8(path);
+        const int fd = ::open(pstr.c_str(), O_RDONLY);
+        if (fd < 0) {
+            return {};
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || st.st_size <= 0 ||
+            static_cast<std::uint64_t>(st.st_size) < offset + length) {
+            ::close(fd);
+            return {};
+        }
+        void* view = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (view == MAP_FAILED || !view) {
+            return {};
+        }
+        slice->base = static_cast<const std::uint8_t*>(view);
+        slice->mapped_len = static_cast<std::size_t>(st.st_size);
+        slice->slice_offset = static_cast<std::size_t>(offset);
+        slice->slice_size = static_cast<std::size_t>(length);
+        return slice;
+#endif
+    }
+};
 
 ModelPackManager& ModelPackManager::Instance() {
     static auto* const inst = new ModelPackManager();
@@ -174,8 +299,10 @@ cohavora_plugin_result ModelPackManager::OpenAsset(
     *out_lease = nullptr;
 
     VerifiedPackDigest pack_copy;
+    VerifiedPackAsset target_asset;
     std::array<std::uint8_t, 32> expected_sha{};
     std::shared_ptr<const std::vector<std::uint8_t>> cached_bytes;
+    std::shared_ptr<const MappedFileSlice> cached_mapped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto* pack = FindPackLocked(pack_id);
@@ -185,6 +312,7 @@ cohavora_plugin_result ModelPackManager::OpenAsset(
         bool found_asset = false;
         for (const auto& a : pack->assets) {
             if (a.rel_path == asset_rel_path) {
+                target_asset = a;
                 expected_sha = a.sha256;
                 found_asset = true;
                 break;
@@ -195,24 +323,49 @@ cohavora_plugin_result ModelPackManager::OpenAsset(
         }
         for (const auto& c : cached_assets_) {
             if (c.pack_id == pack_id && c.rel_path == asset_rel_path &&
-                c.sha256 == expected_sha && c.bytes) {
+                c.sha256 == expected_sha && (c.mapped || c.bytes)) {
+                cached_mapped = c.mapped;
                 cached_bytes = c.bytes;
                 break;
             }
         }
-        if (!cached_bytes) {
+        if (!cached_mapped && !cached_bytes) {
             pack_copy = *pack;
         }
     }
 
-    if (!cached_bytes) {
-        auto loaded = std::make_shared<std::vector<std::uint8_t>>();
-        const cohavora_plugin_result rc =
-            ModelPackVerifier::ReadVerifiedAsset(pack_copy, asset_rel_path, *loaded);
-        if (rc != COHAVORA_PLUGIN_OK) {
-            return rc;
+    if (!cached_mapped && !cached_bytes) {
+        // Zero-copy OS mmap path for directory packs and uncompressed ZIP STORE .chvpack assets.
+        if (target_asset.byte_size > 0) {
+            std::shared_ptr<const MappedFileSlice> mapped_try;
+            const auto src_path = Utf8ToPath(pack_copy.source_path);
+            if (!pack_copy.is_archive) {
+                mapped_try = MappedFileSlice::Create(
+                    src_path / Utf8ToPath(target_asset.rel_path), 0, target_asset.byte_size);
+            } else if (target_asset.compression_method == 0 && target_asset.data_offset > 0) {
+                mapped_try = MappedFileSlice::Create(
+                    src_path, target_asset.data_offset, target_asset.byte_size);
+            }
+            if (mapped_try && mapped_try->data() && mapped_try->size() == target_asset.byte_size) {
+                std::array<std::uint8_t, 32> actual_sha{};
+                if (ModelPackVerifier::ComputeSha256(mapped_try->data(), mapped_try->size(), actual_sha) &&
+                    actual_sha == expected_sha) {
+                    cached_mapped = std::move(mapped_try);
+                } else {
+                    return COHAVORA_PLUGIN_VERIFY_FAILED;
+                }
+            }
         }
-        cached_bytes = std::move(loaded);
+
+        if (!cached_mapped) {
+            auto loaded = std::make_shared<std::vector<std::uint8_t>>();
+            const cohavora_plugin_result rc =
+                ModelPackVerifier::ReadVerifiedAsset(pack_copy, asset_rel_path, *loaded);
+            if (rc != COHAVORA_PLUGIN_OK) {
+                return rc;
+            }
+            cached_bytes = std::move(loaded);
+        }
 
         std::lock_guard<std::mutex> lock(mutex_);
         // Re-check cache after I/O.
@@ -221,6 +374,7 @@ cohavora_plugin_result ModelPackManager::OpenAsset(
             if (c.pack_id == pack_id && c.rel_path == asset_rel_path) {
                 c.sha256 = expected_sha;
                 c.bytes = cached_bytes;
+                c.mapped = cached_mapped;
                 already = true;
                 break;
             }
@@ -234,17 +388,29 @@ cohavora_plugin_result ModelPackManager::OpenAsset(
                 asset_rel_path,
                 expected_sha,
                 cached_bytes,
+                cached_mapped,
             });
         }
     }
 
-    auto* lease = new PackAssetLeaseHandle{pack_id, asset_rel_path, cached_bytes};
+    auto* lease = new PackAssetLeaseHandle{
+        pack_id,
+        asset_rel_path,
+        cached_bytes,
+        cached_mapped,
+        cached_mapped != nullptr,
+    };
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++active_leases_;
     }
-    *out_bytes = cached_bytes->empty() ? nullptr : cached_bytes->data();
-    *out_len = cached_bytes->size();
+    if (cached_mapped) {
+        *out_bytes = cached_mapped->data();
+        *out_len = cached_mapped->size();
+    } else {
+        *out_bytes = cached_bytes->empty() ? nullptr : cached_bytes->data();
+        *out_len = cached_bytes->size();
+    }
     *out_lease = lease;
     return COHAVORA_PLUGIN_OK;
 }
@@ -266,6 +432,63 @@ void ModelPackManager::CloseAsset(PackAssetLeaseHandle* lease) {
 void ModelPackManager::SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn) {
     std::lock_guard<std::mutex> lock(mutex_);
     decrypt_fn_ = std::move(decrypt_fn);
+}
+
+void ModelPackManager::SetPackDownloadCallback(PackDownloadFn download_fn) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    download_fn_ = std::move(download_fn);
+}
+
+cohavora_plugin_result ModelPackManager::EnsurePackAvailable(
+    const std::string& pack_id,
+    const std::string& download_url,
+    const std::string& dest_path,
+    bool require_signature,
+    std::string* out_error_code) {
+    if (pack_id.empty() || dest_path.empty()) {
+        if (out_error_code) *out_error_code = "invalid_arg";
+        return COHAVORA_PLUGIN_INVALID_ARG;
+    }
+    if (HasVerifiedPack(pack_id, require_signature)) {
+        if (out_error_code) out_error_code->clear();
+        return COHAVORA_PLUGIN_OK;
+    }
+
+    std::error_code ec;
+    const auto local_path = Utf8ToPath(dest_path);
+    if (!std::filesystem::exists(local_path, ec) || ec) {
+        if (download_url.empty()) {
+            if (out_error_code) *out_error_code = "pack_missing_no_url";
+            return COHAVORA_PLUGIN_VERIFY_FAILED;
+        }
+        PackDownloadFn fn;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            fn = download_fn_;
+        }
+        if (!fn) {
+            if (out_error_code) *out_error_code = "download_callback_unset";
+            return COHAVORA_PLUGIN_UNSUPPORTED;
+        }
+        std::string dl_err;
+        if (!fn(download_url, dest_path, &dl_err)) {
+            if (out_error_code) {
+                *out_error_code = dl_err.empty() ? std::string("pack_download_failed") : dl_err;
+            }
+            return COHAVORA_PLUGIN_INTERNAL_ERROR;
+        }
+    }
+
+    std::string imported_id;
+    const cohavora_plugin_result rc = ImportPack(dest_path, require_signature, &imported_id, out_error_code);
+    if (rc != COHAVORA_PLUGIN_OK) {
+        return rc;
+    }
+    if (imported_id != pack_id) {
+        if (out_error_code) *out_error_code = "pack_id_mismatch";
+        return COHAVORA_PLUGIN_VERIFY_FAILED;
+    }
+    return COHAVORA_PLUGIN_OK;
 }
 
 cohavora_plugin_result ModelPackManager::DecryptAsset(

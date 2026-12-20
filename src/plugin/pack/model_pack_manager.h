@@ -19,7 +19,14 @@ struct PackAssetLeaseHandle {
     std::string pack_id;
     std::string rel_path;
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+    std::shared_ptr<const void> mapped_owner;
+    bool is_memory_mapped = false;
 };
+
+using PackDownloadFn = std::function<bool(
+    const std::string& download_url,
+    const std::string& dest_path,
+    std::string* out_error)>;
 
 using PackAssetDecryptFn = std::function<cohavora_plugin_result(
     const char* pack_id,
@@ -76,6 +83,18 @@ public:
     void CloseAsset(PackAssetLeaseHandle* lease);
 
     void SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn);
+    void SetPackDownloadCallback(PackDownloadFn download_fn);
+
+    // Ensures a verified model pack (e.g. Sherpa-ONNX ASR voice pack) is available locally.
+    // If absent, invokes the registered download callback to stage the pack and verifies
+    // Ed25519 signature + SHA-256 digests via ImportPack before exposing it for mmap loading.
+    cohavora_plugin_result EnsurePackAvailable(
+        const std::string& pack_id,
+        const std::string& download_url,
+        const std::string& dest_path,
+        bool require_signature,
+        std::string* out_error_code = nullptr);
+
     cohavora_plugin_result DecryptAsset(
         const char* pack_id,
         const char* asset_rel_path,
@@ -90,11 +109,14 @@ public:
     void ClearAssetCacheAndShrink();
 
 private:
+    struct MappedFileSlice;
+
     struct CachedAssetBytes {
         std::string pack_id;
         std::string rel_path;
         std::array<std::uint8_t, 32> sha256{};
         std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+        std::shared_ptr<const MappedFileSlice> mapped;
     };
 
     const VerifiedPackDigest* FindPackLocked(const std::string& pack_id) const;
@@ -106,6 +128,7 @@ private:
     std::vector<VerifiedPackDigest> packs_;
     std::vector<CachedAssetBytes> cached_assets_;
     PackAssetDecryptFn decrypt_fn_;
+    PackDownloadFn download_fn_;
     std::size_t active_leases_ = 0;
 };
 

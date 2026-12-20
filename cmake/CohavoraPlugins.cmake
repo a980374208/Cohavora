@@ -24,8 +24,23 @@ add_library(cohavora_plugins STATIC
     ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_controller.cpp
     ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_pipeline.h
     ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_pipeline.cpp
+    ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_simd_avx2.h
+    ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_simd_avx2.cpp
+    ${PROJECT_SOURCE_DIR}/src/platform/cpu_simd_dispatch.h
     ${PROJECT_SOURCE_DIR}/src/plugin/inference/inference_backend.h
 )
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64|X64)$" OR (WIN32 AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "ARM"))
+    if(MSVC)
+        set_source_files_properties(
+            ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_simd_avx2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        set_source_files_properties(
+            ${PROJECT_SOURCE_DIR}/src/plugin/video/video_effect_simd_avx2.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+    endif()
+endif()
 
 target_include_directories(cohavora_plugins PUBLIC
     "${PROJECT_SOURCE_DIR}"
@@ -34,6 +49,9 @@ target_include_directories(cohavora_plugins PUBLIC
 
 target_link_libraries(cohavora_plugins PRIVATE
     cohavora_business_core
+    cohavora_fast_json
+    cohavora_pffft_runtime
+    cohavora_mimalloc_runtime
     OpenSSL::Crypto
     nlohmann_json::nlohmann_json
     ZLIB::ZLIB
@@ -43,18 +61,61 @@ if(WIN32)
     target_sources(cohavora_plugins PRIVATE
         ${PROJECT_SOURCE_DIR}/src/plugin/plugin_library_loader_win.cpp
         ${PROJECT_SOURCE_DIR}/src/plugin/inference/ort_inference_backend.cpp
+        ${PROJECT_SOURCE_DIR}/src/platform/win/shared_d3d11_device_manager.h
+        ${PROJECT_SOURCE_DIR}/src/platform/win/shared_d3d11_device_manager.cpp
     )
+    target_link_libraries(cohavora_plugins PRIVATE d3d11 dxgi)
     if(NOT COHAVORA_BUILD_KERNEL_ONLY)
+        # Locate Windows SDK fxc.exe for build-time /O3 shader precompilation.
+        set(_COHAVORA_FXC_HINTS)
+        if(DEFINED ENV{WindowsSdkDir})
+            file(GLOB _SDK_FXC_CANDIDATES
+                "$ENV{WindowsSdkDir}/bin/*/x64"
+                "$ENV{WindowsSdkDir}/bin/x64")
+            list(SORT _SDK_FXC_CANDIDATES ORDER DESCENDING)
+            list(APPEND _COHAVORA_FXC_HINTS ${_SDK_FXC_CANDIDATES})
+        endif()
+        file(GLOB _WIN10_FXC_CANDIDATES
+            "C:/Program Files (x86)/Windows Kits/10/bin/*/x64"
+            "C:/Program Files/Windows Kits/10/bin/*/x64")
+        list(SORT _WIN10_FXC_CANDIDATES ORDER DESCENDING)
+        list(APPEND _COHAVORA_FXC_HINTS ${_WIN10_FXC_CANDIDATES})
+
+        find_program(COHAVORA_FXC_EXECUTABLE
+            NAMES fxc fxc.exe
+            HINTS ${_COHAVORA_FXC_HINTS}
+            REQUIRED)
+
+        set(_DX11_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/dx11_effect_shaders_bc")
+        set(_DX11_SHADER_UMBRELLA "${_DX11_SHADER_GEN_DIR}/dx11_effect_shaders_bc.h")
+        set(_DX11_HLSL_SRC "${PROJECT_SOURCE_DIR}/src/plugin/gpu/dx11_effect_shaders.hlsl")
+
+        add_custom_command(
+            OUTPUT "${_DX11_SHADER_UMBRELLA}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DFXC_EXECUTABLE=${COHAVORA_FXC_EXECUTABLE}"
+                "-DHLSL_SOURCE=${_DX11_HLSL_SRC}"
+                "-DOUTPUT_DIR=${_DX11_SHADER_GEN_DIR}"
+                "-DUMBRELLA_HEADER=${_DX11_SHADER_UMBRELLA}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CompileDx11Shaders.cmake"
+            DEPENDS
+                "${_DX11_HLSL_SRC}"
+                "${PROJECT_SOURCE_DIR}/cmake/CompileDx11Shaders.cmake"
+            COMMENT "Precompiling DX11 effect HLSL shaders with fxc /O3"
+            VERBATIM
+        )
+
         target_sources(cohavora_plugins PRIVATE
             ${PROJECT_SOURCE_DIR}/src/plugin/gpu/dx11_effect_renderer.h
             ${PROJECT_SOURCE_DIR}/src/plugin/gpu/dx11_effect_renderer.cpp
-            ${PROJECT_SOURCE_DIR}/src/plugin/gpu/dx11_effect_shaders.hlsl
+            ${_DX11_HLSL_SRC}
+            ${_DX11_SHADER_UMBRELLA}
         )
         set_source_files_properties(
-            ${PROJECT_SOURCE_DIR}/src/plugin/gpu/dx11_effect_shaders.hlsl
+            ${_DX11_HLSL_SRC}
             PROPERTIES HEADER_FILE_ONLY TRUE
         )
-        target_link_libraries(cohavora_plugins PRIVATE d3d11 dxgi)
+        target_include_directories(cohavora_plugins PRIVATE "${_DX11_SHADER_GEN_DIR}")
     endif()
 elseif(UNIX AND NOT APPLE AND NOT ANDROID AND NOT COHAVORA_IS_OHOS)
     target_sources(cohavora_plugins PRIVATE

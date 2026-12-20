@@ -15,8 +15,9 @@ struct VerifiedPackAsset {
     std::string rel_path;
     std::uint64_t byte_size = 0;
     std::array<std::uint8_t, 32> sha256{};
-    // Archive metadata for ZIP-backed .chvpack (zero-copy STORE or DEFLATE).
+    // Archive metadata for ZIP-backed .chvpack (zero-copy STORE mmap or DEFLATE).
     std::uint64_t local_header_offset = 0;
+    std::uint64_t data_offset = 0;
     std::uint64_t compressed_size = 0;
     std::uint16_t compression_method = 0;
 };

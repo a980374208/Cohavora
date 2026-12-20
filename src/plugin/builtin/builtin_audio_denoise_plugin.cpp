@@ -1,10 +1,25 @@
 #include "src/plugin/builtin/builtin_audio_denoise_plugin.h"
 
+#include "src/core/json/fast_json.h"
+#include "src/plugin/builtin/gtcrn_int8_weights.h"
+#include "src/rtc/audio_pcm_simd.h"
+
+#if !defined(COHAVORA_HAS_YYJSON)
 #include <nlohmann/json.hpp>
+#endif
+
+#if defined(COHAVORA_HAS_PFFFT)
+#if __has_include(<pffft/pffft.h>)
+#include <pffft/pffft.h>
+#else
+#include <pffft.h>
+#endif
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,7 +33,49 @@ namespace {
 
 constexpr std::size_t kMaxSupportedChannels = 2;
 constexpr std::size_t kNumSubbands = 24;
+constexpr std::size_t kFftSizeConst = 256;
+constexpr std::size_t kHalfBinsConst = kFftSizeConst / 2 + 1;
 constexpr float kPi = 3.14159265358979323846f;
+constexpr std::int64_t kGtcrnBudgetStepDownUs = 1500; // >1.5ms per 10ms frame steps down to PFFFT Wiener
+constexpr std::uint32_t kGtcrnOverrunTripCount = 3;
+constexpr std::uint32_t kGtcrnStepDownCooldownFrames = 200;
+
+constexpr float ConstexprSqrt(float x) noexcept {
+    if (x <= 0.0f) return 0.0f;
+    float g = x;
+    for (int i = 0; i < 12; ++i) {
+        g = 0.5f * (g + x / g);
+    }
+    return g;
+}
+
+constexpr std::array<std::uint8_t, kHalfBinsConst> BuildBinToBandTable() noexcept {
+    std::array<std::uint8_t, kHalfBinsConst> tbl{};
+    constexpr float inv_max = 1.0f / static_cast<float>(kHalfBinsConst - 1);
+    for (std::size_t k = 0; k < kHalfBinsConst; ++k) {
+        const float norm = static_cast<float>(k) * inv_max;
+        const float warped = ConstexprSqrt(norm);
+        const std::size_t b = static_cast<std::size_t>(warped * static_cast<float>(kNumSubbands - 1));
+        tbl[k] = static_cast<std::uint8_t>(b < kNumSubbands ? b : (kNumSubbands - 1));
+    }
+    return tbl;
+}
+
+constexpr std::array<float, kNumSubbands> BuildBandInvCountTable(
+    const std::array<std::uint8_t, kHalfBinsConst>& bin_to_band) noexcept {
+    std::array<std::uint16_t, kNumSubbands> counts{};
+    for (std::size_t k = 0; k < kHalfBinsConst; ++k) {
+        ++counts[bin_to_band[k]];
+    }
+    std::array<float, kNumSubbands> inv{};
+    for (std::size_t b = 0; b < kNumSubbands; ++b) {
+        inv[b] = counts[b] > 0 ? (1.0f / static_cast<float>(counts[b])) : 0.0f;
+    }
+    return inv;
+}
+
+inline constexpr auto kBinToBand = BuildBinToBandTable();
+inline constexpr auto kBandInvCount = BuildBandInvCountTable(kBinToBand);
 
 enum class DenoiseEngineKind : int {
     Auto = 0,
@@ -51,12 +108,47 @@ struct ChannelDenoiseState {
     std::array<float, kFftSize> fft_real{};
     std::array<float, kFftSize> fft_imag{};
     std::array<float, kFftSize> hann_window{};
+    std::array<float, kFftSize> synth_window{};
     std::array<float, kNumSubbands> noise_psd{};
     std::array<float, kNumSubbands> prev_post_snr{};
+    std::array<float, kNumSubbands> prev_log_snr{};
     std::array<float, kNumSubbands> smoothed_gain{};
     std::array<float, kNumSubbands> gru_hidden{};
+    std::array<float, gtcrn::kHiddenDim> gtcrn_hidden{};
     float speech_vad_prob = 0.0f;
     std::uint64_t frame_counter = 0;
+#if defined(COHAVORA_HAS_PFFFT)
+    PFFFT_Setup* pffft_setup = nullptr;
+    float* pffft_time = nullptr;
+    float* pffft_spec = nullptr;
+    float* pffft_work = nullptr;
+
+    ~ChannelDenoiseState() {
+        ReleaseFft();
+    }
+
+    void EnsureFft() noexcept {
+        if (!pffft_setup) {
+            pffft_setup = pffft_new_setup(static_cast<int>(kFftSize), PFFFT_REAL);
+        }
+        if (!pffft_time) {
+            pffft_time = static_cast<float*>(pffft_aligned_malloc(kFftSize * sizeof(float)));
+        }
+        if (!pffft_spec) {
+            pffft_spec = static_cast<float*>(pffft_aligned_malloc(kFftSize * sizeof(float)));
+        }
+        if (!pffft_work) {
+            pffft_work = static_cast<float*>(pffft_aligned_malloc(kFftSize * sizeof(float)));
+        }
+    }
+
+    void ReleaseFft() noexcept {
+        if (pffft_work) { pffft_aligned_free(pffft_work); pffft_work = nullptr; }
+        if (pffft_spec) { pffft_aligned_free(pffft_spec); pffft_spec = nullptr; }
+        if (pffft_time) { pffft_aligned_free(pffft_time); pffft_time = nullptr; }
+        if (pffft_setup) { pffft_destroy_setup(pffft_setup); pffft_setup = nullptr; }
+    }
+#endif
 
     void Init() noexcept {
         analysis_tail.fill(0.0f);
@@ -69,18 +161,25 @@ struct ChannelDenoiseState {
         out_fifo_len = kHopSize;
         fft_real.fill(0.0f);
         fft_imag.fill(0.0f);
+        constexpr float inv_n = 1.0f / static_cast<float>(kFftSize);
         for (std::size_t i = 0; i < kFftSize; ++i) {
             const float periodic_hann =
                 0.5f * (1.0f - std::cos(2.0f * kPi * (static_cast<float>(i) + 0.5f) /
                                         static_cast<float>(kFftSize)));
             hann_window[i] = std::sqrt((std::max)(0.0f, periodic_hann));
+            synth_window[i] = hann_window[i] * inv_n;
         }
         noise_psd.fill(1e-4f);
         prev_post_snr.fill(1.0f);
+        prev_log_snr.fill(0.0f);
         smoothed_gain.fill(1.0f);
         gru_hidden.fill(0.0f);
+        gtcrn_hidden.fill(0.0f);
         speech_vad_prob = 0.0f;
         frame_counter = 0;
+#if defined(COHAVORA_HAS_PFFFT)
+        EnsureFft();
+#endif
     }
 };
 
@@ -93,7 +192,10 @@ struct BuiltinAudioDenoiseInstance {
     std::atomic<float> strength{0.85f};
     std::atomic<float> voice_preservation{0.70f};
     std::atomic<int> engine_kind{static_cast<int>(DenoiseEngineKind::Auto)};
-    std::atomic<bool> gtcrn_available{false};
+    // Built-in quantized INT8 GTCRN core is embedded and ready by default.
+    std::atomic<bool> gtcrn_available{true};
+    std::uint32_t gtcrn_consecutive_overruns = 0;
+    std::uint32_t gtcrn_stepdown_cooldown = 0;
     float gtcrn_gain_floor = 0.08f;
     float gtcrn_smoothing = 0.72f;
     std::string pack_id = "cohavora.gtcrn.default";
@@ -163,34 +265,48 @@ void ProcessBlockSpectral(
     float* hop_out,
     float strength,
     float voice_preservation,
-    bool use_gtcrn_tuning,
+    bool use_gtcrn_neural,
     float gtcrn_gain_floor,
     float gtcrn_smoothing) noexcept {
     constexpr std::size_t N = ChannelDenoiseState::kFftSize;
     constexpr std::size_t H = ChannelDenoiseState::kHopSize;
-    const std::size_t half_bins = N / 2 + 1;
-
-    for (std::size_t i = 0; i < H; ++i) {
-        st.fft_real[i] = st.analysis_tail[i] * st.hann_window[i];
-        st.fft_imag[i] = 0.0f;
-        st.fft_real[i + H] = hop_in[i] * st.hann_window[i + H];
-        st.fft_imag[i + H] = 0.0f;
-    }
-
-    ComputeRadix2Fft(st.fft_real.data(), st.fft_imag.data(), N, false);
+    constexpr std::size_t half_bins = N / 2 + 1;
 
     std::array<float, kNumSubbands> band_energy{};
-    std::array<std::uint16_t, kNumSubbands> band_counts{};
-    for (std::size_t k = 0; k < half_bins; ++k) {
-        const float p = st.fft_real[k] * st.fft_real[k] + st.fft_imag[k] * st.fft_imag[k];
-        const std::size_t b = BinToBand(k, half_bins);
-        band_energy[b] += p;
-        ++band_counts[b];
-    }
-    for (std::size_t b = 0; b < kNumSubbands; ++b) {
-        if (band_counts[b] > 0) {
-            band_energy[b] /= static_cast<float>(band_counts[b]);
+#if defined(COHAVORA_HAS_PFFFT)
+    const bool use_pffft = st.pffft_setup && st.pffft_time && st.pffft_spec && st.pffft_work;
+    if (use_pffft) {
+        for (std::size_t i = 0; i < H; ++i) {
+            st.pffft_time[i] = st.analysis_tail[i] * st.hann_window[i];
+            st.pffft_time[i + H] = hop_in[i] * st.hann_window[i + H];
         }
+        pffft_transform_ordered(st.pffft_setup, st.pffft_time, st.pffft_spec, st.pffft_work, PFFFT_FORWARD);
+        // PFFFT_REAL ordered layout: [DC, Nyquist, Re(1), Im(1), ..., Re(N/2-1), Im(N/2-1)]
+        band_energy[kBinToBand[0]] += st.pffft_spec[0] * st.pffft_spec[0];
+        band_energy[kBinToBand[N / 2]] += st.pffft_spec[1] * st.pffft_spec[1];
+        for (std::size_t k = 1; k < N / 2; ++k) {
+            const float re = st.pffft_spec[2 * k];
+            const float im = st.pffft_spec[2 * k + 1];
+            band_energy[kBinToBand[k]] += re * re + im * im;
+        }
+    } else
+#endif
+    {
+        for (std::size_t i = 0; i < H; ++i) {
+            st.fft_real[i] = st.analysis_tail[i] * st.hann_window[i];
+            st.fft_imag[i] = 0.0f;
+            st.fft_real[i + H] = hop_in[i] * st.hann_window[i + H];
+            st.fft_imag[i + H] = 0.0f;
+        }
+        ComputeRadix2Fft(st.fft_real.data(), st.fft_imag.data(), N, false);
+        for (std::size_t k = 0; k < half_bins; ++k) {
+            const float p = st.fft_real[k] * st.fft_real[k] + st.fft_imag[k] * st.fft_imag[k];
+            band_energy[kBinToBand[k]] += p;
+        }
+    }
+
+    for (std::size_t b = 0; b < kNumSubbands; ++b) {
+        band_energy[b] *= kBandInvCount[b];
     }
 
     // Speech band energy ratio (bands 3..15 correspond roughly to 250Hz..4kHz).
@@ -209,7 +325,7 @@ void ProcessBlockSpectral(
         const float snr_est = band_energy[b] / (st.noise_psd[b] + 1e-7f);
         avg_snr += snr_est;
     }
-    avg_snr /= static_cast<float>(kNumSubbands);
+    avg_snr *= (1.0f / static_cast<float>(kNumSubbands));
 
     const float vad_raw = 1.0f / (1.0f + std::exp(-1.2f * ((avg_snr - 2.2f) + 2.0f * (voice_ratio - 0.35f))));
     st.speech_vad_prob = 0.80f * st.speech_vad_prob + 0.20f * vad_raw;
@@ -220,14 +336,18 @@ void ProcessBlockSpectral(
         ? 0.65f
         : (st.speech_vad_prob > 0.55f ? 0.992f : 0.92f);
 
-    const float min_gain = use_gtcrn_tuning
+    const float min_gain = use_gtcrn_neural
         ? std::clamp(gtcrn_gain_floor, 0.02f, 0.5f)
         : std::clamp(1.0f - 0.92f * strength, 0.04f, 1.0f);
-    const float smooth_alpha = use_gtcrn_tuning
+    const float smooth_alpha = use_gtcrn_neural
         ? std::clamp(gtcrn_smoothing, 0.4f, 0.92f)
         : 0.78f;
 
+    std::array<float, kNumSubbands> wiener_prior{};
+    std::array<float, kNumSubbands> band_log_snr{};
+    std::array<float, kNumSubbands> band_delta{};
     std::array<float, kNumSubbands> band_gain{};
+
     for (std::size_t b = 0; b < kNumSubbands; ++b) {
         if (band_energy[b] < st.noise_psd[b] || st.frame_counter <= 3) {
             st.noise_psd[b] = 0.7f * st.noise_psd[b] + 0.3f * band_energy[b];
@@ -238,20 +358,65 @@ void ProcessBlockSpectral(
         const float priori_snr = 0.85f * st.prev_post_snr[b] + 0.15f * post_snr;
         st.prev_post_snr[b] = post_snr;
 
-        // Hidden recurrent band memory (RNNoise GRU-like temporal continuity).
-        st.gru_hidden[b] = std::tanh(0.65f * st.gru_hidden[b] + 0.35f * std::log1p(priori_snr));
+        const float log_snr = std::log1p(priori_snr);
+        band_log_snr[b] = log_snr;
+        band_delta[b] = log_snr - st.prev_log_snr[b];
+        st.prev_log_snr[b] = log_snr;
+
+        st.gru_hidden[b] = std::tanh(0.65f * st.gru_hidden[b] + 0.35f * log_snr);
         const float voice_boost = (b >= 2 && b <= 16)
             ? (1.0f + 0.35f * voice_preservation * st.speech_vad_prob)
             : 1.0f;
         const float wiener = (priori_snr * voice_boost) / (priori_snr * voice_boost + (0.6f + 0.8f * strength));
-        const float clamped = std::clamp(wiener, min_gain, 1.0f);
-        st.smoothed_gain[b] = smooth_alpha * st.smoothed_gain[b] + (1.0f - smooth_alpha) * clamped;
-        band_gain[b] = st.smoothed_gain[b];
+        wiener_prior[b] = std::clamp(wiener, min_gain, 1.0f);
     }
 
+    if (use_gtcrn_neural) {
+        std::array<float, kNumSubbands> neural_gain{};
+        gtcrn::EvaluateInt8GtcrnMask(
+            band_log_snr.data(),
+            band_delta.data(),
+            wiener_prior.data(),
+            voice_ratio,
+            st.speech_vad_prob,
+            strength,
+            voice_preservation,
+            min_gain,
+            st.gtcrn_hidden.data(),
+            neural_gain.data());
+        for (std::size_t b = 0; b < kNumSubbands; ++b) {
+            st.smoothed_gain[b] = smooth_alpha * st.smoothed_gain[b] + (1.0f - smooth_alpha) * neural_gain[b];
+            band_gain[b] = st.smoothed_gain[b];
+        }
+    } else {
+        for (std::size_t b = 0; b < kNumSubbands; ++b) {
+            st.smoothed_gain[b] = smooth_alpha * st.smoothed_gain[b] + (1.0f - smooth_alpha) * wiener_prior[b];
+            band_gain[b] = st.smoothed_gain[b];
+        }
+    }
+
+#if defined(COHAVORA_HAS_PFFFT)
+    if (use_pffft) {
+        st.pffft_spec[0] *= band_gain[kBinToBand[0]];
+        st.pffft_spec[1] *= band_gain[kBinToBand[N / 2]];
+        for (std::size_t k = 1; k < N / 2; ++k) {
+            const float g = band_gain[kBinToBand[k]];
+            st.pffft_spec[2 * k] *= g;
+            st.pffft_spec[2 * k + 1] *= g;
+        }
+        pffft_transform_ordered(st.pffft_setup, st.pffft_spec, st.pffft_time, st.pffft_work, PFFFT_BACKWARD);
+        for (std::size_t i = 0; i < H; ++i) {
+            const float wet = st.ola_tail[i] + st.pffft_time[i] * st.synth_window[i];
+            hop_out[i] = (1.0f - strength) * st.analysis_tail[i] + strength * wet;
+            st.ola_tail[i] = st.pffft_time[i + H] * st.synth_window[i + H];
+            st.analysis_tail[i] = hop_in[i];
+        }
+        return;
+    }
+#endif
+
     for (std::size_t k = 0; k < half_bins; ++k) {
-        const std::size_t b = BinToBand(k, half_bins);
-        const float g = band_gain[b];
+        const float g = band_gain[kBinToBand[k]];
         st.fft_real[k] *= g;
         st.fft_imag[k] *= g;
         if (k > 0 && k < N / 2) {
@@ -262,16 +427,10 @@ void ProcessBlockSpectral(
 
     ComputeRadix2Fft(st.fft_real.data(), st.fft_imag.data(), N, true);
 
-    for (std::size_t i = 0; i < N; ++i) {
-        st.fft_real[i] *= st.hann_window[i];
-    }
-
     for (std::size_t i = 0; i < H; ++i) {
-        // Overlap-add against prior synthesis tail; analysis_tail[i] aligns with
-        // the same 1-hop timeline as wet so dry/wet blend has no phase cancellation.
-        const float wet = st.ola_tail[i] + st.fft_real[i];
+        const float wet = st.ola_tail[i] + st.fft_real[i] * st.hann_window[i];
         hop_out[i] = (1.0f - strength) * st.analysis_tail[i] + strength * wet;
-        st.ola_tail[i] = st.fft_real[i + H];
+        st.ola_tail[i] = st.fft_real[i + H] * st.hann_window[i + H];
         st.analysis_tail[i] = hop_in[i];
     }
 }
@@ -321,6 +480,43 @@ void ApplyParametersJson(BuiltinAudioDenoiseInstance& inst, const char* json_str
     if (!json_str || json_str[0] == '\0') {
         return;
     }
+#if defined(COHAVORA_HAS_YYJSON)
+    auto parsed = cohavora::json::ParseReadOnly(std::string_view(json_str));
+    yyjson_val* doc = parsed ? yyjson_doc_get_root(parsed.get()) : nullptr;
+    if (!doc || !yyjson_is_obj(doc)) {
+        return;
+    }
+    if (const auto s = cohavora::json::GetNumber(doc, "strength")) {
+        inst.strength.store(std::clamp(static_cast<float>(*s), 0.0f, 1.0f),
+                            std::memory_order_release);
+    }
+    if (const auto vp = cohavora::json::GetNumber(doc, "voice_preservation")) {
+        inst.voice_preservation.store(
+            std::clamp(static_cast<float>(*vp), 0.0f, 1.0f),
+            std::memory_order_release);
+    }
+    if (const auto eng = cohavora::json::GetStringView(doc, "engine")) {
+        if (*eng == "rnnoise") {
+            inst.engine_kind.store(static_cast<int>(DenoiseEngineKind::Rnnoise),
+                                   std::memory_order_release);
+        } else if (*eng == "gtcrn") {
+            inst.engine_kind.store(static_cast<int>(DenoiseEngineKind::Gtcrn),
+                                   std::memory_order_release);
+        } else {
+            inst.engine_kind.store(static_cast<int>(DenoiseEngineKind::Auto),
+                                   std::memory_order_release);
+        }
+    }
+    if (const auto pid = cohavora::json::GetStringView(doc, "pack_id")) {
+        if (!pid->empty() && pid->size() <= 128) {
+            try {
+                inst.pack_id.assign(pid->data(), pid->size());
+                TryLoadGtcrnModel(inst);
+            } catch (...) {
+            }
+        }
+    }
+#else
     try {
         const auto doc = nlohmann::json::parse(json_str);
         if (!doc.is_object()) {
@@ -357,6 +553,7 @@ void ApplyParametersJson(BuiltinAudioDenoiseInstance& inst, const char* json_str
         }
     } catch (...) {
     }
+#endif
 }
 
 int32_t COHAVORA_PLUGIN_CALL CreateDenoiseInstance(
@@ -430,9 +627,13 @@ int32_t COHAVORA_PLUGIN_CALL ProcessDenoiseInt16InPlace(
     }
     const float voice_pres = inst->voice_preservation.load(std::memory_order_acquire);
     const int req_engine = inst->engine_kind.load(std::memory_order_acquire);
-    const bool use_gtcrn =
+    bool use_gtcrn =
         inst->gtcrn_available.load(std::memory_order_acquire) &&
         req_engine != static_cast<int>(DenoiseEngineKind::Rnnoise);
+    if (use_gtcrn && inst->gtcrn_stepdown_cooldown > 0) {
+        --inst->gtcrn_stepdown_cooldown;
+        use_gtcrn = false;
+    }
 
     if (inst->active_sample_rate_hz != sample_rate_hz ||
         inst->active_channels != channels) {
@@ -443,13 +644,18 @@ int32_t COHAVORA_PLUGIN_CALL ProcessDenoiseInt16InPlace(
         }
     }
 
+    const auto t0 = use_gtcrn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     constexpr float kInvS16 = 1.0f / 32768.0f;
     constexpr std::size_t kSubHop = ChannelDenoiseState::kHopSize;
 
     for (uint32_t ch = 0; ch < channels; ++ch) {
         auto& st = inst->ch_states[ch];
-        for (size_t i = 0; i < samples_per_channel; ++i) {
-            inst->mono_scratch[i] = static_cast<float>(interleaved_pcm[i * channels + ch]) * kInvS16;
+        if (channels == 1) {
+            cohavora::simd::S16ToFloatNormalized(interleaved_pcm, inst->mono_scratch.data(), samples_per_channel);
+        } else {
+            for (size_t i = 0; i < samples_per_channel; ++i) {
+                inst->mono_scratch[i] = static_cast<float>(interleaved_pcm[i * channels + ch]) * kInvS16;
+            }
         }
 
         size_t fed = 0;
@@ -476,9 +682,12 @@ int32_t COHAVORA_PLUGIN_CALL ProcessDenoiseInt16InPlace(
             }
         }
 
-        for (size_t i = 0; i < samples_per_channel; ++i) {
-            const float scaled = std::clamp(st.out_fifo[i] * 32768.0f, -32768.0f, 32767.0f);
-            interleaved_pcm[i * channels + ch] = static_cast<int16_t>(std::lround(scaled));
+        if (channels == 1) {
+            cohavora::simd::FloatNormalizedToS16(st.out_fifo.data(), interleaved_pcm, samples_per_channel);
+        } else {
+            for (size_t i = 0; i < samples_per_channel; ++i) {
+                interleaved_pcm[i * channels + ch] = cohavora::simd::FloatNormalizedSampleToS16(st.out_fifo[i]);
+            }
         }
         const size_t rem = st.out_fifo_len - samples_per_channel;
         if (rem > 0) {
@@ -487,6 +696,19 @@ int32_t COHAVORA_PLUGIN_CALL ProcessDenoiseInt16InPlace(
                          rem * sizeof(float));
         }
         st.out_fifo_len = rem;
+    }
+
+    if (use_gtcrn) {
+        const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        if (elapsed_us > kGtcrnBudgetStepDownUs) {
+            if (++inst->gtcrn_consecutive_overruns >= kGtcrnOverrunTripCount) {
+                inst->gtcrn_consecutive_overruns = 0;
+                inst->gtcrn_stepdown_cooldown = kGtcrnStepDownCooldownFrames;
+            }
+        } else {
+            inst->gtcrn_consecutive_overruns = 0;
+        }
     }
 
     return COHAVORA_PLUGIN_OK;

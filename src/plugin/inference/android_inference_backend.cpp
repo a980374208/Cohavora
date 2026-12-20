@@ -1,7 +1,9 @@
 #include "src/plugin/inference/inference_backend.h"
+#include "src/render/api/render_native_frame_contract.h"
 
 #if defined(__ANDROID__)
 
+#include <android/hardware_buffer.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
 
@@ -71,9 +73,13 @@ struct TfLiteApiTable {
                                        void* output_data,
                                        size_t output_data_size) = nullptr;
 
-    // Optional GPU & XNNPACK delegates (nullptr options = ABI-safe default options).
+    // Optional QNN NPU, GPU, NNAPI & XNNPACK delegates (nullptr options = ABI-safe defaults).
+    TfLiteDelegate* (*QnnDelegateCreate)(const void* options) = nullptr;
+    void (*QnnDelegateDelete)(TfLiteDelegate* delegate) = nullptr;
     TfLiteDelegate* (*GpuDelegateCreate)(const void* options) = nullptr;
     void (*GpuDelegateDelete)(TfLiteDelegate* delegate) = nullptr;
+    TfLiteDelegate* (*NnapiDelegateCreate)(const void* options) = nullptr;
+    void (*NnapiDelegateDelete)(TfLiteDelegate* delegate) = nullptr;
     TfLiteDelegate* (*XnnpackDelegateCreate)(const void* options) = nullptr;
     void (*XnnpackDelegateDelete)(TfLiteDelegate* delegate) = nullptr;
 
@@ -92,6 +98,7 @@ struct LiteRtSharedRuntime {
     bool loaded = false;
     void* core_lib = nullptr;
     void* gpu_lib = nullptr;
+    void* qnn_lib = nullptr;
     TfLiteApiTable api;
     std::string version_string;
 
@@ -229,6 +236,29 @@ struct LiteRtSharedRuntime {
             }
         }
 
+        // Probe Qualcomm QNN NPU delegate (libQnnTFLiteDelegate.so) when bundled.
+        if (!search_dir.empty()) {
+            const auto qnn_path = std::filesystem::path(search_dir) / "libQnnTFLiteDelegate.so";
+            struct stat st{};
+            if (qnn_path.is_absolute() && ::stat(qnn_path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+                qnn_lib = ::dlopen(qnn_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+            }
+        }
+        if (!qnn_lib) {
+            qnn_lib = ::dlopen("libQnnTFLiteDelegate.so", RTLD_NOW | RTLD_LOCAL);
+        }
+        if (qnn_lib) {
+            api.QnnDelegateCreate =
+                Resolve<TfLiteDelegate* (*)(const void*)>(qnn_lib, "TfLiteQnnDelegateCreate");
+            api.QnnDelegateDelete =
+                Resolve<void (*)(TfLiteDelegate*)>(qnn_lib, "TfLiteQnnDelegateDelete");
+        }
+
+        api.NnapiDelegateCreate =
+            Resolve<TfLiteDelegate* (*)(const void*)>(core_lib, "TfLiteNnapiDelegateCreate");
+        api.NnapiDelegateDelete =
+            Resolve<void (*)(TfLiteDelegate*)>(core_lib, "TfLiteNnapiDelegateDelete");
+
         api.XnnpackDelegateCreate =
             Resolve<TfLiteDelegate* (*)(const void*)>(core_lib, "TfLiteXNNPackDelegateCreate");
         api.XnnpackDelegateDelete =
@@ -255,7 +285,9 @@ struct LiteRtSessionWrapper {
     TfLiteModel* model = nullptr;
     TfLiteInterpreter* interpreter = nullptr;
     TfLiteDelegate* delegate = nullptr;
+    bool using_qnn = false;
     bool using_gpu = false;
+    bool using_nnapi = false;
     bool using_xnnpack = false;
     TfLiteType input_type = kTfLiteFloat32;
     uint32_t input_width = 0;
@@ -267,8 +299,12 @@ struct LiteRtSessionWrapper {
         }
         interpreter = nullptr;
         if (delegate) {
-            if (using_gpu && api.GpuDelegateDelete) {
+            if (using_qnn && api.QnnDelegateDelete) {
+                api.QnnDelegateDelete(delegate);
+            } else if (using_gpu && api.GpuDelegateDelete) {
                 api.GpuDelegateDelete(delegate);
+            } else if (using_nnapi && api.NnapiDelegateDelete) {
+                api.NnapiDelegateDelete(delegate);
             } else if (using_xnnpack && api.XnnpackDelegateDelete) {
                 api.XnnpackDelegateDelete(delegate);
             }
@@ -278,7 +314,9 @@ struct LiteRtSessionWrapper {
             api.ModelDelete(model);
         }
         model = nullptr;
+        using_qnn = false;
         using_gpu = false;
+        using_nnapi = false;
         using_xnnpack = false;
         input_width = 0;
         input_height = 0;
@@ -311,18 +349,35 @@ bool BuildLiteRtSession(const TfLiteApiTable& api,
         }
         api.OptionsSetNumThreads(io, threads);
         TfLiteDelegate* del = nullptr;
+        bool is_qnn = false;
         bool is_gpu = false;
+        bool is_nnapi = false;
         bool is_xnn = false;
-        if (mode == 0 && api.OptionsAddDelegate && api.GpuDelegateCreate && api.GpuDelegateDelete) {
-            del = api.GpuDelegateCreate(nullptr);
-            if (del) {
-                api.OptionsAddDelegate(io, del);
-                is_gpu = true;
-            } else {
+        if (mode == 0 && api.OptionsAddDelegate && api.QnnDelegateCreate && api.QnnDelegateDelete) {
+            del = api.QnnDelegateCreate(nullptr);
+            if (!del) {
                 api.OptionsDelete(io);
                 return false;
             }
-        } else if (mode == 1 && api.OptionsAddDelegate && api.XnnpackDelegateCreate &&
+            api.OptionsAddDelegate(io, del);
+            is_qnn = true;
+        } else if (mode == 1 && api.OptionsAddDelegate && api.GpuDelegateCreate && api.GpuDelegateDelete) {
+            del = api.GpuDelegateCreate(nullptr);
+            if (!del) {
+                api.OptionsDelete(io);
+                return false;
+            }
+            api.OptionsAddDelegate(io, del);
+            is_gpu = true;
+        } else if (mode == 2 && api.OptionsAddDelegate && api.NnapiDelegateCreate && api.NnapiDelegateDelete) {
+            del = api.NnapiDelegateCreate(nullptr);
+            if (!del) {
+                api.OptionsDelete(io);
+                return false;
+            }
+            api.OptionsAddDelegate(io, del);
+            is_nnapi = true;
+        } else if (mode == 3 && api.OptionsAddDelegate && api.XnnpackDelegateCreate &&
                    api.XnnpackDelegateDelete) {
             del = api.XnnpackDelegateCreate(nullptr);
             if (del) {
@@ -339,8 +394,12 @@ bool BuildLiteRtSession(const TfLiteApiTable& api,
                 api.InterpreterDelete(interp);
             }
             if (del) {
-                if (is_gpu) {
+                if (is_qnn) {
+                    api.QnnDelegateDelete(del);
+                } else if (is_gpu) {
                     api.GpuDelegateDelete(del);
+                } else if (is_nnapi) {
+                    api.NnapiDelegateDelete(del);
                 } else if (is_xnn) {
                     api.XnnpackDelegateDelete(del);
                 }
@@ -349,21 +408,23 @@ bool BuildLiteRtSession(const TfLiteApiTable& api,
         }
         wrap.interpreter = interp;
         wrap.delegate = del;
+        wrap.using_qnn = is_qnn;
         wrap.using_gpu = is_gpu;
+        wrap.using_nnapi = is_nnapi;
         wrap.using_xnnpack = is_xnn;
         return true;
     };
 
-    const bool want_gpu = (opts.device_preference != InferenceDevicePreference::CpuOnly);
+    const bool want_hw = (opts.device_preference != InferenceDevicePreference::CpuOnly);
     bool built = false;
-    if (want_gpu) {
-        built = try_build(0);
+    if (want_hw) {
+        built = try_build(0) || try_build(1) || try_build(2); // QNN NPU -> GPUv2 -> NNAPI
     }
     if (!built) {
-        built = try_build(1); // XNNPACK delegate
+        built = try_build(3); // XNNPACK delegate
     }
     if (!built) {
-        built = try_build(2); // Plain CPU fallback
+        built = try_build(4); // Plain CPU
     }
     if (!built) {
         wrap.Reset(api);
@@ -397,10 +458,18 @@ public:
         info.backend_kind = runtime_loaded_ ? InferenceBackendKind::LiteRt
                                             : InferenceBackendKind::Fallback;
         if (!runtime_loaded_) {
-            info.backend_name = "litert-fallback-cpu";
+            info.backend_name = "litert-cpu-lite";
+        } else if (seg_session_.using_qnn || landmark_session_.using_qnn ||
+                   det_session_.using_qnn) {
+            info.backend_name = "litert-qnn-npu";
+            info.hardware_accelerated = true;
         } else if (seg_session_.using_gpu || landmark_session_.using_gpu ||
                    det_session_.using_gpu) {
             info.backend_name = "litert-gpu";
+            info.hardware_accelerated = true;
+        } else if (seg_session_.using_nnapi || landmark_session_.using_nnapi ||
+                   det_session_.using_nnapi) {
+            info.backend_name = "litert-nnapi";
             info.hardware_accelerated = true;
         } else {
             info.backend_name = "litert-xnnpack";
@@ -410,6 +479,7 @@ public:
         info.segmentation_model_ready = (seg_session_.interpreter != nullptr);
         info.face_detector_model_ready = (det_session_.interpreter != nullptr);
         info.face_landmark_model_ready = (landmark_session_.interpreter != nullptr);
+        info.native_frame_inference_supported = true;
         return info;
     }
 
@@ -531,7 +601,8 @@ public:
                 size_t{mw} * mh * ch <= float_scratch_.size()) {
                 detail::ConvertMaskOutputToU8(float_scratch_.data(), mw, mh, ch,
                                               detail::TensorLayout::NHWC, out_result);
-                out_result.used_hardware_ep = seg_session_.using_gpu;
+                out_result.used_hardware_ep =
+                    seg_session_.using_qnn || seg_session_.using_gpu || seg_session_.using_nnapi;
                 out_result.used_fallback_heuristic = false;
                 out_result.inference_time_us = NowMicros() - t0;
                 return true;
@@ -633,7 +704,9 @@ public:
                 }
                 out_result.tracking_roi = roi;
                 out_result.ran_full_frame_detection = run_full;
-                out_result.used_hardware_ep = landmark_session_.using_gpu;
+                out_result.used_hardware_ep =
+                    landmark_session_.using_qnn || landmark_session_.using_gpu ||
+                    landmark_session_.using_nnapi;
                 out_result.used_fallback_heuristic = false;
                 tracker_.Update(frame.frame_index, run_full, out_result.detected,
                                 out_result.confidence, out_result.face_bbox);
@@ -647,7 +720,60 @@ public:
         return true;
     }
 
+    bool SupportsNativeFrameKind(uint32_t frame_kind) const noexcept override {
+        return frame_kind == LK_NATIVE_FRAME_AHARDWAREBUFFER;
+    }
+
+    bool RunSegmentationNative(const ::lk_native_frame_descriptor& native_frame,
+                               SegmentationResult& out_result,
+                               std::string* error_out) override {
+        return DispatchAhbNative(native_frame, [&](const InferenceFrameView& v) {
+            return RunSegmentation(v, out_result, error_out);
+        });
+    }
+
+    bool RunFaceLandmarksNative(const ::lk_native_frame_descriptor& native_frame,
+                                FaceLandmarksResult& out_result,
+                                std::string* error_out) override {
+        return DispatchAhbNative(native_frame, [&](const InferenceFrameView& v) {
+            return RunFaceLandmarks(v, out_result, error_out);
+        });
+    }
+
 private:
+    template <typename Fn>
+    bool DispatchAhbNative(const ::lk_native_frame_descriptor& native_frame, Fn&& fn) {
+        if (native_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
+            native_frame.frame_kind != LK_NATIVE_FRAME_AHARDWAREBUFFER ||
+            native_frame.native_handle == 0) {
+            return false;
+        }
+        auto* ahb = reinterpret_cast<AHardwareBuffer*>(native_frame.native_handle);
+        AHardwareBuffer_Desc desc{};
+        AHardwareBuffer_describe(ahb, &desc);
+        if (desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || desc.width == 0 || desc.height == 0) {
+            return false;
+        }
+        void* mapped = nullptr;
+        const int fence_fd = (native_frame.ready_sync.sync_kind == LK_NATIVE_SYNC_FD)
+                                 ? native_frame.ready_sync.fd
+                                 : -1;
+        if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, fence_fd, nullptr,
+                                 &mapped) != 0 ||
+            !mapped) {
+            return false;
+        }
+        InferenceFrameView view{};
+        view.data[0] = static_cast<const uint8_t*>(mapped);
+        view.stride_bytes[0] = desc.stride * 4u;
+        view.width = desc.width;
+        view.height = desc.height;
+        view.format = InferencePixelFormat::Rgba32;
+        view.timestamp_us = native_frame.timestamp_us;
+        const bool ok = fn(view);
+        AHardwareBuffer_unlock(ahb, nullptr);
+        return ok;
+    }
     void ShutdownLocked() noexcept {
         const auto& api = LiteRtSharedRuntime::Instance().api;
         seg_session_.Reset(api);

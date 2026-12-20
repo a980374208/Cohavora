@@ -38,6 +38,16 @@ public:
                           FaceLandmarksResult& out_result,
                           std::string* error_out = nullptr) override;
 
+    [[nodiscard]] bool SupportsNativeFrameKind(uint32_t frame_kind) const noexcept override;
+
+    bool RunSegmentationNative(const ::lk_native_frame_descriptor& native_frame,
+                               SegmentationResult& out_result,
+                               std::string* error_out = nullptr) override;
+
+    bool RunFaceLandmarksNative(const ::lk_native_frame_descriptor& native_frame,
+                                FaceLandmarksResult& out_result,
+                                std::string* error_out = nullptr) override;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

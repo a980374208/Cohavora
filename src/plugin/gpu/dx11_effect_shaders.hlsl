@@ -160,6 +160,10 @@ float3 Sample2DLut(float3 rgb, float grid_size) {
     }
 }
 
+float4 PS_DecodeInputRgb(VSQuadOut input) : SV_Target {
+    return float4(DecodeInputRgb(input.uv), 1.0f);
+}
+
 float4 PS_Pass1_Beauty(VSQuadOut input) : SV_Target {
     float2 uv = input.uv;
     float3 orig = DecodeInputRgb(uv);
@@ -364,7 +368,7 @@ cbuffer Pass3Params : register(b0) {
     float4 p3_bg_params;     // x=mode (0=off,1=blur,2=image,3=plugin), y=blur_strength, z=edge_feather, w=has_mask
     float4 p3_tex_info;      // x=frame_w, y=frame_h, z=mask_w, w=mask_h
     float4 p3_bg_uv_xform;   // x=scale_x, y=scale_y, z=offset_x, w=offset_y (aspect cover)
-    float4 p3_flags;         // x=has_bg_image, y=0, z=0, w=0
+    float4 p3_flags;         // x=has_bg_image, y=has_pre_guided_mask, z=0, w=0
 };
 
 Texture2D<float4> g_p3_fg       : register(t0);
@@ -413,7 +417,9 @@ float4 PS_Pass3_Composite(VSQuadOut input) : SV_Target {
         return float4(fg, 1.0f);
     }
 
-    float alpha = GuidedBilateralMask(uv, fg);
+    float alpha = (p3_flags.y > 0.5f && p3_bg_params.w > 0.5f)
+        ? g_p3_mask.SampleLevel(g_linear_clamp, uv, 0)
+        : GuidedBilateralMask(uv, fg);
     float3 bg = fg;
     if (mode == 1) {
         float3 blurred = g_p3_blur.SampleLevel(g_linear_clamp, uv, 0).rgb;
@@ -488,4 +494,119 @@ float2 PS_RgbaToNv12_UV(VSQuadOut input) : SV_Target {
         v = 0.5f + v;
     }
     return saturate(float2(u, v));
+}
+
+// -----------------------------------------------------------------------------
+// Pass 3D: CS_5_0 groupshared separable luma-guided bilateral mask refinement
+// Eliminates redundant 2D 9-tap VRAM fetches inside PS_Pass3_Composite.
+// -----------------------------------------------------------------------------
+cbuffer GuidedCsParams : register(b0) {
+    uint4  g_cs_dims;   // x=width, y=height, z=0, w=0
+    float4 g_cs_params; // x=1/width, y=1/height, z=edge_feather, w=inv_sigma_luma2
+};
+
+Texture2D<float4>        g_cs_fg       : register(t0);
+Texture2D<float>         g_cs_mask_in  : register(t1);
+RWTexture2D<unorm float> g_cs_mask_out : register(u0);
+
+static const float kGuidedSepWeights[5] = { 0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f };
+
+groupshared float2 gs_h_tile[16][20]; // x=luma, y=mask
+
+float2 SampleGuidedHorizSource(int2 coord, int2 max_coord) {
+    int2 c = clamp(coord, int2(0, 0), max_coord);
+    float3 rgb = g_cs_fg.Load(int3(c, 0)).rgb;
+    float luma = dot(rgb, float3(0.299f, 0.587f, 0.114f));
+    float2 uv = (float2(c) + 0.5f) * g_cs_params.xy;
+    float m = g_cs_mask_in.SampleLevel(g_linear_clamp, uv, 0);
+    return float2(luma, m);
+}
+
+[numthreads(16, 16, 1)]
+void CS_GuidedMaskHoriz(
+    uint3 dtid : SV_DispatchThreadID,
+    uint3 gtid : SV_GroupThreadID) {
+    int2 max_coord = int2((int)g_cs_dims.x - 1, (int)g_cs_dims.y - 1);
+    int2 base_coord = int2((int)dtid.x, (int)dtid.y);
+
+    gs_h_tile[gtid.y][gtid.x + 2] = SampleGuidedHorizSource(base_coord, max_coord);
+    if (gtid.x < 2u) {
+        gs_h_tile[gtid.y][gtid.x] =
+            SampleGuidedHorizSource(base_coord - int2(2, 0), max_coord);
+    }
+    if (gtid.x >= 14u) {
+        gs_h_tile[gtid.y][gtid.x + 4] =
+            SampleGuidedHorizSource(base_coord + int2(2, 0), max_coord);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (dtid.x >= g_cs_dims.x || dtid.y >= g_cs_dims.y) {
+        return;
+    }
+
+    float center_luma = gs_h_tile[gtid.y][gtid.x + 2].x;
+    float inv_sigma2 = g_cs_params.w;
+    float sum_w = 0.0f;
+    float sum_m = 0.0f;
+    [unroll]
+    for (int k = -2; k <= 2; ++k) {
+        float2 s = gs_h_tile[gtid.y][(int)gtid.x + 2 + k];
+        float dl = s.x - center_luma;
+        float w = kGuidedSepWeights[k + 2] * exp(-dl * dl * inv_sigma2);
+        sum_m += s.y * w;
+        sum_w += w;
+    }
+    float out_m = (sum_w > 1e-5f) ? (sum_m / sum_w) : gs_h_tile[gtid.y][gtid.x + 2].y;
+    g_cs_mask_out[dtid.xy] = saturate(out_m);
+}
+
+groupshared float2 gs_v_tile[20][16]; // x=luma, y=horiz_mask
+
+float2 SampleGuidedVertSource(int2 coord, int2 max_coord) {
+    int2 c = clamp(coord, int2(0, 0), max_coord);
+    float3 rgb = g_cs_fg.Load(int3(c, 0)).rgb;
+    float luma = dot(rgb, float3(0.299f, 0.587f, 0.114f));
+    float m = g_cs_mask_in.Load(int3(c, 0));
+    return float2(luma, m);
+}
+
+[numthreads(16, 16, 1)]
+void CS_GuidedMaskVert(
+    uint3 dtid : SV_DispatchThreadID,
+    uint3 gtid : SV_GroupThreadID) {
+    int2 max_coord = int2((int)g_cs_dims.x - 1, (int)g_cs_dims.y - 1);
+    int2 base_coord = int2((int)dtid.x, (int)dtid.y);
+
+    gs_v_tile[gtid.y + 2][gtid.x] = SampleGuidedVertSource(base_coord, max_coord);
+    if (gtid.y < 2u) {
+        gs_v_tile[gtid.y][gtid.x] =
+            SampleGuidedVertSource(base_coord - int2(0, 2), max_coord);
+    }
+    if (gtid.y >= 14u) {
+        gs_v_tile[gtid.y + 4][gtid.x] =
+            SampleGuidedVertSource(base_coord + int2(0, 2), max_coord);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (dtid.x >= g_cs_dims.x || dtid.y >= g_cs_dims.y) {
+        return;
+    }
+
+    float center_luma = gs_v_tile[gtid.y + 2][gtid.x].x;
+    float inv_sigma2 = g_cs_params.w;
+    float sum_w = 0.0f;
+    float sum_m = 0.0f;
+    [unroll]
+    for (int k = -2; k <= 2; ++k) {
+        float2 s = gs_v_tile[(int)gtid.y + 2 + k][gtid.x];
+        float dl = s.x - center_luma;
+        float w = kGuidedSepWeights[k + 2] * exp(-dl * dl * inv_sigma2);
+        sum_m += s.y * w;
+        sum_w += w;
+    }
+    float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : gs_v_tile[gtid.y + 2][gtid.x].y;
+    float feather = lerp(0.03f, 0.24f, saturate(g_cs_params.z));
+    g_cs_mask_out[dtid.xy] = saturate(smoothstep(0.50f - feather, 0.50f + feather, guided));
 }

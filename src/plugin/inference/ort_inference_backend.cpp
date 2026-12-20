@@ -1,8 +1,10 @@
 #include "src/plugin/inference/inference_backend.h"
+#include "src/render/api/render_native_frame_contract.h"
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -16,6 +18,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <d3d11_4.h>
+#include <wrl/client.h>
+#include "src/platform/win/shared_d3d11_device_manager.h"
 #define COHAVORA_ORT_CALL __stdcall
 #else
 #include <dlfcn.h>
@@ -46,6 +51,8 @@ struct OrtCustomOp;
 struct OrtModelMetadata;
 struct OrtKernelInfo;
 struct OrtKernelContext;
+struct OrtThreadingOptions;
+struct OrtArenaCfg;
 
 enum OrtLoggingLevel : int32_t {
     ORT_LOGGING_LEVEL_VERBOSE = 0,
@@ -367,6 +374,119 @@ struct OrtApi {
     void(COHAVORA_ORT_CALL* ReleaseTypeInfo)(OrtTypeInfo* input);
     void(COHAVORA_ORT_CALL* ReleaseTensorTypeAndShapeInfo)(OrtTensorTypeAndShapeInfo* input);
     void(COHAVORA_ORT_CALL* ReleaseSessionOptions)(OrtSessionOptions* input);
+    void(COHAVORA_ORT_CALL* ReleaseCustomOpDomain)(OrtCustomOpDomain* input);
+
+    // Slots 103..143 (ORT API v2..v4+, verified against onnxruntime_c_api.h).
+    OrtStatus*(COHAVORA_ORT_CALL* GetDenotationFromTypeInfo)(const OrtTypeInfo* type_info,
+                                                             const char** const denotation,
+                                                             size_t* len);
+    OrtStatus*(COHAVORA_ORT_CALL* CastTypeInfoToMapTypeInfo)(const OrtTypeInfo* type_info,
+                                                             const OrtMapTypeInfo** out);
+    OrtStatus*(COHAVORA_ORT_CALL* CastTypeInfoToSequenceTypeInfo)(const OrtTypeInfo* type_info,
+                                                                  const OrtSequenceTypeInfo** out);
+    OrtStatus*(COHAVORA_ORT_CALL* GetMapKeyType)(const OrtMapTypeInfo* map_type_info,
+                                                 ONNXTensorElementDataType* out);
+    OrtStatus*(COHAVORA_ORT_CALL* GetMapValueType)(const OrtMapTypeInfo* map_type_info,
+                                                   OrtTypeInfo** type_info);
+    OrtStatus*(COHAVORA_ORT_CALL* GetSequenceElementType)(
+        const OrtSequenceTypeInfo* sequence_type_info,
+        OrtTypeInfo** type_info);
+    void(COHAVORA_ORT_CALL* ReleaseMapTypeInfo)(OrtMapTypeInfo* input);
+    void(COHAVORA_ORT_CALL* ReleaseSequenceTypeInfo)(OrtSequenceTypeInfo* input);
+
+    OrtStatus*(COHAVORA_ORT_CALL* SessionEndProfiling)(OrtSession* session,
+                                                       OrtAllocator* allocator,
+                                                       char** out);
+    OrtStatus*(COHAVORA_ORT_CALL* SessionGetModelMetadata)(const OrtSession* session,
+                                                           OrtModelMetadata** out);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetProducerName)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        char** value);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetGraphName)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        char** value);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetDomain)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        char** value);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetDescription)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        char** value);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataLookupCustomMetadataMap)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        const char* key,
+        char** value);
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetVersion)(
+        const OrtModelMetadata* model_metadata,
+        int64_t* value);
+    void(COHAVORA_ORT_CALL* ReleaseModelMetadata)(OrtModelMetadata* input);
+
+    OrtStatus*(COHAVORA_ORT_CALL* CreateEnvWithGlobalThreadPools)(
+        OrtLoggingLevel log_severity_level,
+        const char* logid,
+        const OrtThreadingOptions* tp_options,
+        OrtEnv** out);
+    OrtStatus*(COHAVORA_ORT_CALL* DisablePerSessionThreads)(OrtSessionOptions* options);
+    OrtStatus*(COHAVORA_ORT_CALL* CreateThreadingOptions)(OrtThreadingOptions** out);
+    void(COHAVORA_ORT_CALL* ReleaseThreadingOptions)(OrtThreadingOptions* input);
+
+    OrtStatus*(COHAVORA_ORT_CALL* ModelMetadataGetCustomMetadataMapKeys)(
+        const OrtModelMetadata* model_metadata,
+        OrtAllocator* allocator,
+        char*** keys,
+        int64_t* num_keys);
+    OrtStatus*(COHAVORA_ORT_CALL* AddFreeDimensionOverrideByName)(OrtSessionOptions* options,
+                                                                  const char* dim_name,
+                                                                  int64_t dim_value);
+    OrtStatus*(COHAVORA_ORT_CALL* GetAvailableProviders)(char*** out_ptr, int* provider_length);
+    OrtStatus*(COHAVORA_ORT_CALL* ReleaseAvailableProviders)(char** ptr, int providers_length);
+    OrtStatus*(COHAVORA_ORT_CALL* GetStringTensorElementLength)(const OrtValue* value,
+                                                                size_t index,
+                                                                size_t* out);
+    OrtStatus*(COHAVORA_ORT_CALL* GetStringTensorElement)(const OrtValue* value,
+                                                          size_t s_len,
+                                                          size_t index,
+                                                          void* s);
+    OrtStatus*(COHAVORA_ORT_CALL* FillStringTensorElement)(OrtValue* value,
+                                                           const char* s,
+                                                           size_t index);
+    OrtStatus*(COHAVORA_ORT_CALL* AddSessionConfigEntry)(OrtSessionOptions* options,
+                                                         const char* config_key,
+                                                         const char* config_value);
+    OrtStatus*(COHAVORA_ORT_CALL* CreateAllocator)(const OrtSession* session,
+                                                   const OrtMemoryInfo* mem_info,
+                                                   OrtAllocator** out);
+    void(COHAVORA_ORT_CALL* ReleaseAllocator)(OrtAllocator* input);
+
+    OrtStatus*(COHAVORA_ORT_CALL* RunWithBinding)(OrtSession* session,
+                                                  const OrtRunOptions* run_options,
+                                                  const OrtIoBinding* binding_ptr);
+    OrtStatus*(COHAVORA_ORT_CALL* CreateIoBinding)(OrtSession* session, OrtIoBinding** out);
+    void(COHAVORA_ORT_CALL* ReleaseIoBinding)(OrtIoBinding* input);
+    OrtStatus*(COHAVORA_ORT_CALL* BindInput)(OrtIoBinding* binding_ptr,
+                                             const char* name,
+                                             const OrtValue* val_ptr);
+    OrtStatus*(COHAVORA_ORT_CALL* BindOutput)(OrtIoBinding* binding_ptr,
+                                              const char* name,
+                                              const OrtValue* val_ptr);
+    OrtStatus*(COHAVORA_ORT_CALL* BindOutputToDevice)(OrtIoBinding* binding_ptr,
+                                                      const char* name,
+                                                      const OrtMemoryInfo* mem_info_ptr);
+    OrtStatus*(COHAVORA_ORT_CALL* GetBoundOutputNames)(const OrtIoBinding* binding_ptr,
+                                                       OrtAllocator* allocator,
+                                                       char** buffer,
+                                                       size_t** lengths,
+                                                       size_t* count);
+    OrtStatus*(COHAVORA_ORT_CALL* GetBoundOutputValues)(const OrtIoBinding* binding_ptr,
+                                                        OrtAllocator* allocator,
+                                                        OrtValue*** output,
+                                                        size_t* output_count);
+    void(COHAVORA_ORT_CALL* ClearBoundInputs)(OrtIoBinding* binding_ptr);
+    void(COHAVORA_ORT_CALL* ClearBoundOutputs)(OrtIoBinding* binding_ptr);
 };
 
 struct OrtApiBase {
@@ -375,7 +495,9 @@ struct OrtApiBase {
 };
 
 using OrtGetApiBaseFn = const OrtApiBase*(COHAVORA_ORT_CALL*)();
-using OrtAppendDmlEpFn = OrtStatus*(COHAVORA_ORT_CALL*)(OrtSessionOptions* options, int device_id);
+using OrtAppendDeviceEpFn = OrtStatus*(COHAVORA_ORT_CALL*)(OrtSessionOptions* options, int device_id);
+using OrtAppendNamedEpFn = OrtStatus*(COHAVORA_ORT_CALL*)(OrtSessionOptions* options,
+                                                          const char* device_type);
 
 uint64_t NowMicros() noexcept {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -428,9 +550,20 @@ struct OrtSharedRuntime {
 #endif
     const OrtApiBase* api_base = nullptr;
     const OrtApi* api = nullptr;
+    uint32_t api_version = 0;
     OrtEnv* env = nullptr;
-    OrtAppendDmlEpFn append_dml_ep = nullptr;
+    OrtAppendDeviceEpFn append_dml_ep = nullptr;
+    OrtAppendDeviceEpFn append_trt_ep = nullptr;
+    OrtAppendDeviceEpFn append_cuda_ep = nullptr;
+    OrtAppendNamedEpFn append_openvino_ep = nullptr;
+    OrtAppendDeviceEpFn append_migraphx_ep = nullptr;
     std::string version_string;
+
+    [[nodiscard]] bool SupportsIoBinding() const noexcept {
+        return api_version >= 4 && api && api->CreateIoBinding && api->ReleaseIoBinding &&
+               api->BindInput && api->BindOutputToDevice && api->RunWithBinding &&
+               api->GetBoundOutputValues && api->ClearBoundInputs && api->ClearBoundOutputs;
+    }
 
     static OrtSharedRuntime& Instance() {
         static OrtSharedRuntime inst;
@@ -496,7 +629,7 @@ struct OrtSharedRuntime {
         }
         auto get_api_base =
             reinterpret_cast<OrtGetApiBaseFn>(GetProcAddress(module, "OrtGetApiBase"));
-        append_dml_ep = reinterpret_cast<OrtAppendDmlEpFn>(
+        append_dml_ep = reinterpret_cast<OrtAppendDeviceEpFn>(
             GetProcAddress(module, "OrtSessionOptionsAppendExecutionProvider_DML"));
 #else
         for (const auto& candidate : candidates) {
@@ -520,6 +653,14 @@ struct OrtSharedRuntime {
         }
         auto get_api_base =
             reinterpret_cast<OrtGetApiBaseFn>(::dlsym(module, "OrtGetApiBase"));
+        append_trt_ep = reinterpret_cast<OrtAppendDeviceEpFn>(
+            ::dlsym(module, "OrtSessionOptionsAppendExecutionProvider_TensorRT"));
+        append_cuda_ep = reinterpret_cast<OrtAppendDeviceEpFn>(
+            ::dlsym(module, "OrtSessionOptionsAppendExecutionProvider_CUDA"));
+        append_openvino_ep = reinterpret_cast<OrtAppendNamedEpFn>(
+            ::dlsym(module, "OrtSessionOptionsAppendExecutionProvider_OpenVINO"));
+        append_migraphx_ep = reinterpret_cast<OrtAppendDeviceEpFn>(
+            ::dlsym(module, "OrtSessionOptionsAppendExecutionProvider_MIGraphX"));
 #endif
 
         if (!get_api_base) {
@@ -539,6 +680,7 @@ struct OrtSharedRuntime {
         for (uint32_t v : kVersions) {
             api = api_base->GetApi(v);
             if (api) {
+                api_version = v;
                 break;
             }
         }
@@ -570,8 +712,13 @@ struct OrtSharedRuntime {
         }
         env = nullptr;
         api = nullptr;
+        api_version = 0;
         api_base = nullptr;
         append_dml_ep = nullptr;
+        append_trt_ep = nullptr;
+        append_cuda_ep = nullptr;
+        append_openvino_ep = nullptr;
+        append_migraphx_ep = nullptr;
         if (module) {
 #if defined(_WIN32)
             FreeLibrary(module);
@@ -585,6 +732,7 @@ struct OrtSharedRuntime {
 
 struct OrtSessionWrapper {
     OrtSession* session = nullptr;
+    OrtIoBinding* io_binding = nullptr;
     std::string input_name;
     std::vector<std::string> output_names;
     std::vector<int64_t> input_dims;
@@ -592,9 +740,15 @@ struct OrtSessionWrapper {
     detail::TensorLayout input_layout = detail::TensorLayout::NCHW;
     uint32_t input_width = 0;
     uint32_t input_height = 0;
-    bool using_dml = false;
+    bool using_hw_ep = false;
+    bool using_model_cache = false;
+    std::string ep_name;
 
-    void Reset(const OrtApi* api) noexcept {
+    void Reset(const OrtApi* api, uint32_t api_ver = 0) noexcept {
+        if (api && io_binding && api_ver >= 4 && api->ReleaseIoBinding) {
+            api->ReleaseIoBinding(io_binding);
+        }
+        io_binding = nullptr;
         if (api && session && api->ReleaseSession) {
             api->ReleaseSession(session);
         }
@@ -604,9 +758,48 @@ struct OrtSessionWrapper {
         input_dims.clear();
         input_width = 0;
         input_height = 0;
-        using_dml = false;
+        using_hw_ep = false;
+        using_model_cache = false;
+        ep_name.clear();
     }
 };
+
+uint64_t HashModelBlobFnv1a(const ModelBlobView& blob, const char* ep_tag) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    const size_t step = blob.size > 65536 ? (blob.size / 16384) : 1;
+    for (size_t i = 0; i < blob.size; i += step) {
+        h ^= static_cast<uint64_t>(blob.data[i]);
+        h *= 1099511628211ULL;
+    }
+    h ^= static_cast<uint64_t>(blob.size);
+    h *= 1099511628211ULL;
+    if (ep_tag) {
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(ep_tag); *p; ++p) {
+            h ^= static_cast<uint64_t>(*p);
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
+std::filesystem::path BuildOptimizedCachePath(const ModelBlobView& blob,
+                                              const std::string& cache_dir,
+                                              const char* ep_tag) {
+    if (cache_dir.empty() || !blob.IsValid()) {
+        return {};
+    }
+    std::error_code ec;
+    const std::filesystem::path dir(cache_dir);
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        return {};
+    }
+    char name_buf[96]{};
+    const uint64_t h = HashModelBlobFnv1a(blob, ep_tag);
+    std::snprintf(name_buf, sizeof(name_buf), "cohavora_%016llx_%s.ort",
+                  static_cast<unsigned long long>(h), ep_tag ? ep_tag : "cpu");
+    return dir / name_buf;
+}
 
 bool ConsumeStatus(const OrtApi* api, OrtStatus* status, std::string* error_out) {
     if (!status) {
@@ -625,40 +818,150 @@ bool ConsumeStatus(const OrtApi* api, OrtStatus* status, std::string* error_out)
 bool CreateWrappedSession(OrtSharedRuntime& rt,
                           const ModelBlobView& blob,
                           const InferenceSessionOptions& opts,
-                          uint32_t fallback_w,
-                          uint32_t fallback_h,
+                          uint32_t default_w,
+                          uint32_t default_h,
                           OrtSessionWrapper& out_wrap,
                           std::string* error_out) {
-    out_wrap.Reset(rt.api);
+    out_wrap.Reset(rt.api, rt.api_version);
     if (!blob.IsValid()) {
         return false;
     }
 
     const OrtApi* api = rt.api;
-    auto build_with_ep = [&](bool try_dml, OrtSession** out_session) -> bool {
-        OrtSessionOptions* so = nullptr;
-        if (!ConsumeStatus(api, api->CreateSessionOptions(&so), error_out)) {
-            return false;
-        }
-        const int threads = static_cast<int>(std::clamp<uint32_t>(opts.max_threads, 1, 8));
-        ConsumeStatus(api, api->SetIntraOpNumThreads(so, threads), nullptr);
-        ConsumeStatus(api, api->SetInterOpNumThreads(so, 1), nullptr);
-        ConsumeStatus(api, api->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL), nullptr);
+    enum class EpChoice : uint8_t {
+        Cpu = 0,
+        DirectMl = 1,
+        TensorRt = 2,
+        Cuda = 3,
+        OpenVino = 4,
+        MiGraphX = 5,
+    };
 
-        bool dml_added = false;
-        if (try_dml && rt.append_dml_ep) {
-            // DirectML requires sequential execution and disabled mem pattern.
-            ConsumeStatus(api, api->SetSessionExecutionMode(so, ORT_SEQUENTIAL), nullptr);
-            ConsumeStatus(api, api->DisableMemPattern(so), nullptr);
-            if (ConsumeStatus(api, rt.append_dml_ep(so, 0), nullptr)) {
-                dml_added = true;
+    auto ep_tag_of = [](EpChoice ep) -> const char* {
+        switch (ep) {
+            case EpChoice::DirectMl: return "directml";
+            case EpChoice::TensorRt: return "tensorrt";
+            case EpChoice::Cuda: return "cuda";
+            case EpChoice::OpenVino: return "openvino";
+            case EpChoice::MiGraphX: return "migraphx";
+            case EpChoice::Cpu:
+            default: return "cpu";
+        }
+    };
+
+    auto build_with_ep = [&](EpChoice ep,
+                             OrtSession** out_session,
+                             bool& out_used_cache) -> bool {
+        out_used_cache = false;
+        const auto cache_path =
+            BuildOptimizedCachePath(blob, opts.optimized_model_cache_dir, ep_tag_of(ep));
+        std::error_code ec;
+        const bool has_cached_file =
+            !cache_path.empty() &&
+            std::filesystem::is_regular_file(cache_path, ec) && !ec &&
+            std::filesystem::file_size(cache_path, ec) > 0 && !ec;
+
+        auto configure_options = [&](bool load_from_cache, OrtSessionOptions*& so) -> bool {
+            if (!ConsumeStatus(api, api->CreateSessionOptions(&so), error_out)) {
+                return false;
+            }
+            const int threads = static_cast<int>(std::clamp<uint32_t>(opts.max_threads, 1, 8));
+            ConsumeStatus(api, api->SetIntraOpNumThreads(so, threads), nullptr);
+            ConsumeStatus(api, api->SetInterOpNumThreads(so, 1), nullptr);
+            ConsumeStatus(
+                api,
+                api->SetSessionGraphOptimizationLevel(
+                    so, load_from_cache ? ORT_DISABLE_ALL : ORT_ENABLE_ALL),
+                nullptr);
+
+            if (!load_from_cache && !cache_path.empty() && api->SetOptimizedModelFilePath) {
+#if defined(_WIN32)
+                const std::wstring wpath = cache_path.wstring();
+                if (ConsumeStatus(api, api->SetOptimizedModelFilePath(so, wpath.c_str()), nullptr)) {
+                    out_used_cache = true;
+                }
+#else
+                const std::string spath = cache_path.string();
+                if (ConsumeStatus(api, api->SetOptimizedModelFilePath(so, spath.c_str()), nullptr)) {
+                    out_used_cache = true;
+                }
+#endif
+            }
+
+            bool hw_added = false;
+            switch (ep) {
+                case EpChoice::DirectMl:
+                    if (rt.append_dml_ep) {
+                        ConsumeStatus(api, api->SetSessionExecutionMode(so, ORT_SEQUENTIAL), nullptr);
+                        ConsumeStatus(api, api->DisableMemPattern(so), nullptr);
+                        hw_added = ConsumeStatus(api, rt.append_dml_ep(so, 0), nullptr);
+                    }
+                    break;
+                case EpChoice::TensorRt:
+                    if (rt.append_trt_ep) {
+                        hw_added = ConsumeStatus(api, rt.append_trt_ep(so, 0), nullptr);
+                    }
+                    break;
+                case EpChoice::Cuda:
+                    if (rt.append_cuda_ep) {
+                        hw_added = ConsumeStatus(api, rt.append_cuda_ep(so, 0), nullptr);
+                    }
+                    break;
+                case EpChoice::OpenVino:
+                    if (rt.append_openvino_ep) {
+                        const char* dev = opts.allow_fp16 ? "GPU_FP16" : "GPU_FP32";
+                        hw_added = ConsumeStatus(api, rt.append_openvino_ep(so, dev), nullptr);
+                    }
+                    break;
+                case EpChoice::MiGraphX:
+                    if (rt.append_migraphx_ep) {
+                        hw_added = ConsumeStatus(api, rt.append_migraphx_ep(so, 0), nullptr);
+                    }
+                    break;
+                case EpChoice::Cpu:
+                default:
+                    break;
+            }
+            if (ep != EpChoice::Cpu && !hw_added) {
+                api->ReleaseSessionOptions(so);
+                so = nullptr;
+                return false;
+            }
+            if (ep != EpChoice::DirectMl) {
+                ConsumeStatus(api, api->EnableMemPattern(so), nullptr);
+                ConsumeStatus(api, api->EnableCpuMemArena(so), nullptr);
+            }
+            return true;
+        };
+
+        if (has_cached_file && api->CreateSession) {
+            OrtSessionOptions* so = nullptr;
+            if (configure_options(true, so)) {
+#if defined(_WIN32)
+                const std::wstring wpath = cache_path.wstring();
+                const bool ok_cached = ConsumeStatus(
+                    api, api->CreateSession(rt.env, wpath.c_str(), so, out_session), nullptr);
+#else
+                const std::string spath = cache_path.string();
+                const bool ok_cached = ConsumeStatus(
+                    api, api->CreateSession(rt.env, spath.c_str(), so, out_session), nullptr);
+#endif
+                api->ReleaseSessionOptions(so);
+                if (ok_cached && *out_session) {
+                    out_used_cache = true;
+                    return true;
+                }
+                if (*out_session) {
+                    api->ReleaseSession(*out_session);
+                    *out_session = nullptr;
+                }
             }
         }
-        if (!dml_added) {
-            ConsumeStatus(api, api->EnableMemPattern(so), nullptr);
-            ConsumeStatus(api, api->EnableCpuMemArena(so), nullptr);
-        }
 
+        OrtSessionOptions* so = nullptr;
+        if (!configure_options(false, so)) {
+            return false;
+        }
         const bool ok = ConsumeStatus(
             api, api->CreateSessionFromArray(rt.env, blob.data, blob.size, so, out_session),
             error_out);
@@ -670,17 +973,45 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
         return ok && *out_session != nullptr;
     };
 
-    const bool want_dml =
-        (opts.device_preference != InferenceDevicePreference::CpuOnly) && (rt.append_dml_ep != nullptr);
-    if (want_dml && build_with_ep(true, &out_wrap.session)) {
-        out_wrap.using_dml = true;
-    } else if (!build_with_ep(false, &out_wrap.session)) {
-        return false;
+    const bool want_hw = (opts.device_preference != InferenceDevicePreference::CpuOnly);
+    bool built = false;
+    bool used_cache = false;
+    EpChoice chosen_ep = EpChoice::Cpu;
+    if (want_hw) {
+        const EpChoice hw_order[] = {
+            EpChoice::DirectMl,
+            EpChoice::TensorRt,
+            EpChoice::Cuda,
+            EpChoice::OpenVino,
+            EpChoice::MiGraphX,
+        };
+        for (EpChoice ep : hw_order) {
+            if (build_with_ep(ep, &out_wrap.session, used_cache)) {
+                built = true;
+                chosen_ep = ep;
+                break;
+            }
+        }
+    }
+    if (!built) {
+        if (!build_with_ep(EpChoice::Cpu, &out_wrap.session, used_cache)) {
+            return false;
+        }
+        chosen_ep = EpChoice::Cpu;
+    }
+    out_wrap.using_hw_ep = (chosen_ep != EpChoice::Cpu);
+    out_wrap.using_model_cache = used_cache;
+    out_wrap.ep_name = std::string("ort-") + ep_tag_of(chosen_ep);
+
+    if (rt.SupportsIoBinding()) {
+        if (!ConsumeStatus(api, api->CreateIoBinding(out_wrap.session, &out_wrap.io_binding), nullptr)) {
+            out_wrap.io_binding = nullptr;
+        }
     }
 
     OrtAllocator* alloc = nullptr;
     if (!ConsumeStatus(api, api->GetAllocatorWithDefaultOptions(&alloc), error_out) || !alloc) {
-        out_wrap.Reset(api);
+        out_wrap.Reset(api, rt.api_version);
         return false;
     }
 
@@ -689,7 +1020,7 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
     if (!ConsumeStatus(api, api->SessionGetInputCount(out_wrap.session, &in_count), error_out) ||
         !ConsumeStatus(api, api->SessionGetOutputCount(out_wrap.session, &out_count), error_out) ||
         in_count == 0 || out_count == 0) {
-        out_wrap.Reset(api);
+        out_wrap.Reset(api, rt.api_version);
         return false;
     }
 
@@ -697,7 +1028,7 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
     if (!ConsumeStatus(api, api->SessionGetInputName(out_wrap.session, 0, alloc, &raw_in_name),
                        error_out) ||
         !raw_in_name) {
-        out_wrap.Reset(api);
+        out_wrap.Reset(api, rt.api_version);
         return false;
     }
     out_wrap.input_name = raw_in_name;
@@ -714,7 +1045,7 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
         }
     }
     if (out_wrap.output_names.empty()) {
-        out_wrap.Reset(api);
+        out_wrap.Reset(api, rt.api_version);
         return false;
     }
 
@@ -745,10 +1076,10 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
             out_wrap.input_layout = detail::TensorLayout::NHWC;
             out_wrap.input_height = out_wrap.input_dims[1] > 0
                                         ? static_cast<uint32_t>(out_wrap.input_dims[1])
-                                        : fallback_h;
+                                        : default_h;
             out_wrap.input_width = out_wrap.input_dims[2] > 0
                                        ? static_cast<uint32_t>(out_wrap.input_dims[2])
-                                       : fallback_w;
+                                       : default_w;
             out_wrap.input_dims[1] = out_wrap.input_height;
             out_wrap.input_dims[2] = out_wrap.input_width;
         } else {
@@ -758,21 +1089,86 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
             }
             out_wrap.input_height = out_wrap.input_dims[2] > 0
                                         ? static_cast<uint32_t>(out_wrap.input_dims[2])
-                                        : fallback_h;
+                                        : default_h;
             out_wrap.input_width = out_wrap.input_dims[3] > 0
                                        ? static_cast<uint32_t>(out_wrap.input_dims[3])
-                                       : fallback_w;
+                                       : default_w;
             out_wrap.input_dims[2] = out_wrap.input_height;
             out_wrap.input_dims[3] = out_wrap.input_width;
         }
     } else {
         out_wrap.input_layout = detail::TensorLayout::NCHW;
-        out_wrap.input_width = fallback_w;
-        out_wrap.input_height = fallback_h;
-        out_wrap.input_dims = {1, 3, fallback_h, fallback_w};
+        out_wrap.input_width = default_w;
+        out_wrap.input_height = default_h;
+        out_wrap.input_dims = {1, 3, default_h, default_w};
     }
 
     return true;
+}
+
+bool RunWrappedSession(const OrtSharedRuntime& rt,
+                       const OrtSessionWrapper& wrap,
+                       const OrtMemoryInfo* output_mem_info,
+                       const OrtValue* input_tensor,
+                       const char* const* output_names,
+                       size_t output_count,
+                       std::vector<OrtValue*>& out_values,
+                       std::string* error_out) {
+    const OrtApi* api = rt.api;
+    out_values.assign(output_count, nullptr);
+    if (!api || !wrap.session || !input_tensor || output_count == 0) {
+        return false;
+    }
+
+    if (wrap.io_binding && rt.SupportsIoBinding() && output_mem_info) {
+        api->ClearBoundInputs(wrap.io_binding);
+        api->ClearBoundOutputs(wrap.io_binding);
+        bool bound = ConsumeStatus(
+            api, api->BindInput(wrap.io_binding, wrap.input_name.c_str(), input_tensor), error_out);
+        for (size_t i = 0; bound && i < output_count; ++i) {
+            bound = ConsumeStatus(
+                api, api->BindOutputToDevice(wrap.io_binding, output_names[i], output_mem_info),
+                error_out);
+        }
+        if (bound &&
+            ConsumeStatus(api, api->RunWithBinding(wrap.session, nullptr, wrap.io_binding),
+                          error_out)) {
+            OrtAllocator* alloc = nullptr;
+            OrtValue** raw_outputs = nullptr;
+            size_t raw_count = 0;
+            if (ConsumeStatus(api, api->GetAllocatorWithDefaultOptions(&alloc), nullptr) &&
+                alloc &&
+                ConsumeStatus(
+                    api,
+                    api->GetBoundOutputValues(wrap.io_binding, alloc, &raw_outputs, &raw_count),
+                    error_out)) {
+                const size_t n = std::min(output_count, raw_count);
+                for (size_t i = 0; i < n; ++i) {
+                    out_values[i] = raw_outputs[i];
+                }
+                for (size_t i = n; i < raw_count; ++i) {
+                    if (raw_outputs[i]) {
+                        api->ReleaseValue(raw_outputs[i]);
+                    }
+                }
+                if (raw_outputs) {
+                    alloc->Free(alloc, raw_outputs);
+                }
+                api->ClearBoundInputs(wrap.io_binding);
+                api->ClearBoundOutputs(wrap.io_binding);
+                return n > 0;
+            }
+        }
+        api->ClearBoundInputs(wrap.io_binding);
+        api->ClearBoundOutputs(wrap.io_binding);
+    }
+
+    const char* in_names[1] = {wrap.input_name.c_str()};
+    return ConsumeStatus(
+        api,
+        api->Run(wrap.session, nullptr, in_names, &input_tensor, 1, output_names, output_count,
+                 out_values.data()),
+        error_out);
 }
 
 } // namespace
@@ -787,10 +1183,16 @@ public:
         info.backend_kind = runtime_loaded_ ? InferenceBackendKind::Ort
                                             : InferenceBackendKind::Fallback;
         if (!runtime_loaded_) {
-            info.backend_name = "ort-fallback-cpu";
-        } else if (seg_session_.using_dml || landmark_session_.using_dml ||
-                   det_session_.using_dml) {
-            info.backend_name = "ort-directml";
+            info.backend_name = "ort-cpu-lite";
+        } else if (seg_session_.using_hw_ep || landmark_session_.using_hw_ep ||
+                   det_session_.using_hw_ep) {
+            if (!seg_session_.ep_name.empty()) {
+                info.backend_name = seg_session_.ep_name;
+            } else if (!landmark_session_.ep_name.empty()) {
+                info.backend_name = landmark_session_.ep_name;
+            } else {
+                info.backend_name = "ort-directml";
+            }
             info.hardware_accelerated = true;
         } else {
             info.backend_name = "ort-cpu-avx2";
@@ -800,6 +1202,15 @@ public:
         info.segmentation_model_ready = (seg_session_.session != nullptr);
         info.face_detector_model_ready = (det_session_.session != nullptr);
         info.face_landmark_model_ready = (landmark_session_.session != nullptr);
+        info.io_binding_active = (seg_session_.io_binding != nullptr ||
+                                  landmark_session_.io_binding != nullptr ||
+                                  det_session_.io_binding != nullptr);
+        info.model_cache_enabled = (seg_session_.using_model_cache ||
+                                    landmark_session_.using_model_cache ||
+                                    det_session_.using_model_cache);
+#if defined(_WIN32)
+        info.native_frame_inference_supported = true;
+#endif
         return info;
     }
 
@@ -917,15 +1328,12 @@ public:
             return true;
         }
 
-        const char* in_names[1] = {seg_session_.input_name.c_str()};
         const char* out_names[1] = {seg_session_.output_names[0].c_str()};
-        OrtValue* output_tensor = nullptr;
-        const bool ran = ConsumeStatus(
-            api,
-            api->Run(seg_session_.session, nullptr, in_names, &input_tensor, 1, out_names, 1,
-                     &output_tensor),
-            error_out);
+        std::vector<OrtValue*> seg_outs;
+        const bool ran = RunWrappedSession(
+            rt, seg_session_, cpu_mem_info_, input_tensor, out_names, 1, seg_outs, error_out);
         api->ReleaseValue(input_tensor);
+        OrtValue* output_tensor = (!seg_outs.empty()) ? seg_outs[0] : nullptr;
 
         if (!ran || !output_tensor) {
             if (output_tensor) {
@@ -978,7 +1386,7 @@ public:
                 if (size_t{mw} * mh * ch <= out_elem_count) {
                     detail::ConvertMaskOutputToU8(static_cast<const float*>(raw_out), mw, mh, ch,
                                                   layout, out_result);
-                    out_result.used_hardware_ep = seg_session_.using_dml;
+                    out_result.used_hardware_ep = seg_session_.using_hw_ep;
                     out_result.used_fallback_heuristic = false;
                     parsed = true;
                 }
@@ -1086,13 +1494,10 @@ public:
         for (const auto& s : landmark_session_.output_names) {
             out_names.push_back(s.c_str());
         }
-        std::vector<OrtValue*> lm_outs(out_names.size(), nullptr);
-        const char* in_names[1] = {landmark_session_.input_name.c_str()};
-        const bool ran = ConsumeStatus(
-            api,
-            api->Run(landmark_session_.session, nullptr, in_names, &lm_in, 1, out_names.data(),
-                     out_names.size(), lm_outs.data()),
-            error_out);
+        std::vector<OrtValue*> lm_outs;
+        const bool ran = RunWrappedSession(
+            rt, landmark_session_, cpu_mem_info_, lm_in, out_names.data(), out_names.size(),
+            lm_outs, error_out);
         api->ReleaseValue(lm_in);
 
         bool parsed = false;
@@ -1126,7 +1531,7 @@ public:
                 }
                 out_result.tracking_roi = roi;
                 out_result.ran_full_frame_detection = run_full;
-                out_result.used_hardware_ep = landmark_session_.using_dml;
+                out_result.used_hardware_ep = landmark_session_.using_hw_ep;
                 out_result.used_fallback_heuristic = false;
                 tracker_.Update(frame.frame_index, run_full, out_result.detected,
                                 out_result.confidence, out_result.face_bbox);
@@ -1147,13 +1552,247 @@ public:
         return true;
     }
 
+    bool SupportsNativeFrameKind(uint32_t frame_kind) const noexcept override {
+#if defined(_WIN32)
+        return frame_kind == LK_NATIVE_FRAME_DX11_SHARED_NV12;
+#else
+        (void)frame_kind;
+        return false;
+#endif
+    }
+
+    bool RunSegmentationNative(const ::lk_native_frame_descriptor& native_frame,
+                               SegmentationResult& out_result,
+                               std::string* error_out) override {
+#if defined(_WIN32)
+        InferenceFrameView view{};
+        if (!DownscaleDx11NativeToRgb24(native_frame,
+                                        std::max<uint32_t>(16u, options_.seg_input_width),
+                                        std::max<uint32_t>(16u, options_.seg_input_height),
+                                        view, error_out)) {
+            return false;
+        }
+        return RunSegmentation(view, out_result, error_out);
+#else
+        (void)native_frame;
+        (void)out_result;
+        if (error_out) *error_out = "Native frame inference unsupported on this platform";
+        return false;
+#endif
+    }
+
+    bool RunFaceLandmarksNative(const ::lk_native_frame_descriptor& native_frame,
+                                FaceLandmarksResult& out_result,
+                                std::string* error_out) override {
+#if defined(_WIN32)
+        InferenceFrameView view{};
+        const uint32_t side = std::max<uint32_t>(
+            16u, std::max(options_.landmark_input_size, options_.face_det_input_size));
+        if (!DownscaleDx11NativeToRgb24(native_frame, side, side, view, error_out)) {
+            return false;
+        }
+        return RunFaceLandmarks(view, out_result, error_out);
+#else
+        (void)native_frame;
+        (void)out_result;
+        if (error_out) *error_out = "Native frame inference unsupported on this platform";
+        return false;
+#endif
+    }
+
 private:
+#if defined(_WIN32)
+    bool DownscaleDx11NativeToRgb24(const ::lk_native_frame_descriptor& native_frame,
+                                    uint32_t dst_w,
+                                    uint32_t dst_h,
+                                    InferenceFrameView& out_view,
+                                    std::string* error_out) {
+        if (native_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
+            native_frame.frame_kind != LK_NATIVE_FRAME_DX11_SHARED_NV12 ||
+            native_frame.native_handle == 0 ||
+            native_frame.width < 2u || native_frame.height < 2u) {
+            if (error_out) *error_out = "Invalid DX11_SHARED_NV12 descriptor";
+            return false;
+        }
+
+        std::lock_guard<std::mutex> d3d_lock(native_d3d_mutex_);
+        auto& mgr = livekit::win::SharedD3d11DeviceManager::Instance();
+        LUID req_luid{};
+        req_luid.LowPart = native_frame.adapter_luid_low;
+        req_luid.HighPart = native_frame.adapter_luid_high;
+        auto dev_entry = (req_luid.LowPart != 0 || req_luid.HighPart != 0)
+                             ? mgr.AcquireForAdapter(req_luid)
+                             : mgr.AcquireDefaultDevice();
+        if (!dev_entry || !dev_entry->device || !dev_entry->context) {
+            if (error_out) *error_out = "SharedD3d11DeviceManager unavailable";
+            return false;
+        }
+
+        std::unique_lock<std::mutex> ctx_lock;
+        if (dev_entry->context_mutex) {
+            ctx_lock = std::unique_lock<std::mutex>(*dev_entry->context_mutex);
+        }
+
+        using Microsoft::WRL::ComPtr;
+        ComPtr<ID3D11VideoDevice> video_dev;
+        ComPtr<ID3D11VideoContext> video_ctx;
+        if (FAILED(dev_entry->device.As(&video_dev)) ||
+            FAILED(dev_entry->context.As(&video_ctx)) ||
+            !video_dev || !video_ctx) {
+            if (error_out) *error_out = "ID3D11VideoDevice unavailable";
+            return false;
+        }
+
+        ComPtr<ID3D11Texture2D> shared_nv12;
+        const HANDLE h_tex = reinterpret_cast<HANDLE>(native_frame.native_handle);
+        HRESULT hr = dev_entry->device->OpenSharedResource(h_tex, IID_PPV_ARGS(&shared_nv12));
+        if (FAILED(hr)) {
+            ComPtr<ID3D11Device1> dev1;
+            if (SUCCEEDED(dev_entry->device.As(&dev1)) && dev1) {
+                hr = dev1->OpenSharedResource1(h_tex, IID_PPV_ARGS(&shared_nv12));
+            }
+        }
+        if (FAILED(hr) || !shared_nv12) {
+            if (error_out) *error_out = "OpenSharedResource failed for native inference";
+            return false;
+        }
+
+        if (native_frame.ready_sync.sync_kind == LK_NATIVE_SYNC_DX11_FENCE &&
+            native_frame.ready_sync.handle != 0 &&
+            native_frame.ready_sync.value != 0 &&
+            dev_entry->device5 && dev_entry->context4) {
+            ComPtr<ID3D11Fence> fence;
+            if (SUCCEEDED(dev_entry->device5->OpenSharedFence(
+                    reinterpret_cast<HANDLE>(native_frame.ready_sync.handle),
+                    IID_PPV_ARGS(&fence))) &&
+                fence) {
+                dev_entry->context4->Wait(fence.Get(), native_frame.ready_sync.value);
+            }
+        }
+
+        const bool recreate =
+            !vp_bgra_rt_ || !vp_staging_ || !vp_proc_ || !vp_enum_ || !vp_out_view_ ||
+            vp_src_w_ != native_frame.width || vp_src_h_ != native_frame.height ||
+            vp_dst_w_ != dst_w || vp_dst_h_ != dst_h ||
+            vp_device_gen_ != dev_entry->generation;
+
+        if (recreate) {
+            ResetNativeDx11Locked();
+            D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
+            cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+            cdesc.InputWidth = native_frame.width;
+            cdesc.InputHeight = native_frame.height;
+            cdesc.OutputWidth = dst_w;
+            cdesc.OutputHeight = dst_h;
+            cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+            if (FAILED(video_dev->CreateVideoProcessorEnumerator(&cdesc, &vp_enum_)) ||
+                FAILED(video_dev->CreateVideoProcessor(vp_enum_.Get(), 0, &vp_proc_))) {
+                ResetNativeDx11Locked();
+                return false;
+            }
+
+            D3D11_TEXTURE2D_DESC rtd{};
+            rtd.Width = dst_w;
+            rtd.Height = dst_h;
+            rtd.MipLevels = 1;
+            rtd.ArraySize = 1;
+            rtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            rtd.SampleDesc.Count = 1;
+            rtd.Usage = D3D11_USAGE_DEFAULT;
+            rtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &vp_bgra_rt_))) {
+                ResetNativeDx11Locked();
+                return false;
+            }
+
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
+            ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            if (FAILED(video_dev->CreateVideoProcessorOutputView(
+                    vp_bgra_rt_.Get(), vp_enum_.Get(), &ovd, &vp_out_view_))) {
+                ResetNativeDx11Locked();
+                return false;
+            }
+
+            rtd.Usage = D3D11_USAGE_STAGING;
+            rtd.BindFlags = 0;
+            rtd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &vp_staging_))) {
+                ResetNativeDx11Locked();
+                return false;
+            }
+            vp_src_w_ = native_frame.width;
+            vp_src_h_ = native_frame.height;
+            vp_dst_w_ = dst_w;
+            vp_dst_h_ = dst_h;
+            vp_device_gen_ = dev_entry->generation;
+        }
+
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
+        ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11VideoProcessorInputView> in_view;
+        if (FAILED(video_dev->CreateVideoProcessorInputView(
+                shared_nv12.Get(), vp_enum_.Get(), &ivd, &in_view))) {
+            return false;
+        }
+
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = in_view.Get();
+        if (FAILED(video_ctx->VideoProcessorBlt(
+                vp_proc_.Get(), vp_out_view_.Get(), 0, 1, &stream))) {
+            return false;
+        }
+
+        dev_entry->context->CopyResource(vp_staging_.Get(), vp_bgra_rt_.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(dev_entry->context->Map(vp_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped)) ||
+            !mapped.pData) {
+            return false;
+        }
+
+        native_rgb24_scratch_.resize(size_t{dst_w} * dst_h * 3u);
+        const auto* src_base = static_cast<const uint8_t*>(mapped.pData);
+        for (uint32_t y = 0; y < dst_h; ++y) {
+            const uint8_t* srow = src_base + size_t{y} * mapped.RowPitch;
+            uint8_t* drow = native_rgb24_scratch_.data() + size_t{y} * dst_w * 3u;
+            for (uint32_t x = 0; x < dst_w; ++x) {
+                drow[size_t{x} * 3u + 0u] = srow[size_t{x} * 4u + 2u];
+                drow[size_t{x} * 3u + 1u] = srow[size_t{x} * 4u + 1u];
+                drow[size_t{x} * 3u + 2u] = srow[size_t{x} * 4u + 0u];
+            }
+        }
+        dev_entry->context->Unmap(vp_staging_.Get(), 0);
+
+        out_view.data[0] = native_rgb24_scratch_.data();
+        out_view.stride_bytes[0] = dst_w * 3u;
+        out_view.width = dst_w;
+        out_view.height = dst_h;
+        out_view.format = InferencePixelFormat::Rgb24;
+        out_view.timestamp_us = native_frame.timestamp_us;
+        out_view.frame_index = ++native_frame_counter_;
+        return true;
+    }
+
+    void ResetNativeDx11Locked() noexcept {
+        vp_out_view_.Reset();
+        vp_staging_.Reset();
+        vp_bgra_rt_.Reset();
+        vp_proc_.Reset();
+        vp_enum_.Reset();
+        vp_src_w_ = 0;
+        vp_src_h_ = 0;
+        vp_dst_w_ = 0;
+        vp_dst_h_ = 0;
+        vp_device_gen_ = 0;
+    }
+#endif
+
     void ShutdownLocked() noexcept {
         auto& rt = OrtSharedRuntime::Instance();
         const OrtApi* api = rt.api;
-        seg_session_.Reset(api);
-        det_session_.Reset(api);
-        landmark_session_.Reset(api);
+        seg_session_.Reset(api, rt.api_version);
+        det_session_.Reset(api, rt.api_version);
+        landmark_session_.Reset(api, rt.api_version);
         if (api && cpu_mem_info_ && api->ReleaseMemoryInfo) {
             api->ReleaseMemoryInfo(cpu_mem_info_);
         }
@@ -1162,6 +1801,13 @@ private:
         tracker_.Reset();
         std::vector<float>{}.swap(float_scratch_);
         std::vector<uint8_t>{}.swap(u8_scratch_);
+#if defined(_WIN32)
+        {
+            std::lock_guard<std::mutex> d3d_lock(native_d3d_mutex_);
+            ResetNativeDx11Locked();
+            std::vector<uint8_t>{}.swap(native_rgb24_scratch_);
+        }
+#endif
     }
 
     mutable std::mutex mutex_;
@@ -1175,6 +1821,21 @@ private:
     OrtSessionWrapper landmark_session_;
     std::vector<float> float_scratch_;
     std::vector<uint8_t> u8_scratch_;
+#if defined(_WIN32)
+    std::mutex native_d3d_mutex_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> vp_enum_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessor> vp_proc_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> vp_out_view_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_bgra_rt_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_staging_;
+    uint32_t vp_src_w_ = 0;
+    uint32_t vp_src_h_ = 0;
+    uint32_t vp_dst_w_ = 0;
+    uint32_t vp_dst_h_ = 0;
+    uint64_t vp_device_gen_ = 0;
+    uint64_t native_frame_counter_ = 0;
+    std::vector<uint8_t> native_rgb24_scratch_;
+#endif
 };
 
 std::unique_ptr<IInferenceBackend> CreatePlatformInferenceBackend() {

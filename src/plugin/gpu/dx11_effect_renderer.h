@@ -57,6 +57,8 @@ struct EffectRenderDiagnostics {
     bool dmabuf_export_supported = false;
     bool using_surfaceless_egl = false;
     bool using_es3 = false;
+    bool using_precompiled_shaders = false;
+    bool using_compute_guided_filter = false;
 };
 
 #endif // COHAVORA_PLUGIN_GPU_EFFECT_TYPES_DEFINED

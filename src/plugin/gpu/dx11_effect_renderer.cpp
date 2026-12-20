@@ -21,483 +21,14 @@
 #include <mutex>
 #include <vector>
 
+#include "dx11_effect_shaders_bc.h"
+#include "src/platform/win/shared_d3d11_device_manager.h"
+
 namespace cohavora::plugin {
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-// Dynamic d3dcompiler_47.dll function pointer so we do not require static d3dcompiler.lib linkage.
-using PfnD3DCompile = HRESULT(WINAPI*)(
-    LPCVOID pSrcData,
-    SIZE_T SrcDataSize,
-    LPCSTR pSourceName,
-    const void* pDefines,
-    ID3DInclude* pInclude,
-    LPCSTR pEntrypoint,
-    LPCSTR pTarget,
-    UINT Flags1,
-    UINT Flags2,
-    ID3DBlob** ppCode,
-    ID3DBlob** ppErrorMsgs);
-
-constexpr UINT kD3DCompileEnableStrictness = (1u << 11);
-constexpr UINT kD3DCompileOptimizationLevel1 = (1u << 14);
-
-// Embedded copy matching src/plugin/gpu/dx11_effect_shaders.hlsl so runtime compilation works
-// regardless of working directory or packaging layout.
-constexpr const char kDx11EffectHlslSource[] = R"HLSL(
-SamplerState g_linear_clamp : register(s0);
-SamplerState g_point_clamp  : register(s1);
-
-struct VSQuadOut {
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
-
-struct VSMeshIn {
-    float2 dst_xy : POSITION;
-    float2 src_uv : TEXCOORD0;
-};
-
-struct VSMeshOut {
-    float4 pos    : SV_Position;
-    float2 src_uv : TEXCOORD0;
-    float2 dst_uv : TEXCOORD1;
-};
-
-VSQuadOut VS_Fullscreen(uint vid : SV_VertexID) {
-    VSQuadOut o;
-    float2 p = float2((vid << 1) & 2, vid & 2);
-    o.uv  = p;
-    o.pos = float4(p.x * 2.0f - 1.0f, 1.0f - p.y * 2.0f, 0.0f, 1.0f);
-    return o;
-}
-
-VSMeshOut VS_MeshWarp(VSMeshIn input) {
-    VSMeshOut o;
-    o.pos    = float4(input.dst_xy.x * 2.0f - 1.0f, 1.0f - input.dst_xy.y * 2.0f, 0.0f, 1.0f);
-    o.src_uv = input.src_uv;
-    o.dst_uv = input.dst_xy;
-    return o;
-}
-
-cbuffer Pass1Params : register(b0) {
-    float4 p1_yuv_row0;
-    float4 p1_yuv_row1;
-    float4 p1_yuv_row2;
-    float4 p1_yuv_offset;
-    float4 p1_beauty_params;
-    float4 p1_lut_params;
-    float4 p1_frame_size;
-    uint4  p1_meta_counts;
-    float4 p1_ellipses[12];
-    float4 p1_ellipse_trig[12];
-};
-
-Texture2D<float4> g_p1_plane0 : register(t0);
-Texture2D<float4> g_p1_plane1 : register(t1);
-Texture2D<float4> g_p1_plane2 : register(t2);
-Texture2D<float4> g_p1_lut    : register(t3);
-
-float3 DecodeInputRgb(float2 uv) {
-    int fmt = (int)p1_lut_params.w;
-    float3 rgb = float3(0.0f, 0.0f, 0.0f);
-    if (fmt == 0) {
-        rgb = g_p1_plane0.SampleLevel(g_linear_clamp, uv, 0).rgb;
-    } else {
-        float3 yuv = float3(0.0f, 0.0f, 0.0f);
-        yuv.x = g_p1_plane0.SampleLevel(g_linear_clamp, uv, 0).r;
-        if (fmt == 1) {
-            yuv.yz = g_p1_plane1.SampleLevel(g_linear_clamp, uv, 0).rg;
-        } else {
-            yuv.y = g_p1_plane1.SampleLevel(g_linear_clamp, uv, 0).r;
-            yuv.z = g_p1_plane2.SampleLevel(g_linear_clamp, uv, 0).r;
-        }
-        yuv += p1_yuv_offset.xyz;
-        rgb = float3(
-            dot(p1_yuv_row0.xyz, yuv),
-            dot(p1_yuv_row1.xyz, yuv),
-            dot(p1_yuv_row2.xyz, yuv));
-    }
-    return saturate(rgb);
-}
-
-float ComputeFeatureProtection(float2 uv) {
-    uint face_count = min(p1_meta_counts.x, 2u);
-    float max_prot = 0.0f;
-    [loop]
-    for (uint f = 0u; f < face_count; ++f) {
-        uint base_idx = f * 6u;
-        [unroll]
-        for (uint e = 0u; e < 6u; ++e) {
-            float4 ell  = p1_ellipses[base_idx + e];
-            float4 trig = p1_ellipse_trig[base_idx + e];
-            if (trig.z <= 0.0f || trig.w <= 0.0f) {
-                continue;
-            }
-            float2 d = uv - ell.xy;
-            float lx =  d.x * trig.x + d.y * trig.y;
-            float ly = -d.x * trig.y + d.y * trig.x;
-            float q  = sqrt((lx * trig.z) * (lx * trig.z) + (ly * trig.w) * (ly * trig.w));
-            float prot = 1.0f - smoothstep(0.65f, 1.18f, q);
-            max_prot = max(max_prot, prot);
-        }
-    }
-    return max_prot;
-}
-
-float ComputeSkinProbability(float3 rgb) {
-    float cb = 0.5f - 0.168736f * rgb.r - 0.331264f * rgb.g + 0.5f * rgb.b;
-    float cr = 0.5f + 0.5f * rgb.r - 0.418688f * rgb.g - 0.081312f * rgb.b;
-    float w_cb = smoothstep(70.0f / 255.0f, 82.0f / 255.0f, cb) *
-                 (1.0f - smoothstep(125.0f / 255.0f, 136.0f / 255.0f, cb));
-    float w_cr = smoothstep(128.0f / 255.0f, 138.0f / 255.0f, cr) *
-                 (1.0f - smoothstep(170.0f / 255.0f, 182.0f / 255.0f, cr));
-    return saturate(0.25f + 0.75f * (w_cb * w_cr));
-}
-
-float3 Sample2DLut(float3 rgb, float grid_size) {
-    float3 c = saturate(rgb);
-    if (grid_size > 48.0f) {
-        float n = 64.0f;
-        float b_slice = c.b * (n - 1.0f);
-        float b0 = floor(b_slice);
-        float b1 = min(n - 1.0f, b0 + 1.0f);
-        float f  = b_slice - b0;
-
-        float2 uv_in_tile = (c.rg * (n - 1.0f) + 0.5f) / 512.0f;
-        float2 t0 = float2(fmod(b0, 8.0f), floor(b0 / 8.0f)) / 8.0f;
-        float2 t1 = float2(fmod(b1, 8.0f), floor(b1 / 8.0f)) / 8.0f;
-
-        float3 s0 = g_p1_lut.SampleLevel(g_linear_clamp, t0 + uv_in_tile, 0).rgb;
-        float3 s1 = g_p1_lut.SampleLevel(g_linear_clamp, t1 + uv_in_tile, 0).rgb;
-        return lerp(s0, s1, f);
-    } else {
-        float n = max(grid_size, 16.0f);
-        float b_slice = c.b * (n - 1.0f);
-        float b0 = floor(b_slice);
-        float b1 = min(n - 1.0f, b0 + 1.0f);
-        float f  = b_slice - b0;
-
-        float tex_w = n * n;
-        float u_off = (c.r * (n - 1.0f) + 0.5f) / tex_w;
-        float v_coord = (c.g * (n - 1.0f) + 0.5f) / n;
-
-        float3 s0 = g_p1_lut.SampleLevel(g_linear_clamp, float2(b0 / n + u_off, v_coord), 0).rgb;
-        float3 s1 = g_p1_lut.SampleLevel(g_linear_clamp, float2(b1 / n + u_off, v_coord), 0).rgb;
-        return lerp(s0, s1, f);
-    }
-}
-
-float4 PS_Pass1_Beauty(VSQuadOut input) : SV_Target {
-    float2 uv = input.uv;
-    float3 orig = DecodeInputRgb(uv);
-
-    bool beauty_on = (p1_meta_counts.y != 0u);
-    float smooth_amt = beauty_on ? p1_beauty_params.x : 0.0f;
-    float whiten_amt = beauty_on ? p1_beauty_params.y : 0.0f;
-    float rosy_amt   = beauty_on ? p1_beauty_params.z : 0.0f;
-    float sharp_amt  = beauty_on ? p1_beauty_params.w : 0.0f;
-    float lut_amt    = beauty_on ? p1_lut_params.x    : 0.0f;
-
-    if (smooth_amt <= 1e-4f && whiten_amt <= 1e-4f && rosy_amt <= 1e-4f &&
-        sharp_amt <= 1e-4f && lut_amt <= 1e-4f) {
-        return float4(orig, 1.0f);
-    }
-
-    float feat_prot = ComputeFeatureProtection(uv);
-    float skin_prob = ComputeSkinProbability(orig);
-    float skin_mask = skin_prob * (1.0f - 0.90f * feat_prot);
-
-    float3 result = orig;
-    float2 px = p1_frame_size.zw;
-
-    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f) {
-        static const float2 kInnerOffsets[4] = {
-            float2(0.0f, -1.5f), float2(-1.5f, 0.0f),
-            float2(1.5f,  0.0f), float2(0.0f,  1.5f)
-        };
-        static const float2 kOuterOffsets[8] = {
-            float2(-2.2f, -2.2f), float2(0.0f, -3.0f), float2(2.2f, -2.2f),
-            float2(-3.0f,  0.0f),                      float2(3.0f,  0.0f),
-            float2(-2.2f,  2.2f), float2(0.0f,  3.0f), float2(2.2f,  2.2f)
-        };
-        float3 sum_bilat = orig;
-        float w_sum = 1.0f;
-        float3 sum_blur4 = 0.0f;
-        float inv_sigma2 = 1.0f / max(0.004f, 0.022f + 0.075f * smooth_amt);
-        float step_scale = 1.0f + 1.4f * smooth_amt;
-
-        [unroll]
-        for (int i = 0; i < 4; ++i) {
-            float3 s = DecodeInputRgb(clamp(uv + kInnerOffsets[i] * px * step_scale, 0.0f, 1.0f));
-            float3 d = s - orig;
-            float w = exp(-dot(d, d) * inv_sigma2);
-            sum_bilat += s * w;
-            w_sum += w;
-            sum_blur4 += s;
-        }
-        [unroll]
-        for (int j = 0; j < 8; ++j) {
-            float3 s = DecodeInputRgb(clamp(uv + kOuterOffsets[j] * px * step_scale, 0.0f, 1.0f));
-            float3 d = s - orig;
-            float w = 0.85f * exp(-dot(d, d) * inv_sigma2);
-            sum_bilat += s * w;
-            w_sum += w;
-        }
-        float3 bilat = sum_bilat / w_sum;
-        result = lerp(orig, bilat, smooth_amt * skin_mask);
-
-        if (sharp_amt > 1e-4f) {
-            float3 blur4 = (sum_blur4 * 0.25f);
-            float3 detail = orig - blur4;
-            float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot);
-            result = saturate(result + detail * detail_gain);
-        }
-    }
-
-    if (whiten_amt > 1e-4f) {
-        float w_weight = whiten_amt * skin_mask;
-        float3 lifted = result + w_weight * 0.25f * (1.0f - result) * (0.45f + 0.55f * result);
-        result = saturate(lifted);
-    }
-
-    if (rosy_amt > 1e-4f) {
-        float r_weight = rosy_amt * skin_mask;
-        result.r = saturate(result.r + r_weight * 0.11f * (1.0f - result.r * 0.5f));
-        result.g = saturate(result.g - r_weight * 0.015f);
-        result.b = saturate(result.b - r_weight * 0.028f);
-    }
-
-    if (lut_amt > 1e-4f) {
-        float3 graded = result;
-        if (p1_lut_params.z > 0.5f) {
-            graded = Sample2DLut(result, p1_lut_params.y);
-        } else {
-            graded = result * result * (3.0f - 2.0f * result);
-            graded = lerp(result, graded, 0.35f);
-        }
-        result = lerp(result, graded, lut_amt);
-    }
-
-    return float4(saturate(result), 1.0f);
-}
-
-cbuffer Pass2Params : register(b0) {
-    float4 p2_eye_warps[4];
-    float4 p2_frame_info;
-};
-
-Texture2D<float4> g_p2_color : register(t0);
-Texture2D<float>  g_p2_mask  : register(t1);
-
-struct PS2Out {
-    float4 color : SV_Target0;
-    float  mask  : SV_Target1;
-};
-
-float2 ApplyEyeRadialOffset(float2 dst_uv, float4 warp, float aspect_h_over_w) {
-    float radius   = warp.z;
-    float strength = warp.w;
-    if (radius <= 1e-5f || strength <= 1e-5f) {
-        return float2(0.0f, 0.0f);
-    }
-    float2 d = dst_uv - warp.xy;
-    float2 d_iso = float2(d.x, d.y * aspect_h_over_w);
-    float dist = length(d_iso);
-    if (dist >= radius) {
-        return float2(0.0f, 0.0f);
-    }
-    float rn = dist / radius;
-    float t  = 1.0f - rn * rn;
-    float factor = -strength * t * t;
-    return d * factor;
-}
-
-PS2Out PS_Pass2_ReshapeWarp(VSMeshOut input) {
-    float2 uv = input.src_uv;
-    float aspect_hw = max(0.1f, p2_frame_info.x);
-    [unroll]
-    for (int i = 0; i < 4; ++i) {
-        uv += ApplyEyeRadialOffset(input.dst_uv, p2_eye_warps[i], aspect_hw);
-    }
-    uv = clamp(uv, 0.0f, 1.0f);
-
-    PS2Out o;
-    o.color = g_p2_color.SampleLevel(g_linear_clamp, uv, 0);
-    o.mask  = (p2_frame_info.y > 0.5f) ? g_p2_mask.SampleLevel(g_linear_clamp, uv, 0) : 1.0f;
-    return o;
-}
-
-cbuffer KawaseParams : register(b0) {
-    float4 k_params;
-};
-
-Texture2D<float4> g_k_src0 : register(t0);
-Texture2D<float>  g_k_prev : register(t1);
-
-float PS_MaskTemporalEma(VSQuadOut input) : SV_Target {
-    float cur = g_k_src0.SampleLevel(g_linear_clamp, input.uv, 0).r;
-    if (k_params.w < 0.5f) {
-        return cur;
-    }
-    float prev = g_k_prev.SampleLevel(g_linear_clamp, input.uv, 0).r;
-    float diff = abs(cur - prev);
-    float alpha = clamp(0.28f + 2.4f * diff, 0.28f, 0.96f);
-    return lerp(prev, cur, alpha);
-}
-
-float4 PS_KawaseDown(VSQuadOut input) : SV_Target {
-    float2 uv = input.uv;
-    float2 hp = k_params.xy * k_params.z;
-    float4 sum = g_k_src0.SampleLevel(g_linear_clamp, uv, 0) * 4.0f;
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2(-hp.x, -hp.y), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( hp.x, -hp.y), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2(-hp.x,  hp.y), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( hp.x,  hp.y), 0);
-    return sum * 0.125f;
-}
-
-float4 PS_KawaseUp(VSQuadOut input) : SV_Target {
-    float2 uv = input.uv;
-    float2 hp = k_params.xy * k_params.z;
-    float4 sum = 0.0f;
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2(-hp.x * 2.0f, 0.0f), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2(-hp.x,  hp.y), 0) * 2.0f;
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( 0.0f,  hp.y * 2.0f), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( hp.x,  hp.y), 0) * 2.0f;
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( hp.x * 2.0f, 0.0f), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( hp.x, -hp.y), 0) * 2.0f;
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2( 0.0f, -hp.y * 2.0f), 0);
-    sum += g_k_src0.SampleLevel(g_linear_clamp, uv + float2(-hp.x, -hp.y), 0) * 2.0f;
-    return sum / 12.0f;
-}
-
-cbuffer Pass3Params : register(b0) {
-    float4 p3_bg_params;
-    float4 p3_tex_info;
-    float4 p3_bg_uv_xform;
-    float4 p3_flags;
-};
-
-Texture2D<float4> g_p3_fg       : register(t0);
-Texture2D<float>  g_p3_mask     : register(t1);
-Texture2D<float4> g_p3_blur     : register(t2);
-Texture2D<float4> g_p3_bg_image : register(t3);
-
-float GuidedBilateralMask(float2 uv, float3 fg_rgb) {
-    if (p3_bg_params.w < 0.5f) {
-        return 1.0f;
-    }
-    float center_luma = dot(fg_rgb, float3(0.299f, 0.587f, 0.114f));
-    float2 mask_step = 1.0f / max(p3_tex_info.zw, float2(64.0f, 64.0f));
-    float2 fg_step   = 1.0f / max(p3_tex_info.xy, float2(64.0f, 64.0f));
-
-    float sum_w = 0.0f;
-    float sum_m = 0.0f;
-    const float inv_sigma_luma2 = 1.0f / 0.020f;
-
-    [unroll]
-    for (int dy = -1; dy <= 1; ++dy) {
-        [unroll]
-        for (int dx = -1; dx <= 1; ++dx) {
-            float2 off = float2((float)dx, (float)dy);
-            float m = g_p3_mask.SampleLevel(g_linear_clamp, clamp(uv + off * mask_step, 0.0f, 1.0f), 0);
-            float3 n_rgb = g_p3_fg.SampleLevel(g_linear_clamp, clamp(uv + off * fg_step * 2.0f, 0.0f, 1.0f), 0).rgb;
-            float n_luma = dot(n_rgb, float3(0.299f, 0.587f, 0.114f));
-            float dl = n_luma - center_luma;
-            float w_spatial = (dx == 0 && dy == 0) ? 0.25f : ((dx == 0 || dy == 0) ? 0.125f : 0.0625f);
-            float w = w_spatial * exp(-dl * dl * inv_sigma_luma2);
-            sum_m += m * w;
-            sum_w += w;
-        }
-    }
-    float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : g_p3_mask.SampleLevel(g_linear_clamp, uv, 0);
-    float feather = lerp(0.03f, 0.24f, saturate(p3_bg_params.z));
-    return smoothstep(0.50f - feather, 0.50f + feather, guided);
-}
-
-float4 PS_Pass3_Composite(VSQuadOut input) : SV_Target {
-    float2 uv = input.uv;
-    float3 fg = g_p3_fg.SampleLevel(g_linear_clamp, uv, 0).rgb;
-    int mode = (int)p3_bg_params.x;
-
-    if (mode != 1 && mode != 2) {
-        return float4(fg, 1.0f);
-    }
-
-    float alpha = GuidedBilateralMask(uv, fg);
-    float3 bg = fg;
-    if (mode == 1) {
-        float3 blurred = g_p3_blur.SampleLevel(g_linear_clamp, uv, 0).rgb;
-        bg = lerp(fg, blurred, saturate(p3_bg_params.y));
-    } else if (mode == 2) {
-        if (p3_flags.x > 0.5f) {
-            float2 bg_uv = uv * p3_bg_uv_xform.xy + p3_bg_uv_xform.zw;
-            bg = g_p3_bg_image.SampleLevel(g_linear_clamp, clamp(bg_uv, 0.0f, 1.0f), 0).rgb;
-        } else {
-            bg = g_p3_blur.SampleLevel(g_linear_clamp, uv, 0).rgb;
-        }
-    }
-    return float4(lerp(bg, fg, alpha), 1.0f);
-}
-
-cbuffer Nv12EncodeParams : register(b0) {
-    float4 nv12_params;
-};
-
-Texture2D<float4> g_nv12_src_rgba : register(t0);
-
-void GetRgbToYuvRow(int matrix_id, out float3 ky, out float3 ku, out float3 kv) {
-    if (matrix_id == 2) {
-        ky = float3(0.2126f, 0.7152f, 0.0722f);
-        ku = float3(-0.114572f, -0.385428f, 0.5f);
-        kv = float3(0.5f, -0.454153f, -0.045847f);
-    } else if (matrix_id == 3) {
-        ky = float3(0.2627f, 0.6780f, 0.0593f);
-        ku = float3(-0.139630f, -0.360370f, 0.5f);
-        kv = float3(0.5f, -0.459786f, -0.040214f);
-    } else {
-        ky = float3(0.299f, 0.587f, 0.114f);
-        ku = float3(-0.168736f, -0.331264f, 0.5f);
-        kv = float3(0.5f, -0.418688f, -0.081312f);
-    }
-}
-
-float PS_RgbaToNv12_Y(VSQuadOut input) : SV_Target {
-    float3 rgb = g_nv12_src_rgba.SampleLevel(g_linear_clamp, input.uv, 0).rgb;
-    float3 ky, ku, kv;
-    GetRgbToYuvRow((int)nv12_params.z, ky, ku, kv);
-    float y = dot(ky, rgb);
-    if (nv12_params.w < 0.5f) {
-        y = (16.0f / 255.0f) + y * (219.0f / 255.0f);
-    }
-    return saturate(y);
-}
-
-float2 PS_RgbaToNv12_UV(VSQuadOut input) : SV_Target {
-    float2 hs = 0.5f * nv12_params.xy;
-    float3 c0 = g_nv12_src_rgba.SampleLevel(g_linear_clamp, clamp(input.uv + float2(-hs.x, -hs.y), 0.0f, 1.0f), 0).rgb;
-    float3 c1 = g_nv12_src_rgba.SampleLevel(g_linear_clamp, clamp(input.uv + float2( hs.x, -hs.y), 0.0f, 1.0f), 0).rgb;
-    float3 c2 = g_nv12_src_rgba.SampleLevel(g_linear_clamp, clamp(input.uv + float2(-hs.x,  hs.y), 0.0f, 1.0f), 0).rgb;
-    float3 c3 = g_nv12_src_rgba.SampleLevel(g_linear_clamp, clamp(input.uv + float2( hs.x,  hs.y), 0.0f, 1.0f), 0).rgb;
-    float3 rgb = 0.25f * (c0 + c1 + c2 + c3);
-
-    float3 ky, ku, kv;
-    GetRgbToYuvRow((int)nv12_params.z, ky, ku, kv);
-    float u = dot(ku, rgb);
-    float v = dot(kv, rgb);
-    if (nv12_params.w < 0.5f) {
-        u = (128.0f / 255.0f) + u * (224.0f / 255.0f);
-        v = (128.0f / 255.0f) + v * (224.0f / 255.0f);
-    } else {
-        u = 0.5f + u;
-        v = 0.5f + v;
-    }
-    return saturate(float2(u, v));
-}
-)HLSL";
 
 struct alignas(16) Pass1CBuffer {
     float yuv_row0[4]{};
@@ -530,6 +61,29 @@ struct alignas(16) Pass3CBuffer {
 
 struct alignas(16) Nv12CBuffer {
     float nv12_params[4]{}; // 1/w, 1/h, matrix, full_range
+};
+
+struct alignas(16) GuidedCsCBuffer {
+    uint32_t dims[4]{}; // width, height, 0, 0
+    float params[4]{};  // 1/width, 1/height, edge_feather, inv_sigma_luma2
+};
+
+struct ComputeTarget2D {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+    void Reset() noexcept {
+        srv.Reset();
+        uav.Reset();
+        texture.Reset();
+        width = 0;
+        height = 0;
+        format = DXGI_FORMAT_UNKNOWN;
+    }
 };
 
 struct RenderTarget2D {
@@ -800,21 +354,21 @@ struct Dx11EffectRenderer::Impl {
     uint32_t requested_luid_low = 0;
     int32_t requested_luid_high = 0;
     LUID adapter_luid{};
+    D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
 
-    HMODULE d3dcompiler_mod = nullptr;
-    PfnD3DCompile pfn_d3dcompile = nullptr;
-
+    std::shared_ptr<livekit::win::SharedD3d11DeviceEntry> shared_dev_entry;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11Device1> device1;
     ComPtr<ID3D11Device5> device5;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11DeviceContext4> context4;
 
-    // Shaders & pipeline states
+    // Precompiled /O3 shaders & pipeline states
     ComPtr<ID3D11VertexShader> vs_fullscreen;
     ComPtr<ID3D11VertexShader> vs_mesh_warp;
     ComPtr<ID3D11InputLayout> mesh_input_layout;
 
+    ComPtr<ID3D11PixelShader> ps_decode_rgb;
     ComPtr<ID3D11PixelShader> ps_pass1_beauty;
     ComPtr<ID3D11PixelShader> ps_pass2_reshape;
     ComPtr<ID3D11PixelShader> ps_mask_ema;
@@ -823,6 +377,8 @@ struct Dx11EffectRenderer::Impl {
     ComPtr<ID3D11PixelShader> ps_pass3_composite;
     ComPtr<ID3D11PixelShader> ps_nv12_y;
     ComPtr<ID3D11PixelShader> ps_nv12_uv;
+    ComPtr<ID3D11ComputeShader> cs_guided_horiz;
+    ComPtr<ID3D11ComputeShader> cs_guided_vert;
 
     ComPtr<ID3D11SamplerState> linear_clamp;
     ComPtr<ID3D11SamplerState> point_clamp;
@@ -835,17 +391,21 @@ struct Dx11EffectRenderer::Impl {
     ComPtr<ID3D11Buffer> cb_kawase;
     ComPtr<ID3D11Buffer> cb_pass3;
     ComPtr<ID3D11Buffer> cb_nv12;
+    ComPtr<ID3D11Buffer> cb_guided_cs;
 
     ComPtr<ID3D11Buffer> mesh_vb;
     ComPtr<ID3D11Buffer> mesh_ib;
 
     // Intermediate GPU render targets (allocated on demand at frame resolution)
+    RenderTarget2D rt_pass0_rgb;
     RenderTarget2D rt_pass1;
     RenderTarget2D rt_pass2_color;
     RenderTarget2D rt_pass2_mask;
     RenderTarget2D rt_pass2_alt_color;
     RenderTarget2D rt_pass2_alt_mask;
     RenderTarget2D rt_pass3_rgba;
+    ComputeTarget2D cs_guided_tmp;
+    ComputeTarget2D cs_guided_mask;
 
     // Dual-Kawase 3-level pyramid (W/2, W/4, W/8, plus upsample W/4 & W/2)
     RenderTarget2D rt_kawase_down1;
@@ -891,73 +451,13 @@ struct Dx11EffectRenderer::Impl {
 
     ~Impl() {
         ShutdownLocked();
-        if (d3dcompiler_mod) {
-            FreeLibrary(d3dcompiler_mod);
-            d3dcompiler_mod = nullptr;
-            pfn_d3dcompile = nullptr;
-        }
     }
 
-    bool EnsureCompilerLoaded(std::string* out_error) {
-        if (pfn_d3dcompile) {
-            return true;
+    std::unique_lock<std::mutex> LockSharedContextIfNeeded() const {
+        if (shared_dev_entry && shared_dev_entry->context_mutex) {
+            return std::unique_lock<std::mutex>(*shared_dev_entry->context_mutex);
         }
-        d3dcompiler_mod = LoadLibraryExW(
-            L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!d3dcompiler_mod) {
-            d3dcompiler_mod = LoadLibraryW(L"d3dcompiler_47.dll");
-        }
-        if (!d3dcompiler_mod) {
-            if (out_error) {
-                *out_error = "Failed to load d3dcompiler_47.dll";
-            }
-            return false;
-        }
-        pfn_d3dcompile = reinterpret_cast<PfnD3DCompile>(
-            GetProcAddress(d3dcompiler_mod, "D3DCompile"));
-        if (!pfn_d3dcompile) {
-            if (out_error) {
-                *out_error = "Failed to resolve D3DCompile from d3dcompiler_47.dll";
-            }
-            return false;
-        }
-        return true;
-    }
-
-    bool CompileShaderBlob(
-        const char* entry,
-        const char* target,
-        ComPtr<ID3DBlob>& out_blob,
-        std::string* out_error) {
-        ComPtr<ID3DBlob> err_blob;
-        const UINT flags = kD3DCompileEnableStrictness | kD3DCompileOptimizationLevel1;
-        const HRESULT hr = pfn_d3dcompile(
-            kDx11EffectHlslSource,
-            sizeof(kDx11EffectHlslSource) - 1,
-            "dx11_effect_shaders.hlsl",
-            nullptr,
-            nullptr,
-            entry,
-            target,
-            flags,
-            0,
-            &out_blob,
-            &err_blob);
-        if (FAILED(hr) || !out_blob) {
-            if (out_error) {
-                std::string msg = std::string("HLSL compile failed for ") + entry + ": ";
-                if (err_blob && err_blob->GetBufferPointer()) {
-                    msg.append(
-                        static_cast<const char*>(err_blob->GetBufferPointer()),
-                        err_blob->GetBufferSize());
-                } else {
-                    msg += "hr=0x" + std::to_string(static_cast<uint32_t>(hr));
-                }
-                *out_error = std::move(msg);
-            }
-            return false;
-        }
-        return true;
+        return {};
     }
 
     bool CreateDeviceInternal(
@@ -965,72 +465,36 @@ struct Dx11EffectRenderer::Impl {
         int32_t luid_high,
         ID3D11Device* external_device,
         std::string* out_error) {
-        if (!EnsureCompilerLoaded(out_error)) {
-            return false;
-        }
-
         if (external_device) {
             device = external_device;
             device->GetImmediateContext(&context);
             adopted_external_device = true;
+            shared_dev_entry.reset();
         } else {
             adopted_external_device = false;
-            ComPtr<IDXGIAdapter1> chosen_adapter;
+            auto& mgr = livekit::win::SharedD3d11DeviceManager::Instance();
             if (luid_low != 0 || luid_high != 0) {
-                ComPtr<IDXGIFactory1> factory;
-                if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
-                    ComPtr<IDXGIAdapter1> cand;
-                    for (UINT idx = 0;
-                         factory->EnumAdapters1(idx, &cand) != DXGI_ERROR_NOT_FOUND;
-                         ++idx) {
-                        DXGI_ADAPTER_DESC1 desc{};
-                        if (SUCCEEDED(cand->GetDesc1(&desc)) &&
-                            desc.AdapterLuid.LowPart == luid_low &&
-                            desc.AdapterLuid.HighPart == luid_high) {
-                            chosen_adapter = cand;
-                            break;
-                        }
-                        cand.Reset();
-                    }
-                }
+                LUID req_luid{};
+                req_luid.LowPart = luid_low;
+                req_luid.HighPart = luid_high;
+                shared_dev_entry = mgr.AcquireForAdapter(req_luid);
             }
-
-            constexpr D3D_FEATURE_LEVEL kLevels[] = {
-                D3D_FEATURE_LEVEL_11_1,
-                D3D_FEATURE_LEVEL_11_0,
-                D3D_FEATURE_LEVEL_10_1,
-            };
-            D3D_FEATURE_LEVEL actual_level = D3D_FEATURE_LEVEL_11_0;
-            const D3D_DRIVER_TYPE drv_type =
-                chosen_adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
-            HRESULT hr = D3D11CreateDevice(
-                chosen_adapter.Get(),
-                drv_type,
-                nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                kLevels,
-                static_cast<UINT>(std::size(kLevels)),
-                D3D11_SDK_VERSION,
-                &device,
-                &actual_level,
-                &context);
-            if (FAILED(hr) && chosen_adapter) {
-                // Retry default hardware adapter if requested LUID was unavailable.
-                hr = D3D11CreateDevice(
-                    nullptr,
-                    D3D_DRIVER_TYPE_HARDWARE,
-                    nullptr,
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    kLevels,
-                    static_cast<UINT>(std::size(kLevels)),
-                    D3D11_SDK_VERSION,
-                    &device,
-                    &actual_level,
-                    &context);
+            if (!shared_dev_entry) {
+                shared_dev_entry = mgr.AcquireDefaultDevice();
             }
-            if (FAILED(hr) || !device || !context) {
-                // Headless/VM fallback to WARP only if hardware device creation fails.
-                hr = D3D11CreateDevice(
+            if (shared_dev_entry && shared_dev_entry->device && shared_dev_entry->context) {
+                device = shared_dev_entry->device;
+                context = shared_dev_entry->context;
+            } else {
+                shared_dev_entry.reset();
+                constexpr D3D_FEATURE_LEVEL kLevels[] = {
+                    D3D_FEATURE_LEVEL_11_1,
+                    D3D_FEATURE_LEVEL_11_0,
+                    D3D_FEATURE_LEVEL_10_1,
+                };
+                D3D_FEATURE_LEVEL actual_level = D3D_FEATURE_LEVEL_11_0;
+                // Headless/VM rescue to WARP only if hardware device creation fails.
+                const HRESULT hr = D3D11CreateDevice(
                     nullptr,
                     D3D_DRIVER_TYPE_WARP,
                     nullptr,
@@ -1041,16 +505,17 @@ struct Dx11EffectRenderer::Impl {
                     &device,
                     &actual_level,
                     &context);
-            }
-            if (FAILED(hr) || !device || !context) {
-                diag.last_error_code = static_cast<uint32_t>(hr);
-                if (out_error) {
-                    *out_error = "D3D11CreateDevice failed";
+                if (FAILED(hr) || !device || !context) {
+                    diag.last_error_code = static_cast<uint32_t>(hr);
+                    if (out_error) {
+                        *out_error = "D3D11CreateDevice failed";
+                    }
+                    return false;
                 }
-                return false;
             }
         }
 
+        feature_level = device->GetFeatureLevel();
         device.As(&device1);
         device.As(&device5);
         context.As(&context4);
@@ -1086,30 +551,6 @@ struct Dx11EffectRenderer::Impl {
     }
 
     bool CreateShadersAndResources(std::string* out_error) {
-        ComPtr<ID3DBlob> vs_fs_blob;
-        ComPtr<ID3DBlob> vs_mesh_blob;
-        ComPtr<ID3DBlob> ps1_blob;
-        ComPtr<ID3DBlob> ps2_blob;
-        ComPtr<ID3DBlob> ps_ema_blob;
-        ComPtr<ID3DBlob> ps_kdown_blob;
-        ComPtr<ID3DBlob> ps_kup_blob;
-        ComPtr<ID3DBlob> ps3_blob;
-        ComPtr<ID3DBlob> ps_nv12_y_blob;
-        ComPtr<ID3DBlob> ps_nv12_uv_blob;
-
-        if (!CompileShaderBlob("VS_Fullscreen", "vs_5_0", vs_fs_blob, out_error) ||
-            !CompileShaderBlob("VS_MeshWarp", "vs_5_0", vs_mesh_blob, out_error) ||
-            !CompileShaderBlob("PS_Pass1_Beauty", "ps_5_0", ps1_blob, out_error) ||
-            !CompileShaderBlob("PS_Pass2_ReshapeWarp", "ps_5_0", ps2_blob, out_error) ||
-            !CompileShaderBlob("PS_MaskTemporalEma", "ps_5_0", ps_ema_blob, out_error) ||
-            !CompileShaderBlob("PS_KawaseDown", "ps_5_0", ps_kdown_blob, out_error) ||
-            !CompileShaderBlob("PS_KawaseUp", "ps_5_0", ps_kup_blob, out_error) ||
-            !CompileShaderBlob("PS_Pass3_Composite", "ps_5_0", ps3_blob, out_error) ||
-            !CompileShaderBlob("PS_RgbaToNv12_Y", "ps_5_0", ps_nv12_y_blob, out_error) ||
-            !CompileShaderBlob("PS_RgbaToNv12_UV", "ps_5_0", ps_nv12_uv_blob, out_error)) {
-            return false;
-        }
-
         auto check_hr = [&](HRESULT hr, const char* what) -> bool {
             if (FAILED(hr)) {
                 diag.last_error_code = static_cast<uint32_t>(hr);
@@ -1122,36 +563,56 @@ struct Dx11EffectRenderer::Impl {
         };
 
         if (!check_hr(device->CreateVertexShader(
-                vs_fs_blob->GetBufferPointer(), vs_fs_blob->GetBufferSize(), nullptr, &vs_fullscreen),
+                kDx11Bc_VS_Fullscreen, sizeof(kDx11Bc_VS_Fullscreen), nullptr, &vs_fullscreen),
                 "CreateVertexShader(VS_Fullscreen)") ||
             !check_hr(device->CreateVertexShader(
-                vs_mesh_blob->GetBufferPointer(), vs_mesh_blob->GetBufferSize(), nullptr, &vs_mesh_warp),
+                kDx11Bc_VS_MeshWarp, sizeof(kDx11Bc_VS_MeshWarp), nullptr, &vs_mesh_warp),
                 "CreateVertexShader(VS_MeshWarp)") ||
             !check_hr(device->CreatePixelShader(
-                ps1_blob->GetBufferPointer(), ps1_blob->GetBufferSize(), nullptr, &ps_pass1_beauty),
+                kDx11Bc_PS_DecodeInputRgb, sizeof(kDx11Bc_PS_DecodeInputRgb), nullptr, &ps_decode_rgb),
+                "CreatePixelShader(PS_DecodeInputRgb)") ||
+            !check_hr(device->CreatePixelShader(
+                kDx11Bc_PS_Pass1_Beauty, sizeof(kDx11Bc_PS_Pass1_Beauty), nullptr, &ps_pass1_beauty),
                 "CreatePixelShader(PS_Pass1_Beauty)") ||
             !check_hr(device->CreatePixelShader(
-                ps2_blob->GetBufferPointer(), ps2_blob->GetBufferSize(), nullptr, &ps_pass2_reshape),
+                kDx11Bc_PS_Pass2_ReshapeWarp, sizeof(kDx11Bc_PS_Pass2_ReshapeWarp), nullptr, &ps_pass2_reshape),
                 "CreatePixelShader(PS_Pass2_ReshapeWarp)") ||
             !check_hr(device->CreatePixelShader(
-                ps_ema_blob->GetBufferPointer(), ps_ema_blob->GetBufferSize(), nullptr, &ps_mask_ema),
+                kDx11Bc_PS_MaskTemporalEma, sizeof(kDx11Bc_PS_MaskTemporalEma), nullptr, &ps_mask_ema),
                 "CreatePixelShader(PS_MaskTemporalEma)") ||
             !check_hr(device->CreatePixelShader(
-                ps_kdown_blob->GetBufferPointer(), ps_kdown_blob->GetBufferSize(), nullptr, &ps_kawase_down),
+                kDx11Bc_PS_KawaseDown, sizeof(kDx11Bc_PS_KawaseDown), nullptr, &ps_kawase_down),
                 "CreatePixelShader(PS_KawaseDown)") ||
             !check_hr(device->CreatePixelShader(
-                ps_kup_blob->GetBufferPointer(), ps_kup_blob->GetBufferSize(), nullptr, &ps_kawase_up),
+                kDx11Bc_PS_KawaseUp, sizeof(kDx11Bc_PS_KawaseUp), nullptr, &ps_kawase_up),
                 "CreatePixelShader(PS_KawaseUp)") ||
             !check_hr(device->CreatePixelShader(
-                ps3_blob->GetBufferPointer(), ps3_blob->GetBufferSize(), nullptr, &ps_pass3_composite),
+                kDx11Bc_PS_Pass3_Composite, sizeof(kDx11Bc_PS_Pass3_Composite), nullptr, &ps_pass3_composite),
                 "CreatePixelShader(PS_Pass3_Composite)") ||
             !check_hr(device->CreatePixelShader(
-                ps_nv12_y_blob->GetBufferPointer(), ps_nv12_y_blob->GetBufferSize(), nullptr, &ps_nv12_y),
+                kDx11Bc_PS_RgbaToNv12_Y, sizeof(kDx11Bc_PS_RgbaToNv12_Y), nullptr, &ps_nv12_y),
                 "CreatePixelShader(PS_RgbaToNv12_Y)") ||
             !check_hr(device->CreatePixelShader(
-                ps_nv12_uv_blob->GetBufferPointer(), ps_nv12_uv_blob->GetBufferSize(), nullptr, &ps_nv12_uv),
+                kDx11Bc_PS_RgbaToNv12_UV, sizeof(kDx11Bc_PS_RgbaToNv12_UV), nullptr, &ps_nv12_uv),
                 "CreatePixelShader(PS_RgbaToNv12_UV)")) {
             return false;
+        }
+        diag.using_precompiled_shaders = true;
+
+        if (feature_level >= D3D_FEATURE_LEVEL_11_0) {
+            if (FAILED(device->CreateComputeShader(
+                    kDx11Bc_CS_GuidedMaskHoriz,
+                    sizeof(kDx11Bc_CS_GuidedMaskHoriz),
+                    nullptr,
+                    &cs_guided_horiz)) ||
+                FAILED(device->CreateComputeShader(
+                    kDx11Bc_CS_GuidedMaskVert,
+                    sizeof(kDx11Bc_CS_GuidedMaskVert),
+                    nullptr,
+                    &cs_guided_vert))) {
+                cs_guided_horiz.Reset();
+                cs_guided_vert.Reset();
+            }
         }
 
         const D3D11_INPUT_ELEMENT_DESC mesh_layout[] = {
@@ -1161,8 +622,8 @@ struct Dx11EffectRenderer::Impl {
         if (!check_hr(device->CreateInputLayout(
                 mesh_layout,
                 static_cast<UINT>(std::size(mesh_layout)),
-                vs_mesh_blob->GetBufferPointer(),
-                vs_mesh_blob->GetBufferSize(),
+                kDx11Bc_VS_MeshWarp,
+                sizeof(kDx11Bc_VS_MeshWarp),
                 &mesh_input_layout),
                 "CreateInputLayout(mesh)")) {
             return false;
@@ -1218,7 +679,8 @@ struct Dx11EffectRenderer::Impl {
             !make_cb(sizeof(Pass2CBuffer), cb_pass2) ||
             !make_cb(sizeof(KawaseCBuffer), cb_kawase) ||
             !make_cb(sizeof(Pass3CBuffer), cb_pass3) ||
-            !make_cb(sizeof(Nv12CBuffer), cb_nv12)) {
+            !make_cb(sizeof(Nv12CBuffer), cb_nv12) ||
+            !make_cb(sizeof(GuidedCsCBuffer), cb_guided_cs)) {
             return false;
         }
 
@@ -1252,12 +714,15 @@ struct Dx11EffectRenderer::Impl {
     }
 
     void ReleaseGpuWorkingResources() noexcept {
+        rt_pass0_rgb.Reset();
         rt_pass1.Reset();
         rt_pass2_color.Reset();
         rt_pass2_mask.Reset();
         rt_pass2_alt_color.Reset();
         rt_pass2_alt_mask.Reset();
         rt_pass3_rgba.Reset();
+        cs_guided_tmp.Reset();
+        cs_guided_mask.Reset();
         rt_kawase_down1.Reset();
         rt_kawase_down2.Reset();
         rt_kawase_down3.Reset();
@@ -1297,6 +762,7 @@ struct Dx11EffectRenderer::Impl {
         input_retire_seq = 0;
         mesh_ib.Reset();
         mesh_vb.Reset();
+        cb_guided_cs.Reset();
         cb_nv12.Reset();
         cb_pass3.Reset();
         cb_kawase.Reset();
@@ -1307,6 +773,8 @@ struct Dx11EffectRenderer::Impl {
         rs_no_cull.Reset();
         point_clamp.Reset();
         linear_clamp.Reset();
+        cs_guided_vert.Reset();
+        cs_guided_horiz.Reset();
         ps_nv12_uv.Reset();
         ps_nv12_y.Reset();
         ps_pass3_composite.Reset();
@@ -1315,6 +783,7 @@ struct Dx11EffectRenderer::Impl {
         ps_mask_ema.Reset();
         ps_pass2_reshape.Reset();
         ps_pass1_beauty.Reset();
+        ps_decode_rgb.Reset();
         mesh_input_layout.Reset();
         vs_mesh_warp.Reset();
         vs_fullscreen.Reset();
@@ -1324,18 +793,78 @@ struct Dx11EffectRenderer::Impl {
         device5.Reset();
         device1.Reset();
         device.Reset();
+        shared_dev_entry.reset();
 
         initialized = false;
         diag.initialized = false;
         diag.active_pool_slots = 0;
+        diag.using_compute_guided_filter = false;
     }
 
     bool AttemptDeviceRecoveryLocked(std::string* out_error) {
         const HRESULT reason = device ? device->GetDeviceRemovedReason() : DXGI_ERROR_DEVICE_REMOVED;
         diag.last_error_code = static_cast<uint32_t>(reason);
-        ShutdownLocked();
+        if (shared_dev_entry) {
+            const uint64_t failed_gen = shared_dev_entry->generation;
+            const LUID failed_luid = adapter_luid;
+            ShutdownLocked();
+            livekit::win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                failed_luid, failed_gen);
+        } else {
+            ShutdownLocked();
+        }
         ++diag.device_recovery_count;
         return CreateDeviceInternal(requested_luid_low, requested_luid_high, nullptr, out_error);
+    }
+
+    bool EnsureComputeTarget(
+        ComputeTarget2D& ct,
+        uint32_t w,
+        uint32_t h,
+        DXGI_FORMAT fmt,
+        HRESULT& out_hr) {
+        if (ct.texture && ct.width == w && ct.height == h && ct.format == fmt) {
+            return true;
+        }
+        ct.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = (std::max)(1u, w);
+        desc.Height = (std::max)(1u, h);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = fmt;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+
+        out_hr = device->CreateTexture2D(&desc, nullptr, &ct.texture);
+        if (FAILED(out_hr) || !ct.texture) {
+            return false;
+        }
+        out_hr = device->CreateUnorderedAccessView(ct.texture.Get(), nullptr, &ct.uav);
+        if (FAILED(out_hr) || !ct.uav) {
+            ct.Reset();
+            return false;
+        }
+        out_hr = device->CreateShaderResourceView(ct.texture.Get(), nullptr, &ct.srv);
+        if (FAILED(out_hr) || !ct.srv) {
+            ct.Reset();
+            return false;
+        }
+        ct.width = desc.Width;
+        ct.height = desc.Height;
+        ct.format = fmt;
+        return true;
+    }
+
+    void UnbindComputeResources() noexcept {
+        ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
+        ID3D11UnorderedAccessView* null_uavs[1] = {nullptr};
+        ID3D11Buffer* null_cbs[1] = {nullptr};
+        context->CSSetShaderResources(0, 2, null_srvs);
+        context->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+        context->CSSetConstantBuffers(0, 1, null_cbs);
+        context->CSSetShader(nullptr, nullptr, 0);
     }
 
     bool EnsureRenderTarget(
@@ -1768,11 +1297,48 @@ struct Dx11EffectRenderer::Impl {
                 return false;
             }
 
+            // When input is YUV (NV12/I420) and multi-tap beauty filtering is active,
+            // decode YUV->RGB once into rt_pass0_rgb so PS_Pass1_Beauty performs 13
+            // RGBA L1-cached reads instead of 26..39 YUV reads + 13 matrix multiplies.
+            const bool need_pre_decode =
+                (input_format != 0u) &&
+                beauty.enabled &&
+                (cb1.beauty_params[0] > 1e-4f || cb1.beauty_params[3] > 1e-4f) &&
+                ps_decode_rgb;
+
+            ID3D11ShaderResourceView* p1_srv0 = in_srv0;
+            ID3D11ShaderResourceView* p1_srv1 = in_srv1;
+            ID3D11ShaderResourceView* p1_srv2 = in_srv2;
+            if (need_pre_decode) {
+                if (!EnsureRenderTarget(rt_pass0_rgb, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
+                    if (out_error) *out_error = "Failed to allocate Pass 0 RGB decode RT";
+                    return false;
+                }
+                ID3D11RenderTargetView* p0_rtvs[1] = {rt_pass0_rgb.rtv.Get()};
+                context->OMSetRenderTargets(1, p0_rtvs, nullptr);
+                SetViewport(width, height);
+                ID3D11ShaderResourceView* p0_srvs[3] = {in_srv0, in_srv1, in_srv2};
+                context->PSSetShaderResources(0, 3, p0_srvs);
+                ID3D11Buffer* cbs[1] = {cb_pass1.Get()};
+                context->PSSetConstantBuffers(0, 1, cbs);
+                context->PSSetShader(ps_decode_rgb.Get(), nullptr, 0);
+                DrawFullscreen();
+                UnbindPixelSrvs();
+
+                cb1.lut_params[3] = 0.0f; // RGBA
+                if (!UpdateConstantBuffer(cb_pass1.Get(), cb1, out_hr)) {
+                    return false;
+                }
+                p1_srv0 = rt_pass0_rgb.srv.Get();
+                p1_srv1 = nullptr;
+                p1_srv2 = nullptr;
+            }
+
             ID3D11RenderTargetView* rtvs[1] = {rt_pass1.rtv.Get()};
             context->OMSetRenderTargets(1, rtvs, nullptr);
             SetViewport(width, height);
             ID3D11ShaderResourceView* srvs[4] = {
-                in_srv0, in_srv1, in_srv2, has_lut ? tex_lut.srv.Get() : nullptr};
+                p1_srv0, p1_srv1, p1_srv2, has_lut ? tex_lut.srv.Get() : nullptr};
             context->PSSetShaderResources(0, 4, srvs);
             ID3D11Buffer* cbs[1] = {cb_pass1.Get()};
             context->PSSetConstantBuffers(0, 1, cbs);
@@ -2069,6 +1635,63 @@ struct Dx11EffectRenderer::Impl {
             }
         }
 
+        // Dispatch CS_5_0 groupshared separable luma-guided bilateral mask refinement
+        // when compute shaders are available (eliminates 9-tap PS bilateral loop).
+        bool used_cs_guided = false;
+        ID3D11ShaderResourceView* composite_mask_srv =
+            (has_mask && post_pass2_mask) ? post_pass2_mask->srv.Get() : nullptr;
+        if (has_mask && post_pass2_mask && cs_guided_horiz && cs_guided_vert && cb_guided_cs) {
+            if (EnsureComputeTarget(cs_guided_tmp, width, height, DXGI_FORMAT_R8_UNORM, out_hr) &&
+                EnsureComputeTarget(cs_guided_mask, width, height, DXGI_FORMAT_R8_UNORM, out_hr)) {
+                GuidedCsCBuffer gcb{};
+                gcb.dims[0] = width;
+                gcb.dims[1] = height;
+                gcb.params[0] = 1.0f / static_cast<float>(width);
+                gcb.params[1] = 1.0f / static_cast<float>(height);
+                gcb.params[2] = std::clamp(params.config.virtual_background.edge_feather, 0.0f, 1.0f);
+                gcb.params[3] = 50.0f; // 1 / 0.020f
+                if (UpdateConstantBuffer(cb_guided_cs.Get(), gcb, out_hr)) {
+                    ID3D11RenderTargetView* null_rtvs[2] = {nullptr, nullptr};
+                    context->OMSetRenderTargets(2, null_rtvs, nullptr);
+                    UnbindPixelSrvs();
+
+                    const UINT gx = (width + 15u) / 16u;
+                    const UINT gy = (height + 15u) / 16u;
+                    ID3D11SamplerState* cs_samps[1] = {linear_clamp.Get()};
+                    ID3D11Buffer* cs_cbs[1] = {cb_guided_cs.Get()};
+                    context->CSSetSamplers(0, 1, cs_samps);
+                    context->CSSetConstantBuffers(0, 1, cs_cbs);
+
+                    // Horizontal separable pass
+                    ID3D11ShaderResourceView* h_srvs[2] = {
+                        post_pass2_color->srv.Get(), post_pass2_mask->srv.Get()};
+                    ID3D11UnorderedAccessView* h_uavs[1] = {cs_guided_tmp.uav.Get()};
+                    context->CSSetShader(cs_guided_horiz.Get(), nullptr, 0);
+                    context->CSSetShaderResources(0, 2, h_srvs);
+                    context->CSSetUnorderedAccessViews(0, 1, h_uavs, nullptr);
+                    context->Dispatch(gx, gy, 1u);
+
+                    // Vertical separable pass + smoothstep feathering
+                    ID3D11UnorderedAccessView* null_uav[1] = {nullptr};
+                    context->CSSetUnorderedAccessViews(0, 1, null_uav, nullptr);
+                    ID3D11ShaderResourceView* v_srvs[2] = {
+                        post_pass2_color->srv.Get(), cs_guided_tmp.srv.Get()};
+                    ID3D11UnorderedAccessView* v_uavs[1] = {cs_guided_mask.uav.Get()};
+                    context->CSSetShader(cs_guided_vert.Get(), nullptr, 0);
+                    context->CSSetShaderResources(0, 2, v_srvs);
+                    context->CSSetUnorderedAccessViews(0, 1, v_uavs, nullptr);
+                    context->Dispatch(gx, gy, 1u);
+
+                    UnbindComputeResources();
+                    composite_mask_srv = cs_guided_mask.srv.Get();
+                    used_cs_guided = true;
+                    diag.using_compute_guided_filter = true;
+                }
+            } else if (IsDeviceLostHr(out_hr, device.Get())) {
+                return false;
+            }
+        }
+
         if (!EnsureRenderTarget(rt_pass3_rgba, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
             return false;
         }
@@ -2102,6 +1725,7 @@ struct Dx11EffectRenderer::Impl {
             }
         }
         cb3.flags[0] = has_bg_image ? 1.0f : 0.0f;
+        cb3.flags[1] = used_cs_guided ? 1.0f : 0.0f;
 
         if (!UpdateConstantBuffer(cb_pass3.Get(), cb3, out_hr)) {
             return false;
@@ -2112,7 +1736,7 @@ struct Dx11EffectRenderer::Impl {
         SetViewport(width, height);
         ID3D11ShaderResourceView* srvs[4] = {
             post_pass2_color->srv.Get(),
-            has_mask && post_pass2_mask ? post_pass2_mask->srv.Get() : nullptr,
+            composite_mask_srv,
             need_kawase ? rt_kawase_up1.srv.Get() : nullptr,
             has_bg_image ? tex_bg_image.srv.Get() : nullptr};
         context->PSSetShaderResources(0, 4, srvs);
@@ -2469,72 +2093,79 @@ bool Dx11EffectRenderer::ProcessNativeFrame(
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         HRESULT hr = S_OK;
-        ImportedInputSlot* imported = impl_->ImportNativeNv12(in_frame, hr);
-        if (!imported) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+        {
+            auto ctx_lock = impl_->LockSharedContextIfNeeded();
+            ImportedInputSlot* imported = impl_->ImportNativeNv12(in_frame, hr);
+            if (!imported) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                if (out_error && out_error->empty()) *out_error = "OpenSharedResource failed";
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            if (out_error && out_error->empty()) *out_error = "OpenSharedResource failed";
-            return false;
-        }
 
-        if (!impl_->WaitInputSync(*imported, in_frame, hr)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+            if (!impl_->WaitInputSync(*imported, in_frame, hr)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                if (out_error) *out_error = "Wait on input ready_sync failed";
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            if (out_error) *out_error = "Wait on input ready_sync failed";
-            return false;
-        }
 
-        RenderTarget2D* final_rgba = nullptr;
-        if (!impl_->ExecuteThreePassPipeline(
-                imported->srv_y.Get(),
-                imported->srv_uv.Get(),
-                nullptr,
-                1u, // NV12
-                in_frame.width,
-                in_frame.height,
-                params,
-                final_rgba,
-                hr,
-                out_error)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+            RenderTarget2D* final_rgba = nullptr;
+            if (!impl_->ExecuteThreePassPipeline(
+                    imported->srv_y.Get(),
+                    imported->srv_uv.Get(),
+                    nullptr,
+                    1u, // NV12
+                    in_frame.width,
+                    in_frame.height,
+                    params,
+                    final_rgba,
+                    hr,
+                    out_error)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            return false;
-        }
 
-        if (!impl_->EncodeFinalRgbaToPooledNv12(
-                *final_rgba,
-                params.color_matrix,
-                params.color_range,
-                in_frame.rotation_degrees,
-                in_frame.timestamp_us,
-                params.output_path,
-                out_frame,
-                hr,
-                out_error)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+            if (!impl_->EncodeFinalRgbaToPooledNv12(
+                    *final_rgba,
+                    params.color_matrix,
+                    params.color_range,
+                    in_frame.rotation_degrees,
+                    in_frame.timestamp_us,
+                    params.output_path,
+                    out_frame,
+                    hr,
+                    out_error)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            return false;
-        }
 
-        if (impl_->context4 && impl_->input_retire_fence) {
-            const uint64_t seq = ++impl_->input_retire_seq;
-            impl_->context4->Signal(impl_->input_retire_fence.Get(), seq);
+            if (impl_->context4 && impl_->input_retire_fence) {
+                const uint64_t seq = ++impl_->input_retire_seq;
+                impl_->context4->Signal(impl_->input_retire_fence.Get(), seq);
+            }
         }
 
         const auto t1 = std::chrono::steady_clock::now();
@@ -2569,57 +2200,63 @@ bool Dx11EffectRenderer::ProcessCpuToNative(
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         HRESULT hr = S_OK;
-        ID3D11ShaderResourceView* srv0 = nullptr;
-        ID3D11ShaderResourceView* srv1 = nullptr;
-        ID3D11ShaderResourceView* srv2 = nullptr;
-        uint32_t fmt_code = 0;
-        if (!impl_->UploadCpuFrameToSrvs(
-                in_frame, srv0, srv1, srv2, fmt_code, hr, out_error)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+        {
+            auto ctx_lock = impl_->LockSharedContextIfNeeded();
+            ID3D11ShaderResourceView* srv0 = nullptr;
+            ID3D11ShaderResourceView* srv1 = nullptr;
+            ID3D11ShaderResourceView* srv2 = nullptr;
+            uint32_t fmt_code = 0;
+            if (!impl_->UploadCpuFrameToSrvs(
+                    in_frame, srv0, srv1, srv2, fmt_code, hr, out_error)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            return false;
-        }
 
-        RenderTarget2D* final_rgba = nullptr;
-        if (!impl_->ExecuteThreePassPipeline(
-                srv0, srv1, srv2, fmt_code,
-                in_frame.width, in_frame.height,
-                params, final_rgba, hr, out_error)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+            RenderTarget2D* final_rgba = nullptr;
+            if (!impl_->ExecuteThreePassPipeline(
+                    srv0, srv1, srv2, fmt_code,
+                    in_frame.width, in_frame.height,
+                    params, final_rgba, hr, out_error)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            return false;
-        }
 
-        if (!impl_->EncodeFinalRgbaToPooledNv12(
-                *final_rgba,
-                params.color_matrix,
-                params.color_range,
-                in_frame.rotation_degrees,
-                in_frame.timestamp_us,
-                params.output_path,
-                out_frame,
-                hr,
-                out_error)) {
-            if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
-                if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
-                    continue;
+            if (!impl_->EncodeFinalRgbaToPooledNv12(
+                    *final_rgba,
+                    params.color_matrix,
+                    params.color_range,
+                    in_frame.rotation_degrees,
+                    in_frame.timestamp_us,
+                    params.output_path,
+                    out_frame,
+                    hr,
+                    out_error)) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
+                if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
+                    if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
+                        continue;
+                    }
                 }
+                impl_->diag.last_error_code = static_cast<uint32_t>(hr);
+                return false;
             }
-            impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            return false;
-        }
 
-        if (impl_->context4 && impl_->input_retire_fence) {
-            const uint64_t seq = ++impl_->input_retire_seq;
-            impl_->context4->Signal(impl_->input_retire_fence.Get(), seq);
+            if (impl_->context4 && impl_->input_retire_fence) {
+                const uint64_t seq = ++impl_->input_retire_seq;
+                impl_->context4->Signal(impl_->input_retire_fence.Get(), seq);
+            }
         }
 
         const auto t1 = std::chrono::steady_clock::now();
@@ -2654,12 +2291,14 @@ bool Dx11EffectRenderer::ProcessCpuToCpuFallback(
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         HRESULT hr = S_OK;
+        auto ctx_lock = impl_->LockSharedContextIfNeeded();
         ID3D11ShaderResourceView* srv0 = nullptr;
         ID3D11ShaderResourceView* srv1 = nullptr;
         ID3D11ShaderResourceView* srv2 = nullptr;
         uint32_t fmt_code = 0;
         if (!impl_->UploadCpuFrameToSrvs(
                 in_frame, srv0, srv1, srv2, fmt_code, hr, out_error)) {
+            if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
             if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
                 if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
                     continue;
@@ -2674,6 +2313,7 @@ bool Dx11EffectRenderer::ProcessCpuToCpuFallback(
                 srv0, srv1, srv2, fmt_code,
                 in_frame.width, in_frame.height,
                 params, final_rgba, hr, out_error)) {
+            if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
             if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
                 if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
                     continue;
@@ -2700,13 +2340,14 @@ bool Dx11EffectRenderer::ProcessCpuToCpuFallback(
             sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             hr = impl_->device->CreateTexture2D(&sd, nullptr, &impl_->staging_readback_tex);
             if (FAILED(hr) || !impl_->staging_readback_tex) {
+                if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
                 if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
                     if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
                         continue;
                     }
                 }
                 impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-                if (out_error) *out_error = "Failed to allocate lazy fallback staging texture";
+                if (out_error) *out_error = "Failed to allocate lazy staging texture";
                 return false;
             }
             impl_->staging_readback_w = final_rgba->width;
@@ -2720,13 +2361,14 @@ bool Dx11EffectRenderer::ProcessCpuToCpuFallback(
         D3D11_MAPPED_SUBRESOURCE mapped{};
         hr = impl_->context->Map(impl_->staging_readback_tex.Get(), 0, D3D11_MAP_READ, 0, &mapped);
         if (FAILED(hr) || !mapped.pData) {
+            if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
             if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
                 if (impl_->AttemptDeviceRecoveryLocked(out_error)) {
                     continue;
                 }
             }
             impl_->diag.last_error_code = static_cast<uint32_t>(hr);
-            if (out_error) *out_error = "Fallback staging Map failed";
+            if (out_error) *out_error = "Staging Map failed";
             return false;
         }
 

@@ -50,6 +50,7 @@ struct MsliteApiTable {
     decltype(&::OH_AI_DeviceInfoSetDeviceId) DeviceInfoSetDeviceId = nullptr;
     decltype(&::OH_AI_DeviceInfoSetPerformanceMode) DeviceInfoSetPerformanceMode = nullptr;
     decltype(&::OH_AI_DeviceInfoSetPriority) DeviceInfoSetPriority = nullptr;
+    decltype(&::OH_AI_DeviceInfoAddExtension) DeviceInfoAddExtension = nullptr;
 
     // Model APIs (@since 9)
     decltype(&::OH_AI_ModelCreate) ModelCreate = nullptr;
@@ -67,6 +68,7 @@ struct MsliteApiTable {
     decltype(&::OH_AI_TensorGetMutableData) TensorGetMutableData = nullptr;
     decltype(&::OH_AI_TensorGetElementNum) TensorGetElementNum = nullptr;
     decltype(&::OH_AI_TensorGetDataSize) TensorGetDataSize = nullptr;
+    decltype(&::OH_AI_TensorSetUserData) TensorSetUserData = nullptr;
 
     // Optional CANNKit NPU availability probe (@since 11)
     const char* (*HiAIGetVersion)(void) = nullptr;
@@ -142,6 +144,7 @@ struct MsliteSharedRuntime {
         api.DeviceInfoSetDeviceId = Resolve<decltype(&::OH_AI_DeviceInfoSetDeviceId)>(mslite_lib, "OH_AI_DeviceInfoSetDeviceId");
         api.DeviceInfoSetPerformanceMode = Resolve<decltype(&::OH_AI_DeviceInfoSetPerformanceMode)>(mslite_lib, "OH_AI_DeviceInfoSetPerformanceMode");
         api.DeviceInfoSetPriority = Resolve<decltype(&::OH_AI_DeviceInfoSetPriority)>(mslite_lib, "OH_AI_DeviceInfoSetPriority");
+        api.DeviceInfoAddExtension = Resolve<decltype(&::OH_AI_DeviceInfoAddExtension)>(mslite_lib, "OH_AI_DeviceInfoAddExtension");
 
         api.ModelCreate = Resolve<decltype(&::OH_AI_ModelCreate)>(mslite_lib, "OH_AI_ModelCreate");
         api.ModelDestroy = Resolve<decltype(&::OH_AI_ModelDestroy)>(mslite_lib, "OH_AI_ModelDestroy");
@@ -157,6 +160,7 @@ struct MsliteSharedRuntime {
         api.TensorGetMutableData = Resolve<decltype(&::OH_AI_TensorGetMutableData)>(mslite_lib, "OH_AI_TensorGetMutableData");
         api.TensorGetElementNum = Resolve<decltype(&::OH_AI_TensorGetElementNum)>(mslite_lib, "OH_AI_TensorGetElementNum");
         api.TensorGetDataSize = Resolve<decltype(&::OH_AI_TensorGetDataSize)>(mslite_lib, "OH_AI_TensorGetDataSize");
+        api.TensorSetUserData = Resolve<decltype(&::OH_AI_TensorSetUserData)>(mslite_lib, "OH_AI_TensorSetUserData");
 
         if (!api.IsCoreComplete()) {
             ::dlclose(mslite_lib);
@@ -218,6 +222,7 @@ uint64_t NowMicros() noexcept {
 struct MsliteSessionWrapper {
     OH_AI_ModelHandle model = nullptr;
     bool using_nnrt_npu = false;
+    bool using_model_cache = false;
     OH_AI_DataType input_type = OH_AI_DATATYPE_NUMBERTYPE_FLOAT32;
     detail::TensorLayout input_layout = detail::TensorLayout::NHWC;
     uint32_t input_width = 0;
@@ -229,6 +234,7 @@ struct MsliteSessionWrapper {
         }
         model = nullptr;
         using_nnrt_npu = false;
+        using_model_cache = false;
         input_width = 0;
         input_height = 0;
     }
@@ -289,6 +295,12 @@ OH_AI_ContextHandle CreateMsliteContext(const MsliteApiTable& api,
             if (api.DeviceInfoSetEnableFP16) {
                 api.DeviceInfoSetEnableFP16(nnrt_dev, opts.allow_fp16);
             }
+            if (!opts.optimized_model_cache_dir.empty() && api.DeviceInfoAddExtension) {
+                api.DeviceInfoAddExtension(
+                    nnrt_dev, "CachePath",
+                    opts.optimized_model_cache_dir.c_str(),
+                    opts.optimized_model_cache_dir.size());
+            }
             api.ContextAddDeviceInfo(ctx, nnrt_dev);
             out_has_nnrt = true;
         }
@@ -341,6 +353,8 @@ bool BuildMsliteSession(MsliteSharedRuntime& rt,
         }
         wrap.model = model;
         wrap.using_nnrt_npu = has_nnrt;
+        wrap.using_model_cache = has_nnrt && !opts.optimized_model_cache_dir.empty() &&
+                                 (api.DeviceInfoAddExtension != nullptr);
         return true;
     };
 
@@ -413,6 +427,9 @@ public:
         info.segmentation_model_ready = (seg_session_.model != nullptr);
         info.face_detector_model_ready = (det_session_.model != nullptr);
         info.face_landmark_model_ready = (landmark_session_.model != nullptr);
+        info.model_cache_enabled = (seg_session_.using_model_cache ||
+                                    landmark_session_.using_model_cache ||
+                                    det_session_.using_model_cache);
         return info;
     }
 
@@ -495,20 +512,28 @@ public:
 
         const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
         bool input_ready = false;
-        if (in_data && seg_session_.input_type == OH_AI_DATATYPE_NUMBERTYPE_UINT8) {
+        if (seg_session_.input_type == OH_AI_DATATYPE_NUMBERTYPE_UINT8) {
             detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
                                     seg_session_.input_height, seg_session_.input_layout,
                                     u8_scratch_);
-            if (in_bytes >= u8_scratch_.size()) {
+            if (api.TensorSetUserData && in_bytes == u8_scratch_.size() &&
+                api.TensorSetUserData(in_t, u8_scratch_.data(), u8_scratch_.size()) ==
+                    OH_AI_STATUS_SUCCESS) {
+                input_ready = true;
+            } else if (in_data && in_bytes >= u8_scratch_.size()) {
                 std::memcpy(in_data, u8_scratch_.data(), u8_scratch_.size());
                 input_ready = true;
             }
-        } else if (in_data) {
+        } else {
             detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
                                                 seg_session_.input_height,
                                                 seg_session_.input_layout, true, float_scratch_);
             const size_t bytes = float_scratch_.size() * sizeof(float);
-            if (in_bytes >= bytes) {
+            if (api.TensorSetUserData && in_bytes == bytes &&
+                api.TensorSetUserData(in_t, float_scratch_.data(), bytes) ==
+                    OH_AI_STATUS_SUCCESS) {
+                input_ready = true;
+            } else if (in_data && in_bytes >= bytes) {
                 std::memcpy(in_data, float_scratch_.data(), bytes);
                 input_ready = true;
             }

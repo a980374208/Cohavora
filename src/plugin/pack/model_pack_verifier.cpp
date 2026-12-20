@@ -198,7 +198,8 @@ bool ReadZipEntryPayload(
     std::uint64_t file_size,
     const ZipEntryMeta& entry,
     std::uint64_t max_expected_bytes,
-    std::vector<std::uint8_t>& out_bytes) {
+    std::vector<std::uint8_t>& out_bytes,
+    std::uint64_t* out_data_offset = nullptr) {
     if (static_cast<std::uint64_t>(entry.local_header_offset) + 30 > file_size) {
         return false;
     }
@@ -221,6 +222,9 @@ bool ReadZipEntryPayload(
         static_cast<std::uint64_t>(entry.local_header_offset) + 30 + name_len + extra_len;
     if (data_offset + entry.compressed_size > file_size) {
         return false;
+    }
+    if (out_data_offset) {
+        *out_data_offset = data_offset;
     }
 
     file.clear();
@@ -748,7 +752,8 @@ PackVerifyResult ModelPackVerifier::VerifyPack(
             return result;
         }
         std::vector<std::uint8_t> buf;
-        if (!ReadZipEntryPayload(zip, archive_size, *found, asset.byte_size, buf) ||
+        std::uint64_t payload_offset = 0;
+        if (!ReadZipEntryPayload(zip, archive_size, *found, asset.byte_size, buf, &payload_offset) ||
             buf.size() != asset.byte_size) {
             result.code = COHAVORA_PLUGIN_VERIFY_FAILED;
             result.error_code = "asset_size_mismatch";
@@ -762,6 +767,7 @@ PackVerifyResult ModelPackVerifier::VerifyPack(
             return result;
         }
         asset.local_header_offset = found->local_header_offset;
+        asset.data_offset = payload_offset;
         asset.compressed_size = found->compressed_size;
         asset.compression_method = found->compression_method;
     }

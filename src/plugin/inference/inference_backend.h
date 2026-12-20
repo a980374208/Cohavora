@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+struct lk_native_frame_descriptor;
+
 namespace cohavora::plugin {
 
 enum class InferenceDevicePreference : uint32_t {
@@ -76,7 +78,9 @@ struct InferenceSessionOptions {
     float confidence_redetect_threshold = 0.55f;
     float roi_expand_ratio = 0.25f;
     std::string runtime_search_dir;
+    std::string optimized_model_cache_dir;
     std::string options_json;
+    void* external_gpu_device = nullptr;
 };
 
 struct ModelBlobView {
@@ -175,6 +179,9 @@ struct InferenceBackendInfo {
     bool segmentation_model_ready = false;
     bool face_detector_model_ready = false;
     bool face_landmark_model_ready = false;
+    bool io_binding_active = false;
+    bool model_cache_enabled = false;
+    bool native_frame_inference_supported = false;
 };
 
 // Shared ROI tracking policy:
@@ -320,6 +327,22 @@ public:
     virtual bool RunFaceLandmarks(const InferenceFrameView& frame,
                                   FaceLandmarksResult& out_result,
                                   std::string* error_out = nullptr) = 0;
+
+    [[nodiscard]] virtual bool SupportsNativeFrameKind(uint32_t /*frame_kind*/) const noexcept {
+        return false;
+    }
+
+    virtual bool RunSegmentationNative(const ::lk_native_frame_descriptor& /*native_frame*/,
+                                       SegmentationResult& /*out_result*/,
+                                       std::string* /*error_out*/ = nullptr) {
+        return false;
+    }
+
+    virtual bool RunFaceLandmarksNative(const ::lk_native_frame_descriptor& /*native_frame*/,
+                                        FaceLandmarksResult& /*out_result*/,
+                                        std::string* /*error_out*/ = nullptr) {
+        return false;
+    }
 };
 
 [[nodiscard]] std::unique_ptr<IInferenceBackend> CreatePlatformInferenceBackend();

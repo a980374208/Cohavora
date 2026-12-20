@@ -1,4 +1,5 @@
 #include "src/plugin/inference/coreml_inference_backend.h"
+#include "src/render/api/render_native_frame_contract.h"
 
 #if defined(__APPLE__)
 
@@ -1002,6 +1003,7 @@ InferenceBackendInfo CoreMlInferenceBackend::Info() const {
         (impl_->det_model.model != nil) || impl_->vision_loaded;
     info.face_landmark_model_ready =
         (impl_->landmark_model.model != nil) || impl_->vision_loaded;
+    info.native_frame_inference_supported = true;
     return info;
 }
 
@@ -1164,6 +1166,139 @@ bool CoreMlInferenceBackend::RunFaceLandmarks(
     detail::RunLightweightFallbackLandmarks(frame, impl_->tracker, out_result);
     out_result.inference_time_us = NowMicros() - t0;
     return true;
+}
+
+bool CoreMlInferenceBackend::SupportsNativeFrameKind(uint32_t frame_kind) const noexcept {
+    return frame_kind == LK_NATIVE_FRAME_CVPIXELBUFFER;
+}
+
+bool CoreMlInferenceBackend::RunSegmentationNative(
+    const ::lk_native_frame_descriptor& native_frame,
+    SegmentationResult& out_result,
+    std::string* error_out) {
+    if (native_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
+        native_frame.frame_kind != LK_NATIVE_FRAME_CVPIXELBUFFER ||
+        native_frame.native_handle == 0) {
+        if (error_out) *error_out = "Invalid CVPixelBuffer descriptor";
+        return false;
+    }
+    CVPixelBufferRef pb = reinterpret_cast<CVPixelBufferRef>(native_frame.native_handle);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const uint64_t t0 = NowMicros();
+
+    // Direct zero-copy CoreML/ANE Vision inference from IOSurface-backed CVPixelBuffer.
+    auto& vrt = VisionRuntime::Instance();
+    if (impl_->vision_loaded && impl_->vision_seg_available &&
+        vrt.cls_handler != Nil && vrt.cls_person_seg_req != Nil) {
+        @autoreleasepool {
+            id req = [[vrt.cls_person_seg_req alloc] init];
+            SEL sel_quality = sel_registerName("setQualityLevel:");
+            if ([req respondsToSelector:sel_quality]) {
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(req, sel_quality, 1);
+            }
+            SEL sel_fmt = sel_registerName("setOutputPixelFormat:");
+            if ([req respondsToSelector:sel_fmt]) {
+                ((void (*)(id, SEL, OSType))objc_msgSend)(
+                    req, sel_fmt, kCVPixelFormatType_OneComponent8);
+            }
+            id handler = ((id (*)(id, SEL, CVPixelBufferRef, NSDictionary*))objc_msgSend)(
+                [vrt.cls_handler alloc],
+                sel_registerName("initWithCVPixelBuffer:options:"),
+                pb,
+                @{});
+            if (handler != nil) {
+                NSError* err = nil;
+                BOOL ok = ((BOOL (*)(id, SEL, NSArray*, NSError**))objc_msgSend)(
+                    handler, sel_registerName("performRequests:error:"), @[req], &err);
+                COHAVORA_CML_RELEASE(handler);
+                if (ok) {
+                    NSArray* results = ((NSArray* (*)(id, SEL))objc_msgSend)(
+                        req, sel_registerName("results"));
+                    id obs = results.firstObject;
+                    SEL sel_pb = sel_registerName("pixelBuffer");
+                    CVPixelBufferRef mask_pb =
+                        (obs != nil && [obs respondsToSelector:sel_pb])
+                            ? ((CVPixelBufferRef(*)(id, SEL))objc_msgSend)(obs, sel_pb)
+                            : nullptr;
+                    if (mask_pb &&
+                        CVPixelBufferLockBaseAddress(mask_pb, kCVPixelBufferLock_ReadOnly) ==
+                            kCVReturnSuccess) {
+                        const uint32_t src_w = static_cast<uint32_t>(CVPixelBufferGetWidth(mask_pb));
+                        const uint32_t src_h = static_cast<uint32_t>(CVPixelBufferGetHeight(mask_pb));
+                        const size_t src_stride = CVPixelBufferGetBytesPerRow(mask_pb);
+                        const uint8_t* src_base =
+                            static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(mask_pb));
+                        const uint32_t dst_w = std::max<uint32_t>(16u, impl_->options.seg_input_width);
+                        const uint32_t dst_h = std::max<uint32_t>(16u, impl_->options.seg_input_height);
+                        out_result.mask_width = dst_w;
+                        out_result.mask_height = dst_h;
+                        out_result.mask_u8.resize(size_t{dst_w} * dst_h);
+                        double sum_fg = 0.0;
+                        for (uint32_t dy = 0; dy < dst_h; ++dy) {
+                            const uint32_t sy = std::min(
+                                src_h - 1u,
+                                static_cast<uint32_t>((uint64_t{dy} * src_h) / dst_h));
+                            const uint8_t* srow = src_base + size_t{sy} * src_stride;
+                            for (uint32_t dx = 0; dx < dst_w; ++dx) {
+                                const uint32_t sx = std::min(
+                                    src_w - 1u,
+                                    static_cast<uint32_t>((uint64_t{dx} * src_w) / dst_w));
+                                const uint8_t v = srow[sx];
+                                out_result.mask_u8[size_t{dy} * dst_w + dx] = v;
+                                sum_fg += static_cast<double>(v) / 255.0;
+                            }
+                        }
+                        CVPixelBufferUnlockBaseAddress(mask_pb, kCVPixelBufferLock_ReadOnly);
+                        COHAVORA_CML_RELEASE(req);
+                        out_result.mean_foreground_ratio =
+                            static_cast<float>(sum_fg / static_cast<double>(size_t{dst_w} * dst_h));
+                        out_result.used_hardware_ep =
+                            (impl_->options.device_preference != InferenceDevicePreference::CpuOnly);
+                        out_result.used_fallback_heuristic = false;
+                        out_result.inference_time_us = NowMicros() - t0;
+                        return true;
+                    }
+                }
+            }
+            COHAVORA_CML_RELEASE(req);
+        }
+    }
+    return false;
+}
+
+bool CoreMlInferenceBackend::RunFaceLandmarksNative(
+    const ::lk_native_frame_descriptor& native_frame,
+    FaceLandmarksResult& out_result,
+    std::string* error_out) {
+    if (native_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
+        native_frame.frame_kind != LK_NATIVE_FRAME_CVPIXELBUFFER ||
+        native_frame.native_handle == 0) {
+        if (error_out) *error_out = "Invalid CVPixelBuffer descriptor";
+        return false;
+    }
+    CVPixelBufferRef pb = reinterpret_cast<CVPixelBufferRef>(native_frame.native_handle);
+    if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return false;
+    }
+    const OSType pix_fmt = CVPixelBufferGetPixelFormatType(pb);
+    InferenceFrameView view{};
+    view.width = static_cast<uint32_t>(CVPixelBufferGetWidth(pb));
+    view.height = static_cast<uint32_t>(CVPixelBufferGetHeight(pb));
+    view.timestamp_us = native_frame.timestamp_us;
+    bool mapped = false;
+    if (CVPixelBufferIsPlanar(pb) && CVPixelBufferGetPlaneCount(pb) >= 2 &&
+        (pix_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+         pix_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)) {
+        view.format = InferencePixelFormat::Nv12;
+        view.data[0] = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 0));
+        view.data[1] = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 1));
+        view.stride_bytes[0] = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(pb, 0));
+        view.stride_bytes[1] = static_cast<uint32_t>(CVPixelBufferGetBytesPerRowOfPlane(pb, 1));
+        mapped = (view.data[0] != nullptr && view.data[1] != nullptr);
+    }
+    const bool ok = mapped && RunFaceLandmarks(view, out_result, error_out);
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    return ok;
 }
 
 std::unique_ptr<IInferenceBackend> CreateCoreMlInferenceBackend() {
