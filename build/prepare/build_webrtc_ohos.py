@@ -316,7 +316,7 @@ def format_gn_args(arch: str, config: str, ndk_root: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate_prefix_headers(distro: str, src_root: str, ndk_root: str) -> None:
+def generate_prefix_headers(distro: str, src_root: str, ndk_root: str, jobs: int) -> None:
     """Build unprefixed BoringSSL for x86_64+arm64 and generate union cohavora_bssl prefix headers."""
     args_x64 = format_gn_args("x86_64", "Release", ndk_root)
     args_arm64 = format_gn_args("arm64", "Release", ndk_root)
@@ -343,7 +343,7 @@ cp -r third_party/boringssl/src/util/ar "{wsl_tmp}/util/"
 for arch in x86_64 arm64; do
   d="out/tmp-bssl-$arch"
   buildtools/linux64/gn gen "$d"
-  third_party/ninja/ninja -j 28 -C "$d" third_party/boringssl:boringssl
+  third_party/ninja/ninja -j {jobs} -C "$d" third_party/boringssl:boringssl
   third_party/llvm-build/Release+Asserts/bin/llvm-ar rcsD "{wsl_tmp}/bssl_$arch.a" "$d/obj/third_party/boringssl/boringssl/"*.o "$d/obj/third_party/boringssl/boringssl_asm/"*.o
   rm -rf "$d"
 done
@@ -637,7 +637,7 @@ def main():
         install_clang_wrapper(args.wsl_distro, src_root, ndk_root)
         apply_musl_patches(args.wsl_distro, src_root, patches_dir)
         if not args.skip_prefix_gen:
-            generate_prefix_headers(args.wsl_distro, src_root, ndk_root)
+            generate_prefix_headers(args.wsl_distro, src_root, ndk_root, args.jobs)
 
     if args.step in ("build", "all"):
         for arch in arches:

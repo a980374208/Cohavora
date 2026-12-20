@@ -173,8 +173,6 @@ add_library(cohavora_video_canvas_ui OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/render/video_canvas.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/render/video_canvas_factory.cpp)
 cohavora_configure_meeting_ui_objects(cohavora_video_canvas_ui)
-target_include_directories(cohavora_video_canvas_ui PRIVATE
-    ${TDESKTOP_LIBS_DIR}/tg_angle/include)
 target_link_libraries(cohavora_video_canvas_ui PRIVATE
     cohavora_qt_video_render
     ${CMAKE_DL_LIBS})

@@ -65,7 +65,7 @@ $env:VCPKG_ROOT = 'C:\dev\vcpkg'
 
 ### 方式一：使用 `build/configure.bat` 脚本（推荐）
 
-[build/configure.bat](../../build/configure.bat) 会自动下载并校验固定版本的 Windows WebRTC m144 v5（约 **288 MB**）与静态 Qt 5.15.18（约 **1.22 GB**），检查依赖完整性并一步完成 `out/build/manual` 配置（支持 `--offline`、`--qt-archive`、`--webrtc-archive`、`--tdesktop-libs` 等选项，见[常用参数参考](#buildconfigurebat--buildconfiguresh-常用参数参考)）：
+[build/configure.bat](../../build/configure.bat) 会自动下载并校验固定版本的 Windows WebRTC m144 v5（约 **288 MB**）与静态 Qt 6.11.0（约 **165 MB**），检查依赖完整性并一步完成 `out/build/manual` 配置（支持 `--offline`、`--qt-archive`、`--webrtc-archive`、`--tdesktop-libs` 等选项，见[常用参数参考](#buildconfigurebat--buildconfiguresh-常用参数参考)）：
 
 ```powershell
 .\build\configure.bat --prepare-deps
@@ -112,6 +112,7 @@ ctest --preset windows-x64
 | --- | --- | --- |
 | Windows x64 开发与调试（VS 2026 多配置） | `windows-x64`（兼容别名 `windows-vs2026-dev`） | `windows-x64`（默认 `RelWithDebInfo`）与 `windows-x64-debug`（`Debug`）共享构建目录 `out/build/windows-x64`，支持同名 `--workflow`、`--build` 与 `ctest --preset`；开启示例构建与本地回环自动化服务 `COHAVORA_ENABLE_AUTOMATION_WS=ON`（旧别名 `dev-debug`、`all-debug` 继续保留） |
 | Windows x64 Release 应用 | `windows-x64-release`（兼容别名 `windows-vs2026-release`） | 同名 `--workflow`／`--build` 预设构建 `cohavora_app`（强制校验 UI 翻译资源，关闭自动化服务；旧构建别名 `release` 继续保留） |
+| Windows x64 Release PGO 优化 | `windows-x64-pgo-gen` / `windows-x64-pgo-use` | 提供同名 `--workflow`／`--build` 预设，分别用于采集 PGO 剖面（`/LTCG:PGINSTRUMENT`）与消费剖面优化构建（`/LTCG:PGOPTIMIZE`） |
 | CLion / Ninja 多配置开发 | `windows-clion` / `windows-clion-release` | 采用 `Ninja Multi-Config` 并导出 `compile_commands.json`；`windows-clion`（默认 `RelWithDebInfo`）与 `windows-clion-debug`（`Debug`）共享 `out/build/windows-clion`，提供同名 `--workflow`、`--build` 与 `ctest --preset`（需在已初始化 x64 MSVC 环境的终端或 IDE 工具链中执行） |
 
 ---
@@ -353,9 +354,9 @@ cmake --build --preset windows-x64 --target simple_room
 
 **找不到 Visual Studio 18 2026 生成器。** 确认已安装 VS 2026 和支持它的 CMake（推荐 CMake 4.3 或更新版本）。切换生成器或架构时请使用新的构建目录。
 
-**找不到 Asio、Protobuf 或 spdlog。** 检查 `VCPKG_ROOT` 是否指向已完成 bootstrap 的 vcpkg，并确认首次配置可以安装 [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) 中的依赖。请在首次 CMake 配置前设置该环境变量。
+**找不到 Asio、Protobuf、spdlog、yyjson 或 FlatBuffers。** 检查 `VCPKG_ROOT` 是否指向已完成 bootstrap 的 vcpkg，并确认首次配置可以安装 [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) 中的依赖。请在首次 CMake 配置前设置该环境变量。
 
-**已经安装 Qt，为什么还提示缺少依赖？** 桌面端使用固定的 Qt 5.15.18 静态 SDK 及配套库，普通动态 Qt 安装或 Qt 6 不能直接替代。请先运行 `python build/prepare/prepare.py`；需要从源码重编依赖或接入审查版编解码／E2EE 扩展包时参阅 [依赖构建说明](../../build/prepare/README.md)。
+**已经安装 Qt，为什么还提示缺少依赖？** 桌面端使用固定版本的静态 Qt SDK 及配套库（Windows 为静态 Qt 6.11.0，Ubuntu 为静态 Qt 5.15.18），普通动态系统 Qt 安装不能直接替代。请先运行 `python build/prepare/prepare.py`；需要从源码重编依赖或接入审查版编解码／E2EE 扩展包时参阅 [依赖构建说明](../../build/prepare/README.md)。
 
 **依赖下载失败，能使用本地压缩包吗？** 可以通过 `python build/prepare/prepare.py --qt-archive "<Qt归档路径>" --webrtc-archive "<WebRTC归档路径>"` 提供预先下载的固定归档。文件大小与 SHA-256 必须匹配对应平台的元数据（Windows 为 [libraries-archive.json](../../build/prepare/libraries-archive.json) 与 [webrtc-package.json](../../build/prepare/webrtc-package.json)，Ubuntu 为 [linux-packages.json](../../build/prepare/linux-packages.json)）；vcpkg 依赖仍需另外准备。
 

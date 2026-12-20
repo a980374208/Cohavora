@@ -62,7 +62,7 @@ Every platform implementation sits directly on top of the Shared Kernel Layer ab
 
 | Platform | Status | Kernel Binding & UI Stack | Media & Native Capabilities | Build Guide |
 | --- | --- | --- | --- | --- |
-| **Windows x64** | **Adapted (Full Desktop)** | Direct C++20 kernel + Qt 5.15.18 (DWM frameless, MVD) | DX11 / OpenGL renderers, NVENC/QSV/AMF, optional HEVC decode, D3D11 zero-copy screen share, system audio, remote control | [Windows](docs/guides/BUILD.md#windows-desktop-builds-vs-2026--clion--ninja) |
+| **Windows x64** | **Adapted (Full Desktop)** | Direct C++20 kernel + Qt 6.11.0 (QRhi/QSB shaders, DWM frameless, MVD) | DX11 / OpenGL renderers, NVENC/QSV/AMF, optional HEVC decode, D3D11 zero-copy screen share, system audio, remote control | [Windows](docs/guides/BUILD.md#windows-desktop-builds-vs-2026--clion--ninja) |
 | **Ubuntu 24.04 x64** | **Adapted (Minimal / Dev UI)** | Direct C++20 kernel + Qt 5.15.18 (`ubuntu-meeting` / `ubuntu-x64`) | V4L2 camera, Wayland PipeWire ScreenCast, PulseAudio system audio monitor, Secret Service credential store | [Linux (Ubuntu)](docs/guides/BUILD.md#ubuntu-2404-x64-source-builds) |
 | **Android (arm64-v8a)** | **Adapted (Full Mobile)** | `libcohavora_kernel_jni.so` JNI -> Dual C11 ABI + Jetpack Compose (API 24+, 16 KB page aligned) | Native H.264, PiP, system audio share, FCM/MiPush wake-up, whiteboard & AI Copilot | [Android](docs/guides/BUILD.md#android-client--jni-kernel-build) |
 | **HarmonyOS NEXT** | **Adapted (Multi-Module)** | `libcohavora_ohos_napi.so` NAPI -> Dual C11 ABI + ArkTS / ArkUI (`API 20 / 6.0.0`) | `OHAudio`, `AVCodec`, `OH_NativeBuffer` zero-copy pipeline (`arm64-v8a` / `x86_64`) | [HarmonyOS NEXT](docs/guides/BUILD.md#harmonyos-next-client--napi-kernel-build) |
@@ -81,7 +81,7 @@ Every platform implementation sits directly on top of the Shared Kernel Layer ab
 ## Documentation & Notices
 
 - **[Packaging & Signed Update Manifests](docs/guides/PACKAGING.md)** — Windows portable ZIP, Authenticode-signed Inno Setup installer, Ubuntu DEB/tar.gz, Android APK/AAB, and Ed25519 update manifests
-- **[Open Source Dependencies & Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)** — Full list of third-party libraries (WebRTC, Qt 5.15.18, Desktop App Toolkit, Asio, OpenSSL, Jetpack Compose, etc.) and binary distribution compliance notes
+- **[Open Source Dependencies & Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)** — Full list of third-party libraries (WebRTC, Qt 6.11.0 / 5.15.18, Desktop App Toolkit, Asio, OpenSSL, yyjson, FlatBuffers, mimalloc, Jetpack Compose, etc.) and binary distribution compliance notes
 - **[License](LICENSE)** — Cohavora's own source code is licensed under the **MIT License**
 
 ---

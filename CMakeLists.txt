@@ -186,38 +186,56 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 # Optional high-performance native libraries (installed via vcpkg on Windows/desktop;
 # safely guarded on cross-compile toolchains until provisioned).
+set(_cohavora_has_mimalloc OFF)
 add_library(cohavora_mimalloc_runtime INTERFACE)
 if(COHAVORA_ENABLE_MIMALLOC)
     find_package(mimalloc CONFIG QUIET)
     if(TARGET mimalloc-static)
         target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc-static)
         target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+        set(_cohavora_has_mimalloc ON)
     elseif(TARGET mimalloc)
         target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc)
         target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+        set(_cohavora_has_mimalloc ON)
     endif()
 endif()
 
+set(_cohavora_has_yyjson OFF)
 add_library(cohavora_fast_json INTERFACE)
 find_package(yyjson CONFIG QUIET)
 if(TARGET yyjson::yyjson)
     target_link_libraries(cohavora_fast_json INTERFACE yyjson::yyjson)
     target_compile_definitions(cohavora_fast_json INTERFACE COHAVORA_HAS_YYJSON=1)
+    set(_cohavora_has_yyjson ON)
 endif()
 
+set(_cohavora_has_pffft OFF)
 add_library(cohavora_pffft_runtime INTERFACE)
 find_package(pffft CONFIG QUIET)
 if(TARGET pffft::pffft)
     target_link_libraries(cohavora_pffft_runtime INTERFACE pffft::pffft)
     target_compile_definitions(cohavora_pffft_runtime INTERFACE COHAVORA_HAS_PFFFT=1)
+    set(_cohavora_has_pffft ON)
 endif()
 
+set(_cohavora_has_flatbuffers OFF)
 add_library(cohavora_flatbuffers_runtime INTERFACE)
 find_package(flatbuffers CONFIG QUIET)
 if(TARGET flatbuffers::flatbuffers)
     target_link_libraries(cohavora_flatbuffers_runtime INTERFACE flatbuffers::flatbuffers)
     target_compile_definitions(cohavora_flatbuffers_runtime INTERFACE COHAVORA_HAS_FLATBUFFERS=1)
+    set(_cohavora_has_flatbuffers ON)
 endif()
+
+message(STATUS
+    "[Deps] High-perf libraries: mimalloc=${_cohavora_has_mimalloc}, "
+    "yyjson=${_cohavora_has_yyjson}, pffft=${_cohavora_has_pffft}, "
+    "flatbuffers=${_cohavora_has_flatbuffers}")
+unset(_cohavora_has_mimalloc)
+unset(_cohavora_has_yyjson)
+unset(_cohavora_has_pffft)
+unset(_cohavora_has_flatbuffers)
 
 add_compile_definitions(ASIO_STANDALONE)
 if(WIN32)
@@ -307,9 +325,10 @@ endforeach()
 # the offline descriptor set and have zero runtime reflection dependencies.
 # Emit a minimal header stub so generated headers that #include "logger/options.pb.h"
 # compile cleanly without pulling full descriptor.proto / libprotobuf.
-file(MAKE_DIRECTORY "${GEN_DIR}/logger")
-file(WRITE "${GEN_DIR}/logger/options.pb.h"
-    "// LITE_RUNTIME stub: compile-time logger options are stored in cohavora_schemas.desc.\n#pragma once\n")
+file(CONFIGURE OUTPUT "${GEN_DIR}/logger/options.pb.h"
+    CONTENT "// LITE_RUNTIME stub: compile-time logger options are stored in cohavora_schemas.desc.\n#pragma once\n"
+    @ONLY
+    NEWLINE_STYLE LF)
 
 # Custom command to generate LITE_RUNTIME + Arena protobuf sources and offline descriptor set
 set(PROTO_SRCS
@@ -349,7 +368,7 @@ add_custom_command(
 # Static plugin imports are supplied transitively through INTERFACE_SOURCES.
 function(cohavora_group_qt_generated_sources)
     source_group("Generated Files" REGULAR_EXPRESSION
-        [[.*mocs_compilation.*|.*Qt5(Gui|Widgets)_[^/\\]*_Import\.cpp$]])
+        [[.*mocs_compilation.*|.*Qt[56](Gui|Widgets)_[^/\\]*_Import\.cpp$]])
 endfunction()
 cohavora_group_qt_generated_sources()
 

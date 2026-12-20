@@ -15,17 +15,18 @@ ROOT_DIR = SCRIPT_DIR.parent.parent.resolve()
 REQUIRED_MANIFEST = SCRIPT_DIR / "libraries-required.txt"
 ARCHIVE_METADATA = SCRIPT_DIR / "libraries-archive.json"
 DEFAULT_SOURCE = ROOT_DIR / "deps" / "Libraries" / "win64"
+RELEASE_DATE = "20261220"
 DEFAULT_OUTPUT = (
     ROOT_DIR
     / "out"
     / "dependency-archives"
-    / "cohavora-libraries-win64-qt-5.15.18-20260925.zip"
+    / f"cohavora-libraries-win64-qt-6.11.0-{RELEASE_DATE}.zip"
 )
 SOURCE_BUILD_GUIDE = SCRIPT_DIR / "libraries-build-guide.md"
 SOURCE_BUILD_GUIDE_ASSET_NAME = (
-    "cohavora-libraries-win64-qt-5.15.18-20260925-source-build.md"
+    f"cohavora-libraries-win64-qt-6.11.0-{RELEASE_DATE}-source-build.md"
 )
-RELEASE_TAG = "dependencies-qt-5.15.18-20260925"
+RELEASE_TAG = f"dependencies-qt-6.11.0-{RELEASE_DATE}"
 ARCHIVE_URL = (
     "https://github.com/a980374208/Cohavora/releases/download/"
     f"{RELEASE_TAG}/{DEFAULT_OUTPUT.name}"
@@ -35,7 +36,8 @@ SOURCE_BUILD_GUIDE_URL = (
     f"{RELEASE_TAG}/{SOURCE_BUILD_GUIDE_ASSET_NAME}"
 )
 ARCHIVE_PREFIX = PurePosixPath("Libraries/win64")
-FIXED_TIMESTAMP = (2026, 9, 25, 0, 0, 0)
+FIXED_TIMESTAMP = (2026, 12, 20, 0, 0, 0)
+INCLUDED_TOP_DIRS = ("Qt-6.11.0", "zlib", "mozjpeg")
 IGNORED_SUFFIXES = {".obj", ".pch", ".tlog"}
 
 
@@ -66,17 +68,29 @@ def required_files_fingerprint(source_root: Path, required) -> str:
     return digest.hexdigest()
 
 
-def should_package(path: Path, source_root: Path) -> bool:
+def should_package(path: Path, source_root: Path,
+                   allowed_top_dirs=INCLUDED_TOP_DIRS) -> bool:
     relative = path.relative_to(source_root)
+    if allowed_top_dirs and relative.parts[0] not in allowed_top_dirs:
+        return False
     if any(part.lower().startswith(".git") for part in relative.parts):
         return False
     return path.suffix.lower() not in IGNORED_SUFFIXES
 
 
-def source_files(source_root: Path):
+def source_files(source_root: Path, allowed_top_dirs=INCLUDED_TOP_DIRS):
+    if allowed_top_dirs:
+        candidates = (
+            path
+            for top_dir in allowed_top_dirs
+            if (source_root / top_dir).is_dir()
+            for path in (source_root / top_dir).rglob("*")
+        )
+    else:
+        candidates = source_root.rglob("*")
     return sorted(
-        (path for path in source_root.rglob("*")
-         if path.is_file() and should_package(path, source_root)),
+        (path for path in candidates
+         if path.is_file() and should_package(path, source_root, allowed_top_dirs)),
         key=lambda path: path.relative_to(source_root).as_posix(),
     )
 
@@ -177,6 +191,11 @@ def main():
         description="Create the pinned Cohavora Qt/Libraries ZIP archive")
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--metadata-only",
+        action="store_true",
+        help="Refresh libraries-archive.json and release guide copy from an existing ZIP without re-archiving",
+    )
     args = parser.parse_args()
 
     source_root = args.source.resolve()
@@ -193,11 +212,22 @@ def main():
         raise ValueError(f"Required dependency artifacts are missing:\n{details}")
 
     files = source_files(source_root)
-    print(f"[PACKAGE] Source: {source_root}", flush=True)
-    print(f"[PACKAGE] Output: {output}", flush=True)
-    print(f"[PACKAGE] Files:  {len(files)}", flush=True)
-    write_archive(source_root, output, files)
-    verify_archive(output)
+    if args.metadata_only:
+        if not output.is_file() or output.stat().st_size <= 0:
+            raise ValueError(f"Existing ZIP archive is required for --metadata-only: {output}")
+        with zipfile.ZipFile(output, "r") as archive:
+            zip_file_count = sum(1 for member in archive.infolist() if not member.is_dir())
+        if zip_file_count != len(files):
+            raise ValueError(
+                f"Existing ZIP file count ({zip_file_count}) does not match current source files ({len(files)})"
+            )
+        print(f"[METADATA] Reusing existing archive: {output} ({zip_file_count} files)", flush=True)
+    else:
+        print(f"[PACKAGE] Source: {source_root}", flush=True)
+        print(f"[PACKAGE] Output: {output}", flush=True)
+        print(f"[PACKAGE] Files:  {len(files)}", flush=True)
+        write_archive(source_root, output, files)
+        verify_archive(output)
     if not SOURCE_BUILD_GUIDE.is_file():
         raise ValueError(
             f"Source build guide does not exist: {SOURCE_BUILD_GUIDE}")

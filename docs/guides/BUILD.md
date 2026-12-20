@@ -59,7 +59,7 @@ $env:VCPKG_ROOT = 'C:\dev\vcpkg'
 
 ### Option 1: Using `build/configure.bat` (Recommended)
 
-[build/configure.bat](../../build/configure.bat) fetches and verifies the pinned Windows WebRTC m144 v5 (~288 MB) and static Qt 5.15.18 (~1.22 GB) archives, validates dependencies, and configures `out/build/manual` in one step (supports `--offline`, `--qt-archive`, `--webrtc-archive`, `--tdesktop-libs`, etc.; see the [options reference](#buildconfigurebat--buildconfiguresh-common-options)):
+[build/configure.bat](../../build/configure.bat) fetches and verifies the pinned Windows WebRTC m144 v5 (~288 MB) and static Qt 6.11.0 (~165 MB) archives, validates dependencies, and configures `out/build/manual` in one step (supports `--offline`, `--qt-archive`, `--webrtc-archive`, `--tdesktop-libs`, etc.; see the [options reference](#buildconfigurebat--buildconfiguresh-common-options)):
 
 ```powershell
 .\build\configure.bat --prepare-deps
@@ -107,6 +107,7 @@ ctest --preset windows-x64
 | --- | --- | --- |
 | Windows x64 Dev & Debug (VS 2026) | `windows-x64` / `windows-x64-debug` | Shares `out/build/windows-x64`; enables CLI samples and loopback automation service (`COHAVORA_ENABLE_AUTOMATION_WS=ON`). Legacy aliases: `windows-vs2026-dev`, `dev-debug`, `all-debug`. |
 | Windows x64 Release App | `windows-x64-release` | Builds `cohavora_app` only, validates UI translation resources, disables automation service. Legacy aliases: `windows-vs2026-release`, `release`. |
+| Windows x64 Release PGO | `windows-x64-pgo-gen` / `windows-x64-pgo-use` | Matching `--workflow` / `--build` presets for MSVC PGO profile instrumentation (`/LTCG:PGINSTRUMENT`) and profile-guided optimization (`/LTCG:PGOPTIMIZE`). |
 | CLion / Ninja Multi-Config | `windows-clion` / `windows-clion-debug` / `windows-clion-release` | Uses `Ninja Multi-Config` and exports `compile_commands.json` under `out/build/windows-clion` (run inside an initialized x64 MSVC environment). |
 
 ---
@@ -337,8 +338,8 @@ Pass `--url` / `--token` or `LIVEKIT_URL` / `LIVEKIT_TOKEN`. `simple_room` requi
 ## FAQ
 
 - **Cannot find Visual Studio 18 2026 generator?** Ensure VS 2026 and a compatible CMake (3.28 minimum for presets, 4.3+ recommended) are installed; use a clean build directory when switching generators/architectures.
-- **Cannot find Asio, Protobuf, or spdlog?** Verify `$env:VCPKG_ROOT` points to a bootstrapped vcpkg directory before first CMake configure so [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) installs cleanly.
-- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt 5.15.18 SDK; standard dynamic Qt or Qt 6 cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
+- **Cannot find Asio, Protobuf, spdlog, yyjson, or FlatBuffers?** Verify `$env:VCPKG_ROOT` points to a bootstrapped vcpkg directory before first CMake configure so [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) installs cleanly.
+- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt SDKs (Qt 6.11.0 on Windows, Qt 5.15.18 on Ubuntu); standard dynamic system Qt installations cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
 - **Download failures — can I use local archives?** Yes: `python build/prepare/prepare.py --qt-archive "<path>" --webrtc-archive "<path>"`. File sizes and SHA-256 digests must match [libraries-archive.json](../../build/prepare/libraries-archive.json), [webrtc-package.json](../../build/prepare/webrtc-package.json), or [linux-packages.json](../../build/prepare/linux-packages.json).
 - **Can I configure offline?** Run `python build/configure.py --offline` once submodules, `deps/`, and vcpkg binary caches are already populated (cannot be combined with `--prepare-deps`).
 - **UI launches, but cannot join a meeting?** Confirm whether you are using direct LiveKit (`wss://...` + valid room JWT) or Cohavora business server mode (requires valid HTTPS server URL, or `--debug` for local `http://`).

@@ -263,7 +263,7 @@ def parse_args():
     parser.add_argument("--configurations", nargs="+", choices=("Debug", "Release"),
                         default=["Debug", "Release"])
     parser.add_argument("--cmake", default="cmake", help="CMake 3.31.x recommended; old x265 rejects CMake 4")
-    parser.add_argument("--generator", default="Visual Studio 17 2022")
+    parser.add_argument("--generator", default="Visual Studio 18 2026")
     parser.add_argument("--nasm", default="nasm", help="NASM executable path or executable on PATH")
     parser.add_argument("--jobs", type=str, default=str(os.cpu_count() or 8))
     parser.add_argument("--execute", action="store_true")

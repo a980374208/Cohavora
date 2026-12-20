@@ -10,6 +10,10 @@ option(COHAVORA_PGO_USE "Build using collected Profile-Guided Optimization profi
 set(COHAVORA_PGO_PROFILE_DIR "" CACHE PATH "Directory storing PGO profile data")
 option(COHAVORA_ENABLE_MIMALLOC "Enable static mimalloc global allocator and teardown trimming" ON)
 
+if(COHAVORA_PGO_GENERATE AND COHAVORA_PGO_USE)
+    message(FATAL_ERROR "COHAVORA_PGO_GENERATE and COHAVORA_PGO_USE cannot be enabled simultaneously.")
+endif()
+
 if(MSVC)
     # Enable MSVC multi-processor compilation (/MP) across all translation units.
     # Matches OBS Studio's _obs_msvc_c_options and _obs_msvc_cpp_options.
@@ -21,20 +25,27 @@ if(MSVC)
         "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_cohavora_msvc_cpp_options}>"
         "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:/Gw;/Gy;/Zc:inline>"
     )
-    if(COHAVORA_ENABLE_LTO)
+    if(COHAVORA_PGO_GENERATE)
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
+        add_link_options(
+            "$<$<CONFIG:Release>:/LTCG:PGINSTRUMENT>"
+            "$<$<CONFIG:Release>:/OPT:REF>"
+            "$<$<CONFIG:Release>:/OPT:ICF>"
+        )
+    elseif(COHAVORA_PGO_USE)
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
+        add_link_options(
+            "$<$<CONFIG:Release>:/LTCG:PGOPTIMIZE>"
+            "$<$<CONFIG:Release>:/OPT:REF>"
+            "$<$<CONFIG:Release>:/OPT:ICF>"
+        )
+    elseif(COHAVORA_ENABLE_LTO)
         add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
         add_link_options(
             "$<$<CONFIG:Release>:/LTCG>"
             "$<$<CONFIG:Release>:/OPT:REF>"
             "$<$<CONFIG:Release>:/OPT:ICF>"
         )
-    endif()
-    if(COHAVORA_PGO_GENERATE)
-        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
-        add_link_options("$<$<CONFIG:Release>:/LTCG:PGINSTRUMENT>")
-    elseif(COHAVORA_PGO_USE)
-        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
-        add_link_options("$<$<CONFIG:Release>:/LTCG:PGOPTIMIZE>")
     endif()
 else()
     if(ANDROID)
@@ -63,9 +74,18 @@ else()
         endif()
     endif()
     if(COHAVORA_PGO_GENERATE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        add_compile_options("$<$<CONFIG:Release>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
-        add_link_options("$<$<CONFIG:Release>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
-    elseif(COHAVORA_PGO_USE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND COHAVORA_PGO_PROFILE_DIR)
-        add_compile_options("$<$<CONFIG:Release>:-fprofile-use=${COHAVORA_PGO_PROFILE_DIR}>")
+        if(COHAVORA_PGO_PROFILE_DIR)
+            add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
+            add_link_options("$<$<CONFIG:Release>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
+        else()
+            add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-fprofile-generate>")
+            add_link_options("$<$<CONFIG:Release>:-fprofile-generate>")
+        endif()
+    elseif(COHAVORA_PGO_USE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        if(NOT COHAVORA_PGO_PROFILE_DIR)
+            message(FATAL_ERROR "COHAVORA_PGO_USE requires COHAVORA_PGO_PROFILE_DIR when building with Clang.")
+        endif()
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-fprofile-use=${COHAVORA_PGO_PROFILE_DIR}>")
+        add_link_options("$<$<CONFIG:Release>:-fprofile-use=${COHAVORA_PGO_PROFILE_DIR}>")
     endif()
 endif()

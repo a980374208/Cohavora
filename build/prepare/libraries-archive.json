@@ -1,17 +1,17 @@
 {
-  "archive": "cohavora-libraries-win64-qt-5.15.18-20260925.zip",
+  "archive": "cohavora-libraries-win64-qt-6.11.0-20261220.zip",
   "archive_prefix": "Libraries/win64",
-  "file_count": 7654,
+  "file_count": 5470,
   "local_source_build_guide": "libraries-build-guide.md",
   "local_source_build_guide_hash_mode": "lf",
-  "local_source_build_guide_sha256": "8a867c47a361633955b15386534eeb411c1e4970181894ba10ecf78d7e616b80",
-  "required_files_sha256": "1ae8e0417e1cfcfb086a3e82b5d0d49aed0b5b6496e51f7ab42e4df8a8142eb0",
-  "required_manifest_sha256": "19eaa557bc2e516f2dbe368283d3490ecbecdb223e2fece21281b0868ea57ef0",
+  "local_source_build_guide_sha256": "191c99f5b110596e52bd613c43481cf37e3f73c1b40e50dea12b55d271956fde",
+  "required_files_sha256": "e7bc3736badf78c97be9aa9883343a7c172eaf9ad700d45d77d35a19e2384bf8",
+  "required_manifest_sha256": "016b35c580c5561d65e4621c9bd5dd0f5a313afd286d0a1fb6607eb6d1eb6655",
   "schema_version": 1,
-  "sha256": "491853cce06a78cee7427c243a9e21930ea8ed08af399fe60c6af258db650215",
-  "size": 1217880494,
-  "source_build_guide": "cohavora-libraries-win64-qt-5.15.18-20260925-source-build.md",
-  "source_build_guide_sha256": "7bc278c88206c7fb3d3ebcf20e972f3e4c7540abb1c7309f4d56821f2575f546",
-  "source_build_guide_url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-5.15.18-20260925/cohavora-libraries-win64-qt-5.15.18-20260925-source-build.md",
-  "url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-5.15.18-20260925/cohavora-libraries-win64-qt-5.15.18-20260925.zip"
+  "sha256": "6e8ecd24858f1b6bcabff8775cc931405b4a1d0a152b8454124fb4642fa0f480",
+  "size": 172610042,
+  "source_build_guide": "cohavora-libraries-win64-qt-6.11.0-20261220-source-build.md",
+  "source_build_guide_sha256": "191c99f5b110596e52bd613c43481cf37e3f73c1b40e50dea12b55d271956fde",
+  "source_build_guide_url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-6.11.0-20261220/cohavora-libraries-win64-qt-6.11.0-20261220-source-build.md",
+  "url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-6.11.0-20261220/cohavora-libraries-win64-qt-6.11.0-20261220.zip"
 }

@@ -153,7 +153,7 @@ def main():
     default_build_dir = "out/build/manual" if is_windows else "out/build/ubuntu"
     parser.add_argument("-B", "--build-dir", type=str, default=default_build_dir,
                         help=f"Build directory (default: {default_build_dir})")
-    parser.add_argument("-G", "--generator", type=str, help="CMake generator (e.g., 'Visual Studio 17 2022', 'Ninja')")
+    parser.add_argument("-G", "--generator", type=str, help="CMake generator (e.g., 'Visual Studio 18 2026', 'Ninja')")
     parser.add_argument("-A", "--architecture", type=str, help="Generator architecture specifier (e.g., x64)")
     parser.add_argument("--webrtc-root", type=str, help="Custom path to WebRTC root")
     parser.add_argument("--qt-root", type=str,
@@ -351,7 +351,7 @@ def main():
     qt_root = resolve_input_path(
         effective_definitions.get("QT_ROOT", os.environ.get(
             "QT_ROOT", deps_dir / "Libraries" / "linux64"
-            if is_linux else deps_dir / "Qt-5.15.18")), project_root)
+            if is_linux else tdesktop_libs_dir / "Qt-6.11.0")), project_root)
     kernel_only = cmake_is_true(
         effective_definitions.get("COHAVORA_BUILD_KERNEL_ONLY", "OFF"))
     meeting_app_value = effective_definitions.get(
@@ -367,7 +367,7 @@ def main():
     local_deps_dir = deps_dir
     local_webrtc_root = local_deps_dir / "webrtc"
     local_tdesktop_libs = local_deps_dir / "Libraries" / ("win64" if is_windows else "linux64")
-    local_qt_root = (local_deps_dir / "Qt-5.15.18"
+    local_qt_root = (local_tdesktop_libs / "Qt-6.11.0"
                      if is_windows else local_tdesktop_libs)
     if is_windows:
         webrtc_metadata = json.loads((
@@ -523,11 +523,14 @@ def main():
     # Append any remaining raw CMake arguments
     cmd.extend(extra_cmake_args)
 
-    cmake_environment = os.environ.copy() if is_linux or args.offline else None
+    cmake_environment = os.environ.copy()
     if vcpkg_root:
         cmake_environment["VCPKG_ROOT"] = str(vcpkg_root)
-    if is_linux and not cmake_environment.get("VCPKG_MAX_CONCURRENCY"):
-        cmake_environment["VCPKG_MAX_CONCURRENCY"] = str(os.cpu_count() or 8)
+    default_parallel = str(os.cpu_count() or 8)
+    if not cmake_environment.get("VCPKG_MAX_CONCURRENCY"):
+        cmake_environment["VCPKG_MAX_CONCURRENCY"] = default_parallel
+    if not cmake_environment.get("CMAKE_BUILD_PARALLEL_LEVEL"):
+        cmake_environment["CMAKE_BUILD_PARALLEL_LEVEL"] = default_parallel
     if is_linux and not cmake_environment.get("VCPKG_DOWNLOADS"):
         cmake_environment["VCPKG_DOWNLOADS"] = str(deps_dir / "vcpkg_downloads")
     if args.offline:

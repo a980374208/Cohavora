@@ -141,79 +141,6 @@ function(cohavora_import_configured_archive target release_location debug_locati
         MAP_IMPORTED_CONFIG_MINSIZEREL Release)
 endfunction()
 
-function(cohavora_copy_qt_compile_usage target qt_target)
-    foreach(property IN ITEMS
-            INTERFACE_COMPILE_DEFINITIONS
-            INTERFACE_COMPILE_FEATURES
-            INTERFACE_COMPILE_OPTIONS
-            INTERFACE_INCLUDE_DIRECTORIES)
-        get_target_property(value ${qt_target} ${property})
-        if(value AND NOT value MATCHES "-NOTFOUND$")
-            set_property(TARGET ${target} APPEND PROPERTY ${property} "${value}")
-        endif()
-    endforeach()
-endfunction()
-
-function(cohavora_sanitize_qt_link_archives target qt_root)
-    foreach(property IN ITEMS
-            INTERFACE_LINK_LIBRARIES
-            IMPORTED_LINK_INTERFACE_LIBRARIES_DEBUG
-            IMPORTED_LINK_INTERFACE_LIBRARIES_RELEASE)
-        get_target_property(value ${target} ${property})
-        if(NOT value OR value MATCHES "-NOTFOUND$")
-            continue()
-        endif()
-        string(REPLACE "\\" "/" value "${value}")
-        string(REGEX REPLACE "/+" "/" value "${value}")
-        foreach(separator IN ITEMS "/lib/" "/lib//")
-            string(REPLACE "${qt_root}${separator}libEGL.lib"
-                "cohavora_dep_angle" value "${value}")
-            string(REPLACE "${qt_root}${separator}libGLESv2.lib"
-                "cohavora_dep_angle" value "${value}")
-        endforeach()
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/libwebp/out/[^/;>]+/x64/lib/(lib)?webp\\.lib"
-            "WebP::webp" value "${value}")
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/libwebp/out/[^/;>]+/x64/lib/(lib)?webpdemux\\.lib"
-            "WebP::webpdemux" value "${value}")
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/libwebp/out/[^/;>]+/x64/lib/(lib)?webpmux\\.lib"
-            "WebP::libwebpmux" value "${value}")
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/mozjpeg/(Debug|Release)/jpeg-static\\.lib"
-            "cohavora_dep_mozjpeg" value "${value}")
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/openssl3/(out|out\\.dbg)/libssl\\.lib"
-            "OpenSSL::SSL" value "${value}")
-        string(REGEX REPLACE
-            "[A-Za-z]:/+[^;>]*/openssl3/(out|out\\.dbg)/libcrypto\\.lib"
-            "OpenSSL::Crypto" value "${value}")
-        set_property(TARGET ${target} PROPERTY ${property} "${value}")
-    endforeach()
-
-    if(COHAVORA_DEBUG_DEPENDENCY_ABI STREQUAL "Release")
-        set_property(TARGET ${target} PROPERTY MAP_IMPORTED_CONFIG_DEBUG Release)
-        foreach(property IN ITEMS LOCATION IMPLIB SONAME)
-            get_target_property(release_value ${target} IMPORTED_${property}_RELEASE)
-            if(release_value AND NOT release_value MATCHES "-NOTFOUND$")
-                set_property(TARGET ${target} PROPERTY
-                    IMPORTED_${property}_DEBUG "${release_value}")
-            endif()
-        endforeach()
-
-        # Qt 5's static package embeds explicit CONFIG:Debug expressions in
-        # INTERFACE_LINK_LIBRARIES. Use its sanitized Release closure when the
-        # project Debug configuration intentionally selects Release dependencies.
-        get_target_property(release_dependencies ${target}
-            IMPORTED_LINK_INTERFACE_LIBRARIES_RELEASE)
-        if(release_dependencies AND NOT release_dependencies MATCHES "-NOTFOUND$")
-            set_property(TARGET ${target} PROPERTY
-                INTERFACE_LINK_LIBRARIES "${release_dependencies}")
-        endif()
-    endif()
-endfunction()
-
 macro(cohavora_configure_qt_dependencies)
     cmake_parse_arguments(qt "" "QT_ROOT;LIBRARIES_ROOT" "" ${ARGN})
     if(NOT qt_QT_ROOT OR NOT qt_LIBRARIES_ROOT)
@@ -242,6 +169,7 @@ macro(cohavora_configure_qt_dependencies)
     set(JPEG_LIBRARY_RELEASE "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg release library" FORCE)
     set(JPEG_LIBRARY_DEBUG "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg debug library" FORCE)
 
+    set(QT_NO_PRIVATE_MODULE_WARNING ON)
     find_package(Qt6 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
         COMPONENTS Core CorePrivate Gui GuiPrivate Widgets WidgetsPrivate Svg Network OpenGL OpenGLWidgets
         PATHS "${qt_QT_ROOT}/lib/cmake"

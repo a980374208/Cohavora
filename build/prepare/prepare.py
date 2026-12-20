@@ -271,7 +271,7 @@ def initialize_metadata():
     LIBRARIES_ARCHIVE_URL = LIBRARIES_ARCHIVE_METADATA["url"]
     LIBRARIES_ARCHIVE_SHA256 = LIBRARIES_ARCHIVE_METADATA["sha256"]
     LIBRARIES_ARCHIVE_SIZE = LIBRARIES_ARCHIVE_METADATA["size"]
-    QT_RELEASE_CACHE_ID = f"v4:qt-5.15.18:{LIBRARIES_ARCHIVE_NAME}:{LIBRARIES_ARCHIVE_SHA256}"
+    QT_RELEASE_CACHE_ID = f"v4:qt-6.11.0:{LIBRARIES_ARCHIVE_NAME}:{LIBRARIES_ARCHIVE_SHA256}"
 
 
 def compute_string_hash(value: str) -> str:
@@ -849,19 +849,29 @@ def ensure_zlib_alias(libraries_root: Path):
             shutil.copy2(zlib_static, libzs)
 
 
+def _expected_qt_dir_name() -> str:
+    required = globals().get("LIBRARIES_REQUIRED_FILES") or ()
+    for entry in required:
+        parts = Path(entry).parts
+        if parts and parts[0].startswith("Qt-"):
+            return parts[0]
+    return "Qt-6.11.0"
+
+
 def find_libraries_root(source_root: Path) -> Path:
+    qt_dir_name = _expected_qt_dir_name()
     candidates = (
         source_root,
         source_root / "win64",
         source_root / "Libraries/win64",
     )
     for candidate in candidates:
-        if (candidate / "Qt-5.15.18").is_dir():
+        if (candidate / qt_dir_name).is_dir():
             return candidate
-    matches = sorted(source_root.glob("**/Qt-5.15.18"), key=lambda path: len(path.parts))
+    matches = sorted(source_root.glob(f"**/{qt_dir_name}"), key=lambda path: len(path.parts))
     if matches:
         return matches[0].parent
-    error(f"No Qt-5.15.18 SDK root found under {source_root}")
+    error(f"No {qt_dir_name} SDK root found under {source_root}")
 
 
 def preflight_inputs(

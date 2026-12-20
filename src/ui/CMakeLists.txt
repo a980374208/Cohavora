@@ -113,8 +113,10 @@ if(COHAVORA_QT_NS STREQUAL "Qt6")
         string(APPEND cohavora_qsb_qrc_entries "    <file alias=\"${qsb_name}.qsb\">${qsb_out}</file>\n")
     endforeach()
     set(cohavora_qsb_qrc "${cohavora_qsb_bin_dir}/effect_qsb_shaders.qrc")
-    file(WRITE "${cohavora_qsb_qrc}"
-        "<RCC>\n  <qresource prefix=\"/cohavora/qsb\">\n${cohavora_qsb_qrc_entries}  </qresource>\n</RCC>\n")
+    file(CONFIGURE OUTPUT "${cohavora_qsb_qrc}"
+        CONTENT "<RCC>\n  <qresource prefix=\"/cohavora/qsb\">\n${cohavora_qsb_qrc_entries}  </qresource>\n</RCC>\n"
+        @ONLY
+        NEWLINE_STYLE LF)
     cohavora_qt_add_resources(cohavora_ui_qsb_resources "${cohavora_qsb_qrc}")
     set_source_files_properties(${cohavora_ui_qsb_resources} PROPERTIES OBJECT_DEPENDS "${cohavora_qsb_outputs}")
 endif()

@@ -4,17 +4,22 @@
   "builtin-baseline": "0d61518465fb561a1350ded112bc80964b097c04",
   "dependencies": [
     "asio",
+    "flatbuffers",
+    "libwebp",
+    "nlohmann-json",
     "openssl",
+    "pffft",
     "protobuf",
     "spdlog",
-    "zlib",
-    "nlohmann-json",
-    "libwebp"
+    "yyjson",
+    "zlib"
   ],
   "features": {
     "desktop-ui": {
-      "description": "Desktop Qt UI image decoding dependencies",
-      "dependencies": []
+      "description": "Desktop UI and native allocator dependencies",
+      "dependencies": [
+        "mimalloc"
+      ]
     }
   }
 }

@@ -61,7 +61,7 @@ flowchart LR
 
 | 平台 | 适配状态 | 内核接入与界面宿主层 | 媒体与原生平台能力 | 构建说明 |
 | --- | --- | --- | --- | --- |
-| **Windows x64** | **已适配（完整桌面端）** | C++20 直连内核 + Qt 5.15.18（DWM 无边框、MVD 树/列表） | DX11 / OpenGL 渲染器、NVENC/QSV/AMF 硬编、可选 HEVC 解码、D3D11 零拷贝投屏、系统声音、远程控制 | [Windows](guides/BUILD_zh_CN.md#windows-桌面构建vs-2026--clion--ninja) |
+| **Windows x64** | **已适配（完整桌面端）** | C++20 直连内核 + Qt 6.11.0（QRhi/QSB 着色器、DWM 无边框、MVD 树/列表） | DX11 / OpenGL 渲染器、NVENC/QSV/AMF 硬编、可选 HEVC 解码、D3D11 零拷贝投屏、系统声音、远程控制 | [Windows](guides/BUILD_zh_CN.md#windows-桌面构建vs-2026--clion--ninja) |
 | **Ubuntu 24.04 x64** | **已适配（基础版 / 开发版）** | C++20 直连内核 + Qt 5.15.18（`ubuntu-meeting` / `ubuntu-x64`） | V4L2 摄像头、Wayland PipeWire 屏幕共享、PulseAudio 系统声音、Secret Service 凭据存储 | [Linux (Ubuntu)](guides/BUILD_zh_CN.md#ubuntu-从源码构建) |
 | **Android (arm64-v8a)** | **已适配（完整移动端）** | `libcohavora_kernel_jni.so` JNI 驱动双 C11 ABI + Jetpack Compose（API 24+，16 KB 页对齐） | 原生 H.264、画中画、系统声音共享、FCM/MiPush 来电唤醒、白板与 AI Copilot | [Android](guides/BUILD_zh_CN.md#android-客户端与-jni-内核构建) |
 | **HarmonyOS NEXT** | **已适配（多模块客户端）** | `libcohavora_ohos_napi.so` NAPI 桥接双 C11 ABI + ArkTS / ArkUI（API 20 / `6.0.0`） | `OHAudio` / `AVCodec` / `OH_NativeBuffer` 零拷贝链路（`arm64-v8a` / `x86_64`） | [HarmonyOS NEXT](guides/BUILD_zh_CN.md#harmonyos-next-客户端与-napi-内核构建) |
@@ -80,7 +80,7 @@ flowchart LR
 ## 深入文档与开源许可
 
 - **[打包应用与签名升级清单](guides/PACKAGING_zh_CN.md)** — Windows 便携 ZIP、Authenticode 签名 Inno Setup 安装包、Ubuntu DEB/tar.gz、Android APK/AAB 与 Ed25519 签名更新清单
-- **[开源依赖与第三方致谢](THIRD_PARTY_NOTICES.md)** — 完整第三方组件清单（WebRTC、Qt 5.15.18、Desktop App Toolkit、Asio、OpenSSL、Jetpack Compose 等）及二进制分发许可说明
+- **[开源依赖与第三方致谢](THIRD_PARTY_NOTICES.md)** — 完整第三方组件清单（WebRTC、Qt 6.11.0 / 5.15.18、Desktop App Toolkit、Asio、OpenSSL、yyjson、FlatBuffers、mimalloc、Jetpack Compose 等）及二进制分发许可说明
 - **[许可证](../LICENSE)** — Cohavora 自有源码采用 **MIT 许可证**
 
 ---
