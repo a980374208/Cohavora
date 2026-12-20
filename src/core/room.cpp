@@ -3391,6 +3391,7 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
     }
     pending_track_publishes_.clear();
     published_sender_track_ids_.clear();
+    published_video_sender_activity_.clear();
     auto sender_crypto_retires = std::move(published_sender_crypto_retires_);
     published_sender_crypto_retires_.clear();
     CancelPendingDtmfLocked();
@@ -3988,6 +3989,10 @@ void Room::HandleSignalMessage(
                 std::string active_summary;
             };
             std::vector<QualityUpdateResult> results;
+            bool saw_primary_sender = false;
+            bool saw_backup_sender = false;
+            bool primary_any_active = false;
+            bool backup_any_active = false;
             auto* signaling = WebRTCManager::Instance().signaling_thread();
             if (!signaling || signaling->IsQuitting()) return;
             signaling->BlockingCall([&] {
@@ -4001,7 +4006,8 @@ void Room::HandleSignalMessage(
                         continue;
                     }
                     const auto& sender_track = sender->track();
-                    const bool owns_sender = sender_track == quality_track ||
+                    const bool is_primary_sender = (sender_track == quality_track);
+                    const bool owns_sender = is_primary_sender ||
                         std::find(quality_sender_track_ids.begin(),
                                   quality_sender_track_ids.end(),
                                   sender_track->id()) !=
@@ -4013,6 +4019,19 @@ void Room::HandleSignalMessage(
                     webrtc::RtpParameters parameters = sender->GetParameters();
                     if (parameters.encodings.empty()) continue;
 
+                    const auto record_sender_activity = [&](const webrtc::RtpParameters& params) {
+                        const bool any_active = std::any_of(
+                            params.encodings.begin(), params.encodings.end(),
+                            [](const auto& enc) { return enc.active; });
+                        if (is_primary_sender) {
+                            saw_primary_sender = true;
+                            primary_any_active |= any_active;
+                        } else {
+                            saw_backup_sender = true;
+                            backup_any_active |= any_active;
+                        }
+                    };
+
                     // Match specific codec qualities if available; do not bleed an
                     // active primary codec's qualities into an unsubscribed backup sender.
                     const auto* target_qualities = has_codec_map ? nullptr : &fallback_quality_states;
@@ -4023,7 +4042,10 @@ void Room::HandleSignalMessage(
                         const auto it = codec_quality_map.find(s_codec);
                         if (it != codec_quality_map.end()) target_qualities = &it->second;
                     }
-                    if (!target_qualities) continue;
+                    if (!target_qualities) {
+                        record_sender_activity(parameters);
+                        continue;
+                    }
 
                     bool params_changed = false;
                     const bool single_svc_encoding =
@@ -4051,17 +4073,51 @@ void Room::HandleSignalMessage(
                             params_changed = true;
                         }
                     }
-                    if (!params_changed) continue;
+                    if (!params_changed) {
+                        record_sender_activity(parameters);
+                        continue;
+                    }
 
                     std::string active_summary;
                     for (const auto& enc : parameters.encodings) {
                         active_summary += (enc.rid.empty() ? "single" : enc.rid) + ":" + (enc.active ? "ON " : "OFF ");
                     }
                     const auto status = sender->SetParameters(parameters);
+                    record_sender_activity(status.ok() ? parameters : sender->GetParameters());
                     results.push_back({status.ok(), static_cast<int>(status.type()), std::move(active_summary)});
                 }
             });
             if (!still_current()) return;
+            if (saw_primary_sender || saw_backup_sender) {
+                const auto now = std::chrono::steady_clock::now();
+                std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
+                uint64_t pub_epoch = 0;
+                bool next_primary = primary_any_active;
+                bool next_backup = backup_any_active;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(event_generation)) {
+                        telemetry_owner = session_telemetry_.lock();
+                        if (const auto act_it = published_video_sender_activity_.find(quality_local_track.get());
+                            act_it != published_video_sender_activity_.end()) {
+                            if (!saw_primary_sender) next_primary = act_it->second.primary_active;
+                            if (!saw_backup_sender) next_backup = act_it->second.backup_active;
+                            TransitionVideoSenderActivityLocked(
+                                act_it->second, next_primary, next_backup, now);
+                            pub_epoch = act_it->second.publication_epoch;
+                        }
+                    }
+                }
+                if (telemetry_owner && pub_epoch != 0 && !quality_track->id().empty()) {
+                    telemetry_owner->RecordLocalVideoSenderActivity(
+                        LocalPublishTelemetryKey(quality_track->id()),
+                        event_generation,
+                        pub_epoch,
+                        next_primary,
+                        next_backup,
+                        now);
+                }
+            }
             // Only plain results cross back into the room executor. Keep user
             // logging callbacks outside both the room lock and signaling task.
             for (const auto& result : results) {
@@ -4174,6 +4230,7 @@ void Room::HandleSignalMessage(
                         published_sender_crypto_retires_.erase(ret_it);
                     }
                     published_sender_track_ids_.erase(track.get());
+                    published_video_sender_activity_.erase(track.get());
                 }
                 if (track->rtc_track()) {
                     telemetry_key = LocalPublishTelemetryKey(track->rtc_track()->id());
@@ -5244,6 +5301,7 @@ void Room::EnableE2ee(const E2eeOptions& options) {
     std::lock_guard lock(room_mutex_);
     if (publisher_pc_ || subscriber_pc_ || native_e2ee_policy_.use_count() != 0 ||
         media_publish_admissions_.load() != 0 || !published_sender_track_ids_.empty() ||
+        !published_video_sender_activity_.empty() ||
         !media_publication_policies_.empty() ||
         (e2ee_manager_ && e2ee_manager_->HasActiveMediaBindings())) {
         throw std::logic_error("retire media publications before replacing encryption policy");
@@ -7806,7 +7864,79 @@ PublisherMediaObjectCounts Room::GetPublisherMediaObjectCounts() const {
     return result;
 }
 
-// WebRTC proxies may wait for the signaling thread, which needs room_mutex_
+void Room::TransitionVideoSenderActivityLocked(
+    PublishedVideoSenderActivity& activity,
+    bool next_primary_active,
+    bool next_backup_active,
+    std::chrono::steady_clock::time_point now) noexcept {
+    const bool was_dual = activity.primary_active && activity.backup_active;
+    const bool now_dual = next_primary_active && next_backup_active;
+    const bool was_backup = activity.backup_active;
+    const bool was_regressed = !activity.primary_active && activity.backup_active;
+    const bool now_regressed = !next_primary_active && next_backup_active;
+    if (was_dual && !now_dual) {
+        if (activity.dual_active_started_at != std::chrono::steady_clock::time_point{} &&
+            now > activity.dual_active_started_at) {
+            activity.dual_active_accumulated += now - activity.dual_active_started_at;
+        }
+        activity.dual_active_started_at = std::chrono::steady_clock::time_point{};
+    } else if (!was_dual && now_dual) {
+        activity.dual_active_started_at = now;
+        ++activity.dual_active_transitions;
+    }
+    if (was_backup && !next_backup_active) {
+        if (activity.backup_active_started_at != std::chrono::steady_clock::time_point{} &&
+            now > activity.backup_active_started_at) {
+            activity.backup_active_accumulated += now - activity.backup_active_started_at;
+        }
+        activity.backup_active_started_at = std::chrono::steady_clock::time_point{};
+    } else if (!was_backup && next_backup_active) {
+        activity.backup_active_started_at = now;
+    }
+    if (!was_regressed && now_regressed) {
+        ++activity.regression_transitions;
+    }
+    activity.primary_active = next_primary_active;
+    activity.backup_active = next_backup_active;
+}
+
+std::optional<LocalVideoBackupDiagnostics> Room::GetLocalVideoBackupDiagnostics(
+    const std::string& track_sid) const {
+    std::lock_guard lock(room_mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& [_, entry] : published_video_sender_activity_) {
+        if (entry.track_sid != track_sid) continue;
+        LocalVideoBackupDiagnostics diag;
+        diag.track_sid = entry.track_sid;
+        diag.primary_codec = entry.primary_codec;
+        diag.backup_codec = entry.backup_codec;
+        diag.backup_policy = entry.backup_policy;
+        diag.backup_hardware_preflighted = entry.backup_hardware_preflighted;
+        diag.primary_active = entry.primary_active;
+        diag.backup_active = entry.backup_active;
+        diag.dual_active = entry.primary_active && entry.backup_active;
+        diag.dual_active_transitions = entry.dual_active_transitions;
+        diag.regression_transitions = entry.regression_transitions;
+        auto dual_ns = entry.dual_active_accumulated;
+        if (diag.dual_active &&
+            entry.dual_active_started_at != std::chrono::steady_clock::time_point{} &&
+            now > entry.dual_active_started_at) {
+            dual_ns += now - entry.dual_active_started_at;
+        }
+        auto backup_ns = entry.backup_active_accumulated;
+        if (diag.backup_active &&
+            entry.backup_active_started_at != std::chrono::steady_clock::time_point{} &&
+            now > entry.backup_active_started_at) {
+            backup_ns += now - entry.backup_active_started_at;
+        }
+        diag.dual_active_duration_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(dual_ns).count();
+        diag.backup_active_duration_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(backup_ns).count();
+        return diag;
+    }
+    return std::nullopt;
+}
 // for ICE. Pin the native object, then reconcile concurrent changes after each call.
 void Room::ApplyRemoteOutput(const OutputBinding& binding, bool apply_volume) {
     const auto& [track, native] = binding;

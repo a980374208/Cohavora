@@ -421,6 +421,10 @@ static proto::SignalRequest BuildAddTrackRequest(const std::shared_ptr<Track>& t
                     // Order layers ascending (q:0, h:1, f:2)
                     std::vector<VideoLayerSetting> ordered_layers =
                         LocalVideoTrack::ComputeSignalLayers(spec);
+                    if (c_idx == 0 && svc_spatial_layers > 1 && !ordered_layers.empty()) {
+                        add_track->set_width(ordered_layers.back().width);
+                        add_track->set_height(ordered_layers.back().height);
+                    }
                     if (svc_spatial_layers <= 1) {
                         std::sort(ordered_layers.begin(), ordered_layers.end(), [](const VideoLayerSetting& a, const VideoLayerSetting& b) {
                             auto get_idx = [](const std::string& r) {

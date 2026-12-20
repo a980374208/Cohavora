@@ -916,6 +916,72 @@ bool SessionTelemetry::RecordLocalVideoFrameInjected(
     return Submit(std::move(event));
 }
 
+bool SessionTelemetry::RecordLocalVideoSenderActivity(
+    std::string series_key,
+    std::uint64_t room_generation,
+    std::uint64_t publication_epoch,
+    bool primary_active,
+    bool backup_active,
+    Clock::time_point source_time) {
+    if (series_key.empty() || room_generation == 0 || publication_epoch == 0) {
+        return false;
+    }
+    Event event;
+    event.kind = EventKind::LocalVideoSenderActivity;
+    event.session_generation = session_generation_;
+    event.series_key = std::move(series_key);
+    event.room_generation = room_generation;
+    event.publication_epoch = publication_epoch;
+    event.primary_sender_active = primary_active;
+    event.backup_sender_active = backup_active;
+    event.source_time = source_time;
+    return Submit(std::move(event));
+}
+
+LocalVideoBackupTelemetrySummary SessionTelemetry::LocalVideoBackupSummaryOnStrand(
+    std::string_view series_key,
+    Clock::time_point now) const {
+    AssertOnStrand();
+    LocalVideoBackupTelemetrySummary summary;
+    const auto found = local_publications_.find(std::string(series_key));
+    if (found == local_publications_.end() ||
+        found->second.media_kind != LocalMediaKind::Video) {
+        return summary;
+    }
+    const auto& pub = found->second;
+    summary.found = true;
+    summary.publication_active = pub.active;
+    summary.primary_codec = pub.video_publish.effective_codec;
+    summary.requested_backup_codec = pub.video_publish.requested_backup_codec;
+    summary.effective_backup_codec = pub.video_publish.effective_backup_codec;
+    summary.negotiated_backup_codec = pub.video_publish.negotiated_backup_codec;
+    summary.backup_policy = pub.video_publish.backup_policy;
+    summary.backup_hardware_preflighted = pub.video_publish.backup_hardware_preflighted;
+    summary.primary_sender_active = pub.primary_sender_active;
+    summary.backup_sender_active = pub.backup_sender_active;
+    summary.dual_sender_active = pub.primary_sender_active && pub.backup_sender_active;
+    summary.dual_active_transitions = pub.dual_active_transitions;
+    summary.regression_transitions = pub.regression_transitions;
+
+    auto dual_ns = pub.dual_active_accumulated;
+    if (pub.primary_sender_active && pub.backup_sender_active &&
+        pub.dual_active_started_at != Clock::time_point{} &&
+        now > pub.dual_active_started_at) {
+        dual_ns += now - pub.dual_active_started_at;
+    }
+    auto backup_ns = pub.backup_active_accumulated;
+    if (pub.backup_sender_active &&
+        pub.backup_active_started_at != Clock::time_point{} &&
+        now > pub.backup_active_started_at) {
+        backup_ns += now - pub.backup_active_started_at;
+    }
+    summary.dual_active_duration_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(dual_ns).count();
+    summary.backup_active_duration_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(backup_ns).count();
+    return summary;
+}
+
 bool SessionTelemetry::RecordRenderPipelineSample(
     RenderPipelineSample sample,
     Clock::time_point source_time) {
@@ -2291,6 +2357,47 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         publication.video_probe = event.local_video_probe;
         publication.audio_probe = event.local_audio_probe;
         publication.video_publish = event.local_video_publish;
+        const auto transition_sender_activity = [](LocalPublicationState& state,
+                                                   bool next_primary,
+                                                   bool next_backup,
+                                                   Clock::time_point at) {
+            const bool was_dual = state.primary_sender_active && state.backup_sender_active;
+            const bool now_dual = next_primary && next_backup;
+            const bool was_backup = state.backup_sender_active;
+            const bool was_regressed = !state.primary_sender_active && state.backup_sender_active;
+            const bool now_regressed = !next_primary && next_backup;
+            if (was_dual && !now_dual) {
+                if (state.dual_active_started_at != Clock::time_point{} &&
+                    at > state.dual_active_started_at) {
+                    state.dual_active_accumulated += at - state.dual_active_started_at;
+                }
+                state.dual_active_started_at = Clock::time_point{};
+            } else if (!was_dual && now_dual) {
+                state.dual_active_started_at = at;
+                ++state.dual_active_transitions;
+            }
+            if (was_backup && !next_backup) {
+                if (state.backup_active_started_at != Clock::time_point{} &&
+                    at > state.backup_active_started_at) {
+                    state.backup_active_accumulated += at - state.backup_active_started_at;
+                }
+                state.backup_active_started_at = Clock::time_point{};
+            } else if (!was_backup && next_backup) {
+                state.backup_active_started_at = at;
+            }
+            if (!was_regressed && now_regressed) {
+                ++state.regression_transitions;
+            }
+            state.primary_sender_active = next_primary;
+            state.backup_sender_active = next_backup;
+        };
+        if (event.local_media_kind == LocalMediaKind::Video) {
+            transition_sender_activity(
+                publication,
+                publication.video_publish.primary_initially_active,
+                publication.video_publish.backup_initially_active,
+                event.source_time);
+        }
         local_publications_[event.series_key] = std::move(publication);
         ++state_.local_publications;
         if (event.local_media_kind == LocalMediaKind::Video) {
@@ -2314,6 +2421,22 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             found->second.video_publish.source_kind == LocalVideoSourceKind::Camera) {
             found->second.pipeline_sample = *event.local_video_pipeline_final;
         }
+        if (found->second.primary_sender_active && found->second.backup_sender_active &&
+            found->second.dual_active_started_at != Clock::time_point{} &&
+            event.source_time > found->second.dual_active_started_at) {
+            found->second.dual_active_accumulated +=
+                event.source_time - found->second.dual_active_started_at;
+        }
+        found->second.dual_active_started_at = Clock::time_point{};
+        if (found->second.backup_sender_active &&
+            found->second.backup_active_started_at != Clock::time_point{} &&
+            event.source_time > found->second.backup_active_started_at) {
+            found->second.backup_active_accumulated +=
+                event.source_time - found->second.backup_active_started_at;
+        }
+        found->second.backup_active_started_at = Clock::time_point{};
+        found->second.primary_sender_active = false;
+        found->second.backup_sender_active = false;
         found->second.active = false;
         found->second.expected_send = false;
         if (found->second.video_probe) {
@@ -2323,6 +2446,50 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             found->second.audio_probe->active.store(false, std::memory_order_release);
         }
         UpdateLocalPublishAvailabilityOnStrand(event.source_time);
+        break;
+    }
+    case EventKind::LocalVideoSenderActivity: {
+        const auto found = local_publications_.find(event.series_key);
+        if (found == local_publications_.end() ||
+            !found->second.active ||
+            found->second.room_generation != event.room_generation ||
+            found->second.publication_epoch != event.publication_epoch ||
+            found->second.media_kind != LocalMediaKind::Video) {
+            ++state_.stale_local_publication_drops;
+            break;
+        }
+        auto& state = found->second;
+        const bool was_dual = state.primary_sender_active && state.backup_sender_active;
+        const bool now_dual = event.primary_sender_active && event.backup_sender_active;
+        const bool was_backup = state.backup_sender_active;
+        const bool was_regressed = !state.primary_sender_active && state.backup_sender_active;
+        const bool now_regressed = !event.primary_sender_active && event.backup_sender_active;
+        if (was_dual && !now_dual) {
+            if (state.dual_active_started_at != Clock::time_point{} &&
+                event.source_time > state.dual_active_started_at) {
+                state.dual_active_accumulated +=
+                    event.source_time - state.dual_active_started_at;
+            }
+            state.dual_active_started_at = Clock::time_point{};
+        } else if (!was_dual && now_dual) {
+            state.dual_active_started_at = event.source_time;
+            ++state.dual_active_transitions;
+        }
+        if (was_backup && !event.backup_sender_active) {
+            if (state.backup_active_started_at != Clock::time_point{} &&
+                event.source_time > state.backup_active_started_at) {
+                state.backup_active_accumulated +=
+                    event.source_time - state.backup_active_started_at;
+            }
+            state.backup_active_started_at = Clock::time_point{};
+        } else if (!was_backup && event.backup_sender_active) {
+            state.backup_active_started_at = event.source_time;
+        }
+        if (!was_regressed && now_regressed) {
+            ++state.regression_transitions;
+        }
+        state.primary_sender_active = event.primary_sender_active;
+        state.backup_sender_active = event.backup_sender_active;
         break;
     }
     case EventKind::LocalVideoFrameInjected: {
@@ -6332,6 +6499,24 @@ void SessionTelemetry::FinalizeStopOnStrand() {
     AssertOnStrand();
     if (stop_finalized_ || stats_in_flight_) return;
     stop_finalized_ = true;
+    const auto stop_time = session_stopped_at_ == Clock::time_point{}
+        ? Clock::now() : session_stopped_at_;
+    for (auto& [_, pub] : local_publications_) {
+        if (pub.primary_sender_active && pub.backup_sender_active &&
+            pub.dual_active_started_at != Clock::time_point{} &&
+            stop_time > pub.dual_active_started_at) {
+            pub.dual_active_accumulated += stop_time - pub.dual_active_started_at;
+        }
+        pub.dual_active_started_at = Clock::time_point{};
+        if (pub.backup_sender_active &&
+            pub.backup_active_started_at != Clock::time_point{} &&
+            stop_time > pub.backup_active_started_at) {
+            pub.backup_active_accumulated += stop_time - pub.backup_active_started_at;
+        }
+        pub.backup_active_started_at = Clock::time_point{};
+        pub.primary_sender_active = false;
+        pub.backup_sender_active = false;
+    }
     FinalizeResourceSessionOnStrand();
     PublishSnapshotOnStrand(Clock::now());
     snapshot_callback_ = {};

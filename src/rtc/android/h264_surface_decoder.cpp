@@ -2,6 +2,7 @@
 #include "rtc/android/android_decoder_catalog.h"
 #include "rtc/android/android_decoder_policy.h"
 #include "rtc/android/android_hevc_software_decoder.h"
+#include "rtc/svc_decoder_fallback.h"
 #include "surface_video_codec.h"
 
 #include "api/make_ref_counted.h"
@@ -499,6 +500,17 @@ public:
             return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
         }
         if (fatal_hw_error_.load(std::memory_order_acquire)) {
+            return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+        }
+        if (livekit::rtc::IsMultiSpatialLayerSvcFrame(codec_type_, input)) {
+            if (!fatal_hw_error_.exchange(true, std::memory_order_acq_rel)) {
+                __android_log_print(
+                    ANDROID_LOG_INFO,
+                    kTag,
+                    "Multi-spatial-layer SVC stream on surface decoder codec=%s spatial_idx=%d; triggering WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE",
+                    CodecDisplayName(codec_type_).c_str(),
+                    input.SpatialIndex().value_or(-1));
+            }
             return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
         }
         const KeyFrameInfo kf = ParseCodecKeyFrame(codec_type_, input);

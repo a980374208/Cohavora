@@ -3,6 +3,7 @@
 #include "ohos_log.h"
 #include "ohos_native_image_reader.h"
 #include "rtc/retained_vp8_decoder.h"
+#include "rtc/svc_decoder_fallback.h"
 
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
@@ -646,6 +647,11 @@ public:
             CloseSession();
             need_key_ = true;
             return is_hardware_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE : WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        if (is_hardware_ && livekit::rtc::IsMultiSpatialLayerSvcFrame(codec_type_, input_image)) {
+            CloseSession();
+            need_key_ = true;
+            return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
         }
         if (is_key) {
             const ParsedKeyFrameMeta meta = InspectKeyFrameMeta(input_image, codec_type_);

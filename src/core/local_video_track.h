@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include "track.h"
 #include "video_source.h"
 #include "screen_share_quality.h"
@@ -60,9 +61,45 @@ public:
         const ResolvedVideoPublishPlan& original_plan,
         const std::vector<std::string>& local_sender_codecs,
         const std::vector<std::string>& server_enabled_codecs);
+    static ResolvedVideoPublishPlan ResolveBackupHardwarePreflightFallback(
+        int width,
+        int height,
+        const ResolvedVideoPublishPlan& original_plan,
+        const std::vector<std::string>& local_sender_codecs,
+        const std::vector<std::string>& server_enabled_codecs,
+        bool allow_software_h264 = false);
+    static DualEncoderAdmissionResult EvaluateDualEncoderAdmission(
+        const ResolvedVideoPublishPlan& plan,
+        const DualEncoderResourceContext& context);
+    static ResolvedVideoPublishPlan ApplyDualEncoderResourceGovernance(
+        int width,
+        int height,
+        const ResolvedVideoPublishPlan& original_plan,
+        const DualEncoderResourceContext& context,
+        const std::vector<std::string>& local_sender_codecs,
+        const std::vector<std::string>& server_enabled_codecs,
+        bool prefer_hardware_h264 = false);
+    static const char* VideoCodecPolicyName(VideoCodecPolicy policy) noexcept;
+    static const char* VideoEncodingPolicyName(VideoEncodingPolicy policy) noexcept;
+    static const char* VideoLayeringPolicyName(VideoLayeringPolicy policy) noexcept;
+    static const char* VideoBackupPolicyName(VideoBackupPolicy policy) noexcept;
+    static VideoPublishPolicy DeriveRequestedVideoPublishPolicy(
+        const VideoPublishOptions& options);
+    static VideoPublishPolicy DeriveResolvedVideoPublishPolicy(
+        const VideoPublishOptions& effective,
+        bool hardware_accelerated = false);
     static std::vector<VideoLayerSetting> ComputeSignalLayers(
         const SimulcastCodecSpec& spec);
+    static std::string CanonicalizeScalabilityMode(std::string_view mode);
+    static std::string ClampScalabilityModeForGeometry(
+        std::string_view codec,
+        TrackSource source,
+        int width,
+        int height,
+        std::string_view requested_mode);
     static int SpatialLayersFromScalabilityMode(const std::string& mode);
+    static int TemporalLayersFromScalabilityMode(const std::string& mode);
+    static std::string ClassifyPublishMode(const VideoPublishOptions& effective);
     static VideoPublishOptions DefaultVp8SimulcastOptions(int width, int height);
 
 private:

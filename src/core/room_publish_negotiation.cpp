@@ -12,6 +12,8 @@
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
 #include "api/jsep.h"
+#include "api/rtp_parameters.h"
+#include "api/rtp_transceiver_interface.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "pc/session_description.h"
 
@@ -22,6 +24,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace livekit {
 
@@ -310,7 +313,9 @@ ResolvedVideoPublishPlan ResolveVideoPublishPlan(
         });
     }
     const auto hardware = GetVideoEncoderCapabilities();
-    const bool prefer_hardware_h264 =
+    const bool explicit_software = requested.policy.has_value() &&
+        requested.policy->encoding == VideoEncodingPolicy::Software;
+    const bool prefer_hardware_h264 = !explicit_software &&
         HardwareH264AvailableForPreference(GetVideoEncoderPreference(), hardware);
     return LocalVideoTrack::ResolvePublishPlan(
         width,
@@ -525,7 +530,9 @@ void Room::AddTrackToPublisher(std::shared_ptr<Track> track) {
         auto* p = new AddTrackParams{pub_pc, rtc_track, stream_id, publish_opts, shared_from_this()};
         WebRTCManager::Instance().signaling_thread()->PostTask([p]() {
             if (p->pc && p->track) {
-                if (p->track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind && p->publish_opts.simulcast && !p->publish_opts.layers.empty()) {
+                if (p->track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
+                    (p->publish_opts.simulcast || !p->publish_opts.scalability_mode.empty()) &&
+                    !p->publish_opts.layers.empty()) {
                     webrtc::RtpTransceiverInit init;
                     init.direction = webrtc::RtpTransceiverDirection::kSendOnly;
                     init.stream_ids = { p->stream_id };
@@ -815,24 +822,28 @@ Room::AddTrackToPublisherAsync(
             webrtc::RtpTransceiverInit init;
             init.direction = webrtc::RtpTransceiverDirection::kSendOnly;
             init.stream_ids = {task.stream_id};
+            std::string primary_scalability_mode;
             if (task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
                 !task.publish_options.layers.empty()) {
+                primary_scalability_mode =
+                    (CompareCodecName(task.publish_options.video_codec.c_str(), "vp9") == 0 &&
+                     task.publish_options.scalability_mode.empty() &&
+                     task.publish_options.layers.size() > 1)
+                        ? std::string("L1T1")
+                        : task.publish_options.scalability_mode;
                 const bool primary_active =
                     task.publish_options.simulcast_codecs.size() <= 1 ||
                     task.publish_options.backup_codec_policy != BackupCodecPolicy::Regression;
-                const bool h264_primary =
-                    CompareCodecName(task.publish_options.video_codec.c_str(), "h264") == 0;
                 for (const auto& layer : task.publish_options.layers) {
                     webrtc::RtpEncodingParameters encoding;
                     encoding.active = primary_active;
                     encoding.rid = layer.rid;
                     encoding.scale_resolution_down_by = layer.scale_resolution_down_by;
-                    if (h264_primary && layer.width > 0 && layer.height > 0) {
-                        encoding.scale_resolution_down_to =
-                            webrtc::Resolution{layer.width, layer.height};
-                    }
                     encoding.max_bitrate_bps = layer.max_bitrate_bps;
                     encoding.max_framerate = layer.max_fps;
+                    if (!primary_scalability_mode.empty()) {
+                        encoding.scalability_mode = primary_scalability_mode;
+                    }
                     if ((task.screen_share && CompareCodecName(task.publish_options.video_codec.c_str(), "h265") == 0) ||
                         CompareCodecName(task.publish_options.video_codec.c_str(), "h264") == 0)
                         encoding.scale_resolution_down_to = webrtc::Resolution{layer.width, layer.height};
@@ -858,9 +869,11 @@ Room::AddTrackToPublisherAsync(
             if (sender) {
                 bundle.primary = sender;
                 bundle.senders.push_back(sender);
-                bundle.scalability_modes.push_back(
-                    task.publish_options.video_codec == "vp9" && task.publish_options.scalability_mode.empty() &&
-                    task.publish_options.layers.size() > 1 ? "L1T1" : task.publish_options.scalability_mode);
+                bundle.scalability_modes.push_back(primary_scalability_mode);
+                bundle.expected_codecs.push_back(
+                    task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind
+                        ? task.publish_options.video_codec
+                        : std::string{});
                 bundle.track_ids.push_back(task.rtc_track->id());
             }
 
@@ -934,11 +947,17 @@ Room::AddTrackToPublisherAsync(
                                        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
                         if (name == "rtx") {
                             const auto apt = codec.parameters.find("apt");
-                            if (apt == codec.parameters.end()) continue;
-                            try {
-                                if (!selected_payload_types.contains(std::stoi(apt->second))) continue;
-                            } catch (...) {
-                                continue;
+                            // WebRTC ToRtpCapabilities collapses RTX into a single
+                            // RtpCodecCapability with empty parameters; keep it so
+                            // SDP offer generation emits apt-bound RTX + FID SSRC
+                            // groups for the selected media codecs (routing BWE
+                            // padding onto RTX SSRC instead of the media SSRC).
+                            if (apt != codec.parameters.end()) {
+                                try {
+                                    if (!selected_payload_types.contains(std::stoi(apt->second))) continue;
+                                } catch (...) {
+                                    continue;
+                                }
                             }
                         }
                         preferences.push_back(codec);
@@ -1015,19 +1034,22 @@ Room::AddTrackToPublisherAsync(
                             task.publish_options.backup_codec_policy !=
                             BackupCodecPolicy::PreferRegression;
 
-                        const bool h264_backup =
-                            CompareCodecName(backup_spec.codec.c_str(), "h264") == 0;
+                        const std::string backup_scalability_mode =
+                            (CompareCodecName(backup_spec.codec.c_str(), "vp9") == 0 &&
+                             backup_spec.scalability_mode.empty() &&
+                             backup_spec.layers.size() > 1)
+                                ? std::string("L1T1")
+                                : backup_spec.scalability_mode;
                         for (const auto& layer : backup_spec.layers) {
                             webrtc::RtpEncodingParameters encoding;
                             encoding.active = is_active;
                             encoding.rid = layer.rid;
                             encoding.scale_resolution_down_by = layer.scale_resolution_down_by;
-                            if (h264_backup && layer.width > 0 && layer.height > 0) {
-                                encoding.scale_resolution_down_to =
-                                    webrtc::Resolution{layer.width, layer.height};
-                            }
                             encoding.max_bitrate_bps = layer.max_bitrate_bps;
                             encoding.max_framerate = layer.max_fps;
+                            if (!backup_scalability_mode.empty()) {
+                                encoding.scalability_mode = backup_scalability_mode;
+                            }
                             if (CompareCodecName(backup_spec.codec.c_str(), "h264") == 0)
                                 encoding.scale_resolution_down_to = webrtc::Resolution{layer.width, layer.height};
                             backup_init.send_encodings.push_back(std::move(encoding));
@@ -1079,15 +1101,21 @@ Room::AddTrackToPublisherAsync(
                             return;
                         }
                         bundle.senders.push_back(backup_sender);
-                        bundle.scalability_modes.push_back(
-                            backup_spec.codec == "vp9" && backup_spec.scalability_mode.empty() &&
-                            backup_spec.layers.size() > 1 ? "L1T1" : backup_spec.scalability_mode);
+                        bundle.scalability_modes.push_back(backup_scalability_mode);
+                        bundle.expected_codecs.push_back(backup_spec.codec);
                         bundle.track_ids.push_back(backup_cid);
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-                        // Backup layers have no independent hardware preflight.
-                        // Never let a delayed backup Create adopt fresh globals.
+                        // Reuse the immutable preflighted factory when backup H264 passed
+                        // independent hardware preflight; otherwise pin software so a delayed
+                        // backup Create can never adopt fresh globals.
+                        auto backup_factory =
+                            (CompareCodecName(backup_spec.codec.c_str(), "h264") == 0 &&
+                             !task.publish_options.preflight_h264_formats.empty() &&
+                             task.linux_encoder_factory)
+                                ? task.linux_encoder_factory
+                                : CreateLinuxPublicationVideoEncoderFactory("software", {});
                         const auto installed = backup_sender->SetVideoEncoderFactory(
-                            CreateLinuxPublicationVideoEncoderFactory("software", {}));
+                            std::move(backup_factory));
                         if (!installed.ok()) {
                             task.room->RollbackPublishedSenderBundle(task.pc, bundle);
                             FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
@@ -1616,11 +1644,66 @@ asio::awaitable<void> Room::SyncScreenShareMetadataAsync(
                              "screen_quality_metadata", "screen publication changed during sync");
 }
 
+namespace {
+
+bool HasActiveSendHeaderExtension(
+    const std::vector<webrtc::RtpHeaderExtensionCapability>& extensions,
+    std::string_view uri) {
+    return std::any_of(extensions.begin(), extensions.end(),
+        [uri](const webrtc::RtpHeaderExtensionCapability& ext) {
+            return ext.uri == uri &&
+                (ext.direction == webrtc::RtpTransceiverDirection::kSendRecv ||
+                 ext.direction == webrtc::RtpTransceiverDirection::kSendOnly);
+        });
+}
+
+} // namespace
+
+Room::SvcDdGateVerdict Room::EvaluateSvcHeaderExtensionGate(
+    std::string_view codec,
+    std::string_view scalability_mode,
+    bool dd_offered,
+    bool dd_negotiated,
+    bool has_negotiated_extensions,
+    bool require_av1_svc_dd) noexcept {
+    if (scalability_mode.empty()) {
+        return SvcDdGateVerdict::Ok;
+    }
+    const std::string mode_str(scalability_mode);
+    if (CompareCodecName(mode_str.c_str(), "L1T1") == 0) {
+        return SvcDdGateVerdict::Ok;
+    }
+    if (!dd_offered) {
+        return SvcDdGateVerdict::OfferMissingDd;
+    }
+    if (!has_negotiated_extensions || dd_negotiated) {
+        return SvcDdGateVerdict::Ok;
+    }
+    const std::string codec_str(codec);
+    if (CompareCodecName(codec_str.c_str(), "av1") == 0 && require_av1_svc_dd) {
+        return SvcDdGateVerdict::Av1MissingNegotiatedDd;
+    }
+    if (CompareCodecName(codec_str.c_str(), "vp9") == 0) {
+        return SvcDdGateVerdict::Vp9FallbackNativeDescriptor;
+    }
+    return SvcDdGateVerdict::Ok;
+}
+
 asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
     PublishedSenderBundle bundle,
     uint64_t generation) {
+    co_await ApplyAndVerifyPublishedSenderModesAsync(
+        std::move(bundle), generation);
+}
+
+asio::awaitable<std::vector<SenderNegotiationReadback>>
+Room::ApplyAndVerifyPublishedSenderModesAsync(
+    PublishedSenderBundle bundle,
+    uint64_t generation) {
     if (bundle.senders.size() != bundle.scalability_modes.size() ||
-        bundle.senders.size() != bundle.track_ids.size()) {
+        bundle.senders.size() != bundle.track_ids.size() ||
+        (!bundle.expected_codecs.empty() &&
+         bundle.expected_codecs.size() != bundle.senders.size())) {
         throw OperationError(OperationKind::PublishTrack,
                              OperationErrorCode::InvalidState,
                              "apply_scalability_mode",
@@ -1630,8 +1713,12 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
             bundle.scalability_modes.begin(),
             bundle.scalability_modes.end(),
             [](const std::string& mode) { return !mode.empty(); }) &&
+        std::none_of(
+            bundle.expected_codecs.begin(),
+            bundle.expected_codecs.end(),
+            [](const std::string& codec) { return !codec.empty(); }) &&
         !bundle.degradation_preference.has_value()) {
-        co_return;
+        co_return std::vector<SenderNegotiationReadback>{};
     }
 
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
@@ -1652,7 +1739,11 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
                              "publisher peer connection is unavailable");
     }
 
-    auto completion = std::make_shared<AwaitableState<void>>(executor_);
+    struct ApplyScalabilityOutcome {
+        std::vector<SenderNegotiationReadback> readbacks;
+        std::vector<std::string> dd_fallback_warnings;
+    };
+    auto completion = std::make_shared<AwaitableState<ApplyScalabilityOutcome>>(executor_);
     auto cancel_native = callback_gate_->CancelWhenClosed(
         [weak = std::weak_ptr(completion)] {
             if (auto pending = weak.lock()) {
@@ -1665,7 +1756,7 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
         });
     struct ApplyScalabilityTaskParams {
         std::shared_ptr<Room> room;
-        std::shared_ptr<AwaitableState<void>> completion;
+        std::shared_ptr<AwaitableState<ApplyScalabilityOutcome>> completion;
         webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc;
         PublishedSenderBundle bundle;
         uint64_t generation = 0;
@@ -1685,9 +1776,22 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
             return;
         }
 
+        ApplyScalabilityOutcome outcome;
+        outcome.readbacks.resize(task.bundle.senders.size());
+        const auto transceivers = task.pc->GetTransceivers();
+
         for (size_t index = 0; index < task.bundle.senders.size(); ++index) {
             const auto& mode = task.bundle.scalability_modes[index];
-            if (mode.empty() && !task.bundle.degradation_preference.has_value()) continue;
+            const std::string expected_codec =
+                index < task.bundle.expected_codecs.size()
+                    ? NormalizePreferenceToken(task.bundle.expected_codecs[index])
+                    : std::string{};
+            const bool is_non_l1t1_svc =
+                !mode.empty() && CompareCodecName(mode.c_str(), "L1T1") != 0;
+            if (mode.empty() && !task.bundle.degradation_preference.has_value() &&
+                expected_codec.empty()) {
+                continue;
+            }
             const auto& sender = task.bundle.senders[index];
             if (!sender || !sender->track()) {
                 FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
@@ -1698,38 +1802,188 @@ asio::awaitable<void> Room::ApplyPublishedSenderScalabilityModesAsync(
                     true)));
                 return;
             }
+
+            webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> matched_transceiver;
+            for (const auto& candidate : transceivers) {
+                if (candidate && candidate->sender() == sender) {
+                    matched_transceiver = candidate;
+                    break;
+                }
+            }
+
+            auto& readback = outcome.readbacks[index];
             auto parameters = sender->GetParameters();
+            const webrtc::RtpCodec* active_codec =
+                (!parameters.encodings.empty() && parameters.encodings.front().codec)
+                    ? &*parameters.encodings.front().codec
+                    : (!parameters.codecs.empty() ? &parameters.codecs.front() : nullptr);
+            if (active_codec) {
+                readback.negotiated_codec = NormalizePreferenceToken(active_codec->name);
+            }
+
+            if (is_non_l1t1_svc && !expected_codec.empty() &&
+                expected_codec != "auto" && !readback.negotiated_codec.empty() &&
+                CompareCodecName(readback.negotiated_codec.c_str(), expected_codec.c_str()) != 0) {
+                FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                    OperationKind::PublishTrack,
+                    OperationErrorCode::CodecUnsupported,
+                    "verify_negotiated_svc_mode",
+                    "negotiated codec '" + readback.negotiated_codec +
+                        "' cannot satisfy resolved SVC mode '" + mode + "'",
+                    false,
+                    expected_codec,
+                    OperationRecoveryAction::SelectSupportedCodec)));
+                return;
+            }
+            if (index > 0 && !expected_codec.empty() &&
+                expected_codec != "auto" && !readback.negotiated_codec.empty() &&
+                CompareCodecName(readback.negotiated_codec.c_str(), expected_codec.c_str()) != 0) {
+                FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                    OperationKind::PublishTrack,
+                    OperationErrorCode::CodecUnsupported,
+                    "verify_negotiated_backup_codec",
+                    "negotiated backup codec '" + readback.negotiated_codec +
+                        "' does not match resolved backup codec '" + expected_codec + "'",
+                    false,
+                    expected_codec,
+                    OperationRecoveryAction::SelectSupportedCodec)));
+                return;
+            }
+
+            bool needs_set_parameters = false;
             if (!mode.empty()) {
                 for (auto& encoding : parameters.encodings) {
-                    encoding.scalability_mode = mode;
+                    if (!encoding.scalability_mode.has_value() ||
+                        CompareCodecName(encoding.scalability_mode->c_str(), mode.c_str()) != 0) {
+                        encoding.scalability_mode = mode;
+                        needs_set_parameters = true;
+                    }
                 }
             }
             if (task.bundle.degradation_preference.has_value()) {
-                parameters.degradation_preference =
+                const auto desired_pref =
                     ToWebRtcDegradationPreference(*task.bundle.degradation_preference);
+                if (parameters.degradation_preference != desired_pref) {
+                    parameters.degradation_preference = desired_pref;
+                    needs_set_parameters = true;
+                }
             }
-            const auto status = sender->SetParameters(parameters);
-            if (!status.ok()) {
+            if (needs_set_parameters) {
+                const auto status = sender->SetParameters(parameters);
+                if (!status.ok()) {
+                    if (is_non_l1t1_svc && !expected_codec.empty()) {
+                        FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                            OperationKind::PublishTrack,
+                            OperationErrorCode::CodecUnsupported,
+                            "apply_scalability_mode",
+                            status.message(),
+                            false,
+                            expected_codec,
+                            OperationRecoveryAction::SelectSupportedCodec)));
+                    } else {
+                        FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                            OperationKind::PublishTrack,
+                            OperationErrorCode::StateUncertain,
+                            "apply_scalability_mode",
+                            status.message(),
+                            true)));
+                    }
+                    return;
+                }
+                parameters = sender->GetParameters();
+                active_codec =
+                    (!parameters.encodings.empty() && parameters.encodings.front().codec)
+                        ? &*parameters.encodings.front().codec
+                        : (!parameters.codecs.empty() ? &parameters.codecs.front() : nullptr);
+                if (active_codec) {
+                    readback.negotiated_codec = NormalizePreferenceToken(active_codec->name);
+                }
+            }
+
+            if (!parameters.encodings.empty() &&
+                parameters.encodings.front().scalability_mode.has_value()) {
+                readback.negotiated_scalability_mode =
+                    *parameters.encodings.front().scalability_mode;
+            }
+            if (!mode.empty() && !parameters.encodings.empty() &&
+                CompareCodecName(readback.negotiated_scalability_mode.c_str(), mode.c_str()) != 0) {
                 FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
                     OperationKind::PublishTrack,
-                    OperationErrorCode::StateUncertain,
-                    "apply_scalability_mode",
-                    status.message(),
-                    true)));
+                    OperationErrorCode::CodecUnsupported,
+                    "verify_negotiated_svc_mode",
+                    "negotiated scalability mode '" + readback.negotiated_scalability_mode +
+                        "' does not match resolved mode '" + mode + "'",
+                    false,
+                    expected_codec,
+                    OperationRecoveryAction::SelectSupportedCodec)));
                 return;
             }
+
+            if (matched_transceiver) {
+                const auto to_negotiate = matched_transceiver->GetHeaderExtensionsToNegotiate();
+                const auto negotiated = matched_transceiver->GetNegotiatedHeaderExtensions();
+                readback.dd_offered = HasActiveSendHeaderExtension(
+                    to_negotiate, webrtc::RtpExtension::kDependencyDescriptorUri);
+                readback.vla_offered = HasActiveSendHeaderExtension(
+                    to_negotiate, webrtc::RtpExtension::kVideoLayersAllocationUri);
+                readback.dd_negotiated = HasActiveSendHeaderExtension(
+                    negotiated, webrtc::RtpExtension::kDependencyDescriptorUri);
+                readback.vla_negotiated = HasActiveSendHeaderExtension(
+                    negotiated, webrtc::RtpExtension::kVideoLayersAllocationUri);
+
+                if (is_non_l1t1_svc) {
+                    const std::string codec_for_gate =
+                        !readback.negotiated_codec.empty()
+                            ? readback.negotiated_codec
+                            : expected_codec;
+                    const auto verdict = EvaluateSvcHeaderExtensionGate(
+                        codec_for_gate,
+                        mode,
+                        readback.dd_offered,
+                        readback.dd_negotiated,
+                        !negotiated.empty(),
+                        task.bundle.require_av1_svc_dd);
+                    if (verdict == SvcDdGateVerdict::OfferMissingDd) {
+                        FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                            OperationKind::PublishTrack,
+                            OperationErrorCode::InvalidState,
+                            "verify_dd_extension",
+                            "SVC transceiver did not offer Dependency Descriptor RTP header extension")));
+                        return;
+                    }
+                    if (verdict == SvcDdGateVerdict::Av1MissingNegotiatedDd) {
+                        FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                            OperationKind::PublishTrack,
+                            OperationErrorCode::CodecUnsupported,
+                            "verify_dd_extension",
+                            "AV1 SVC requires negotiated Dependency Descriptor RTP header extension",
+                            false,
+                            "av1",
+                            OperationRecoveryAction::SelectSupportedCodec)));
+                        return;
+                    }
+                    if (verdict == SvcDdGateVerdict::Vp9FallbackNativeDescriptor) {
+                        outcome.dd_fallback_warnings.push_back(
+                            "VP9 SVC negotiated without Dependency Descriptor; falling back to native VP9 payload descriptor");
+                    }
+                }
+            }
         }
-        if (!CompleteAwaitable(task.completion)) {
+        if (!CompleteAwaitable(task.completion, std::move(outcome))) {
             task.room->RollbackPublishedSenderBundle(task.pc, task.bundle);
         }
     });
 
-    co_await WaitAwaitable<void>(
+    auto outcome = co_await WaitAwaitable<ApplyScalabilityOutcome>(
         completion,
         operation_timeouts_.publish,
         OperationKind::PublishTrack,
         OperationErrorCode::TrackPublishTimeout,
         "apply_scalability_mode");
+    for (const auto& warning : outcome.dd_fallback_warnings) {
+        Log("SIGNAL", "SVC_DD_FALLBACK", warning);
+    }
+    co_return std::move(outcome.readbacks);
 }
 
 namespace {
@@ -2181,23 +2435,87 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
     ResolvedVideoPublishPlan plan,
     std::vector<std::string> enabled_codecs,
     uint64_t generation) {
-    if (plan.ok() && GetVideoEncoderPreference() == "software") {
-        const bool screenshare = track && track->Track::source() == TrackSource::ScreenShareVideo;
-        const auto constrain = [&](auto& layers) {
-            const auto level = SoftwareH264SendLevel(screenshare);
-            if (!level) RejectH264Profile();
-            for (auto& layer : layers) {
-                const auto dimensions = detail::ConstrainH264Dimensions(*level,
-                    layer.width, layer.height, layer.max_fps);
-                if (!dimensions) RejectH264Profile();
-                layer.scale_resolution_down_by *= double(layer.width) / dimensions->first;
-                layer.width = dimensions->first;
-                layer.height = dimensions->second;
+    const auto preference = GetVideoEncoderPreference();
+    const bool policy_forces_software = plan.requested.policy.has_value() &&
+        plan.requested.policy->encoding == VideoEncodingPolicy::Software;
+    const bool explicit_software = preference == "software" || policy_forces_software;
+    const auto count_other_active_video_tracks = [&]() -> uint32_t {
+        std::lock_guard lock(room_mutex_);
+        uint32_t count = 0;
+        if (local_participant_) {
+            for (const auto& [_, pub] : local_participant_->tracks()) {
+                if (!pub || !pub->track()) continue;
+                if (pub->track()->kind() == TrackKind::Video &&
+                    pub->track().get() != track.get()) {
+                    ++count;
+                }
             }
-        };
-        if (plan.effective_codec == "h264") constrain(plan.effective.layers);
-        for (auto& spec : plan.effective.simulcast_codecs)
-            if (CompareCodecName(spec.codec.c_str(), "h264") == 0) constrain(spec.layers);
+        }
+        return count;
+    };
+    const auto apply_dual_encoder_governance = [&](bool backup_hw_ready) {
+        if (!plan.ok() || plan.effective.simulcast_codecs.size() <= 1) return;
+        const auto source = track ? track->source() : nullptr;
+        const auto profile = track ? track->screen_share_profile() : std::nullopt;
+        const auto [width, height] = profile ? std::pair{profile->width, profile->height}
+            : source ? source->dimensions() : std::pair{1280, 720};
+        std::shared_ptr<E2eeManager> enc;
+        {
+            std::lock_guard lock(room_mutex_);
+            enc = e2ee_manager_;
+        }
+        auto sender_codecs = LocalVideoSenderCodecs();
+        if (enc && enc->enabled()) {
+            std::erase_if(sender_codecs, [](const std::string& codec) {
+                return CompareCodecName(codec.c_str(), "vp8") != 0 &&
+                    CompareCodecName(codec.c_str(), "h264") != 0 &&
+                    CompareCodecName(codec.c_str(), "vp9") != 0;
+            });
+        }
+        DualEncoderResourceContext resource_ctx;
+        resource_ctx.logical_cpu_cores = std::max(1u, std::thread::hardware_concurrency());
+        resource_ctx.primary_hardware_accelerated = false;
+        resource_ctx.backup_hardware_accelerated = backup_hw_ready;
+        resource_ctx.low_power_mode = plan.effective.low_power_mode;
+        resource_ctx.active_local_video_tracks = count_other_active_video_tracks();
+        const bool allow_hw_h264_downgrade =
+            backup_hw_ready && !plan.effective.preflight_h264_formats.empty();
+        plan = LocalVideoTrack::ApplyDualEncoderResourceGovernance(
+            width, height, plan, resource_ctx, sender_codecs, enabled_codecs,
+            allow_hw_h264_downgrade);
+        if (plan.ok() && CompareCodecName(plan.effective_codec.c_str(), "h264") == 0 &&
+            plan.effective.preflight_h264_formats.empty()) {
+            const bool screenshare = track && track->Track::source() == TrackSource::ScreenShareVideo;
+            if (const auto level = SoftwareH264SendLevel(screenshare)) {
+                ConstrainH264PublishOptions(plan.effective, *level);
+            }
+        }
+    };
+
+    if (plan.ok() && explicit_software) {
+        const bool screenshare = track && track->Track::source() == TrackSource::ScreenShareVideo;
+        const auto level = SoftwareH264SendLevel(screenshare);
+        if (plan.effective_codec == "h264") {
+            if (!level || !ConstrainH264PublishOptions(plan.effective, *level)) {
+                RejectH264Profile();
+            }
+        } else if (plan.effective.simulcast_codecs.size() > 1 &&
+                   CompareCodecName(plan.effective.simulcast_codecs[1].codec.c_str(), "h264") == 0) {
+            if (!level || !ConstrainH264LayersList(plan.effective.simulcast_codecs[1].layers, *level)) {
+                const auto source = track ? track->source() : nullptr;
+                const auto profile = track ? track->screen_share_profile() : std::nullopt;
+                const auto [width, height] = profile ? std::pair{profile->width, profile->height}
+                    : source ? source->dimensions() : std::pair{1280, 720};
+                plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+                    width, height, plan, LocalVideoSenderCodecs(), enabled_codecs,
+                    /*allow_software_h264=*/false);
+                if (!plan.ok()) {
+                    throw OperationError(OperationKind::PublishTrack,
+                        OperationErrorCode::TrackPublishRejected,
+                        "hardware_preflight", plan.error);
+                }
+            }
+        }
     }
     if (plan.ok() && plan.effective_codec == "h265") {
         const auto level = LocalH265SendLevel();
@@ -2216,7 +2534,6 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         for (auto& spec : plan.effective.simulcast_codecs) constrain_budget(spec.layers);
         co_return PreflightedVideoPublishPlan{std::move(plan), {}};
     }
-    const auto preference = GetVideoEncoderPreference();
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     plan.requested_backend = preference;
 #endif
@@ -2242,12 +2559,37 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
 #endif
             };
     }
-    if (plan.effective_codec != "h264" || preference == "software" ||
-        (!plan.effective.auto_hardware_h264 && !explicit_hardware && !hardware_available)) {
+    const bool primary_is_h264 = CompareCodecName(plan.effective_codec.c_str(), "h264") == 0;
+    const bool has_h264_backup = !primary_is_h264 &&
+        plan.effective.simulcast_codecs.size() > 1 &&
+        CompareCodecName(plan.effective.simulcast_codecs[1].codec.c_str(), "h264") == 0;
+    const bool primary_needs_hw = primary_is_h264 && !explicit_software &&
+        (plan.effective.auto_hardware_h264 || explicit_hardware || hardware_available);
+    const bool backup_needs_hw = has_h264_backup && !explicit_software &&
+        (explicit_hardware || hardware_available);
+    if (!primary_needs_hw && !backup_needs_hw) {
         const bool screenshare = track->Track::source() == TrackSource::ScreenShareVideo;
         if (const auto level = SoftwareH264SendLevel(screenshare)) {
-            ConstrainH264PublishOptions(plan.effective, *level);
+            if (primary_is_h264) {
+                ConstrainH264PublishOptions(plan.effective, *level);
+            } else if (has_h264_backup) {
+                if (!ConstrainH264LayersList(plan.effective.simulcast_codecs[1].layers, *level)) {
+                    const auto source = track ? track->source() : nullptr;
+                    const auto profile = track ? track->screen_share_profile() : std::nullopt;
+                    const auto [width, height] = profile ? std::pair{profile->width, profile->height}
+                        : source ? source->dimensions() : std::pair{1280, 720};
+                    plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+                        width, height, plan, LocalVideoSenderCodecs(), enabled_codecs,
+                        /*allow_software_h264=*/false);
+                    if (!plan.ok()) {
+                        throw OperationError(OperationKind::PublishTrack,
+                            OperationErrorCode::TrackPublishRejected,
+                            "hardware_preflight", plan.error);
+                    }
+                }
+            }
         }
+        apply_dual_encoder_governance(/*backup_hw_ready=*/false);
         co_return PreflightedVideoPublishPlan{std::move(plan), {}
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
             , CreateLinuxPublicationVideoEncoderFactory("software", {})
@@ -2298,13 +2640,21 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
     const auto server_codecs = NormalizedVideoCodecs(enabled_codecs);
     const bool vp8_allowed = local_codecs.contains("vp8") &&
         (enabled_codecs.empty() || server_codecs.contains("vp8"));
-    if (!request.formats.empty() && (plan.requested_codec == "h264" || !vp8_allowed)) {
+    auto& target_h264_layers = backup_needs_hw
+        ? plan.effective.simulcast_codecs[1].layers
+        : plan.effective.layers;
+    if (!request.formats.empty() &&
+        (backup_needs_hw || plan.requested_codec == "h264" || !vp8_allowed)) {
         if (const auto max_hw_level = MaxH264FormatLevel(request.formats);
-            max_hw_level && !H264LayersFitLevel(plan.effective.layers, *max_hw_level)) {
-            ConstrainH264PublishOptions(plan.effective, *max_hw_level);
+            max_hw_level && !H264LayersFitLevel(target_h264_layers, *max_hw_level)) {
+            if (backup_needs_hw) {
+                ConstrainH264LayersList(target_h264_layers, *max_hw_level);
+            } else {
+                ConstrainH264PublishOptions(plan.effective, *max_hw_level);
+            }
         }
     }
-    for (const auto& layer : plan.effective.layers) {
+    for (const auto& layer : target_h264_layers) {
         request.layers.push_back({layer.width, layer.height, layer.max_fps, layer.max_bitrate_bps});
     }
     const auto candidate_formats = request.formats;
@@ -2427,8 +2777,12 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         || result.backend == "vaapi"
 #endif
         ? result.backend : std::string("none");
-    Log("SIGNAL", "PUBLISH_HW_PREFLIGHT", std::string("status=") + VideoPreflightStatusName(result.status) +
+    Log("SIGNAL", backup_needs_hw ? "PUBLISH_BACKUP_HW_PREFLIGHT" : "PUBLISH_HW_PREFLIGHT",
+        std::string("status=") + VideoPreflightStatusName(result.status) +
         "; backend=" + backend + "; layer=" + std::to_string(result.failed_layer));
+    const auto& diagnostic_layers = backup_needs_hw
+        ? plan.effective.simulcast_codecs[1].layers
+        : plan.effective.layers;
     const auto emit_preflight = [&](std::size_t layer_index) {
         diagnostic::Event event;
         event.kind = diagnostic::EventKind::HardwareEncoderPreflight;
@@ -2443,8 +2797,8 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         event.encoder.stage = diagnostic::EncoderFailureStage::Preflight;
         event.encoder.status = static_cast<std::int32_t>(result.status);
         event.encoder.layer = static_cast<std::uint8_t>(std::min<std::size_t>(layer_index, 255));
-        if (layer_index < plan.effective.layers.size()) {
-            const auto& layer = plan.effective.layers[layer_index];
+        if (layer_index < diagnostic_layers.size()) {
+            const auto& layer = diagnostic_layers[layer_index];
             event.encoder.width = static_cast<std::uint16_t>(std::clamp(layer.width, 0, 65535));
             event.encoder.height = static_cast<std::uint16_t>(std::clamp(layer.height, 0, 65535));
             event.encoder.framerate = static_cast<std::uint16_t>(std::clamp(layer.max_fps, 0, 65535));
@@ -2456,7 +2810,7 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         EmitDiagnostic(event);
     };
     if (result.ok()) {
-        for (std::size_t layer_index = 0; layer_index < plan.effective.layers.size(); ++layer_index) {
+        for (std::size_t layer_index = 0; layer_index < diagnostic_layers.size(); ++layer_index) {
             emit_preflight(layer_index);
         }
     } else {
@@ -2489,6 +2843,45 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
             }
         } catch (...) {}
         plan.effective.preflight_h264_formats = std::move(result.formats);
+        if (backup_needs_hw) {
+            plan.backup_hardware_preflighted = true;
+            apply_dual_encoder_governance(/*backup_hw_ready=*/true);
+        } else {
+            plan.resolved_policy = LocalVideoTrack::DeriveResolvedVideoPublishPolicy(
+                plan.effective, true);
+        }
+    } else if (backup_needs_hw) {
+        const auto [width, height] = profile ? std::pair{profile->width, profile->height} : dimensions;
+        auto fallback_sender_codecs = LocalVideoSenderCodecs();
+        if (encrypted) {
+            std::erase_if(fallback_sender_codecs, [](const std::string& codec) {
+                return CompareCodecName(codec.c_str(), "vp8") != 0 &&
+                    CompareCodecName(codec.c_str(), "h264") != 0 &&
+                    CompareCodecName(codec.c_str(), "vp9") != 0;
+            });
+        }
+        const bool allow_sw_h264 = !explicit_hardware &&
+            (preference.empty() || preference == "auto") &&
+            result.status != VideoEncoderPreflightStatus::RetirementFailed &&
+            result.status != VideoEncoderPreflightStatus::TimedOut;
+        plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+            width, height, plan, fallback_sender_codecs, enabled_codecs, allow_sw_h264);
+        if (plan.ok() && plan.effective.simulcast_codecs.size() > 1 &&
+            CompareCodecName(plan.effective.simulcast_codecs[1].codec.c_str(), "h264") == 0) {
+            const auto sw_level = SoftwareH264SendLevel(source_type == TrackSource::ScreenShareVideo);
+            if (!sw_level || !ConstrainH264LayersList(plan.effective.simulcast_codecs[1].layers, *sw_level)) {
+                plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+                    width, height, plan, fallback_sender_codecs, enabled_codecs,
+                    /*allow_software_h264=*/false);
+            } else {
+                software_fallback = true;
+            }
+        }
+        if (!plan.ok()) {
+            throw OperationError(OperationKind::PublishTrack, OperationErrorCode::TrackPublishRejected,
+                "hardware_preflight", plan.error);
+        }
+        apply_dual_encoder_governance(/*backup_hw_ready=*/false);
     } else {
         const auto [width, height] = profile ? std::pair{profile->width, profile->height} : dimensions;
         const auto requested_snapshot = plan.requested;
@@ -2516,6 +2909,9 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
                 sw_level &&
                 ConstrainH264PublishOptions(sw_plan.effective, *sw_level)) {
                 sw_plan.fallback_reason = "hardware H264 preflight failed before publication";
+                sw_plan.resolved_policy = LocalVideoTrack::DeriveResolvedVideoPublishPolicy(
+                    sw_plan.effective, false);
+                sw_plan.resolved_policy.encoding = VideoEncodingPolicy::Software;
                 plan = std::move(sw_plan);
                 software_fallback = true;
             }
@@ -2776,7 +3172,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
 #endif
             );
         co_await NegotiatePublisherAsync(timeouts.negotiation, generation);
-        co_await ApplyPublishedSenderScalabilityModesAsync(
+        const auto negotiation_readbacks = co_await ApplyAndVerifyPublishedSenderModesAsync(
             sender_bundle, generation);
         if (video_plan) {
             co_await ReconcileAndValidateVideoSendersAsync(
@@ -2807,6 +3203,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
         bool encryption_changed = false;
         bool participant_encrypted = false;
+        const auto commit_now = std::chrono::steady_clock::now();
         {
             std::lock_guard lock(room_mutex_);
             if (!IsNativeGenerationCurrentLocked(generation) || !local || local != local_participant_) {
@@ -2818,6 +3215,25 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             track->set_sid(response.track().sid());
             local->add_publication(publication);
             published_sender_track_ids_[track.get()] = sender_bundle.track_ids;
+            if (video_plan.has_value()) {
+                const bool has_backup = video_plan->effective.simulcast_codecs.size() > 1;
+                const bool primary_initially_active = !has_backup ||
+                    video_plan->effective.backup_codec_policy != BackupCodecPolicy::Regression;
+                const bool backup_initially_active = has_backup &&
+                    video_plan->effective.backup_codec_policy != BackupCodecPolicy::PreferRegression;
+                PublishedVideoSenderActivity activity;
+                activity.track_sid = response.track().sid();
+                activity.primary_codec = video_plan->effective_codec;
+                activity.backup_codec = has_backup
+                    ? video_plan->effective.simulcast_codecs[1].codec
+                    : std::string{};
+                activity.backup_policy = video_plan->resolved_policy.backup;
+                activity.backup_hardware_preflighted = video_plan->backup_hardware_preflighted;
+                activity.publication_epoch = local_publication_epoch;
+                TransitionVideoSenderActivityLocked(
+                    activity, primary_initially_active, backup_initially_active, commit_now);
+                published_video_sender_activity_[track.get()] = std::move(activity);
+            }
             published_sender_crypto_retires_[track.get()] = sender_bundle.retire_cryptors;
             media_publication_policies_[track.get()] = publish_e2ee
                 ? publish_e2ee->AcquireMediaPublishPolicy() : nullptr;
@@ -2842,6 +3258,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                     ? telemetry::LocalVideoSourceKind::Screen
                     : telemetry::LocalVideoSourceKind::Unknown);
             if (video_plan.has_value()) {
+                const bool has_backup = video_plan->effective.simulcast_codecs.size() > 1;
                 video_publish.requested_codec = video_plan->requested_codec;
                 video_publish.effective_codec = video_plan->effective_codec;
                 video_publish.fallback_reason = video_plan->fallback_reason;
@@ -2852,15 +3269,42 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                 video_publish.source = video_publish.source_kind == telemetry::LocalVideoSourceKind::Camera
                     ? "camera" : (video_publish.source_kind == telemetry::LocalVideoSourceKind::Screen
                         ? "screen" : "unknown");
-                video_publish.mode = !video_plan->effective.scalability_mode.empty()
-                    ? "svc"
-                    : (video_plan->effective.simulcast &&
-                       video_plan->effective.layers.size() > 1 ? "simulcast" : "single");
+                video_publish.mode = LocalVideoTrack::ClassifyPublishMode(video_plan->effective);
                 video_publish.resolved_profile = video_plan->effective_codec == "av1"
                     ? "profile0" : "negotiated";
+                video_publish.requested_scalability =
+                    video_plan->requested.scalability_mode.empty()
+                        ? "none" : video_plan->requested.scalability_mode;
                 video_publish.resolved_scalability =
                     video_plan->effective.scalability_mode.empty()
                         ? "none" : video_plan->effective.scalability_mode;
+                video_publish.backup_policy =
+                    LocalVideoTrack::VideoBackupPolicyName(video_plan->resolved_policy.backup);
+                video_publish.requested_backup_codec =
+                    video_plan->requested.backup_codec.value_or(std::string{});
+                video_publish.effective_backup_codec = has_backup
+                    ? video_plan->effective.simulcast_codecs[1].codec
+                    : std::string{};
+                video_publish.primary_initially_active = !has_backup ||
+                    video_plan->effective.backup_codec_policy != BackupCodecPolicy::Regression;
+                video_publish.backup_initially_active = has_backup &&
+                    video_plan->effective.backup_codec_policy != BackupCodecPolicy::PreferRegression;
+                video_publish.backup_hardware_preflighted = video_plan->backup_hardware_preflighted;
+                if (!negotiation_readbacks.empty()) {
+                    const auto& primary_readback = negotiation_readbacks.front();
+                    video_publish.negotiated_codec = primary_readback.negotiated_codec;
+                    video_publish.negotiated_scalability =
+                        primary_readback.negotiated_scalability_mode.empty()
+                            ? "none" : primary_readback.negotiated_scalability_mode;
+                    video_publish.dd_offered = primary_readback.dd_offered;
+                    video_publish.dd_negotiated = primary_readback.dd_negotiated;
+                    video_publish.vla_offered = primary_readback.vla_offered;
+                    video_publish.vla_negotiated = primary_readback.vla_negotiated;
+                    if (negotiation_readbacks.size() > 1) {
+                        video_publish.negotiated_backup_codec =
+                            negotiation_readbacks[1].negotiated_codec;
+                    }
+                }
                 video_publish.sender_track_ids = sender_bundle.track_ids;
             }
             telemetry_owner->RegisterLocalPublication(
@@ -2874,7 +3318,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                 publish_accepted_at,
                 !track->muted(),
                 local_video_probe,
-                std::chrono::steady_clock::now(),
+                commit_now,
                 local_audio_probe,
                 std::move(video_publish));
         }
@@ -3232,8 +3676,9 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
 
         // Single combined full SDP renegotiation
         co_await NegotiatePublisherAsync(operation_timeouts_.negotiation, generation);
+        std::vector<std::vector<SenderNegotiationReadback>> batch_readbacks(sender_bundles.size());
         for (std::size_t index = 0; index < sender_bundles.size(); ++index) {
-            co_await ApplyPublishedSenderScalabilityModesAsync(
+            batch_readbacks[index] = co_await ApplyAndVerifyPublishedSenderModesAsync(
                 sender_bundles[index], generation);
             if (video_plans[index]) {
                 co_await ReconcileAndValidateVideoSendersAsync(
@@ -3255,6 +3700,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
         bool encryption_changed = false;
         bool participant_encrypted = false;
+        const auto batch_committed_at = std::chrono::steady_clock::now();
         {
             std::lock_guard lock(room_mutex_);
             if (!IsNativeGenerationCurrentLocked(generation) || !local || local != local_participant_ ||
@@ -3281,6 +3727,27 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 local->add_publication(pub);
                 published_sender_track_ids_[items[i].track.get()] =
                     sender_bundles[i].track_ids;
+                if (video_plans[i].has_value()) {
+                    const auto& plan = *video_plans[i];
+                    const bool has_backup = plan.effective.simulcast_codecs.size() > 1;
+                    const bool primary_initially_active = !has_backup ||
+                        plan.effective.backup_codec_policy != BackupCodecPolicy::Regression;
+                    const bool backup_initially_active = has_backup &&
+                        plan.effective.backup_codec_policy != BackupCodecPolicy::PreferRegression;
+                    PublishedVideoSenderActivity activity;
+                    activity.track_sid = responses[i].track().sid();
+                    activity.primary_codec = plan.effective_codec;
+                    activity.backup_codec = has_backup
+                        ? plan.effective.simulcast_codecs[1].codec
+                        : std::string{};
+                    activity.backup_policy = plan.resolved_policy.backup;
+                    activity.backup_hardware_preflighted = plan.backup_hardware_preflighted;
+                    activity.publication_epoch = local_publication_epochs[i];
+                    TransitionVideoSenderActivityLocked(
+                        activity, primary_initially_active, backup_initially_active,
+                        batch_committed_at);
+                    published_video_sender_activity_[items[i].track.get()] = std::move(activity);
+                }
                 published_sender_crypto_retires_[items[i].track.get()] =
                     sender_bundles[i].retire_cryptors;
                 media_publication_policies_[items[i].track.get()] = planning_e2ee
@@ -3299,7 +3766,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
         }
 
         if (telemetry_owner) {
-            const auto committed_at = std::chrono::steady_clock::now();
+            const auto committed_at = batch_committed_at;
             for (std::size_t index = 0; index < items.size(); ++index) {
                 const auto rtc_track = items[index].track->rtc_track();
                 const auto rtc_track_id = rtc_track
@@ -3313,6 +3780,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                         : telemetry::LocalVideoSourceKind::Unknown);
                 if (video_plans[index].has_value()) {
                     const auto& plan = *video_plans[index];
+                    const bool has_backup = plan.effective.simulcast_codecs.size() > 1;
                     video_publish.requested_codec = plan.requested_codec;
                     video_publish.effective_codec = plan.effective_codec;
                     video_publish.fallback_reason = plan.fallback_reason;
@@ -3323,15 +3791,42 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                     video_publish.source = video_publish.source_kind == telemetry::LocalVideoSourceKind::Camera
                         ? "camera" : (video_publish.source_kind == telemetry::LocalVideoSourceKind::Screen
                             ? "screen" : "unknown");
-                    video_publish.mode = !plan.effective.scalability_mode.empty()
-                        ? "svc"
-                        : (plan.effective.simulcast && plan.effective.layers.size() > 1
-                            ? "simulcast" : "single");
+                    video_publish.mode = LocalVideoTrack::ClassifyPublishMode(plan.effective);
                     video_publish.resolved_profile = plan.effective_codec == "av1"
                         ? "profile0" : "negotiated";
+                    video_publish.requested_scalability =
+                        plan.requested.scalability_mode.empty()
+                            ? "none" : plan.requested.scalability_mode;
                     video_publish.resolved_scalability =
                         plan.effective.scalability_mode.empty()
                             ? "none" : plan.effective.scalability_mode;
+                    video_publish.backup_policy =
+                        LocalVideoTrack::VideoBackupPolicyName(plan.resolved_policy.backup);
+                    video_publish.requested_backup_codec =
+                        plan.requested.backup_codec.value_or(std::string{});
+                    video_publish.effective_backup_codec = has_backup
+                        ? plan.effective.simulcast_codecs[1].codec
+                        : std::string{};
+                    video_publish.primary_initially_active = !has_backup ||
+                        plan.effective.backup_codec_policy != BackupCodecPolicy::Regression;
+                    video_publish.backup_initially_active = has_backup &&
+                        plan.effective.backup_codec_policy != BackupCodecPolicy::PreferRegression;
+                    video_publish.backup_hardware_preflighted = plan.backup_hardware_preflighted;
+                    if (index < batch_readbacks.size() && !batch_readbacks[index].empty()) {
+                        const auto& primary_readback = batch_readbacks[index].front();
+                        video_publish.negotiated_codec = primary_readback.negotiated_codec;
+                        video_publish.negotiated_scalability =
+                            primary_readback.negotiated_scalability_mode.empty()
+                                ? "none" : primary_readback.negotiated_scalability_mode;
+                        video_publish.dd_offered = primary_readback.dd_offered;
+                        video_publish.dd_negotiated = primary_readback.dd_negotiated;
+                        video_publish.vla_offered = primary_readback.vla_offered;
+                        video_publish.vla_negotiated = primary_readback.vla_negotiated;
+                        if (batch_readbacks[index].size() > 1) {
+                            video_publish.negotiated_backup_codec =
+                                batch_readbacks[index][1].negotiated_codec;
+                        }
+                    }
                     video_publish.sender_track_ids = sender_bundles[index].track_ids;
                 }
                 telemetry_owner->RegisterLocalPublication(
@@ -3752,6 +4247,7 @@ asio::awaitable<void> Room::RemoveLocalTrackFromPublisherAsync(
         std::lock_guard lock(room_mutex_);
         if (IsNativeGenerationCurrentLocked(generation)) {
             published_sender_track_ids_.erase(track.get());
+            published_video_sender_activity_.erase(track.get());
             published_sender_crypto_retires_.erase(track.get());
             media_publication_policies_.erase(track.get());
         }

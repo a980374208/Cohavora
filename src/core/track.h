@@ -152,6 +152,86 @@ enum class VideoEncoderBackend {
     PreEncoded = 1,
 };
 
+enum class VideoCodecPolicy {
+    Auto = 0,
+    Vp8 = 1,
+    H264 = 2,
+    H265 = 3,
+    Vp9 = 4,
+    Av1 = 5,
+};
+
+enum class VideoEncodingPolicy {
+    Auto = 0,
+    Hardware = 1,
+    Software = 2,
+    PreEncoded = 3,
+};
+
+enum class VideoLayeringPolicy {
+    Auto = 0,
+    Single = 1,
+    Simulcast = 2,
+    Svc = 3,
+};
+
+enum class VideoBackupPolicy {
+    Auto = 0,
+    None = 1,
+    PreferRegression = 2,
+    Regression = 3,
+    Simulcast = 4,
+};
+
+struct VideoPublishPolicy {
+    VideoCodecPolicy codec = VideoCodecPolicy::Auto;
+    VideoEncodingPolicy encoding = VideoEncodingPolicy::Auto;
+    VideoLayeringPolicy layering = VideoLayeringPolicy::Auto;
+    VideoBackupPolicy backup = VideoBackupPolicy::Auto;
+    std::optional<VideoCodecPolicy> backup_codec;
+    std::string scalability_mode;
+    bool operator==(const VideoPublishPolicy&) const = default;
+};
+
+struct DualEncoderResourceContext {
+    uint32_t logical_cpu_cores = 0;
+    bool primary_hardware_accelerated = false;
+    bool backup_hardware_accelerated = false;
+    bool low_power_mode = false;
+    uint32_t active_local_video_tracks = 0;
+    uint64_t max_software_encode_mpps = 0;
+    bool operator==(const DualEncoderResourceContext&) const = default;
+};
+
+enum class DualEncoderAdmissionVerdict {
+    Admitted = 0,
+    DowngradeToSinglePrimary = 1,
+};
+
+struct DualEncoderAdmissionResult {
+    DualEncoderAdmissionVerdict verdict = DualEncoderAdmissionVerdict::Admitted;
+    double primary_weighted_mpps = 0.0;
+    double backup_weighted_mpps = 0.0;
+    double worst_case_mpps = 0.0;
+    double budget_mpps = 0.0;
+    std::string reason;
+};
+
+struct LocalVideoBackupDiagnostics {
+    std::string track_sid;
+    std::string primary_codec;
+    std::string backup_codec;
+    VideoBackupPolicy backup_policy = VideoBackupPolicy::None;
+    bool backup_hardware_preflighted = false;
+    bool primary_active = false;
+    bool backup_active = false;
+    bool dual_active = false;
+    uint64_t dual_active_transitions = 0;
+    uint64_t regression_transitions = 0;
+    int64_t dual_active_duration_ms = 0;
+    int64_t backup_active_duration_ms = 0;
+};
+
 struct VideoPublishOptions {
     TrackSource source = TrackSource::Camera;
     VideoEncoderBackend video_encoder_backend = VideoEncoderBackend::Default;
@@ -180,6 +260,10 @@ struct VideoPublishOptions {
     // Resolved only: normalized codec of an attached EncodedVideoSource so
     // ResolvePublishPlan rejects explicit video_codec conflicts before SDP.
     std::string pre_encoded_source_codec;
+    // Unified 4-dimension publish policy intent (Codec / Encoding / Layering / Backup).
+    // Optional to preserve backward compatibility with legacy field callers.
+    std::optional<VideoPublishPolicy> policy;
+    bool low_power_mode = false;
     bool operator==(const VideoPublishOptions&) const = default;
 };
 
@@ -190,6 +274,9 @@ struct ResolvedVideoPublishPlan {
     std::string effective_codec;
     std::string fallback_reason;
     std::string error;
+    VideoPublishPolicy requested_policy;
+    VideoPublishPolicy resolved_policy;
+    bool backup_hardware_preflighted = false;
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     // Frozen for this publication; later preference changes must not relabel it.
     std::string requested_backend;

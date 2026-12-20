@@ -413,6 +413,14 @@ void RegisterActivePreEncodedCodec(std::string_view codec_name) noexcept;
 void UnregisterActivePreEncodedCodec(std::string_view codec_name) noexcept;
 bool HasActivePreEncodedTracks() noexcept;
 bool HasActivePreEncodedCodec(std::string_view codec_name) noexcept;
+
+// Preserves RFC 8853 '~' pause prefixes from the local Offer's a=simulcast:send
+// lines when a remote SFU Answer (e.g. LiveKit/Pion) omits '~' on a=simulcast:recv,
+// preventing WebRTC's UpdateSimulcastLayerStatusInSender from un-pausing
+// PreferRegression backup encodings or Dynacast-paused simulcast layers.
+std::string PreserveLocallyPausedSimulcastRidsInAnswerSdp(
+    std::string_view local_offer_sdp,
+    const std::string& remote_answer_sdp);
 } // namespace detail
 
 bool IsVideoEncoderFormatSupported(

@@ -2,6 +2,7 @@
 
 #include "media/d3d11_nv12_frame_buffer.h"
 #include "platform/win/shared_d3d11_device_manager.h"
+#include "rtc/svc_decoder_fallback.h"
 
 #include <algorithm>
 #include <atomic>
@@ -193,6 +194,12 @@ public:
             return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
         }
 
+        if (rtc::IsMultiSpatialLayerSvcFrame(CodecType(), input_image)) {
+            g_software_rescues.fetch_add(1, std::memory_order_relaxed);
+            ResetInternalLocked();
+            return kSoftwareRescueCode;
+        }
+
         if (FAILED(shared_dev_->device->GetDeviceRemovedReason())) {
             SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
                 shared_dev_->adapter_luid, shared_dev_->generation);
@@ -262,6 +269,14 @@ public:
     }
 
 private:
+    webrtc::VideoCodecType CodecType() const noexcept {
+        if (input_subtype_ == MFVideoFormat_VP90) return webrtc::kVideoCodecVP9;
+        if (input_subtype_ == MFVideoFormat_AV1) return webrtc::kVideoCodecAV1;
+        if (input_subtype_ == MFVideoFormat_H264) return webrtc::kVideoCodecH264;
+        if (input_subtype_ == MFVideoFormat_HEVC) return webrtc::kVideoCodecH265;
+        return webrtc::kVideoCodecGeneric;
+    }
+
     bool ConfigureTypesLocked(int width, int height) {
         Microsoft::WRL::ComPtr<IMFMediaType> in_type;
         if (FAILED(MFCreateMediaType(&in_type)) || !in_type) return false;
@@ -288,8 +303,41 @@ private:
                 if (SUCCEEDED(mft_->SetOutputType(0, out_type.Get(), 0))) {
                     UINT32 w = 0, h = 0;
                     if (SUCCEEDED(MFGetAttributeSize(out_type.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
+                        crop_x_ = 0;
+                        crop_y_ = 0;
                         width_ = static_cast<int>(w);
                         height_ = static_cast<int>(h);
+                        MFVideoArea area{};
+                        UINT32 cb = 0;
+                        bool has_aperture =
+                            SUCCEEDED(out_type->GetBlob(
+                                MF_MT_MINIMUM_DISPLAY_APERTURE,
+                                reinterpret_cast<UINT8*>(&area),
+                                sizeof(area),
+                                &cb)) &&
+                            cb == sizeof(MFVideoArea);
+                        if (!has_aperture) {
+                            cb = 0;
+                            has_aperture =
+                                SUCCEEDED(out_type->GetBlob(
+                                    MF_MT_GEOMETRIC_APERTURE,
+                                    reinterpret_cast<UINT8*>(&area),
+                                    sizeof(area),
+                                    &cb)) &&
+                                cb == sizeof(MFVideoArea);
+                        }
+                        if (has_aperture &&
+                            area.Area.cx > 0 &&
+                            area.Area.cy > 0 &&
+                            area.OffsetX.value >= 0 &&
+                            area.OffsetY.value >= 0 &&
+                            area.OffsetX.value + area.Area.cx <= static_cast<LONG>(w) &&
+                            area.OffsetY.value + area.Area.cy <= static_cast<LONG>(h)) {
+                            crop_x_ = static_cast<int>(area.OffsetX.value) & ~1;
+                            crop_y_ = static_cast<int>(area.OffsetY.value) & ~1;
+                            width_ = static_cast<int>(area.Area.cx);
+                            height_ = static_cast<int>(area.Area.cy);
+                        }
                     }
                     return true;
                 }
@@ -333,18 +381,28 @@ private:
                     SUCCEEDED(dxgi_buf->GetSubresourceIndex(&subresource_idx))) {
                     D3D11_TEXTURE2D_DESC desc{};
                     src_tex->GetDesc(&desc);
-                    const int copy_w = (std::min)(width_, static_cast<int>(desc.Width));
-                    const int copy_h = (std::min)(height_, static_cast<int>(desc.Height));
-                    if (auto pooled = texture_pool_->Acquire(copy_w, copy_h)) {
-                        D3D11_BOX box{0, 0, 0, static_cast<UINT>(copy_w), static_cast<UINT>(copy_h), 1};
-                        {
-                            std::lock_guard<std::mutex> ctx_lock(*shared_dev_->context_mutex);
-                            shared_dev_->context->CopySubresourceRegion(
-                                pooled->texture(), 0, 0, 0, 0, src_tex.Get(), subresource_idx, &box);
-                            shared_dev_->context->Flush();
+                    const int avail_w = (std::max)(0, static_cast<int>(desc.Width) - crop_x_);
+                    const int avail_h = (std::max)(0, static_cast<int>(desc.Height) - crop_y_);
+                    const int copy_w = (std::min)(width_, avail_w);
+                    const int copy_h = (std::min)(height_, avail_h);
+                    if (copy_w > 0 && copy_h > 0) {
+                        if (auto pooled = texture_pool_->Acquire(copy_w, copy_h)) {
+                            D3D11_BOX box{
+                                static_cast<UINT>(crop_x_),
+                                static_cast<UINT>(crop_y_),
+                                0,
+                                static_cast<UINT>(crop_x_ + copy_w),
+                                static_cast<UINT>(crop_y_ + copy_h),
+                                1};
+                            {
+                                std::lock_guard<std::mutex> ctx_lock(*shared_dev_->context_mutex);
+                                shared_dev_->context->CopySubresourceRegion(
+                                    pooled->texture(), 0, 0, 0, 0, src_tex.Get(), subresource_idx, &box);
+                                shared_dev_->context->Flush();
+                            }
+                            out_frame_buf = std::move(pooled);
+                            g_frames_decoded_gpu.fetch_add(1, std::memory_order_relaxed);
                         }
-                        out_frame_buf = std::move(pooled);
-                        g_frames_decoded_gpu.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
             }
@@ -365,6 +423,8 @@ private:
 
     void ResetInternalLocked() {
         configured_ = false;
+        crop_x_ = 0;
+        crop_y_ = 0;
         if (mft_) {
             (void)mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             (void)mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -386,6 +446,8 @@ private:
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgi_manager_;
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
     std::shared_ptr<D3d11Nv12TexturePool> texture_pool_;
+    int crop_x_ = 0;
+    int crop_y_ = 0;
     int width_ = 0;
     int height_ = 0;
     bool configured_ = false;

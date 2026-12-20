@@ -67,14 +67,25 @@ struct RemotePublicationControlRequest;
 class SubscriptionTelemetryOperation;
 enum class RemotePublicationControlDispatch;
 
+struct SenderNegotiationReadback {
+    std::string negotiated_codec;
+    std::string negotiated_scalability_mode;
+    bool dd_offered = false;
+    bool dd_negotiated = false;
+    bool vla_offered = false;
+    bool vla_negotiated = false;
+};
+
 struct PublishedSenderBundle {
     webrtc::scoped_refptr<webrtc::RtpSenderInterface> primary;
     std::vector<webrtc::scoped_refptr<webrtc::RtpSenderInterface>> senders;
     std::vector<std::string> scalability_modes;
+    std::vector<std::string> expected_codecs;
     std::vector<std::string> track_ids;
     std::vector<std::function<void()>> retire_cryptors;
     std::optional<DegradationPreference> degradation_preference;
     bool screen_share = false;
+    bool require_av1_svc_dd = true;
 
     bool empty() const { return senders.empty(); }
 };
@@ -456,6 +467,9 @@ public:
         bool disable_ice_tcp);
     // Object-lifetime diagnostics; sampled on the WebRTC signaling thread.
     PublisherMediaObjectCounts GetPublisherMediaObjectCounts() const;
+    // Backup codec and dual-encoder activity diagnostics for a committed local video track.
+    std::optional<LocalVideoBackupDiagnostics> GetLocalVideoBackupDiagnostics(
+        const std::string& track_sid) const;
 
     // === Per-remote-participant volume and mute management ===
     void SetParticipantVolume(const std::string& identity_or_sid, double volume);
@@ -830,6 +844,23 @@ private:
     asio::awaitable<void> ApplyPublishedSenderScalabilityModesAsync(
         PublishedSenderBundle bundle,
         uint64_t generation);
+    asio::awaitable<std::vector<SenderNegotiationReadback>>
+    ApplyAndVerifyPublishedSenderModesAsync(
+        PublishedSenderBundle bundle,
+        uint64_t generation);
+    enum class SvcDdGateVerdict {
+        Ok,
+        Vp9FallbackNativeDescriptor,
+        OfferMissingDd,
+        Av1MissingNegotiatedDd,
+    };
+    static SvcDdGateVerdict EvaluateSvcHeaderExtensionGate(
+        std::string_view codec,
+        std::string_view scalability_mode,
+        bool dd_offered,
+        bool dd_negotiated,
+        bool has_negotiated_extensions,
+        bool require_av1_svc_dd) noexcept;
     asio::awaitable<void> ReconcileNegotiatedVideoSendersAsync(
         PublishedSenderBundle bundle,
         VideoPublishOptions options,
@@ -1540,6 +1571,29 @@ private:
         std::shared_ptr<AwaitableState<proto::TrackPublishedResponse>>> pending_track_publishes_;
     std::unordered_map<const Track*, std::vector<std::string>>
         published_sender_track_ids_;
+    struct PublishedVideoSenderActivity {
+        std::string track_sid;
+        std::string primary_codec;
+        std::string backup_codec;
+        VideoBackupPolicy backup_policy = VideoBackupPolicy::None;
+        bool backup_hardware_preflighted = false;
+        uint64_t publication_epoch = 0;
+        bool primary_active = false;
+        bool backup_active = false;
+        std::chrono::steady_clock::time_point dual_active_started_at{};
+        std::chrono::nanoseconds dual_active_accumulated{0};
+        std::chrono::steady_clock::time_point backup_active_started_at{};
+        std::chrono::nanoseconds backup_active_accumulated{0};
+        uint64_t dual_active_transitions = 0;
+        uint64_t regression_transitions = 0;
+    };
+    static void TransitionVideoSenderActivityLocked(
+        PublishedVideoSenderActivity& activity,
+        bool next_primary_active,
+        bool next_backup_active,
+        std::chrono::steady_clock::time_point now) noexcept;
+    std::unordered_map<const Track*, PublishedVideoSenderActivity>
+        published_video_sender_activity_;
     std::unordered_map<const Track*, std::vector<std::function<void()>>>
         published_sender_crypto_retires_;
     std::set<const Track*> reconnect_republish_tracks_;

@@ -70,6 +70,7 @@ enum class EventKind {
     LocalVideoFrameInjected,
     RenderPipelineSample,
     UiLagProbeCompleted,
+    LocalVideoSenderActivity,
 };
 
 enum class OperationKind {
@@ -313,8 +314,40 @@ struct LocalVideoPublishDescriptor {
     std::string source;
     std::string mode;
     std::string resolved_profile;
+    std::string requested_scalability;
     std::string resolved_scalability;
+    std::string negotiated_codec;
+    std::string negotiated_scalability;
+    bool dd_offered = false;
+    bool dd_negotiated = false;
+    bool vla_offered = false;
+    bool vla_negotiated = false;
+    std::string backup_policy = "none";
+    std::string requested_backup_codec;
+    std::string effective_backup_codec;
+    std::string negotiated_backup_codec;
+    bool primary_initially_active = false;
+    bool backup_initially_active = false;
+    bool backup_hardware_preflighted = false;
     std::vector<std::string> sender_track_ids;
+};
+
+struct LocalVideoBackupTelemetrySummary {
+    bool found = false;
+    bool publication_active = false;
+    std::string primary_codec;
+    std::string requested_backup_codec;
+    std::string effective_backup_codec;
+    std::string negotiated_backup_codec;
+    std::string backup_policy = "none";
+    bool backup_hardware_preflighted = false;
+    bool primary_sender_active = false;
+    bool backup_sender_active = false;
+    bool dual_sender_active = false;
+    std::uint64_t dual_active_transitions = 0;
+    std::uint64_t regression_transitions = 0;
+    std::int64_t dual_active_duration_ms = 0;
+    std::int64_t backup_active_duration_ms = 0;
 };
 
 // Written on the local capture bridge and sampled on the session strand. The
@@ -382,6 +415,8 @@ struct Event {
     bool expected = false;
     bool recovery_stable = false;
     bool continuous_video = true;
+    bool primary_sender_active = false;
+    bool backup_sender_active = false;
     std::uint32_t frame_width = 0;
     std::uint32_t frame_height = 0;
     std::uint32_t sample_rate = 0;
@@ -1342,6 +1377,16 @@ public:
         std::uint64_t room_generation,
         std::uint64_t publication_epoch,
         Clock::time_point source_time = Clock::now());
+    bool RecordLocalVideoSenderActivity(
+        std::string series_key,
+        std::uint64_t room_generation,
+        std::uint64_t publication_epoch,
+        bool primary_active,
+        bool backup_active,
+        Clock::time_point source_time = Clock::now());
+    LocalVideoBackupTelemetrySummary LocalVideoBackupSummaryOnStrand(
+        std::string_view series_key,
+        Clock::time_point now = Clock::now()) const;
     bool RecordRenderPipelineSample(
         RenderPipelineSample sample,
         Clock::time_point source_time = Clock::now());
@@ -1571,6 +1616,14 @@ private:
         bool device_stall_active = false;
         Clock::time_point device_stall_started_at{};
         std::chrono::nanoseconds device_stall_accumulated{0};
+        bool primary_sender_active = false;
+        bool backup_sender_active = false;
+        Clock::time_point dual_active_started_at{};
+        std::chrono::nanoseconds dual_active_accumulated{0};
+        Clock::time_point backup_active_started_at{};
+        std::chrono::nanoseconds backup_active_accumulated{0};
+        std::uint64_t dual_active_transitions = 0;
+        std::uint64_t regression_transitions = 0;
     };
 
     struct RecoveryTrackState {

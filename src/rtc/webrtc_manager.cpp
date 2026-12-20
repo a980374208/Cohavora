@@ -63,6 +63,7 @@
 #include "modules/video_coding/codecs/vp9/include/vp9.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/codecs/av1/dav1d_decoder.h"
+#include "modules/video_coding/codecs/av1/av1_svc_config.h"
 #include "modules/video_coding/codecs/av1/libaom_av1_encoder.h"
 #include "modules/video_coding/svc/scalability_mode_util.h"
 #include "media/engine/simulcast_encoder_adapter.h"
@@ -1510,8 +1511,14 @@ public:
         }
         // SetParameters validates an explicit mode against the advertised RTP
         // capability. Keep it consistent with QueryCodecSupport and libaom.
+        // Avoid crossing the webrtc.lib ABI boundary with absl::InlinedVector
+        // in function signatures (absl inline namespace differs on Windows).
         auto av1 = webrtc::SdpVideoFormat::AV1Profile0();
-        av1.scalability_modes.push_back(webrtc::ScalabilityMode::kL1T1);
+        for (const auto mode : webrtc::kAllScalabilityModes) {
+            if (webrtc::LibaomAv1EncoderSupportsScalabilityMode(mode)) {
+                av1.scalability_modes.push_back(mode);
+            }
+        }
         formats.push_back(std::move(av1));
         return formats;
     }
@@ -1565,9 +1572,11 @@ public:
         if (CodecNameEquals(format, "AV1")) {
             const std::vector<webrtc::SdpVideoFormat> supported{
                 webrtc::SdpVideoFormat::AV1Profile0()};
-            return {
-                .is_supported = format.IsCodecInList(supported) &&
-                    (!scalability_mode.has_value() || *scalability_mode == "L1T1")};
+            if (!format.IsCodecInList(supported)) return {};
+            if (!scalability_mode.has_value()) return {.is_supported = true};
+            const auto parsed_mode = webrtc::ScalabilityModeFromString(*scalability_mode);
+            return {.is_supported = parsed_mode.has_value() &&
+                webrtc::LibaomAv1EncoderSupportsScalabilityMode(*parsed_mode)};
         }
         return {};
     }
@@ -5056,6 +5065,210 @@ void WebRTCManager::CreateAnswer(
     });
 }
 
+namespace detail {
+
+std::string PreserveLocallyPausedSimulcastRidsInAnswerSdp(
+    std::string_view local_offer_sdp,
+    const std::string& remote_answer_sdp) {
+    if (remote_answer_sdp.find("a=simulcast:") == std::string::npos ||
+        local_offer_sdp.find("a=simulcast:") == std::string_view::npos ||
+        local_offer_sdp.find('~') == std::string_view::npos) {
+        return remote_answer_sdp;
+    }
+
+    auto split_tokens = [](std::string_view text) {
+        std::vector<std::string_view> tokens;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t')) ++pos;
+            const size_t start = pos;
+            while (pos < text.size() && text[pos] != ' ' && text[pos] != '\t') ++pos;
+            if (pos > start) tokens.push_back(text.substr(start, pos - start));
+        }
+        return tokens;
+    };
+
+    auto strip_cr = [](std::string_view line) {
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        return line;
+    };
+
+    std::map<std::string, std::vector<std::string>> paused_by_mid;
+    {
+        std::string current_mid;
+        std::vector<std::string> current_paused;
+        bool in_media = false;
+        auto flush_block = [&]() {
+            if (in_media && !current_mid.empty() && !current_paused.empty()) {
+                auto& dst = paused_by_mid[current_mid];
+                for (const auto& rid : current_paused) {
+                    if (std::find(dst.begin(), dst.end(), rid) == dst.end()) {
+                        dst.push_back(rid);
+                    }
+                }
+            }
+            current_mid.clear();
+            current_paused.clear();
+        };
+
+        size_t line_start = 0;
+        while (line_start < local_offer_sdp.size()) {
+            const size_t nl = local_offer_sdp.find('\n', line_start);
+            const size_t line_end = (nl == std::string_view::npos) ? local_offer_sdp.size() : nl;
+            const std::string_view line = strip_cr(local_offer_sdp.substr(line_start, line_end - line_start));
+            line_start = (nl == std::string_view::npos) ? local_offer_sdp.size() : (nl + 1);
+
+            if (line.starts_with("m=")) {
+                flush_block();
+                in_media = true;
+                continue;
+            }
+            if (!in_media) continue;
+            if (line.starts_with("a=mid:")) {
+                current_mid = std::string(line.substr(6));
+            } else if (line.starts_with("a=simulcast:")) {
+                const auto tokens = split_tokens(line.substr(12));
+                for (size_t i = 0; i + 1 < tokens.size(); i += 2) {
+                    if (tokens[i] != "send") continue;
+                    const std::string_view list = tokens[i + 1];
+                    size_t pos = 0;
+                    while (pos < list.size()) {
+                        size_t next = list.find_first_of(";,", pos);
+                        if (next == std::string_view::npos) next = list.size();
+                        const std::string_view item = list.substr(pos, next - pos);
+                        if (item.size() > 1 && item[0] == '~') {
+                            current_paused.emplace_back(item.substr(1));
+                        }
+                        pos = (next == list.size()) ? list.size() : (next + 1);
+                    }
+                }
+            }
+        }
+        flush_block();
+    }
+
+    if (paused_by_mid.empty()) {
+        return remote_answer_sdp;
+    }
+
+    std::vector<std::string_view> blocks;
+    {
+        size_t block_start = 0;
+        size_t pos = 0;
+        while (pos < remote_answer_sdp.size()) {
+            const size_t nl = remote_answer_sdp.find('\n', pos);
+            const size_t line_end = (nl == std::string_view::npos) ? remote_answer_sdp.size() : nl;
+            const std::string_view line = std::string_view(remote_answer_sdp).substr(pos, line_end - pos);
+            if (pos > block_start && line.starts_with("m=")) {
+                blocks.push_back(std::string_view(remote_answer_sdp).substr(block_start, pos - block_start));
+                block_start = pos;
+            }
+            pos = (nl == std::string_view::npos) ? remote_answer_sdp.size() : (nl + 1);
+        }
+        if (block_start < remote_answer_sdp.size()) {
+            blocks.push_back(std::string_view(remote_answer_sdp).substr(block_start));
+        }
+    }
+
+    bool modified = false;
+    std::string out;
+    out.reserve(remote_answer_sdp.size() + 32);
+
+    for (const std::string_view block : blocks) {
+        if (!block.starts_with("m=")) {
+            out.append(block);
+            continue;
+        }
+        std::string mid;
+        size_t pos = 0;
+        while (pos < block.size()) {
+            const size_t nl = block.find('\n', pos);
+            const size_t line_end = (nl == std::string_view::npos) ? block.size() : nl;
+            const std::string_view line = strip_cr(block.substr(pos, line_end - pos));
+            pos = (nl == std::string_view::npos) ? block.size() : (nl + 1);
+            if (line.starts_with("a=mid:")) {
+                mid = std::string(line.substr(6));
+                break;
+            }
+        }
+        const auto it = paused_by_mid.find(mid);
+        if (it == paused_by_mid.end()) {
+            out.append(block);
+            continue;
+        }
+        const auto& paused_rids = it->second;
+
+        pos = 0;
+        while (pos < block.size()) {
+            const size_t nl = block.find('\n', pos);
+            const size_t raw_end = (nl == std::string_view::npos) ? block.size() : (nl + 1);
+            const std::string_view raw_line = block.substr(pos, raw_end - pos);
+            pos = raw_end;
+
+            std::string_view body = raw_line;
+            std::string_view eol;
+            if (body.ends_with("\r\n")) {
+                eol = "\r\n";
+                body.remove_suffix(2);
+            } else if (body.ends_with("\n")) {
+                eol = "\n";
+                body.remove_suffix(1);
+            } else if (body.ends_with("\r")) {
+                eol = "\r";
+                body.remove_suffix(1);
+            }
+
+            if (!body.starts_with("a=simulcast:")) {
+                out.append(raw_line);
+                continue;
+            }
+
+            const auto tokens = split_tokens(body.substr(12));
+            if (tokens.size() != 2 && tokens.size() != 4) {
+                out.append(raw_line);
+                continue;
+            }
+
+            std::string rebuilt = "a=simulcast:";
+            bool line_changed = false;
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                if (i > 0) rebuilt.push_back(' ');
+                if (i > 0 && tokens[i - 1] == "recv") {
+                    const std::string_view list = tokens[i];
+                    size_t lpos = 0;
+                    while (lpos < list.size()) {
+                        size_t sep = list.find_first_of(";,", lpos);
+                        const bool has_sep = (sep != std::string_view::npos);
+                        if (!has_sep) sep = list.size();
+                        const std::string_view item = list.substr(lpos, sep - lpos);
+                        if (!item.empty() && item[0] != '~' &&
+                            std::find(paused_rids.begin(), paused_rids.end(), std::string(item)) != paused_rids.end()) {
+                            rebuilt.push_back('~');
+                            line_changed = true;
+                        }
+                        rebuilt.append(item);
+                        if (has_sep) rebuilt.push_back(list[sep]);
+                        lpos = has_sep ? (sep + 1) : list.size();
+                    }
+                } else {
+                    rebuilt.append(tokens[i]);
+                }
+            }
+            if (line_changed) {
+                modified = true;
+                out.append(rebuilt);
+                out.append(eol);
+            } else {
+                out.append(raw_line);
+            }
+        }
+    }
+
+    return modified ? out : remote_answer_sdp;
+}
+
+} // namespace detail
+
 void WebRTCManager::SetRemoteDescription(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc,
     const std::string& type,
@@ -5093,8 +5306,19 @@ void WebRTCManager::SetRemoteDescription(
             p->type == "answer" ? diagnostic::SdpDescription::Answer : diagnostic::SdpDescription::Offer);
         webrtc::SdpParseError err;
         webrtc::SdpType sdp_type = (p->type == "answer") ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer;
+        std::string effective_sdp = p->sdp;
+        if (sdp_type == webrtc::SdpType::kAnswer && p->pc) {
+            const auto* local_desc = p->pc->pending_local_description()
+                ? p->pc->pending_local_description()
+                : p->pc->local_description();
+            std::string local_sdp;
+            if (local_desc && local_desc->ToString(&local_sdp)) {
+                effective_sdp = detail::PreserveLocallyPausedSimulcastRidsInAnswerSdp(
+                    local_sdp, p->sdp);
+            }
+        }
         std::unique_ptr<webrtc::SessionDescriptionInterface> session_desc =
-            webrtc::CreateSessionDescription(sdp_type, p->sdp, &err);
+            webrtc::CreateSessionDescription(sdp_type, effective_sdp, &err);
         
         if (!session_desc) {
             operation->Complete(diagnostic::SdpPhase::Failed, diagnostic::SdpReason::ParseError);
