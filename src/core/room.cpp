@@ -10,6 +10,7 @@
 #include "local_video_track.h"
 #include "../rtc/audio_filter_plugin.h"
 #include "render/remote_video_frame_pipeline.h"
+#include "platform/memory_trim.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
 #include <asio/experimental/awaitable_operators.hpp>
@@ -2612,6 +2613,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     delivery.listeners = std::move(listeners_snapshot);
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
+    cohavora::platform::TrimProcessHeap();
 }
 
 asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {

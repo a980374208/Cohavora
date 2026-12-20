@@ -477,6 +477,7 @@ export class KernelNativeBridge {
 
     mod.roomSetMediaCallbacks(res.room, {
       deliverVideoFramesToJs: false,
+      deliverAudioFramesToJs: false,
       onRemoteTrackSubscribed: (participantIdentity: string, trackSid: string, kind: number, source: number): void => {
         if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
         KernelNativeBridge.syncRoomParticipants(rec);
@@ -600,6 +601,14 @@ export class KernelNativeBridge {
       .requireNativeModule('roomAttachRecorder')
       .roomAttachRecorder(roomExt, recExt);
     KernelNativeBridge.assertStatus('roomAttachRecorder', rc);
+  }
+
+  public static roomSetRemoteAudioPcmEnabled(roomHandle: number, enabled: boolean): void {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetRemoteAudioPcmEnabled', roomHandle);
+    const rc: number = KernelNativeBridge
+      .requireNativeModule('roomSetRemoteAudioPcmEnabled')
+      .roomSetRemoteAudioPcmEnabled(roomExt, enabled);
+    KernelNativeBridge.assertStatus('roomSetRemoteAudioPcmEnabled', rc);
   }
 
   private static normalizeGridPageSize(raw: number | undefined, fallback: number = 4): number {

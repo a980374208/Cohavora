@@ -14,7 +14,9 @@
 #include <QtCore/QVector>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -70,7 +72,11 @@ public:
 		return server_.BoundPort();
 	}
 
+	static constexpr std::size_t kMaxRetainedUiTimingEvents = 512;
+
 private:
+	struct UiTimingRingBuffer;
+
 	void handleRequest(
 		std::string_view requestType,
 		const nlohmann::json &requestData,
@@ -82,10 +88,17 @@ private:
 		cohavora::automation::CompleteFn complete);
 
 	void installSessionObservers();
+	void installDiagnosticMirror();
+	void restoreDiagnosticMirror();
 	void syncActiveCoordinator();
 	void attachCoordinator(OpenMeeting::MeetingCoordinator *coordinator);
 	void detachCoordinator();
 	void pollLowFreqEvents();
+	nlohmann::json buildUiTimingSamplesPayload(const nlohmann::json &requestData) const;
+	nlohmann::json writeSupportBundleArtifacts(
+		const std::filesystem::path &targetDirectory,
+		bool telemetryExported,
+		const std::string &telemetryReason) const;
 
 	OpenMeeting::MeetingCoordinator *resolveCoordinator() const;
 	MeetingUI::MeetingRoomWindow *resolveRoomWindow() const;
@@ -100,6 +113,8 @@ private:
 
 	std::shared_ptr<livekit::diagnostic::DiagnosticPipeline> diagnostics_;
 	std::shared_ptr<livekit::telemetry::TelemetryHistoryStore> telemetryHistory_;
+	std::shared_ptr<UiTimingRingBuffer> uiTimingRing_;
+	bool diagnosticMirrorInstalled_ = false;
 	std::function<bool()> shutdownPendingFn_;
 	std::function<void()> quitHandler_;
 	bool headlessLaunch_ = false;
