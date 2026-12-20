@@ -21,6 +21,10 @@ Thank you to the open-source projects and maintainers below. This list covers th
 | spdlog | Structured logging infrastructure / 日志基础设施 | [spdlog](https://github.com/gabime/spdlog) |
 | zlib | Data and streaming voice packet compression; also used by Qt desktop dependencies / 数据与流式语音报文压缩；也被 Qt 桌面依赖使用 | [zlib](https://github.com/madler/zlib) |
 | nlohmann/json | JSON parsing and serialization / JSON 解析与生成 | [nlohmann/json](https://github.com/nlohmann/json) |
+| yyjson | High-performance ANSI C JSON parsing and serialization on hot paths / 热路径高性能 C JSON 解析与序列化 | [yyjson](https://github.com/ibireme/yyjson) |
+| FlatBuffers | Zero-copy binary event and Kernel C ABI payload serialization / 零拷贝二进制事件与内核 C ABI 载荷序列化 | [FlatBuffers](https://github.com/google/flatbuffers) |
+| PFFFT | SIMD fast Fourier transform for real-time audio spectrum analysis and denoising / 实时音频频谱分析与降噪的 SIMD 快速傅里叶变换 | [PFFFT](https://bitbucket.org/jpommier/pffft/) |
+| mimalloc | Optional high-performance static allocator and heap trimming on desktop builds / 桌面端可选高性能静态内存分配器与堆收缩支持 | [mimalloc](https://github.com/microsoft/mimalloc) |
 
 ---
 
@@ -35,6 +39,8 @@ Included conditionally depending on the target platform or explicit CMake option
 | FFmpeg | Optional standalone Windows HEVC decode runtime ([h265-runtime-profile.json](../build/prepare/h265-runtime-profile.json)) and isolated Linux VAAPI runtime / Windows 可选独立 HEVC 解码运行时及 Linux 隔离 VAAPI 运行时 | [FFmpeg](https://ffmpeg.org/) |
 | x264 | Codec dependency bundled with the optional Windows HEVC runtime archive / 随 Windows 可选 HEVC 运行时归档分发的编解码依赖库 | [x264](https://code.videolan.org/videolan/x264) |
 | SoX Resampler (`libsoxr`) | Optional high-quality audio resampling backend enabled via `-DCOHAVORA_ENABLE_LIBSOXR=ON` (defaults to WebRTC `SincResampler`) / 启用 `-DCOHAVORA_ENABLE_LIBSOXR=ON` 时可选链接的高质量音频重采样后端 | [libsoxr](https://sourceforge.net/projects/soxr/) |
+| ONNX Runtime | Optional dynamically loaded C ABI inference runtime for desktop video effects (not bundled by default) / 桌面端视频特效可选动态加载的 C ABI 推理运行时（默认不随包内置） | [ONNX Runtime](https://github.com/microsoft/onnxruntime) |
+| Sherpa-ONNX / Vosk | Optional dynamically loaded C ABI runtimes for local offline speech recognition (not bundled by default) / 本地离线语音识别可选动态加载的 C ABI 运行时（默认不随包内置） | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Vosk](https://github.com/alphacep/vosk-api) |
 | PipeWire | Wayland screen / window capture in Linux `ubuntu-product` / Linux `ubuntu-product` Wayland 屏幕／窗口共享视频流捕获 | [PipeWire](https://pipewire.org/) |
 | PulseAudio (`libpulse`) | System audio capture (compatible with `pipewire-pulse`) and ringtone playback on Linux `ubuntu-product` / Linux `ubuntu-product` 系统音频捕获与呼叫提示音播放 | [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/) |
 | libsecret | Secret Service (GNOME Keyring) credential storage on Linux `ubuntu-product` / Linux `ubuntu-product` 对接桌面 Secret Service 的登录凭据存储 | [libsecret](https://gitlab.gnome.org/GNOME/libsecret) |
@@ -45,7 +51,7 @@ Included conditionally depending on the target platform or explicit CMake option
 
 | Project / 项目 | Usage in Cohavora / 在 Cohavora 中的用途 | Upstream / 上游地址 |
 | --- | --- | --- |
-| Qt 5.15.18 | Windows, widgets, networking, SVG, translations, and platform integration (Linux `ubuntu-product` also uses static [QtWayland](https://code.qt.io/cgit/qt/qtwayland.git/)) / 窗口、控件、网络、SVG、翻译与平台集成 | [Qt](https://github.com/qt/qt5) |
+| Qt 6.11.0 (Windows) / Qt 5.15.18 (Linux) | Windows, widgets, QRhi/QSB shaders (Windows), OpenGL, networking, SVG, translations, and platform integration (Linux `ubuntu-product` also uses static [QtWayland](https://code.qt.io/cgit/qt/qtwayland.git/)) / 窗口、控件、QRhi/QSB 着色器（Windows）、OpenGL、网络、SVG、翻译与平台集成 | [Qt](https://code.qt.io/cgit/qt/qt5.git) |
 | Desktop App Toolkit `lib_crl` | UI thread and async queue dispatching primitives / UI 线程与异步队列调度基础组件 | [lib_crl](https://github.com/desktop-app/lib_crl) |
 | Desktop App Toolkit `lib_rpl` | Reactive streams and event handling / 响应式数据流与事件处理 | [lib_rpl](https://github.com/desktop-app/lib_rpl) |
 | Desktop App Toolkit `lib_base` | Desktop utilities and platform integration helpers / 桌面基础工具与平台辅助封装 | [lib_base](https://github.com/desktop-app/lib_base) |
@@ -55,7 +61,6 @@ Included conditionally depending on the target platform or explicit CMake option
 | tl::expected | Expected/error value handling / 结果与错误值处理 | [expected](https://github.com/TartanLlama/expected) |
 | LZ4 | Fast compression used by desktop components / 桌面组件使用的快速压缩算法 | [LZ4](https://github.com/lz4/lz4) |
 | xxHash | Fast hashing used by desktop components / 桌面组件使用的快速哈希算法 | [xxHash](https://github.com/Cyan4973/xxHash) |
-| tg_angle / ANGLE | OpenGL ES / EGL translation on Windows Qt desktop / Windows Qt 桌面的 OpenGL ES／EGL 适配 | [tg_angle](https://github.com/desktop-app/tg_angle) |
 | mozjpeg | JPEG codec used by Qt image plugins / Qt 图像插件使用的 JPEG 编解码库 | [mozjpeg](https://github.com/mozilla/mozjpeg) |
 | libwebp | WebP codec used by Qt image plugins and UI assets / Qt 图像插件与界面资源使用的 WebP 编解码库 | [libwebp](https://github.com/webmproject/libwebp) |
 

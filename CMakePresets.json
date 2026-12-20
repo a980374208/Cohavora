@@ -398,6 +398,20 @@
       "configuration": "Release"
     },
     {
+      "name": "windows-x64-pgo-gen",
+      "displayName": "Windows x64 - Release PGO Instrument",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-x64-pgo-gen",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-x64-pgo-use",
+      "displayName": "Windows x64 - Release PGO Optimize",
+      "inherits": "windows-app-build-base",
+      "configurePreset": "windows-x64-pgo-use",
+      "configuration": "Release"
+    },
+    {
       "name": "dev-debug",
       "description": "Compatibility alias using windows-vs2026-dev.",
       "inherits": "windows-app-build-base",
@@ -585,9 +599,6 @@
     {
       "name": "test-base",
       "hidden": true,
-      "environment": {
-        "CTEST_PARALLEL_LEVEL": "$penv{NUMBER_OF_PROCESSORS}"
-      },
       "output": {
         "outputOnFailure": true
       },
@@ -604,6 +615,9 @@
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Windows"
+      },
+      "environment": {
+        "CTEST_PARALLEL_LEVEL": "$penv{NUMBER_OF_PROCESSORS}"
       }
     },
     {
@@ -733,6 +747,34 @@
         {
           "type": "build",
           "name": "windows-x64-release"
+        }
+      ]
+    },
+    {
+      "name": "windows-x64-pgo-gen",
+      "displayName": "Windows x64 - Configure & Build Release PGO Instrument",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64-pgo-gen"
+        },
+        {
+          "type": "build",
+          "name": "windows-x64-pgo-gen"
+        }
+      ]
+    },
+    {
+      "name": "windows-x64-pgo-use",
+      "displayName": "Windows x64 - Configure & Build Release PGO Optimize",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-x64-pgo-use"
+        },
+        {
+          "type": "build",
+          "name": "windows-x64-pgo-use"
         }
       ]
     },
