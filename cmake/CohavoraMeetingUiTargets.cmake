@@ -36,7 +36,7 @@ add_library(cohavora_device_discovery STATIC
     ${PROJECT_SOURCE_DIR}/src/ui/audio_device_discovery.h
     ${PROJECT_SOURCE_DIR}/src/ui/audio_device_discovery.cpp)
 target_include_directories(cohavora_device_discovery PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(cohavora_device_discovery PRIVATE cohavora_core Qt5::Core)
+target_link_libraries(cohavora_device_discovery PRIVATE cohavora_core ${COHAVORA_QT_NS}::Core)
 set_target_properties(cohavora_device_discovery PROPERTIES AUTOMOC OFF FOLDER "meeting/ui")
 
 add_library(cohavora_meeting_widgets OBJECT

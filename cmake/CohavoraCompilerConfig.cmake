@@ -4,6 +4,12 @@ include_guard(GLOBAL)
 # Aligned with OBS Studio (cmake/windows/compilerconfig.cmake)
 # Manages platform- and toolchain-specific compiler flags.
 
+option(COHAVORA_ENABLE_LTO "Enable Release-mode LTO/ThinLTO and dead-code stripping" ON)
+option(COHAVORA_PGO_GENERATE "Build with Profile-Guided Optimization instrumentation" OFF)
+option(COHAVORA_PGO_USE "Build using collected Profile-Guided Optimization profiles" OFF)
+set(COHAVORA_PGO_PROFILE_DIR "" CACHE PATH "Directory storing PGO profile data")
+option(COHAVORA_ENABLE_MIMALLOC "Enable static mimalloc global allocator and teardown trimming" ON)
+
 if(MSVC)
     # Enable MSVC multi-processor compilation (/MP) across all translation units.
     # Matches OBS Studio's _obs_msvc_c_options and _obs_msvc_cpp_options.
@@ -13,9 +19,53 @@ if(MSVC)
     add_compile_options(
         "$<$<COMPILE_LANG_AND_ID:C,MSVC>:${_cohavora_msvc_c_options}>"
         "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_cohavora_msvc_cpp_options}>"
+        "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:/Gw;/Gy;/Zc:inline>"
     )
-elseif(ANDROID)
-    # NDK's android.toolchain.cmake injects -DANDROID, which collides with
-    # livekit::proto::ClientInfo::ANDROID in generated livekit_models.pb.h.
-    add_compile_options(-UANDROID)
+    if(COHAVORA_ENABLE_LTO)
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
+        add_link_options(
+            "$<$<CONFIG:Release>:/LTCG>"
+            "$<$<CONFIG:Release>:/OPT:REF>"
+            "$<$<CONFIG:Release>:/OPT:ICF>"
+        )
+    endif()
+    if(COHAVORA_PGO_GENERATE)
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
+        add_link_options("$<$<CONFIG:Release>:/LTCG:PGINSTRUMENT>")
+    elseif(COHAVORA_PGO_USE)
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
+        add_link_options("$<$<CONFIG:Release>:/LTCG:PGOPTIMIZE>")
+    endif()
+else()
+    if(ANDROID)
+        # NDK's android.toolchain.cmake injects -DANDROID, which collides with
+        # livekit::proto::ClientInfo::ANDROID in generated livekit_models.pb.h.
+        add_compile_options(-UANDROID)
+    endif()
+    add_compile_options(
+        "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:-ffunction-sections;-fdata-sections>"
+    )
+    if(COHAVORA_ENABLE_LTO)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-flto=thin>")
+            add_link_options("$<$<CONFIG:Release>:-flto=thin>")
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-flto=auto>")
+            add_link_options("$<$<CONFIG:Release>:-flto=auto>")
+        endif()
+        if(APPLE)
+            add_link_options("$<$<CONFIG:Release>:-Wl,-dead_strip>")
+        else()
+            add_link_options("$<$<CONFIG:Release>:-Wl,--gc-sections>")
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+                add_link_options("$<$<AND:$<CONFIG:Release>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,SHARED_LIBRARY>>:-Wl,-Bsymbolic-functions>")
+            endif()
+        endif()
+    endif()
+    if(COHAVORA_PGO_GENERATE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options("$<$<CONFIG:Release>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
+        add_link_options("$<$<CONFIG:Release>:-fprofile-generate=${COHAVORA_PGO_PROFILE_DIR}>")
+    elseif(COHAVORA_PGO_USE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND COHAVORA_PGO_PROFILE_DIR)
+        add_compile_options("$<$<CONFIG:Release>:-fprofile-use=${COHAVORA_PGO_PROFILE_DIR}>")
+    endif()
 endif()

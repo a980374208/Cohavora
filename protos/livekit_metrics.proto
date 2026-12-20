@@ -4,6 +4,8 @@ package livekit.proto;
 option go_package = "github.com/livekit/protocol/livekit";
 option csharp_namespace = "LiveKit.Proto";
 option ruby_package = "LiveKit::Proto";
+option optimize_for = LITE_RUNTIME;
+option cc_enable_arenas = true;
 
 import "google/protobuf/timestamp.proto";
 import "logger/options.proto";

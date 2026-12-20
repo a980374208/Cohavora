@@ -13,7 +13,8 @@ add_library(cohavora_whiteboard_model STATIC
 target_include_directories(cohavora_whiteboard_model PUBLIC "${PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_whiteboard_model PRIVATE
     OpenSSL::Crypto
-    nlohmann_json::nlohmann_json)
+    nlohmann_json::nlohmann_json
+    cohavora_fast_json)
 if(WIN32)
     target_link_libraries(cohavora_whiteboard_model PRIVATE
         crypt32

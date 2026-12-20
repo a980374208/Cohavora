@@ -184,6 +184,41 @@ find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
+# Optional high-performance native libraries (installed via vcpkg on Windows/desktop;
+# safely guarded on cross-compile toolchains until provisioned).
+add_library(cohavora_mimalloc_runtime INTERFACE)
+if(COHAVORA_ENABLE_MIMALLOC)
+    find_package(mimalloc CONFIG QUIET)
+    if(TARGET mimalloc-static)
+        target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc-static)
+        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+    elseif(TARGET mimalloc)
+        target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc)
+        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+    endif()
+endif()
+
+add_library(cohavora_fast_json INTERFACE)
+find_package(yyjson CONFIG QUIET)
+if(TARGET yyjson::yyjson)
+    target_link_libraries(cohavora_fast_json INTERFACE yyjson::yyjson)
+    target_compile_definitions(cohavora_fast_json INTERFACE COHAVORA_HAS_YYJSON=1)
+endif()
+
+add_library(cohavora_pffft_runtime INTERFACE)
+find_package(pffft CONFIG QUIET)
+if(TARGET pffft::pffft)
+    target_link_libraries(cohavora_pffft_runtime INTERFACE pffft::pffft)
+    target_compile_definitions(cohavora_pffft_runtime INTERFACE COHAVORA_HAS_PFFFT=1)
+endif()
+
+add_library(cohavora_flatbuffers_runtime INTERFACE)
+find_package(flatbuffers CONFIG QUIET)
+if(TARGET flatbuffers::flatbuffers)
+    target_link_libraries(cohavora_flatbuffers_runtime INTERFACE flatbuffers::flatbuffers)
+    target_compile_definitions(cohavora_flatbuffers_runtime INTERFACE COHAVORA_HAS_FLATBUFFERS=1)
+endif()
+
 add_compile_definitions(ASIO_STANDALONE)
 if(WIN32)
     add_compile_definitions(
@@ -191,15 +226,18 @@ if(WIN32)
         NOMINMAX _WINSOCK_DEPRECATED_NO_WARNINGS CRL_USE_WINAPI)
 endif()
 
-# Protobuf Generation Setup
+# Protobuf Generation Setup (LITE_RUNTIME + Arena across all platforms)
 set(PROTO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/protos)
-set(PROTO_FILES
-    ${PROTO_DIR}/logger/options.proto
+set(PROTO_MESSAGE_FILES
     ${PROTO_DIR}/livekit_metrics.proto
     ${PROTO_DIR}/livekit_models.proto
     ${PROTO_DIR}/livekit_rtc.proto
     ${PROTO_DIR}/wrapperspb/wrapperspb.proto
     ${PROTO_DIR}/openmeeting_meeting.proto
+)
+set(PROTO_FILES
+    ${PROTO_DIR}/logger/options.proto
+    ${PROTO_MESSAGE_FILES}
 )
 
 set(GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -257,13 +295,25 @@ if(NOT PROTOBUF_IMPORT_FILES)
 endif()
 
 set(PROTOC_IMPORT_ARGUMENTS)
+set(PROTOBUF_TIMESTAMP_PROTO "")
 foreach(PROTOBUF_IMPORT_DIR IN LISTS PROTOBUF_IMPORT_DIRS)
     list(APPEND PROTOC_IMPORT_ARGUMENTS "--proto_path=${PROTOBUF_IMPORT_DIR}")
+    if(NOT PROTOBUF_TIMESTAMP_PROTO AND EXISTS "${PROTOBUF_IMPORT_DIR}/google/protobuf/timestamp.proto")
+        set(PROTOBUF_TIMESTAMP_PROTO "${PROTOBUF_IMPORT_DIR}/google/protobuf/timestamp.proto")
+    endif()
 endforeach()
 
-# Custom command to generate protobuf sources
+# Under LITE_RUNTIME, custom field options in logger/options.proto exist only in
+# the offline descriptor set and have zero runtime reflection dependencies.
+# Emit a minimal header stub so generated headers that #include "logger/options.pb.h"
+# compile cleanly without pulling full descriptor.proto / libprotobuf.
+file(MAKE_DIRECTORY "${GEN_DIR}/logger")
+file(WRITE "${GEN_DIR}/logger/options.pb.h"
+    "// LITE_RUNTIME stub: compile-time logger options are stored in cohavora_schemas.desc.\n#pragma once\n")
+
+# Custom command to generate LITE_RUNTIME + Arena protobuf sources and offline descriptor set
 set(PROTO_SRCS
-    ${GEN_DIR}/logger/options.pb.cc
+    ${GEN_DIR}/google/protobuf/timestamp.pb.cc
     ${GEN_DIR}/livekit_metrics.pb.cc
     ${GEN_DIR}/livekit_models.pb.cc
     ${GEN_DIR}/livekit_rtc.pb.cc
@@ -271,23 +321,27 @@ set(PROTO_SRCS
     ${GEN_DIR}/openmeeting_meeting.pb.cc
 )
 set(PROTO_HDRS
-    ${GEN_DIR}/logger/options.pb.h
+    ${GEN_DIR}/google/protobuf/timestamp.pb.h
     ${GEN_DIR}/livekit_metrics.pb.h
     ${GEN_DIR}/livekit_models.pb.h
     ${GEN_DIR}/livekit_rtc.pb.h
     ${GEN_DIR}/wrapperspb/wrapperspb.pb.h
     ${GEN_DIR}/openmeeting_meeting.pb.h
 )
+set(PROTO_DESCRIPTOR_SET "${GEN_DIR}/cohavora_schemas.desc")
 
 add_custom_command(
-    OUTPUT ${PROTO_SRCS} ${PROTO_HDRS}
+    OUTPUT ${PROTO_SRCS} ${PROTO_HDRS} ${PROTO_DESCRIPTOR_SET}
     COMMAND ${PROTOC_EXE}
         --proto_path=${PROTO_DIR}
         ${PROTOC_IMPORT_ARGUMENTS}
-        --cpp_out=${GEN_DIR}
-        ${PROTO_FILES}
+        --cpp_out=lite:${GEN_DIR}
+        --descriptor_set_out=${PROTO_DESCRIPTOR_SET}
+        --include_imports
+        ${PROTO_MESSAGE_FILES}
+        ${PROTOBUF_TIMESTAMP_PROTO}
     DEPENDS ${PROTO_FILES} ${PROTOBUF_IMPORT_FILES} ${PROTOC_DEPENDENCY}
-    COMMENT "Generating C++ Protobuf files from options, metrics, models, and rtc schemas"
+    COMMENT "Generating LITE_RUNTIME + Arena C++ Protobuf files and offline descriptor set"
     VERBATIM
 )
 
@@ -796,7 +850,9 @@ if(NOT DEFINED TDESKTOP_LIBS_DIR)
     endif()
 endif()
 
-set(QT_PATH "${TDESKTOP_LIBS_DIR}/Qt-5.15.18")
+if(NOT DEFINED QT_PATH OR QT_PATH STREQUAL "")
+    set(QT_PATH "${TDESKTOP_LIBS_DIR}/Qt-6.11.0")
+endif()
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/build/prepare/libraries-required.txt"
     COHAVORA_LIBRARIES_REQUIRED_FILES REGEX "^[^#].+")
 set(COHAVORA_LIBRARIES_MISSING_PATHS)
@@ -877,6 +933,11 @@ elseif(COHAVORA_IS_OHOS)
         "Use native ArkUI client with COHAVORA_BUILD_KERNEL_ONLY=ON "
         "(preset 'kernel-ohos-arm64' or 'kernel-ohos-x86_64').")
 endif()
+endif()
+
+if(TARGET cohavora_ui_theme AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/web/theme_designer/SyncTheme.cmake")
+    include(web/theme_designer/SyncTheme.cmake)
+    cohavora_sync_web_theme(cohavora_ui_theme)
 endif()
 
 # Static Qt plugin imports belong to the executable. OBJECT libraries otherwise

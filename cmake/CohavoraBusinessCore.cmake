@@ -63,6 +63,8 @@ target_include_directories(cohavora_business_core PUBLIC "${PROJECT_SOURCE_DIR}"
 target_link_libraries(cohavora_business_core PRIVATE
     OpenSSL::Crypto
     nlohmann_json::nlohmann_json
+    cohavora_fast_json
+    cohavora_mimalloc_runtime
     ZLIB::ZLIB)
 if(WIN32)
     target_link_libraries(cohavora_business_core PRIVATE crypt32 ws2_32)

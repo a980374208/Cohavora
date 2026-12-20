@@ -29,12 +29,9 @@ endif()
 
 include(${PROJECT_SOURCE_DIR}/cmake/CohavoraUpdates.cmake)
 
-add_executable(cohavora_app
-    main_meeting_app.cpp
+add_library(cohavora_app_shell OBJECT
     ${PROJECT_SOURCE_DIR}/src/app/automation_ws_options.cpp
     ${PROJECT_SOURCE_DIR}/src/app/automation_ws_options.h
-    debug_login_options.cpp
-    debug_login_options.h
     ${PROJECT_SOURCE_DIR}/src/ui/login_dialog.h
     ${PROJECT_SOURCE_DIR}/src/ui/login_dialog.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/active_sessions_dialog.h
@@ -74,16 +71,68 @@ add_executable(cohavora_app
 )
 
 if(WIN32)
-    target_sources(cohavora_app PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/audio_device_test_controller.cpp)
+    target_sources(cohavora_app_shell PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/audio_device_test_controller.cpp)
 else()
-    target_sources(cohavora_app PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/audio_device_test_controller_linux.cpp)
+    target_sources(cohavora_app_shell PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/audio_device_test_controller_linux.cpp)
 endif()
+
+target_include_directories(cohavora_app_shell BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}
+    ${WEBRTC_ROOT}/include/third_party/libyuv/include)
+
+target_link_libraries(cohavora_app_shell PRIVATE
+    cohavora::desktop_ui_runtime
+    cohavora_meeting_widgets
+    cohavora_video_canvas_ui
+    cohavora_meeting_window_ui
+    cohavora_device_discovery
+    cohavora_meeting_network
+    cohavora_meeting_runtime
+    cohavora_agent
+    cohavora_qt_video_render
+    cohavora_whiteboard_ui
+    cohavora_ui_theme
+    cohavora_ui_translations
+    cohavora_updates
+    cohavora_core)
+if(COHAVORA_ENABLE_AUTOMATION_WS)
+    target_compile_definitions(cohavora_app_shell PRIVATE COHAVORA_ENABLE_AUTOMATION_WS=1)
+endif()
+if(WIN32)
+    target_link_libraries(cohavora_app_shell PRIVATE version)
+    target_compile_definitions(cohavora_app_shell PRIVATE
+        WIN32
+        _WINDOWS
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        _WINSOCK_DEPRECATED_NO_WARNINGS
+        CRL_USE_WINAPI
+        ASIO_STANDALONE
+        WEBRTC_WIN)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(cohavora_app_shell PRIVATE Qt5::WaylandClient)
+endif()
+target_compile_definitions(cohavora_app_shell PRIVATE
+    COHAVORA_VERSION="${PROJECT_VERSION}")
+set_target_properties(cohavora_app_shell PROPERTIES
+    AUTOMOC ON
+    FOLDER "meeting/ui")
+if(MSVC)
+    target_compile_options(cohavora_app_shell PRIVATE /utf-8)
+endif()
+
+add_executable(cohavora_app
+    main_meeting_app.cpp
+    debug_login_options.cpp
+    debug_login_options.h
+)
 
 target_include_directories(cohavora_app BEFORE PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${WEBRTC_ROOT}/include/third_party/libyuv/include)
 
 target_link_libraries(cohavora_app PRIVATE
+    cohavora_app_shell
     cohavora::desktop_ui_runtime
     cohavora_meeting_widgets
     cohavora_video_canvas_ui

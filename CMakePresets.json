@@ -58,6 +58,24 @@
       }
     },
     {
+      "name": "windows-x64-pgo-gen",
+      "displayName": "Windows x64 - Release PGO Instrument",
+      "description": "Windows x64 Release preset collecting PGO profile data.",
+      "inherits": "windows-x64-release",
+      "cacheVariables": {
+        "COHAVORA_PGO_GENERATE": "ON"
+      }
+    },
+    {
+      "name": "windows-x64-pgo-use",
+      "displayName": "Windows x64 - Release PGO Optimize",
+      "description": "Windows x64 Release preset consuming collected PGO profile data.",
+      "inherits": "windows-x64-release",
+      "cacheVariables": {
+        "COHAVORA_PGO_USE": "ON"
+      }
+    },
+    {
       "name": "windows-vs2026-dev",
       "displayName": "Windows VS 2026 - Development",
       "description": "Compatibility alias for windows-x64.",

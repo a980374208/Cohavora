@@ -113,7 +113,7 @@ target_link_libraries(cohavora_meeting_runtime PUBLIC
     cohavora_meeting_network
     cohavora_whiteboard_model
     cohavora_remote_control
-    Qt5::Core)
+    ${COHAVORA_QT_NS}::Core)
 set_target_properties(cohavora_meeting_runtime PROPERTIES
     AUTOMOC ON
     FOLDER "meeting")

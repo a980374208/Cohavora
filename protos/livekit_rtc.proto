@@ -22,6 +22,8 @@ import "logger/options.proto";
 option csharp_namespace = "LiveKit.Proto";
 option go_package = "github.com/livekit/protocol/livekit";
 option ruby_package = "LiveKit::Proto";
+option optimize_for = LITE_RUNTIME;
+option cc_enable_arenas = true;
 
 message SignalRequest {
   oneof message {

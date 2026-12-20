@@ -55,11 +55,15 @@ function(cohavora_resolve_qt_linguist_tool output override_variable)
                 "Unable to parse Qt Linguist tool version: ${executable}\n"
                 "${version_output}")
         endif()
-        if(Qt5Core_VERSION_STRING
-                AND NOT tool_version VERSION_EQUAL Qt5Core_VERSION_STRING)
+        set(expected_qt_version "${COHAVORA_QT_VERSION}")
+        if(NOT expected_qt_version AND Qt5Core_VERSION_STRING)
+            set(expected_qt_version "${Qt5Core_VERSION_STRING}")
+        endif()
+        if(expected_qt_version
+                AND NOT tool_version VERSION_EQUAL expected_qt_version)
             message(FATAL_ERROR
                 "Qt Linguist tool ${executable} is version ${tool_version}, but "
-                "the selected Qt SDK is ${Qt5Core_VERSION_STRING}.")
+                "the selected Qt SDK is ${expected_qt_version}.")
         endif()
         message(STATUS
             "Using Qt Linguist ${TOOL_NAMES} ${tool_version}: ${executable}")
@@ -179,7 +183,7 @@ function(livekit_add_ui_translations target)
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/UiTranslations.qrc.in"
             "${ui_translation_qrc}"
             @ONLY)
-        qt5_add_resources(ui_translation_resources "${ui_translation_qrc}")
+        cohavora_qt_add_resources(ui_translation_resources "${ui_translation_qrc}")
         list(APPEND translation_sources ${ui_translation_resources})
         set(has_embedded_translations TRUE)
     elseif(COHAVORA_REQUIRE_UI_TRANSLATIONS)
@@ -193,7 +197,7 @@ function(livekit_add_ui_translations target)
 
     add_library(${target} OBJECT ${translation_sources})
     target_include_directories(${target} PUBLIC "${source_root}")
-    target_link_libraries(${target} PRIVATE Qt5::Core)
+    target_link_libraries(${target} PRIVATE ${COHAVORA_QT_NS}::Core)
     set_target_properties(${target} PROPERTIES
         AUTOMOC OFF
         COHAVORA_HAS_EMBEDDED_TRANSLATIONS "${has_embedded_translations}"

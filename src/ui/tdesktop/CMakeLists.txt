@@ -68,7 +68,7 @@ target_include_directories(desktop_lib_crl SYSTEM BEFORE PUBLIC
 )
 
 target_compile_definitions(desktop_lib_crl PUBLIC ${TDESKTOP_PLATFORM_DEFINITIONS})
-target_link_libraries(desktop_lib_crl PUBLIC Qt5::Core)
+target_link_libraries(desktop_lib_crl PUBLIC ${COHAVORA_QT_NS}::Core)
 
 # --- 3. desktop_lib_base (Base Utilities & Platform) ---
 set(BASE_SOURCES
@@ -130,9 +130,9 @@ target_link_libraries(desktop_lib_base PUBLIC
     desktop_lib_crl
     desktop_lz4
     OpenSSL::Crypto
-    Qt5::Core
-    Qt5::Gui
-    Qt5::Widgets
+    ${COHAVORA_QT_NS}::Core
+    ${COHAVORA_QT_NS}::Gui
+    ${COHAVORA_QT_NS}::Widgets
     ${TDESKTOP_PLATFORM_LIBRARIES}
 )
 if(UNIX AND NOT APPLE)
@@ -230,7 +230,7 @@ if(WIN32)
     list(APPEND UI_RESOURCES lib_ui/qt_conf/win.qrc)
 endif()
 
-qt5_add_resources(UI_QRC_SOURCES ${UI_RESOURCES})
+cohavora_qt_add_resources(UI_QRC_SOURCES ${UI_RESOURCES})
 
 add_library(desktop_lib_ui STATIC
     ${UI_SOURCES}
@@ -263,14 +263,13 @@ target_include_directories(desktop_lib_ui SYSTEM BEFORE PUBLIC
 
 if(WIN32)
     target_include_directories(desktop_lib_ui PUBLIC
-    ${TDESKTOP_LIBS_DIR}/tg_angle/include
-    ${TDESKTOP_LIBS_DIR}/mozjpeg
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtGui/5.15.18
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtGui/5.15.18/QtGui
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtCore/5.15.18
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtCore/5.15.18/QtCore
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtWidgets/5.15.18
-    ${TDESKTOP_LIBS_DIR}/Qt-5.15.18/include/QtWidgets/5.15.18/QtWidgets
+        ${TDESKTOP_LIBS_DIR}/mozjpeg
+        ${QT_PATH}/include/QtGui/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtGui/${COHAVORA_QT_VERSION}/QtGui
+        ${QT_PATH}/include/QtCore/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtCore/${COHAVORA_QT_VERSION}/QtCore
+        ${QT_PATH}/include/QtWidgets/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtWidgets/${COHAVORA_QT_VERSION}/QtWidgets
     )
 else()
     # Consume the JPEG headers and archives built with this exact static Qt.
@@ -287,15 +286,17 @@ target_link_libraries(desktop_lib_ui PUBLIC
     desktop_lib_base
     desktop_lib_crl
     desktop_lz4
-    Qt5::Core
-    Qt5::Gui
-    Qt5::Widgets
-    Qt5::Svg
+    ${COHAVORA_QT_NS}::Core
+    ${COHAVORA_QT_NS}::Gui
+    ${COHAVORA_QT_NS}::Widgets
+    ${COHAVORA_QT_NS}::Svg
     ${TDESKTOP_PLATFORM_LIBRARIES}
 )
 if(WIN32)
-    target_compile_definitions(desktop_lib_ui PUBLIC KHRONOS_STATIC)
-    target_link_libraries(desktop_lib_ui PUBLIC d3d9 dxgi d3d11 dxguid)
+    target_link_libraries(desktop_lib_ui PUBLIC
+        Qt6::CorePrivate Qt6::GuiPrivate Qt6::WidgetsPrivate
+        Qt6::OpenGL Qt6::OpenGLWidgets
+        dxgi d3d11 dxguid)
 else()
     target_link_libraries(desktop_lib_ui PUBLIC Qt5::CorePrivate Qt5::GuiPrivate Qt5::WidgetsPrivate)
     if(NOT APPLE)

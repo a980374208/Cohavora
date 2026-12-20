@@ -1,6 +1,20 @@
 include_guard(GLOBAL)
 
-set(COHAVORA_QT_VERSION "5.15.18")
+if(WIN32)
+    set(COHAVORA_QT_VERSION "6.11.0")
+    set(COHAVORA_QT_NS "Qt6" CACHE INTERNAL "Active Qt CMake namespace")
+else()
+    set(COHAVORA_QT_VERSION "5.15.18")
+    set(COHAVORA_QT_NS "Qt5" CACHE INTERNAL "Active Qt CMake namespace")
+endif()
+
+macro(cohavora_qt_add_resources out_var)
+    if(COHAVORA_QT_NS STREQUAL "Qt6")
+        qt6_add_resources(${out_var} ${ARGN})
+    else()
+        qt5_add_resources(${out_var} ${ARGN})
+    endif()
+endmacro()
 
 function(cohavora_define_desktop_ui_runtime)
     if(TARGET cohavora_desktop_ui_runtime)
@@ -24,11 +38,12 @@ function(cohavora_define_desktop_ui_runtime)
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_base
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_rpl
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/lib_crl
-        ${QT_PATH}/include/QtCore/5.15.18
-        ${QT_PATH}/include/QtCore/5.15.18/QtCore
-        ${QT_PATH}/include/QtGui/5.15.18
-        ${QT_PATH}/include/QtGui/5.15.18/QtGui
-        $<$<BOOL:${WIN32}>:${TDESKTOP_LIBS_DIR}/tg_angle/include>
+        ${QT_PATH}/include/QtCore/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtCore/${COHAVORA_QT_VERSION}/QtCore
+        ${QT_PATH}/include/QtGui/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtGui/${COHAVORA_QT_VERSION}/QtGui
+        ${QT_PATH}/include/QtWidgets/${COHAVORA_QT_VERSION}
+        ${QT_PATH}/include/QtWidgets/${COHAVORA_QT_VERSION}/QtWidgets
         $<$<BOOL:${WIN32}>:${TDESKTOP_LIBS_DIR}/zlib/include>)
     target_include_directories(cohavora_desktop_ui_runtime SYSTEM BEFORE INTERFACE
         ${PROJECT_SOURCE_DIR}/src/ui/tdesktop/ThirdParty/GSL/include
@@ -209,195 +224,105 @@ macro(cohavora_configure_qt_dependencies)
         message(FATAL_ERROR "Cohavora Qt dependencies were configured more than once")
     endif()
 
-    set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/Qt5")
-    if(NOT EXISTS "${qt_package_dir}/Qt5Config.cmake")
+    set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/Qt6")
+    if(NOT EXISTS "${qt_package_dir}/Qt6Config.cmake")
         message(FATAL_ERROR
             "Qt ${COHAVORA_QT_VERSION} package metadata is missing: ${qt_package_dir}")
     endif()
 
-    cohavora_import_configured_archive(cohavora_dep_angle
-        "${qt_LIBRARIES_ROOT}/tg_angle/out/Release/tg_angle.lib"
-        "${qt_LIBRARIES_ROOT}/tg_angle/out/Debug/tg_angle.lib")
-    set_property(TARGET cohavora_dep_angle APPEND PROPERTY
-        INTERFACE_COMPILE_DEFINITIONS KHRONOS_STATIC)
     cohavora_import_configured_archive(cohavora_dep_zlib
         "${qt_LIBRARIES_ROOT}/zlib/Release/zlibstatic.lib"
         "${qt_LIBRARIES_ROOT}/zlib/Debug/zlibstaticd.lib")
     cohavora_import_configured_archive(cohavora_dep_mozjpeg
         "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
         "${qt_LIBRARIES_ROOT}/mozjpeg/Debug/jpeg-static.lib")
-    find_package(Qt5 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
-        COMPONENTS Core Gui Widgets Svg Network
-        PATHS "${qt_package_dir}"
+
+    set(JPEG_INCLUDE_DIR "${qt_LIBRARIES_ROOT}/mozjpeg" CACHE PATH "mozjpeg include dir" FORCE)
+    set(JPEG_LIBRARY "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg library" FORCE)
+    set(JPEG_LIBRARY_RELEASE "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg release library" FORCE)
+    set(JPEG_LIBRARY_DEBUG "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg debug library" FORCE)
+
+    find_package(Qt6 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
+        COMPONENTS Core CorePrivate Gui GuiPrivate Widgets WidgetsPrivate Svg Network OpenGL OpenGLWidgets
+        PATHS "${qt_QT_ROOT}/lib/cmake"
         NO_DEFAULT_PATH)
-    if(NOT Qt5Core_VERSION VERSION_EQUAL COHAVORA_QT_VERSION)
-        message(FATAL_ERROR
-            "Expected Qt ${COHAVORA_QT_VERSION}, found ${Qt5Core_VERSION} at ${Qt5_DIR}")
+    if(TARGET JPEG::JPEG)
+        set_target_properties(JPEG::JPEG PROPERTIES
+            IMPORTED_LOCATION "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
+            IMPORTED_LOCATION_DEBUG "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
+            IMPORTED_LOCATION_RELEASE "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
+            MAP_IMPORTED_CONFIG_DEBUG Release
+            MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
+            MAP_IMPORTED_CONFIG_MINSIZEREL Release)
     endif()
-    get_property(imported_targets DIRECTORY PROPERTY IMPORTED_TARGETS)
-    foreach(imported_target IN LISTS imported_targets)
-        if(imported_target MATCHES "^Qt5::")
-            # This static Qt package's .prl files retain build-machine paths and
-            # Release-only filenames. Redirect them to configured dependencies.
-            cohavora_sanitize_qt_link_archives(${imported_target} "${qt_QT_ROOT}")
-        endif()
-    endforeach()
+    if(NOT Qt6Core_VERSION VERSION_EQUAL COHAVORA_QT_VERSION)
+        message(FATAL_ERROR
+            "Expected Qt ${COHAVORA_QT_VERSION}, found ${Qt6Core_VERSION} at ${Qt6_DIR}")
+    endif()
 
-    foreach(tool IN ITEMS rcc moc uic qmake)
-        if(TARGET Qt5::${tool})
-            set(tool_path "${qt_QT_ROOT}/bin/${tool}.exe")
-            set_target_properties(Qt5::${tool} PROPERTIES
-                IMPORTED_LOCATION "${tool_path}"
-                IMPORTED_LOCATION_DEBUG "${tool_path}"
-                IMPORTED_LOCATION_RELEASE "${tool_path}")
-        endif()
-    endforeach()
-
-    cohavora_import_configured_archive(cohavora_dep_qt_core
-        "${qt_QT_ROOT}/lib/Qt5Core.lib" "${qt_QT_ROOT}/lib/Qt5Cored.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_gui
-        "${qt_QT_ROOT}/lib/Qt5Gui.lib" "${qt_QT_ROOT}/lib/Qt5Guid.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_widgets
-        "${qt_QT_ROOT}/lib/Qt5Widgets.lib" "${qt_QT_ROOT}/lib/Qt5Widgetsd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_network
-        "${qt_QT_ROOT}/lib/Qt5Network.lib" "${qt_QT_ROOT}/lib/Qt5Networkd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_svg
-        "${qt_QT_ROOT}/lib/Qt5Svg.lib" "${qt_QT_ROOT}/lib/Qt5Svgd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_font_database_support
-        "${qt_QT_ROOT}/lib/Qt5FontDatabaseSupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5FontDatabaseSupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_event_dispatcher_support
-        "${qt_QT_ROOT}/lib/Qt5EventDispatcherSupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5EventDispatcherSupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_theme_support
-        "${qt_QT_ROOT}/lib/Qt5ThemeSupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5ThemeSupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_windows_ui_automation_support
-        "${qt_QT_ROOT}/lib/Qt5WindowsUIAutomationSupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5WindowsUIAutomationSupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_accessibility_support
-        "${qt_QT_ROOT}/lib/Qt5AccessibilitySupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5AccessibilitySupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_device_discovery_support
-        "${qt_QT_ROOT}/lib/Qt5DeviceDiscoverySupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5DeviceDiscoverySupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_edid_support
-        "${qt_QT_ROOT}/lib/Qt5EdidSupport.lib"
-        "${qt_QT_ROOT}/lib/Qt5EdidSupportd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_freetype
-        "${qt_QT_ROOT}/lib/qtfreetype.lib" "${qt_QT_ROOT}/lib/qtfreetyped.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_harfbuzz
-        "${qt_QT_ROOT}/lib/qtharfbuzz.lib" "${qt_QT_ROOT}/lib/qtharfbuzzd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_png
-        "${qt_QT_ROOT}/lib/qtlibpng.lib" "${qt_QT_ROOT}/lib/qtlibpngd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_pcre2
-        "${qt_QT_ROOT}/lib/qtpcre2.lib" "${qt_QT_ROOT}/lib/qtpcre2d.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_windows_plugin
-        "${qt_QT_ROOT}/plugins/platforms/qwindows.lib"
-        "${qt_QT_ROOT}/plugins/platforms/qwindowsd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_windows_vista_style_plugin
-        "${qt_QT_ROOT}/plugins/styles/qwindowsvistastyle.lib"
-        "${qt_QT_ROOT}/plugins/styles/qwindowsvistastyled.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_svg_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qsvg.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qsvgd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_ico_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qico.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qicod.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_jpeg_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qjpeg.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qjpegd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_gif_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qgif.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qgifd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_tga_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qtga.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qtgad.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_tiff_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qtiff.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qtiffd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_wbmp_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qwbmp.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qwbmpd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_webp_plugin
-        "${qt_QT_ROOT}/plugins/imageformats/qwebp.lib"
-        "${qt_QT_ROOT}/plugins/imageformats/qwebpd.lib")
-    cohavora_import_configured_archive(cohavora_dep_qt_svg_icon_plugin
-        "${qt_QT_ROOT}/plugins/iconengines/qsvgicon.lib"
-        "${qt_QT_ROOT}/plugins/iconengines/qsvgicond.lib")
+    if(COHAVORA_DEBUG_DEPENDENCY_ABI STREQUAL "Release")
+        get_property(imported_targets DIRECTORY PROPERTY IMPORTED_TARGETS)
+        foreach(imported_target IN LISTS imported_targets)
+            if(imported_target MATCHES "^Qt6::")
+                set_property(TARGET ${imported_target} PROPERTY MAP_IMPORTED_CONFIG_DEBUG Release)
+                set_property(TARGET ${imported_target} PROPERTY MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release)
+                set_property(TARGET ${imported_target} PROPERTY MAP_IMPORTED_CONFIG_MINSIZEREL Release)
+            endif()
+        endforeach()
+    endif()
 
     add_library(cohavora_qt_core_runtime INTERFACE)
     add_library(cohavora::qt_core_runtime ALIAS cohavora_qt_core_runtime)
-    cohavora_copy_qt_compile_usage(cohavora_qt_core_runtime Qt5::Core)
-    target_link_libraries(cohavora_qt_core_runtime INTERFACE
-        cohavora_dep_qt_core
-        cohavora_dep_qt_pcre2
-        netapi32 userenv version winmm)
+    target_link_libraries(cohavora_qt_core_runtime INTERFACE Qt6::Core)
 
     add_library(cohavora_qt_network_runtime INTERFACE)
     add_library(cohavora::qt_network_runtime ALIAS cohavora_qt_network_runtime)
-    cohavora_copy_qt_compile_usage(cohavora_qt_network_runtime Qt5::Network)
     target_link_libraries(cohavora_qt_network_runtime INTERFACE
         cohavora_qt_core_runtime
-        cohavora_dep_qt_network
-        ws2_32 crypt32 dnsapi iphlpapi secur32)
+        Qt6::Network)
 
     add_library(cohavora_qt_gui_runtime INTERFACE)
     add_library(cohavora::qt_gui_runtime ALIAS cohavora_qt_gui_runtime)
-    cohavora_copy_qt_compile_usage(cohavora_qt_gui_runtime Qt5::Gui)
     target_link_libraries(cohavora_qt_gui_runtime INTERFACE
         cohavora_qt_core_runtime
-        cohavora_dep_qt_gui
-        cohavora_dep_qt_freetype
-        cohavora_dep_qt_harfbuzz
-        cohavora_dep_qt_png
-        imm32 wtsapi32 ws2_32 crypt32)
+        Qt6::Gui
+        Qt6::OpenGL)
 
     add_library(cohavora_qt_widgets_runtime INTERFACE)
     add_library(cohavora::qt_widgets_runtime ALIAS cohavora_qt_widgets_runtime)
-    cohavora_copy_qt_compile_usage(cohavora_qt_widgets_runtime Qt5::Widgets)
     target_link_libraries(cohavora_qt_widgets_runtime INTERFACE
         cohavora_qt_gui_runtime
         cohavora_qt_network_runtime
-        cohavora_dep_qt_widgets
+        Qt6::Widgets
+        Qt6::OpenGLWidgets
         cohavora_dep_zlib)
 
     add_library(cohavora_qt_svg_runtime INTERFACE)
     add_library(cohavora::qt_svg_runtime ALIAS cohavora_qt_svg_runtime)
-    cohavora_copy_qt_compile_usage(cohavora_qt_svg_runtime Qt5::Svg)
     target_link_libraries(cohavora_qt_svg_runtime INTERFACE
         cohavora_qt_widgets_runtime
-        cohavora_dep_qt_svg)
+        Qt6::Svg)
 
     add_library(cohavora_qt_application_runtime INTERFACE)
     add_library(cohavora::qt_application_runtime ALIAS
         cohavora_qt_application_runtime)
     target_link_libraries(cohavora_qt_application_runtime INTERFACE
         cohavora_qt_svg_runtime
-        cohavora_dep_angle
-        cohavora_dep_qt_font_database_support
-        cohavora_dep_qt_event_dispatcher_support
-        cohavora_dep_qt_theme_support
-        cohavora_dep_qt_windows_ui_automation_support
-        cohavora_dep_qt_accessibility_support
-        cohavora_dep_qt_device_discovery_support
-        cohavora_dep_qt_edid_support
-        cohavora_dep_qt_windows_plugin
-        cohavora_dep_qt_windows_vista_style_plugin
-        cohavora_dep_qt_svg_plugin
-        cohavora_dep_qt_ico_plugin
-        cohavora_dep_qt_jpeg_plugin
-        cohavora_dep_qt_gif_plugin
-        cohavora_dep_qt_tga_plugin
-        cohavora_dep_qt_tiff_plugin
-        cohavora_dep_qt_wbmp_plugin
-        cohavora_dep_qt_webp_plugin
+        Qt6::QWindowsIntegrationPlugin
+        Qt6::QModernWindowsStylePlugin
+        Qt6::QSvgPlugin
+        Qt6::QSvgIconPlugin
+        Qt6::QJpegPlugin
+        Qt6::QGifPlugin
+        Qt6::QICOPlugin
         WebP::webpdemux
         WebP::libwebpmux
         WebP::webp
-        cohavora_dep_qt_svg_icon_plugin
         cohavora_dep_mozjpeg
-        Dwmapi UxTheme d3d9 dxgi d3d11 d3dcompiler dxguid)
+        Dwmapi UxTheme dxgi d3d11 d3d12 d3dcompiler dxguid opengl32)
+    if(TARGET Qt6::QWebpPlugin)
+        target_link_libraries(cohavora_qt_application_runtime INTERFACE Qt6::QWebpPlugin)
+    endif()
 
     message(STATUS
         "[Qt] Using pinned ${COHAVORA_QT_VERSION} package "
