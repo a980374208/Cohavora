@@ -5,6 +5,7 @@
 
 #if defined(_WIN32)
 #include "media/d3d11_nv12_frame_buffer.h"
+#include "rtc/win/d3d11va_video_decoder.h"
 #if defined(COHAVORA_HAS_BACKEND_ENCODERS)
 #include "rtc/d3d11_amf_video_encoder.h"
 #endif
@@ -53,6 +54,12 @@ void RegisterDesktopMediaProviders() {
         codec_hooks.create_h265_video_decoder =
             [](const webrtc::Environment& env, const webrtc::SdpVideoFormat& format) {
                 return CreateH265VideoDecoder(env, format);
+            };
+#endif
+#if defined(_WIN32)
+        codec_hooks.create_hardware_video_decoder =
+            [](const webrtc::Environment& env, const webrtc::SdpVideoFormat& format) {
+                return win::CreateD3d11VaHardwareDecoder(env, format);
             };
 #endif
         RegisterDesktopCodecHooks(std::move(codec_hooks));

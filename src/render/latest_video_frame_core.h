@@ -124,6 +124,7 @@ public:
     // a closing worker retires them in BeginClose. No native release here.
     bool RetireConsumer(ConsumerToken consumer);
     bool UpdateConsumerFps(ConsumerToken consumer, uint32_t max_fps);
+    void SetConsumerReadyCallback(ConsumerToken consumer, std::function<void()> callback);
     OfferResult Offer(BindingToken binding, const FrameInput::Ptr& input,
                       uint64_t sequence);
     bool Request(ConsumerToken consumer, Clock::time_point now);

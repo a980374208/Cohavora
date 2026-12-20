@@ -3,6 +3,7 @@
 
 #include <android/hardware_buffer.h>
 #include <GLES2/gl2ext.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 
 #ifndef EGL_SYNC_STATUS_KHR
@@ -83,17 +84,89 @@ std::unique_ptr<NativeFramePainter> NativeFramePainter::Create(EGLDisplay displa
     out->wait_sync_ = Load<PFNEGLWAITSYNCKHRPROC>("eglWaitSyncKHR");
     out->dup_fence_ = Load<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>("eglDupNativeFenceFDANDROID");
     out->get_sync_attrib_ = Load<FnGetSyncAttribKhr>("eglGetSyncAttribKHR");
+    out->image_target_ = Load<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>("glEGLImageTargetTexture2DOES");
+    out->ahb_acquire_ = reinterpret_cast<FnAhbRef>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_acquire"));
+    out->ahb_release_ = reinterpret_cast<FnAhbRef>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_release"));
     if (!out->native_client_buffer_ || !out->create_image_ || !out->destroy_image_ ||
-        !out->create_sync_ || !out->destroy_sync_ || !out->wait_sync_ || !out->dup_fence_) return {};
+        !out->create_sync_ || !out->destroy_sync_ || !out->wait_sync_ || !out->dup_fence_ ||
+        !out->image_target_) return {};
     out->program_ = CreateProgram();
     if (!out->program_) return {};
     out->position_ = glGetAttribLocation(out->program_, "position");
     out->uv_scale_ = glGetUniformLocation(out->program_, "uv_scale");
     if (out->position_ < 0 || out->uv_scale_ < 0) return {};
+    glGenTextures(1, &out->oes_texture_);
+    if (!out->oes_texture_) return {};
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, out->oes_texture_);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return out;
 }
 
-NativeFramePainter::~NativeFramePainter() { if (program_) glDeleteProgram(program_); }
+void NativeFramePainter::ClearImageCache() {
+    for (auto& slot : image_cache_) {
+        if (slot.image != EGL_NO_IMAGE_KHR && destroy_image_) {
+            destroy_image_(display_, slot.image);
+        }
+        if (slot.buffer && ahb_release_) {
+            ahb_release_(slot.buffer);
+        }
+        slot = {};
+    }
+}
+
+EGLImageKHR NativeFramePainter::AcquireOrCreateImage(
+    AHardwareBuffer* buffer, uint32_t width, uint32_t height, bool& cached) {
+    cached = false;
+    const bool can_cache = (ahb_acquire_ != nullptr && ahb_release_ != nullptr);
+    if (can_cache) {
+        for (auto& slot : image_cache_) {
+            if (slot.buffer == buffer && slot.width == width && slot.height == height &&
+                slot.image != EGL_NO_IMAGE_KHR) {
+                slot.last_used = ++lru_clock_;
+                cached = true;
+                return slot.image;
+            }
+        }
+    }
+    const auto client = native_client_buffer_(buffer);
+    if (!client) return EGL_NO_IMAGE_KHR;
+    const EGLint image_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    const auto image = create_image_(display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
+                                     client, image_attrs);
+    if (image == EGL_NO_IMAGE_KHR) return EGL_NO_IMAGE_KHR;
+    if (!can_cache) {
+        return image;
+    }
+    size_t victim = 0;
+    for (size_t i = 0; i < image_cache_.size(); ++i) {
+        if (image_cache_[i].image == EGL_NO_IMAGE_KHR) {
+            victim = i;
+            break;
+        }
+        if (image_cache_[i].last_used < image_cache_[victim].last_used) {
+            victim = i;
+        }
+    }
+    if (image_cache_[victim].image != EGL_NO_IMAGE_KHR) {
+        destroy_image_(display_, image_cache_[victim].image);
+    }
+    if (image_cache_[victim].buffer) {
+        ahb_release_(image_cache_[victim].buffer);
+    }
+    ahb_acquire_(buffer);
+    image_cache_[victim] = {buffer, width, height, image, ++lru_clock_};
+    cached = true;
+    return image;
+}
+
+NativeFramePainter::~NativeFramePainter() {
+    ClearImageCache();
+    if (oes_texture_) glDeleteTextures(1, &oes_texture_);
+    if (program_) glDeleteProgram(program_);
+}
 
 bool NativeFramePainter::Draw(const lk_native_frame_descriptor& frame, int width, int height) {
     if (width <= 0 || height <= 0 || !render::ValidateNativeFrameDescriptor(frame) ||
@@ -110,25 +183,14 @@ bool NativeFramePainter::Draw(const lk_native_frame_descriptor& frame, int width
         if (!queued) return false;
     } else if (frame.ready_sync.sync_kind != LK_NATIVE_SYNC_NONE) return false;
 
-    const auto image_target = Load<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>("glEGLImageTargetTexture2DOES");
-    if (!image_target) return false;
     auto* hardware_buffer = reinterpret_cast<AHardwareBuffer*>(frame.native_handle);
-    const auto client = native_client_buffer_(hardware_buffer);
-    if (!client) return false;
-    const EGLint image_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-    const auto image = create_image_(display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
-                                     client, image_attrs);
+    bool image_cached = false;
+    const auto image = AcquireOrCreateImage(hardware_buffer, frame.width, frame.height, image_cached);
     if (image == EGL_NO_IMAGE_KHR) return false;
 
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    image_target(GL_TEXTURE_EXTERNAL_OES, image);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, oes_texture_);
+    image_target_(GL_TEXTURE_EXTERNAL_OES, image);
     float uv_scale_x = 1.0f;
     float uv_scale_y = 1.0f;
     if (__builtin_available(android 26, *)) {
@@ -145,7 +207,11 @@ bool NativeFramePainter::Draw(const lk_native_frame_descriptor& frame, int width
                 : static_cast<float>(frame.height) / static_cast<float>(buf_desc.height);
         }
     }
+#if !defined(NDEBUG)
     bool ok = glGetError() == GL_NO_ERROR;
+#else
+    bool ok = true;
+#endif
     if (ok) {
         static constexpr GLfloat vertices[] = {-1, -1, 1, -1, -1, 1, 1, 1};
         glViewport(0, 0, width, height);
@@ -156,10 +222,13 @@ bool NativeFramePainter::Draw(const lk_native_frame_descriptor& frame, int width
         glEnableVertexAttribArray(position_);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(position_);
+#if !defined(NDEBUG)
         ok = glGetError() == GL_NO_ERROR;
+#endif
     }
-    glDeleteTextures(1, &texture);
-    destroy_image_(display_, image);
+    if (!image_cached) {
+        destroy_image_(display_, image);
+    }
     if (!ok) {
         glFinish();
         ++completed_on_cpu_;

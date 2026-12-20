@@ -10,10 +10,10 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QThread>
 #include <QtCore/QDebug>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <set>
 #include <utility>
 #if defined(Q_OS_WIN)
 #include "render/api/render_backend_dx11_presentation.h"
@@ -101,9 +101,10 @@ struct ModuleVideoCanvas::Scene {
 struct ModuleVideoCanvas::Worker {
     std::mutex mutex;
     std::condition_variable wake;
-    // Complete immutable snapshots: dropping a scene cannot drop a removal.
+    // Complete snapshots: dropping a scene cannot drop a removal.
     // One pending and one executing scene; never hold this mutex in the driver.
-    std::shared_ptr<const Scene> pending;
+    std::shared_ptr<Scene> pending;
+    std::vector<std::shared_ptr<Scene>> recycled;
     std::function<void(BackendDevice&)> testTask;
     QString driver;
     uint32_t moduleVersion = 0;
@@ -120,11 +121,40 @@ struct ModuleVideoCanvas::Worker {
         // stays on this owner. Only a borrowed, pinned HWND crosses threads.
         std::unique_ptr<BackendDevice> device;
         struct UploadedResource {
+            uint64_t key = 0;
             lk_render_resource_id id{};
             std::shared_ptr<CanvasFrame> frame;
             qint64 imageCacheKey = 0;
+            uint64_t seen_stamp = 0;
         };
-        std::map<uint64_t, UploadedResource> uploaded;
+        std::vector<UploadedResource> uploaded;
+        uploaded.reserve(kMaxResources);
+        std::vector<uint64_t> submitted_resource_ids;
+        submitted_resource_ids.reserve(kMaxResources);
+        uint64_t live_stamp = 0;
+        const auto find_uploaded = [&](uint64_t key) -> UploadedResource* {
+            for (auto& entry : uploaded) {
+                if (entry.key == key) return &entry;
+            }
+            return nullptr;
+        };
+        const auto sweep_dead_resources = [&](const Scene& active_scene) {
+            ++live_stamp;
+            for (const auto& resource : active_scene.resources) {
+                if (auto* entry = find_uploaded(resource.id.value)) {
+                    entry->seen_stamp = live_stamp;
+                }
+            }
+            for (size_t i = 0; i < uploaded.size();) {
+                if (uploaded[i].seen_stamp != live_stamp) {
+                    device->Remove(uploaded[i].id);
+                    uploaded[i] = std::move(uploaded.back());
+                    uploaded.pop_back();
+                } else {
+                    ++i;
+                }
+            }
+        };
         try {
             busySince.store(Now());
             const lk_render_win32_binding binding{sizeof(binding), 0, hwnd};
@@ -207,12 +237,22 @@ struct ModuleVideoCanvas::Worker {
                 const auto version = ModuleVersion(*device);
                 { std::lock_guard lock(mutex); driver = description; moduleVersion = version; }
                 busySince.store(0);
+                std::shared_ptr<Scene> prev_scene;
                 while (!stop.load()) {
-                    std::shared_ptr<const Scene> scene;
+                    std::shared_ptr<Scene> scene;
                     bool clear = false;
                     std::function<void(BackendDevice&)> task;
                     {
                         std::unique_lock lock(mutex);
+                        if (prev_scene) {
+                            prev_scene->resources.clear();
+                            prev_scene->commands.clear();
+                            if (!stop.load() && !clearUploaded && recycled.size() < 4) {
+                                recycled.push_back(std::move(prev_scene));
+                            } else {
+                                prev_scene.reset();
+                            }
+                        }
 #if defined(Q_OS_WIN)
                         if (pending_present.Empty()) {
                             wake.wait(lock, [&] { return stop.load() || bool(pending) || clearUploaded; });
@@ -225,6 +265,7 @@ struct ModuleVideoCanvas::Worker {
 #endif
                         if (stop.load()) break;
                         clear = std::exchange(clearUploaded, false);
+                        if (clear) recycled.clear();
                         scene = std::exchange(pending, {});
                         task = std::exchange(testTask, {});
                     }
@@ -232,25 +273,28 @@ struct ModuleVideoCanvas::Worker {
                     poll_pending();
 #endif
                     if (clear) {
-                        for (auto& [_, resource] : uploaded) device->Remove(resource.id);
+                        for (auto& resource : uploaded) device->Remove(resource.id);
                         uploaded.clear();
                     }
                     if (!scene) continue;
                     if (!exposed.load()) {
                         if (scene->target.surface_generation == generation) {
-                            std::set<uint64_t> live;
-                            for (const auto& resource : scene->resources) live.insert(resource.id.value);
-                            for (auto it = uploaded.begin(); it != uploaded.end();) {
-                                if (!live.count(it->first)) { device->Remove(it->second.id); it = uploaded.erase(it); }
-                                else ++it;
-                            }
+                            sweep_dead_resources(*scene);
                         }
+                        prev_scene = std::move(scene);
                         continue;
                     }
-                    if (scene->target.surface_generation != generation) continue;
+                    if (scene->target.surface_generation != generation) {
+                        prev_scene = std::move(scene);
+                        continue;
+                    }
                     busySince.store(Now());
                     result = device->Resize(scene->target);
-                    if (result == LK_RENDER_NOT_READY) { busySince.store(0); continue; }
+                    if (result == LK_RENDER_NOT_READY) {
+                        busySince.store(0);
+                        prev_scene = std::move(scene);
+                        continue;
+                    }
                     if (result != LK_RENDER_OK) {
 #if defined(Q_OS_WIN)
                         pending_present.Clear(telemetry::PresentationStatus::Reset, emit_resolution);
@@ -258,17 +302,12 @@ struct ModuleVideoCanvas::Worker {
                         failure.store(Failure(result));
                         break;
                     }
-                    std::set<uint64_t> live;
-                    for (const auto& resource : scene->resources) live.insert(resource.id.value);
-                    for (auto it = uploaded.begin(); it != uploaded.end();) {
-                        if (!live.count(it->first)) { device->Remove(it->second.id); it = uploaded.erase(it); }
-                        else ++it;
-                    }
+                    sweep_dead_resources(*scene);
                     for (const auto& resource : scene->resources) {
                         if (stop.load()) break;
-                        const auto it = uploaded.find(resource.id.value);
-                        if (it != uploaded.end() && it->second.frame == resource.frame &&
-                            it->second.imageCacheKey == resource.image.cacheKey()) continue;
+                        auto* existing = find_uploaded(resource.id.value);
+                        if (existing && existing->frame == resource.frame &&
+                            existing->imageCacheKey == resource.image.cacheKey()) continue;
                         if (resource.frame) {
                             if (!resource.frame->pixels) continue;
                             const auto upload_started_at = std::chrono::steady_clock::now();
@@ -289,7 +328,14 @@ struct ModuleVideoCanvas::Worker {
                         }
                         if (result != LK_RENDER_OK) break;
                         if (resource.frame) resource.frame->pixels.reset();
-                        uploaded[resource.id.value] = {resource.id, resource.frame, resource.image.cacheKey()};
+                        if (existing) {
+                            existing->id = resource.id;
+                            existing->frame = resource.frame;
+                            existing->imageCacheKey = resource.image.cacheKey();
+                            existing->seen_stamp = live_stamp;
+                        } else {
+                            uploaded.push_back({resource.id.value, resource.id, resource.frame, resource.image.cacheKey(), live_stamp});
+                        }
                     }
                     if (stop.load()) break;
                     std::chrono::microseconds render_present_duration{-1};
@@ -318,16 +364,18 @@ struct ModuleVideoCanvas::Worker {
                     const bool has_present_info = presentation_api.get_last_present &&
                         presentation_api.get_last_present(presentation_api.device, &present_info) == LK_RENDER_OK;
 #endif
-                    std::set<uint64_t> submitted_resources;
+                    submitted_resource_ids.clear();
                     for (const auto& command : scene->commands) {
                         if (command.resource.value != 0) {
-                            submitted_resources.insert(command.resource.value);
+                            submitted_resource_ids.push_back(command.resource.value);
                         }
                     }
+                    std::sort(submitted_resource_ids.begin(), submitted_resource_ids.end());
                     const auto submitted_at = std::chrono::steady_clock::now();
                     CanvasRenderTimingBatch canvas_timing;
                     for (const auto& resource : scene->resources) {
-                        if (resource.frame && resource.frame->metadata && submitted_resources.contains(resource.id.value)) {
+                        if (resource.frame && resource.frame->metadata &&
+                            std::binary_search(submitted_resource_ids.begin(), submitted_resource_ids.end(), resource.id.value)) {
                             canvas_timing.Add(*resource.frame->metadata);
                             resource.frame->metadata->NotifyRendered(
                                 scene->measurement_point.c_str(), submitted_at);
@@ -385,7 +433,9 @@ struct ModuleVideoCanvas::Worker {
                     if (stop.load()) break;
                     presentedScene.store(scene->sequence);
                     busySince.store(0);
+                    prev_scene = std::move(scene);
                 }
+                prev_scene.reset();
 #if defined(Q_OS_WIN)
                 pending_present.Clear(telemetry::PresentationStatus::Reset, emit_resolution);
 #endif
@@ -394,6 +444,11 @@ struct ModuleVideoCanvas::Worker {
             failure.store(RenderGpuFailure::RenderOwnerException);
         }
         busySince.store(Now());
+        {
+            std::lock_guard lock(mutex);
+            pending.reset();
+            recycled.clear();
+        }
         uploaded.clear();
         device.reset(); // Owner only; surface/module stay pinned if this blocks.
     }
@@ -533,8 +588,13 @@ void ModuleVideoCanvas::releaseRenderer() {
     watchdog_->stop();
     if (worker_) {
         worker_->stop.store(true);
-        std::shared_ptr<const Scene> pending;
-        { std::lock_guard lock(worker_->mutex); pending = std::exchange(worker_->pending, {}); }
+        std::shared_ptr<Scene> pending;
+        std::vector<std::shared_ptr<Scene>> recycled;
+        {
+            std::lock_guard lock(worker_->mutex);
+            pending = std::exchange(worker_->pending, {});
+            recycled = std::exchange(worker_->recycled, {});
+        }
         worker_->wake.notify_one();
         surface_->retire();
         if (worker_->finished) surface_->deleteLater();
@@ -560,10 +620,14 @@ void ModuleVideoCanvas::clearBackend() {
     videos_.clear();
     overlays_.clear();
     building_.reset();
+    std::vector<std::shared_ptr<Scene>>{}.swap(scene_pool_);
     if (worker_) {
+        std::shared_ptr<Scene> dropped_pending;
+        std::vector<std::shared_ptr<Scene>> dropped_recycled;
         {
             std::lock_guard lock(worker_->mutex);
-            worker_->pending.reset();
+            dropped_pending = std::exchange(worker_->pending, {});
+            dropped_recycled = std::exchange(worker_->recycled, {});
             worker_->clearUploaded = true;
         }
         worker_->wake.notify_one();
@@ -585,12 +649,21 @@ bool ModuleVideoCanvas::beginFrame(QSize& pixels) {
     pixels = QSize(rect.right - rect.left, rect.bottom - rect.top);
 #endif
     if (pixels.isEmpty()) return true;
-    building_ = std::make_shared<Scene>();
+    if (!scene_pool_.empty()) {
+        building_ = std::move(scene_pool_.back());
+        scene_pool_.pop_back();
+        building_->resources.clear();
+        building_->commands.clear();
+    } else {
+        building_ = std::make_shared<Scene>();
+    }
     building_->clear_color = stageClearColor();
     building_->sequence = ++submitted_;
     building_->target = target_;
     building_->measurement_point = "dx11_module_present";
     building_->target.pixel_width = pixels.width(); building_->target.pixel_height = pixels.height();
+    building_->resources.reserve(videos_.size() + overlays_.size());
+    building_->commands.reserve((videos_.size() + overlays_.size()) * 3u + 4u);
     for (const auto& [_, resource] : videos_) building_->resources.push_back(resource);
     return true;
 }
@@ -616,18 +689,49 @@ bool ModuleVideoCanvas::drawDecoration(const VideoTileRect& tile, const QImage& 
     }
     auto& overlay = overlays_[tile.identity];
     if (!overlay.id.value) overlay.id = NewId();
+    const qint64 in_key = input.cacheKey();
+    if (overlay.image.isNull() || overlay.source_cache_key != in_key) {
+        overlay.image = (input.format() == QImage::Format_RGBA8888_Premultiplied)
+            ? input
+            : input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        overlay.source_cache_key = in_key;
+    }
     Resource resource;
     resource.id = overlay.id;
-    resource.image = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    resource.image = overlay.image;
+    resource.source_cache_key = overlay.source_cache_key;
     building_->resources.push_back(std::move(resource));
     AddCommand(tile, overlay.id);
     return !failed_;
 }
+bool ModuleVideoCanvas::submitGpuOverlaySprite(const std::string& key, const VideoTileRect& tile, const QImage& sprite) {
+    VideoTileRect keyed = tile;
+    keyed.identity = key;
+    return drawDecoration(keyed, sprite);
+}
+void ModuleVideoCanvas::removeGpuOverlaySprite(const std::string& key) {
+    removeDecorationTexture(key);
+}
 bool ModuleVideoCanvas::endFrame() {
     if (failed_ || !worker_ || !building_) return false;
-    std::shared_ptr<const Scene> previous;
-    { std::lock_guard lock(worker_->mutex); previous = std::exchange(worker_->pending, std::exchange(building_, {})); }
+    std::shared_ptr<Scene> previous;
+    {
+        std::lock_guard lock(worker_->mutex);
+        previous = std::exchange(worker_->pending, std::exchange(building_, {}));
+        while (!worker_->recycled.empty() && scene_pool_.size() < 4) {
+            scene_pool_.push_back(std::move(worker_->recycled.back()));
+            worker_->recycled.pop_back();
+        }
+        worker_->recycled.clear();
+    }
     worker_->wake.notify_one();
+    if (previous) {
+        previous->resources.clear();
+        previous->commands.clear();
+        if (scene_pool_.size() < 4) {
+            scene_pool_.push_back(std::move(previous));
+        }
+    }
     return true;
 }
 void ModuleVideoCanvas::runOnOwnerForInspection(std::function<void(BackendDevice&)> task) {

@@ -197,6 +197,7 @@ RenderColorSpace VideoRenderFrame::colorSpace() const noexcept {
 
 const RenderFrameMetadata& VideoRenderFrame::renderMetadata() const noexcept {
     static const RenderFrameMetadata empty;
+    if (presentation_) return *presentation_;
     return i420_ ? i420_->render_metadata() : empty;
 }
 

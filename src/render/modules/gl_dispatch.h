@@ -1,5 +1,6 @@
 #pragma once
 #include "render/api/render_backend_api.h"
+#include <cstddef>
 #include <cstring>
 
 // Minimal GL 3.3 / ES 3.0 dispatch. No platform GL loader or Qt dependency is
@@ -9,6 +10,7 @@ using Enum = unsigned int;
 using UInt = unsigned int;
 using Int = int;
 using Size = int;
+using PtrDiff = std::ptrdiff_t;
 using Bool = unsigned char;
 #define LK_GL_FUNCTIONS(F) \
  F(const unsigned char*, GetString, (Enum)) \
@@ -61,7 +63,26 @@ struct Dispatch {
     LK_GL_FUNCTIONS(LK_DECLARE)
 #undef LK_DECLARE
     Enum (LK_RENDER_GL_CALL *GetGraphicsResetStatus)() = nullptr;
+    void (LK_RENDER_GL_CALL *GenBuffers)(Size, UInt*) = nullptr;
+    void (LK_RENDER_GL_CALL *DeleteBuffers)(Size, const UInt*) = nullptr;
+    void (LK_RENDER_GL_CALL *BufferData)(Enum, PtrDiff, const void*, Enum) = nullptr;
+    void* (LK_RENDER_GL_CALL *MapBufferRange)(Enum, PtrDiff, PtrDiff, unsigned int) = nullptr;
+    Bool (LK_RENDER_GL_CALL *UnmapBuffer)(Enum) = nullptr;
+    void (LK_RENDER_GL_CALL *EGLImageTargetTexture2DOES)(Enum, void*) = nullptr;
+    bool hasPbo = false;
+    bool hasEglImageTarget = false;
     bool contextLost = false;
+    void LoadOptionalExtensions(const lk_render_gl_binding& b) {
+        GenBuffers = reinterpret_cast<decltype(GenBuffers)>(b.get_proc(b.host_user, "glGenBuffers"));
+        DeleteBuffers = reinterpret_cast<decltype(DeleteBuffers)>(b.get_proc(b.host_user, "glDeleteBuffers"));
+        BufferData = reinterpret_cast<decltype(BufferData)>(b.get_proc(b.host_user, "glBufferData"));
+        MapBufferRange = reinterpret_cast<decltype(MapBufferRange)>(b.get_proc(b.host_user, "glMapBufferRange"));
+        UnmapBuffer = reinterpret_cast<decltype(UnmapBuffer)>(b.get_proc(b.host_user, "glUnmapBuffer"));
+        hasPbo = GenBuffers && DeleteBuffers && BufferData && MapBufferRange && UnmapBuffer;
+        EGLImageTargetTexture2DOES = reinterpret_cast<decltype(EGLImageTargetTexture2DOES)>(
+            b.get_proc(b.host_user, "glEGLImageTargetTexture2DOES"));
+        hasEglImageTarget = (EGLImageTargetTexture2DOES != nullptr);
+    }
     void LoadRobustness(const lk_render_gl_binding& b) {
         Int count = 0;
         GetIntegerv(0x821D /* GL_NUM_EXTENSIONS */, &count);
@@ -100,6 +121,7 @@ constexpr Enum TEXTURE_2D=0x0DE1, TEXTURE0=0x84C0, ACTIVE_TEXTURE=0x84E0,
  RED=0x1903, RG=0x8227, RGBA=0x1908, UNSIGNED_BYTE=0x1401,
  UNPACK_ALIGNMENT=0x0CF5, UNPACK_ROW_LENGTH=0x0CF2, UNPACK_SKIP_ROWS=0x0CF3,
  UNPACK_SKIP_PIXELS=0x0CF4, PIXEL_UNPACK_BUFFER=0x88EC, PIXEL_UNPACK_BUFFER_BINDING=0x88EF,
+ STREAM_DRAW=0x88E0, MAP_WRITE_BIT=0x0002, MAP_INVALIDATE_BUFFER_BIT=0x0008,
  VERSION=0x1F02, MAJOR_VERSION=0x821B, MINOR_VERSION=0x821C, MAX_TEXTURE_SIZE=0x0D33,
  VERTEX_SHADER=0x8B31, FRAGMENT_SHADER=0x8B30, COMPILE_STATUS=0x8B81, LINK_STATUS=0x8B82,
  CURRENT_PROGRAM=0x8B8D, VERTEX_ARRAY_BINDING=0x85B5, DRAW_FRAMEBUFFER=0x8CA9,

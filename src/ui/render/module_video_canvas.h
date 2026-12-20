@@ -13,6 +13,10 @@ public:
     bool rendererPending() const override { return !initialized_ && !failed_; }
     QString backendName() const override;
     QPaintEngine* paintEngine() const override { return nullptr; }
+    // Submit/retire a pre-rendered GPU overlay sprite (e.g. danmaku/annotation) composited
+    // directly on the DX11/OpenGL swapchain with cacheKey-keyed zero re-upload caching.
+    bool submitGpuOverlaySprite(const std::string& key, const VideoTileRect& tile, const QImage& sprite);
+    void removeGpuOverlaySprite(const std::string& key);
 protected:
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
@@ -38,6 +42,7 @@ private:
         lk_render_resource_id id{};
         std::shared_ptr<CanvasFrame> frame;
         QImage image;
+        qint64 source_cache_key = 0;
     };
     struct Scene;
     struct Worker;
@@ -63,6 +68,7 @@ private:
     uint64_t next_resource_ = 1, submitted_ = 0;
     std::map<std::string, Resource> videos_, overlays_;
     std::shared_ptr<Scene> building_;
+    std::vector<std::shared_ptr<Scene>> scene_pool_;
     bool initialized_ = false, failed_ = false;
 };
 } // namespace livekit::render

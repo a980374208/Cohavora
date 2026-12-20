@@ -10,6 +10,9 @@ class NativeScreenPreview final {
 public:
     ~NativeScreenPreview() = default;
     static VideoRenderFrame::Ptr Create(const VideoFrame& frame);
+    static VideoRenderFrame::Ptr CreateFromRtcFrame(
+        const webrtc::VideoFrame& frame,
+        const RenderFrameMetadata& metadata);
 
     const lk_render_dx11_texture_view& view() const noexcept { return view_; }
     void RecordRead(const lk_render_dx11_retirement& ticket) const { buffer_->RecordPreviewRead(ticket); }

@@ -230,6 +230,10 @@ struct DesktopCodecHooks {
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format)>
         create_h265_video_decoder;
+    std::function<std::unique_ptr<webrtc::VideoDecoder>(
+        const webrtc::Environment& env,
+        const webrtc::SdpVideoFormat& format)>
+        create_hardware_video_decoder;
 };
 
 void RegisterDesktopCodecHooks(DesktopCodecHooks hooks);

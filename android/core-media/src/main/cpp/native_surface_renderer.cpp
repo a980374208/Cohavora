@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -81,10 +82,57 @@ using FnEglDupNativeFenceFdAndroid = EGLint(EGLAPIENTRYP)(EGLDisplay, EGLSyncKHR
 using FnEglGetSyncAttribKhr = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSyncKHR, EGLint, EGLint*);
 using FnGlEglImageTargetTexture2DOes = void(GL_APIENTRYP)(GLenum, GLeglImageOES);
 using FnAHardwareBufferDescribe = void (*)(const AHardwareBuffer*, AHardwareBuffer_Desc*);
+using FnAHardwareBufferRef = void (*)(AHardwareBuffer*);
 using FnEglGetNextFrameIdAndroid = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSurface, EGLuint64KHR*);
 using FnEglGetFrameTimestampSupportedAndroid = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSurface, EGLint);
 using FnEglGetFrameTimestampsAndroid = EGLBoolean(EGLAPIENTRYP)(
     EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint*, EGLnsecsANDROID*);
+
+// Dynamic Android 10+ (API 29) ASurfaceControl HWC direct composition bindings.
+struct ASurfaceControl;
+struct ASurfaceTransaction;
+struct ARectNative {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+};
+using FnASurfaceControlCreateFromWindow = ASurfaceControl* (*)(ANativeWindow*, const char*);
+using FnASurfaceControlRelease = void (*)(ASurfaceControl*);
+using FnASurfaceTransactionCreate = ASurfaceTransaction* (*)();
+using FnASurfaceTransactionDelete = void (*)(ASurfaceTransaction*);
+using FnASurfaceTransactionApply = void (*)(ASurfaceTransaction*);
+using FnASurfaceTransactionSetBuffer = void (*)(ASurfaceTransaction*, ASurfaceControl*, AHardwareBuffer*, int);
+using FnASurfaceTransactionSetGeometry = void (*)(
+    ASurfaceTransaction*, ASurfaceControl*, const ARectNative&, const ARectNative&, int32_t);
+using FnASurfaceTransactionSetVisibility = void (*)(ASurfaceTransaction*, ASurfaceControl*, int8_t);
+using FnASurfaceTransactionSetBufferTransparency = void (*)(ASurfaceTransaction*, ASurfaceControl*, int8_t);
+
+struct SurfaceControlApi {
+    FnASurfaceControlCreateFromWindow createFromWindow = nullptr;
+    FnASurfaceControlRelease release = nullptr;
+    FnASurfaceTransactionCreate txCreate = nullptr;
+    FnASurfaceTransactionDelete txDelete = nullptr;
+    FnASurfaceTransactionApply txApply = nullptr;
+    FnASurfaceTransactionSetBuffer txSetBuffer = nullptr;
+    FnASurfaceTransactionSetGeometry txSetGeometry = nullptr;
+    FnASurfaceTransactionSetVisibility txSetVisibility = nullptr;
+    FnASurfaceTransactionSetBufferTransparency txSetTransparency = nullptr;
+
+    bool available() const noexcept {
+        return createFromWindow && release && txCreate && txDelete && txApply &&
+               txSetBuffer && txSetGeometry && txSetVisibility;
+    }
+};
+
+struct CachedEglImageSlot {
+    AHardwareBuffer* buffer = nullptr;
+    int width = 0;
+    int height = 0;
+    EGLImageKHR image = EGL_NO_IMAGE_KHR;
+    uint64_t lastUsed = 0;
+};
+constexpr size_t kEglImageCacheCapacity = 12;
 
 bool HasEglExtension(const char* extensions, const char* target) {
     if (!extensions || !target) return false;
@@ -111,6 +159,7 @@ struct EglRendererContext {
     EGLSurface pbuffer = EGL_NO_SURFACE;
 
     GLuint oesProgram = 0;
+    GLuint oesTex = 0;
     GLint oesPosLoc = -1;
     GLint oesUvLoc = -1;
     GLint oesTexLoc = -1;
@@ -135,6 +184,11 @@ struct EglRendererContext {
     FnEglGetSyncAttribKhr getSyncAttrib = nullptr;
     FnGlEglImageTargetTexture2DOes imageTargetTex2D = nullptr;
     FnAHardwareBufferDescribe describeHardwareBuffer = nullptr;
+    FnAHardwareBufferRef acquireHardwareBuffer = nullptr;
+    FnAHardwareBufferRef releaseHardwareBuffer = nullptr;
+    SurfaceControlApi surfaceControl{};
+    std::array<CachedEglImageSlot, kEglImageCacheCapacity> eglImageCache{};
+    uint64_t eglImageLruClock = 0;
     bool hasFrameTimestampsExtension = false;
     FnEglGetNextFrameIdAndroid getNextFrameId = nullptr;
     FnEglGetFrameTimestampSupportedAndroid getFrameTimestampSupported = nullptr;
@@ -146,6 +200,9 @@ struct EglRendererContext {
 struct EglWindowSurface {
     ANativeWindow* window = nullptr;
     EGLSurface surface = EGL_NO_SURFACE;
+    ASurfaceControl* hwcSurfaceControl = nullptr;
+    bool hwcAttempted = false;
+    bool hwcActive = false;
     int width = 0;
     int height = 0;
     bool timestampsSupported = false;
@@ -418,7 +475,11 @@ jboolean DrawI420WithUploader(
     glDisableVertexAttribArray(ctx->i420PosLoc);
     glDisableVertexAttribArray(ctx->i420UvLoc);
 
+#if !defined(NDEBUG)
     const bool ok = (glGetError() == GL_NO_ERROR);
+#else
+    const bool ok = true;
+#endif
     return ok && eglSwapBuffers(ctx->display, win->surface) == EGL_TRUE ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -488,6 +549,150 @@ struct RendererOwners {
     void release() { live.fetch_sub(1, std::memory_order_relaxed); }
 };
 RendererOwners contexts, surfaces, imports;
+
+void ClearEglImageCache(EglRendererContext* ctx) {
+    if (!ctx) return;
+    for (auto& slot : ctx->eglImageCache) {
+        if (slot.image != EGL_NO_IMAGE_KHR && ctx->destroyImage) {
+            if (ctx->destroyImage(ctx->display, slot.image) == EGL_TRUE) {
+                imports.release();
+            }
+        }
+        if (slot.buffer && ctx->releaseHardwareBuffer) {
+            ctx->releaseHardwareBuffer(slot.buffer);
+        }
+        slot = {};
+    }
+}
+
+EGLImageKHR AcquireOrCreateCachedEglImage(
+    EglRendererContext* ctx,
+    AHardwareBuffer* hardwareBuffer,
+    int srcWidth,
+    int srcHeight,
+    bool& outCached
+) {
+    outCached = false;
+    const bool canCache = (ctx->acquireHardwareBuffer != nullptr && ctx->releaseHardwareBuffer != nullptr);
+    if (canCache) {
+        for (auto& slot : ctx->eglImageCache) {
+            if (slot.buffer == hardwareBuffer && slot.width == srcWidth && slot.height == srcHeight &&
+                slot.image != EGL_NO_IMAGE_KHR) {
+                slot.lastUsed = ++ctx->eglImageLruClock;
+                outCached = true;
+                return slot.image;
+            }
+        }
+    }
+    EGLClientBuffer clientBuf = ctx->getNativeClientBuffer(hardwareBuffer);
+    if (!clientBuf) return EGL_NO_IMAGE_KHR;
+    const EGLint imgAttrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    EGLImageKHR image = ctx->createImage(
+        ctx->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuf, imgAttrs);
+    if (image == EGL_NO_IMAGE_KHR) return EGL_NO_IMAGE_KHR;
+    imports.acquire();
+    if (!canCache) {
+        return image;
+    }
+    size_t victim = 0;
+    for (size_t i = 0; i < ctx->eglImageCache.size(); ++i) {
+        if (ctx->eglImageCache[i].image == EGL_NO_IMAGE_KHR) {
+            victim = i;
+            break;
+        }
+        if (ctx->eglImageCache[i].lastUsed < ctx->eglImageCache[victim].lastUsed) {
+            victim = i;
+        }
+    }
+    if (ctx->eglImageCache[victim].image != EGL_NO_IMAGE_KHR) {
+        if (ctx->destroyImage(ctx->display, ctx->eglImageCache[victim].image) == EGL_TRUE) {
+            imports.release();
+        }
+    }
+    if (ctx->eglImageCache[victim].buffer) {
+        ctx->releaseHardwareBuffer(ctx->eglImageCache[victim].buffer);
+    }
+    ctx->acquireHardwareBuffer(hardwareBuffer);
+    ctx->eglImageCache[victim] = {hardwareBuffer, srcWidth, srcHeight, image, ++ctx->eglImageLruClock};
+    outCached = true;
+    return image;
+}
+
+bool TryPresentViaSurfaceControl(
+    EglRendererContext* ctx,
+    EglWindowSurface* win,
+    AHardwareBuffer* hardwareBuffer,
+    int readySyncKind,
+    int readySyncFd,
+    int srcWidth,
+    int srcHeight,
+    int dstW,
+    int dstH,
+    int rotationDeg,
+    bool mirrorX
+) {
+    if (!ctx->surfaceControl.available() || !win->window || win->timestampsSupported ||
+        mirrorX || (rotationDeg % 360) != 0) {
+        return false;
+    }
+    if (!win->hwcAttempted) {
+        win->hwcAttempted = true;
+        win->hwcSurfaceControl = ctx->surfaceControl.createFromWindow(win->window, "CohavoraHwcVideo");
+    }
+    if (!win->hwcSurfaceControl) {
+        return false;
+    }
+    int acquireFence = -1;
+    if (readySyncKind == kPixelSyncPosixFd && readySyncFd >= 0) {
+        acquireFence = fcntl(readySyncFd, F_DUPFD_CLOEXEC, 0);
+        if (acquireFence < 0) return false;
+    }
+    ASurfaceTransaction* tx = ctx->surfaceControl.txCreate();
+    if (!tx) {
+        if (acquireFence >= 0) close(acquireFence);
+        return false;
+    }
+    // Aspect-fit destination rectangle inside the target window.
+    int outW = dstW;
+    int outH = dstH;
+    const float srcAspect = static_cast<float>(srcWidth) / static_cast<float>(srcHeight);
+    const float dstAspect = static_cast<float>(dstW) / static_cast<float>(dstH);
+    if (srcAspect > dstAspect) {
+        outH = std::max(1, static_cast<int>(std::lround(static_cast<float>(dstW) / srcAspect)));
+    } else if (srcAspect < dstAspect) {
+        outW = std::max(1, static_cast<int>(std::lround(static_cast<float>(dstH) * srcAspect)));
+    }
+    const int offsetX = (dstW - outW) / 2;
+    const int offsetY = (dstH - outH) / 2;
+    const ARectNative srcRect{0, 0, srcWidth, srcHeight};
+    const ARectNative dstRect{offsetX, offsetY, offsetX + outW, offsetY + outH};
+
+    ctx->surfaceControl.txSetBuffer(tx, win->hwcSurfaceControl, hardwareBuffer, acquireFence);
+    ctx->surfaceControl.txSetGeometry(tx, win->hwcSurfaceControl, srcRect, dstRect, 0);
+    if (ctx->surfaceControl.txSetTransparency) {
+        ctx->surfaceControl.txSetTransparency(tx, win->hwcSurfaceControl, 2 /* OPAQUE */);
+    }
+    ctx->surfaceControl.txSetVisibility(tx, win->hwcSurfaceControl, 1 /* SHOW */);
+    ctx->surfaceControl.txApply(tx);
+    ctx->surfaceControl.txDelete(tx);
+    win->hwcActive = true;
+    return true;
+}
+
+void ReleaseSurfaceControl(EglRendererContext* ctx, EglWindowSurface* win) {
+    if (!ctx || !win || !win->hwcSurfaceControl) return;
+    if (ctx->surfaceControl.available()) {
+        if (ASurfaceTransaction* tx = ctx->surfaceControl.txCreate()) {
+            ctx->surfaceControl.txSetBuffer(tx, win->hwcSurfaceControl, nullptr, -1);
+            ctx->surfaceControl.txSetVisibility(tx, win->hwcSurfaceControl, 0 /* HIDE */);
+            ctx->surfaceControl.txApply(tx);
+            ctx->surfaceControl.txDelete(tx);
+        }
+        ctx->surfaceControl.release(win->hwcSurfaceControl);
+    }
+    win->hwcSurfaceControl = nullptr;
+    win->hwcActive = false;
+}
 }
 
 RENDER_JNI(jlongArray, nativeResourceCounts)(JNIEnv* env, jclass) {
@@ -538,6 +743,14 @@ RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
         ctx->oesPosLoc = glGetAttribLocation(ctx->oesProgram, "aPos");
         ctx->oesUvLoc = glGetAttribLocation(ctx->oesProgram, "aUv");
         ctx->oesTexLoc = glGetUniformLocation(ctx->oesProgram, "uTex");
+        glGenTextures(1, &ctx->oesTex);
+        if (ctx->oesTex) {
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, ctx->oesTex);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
     }
 
     ctx->i420Program = LinkProgram(kCommonVert, kI420Frag);
@@ -574,6 +787,28 @@ RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
         eglGetProcAddress("glEGLImageTargetTexture2DOES"));
     ctx->describeHardwareBuffer = reinterpret_cast<FnAHardwareBufferDescribe>(
         dlsym(RTLD_DEFAULT, "AHardwareBuffer_describe"));
+    ctx->acquireHardwareBuffer = reinterpret_cast<FnAHardwareBufferRef>(
+        dlsym(RTLD_DEFAULT, "AHardwareBuffer_acquire"));
+    ctx->releaseHardwareBuffer = reinterpret_cast<FnAHardwareBufferRef>(
+        dlsym(RTLD_DEFAULT, "AHardwareBuffer_release"));
+    ctx->surfaceControl.createFromWindow = reinterpret_cast<FnASurfaceControlCreateFromWindow>(
+        dlsym(RTLD_DEFAULT, "ASurfaceControl_createFromWindow"));
+    ctx->surfaceControl.release = reinterpret_cast<FnASurfaceControlRelease>(
+        dlsym(RTLD_DEFAULT, "ASurfaceControl_release"));
+    ctx->surfaceControl.txCreate = reinterpret_cast<FnASurfaceTransactionCreate>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_create"));
+    ctx->surfaceControl.txDelete = reinterpret_cast<FnASurfaceTransactionDelete>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_delete"));
+    ctx->surfaceControl.txApply = reinterpret_cast<FnASurfaceTransactionApply>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_apply"));
+    ctx->surfaceControl.txSetBuffer = reinterpret_cast<FnASurfaceTransactionSetBuffer>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setBuffer"));
+    ctx->surfaceControl.txSetGeometry = reinterpret_cast<FnASurfaceTransactionSetGeometry>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setGeometry"));
+    ctx->surfaceControl.txSetVisibility = reinterpret_cast<FnASurfaceTransactionSetVisibility>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setVisibility"));
+    ctx->surfaceControl.txSetTransparency = reinterpret_cast<FnASurfaceTransactionSetBufferTransparency>(
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setBufferTransparency"));
 
     const char* eglExts = eglQueryString(ctx->display, EGL_EXTENSIONS);
     ctx->getNextFrameId = reinterpret_cast<FnEglGetNextFrameIdAndroid>(
@@ -597,9 +832,13 @@ RENDER_JNI(void, nativeDestroyContext)(JNIEnv*, jclass, jlong ctxHandle) {
     if (ctx->display != EGL_NO_DISPLAY) {
         if (ctx->pbuffer != EGL_NO_SURFACE && ctx->context != EGL_NO_CONTEXT) {
             eglMakeCurrent(ctx->display, ctx->pbuffer, ctx->pbuffer, ctx->context);
+            ClearEglImageCache(ctx);
+            if (ctx->oesTex) glDeleteTextures(1, &ctx->oesTex);
             if (ctx->yuvTex[0]) glDeleteTextures(3, ctx->yuvTex);
             if (ctx->oesProgram) glDeleteProgram(ctx->oesProgram);
             if (ctx->i420Program) glDeleteProgram(ctx->i420Program);
+        } else {
+            ClearEglImageCache(ctx);
         }
         eglMakeCurrent(ctx->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (ctx->pbuffer != EGL_NO_SURFACE) eglDestroySurface(ctx->display, ctx->pbuffer);
@@ -650,11 +889,14 @@ RENDER_JNI(void, nativeDetachWindow)(JNIEnv*, jclass, jlong ctxHandle, jlong win
     if (ctx && !ctx->scratchPlane.empty()) {
         std::vector<uint8_t>{}.swap(ctx->scratchPlane);
     }
+    ReleaseSurfaceControl(ctx, win);
     if (ctx && ctx->display != EGL_NO_DISPLAY) {
         if (ctx->pbuffer != EGL_NO_SURFACE && ctx->context != EGL_NO_CONTEXT) {
             eglMakeCurrent(ctx->display, ctx->pbuffer, ctx->pbuffer, ctx->context);
+            ClearEglImageCache(ctx);
         } else {
             eglMakeCurrent(ctx->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            ClearEglImageCache(ctx);
         }
         if (win->surface != EGL_NO_SURFACE) {
             eglDestroySurface(ctx->display, win->surface);
@@ -696,6 +938,16 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     QueryViewportSize(ctx, win, dstW, dstH);
     if (dstW <= 0 || dstH <= 0) return kDrawFailed;
 
+    auto* hardwareBuffer = reinterpret_cast<AHardwareBuffer*>(static_cast<uintptr_t>(ahbHandle));
+    if (TryPresentViaSurfaceControl(
+            ctx, win, hardwareBuffer, readySyncKind, readySyncFd,
+            srcWidth, srcHeight, dstW, dstH, rotationDeg, mirrorX == JNI_TRUE)) {
+        return -1;
+    }
+    if (win->hwcActive) {
+        ReleaseSurfaceControl(ctx, win);
+    }
+
     if (readySyncKind == kPixelSyncPosixFd && readySyncFd >= 0) {
         if (!ctx->createSync || !ctx->waitSync || !ctx->destroySync) return kDrawFailed;
         int dupFd = fcntl(readySyncFd, F_DUPFD_CLOEXEC, 0);
@@ -713,27 +965,30 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
         return kDrawFailed;
     }
 
-    auto* hardwareBuffer = reinterpret_cast<const AHardwareBuffer*>(static_cast<uintptr_t>(ahbHandle));
-    EGLClientBuffer clientBuf = ctx->getNativeClientBuffer(hardwareBuffer);
-    if (!clientBuf) return kDrawFailed;
-
-    const EGLint imgAttrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-    EGLImageKHR image = ctx->createImage(
-        ctx->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuf, imgAttrs);
+    bool imageCached = false;
+    EGLImageKHR image = AcquireOrCreateCachedEglImage(ctx, hardwareBuffer, srcWidth, srcHeight, imageCached);
     if (image == EGL_NO_IMAGE_KHR) return kDrawFailed;
-    imports.acquire();
 
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
+    const bool ownsTempTex = (ctx->oesTex == 0);
+    GLuint texture = ctx->oesTex;
+    if (ownsTempTex) {
+        glGenTextures(1, &texture);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (ownsTempTex) {
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
     ctx->imageTargetTex2D(GL_TEXTURE_EXTERNAL_OES, image);
 
+#if !defined(NDEBUG)
     bool ok = (glGetError() == GL_NO_ERROR);
+#else
+    bool ok = true;
+#endif
     EGLint fenceFd = -1;
     if (ok) {
         GLfloat quadPos[8]{};
@@ -775,7 +1030,9 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(ctx->oesPosLoc);
         glDisableVertexAttribArray(ctx->oesUvLoc);
+#if !defined(NDEBUG)
         ok = (glGetError() == GL_NO_ERROR);
+#endif
         if (ok) {
             bool alreadySignaled = false;
             if (ctx->createSync && ctx->dupFence && ctx->destroySync) {
@@ -801,8 +1058,12 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
         }
     }
 
-    glDeleteTextures(1, &texture);
-    if (ctx->destroyImage(ctx->display, image) == EGL_TRUE) imports.release();
+    if (ownsTempTex && texture) {
+        glDeleteTextures(1, &texture);
+    }
+    if (!imageCached) {
+        if (ctx->destroyImage(ctx->display, image) == EGL_TRUE) imports.release();
+    }
 
     if (!ok) {
         glFinish();

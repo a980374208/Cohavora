@@ -46,6 +46,13 @@ void RemoteVideoFrameConsumer::Retire() {
 void RemoteVideoFrameConsumer::SetMaxFps(uint32_t fps) {
     if (active()) if (const auto core = core_.lock()) core->UpdateConsumerFps(token_, fps);
 }
+void RemoteVideoFrameConsumer::SetReadyCallback(std::function<void()> callback) {
+    if (active()) {
+        if (const auto core = core_.lock()) {
+            core->SetConsumerReadyCallback(token_, std::move(callback));
+        }
+    }
+}
 OwnedI420Frame::Ptr RemoteVideoFrameConsumer::Take() {
     if (!active() || (valid_ && !valid_())) return {};
     const auto core = core_.lock();

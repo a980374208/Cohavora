@@ -5,7 +5,12 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <array>
+#include <cstdint>
 #include <memory>
+
+struct AHardwareBuffer;
 
 namespace livekit::android {
 
@@ -24,8 +29,20 @@ public:
 
 private:
     explicit NativeFramePainter(EGLDisplay display) : display_(display) {}
+    struct CachedImage {
+        AHardwareBuffer* buffer = nullptr;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        EGLImageKHR image = EGL_NO_IMAGE_KHR;
+        uint64_t last_used = 0;
+    };
+    static constexpr size_t kImageCacheCapacity = 12;
+    EGLImageKHR AcquireOrCreateImage(AHardwareBuffer* buffer, uint32_t width, uint32_t height, bool& cached);
+    void ClearImageCache();
+
     EGLDisplay display_;
     GLuint program_ = 0;
+    GLuint oes_texture_ = 0;
     GLint position_ = -1;
     GLint uv_scale_ = -1;
     PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC native_client_buffer_ = nullptr;
@@ -35,8 +52,14 @@ private:
     PFNEGLDESTROYSYNCKHRPROC destroy_sync_ = nullptr;
     PFNEGLWAITSYNCKHRPROC wait_sync_ = nullptr;
     PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup_fence_ = nullptr;
+    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target_ = nullptr;
     using FnGetSyncAttribKhr = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLSyncKHR, EGLint, EGLint*);
     FnGetSyncAttribKhr get_sync_attrib_ = nullptr;
+    using FnAhbRef = void (*)(AHardwareBuffer*);
+    FnAhbRef ahb_acquire_ = nullptr;
+    FnAhbRef ahb_release_ = nullptr;
+    std::array<CachedImage, kImageCacheCapacity> image_cache_{};
+    uint64_t lru_clock_ = 0;
     uint64_t completed_on_cpu_ = 0;
 };
 

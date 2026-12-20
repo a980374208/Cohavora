@@ -101,6 +101,10 @@ public:
     void DetachLocalSource();
     // UI-thread-only common dispatch, also used by the existing screen mailbox.
     void RenderFrame(const std::string& render_key, VideoRenderFrame::Ptr frame);
+    void SetFrameReadyNotification(std::function<void()> callback);
+    void SetAsyncCpuConversionEnabled(bool enabled);
+    void SetTargetSizeHint(const std::string& render_key, QSize physical_size);
+    void ClearTargetSizeHints();
     void UseGpuBackend(GpuFrameReadyCallback frame_ready_callback);
     void UseQtCpuBackend();
     void Deactivate();
@@ -117,6 +121,7 @@ private:
 
         const uint64_t generation;
         std::atomic<bool> active{true};
+        std::atomic<bool> gpu_backend_active{false};
         std::shared_ptr<VideoRenderRouter> router;
         std::atomic<uint64_t> delivered_to_gpu{0};
         std::atomic<uint64_t> delivered_to_qt_cpu{0};
@@ -125,6 +130,41 @@ private:
         std::atomic<uint64_t> track_frames_received{0};
         std::atomic<uint64_t> lease_rejected_frames{0};
         std::atomic<uint64_t> next_track_binding_generation{1};
+        std::mutex notify_mutex;
+        std::function<void()> frame_ready_notification;
+
+        void NotifyFrameReady() noexcept {
+            if (!active.load(std::memory_order_acquire)) return;
+            std::function<void()> cb;
+            try {
+                {
+                    std::lock_guard<std::mutex> lock(notify_mutex);
+                    cb = frame_ready_notification;
+                }
+                if (cb && active.load(std::memory_order_acquire)) {
+                    cb();
+                }
+            } catch (...) {
+            }
+        }
+    };
+
+    struct NativeFrameMailbox {
+        std::mutex mutex;
+        VideoRenderFrame::Ptr latest;
+        uint64_t latest_token = 0;
+
+        void Store(VideoRenderFrame::Ptr frame, uint64_t token) {
+            std::lock_guard<std::mutex> lock(mutex);
+            latest = std::move(frame);
+            latest_token = token;
+        }
+
+        VideoRenderFrame::Ptr Take(uint64_t* out_token = nullptr) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (out_token) *out_token = latest_token;
+            return std::move(latest);
+        }
     };
 
     struct TrackBinding {
@@ -141,23 +181,35 @@ private:
         std::shared_ptr<VideoFrameAdmission> admission;
         std::shared_ptr<RemoteVideoFrameConsumer> native_consumer;
         std::weak_ptr<RemoteVideoFrameEndpoint> native_endpoint;
+        std::shared_ptr<NativeFrameMailbox> native_gpu_mailbox;
         uint64_t last_frame_token = 0;
     };
+
+    struct CpuConversionQueue;
 
     static uint64_t NextGeneration();
     AttachResult AttachSelection(const RemoteTrackSelection& selection,
                                  bool validates_lease);
     bool BindingLeaseActive(const TrackBinding& binding) const;
+    bool UseAsyncCpuConversion() const noexcept;
+    void DrainCompletedCpuFrames();
+    void InvalidateCpuKey(const std::string& render_key);
+    QSize LookupTargetSizeHint(const std::string& render_key) const;
 
     std::shared_ptr<State> state_;
     std::unordered_map<std::string, TrackBinding> tracks_;
     const size_t max_active_tracks_;
     QtCpuVideoRenderer cpu_renderer_;
+    std::unique_ptr<CpuConversionQueue> cpu_queue_;
+    std::unordered_map<std::string, QSize> target_size_hints_;
     FrameReadyCallback frame_ready_callback_;
     GpuFrameReadyCallback gpu_frame_ready_callback_;
     LocalVideoRenderInput local_input_;
+    std::weak_ptr<VideoSource> local_source_;
     std::string local_render_key_;
     Backend backend_ = Backend::QtCpu;
+    bool has_frame_ready_notification_ = false;
+    bool force_async_cpu_conversion_ = false;
     uint64_t selection_coordinator_session_ = 0;
     uint64_t selection_policy_revision_ = 0;
 };

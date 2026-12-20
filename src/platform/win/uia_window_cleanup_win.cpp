@@ -17,6 +17,12 @@
 #include <QtCore/QEvent>
 #include <QtCore/QHash>
 #include <QtCore/QMetaObject>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
+#include <QtCore/private/qcomobject_p.h>
+#include <QtCore/private/qcomptr_p.h>
+#endif
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QThread>
@@ -32,7 +38,46 @@
 #include <utility>
 #include <vector>
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+QT_BEGIN_NAMESPACE
+class QAccessibleInterface;
+
+// Mirrors Qt 6.11's QWindowsUiaBaseProvider / QWindowsUiaMainProvider /
+// QWindowsUiaProviderCache in statically linked qwindows.lib.
+class QWindowsUiaBaseProvider : public QObject {
+public:
+	explicit QWindowsUiaBaseProvider(QAccessible::Id id);
+	~QWindowsUiaBaseProvider() override;
+	QAccessibleInterface *accessibleInterface() const;
+	QAccessible::Id id() const;
+
+private:
+	QAccessible::Id m_id = 0;
+};
+
+class QWindowsUiaMainProvider
+	: public QWindowsUiaBaseProvider,
+	  public QComObject<IRawElementProviderSimple,
+	                    IRawElementProviderFragment,
+	                    IRawElementProviderFragmentRoot> {
+public:
+	~QWindowsUiaMainProvider() override;
+};
+
+class QWindowsUiaProviderCache : public QObject {
+public:
+	static QWindowsUiaProviderCache *instance();
+	ComPtr<QWindowsUiaMainProvider> providerForId(QAccessible::Id id) const;
+};
+QT_END_NAMESPACE
+
+static_assert(std::is_same_v<QAccessible::Id, unsigned int>,
+	"QAccessible::Id must match qwindows.lib providerForId(unsigned int) ABI");
+#if defined(_M_X64)
+static_assert(sizeof(QWindowsUiaBaseProvider) == 24,
+	"Unexpected QWindowsUiaBaseProvider size on x64");
+#endif
+#elif QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
 QT_BEGIN_NAMESPACE
 class QAccessibleInterface;
 
@@ -71,6 +116,16 @@ namespace {
 constexpr QAccessible::Id kFirstAccessibleId = 0x80000000u;
 constexpr LONG kUiaRootObjectId = -25; // UIA UiaRootObjectId
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+struct MirrorProviderCache final : public QObject {
+	mutable QMutex tableMutex;
+	QHash<QAccessible::Id, QWindowsUiaMainProvider *> providerTable;
+	QHash<QObject *, QAccessible::Id> inverseTable;
+};
+
+static_assert(sizeof(MirrorProviderCache) == sizeof(QObject) + sizeof(QMutex) + 2 * sizeof(void *),
+	"Unexpected Qt 6 QWindowsUiaProviderCache layout");
+#else
 struct MirrorProviderCache final : public QObject {
 	QHash<QAccessible::Id, QWindowsUiaBaseProvider *> providerTable;
 	QHash<QObject *, QAccessible::Id> inverseTable;
@@ -78,6 +133,7 @@ struct MirrorProviderCache final : public QObject {
 
 static_assert(sizeof(MirrorProviderCache) == sizeof(QObject) + 2 * sizeof(void *),
 	"Unexpected QWindowsUiaProviderCache layout");
+#endif
 
 using UiaReturnRawElementProviderFn = LRESULT(WINAPI *)(HWND, WPARAM, LPARAM, void *);
 using UiaDisconnectProviderFn = HRESULT(WINAPI *)(IRawElementProviderSimple *);
@@ -129,6 +185,39 @@ bool VerifyMirrorTable(
 		return false;
 	}
 	const auto *mirror = reinterpret_cast<const MirrorProviderCache *>(cache);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	out->clear();
+	{
+		QMutexLocker locker(&mirror->tableMutex);
+		const qsizetype count = mirror->providerTable.size();
+		if (count < 0 || count > 200000) {
+			return false;
+		}
+		out->reserve(static_cast<std::size_t>(count));
+		for (auto it = mirror->providerTable.constBegin(); it != mirror->providerTable.constEnd(); ++it) {
+			const QAccessible::Id id = it.key();
+			QWindowsUiaBaseProvider *base = it.value();
+			if (id < kFirstAccessibleId || !base) {
+				out->clear();
+				return false;
+			}
+			out->emplace_back(id, QPointer<QWindowsUiaBaseProvider>(base));
+		}
+	}
+	for (const auto &entry : *out) {
+		QWindowsUiaBaseProvider *base = entry.second.data();
+		if (!base) {
+			out->clear();
+			return false;
+		}
+		auto pinned = cache->providerForId(entry.first);
+		if (pinned.Get() != base || base->id() != entry.first) {
+			out->clear();
+			return false;
+		}
+	}
+	return true;
+#else
 	const int count = mirror->providerTable.size();
 	if (count < 0 || count > 200000) {
 		return false;
@@ -145,6 +234,7 @@ bool VerifyMirrorTable(
 		out->emplace_back(id, QPointer<QWindowsUiaBaseProvider>(base));
 	}
 	return true;
+#endif
 }
 
 bool IsAccessibleInSubtree(QAccessible::Id id, const QObject *root) {
@@ -251,7 +341,7 @@ public:
 			return true;
 		}
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
 		auto *cache = QWindowsUiaProviderCache::instance();
 		if (!cache) {
 			return true;
@@ -339,7 +429,7 @@ public:
 			return;
 		}
 		QScopedValueRollback<bool> flushGuard(_flushing, true);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
 		std::vector<QPointer<QObject>> deleteBatch;
 		deleteBatch.swap(_deferredDeleteWidgets);
 		const bool hadDeferredDeletes = !deleteBatch.empty();
@@ -425,7 +515,7 @@ public:
 	}
 
 private:
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
 	void enqueueDeferredRoot(QObject *root) {
 		if (!root) {
 			return;
@@ -518,8 +608,13 @@ private:
 					acc->isValid() &&
 					acc->parent() != nullptr &&
 					acc->parent()->role() == QAccessible::Tree;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+				auto *rawSimple = static_cast<IRawElementProviderSimple *>(
+					static_cast<QWindowsUiaMainProvider *>(base));
+#else
 				auto *rawSimple = reinterpret_cast<IRawElementProviderSimple *>(
 					reinterpret_cast<char *>(base) + sizeof(QWindowsUiaBaseProvider));
+#endif
 				disconnectProvider(rawSimple);
 				if (isLeakedTreeVirtualChild) {
 					treeCellsToDelete.push_back(entry.first);

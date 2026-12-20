@@ -37,6 +37,25 @@ public:
     /// Clear buffered input and filter history while preserving current configuration.
     void clear();
 
+    /// Upper bound of output frames per channel that a streaming call can emit for `input_frames_per_channel`.
+    size_t maxOutputFramesForInput(size_t input_frames_per_channel) const noexcept;
+
+    /// Zero-allocation streaming resample into caller-owned interleaved signed 16-bit buffer.
+    /// Returns produced per-channel output frame count (total written samples = return * numChannels()).
+    size_t processInt16Into(
+        const int16_t* interleaved_input,
+        size_t input_frames_per_channel,
+        int16_t* interleaved_output,
+        size_t output_capacity_frames);
+
+    /// Zero-allocation streaming resample into caller-owned interleaved float32 [-1.0, 1.0] buffer.
+    /// Returns produced per-channel output frame count (total written samples = return * numChannels()).
+    size_t processFloatInto(
+        const float* interleaved_input,
+        size_t input_frames_per_channel,
+        float* interleaved_output,
+        size_t output_capacity_frames);
+
     /// Resample interleaved signed 16-bit PCM frames.
     /// `input_frames_per_channel` is per-channel frame count (total samples = frames * numChannels()).
     std::vector<int16_t> resample(const int16_t* interleaved_input, size_t input_frames_per_channel);

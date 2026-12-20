@@ -190,9 +190,9 @@ private:
 };
 
 void SetContextLimits(AVCodecContext* context, int cores) {
-    // Slice workers do not introduce a frame-thread queue. Work, DPB allocation
-    // and access units have independent upper bounds.
-    context->thread_count = std::clamp(cores, 1, 4);
+    // Slice workers do not introduce a frame-thread queue. Scale up to 12 cores
+    // for 1080p/4K HEVC while keeping work, DPB allocation and access units bounded.
+    context->thread_count = std::clamp(cores, 1, 12);
     context->thread_type = FF_THREAD_SLICE;
     context->pkt_timebase = AVRational{1, 90000};
     context->flags |= AV_CODEC_FLAG_LOW_DELAY;

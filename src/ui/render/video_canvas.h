@@ -147,8 +147,15 @@ private:
     bool rendering_stopped_ = false;
     bool surface_render_expected_ = false;
     RenderExpectationReason hidden_expectation_reason_ = RenderExpectationReason::SurfaceHidden;
-    std::set<std::string> visible_tile_keys_;
+    uint64_t layout_expectation_revision_ = 1;
+    uint64_t cached_expectation_revision_ = 0;
+    bool cached_surface_render_expected_ = false;
+    RenderExpectationReason cached_hidden_reason_ = RenderExpectationReason::SurfaceHidden;
+    QSize cached_expectation_size_;
+    std::vector<std::string> visible_tile_keys_;
+    std::vector<RenderFrameMetadata::Ptr> submitted_frames_scratch_;
     std::unique_ptr<RenderDiagnostics> diagnostics_;
+    bool isTileVisible(const std::string& key) const noexcept;
     void updateRenderExpectations();
 };
 

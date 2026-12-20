@@ -1,5 +1,6 @@
 #include "d3d11_nv12_frame_buffer.h"
 #include "rtc/video_frame.h"
+#include "api/video/video_frame.h"
 
 #include <algorithm>
 #include <cstring>
@@ -345,10 +346,34 @@ webrtc::scoped_refptr<webrtc::NV12BufferInterface> MapD3d11Nv12FrameBuffer(
     return nullptr;
 }
 
+bool ExtractD3d11Nv12NativeDescriptor(
+    const webrtc::VideoFrame& frame,
+    lk_native_frame_descriptor* out_descriptor) noexcept {
+    if (!out_descriptor) return false;
+    const auto buf = frame.video_frame_buffer();
+    const auto* native = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(buf.get());
+    if (!native || !native->shared_handle()) return false;
+    std::memset(out_descriptor, 0, sizeof(*out_descriptor));
+    out_descriptor->struct_size = sizeof(*out_descriptor);
+    out_descriptor->frame_kind = LK_NATIVE_FRAME_DX11_SHARED_NV12;
+    out_descriptor->path = LK_NATIVE_PATH_REMOTE_DECODE;
+    out_descriptor->width = static_cast<uint32_t>(native->width());
+    out_descriptor->height = static_cast<uint32_t>(native->height());
+    out_descriptor->rotation_degrees = static_cast<uint32_t>(frame.rotation());
+    out_descriptor->color_matrix = LK_RENDER_MATRIX_BT709;
+    out_descriptor->color_range = LK_RENDER_RANGE_LIMITED;
+    out_descriptor->timestamp_us = frame.timestamp_us();
+    out_descriptor->adapter_luid_low = native->adapter_luid().LowPart;
+    out_descriptor->adapter_luid_high = native->adapter_luid().HighPart;
+    out_descriptor->native_handle = reinterpret_cast<uintptr_t>(native->shared_handle());
+    return true;
+}
+
 } // namespace
 
 void RegisterD3d11Nv12FrameMapper() noexcept {
     RegisterNativeNv12FrameMapper(&MapD3d11Nv12FrameBuffer);
+    RegisterNativeVideoFrameExtractor(&ExtractD3d11Nv12NativeDescriptor);
 }
 
 const D3d11Nv12FrameBuffer* D3d11Nv12FrameBuffer::FromVideoFrameBuffer(

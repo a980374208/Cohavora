@@ -74,11 +74,30 @@ void VideoRenderRouter::RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot) {
         // A producer can retain a D3D texture or perform slow final release.
         // Both materialization and retirement happen outside the metadata lock.
         producer.reset();
+        bool published = false;
+        std::shared_ptr<std::mutex> notify_mutex;
+        std::shared_ptr<std::function<void()>> notify_cb_holder;
         if (frame) {
             std::lock_guard lock(slot->mutex);
             if (!slot->closed && slot->epoch == epoch && slot->requested && !slot->frame) {
                 slot->frame = {{}, std::move(frame)};
                 slot->requested = false;
+                published = true;
+                notify_mutex = slot->notify_mutex;
+                notify_cb_holder = slot->notify_callback;
+            }
+        }
+        if (published && notify_mutex && notify_cb_holder) {
+            std::function<void()> cb;
+            {
+                std::lock_guard cb_lock(*notify_mutex);
+                cb = *notify_cb_holder;
+            }
+            if (cb) {
+                try {
+                    cb();
+                } catch (...) {
+                }
             }
         }
     }
@@ -136,6 +155,7 @@ bool VideoRenderRouter::SubmitReady(const std::string& track_id, uint64_t genera
     }
     slot->changed.notify_one();
     submitted_.fetch_add(1, std::memory_order_relaxed);
+    NotifyFrameReady();
     return true;
 }
 
@@ -214,6 +234,8 @@ bool VideoRenderRouter::RegisterTrackBinding(const std::string& track_id,
                 return false;
             }
             slot = std::make_shared<LatestFrameSlot>();
+            slot->notify_mutex = ready_callback_mutex_;
+            slot->notify_callback = frame_ready_callback_;
             tracks_.emplace(track_id, slot);
         }
     }
@@ -259,20 +281,23 @@ bool VideoRenderRouter::SubmitBound(const std::string& track_id,
         slot = it->second;
     }
 
-    std::lock_guard<std::mutex> lock(slot->mutex);
-    if (slot->closed || slot->binding_generation != binding_generation) {
-        rejected_binding_.fetch_add(1, std::memory_order_relaxed);
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(slot->mutex);
+        if (slot->closed || slot->binding_generation != binding_generation) {
+            rejected_binding_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (slot->frame || slot->lazy_producer) {
+            replaced_before_render_.fetch_add(1, std::memory_order_relaxed);
+        }
+        ++slot->epoch;
+        slot->requested = false;
+        slot->discard_pending = true;
+        slot->frame = {std::move(frame), {}};
     }
-    if (slot->frame || slot->lazy_producer) {
-        replaced_before_render_.fetch_add(1, std::memory_order_relaxed);
-    }
-    ++slot->epoch;
-    slot->requested = false;
-    slot->discard_pending = true;
-    slot->frame = {std::move(frame), {}};
     slot->changed.notify_one();
     submitted_.fetch_add(1, std::memory_order_relaxed);
+    NotifyFrameReady();
     return true;
 }
 
@@ -373,6 +398,33 @@ void VideoRenderRouter::DiscardLatest(const std::string& track_id, uint64_t gene
     slot->changed.notify_one();
 }
 
+void VideoRenderRouter::SetFrameReadyCallback(std::function<void()> callback) {
+    std::function<void()> retired;
+    {
+        std::lock_guard<std::mutex> lock(*ready_callback_mutex_);
+        if (active()) {
+            retired = std::exchange(*frame_ready_callback_, std::move(callback));
+        } else {
+            retired = std::move(callback);
+        }
+    }
+    retired = {};
+}
+
+void VideoRenderRouter::NotifyFrameReady() const noexcept {
+    std::function<void()> cb;
+    try {
+        {
+            std::lock_guard<std::mutex> lock(*ready_callback_mutex_);
+            cb = *frame_ready_callback_;
+        }
+        if (cb && active()) {
+            cb();
+        }
+    } catch (...) {
+    }
+}
+
 void VideoRenderRouter::Deactivate(uint64_t generation) {
     uint64_t expected = generation;
     if (!active_generation_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
@@ -381,6 +433,13 @@ void VideoRenderRouter::Deactivate(uint64_t generation) {
         }
         return;
     }
+
+    std::function<void()> retired_cb;
+    {
+        std::lock_guard<std::mutex> cb_lock(*ready_callback_mutex_);
+        retired_cb = std::exchange(*frame_ready_callback_, {});
+    }
+    retired_cb = {};
 
     std::lock_guard<std::mutex> lock(tracks_mutex_);
     for (const auto& [id, slot] : tracks_) CloseSlot(slot);
@@ -422,6 +481,8 @@ std::shared_ptr<VideoRenderRouter::LatestFrameSlot> VideoRenderRouter::FindSlotF
     }
 
     auto slot = std::make_shared<LatestFrameSlot>();
+    slot->notify_mutex = ready_callback_mutex_;
+    slot->notify_callback = frame_ready_callback_;
     tracks_.emplace(track_id, slot);
     return slot;
 }

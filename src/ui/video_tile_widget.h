@@ -48,6 +48,7 @@ public:
 	void resetForReuse(const QString &displayName, float remoteVolume = 1.0f, bool locallyMuted = false);
 
 	bool isLocal() const { return _isLocal; }
+	bool isScreenShare() const noexcept { return _isScreenShare; }
 	bool isVideoActive() const { return _isVideoActive; }
 	void setVideoActive(bool active);
 
@@ -197,6 +198,9 @@ private:
 	AudioVisualizerWidget *_visualizer = nullptr;
 
 	QImage _currentFrame;
+	QImage _scaledPaintFrame;
+	qint64 _scaledPaintCacheKey = 0;
+	QSize _scaledPaintTargetSize;
 	livekit::render::RenderFrameMetadata::Ptr _currentRenderFrame;
 	std::mutex _frameMutex;
 	bool _remoteInputEnabled = false;

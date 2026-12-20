@@ -9,9 +9,10 @@
 #include "ui/dx11/dx11_renderer.h"
 #include <algorithm>
 #include <cmath>
-#include <map>
+#include <cstring>
 #include <new>
 #include <thread>
+#include <vector>
 
 using livekit::dx11::Dx11Renderer;
 using livekit::dx11::PixelFormatType;
@@ -38,6 +39,96 @@ struct Resource {
     uint64_t last_ticket = 0;
     bool imported_active = false;
 };
+
+// O(1) direct-indexed table for typical small resource IDs with a compact
+// flat overflow array for high/sparse IDs; avoids std::map node allocations.
+struct FlatResourceTable {
+    static constexpr size_t kDirectSlots = 256;
+    struct Entry {
+        uint64_t id = 0;
+        bool occupied = false;
+        Resource value;
+    };
+    std::array<Entry, kDirectSlots> direct{};
+    std::vector<Entry> overflow;
+    size_t count = 0;
+
+    size_t size() const noexcept { return count; }
+
+    Resource* find(uint64_t id) noexcept {
+        if (id < kDirectSlots) {
+            return direct[id].occupied ? &direct[id].value : nullptr;
+        }
+        for (auto& e : overflow) {
+            if (e.id == id) return &e.value;
+        }
+        return nullptr;
+    }
+
+    Resource& get_or_insert(uint64_t id) {
+        if (id < kDirectSlots) {
+            auto& slot = direct[id];
+            if (!slot.occupied) {
+                slot.id = id;
+                slot.occupied = true;
+                slot.value = {};
+                ++count;
+            }
+            return slot.value;
+        }
+        for (auto& e : overflow) {
+            if (e.id == id) return e.value;
+        }
+        overflow.push_back(Entry{id, true, {}});
+        ++count;
+        return overflow.back().value;
+    }
+
+    bool erase(uint64_t id, uint64_t generation, auto&& on_erase) {
+        if (id < kDirectSlots) {
+            auto& slot = direct[id];
+            if (slot.occupied && slot.value.generation == generation) {
+                on_erase(slot.value);
+                slot.value = {};
+                slot.occupied = false;
+                --count;
+                return true;
+            }
+            return false;
+        }
+        for (size_t i = 0; i < overflow.size(); ++i) {
+            if (overflow[i].id == id && overflow[i].value.generation == generation) {
+                on_erase(overflow[i].value);
+                overflow[i] = std::move(overflow.back());
+                overflow.pop_back();
+                --count;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename Fn>
+    void for_each(Fn&& fn) {
+        for (auto& slot : direct) {
+            if (slot.occupied) fn(slot.value);
+        }
+        for (auto& e : overflow) {
+            fn(e.value);
+        }
+    }
+
+    void clear() {
+        for (auto& slot : direct) {
+            if (slot.occupied) {
+                slot.value = {};
+                slot.occupied = false;
+            }
+        }
+        overflow.clear();
+        count = 0;
+    }
+};
 template<class F> lk_render_result Guard(F&& call) noexcept {
     try { return call(); }
     catch (const std::bad_alloc&) { return LK_RENDER_OUT_OF_MEMORY; }
@@ -55,7 +146,12 @@ struct lk_render_device {
     ComPtr<ID3D11Device5> device5;
     ComPtr<ID3D11DeviceContext4> context4;
     LUID adapter{};
-    std::map<uint64_t, Resource> resources;
+    FlatResourceTable resources;
+    std::vector<Dx11Renderer::SolidInstance> solid_batch;
+    std::vector<RECT> dirty_rects;
+    std::array<float, 4> last_clear_rgba{ -1.0f, -1.0f, -1.0f, -1.0f };
+    uint32_t last_target_w = 0;
+    uint32_t last_target_h = 0;
     std::thread::id owner = std::this_thread::get_id();
     uint64_t surface_generation = 0;
     uint32_t max_resources = 0;
@@ -128,7 +224,7 @@ void LK_RENDER_CALL Destroy(lk_render_device* d, uint32_t) noexcept {
         catch (...) { /* An inspection callback must never unwind across the C ABI. */ }
     }
 #endif
-    for (auto& [id, resource] : d->resources) RetireImported(d, resource);
+    d->resources.for_each([&](Resource& resource) { RetireImported(d, resource); });
     d->resources.clear();
     d->renderer.Cleanup();
     delete d;
@@ -170,12 +266,12 @@ lk_render_result Upload(lk_render_device* d, lk_render_resource_id id, const lk_
     auto status = ValidateFrame(f, overlay);
     if (status != LK_RENDER_OK) return status;
     if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
-    auto it = d->resources.find(id.value);
-    if (it != d->resources.end() && it->second.generation != id.generation) return LK_RENDER_INVALID_ARGUMENT;
-    if (it == d->resources.end() && d->resources.size() >= d->max_resources) return LK_RENDER_OUT_OF_MEMORY;
-    // Upload into an inactive buffer, commit only after every plane succeeds.
-    // Reuse two buffers per stream so unchanged dimensions do not allocate per frame.
-    GpuFrame candidate = it == d->resources.end() ? GpuFrame{} : it->second.spare;
+    Resource* existing = d->resources.find(id.value);
+    if (existing && existing->generation != id.generation) return LK_RENDER_INVALID_ARGUMENT;
+    if (!existing && d->resources.size() >= d->max_resources) return LK_RENDER_OUT_OF_MEMORY;
+    // Upload into an inactive dynamic buffer via WRITE_DISCARD to avoid GPU stalls,
+    // and commit only after every plane succeeds.
+    GpuFrame candidate = existing ? std::move(existing->spare) : GpuFrame{};
     if (candidate.width != f->width || candidate.height != f->height || candidate.format != f->format) {
         candidate = {};
         candidate.width = f->width; candidate.height = f->height; candidate.format = f->format;
@@ -187,21 +283,50 @@ lk_render_result Upload(lk_render_device* d, lk_render_resource_id id, const lk_
             desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
             desc.Format = f->format == LK_RENDER_RGBA8 ? DXGI_FORMAT_R8G8B8A8_UNORM
                 : (f->format == LK_RENDER_NV12 && i ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8_UNORM);
-            desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             const auto device = d->renderer.device();
             HRESULT hr = device->CreateTexture2D(&desc, nullptr, candidate.textures[i].GetAddressOf());
             if (SUCCEEDED(hr)) hr = device->CreateShaderResourceView(candidate.textures[i].Get(), nullptr, candidate.views[i].GetAddressOf());
-            if (FAILED(hr)) return hr == E_OUTOFMEMORY ? LK_RENDER_OUT_OF_MEMORY : LK_RENDER_DEVICE_LOST;
+            if (FAILED(hr)) {
+                if (existing) existing->spare = {};
+                return hr == E_OUTOFMEMORY ? LK_RENDER_OUT_OF_MEMORY : LK_RENDER_DEVICE_LOST;
+            }
         }
     }
-    for (uint32_t i = 0; i < f->plane_count; ++i) d->renderer.context()->UpdateSubresource(
-        candidate.textures[i].Get(), 0, nullptr, f->planes[i].data, f->planes[i].stride_bytes, 0);
-    if (FAILED(d->renderer.device()->GetDeviceRemovedReason())) return LK_RENDER_DEVICE_LOST;
+    auto* ctx = d->renderer.context();
+    for (uint32_t i = 0; i < f->plane_count; ++i) {
+        const auto& p = f->planes[i];
+        const uint32_t components = f->format == LK_RENDER_RGBA8 ? 4u : (f->format == LK_RENDER_NV12 && i ? 2u : 1u);
+        const size_t row_bytes = static_cast<size_t>(p.width_samples) * components;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const HRESULT map_hr = ctx->Map(candidate.textures[i].Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        if (FAILED(map_hr) || !mapped.pData) {
+            if (existing) existing->spare = std::move(candidate);
+            return map_hr == E_OUTOFMEMORY ? LK_RENDER_OUT_OF_MEMORY : LK_RENDER_DEVICE_LOST;
+        }
+        auto* dst = static_cast<uint8_t*>(mapped.pData);
+        const auto* src = p.data;
+        if (mapped.RowPitch == p.stride_bytes && p.stride_bytes == row_bytes) {
+            std::memcpy(dst, src, row_bytes * p.height_samples);
+        } else {
+            for (uint32_t row = 0; row < p.height_samples; ++row) {
+                std::memcpy(dst + static_cast<size_t>(row) * mapped.RowPitch,
+                            src + static_cast<size_t>(row) * p.stride_bytes,
+                            row_bytes);
+            }
+        }
+        ctx->Unmap(candidate.textures[i].Get(), 0);
+    }
     candidate.rotation = f->rotation_degrees; candidate.overlay = overlay;
     candidate.color = {static_cast<livekit::render::RenderColorMatrix>(f->color_matrix),
         static_cast<livekit::render::RenderColorRange>(f->color_range)};
-    auto& resource = d->resources[id.value];
-    if (!RetireImported(d, resource)) return LK_RENDER_DEVICE_LOST;
+    auto& resource = existing ? *existing : d->resources.get_or_insert(id.value);
+    if (!RetireImported(d, resource)) {
+        resource.spare = std::move(candidate);
+        return LK_RENDER_DEVICE_LOST;
+    }
     resource.generation = id.generation;
     resource.spare = std::move(resource.active);
     resource.active = std::move(candidate);
@@ -217,11 +342,11 @@ lk_render_result LK_RENDER_CALL ImportNv12(lk_render_device* d, lk_render_resour
             return LK_RENDER_INVALID_ARGUMENT;
         if (!d->device5 || !d->context4 || input->adapter_low != d->adapter.LowPart ||
             input->adapter_high != d->adapter.HighPart) return LK_RENDER_UNSUPPORTED;
-        auto it = d->resources.find(id.value);
-        if (it != d->resources.end() && it->second.generation != id.generation) return LK_RENDER_INVALID_ARGUMENT;
-        if (it == d->resources.end() && d->resources.size() >= d->max_resources) return LK_RENDER_OUT_OF_MEMORY;
+        Resource* existing = d->resources.find(id.value);
+        if (existing && existing->generation != id.generation) return LK_RENDER_INVALID_ARGUMENT;
+        if (!existing && d->resources.size() >= d->max_resources) return LK_RENDER_OUT_OF_MEMORY;
         Resource first;
-        auto& r = it == d->resources.end() ? first : it->second;
+        auto& r = existing ? *existing : first;
         auto entry = std::find_if(r.imports.begin(), r.imports.end(),
             [&](const auto& e) { return e.allocation == input->allocation_id; });
         if (entry == r.imports.end()) {
@@ -263,7 +388,7 @@ lk_render_result LK_RENDER_CALL ImportNv12(lk_render_device* d, lk_render_resour
         ++r.last_ticket;
         auto* fence = r.retired.Get();
         const auto value = r.last_ticket;
-        if (it == d->resources.end()) d->resources.emplace(id.value, std::move(first));
+        if (!existing) d->resources.get_or_insert(id.value) = std::move(first);
         *ticket = {reinterpret_cast<uintptr_t>(fence), value};
         return LK_RENDER_OK;
     });
@@ -277,11 +402,7 @@ lk_render_result LK_RENDER_CALL UploadOverlay(lk_render_device* d, lk_render_res
 }
 void LK_RENDER_CALL Remove(lk_render_device* d, lk_render_resource_id id) noexcept {
     if (!OnOwner(d)) return;
-    const auto it = d->resources.find(id.value);
-    if (it != d->resources.end() && it->second.generation == id.generation) {
-        RetireImported(d, it->second);
-        d->resources.erase(it);
-    }
+    d->resources.erase(id.value, id.generation, [&](Resource& r) { RetireImported(d, r); });
 }
 lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_frame_target* t, const lk_render_scene_view* scene) noexcept {
     return Guard([&]() -> lk_render_result {
@@ -298,13 +419,28 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
                 int64_t(c.destination.y) + c.destination.height > 32767) return LK_RENDER_INVALID_ARGUMENT;
             if (!c.resource.value) { if (c.resource.generation) return LK_RENDER_INVALID_ARGUMENT; }
             else {
-                const auto it = d->resources.find(c.resource.value);
-                if (it == d->resources.end() || it->second.generation != c.resource.generation) return LK_RENDER_INVALID_ARGUMENT;
+                const auto* res = d->resources.find(c.resource.value);
+                if (!res || res->generation != c.resource.generation) return LK_RENDER_INVALID_ARGUMENT;
             }
         }
         status = Resize(d, t);
         if (status != LK_RENDER_OK) return status;
         if (!d->renderer.BeginFrame(scene->clear_rgba[0], scene->clear_rgba[1], scene->clear_rgba[2], scene->clear_rgba[3])) return LK_RENDER_DEVICE_LOST;
+        const bool same_frame_backdrop =
+            d->last_target_w == t->pixel_width && d->last_target_h == t->pixel_height &&
+            std::memcmp(d->last_clear_rgba.data(), scene->clear_rgba, sizeof(d->last_clear_rgba)) == 0;
+        d->dirty_rects.clear();
+        d->solid_batch.clear();
+        const float inv_w = 2.0f / static_cast<float>(t->pixel_width);
+        const float inv_h = 2.0f / static_cast<float>(t->pixel_height);
+
+        const auto record_dirty = [&](LONG l, LONG top_v, LONG r_v, LONG b_v) {
+            if (!same_frame_backdrop || d->dirty_rects.size() >= 64) return;
+            if (l < r_v && top_v < b_v) {
+                d->dirty_rects.push_back(RECT{l, top_v, r_v, b_v});
+            }
+        };
+
         for (uint32_t i = 0; i < scene->command_count; ++i) {
             const auto& c = scene->commands[i];
             const auto left = std::clamp<int64_t>(c.clip.x, 0, t->pixel_width);
@@ -312,12 +448,55 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
             const auto right = std::clamp<int64_t>(int64_t(c.clip.x) + c.clip.width, 0, t->pixel_width);
             const auto bottom = std::clamp<int64_t>(int64_t(c.clip.y) + c.clip.height, 0, t->pixel_height);
             if (left >= right || top >= bottom || !c.destination.width || !c.destination.height) continue;
-            d->renderer.SetClip(int(left), int(top), int(right), int(bottom));
-            d->renderer.SetViewport(c.destination.x, c.destination.y, c.destination.width, c.destination.height);
+
             if (!c.resource.value) {
-                d->renderer.DrawSolidQuad(c.color[0], c.color[1], c.color[2], c.color[3]);
+                // Batch consecutive solid quads sharing the same scissor clip into one instanced draw.
+                d->solid_batch.clear();
+                uint32_t j = i;
+                while (j < scene->command_count) {
+                    const auto& sc = scene->commands[j];
+                    if (sc.resource.value) break;
+                    const auto sl = std::clamp<int64_t>(sc.clip.x, 0, t->pixel_width);
+                    const auto st = std::clamp<int64_t>(sc.clip.y, 0, t->pixel_height);
+                    const auto sr = std::clamp<int64_t>(int64_t(sc.clip.x) + sc.clip.width, 0, t->pixel_width);
+                    const auto sb = std::clamp<int64_t>(int64_t(sc.clip.y) + sc.clip.height, 0, t->pixel_height);
+                    if (sl >= sr || st >= sb || !sc.destination.width || !sc.destination.height) {
+                        ++j;
+                        continue;
+                    }
+                    if (sl != left || st != top || sr != right || sb != bottom) break;
+                    Dx11Renderer::SolidInstance inst{};
+                    inst.ndc_rect[0] = static_cast<float>(sc.destination.x) * inv_w - 1.0f;
+                    inst.ndc_rect[1] = 1.0f - static_cast<float>(sc.destination.y) * inv_h;
+                    inst.ndc_rect[2] = static_cast<float>(sc.destination.width) * inv_w;
+                    inst.ndc_rect[3] = static_cast<float>(sc.destination.height) * inv_h;
+                    std::memcpy(inst.color, sc.color, sizeof(inst.color));
+                    d->solid_batch.push_back(inst);
+                    const LONG dl = static_cast<LONG>(std::clamp<int64_t>(sc.destination.x, left, right));
+                    const LONG dt = static_cast<LONG>(std::clamp<int64_t>(sc.destination.y, top, bottom));
+                    const LONG dr = static_cast<LONG>(std::clamp<int64_t>(int64_t(sc.destination.x) + sc.destination.width, left, right));
+                    const LONG db = static_cast<LONG>(std::clamp<int64_t>(int64_t(sc.destination.y) + sc.destination.height, top, bottom));
+                    record_dirty(dl, dt, dr, db);
+                    ++j;
+                }
+                d->renderer.SetClip(int(left), int(top), int(right), int(bottom));
+                if (d->solid_batch.size() > 1) {
+                    d->renderer.SetViewport(0, 0, int(t->pixel_width), int(t->pixel_height));
+                    d->renderer.DrawSolidQuadsInstanced(d->solid_batch.data(), static_cast<UINT>(d->solid_batch.size()));
+                } else {
+                    d->renderer.SetViewport(c.destination.x, c.destination.y, c.destination.width, c.destination.height);
+                    d->renderer.DrawSolidQuad(c.color[0], c.color[1], c.color[2], c.color[3]);
+                }
+                i = j - 1;
             } else {
-                const auto& f = d->resources.at(c.resource.value).active;
+                const LONG dl = static_cast<LONG>(std::clamp<int64_t>(c.destination.x, left, right));
+                const LONG dt = static_cast<LONG>(std::clamp<int64_t>(c.destination.y, top, bottom));
+                const LONG dr = static_cast<LONG>(std::clamp<int64_t>(int64_t(c.destination.x) + c.destination.width, left, right));
+                const LONG db = static_cast<LONG>(std::clamp<int64_t>(int64_t(c.destination.y) + c.destination.height, top, bottom));
+                record_dirty(dl, dt, dr, db);
+                d->renderer.SetClip(int(left), int(top), int(right), int(bottom));
+                d->renderer.SetViewport(c.destination.x, c.destination.y, c.destination.width, c.destination.height);
+                const auto& f = d->resources.find(c.resource.value)->active;
                 if (f.overlay) d->renderer.DrawPremultipliedOverlay(f.views[0].Get(), c.color);
                 else {
                     d->renderer.SetRotation(static_cast<livekit::VideoRotation>(f.rotation));
@@ -329,7 +508,12 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
                 }
             }
         }
-        if (d->renderer.EndFrame(true)) return LK_RENDER_OK;
+        std::memcpy(d->last_clear_rgba.data(), scene->clear_rgba, sizeof(d->last_clear_rgba));
+        d->last_target_w = t->pixel_width;
+        d->last_target_h = t->pixel_height;
+        const bool use_dirty = same_frame_backdrop && !d->dirty_rects.empty() && d->dirty_rects.size() < 64;
+        if (d->renderer.EndFrameDirty(true, use_dirty ? d->dirty_rects.data() : nullptr,
+                use_dirty ? static_cast<UINT>(d->dirty_rects.size()) : 0u)) return LK_RENDER_OK;
         const auto failure = d->renderer.last_present_result();
         return failure == DXGI_ERROR_DEVICE_REMOVED || failure == DXGI_ERROR_DEVICE_RESET ||
             failure == DXGI_ERROR_DEVICE_HUNG || failure == DXGI_ERROR_DRIVER_INTERNAL_ERROR

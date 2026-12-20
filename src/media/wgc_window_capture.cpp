@@ -1,5 +1,6 @@
 #include "wgc_window_capture.h"
 #include "d3d11_nv12_frame_buffer.h"
+#include "platform/win/shared_d3d11_device_manager.h"
 #include "desktop_frame_buffer_pool.h"
 #include "modules/desktop_capture/desktop_frame.h"
 #include "modules/desktop_capture/shared_desktop_frame.h"
@@ -199,20 +200,28 @@ private:
         winrt::check_hresult(screen_
             ? factory->CreateForMonitor(monitor_, winrt::guid_of<capture::GraphicsCaptureItem>(), winrt::put_abi(item_))
             : factory->CreateForWindow(window_, winrt::guid_of<capture::GraphicsCaptureItem>(), winrt::put_abi(item_)));
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, device_.put(), nullptr, context_.put());
-        if (FAILED(hr)) {
-            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                device_.put(), nullptr, context_.put());
+        if (auto shared = win::SharedD3d11DeviceManager::Instance().AcquireDefaultDevice();
+            shared && shared->device && shared->context) {
+            device_.copy_from(shared->device.Get());
+            context_.copy_from(shared->context.Get());
+            adapter_luid_ = shared->adapter_luid;
+            device_context_mutex_ = shared->context_mutex;
+        } else {
+            HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, device_.put(), nullptr, context_.put());
+            if (FAILED(hr)) {
+                hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                    device_.put(), nullptr, context_.put());
+            }
+            winrt::check_hresult(hr);
+            if (auto mt = device_.try_as<ID3D10Multithread>()) {
+                mt->SetMultithreadProtected(TRUE);
+            }
+            QueryD3d11AdapterLuid(device_.get(), &adapter_luid_);
+            device_context_mutex_ = std::make_shared<std::mutex>();
         }
-        winrt::check_hresult(hr);
-        if (auto mt = device_.try_as<ID3D10Multithread>()) {
-            mt->SetMultithreadProtected(TRUE);
-        }
-        QueryD3d11AdapterLuid(device_.get(), &adapter_luid_);
-        device_context_mutex_ = std::make_shared<std::mutex>();
         auto dxgi = device_.as<IDXGIDevice>();
         winrt::com_ptr<IInspectable> inspectable;
         winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
@@ -470,38 +479,44 @@ private:
         }
         adapter_luid_ = adapter_desc.AdapterLuid;
 
-        D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
-        HRESULT created = D3D11CreateDevice(
-            matched_adapter.Get(),
-            D3D_DRIVER_TYPE_UNKNOWN,
-            nullptr,
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr,
-            0,
-            D3D11_SDK_VERSION,
-            device_.GetAddressOf(),
-            &feature_level,
-            context_.GetAddressOf());
-        if (FAILED(created)) {
-            created = D3D11CreateDevice(
+        if (auto shared = win::SharedD3d11DeviceManager::Instance().AcquireForAdapter(adapter_luid_);
+            shared && shared->device && shared->context) {
+            device_ = shared->device;
+            context_ = shared->context;
+        } else {
+            D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+            HRESULT created = D3D11CreateDevice(
                 matched_adapter.Get(),
                 D3D_DRIVER_TYPE_UNKNOWN,
                 nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 nullptr,
                 0,
                 D3D11_SDK_VERSION,
                 device_.GetAddressOf(),
                 &feature_level,
                 context_.GetAddressOf());
-        }
-        if (FAILED(created) || !device_ || !context_) {
-            Close();
-            return false;
-        }
-        Microsoft::WRL::ComPtr<ID3D10Multithread> mt;
-        if (SUCCEEDED(device_.As(&mt)) && mt) {
-            mt->SetMultithreadProtected(TRUE);
+            if (FAILED(created)) {
+                created = D3D11CreateDevice(
+                    matched_adapter.Get(),
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    nullptr,
+                    0,
+                    D3D11_SDK_VERSION,
+                    device_.GetAddressOf(),
+                    &feature_level,
+                    context_.GetAddressOf());
+            }
+            if (FAILED(created) || !device_ || !context_) {
+                Close();
+                return false;
+            }
+            Microsoft::WRL::ComPtr<ID3D10Multithread> mt;
+            if (SUCCEEDED(device_.As(&mt)) && mt) {
+                mt->SetMultithreadProtected(TRUE);
+            }
         }
 
         device_context_mutex_ = std::make_shared<std::mutex>();

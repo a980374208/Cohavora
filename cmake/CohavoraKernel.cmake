@@ -181,12 +181,16 @@ set(COHAVORA_DESKTOP_MEDIA_HEADERS
 if(WIN32)
     list(APPEND COHAVORA_DESKTOP_MEDIA_SOURCES
         src/core/screen_share_session.cpp
+        src/rtc/win/d3d11va_video_decoder.h
+        src/rtc/win/d3d11va_video_decoder.cpp
         src/render/native_screen_preview_win.cpp
         src/media/media_converters.cpp
         src/media/wasapi_enumerator.cpp
         src/media/wasapi_capture.cpp
         src/media/dshow_enumerator.cpp
         src/media/dshow_capture.cpp
+        src/media/mf_camera_capture_win.h
+        src/media/mf_camera_capture_win.cpp
         src/media/desktop_capture.cpp
         src/media/d3d11_nv12_frame_buffer.cpp
         src/media/d3d11_nv12_frame_buffer.h
@@ -254,17 +258,27 @@ add_library(cohavora_kernel_rtc STATIC
     ${COHAVORA_KERNEL_RTC_HEADERS}
 )
 set_target_properties(cohavora_kernel_rtc PROPERTIES
-    POSITION_INDEPENDENT_CODE ON)
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
+if(TARGET protobuf::libprotobuf-lite)
+    set(COHAVORA_PROTOBUF_TARGET protobuf::libprotobuf-lite)
+else()
+    set(COHAVORA_PROTOBUF_TARGET protobuf::libprotobuf)
+endif()
 
 target_link_libraries(cohavora_kernel_rtc PUBLIC
     cohavora_media_diagnostics
     cohavora_whiteboard_model
     cohavora_business_core
     cohavora_plugins
+    cohavora_mimalloc_runtime
+    cohavora_fast_json
     asio::asio
     OpenSSL::SSL
     OpenSSL::Crypto
-    protobuf::libprotobuf
+    ${COHAVORA_PROTOBUF_TARGET}
     spdlog::spdlog
     ZLIB::ZLIB
     nlohmann_json::nlohmann_json)
@@ -335,6 +349,9 @@ if(NOT COHAVORA_BUILD_KERNEL_ONLY)
         ${COHAVORA_DESKTOP_MEDIA_SOURCES}
         ${COHAVORA_DESKTOP_MEDIA_HEADERS}
     )
+    set_target_properties(cohavora_desktop_media PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
     target_link_libraries(cohavora_desktop_media PUBLIC cohavora_kernel_rtc)
     if(WIN32)
         target_link_libraries(cohavora_desktop_media PUBLIC
@@ -345,6 +362,10 @@ if(NOT COHAVORA_BUILD_KERNEL_ONLY)
             shell32
             strmiids
             amstrmid
+            mf
+            mfplat
+            mfreadwrite
+            mfuuid
         )
     endif()
     target_link_libraries(cohavora_core INTERFACE

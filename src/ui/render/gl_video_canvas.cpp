@@ -11,10 +11,10 @@
 #include <QtCore/QPointer>
 #include <QtCore/QThread>
 #include <QtCore/QDebug>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <set>
 #include <utility>
 
 #if defined(__linux__) && defined(__GLIBC__)
@@ -80,7 +80,8 @@ struct GlVideoCanvas::Worker {
     std::condition_variable wake;
     // Complete snapshots, not deltas: replacement cannot lose removals/uploads.
     // At most one pending and one executing scene; no lock encloses driver work.
-    std::shared_ptr<const Scene> pending;
+    std::shared_ptr<Scene> pending;
+    std::vector<std::shared_ptr<Scene>> recycled;
     std::function<void()> beforePresent;
     QString driver, failure;
     uint32_t moduleVersion = 0;
@@ -130,12 +131,24 @@ struct GlVideoCanvas::Worker {
         }
         std::unique_ptr<BackendDevice> device;
         struct UploadedResource {
+            uint64_t key = 0;
             lk_render_resource_id id{};
             std::shared_ptr<CanvasFrame> frame;
             qint64 imageCacheKey = 0;
+            uint64_t seen_stamp = 0;
         };
-        std::map<uint64_t, UploadedResource> uploaded;
-        std::shared_ptr<const Scene> scene;
+        std::vector<UploadedResource> uploaded;
+        uploaded.reserve(kMaxResources);
+        std::vector<uint64_t> submitted_resource_ids;
+        submitted_resource_ids.reserve(kMaxResources);
+        uint64_t live_stamp = 0;
+        const auto find_uploaded = [&](uint64_t key) -> UploadedResource* {
+            for (auto& entry : uploaded) {
+                if (entry.key == key) return &entry;
+            }
+            return nullptr;
+        };
+        std::shared_ptr<Scene> scene;
         bool lost = false;
         bool moduleInfoQueried = false;
         const auto healthy = [&] {
@@ -151,7 +164,18 @@ struct GlVideoCanvas::Worker {
                 std::unique_lock<std::mutex> lock(mutex);
                 wake.wait_for(lock, std::chrono::milliseconds(250), [&] { return stop.load() || bool(pending); });
                 if (stop.load()) break;
-                if (pending) scene = std::exchange(pending, {});
+                if (pending) {
+                    if (scene) {
+                        scene->resources.clear();
+                        scene->commands.clear();
+                        if (recycled.size() < 4) {
+                            recycled.push_back(std::move(scene));
+                        } else {
+                            scene.reset();
+                        }
+                    }
+                    scene = std::exchange(pending, {});
+                }
                 hook = beforePresent;
             }
             activity->busySince.store(Now());
@@ -176,15 +200,24 @@ struct GlVideoCanvas::Worker {
                 failed("resize-failed", result);
                 break;
             }
-            std::set<uint64_t> live;
-            for (const auto& resource : scene->resources) live.insert(resource.id.value);
-            for (auto it = uploaded.begin(); it != uploaded.end();) {
-                if (!live.count(it->first)) { device->Remove(it->second.id); it = uploaded.erase(it); }
-                else ++it;
+            ++live_stamp;
+            for (const auto& resource : scene->resources) {
+                if (auto* entry = find_uploaded(resource.id.value)) {
+                    entry->seen_stamp = live_stamp;
+                }
+            }
+            for (size_t i = 0; i < uploaded.size();) {
+                if (uploaded[i].seen_stamp != live_stamp) {
+                    device->Remove(uploaded[i].id);
+                    uploaded[i] = std::move(uploaded.back());
+                    uploaded.pop_back();
+                } else {
+                    ++i;
+                }
             }
             for (const auto& resource : scene->resources) {
-                const auto it = uploaded.find(resource.id.value);
-                if (it != uploaded.end() && it->second.frame == resource.frame && it->second.imageCacheKey == resource.image.cacheKey()) continue;
+                auto* existing = find_uploaded(resource.id.value);
+                if (existing && existing->frame == resource.frame && existing->imageCacheKey == resource.image.cacheKey()) continue;
                 if (resource.frame) {
                     const auto upload_started_at = Clock::now();
                     result = device->Upload(resource.id, resource.frame->pixels->view());
@@ -203,7 +236,14 @@ struct GlVideoCanvas::Worker {
                 }
                 if (result != LK_RENDER_OK) break;
                 if (resource.frame) resource.frame->pixels.reset();
-                uploaded[resource.id.value] = {resource.id, resource.frame, resource.image.cacheKey()};
+                if (existing) {
+                    existing->id = resource.id;
+                    existing->frame = resource.frame;
+                    existing->imageCacheKey = resource.image.cacheKey();
+                    existing->seen_stamp = live_stamp;
+                } else {
+                    uploaded.push_back({resource.id.value, resource.id, resource.frame, resource.image.cacheKey(), live_stamp});
+                }
             }
             std::chrono::microseconds render_duration{-1};
             if (result == LK_RENDER_OK) {
@@ -228,16 +268,18 @@ struct GlVideoCanvas::Worker {
             const auto swap_duration = std::chrono::duration_cast<std::chrono::microseconds>(
                 Clock::now() - swap_started_at);
             if (!healthy() || stop.load()) break;
-            std::set<uint64_t> submitted_resources;
+            submitted_resource_ids.clear();
             for (const auto& command : scene->commands) {
                 if (command.resource.value != 0) {
-                    submitted_resources.insert(command.resource.value);
+                    submitted_resource_ids.push_back(command.resource.value);
                 }
             }
+            std::sort(submitted_resource_ids.begin(), submitted_resource_ids.end());
             const auto submitted_at = Clock::now();
             CanvasRenderTimingBatch canvas_timing;
             for (const auto& resource : scene->resources) {
-                if (resource.frame && resource.frame->metadata && submitted_resources.contains(resource.id.value)) {
+                if (resource.frame && resource.frame->metadata &&
+                    std::binary_search(submitted_resource_ids.begin(), submitted_resource_ids.end(), resource.id.value)) {
                     canvas_timing.Add(*resource.frame->metadata);
                     resource.frame->metadata->NotifyRendered(
                         scene->measurement_point.c_str(), submitted_at);
@@ -263,6 +305,13 @@ struct GlVideoCanvas::Worker {
         // Cleanup can also block in a driver. Its owner stays alive, and UI
         // retirement never waits for this code or terminates its thread.
         activity->busySince.store(Now());
+        scene.reset();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending.reset();
+            recycled.clear();
+        }
+        uploaded.clear();
         if (device) device->Reset(lost ? LK_RENDER_DESTROY_ABANDON_GL : LK_RENDER_DESTROY_RELEASE);
         device.reset();
         context.doneCurrent();
@@ -513,7 +562,13 @@ void GlVideoCanvas::releaseRenderer() {
     if (worker_) {
         worker_->activity->retired.store(true, std::memory_order_release);
         worker_->stop.store(true);
-        { std::lock_guard<std::mutex> lock(worker_->mutex); worker_->pending.reset(); }
+        std::shared_ptr<Scene> dropped_pending;
+        std::vector<std::shared_ptr<Scene>> dropped_recycled;
+        {
+            std::lock_guard<std::mutex> lock(worker_->mutex);
+            dropped_pending = std::exchange(worker_->pending, {});
+            dropped_recycled = std::exchange(worker_->recycled, {});
+        }
         worker_->wake.notify_one();
         // Detach from the widget's native parent before it can be destroyed.
         // No Qt window container retains a second owning pointer to this child.
@@ -533,7 +588,19 @@ void GlVideoCanvas::submitFrame(const std::string& key, VideoRenderFrame::Ptr fr
 }
 void GlVideoCanvas::removeFrame(const std::string& key) { videos_.erase(key); }
 void GlVideoCanvas::removeDecorationTexture(const std::string& key) { overlays_.erase(key); }
-void GlVideoCanvas::clearBackend() { videos_.clear(); overlays_.clear(); building_.reset(); }
+void GlVideoCanvas::clearBackend() {
+    videos_.clear();
+    overlays_.clear();
+    building_.reset();
+    std::vector<std::shared_ptr<Scene>>{}.swap(scene_pool_);
+    if (worker_) {
+        std::vector<std::shared_ptr<Scene>> dropped_recycled;
+        {
+            std::lock_guard<std::mutex> lock(worker_->mutex);
+            dropped_recycled = std::exchange(worker_->recycled, {});
+        }
+    }
+}
 VideoFrameGeometry GlVideoCanvas::frameGeometry(const std::string& key) const {
     const auto it = videos_.find(key);
     if (it == videos_.end() || !it->second.frame) return {};
@@ -543,11 +610,21 @@ bool GlVideoCanvas::beginFrame(QSize& pixels) {
     if (failed_ || !worker_) return false;
     const auto dpr = surface_->devicePixelRatio();
     pixels = QSize(qRound(surface_->width()*dpr), qRound(surface_->height()*dpr));
-    building_ = std::make_shared<Scene>(); building_->target = target_;
+    if (!scene_pool_.empty()) {
+        building_ = std::move(scene_pool_.back());
+        scene_pool_.pop_back();
+        building_->resources.clear();
+        building_->commands.clear();
+    } else {
+        building_ = std::make_shared<Scene>();
+    }
+    building_->target = target_;
     building_->clear_color = stageClearColor();
     building_->sequence = ++submitted_;
     building_->measurement_point = "opengl_swap_buffers";
     building_->target.pixel_width = pixels.width(); building_->target.pixel_height = pixels.height();
+    building_->resources.reserve(videos_.size() + overlays_.size());
+    building_->commands.reserve((videos_.size() + overlays_.size()) * 3u + 4u);
     for (const auto& [_, resource] : videos_) building_->resources.push_back(resource);
     return true;
 }
@@ -576,8 +653,25 @@ bool GlVideoCanvas::drawDecoration(const VideoTileRect& tile, const QImage& inpu
 }
 bool GlVideoCanvas::endFrame() {
     if (failed_ || !worker_ || building_->commands.size() > 65536) return false;
-    { std::lock_guard<std::mutex> lock(worker_->mutex); worker_->pending = std::exchange(building_, {}); }
-    worker_->wake.notify_one(); return true;
+    std::shared_ptr<Scene> previous;
+    {
+        std::lock_guard<std::mutex> lock(worker_->mutex);
+        previous = std::exchange(worker_->pending, std::exchange(building_, {}));
+        while (!worker_->recycled.empty() && scene_pool_.size() < 4) {
+            scene_pool_.push_back(std::move(worker_->recycled.back()));
+            worker_->recycled.pop_back();
+        }
+        worker_->recycled.clear();
+    }
+    worker_->wake.notify_one();
+    if (previous) {
+        previous->resources.clear();
+        previous->commands.clear();
+        if (scene_pool_.size() < 4) {
+            scene_pool_.push_back(std::move(previous));
+        }
+    }
+    return true;
 }
 void GlVideoCanvas::setBeforePresentHook(std::function<void()> hook) {
     std::lock_guard<std::mutex> lock(worker_->mutex);

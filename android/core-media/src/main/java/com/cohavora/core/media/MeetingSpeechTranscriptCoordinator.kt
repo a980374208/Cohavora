@@ -100,6 +100,8 @@ internal class MeetingSpeechTranscriptCoordinator(
         speechMicTracks.remove(sid, peer)
     }
 
+    fun needsRemoteAudioPcm(): Boolean = speech != null
+
     fun offerRemoteAudio(participant: String, sid: String, pcm: ShortArray, sampleRate: Int, channels: Int) {
         val speechMode = uiStateProvider().speechMode
         if ((speechMode == MeetingSpeechMode.Device || speechMode == MeetingSpeechMode.RoomAgent) &&

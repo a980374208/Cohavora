@@ -10,6 +10,9 @@ LatestVideoFrameWorker::LatestVideoFrameWorker(std::shared_ptr<LatestVideoFrameC
     if (!core_) throw std::invalid_argument("latest video core is required");
     core_->SetWakeCallback([weak = std::weak_ptr<WakeState>(wake_)] {
         if (const auto wake = weak.lock()) {
+            if (wake->wake_pending.exchange(true, std::memory_order_seq_cst)) {
+                return;
+            }
             {
                 std::lock_guard lock(wake->mutex);
                 ++wake->revision;
@@ -59,6 +62,7 @@ void LatestVideoFrameWorker::Run() noexcept {
             {
                 std::lock_guard lock(wake_->mutex);
                 if (wake_->stopping) break;
+                wake_->wake_pending.store(false, std::memory_order_seq_cst);
                 revision = wake_->revision;
             }
             const auto now = LatestVideoFrameCore::Clock::now();

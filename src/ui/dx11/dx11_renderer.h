@@ -3,6 +3,7 @@
 #include "dx11_types.h"
 #include "dx11_color_conversion.h"
 #include <cstdint>
+#include <dxgi1_2.h>
 #include <memory>
 #include <mutex>
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
@@ -53,11 +54,18 @@ public:
     void SetClip(int left, int top, int right, int bottom);
     void SetYuvColorSpace(const render::RenderColorSpace& color_space);
     void SetRotation(VideoRotation rotation);
+    struct SolidInstance {
+        float ndc_rect[4]{};
+        float color[4]{};
+    };
+
     void DrawQuad(PixelFormatType format, ID3D11ShaderResourceView* const* srvs, UINT count,
                   const float* modulation = nullptr, bool opaque = true);
     void DrawSolidQuad(float r, float g, float b, float a = 1.0f);
+    void DrawSolidQuadsInstanced(const SolidInstance* instances, UINT count);
     void DrawPremultipliedOverlay(ID3D11ShaderResourceView* srv, const float* modulation = nullptr);
     bool EndFrame(bool vsync = true);
+    bool EndFrameDirty(bool vsync, const RECT* dirty_rects, UINT dirty_count);
     HRESULT last_present_result() const { return last_present_result_; }
     SwapModel requested_swap_model() const noexcept { return requested_swap_model_; }
     SwapModel active_swap_model() const noexcept { return active_swap_model_; }
@@ -89,9 +97,11 @@ private:
     int height_{0};
     bool initialized_{false};
     HRESULT last_present_result_{S_OK};
-    SwapModel requested_swap_model_{SwapModel::Discard};
+    SwapModel requested_swap_model_{SwapModel::FlipDiscard};
     SwapModel active_swap_model_{SwapModel::Discard};
     UINT swap_chain_flags_{0};
+    HANDLE frame_latency_waitable_{nullptr};
+    bool has_presented_since_resize_{false};
     std::int64_t frame_begin_us_{0};
     PresentTiming last_present_timing_{};
     mutable std::mutex render_mutex_;
@@ -103,11 +113,17 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGISwapChain> swap_chain_;
+    ComPtr<IDXGISwapChain1> swap_chain1_;
     ComPtr<ID3D11RenderTargetView> render_target_view_;
 
     // Pipeline state and shaders
     ComPtr<ID3D11VertexShader> vertex_shader_;
     ComPtr<ID3D11InputLayout> input_layout_;
+    ComPtr<ID3D11VertexShader> vs_solid_instanced_;
+    ComPtr<ID3D11InputLayout> solid_instanced_layout_;
+    ComPtr<ID3D11PixelShader> ps_solid_instanced_;
+    ComPtr<ID3D11Buffer> solid_instance_buffer_;
+    UINT solid_instance_capacity_{0};
 
     ComPtr<ID3D11PixelShader> ps_i420_;
     ComPtr<ID3D11PixelShader> ps_nv12_;

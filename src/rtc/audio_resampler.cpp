@@ -1,5 +1,6 @@
 #include "audio_resampler.h"
 
+#include "audio_pcm_simd.h"
 #include "common_audio/resampler/sinc_resampler.h"
 
 #ifdef COHAVORA_HAS_LIBSOXR
@@ -39,7 +40,9 @@ struct ChannelResamplerState final : public webrtc::SincResamplerCallback {
 
     explicit ChannelResamplerState(double io_ratio)
         : resampler(std::make_unique<webrtc::SincResampler>(
-              io_ratio, kStreamingRequestFrames, this)) {}
+              io_ratio, kStreamingRequestFrames, this)) {
+        fifo.reserve(2048);
+    }
 
     size_t available() const noexcept {
         return fifo.size() - read_offset;
@@ -49,13 +52,22 @@ struct ChannelResamplerState final : public webrtc::SincResamplerCallback {
         fifo.push_back(sample);
     }
 
+    void pushBlock(const float* samples, size_t count) {
+        if (count == 0) return;
+        const size_t old_size = fifo.size();
+        fifo.resize(old_size + count);
+        std::memcpy(fifo.data() + old_size, samples, count * sizeof(float));
+    }
+
     void compactIfNeeded() {
         if (read_offset == 0) return;
         if (read_offset >= fifo.size()) {
             fifo.clear();
             read_offset = 0;
         } else if (read_offset >= 1024 && read_offset * 2 >= fifo.size()) {
-            fifo.erase(fifo.begin(), fifo.begin() + static_cast<std::ptrdiff_t>(read_offset));
+            const size_t rem = fifo.size() - read_offset;
+            std::memmove(fifo.data(), fifo.data() + read_offset, rem * sizeof(float));
+            fifo.resize(rem);
             read_offset = 0;
         }
     }
@@ -139,28 +151,58 @@ struct AudioResampler::Impl {
         }
     }
 
-    std::vector<float> processFloat(const float* input, size_t input_frames) {
-        if (input_frames == 0 || !input) return {};
-        if (input_rate == output_rate || !soxr) {
-            return std::vector<float>(input, input + input_frames * static_cast<size_t>(channels));
+    std::vector<float> scratch_in_float;
+    std::vector<float> scratch_out_float;
+
+    size_t maxOutputFramesFor(size_t input_frames) const noexcept {
+        if (input_frames == 0 || input_rate <= 0 || output_rate <= 0) {
+            return 0;
         }
-        const size_t cap_frames = static_cast<size_t>(
+        if (input_rate == output_rate) {
+            return input_frames;
+        }
+        return static_cast<size_t>(
             std::ceil(static_cast<double>(input_frames) * static_cast<double>(output_rate) /
                       static_cast<double>(input_rate))) + 64;
-        std::vector<float> output(cap_frames * static_cast<size_t>(channels));
+    }
+
+    size_t processFloatInto(
+        const float* input,
+        size_t input_frames,
+        float* output,
+        size_t output_capacity_frames) {
+        if (input_frames == 0 || !input || !output || output_capacity_frames == 0) return 0;
+        const size_t ch = static_cast<size_t>(channels);
+        if (input_rate == output_rate || !soxr) {
+            const size_t copy_frames = (std::min)(input_frames, output_capacity_frames);
+            std::memcpy(output, input, copy_frames * ch * sizeof(float));
+            return copy_frames;
+        }
         size_t odone = 0;
         soxr_error_t err = soxr_process(
             soxr,
             input,
             input_frames,
             nullptr,
-            output.data(),
-            cap_frames,
+            output,
+            output_capacity_frames,
             &odone);
         if (err != nullptr) {
             throw std::runtime_error("AudioResampler libsoxr process error");
         }
-        output.resize(odone * static_cast<size_t>(channels));
+        return odone;
+    }
+
+    std::vector<float> processFloat(const float* input, size_t input_frames) {
+        if (input_frames == 0 || !input) return {};
+        const size_t ch = static_cast<size_t>(channels);
+        if (input_rate == output_rate || !soxr) {
+            return std::vector<float>(input, input + input_frames * ch);
+        }
+        const size_t cap_frames = maxOutputFramesFor(input_frames);
+        std::vector<float> output(cap_frames * ch);
+        const size_t odone = processFloatInto(input, input_frames, output.data(), cap_frames);
+        output.resize(odone * ch);
         return output;
     }
 
@@ -191,6 +233,9 @@ struct AudioResampler::Impl {
     }
 #else
     std::vector<std::unique_ptr<ChannelResamplerState>> channel_states;
+    std::vector<float> scratch_in_float;
+    std::vector<float> scratch_out_float;
+    std::vector<float> per_channel_flat;
     double pending_output_frames = 0.0;
     size_t queued_tail_frames = 0;
     double produced_for_current_stream = 0.0;
@@ -204,6 +249,17 @@ struct AudioResampler::Impl {
         pending_output_frames = 0.0;
         queued_tail_frames = 0;
         produced_for_current_stream = 0.0;
+        const size_t default_in_samples = static_cast<size_t>(in_rate / 50) * static_cast<size_t>(ch);
+        const size_t default_out_samples = (static_cast<size_t>(out_rate / 50) + 64) * static_cast<size_t>(ch);
+        if (scratch_in_float.capacity() < default_in_samples) {
+            scratch_in_float.reserve(default_in_samples);
+        }
+        if (scratch_out_float.capacity() < default_out_samples) {
+            scratch_out_float.reserve(default_out_samples);
+        }
+        if (per_channel_flat.capacity() < default_out_samples) {
+            per_channel_flat.reserve(default_out_samples);
+        }
         if (in_rate == out_rate) {
             return;
         }
@@ -211,6 +267,23 @@ struct AudioResampler::Impl {
         for (int c = 0; c < ch; ++c) {
             channel_states.push_back(std::make_unique<ChannelResamplerState>(io_ratio));
         }
+    }
+
+    size_t maxOutputFramesFor(size_t input_frames) const noexcept {
+        if (input_frames == 0 || input_rate <= 0 || output_rate <= 0) {
+            return 0;
+        }
+        if (input_rate == output_rate) {
+            return input_frames;
+        }
+        const size_t buffered = channel_states.empty() ? 0 : channel_states[0]->available();
+        const size_t total_in = buffered + input_frames;
+        if (total_in <= kStreamingReserveFrames) {
+            return static_cast<size_t>(
+                std::ceil(static_cast<double>(input_frames) / io_ratio)) + 16;
+        }
+        return static_cast<size_t>(
+            std::floor(static_cast<double>(total_in - kStreamingReserveFrames) / io_ratio)) + 16;
     }
 
     void clearState() {
@@ -222,18 +295,32 @@ struct AudioResampler::Impl {
         }
     }
 
-    std::vector<float> processFloat(const float* input, size_t input_frames) {
-        if (!input || input_frames == 0) {
-            return {};
+    size_t processFloatInto(
+        const float* input,
+        size_t input_frames,
+        float* output,
+        size_t output_capacity_frames) {
+        if (!input || input_frames == 0 || !output || output_capacity_frames == 0) {
+            return 0;
         }
+        const size_t ch_count = static_cast<size_t>(channels);
         if (input_rate == output_rate) {
-            return std::vector<float>(input, input + input_frames * static_cast<size_t>(channels));
+            const size_t copy_frames = (std::min)(input_frames, output_capacity_frames);
+            std::memcpy(output, input, copy_frames * ch_count * sizeof(float));
+            return copy_frames;
         }
 
-        const size_t ch_count = static_cast<size_t>(channels);
-        for (size_t f = 0; f < input_frames; ++f) {
+        if (ch_count == 1) {
+            channel_states[0]->pushBlock(input, input_frames);
+        } else {
             for (size_t c = 0; c < ch_count; ++c) {
-                channel_states[c]->push(input[f * ch_count + c]);
+                auto& fifo = channel_states[c]->fifo;
+                const size_t old_sz = fifo.size();
+                fifo.resize(old_sz + input_frames);
+                float* dst = fifo.data() + old_sz;
+                for (size_t f = 0; f < input_frames; ++f) {
+                    dst[f] = input[f * ch_count + c];
+                }
             }
         }
         queued_tail_frames += input_frames;
@@ -242,50 +329,80 @@ struct AudioResampler::Impl {
         // SincResampler::Run() never zero-pads mid-stream.
         const size_t avail_frames = channel_states[0]->available();
         if (avail_frames <= kStreamingReserveFrames) {
-            return {};
+            return 0;
         }
 
         const size_t consumable_in = avail_frames - kStreamingReserveFrames;
-        const size_t out_frames = static_cast<size_t>(
-            std::floor(static_cast<double>(consumable_in) / io_ratio));
+        const size_t out_frames = (std::min)(
+            output_capacity_frames,
+            static_cast<size_t>(std::floor(static_cast<double>(consumable_in) / io_ratio)));
         if (out_frames == 0) {
-            return {};
+            return 0;
         }
 
-        std::vector<std::vector<float>> per_channel(ch_count, std::vector<float>(out_frames));
-        for (size_t c = 0; c < ch_count; ++c) {
-            auto& st = *channel_states[c];
+        auto resample_channel = [&](ChannelResamplerState& st, float* dst, size_t max_frames) -> size_t {
             st.flushing = false;
-            for (size_t i = 0; i < out_frames; ++i) {
-                if (st.available() < kStreamingReserveFrames) {
-                    // Track exact produced count if an internal pull consumed slightly more.
-                    if (c == 0) {
-                        per_channel[0].resize(i);
-                    } else {
-                        per_channel[c].resize(per_channel[0].size());
-                    }
+            size_t produced = 0;
+            // Bulk SIMD SincResampler path while well above lookahead + 1 request block.
+            constexpr size_t kBulkSafeThreshold = kStreamingReserveFrames + kStreamingRequestFrames;
+            while (produced < max_frames) {
+                const size_t cur_avail = st.available();
+                if (cur_avail < kStreamingReserveFrames) {
                     break;
                 }
-                st.resampler->Resample(1, &per_channel[c][i]);
+                if (cur_avail >= kBulkSafeThreshold) {
+                    const size_t safe_in = cur_avail - kBulkSafeThreshold;
+                    const size_t safe_out = (std::max)(
+                        size_t{1},
+                        static_cast<size_t>(std::floor(static_cast<double>(safe_in) / io_ratio)));
+                    const size_t batch = (std::min)(max_frames - produced, safe_out);
+                    st.resampler->Resample(batch, dst + produced);
+                    produced += batch;
+                } else {
+                    st.resampler->Resample(1, dst + produced);
+                    ++produced;
+                }
             }
+            return produced;
+        };
+
+        if (ch_count == 1) {
+            const size_t actual_out = resample_channel(*channel_states[0], output, out_frames);
+            produced_for_current_stream += static_cast<double>(actual_out);
+            return actual_out;
         }
 
-        const size_t actual_out = per_channel[0].size();
+        per_channel_flat.resize(ch_count * out_frames);
+        const size_t actual_out = resample_channel(*channel_states[0], per_channel_flat.data(), out_frames);
         for (size_t c = 1; c < ch_count; ++c) {
-            while (per_channel[c].size() < actual_out) {
-                float extra = 0.0f;
-                channel_states[c]->resampler->Resample(1, &extra);
-                per_channel[c].push_back(extra);
+            float* ch_dst = per_channel_flat.data() + c * out_frames;
+            const size_t ch_produced = resample_channel(*channel_states[c], ch_dst, actual_out);
+            if (ch_produced < actual_out) {
+                channel_states[c]->resampler->Resample(actual_out - ch_produced, ch_dst + ch_produced);
             }
         }
 
         produced_for_current_stream += static_cast<double>(actual_out);
-        std::vector<float> interleaved(actual_out * ch_count);
         for (size_t f = 0; f < actual_out; ++f) {
             for (size_t c = 0; c < ch_count; ++c) {
-                interleaved[f * ch_count + c] = per_channel[c][f];
+                output[f * ch_count + c] = per_channel_flat[c * out_frames + f];
             }
         }
+        return actual_out;
+    }
+
+    std::vector<float> processFloat(const float* input, size_t input_frames) {
+        if (!input || input_frames == 0) {
+            return {};
+        }
+        const size_t ch_count = static_cast<size_t>(channels);
+        if (input_rate == output_rate) {
+            return std::vector<float>(input, input + input_frames * ch_count);
+        }
+        const size_t cap = maxOutputFramesFor(input_frames);
+        std::vector<float> interleaved(cap * ch_count);
+        const size_t actual_out = processFloatInto(input, input_frames, interleaved.data(), cap);
+        interleaved.resize(actual_out * ch_count);
         return interleaved;
     }
 
@@ -366,24 +483,69 @@ void AudioResampler::clear() {
     }
 }
 
+size_t AudioResampler::maxOutputFramesForInput(size_t input_frames_per_channel) const noexcept {
+    return impl_ ? impl_->maxOutputFramesFor(input_frames_per_channel) : 0;
+}
+
+size_t AudioResampler::processFloatInto(
+    const float* interleaved_input,
+    size_t input_frames_per_channel,
+    float* interleaved_output,
+    size_t output_capacity_frames) {
+    if (!interleaved_input || input_frames_per_channel == 0 ||
+        !interleaved_output || output_capacity_frames == 0) {
+        return 0;
+    }
+    return impl_->processFloatInto(
+        interleaved_input, input_frames_per_channel, interleaved_output, output_capacity_frames);
+}
+
+size_t AudioResampler::processInt16Into(
+    const int16_t* interleaved_input,
+    size_t input_frames_per_channel,
+    int16_t* interleaved_output,
+    size_t output_capacity_frames) {
+    if (!interleaved_input || input_frames_per_channel == 0 ||
+        !interleaved_output || output_capacity_frames == 0) {
+        return 0;
+    }
+    const size_t ch = static_cast<size_t>(num_channels_);
+    if (input_sample_rate_ == output_sample_rate_) {
+        const size_t copy_frames = (std::min)(input_frames_per_channel, output_capacity_frames);
+        std::memcpy(interleaved_output, interleaved_input, copy_frames * ch * sizeof(int16_t));
+        return copy_frames;
+    }
+    const size_t total_in = input_frames_per_channel * ch;
+    impl_->scratch_in_float.resize(total_in);
+    cohavora::simd::S16ToFloatNormalized(interleaved_input, impl_->scratch_in_float.data(), total_in);
+
+    impl_->scratch_out_float.resize(output_capacity_frames * ch);
+    const size_t out_frames = impl_->processFloatInto(
+        impl_->scratch_in_float.data(),
+        input_frames_per_channel,
+        impl_->scratch_out_float.data(),
+        output_capacity_frames);
+    if (out_frames > 0) {
+        cohavora::simd::FloatNormalizedToS16(
+            impl_->scratch_out_float.data(), interleaved_output, out_frames * ch);
+    }
+    return out_frames;
+}
+
 std::vector<int16_t> AudioResampler::resample(
     const int16_t* interleaved_input, size_t input_frames_per_channel) {
     if (!interleaved_input || input_frames_per_channel == 0) {
         return {};
     }
-    const size_t total_samples = input_frames_per_channel * static_cast<size_t>(num_channels_);
+    const size_t ch = static_cast<size_t>(num_channels_);
+    const size_t total_samples = input_frames_per_channel * ch;
     if (input_sample_rate_ == output_sample_rate_) {
         return std::vector<int16_t>(interleaved_input, interleaved_input + total_samples);
     }
-    std::vector<float> input_f(total_samples);
-    for (size_t i = 0; i < total_samples; ++i) {
-        input_f[i] = static_cast<float>(interleaved_input[i]) / 32768.0f;
-    }
-    const std::vector<float> out_f = impl_->processFloat(input_f.data(), input_frames_per_channel);
-    std::vector<int16_t> out(out_f.size());
-    for (size_t i = 0; i < out_f.size(); ++i) {
-        out[i] = FloatToPcm16(out_f[i]);
-    }
+    const size_t cap = maxOutputFramesForInput(input_frames_per_channel);
+    std::vector<int16_t> out(cap * ch);
+    const size_t produced = processInt16Into(interleaved_input, input_frames_per_channel, out.data(), cap);
+    out.resize(produced * ch);
     return out;
 }
 

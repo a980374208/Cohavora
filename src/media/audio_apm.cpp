@@ -9,14 +9,15 @@ namespace {
 webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bool use_ai_plugin) {
     webrtc::AudioProcessing::Config apm_cfg;
 
-    // 1. AEC (Acoustic Echo Cancellation)
-    apm_cfg.echo_canceller.enabled = config.enable_aec;
+    // 1. AEC (Acoustic Echo Cancellation) — single-stage arbiter prevents double-AEC
+    apm_cfg.echo_canceller.enabled = config.enable_aec && !config.platform_hw_aec_active;
     apm_cfg.echo_canceller.mobile_mode = false;
 
     // 2. ANS (Audio Noise Suppression)
     // When an AI filter plugin is active for uplink capture, disable built-in
     // WebRTC ANS to prevent double-suppression artifacts while keeping AEC3/HPF/AGC active;
-    // when AI is requested without a working plugin (or after circuit breaker), fall back to kVeryHigh.
+    // when OS/HW DSP NS is active in Standard mode, disable WebRTC ANS for single-stage DSP;
+    // when AI is requested without a working plugin (or after circuit breaker), use kVeryHigh.
     if (!config.enable_ans || config.ns_mode == NoiseSuppressionMode::Off) {
         apm_cfg.noise_suppression.enabled = false;
     } else if (config.ns_mode == NoiseSuppressionMode::AiEnhanced) {
@@ -26,6 +27,8 @@ webrtc::AudioProcessing::Config BuildWebRtcApmConfig(const ApmConfig& config, bo
             apm_cfg.noise_suppression.enabled = true;
             apm_cfg.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kVeryHigh;
         }
+    } else if (config.platform_hw_ns_active) {
+        apm_cfg.noise_suppression.enabled = false;
     } else {
         apm_cfg.noise_suppression.enabled = true;
         switch (config.ns_level) {

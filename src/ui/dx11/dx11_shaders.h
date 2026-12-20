@@ -142,6 +142,37 @@ float4 main(PS_INPUT input) : SV_TARGET {
 }
 )";
 
+inline const char* kVertexShaderSolidInstancedSource = R"(
+struct VS_INST_INPUT {
+    float3 pos      : POSITION;
+    float2 uv       : TEXCOORD0;
+    float4 ndc_rect : TEXCOORD1;
+    float4 color    : COLOR0;
+};
+struct PS_INST_INPUT {
+    float4 pos   : SV_POSITION;
+    float4 color : COLOR0;
+};
+PS_INST_INPUT main(VS_INST_INPUT input) {
+    PS_INST_INPUT output;
+    float x = input.ndc_rect.x + input.uv.x * input.ndc_rect.z;
+    float y = input.ndc_rect.y - input.uv.y * input.ndc_rect.w;
+    output.pos = float4(x, y, 0.0f, 1.0f);
+    output.color = input.color;
+    return output;
+}
+)";
+
+inline const char* kPixelShaderSolidInstancedSource = R"(
+struct PS_INST_INPUT {
+    float4 pos   : SV_POSITION;
+    float4 color : COLOR0;
+};
+float4 main(PS_INST_INPUT input) : SV_TARGET {
+    return input.color;
+}
+)";
+
 // ----------------------------------------------------
 // Compilation helper function
 // ----------------------------------------------------

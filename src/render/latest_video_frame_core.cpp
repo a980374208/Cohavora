@@ -30,6 +30,16 @@ LatestVideoFrameCore::Clock::duration Period(uint32_t fps) {
         std::chrono::nanoseconds((1000000000LL + fps - 1) / fps));
 }
 
+void SortedInsertUnique(std::vector<uint64_t>& ids, uint64_t id) {
+    const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+    if (it == ids.end() || *it != id) ids.insert(it, id);
+}
+
+void SortedErase(std::vector<uint64_t>& ids, uint64_t id) {
+    const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+    if (it != ids.end() && *it == id) ids.erase(it);
+}
+
 } // namespace
 
 struct LatestVideoFrameCore::State : std::enable_shared_from_this<State> {
@@ -52,7 +62,6 @@ struct LatestVideoFrameCore::State : std::enable_shared_from_this<State> {
                     owner->stats.retained_bytes -= bytes;
                 }
                 owner->drained.notify_all();
-                owner->Wake();
             }
         }
     };
@@ -61,11 +70,12 @@ struct LatestVideoFrameCore::State : std::enable_shared_from_this<State> {
         uint64_t binding = 0;
         uint64_t epoch = 1;
         uint32_t fps = 0;
-        Phase phase = Phase::Requested;
+        Phase phase = Phase::Idle;
         uint64_t last_taken_sequence = 0;
         Clock::time_point next_due{};
         std::optional<Clock::time_point> last_published;
         ReadyFrame ready;
+        std::function<void()> on_ready;
     };
     struct Binding {
         std::set<uint64_t> consumers;
@@ -74,49 +84,122 @@ struct LatestVideoFrameCore::State : std::enable_shared_from_this<State> {
         uint64_t pending_sequence = 0;
         ReadyFrame cache;
         std::optional<Clock::time_point> last_started;
+        uint32_t aggregate_fps = 0;
+        bool aggregate_fps_dirty = true;
+        bool in_cache_set = false;
+        bool in_pending_set = false;
+        Clock::time_point earliest_cache_due{};
+        Clock::time_point earliest_pending_due{};
     };
 
-    explicit State(Config value) : config(value) { stats.pipeline_id = AllocateIdentity(); }
-    void Wake() noexcept {
-        std::function<void()> callback;
+    explicit State(Config value) : config(value) {
+        stats.pipeline_id = AllocateIdentity();
+        const size_t initial_cap = std::min<size_t>(config.max_bindings, 256);
+        cache_ready_bindings.reserve(initial_cap);
+        pending_ready_bindings.reserve(initial_cap);
+    }
+    static void InvokeWake(const std::function<void()>& callback) noexcept {
+        if (!callback) return;
         try {
-            {
-                std::lock_guard lock(mutex);
-                callback = wake;
-            }
-            if (callback) callback();
+            callback();
         } catch (...) {
             // A wake hook is notification only, never ownership or completion.
         }
     }
-    uint32_t AggregateFps(const Binding& binding) const {
-        uint32_t fps = 0;
-        for (const auto id : binding.consumers) {
-            const auto& consumer = consumers.at(id);
-            if (!consumer.fps) return 0;
-            fps = std::max(fps, consumer.fps);
+    void Wake() noexcept {
+        std::function<void()> callback;
+        {
+            std::lock_guard lock(mutex);
+            callback = wake;
         }
-        return fps;
+        InvokeWake(callback);
     }
-    Clock::time_point MaterializeDue(const Binding& binding, Clock::time_point now) const {
-        const auto fps = AggregateFps(binding);
-        return binding.last_started && fps
-            ? std::max(now, *binding.last_started + Period(fps)) : now;
+    void SetConsumerPhase(Consumer& consumer, Phase next_phase) noexcept {
+        if (consumer.phase == next_phase) return;
+        if (consumer.phase == Phase::Requested) --stats.requested_consumers;
+        else if (consumer.phase == Phase::Ready) --stats.ready_consumers;
+        consumer.phase = next_phase;
+        if (next_phase == Phase::Requested) ++stats.requested_consumers;
+        else if (next_phase == Phase::Ready) ++stats.ready_consumers;
     }
-    bool HasEligibleRequest(const Binding& binding, uint64_t sequence,
-                            Clock::time_point now) const {
-        for (const auto id : binding.consumers) {
-            const auto& consumer = consumers.at(id);
-            if (consumer.phase == Phase::Requested &&
-                consumer.last_taken_sequence < sequence && consumer.next_due <= now) return true;
+    void SyncBindingSchedule(uint64_t binding_id, Binding& binding) {
+        if (binding.aggregate_fps_dirty) {
+            uint32_t fps = 0;
+            for (const auto cid : binding.consumers) {
+                const auto& c = consumers.at(cid);
+                if (c.retired) continue;
+                if (!c.fps) {
+                    fps = 0;
+                    break;
+                }
+                fps = std::max(fps, c.fps);
+            }
+            binding.aggregate_fps = fps;
+            binding.aggregate_fps_dirty = false;
         }
-        return false;
+
+        bool want_cache = false;
+        Clock::time_point min_cache_due = Clock::time_point::max();
+        if (binding.cache.frame && binding.cache.sequence == binding.latest_sequence) {
+            for (const auto cid : binding.consumers) {
+                const auto& c = consumers.at(cid);
+                if (!c.retired && c.phase == Phase::Requested &&
+                    c.last_taken_sequence < binding.cache.sequence) {
+                    if (!want_cache || c.next_due < min_cache_due) {
+                        min_cache_due = c.next_due;
+                        want_cache = true;
+                    }
+                }
+            }
+        }
+        if (want_cache) {
+            binding.earliest_cache_due = min_cache_due;
+            if (!binding.in_cache_set) {
+                SortedInsertUnique(cache_ready_bindings, binding_id);
+                binding.in_cache_set = true;
+            }
+        } else if (binding.in_cache_set) {
+            SortedErase(cache_ready_bindings, binding_id);
+            binding.in_cache_set = false;
+        }
+
+        bool want_pending = false;
+        Clock::time_point min_pending_due = Clock::time_point::max();
+        if (binding.pending) {
+            for (const auto cid : binding.consumers) {
+                const auto& c = consumers.at(cid);
+                if (!c.retired && c.phase == Phase::Requested &&
+                    c.last_taken_sequence < binding.pending_sequence) {
+                    if (!want_pending || c.next_due < min_pending_due) {
+                        min_pending_due = c.next_due;
+                        want_pending = true;
+                    }
+                }
+            }
+        }
+        if (want_pending) {
+            const auto rate_floor = (binding.last_started && binding.aggregate_fps)
+                ? (*binding.last_started + Period(binding.aggregate_fps))
+                : Clock::time_point::min();
+            binding.earliest_pending_due = std::max(min_pending_due, rate_floor);
+            if (!binding.in_pending_set) {
+                SortedInsertUnique(pending_ready_bindings, binding_id);
+                binding.in_pending_set = true;
+            }
+        } else if (binding.in_pending_set) {
+            SortedErase(pending_ready_bindings, binding_id);
+            binding.in_pending_set = false;
+        }
     }
-    void Publish(Consumer& consumer, const ReadyFrame& frame, Clock::time_point now) {
+    void Publish(Consumer& consumer, const ReadyFrame& frame, Clock::time_point now,
+                 std::vector<std::function<void()>>* ready_callbacks = nullptr) {
         consumer.ready = frame; // Requested/InFlight never contains an owned frame.
-        consumer.phase = Phase::Ready;
+        SetConsumerPhase(consumer, Phase::Ready);
         consumer.last_published = now;
         consumer.next_due = now + Period(consumer.fps);
+        if (ready_callbacks && consumer.on_ready) {
+            ready_callbacks->push_back(consumer.on_ready);
+        }
     }
     bool Finish(Job& job, OwnedI420Frame::Ptr frame, Clock::time_point now, bool cancelled);
 
@@ -125,6 +208,9 @@ struct LatestVideoFrameCore::State : std::enable_shared_from_this<State> {
     std::condition_variable drained;
     std::map<uint64_t, Binding> bindings;
     std::map<uint64_t, Consumer> consumers;
+    std::vector<uint64_t> cache_ready_bindings;
+    std::vector<uint64_t> pending_ready_bindings;
+    std::vector<uint64_t> retired_consumer_ids;
     uint64_t active_job = 0;
     uint64_t last_scheduled_binding = 0;
     bool retirement_started = false;
@@ -149,6 +235,7 @@ bool LatestVideoFrameCore::State::Finish(
         Job& job, OwnedI420Frame::Ptr frame, Clock::time_point now, bool cancelled) {
     auto retired_input = std::move(job.input);
     OwnedI420Frame::Ptr retired_cache;
+    std::vector<std::function<void()>> ready_callbacks;
     bool accepted = false;
     {
         std::lock_guard lock(mutex);
@@ -170,8 +257,8 @@ bool LatestVideoFrameCore::State::Finish(
             if (found == consumers.end()) continue;
             auto& consumer = found->second;
             if (consumer.epoch != recipient.epoch || consumer.phase != Phase::InFlight) continue;
-            if (accepted) Publish(consumer, binding->second.cache, now);
-            else consumer.phase = Phase::Requested;
+            if (accepted) Publish(consumer, binding->second.cache, now, &ready_callbacks);
+            else SetConsumerPhase(consumer, Phase::Requested);
         }
         // A refreshed request is a different job. If the old reservation was
         // invalidated before conversion began, preserve the latest input for
@@ -181,17 +268,23 @@ bool LatestVideoFrameCore::State::Finish(
             const bool requested = std::any_of(
                 binding->second.consumers.begin(), binding->second.consumers.end(), [&](uint64_t id) {
                     const auto& consumer = consumers.at(id);
-                    return consumer.phase == Phase::Requested && consumer.last_taken_sequence < job.sequence;
+                    return !consumer.retired && consumer.phase == Phase::Requested &&
+                        consumer.last_taken_sequence < job.sequence;
                 });
             if (requested) {
                 binding->second.pending = std::move(retired_input);
                 binding->second.pending_sequence = job.sequence;
+                ++stats.pending_inputs;
             }
+        }
+        if (binding != bindings.end()) {
+            SyncBindingSchedule(job.binding, binding->second);
         }
     }
     retired_cache.reset();
     frame.reset();
     retired_input.reset();
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(mutex);
         // Keep the single global work slot occupied through native retirement.
@@ -199,9 +292,19 @@ bool LatestVideoFrameCore::State::Finish(
             active_job = 0;
             stats.in_flight_inputs = 0;
         }
+        if (!retired_consumer_ids.empty() || !cache_ready_bindings.empty() ||
+            (!active_job && !pending_ready_bindings.empty())) {
+            wake_cb = wake;
+        }
     }
     drained.notify_all();
-    Wake();
+    InvokeWake(wake_cb);
+    for (const auto& cb : ready_callbacks) {
+        try {
+            if (cb) cb();
+        } catch (...) {
+        }
+    }
     return accepted;
 }
 
@@ -290,32 +393,41 @@ std::optional<LatestVideoFrameCore::BindingToken> LatestVideoFrameCore::AddBindi
         state_->bindings.emplace(id, State::Binding{});
         result = BindingToken{id};
     }
-    state_->Wake();
     return result;
 }
 
 bool LatestVideoFrameCore::RemoveBinding(BindingToken token) {
     std::optional<State::Binding> retired;
     std::map<uint64_t, State::Consumer> retired_consumers;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->bindings.find(token.id);
         if (found == state_->bindings.end()) return false;
+        if (found->second.in_cache_set) SortedErase(state_->cache_ready_bindings, token.id);
+        if (found->second.in_pending_set) SortedErase(state_->pending_ready_bindings, token.id);
+        if (found->second.pending) --state_->stats.pending_inputs;
         retired.emplace(std::move(found->second));
         state_->bindings.erase(found);
         for (const auto id : retired->consumers) {
-            retired_consumers.insert(state_->consumers.extract(id));
+            auto node = state_->consumers.extract(id);
+            if (!node.empty()) {
+                state_->SetConsumerPhase(node.mapped(), State::Phase::Idle);
+                retired_consumers.insert(std::move(node));
+            }
         }
+        wake_cb = state_->wake;
     }
     retired_consumers.clear();
     retired.reset();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
 }
 
 std::optional<LatestVideoFrameCore::ConsumerToken> LatestVideoFrameCore::AddConsumer(
         BindingToken binding, uint32_t max_fps, Clock::time_point now) {
     std::optional<ConsumerToken> result;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->bindings.find(binding.id);
@@ -331,15 +443,22 @@ std::optional<LatestVideoFrameCore::ConsumerToken> LatestVideoFrameCore::AddCons
         consumer.fps = max_fps;
         consumer.next_due = now;
         found->second.consumers.insert(id);
+        decltype(state_->consumers)::iterator inserted;
         try {
-            state_->consumers.emplace(id, std::move(consumer));
+            inserted = state_->consumers.emplace(id, std::move(consumer)).first;
         } catch (...) {
             found->second.consumers.erase(id);
             throw;
         }
+        state_->SetConsumerPhase(inserted->second, State::Phase::Requested);
+        found->second.aggregate_fps_dirty = true;
+        state_->SyncBindingSchedule(binding.id, found->second);
+        if (found->second.in_cache_set || (found->second.in_pending_set && !state_->active_job)) {
+            wake_cb = state_->wake;
+        }
         result = ConsumerToken{id};
     }
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return result;
 }
 
@@ -347,28 +466,36 @@ bool LatestVideoFrameCore::RemoveConsumer(ConsumerToken token) {
     std::optional<State::Consumer> retired;
     std::shared_ptr<State::InputHolder> retired_input;
     OwnedI420Frame::Ptr retired_cache;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
         if (found == state_->consumers.end()) return false;
-        auto& binding = state_->bindings.at(found->second.binding);
+        const uint64_t binding_id = found->second.binding;
+        auto& binding = state_->bindings.at(binding_id);
         binding.consumers.erase(token.id);
+        state_->SetConsumerPhase(found->second, State::Phase::Idle);
         retired.emplace(std::move(found->second));
         state_->consumers.erase(found);
         if (binding.consumers.empty()) {
+            if (binding.pending) --state_->stats.pending_inputs;
             retired_input = std::move(binding.pending);
             retired_cache = std::move(binding.cache.frame);
             binding.cache.sequence = 0;
         }
+        binding.aggregate_fps_dirty = true;
+        state_->SyncBindingSchedule(binding_id, binding);
+        wake_cb = state_->wake;
     }
     retired.reset();
     retired_cache.reset();
     retired_input.reset();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
 }
 
 bool LatestVideoFrameCore::UpdateConsumerFps(ConsumerToken token, uint32_t max_fps) {
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
@@ -377,29 +504,71 @@ bool LatestVideoFrameCore::UpdateConsumerFps(ConsumerToken token, uint32_t max_f
         if (consumer.fps == max_fps) return true;
         consumer.fps = max_fps;
         ++consumer.epoch;
-        if (consumer.phase == State::Phase::InFlight) consumer.phase = State::Phase::Requested;
+        if (consumer.phase == State::Phase::InFlight) state_->SetConsumerPhase(consumer, State::Phase::Requested);
         consumer.next_due = consumer.last_published
             ? *consumer.last_published + Period(max_fps) : Clock::time_point{};
+        auto& binding = state_->bindings.at(consumer.binding);
+        binding.aggregate_fps_dirty = true;
+        state_->SyncBindingSchedule(consumer.binding, binding);
+        if (binding.in_cache_set || (binding.in_pending_set && !state_->active_job)) {
+            wake_cb = state_->wake;
+        }
     }
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
 }
 
 bool LatestVideoFrameCore::RetireConsumer(ConsumerToken token) {
     OwnedI420Frame::Ptr owned;
+    std::function<void()> retired_cb;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
         if (found == state_->consumers.end()) return false;
         auto& consumer = found->second;
+        const bool newly_retired = !consumer.retired;
         consumer.retired = true;
         ++consumer.epoch;
-        consumer.phase = State::Phase::Idle;
+        state_->SetConsumerPhase(consumer, State::Phase::Idle);
         owned = std::move(consumer.ready.frame);
+        retired_cb = std::move(consumer.on_ready);
+        if (newly_retired) state_->retired_consumer_ids.push_back(token.id);
+        auto& binding = state_->bindings.at(consumer.binding);
+        binding.aggregate_fps_dirty = true;
+        state_->SyncBindingSchedule(consumer.binding, binding);
+        wake_cb = state_->wake;
     }
+    retired_cb = {};
     owned.reset();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
+}
+
+void LatestVideoFrameCore::SetConsumerReadyCallback(
+        ConsumerToken token, std::function<void()> callback) {
+    std::function<void()> retired;
+    std::function<void()> immediate;
+    {
+        std::lock_guard lock(state_->mutex);
+        const auto found = state_->consumers.find(token.id);
+        if (state_->stats.closing || found == state_->consumers.end() || found->second.retired) {
+            retired = std::move(callback);
+        } else {
+            auto& consumer = found->second;
+            retired = std::exchange(consumer.on_ready, std::move(callback));
+            if (consumer.phase == State::Phase::Ready && consumer.on_ready) {
+                immediate = consumer.on_ready;
+            }
+        }
+    }
+    retired = {};
+    if (immediate) {
+        try {
+            immediate();
+        } catch (...) {
+        }
+    }
 }
 
 LatestVideoFrameCore::OfferResult LatestVideoFrameCore::Offer(
@@ -408,6 +577,7 @@ LatestVideoFrameCore::OfferResult LatestVideoFrameCore::Offer(
     const auto bytes = input->RetainedBytes();
     if (!bytes) return OfferResult::InvalidInput;
     std::shared_ptr<State::InputHolder> retired;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         if (state_->stats.closing) return OfferResult::Closed;
@@ -432,16 +602,22 @@ LatestVideoFrameCore::OfferResult LatestVideoFrameCore::Offer(
             state_->stats.peak_retained_bytes, state_->stats.retained_bytes);
         ++state_->stats.offers_accepted;
         if (binding.pending) ++state_->stats.pending_replaced;
+        else ++state_->stats.pending_inputs;
         retired = std::exchange(binding.pending, std::move(retained));
         binding.pending_sequence = sequence;
         binding.latest_sequence = sequence;
+        state_->SyncBindingSchedule(token.id, binding);
+        if (!state_->active_job && binding.in_pending_set) {
+            wake_cb = state_->wake;
+        }
     }
     retired.reset();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return OfferResult::Accepted;
 }
 
 bool LatestVideoFrameCore::Request(ConsumerToken token, Clock::time_point now) {
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
@@ -449,11 +625,16 @@ bool LatestVideoFrameCore::Request(ConsumerToken token, Clock::time_point now) {
         auto& consumer = found->second;
         if (consumer.phase == State::Phase::Idle) {
             ++consumer.epoch;
-            consumer.phase = State::Phase::Requested;
+            state_->SetConsumerPhase(consumer, State::Phase::Requested);
             consumer.next_due = std::max(consumer.next_due, now);
+            auto& binding = state_->bindings.at(consumer.binding);
+            state_->SyncBindingSchedule(consumer.binding, binding);
+            if (binding.in_cache_set || (binding.in_pending_set && !state_->active_job)) {
+                wake_cb = state_->wake;
+            }
         }
     }
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
 }
 
@@ -465,37 +646,45 @@ bool LatestVideoFrameCore::CancelRequest(ConsumerToken token) {
         if (state_->stats.closing || found == state_->consumers.end()) return false;
         auto& consumer = found->second;
         ++consumer.epoch;
-        consumer.phase = State::Phase::Idle;
+        state_->SetConsumerPhase(consumer, State::Phase::Idle);
         retired = std::move(consumer.ready.frame);
         consumer.ready.sequence = 0;
+        auto& binding = state_->bindings.at(consumer.binding);
+        state_->SyncBindingSchedule(consumer.binding, binding);
     }
     retired.reset();
-    state_->Wake();
     return true;
 }
 
 bool LatestVideoFrameCore::Refresh(ConsumerToken token, Clock::time_point now) {
     OwnedI420Frame::Ptr retired;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
         if (state_->stats.closing || found == state_->consumers.end() || found->second.retired) return false;
         auto& consumer = found->second;
         ++consumer.epoch;
-        consumer.phase = State::Phase::Requested;
+        state_->SetConsumerPhase(consumer, State::Phase::Requested);
         consumer.next_due = now;
         consumer.last_taken_sequence = 0; // Explicit refresh may replay the static latest cache.
         retired = std::move(consumer.ready.frame);
         consumer.ready.sequence = 0;
+        auto& binding = state_->bindings.at(consumer.binding);
+        state_->SyncBindingSchedule(consumer.binding, binding);
+        if (binding.in_cache_set || (binding.in_pending_set && !state_->active_job)) {
+            wake_cb = state_->wake;
+        }
     }
     retired.reset();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return true;
 }
 
 std::optional<LatestVideoFrameCore::ReadyFrame> LatestVideoFrameCore::TakeReadyAndRequest(
         ConsumerToken token, Clock::time_point now) {
     std::optional<ReadyFrame> result;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         const auto found = state_->consumers.find(token.id);
@@ -506,83 +695,122 @@ std::optional<LatestVideoFrameCore::ReadyFrame> LatestVideoFrameCore::TakeReadyA
         consumer.ready = {};
         consumer.last_taken_sequence = result->sequence;
         ++consumer.epoch;
-        consumer.phase = State::Phase::Requested;
+        state_->SetConsumerPhase(consumer, State::Phase::Requested);
         consumer.next_due = std::max(consumer.next_due, now);
+        auto& binding = state_->bindings.at(consumer.binding);
+        state_->SyncBindingSchedule(consumer.binding, binding);
+        if (binding.in_cache_set || (binding.in_pending_set && !state_->active_job)) {
+            wake_cb = state_->wake;
+        }
     }
-    state_->Wake();
+    State::InvokeWake(wake_cb);
     return result;
 }
 
 LatestVideoFrameCore::WorkLease LatestVideoFrameCore::TryStart(Clock::time_point now) {
-    std::vector<ConsumerToken> retired;
-    {
-        std::lock_guard lock(state_->mutex);
-        for (const auto& [id, consumer] : state_->consumers)
-            if (consumer.retired) retired.push_back({id});
-    }
-    for (const auto token : retired) RemoveConsumer(token);
     std::unique_ptr<Job> job;
-    bool cached_delivery = false;
-    {
-        std::lock_guard lock(state_->mutex);
-        if (state_->stats.closing) return {};
-        // A new consumer or a slower consumer can receive the final frame from
-        // this cache without converting the native buffer a second time.
-        for (auto& [id, binding] : state_->bindings) {
-            if (!binding.cache.frame || binding.cache.sequence != binding.latest_sequence) continue;
-            for (const auto consumer_id : binding.consumers) {
-                auto& consumer = state_->consumers.at(consumer_id);
-                if (consumer.phase == State::Phase::Requested && consumer.next_due <= now &&
-                    consumer.last_taken_sequence < binding.cache.sequence) {
-                    state_->Publish(consumer, binding.cache, now);
-                    cached_delivery = true;
+    std::vector<std::function<void()>> ready_callbacks;
+    std::function<void()> wake_cb;
+    for (;;) {
+        std::vector<uint64_t> retired;
+        {
+            std::lock_guard lock(state_->mutex);
+            if (!state_->retired_consumer_ids.empty()) {
+                retired.swap(state_->retired_consumer_ids);
+            } else {
+                if (state_->stats.closing) return {};
+                // A new consumer or a slower consumer can receive the final frame from
+                // this cache without converting the native buffer a second time.
+                bool cached_delivery = false;
+                for (size_t i = 0; i < state_->cache_ready_bindings.size();) {
+                    const uint64_t bid = state_->cache_ready_bindings[i];
+                    auto& binding = state_->bindings.at(bid);
+                    if (binding.earliest_cache_due > now) {
+                        ++i;
+                        continue;
+                    }
+                    bool delivered_this = false;
+                    for (const auto consumer_id : binding.consumers) {
+                        auto& consumer = state_->consumers.at(consumer_id);
+                        if (!consumer.retired && consumer.phase == State::Phase::Requested &&
+                            consumer.next_due <= now &&
+                            consumer.last_taken_sequence < binding.cache.sequence) {
+                            state_->Publish(consumer, binding.cache, now, &ready_callbacks);
+                            delivered_this = true;
+                            cached_delivery = true;
+                        }
+                    }
+                    if (delivered_this) {
+                        state_->SyncBindingSchedule(bid, binding);
+                        if (!binding.in_cache_set) continue;
+                    }
+                    ++i;
                 }
-            }
-        }
-        if (!state_->active_job && !state_->bindings.empty()) {
-            auto selected = state_->bindings.end();
-            const auto first = state_->bindings.upper_bound(state_->last_scheduled_binding);
-            const auto eligible = [&](const auto& value) {
-                const auto& binding = value.second;
-                return binding.pending && state_->MaterializeDue(binding, now) <= now &&
-                    state_->HasEligibleRequest(binding, binding.pending_sequence, now);
-            };
-            for (auto it = first; it != state_->bindings.end(); ++it) {
-                if (eligible(*it)) { selected = it; break; }
-            }
-            if (selected == state_->bindings.end()) {
-                for (auto it = state_->bindings.begin(); it != first; ++it) {
-                    if (eligible(*it)) { selected = it; break; }
-                }
-            }
-            if (selected != state_->bindings.end()) {
-                auto& binding = selected->second;
-                const auto job_id = AllocateIdentity();
-                if (!job_id) { state_->stats.closing = true; return {}; }
-                job = std::make_unique<Job>();
-                job->state = state_;
-                job->id = job_id;
-                job->binding = selected->first;
-                job->sequence = binding.pending_sequence;
-                job->recipients.reserve(binding.consumers.size());
-                for (const auto id : binding.consumers) {
-                    auto& consumer = state_->consumers.at(id);
-                    if (consumer.phase == State::Phase::Requested && consumer.next_due <= now &&
-                        consumer.last_taken_sequence < job->sequence) {
-                        job->recipients.push_back({id, consumer.epoch});
-                        consumer.phase = State::Phase::InFlight;
+                if (!state_->active_job && !state_->pending_ready_bindings.empty()) {
+                    const auto& dirty = state_->pending_ready_bindings;
+                    const auto first = std::upper_bound(
+                        dirty.begin(), dirty.end(), state_->last_scheduled_binding);
+                    uint64_t selected_id = 0;
+                    for (auto it = first; it != dirty.end(); ++it) {
+                        if (state_->bindings.at(*it).earliest_pending_due <= now) {
+                            selected_id = *it;
+                            break;
+                        }
+                    }
+                    if (!selected_id) {
+                        for (auto it = dirty.begin(); it != first; ++it) {
+                            if (state_->bindings.at(*it).earliest_pending_due <= now) {
+                                selected_id = *it;
+                                break;
+                            }
+                        }
+                    }
+                    if (selected_id) {
+                        auto& binding = state_->bindings.at(selected_id);
+                        const auto job_id = AllocateIdentity();
+                        if (!job_id) { state_->stats.closing = true; return {}; }
+                        job = std::make_unique<Job>();
+                        job->state = state_;
+                        job->id = job_id;
+                        job->binding = selected_id;
+                        job->sequence = binding.pending_sequence;
+                        job->recipients.reserve(binding.consumers.size());
+                        for (const auto id : binding.consumers) {
+                            auto& consumer = state_->consumers.at(id);
+                            if (!consumer.retired && consumer.phase == State::Phase::Requested &&
+                                consumer.next_due <= now &&
+                                consumer.last_taken_sequence < job->sequence) {
+                                job->recipients.push_back({id, consumer.epoch});
+                                state_->SetConsumerPhase(consumer, State::Phase::InFlight);
+                            }
+                        }
+                        job->input = std::move(binding.pending);
+                        --state_->stats.pending_inputs;
+                        binding.last_started = now;
+                        state_->SyncBindingSchedule(selected_id, binding);
+                        state_->active_job = job->id;
+                        state_->last_scheduled_binding = job->binding;
+                        state_->stats.in_flight_inputs = 1;
+                        ++state_->stats.materializations_started;
                     }
                 }
-                job->input = std::move(binding.pending);
-                binding.last_started = now;
-                state_->active_job = job->id;
-                state_->last_scheduled_binding = job->binding;
-                state_->stats.in_flight_inputs = 1;
-                ++state_->stats.materializations_started;
+                if (cached_delivery &&
+                    (!state_->cache_ready_bindings.empty() ||
+                     (!state_->active_job && !state_->pending_ready_bindings.empty()))) {
+                    wake_cb = state_->wake;
+                }
+                break;
             }
         }
+        for (const auto id : retired) RemoveConsumer({id});
     }
-    if (cached_delivery) state_->Wake();
+    State::InvokeWake(wake_cb);
+    for (const auto& cb : ready_callbacks) {
+        try {
+            if (cb) cb();
+        } catch (...) {
+        }
+    }
     return WorkLease(std::move(job));
 }
 
@@ -591,16 +819,13 @@ std::optional<LatestVideoFrameCore::Clock::time_point> LatestVideoFrameCore::Nex
     std::optional<Clock::time_point> next;
     std::lock_guard lock(state_->mutex);
     if (state_->stats.closing) return {};
-    for (const auto& [id, binding] : state_->bindings) {
-        const bool cached = binding.cache.frame && binding.cache.sequence == binding.latest_sequence;
-        const bool pending = binding.pending && !state_->active_job;
-        if (!cached && !pending) continue;
-        const auto sequence = cached ? binding.cache.sequence : binding.pending_sequence;
-        for (const auto consumer_id : binding.consumers) {
-            const auto& consumer = state_->consumers.at(consumer_id);
-            if (consumer.phase != State::Phase::Requested || consumer.last_taken_sequence >= sequence) continue;
-            auto due = std::max(now, consumer.next_due);
-            if (!cached) due = std::max(due, state_->MaterializeDue(binding, now));
+    for (const auto bid : state_->cache_ready_bindings) {
+        const auto due = std::max(now, state_->bindings.at(bid).earliest_cache_due);
+        if (!next || due < *next) next = due;
+    }
+    if (!state_->active_job) {
+        for (const auto bid : state_->pending_ready_bindings) {
+            const auto due = std::max(now, state_->bindings.at(bid).earliest_pending_due);
             if (!next || due < *next) next = due;
         }
     }
@@ -609,12 +834,14 @@ std::optional<LatestVideoFrameCore::Clock::time_point> LatestVideoFrameCore::Nex
 
 void LatestVideoFrameCore::SetWakeCallback(std::function<void()> callback) {
     std::function<void()> retired;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         retired = std::exchange(state_->wake, std::move(callback));
+        wake_cb = state_->wake;
     }
     retired = {};
-    state_->Wake();
+    State::InvokeWake(wake_cb);
 }
 
 LatestVideoFrameCore::Statistics LatestVideoFrameCore::statistics() const {
@@ -622,25 +849,23 @@ LatestVideoFrameCore::Statistics LatestVideoFrameCore::statistics() const {
     auto result = state_->stats;
     result.bindings = state_->bindings.size();
     result.consumers = state_->consumers.size();
-    for (const auto& [id, binding] : state_->bindings) if (binding.pending) ++result.pending_inputs;
-    for (const auto& [id, consumer] : state_->consumers) {
-        if (consumer.phase == State::Phase::Requested) ++result.requested_consumers;
-        if (consumer.phase == State::Phase::Ready) ++result.ready_consumers;
-    }
     return result;
 }
 
 void LatestVideoFrameCore::CloseAdmission() {
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         state_->stats.closing = true;
+        wake_cb = state_->wake;
     }
-    state_->Wake();
+    State::InvokeWake(wake_cb);
 }
 
 void LatestVideoFrameCore::BeginClose() {
     std::map<uint64_t, State::Binding> retired_bindings;
     std::map<uint64_t, State::Consumer> retired_consumers;
+    std::function<void()> wake_cb;
     {
         std::lock_guard lock(state_->mutex);
         if (state_->retirement_started) return;
@@ -648,15 +873,22 @@ void LatestVideoFrameCore::BeginClose() {
         state_->retirement_started = true;
         retired_bindings.swap(state_->bindings);
         retired_consumers.swap(state_->consumers);
+        state_->cache_ready_bindings.clear();
+        state_->pending_ready_bindings.clear();
+        state_->retired_consumer_ids.clear();
+        state_->stats.pending_inputs = 0;
+        state_->stats.requested_consumers = 0;
+        state_->stats.ready_consumers = 0;
     }
     retired_consumers.clear();
     retired_bindings.clear();
     {
         std::lock_guard lock(state_->mutex);
         state_->retirement_finished = true;
+        wake_cb = state_->wake;
     }
     state_->drained.notify_all();
-    state_->Wake();
+    State::InvokeWake(wake_cb);
 }
 
 void LatestVideoFrameCore::Drain() {

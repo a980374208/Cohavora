@@ -167,22 +167,59 @@ bool WasapiAudioCapture::InitializeAudioClient() {
         stream_flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     }
 
-    // Request a 200ms ring buffer duration by default
-    REFERENCE_TIME requested_duration = static_cast<REFERENCE_TIME>(config.buffer_duration_ms) * 10000;
-    if (requested_duration < 200000) requested_duration = 200000;
+    bool initialized_low_latency = false;
+    if (config.type == WasapiCaptureType::Microphone) {
+        Microsoft::WRL::ComPtr<IAudioClient3> client3;
+        if (SUCCEEDED(audio_client_.As(&client3)) && client3) {
+            AudioClientProperties props{};
+            props.cbSize = sizeof(AudioClientProperties);
+            props.bIsOffload = FALSE;
+            props.eCategory = AudioCategory_Communications;
+            if (apm_processor_ &&
+                apm_processor_->GetPlatform3aDirective().disable_platform_ns != 0) {
+                props.Options = AUDCLNT_STREAMOPTIONS_RAW;
+            }
+            (void)client3->SetClientProperties(&props);
 
-    hr = audio_client_->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        stream_flags,
-        requested_duration,
-        0,
-        mix_format_,
-        nullptr
-    );
+            UINT32 default_period = 0;
+            UINT32 fundamental_period = 0;
+            UINT32 min_period = 0;
+            UINT32 max_period = 0;
+            if (SUCCEEDED(client3->GetSharedModeEnginePeriod(
+                    mix_format_, &default_period, &fundamental_period, &min_period, &max_period)) &&
+                min_period > 0 && default_period > 0) {
+                const UINT32 target_period = (min_period <= default_period) ? min_period : default_period;
+                const HRESULT hr3 = client3->InitializeSharedAudioStream(
+                    stream_flags,
+                    target_period,
+                    mix_format_,
+                    nullptr);
+                if (SUCCEEDED(hr3)) {
+                    initialized_low_latency = true;
+                    spdlog::info(
+                        "[WasapiAudioCapture] IAudioClient3 low-latency stream active (period={} frames, min={}, default={}, sr={}Hz)",
+                        target_period, min_period, default_period, mix_format_->nSamplesPerSec);
+                }
+            }
+        }
+    }
 
-    if (FAILED(hr)) {
-        spdlog::error("[WasapiAudioCapture] IAudioClient::Initialize failed, hr=0x{:08x}", static_cast<uint32_t>(hr));
-        return false;
+    if (!initialized_low_latency) {
+        // Low-latency ring buffer duration (10ms..40ms, default 20ms instead of 200ms).
+        const int clamped_ms = std::clamp(config.buffer_duration_ms, 10, 40);
+        const REFERENCE_TIME requested_duration = static_cast<REFERENCE_TIME>(clamped_ms) * 10000;
+        hr = audio_client_->Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            stream_flags,
+            requested_duration,
+            0,
+            mix_format_,
+            nullptr
+        );
+        if (FAILED(hr)) {
+            spdlog::error("[WasapiAudioCapture] IAudioClient::Initialize failed, hr=0x{:08x}", static_cast<uint32_t>(hr));
+            return false;
+        }
     }
 
     hr = audio_client_->SetEventHandle(audio_event_);
@@ -408,6 +445,25 @@ void WasapiAudioCapture::CaptureThreadLoop() {
     };
 
     std::vector<int16_t> fifo_buffer;
+    fifo_buffer.reserve(8192);
+    size_t fifo_read_offset = 0;
+    std::vector<int16_t> pcm_out;
+    pcm_out.reserve(4096);
+    auto fifo_available = [&]() noexcept -> size_t {
+        return fifo_buffer.size() - fifo_read_offset;
+    };
+    auto fifo_consume = [&](size_t count) noexcept {
+        fifo_read_offset += count;
+        if (fifo_read_offset >= fifo_buffer.size()) {
+            fifo_buffer.clear();
+            fifo_read_offset = 0;
+        } else if (fifo_read_offset >= 4096 && fifo_read_offset * 2 >= fifo_buffer.size()) {
+            const size_t rem = fifo_buffer.size() - fifo_read_offset;
+            std::memmove(fifo_buffer.data(), fifo_buffer.data() + fifo_read_offset, rem * sizeof(int16_t));
+            fifo_buffer.resize(rem);
+            fifo_read_offset = 0;
+        }
+    };
     const int frames_per_10ms = config.target_sample_rate / 100;
     const size_t samples_per_10ms = static_cast<size_t>(frames_per_10ms * config.target_channels);
     const uint64_t warmup_total_frames = std::max<uint64_t>(
@@ -420,6 +476,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         SetCaptureRunning(false);
         active_device_generation_.store(0, std::memory_order_release);
         fifo_buffer.clear();
+        fifo_read_offset = 0;
         warmup_frames_processed = 0;
         bool started = false;
         if (!stop_requested_.load() && InitializeAudioClient()) {
@@ -505,7 +562,7 @@ void WasapiAudioCapture::CaptureThreadLoop() {
                 bool is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || is_muted_.load();
                 float current_vol = volume_.load();
 
-                std::vector<int16_t> pcm_out;
+                pcm_out.clear();
                 if (!is_silent && pData) {
                     MediaConverters::ProcessWasapiAudioBuffer(
                         pData,
@@ -569,14 +626,16 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             SetCaptureRunning(false);
             CleanupAudioClient();
             fifo_buffer.clear();
+            fifo_read_offset = 0;
             device_changed_.store(config.auto_reconnect);
             continue;
         }
 
         // Slice uniformly into 10ms chunks for APM and WebRTC AudioSource (WebRTC/APM strictly requires 10ms frames)
-        while (fifo_buffer.size() >= samples_per_10ms && audio_source_) {
-            std::vector<int16_t> chunk(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
-            fifo_buffer.erase(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
+        while (fifo_available() >= samples_per_10ms && audio_source_) {
+            const int16_t* slice_begin = fifo_buffer.data() + fifo_read_offset;
+            std::vector<int16_t> chunk(slice_begin, slice_begin + samples_per_10ms);
+            fifo_consume(samples_per_10ms);
 
             AudioFrame frame(std::move(chunk), config.target_sample_rate, config.target_channels, frames_per_10ms);
             if (apm_processor_) {
@@ -608,11 +667,11 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_packet_time).count();
             if (elapsed >= 40) {
                 last_packet_time = now;
-                std::vector<int16_t> silent_pcm(samples_per_10ms * 2, 0);
-                fifo_buffer.insert(fifo_buffer.end(), silent_pcm.begin(), silent_pcm.end());
-                while (fifo_buffer.size() >= samples_per_10ms && audio_source_) {
-                    std::vector<int16_t> chunk(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
-                    fifo_buffer.erase(fifo_buffer.begin(), fifo_buffer.begin() + samples_per_10ms);
+                fifo_buffer.insert(fifo_buffer.end(), samples_per_10ms * 2, 0);
+                while (fifo_available() >= samples_per_10ms && audio_source_) {
+                    const int16_t* slice_begin = fifo_buffer.data() + fifo_read_offset;
+                    std::vector<int16_t> chunk(slice_begin, slice_begin + samples_per_10ms);
+                    fifo_consume(samples_per_10ms);
 
                     AudioFrame silent_frame(std::move(chunk), config.target_sample_rate, config.target_channels, frames_per_10ms);
                     audio_source_->captureFrame(silent_frame);

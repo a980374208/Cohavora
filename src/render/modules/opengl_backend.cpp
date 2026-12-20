@@ -2,9 +2,9 @@
 #include "render/api/render_backend_module_info.h"
 #include "render/render_color_conversion.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -14,11 +14,65 @@ using namespace livekit::render::gl;
 namespace {
 struct Frame {
     UInt textures[3]{};
+    UInt pbos[3]{};
+    size_t pbo_sizes[3]{};
     uint32_t width=0, height=0, format=0, rotation=0;
     bool overlay=false;
     livekit::render::YuvColorConversion color{};
 };
 struct Resource { uint64_t generation=0; Frame active, spare; };
+
+struct FlatGlResourceTable {
+    static constexpr size_t kDirectSlots = 256;
+    struct Entry {
+        uint64_t id = 0;
+        bool occupied = false;
+        Resource value;
+    };
+    std::array<Entry, kDirectSlots> direct{};
+    std::vector<Entry> overflow;
+    size_t count = 0;
+
+    size_t size() const noexcept { return count; }
+    Resource* find(uint64_t id) noexcept {
+        if (id < kDirectSlots) return direct[id].occupied ? &direct[id].value : nullptr;
+        for (auto& e : overflow) if (e.id == id) return &e.value;
+        return nullptr;
+    }
+    Resource& get_or_insert(uint64_t id) {
+        if (id < kDirectSlots) {
+            auto& s = direct[id];
+            if (!s.occupied) { s.id = id; s.occupied = true; s.value = {}; ++count; }
+            return s.value;
+        }
+        for (auto& e : overflow) if (e.id == id) return e.value;
+        overflow.push_back(Entry{id, true, {}});
+        ++count;
+        return overflow.back().value;
+    }
+    template <typename Fn>
+    void erase(uint64_t id, uint64_t gen, Fn&& on_erase) {
+        if (id < kDirectSlots) {
+            auto& s = direct[id];
+            if (s.occupied && s.value.generation == gen) { on_erase(s.value); s.value = {}; s.occupied = false; --count; }
+            return;
+        }
+        for (size_t i = 0; i < overflow.size(); ++i) {
+            if (overflow[i].id == id && overflow[i].value.generation == gen) {
+                on_erase(overflow[i].value);
+                overflow[i] = std::move(overflow.back());
+                overflow.pop_back();
+                --count;
+                return;
+            }
+        }
+    }
+    template <typename Fn>
+    void for_each(Fn&& fn) {
+        for (auto& s : direct) if (s.occupied) fn(s.value);
+        for (auto& e : overflow) fn(e.value);
+    }
+};
 template<class F> lk_render_result Guard(F&& f) noexcept {
     try { return f(); }
     catch (const std::bad_alloc&) { return LK_RENDER_OUT_OF_MEMORY; }
@@ -67,11 +121,17 @@ struct lk_render_device {
     UInt program=0, vao=0;
     Int format=-1, rotation=-1, overlay=-1, modulation=-1, rows[3]{}, offset=-1;
     bool release=true;
-    std::map<uint64_t,Resource> resources;
-    void Free(Frame& f) { if (!gl.contextLost) gl.DeleteTextures(3,f.textures); f={}; }
+    FlatGlResourceTable resources;
+    void Free(Frame& f) {
+        if (!gl.contextLost) {
+            if (gl.hasPbo && (f.pbos[0] || f.pbos[1] || f.pbos[2])) gl.DeleteBuffers(3, f.pbos);
+            gl.DeleteTextures(3,f.textures);
+        }
+        f={};
+    }
     ~lk_render_device() {
         if(!release || gl.contextLost) return; // No GL calls after abandon or a detected reset.
-        for(auto& [_,r]:resources) { Free(r.active); Free(r.spare); }
+        resources.for_each([&](Resource& r) { Free(r.active); Free(r.spare); });
         if(program) gl.DeleteProgram(program);
         if(vao) gl.DeleteVertexArrays(1,&vao);
     }
@@ -121,6 +181,7 @@ lk_render_result LK_RENDER_CALL Create(const lk_render_create_info* info,lk_rend
         Int major=0,minor=0; g.GetIntegerv(MAJOR_VERSION,&major); g.GetIntegerv(MINOR_VERSION,&minor);
         if(major<3||(!es&&major==3&&minor<3)) return LK_RENDER_UNSUPPORTED;
         g.LoadRobustness(b);
+        g.LoadOptionalExtensions(b);
         if (g.ResetDetected()) return LK_RENDER_DEVICE_LOST;
         State state(g);
         const char* prefix=es ? "#version 300 es\nprecision highp float;\nprecision highp int;\n" : "#version 330 core\n";
@@ -181,20 +242,25 @@ lk_render_result Upload(lk_render_device* d,lk_render_resource_id id,const lk_re
     if(d->gl.ResetDetected()) return LK_RENDER_DEVICE_LOST;
     const auto valid=ValidateFrame(f,overlay); if(valid!=LK_RENDER_OK) return valid;
     if(f->width>uint32_t(d->max_texture)||f->height>uint32_t(d->max_texture)) return LK_RENDER_UNSUPPORTED;
-    auto it=d->resources.find(id.value);
-    if(it!=d->resources.end()&&it->second.generation!=id.generation) return LK_RENDER_INVALID_ARGUMENT;
-    if(it==d->resources.end()&&d->resources.size()>=d->bound) return LK_RENDER_OUT_OF_MEMORY;
+    Resource* existing = d->resources.find(id.value);
+    if(existing && existing->generation!=id.generation) return LK_RENDER_INVALID_ARGUMENT;
+    if(!existing && d->resources.size()>=d->bound) return LK_RENDER_OUT_OF_MEMORY;
     // Allocate bookkeeping first; failed upload never changes the active frame.
-    const bool inserted=it==d->resources.end();
-    auto& r=d->resources[id.value]; r.generation=id.generation;
+    const bool inserted = (existing == nullptr);
+    auto& r = existing ? *existing : d->resources.get_or_insert(id.value);
+    r.generation=id.generation;
     auto& g=d->gl;
     State state(g);
-    struct Rollback { lk_render_device* d; uint64_t id; bool inserted,committed=false;
-        ~Rollback(){if(inserted&&!committed){auto& r=d->resources.at(id);d->Free(r.spare);d->resources.erase(id);}}
-    } rollback{d,id.value,inserted};
+    struct Rollback { lk_render_device* d; uint64_t id; uint64_t gen; bool inserted,committed=false;
+        ~Rollback(){if(inserted&&!committed){d->resources.erase(id, gen, [&](Resource& r){d->Free(r.spare);});}}
+    } rollback{d,id.value,id.generation,inserted};
     auto& next=r.spare;
     const bool allocate=next.width!=f->width||next.height!=f->height||next.format!=f->format;
-    if(allocate) { d->Free(next); g.GenTextures(f->plane_count,next.textures); }
+    if(allocate) {
+        d->Free(next);
+        g.GenTextures(f->plane_count,next.textures);
+        if (g.hasPbo) g.GenBuffers(f->plane_count, next.pbos);
+    }
     g.ActiveTexture(TEXTURE0); g.BindBuffer(PIXEL_UNPACK_BUFFER,0);
     g.PixelStorei(UNPACK_ALIGNMENT,1); g.PixelStorei(UNPACK_SKIP_ROWS,0); g.PixelStorei(UNPACK_SKIP_PIXELS,0);
     for(uint32_t i=0;i<f->plane_count;++i) {
@@ -208,12 +274,43 @@ lk_render_result Upload(lk_render_device* d,lk_render_resource_id id,const lk_re
             g.TexParameteri(TEXTURE_2D,TEXTURE_WRAP_S,CLAMP_TO_EDGE); g.TexParameteri(TEXTURE_2D,TEXTURE_WRAP_T,CLAMP_TO_EDGE);
             g.TexImage2D(TEXTURE_2D,0,internal,p.width_samples,p.height_samples,0,external,UNSIGNED_BYTE,nullptr);
         }
-        if(p.stride_bytes%components==0 && p.stride_bytes/components<=uint32_t(INT32_MAX)) {
-            g.PixelStorei(UNPACK_ROW_LENGTH,p.stride_bytes/components);
-            g.TexSubImage2D(TEXTURE_2D,0,0,0,p.width_samples,p.height_samples,external,UNSIGNED_BYTE,p.data);
-        } else {
-            g.PixelStorei(UNPACK_ROW_LENGTH,0);
-            for(uint32_t y=0;y<p.height_samples;++y) g.TexSubImage2D(TEXTURE_2D,0,0,y,p.width_samples,1,external,UNSIGNED_BYTE,p.data+uint64_t(y)*p.stride_bytes);
+        const size_t row_bytes = static_cast<size_t>(p.width_samples) * components;
+        const size_t tight_bytes = row_bytes * p.height_samples;
+        bool uploaded_via_pbo = false;
+        if (g.hasPbo && next.pbos[i] && tight_bytes > 0) {
+            g.BindBuffer(PIXEL_UNPACK_BUFFER, next.pbos[i]);
+            g.BufferData(PIXEL_UNPACK_BUFFER, static_cast<PtrDiff>(tight_bytes), nullptr, STREAM_DRAW);
+            next.pbo_sizes[i] = tight_bytes;
+            void* mapped = g.MapBufferRange(
+                PIXEL_UNPACK_BUFFER, 0, static_cast<PtrDiff>(tight_bytes),
+                MAP_WRITE_BIT | MAP_INVALIDATE_BUFFER_BIT);
+            if (mapped) {
+                auto* dst = static_cast<uint8_t*>(mapped);
+                if (p.stride_bytes == row_bytes) {
+                    std::memcpy(dst, p.data, tight_bytes);
+                } else {
+                    for (uint32_t y = 0; y < p.height_samples; ++y) {
+                        std::memcpy(dst + static_cast<size_t>(y) * row_bytes,
+                                    p.data + static_cast<size_t>(y) * p.stride_bytes,
+                                    row_bytes);
+                    }
+                }
+                if (g.UnmapBuffer(PIXEL_UNPACK_BUFFER)) {
+                    g.PixelStorei(UNPACK_ROW_LENGTH, 0);
+                    g.TexSubImage2D(TEXTURE_2D, 0, 0, 0, p.width_samples, p.height_samples, external, UNSIGNED_BYTE, nullptr);
+                    uploaded_via_pbo = true;
+                }
+            }
+            g.BindBuffer(PIXEL_UNPACK_BUFFER, 0);
+        }
+        if (!uploaded_via_pbo) {
+            if(p.stride_bytes%components==0 && p.stride_bytes/components<=uint32_t(INT32_MAX)) {
+                g.PixelStorei(UNPACK_ROW_LENGTH,p.stride_bytes/components);
+                g.TexSubImage2D(TEXTURE_2D,0,0,0,p.width_samples,p.height_samples,external,UNSIGNED_BYTE,p.data);
+            } else {
+                g.PixelStorei(UNPACK_ROW_LENGTH,0);
+                for(uint32_t y=0;y<p.height_samples;++y) g.TexSubImage2D(TEXTURE_2D,0,0,y,p.width_samples,1,external,UNSIGNED_BYTE,p.data+uint64_t(y)*p.stride_bytes);
+            }
         }
     }
     const auto status=Error(g);
@@ -228,8 +325,7 @@ lk_render_result LK_RENDER_CALL UploadOverlay(lk_render_device* d,lk_render_reso
 void LK_RENDER_CALL Remove(lk_render_device* d,lk_render_resource_id id) noexcept {
     if(!OnOwner(d)) return;
     if(d->gl.ResetDetected()) return;
-    const auto it=d->resources.find(id.value);
-    if(it!=d->resources.end()&&it->second.generation==id.generation) {d->Free(it->second.active);d->Free(it->second.spare);d->resources.erase(it);}
+    d->resources.erase(id.value, id.generation, [&](Resource& r) { d->Free(r.active); d->Free(r.spare); });
 }
 lk_render_result LK_RENDER_CALL Render(lk_render_device* d,const lk_render_frame_target* t,const lk_render_scene_view* s) noexcept {
     return Guard([&]() -> lk_render_result {
@@ -240,7 +336,7 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d,const lk_render_frame
             if(!ValidColor(c.color)||c.destination.width>32767||c.destination.height>32767||c.destination.x< -32768||c.destination.y< -32768||
                int64_t(c.destination.x)+c.destination.width>32767||int64_t(c.destination.y)+c.destination.height>32767) return LK_RENDER_INVALID_ARGUMENT;
             if(!c.resource.value) {if(c.resource.generation) return LK_RENDER_INVALID_ARGUMENT;}
-            else {const auto it=d->resources.find(c.resource.value);if(it==d->resources.end()||it->second.generation!=c.resource.generation) return LK_RENDER_INVALID_ARGUMENT;}
+            else {const auto* res=d->resources.find(c.resource.value);if(!res||res->generation!=c.resource.generation) return LK_RENDER_INVALID_ARGUMENT;}
         }
         auto& g=d->gl; State state(g);
         g.BindFramebuffer(DRAW_FRAMEBUFFER,t->gl_draw_fbo);
@@ -258,7 +354,7 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d,const lk_render_frame
             g.Scissor(Int(l),Int(t->pixel_height-bottom),Size(r-l),Size(bottom-top));
             g.Viewport(c.destination.x,Int(int64_t(t->pixel_height)-c.destination.y-c.destination.height),c.destination.width,c.destination.height);
             g.Uniform4fv(d->modulation,1,c.color);
-            const Frame* f=c.resource.value?&d->resources.at(c.resource.value).active:nullptr;
+            const Frame* f=c.resource.value?&d->resources.find(c.resource.value)->active:nullptr;
             g.Uniform1i(d->format,f?f->format:0); g.Uniform1i(d->rotation,f?f->rotation:0); g.Uniform1i(d->overlay,f&&f->overlay);
             if(f) {
                 for(int j=0;j<3;++j) {g.ActiveTexture(TEXTURE0+j);g.BindTexture(TEXTURE_2D,f->textures[j]);g.Uniform4fv(d->rows[j],1,f->color.yuv_to_rgb[j]);}

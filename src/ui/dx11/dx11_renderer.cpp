@@ -101,10 +101,20 @@ void Dx11Renderer::CleanupLocked() {
     }
 
     render_target_view_.Reset();
+    if (frame_latency_waitable_) {
+        CloseHandle(frame_latency_waitable_);
+        frame_latency_waitable_ = nullptr;
+    }
+    swap_chain1_.Reset();
     swap_chain_.Reset();
 
     vertex_shader_.Reset();
     input_layout_.Reset();
+    vs_solid_instanced_.Reset();
+    solid_instanced_layout_.Reset();
+    ps_solid_instanced_.Reset();
+    solid_instance_buffer_.Reset();
+    solid_instance_capacity_ = 0;
     ps_i420_.Reset();
     ps_nv12_.Reset();
     ps_rgba_.Reset();
@@ -127,9 +137,10 @@ void Dx11Renderer::CleanupLocked() {
     hwnd_ = nullptr;
     width_ = 0;
     height_ = 0;
-    requested_swap_model_ = SwapModel::Discard;
+    requested_swap_model_ = SwapModel::FlipDiscard;
     active_swap_model_ = SwapModel::Discard;
     swap_chain_flags_ = 0;
+    has_presented_since_resize_ = false;
     frame_begin_us_ = 0;
     last_present_timing_ = {};
 }
@@ -139,7 +150,7 @@ Dx11Renderer::SwapModel Dx11Renderer::ResolveSwapModelFromEnv() noexcept {
     const DWORD len = GetEnvironmentVariableA(
         "COHAVORA_DX11_SWAP_MODEL", buffer, static_cast<DWORD>(sizeof(buffer)));
     if (len == 0 || len >= sizeof(buffer)) {
-        return SwapModel::Discard;
+        return SwapModel::FlipDiscard;
     }
     std::size_t begin = 0;
     std::size_t end = static_cast<std::size_t>(len);
@@ -155,13 +166,13 @@ Dx11Renderer::SwapModel Dx11Renderer::ResolveSwapModelFromEnv() noexcept {
         value.push_back(static_cast<char>(
             std::tolower(static_cast<unsigned char>(buffer[i]))));
     }
-    if (value == "flip_discard") {
-        return SwapModel::FlipDiscard;
+    if (value == "discard") {
+        return SwapModel::Discard;
     }
     if (value == "flip_sequential") {
         return SwapModel::FlipSequential;
     }
-    return SwapModel::Discard;
+    return SwapModel::FlipDiscard;
 }
 
 #if defined(LIVEKIT_DX11_FAILURE_INJECTION)
@@ -282,13 +293,31 @@ bool Dx11Renderer::CreateDeviceAndSwapChain(HWND hwnd, int width, int height) {
                 ? DXGI_SWAP_EFFECT_FLIP_DISCARD
                 : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
             sd1.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-            sd1.Flags = 0;
             ComPtr<IDXGISwapChain1> sc1;
-            if (SUCCEEDED(factory2->CreateSwapChainForHwnd(
-                    device_.Get(), hwnd, &sd1, nullptr, nullptr, sc1.GetAddressOf())) && sc1) {
-                swap_chain_ = sc1;
-                active_swap_model_ = model;
-                swap_chain_flags_ = sd1.Flags;
+            const std::array<UINT, 2> flag_attempts = {
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+                0u
+            };
+            for (const UINT attempt_flags : flag_attempts) {
+                sd1.Flags = attempt_flags;
+                sc1.Reset();
+                if (SUCCEEDED(factory2->CreateSwapChainForHwnd(
+                        device_.Get(), hwnd, &sd1, nullptr, nullptr, sc1.GetAddressOf())) && sc1) {
+                    swap_chain1_ = sc1;
+                    swap_chain_ = sc1;
+                    active_swap_model_ = model;
+                    swap_chain_flags_ = sd1.Flags;
+                    if ((sd1.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0u) {
+                        ComPtr<IDXGISwapChain2> sc2;
+                        if (SUCCEEDED(sc1.As(&sc2)) && sc2) {
+                            (void)sc2->SetMaximumFrameLatency(1);
+                            frame_latency_waitable_ = sc2->GetFrameLatencyWaitableObject();
+                        }
+                    }
+                    break;
+                }
+            }
+            if (swap_chain_) {
                 break;
             }
         } else {
@@ -390,6 +419,35 @@ bool Dx11Renderer::CreateShadersAndPipeline() {
         ps_solid_color_.GetAddressOf());
     if (FAILED(hr)) return false;
 
+    // 3b. Precompiled instanced solid-quad shaders for batched chrome/tiles
+    hr = device_->CreateVertexShader(
+        kVertexShaderSolidInstancedBytecode.data(),
+        kVertexShaderSolidInstancedBytecode.size(),
+        nullptr,
+        vs_solid_instanced_.GetAddressOf());
+    if (FAILED(hr)) return false;
+
+    D3D11_INPUT_ELEMENT_DESC instLayoutDesc[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0,  0, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "COLOR",    0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+    };
+    hr = device_->CreateInputLayout(
+        instLayoutDesc,
+        static_cast<UINT>(sizeof(instLayoutDesc) / sizeof(instLayoutDesc[0])),
+        kVertexShaderSolidInstancedBytecode.data(),
+        kVertexShaderSolidInstancedBytecode.size(),
+        solid_instanced_layout_.GetAddressOf());
+    if (FAILED(hr)) return false;
+
+    hr = device_->CreatePixelShader(
+        kPixelShaderSolidInstancedBytecode.data(),
+        kPixelShaderSolidInstancedBytecode.size(),
+        nullptr,
+        ps_solid_instanced_.GetAddressOf());
+    if (FAILED(hr)) return false;
+
     // 4. Create Quad vertex buffer (Triangle Strip covering [-1, 1])
     Vertex vertices[] = {
         { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f }, // Top-left
@@ -486,6 +544,7 @@ bool Dx11Renderer::Resize(int width, int height) {
 
     width_ = width;
     height_ = height;
+    has_presented_since_resize_ = false;
     if (!CreateRenderTarget()) {
         CleanupLocked();
         return false;
@@ -496,6 +555,9 @@ bool Dx11Renderer::Resize(int width, int height) {
 bool Dx11Renderer::BeginFrame(float r, float g, float b, float a) {
     std::lock_guard<std::mutex> lock(render_mutex_);
     if (!initialized_ || !context_ || !render_target_view_) return false;
+    if (frame_latency_waitable_) {
+        (void)WaitForSingleObjectEx(frame_latency_waitable_, 50, TRUE);
+    }
     frame_begin_us_ = SteadyNowUs();
 
     float clearColor[4] = { r, g, b, a };
@@ -624,6 +686,53 @@ void Dx11Renderer::DrawSolidQuad(float r, float g, float b, float a) {
     context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 }
 
+void Dx11Renderer::DrawSolidQuadsInstanced(const SolidInstance* instances, UINT count) {
+    if (!context_ || !instances || count == 0 || !vs_solid_instanced_ ||
+        !solid_instanced_layout_ || !ps_solid_instanced_) {
+        return;
+    }
+    if (count > solid_instance_capacity_ || !solid_instance_buffer_) {
+        UINT new_cap = solid_instance_capacity_ ? solid_instance_capacity_ : 64u;
+        while (new_cap < count) new_cap *= 2u;
+        D3D11_BUFFER_DESC desc{};
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.ByteWidth = new_cap * static_cast<UINT>(sizeof(SolidInstance));
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        ComPtr<ID3D11Buffer> next_buf;
+        if (FAILED(device_->CreateBuffer(&desc, nullptr, next_buf.GetAddressOf()))) {
+            return;
+        }
+        solid_instance_buffer_ = std::move(next_buf);
+        solid_instance_capacity_ = new_cap;
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(solid_instance_buffer_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return;
+    }
+    std::memcpy(mapped.pData, instances, static_cast<std::size_t>(count) * sizeof(SolidInstance));
+    context_->Unmap(solid_instance_buffer_.Get(), 0);
+
+    ID3D11Buffer* vbs[2] = { vertex_buffer_.Get(), solid_instance_buffer_.Get() };
+    UINT strides[2] = { sizeof(Vertex), sizeof(SolidInstance) };
+    UINT offsets[2] = { 0, 0 };
+    context_->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+    context_->IASetInputLayout(solid_instanced_layout_.Get());
+    context_->VSSetShader(vs_solid_instanced_.Get(), nullptr, 0);
+    context_->PSSetShader(ps_solid_instanced_.Get(), nullptr, 0);
+    context_->OMSetBlendState(overlay_blend_state_.Get(), nullptr, 0xffffffff);
+    context_->DrawInstanced(4, count, 0, 0);
+    context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+
+    // Restore base single-quad vertex pipeline state for subsequent video/overlay draws.
+    ID3D11Buffer* base_vbs[2] = { vertex_buffer_.Get(), nullptr };
+    UINT base_strides[2] = { sizeof(Vertex), 0 };
+    UINT base_offsets[2] = { 0, 0 };
+    context_->IASetVertexBuffers(0, 2, base_vbs, base_strides, base_offsets);
+    context_->IASetInputLayout(input_layout_.Get());
+    context_->VSSetShader(vertex_shader_.Get(), nullptr, 0);
+}
+
 void Dx11Renderer::DrawPremultipliedOverlay(ID3D11ShaderResourceView* srv, const float* modulation) {
     if (!context_ || !srv || !overlay_blend_state_) return;
     SetRotation(VideoRotation::VIDEO_ROTATION_0);
@@ -633,6 +742,10 @@ void Dx11Renderer::DrawPremultipliedOverlay(ID3D11ShaderResourceView* srv, const
 }
 
 bool Dx11Renderer::EndFrame(bool vsync) {
+    return EndFrameDirty(vsync, nullptr, 0);
+}
+
+bool Dx11Renderer::EndFrameDirty(bool vsync, const RECT* dirty_rects, UINT dirty_count) {
     std::lock_guard<std::mutex> lock(render_mutex_);
     if (!initialized_ || !swap_chain_) return false;
     HRESULT hr = S_OK;
@@ -649,7 +762,21 @@ bool Dx11Renderer::EndFrame(bool vsync) {
 #endif
     if (SUCCEEDED(hr)) {
         present_start_us = SteadyNowUs();
-        hr = swap_chain_->Present(vsync ? 1 : 0, 0);
+        if (swap_chain1_ && active_swap_model_ != SwapModel::Discard) {
+            DXGI_PRESENT_PARAMETERS params{};
+            if (active_swap_model_ == SwapModel::FlipSequential &&
+                has_presented_since_resize_ && dirty_rects && dirty_count > 0) {
+                params.DirtyRectsCount = dirty_count;
+                params.pDirtyRects = const_cast<RECT*>(dirty_rects);
+            }
+            hr = swap_chain1_->Present1(vsync ? 1 : 0, 0, &params);
+            if (hr == DXGI_ERROR_INVALID_CALL && params.DirtyRectsCount > 0) {
+                DXGI_PRESENT_PARAMETERS full_params{};
+                hr = swap_chain1_->Present1(vsync ? 1 : 0, 0, &full_params);
+            }
+        } else {
+            hr = swap_chain_->Present(vsync ? 1 : 0, 0);
+        }
         present_end_us = SteadyNowUs();
         present_called = true;
     }
@@ -663,6 +790,7 @@ bool Dx11Renderer::EndFrame(bool vsync) {
         (present_called && SUCCEEDED(hr) && present_end_us >= present_start_us)
             ? (present_end_us - present_start_us) : -1;
     if (present_called && hr == S_OK) {
+        has_presented_since_resize_ = true;
         UINT id = 0;
         if (swap_chain_->GetLastPresentCount(&id) == S_OK) {
             last_present_timing_.present_count = id;

@@ -15,6 +15,7 @@ public:
     bool active() const;
     OwnedI420Frame::Ptr Take();
     void SetMaxFps(uint32_t fps);
+    void SetReadyCallback(std::function<void()> callback);
     void Retire();
 private:
     friend class RemoteVideoFrameEndpoint;

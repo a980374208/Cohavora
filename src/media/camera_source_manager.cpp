@@ -1,5 +1,8 @@
 #include "camera_source_manager.h"
 #include "camera_enumerator.h"
+#if defined(_WIN32)
+#include "media/mf_camera_capture_win.h"
+#endif
 #include "telemetry/diagnostic_pipeline.h"
 #include <algorithm>
 #include <condition_variable>
@@ -141,8 +144,67 @@ std::string DShowCameraCapturer::GetDevicePath() const {
     return capture_ ? capture_->GetConfig().device_path : std::string{};
 }
 
+class WinPlatformCameraCapturer final : public ICameraCapturer {
+public:
+    bool Init(const CameraCaptureConfig& config, std::shared_ptr<VideoSource> video_source) override {
+        config_ = config;
+        video_source_ = std::move(video_source);
+        mf_ = std::make_shared<MfDxgiCameraCapturer>();
+        if (mf_->Init(config_, video_source_)) {
+            active_ = mf_;
+            return true;
+        }
+        dshow_ = std::make_shared<DShowCameraCapturer>();
+        if (dshow_->Init(config_, video_source_)) {
+            active_ = dshow_;
+            return true;
+        }
+        active_.reset();
+        return false;
+    }
+
+    bool Start() override {
+        if (active_ && active_->Start()) {
+            return true;
+        }
+        // Rescue via DirectShow when Media Foundation DXGI cannot open the camera.
+        if (active_ == mf_ && video_source_) {
+            mf_->Stop();
+            dshow_ = std::make_shared<DShowCameraCapturer>();
+            if (dshow_->Init(config_, video_source_) && dshow_->Start()) {
+                active_ = dshow_;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Stop() override {
+        if (active_) active_->Stop();
+    }
+
+    bool IsRunning() const noexcept override {
+        return active_ ? active_->IsRunning() : false;
+    }
+
+    CameraCaptureConfig GetConfig() const override {
+        return active_ ? active_->GetConfig() : config_;
+    }
+
+    std::string GetDevicePath() const override {
+        return active_ ? active_->GetDevicePath() : config_.device_path;
+    }
+
+private:
+    CameraCaptureConfig config_;
+    std::shared_ptr<VideoSource> video_source_;
+    std::shared_ptr<MfDxgiCameraCapturer> mf_;
+    std::shared_ptr<DShowCameraCapturer> dshow_;
+    std::shared_ptr<ICameraCapturer> active_;
+};
+
 std::shared_ptr<ICameraCapturer> CreatePlatformCameraCapturer() {
-    return std::make_shared<DShowCameraCapturer>();
+    return std::make_shared<WinPlatformCameraCapturer>();
 }
 #endif
 

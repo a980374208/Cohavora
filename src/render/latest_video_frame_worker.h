@@ -30,6 +30,7 @@ private:
     struct WakeState {
         std::mutex mutex;
         std::condition_variable changed;
+        std::atomic<bool> wake_pending{false};
         uint64_t revision = 0;
         bool stopping = false;
     };

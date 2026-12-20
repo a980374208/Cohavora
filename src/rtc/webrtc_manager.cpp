@@ -1781,6 +1781,84 @@ public:
 };
 #endif
 
+class HardwareWithRescueVideoDecoder final : public webrtc::VideoDecoder {
+public:
+    HardwareWithRescueVideoDecoder(
+        std::unique_ptr<webrtc::VideoDecoder> hardware,
+        std::unique_ptr<webrtc::VideoDecoder> software)
+        : hw_(std::move(hardware)), sw_(std::move(software)) {}
+
+    ~HardwareWithRescueVideoDecoder() override {
+        Release();
+    }
+
+    bool Configure(const Settings& settings) override {
+        settings_ = settings;
+        has_settings_ = true;
+        use_software_ = false;
+        if (hw_ && hw_->Configure(settings)) {
+            if (callback_) {
+                hw_->RegisterDecodeCompleteCallback(callback_);
+            }
+            return true;
+        }
+        return SwitchToSoftware();
+    }
+
+    int32_t Decode(const webrtc::EncodedImage& input_image, int64_t render_time_ms) override {
+        if (!use_software_ && hw_) {
+            const int32_t rc = hw_->Decode(input_image, render_time_ms);
+            if (rc != -13) {
+                return rc;
+            }
+            if (!SwitchToSoftware()) {
+                return rc;
+            }
+        }
+        return sw_ ? sw_->Decode(input_image, render_time_ms) : WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+    }
+
+    int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* callback) override {
+        callback_ = callback;
+        if (use_software_) {
+            return sw_ ? sw_->RegisterDecodeCompleteCallback(callback) : WEBRTC_VIDEO_CODEC_OK;
+        }
+        return hw_ ? hw_->RegisterDecodeCompleteCallback(callback) : WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    int32_t Release() override {
+        int32_t rc = WEBRTC_VIDEO_CODEC_OK;
+        if (hw_) rc = hw_->Release();
+        if (sw_) (void)sw_->Release();
+        return rc;
+    }
+
+    DecoderInfo GetDecoderInfo() const override {
+        if (!use_software_ && hw_) return hw_->GetDecoderInfo();
+        if (sw_) return sw_->GetDecoderInfo();
+        return {};
+    }
+
+private:
+    bool SwitchToSoftware() {
+        if (!sw_ || !has_settings_) return false;
+        if (hw_) (void)hw_->Release();
+        use_software_ = true;
+        if (!sw_->Configure(settings_)) return false;
+        if (callback_) {
+            sw_->RegisterDecodeCompleteCallback(callback_);
+        }
+        return true;
+    }
+
+    std::unique_ptr<webrtc::VideoDecoder> hw_;
+    std::unique_ptr<webrtc::VideoDecoder> sw_;
+    webrtc::DecodedImageCallback* callback_ = nullptr;
+    Settings settings_;
+    bool has_settings_ = false;
+    bool use_software_ = false;
+};
+
 class CustomVideoDecoderFactory : public webrtc::VideoDecoderFactory {
 public:
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
@@ -1857,6 +1935,20 @@ public:
 #endif
             return observed(std::move(sw));
         }
+        const auto wrap_hw = [&codec_hooks_local = platform_hooks, &env, &format](
+                                 std::unique_ptr<webrtc::VideoDecoder> sw) -> std::unique_ptr<webrtc::VideoDecoder> {
+            (void)codec_hooks_local;
+            const auto desktop_hooks = GetDesktopCodecHooks();
+            if (desktop_hooks.create_hardware_video_decoder) {
+                if (auto hw = desktop_hooks.create_hardware_video_decoder(env, format)) {
+                    if (sw) {
+                        return std::make_unique<HardwareWithRescueVideoDecoder>(std::move(hw), std::move(sw));
+                    }
+                    return hw;
+                }
+            }
+            return sw;
+        };
         if (CompareCodecName(format.name.c_str(), "VP9") == 0) {
             const auto supported_formats = webrtc::SupportedVP9DecoderCodecs();
             if (!format.IsCodecInList(supported_formats)) return nullptr;
@@ -1871,7 +1963,7 @@ public:
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=VP9 path=sw_direct");
 #endif
-            return observed(std::move(sw));
+            return observed(wrap_hw(std::move(sw)));
         }
         if (CompareCodecName(format.name.c_str(), "H264") == 0) {
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -1892,9 +1984,10 @@ public:
                 return observed(std::move(sw));
             }
 #endif
-            return BuiltinSoftwareH264DecoderAvailable()
-                ? observed(webrtc::H264Decoder::Create())
+            auto sw = BuiltinSoftwareH264DecoderAvailable()
+                ? webrtc::H264Decoder::Create()
                 : nullptr;
+            return observed(wrap_hw(std::move(sw)));
         }
         if (CodecNameEquals(format, "H265")) {
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -1908,9 +2001,10 @@ public:
                 "CreateVideoDecoder codec=H265 path=none");
 #endif
             const auto codec_hooks = GetDesktopCodecHooks();
-            return codec_hooks.create_h265_video_decoder
-                ? observed(codec_hooks.create_h265_video_decoder(env, format))
+            auto sw = codec_hooks.create_h265_video_decoder
+                ? codec_hooks.create_h265_video_decoder(env, format)
                 : nullptr;
+            return observed(wrap_hw(std::move(sw)));
         }
         if (CompareCodecName(format.name.c_str(), "AV1") == 0) {
             const std::vector<webrtc::SdpVideoFormat> supported{
@@ -1928,7 +2022,7 @@ public:
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=AV1 path=sw_direct");
 #endif
-            return observed(std::move(sw));
+            return observed(wrap_hw(std::move(sw)));
         }
         return nullptr;
     }
@@ -1968,6 +2062,10 @@ void RegisterDesktopCodecHooks(DesktopCodecHooks hooks) {
     if (hooks.create_h265_video_decoder) {
         stored.create_h265_video_decoder =
             std::move(hooks.create_h265_video_decoder);
+    }
+    if (hooks.create_hardware_video_decoder) {
+        stored.create_hardware_video_decoder =
+            std::move(hooks.create_hardware_video_decoder);
     }
 }
 

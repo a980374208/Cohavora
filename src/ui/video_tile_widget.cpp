@@ -292,6 +292,9 @@ void VideoTileWidget::resetForReuse(const QString &displayName, float remoteVolu
 		_visualizer->hide();
 	}
 	_hardwareDecoration = {};
+	_scaledPaintFrame = {};
+	_scaledPaintCacheKey = 0;
+	_scaledPaintTargetSize = {};
 	_decorationDirty = true;
 	_externalSurfaceActive = false;
 	_externalSurfaceVisible = false;
@@ -328,6 +331,9 @@ void VideoTileWidget::setVideoActive(bool active) {
 			_currentFrame = QImage();
 			retired = std::exchange(_currentRenderFrame, {});
 		}
+		_scaledPaintFrame = {};
+		_scaledPaintCacheKey = 0;
+		_scaledPaintTargetSize = {};
 		if (retired) {
 			retired->SetRenderExpected(
 				false, livekit::render::RenderExpectationReason::BindingEnded);
@@ -534,6 +540,9 @@ void VideoTileWidget::setHardwareCanvasMode(bool enabled) {
 			_visualizer->setActive(false);
 			_visualizer->hide();
 		}
+		_scaledPaintFrame = {};
+		_scaledPaintCacheKey = 0;
+		_scaledPaintTargetSize = {};
 		clearMask();
 	} else {
 		_hardwareDecoration = {};
@@ -614,6 +623,9 @@ void VideoTileWidget::hideEvent(QHideEvent *e) {
 	_firstFrameAnim.stop();
 	_speakerGlowProgress = (_isSpeaking && !_isAudioMuted) ? 1.0 : 0.0;
 	_firstFrameAlpha = 1.0;
+	_scaledPaintFrame = {};
+	_scaledPaintCacheKey = 0;
+	_scaledPaintTargetSize = {};
 	Ui::RpWidget::hideEvent(e);
 	updateRenderExpectation();
 }
@@ -1080,10 +1092,46 @@ void VideoTileWidget::drawVideoFrame(QPainter &p, const QRect &r) {
 	const auto paintStartedAt = std::chrono::steady_clock::now();
 	p.fillRect(r, themeColor(ColorRole::Letterbox));
 
-	QImage scaled = frameCopy.scaled(r.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-	const int x = r.x() + (r.width() - scaled.width()) / 2;
-	const int y = r.y() + (r.height() - scaled.height()) / 2;
-	p.drawImage(x, y, scaled);
+	const QSize fittedLogical = frameCopy.size().scaled(r.size(), Qt::KeepAspectRatio);
+	if (fittedLogical.isEmpty()) {
+		return;
+	}
+	const QRect destRect(
+		r.x() + (r.width() - fittedLogical.width()) / 2,
+		r.y() + (r.height() - fittedLogical.height()) / 2,
+		fittedLogical.width(),
+		fittedLogical.height());
+	const qreal dpr = (p.device() && p.device()->devicePixelRatioF() > 0.0)
+		? p.device()->devicePixelRatioF()
+		: std::max(1.0, devicePixelRatioF());
+	const QSize targetPhysical(
+		std::max(1, qRound(fittedLogical.width() * dpr)),
+		std::max(1, qRound(fittedLogical.height() * dpr)));
+
+	// Frames already within 1.5x of physical target (matching QtCpuVideoRenderer's
+	// 1.5x libyuv pre-downscale handoff, or upscaled small streams) draw directly
+	// via QPainter without a second UI-thread SmoothTransformation or extra QImage
+	// buffer; large un-prescaled frames (e.g. screen share) cache a physical-DPI
+	// SmoothTransformation downscale across hover/annotation repaints.
+	if (frameCopy.width() <= (targetPhysical.width() * 3) / 2 &&
+		frameCopy.height() <= (targetPhysical.height() * 3) / 2) {
+		if (!_scaledPaintFrame.isNull()) {
+			_scaledPaintFrame = {};
+			_scaledPaintCacheKey = 0;
+			_scaledPaintTargetSize = {};
+		}
+		p.drawImage(destRect, frameCopy);
+	} else {
+		const qint64 sourceKey = frameCopy.cacheKey();
+		if (_scaledPaintFrame.isNull() || _scaledPaintCacheKey != sourceKey ||
+			_scaledPaintTargetSize != targetPhysical) {
+			_scaledPaintFrame = frameCopy.scaled(
+				targetPhysical, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+			_scaledPaintCacheKey = sourceKey;
+			_scaledPaintTargetSize = targetPhysical;
+		}
+		p.drawImage(destRect, _scaledPaintFrame);
+	}
 	if (renderFrame && p.isActive()) {
 		renderFrame->NotifyRenderStage(
 			"qt_cpu_paint",

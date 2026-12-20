@@ -49,6 +49,7 @@ void VideoCanvas::stopRendering() {
     rendering_stopped_ = true;
     fps_timer_->stop();
     cancelTileToolTip();
+    std::vector<RenderFrameMetadata::Ptr>{}.swap(submitted_frames_scratch_);
 }
 void VideoCanvas::scheduleCoalescedRender() {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -111,6 +112,7 @@ void VideoCanvas::shutdownRenderer() {
     Q_ASSERT(QThread::currentThread() == thread());
     stopRendering();
     renderer_unavailable_emitted_ = true;
+    ++layout_expectation_revision_;
     clearUsers();
     releaseRenderer();
     if (diagnostics_->fallback_reason == RenderFallbackReason::None &&
@@ -121,13 +123,14 @@ void VideoCanvas::shutdownRenderer() {
 void VideoCanvas::updateFrame(const std::string& key, VideoRenderFrame::Ptr frame) {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!frame || key.empty() || renderer_unavailable_emitted_) return;
+    updateRenderExpectations();
     const auto previous = telemetry_frames_.find(key);
     if (previous != telemetry_frames_.end() &&
         !previous->second->same_binding_as(frame->renderMetadata())) {
         previous->second->SetRenderExpected(
             false, RenderExpectationReason::BindingEnded);
     }
-    const bool expected = surface_render_expected_ && visible_tile_keys_.contains(key);
+    const bool expected = surface_render_expected_ && isTileVisible(key);
     frame->SetRenderExpected(
         expected,
         expected ? RenderExpectationReason::SurfaceVisible
@@ -171,6 +174,10 @@ void VideoCanvas::clearUsers() {
     video_destinations_.clear();
     clearBackend();
     decorations_.clear(); hovered_tile_.clear(); pressed_pin_.clear();
+    std::vector<std::string>{}.swap(visible_tile_keys_);
+    std::vector<RenderFrameMetadata::Ptr>{}.swap(submitted_frames_scratch_);
+    ++layout_expectation_revision_;
+    cached_expectation_revision_ = 0;
     updateTileToolTip();
     frame_dirty_.store(true, std::memory_order_release);
 }
@@ -181,6 +188,7 @@ void VideoCanvas::notifyRendererUnavailable() {
             RenderFallbackReason::GpuRuntimeFailed);
     }
     renderer_unavailable_emitted_ = true;
+    ++layout_expectation_revision_;
     updateRenderExpectations();
     stopRendering();
     emit rendererUnavailable();
@@ -225,7 +233,7 @@ void VideoCanvas::render() {
     const auto tileColor = MeetingUI::AppTheme::color(Role::Tile);
     const auto letterboxColor = MeetingUI::AppTheme::color(Role::Letterbox);
     const auto speakingColor = MeetingUI::AppTheme::color(Role::Success);
-    std::vector<RenderFrameMetadata::Ptr> submitted_frames;
+    submitted_frames_scratch_.clear();
     for (const auto& logical : tiles_) {
         auto tile = ScaleVideoTile(logical, width(), height(), physical.width(), physical.height());
         if (tile.width <= 0 || tile.height <= 0 ||
@@ -254,9 +262,11 @@ void VideoCanvas::render() {
                     qRound(rect.width()*sx), qRound(rect.height()*sy), false, 0, true};
             }
             if (drawVideo(destination)) {
-                if (const auto frame = telemetry_frames_.find(tile.identity);
-                    frame != telemetry_frames_.end() && frame->second) {
-                    submitted_frames.push_back(frame->second);
+                if (!reportsSubmitAsynchronously()) {
+                    if (const auto frame = telemetry_frames_.find(tile.identity);
+                        frame != telemetry_frames_.end() && frame->second) {
+                        submitted_frames_scratch_.push_back(frame->second);
+                    }
                 }
             }
         }
@@ -265,7 +275,7 @@ void VideoCanvas::render() {
             const auto image = decoration->second.painter(QSize(tile.width, tile.height),
                 geometry.available, hovered_tile_ == tile.identity);
             if (!image.isNull()) {
-                if (!drawDecoration(tile, image)) { notifyRendererUnavailable(); return; }
+                if (!drawDecoration(tile, image)) { submitted_frames_scratch_.clear(); notifyRendererUnavailable(); return; }
                 decoration->second.cacheKey = image.cacheKey();
             }
         }
@@ -283,18 +293,20 @@ void VideoCanvas::render() {
         const auto pos = mapFromGlobal(stage_overlay_->mapToGlobal(QPoint()));
         VideoTileRect logical{"\x01stage-overlay", pos.x(), pos.y(), stage_overlay_->width(), stage_overlay_->height()};
         const auto tile = ScaleVideoTile(logical, width(), height(), physical.width(), physical.height());
-        if (!drawDecoration(tile, stage_image_)) { notifyRendererUnavailable(); return; }
+        if (!drawDecoration(tile, stage_image_)) { submitted_frames_scratch_.clear(); notifyRendererUnavailable(); return; }
     }
     if (!endFrame()) {
+        submitted_frames_scratch_.clear();
         notifyRendererUnavailable();
         return;
     }
     if (!reportsSubmitAsynchronously()) {
         const auto submitted_at = std::chrono::steady_clock::now();
-        for (const auto& frame : submitted_frames) {
+        for (const auto& frame : submitted_frames_scratch_) {
             frame->NotifyRendered(submitMeasurementPoint(), submitted_at);
         }
     }
+    submitted_frames_scratch_.clear();
 }
 void VideoCanvas::setStageOverlay(QWidget* widget) {
     if (stage_overlay_) stage_overlay_->removeEventFilter(this);
@@ -386,31 +398,54 @@ bool VideoCanvas::event(QEvent* event) {
     return result;
 }
 
+bool VideoCanvas::isTileVisible(const std::string& key) const noexcept {
+    return std::binary_search(visible_tile_keys_.begin(), visible_tile_keys_.end(), key);
+}
+
 void VideoCanvas::updateRenderExpectations() {
     const bool minimized = window() && window()->isMinimized();
-    surface_render_expected_ = isVisible() && !minimized &&
-        width() > 0 && height() > 0 && !renderer_unavailable_emitted_;
-    hidden_expectation_reason_ = minimized
+    const QSize canvasSize = size();
+    const bool expectedSurface = isVisible() && !minimized &&
+        canvasSize.width() > 0 && canvasSize.height() > 0 && !renderer_unavailable_emitted_;
+    const RenderExpectationReason hiddenReason = minimized
         ? RenderExpectationReason::WindowMinimized
         : RenderExpectationReason::SurfaceHidden;
+    if (cached_expectation_revision_ == layout_expectation_revision_ &&
+        cached_surface_render_expected_ == expectedSurface &&
+        cached_hidden_reason_ == hiddenReason &&
+        cached_expectation_size_ == canvasSize) {
+        return;
+    }
+    surface_render_expected_ = expectedSurface;
+    hidden_expectation_reason_ = hiddenReason;
     visible_tile_keys_.clear();
     if (surface_render_expected_) {
+        const QRect bounds = rect();
+        visible_tile_keys_.reserve(tiles_.size());
         for (const auto& tile : tiles_) {
-            auto visible = QRect(tile.x, tile.y, tile.width, tile.height).intersected(rect());
+            auto visible = QRect(tile.x, tile.y, tile.width, tile.height).intersected(bounds);
             if (tile.clip) visible = visible.intersected(
                 QRect(tile.clip->x, tile.clip->y, tile.clip->width, tile.clip->height));
             if (tile.hasVideo && !visible.isEmpty()) {
-                visible_tile_keys_.insert(tile.identity);
+                visible_tile_keys_.push_back(tile.identity);
             }
         }
+        std::sort(visible_tile_keys_.begin(), visible_tile_keys_.end());
+        visible_tile_keys_.erase(
+            std::unique(visible_tile_keys_.begin(), visible_tile_keys_.end()),
+            visible_tile_keys_.end());
     }
     for (const auto& [key, frame] : telemetry_frames_) {
-        const bool expected = visible_tile_keys_.contains(key);
+        const bool expected = surface_render_expected_ && isTileVisible(key);
         frame->SetRenderExpected(
             expected,
             expected ? RenderExpectationReason::SurfaceVisible
                      : hidden_expectation_reason_);
     }
+    cached_expectation_revision_ = layout_expectation_revision_;
+    cached_surface_render_expected_ = surface_render_expected_;
+    cached_hidden_reason_ = hidden_expectation_reason_;
+    cached_expectation_size_ = canvasSize;
 }
 QPoint VideoCanvas::pointerLocalPos() const {
     if (!isVisible() && !hovered_tile_.empty() && hovered_point_) {
@@ -449,6 +484,7 @@ void VideoCanvas::setTilesLayout(const std::vector<VideoTileRect>& tiles) {
     if (trackingPointer && !tool_tip_timer_->isActive() && visible_tool_tip_.isEmpty())
         scheduleTileToolTip(pointerPos);
     frame_dirty_.store(true, std::memory_order_release);
+    ++layout_expectation_revision_;
     updateRenderExpectations();
 }
 
@@ -472,7 +508,10 @@ void VideoCanvas::updateTilePresentation(const std::string& identity, bool hasVi
             changed = true;
         }
     }
-    if (changed) updateRenderExpectations();
+    if (changed) {
+        ++layout_expectation_revision_;
+        updateRenderExpectations();
+    }
     if (hovered_tile_ == identity) updateTileToolTip();
     frame_dirty_.store(true, std::memory_order_release);
 }

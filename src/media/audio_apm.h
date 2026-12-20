@@ -33,6 +33,8 @@ struct ApmConfig {
     bool enable_ans = true; // ANS: Audio Noise Suppression
     bool enable_agc = true; // AGC: Automatic Gain Control
     bool enable_hpf = true; // HPF: High Pass Filter
+    bool platform_hw_aec_active = false; // Single-stage arbiter: suppress SW AEC when OS/HW DSP AEC is active
+    bool platform_hw_ns_active = false;  // Single-stage arbiter: suppress SW ANS when OS/HW DSP NS is active
     NoiseSuppressionLevel ns_level = NoiseSuppressionLevel::High;
     NoiseSuppressionMode ns_mode = NoiseSuppressionMode::Standard;
     std::string ai_filter_module_id;

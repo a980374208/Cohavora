@@ -60,6 +60,7 @@ private:
     std::shared_ptr<Worker> worker_;
     std::map<std::string, Resource> videos_, overlays_;
     std::shared_ptr<Scene> building_;
+    std::vector<std::shared_ptr<Scene>> scene_pool_;
     uint64_t next_resource_ = 1, presented_ = 0, submitted_ = 0;
     bool initialized_ = false, failed_ = false;
     bool waiting_for_worker_slot_ = false;

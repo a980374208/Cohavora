@@ -63,6 +63,7 @@ public:
     bool RemoveTrack(const std::string& track_id, uint64_t generation);
     OwnedI420Frame::Ptr TakeLatest(const std::string& track_id, uint64_t generation);
     void DiscardLatest(const std::string& track_id, uint64_t generation);
+    void SetFrameReadyCallback(std::function<void()> callback);
     void Deactivate(uint64_t generation);
 
     uint64_t generation() const noexcept { return configured_generation_; }
@@ -91,7 +92,11 @@ private:
         bool lazy_worker_started = false;
         bool requested = false;
         bool discard_pending = false;
+        std::shared_ptr<std::mutex> notify_mutex;
+        std::shared_ptr<std::function<void()>> notify_callback;
     };
+
+    void NotifyFrameReady() const noexcept;
 
     // Caller holds slot->mutex. No worker operation or capture destruction may
     // hold that lock, so UI invalidation never waits for GPU work or retirement.
@@ -107,6 +112,8 @@ private:
 
     mutable std::mutex tracks_mutex_;
     std::unordered_map<std::string, std::shared_ptr<LatestFrameSlot>> tracks_;
+    std::shared_ptr<std::mutex> ready_callback_mutex_ = std::make_shared<std::mutex>();
+    std::shared_ptr<std::function<void()>> frame_ready_callback_ = std::make_shared<std::function<void()>>();
 
     std::atomic<uint64_t> submitted_{0};
     std::atomic<uint64_t> replaced_before_render_{0};
