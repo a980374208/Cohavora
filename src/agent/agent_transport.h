@@ -48,6 +48,7 @@ struct AgentChatRequest {
 	AgentChatMode mode = AgentChatMode::Agent;
 	QVector<AgentToolDefinition> tools;
 	bool stream = true;
+	bool enableFollowupExtraction = false;
 };
 
 struct AgentStreamDelta {
@@ -58,6 +59,9 @@ struct AgentStreamDelta {
 	QString safeError;
 	QVector<AgentToolCall> toolCalls;
 	QVector<AgentThinkingBlock> thinkingBlocks;
+	bool followupFiltered = false;
+	int followupParseStatus = 0;
+	QString followupPayloadJson;
 };
 
 class AgentRequestHandle : public QObject {

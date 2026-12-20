@@ -12,6 +12,7 @@ import {
   AppearanceMode,
   CallPhase,
   CopilotContextChipKind,
+  CopilotFollowupUi,
   CopilotSlashCommand,
   FriendRequestStatus,
   VoiceInputTarget
@@ -192,6 +193,9 @@ struct Index {
   };
   private readonly handleSendCopilotPrompt = (text: string, chips: Array<CopilotContextChipKind>): void => {
     this.controller?.sendCopilotPrompt(text, chips);
+  };
+  private readonly handleSendCopilotFollowup = (followup: CopilotFollowupUi): void => {
+    this.controller?.sendCopilotFollowup(followup);
   };
   private readonly handleChangeCopilotChatMode = (mode: AiChatMode): void => {
     this.controller?.changeCopilotChatMode(mode);
@@ -1344,6 +1348,7 @@ struct Index {
             onJoinMeetingAndShare: this.handleJoinMeetingAndShare,
             onStartInstantShareMeeting: this.handleStartInstantShareMeeting,
             onSendCopilotPrompt: this.handleSendCopilotPrompt,
+            onSendCopilotFollowup: this.handleSendCopilotFollowup,
             onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
             onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
             onCreateCopilotSession: this.handleCreateCopilotSession,
@@ -1559,6 +1564,7 @@ struct Index {
               viewportPageSyncLayoutMode: this.snapshot.viewportPageSyncLayoutMode,
               viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce,
               onSendCopilotPrompt: this.handleSendCopilotPrompt,
+            onSendCopilotFollowup: this.handleSendCopilotFollowup,
               onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
               onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
               onCreateCopilotSession: this.handleCreateCopilotSession,

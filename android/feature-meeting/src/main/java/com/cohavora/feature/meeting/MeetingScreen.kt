@@ -391,6 +391,7 @@ fun MeetingScreen(
     pendingAssistantImages: List<CopilotImageAttachment> = emptyList(),
     onPickAssistantImages: (() -> Unit)? = null,
     onRemovePendingAssistantImage: (String) -> Unit = {},
+    onSendMeetingAssistantFollowup: ((String, com.cohavora.core.model.CopilotFollowupUi) -> Unit)? = null,
     onSendMeetingAssistantPrompt: (String, String, List<CopilotContextChipKind>) -> Unit = { meetingId, text, _ ->
         onAskMeetingAssistant(
             meetingId,
@@ -2688,6 +2689,9 @@ fun MeetingScreen(
                                             onPickImages = onPickAssistantImages,
                                             onRemovePendingImage = onRemovePendingAssistantImage,
                                             onSendPrompt = { text, chips -> onSendMeetingAssistantPrompt(roomState.meetingId, text, chips) },
+                                            onSendFollowup = onSendMeetingAssistantFollowup?.let { handler ->
+                                                { followup -> handler(roomState.meetingId, followup) }
+                                            },
                                             onStopGenerating = onCancelMeetingAssistant,
                                             onResolvePendingAction = onResolveAssistantAction,
                                             onChangeChatMode = onChangeAssistantChatMode,

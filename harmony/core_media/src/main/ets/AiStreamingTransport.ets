@@ -3,7 +3,7 @@
 
 import { http } from '@kit.NetworkKit';
 import { JSON, util } from '@kit.ArkTS';
-import { CohavoraLogger } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
 import {
   AiAgentProfile,
   AiProtocolDialect,
@@ -64,6 +64,9 @@ export interface StreamCompletedMessage {
   toolCalls: Array<StreamToolCall>;
   thinkingBlocks: Array<ThinkingBlockPayload>;
   finishReason: string;
+  followupFiltered?: boolean;
+  followupParseStatus?: number;
+  followupRawJson?: string;
 }
 
 export interface ThinkFilterOutput {
@@ -716,7 +719,8 @@ export class AiStreamingTransport {
     turns: Array<TurnPayload>,
     toolsJson: Array<Record<string, Object>> | null,
     onDelta: (delta: StreamDelta) => void,
-    onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void
+    onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void,
+    enableFollowupExtraction: boolean = false
   ): StreamCancelHandle {
     return AiStreamingTransport.executeInternal(
       profile,
@@ -726,7 +730,8 @@ export class AiStreamingTransport {
       toolsJson,
       true,
       onDelta,
-      onComplete
+      onComplete,
+      enableFollowupExtraction
     );
   }
 
@@ -1010,7 +1015,8 @@ export class AiStreamingTransport {
     toolsJson: Array<Record<string, Object>> | null,
     stream: boolean,
     onDelta: (delta: StreamDelta) => void,
-    onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void
+    onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void,
+    enableFollowupExtraction: boolean = false
   ): StreamCancelHandle {
     const cleanModel: string = profile.model.trim();
     const rawKey: string = apiKey.trim();
@@ -1046,8 +1052,35 @@ export class AiStreamingTransport {
     let cancelledByCaller: boolean = false;
     let settled: boolean = false;
     let activeReq: http.HttpRequest | null = null;
+    const followupFilterHandle: Object | null = enableFollowupExtraction
+      ? BusinessNativeBridge.followupFilterCreate()
+      : null;
+    let followupFilterDestroyed: boolean = false;
+    let followupFlushed: boolean = false;
+    let followupStatus: number = 0;
+    let followupRawJson: string = '';
+
+    const destroyFollowupFilter = (): void => {
+      if (followupFilterHandle !== null && !followupFilterDestroyed) {
+        followupFilterDestroyed = true;
+        BusinessNativeBridge.followupFilterDestroy(followupFilterHandle);
+      }
+    };
+
+    const flushFollowupFilterOnce = (): string => {
+      if (followupFilterHandle === null || followupFlushed) {
+        return '';
+      }
+      followupFlushed = true;
+      const flushStr: string = BusinessNativeBridge.followupFilterFlushJson(followupFilterHandle);
+      const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(flushStr);
+      followupStatus = rec !== null ? JsonFieldReader.num(rec, 'status', 0) : 0;
+      followupRawJson = rec !== null ? JsonFieldReader.str(rec, 'rawJson', '') : '';
+      return rec !== null ? JsonFieldReader.str(rec, 'cleanTail', '') : '';
+    };
 
     const finishSuccess = (msg: StreamCompletedMessage): void => {
+      destroyFollowupFilter();
       if (!settled) {
         settled = true;
         onComplete(msg, '');
@@ -1055,6 +1088,7 @@ export class AiStreamingTransport {
     };
 
     const finishFailure = (errMsg: string): void => {
+      destroyFollowupFilter();
       if (!settled) {
         settled = true;
         onComplete(null, errMsg);
@@ -1128,6 +1162,17 @@ export class AiStreamingTransport {
         }
         if (flushed.thinking.length > 0) {
           tDelta += flushed.thinking;
+        }
+      }
+      if (followupFilterHandle !== null && !followupFilterDestroyed) {
+        if (cDelta.length > 0) {
+          cDelta = BusinessNativeBridge.followupFilterFeed(followupFilterHandle, cDelta);
+        }
+        if (isDone) {
+          const tail: string = flushFollowupFilterOnce();
+          if (tail.length > 0) {
+            cDelta += tail;
+          }
         }
       }
       if (cDelta.length > 0) {
@@ -1345,7 +1390,10 @@ export class AiStreamingTransport {
             thinking: thinkingOut,
             toolCalls: finalTools,
             thinkingBlocks: thinkingBlocksOut,
-            finishReason: finishReason
+            finishReason: finishReason,
+            followupFiltered: followupFilterHandle !== null,
+            followupParseStatus: followupStatus,
+            followupRawJson: followupRawJson
           });
           if (activeReq !== null) {
             try {
@@ -1401,6 +1449,16 @@ export class AiStreamingTransport {
         const fullPayload: string = jsonFallbackParts.join('');
         try {
           const msg: StreamCompletedMessage = AiStreamingTransport.parseNonStreamingJsonSync(fullPayload, cleanKey);
+          if (followupFilterHandle !== null && !followupFilterDestroyed) {
+            const cleaned: string = msg.content.length > 0
+              ? BusinessNativeBridge.followupFilterFeed(followupFilterHandle, msg.content)
+              : '';
+            const tail: string = flushFollowupFilterOnce();
+            msg.content = cleaned + tail;
+            msg.followupFiltered = true;
+            msg.followupParseStatus = followupStatus;
+            msg.followupRawJson = followupRawJson;
+          }
           if (msg.content.length > 0 || msg.thinking.length > 0 || msg.toolCalls.length > 0) {
             onDelta({
               contentDelta: msg.content,
@@ -1428,16 +1486,40 @@ export class AiStreamingTransport {
       }
       if (!streamDone) {
         const flushed: ThinkFilterOutput = thinkFilter.flush();
-        if (flushed.content.length > 0 || flushed.thinking.length > 0) {
-          if (flushed.content.length > 0) {
-            contentOut += flushed.content;
+        let tailContent: string = flushed.content;
+        if (followupFilterHandle !== null && !followupFilterDestroyed) {
+          if (tailContent.length > 0) {
+            tailContent = BusinessNativeBridge.followupFilterFeed(followupFilterHandle, tailContent);
+          }
+          const fTail: string = flushFollowupFilterOnce();
+          if (fTail.length > 0) {
+            tailContent += fTail;
+          }
+        }
+        if (tailContent.length > 0 || flushed.thinking.length > 0) {
+          if (tailContent.length > 0) {
+            contentOut += tailContent;
           }
           if (flushed.thinking.length > 0) {
             thinkingOut += flushed.thinking;
           }
           onDelta({
-            contentDelta: flushed.content,
+            contentDelta: tailContent,
             thinkingDelta: flushed.thinking,
+            toolCalls: state.snapshotToolCalls(),
+            thinkingBlocks: [],
+            finishReason: finishReason,
+            isDone: true
+          });
+        }
+      }
+      if (followupFilterHandle !== null && !followupFlushed) {
+        const fTail: string = flushFollowupFilterOnce();
+        if (fTail.length > 0) {
+          contentOut += fTail;
+          onDelta({
+            contentDelta: fTail,
+            thinkingDelta: '',
             toolCalls: state.snapshotToolCalls(),
             thinkingBlocks: [],
             finishReason: finishReason,
@@ -1457,7 +1539,10 @@ export class AiStreamingTransport {
         thinking: thinkingOut,
         toolCalls: finalTools,
         thinkingBlocks: thinkingBlocksOut,
-        finishReason: finishReason
+        finishReason: finishReason,
+        followupFiltered: followupFilterHandle !== null,
+        followupParseStatus: followupStatus,
+        followupRawJson: followupRawJson
       });
     }).catch((err: Object): void => {
       if (cancelledByCaller) {

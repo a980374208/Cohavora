@@ -269,6 +269,8 @@ export {
   CopilotPendingActionStatus,
   CopilotToolStepStatus,
   CopilotToolStepUi,
+  CopilotFollowupSubmitMode,
+  CopilotFollowupEffect,
   CopilotFollowupUi,
   CopilotPendingActionUi,
   CopilotMessageUi,

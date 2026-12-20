@@ -13,6 +13,7 @@ import {
   CohavoraLazyDataSource,
   ContactUser,
   CopilotContextChipKind,
+  CopilotFollowupUi,
   CopilotConversationUiState,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -274,6 +275,7 @@ export struct HomeScreen {
   ) => void = (_micOn: boolean, _e2eeEnabled: boolean, _e2eeKey: string) => {};
 
   onSendCopilotPrompt: ((text: string, chips: Array<CopilotContextChipKind>) => void) | undefined = undefined;
+  onSendCopilotFollowup: ((followup: CopilotFollowupUi) => void) | undefined = undefined;
   onChangeCopilotChatMode: ((mode: AiChatMode) => void) | undefined = undefined;
   onToggleCopilotE2eeAuth: ((authorized: boolean) => void) | undefined = undefined;
   onCreateCopilotSession: (() => void) | undefined = undefined;
@@ -2162,6 +2164,15 @@ export struct HomeScreen {
             this.onSendCopilotPrompt(text, chips);
           } else {
             this.callbacks.onAskCopilot?.(text);
+          }
+        },
+        onSendFollowup: (followup: CopilotFollowupUi) => {
+          if (this.onSendCopilotFollowup !== undefined) {
+            this.onSendCopilotFollowup(followup);
+          } else if (this.onSendCopilotPrompt !== undefined) {
+            this.onSendCopilotPrompt(followup.prompt, []);
+          } else {
+            this.callbacks.onAskCopilot?.(followup.prompt);
           }
         },
         onStop: () => {

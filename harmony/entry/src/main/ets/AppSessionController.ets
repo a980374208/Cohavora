@@ -31,6 +31,7 @@ import {
   ContactPresenceSnapshot,
   ContactUser,
   CopilotContextChipKind,
+  CopilotFollowupUi,
   CopilotConversationUiState,
   CopilotImageAttachment,
   CopilotMessageUi,
@@ -5595,6 +5596,10 @@ export class AppSessionController
 
   public sendCopilotPrompt(prompt: string, contextChips?: Array<CopilotContextChipKind>): void {
     this.copilotCoord.sendCopilotPrompt(prompt, contextChips);
+  }
+
+  public sendCopilotFollowup(followup: CopilotFollowupUi): void {
+    this.copilotCoord.sendCopilotFollowup(followup);
   }
 
   public isCopilotEndpointConfigured(): boolean {

@@ -9348,6 +9348,67 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Failed to import theme package.</source><translation>导入主题包失败。</translation></message>
     <message><source>Wallpaper applied.</source><translation>已应用本地壁纸。</translation></message>
     <message><source>Failed to load wallpaper image.</source><translation>加载壁纸图片失败。</translation></message>
+    <message><source>Continue action: %1</source><translation>继续操作：%1</translation></message>
+    <message><source>Action proposal: %1</source><translation>操作建议：%1</translation></message>
+    <message><source>Fill input with suggestion: %1</source><translation>填入输入框建议：%1</translation></message>
+    <message><source>Follow-up suggestion: %1</source><translation>推荐追问：%1</translation></message>
+    <message><source>Confirm &amp; continue</source><translation>确认并继续</translation></message>
+    <message><source>Yes, please proceed with the action.</source><translation>是的，请继续执行该操作。</translation></message>
+    <message><source>Modify details</source><translation>修改细节</translation></message>
+    <message><source>Please adjust the details before proceeding: </source><translation>请在继续执行前调整以下细节：</translation></message>
+    <message><source>Retry query</source><translation>重新查询</translation></message>
+    <message><source>Please retry the previous query.</source><translation>请重新执行刚才的查询。</translation></message>
+    <message><source>How to authorize E2EE</source><translation>如何授权加密共享</translation></message>
+    <message><source>Explain how to authorize AI context sharing in an encrypted meeting.</source><translation>请说明如何在端到端加密会议中授权 AI 助手读取会议上下文。</translation></message>
+    <message><source>Show more meetings</source><translation>查看更多会议</translation></message>
+    <message><source>List more of my upcoming scheduled meetings.</source><translation>请列出更多我接下来的预定会议安排。</translation></message>
+    <message><source>Inspect conflicts</source><translation>查看冲突详情</translation></message>
+    <message><source>Show details of the conflicting meetings in my schedule.</source><translation>请展示我日程中存在时间冲突的会议详情。</translation></message>
+    <message><source>Show details of the %1 conflicting meeting overlap(s) in my schedule.</source><translation>请展示我日程中 %1 处时间冲突的会议详情。</translation></message>
+    <message><source>Find free slots</source><translation>查找空闲时间</translation></message>
+    <message><source>Find available free time slots in my schedule.</source><translation>请帮我查找日程中的可用空闲时间段。</translation></message>
+    <message><source>Draft reschedule notice</source><translation>起草改期通知</translation></message>
+    <message><source>Draft a reschedule notice for the conflicting meeting, proposing to move it to: </source><translation>请帮我为冲突会议起草改期通知，拟调整至：</translation></message>
+    <message><source>Schedule a meeting</source><translation>预约新会议</translation></message>
+    <message><source>Schedule a new meeting titled: </source><translation>请帮我预约一场新会议，会议主题为：</translation></message>
+    <message><source>View week schedule</source><translation>查看本周日程</translation></message>
+    <message><source>List all my scheduled meetings for this week.</source><translation>请列出我本周的全部会议日程。</translation></message>
+    <message><source>Check next few days</source><translation>查询近几日安排</translation></message>
+    <message><source>Check my scheduled meetings for the next three days.</source><translation>请查看我未来三天的会议日程安排。</translation></message>
+    <message><source>Summarize schedule priorities</source><translation>梳理日程重点</translation></message>
+    <message><source>Summarize the key priorities and preparation needed for my upcoming meetings.</source><translation>请帮我梳理接下来会议的重点事项与会前准备。</translation></message>
+    <message><source>How to reduce packet loss</source><translation>如何降低丢包影响</translation></message>
+    <message><source>Based on the current telemetry, what concrete steps can I take to reduce packet loss and video stutter?</source><translation>根据当前音视频遥测数据，我可以采取哪些具体措施来降低丢包与画面卡顿？</translation></message>
+    <message><source>Check A/V settings</source><translation>检查音视频设置</translation></message>
+    <message><source>Show my current audio/video and encoder settings.</source><translation>请查看我当前的音视频与编码器设置。</translation></message>
+    <message><source>Recheck network</source><translation>重新检测网络</translation></message>
+    <message><source>Recheck current audio/video telemetry and network quality.</source><translation>请重新检测当前的音视频遥测指标与网络质量。</translation></message>
+    <message><source>Check participants media</source><translation>查看参会成员状态</translation></message>
+    <message><source>List current meeting participants and their audio/video status.</source><translation>请列出当前参会成员及其音视频开启状态。</translation></message>
+    <message><source>Explain metrics</source><translation>解释网络指标</translation></message>
+    <message><source>Explain what the current RTT, jitter, and bitrate metrics mean for call quality.</source><translation>请解释当前往返时延（RTT）、抖动与码率指标对通话质量的影响。</translation></message>
+    <message><source>Extract the key decisions and action items from the spoken meeting transcripts.</source><translation>请从会议语音转写内容中提取关键结论与待办事项。</translation></message>
+    <message><source>Group tasks by owner</source><translation>按负责人整理任务</translation></message>
+    <message><source>Organize the tasks discussed in the spoken transcripts by owner.</source><translation>请根据会议语音转写内容按负责人整理各项任务。</translation></message>
+    <message><source>List open questions</source><translation>列出未决问题</translation></message>
+    <message><source>List unresolved questions from the spoken meeting transcripts.</source><translation>请列出会议语音转写中尚未形成明确结论的问题。</translation></message>
+    <message><source>Extract chat action items</source><translation>提取聊天待办</translation></message>
+    <message><source>Extract key decisions and action items from the meeting chat messages.</source><translation>请从会议聊天记录中提取关键结论与待办事项。</translation></message>
+    <message><source>List unresolved chat topics</source><translation>列出聊天未决问题</translation></message>
+    <message><source>List unanswered questions or open items from the meeting chat.</source><translation>请列出会议聊天记录中尚未解决的问题或待定事项。</translation></message>
+    <message><source>Prioritize action items</source><translation>按优先级排序</translation></message>
+    <message><source>Sort the extracted action items by priority and impact.</source><translation>请将已提取的待办事项按优先级和影响程度排序。</translation></message>
+    <message><source>Organize deadlines</source><translation>整理截止时间</translation></message>
+    <message><source>Organize the action items with owners and target deadlines.</source><translation>请按负责人和目标截止时间整理待办事项。</translation></message>
+    <message><source>Group by owner</source><translation>按负责人分类</translation></message>
+    <message><source>Group the extracted action items by responsible person.</source><translation>请将已提取的待办事项按负责人分类整理。</translation></message>
+    <message><source>Draft follow-up notice</source><translation>生成会后通知草稿</translation></message>
+    <message><source>Draft a concise post-meeting follow-up notice summarizing decisions and tasks for: </source><translation>请起草一份简明的会后跟进通知，汇总会议结论与待办任务，发送对象：</translation></message>
+    <message><source>Explain preference options</source><translation>说明偏好设置项</translation></message>
+    <message><source>Explain how my current client and join-media preferences affect meetings.</source><translation>请说明我当前的客户端偏好与入会媒体设置对会议体验的影响。</translation></message>
+    <message><source>Adjust join media defaults</source><translation>调整入会媒体默认设置</translation></message>
+    <message><source>Update my join-media preferences to: </source><translation>请将我的默认入会媒体偏好更新为：</translation></message>
+    <message><source>Summarize meeting chat</source><translation>总结会议聊天</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

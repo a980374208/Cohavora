@@ -268,6 +268,7 @@ fun HomeScreen(
     onRegenerateAssistantMessage: (String) -> Unit = {},
     onEditAndResendAssistantMessage: (String, String) -> Unit = { _, _ -> },
     onSendLobbyAssistantPrompt: ((text: String, chips: List<CopilotContextChipKind>) -> Unit)? = null,
+    onSendLobbyAssistantFollowup: ((com.cohavora.core.model.CopilotFollowupUi) -> Unit)? = null,
     reopenAssistantNonce: Long = 0L,
     onConsumeReopenAssistant: () -> Unit = {},
     bottomBarPadding: PaddingValues = PaddingValues(0.dp),
@@ -1522,6 +1523,7 @@ fun HomeScreen(
                                     )
                                 }
                             },
+                            onSendFollowup = onSendLobbyAssistantFollowup,
                             onStopGenerating = onCancelLobbyAssistant,
                             onResolvePendingAction = onResolveLobbyAssistantAction,
                             onChangeChatMode = onChangeAssistantChatMode,
