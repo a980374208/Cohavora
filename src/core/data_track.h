@@ -191,7 +191,9 @@ public:
 private:
     size_t capacity_;
     mutable std::mutex mutex_;
-    std::deque<FramePackets> queue_;
+    std::vector<FramePackets> ring_;
+    size_t head_ = 0;
+    size_t count_ = 0;
 };
 
 class Room;
@@ -293,7 +295,9 @@ private:
     const size_t buffer_size_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
-    std::deque<DataTrackFrame> frames_;
+    std::vector<DataTrackFrame> ring_;
+    size_t head_ = 0;
+    size_t count_ = 0;
     bool eof_ = false;
     bool closed_ = false;
     std::optional<SubscribeDataTrackError> terminal_error_;

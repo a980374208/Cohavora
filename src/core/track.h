@@ -228,14 +228,29 @@ private:
         }
     }
     struct AudioSinkRegistry;
+    struct RawAudioSinkRegistry;
     struct VideoSinkRegistry;
     struct I420VideoSinkRegistry;
 
 public:
+    struct RawAudioFrameView {
+        const int16_t* samples = nullptr;
+        int sample_rate = 0;
+        int num_channels = 0;
+        int samples_per_channel = 0;
+
+        size_t totalSamples() const noexcept {
+            return (samples_per_channel > 0 && num_channels > 0)
+                ? static_cast<size_t>(samples_per_channel) * static_cast<size_t>(num_channels)
+                : 0u;
+        }
+    };
+
     using AudioFrameSink = std::function<void(const AudioFrame&)>;
+    using RawAudioFrameSink = std::function<void(const RawAudioFrameView&)>;
     using VideoFrameSink = std::function<void(const VideoFrame&, const VideoCaptureOptions&)>;
     using I420VideoFrameSink = std::function<void(std::shared_ptr<const render::OwnedI420Frame>)>;
-    using NativeVideoFrameSink = std::function<void(const webrtc::VideoFrame&, const render::RenderFrameMetadata&)>;
+    using NativeVideoFrameSink = std::function<bool(const webrtc::VideoFrame&, const render::RenderFrameMetadata&)>;
     using StatsProvider = std::function<std::optional<StatsReport>(std::chrono::milliseconds timeout)>;
 
 private:
@@ -278,10 +293,13 @@ public:
         void DeliverNative(const webrtc::VideoFrame& frame, const render::RenderFrameMetadata& metadata) {
             for (auto& recipient : recipients_) {
                 if (!recipient.entry || !recipient.entry->native_sink) continue;
-                const auto entry = std::move(recipient.entry);
+                const auto& entry = recipient.entry;
                 if ((!binding_valid || binding_valid()) &&
-                    (!entry->valid || entry->valid()) && recipient.permit.Commit()) {
-                    entry->native_sink(frame, metadata);
+                    (!entry->valid || entry->valid())) {
+                    if (entry->native_sink(frame, metadata)) {
+                        (void)recipient.permit.Commit();
+                        recipient.entry.reset();
+                    }
                 }
             }
         }
@@ -325,6 +343,38 @@ public:
             : registry_(std::move(registry)), id_(id) {}
 
         std::weak_ptr<AudioSinkRegistry> registry_;
+        uint64_t id_ = 0;
+    };
+
+    class RawAudioFrameSubscription {
+    public:
+        RawAudioFrameSubscription() = default;
+        ~RawAudioFrameSubscription() { reset(); }
+
+        RawAudioFrameSubscription(const RawAudioFrameSubscription&) = delete;
+        RawAudioFrameSubscription& operator=(const RawAudioFrameSubscription&) = delete;
+
+        RawAudioFrameSubscription(RawAudioFrameSubscription&& other) noexcept
+            : registry_(std::move(other.registry_)), id_(std::exchange(other.id_, 0)) {}
+
+        RawAudioFrameSubscription& operator=(RawAudioFrameSubscription&& other) noexcept {
+            if (this != &other) {
+                reset();
+                registry_ = std::move(other.registry_);
+                id_ = std::exchange(other.id_, 0);
+            }
+            return *this;
+        }
+
+        void reset() noexcept;
+        bool active() const noexcept { return id_ != 0 && !registry_.expired(); }
+
+    private:
+        friend class Track;
+        RawAudioFrameSubscription(std::weak_ptr<RawAudioSinkRegistry> registry, uint64_t id)
+            : registry_(std::move(registry)), id_(id) {}
+
+        std::weak_ptr<RawAudioSinkRegistry> registry_;
         uint64_t id_ = 0;
     };
 
@@ -505,7 +555,10 @@ public:
 
     void addAudioSink(AudioFrameSink sink) {
         std::lock_guard<std::mutex> lock(sink_mutex_);
-        if (sink) audio_sinks_.push_back(sink);
+        if (sink) {
+            audio_sinks_.push_back(std::move(sink));
+            legacy_audio_sink_count_.store(audio_sinks_.size(), std::memory_order_release);
+        }
     }
 
     AudioFrameSubscription subscribeAudioFrames(AudioFrameSink sink) {
@@ -514,7 +567,33 @@ public:
         std::lock_guard<std::mutex> lock(registry->mutex);
         const uint64_t id = registry->next_id++;
         registry->sinks.emplace(id, std::move(sink));
+        registry->count.store(registry->sinks.size(), std::memory_order_release);
         return AudioFrameSubscription(registry, id);
+    }
+
+    RawAudioFrameSubscription subscribeRawAudioFrames(RawAudioFrameSink sink) {
+        if (!sink) return {};
+        auto registry = raw_audio_sink_registry_;
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        const uint64_t id = registry->next_id++;
+        registry->sinks.emplace(id, std::move(sink));
+        registry->count.store(registry->sinks.size(), std::memory_order_release);
+        return RawAudioFrameSubscription(registry, id);
+    }
+
+    bool hasOwnedAudioSinks() const noexcept {
+        return legacy_audio_sink_count_.load(std::memory_order_acquire) > 0 ||
+            (audio_sink_registry_ &&
+             audio_sink_registry_->count.load(std::memory_order_acquire) > 0);
+    }
+
+    bool hasRawAudioSinks() const noexcept {
+        return raw_audio_sink_registry_ &&
+            raw_audio_sink_registry_->count.load(std::memory_order_acquire) > 0;
+    }
+
+    bool hasAudioSinks() const noexcept {
+        return hasOwnedAudioSinks() || hasRawAudioSinks();
     }
 
     void addVideoSink(VideoFrameSink sink) {
@@ -579,14 +658,30 @@ public:
         return delivery;
     }
 
-    void notifyAudioFrame(const AudioFrame& frame) {
+    void notifyRawAudioFrame(const RawAudioFrameView& view) {
+        if (!hasRawAudioSinks() || !view.samples || view.totalSamples() == 0) return;
+        std::vector<RawAudioFrameSink> managed_sinks;
+        if (auto registry = raw_audio_sink_registry_) {
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            managed_sinks.reserve(registry->sinks.size());
+            for (const auto& [id, sink] : registry->sinks) {
+                (void)id;
+                managed_sinks.push_back(sink);
+            }
+        }
+        for (const auto& s : managed_sinks) s(view);
+    }
+
+    void notifyOwnedAudioSinks(const AudioFrame& frame) {
+        if (!hasOwnedAudioSinks()) return;
         std::vector<AudioFrameSink> sinks;
-        {
+        if (legacy_audio_sink_count_.load(std::memory_order_acquire) > 0) {
             std::lock_guard<std::mutex> lock(sink_mutex_);
             sinks = audio_sinks_;
         }
         std::vector<AudioFrameSink> managed_sinks;
-        if (auto registry = audio_sink_registry_) {
+        if (auto registry = audio_sink_registry_;
+            registry && registry->count.load(std::memory_order_acquire) > 0) {
             std::lock_guard<std::mutex> lock(registry->mutex);
             managed_sinks.reserve(registry->sinks.size());
             for (const auto& [id, sink] : registry->sinks) {
@@ -595,6 +690,34 @@ public:
         }
         for (const auto& s : sinks) s(frame);
         for (const auto& s : managed_sinks) s(frame);
+    }
+
+    void notifyAudioFrame(const AudioFrame& frame) {
+        if (hasRawAudioSinks() && !frame.data().empty()) {
+            RawAudioFrameView view;
+            view.samples = frame.data().data();
+            view.sample_rate = frame.sampleRate();
+            view.num_channels = frame.numChannels();
+            view.samples_per_channel = frame.samplesPerChannel();
+            notifyRawAudioFrame(view);
+        }
+        notifyOwnedAudioSinks(frame);
+    }
+
+    void notifyNativeAudioData(const RawAudioFrameView& view) {
+        const size_t total = view.totalSamples();
+        if (!view.samples || total == 0) return;
+        if (hasRawAudioSinks()) {
+            notifyRawAudioFrame(view);
+        }
+        if (hasOwnedAudioSinks()) {
+            AudioFrame frame(
+                std::vector<int16_t>(view.samples, view.samples + total),
+                view.sample_rate,
+                view.num_channels,
+                view.samples_per_channel);
+            notifyOwnedAudioSinks(frame);
+        }
     }
 
     void setRemoteVideoEndpoint(const std::shared_ptr<render::RemoteVideoFrameEndpoint>& endpoint) {
@@ -648,7 +771,15 @@ private:
     struct AudioSinkRegistry {
         std::mutex mutex;
         uint64_t next_id = 1;
+        std::atomic<size_t> count{0};
         std::unordered_map<uint64_t, AudioFrameSink> sinks;
+    };
+
+    struct RawAudioSinkRegistry {
+        std::mutex mutex;
+        uint64_t next_id = 1;
+        std::atomic<size_t> count{0};
+        std::unordered_map<uint64_t, RawAudioFrameSink> sinks;
     };
 
     struct VideoSinkRegistry {
@@ -677,9 +808,11 @@ private:
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track_;
 
     std::mutex sink_mutex_;
+    std::atomic<size_t> legacy_audio_sink_count_{0};
     std::vector<AudioFrameSink> audio_sinks_;
     std::vector<VideoFrameSink> video_sinks_;
     std::shared_ptr<AudioSinkRegistry> audio_sink_registry_ = std::make_shared<AudioSinkRegistry>();
+    std::shared_ptr<RawAudioSinkRegistry> raw_audio_sink_registry_ = std::make_shared<RawAudioSinkRegistry>();
     std::shared_ptr<VideoSinkRegistry> video_sink_registry_ = std::make_shared<VideoSinkRegistry>();
     std::shared_ptr<I420VideoSinkRegistry> i420_video_sink_registry_ = std::make_shared<I420VideoSinkRegistry>();
     std::weak_ptr<render::RemoteVideoFrameEndpoint> remote_video_endpoint_;
@@ -692,6 +825,17 @@ inline void Track::AudioFrameSubscription::reset() noexcept {
     if (auto registry = registry_.lock()) {
         std::lock_guard<std::mutex> lock(registry->mutex);
         registry->sinks.erase(id);
+        registry->count.store(registry->sinks.size(), std::memory_order_release);
+    }
+    registry_.reset();
+}
+
+inline void Track::RawAudioFrameSubscription::reset() noexcept {
+    const uint64_t id = std::exchange(id_, 0);
+    if (auto registry = registry_.lock()) {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        registry->sinks.erase(id);
+        registry->count.store(registry->sinks.size(), std::memory_order_release);
     }
     registry_.reset();
 }

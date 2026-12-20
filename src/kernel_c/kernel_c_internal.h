@@ -166,8 +166,12 @@ private:
 };
 
 struct MediaTrackSubscription {
+    std::weak_ptr<livekit::Track> track;
+    std::string participant_identity;
+    std::string track_sid;
+    std::string audio_source_key;
     livekit::Track::I420VideoFrameSubscription video_sub;
-    livekit::Track::AudioFrameSubscription audio_sub;
+    livekit::Track::RawAudioFrameSubscription raw_audio_sub;
 };
 
 struct RegisteredRpcBinding {
@@ -340,6 +344,9 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
 
     std::mutex media_mutex;
     cohavora_room_media_callbacks media_callbacks{};
+    std::atomic<bool> remote_audio_pcm_enabled{true};
+    cohavora_remote_voice_activity_fn on_remote_voice_activity = nullptr;
+    void* remote_voice_activity_user_data = nullptr;
     std::weak_ptr<cohavora::media::LocalMeetingRecorder> attached_recorder;
     std::unordered_map<const livekit::Track*, MediaTrackSubscription> media_subs;
 

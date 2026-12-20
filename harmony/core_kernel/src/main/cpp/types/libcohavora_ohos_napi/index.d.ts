@@ -267,6 +267,7 @@ export interface RawNapiRoomMediaCallbacks {
     kind: number
   ) => void;
   deliverVideoFramesToJs?: boolean;
+  deliverAudioFramesToJs?: boolean;
   onRemoteVideoFrame?: (
     participantIdentity: string,
     trackSid: string,
@@ -1264,6 +1265,8 @@ export interface CohavoraOhosNapiModule {
   roomResolveLocalTrackSid(room: Object, sidIn: string): RawNapiResolveTrackSidResult;
   roomAttachRecorder(room: Object, recorder: Object | null): number;
   roomGetStatsSnapshot(room: Object): Promise<RawNapiRoomStatsResult>;
+  roomFillDirectTelemetryV4(room: Object, buffer: ArrayBuffer): number;
+  roomFillDirectAudioLevelsV4(room: Object, buffer: ArrayBuffer): number;
   roomGetReliableBufferedAmount(room: Object): RawNapiUintBytesResult;
   roomSetFrameTraceConfig(room: Object, config: RawNapiFrameTraceConfig): number;
   roomGetFrameTraceSnapshot(room: Object): RawNapiFrameTraceSnapshotResult;
@@ -1311,6 +1314,7 @@ export interface CohavoraOhosNapiModule {
   videoFrameRelease(frame: Object): void;
 
   roomSetMediaCallbacks(room: Object, callbacks: RawNapiRoomMediaCallbacks | null): number;
+  roomSetRemoteAudioPcmEnabled(room: Object, enabled: boolean): number;
   roomPublishVideoTrackAsync(
     room: Object,
     source: Object,

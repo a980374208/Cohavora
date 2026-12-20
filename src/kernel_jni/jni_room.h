@@ -101,6 +101,7 @@ struct EventMethodCache {
     jmethodID on_rpc = nullptr;
     jmethodID on_remote_catalog_changed = nullptr;
     jmethodID on_remote_media_plan_applied = nullptr;
+    jmethodID on_remote_voice_activity = nullptr;
     bool populated = false;
 };
 

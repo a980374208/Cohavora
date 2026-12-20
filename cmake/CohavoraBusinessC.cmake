@@ -16,14 +16,28 @@ add_library(cohavora_business_c STATIC
     ${PROJECT_SOURCE_DIR}/src/business_c/net_protocol_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/agent_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/screen_share_policy_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/events_fb_v4_c.cpp
 )
+
+find_package(flatbuffers CONFIG QUIET)
+find_path(COHAVORA_FLATBUFFERS_INCLUDE_DIR
+    NAMES flatbuffers/flatbuffers.h
+    HINTS
+        "${PROJECT_SOURCE_DIR}/deps/vcpkg_installed/x64-windows-static/include"
+        "${PROJECT_SOURCE_DIR}/deps/vcpkg_installed/x64-windows/include"
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
 
 target_include_directories(cohavora_business_c
     PUBLIC
         "${PROJECT_SOURCE_DIR}/src/business_c"
     PRIVATE
         "${PROJECT_SOURCE_DIR}"
+        $<$<BOOL:${COHAVORA_FLATBUFFERS_INCLUDE_DIR}>:${COHAVORA_FLATBUFFERS_INCLUDE_DIR}>
 )
+
+if(TARGET flatbuffers::flatbuffers)
+    target_link_libraries(cohavora_business_c PRIVATE flatbuffers::flatbuffers)
+endif()
 
 target_link_libraries(cohavora_business_c
     PRIVATE

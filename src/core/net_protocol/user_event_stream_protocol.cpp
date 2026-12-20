@@ -1,18 +1,88 @@
 #include "src/core/net_protocol/user_event_stream_protocol.h"
 
+#include "src/core/json/fast_json.h"
 #include "src/core/net_protocol/service_endpoint_policy.h"
 #include "src/core/security/safe_log_redactor.h"
 #include "src/core/user_event_retry_policy.h"
 
+#if !defined(COHAVORA_HAS_YYJSON)
 #include <nlohmann/json.hpp>
+#endif
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <limits>
 
 namespace cohavora::net_protocol {
 namespace {
 
+std::string TrimAscii(std::string_view s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])) != 0) ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])) != 0) --end;
+    return std::string(s.substr(start, end - start));
+}
+
+#if defined(COHAVORA_HAS_YYJSON)
+int64_t ReadFrameInt64(yyjson_val* obj, const char* key) noexcept {
+    if (!obj || !yyjson_is_obj(obj)) {
+        return 0;
+    }
+    yyjson_val* v = yyjson_obj_get(obj, key);
+    if (!v || yyjson_is_null(v)) {
+        return 0;
+    }
+    if (yyjson_is_str(v)) {
+        const char* s = yyjson_get_str(v);
+        const size_t len = yyjson_get_len(v);
+        int64_t val = 0;
+        const auto [ptr, ec] = std::from_chars(s, s + len, val, 10);
+        return (ec == std::errc{} && ptr == s + len) ? val : 0;
+    }
+    if (yyjson_is_sint(v)) return yyjson_get_sint(v);
+    if (yyjson_is_uint(v)) {
+        const uint64_t u = yyjson_get_uint(v);
+        return u <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())
+                   ? static_cast<int64_t>(u)
+                   : 0;
+    }
+    if (yyjson_is_real(v)) {
+        return static_cast<int64_t>(yyjson_get_real(v));
+    }
+    return 0;
+}
+
+std::optional<ParsedEventFrame> ParseEventObject(yyjson_val* root) {
+    if (!root || !yyjson_is_obj(root)) {
+        return std::nullopt;
+    }
+    const auto type_sv = cohavora::json::GetStringView(root, "type");
+    if (!type_sv) {
+        return std::nullopt;
+    }
+    const std::string type = TrimAscii(*type_sv);
+    if (type.empty()) {
+        return std::nullopt;
+    }
+    ParsedEventFrame frame;
+    frame.type = type;
+    frame.kind = ClassifyEventStreamFrameType(type);
+    frame.seq = ReadFrameInt64(root, "seq");
+    frame.timestamp_ms = ReadFrameInt64(root, "timestampMs");
+    if (yyjson_val* payload = yyjson_obj_get(root, "payload"); payload && yyjson_is_obj(payload)) {
+        if (auto serialized = cohavora::json::WriteVal(payload)) {
+            frame.payload_json = std::move(*serialized);
+        } else {
+            frame.payload_json = "{}";
+        }
+    } else {
+        frame.payload_json = "{}";
+    }
+    return frame;
+}
+#else
 int64_t ReadFrameInt64(const nlohmann::json& obj, const char* key) {
     if (!obj.is_object() || !obj.contains(key) || obj[key].is_null()) {
         return 0;
@@ -41,14 +111,6 @@ int64_t ReadFrameInt64(const nlohmann::json& obj, const char* key) {
     return 0;
 }
 
-std::string TrimAscii(std::string_view s) {
-    size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])) != 0) ++start;
-    size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])) != 0) --end;
-    return std::string(s.substr(start, end - start));
-}
-
 std::optional<ParsedEventFrame> ParseEventObject(const nlohmann::json& root) {
     if (!root.is_object() || !root.contains("type") || !root["type"].is_string()) {
         return std::nullopt;
@@ -69,6 +131,7 @@ std::optional<ParsedEventFrame> ParseEventObject(const nlohmann::json& root) {
     }
     return frame;
 }
+#endif
 
 std::vector<std::string> ClampIds(const std::vector<std::string>& ids, size_t max_count) {
     std::vector<std::string> out;
@@ -109,15 +172,65 @@ std::optional<ParsedEventFrame> ParseEventStreamFrame(std::string_view json_text
     if (json_text.empty()) {
         return std::nullopt;
     }
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::ParseReadOnly(json_text);
+    yyjson_val* root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    if (!root || !yyjson_is_obj(root)) {
+        return std::nullopt;
+    }
+    return ParseEventObject(root);
+#else
     auto root = nlohmann::json::parse(json_text, nullptr, false);
     if (root.is_discarded() || !root.is_object()) {
         return std::nullopt;
     }
     return ParseEventObject(root);
+#endif
 }
 
 EventStreamHello ParseEventStreamHelloPayload(std::string_view payload_json) {
     EventStreamHello hello;
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::ParseReadOnly(payload_json);
+    yyjson_val* payload = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    if (!payload || !yyjson_is_obj(payload)) {
+        return hello;
+    }
+    hello.server_time_ms = ReadFrameInt64(payload, "serverTimeMs");
+    hello.latest_seq = ReadFrameInt64(payload, "latestSeq");
+    if (yyjson_val* reset_v = yyjson_obj_get(payload, "syncResetRequired"); reset_v && yyjson_is_bool(reset_v)) {
+        hello.sync_reset_required = yyjson_get_bool(reset_v);
+    }
+    if (yyjson_val* missed_v = yyjson_obj_get(payload, "missedEvents"); missed_v && yyjson_is_arr(missed_v)) {
+        hello.missed_events.reserve(yyjson_arr_size(missed_v));
+        size_t idx = 0, max_n = 0;
+        yyjson_val* item = nullptr;
+        yyjson_arr_foreach(missed_v, idx, max_n, item) {
+            if (auto frame = ParseEventObject(item)) {
+                hello.missed_events.push_back(std::move(*frame));
+            }
+        }
+    }
+    if (yyjson_val* call_v = yyjson_obj_get(payload, "activeIncomingCall"); call_v && yyjson_is_obj(call_v)) {
+        hello.has_active_incoming_call = true;
+        if (auto s = cohavora::json::WriteVal(call_v)) {
+            hello.active_incoming_call_json = std::move(*s);
+        }
+    }
+    if (yyjson_val* self_v = yyjson_obj_get(payload, "selfPresence"); self_v && yyjson_is_obj(self_v)) {
+        hello.has_self_presence = true;
+        if (auto s = cohavora::json::WriteVal(self_v)) {
+            hello.self_presence_json = std::move(*s);
+        }
+    }
+    if (yyjson_val* sess_v = yyjson_obj_get(payload, "activeSessions"); sess_v && yyjson_is_arr(sess_v)) {
+        hello.has_active_sessions = true;
+        if (auto s = cohavora::json::WriteVal(sess_v)) {
+            hello.active_sessions_json = std::move(*s);
+        }
+    }
+    return hello;
+#else
     auto payload = nlohmann::json::parse(payload_json, nullptr, false);
     if (payload.is_discarded() || !payload.is_object()) {
         return hello;
@@ -147,6 +260,7 @@ EventStreamHello ParseEventStreamHelloPayload(std::string_view payload_json) {
         hello.active_sessions_json = payload["activeSessions"].dump();
     }
     return hello;
+#endif
 }
 
 EventStreamAuthFailureKind ClassifyEventStreamAuthFailure(
@@ -328,10 +442,18 @@ void UserEventStreamEngine::SendPingFrame() {
         state_ != EventStreamState::Connected) {
         return;
     }
+#if defined(COHAVORA_HAS_YYJSON)
+    hooks_.ws_send_text(
+        active_connection_id_,
+        (manual_status_ == ManualPresenceStatus::Away)
+            ? std::string("{\"manualStatus\":\"away\",\"type\":\"ping\"}")
+            : std::string("{\"manualStatus\":\"online\",\"type\":\"ping\"}"));
+#else
     nlohmann::json ping = nlohmann::json::object();
     ping["type"] = "ping";
     ping["manualStatus"] = (manual_status_ == ManualPresenceStatus::Away) ? "away" : "online";
     hooks_.ws_send_text(active_connection_id_, ping.dump());
+#endif
 }
 
 void UserEventStreamEngine::SendPresenceWatch(
@@ -356,6 +478,30 @@ void UserEventStreamEngine::SendCachedPresenceWatch() {
         state_ != EventStreamState::Connected) {
         return;
     }
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::NewMutDoc();
+    if (!doc) return;
+    yyjson_mut_val* frame = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), frame);
+    if (has_fixed_watch_) {
+        yyjson_mut_val* arr = yyjson_mut_arr(doc.get());
+        for (const auto& id : cached_fixed_watch_) {
+            yyjson_mut_arr_add_strn(doc.get(), arr, id.data(), id.size());
+        }
+        yyjson_mut_obj_add_val(doc.get(), frame, "fixedUserIDs", arr);
+    }
+    yyjson_mut_obj_add_str(doc.get(), frame, "type", "presence.watch");
+    if (has_viewport_watch_) {
+        yyjson_mut_val* arr = yyjson_mut_arr(doc.get());
+        for (const auto& id : cached_viewport_watch_) {
+            yyjson_mut_arr_add_strn(doc.get(), arr, id.data(), id.size());
+        }
+        yyjson_mut_obj_add_val(doc.get(), frame, "userIDs", arr);
+    }
+    if (auto serialized = cohavora::json::WriteMutDoc(doc.get())) {
+        hooks_.ws_send_text(active_connection_id_, *serialized);
+    }
+#else
     nlohmann::json frame = nlohmann::json::object();
     frame["type"] = "presence.watch";
     if (has_fixed_watch_) {
@@ -365,6 +511,7 @@ void UserEventStreamEngine::SendCachedPresenceWatch() {
         frame["userIDs"] = cached_viewport_watch_;
     }
     hooks_.ws_send_text(active_connection_id_, frame.dump());
+#endif
 }
 
 void UserEventStreamEngine::NotifyForegroundResume() {
@@ -448,12 +595,21 @@ void UserEventStreamEngine::DispatchParsedFrame(const ParsedEventFrame& frame) {
 
     if (frame.kind == EventStreamFrameType::SessionKicked) {
         std::string reason = "duplicated_login";
+#if defined(COHAVORA_HAS_YYJSON)
+        auto doc = cohavora::json::ParseReadOnly(frame.payload_json);
+        yyjson_val* obj = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+        if (const auto r_sv = cohavora::json::GetStringView(obj, "reason")) {
+            const std::string r = TrimAscii(*r_sv);
+            if (!r.empty()) reason = r;
+        }
+#else
         auto obj = nlohmann::json::parse(frame.payload_json, nullptr, false);
         if (!obj.is_discarded() && obj.is_object() &&
             obj.contains("reason") && obj["reason"].is_string()) {
             const std::string r = TrimAscii(obj["reason"].get<std::string>());
             if (!r.empty()) reason = r;
         }
+#endif
         Stop();
         if (hooks_.on_session_kicked) {
             hooks_.on_session_kicked(security::RedactLogText(reason));

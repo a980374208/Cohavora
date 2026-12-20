@@ -658,7 +658,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     explicit NativeAudioTrackSink(
-        std::function<void(Clock::time_point, const AudioFrame&)> callback)
+        std::function<void(Clock::time_point, const Track::RawAudioFrameView&)> callback)
         : callback_(std::move(callback)) {}
 
     void OnData(const void* audio_data,
@@ -675,35 +675,16 @@ public:
             return;
         }
         const auto source_time = Clock::now();
-
-        const auto num_samples = static_cast<int>(
-            number_of_frames * number_of_channels);
-
-        AudioFrame frame = AudioFrame::create(sample_rate, static_cast<int>(number_of_channels), static_cast<int>(number_of_frames));
-        const int16_t* pcm_data = static_cast<const int16_t*>(audio_data);
-        if (!frame.data().empty()) {
-            std::copy(pcm_data, pcm_data + num_samples, frame.data().begin());
-        }
-
-        ///********/
-        //double sum = 0.0;
-        //for (int i = 0; i < num_samples; ++i) {
-        //    sum += static_cast<double>(pcm_data[i]) * pcm_data[i];
-        //}
-        //double rms = std::sqrt(sum / num_samples);
-        //// Print audio level diagnostics (RMS > 300 indicates clear speech)
-        //if (rms > 300.0) {
-        //    std::cout << "[AUDIO ACTIVE VOICE] Speaking! Volume RMS = " << rms << std::endl;
-        //}
-        ///*********/
-
-
-
-        callback_(source_time, frame);
+        Track::RawAudioFrameView view;
+        view.samples = static_cast<const int16_t*>(audio_data);
+        view.sample_rate = sample_rate;
+        view.num_channels = static_cast<int>(number_of_channels);
+        view.samples_per_channel = static_cast<int>(number_of_frames);
+        callback_(source_time, view);
     }
 
 private:
-    std::function<void(Clock::time_point, const AudioFrame&)> callback_;
+    std::function<void(Clock::time_point, const Track::RawAudioFrameView&)> callback_;
 };
 
 class NativeVideoTrackSink : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
@@ -2344,7 +2325,8 @@ void Room::AttachRemoteTrackToParticipant(
                 !initial_output_muted && native_volume > 0.001);
         }
         auto has_logged = std::make_shared<std::atomic<bool>>(false);
-        auto last_voice_log_time = std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
+        auto next_voice_probe_time = std::make_shared<std::chrono::steady_clock::time_point>(
+            std::chrono::steady_clock::time_point{});
         auto audio_telemetry_probe = std::make_shared<telemetry::AudioActivityProbe>();
         auto audio_telemetry_gate = std::make_shared<AudioFrameTelemetryGate>();
         const auto audio_telemetry_key =
@@ -2354,21 +2336,21 @@ void Room::AttachRemoteTrackToParticipant(
             track_key.participant.native_room_generation;
         std::weak_ptr<Room> weak_room = weak_from_this();
         auto sink = std::make_shared<NativeAudioTrackSink>(
-            [r_track, has_logged, last_voice_log_time, weak_room, participant,
+            [r_track, has_logged, next_voice_probe_time, weak_room, participant,
              media_binding, audio_telemetry_probe, audio_telemetry_gate,
              weak_telemetry, audio_telemetry_key, telemetry_room_generation,
              binding_serial](std::chrono::steady_clock::time_point source_time,
-                             const AudioFrame& frame) {
+                             const Track::RawAudioFrameView& view) {
             if (!media_binding->active.load(std::memory_order_acquire)) return;
             const auto frame_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 source_time.time_since_epoch()).count();
             const auto previous_frame_ns = audio_telemetry_probe->last_frame_ns.exchange(
                 frame_ns, std::memory_order_acq_rel);
             audio_telemetry_probe->sample_rate.store(
-                static_cast<std::uint32_t>((std::max)(0, frame.sampleRate())),
+                static_cast<std::uint32_t>((std::max)(0, view.sample_rate)),
                 std::memory_order_release);
             audio_telemetry_probe->channels.store(
-                static_cast<std::uint32_t>((std::max)(0, frame.numChannels())),
+                static_cast<std::uint32_t>((std::max)(0, view.num_channels)),
                 std::memory_order_release);
             if (const auto telemetry_owner = weak_telemetry.lock()) {
                 const bool first_frame = !audio_telemetry_gate->first_frame_submitted.load(
@@ -2404,8 +2386,8 @@ void Room::AttachRemoteTrackToParticipant(
                         binding_serial,
                         recovery_epoch,
                         recovery_stable,
-                        static_cast<std::uint32_t>((std::max)(0, frame.sampleRate())),
-                        static_cast<std::uint32_t>((std::max)(0, frame.numChannels())),
+                        static_cast<std::uint32_t>((std::max)(0, view.sample_rate)),
+                        static_cast<std::uint32_t>((std::max)(0, view.num_channels)),
                         source_time,
                         recovery_first &&
                                 audio_telemetry_gate->recovery_last_good_ns.load(
@@ -2430,29 +2412,28 @@ void Room::AttachRemoteTrackToParticipant(
                 }
             }
             if (r_track) {
-                r_track->notifyAudioFrame(frame);
+                r_track->notifyNativeAudioData(view);
             }
+            const size_t total_samples = view.totalSamples();
             if (!has_logged->exchange(true)) {
                 if (auto room = weak_room.lock()) {
-                    room->Log("WEBRTC", "AUDIO_FRAME", "First remote audio frame received (sample rate: " + std::to_string(frame.sampleRate()) + "Hz, channels: " + std::to_string(frame.numChannels()) + ", samples per frame: " + std::to_string(frame.totalSamples()) + ")");
+                    room->Log("WEBRTC", "AUDIO_FRAME", "First remote audio frame received (sample rate: " + std::to_string(view.sample_rate) + "Hz, channels: " + std::to_string(view.num_channels) + ", samples per frame: " + std::to_string(total_samples) + ")");
                 }
             }
-            // Compute audio RMS energy and emit periodic speech diagnostics
-            const auto& samples = frame.data();
-            if (!samples.empty()) {
+            // Check diagnostic sampling window BEFORE iterating over PCM samples.
+            if (view.samples && total_samples > 0 && source_time >= *next_voice_probe_time) {
                 double sum = 0.0;
-                for (size_t i = 0; i < samples.size(); ++i) {
-                    sum += static_cast<double>(samples[i]) * samples[i];
+                for (size_t i = 0; i < total_samples; ++i) {
+                    sum += static_cast<double>(view.samples[i]) * view.samples[i];
                 }
-                double rms = std::sqrt(sum / static_cast<double>(samples.size()));
+                const double rms = std::sqrt(sum / static_cast<double>(total_samples));
                 if (rms > 250.0) {
-                    auto now = std::chrono::steady_clock::now();
-                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_voice_log_time).count() > 2500) {
-                        *last_voice_log_time = now;
-                        if (auto room = weak_room.lock()) {
-                            room->Log("MEDIA", "AUDIO_VOICE", "Remote audio activity detected");
-                        }
+                    *next_voice_probe_time = source_time + std::chrono::milliseconds(2500);
+                    if (auto room = weak_room.lock()) {
+                        room->Log("MEDIA", "AUDIO_VOICE", "Remote audio activity detected");
                     }
+                } else {
+                    *next_voice_probe_time = source_time + std::chrono::milliseconds(250);
                 }
             }
         });

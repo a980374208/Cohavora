@@ -1,0 +1,52 @@
+// Cohavora ABI v4 FlatBuffers zero-copy schema for variable-length composite room events.
+// Compiled via flatc --cpp --scoped-enums into src/business_c/fbs/cohavora_events_v4_generated.h.
+
+namespace cohavora.fb.v4;
+
+struct Vec2f {
+  x: float;
+  y: float;
+}
+
+table ParticipantEntryV4 {
+  identity: string;
+  name: string;
+  sid: string;
+  role: uint8 = 0;
+  speaking: bool = false;
+  audio_muted: bool = false;
+  video_muted: bool = false;
+  audio_level_q15: uint16 = 0;
+}
+
+table SubtitleCueV4 {
+  speaker_identity: string;
+  segment_id: string;
+  text: string;
+  language: string;
+  timestamp_ms: int64 = 0;
+  is_final: bool = false;
+}
+
+table WhiteboardStrokeDeltaV4 {
+  object_id: string;
+  page_id: string;
+  color_argb: uint32 = 0;
+  width: float = 2.0;
+  kind: uint8 = 0;
+  points: [Vec2f];
+}
+
+table RoomCompositeEventV4 {
+  schema_version: uint32 = 4;
+  room_generation: uint64 = 0;
+  sequence: uint64 = 0;
+  timestamp_ms: int64 = 0;
+  room_sid: string;
+  participants: [ParticipantEntryV4];
+  subtitles: [SubtitleCueV4];
+  strokes: [WhiteboardStrokeDeltaV4];
+}
+
+root_type RoomCompositeEventV4;
+file_identifier "CHV4";

@@ -15,14 +15,9 @@
 namespace livekit::diagnostic {
 namespace {
 
-std::mutex& BusinessPipelineMutex() noexcept {
-    static auto* mutex = new std::mutex;
-    return *mutex;
-}
-
-std::weak_ptr<DiagnosticPipeline>& BusinessPipeline() noexcept {
-    static auto* pipeline = new std::weak_ptr<DiagnosticPipeline>;
-    return *pipeline;
+std::atomic<std::shared_ptr<std::weak_ptr<DiagnosticPipeline>>>& BusinessPipelineSlot() noexcept {
+    static auto* slot = new std::atomic<std::shared_ptr<std::weak_ptr<DiagnosticPipeline>>>();
+    return *slot;
 }
 
 std::array<char, 33> NewRunId() {
@@ -48,21 +43,24 @@ std::chrono::seconds RetryDelay(std::size_t failures) noexcept {
 
 void InstallBusinessPipeline(
     const std::shared_ptr<DiagnosticPipeline>& pipeline) noexcept {
-    std::lock_guard lock(BusinessPipelineMutex());
-    BusinessPipeline() = pipeline;
+    try {
+        auto next = pipeline
+            ? std::make_shared<std::weak_ptr<DiagnosticPipeline>>(pipeline)
+            : std::shared_ptr<std::weak_ptr<DiagnosticPipeline>>{};
+        BusinessPipelineSlot().store(std::move(next), std::memory_order_release);
+    } catch (...) {
+        BusinessPipelineSlot().store(nullptr, std::memory_order_release);
+    }
 }
 
 std::shared_ptr<DiagnosticPipeline> InstalledBusinessPipeline() noexcept {
-    std::lock_guard lock(BusinessPipelineMutex());
-    return BusinessPipeline().lock();
+    const auto slot = BusinessPipelineSlot().load(std::memory_order_acquire);
+    return slot ? slot->lock() : nullptr;
 }
 
 bool EmitBusinessEvent(Event event) noexcept {
-    std::shared_ptr<DiagnosticPipeline> pipeline;
-    {
-        std::lock_guard lock(BusinessPipelineMutex());
-        pipeline = BusinessPipeline().lock();
-    }
+    const auto slot = BusinessPipelineSlot().load(std::memory_order_acquire);
+    const auto pipeline = slot ? slot->lock() : nullptr;
     return pipeline && pipeline->TryEmit(event);
 }
 
@@ -76,11 +74,8 @@ OpaqueId NewCorrelationId() noexcept {
 }
 
 bool DiagnosticWindowActive() noexcept {
-    std::shared_ptr<DiagnosticPipeline> pipeline;
-    {
-        std::lock_guard lock(BusinessPipelineMutex());
-        pipeline = BusinessPipeline().lock();
-    }
+    const auto slot = BusinessPipelineSlot().load(std::memory_order_acquire);
+    const auto pipeline = slot ? slot->lock() : nullptr;
     return pipeline && pipeline->DiagnosticWindowActive();
 }
 
@@ -107,6 +102,7 @@ struct DiagnosticPipeline::WriterContext final {
     };
     void Run(std::filesystem::path root) noexcept;
     bool Pop(PendingEvent& event) noexcept;
+    void PrepareStampOutsideLock(Event& event) const noexcept;
     Event Stamp(Event event) noexcept;
 
     static constexpr std::size_t kOrdinaryCapacity = kOrdinaryEvents;
@@ -181,6 +177,7 @@ struct DiagnosticPipeline::WriterContext final {
     DrainResult drain_result_ = DrainResult::Unknown;
     std::array<char, 33> run_id_{};
     std::chrono::steady_clock::time_point started_at_;
+    std::uint32_t cached_process_id_ = 0;
     std::atomic<std::uint64_t> next_sequence_{0};
     std::atomic<std::int64_t> diagnostic_deadline_ticks_{0};
     std::atomic<std::uint64_t> diagnostic_window_bytes_{0};
@@ -194,23 +191,30 @@ DiagnosticPipeline::WriterContext::WriterContext()
     : ordinary_(std::make_unique<PendingEvent[]>(kOrdinaryCapacity)),
       critical_(std::make_unique<PendingEvent[]>(kCriticalCapacity)),
       run_id_(NewRunId()),
-      started_at_(std::chrono::steady_clock::now()) {}
+      started_at_(std::chrono::steady_clock::now()) {
+#if defined(_WIN32)
+    cached_process_id_ = static_cast<std::uint32_t>(GetCurrentProcessId());
+#endif
+}
 
-
-
-Event DiagnosticPipeline::WriterContext::Stamp(Event event) noexcept {
+void DiagnosticPipeline::WriterContext::PrepareStampOutsideLock(Event& event) const noexcept {
     const auto wall = std::chrono::system_clock::now().time_since_epoch();
+    const auto steady_now = std::chrono::steady_clock::now();
     event.occurred_at_utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(wall).count();
     event.monotonic_us = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - started_at_).count();
+        steady_now - started_at_).count();
     if (!event.source_monotonic_us)
         event.source_monotonic_us = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-    event.event_sequence = next_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+            steady_now.time_since_epoch()).count();
 #if defined(_WIN32)
-    event.process_id = GetCurrentProcessId();
+    event.process_id = cached_process_id_;
 #endif
     event.process_run_id = run_id_;
+}
+
+Event DiagnosticPipeline::WriterContext::Stamp(Event event) noexcept {
+    PrepareStampOutsideLock(event);
+    event.event_sequence = next_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
     return event;
 }
 
@@ -228,12 +232,14 @@ bool DiagnosticPipeline::WriterContext::TryEmit(Event event) noexcept {
             CountSuppressed();
             return false;
         }
+        // Sample clocks and immutable process identity outside the admission mutex.
+        PrepareStampOutsideLock(event);
         std::lock_guard lock(mutex_);
         if (!status_.accepting) return false;
         // Allocate the sequence under the admission lock: a producer must
         // not reserve an earlier number and enqueue after another producer.
         // Pop merges the two FIFO queues using this same admission order.
-        event = Stamp(event);
+        event.event_sequence = next_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
         if (event.window_sample) {
             constexpr std::uint64_t kWindowBudget = 20 * 1024 * 1024;
             const auto used = diagnostic_window_bytes_.load(std::memory_order_relaxed);

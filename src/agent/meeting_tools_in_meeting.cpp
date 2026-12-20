@@ -242,12 +242,22 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			if (!ctx.meeting || ctx.meeting->state() == MeetingState::Idle || !ctx.meetingOverview.inMeeting) {
 				return makeErrorResult(QStringLiteral("get_telemetry_snapshot"), QStringLiteral("No active meeting session."));
 			}
+			QVariantMap projected;
+			const QVariantMap *sourceSnapshot = nullptr;
+			if (ctx.telemetrySnapshot && !ctx.telemetrySnapshot->isEmpty()) {
+				sourceSnapshot = ctx.telemetrySnapshot;
+			} else {
+				projected = ctx.meeting->currentTelemetrySnapshotProjection();
+				if (!projected.isEmpty()) {
+					sourceSnapshot = &projected;
+				}
+			}
 			QJsonObject payload;
-			if (!ctx.telemetrySnapshot || ctx.telemetrySnapshot->isEmpty()) {
+			if (!sourceSnapshot) {
 				payload.insert(QStringLiteral("available"), false);
 			} else {
 				payload.insert(QStringLiteral("available"), true);
-				payload.insert(QStringLiteral("snapshot"), OpenMeeting::SafeTelemetrySummary(*ctx.telemetrySnapshot));
+				payload.insert(QStringLiteral("snapshot"), OpenMeeting::SafeTelemetrySummary(*sourceSnapshot));
 			}
 			return makeOkResult(QStringLiteral("get_telemetry_snapshot"), payload);
 		};

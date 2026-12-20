@@ -54,7 +54,7 @@ void PresenceWatchController::setViewportWatchedUsers(const QObject *source, Vie
     }
     QStringList normalized;
     QSet<QString> seen;
-    normalized.reserve(std::min(userIds.size(), kMaxViewportWatch));
+    normalized.reserve(std::min<int>(static_cast<int>(userIds.size()), kMaxViewportWatch));
     for (const auto &rawItem : userIds) {
         const QString id = rawItem.trimmed();
         if (id.isEmpty() || seen.contains(id)) continue;

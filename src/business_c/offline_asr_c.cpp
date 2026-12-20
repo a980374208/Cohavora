@@ -15,7 +15,10 @@ struct cohavora_offline_asr {
 
 uint8_t cohavora_offline_asr_is_backend_available(void) {
     return GuardValue<uint8_t>(0u, []() -> uint8_t {
-        return cohavora::speech::GetActiveVoskApi().IsComplete() ? 1u : 0u;
+        return (cohavora::speech::GetActiveSherpaApi().IsComplete() ||
+                cohavora::speech::GetActiveVoskApi().IsComplete())
+                   ? 1u
+                   : 0u;
     });
 }
 

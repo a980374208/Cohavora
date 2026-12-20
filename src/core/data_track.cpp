@@ -9,7 +9,8 @@ namespace livekit {
 // =========================================================================
 
 DataTrackSendQueue::DataTrackSendQueue(size_t capacity)
-    : capacity_(std::max<size_t>(1, capacity)) {}
+    : capacity_(std::max<size_t>(1, capacity)),
+      ring_(capacity_) {}
 
 std::optional<DataTrackSendQueue::FramePackets> DataTrackSendQueue::Push(FramePackets packets) {
     if (packets.empty()) {
@@ -17,37 +18,47 @@ std::optional<DataTrackSendQueue::FramePackets> DataTrackSendQueue::Push(FramePa
     }
     std::lock_guard lock(mutex_);
     std::optional<FramePackets> evicted;
-    if (queue_.size() >= capacity_) {
-        evicted = std::move(queue_.front());
-        queue_.pop_front();
+    if (count_ >= capacity_) {
+        evicted = std::move(ring_[head_]);
+        ring_[head_].clear();
+        head_ = (head_ + 1) % capacity_;
+        --count_;
     }
-    queue_.push_back(std::move(packets));
+    const size_t tail = (head_ + count_) % capacity_;
+    ring_[tail] = std::move(packets);
+    ++count_;
     return evicted;
 }
 
 std::optional<DataTrackSendQueue::FramePackets> DataTrackSendQueue::TryPop() {
     std::lock_guard lock(mutex_);
-    if (queue_.empty()) {
+    if (count_ == 0) {
         return std::nullopt;
     }
-    FramePackets front = std::move(queue_.front());
-    queue_.pop_front();
+    FramePackets front = std::move(ring_[head_]);
+    ring_[head_].clear();
+    head_ = (head_ + 1) % capacity_;
+    --count_;
     return front;
 }
 
 size_t DataTrackSendQueue::Size() const {
     std::lock_guard lock(mutex_);
-    return queue_.size();
+    return count_;
 }
 
 bool DataTrackSendQueue::Empty() const {
     std::lock_guard lock(mutex_);
-    return queue_.empty();
+    return count_ == 0;
 }
 
 void DataTrackSendQueue::Clear() {
     std::lock_guard lock(mutex_);
-    queue_.clear();
+    for (size_t i = 0; i < count_; ++i) {
+        ring_[(head_ + i) % capacity_].clear();
+    }
+    head_ = 0;
+    count_ = 0;
 }
 
 // =========================================================================
@@ -193,6 +204,7 @@ void LocalDataTrack::UnpublishDataTrack() {
 
 DataTrackStream::DataTrackStream(size_t buffer_size, CloseHandler on_close)
     : buffer_size_(std::max<size_t>(1, buffer_size)),
+      ring_(buffer_size_),
       on_close_(std::move(on_close)) {}
 
 DataTrackStream::~DataTrackStream() {
@@ -202,14 +214,16 @@ DataTrackStream::~DataTrackStream() {
 bool DataTrackStream::Read(DataTrackFrame& out) {
     std::unique_lock lock(mutex_);
     cv_.wait(lock, [this]() {
-        return closed_ || !frames_.empty() || eof_;
+        return closed_ || count_ != 0 || eof_;
     });
     if (closed_) {
         return false;
     }
-    if (!frames_.empty()) {
-        out = std::move(frames_.front());
-        frames_.pop_front();
+    if (count_ != 0) {
+        out = std::move(ring_[head_]);
+        ring_[head_] = {};
+        head_ = (head_ + 1) % buffer_size_;
+        --count_;
         return true;
     }
     return false;
@@ -217,11 +231,13 @@ bool DataTrackStream::Read(DataTrackFrame& out) {
 
 bool DataTrackStream::TryRead(DataTrackFrame& out) {
     std::lock_guard lock(mutex_);
-    if (closed_ || frames_.empty()) {
+    if (closed_ || count_ == 0) {
         return false;
     }
-    out = std::move(frames_.front());
-    frames_.pop_front();
+    out = std::move(ring_[head_]);
+    ring_[head_] = {};
+    head_ = (head_ + 1) % buffer_size_;
+    --count_;
     return true;
 }
 
@@ -268,7 +284,7 @@ bool DataTrackStream::IsEos() const noexcept {
 
 size_t DataTrackStream::BufferedCount() const {
     std::lock_guard lock(mutex_);
-    return frames_.size();
+    return count_;
 }
 
 void DataTrackStream::Close() {
@@ -282,7 +298,11 @@ void DataTrackStream::Close() {
         if (!eof_) {
             terminal_error_.reset();
         }
-        frames_.clear();
+        for (size_t i = 0; i < count_; ++i) {
+            ring_[(head_ + i) % buffer_size_] = {};
+        }
+        head_ = 0;
+        count_ = 0;
         frame_callback_ = nullptr;
         eos_callback_ = nullptr;
         close_handler = std::move(on_close_);
@@ -302,12 +322,16 @@ void DataTrackStream::PushFrame(DataTrackFrame frame) {
             return;
         }
         callback = frame_callback_;
-        if (frames_.size() >= buffer_size_) {
-            frames_.pop_front();
+        if (count_ >= buffer_size_) {
+            ring_[head_] = {};
+            head_ = (head_ + 1) % buffer_size_;
+            --count_;
         }
-        frames_.push_back(std::move(frame));
+        const size_t tail = (head_ + count_) % buffer_size_;
+        ring_[tail] = std::move(frame);
+        ++count_;
         if (callback) {
-            cb_copy = frames_.back();
+            cb_copy = ring_[tail];
         }
     }
     cv_.notify_one();

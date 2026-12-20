@@ -174,7 +174,7 @@ QVector<ChatMessageItem> MeetingChatStore::loadMessages(
     if (source->isEmpty()) return result;
     const auto &root = *source;
     const QJsonArray array = root.value(QStringLiteral("messages")).toArray();
-    result.reserve(std::min(array.size(), kMaxPersistedMessages));
+    result.reserve(std::min<int>(static_cast<int>(array.size()), kMaxPersistedMessages));
     for (const QJsonValue &val : array) {
         if (!val.isObject()) {
             continue;

@@ -45,6 +45,7 @@
 #include "src/net/http_types.h"
 #include "src/net/session_manager.h"
 #include "src/telemetry/stability_ledger.h"
+#include "src/telemetry/top_bar_telemetry_summary.h"
 #include "openmeeting_meeting.pb.h"
 
 namespace livekit::danmaku {
@@ -66,6 +67,8 @@ QVariantMap ProjectPipelineLatency(
     std::chrono::steady_clock::time_point presentedAt);
 QVariantMap ProjectTelemetrySnapshot(
     const livekit::telemetry::Snapshot &snapshot);
+TopBarTelemetrySummary ProjectTopBarTelemetrySummary(
+    const livekit::telemetry::Snapshot &snapshot) noexcept;
 livekit::SignalOptions ProductionMeetingSignalOptions(
     bool allowInsecureTransport);
 bool FrameTracePacketTrailerEnabledForNextSession() noexcept;
@@ -449,6 +452,8 @@ public:
         const QString &mimeType = "application/octet-stream",
         const std::vector<std::string> &destinationIdentities = {});
 
+    QVariantMap currentTelemetrySnapshotProjection() const;
+
 signals:
     // Direct UI listeners revoke/move capture resources before native teardown.
     void sessionStopping();
@@ -513,6 +518,7 @@ signals:
     void shareAnnotationReceived(const QString &sender, const QByteArray &packet);
     void screenShareAvailabilityChanged(bool available);
     void remoteControlChanged(livekit::remote_control::Projection projection);
+    void topBarTelemetryChanged(const OpenMeeting::TopBarTelemetrySummary &summary);
     void telemetrySnapshotChanged(const QVariantMap &snapshot);
 
     // Business signaling events (unpacked from DataChannel NotifyMeetingData)
@@ -754,6 +760,8 @@ private:
     };
     AdmissionTelemetryRecord _admissionTelemetry;
     uint64_t _detachedTelemetryRevision = 0;
+    livekit::telemetry::SessionTelemetry::SnapshotPtr _latestTelemetrySnapshot;
+    QVariantMap _detachedPreRoomTelemetryProjection;
     std::string _startupTelemetryOperationId;
     std::weak_ptr<livekit::telemetry::SessionTelemetry> _startupTelemetry;
     std::shared_ptr<livekit::telemetry::StabilityLedger> _activeStabilityLedger;
@@ -939,7 +947,9 @@ Q_DECLARE_METATYPE(OpenMeeting::MeetingRoomInfo)
 Q_DECLARE_METATYPE(livekit::ParticipantPermission)
 Q_DECLARE_METATYPE(livekit::remote_control::Projection)
 Q_DECLARE_METATYPE(std::shared_ptr<livekit::RemoteDataTrack>)
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 Q_DECLARE_METATYPE(cohavora::danmaku::DanmakuLaunchedItem)
 Q_DECLARE_METATYPE(cohavora::danmaku::DanmakuSendInput)
 Q_DECLARE_METATYPE(cohavora::poll::PollManageAction)
 Q_DECLARE_METATYPE(cohavora::poll::PollExportFormat)
+#endif

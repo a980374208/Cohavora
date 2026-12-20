@@ -21,13 +21,13 @@
 #endif
 
 /*
- * cohavora_kernel_c ABI v3 (tag "v2").
- * Removes 3 legacy exported symbols (cohavora_room_visit_participants_v2,
- * cohavora_room_get_stats_snapshot, cohavora_room_get_pipeline_latency_snapshot_v1).
+ * cohavora_kernel_c ABI v4 (tag "v4").
+ * Adds #pragma pack(push, 8) zero-copy Direct Buffer hot-stream views
+ * (telemetry, audio-level slots, whiteboard cursor) and FlatBuffers composite events.
  * Verified across desktop, Android JNI, OHOS NAPI, and dual LLP64/LP64 static layout assertions.
  */
-#define COHAVORA_KERNEL_C_ABI_VERSION UINT32_C(3)
-#define COHAVORA_KERNEL_C_ABI_TAG "v2"
+#define COHAVORA_KERNEL_C_ABI_VERSION UINT32_C(4)
+#define COHAVORA_KERNEL_C_ABI_TAG "v4"
 
 #define COHAVORA_CAP_E2EE_CONTROLLED_RECOVERY (UINT64_C(1) << 0)
 #define COHAVORA_CAP_VIEWPORT_MEDIA_PLAN      (UINT64_C(1) << 1)
@@ -37,6 +37,8 @@
 #define COHAVORA_CAP_HW_VIDEOTOOLBOX          (UINT64_C(1) << 5)
 #define COHAVORA_CAP_HW_OHOS_AVCODEC          (UINT64_C(1) << 6)
 #define COHAVORA_CAP_SAMPLED_FRAME_TRACE_V1   (UINT64_C(1) << 7)
+#define COHAVORA_CAP_DIRECT_BUFFER_V4         (UINT64_C(1) << 8)
+#define COHAVORA_CAP_FLATBUFFERS_EVENTS_V4    (UINT64_C(1) << 9)
 
 #ifdef __cplusplus
 extern "C" {
@@ -1223,9 +1225,27 @@ COHAVORA_KERNEL_C_API void cohavora_audio_source_mute_on_reconnect(
 COHAVORA_KERNEL_C_API void cohavora_video_source_mute_on_reconnect(
     cohavora_video_source* source);
 
+typedef void (*cohavora_remote_voice_activity_fn)(
+    const char* participant_identity,
+    const char* track_sid,
+    uint8_t speaking,
+    void* user_data);
+
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_media_callbacks(
     cohavora_room* room,
     const cohavora_room_media_callbacks* callbacks);
+/* Gates per-frame on_remote_audio_frame PCM delivery in C++ core. Defaults to 1
+ * (enabled) for backward compatibility; mobile hosts disable during ordinary
+ * playback and enable on demand when transcription or JVM recording is active. */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_remote_audio_pcm_enabled(
+    cohavora_room* room,
+    uint8_t enabled);
+/* Optional C++ native remote voice-activity callback (throttled activity notifications
+ * computed directly on borrowed WebRTC PCM without per-frame heap/FFI copies). */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_remote_voice_activity_callback(
+    cohavora_room* room,
+    cohavora_remote_voice_activity_fn on_voice_activity,
+    void* user_data);
 /* Attaches a cohavora_recorder handle directly to remote room audio tracks so PCM
  * frames are fed in C++ without crossing FFI/Swift. Pass NULL to detach. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_attach_recorder(
@@ -1438,6 +1458,56 @@ COHAVORA_KERNEL_C_API void cohavora_automation_ws_stop(
     cohavora_automation_ws_server* server);
 COHAVORA_KERNEL_C_API void cohavora_automation_ws_destroy(
     cohavora_automation_ws_server* server);
+
+/* =========================================================================
+ * ABI v4 Fixed-Size Direct-Buffer Hot-Stream Views (#pragma pack(push, 8))
+ * Zero pointers; identical binary layout across LLP64 (Win64) and LP64.
+ * ========================================================================= */
+#pragma pack(push, 8)
+typedef struct cohavora_direct_telemetry_view_v4 {
+    uint32_t struct_size;
+    uint32_t flags;               /* bit0=connected, bit1=window_ready */
+    uint64_t sequence;
+    uint64_t room_generation;
+    int64_t monotonic_ms;
+    float rtt_ms;
+    float jitter_ms;
+    float tx_kbps;
+    float rx_kbps;
+    uint32_t packet_loss_ppm;
+    uint32_t cpu_permille;
+    uint32_t fps_x100;
+    uint32_t audio_concealed_ppm;
+} cohavora_direct_telemetry_view_v4;
+
+typedef struct cohavora_direct_audio_level_slot_v4 {
+    uint64_t participant_hash;    /* FNV-1a 64-bit hash of identity */
+    uint16_t audio_level_q15;     /* 0..32767 */
+    uint8_t speaking;
+    uint8_t muted;
+    uint8_t is_local;
+    uint8_t reserved[3];
+} cohavora_direct_audio_level_slot_v4;
+
+typedef struct cohavora_direct_cursor_view_v4 {
+    uint64_t participant_hash;
+    uint64_t page_epoch;
+    float norm_x;
+    float norm_y;
+    uint32_t tool_kind;
+    uint32_t flags;
+} cohavora_direct_cursor_view_v4;
+#pragma pack(pop)
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_fill_direct_telemetry_v4(
+    const cohavora_room* room,
+    cohavora_direct_telemetry_view_v4* out_view);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_fill_direct_audio_levels_v4(
+    const cohavora_room* room,
+    cohavora_direct_audio_level_slot_v4* out_slots,
+    size_t max_slots,
+    size_t* out_count);
 
 #ifdef __cplusplus
 }

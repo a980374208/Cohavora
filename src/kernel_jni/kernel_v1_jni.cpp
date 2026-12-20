@@ -260,6 +260,16 @@ void audio(const char *who, const char *sid, const cohavora_audio_frame_view *f,
         e->CallVoidMethod(listener, m, participant, track, pcm, f->sample_rate, f->num_channels);
     });
 }
+void voiceActivity(const char *who, const char *sid, uint8_t speaking, void *ctx) {
+    invoke(ctx, &EventMethodCache::on_remote_voice_activity, [&](JNIEnv *e, jobject listener, jmethodID m) {
+        auto participant = SafeNewStringUtf(e, who);
+        auto track = SafeNewStringUtf(e, sid);
+        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
+            return;
+        e->CallVoidMethod(listener, m, participant, track,
+                          static_cast<jboolean>(speaking != 0 ? JNI_TRUE : JNI_FALSE));
+    });
+}
 void packet(uint32_t origin, const char *who, size_t who_len, const char *topic, size_t topic_len,
             const uint8_t *data, size_t len, void *ctx) {
     invoke(ctx, &EventMethodCache::on_packet, [&](JNIEnv *e, jobject listener, jmethodID m) {
@@ -945,6 +955,13 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
                     cache.on_remote_catalog_changed) &&
             resolve("onRemoteMediaPlanApplied", "(Lcom/cohavora/kernel/KernelV1$RemoteMediaPlanResult;)V",
                     cache.on_remote_media_plan_applied);
+        if (resolved && cls && !e->ExceptionCheck()) {
+            cache.on_remote_voice_activity = e->GetMethodID(cls, "onRemoteVoiceActivity", "(" STR STR "Z)V");
+            if (e->ExceptionCheck()) {
+                ClearPendingJavaException(e);
+                cache.on_remote_voice_activity = nullptr;
+            }
+        }
         if (cls) e->DeleteLocalRef(cls);
         if (!resolved || e->ExceptionCheck()) {
             ClearPendingJavaException(e);
@@ -975,6 +992,9 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
                 cohavora_room_set_data_callbacks_v2(r, nullptr);
                 cohavora_room_set_media_callbacks(r, nullptr);
             }
+        }
+        if (status == COHAVORA_STATUS_OK && cache.on_remote_voice_activity) {
+            cohavora_room_set_remote_voice_activity_callback(r, voiceActivity, owner);
         }
         if (status != COHAVORA_STATUS_OK) {
             owner->event_methods = {};
@@ -1921,6 +1941,11 @@ ENTRY(jint, sendText)(JNIEnv *e, jclass, jlong h, jstring topic, jbyteArray payl
 ENTRY(jint, prepareCaptionAgent)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         return cohavora_room_prepare_caption_agent(room(h));
+    });
+}
+ENTRY(jint, setRemoteAudioPcmEnabled)(JNIEnv *e, jclass, jlong h, jboolean enabled) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        return cohavora_room_set_remote_audio_pcm_enabled(room(h), enabled == JNI_TRUE ? 1u : 0u);
     });
 }
 ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring speaker, jstring track,

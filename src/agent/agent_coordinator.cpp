@@ -1257,8 +1257,6 @@ void AgentCoordinator::attachMeeting(MeetingCoordinator *coordinator) {
 				entry.isAgentGenerated = t.isAgentGenerated;
 				recordMeetingTranscript(entry);
 			}));
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::telemetrySnapshotChanged,
-			this, &AgentCoordinator::updateTelemetrySnapshot));
 		_meetingConnections.push_back(connect(_meeting, &QObject::destroyed,
 			this, &AgentCoordinator::onMeetingEnded));
 	}

@@ -51,8 +51,8 @@ public final class KernelV1 {
     public static final int VIDEO_ENCODER_BACKEND_DEFAULT = 0;
     public static final int VIDEO_ENCODER_BACKEND_PRE_ENCODED = 1;
     static {
-        if (!"v2".equals(CohavoraKernelBridge.nativeAbiTag())) {
-            throw new UnsatisfiedLinkError("Kernel ABI v2 required");
+        if (!"v4".equals(CohavoraKernelBridge.nativeAbiTag())) {
+            throw new UnsatisfiedLinkError("Kernel ABI v4 required");
         }
     }
     private KernelV1() {}
@@ -63,6 +63,7 @@ public final class KernelV1 {
         /** Takes ownership of one frame reference. Release it after the last consumer finishes. */
         void onVideo(String participant, String sid, long frame);
         void onAudio(String participant, String sid, short[] pcm, int sampleRate, int channels);
+        default void onRemoteVoiceActivity(String participant, String sid, boolean speaking) {}
         int SENDER_UNKNOWN = 0, SENDER_SERVER = 1, SENDER_REMOTE = 2, SENDER_LOCAL = 3, SENDER_UNRESOLVED = 4;
         void onPacket(int origin, String participant, String topic, byte[] payload);
         void onText(String participant, String topic, String streamId, byte[] utf8);
@@ -367,6 +368,7 @@ public final class KernelV1 {
     public static native int setLocalVideoMuted(long room, long source, boolean muted, Result result);
     public static native int setAudioOutputMuted(long room, boolean muted);
     public static native boolean isAudioOutputMuted(long room);
+    public static native int setRemoteAudioPcmEnabled(long room, boolean enabled);
     public static native void destroyVideo(long source);
     public static native void destroyAudio(long source);
     /** Each plane must be a direct buffer sliced at its first pixel. Strides are in bytes. */

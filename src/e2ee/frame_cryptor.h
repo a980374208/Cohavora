@@ -38,10 +38,14 @@ public:
     void Unregister(uint32_t ssrc);
 private:
     friend std::shared_ptr<MediaReceiverGate> CreateMediaReceiverGate();
+    struct TargetSlot {
+        webrtc::scoped_refptr<webrtc::FrameTransformerInterface> target;
+    };
     std::weak_ptr<MediaReceiverGate> self_;
     std::mutex mutex_;
     uint64_t binding_serial_ = 0;
     webrtc::scoped_refptr<webrtc::FrameTransformerInterface> target_;
+    std::atomic<std::shared_ptr<const TargetSlot>> target_slot_;
     webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback_;
     std::map<uint32_t, webrtc::scoped_refptr<webrtc::TransformedFrameCallback>> sinks_;
 };

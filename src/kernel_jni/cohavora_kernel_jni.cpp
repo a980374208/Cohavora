@@ -1,4 +1,5 @@
 #include "cohavora_kernel_c.h"
+#include "cohavora_business_c.h"
 
 #include <jni.h>
 
@@ -1070,6 +1071,92 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
             old_wb = std::move(wrapper->wb_listener);
         }
         old_wb.reset();
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeFillDirectTelemetryV4(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle,
+    jobject direct_buf) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INVALID_ARGUMENT, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room || !direct_buf) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        void* addr = env->GetDirectBufferAddress(direct_buf);
+        const jlong cap = env->GetDirectBufferCapacity(direct_buf);
+        if (!addr || cap < static_cast<jlong>(sizeof(cohavora_direct_telemetry_view_v4))) {
+            return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        }
+        auto* view = static_cast<cohavora_direct_telemetry_view_v4*>(addr);
+        view->struct_size = sizeof(cohavora_direct_telemetry_view_v4);
+        return static_cast<jint>(cohavora_room_fill_direct_telemetry_v4(raw_room, view));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeFillDirectAudioLevelsV4(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jlong room_handle,
+    jobject direct_buf) {
+    return JniBoundary<jint>(env, -1, [&]() -> jint {
+        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+        if (!raw_room || !direct_buf) {
+            return -1;
+        }
+        void* addr = env->GetDirectBufferAddress(direct_buf);
+        const jlong cap = env->GetDirectBufferCapacity(direct_buf);
+        if (!addr || cap < static_cast<jlong>(sizeof(cohavora_direct_audio_level_slot_v4))) {
+            return -1;
+        }
+        const size_t max_slots =
+            static_cast<size_t>(cap) / sizeof(cohavora_direct_audio_level_slot_v4);
+        size_t out_count = 0;
+        const cohavora_status st = cohavora_room_fill_direct_audio_levels_v4(
+            raw_room,
+            static_cast<cohavora_direct_audio_level_slot_v4*>(addr),
+            max_slots,
+            &out_count);
+        return (st == COHAVORA_STATUS_OK) ? static_cast<jint>(out_count) : -1;
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_CohavoraKernelBridge_nativeVerifyCompositeEventFbV4(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jobject direct_buf,
+    jint length,
+    jlongArray out_summary_5) {
+    return JniBoundary<jint>(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, [&]() -> jint {
+        if (!direct_buf || length <= 0 || !out_summary_5) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        void* addr = env->GetDirectBufferAddress(direct_buf);
+        const jlong cap = env->GetDirectBufferCapacity(direct_buf);
+        if (!addr || cap < static_cast<jlong>(length) || env->GetArrayLength(out_summary_5) < 5) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        cohavora_fb_composite_summary_v4 summary{};
+        summary.struct_size = sizeof(summary);
+        const cohavora_business_status st = cohavora_business_verify_composite_event_fb_v4(
+            static_cast<const uint8_t*>(addr), static_cast<size_t>(length), &summary);
+        if (st == COHAVORA_BIZ_STATUS_OK) {
+            const jlong vals[5] = {
+                static_cast<jlong>(summary.schema_version),
+                static_cast<jlong>(summary.room_generation),
+                static_cast<jlong>(summary.sequence),
+                static_cast<jlong>(summary.participant_count),
+                static_cast<jlong>(summary.subtitle_count),
+            };
+            env->SetLongArrayRegion(out_summary_5, 0, 5, vals);
+        }
+        return static_cast<jint>(st);
     });
 }
 

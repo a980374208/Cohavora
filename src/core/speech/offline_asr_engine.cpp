@@ -1,10 +1,16 @@
 #include "src/core/speech/offline_asr_engine.h"
 
+#include "src/core/json/fast_json.h"
+#include "src/rtc/audio_pcm_simd.h"
+
+#if !defined(COHAVORA_HAS_YYJSON)
 #include <nlohmann/json.hpp>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <utility>
@@ -31,13 +37,113 @@ namespace {
 
 struct SystemVoskState {
     VoskApiTable table;
+    SherpaOnnxApiTable sherpa_table;
     bool sherpa_present = false;
 #if defined(_WIN32)
     HMODULE lib_handle = nullptr;
+    HMODULE sherpa_handle = nullptr;
 #else
     void* lib_handle = nullptr;
+    void* sherpa_handle = nullptr;
 #endif
 };
+
+// Minimal binary-compatible subset of upstream SherpaOnnxOnlineRecognizerConfig
+// for runtime dynamic loading of sherpa-onnx-c-api (zipformer transducer pack).
+struct SherpaDynamicFeatureConfig {
+    int32_t sample_rate = 16000;
+    int32_t feature_dim = 80;
+};
+
+struct SherpaDynamicTransducerConfig {
+    const char* encoder = nullptr;
+    const char* decoder = nullptr;
+    const char* joiner = nullptr;
+};
+
+struct SherpaDynamicParaformerConfig {
+    const char* encoder = nullptr;
+    const char* decoder = nullptr;
+};
+
+struct SherpaDynamicZipformer2CtcConfig {
+    const char* model = nullptr;
+};
+
+struct SherpaDynamicModelConfig {
+    SherpaDynamicTransducerConfig transducer{};
+    SherpaDynamicParaformerConfig paraformer{};
+    SherpaDynamicZipformer2CtcConfig zipformer2_ctc{};
+    const char* tokens = nullptr;
+    int32_t num_threads = 2;
+    const char* provider = "cpu";
+    int32_t debug = 0;
+    const char* model_type = "";
+    const char* modeling_unit = "cjkchar";
+    const char* bpe_vocab = "";
+    const char* tokens_buf = nullptr;
+    int32_t tokens_buf_size = 0;
+};
+
+struct SherpaDynamicCtcFstConfig {
+    const char* graph = nullptr;
+    int32_t max_active = 3000;
+};
+
+struct SherpaDynamicRecognizerConfig {
+    SherpaDynamicFeatureConfig feat_config{};
+    SherpaDynamicModelConfig model_config{};
+    const char* decoding_method = "greedy_search";
+    int32_t max_active_paths = 4;
+    int32_t enable_endpoint = 1;
+    float rule1_min_trailing_silence = 2.4f;
+    float rule2_min_trailing_silence = 1.2f;
+    float rule3_min_utterance_length = 20.0f;
+    const char* hotwords_file = "";
+    float hotwords_score = 1.5f;
+    SherpaDynamicCtcFstConfig ctc_fst_decoder_config{};
+    const char* rule_fsts = "";
+    const char* rule_fars = "";
+    float blank_penalty = 0.0f;
+    const char* hotwords_buf = nullptr;
+    int32_t hotwords_buf_size = 0;
+};
+
+using SherpaRawCreateRecognizerFn = void* (*)(const SherpaDynamicRecognizerConfig*);
+SherpaRawCreateRecognizerFn g_raw_sherpa_create_recognizer = nullptr;
+
+void* CreateDynamicSherpaRecognizer(const char* model_path, const char* /*language*/) {
+    if (!g_raw_sherpa_create_recognizer || !model_path || model_path[0] == '\0') {
+        return nullptr;
+    }
+    const std::filesystem::path root(model_path);
+    const std::string enc = (root / "encoder.onnx").string();
+    const std::string dec = (root / "decoder.onnx").string();
+    const std::string join = (root / "joiner.onnx").string();
+    const std::string ctc = (root / "model.onnx").string();
+    const std::string tok = (root / "tokens.txt").string();
+    std::error_code ec;
+    if (!std::filesystem::exists(tok, ec) || ec) {
+        return nullptr;
+    }
+
+    SherpaDynamicRecognizerConfig cfg{};
+    cfg.model_config.tokens = tok.c_str();
+    cfg.model_config.num_threads = 2;
+    cfg.model_config.provider = "cpu";
+    if (std::filesystem::exists(enc, ec) && !ec &&
+        std::filesystem::exists(dec, ec) && !ec &&
+        std::filesystem::exists(join, ec) && !ec) {
+        cfg.model_config.transducer.encoder = enc.c_str();
+        cfg.model_config.transducer.decoder = dec.c_str();
+        cfg.model_config.transducer.joiner = join.c_str();
+    } else if (std::filesystem::exists(ctc, ec) && !ec) {
+        cfg.model_config.zipformer2_ctc.model = ctc.c_str();
+    } else {
+        return nullptr;
+    }
+    return g_raw_sherpa_create_recognizer(&cfg);
+}
 
 #if defined(_WIN32)
 template <typename Fn>
@@ -95,29 +201,53 @@ SystemVoskState& GetSystemVoskState() {
                 state.lib_handle = nullptr;
             }
         }
-        if (!state.table.IsComplete()) {
 #if defined(_WIN32)
-            HMODULE sherpa = LoadLibraryW(L"sherpa-onnx-c-api.dll");
-            if (sherpa) {
-                state.sherpa_present =
-                    (GetProcAddress(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
-                FreeLibrary(sherpa);
-            }
+        state.sherpa_handle = LoadLibraryW(L"sherpa-onnx-c-api.dll");
 #elif defined(__APPLE__)
-            void* sherpa = dlopen("libsherpa-onnx-c-api.dylib", RTLD_NOW | RTLD_LOCAL);
-            if (sherpa) {
-                state.sherpa_present =
-                    (dlsym(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
-                dlclose(sherpa);
-            }
+        state.sherpa_handle = dlopen("libsherpa-onnx-c-api.dylib", RTLD_NOW | RTLD_LOCAL);
 #else
-            void* sherpa = dlopen("libsherpa-onnx-c-api.so", RTLD_NOW | RTLD_LOCAL);
-            if (sherpa) {
-                state.sherpa_present =
-                    (dlsym(sherpa, "SherpaOnnxCreateOnlineRecognizer") != nullptr);
-                dlclose(sherpa);
-            }
+        state.sherpa_handle = dlopen("libsherpa-onnx-c-api.so", RTLD_NOW | RTLD_LOCAL);
 #endif
+        if (state.sherpa_handle) {
+            g_raw_sherpa_create_recognizer =
+                LoadProc<SherpaRawCreateRecognizerFn>(state.sherpa_handle, "SherpaOnnxCreateOnlineRecognizer");
+            state.sherpa_table.create_recognizer = g_raw_sherpa_create_recognizer ? &CreateDynamicSherpaRecognizer : nullptr;
+            state.sherpa_table.destroy_recognizer =
+                LoadProc<void (*)(void*)>(state.sherpa_handle, "SherpaOnnxDestroyOnlineRecognizer");
+            state.sherpa_table.create_stream =
+                LoadProc<void* (*)(void*)>(state.sherpa_handle, "SherpaOnnxCreateOnlineStream");
+            state.sherpa_table.destroy_stream =
+                LoadProc<void (*)(void*)>(state.sherpa_handle, "SherpaOnnxDestroyOnlineStream");
+            state.sherpa_table.accept_waveform =
+                LoadProc<void (*)(void*, int32_t, const float*, int32_t)>(
+                    state.sherpa_handle, "SherpaOnnxOnlineStreamAcceptWaveform");
+            state.sherpa_table.is_ready =
+                LoadProc<int32_t (*)(void*, void*)>(state.sherpa_handle, "SherpaOnnxIsOnlineStreamReady");
+            state.sherpa_table.decode_stream =
+                LoadProc<void (*)(void*, void*)>(state.sherpa_handle, "SherpaOnnxDecodeOnlineStream");
+            state.sherpa_table.decode_multiple_streams =
+                LoadProc<void (*)(void*, void**, int32_t)>(
+                    state.sherpa_handle, "SherpaOnnxDecodeMultipleOnlineStreams");
+            state.sherpa_table.get_result =
+                LoadProc<const SherpaOnnxOnlineRecognizerResultView* (*)(void*, void*)>(
+                    state.sherpa_handle, "SherpaOnnxGetOnlineStreamResult");
+            state.sherpa_table.destroy_result =
+                LoadProc<void (*)(const SherpaOnnxOnlineRecognizerResultView*)>(
+                    state.sherpa_handle, "SherpaOnnxDestroyOnlineRecognizerResult");
+            state.sherpa_table.is_endpoint =
+                LoadProc<int32_t (*)(void*, void*)>(state.sherpa_handle, "SherpaOnnxOnlineStreamIsEndpoint");
+            state.sherpa_table.reset =
+                LoadProc<void (*)(void*, void*)>(state.sherpa_handle, "SherpaOnnxOnlineStreamReset");
+            state.sherpa_present = state.sherpa_table.IsComplete();
+            if (!state.sherpa_present) {
+                state.sherpa_table = SherpaOnnxApiTable{};
+#if defined(_WIN32)
+                FreeLibrary(state.sherpa_handle);
+#else
+                dlclose(state.sherpa_handle);
+#endif
+                state.sherpa_handle = nullptr;
+            }
         }
     });
     return state;
@@ -130,6 +260,11 @@ std::mutex& TestOverrideMutex() {
 
 const VoskApiTable*& TestOverrideSlot() {
     static const VoskApiTable* table = nullptr;
+    return table;
+}
+
+const SherpaOnnxApiTable*& TestSherpaOverrideSlot() {
+    static const SherpaOnnxApiTable* table = nullptr;
     return table;
 }
 
@@ -187,6 +322,14 @@ std::string ExtractJsonField(const char* raw_json, const char* key) {
     if (!raw_json || raw_json[0] == '\0') {
         return {};
     }
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::ParseReadOnly(std::string_view(raw_json));
+    yyjson_val* root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    if (const auto sv = cohavora::json::GetStringView(root, key)) {
+        return TrimUtf8(std::string(sv->data(), sv->size()));
+    }
+    return {};
+#else
     try {
         auto j = nlohmann::json::parse(raw_json, nullptr, false);
         if (!j.is_discarded() && j.contains(key) && j[key].is_string()) {
@@ -195,6 +338,7 @@ std::string ExtractJsonField(const char* raw_json, const char* key) {
     } catch (...) {
     }
     return {};
+#endif
 }
 
 struct DecoderSlot {
@@ -229,8 +373,11 @@ OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends() {
     OfflineAsrBackendInfo info;
     {
         std::lock_guard<std::mutex> lock(TestOverrideMutex());
-        if (TestOverrideSlot() && TestOverrideSlot()->IsComplete()) {
-            info.vosk_available = true;
+        const bool has_test_vosk = TestOverrideSlot() && TestOverrideSlot()->IsComplete();
+        const bool has_test_sherpa = TestSherpaOverrideSlot() && TestSherpaOverrideSlot()->IsComplete();
+        if (has_test_vosk || has_test_sherpa) {
+            info.vosk_available = has_test_vosk;
+            info.sherpa_present = has_test_sherpa;
             return info;
         }
     }
@@ -244,6 +391,10 @@ const VoskApiTable& GetSystemVoskApi() {
     return GetSystemVoskState().table;
 }
 
+const SherpaOnnxApiTable& GetSystemSherpaApi() {
+    return GetSystemVoskState().sherpa_table;
+}
+
 const VoskApiTable& GetActiveVoskApi() {
     {
         std::lock_guard<std::mutex> lock(TestOverrideMutex());
@@ -252,6 +403,16 @@ const VoskApiTable& GetActiveVoskApi() {
         }
     }
     return GetSystemVoskState().table;
+}
+
+const SherpaOnnxApiTable& GetActiveSherpaApi() {
+    {
+        std::lock_guard<std::mutex> lock(TestOverrideMutex());
+        if (TestSherpaOverrideSlot() != nullptr) {
+            return *TestSherpaOverrideSlot();
+        }
+    }
+    return GetSystemVoskState().sherpa_table;
 }
 
 ScopedTestVoskApiOverride::ScopedTestVoskApiOverride(const VoskApiTable* table) {
@@ -263,6 +424,17 @@ ScopedTestVoskApiOverride::ScopedTestVoskApiOverride(const VoskApiTable* table) 
 ScopedTestVoskApiOverride::~ScopedTestVoskApiOverride() {
     std::lock_guard<std::mutex> lock(TestOverrideMutex());
     TestOverrideSlot() = previous_;
+}
+
+ScopedTestSherpaApiOverride::ScopedTestSherpaApiOverride(const SherpaOnnxApiTable* table) {
+    std::lock_guard<std::mutex> lock(TestOverrideMutex());
+    previous_ = TestSherpaOverrideSlot();
+    TestSherpaOverrideSlot() = table;
+}
+
+ScopedTestSherpaApiOverride::~ScopedTestSherpaApiOverride() {
+    std::lock_guard<std::mutex> lock(TestOverrideMutex());
+    TestSherpaOverrideSlot() = previous_;
 }
 
 OfflineAsrEngine::OfflineAsrEngine(OfflineAsrOptions options,
@@ -285,19 +457,36 @@ OfflineAsrEngine::~OfflineAsrEngine() {
 
 bool OfflineAsrEngine::Start() {
     if (started_.load(std::memory_order_acquire) ||
-        stopped_.load(std::memory_order_acquire)) {
+        stopped_.load(std::memory_order_acquire) ||
+        options_.model_path.empty()) {
         return false;
     }
-    const VoskApiTable api = custom_api_ ? *custom_api_ : GetActiveVoskApi();
-    if (!api.IsComplete() || options_.model_path.empty()) {
+
+    const SherpaOnnxApiTable sherpa_api = custom_api_ ? SherpaOnnxApiTable{} : GetActiveSherpaApi();
+    const VoskApiTable vosk_api = custom_api_ ? *custom_api_ : GetActiveVoskApi();
+
+    bool use_sherpa = false;
+    if (!custom_api_ && sherpa_api.IsComplete()) {
+        std::lock_guard<std::mutex> lock(TestOverrideMutex());
+        // Prefer Sherpa-ONNX C direct streaming engine unless a test explicitly installed only a Vosk mock.
+        const bool explicit_vosk_only = (TestOverrideSlot() != nullptr) && (TestSherpaOverrideSlot() == nullptr);
+        use_sherpa = !explicit_vosk_only;
+    }
+
+    if (!use_sherpa && !vosk_api.IsComplete()) {
         return false;
     }
+
     bool expected = false;
     if (!started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         return false;
     }
     try {
-        worker_ = std::thread(&OfflineAsrEngine::RunWorker, this, api);
+        if (use_sherpa) {
+            worker_ = std::thread(&OfflineAsrEngine::RunSherpaWorker, this, sherpa_api);
+        } else {
+            worker_ = std::thread(&OfflineAsrEngine::RunWorker, this, vosk_api);
+        }
     } catch (...) {
         started_.store(false, std::memory_order_release);
         return false;
@@ -564,6 +753,229 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
 
     evict_all();
     api.model_free(model);
+}
+
+void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
+    ThreadUtilityQosGuard qos_guard;
+    if (!api.IsComplete()) {
+        return;
+    }
+    void* recognizer = api.create_recognizer(options_.model_path.c_str(), options_.language.c_str());
+    if (!recognizer) {
+        return;
+    }
+
+    std::array<DecoderSlot, kOfflineAsrMaxRecognizerPool> slots{};
+    uint64_t lru_use_seq = 0;
+    std::vector<int16_t> mono_scratch;
+    std::vector<int16_t> resampled_scratch;
+    std::vector<float> float_scratch;
+    mono_scratch.reserve(kOfflineAsrMaxInputSamples);
+    float_scratch.reserve(kOfflineAsrMaxInputSamples);
+    std::vector<PcmFrame> drained_frames;
+    drained_frames.reserve(16);
+
+    auto evict_all = [&]() {
+        for (auto& slot : slots) {
+            if (slot.active && slot.recognizer) {
+                api.destroy_stream(slot.recognizer);
+            }
+            slot.Clear();
+        }
+    };
+
+    while (!stopped_.load(std::memory_order_acquire)) {
+        drained_frames.clear();
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex_);
+            queue_cv_.wait_for(lock, std::chrono::milliseconds(20), [&]() {
+                return stopped_.load(std::memory_order_relaxed) || !queue_.empty();
+            });
+            if (stopped_.load(std::memory_order_acquire)) {
+                break;
+            }
+            while (!queue_.empty() && drained_frames.size() < 16) {
+                drained_frames.push_back(std::move(queue_.front()));
+                queue_.pop_front();
+            }
+        }
+        if (drained_frames.empty()) {
+            continue;
+        }
+
+        // Feed waveforms into per-speaker LRU stream slots.
+        for (auto& frame : drained_frames) {
+            const int16_t* mono_ptr = nullptr;
+            size_t mono_len = 0;
+            if (frame.channels == 1) {
+                mono_ptr = frame.pcm.data();
+                mono_len = frame.pcm.size();
+            } else {
+                const size_t n = frame.pcm.size() / 2;
+                mono_scratch.resize(n);
+                for (size_t i = 0; i < n; ++i) {
+                    const int32_t mixed = static_cast<int32_t>(frame.pcm[2 * i]) +
+                                          static_cast<int32_t>(frame.pcm[2 * i + 1]);
+                    mono_scratch[i] = static_cast<int16_t>(mixed / 2);
+                }
+                mono_ptr = mono_scratch.data();
+                mono_len = n;
+            }
+            if (!mono_ptr || mono_len == 0) {
+                continue;
+            }
+
+            const int32_t target_rate = std::max<int32_t>(16000, frame.sample_rate);
+            const int16_t* feed_ptr = mono_ptr;
+            size_t feed_len = mono_len;
+            if (frame.sample_rate < 16000) {
+                const size_t out_len =
+                    (mono_len * 16000u) / static_cast<size_t>(frame.sample_rate);
+                if (out_len == 0) continue;
+                resampled_scratch.resize(out_len);
+                for (size_t idx = 0; idx < out_len; ++idx) {
+                    const size_t pos = idx * static_cast<size_t>(frame.sample_rate);
+                    const size_t left = std::min(pos / 16000u, mono_len - 1);
+                    const size_t frac = pos % 16000u;
+                    const size_t right = std::min(left + 1, mono_len - 1);
+                    const int32_t val =
+                        (static_cast<int32_t>(mono_ptr[left]) * static_cast<int32_t>(16000u - frac) +
+                         static_cast<int32_t>(mono_ptr[right]) * static_cast<int32_t>(frac)) /
+                        16000;
+                    resampled_scratch[idx] = static_cast<int16_t>(val);
+                }
+                feed_ptr = resampled_scratch.data();
+                feed_len = resampled_scratch.size();
+            }
+
+            size_t slot_idx = kOfflineAsrMaxRecognizerPool;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (slots[i].active &&
+                    slots[i].speaker == frame.speaker &&
+                    slots[i].track == frame.track) {
+                    slot_idx = i;
+                    break;
+                }
+            }
+            if (slot_idx == kOfflineAsrMaxRecognizerPool) {
+                size_t free_idx = kOfflineAsrMaxRecognizerPool;
+                size_t oldest_idx = 0;
+                uint64_t oldest_seq = (std::numeric_limits<uint64_t>::max)();
+                for (size_t i = 0; i < slots.size(); ++i) {
+                    if (!slots[i].active) {
+                        free_idx = i;
+                        break;
+                    }
+                    if (slots[i].last_used_seq < oldest_seq) {
+                        oldest_seq = slots[i].last_used_seq;
+                        oldest_idx = i;
+                    }
+                }
+                if (free_idx != kOfflineAsrMaxRecognizerPool) {
+                    slot_idx = free_idx;
+                } else {
+                    slot_idx = oldest_idx;
+                    if (slots[slot_idx].recognizer) {
+                        api.destroy_stream(slots[slot_idx].recognizer);
+                    }
+                    slots[slot_idx].Clear();
+                }
+
+                void* stream = api.create_stream(recognizer);
+                if (!stream) {
+                    continue;
+                }
+                slots[slot_idx].active = true;
+                slots[slot_idx].speaker = std::move(frame.speaker);
+                slots[slot_idx].track = std::move(frame.track);
+                slots[slot_idx].recognizer = stream;
+                slots[slot_idx].rate = target_rate;
+                slots[slot_idx].segment_id = NextSegmentId();
+                slots[slot_idx].previous_partial.clear();
+                slots[slot_idx].has_partial_time = false;
+                slots[slot_idx].partial_at_ms = 0;
+            }
+
+            slots[slot_idx].last_used_seq = ++lru_use_seq;
+            float_scratch.resize(feed_len);
+            cohavora::simd::S16ToFloatNormalized(feed_ptr, float_scratch.data(), feed_len);
+            api.accept_waveform(
+                slots[slot_idx].recognizer,
+                target_rate,
+                float_scratch.data(),
+                static_cast<int32_t>(feed_len));
+        }
+
+        // Multi-speaker batched decoding (Batch = 1..4 streams per pass, zero JSON parsing).
+        std::array<bool, kOfflineAsrMaxRecognizerPool> decoded_mask{};
+        for (int pass = 0; pass < 8; ++pass) {
+            void* batch_streams[kOfflineAsrSherpaMaxBatch]{};
+            size_t batch_slot_indices[kOfflineAsrSherpaMaxBatch]{};
+            int32_t batch_count = 0;
+            for (size_t i = 0; i < slots.size() && batch_count < static_cast<int32_t>(kOfflineAsrSherpaMaxBatch); ++i) {
+                if (slots[i].active && slots[i].recognizer &&
+                    api.is_ready(recognizer, slots[i].recognizer) != 0) {
+                    batch_streams[batch_count] = slots[i].recognizer;
+                    batch_slot_indices[batch_count] = i;
+                    ++batch_count;
+                }
+            }
+            if (batch_count == 0) {
+                break;
+            }
+            if (api.decode_multiple_streams) {
+                api.decode_multiple_streams(recognizer, batch_streams, batch_count);
+            } else {
+                for (int32_t b = 0; b < batch_count; ++b) {
+                    api.decode_stream(recognizer, batch_streams[b]);
+                }
+            }
+            for (int32_t b = 0; b < batch_count; ++b) {
+                decoded_mask[batch_slot_indices[b]] = true;
+            }
+        }
+
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count();
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (!decoded_mask[i] || !slots[i].active || !slots[i].recognizer) {
+                continue;
+            }
+            auto& active = slots[i];
+            const bool is_final = api.is_endpoint(recognizer, active.recognizer) != 0;
+            if (!is_final && active.has_partial_time &&
+                (now_ms - active.partial_at_ms) < options_.partial_throttle_ms) {
+                continue;
+            }
+            active.has_partial_time = true;
+            active.partial_at_ms = now_ms;
+
+            const SherpaOnnxOnlineRecognizerResultView* res =
+                api.get_result(recognizer, active.recognizer);
+            std::string text;
+            if (res && res->text) {
+                text = TrimUtf8(std::string(res->text));
+            }
+            if (res) {
+                api.destroy_result(res);
+            }
+            if (!text.empty() && (is_final || text != active.previous_partial)) {
+                EmitCaption(active.speaker, active.track, active.segment_id, text, is_final);
+            }
+            if (is_final) {
+                api.reset(recognizer, active.recognizer);
+                active.previous_partial.clear();
+                active.segment_id = NextSegmentId();
+                active.has_partial_time = false;
+            } else {
+                active.previous_partial = text;
+            }
+        }
+    }
+
+    evict_all();
+    api.destroy_recognizer(recognizer);
 }
 
 } // namespace cohavora::speech

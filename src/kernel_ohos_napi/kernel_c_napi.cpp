@@ -2352,6 +2352,57 @@ napi_value NapiRoomGetStatsSnapshot(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value NapiRoomFillDirectTelemetryV4(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    cohavora_room* room = argc >= 1 ? GetRoom(env, argv[0]) : nullptr;
+    if (!room || argc < 2) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    bool is_ab = false;
+    if (napi_is_arraybuffer(env, argv[1], &is_ab) != napi_ok || !is_ab) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    void* data = nullptr;
+    size_t byte_len = 0;
+    if (napi_get_arraybuffer_info(env, argv[1], &data, &byte_len) != napi_ok ||
+        !data || byte_len < sizeof(cohavora_direct_telemetry_view_v4)) {
+        return MakeInt32(env, COHAVORA_STATUS_BUFFER_TOO_SMALL);
+    }
+    auto* view = static_cast<cohavora_direct_telemetry_view_v4*>(data);
+    view->struct_size = sizeof(cohavora_direct_telemetry_view_v4);
+    return MakeInt32(env, cohavora_room_fill_direct_telemetry_v4(room, view));
+}
+
+napi_value NapiRoomFillDirectAudioLevelsV4(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    cohavora_room* room = argc >= 1 ? GetRoom(env, argv[0]) : nullptr;
+    if (!room || argc < 2) {
+        return MakeInt32(env, -1);
+    }
+    bool is_ab = false;
+    if (napi_is_arraybuffer(env, argv[1], &is_ab) != napi_ok || !is_ab) {
+        return MakeInt32(env, -1);
+    }
+    void* data = nullptr;
+    size_t byte_len = 0;
+    if (napi_get_arraybuffer_info(env, argv[1], &data, &byte_len) != napi_ok ||
+        !data || byte_len < sizeof(cohavora_direct_audio_level_slot_v4)) {
+        return MakeInt32(env, -1);
+    }
+    const size_t max_slots = byte_len / sizeof(cohavora_direct_audio_level_slot_v4);
+    size_t written = 0;
+    const cohavora_status st = cohavora_room_fill_direct_audio_levels_v4(
+        room,
+        static_cast<cohavora_direct_audio_level_slot_v4*>(data),
+        max_slots,
+        &written);
+    return MakeInt32(env, st == COHAVORA_STATUS_OK ? static_cast<int32_t>(written) : -1);
+}
+
 napi_value NapiRoomGetReliableBufferedAmount(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1]{};
@@ -3167,7 +3218,22 @@ napi_value NapiRoomSetMediaCallbacks(napi_env env, napi_callback_info info) {
             cb.on_remote_audio_frame = &OnRemoteAudioFrame;
         }
     }
+    const bool deliver_audio = GetPropBool(env, cbs, "deliverAudioFramesToJs", true);
+    cohavora_room_set_remote_audio_pcm_enabled(box->room, deliver_audio ? 1u : 0u);
     return MakeInt32(env, cohavora_room_set_media_callbacks(box->room, &cb));
+}
+
+napi_value NapiRoomSetRemoteAudioPcmEnabled(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    bool enabled = false;
+    if (!room || !GetBool(env, argv[1], &enabled)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_room_set_remote_audio_pcm_enabled(room, enabled ? 1u : 0u));
 }
 
 napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info) {
@@ -4803,6 +4869,8 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("roomResolveLocalTrackSid", &NapiRoomResolveLocalTrackSid));
     out.push_back(MakeMethod("roomAttachRecorder", &NapiRoomAttachRecorder));
     out.push_back(MakeMethod("roomGetStatsSnapshot", &NapiRoomGetStatsSnapshot));
+    out.push_back(MakeMethod("roomFillDirectTelemetryV4", &NapiRoomFillDirectTelemetryV4));
+    out.push_back(MakeMethod("roomFillDirectAudioLevelsV4", &NapiRoomFillDirectAudioLevelsV4));
     out.push_back(MakeMethod("roomGetReliableBufferedAmount", &NapiRoomGetReliableBufferedAmount));
     out.push_back(MakeMethod("roomSetFrameTraceConfig", &NapiRoomSetFrameTraceConfig));
     out.push_back(MakeMethod("roomGetFrameTraceSnapshot", &NapiRoomGetFrameTraceSnapshot));
@@ -4829,6 +4897,7 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("videoFrameRelease", &NapiVideoFrameRelease));
 
     out.push_back(MakeMethod("roomSetMediaCallbacks", &NapiRoomSetMediaCallbacks));
+    out.push_back(MakeMethod("roomSetRemoteAudioPcmEnabled", &NapiRoomSetRemoteAudioPcmEnabled));
     out.push_back(MakeMethod("roomPublishVideoTrackAsync", &NapiRoomPublishVideoTrackAsync));
     out.push_back(MakeMethod("roomPublishAudioTrackAsync", &NapiRoomPublishAudioTrackAsync));
     out.push_back(MakeMethod("roomUnpublishTrackAsync", &NapiRoomUnpublishTrackAsync));

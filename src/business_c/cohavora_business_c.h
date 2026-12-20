@@ -2899,6 +2899,66 @@ COHAVORA_BUSINESS_C_API uint8_t cohavora_chat_can_remote_recall(
     uint8_t entry_is_mine,
     const char* entry_sender_identity);
 
+/* =========================================================================
+ * 17. ABI v4 Zero-Copy FlatBuffers Composite Event Pack / Verify
+ * ========================================================================= */
+
+#pragma pack(push, 8)
+typedef struct cohavora_fb_participant_input_v4 {
+    uint32_t struct_size;
+    uint16_t audio_level_q15;
+    uint8_t role;
+    uint8_t speaking;
+    uint8_t audio_muted;
+    uint8_t video_muted;
+    uint8_t reserved[6];
+    const char* identity;
+    const char* name;
+    const char* sid;
+} cohavora_fb_participant_input_v4;
+
+typedef struct cohavora_fb_subtitle_input_v4 {
+    uint32_t struct_size;
+    uint8_t is_final;
+    uint8_t reserved[3];
+    int64_t timestamp_ms;
+    const char* speaker_identity;
+    const char* segment_id;
+    const char* text;
+    const char* language;
+} cohavora_fb_subtitle_input_v4;
+
+typedef struct cohavora_fb_composite_summary_v4 {
+    uint32_t struct_size;
+    uint32_t schema_version;
+    uint64_t room_generation;
+    uint64_t sequence;
+    int64_t timestamp_ms;
+    uint32_t participant_count;
+    uint32_t subtitle_count;
+    uint32_t stroke_count;
+    uint32_t reserved;
+} cohavora_fb_composite_summary_v4;
+#pragma pack(pop)
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_business_pack_composite_event_fb_v4(
+    uint64_t room_generation,
+    uint64_t sequence,
+    int64_t timestamp_ms,
+    const char* room_sid,
+    const cohavora_fb_participant_input_v4* participants,
+    size_t participant_count,
+    const cohavora_fb_subtitle_input_v4* subtitles,
+    size_t subtitle_count,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_business_verify_composite_event_fb_v4(
+    const uint8_t* fb_bytes,
+    size_t fb_len,
+    cohavora_fb_composite_summary_v4* out_summary);
+
 #ifdef __cplusplus
 }
 #endif

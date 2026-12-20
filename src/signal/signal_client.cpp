@@ -5,7 +5,6 @@
 #include "safe_spawn.h"
 #include "livekit_rtc.pb.h"
 #include "livekit_models.pb.h"
-#include "logger/options.pb.h"
 #include <sstream>
 #include <algorithm>
 #include <openssl/err.h>

@@ -227,7 +227,7 @@ MeetingTranscriptArchive MeetingTranscriptStore::loadArchive(
     }
 
     const QJsonArray arr = root.value(QStringLiteral("entries")).toArray();
-    result.entries.reserve(std::min(arr.size(), kMaxPersistedTranscriptEntries));
+    result.entries.reserve(std::min<int>(static_cast<int>(arr.size()), kMaxPersistedTranscriptEntries));
     for (const QJsonValue &val : arr) {
         if (!val.isObject()) {
             continue;

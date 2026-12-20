@@ -93,4 +93,10 @@ public final class CohavoraKernelBridge {
     public static native int nativeSetWhiteboardWritersOpen(long roomHandle, boolean open);
     public static native int nativeWhiteboardPolicyFlags(long roomHandle);
     public static native void nativeRetireWhiteboard(long roomHandle);
+    public static native int nativeFillDirectTelemetryV4(long roomHandle, java.nio.ByteBuffer directBuf);
+    public static native int nativeFillDirectAudioLevelsV4(long roomHandle, java.nio.ByteBuffer directBuf);
+    public static native int nativeVerifyCompositeEventFbV4(
+        java.nio.ByteBuffer directBuf,
+        int length,
+        long[] outSummary5);
 }

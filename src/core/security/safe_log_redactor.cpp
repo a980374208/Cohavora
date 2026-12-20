@@ -2,208 +2,364 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <optional>
 
 namespace cohavora::security {
 namespace {
 
-unsigned char ToLowerAscii(unsigned char ch) noexcept {
-    return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch - 'A' + 'a') : ch;
+constexpr std::array<uint8_t, 256> MakeCharClassTable() noexcept {
+    // Bit 0: word char [A-Za-z0-9_]
+    // Bit 1: jwt char [A-Za-z0-9_-]
+    // Bit 2: bearer token char [A-Za-z0-9._-+= /]
+    // Bit 3: api key token char [A-Za-z0-9_-.]
+    // Bit 4: ascii whitespace
+    std::array<uint8_t, 256> t{};
+    for (int c = 0; c < 256; ++c) {
+        uint8_t m = 0;
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        if (alnum || c == '_') m |= 1u;
+        if (alnum || c == '_' || c == '-') m |= 2u;
+        if (alnum || c == '.' || c == '_' || c == '-' || c == '+' || c == '=' || c == '/') m |= 4u;
+        if (alnum || c == '_' || c == '-' || c == '.') m |= 8u;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') m |= 16u;
+        t[static_cast<size_t>(c)] = m;
+    }
+    return t;
 }
 
-bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
+constexpr std::array<unsigned char, 256> MakeLowerTable() noexcept {
+    std::array<unsigned char, 256> t{};
+    for (int c = 0; c < 256; ++c) {
+        t[static_cast<size_t>(c)] =
+            (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : static_cast<unsigned char>(c);
+    }
+    return t;
+}
+
+inline constexpr auto kCharClass = MakeCharClassTable();
+inline constexpr auto kLowerTable = MakeLowerTable();
+
+inline unsigned char ToLowerAscii(unsigned char ch) noexcept {
+    return kLowerTable[ch];
+}
+
+inline bool IsWordChar(unsigned char ch) noexcept {
+    return (kCharClass[ch] & 1u) != 0;
+}
+
+inline bool IsJwtChar(unsigned char ch) noexcept {
+    return (kCharClass[ch] & 2u) != 0;
+}
+
+inline bool IsBearerTokenChar(unsigned char ch) noexcept {
+    return (kCharClass[ch] & 4u) != 0;
+}
+
+inline bool IsApiKeyTokenChar(unsigned char ch) noexcept {
+    return (kCharClass[ch] & 8u) != 0;
+}
+
+inline bool IsAsciiSpace(unsigned char ch) noexcept {
+    return (kCharClass[ch] & 16u) != 0;
+}
+
+inline bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) {
-        if (ToLowerAscii(static_cast<unsigned char>(a[i])) !=
-            ToLowerAscii(static_cast<unsigned char>(b[i]))) {
+        if (kLowerTable[static_cast<unsigned char>(a[i])] !=
+            kLowerTable[static_cast<unsigned char>(b[i])]) {
             return false;
         }
     }
     return true;
 }
 
-bool ContainsIgnoreCase(std::string_view haystack, std::string_view needle) noexcept {
-    if (needle.empty()) return true;
-    if (haystack.size() < needle.size()) return false;
-    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
-        if (EqualsIgnoreCase(haystack.substr(i, needle.size()), needle)) {
-            return true;
-        }
-    }
-    return false;
+inline bool EqualsLower(const char* lower_a, size_t n, std::string_view lower_b) noexcept {
+    return n == lower_b.size() && std::memcmp(lower_a, lower_b.data(), n) == 0;
 }
 
-bool IsWordChar(unsigned char ch) noexcept {
-    return std::isalnum(ch) != 0 || ch == '_';
-}
-
-bool IsJwtChar(unsigned char ch) noexcept {
-    return std::isalnum(ch) != 0 || ch == '_' || ch == '-';
-}
-
-bool IsBearerTokenChar(unsigned char ch) noexcept {
-    return std::isalnum(ch) != 0 || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '=' || ch == '/';
-}
-
-bool IsApiKeyTokenChar(unsigned char ch) noexcept {
-    return std::isalnum(ch) != 0 || ch == '_' || ch == '-' || ch == '.';
+bool ContainsLower(std::string_view lower_haystack, std::string_view lower_needle) noexcept {
+    return lower_haystack.find(lower_needle) != std::string_view::npos;
 }
 
 bool IsSensitiveJsonKey(std::string_view key) noexcept {
-    static constexpr std::array<std::string_view, 15> kNeedles = {
-        "password",
-        "passcode",
-        "passphrase",
-        "token",
-        "registration_id",
-        "secret",
-        "apikey",
-        "api_key",
-        "sharedkey",
-        "meetingkey",
-        "e2eekey",
-        "roomkey",
-        "privatekey",
-        "credential",
-        "authorization",
-    };
-    for (const auto needle : kNeedles) {
-        if (ContainsIgnoreCase(key, needle)) {
-            return true;
+    // Shortest sensitive needle is "token" (5 chars).
+    if (key.size() < 5) return false;
+    char stack_buf[96];
+    std::string heap_buf;
+    char* dst = stack_buf;
+    if (key.size() > sizeof(stack_buf)) {
+        heap_buf.resize(key.size());
+        dst = heap_buf.data();
+    }
+    bool has_e = false, has_a = false, has_o = false, has_k = false;
+    for (size_t i = 0; i < key.size(); ++i) {
+        const char lc = static_cast<char>(kLowerTable[static_cast<unsigned char>(key[i])]);
+        dst[i] = lc;
+        if (lc == 'e') has_e = true;
+        else if (lc == 'a') has_a = true;
+        else if (lc == 'o') has_o = true;
+        else if (lc == 'k') has_k = true;
+    }
+    if (!has_e && !has_a && !has_o && !has_k) return false;
+    const std::string_view lkey(dst, key.size());
+    if (has_a) {
+        if (ContainsLower(lkey, "pass")) {
+            if (ContainsLower(lkey, "password") || ContainsLower(lkey, "passcode") ||
+                ContainsLower(lkey, "passphrase")) return true;
         }
+        if (ContainsLower(lkey, "authorization")) return true;
+        if (ContainsLower(lkey, "registration_id")) return true;
+    }
+    if (has_o && ContainsLower(lkey, "token")) return true;
+    if (has_e) {
+        if (ContainsLower(lkey, "secret") || ContainsLower(lkey, "credential")) return true;
+    }
+    if (has_k && ContainsLower(lkey, "key")) {
+        if (ContainsLower(lkey, "apikey") || ContainsLower(lkey, "api_key") ||
+            ContainsLower(lkey, "sharedkey") || ContainsLower(lkey, "meetingkey") ||
+            ContainsLower(lkey, "e2eekey") || ContainsLower(lkey, "roomkey") ||
+            ContainsLower(lkey, "privatekey")) return true;
     }
     return false;
 }
 
-bool IsSensitiveAssignmentKey(std::string_view key) noexcept {
+inline bool IsSensitiveAssignmentKey(std::string_view key) noexcept {
     return IsSensitiveJsonKey(key);
 }
 
-bool HasWordBoundaryBefore(std::string_view s, size_t pos) noexcept {
-    if (pos == 0) return true;
-    return !IsWordChar(static_cast<unsigned char>(s[pos - 1]));
+inline bool HasWordBoundaryBefore(std::string_view s, size_t pos) noexcept {
+    return pos == 0 || !IsWordChar(static_cast<unsigned char>(s[pos - 1]));
 }
 
-bool LooksLikeSignalingPayload(std::string_view text) noexcept {
-    static constexpr std::array<std::string_view, 7> kAttrPrefixes = {
-        "a=candidate:",
-        "a=ice-pwd:",
-        "a=ice-ufrag:",
-        "a=fingerprint:",
-        "a=rtpmap:",
-        "a=ssrc:",
-        "candidate:",
-    };
-    for (const auto prefix : kAttrPrefixes) {
+inline std::string_view ClampUtf8View(std::string_view text, size_t max_bytes) noexcept {
+    if (text.size() <= max_bytes) return text;
+    size_t len = max_bytes;
+    while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0u) == 0x80u) {
+        --len;
+    }
+    return text.substr(0, len);
+}
+
+struct TriggerMask {
+    bool has_quote = false;
+    bool has_colon = false;
+    bool has_equal = false;
+    bool has_url_query = false;
+    bool has_eyj = false;
+    bool has_bearer = false;
+    bool has_api_hint = false;
+};
+
+TriggerMask ScanTriggers(std::string_view in) noexcept {
+    TriggerMask m{};
+    const char* p = in.data();
+    const size_t n = in.size();
+    bool has_q_or_hash = false;
+    bool has_slash_slash = false;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(p[i]);
+        switch (ch) {
+        case '"':
+            m.has_quote = true;
+            break;
+        case ':':
+            m.has_colon = true;
+            if (i + 2 < n && p[i + 1] == '/' && p[i + 2] == '/') {
+                has_slash_slash = true;
+            }
+            break;
+        case '=':
+            m.has_equal = true;
+            break;
+        case '?':
+        case '#':
+            has_q_or_hash = true;
+            break;
+        case 'e':
+            if (i + 2 < n && p[i + 1] == 'y' && p[i + 2] == 'J') {
+                m.has_eyj = true;
+            }
+            break;
+        case 'B':
+        case 'b':
+            if (i + 6 < n && (p[i + 1] == 'e' || p[i + 1] == 'E') &&
+                (p[i + 2] == 'a' || p[i + 2] == 'A')) {
+                m.has_bearer = true;
+            }
+            break;
+        case '_':
+            if (i >= 2) {
+                const char prev = p[i - 1];
+                if (prev == 'n' || prev == 't' || prev == 'k') m.has_api_hint = true;
+            }
+            break;
+        case '-':
+            if (i >= 2) {
+                const char prev = p[i - 1];
+                if (prev == 'i' || prev == 'k') m.has_api_hint = true;
+            }
+            break;
+        case 'A':
+            if (i + 3 < n && p[i + 1] == 'I' && p[i + 2] == 'z' && p[i + 3] == 'a') {
+                m.has_api_hint = true;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    m.has_url_query = has_slash_slash && has_q_or_hash;
+    return m;
+}
+
+bool LooksLikeSignalingPayload(std::string_view text, const TriggerMask& mask) noexcept {
+    if (!mask.has_equal && !mask.has_colon) return false;
+    const char* p = text.data();
+    const size_t n = text.size();
+
+    if (mask.has_equal) {
         size_t pos = 0;
-        while (pos < text.size()) {
-            const size_t hit = [&]() -> size_t {
-                for (size_t i = pos; i + prefix.size() <= text.size(); ++i) {
-                    if (EqualsIgnoreCase(text.substr(i, prefix.size()), prefix)) {
-                        return i;
+        while (pos < n) {
+            const void* found = std::memchr(p + pos, '=', n - pos);
+            if (!found) break;
+            const size_t eq = static_cast<const char*>(found) - p;
+            if (eq >= 1 && HasWordBoundaryBefore(text, eq - 1)) {
+                const unsigned char lead = kLowerTable[static_cast<unsigned char>(p[eq - 1])];
+                const std::string_view tail = text.substr(eq - 1);
+                if (lead == 'a') {
+                    static constexpr std::array<std::string_view, 6> kSdpAttrs = {
+                        "a=candidate:", "a=ice-pwd:", "a=ice-ufrag:",
+                        "a=fingerprint:", "a=rtpmap:", "a=ssrc:",
+                    };
+                    for (const auto attr : kSdpAttrs) {
+                        if (tail.size() >= attr.size() && EqualsIgnoreCase(tail.substr(0, attr.size()), attr)) {
+                            return true;
+                        }
+                    }
+                } else if (lead == 'v') {
+                    if (tail.size() >= 3 && tail[2] == '0' &&
+                        (tail.size() == 3 || !IsWordChar(static_cast<unsigned char>(tail[3])))) {
+                        return true;
+                    }
+                } else if (lead == 'c') {
+                    if (tail.size() >= 8 && EqualsIgnoreCase(tail.substr(0, 5), "c=in ") &&
+                        (EqualsIgnoreCase(tail.substr(5, 3), "ip4") ||
+                         EqualsIgnoreCase(tail.substr(5, 3), "ip6"))) {
+                        return true;
+                    }
+                } else if (lead == 'm') {
+                    for (std::string_view media : {"m=audio", "m=video", "m=application"}) {
+                        if (tail.size() > media.size() && EqualsIgnoreCase(tail.substr(0, media.size()), media) &&
+                            IsAsciiSpace(static_cast<unsigned char>(tail[media.size()]))) {
+                            return true;
+                        }
+                    }
+                } else if (lead == 'o') {
+                    const size_t line_end = tail.find_first_of("\r\n");
+                    const std::string_view line = line_end == std::string_view::npos ? tail : tail.substr(0, line_end);
+                    if (line.find(" IN ") != std::string_view::npos) {
+                        return true;
                     }
                 }
-                return std::string_view::npos;
-            }();
-            if (hit == std::string_view::npos) break;
-            if (HasWordBoundaryBefore(text, hit)) {
-                return true;
             }
-            pos = hit + 1;
+            pos = eq + 1;
         }
     }
 
-    // Check SDP session/origin/connection/media markers.
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (!HasWordBoundaryBefore(text, i)) continue;
-        const std::string_view tail = text.substr(i);
-        if (tail.size() >= 3 && EqualsIgnoreCase(tail.substr(0, 3), "v=0") &&
-            (tail.size() == 3 || !IsWordChar(static_cast<unsigned char>(tail[3])))) {
-            return true;
-        }
-        if (tail.size() >= 6 &&
-            (EqualsIgnoreCase(tail.substr(0, 5), "c=in ") &&
-             (EqualsIgnoreCase(tail.substr(5, 3), "ip4") ||
-              EqualsIgnoreCase(tail.substr(5, 3), "ip6")))) {
-            return true;
-        }
-        for (std::string_view media : {"m=audio", "m=video", "m=application"}) {
-            if (tail.size() > media.size() && EqualsIgnoreCase(tail.substr(0, media.size()), media) &&
-                std::isspace(static_cast<unsigned char>(tail[media.size()])) != 0) {
+    if (mask.has_colon) {
+        size_t pos = 0;
+        while (pos < n) {
+            const void* found = std::memchr(p + pos, ':', n - pos);
+            if (!found) break;
+            const size_t col = static_cast<const char*>(found) - p;
+            if (col >= 9 && HasWordBoundaryBefore(text, col - 9) &&
+                EqualsIgnoreCase(text.substr(col - 9, 10), "candidate:")) {
                 return true;
             }
-        }
-        if (tail.size() >= 2 && (tail[0] == 'o' || tail[0] == 'O') && tail[1] == '=') {
-            const size_t line_end = tail.find_first_of("\r\n");
-            const std::string_view line = line_end == std::string_view::npos ? tail : tail.substr(0, line_end);
-            if (line.find(" IN ") != std::string_view::npos) {
-                return true;
+            if (mask.has_quote) {
+                size_t back = col;
+                while (back > 0 && (p[back - 1] == ' ' || p[back - 1] == '\t')) --back;
+                if (back >= 5 && p[back - 1] == '"') {
+                    if (back >= 5 && p[back - 5] == '"' && HasWordBoundaryBefore(text, back - 5) &&
+                        EqualsIgnoreCase(text.substr(back - 5, 5), "\"sdp\"")) {
+                        return true;
+                    }
+                    if (back >= 11 && p[back - 11] == '"' && HasWordBoundaryBefore(text, back - 11) &&
+                        EqualsIgnoreCase(text.substr(back - 11, 11), "\"candidate\"")) {
+                        return true;
+                    }
+                }
             }
-        }
-        if (tail[0] == '"' &&
-            (EqualsIgnoreCase(tail.substr(0, std::min<size_t>(tail.size(), 5)), "\"sdp\"") ||
-             EqualsIgnoreCase(tail.substr(0, std::min<size_t>(tail.size(), 11)), "\"candidate\""))) {
-            const size_t key_len = (tail[1] == 's' || tail[1] == 'S') ? 5u : 11u;
-            size_t j = key_len;
-            while (j < tail.size() && (tail[j] == ' ' || tail[j] == '\t')) ++j;
-            if (j < tail.size() && tail[j] == ':') return true;
+            pos = col + 1;
         }
     }
     return false;
 }
 
-std::string RedactJsonSecrets(std::string_view in) {
+std::optional<std::string> TryRedactJsonSecrets(std::string_view in) {
     std::string out;
-    out.reserve(in.size());
+    bool mutated = false;
+    size_t copied = 0;
+    const char* p = in.data();
+    const size_t n = in.size();
     size_t i = 0;
-    while (i < in.size()) {
-        if (in[i] == '"') {
-            const size_t key_start = i + 1;
-            size_t key_end = key_start;
-            while (key_end < in.size() && in[key_end] != '"' && in[key_end] != '\n' && in[key_end] != '\r') {
-                if (in[key_end] == '\\' && key_end + 1 < in.size()) {
-                    key_end += 2;
-                    continue;
-                }
-                ++key_end;
+    while (i < n) {
+        const void* found = std::memchr(p + i, '"', n - i);
+        if (!found) break;
+        const size_t qpos = static_cast<const char*>(found) - p;
+        const size_t key_start = qpos + 1;
+        size_t key_end = key_start;
+        while (key_end < n && p[key_end] != '"' && p[key_end] != '\n' && p[key_end] != '\r') {
+            if (p[key_end] == '\\' && key_end + 1 < n) {
+                key_end += 2;
+                continue;
             }
-            if (key_end < in.size() && in[key_end] == '"') {
-                const std::string_view key = in.substr(key_start, key_end - key_start);
-                size_t cur = key_end + 1;
-                while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t' || in[cur] == '\r' || in[cur] == '\n')) {
-                    ++cur;
-                }
-                if (cur < in.size() && in[cur] == ':') {
-                    ++cur;
-                    while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t' || in[cur] == '\r' || in[cur] == '\n')) {
-                        ++cur;
-                    }
-                    if (cur < in.size() && in[cur] == '"' && IsSensitiveJsonKey(key)) {
-                        size_t val_end = cur + 1;
-                        while (val_end < in.size() && in[val_end] != '"') {
-                            if (in[val_end] == '\\' && val_end + 1 < in.size()) {
-                                val_end += 2;
-                                continue;
-                            }
-                            ++val_end;
-                        }
-                        if (val_end < in.size() && in[val_end] == '"') {
-                            out.append(in.substr(i, (cur + 1) - i));
-                            out.append("***\"");
-                            i = val_end + 1;
+            ++key_end;
+        }
+        if (key_end < n && p[key_end] == '"') {
+            const std::string_view key = in.substr(key_start, key_end - key_start);
+            size_t cur = key_end + 1;
+            while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
+            if (cur < n && p[cur] == ':') {
+                ++cur;
+                while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
+                if (cur < n && p[cur] == '"' && IsSensitiveJsonKey(key)) {
+                    size_t val_end = cur + 1;
+                    while (val_end < n && p[val_end] != '"') {
+                        if (p[val_end] == '\\' && val_end + 1 < n) {
+                            val_end += 2;
                             continue;
                         }
+                        ++val_end;
+                    }
+                    if (val_end < n && p[val_end] == '"') {
+                        if (!mutated) {
+                            out.reserve(n);
+                            mutated = true;
+                        }
+                        out.append(in.substr(copied, (cur + 1) - copied));
+                        out.append("***\"");
+                        copied = val_end + 1;
+                        i = copied;
+                        continue;
                     }
                 }
             }
+            i = key_end + 1;
+            continue;
         }
-        out.push_back(in[i]);
-        ++i;
+        i = qpos + 1;
     }
+    if (!mutated) return std::nullopt;
+    out.append(in.substr(copied));
     return out;
 }
 
-std::string RedactBearerAndHeaders(std::string_view in) {
+std::optional<std::string> TryRedactBearerAndHeaders(std::string_view in, bool has_bearer, bool has_colon) {
+    if (!has_bearer && !has_colon) return std::nullopt;
     static constexpr std::array<std::string_view, 7> kSensitiveHeaders = {
         "Proxy-Authorization",
         "Authorization",
@@ -215,137 +371,145 @@ std::string RedactBearerAndHeaders(std::string_view in) {
     };
 
     std::string out;
-    out.reserve(in.size());
+    bool mutated = false;
+    size_t copied = 0;
+    const char* p = in.data();
+    const size_t n = in.size();
     size_t i = 0;
-    while (i < in.size()) {
-        // Bearer <token>
-        if (i + 7 <= in.size() && EqualsIgnoreCase(in.substr(i, 6), "Bearer") &&
+    while (i < n) {
+        if (has_bearer && i + 7 <= n && (p[i] == 'B' || p[i] == 'b') &&
             HasWordBoundaryBefore(in, i) &&
-            (in[i + 6] == ' ' || in[i + 6] == '\t')) {
+            EqualsIgnoreCase(in.substr(i, 6), "Bearer") &&
+            (p[i + 6] == ' ' || p[i + 6] == '\t')) {
             size_t tok_start = i + 6;
-            while (tok_start < in.size() && (in[tok_start] == ' ' || in[tok_start] == '\t')) {
-                ++tok_start;
-            }
+            while (tok_start < n && (p[tok_start] == ' ' || p[tok_start] == '\t')) ++tok_start;
             size_t tok_end = tok_start;
-            while (tok_end < in.size() && IsBearerTokenChar(static_cast<unsigned char>(in[tok_end]))) {
-                ++tok_end;
-            }
+            while (tok_end < n && IsBearerTokenChar(static_cast<unsigned char>(p[tok_end]))) ++tok_end;
             if (tok_end > tok_start) {
-                out.append(in.substr(i, tok_start - i));
+                if (!mutated) { out.reserve(n); mutated = true; }
+                out.append(in.substr(copied, tok_start - copied));
                 out.append("***");
+                copied = tok_end;
                 i = tok_end;
                 continue;
             }
         }
-
-        // HTTP headers: Authorization: ...
-        if (HasWordBoundaryBefore(in, i)) {
-            bool matched_header = false;
-            for (const auto hdr : kSensitiveHeaders) {
-                if (i + hdr.size() < in.size() && EqualsIgnoreCase(in.substr(i, hdr.size()), hdr)) {
-                    size_t cur = i + hdr.size();
-                    while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t')) {
-                        ++cur;
-                    }
-                    if (cur < in.size() && in[cur] == ':') {
-                        // Avoid rewriting JSON object key `"token":` (already handled/preserved by JSON check)
-                        const bool is_json_quoted =
-                            (i > 0 && in[i - 1] == '"' && i + hdr.size() < in.size() && in[i + hdr.size()] == '"');
-                        if (!is_json_quoted) {
-                            ++cur;
-                            while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t')) {
+        if (has_colon && HasWordBoundaryBefore(in, i)) {
+            const unsigned char lc = kLowerTable[static_cast<unsigned char>(p[i])];
+            if (lc == 'p' || lc == 'a' || lc == 's' || lc == 'c' || lc == 'x' || lc == 't') {
+                bool matched_header = false;
+                for (const auto hdr : kSensitiveHeaders) {
+                    if (kLowerTable[static_cast<unsigned char>(hdr[0])] != lc) continue;
+                    if (i + hdr.size() < n && EqualsIgnoreCase(in.substr(i, hdr.size()), hdr)) {
+                        size_t cur = i + hdr.size();
+                        while (cur < n && (p[cur] == ' ' || p[cur] == '\t')) ++cur;
+                        if (cur < n && p[cur] == ':') {
+                            const bool is_json_quoted =
+                                (i > 0 && p[i - 1] == '"' && i + hdr.size() < n && p[i + hdr.size()] == '"');
+                            if (!is_json_quoted) {
                                 ++cur;
+                                while (cur < n && (p[cur] == ' ' || p[cur] == '\t')) ++cur;
+                                size_t line_end = cur;
+                                while (line_end < n && p[line_end] != '\r' && p[line_end] != '\n') ++line_end;
+                                if (!mutated) { out.reserve(n); mutated = true; }
+                                out.append(in.substr(copied, cur - copied));
+                                out.append("<redacted>");
+                                copied = line_end;
+                                i = line_end;
+                                matched_header = true;
+                                break;
                             }
-                            size_t line_end = cur;
-                            while (line_end < in.size() && in[line_end] != '\r' && in[line_end] != '\n') {
-                                ++line_end;
-                            }
-                            out.append(in.substr(i, cur - i));
-                            out.append("<redacted>");
-                            i = line_end;
-                            matched_header = true;
-                            break;
                         }
                     }
                 }
+                if (matched_header) continue;
             }
-            if (matched_header) continue;
         }
-
-        out.push_back(in[i]);
         ++i;
     }
+    if (!mutated) return std::nullopt;
+    out.append(in.substr(copied));
     return out;
 }
 
-std::string RedactJwtAndUrls(std::string_view in) {
+std::optional<std::string> TryRedactJwtAndUrls(std::string_view in, bool has_url_query, bool has_eyj) {
+    if (!has_url_query && !has_eyj) return std::nullopt;
     std::string out;
-    out.reserve(in.size());
+    bool mutated = false;
+    size_t copied = 0;
+    const char* p = in.data();
+    const size_t n = in.size();
     size_t i = 0;
-    while (i < in.size()) {
-        // Inline URL query/fragment
-        bool is_url = false;
-        for (std::string_view scheme : {"https://", "http://", "wss://", "ws://"}) {
-            if (i + scheme.size() < in.size() && EqualsIgnoreCase(in.substr(i, scheme.size()), scheme)) {
-                size_t cur = i + scheme.size();
-                while (cur < in.size()) {
-                    const char ch = in[cur];
-                    if (std::isspace(static_cast<unsigned char>(ch)) != 0 ||
-                        ch == '"' || ch == '\'' || ch == '<' || ch == '>') {
-                        break;
-                    }
-                    if (ch == '?' || ch == '#') {
-                        size_t q_end = cur + 1;
-                        while (q_end < in.size()) {
-                            const char qch = in[q_end];
-                            if (std::isspace(static_cast<unsigned char>(qch)) != 0 ||
-                                qch == '"' || qch == '\'' || qch == '<' || qch == '>') {
-                                break;
+    while (i < n) {
+        if (has_url_query && (p[i] == 'h' || p[i] == 'H' || p[i] == 'w' || p[i] == 'W')) {
+            bool is_url = false;
+            for (std::string_view scheme : {"https://", "http://", "wss://", "ws://"}) {
+                if (i + scheme.size() < n && EqualsIgnoreCase(in.substr(i, scheme.size()), scheme)) {
+                    size_t cur = i + scheme.size();
+                    while (cur < n) {
+                        const char ch = p[cur];
+                        if (IsAsciiSpace(static_cast<unsigned char>(ch)) ||
+                            ch == '"' || ch == '\'' || ch == '<' || ch == '>') {
+                            break;
+                        }
+                        if (ch == '?' || ch == '#') {
+                            size_t q_end = cur + 1;
+                            while (q_end < n) {
+                                const char qch = p[q_end];
+                                if (IsAsciiSpace(static_cast<unsigned char>(qch)) ||
+                                    qch == '"' || qch == '\'' || qch == '<' || qch == '>') {
+                                    break;
+                                }
+                                ++q_end;
                             }
-                            ++q_end;
+                            if (q_end > cur + 1) {
+                                if (!mutated) { out.reserve(n); mutated = true; }
+                                out.append(in.substr(copied, cur - copied));
+                                out.append("?<redacted>");
+                                copied = q_end;
+                                i = q_end;
+                                is_url = true;
+                            }
+                            break;
                         }
-                        if (q_end > cur + 1) {
-                            out.append(in.substr(i, cur - i));
-                            out.append("?<redacted>");
-                            i = q_end;
-                            is_url = true;
-                        }
-                        break;
+                        ++cur;
                     }
-                    ++cur;
+                    if (is_url) break;
                 }
-                if (is_url) break;
             }
+            if (is_url) continue;
         }
-        if (is_url) continue;
-
-        // JWT eyJxxxx.eyJyyyy.zzzz
-        if (HasWordBoundaryBefore(in, i) && i + 16 < in.size() && in.substr(i, 3) == "eyJ") {
+        if (has_eyj && p[i] == 'e' && HasWordBoundaryBefore(in, i) && i + 16 < n &&
+            p[i + 1] == 'y' && p[i + 2] == 'J') {
             size_t p1 = i + 3;
-            while (p1 < in.size() && IsJwtChar(static_cast<unsigned char>(in[p1]))) ++p1;
-            if ((p1 - i) >= 7 && p1 + 8 < in.size() && in[p1] == '.' && in.substr(p1 + 1, 3) == "eyJ") {
+            while (p1 < n && IsJwtChar(static_cast<unsigned char>(p[p1]))) ++p1;
+            if ((p1 - i) >= 7 && p1 + 8 < n && p[p1] == '.' && in.substr(p1 + 1, 3) == "eyJ") {
                 size_t p2 = p1 + 4;
-                while (p2 < in.size() && IsJwtChar(static_cast<unsigned char>(in[p2]))) ++p2;
-                if ((p2 - (p1 + 1)) >= 7 && p2 + 5 <= in.size() && in[p2] == '.') {
+                while (p2 < n && IsJwtChar(static_cast<unsigned char>(p[p2]))) ++p2;
+                if ((p2 - (p1 + 1)) >= 7 && p2 + 5 <= n && p[p2] == '.') {
                     size_t p3 = p2 + 1;
-                    while (p3 < in.size() && IsJwtChar(static_cast<unsigned char>(in[p3]))) ++p3;
+                    while (p3 < n && IsJwtChar(static_cast<unsigned char>(p[p3]))) ++p3;
                     if ((p3 - (p2 + 1)) >= 4 &&
-                        (p3 == in.size() || !IsWordChar(static_cast<unsigned char>(in[p3])))) {
+                        (p3 == n || !IsWordChar(static_cast<unsigned char>(p[p3])))) {
+                        if (!mutated) { out.reserve(n); mutated = true; }
+                        out.append(in.substr(copied, i - copied));
                         out.append("<jwt-redacted>");
+                        copied = p3;
                         i = p3;
                         continue;
                     }
                 }
             }
         }
-
-        out.push_back(in[i]);
         ++i;
     }
+    if (!mutated) return std::nullopt;
+    out.append(in.substr(copied));
     return out;
 }
 
-std::string RedactApiKeysAndAssignments(std::string_view in) {
+std::optional<std::string> TryRedactApiKeysAndAssignments(std::string_view in, bool has_api_hint, bool has_equal) {
+    if (!has_api_hint && !has_equal) return std::nullopt;
     static constexpr std::array<std::string_view, 7> kApiPrefixes = {
         "sutkn_",
         "rt_",
@@ -357,104 +521,101 @@ std::string RedactApiKeysAndAssignments(std::string_view in) {
     };
 
     std::string out;
-    out.reserve(in.size());
+    bool mutated = false;
+    size_t copied = 0;
+    const char* p = in.data();
+    const size_t n = in.size();
     size_t i = 0;
-    while (i < in.size()) {
-        // Standalone API keys with well-known provider prefixes
-        if (HasWordBoundaryBefore(in, i)) {
-            bool matched_api_key = false;
-            for (const auto prefix : kApiPrefixes) {
-                if (i + prefix.size() + 8 <= in.size() &&
-                    in.substr(i, prefix.size()) == prefix) {
-                    size_t tok_end = i + prefix.size();
-                    while (tok_end < in.size() &&
-                           IsApiKeyTokenChar(static_cast<unsigned char>(in[tok_end]))) {
-                        ++tok_end;
-                    }
-                    if (tok_end - (i + prefix.size()) >= 8) {
-                        out.append(prefix);
-                        out.append("***");
-                        i = tok_end;
-                        matched_api_key = true;
-                        break;
+    while (i < n) {
+        if (has_api_hint && HasWordBoundaryBefore(in, i)) {
+            const char c = p[i];
+            if (c == 's' || c == 'r' || c == 'A' || c == 'g' || c == 'x') {
+                bool matched_api_key = false;
+                for (const auto prefix : kApiPrefixes) {
+                    if (prefix[0] != c) continue;
+                    if (i + prefix.size() + 8 <= n &&
+                        std::memcmp(p + i, prefix.data(), prefix.size()) == 0) {
+                        size_t tok_end = i + prefix.size();
+                        while (tok_end < n && IsApiKeyTokenChar(static_cast<unsigned char>(p[tok_end]))) ++tok_end;
+                        if (tok_end - (i + prefix.size()) >= 8) {
+                            if (!mutated) { out.reserve(n); mutated = true; }
+                            out.append(in.substr(copied, i - copied));
+                            out.append(prefix);
+                            out.append("***");
+                            copied = tok_end;
+                            i = tok_end;
+                            matched_api_key = true;
+                            break;
+                        }
                     }
                 }
+                if (matched_api_key) continue;
             }
-            if (matched_api_key) continue;
         }
-
-        // key=value assignments
-        if (HasWordBoundaryBefore(in, i) && IsWordChar(static_cast<unsigned char>(in[i]))) {
+        if (has_equal && p[i] == '=' && i > copied) {
             size_t key_end = i;
-            while (key_end < in.size() && IsWordChar(static_cast<unsigned char>(in[key_end]))) {
-                ++key_end;
-            }
-            const std::string_view key = in.substr(i, key_end - i);
-            size_t cur = key_end;
-            while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t')) ++cur;
-            if (cur < in.size() && in[cur] == '=' && IsSensitiveAssignmentKey(key)) {
-                ++cur;
-                while (cur < in.size() && (in[cur] == ' ' || in[cur] == '\t')) ++cur;
-                if (cur < in.size()) {
-                    size_t val_end = cur;
-                    if (in[cur] == '"' || in[cur] == '\'') {
-                        const char quote = in[cur];
-                        ++val_end;
-                        while (val_end < in.size() && in[val_end] != quote) {
-                            if (in[val_end] == '\\' && val_end + 1 < in.size()) {
-                                val_end += 2;
-                                continue;
+            while (key_end > copied && (p[key_end - 1] == ' ' || p[key_end - 1] == '\t')) --key_end;
+            size_t key_start = key_end;
+            while (key_start > copied && IsWordChar(static_cast<unsigned char>(p[key_start - 1]))) --key_start;
+            if (key_end > key_start && HasWordBoundaryBefore(in, key_start)) {
+                const std::string_view key = in.substr(key_start, key_end - key_start);
+                if (IsSensitiveAssignmentKey(key)) {
+                    size_t cur = i + 1;
+                    while (cur < n && (p[cur] == ' ' || p[cur] == '\t')) ++cur;
+                    if (cur < n) {
+                        size_t val_end = cur;
+                        if (p[cur] == '"' || p[cur] == '\'') {
+                            const char quote = p[cur];
+                            ++val_end;
+                            while (val_end < n && p[val_end] != quote) {
+                                if (p[val_end] == '\\' && val_end + 1 < n) {
+                                    val_end += 2;
+                                    continue;
+                                }
+                                ++val_end;
                             }
-                            ++val_end;
-                        }
-                        if (val_end < in.size() && in[val_end] == quote) {
-                            ++val_end;
-                        }
-                    } else {
-                        while (val_end < in.size()) {
-                            const char ch = in[val_end];
-                            if (std::isspace(static_cast<unsigned char>(ch)) != 0 ||
-                                ch == ',' || ch == ';' || ch == '&' ||
-                                ch == '<' || ch == '>' || ch == '{' || ch == '}') {
-                                break;
+                            if (val_end < n && p[val_end] == quote) ++val_end;
+                        } else {
+                            while (val_end < n) {
+                                const char ch = p[val_end];
+                                if (IsAsciiSpace(static_cast<unsigned char>(ch)) ||
+                                    ch == ',' || ch == ';' || ch == '&' ||
+                                    ch == '<' || ch == '>' || ch == '{' || ch == '}') {
+                                    break;
+                                }
+                                ++val_end;
                             }
-                            ++val_end;
                         }
-                    }
-                    if (val_end > cur) {
-                        out.append(in.substr(i, cur - i));
-                        out.append("***");
-                        i = val_end;
-                        continue;
+                        if (val_end > cur) {
+                            if (!mutated) { out.reserve(n); mutated = true; }
+                            out.append(in.substr(copied, cur - copied));
+                            out.append("***");
+                            copied = val_end;
+                            i = val_end;
+                            continue;
+                        }
                     }
                 }
             }
         }
-
-        out.push_back(in[i]);
         ++i;
     }
+    if (!mutated) return std::nullopt;
+    out.append(in.substr(copied));
     return out;
 }
 
 } // namespace
 
 std::string TruncateUtf8Bytes(std::string_view text, size_t max_bytes) {
-    if (text.size() <= max_bytes) {
-        return std::string(text);
-    }
-    size_t len = max_bytes;
-    while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0u) == 0x80u) {
-        --len;
-    }
-    return std::string(text.substr(0, len));
+    return std::string(ClampUtf8View(text, max_bytes));
 }
 
 std::string RedactUrl(std::string_view raw_url) {
     size_t start = 0;
     size_t end = raw_url.size();
-    while (start < end && std::isspace(static_cast<unsigned char>(raw_url[start])) != 0) ++start;
-    while (end > start && std::isspace(static_cast<unsigned char>(raw_url[end - 1])) != 0) --end;
+    while (start < end && IsAsciiSpace(static_cast<unsigned char>(raw_url[start]))) ++start;
+    while (end > start && IsAsciiSpace(static_cast<unsigned char>(raw_url[end - 1]))) --end;
     const std::string_view trimmed = raw_url.substr(start, end - start);
     const size_t q = trimmed.find('?');
     const size_t f = trimmed.find('#');
@@ -494,18 +655,46 @@ std::string RedactLogText(std::string_view raw_text) {
     if (raw_text.empty()) {
         return {};
     }
-    const std::string clamped_in = TruncateUtf8Bytes(raw_text, kMaxRedactorInputBytes);
-    if (LooksLikeSignalingPayload(clamped_in)) {
+    const std::string_view clamped = ClampUtf8View(raw_text, kMaxRedactorInputBytes);
+    const TriggerMask mask = ScanTriggers(clamped);
+    if (LooksLikeSignalingPayload(clamped, mask)) {
         return "<signaling-redacted>";
     }
-    std::string s = RedactJsonSecrets(clamped_in);
-    s = RedactBearerAndHeaders(s);
-    s = RedactJwtAndUrls(s);
-    s = RedactApiKeysAndAssignments(s);
-    if (s.size() > kMaxRedactorOutputBytes) {
-        return TruncateUtf8Bytes(s, kMaxRedactorOutputBytes);
+
+    std::string owned;
+    std::string_view cur = clamped;
+    if (mask.has_quote && mask.has_colon) {
+        if (auto next = TryRedactJsonSecrets(cur)) {
+            owned = std::move(*next);
+            cur = owned;
+        }
     }
-    return s;
+    if (mask.has_bearer || mask.has_colon) {
+        if (auto next = TryRedactBearerAndHeaders(cur, mask.has_bearer, mask.has_colon)) {
+            owned = std::move(*next);
+            cur = owned;
+        }
+    }
+    if (mask.has_url_query || mask.has_eyj) {
+        if (auto next = TryRedactJwtAndUrls(cur, mask.has_url_query, mask.has_eyj)) {
+            owned = std::move(*next);
+            cur = owned;
+        }
+    }
+    if (mask.has_api_hint || mask.has_equal) {
+        if (auto next = TryRedactApiKeysAndAssignments(cur, mask.has_api_hint, mask.has_equal)) {
+            owned = std::move(*next);
+            cur = owned;
+        }
+    }
+
+    if (cur.size() > kMaxRedactorOutputBytes) {
+        return std::string(ClampUtf8View(cur, kMaxRedactorOutputBytes));
+    }
+    if (owned.empty()) {
+        return std::string(cur);
+    }
+    return owned;
 }
 
 } // namespace cohavora::security

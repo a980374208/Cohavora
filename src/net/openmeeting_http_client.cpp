@@ -567,7 +567,9 @@ void OpenMeetingHttpClient::sendPostAttempt(
                                   isCurrent();
             if (canRetry) {
                 // Purge idle/dead pooled sockets so the retry establishes a clean connection.
-                _nam->clearConnectionCache();
+                if (reply->error() != QNetworkReply::RemoteHostClosedError) {
+                    _nam->clearConnectionCache();
+                }
                 const int delayMs = _retryDelayMs > 0 ? _retryDelayMs : 0;
                 QTimer::singleShot(delayMs, this, [this, attemptContext, attempt, isCurrent]() {
                     if (!isCurrent()) {

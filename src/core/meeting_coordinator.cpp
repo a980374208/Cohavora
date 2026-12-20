@@ -33,6 +33,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMetaMethod>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QThread>
@@ -1496,6 +1497,29 @@ QVariantMap ProjectTelemetrySnapshot(
     return result;
 }
 
+TopBarTelemetrySummary ProjectTopBarTelemetrySummary(
+    const livekit::telemetry::Snapshot &snapshot) noexcept {
+    TopBarTelemetrySummary out;
+    out.sessionGeneration = snapshot.session_generation;
+    out.revision = snapshot.revision;
+    out.availability = snapshot.availability;
+    out.coverage = snapshot.coverage;
+    out.sampleAgeMs = snapshot.sample_age_ms;
+    out.statsSamplingEnabled = snapshot.stats_sampling_enabled;
+    out.reconnectVideoAvailability = snapshot.reconnect_video_availability;
+    out.reconnectVideoRecovered = snapshot.reconnect_video_recovered;
+    out.reconnectVideoExpected = snapshot.reconnect_video_expected;
+    out.hasData = true;
+    return out;
+}
+
+QVariantMap MeetingCoordinator::currentTelemetrySnapshotProjection() const {
+    if (_latestTelemetrySnapshot) {
+        return ProjectTelemetrySnapshot(*_latestTelemetrySnapshot);
+    }
+    return _detachedPreRoomTelemetryProjection;
+}
+
 enum class OpenMeetingMetadataState {
     Absent,
     Valid,
@@ -1868,6 +1892,8 @@ uint64_t MeetingCoordinator::beginAdmission(AdmissionStage stage) {
     }
     ++_admissionGeneration;
     _admissionStage = stage;
+    _latestTelemetrySnapshot.reset();
+    _detachedPreRoomTelemetryProjection.clear();
     _admissionTelemetry = AdmissionTelemetryRecord{};
     _admissionTelemetry.generation = _admissionGeneration;
     _admissionTelemetry.sessionGeneration = NextMeetingSessionGeneration();
@@ -2136,7 +2162,21 @@ void MeetingCoordinator::publishDetachedAdmissionTelemetry(
                       QVariant::fromValue<qulonglong>(0));
     projection.insert(QStringLiteral("operationSummaries"),
                       QVariantList{summary});
-    emit telemetrySnapshotChanged(projection);
+    _latestTelemetrySnapshot.reset();
+    _detachedPreRoomTelemetryProjection = projection;
+    TopBarTelemetrySummary topBarSummary;
+    topBarSummary.sessionGeneration = 0;
+    topBarSummary.revision = _detachedTelemetryRevision;
+    topBarSummary.availability = livekit::telemetry::Availability::Unknown;
+    topBarSummary.coverage = 0.0;
+    topBarSummary.sampleAgeMs = -1;
+    topBarSummary.hasData = true;
+    emit topBarTelemetryChanged(topBarSummary);
+    static const QMetaMethod kFullSnapshotSignal =
+        QMetaMethod::fromSignal(&MeetingCoordinator::telemetrySnapshotChanged);
+    if (isSignalConnected(kFullSnapshotSignal)) {
+        emit telemetrySnapshotChanged(projection);
+    }
 }
 
 bool MeetingCoordinator::canBeginAdmission() const {
@@ -3018,7 +3058,14 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                     if (!gate->Post([generation, latest](MeetingCoordinator* self) {
                         const auto current = latest->exchange(nullptr);
                         if (!current || !self->isCurrentSessionGenerationOnUiThread(generation)) return;
-                        emit self->telemetrySnapshotChanged(ProjectTelemetrySnapshot(*current));
+                        self->_detachedPreRoomTelemetryProjection.clear();
+                        self->_latestTelemetrySnapshot = current;
+                        emit self->topBarTelemetryChanged(ProjectTopBarTelemetrySummary(*current));
+                        static const QMetaMethod kFullSnapshotSignal =
+                            QMetaMethod::fromSignal(&MeetingCoordinator::telemetrySnapshotChanged);
+                        if (self->isSignalConnected(kFullSnapshotSignal)) {
+                            emit self->telemetrySnapshotChanged(ProjectTelemetrySnapshot(*current));
+                        }
                     })) latest->store(nullptr);
                 });
         });

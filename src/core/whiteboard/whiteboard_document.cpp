@@ -1,6 +1,9 @@
 #include "whiteboard_document.h"
 #include "whiteboard_asset.h"
 
+#if defined(COHAVORA_HAS_YYJSON)
+#include "src/core/json/fast_json.h"
+#endif
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <charconv>
@@ -57,8 +60,7 @@ std::size_t snapshotBudget(const Object &object) {
     // identifiers and fixed fields. Keeps every accepted document serializable.
     return 1024 + object.points.size() * 64 + object.text.size() * 6;
 }
-std::uint64_t counter(const Json &value) {
-    const auto &text = value.get_ref<const std::string &>();
+std::uint64_t counterFromView(std::string_view text) {
     std::uint64_t result = 0;
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
@@ -67,6 +69,30 @@ std::uint64_t counter(const Json &value) {
     }
     return result;
 }
+std::uint64_t counter(const Json &value) {
+    return counterFromView(value.get_ref<const std::string &>());
+}
+#if defined(COHAVORA_HAS_YYJSON)
+bool CheckMaxJsonDepth(yyjson_val *val, int depth) noexcept {
+    if (depth > 12) return false;
+    if (!val) return true;
+    if (yyjson_is_arr(val)) {
+        size_t idx = 0, max_i = 0;
+        yyjson_val *item = nullptr;
+        yyjson_arr_foreach(val, idx, max_i, item) {
+            if (!CheckMaxJsonDepth(item, depth + 1)) return false;
+        }
+    } else if (yyjson_is_obj(val)) {
+        size_t idx = 0, max_i = 0;
+        yyjson_val *key = nullptr, *item = nullptr;
+        yyjson_obj_foreach(val, idx, max_i, key, item) {
+            (void)key;
+            if (!CheckMaxJsonDepth(item, depth + 1)) return false;
+        }
+    }
+    return true;
+}
+#endif
 } // namespace
 
 Document::Document(std::string id, std::string owner, double pageWidth, double pageHeight)
@@ -289,6 +315,59 @@ Result Document::apply(const Command &command) {
 }
 
 std::string Document::toJson() const {
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::NewMutDoc();
+    if (!doc) return {};
+    yyjson_mut_val *root = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), root);
+    yyjson_mut_obj_add_int(doc.get(), root, "version", 2);
+    yyjson_mut_obj_add_strn(doc.get(), root, "id", id_.data(), id_.size());
+    yyjson_mut_obj_add_strn(doc.get(), root, "owner", owner_.data(), owner_.size());
+    const auto &active_id = page().id;
+    yyjson_mut_obj_add_strn(doc.get(), root, "active", active_id.data(), active_id.size());
+    char epoch_buf[32];
+    {
+        const auto res = std::to_chars(epoch_buf, epoch_buf + sizeof(epoch_buf), interactionEpoch_);
+        yyjson_mut_obj_add_strncpy(doc.get(), root, "interactionEpoch", epoch_buf, static_cast<size_t>(res.ptr - epoch_buf));
+    }
+    yyjson_mut_val *pages_arr = yyjson_mut_arr(doc.get());
+    yyjson_mut_obj_add_val(doc.get(), root, "pages", pages_arr);
+    for (const auto &p : pages_) {
+        yyjson_mut_val *p_obj = yyjson_mut_obj(doc.get());
+        yyjson_mut_obj_add_strn(doc.get(), p_obj, "id", p.id.data(), p.id.size());
+        {
+            const auto res = std::to_chars(epoch_buf, epoch_buf + sizeof(epoch_buf), p.epoch);
+            yyjson_mut_obj_add_strncpy(doc.get(), p_obj, "epoch", epoch_buf, static_cast<size_t>(res.ptr - epoch_buf));
+        }
+        yyjson_mut_obj_add_real(doc.get(), p_obj, "width", p.width);
+        yyjson_mut_obj_add_real(doc.get(), p_obj, "height", p.height);
+        yyjson_mut_obj_add_strn(doc.get(), p_obj, "backgroundAssetId", p.backgroundAssetId.data(), p.backgroundAssetId.size());
+        yyjson_mut_val *objs_arr = yyjson_mut_arr(doc.get());
+        yyjson_mut_obj_add_val(doc.get(), p_obj, "objects", objs_arr);
+        for (const auto &o : p.objects) {
+            yyjson_mut_val *o_obj = yyjson_mut_obj(doc.get());
+            yyjson_mut_obj_add_strn(doc.get(), o_obj, "id", o.id.data(), o.id.size());
+            yyjson_mut_obj_add_strn(doc.get(), o_obj, "author", o.author.data(), o.author.size());
+            yyjson_mut_obj_add_int(doc.get(), o_obj, "kind", static_cast<int>(o.kind));
+            yyjson_mut_obj_add_uint(doc.get(), o_obj, "color", o.color);
+            yyjson_mut_obj_add_real(doc.get(), o_obj, "width", o.width);
+            yyjson_mut_obj_add_real(doc.get(), o_obj, "fontSize", o.fontSize);
+            yyjson_mut_val *pts_arr = yyjson_mut_arr(doc.get());
+            yyjson_mut_obj_add_val(doc.get(), o_obj, "points", pts_arr);
+            for (const auto &pt : o.points) {
+                yyjson_mut_val *pair = yyjson_mut_arr(doc.get());
+                yyjson_mut_arr_add_real(doc.get(), pair, pt.x);
+                yyjson_mut_arr_add_real(doc.get(), pair, pt.y);
+                yyjson_mut_arr_append(pts_arr, pair);
+            }
+            yyjson_mut_obj_add_strn(doc.get(), o_obj, "text", o.text.data(), o.text.size());
+            yyjson_mut_arr_append(objs_arr, o_obj);
+        }
+        yyjson_mut_arr_append(pages_arr, p_obj);
+    }
+    auto written = cohavora::json::WriteMutDoc(doc.get());
+    return written ? std::move(*written) : std::string{};
+#else
     Json value{{"version", 2}, {"id", id_}, {"owner", owner_}, {"active", page().id},
         {"interactionEpoch", std::to_string(interactionEpoch_)}, {"pages", Json::array()}};
     for (const auto &p : pages_) {
@@ -304,10 +383,109 @@ std::string Document::toJson() const {
         value["pages"].push_back(std::move(pageValue));
     }
     return value.dump();
+#endif
 }
 
 std::optional<Document> Document::fromJson(std::string_view bytes) {
     if (bytes.empty() || bytes.size() > MaxSnapshotBytes) return std::nullopt;
+#if defined(COHAVORA_HAS_YYJSON)
+    try {
+        auto doc = cohavora::json::ParseReadOnly(bytes);
+        if (!doc) return std::nullopt;
+        yyjson_val *root = yyjson_doc_get_root(doc.get());
+        if (!root || !yyjson_is_obj(root) || !CheckMaxJsonDepth(root, 0)) return std::nullopt;
+        const auto version = cohavora::json::GetStrictInt(root, "version");
+        if (!version || *version != 2) return std::nullopt;
+        const auto doc_id = cohavora::json::GetStringView(root, "id");
+        const auto doc_owner = cohavora::json::GetStringView(root, "owner");
+        const auto epoch_sv = cohavora::json::GetStringView(root, "interactionEpoch");
+        const auto active_sv = cohavora::json::GetStringView(root, "active");
+        if (!doc_id || !doc_owner || !epoch_sv || !active_sv) return std::nullopt;
+        Document result{std::string(*doc_id), std::string(*doc_owner)};
+        result.pages_.clear();
+        result.interactionEpoch_ = counterFromView(*epoch_sv);
+        yyjson_val *pages = yyjson_obj_get(root, "pages");
+        if (!pages || !yyjson_is_arr(pages)) return std::nullopt;
+        const size_t page_count = yyjson_arr_size(pages);
+        if (page_count == 0 || page_count > MaxPages) return std::nullopt;
+        result.pages_.reserve(page_count);
+        std::unordered_set<std::string> pageIds;
+        std::size_t totalObjects = 0, totalPoints = 0, budget = 4096;
+        bool foundActive = false;
+        size_t pi = 0, pmax = 0;
+        yyjson_val *p_val = nullptr;
+        yyjson_arr_foreach(pages, pi, pmax, p_val) {
+            if (!p_val || !yyjson_is_obj(p_val)) return std::nullopt;
+            const auto pid = cohavora::json::GetStringView(p_val, "id");
+            const auto pepoch = cohavora::json::GetStringView(p_val, "epoch");
+            const auto pwidth = cohavora::json::GetNumber(p_val, "width");
+            const auto pheight = cohavora::json::GetNumber(p_val, "height");
+            const auto pbg = cohavora::json::GetStringView(p_val, "backgroundAssetId");
+            if (!pid || !pepoch || !pwidth || !pheight || !pbg) return std::nullopt;
+            Page page;
+            page.id.assign(pid->data(), pid->size());
+            page.epoch = counterFromView(*pepoch);
+            page.width = *pwidth;
+            page.height = *pheight;
+            page.backgroundAssetId.assign(pbg->data(), pbg->size());
+            if (!identifier(page.id) || !pageIds.insert(page.id).second ||
+                !pageSize(page.width, page.height) ||
+                (!page.backgroundAssetId.empty() && !validAssetId(page.backgroundAssetId)))
+                return std::nullopt;
+            yyjson_val *objs = yyjson_obj_get(p_val, "objects");
+            if (!objs || !yyjson_is_arr(objs)) return std::nullopt;
+            const size_t obj_count = yyjson_arr_size(objs);
+            if (obj_count > MaxPageObjects) return std::nullopt;
+            page.objects.reserve(obj_count);
+            size_t oi = 0, omax = 0;
+            yyjson_val *o_val = nullptr;
+            yyjson_arr_foreach(objs, oi, omax, o_val) {
+                if (!o_val || !yyjson_is_obj(o_val)) return std::nullopt;
+                if (++totalObjects > MaxObjects) return std::nullopt;
+                const auto oid = cohavora::json::GetStringView(o_val, "id");
+                const auto oauthor = cohavora::json::GetStringView(o_val, "author");
+                const auto okind = cohavora::json::GetStrictInt(o_val, "kind");
+                const auto ocolor = cohavora::json::GetStrictInt(o_val, "color");
+                const auto owidth = cohavora::json::GetNumber(o_val, "width");
+                const auto ofont = cohavora::json::GetNumber(o_val, "fontSize");
+                const auto otext = cohavora::json::GetStringView(o_val, "text");
+                if (!oid || !oauthor || !okind || !ocolor || !owidth || !ofont || !otext) return std::nullopt;
+                if (*okind < 0 || *okind > 6 || *ocolor < 0 || *ocolor > 0xffffff) return std::nullopt;
+                yyjson_val *pts = yyjson_obj_get(o_val, "points");
+                if (!pts || !yyjson_is_arr(pts)) return std::nullopt;
+                const size_t pt_count = yyjson_arr_size(pts);
+                if (pt_count > MaxStrokePoints) return std::nullopt;
+                Object object;
+                object.id.assign(oid->data(), oid->size());
+                object.author.assign(oauthor->data(), oauthor->size());
+                object.kind = static_cast<ObjectKind>(*okind);
+                object.color = static_cast<std::uint32_t>(*ocolor);
+                object.width = *owidth;
+                object.fontSize = *ofont;
+                object.text.assign(otext->data(), otext->size());
+                object.points.reserve(pt_count);
+                size_t qi = 0, qmax = 0;
+                yyjson_val *pt_val = nullptr;
+                yyjson_arr_foreach(pts, qi, qmax, pt_val) {
+                    if (!pt_val || !yyjson_is_arr(pt_val) || yyjson_arr_size(pt_val) != 2) return std::nullopt;
+                    yyjson_val *px = yyjson_arr_get_first(pt_val);
+                    yyjson_val *py = px ? unsafe_yyjson_get_next(px) : nullptr;
+                    if (!px || !py || !yyjson_is_num(px) || !yyjson_is_num(py)) return std::nullopt;
+                    object.points.push_back({yyjson_get_num(px), yyjson_get_num(py)});
+                }
+                totalPoints += object.points.size();
+                budget += snapshotBudget(object);
+                if (totalPoints > MaxPoints || budget > MaxSnapshotBytes || !result.validObject(object, page) ||
+                    !result.usedObjectIds_.insert(object.id).second) return std::nullopt;
+                page.objects.push_back(std::move(object));
+            }
+            if (page.id == *active_sv) { result.active_ = result.pages_.size(); foundActive = true; }
+            result.pages_.push_back(std::move(page));
+        }
+        if (!foundActive) return std::nullopt;
+        return result;
+    } catch (const std::exception &) { return std::nullopt; }
+#else
     try {
         const auto value = Json::parse(bytes, [](int depth, Json::parse_event_t, Json &) {
             if (depth > 12) throw std::invalid_argument("depth");
@@ -372,6 +550,7 @@ std::optional<Document> Document::fromJson(std::string_view bytes) {
         if (!foundActive) return std::nullopt;
         return result;
     } catch (const std::exception &) { return std::nullopt; }
+#endif
 }
 
 } // namespace livekit::whiteboard

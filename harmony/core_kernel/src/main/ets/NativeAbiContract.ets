@@ -1,13 +1,13 @@
 /**
  * Canonical OHOS NAPI <-> C11 ABI contract for Cohavora.
  * Single Source of Truth:
- *   - C11 Kernel ABI: src/kernel_c/cohavora_kernel_c.h (ABI version 3, tag "v2")
+ *   - C11 Kernel ABI: src/kernel_c/cohavora_kernel_c.h (ABI version 4, tag "v4")
  *   - C11 Business ABI: src/business_c/cohavora_business_c.h (ABI version 1, tag "v1")
  *   - Native NAPI shared library: libcohavora_ohos_napi.so
  */
 
-export const EXPECTED_KERNEL_ABI_VERSION: number = 3;
-export const EXPECTED_KERNEL_ABI_TAG: string = 'v2';
+export const EXPECTED_KERNEL_ABI_VERSION: number = 4;
+export const EXPECTED_KERNEL_ABI_TAG: string = 'v4';
 export const EXPECTED_BUSINESS_ABI_VERSION: number = 1;
 export const EXPECTED_BUSINESS_ABI_TAG: string = 'v1';
 export const NATIVE_NAPI_LIBRARY_NAME: string = 'cohavora_ohos_napi';

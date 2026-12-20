@@ -21,6 +21,7 @@
 #include "src/ui/login_dialog.h"
 #include "src/ui/meeting_chat_sidebar_widget.h"
 #include "src/ui/meeting_encryption_panel.h"
+#include "src/ui/meeting_log_console.h"
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/meeting_room_window.h"
 
@@ -34,8 +35,14 @@
 #include <QtWidgets/QApplication>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -320,7 +327,167 @@ nlohmann::json SerializeDemandPlan(const livekit::VideoDemandPlan &plan) {
 	};
 }
 
+const char *TimingMetricName(livekit::diagnostic::TimingMetric metric) noexcept {
+	switch (metric) {
+	case livekit::diagnostic::TimingMetric::JoinReady: return "join_ready";
+	case livekit::diagnostic::TimingMetric::LeaveComplete: return "leave_complete";
+	case livekit::diagnostic::TimingMetric::UiFirstPaint: return "ui_first_paint";
+	}
+	return "unknown";
+}
+
+const char *TimingSceneName(livekit::diagnostic::TimingScene scene) noexcept {
+	switch (scene) {
+	case livekit::diagnostic::TimingScene::Meeting: return "meeting";
+	case livekit::diagnostic::TimingScene::Settings: return "settings";
+	}
+	return "unknown";
+}
+
+const char *TimingPhaseName(livekit::diagnostic::TimingPhase phase) noexcept {
+	switch (phase) {
+	case livekit::diagnostic::TimingPhase::Started: return "started";
+	case livekit::diagnostic::TimingPhase::Bound: return "bound";
+	case livekit::diagnostic::TimingPhase::Terminal: return "terminal";
+	}
+	return "unknown";
+}
+
+bool WriteTextFileAtomically(
+	const std::filesystem::path &targetPath,
+	const std::string &content,
+	std::string &errorOut) {
+	std::error_code ec;
+	if (targetPath.has_parent_path()) {
+		std::filesystem::create_directories(targetPath.parent_path(), ec);
+		if (ec) {
+			errorOut = "Failed to create directory: " + ec.message();
+			return false;
+		}
+	}
+	auto tmpPath = targetPath;
+	tmpPath += ".tmp";
+	{
+		std::ofstream ofs(tmpPath, std::ios::binary | std::ios::out | std::ios::trunc);
+		if (!ofs.is_open()) {
+			errorOut = "Failed to open temporary output file.";
+			return false;
+		}
+		ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+		ofs.flush();
+		if (!ofs.good()) {
+			errorOut = "Failed to write temporary output file.";
+			return false;
+		}
+	}
+	ec.clear();
+	std::filesystem::rename(tmpPath, targetPath, ec);
+	if (ec) {
+		std::error_code rmEc;
+		std::filesystem::remove(targetPath, rmEc);
+		ec.clear();
+		std::filesystem::rename(tmpPath, targetPath, ec);
+		if (ec) {
+			std::filesystem::remove(tmpPath, rmEc);
+			errorOut = "Failed to finalize output file: " + ec.message();
+			return false;
+		}
+	}
+	return true;
+}
+
+std::string SanitizeRunIdSegment(std::string_view runId) {
+	std::string out;
+	out.reserve((std::min)(runId.size(), std::size_t{32}));
+	for (const char ch : runId) {
+		const unsigned char u = static_cast<unsigned char>(ch);
+		if ((u >= '0' && u <= '9') || (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || ch == '_' || ch == '-') {
+			out.push_back(ch);
+			if (out.size() >= 32) {
+				break;
+			}
+		}
+	}
+	return out.empty() ? std::string("run") : out;
+}
+
 } // namespace
+
+struct AutomationHostBridge::UiTimingRingBuffer final {
+	struct Sample final {
+		std::uint64_t event_sequence = 0;
+		std::uint64_t monotonic_us = 0;
+		std::uint64_t source_monotonic_us = 0;
+		std::uint64_t begin_us = 0;
+		std::uint64_t end_us = 0;
+		livekit::diagnostic::TimingMetric metric = livekit::diagnostic::TimingMetric::JoinReady;
+		livekit::diagnostic::TimingScene scene = livekit::diagnostic::TimingScene::Meeting;
+		livekit::diagnostic::TimingPhase phase = livekit::diagnostic::TimingPhase::Started;
+		livekit::diagnostic::Outcome outcome = livekit::diagnostic::Outcome::Unknown;
+		bool audio_requested = false;
+		bool video_requested = false;
+		bool audio_ready = false;
+		bool video_ready = false;
+		std::array<char, 65> operation_id{};
+		std::array<char, 65> anonymous_session_id{};
+	};
+
+	mutable std::mutex mutex;
+	std::vector<Sample> entries;
+	std::size_t write_index = 0;
+	std::size_t count = 0;
+	std::uint64_t total_captured = 0;
+	std::uint64_t overwritten = 0;
+
+	explicit UiTimingRingBuffer(std::size_t capacity)
+		: entries(capacity) {}
+
+	static Sample FromEvent(const livekit::diagnostic::Event &event) noexcept {
+		Sample s;
+		s.event_sequence = event.event_sequence;
+		s.monotonic_us = event.monotonic_us;
+		s.source_monotonic_us = event.source_monotonic_us;
+		s.begin_us = event.interval_begin_us;
+		s.end_us = event.interval_end_us;
+		s.metric = event.timing_metric;
+		s.scene = event.timing_scene;
+		s.phase = event.timing_phase;
+		s.outcome = event.outcome;
+		s.audio_requested = event.timing_audio_requested;
+		s.video_requested = event.timing_video_requested;
+		s.audio_ready = event.timing_audio_ready;
+		s.video_ready = event.timing_video_ready;
+		s.operation_id = event.context.operation_id.bytes;
+		s.anonymous_session_id = event.context.anonymous_session_id.bytes;
+		return s;
+	}
+
+	void Push(const livekit::diagnostic::Event &event) noexcept {
+		if (event.kind != livekit::diagnostic::EventKind::UiTiming) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		if (entries.empty()) {
+			return;
+		}
+		const std::size_t cap = entries.size();
+		entries[write_index] = FromEvent(event);
+		write_index = (write_index + 1u) % cap;
+		++total_captured;
+		if (count < cap) {
+			++count;
+		} else {
+			++overwritten;
+		}
+	}
+
+	void Release() noexcept {
+		std::lock_guard<std::mutex> lock(mutex);
+		write_index = 0;
+		count = 0;
+		decltype(entries){}.swap(entries);
+	}
+};
 
 AutomationHostBridge::AutomationHostBridge(
 	QApplication &app,
@@ -351,6 +518,7 @@ bool AutomationHostBridge::Start(AutomationWsOptions &options, QString *errorOut
 	options.clearSecret();
 
 	installSessionObservers();
+	installDiagnosticMirror();
 
 	std::string err;
 	const bool started = server_.Start(
@@ -360,6 +528,7 @@ bool AutomationHostBridge::Start(AutomationWsOptions &options, QString *errorOut
 		},
 		&err);
 	if (!started) {
+		restoreDiagnosticMirror();
 		sessionObserverContext_.reset();
 		if (errorOut) {
 			*errorOut = QString::fromStdString(err);
@@ -389,8 +558,287 @@ void AutomationHostBridge::Stop() {
 		});
 	}
 	detachCoordinator();
+	restoreDiagnosticMirror();
 	sessionObserverContext_.reset();
 	server_.Stop();
+}
+
+void AutomationHostBridge::installDiagnosticMirror() {
+	if (!uiTimingRing_) {
+		uiTimingRing_ = std::make_shared<UiTimingRingBuffer>(kMaxRetainedUiTimingEvents);
+	}
+	if (!diagnostics_ || diagnosticMirrorInstalled_) {
+		return;
+	}
+	auto ring = uiTimingRing_;
+	auto consoleMirror = MeetingUI::MeetingLogConsoleWindow::diagnosticMirror();
+	diagnostics_->SetMirror([ring = std::move(ring), consoleMirror = std::move(consoleMirror)](
+		const livekit::diagnostic::Event &event) {
+		if (consoleMirror) {
+			consoleMirror(event);
+		}
+		if (ring && event.kind == livekit::diagnostic::EventKind::UiTiming) {
+			ring->Push(event);
+		}
+	});
+	diagnosticMirrorInstalled_ = true;
+}
+
+void AutomationHostBridge::restoreDiagnosticMirror() {
+	if (diagnostics_ && diagnosticMirrorInstalled_) {
+		diagnostics_->SetMirror(MeetingUI::MeetingLogConsoleWindow::diagnosticMirror());
+		diagnosticMirrorInstalled_ = false;
+	}
+	if (uiTimingRing_) {
+		uiTimingRing_->Release();
+		uiTimingRing_.reset();
+	}
+}
+
+nlohmann::json AutomationHostBridge::buildUiTimingSamplesPayload(
+	const nlohmann::json &requestData) const {
+	std::string filterMetric;
+	std::string filterPhase;
+	std::string filterScene;
+	std::string sessionId;
+	int limit = 0;
+	(void)HasJsonString(requestData, "metric", nullptr, filterMetric);
+	(void)HasJsonString(requestData, "phase", nullptr, filterPhase);
+	(void)HasJsonString(requestData, "scene", nullptr, filterScene);
+	(void)HasJsonString(requestData, "sessionId", "session_id", sessionId);
+	(void)HasJsonInt(requestData, "limit", nullptr, limit);
+
+	std::vector<UiTimingRingBuffer::Sample> ordered;
+	std::uint64_t totalCaptured = 0;
+	std::uint64_t overwritten = 0;
+	std::size_t capacity = kMaxRetainedUiTimingEvents;
+	if (uiTimingRing_) {
+		std::lock_guard<std::mutex> lock(uiTimingRing_->mutex);
+		capacity = uiTimingRing_->entries.size();
+		totalCaptured = uiTimingRing_->total_captured;
+		overwritten = uiTimingRing_->overwritten;
+		const std::size_t n = uiTimingRing_->count;
+		ordered.reserve(n);
+		if (n > 0 && capacity > 0) {
+			const std::size_t start = (uiTimingRing_->write_index + capacity - n) % capacity;
+			for (std::size_t i = 0; i < n; ++i) {
+				ordered.push_back(uiTimingRing_->entries[(start + i) % capacity]);
+			}
+		}
+	}
+
+	// Merge any session-scoped timeline UiTiming events when a 32-char anonymous session id is requested.
+	if (diagnostics_ && sessionId.size() == 32u) {
+		std::unordered_set<std::uint64_t> seenSeq;
+		seenSeq.reserve(ordered.size());
+		for (const auto &s : ordered) {
+			if (s.event_sequence != 0) {
+				seenSeq.insert(s.event_sequence);
+			}
+		}
+		const auto timeline = diagnostics_->RecentTimeline(sessionId);
+		for (const auto &ev : timeline.events) {
+			if (ev.kind != livekit::diagnostic::EventKind::UiTiming) {
+				continue;
+			}
+			if (ev.event_sequence != 0 && seenSeq.count(ev.event_sequence) > 0) {
+				continue;
+			}
+			ordered.push_back(UiTimingRingBuffer::FromEvent(ev));
+		}
+	}
+
+	auto extractCString = [](const std::array<char, 65> &buf) -> std::string {
+		const void *nul = std::memchr(buf.data(), '\0', buf.size());
+		const std::size_t len = nul
+			? static_cast<std::size_t>(static_cast<const char *>(nul) - buf.data())
+			: buf.size();
+		return std::string(buf.data(), len);
+	};
+
+	std::uint64_t joinReadyCount = 0;
+	std::uint64_t leaveCompleteCount = 0;
+	std::uint64_t uiFirstPaintCount = 0;
+	std::uint64_t joinReadyTerminalCount = 0;
+	std::uint64_t leaveCompleteTerminalCount = 0;
+	std::uint64_t uiFirstPaintTerminalCount = 0;
+	std::optional<std::uint64_t> latestJoinReadyElapsedUs;
+	std::optional<std::uint64_t> latestLeaveCompleteElapsedUs;
+	std::optional<std::uint64_t> latestUiFirstPaintElapsedUs;
+
+	nlohmann::json samples = nlohmann::json::array();
+	for (const auto &s : ordered) {
+		const char *metricStr = TimingMetricName(s.metric);
+		const char *sceneStr = TimingSceneName(s.scene);
+		const char *phaseStr = TimingPhaseName(s.phase);
+		const bool hasElapsed = (s.end_us != 0 && s.end_us >= s.begin_us);
+		const std::uint64_t elapsedUs = hasElapsed ? (s.end_us - s.begin_us) : 0;
+
+		if (s.metric == livekit::diagnostic::TimingMetric::JoinReady) {
+			++joinReadyCount;
+			if (s.phase == livekit::diagnostic::TimingPhase::Terminal) {
+				++joinReadyTerminalCount;
+				if (hasElapsed) latestJoinReadyElapsedUs = elapsedUs;
+			}
+		} else if (s.metric == livekit::diagnostic::TimingMetric::LeaveComplete) {
+			++leaveCompleteCount;
+			if (s.phase == livekit::diagnostic::TimingPhase::Terminal) {
+				++leaveCompleteTerminalCount;
+				if (hasElapsed) latestLeaveCompleteElapsedUs = elapsedUs;
+			}
+		} else if (s.metric == livekit::diagnostic::TimingMetric::UiFirstPaint) {
+			++uiFirstPaintCount;
+			if (s.phase == livekit::diagnostic::TimingPhase::Terminal) {
+				++uiFirstPaintTerminalCount;
+				if (hasElapsed) latestUiFirstPaintElapsedUs = elapsedUs;
+			}
+		}
+
+		if (!filterMetric.empty() && filterMetric != metricStr) continue;
+		if (!filterScene.empty() && filterScene != sceneStr) continue;
+		if (!filterPhase.empty() && filterPhase != phaseStr) continue;
+
+		nlohmann::json item{
+			{"eventSequence", s.event_sequence},
+			{"metric", metricStr},
+			{"scene", sceneStr},
+			{"phase", phaseStr},
+			{"outcome", std::string(livekit::diagnostic::OutcomeName(s.outcome))},
+			{"clockDomain", "process_steady_clock_us"},
+			{"definitionVersion", "2026-10-16-v1"},
+			{"beginUs", s.begin_us},
+			{"endUs", s.end_us != 0 ? nlohmann::json(s.end_us) : nlohmann::json(nullptr)},
+			{"elapsedUs", hasElapsed ? nlohmann::json(elapsedUs) : nlohmann::json(nullptr)},
+			{"monotonicUs", s.monotonic_us},
+			{"sourceMonotonicUs", s.source_monotonic_us},
+			{"operationId", extractCString(s.operation_id)},
+			{"anonymousSessionId", extractCString(s.anonymous_session_id)},
+			{"audioRequested", s.audio_requested},
+			{"videoRequested", s.video_requested},
+			{"audioReady", s.audio_ready},
+			{"videoReady", s.video_ready},
+		};
+		samples.push_back(std::move(item));
+	}
+
+	if (limit > 0 && samples.size() > static_cast<std::size_t>(limit)) {
+		nlohmann::json tail = nlohmann::json::array();
+		const std::size_t startIdx = samples.size() - static_cast<std::size_t>(limit);
+		for (std::size_t i = startIdx; i < samples.size(); ++i) {
+			tail.push_back(std::move(samples[i]));
+		}
+		samples = std::move(tail);
+	}
+
+	const std::string runId = diagnostics_ ? std::string(diagnostics_->run_id()) : std::string{};
+	const std::uint64_t nowSteadyUs = static_cast<std::uint64_t>(
+		std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+
+	return nlohmann::json{
+		{"ok", true},
+		{"runId", runId},
+		{"clockDomain", "process_steady_clock_us"},
+		{"definitionVersion", "2026-10-16-v1"},
+		{"readbackSteadyUs", nowSteadyUs},
+		{"capacity", capacity},
+		{"retainedCount", ordered.size()},
+		{"returnedCount", samples.size()},
+		{"totalCaptured", totalCaptured},
+		{"overwritten", overwritten},
+		{"summary", {
+			{"counts", {
+				{"join_ready", joinReadyCount},
+				{"leave_complete", leaveCompleteCount},
+				{"ui_first_paint", uiFirstPaintCount},
+			}},
+			{"terminalCounts", {
+				{"join_ready", joinReadyTerminalCount},
+				{"leave_complete", leaveCompleteTerminalCount},
+				{"ui_first_paint", uiFirstPaintTerminalCount},
+			}},
+			{"latestTerminalElapsedUs", {
+				{"join_ready", latestJoinReadyElapsedUs ? nlohmann::json(*latestJoinReadyElapsedUs) : nlohmann::json(nullptr)},
+				{"leave_complete", latestLeaveCompleteElapsedUs ? nlohmann::json(*latestLeaveCompleteElapsedUs) : nlohmann::json(nullptr)},
+				{"ui_first_paint", latestUiFirstPaintElapsedUs ? nlohmann::json(*latestUiFirstPaintElapsedUs) : nlohmann::json(nullptr)},
+			}},
+		}},
+		{"samples", std::move(samples)},
+	};
+}
+
+nlohmann::json AutomationHostBridge::writeSupportBundleArtifacts(
+	const std::filesystem::path &targetDirectory,
+	bool telemetryExported,
+	const std::string &telemetryReason) const {
+	const nlohmann::json timingPayload = buildUiTimingSamplesPayload(nlohmann::json::object());
+	const std::size_t timingCount = timingPayload.contains("samples") && timingPayload["samples"].is_array()
+		? timingPayload["samples"].size()
+		: 0u;
+	const std::string runId = diagnostics_ ? std::string(diagnostics_->run_id()) : std::string{};
+
+	const std::filesystem::path timingPath = targetDirectory / "ui-timing-samples.json";
+	const std::filesystem::path manifestPath = targetDirectory / "support-bundle-manifest.json";
+
+	std::string writeErr;
+	if (!WriteTextFileAtomically(timingPath, timingPayload.dump(2), writeErr)) {
+		return nlohmann::json{
+			{"ok", false},
+			{"error", "Failed to write ui-timing-samples.json: " + writeErr},
+		};
+	}
+
+	nlohmann::json diagCounters = nlohmann::json::object();
+	if (diagnostics_) {
+		const auto st = diagnostics_->GetStatus();
+		diagCounters = {
+			{"accepted", st.accepted},
+			{"written", st.written},
+			{"droppedOrdinary", st.dropped_ordinary},
+			{"droppedCritical", st.dropped_critical},
+			{"sinkFailures", st.sink_failures},
+			{"lastCommittedSequence", st.last_committed_sequence},
+		};
+	}
+
+	const std::string reportDirUtf8 = cohavora::platform::QStringFromPath(targetDirectory).toStdString();
+	const std::string timingPathUtf8 = cohavora::platform::QStringFromPath(timingPath).toStdString();
+	const std::string manifestPathUtf8 = cohavora::platform::QStringFromPath(manifestPath).toStdString();
+
+	nlohmann::json manifest{
+		{"schemaVersion", 1},
+		{"bundleType", "support_bundle"},
+		{"runId", runId},
+		{"buildId", livekit::telemetry::CurrentExecutableBuildId()},
+		{"platform", HostPlatformName()},
+		{"pid", static_cast<std::int64_t>(QCoreApplication::applicationPid())},
+		{"clockDomain", "process_steady_clock_us"},
+		{"reportDirectory", reportDirUtf8},
+		{"telemetryExported", telemetryExported},
+		{"telemetryReason", telemetryReason},
+		{"uiTimingSamplesPath", timingPathUtf8},
+		{"uiTimingCount", timingCount},
+		{"uiTimingSummary", timingPayload.value("summary", nlohmann::json::object())},
+		{"diagnosticPipeline", std::move(diagCounters)},
+	};
+
+	if (!WriteTextFileAtomically(manifestPath, manifest.dump(2), writeErr)) {
+		return nlohmann::json{
+			{"ok", false},
+			{"error", "Failed to write support-bundle-manifest.json: " + writeErr},
+		};
+	}
+
+	return nlohmann::json{
+		{"ok", true},
+		{"reportDirectory", reportDirUtf8},
+		{"manifestPath", manifestPathUtf8},
+		{"uiTimingSamplesPath", timingPathUtf8},
+		{"uiTimingCount", timingCount},
+		{"telemetryExported", telemetryExported},
+		{"reason", telemetryReason},
+		{"runId", runId},
+	};
 }
 
 void AutomationHostBridge::pollLowFreqEvents() {
@@ -836,8 +1284,14 @@ void AutomationHostBridge::dispatchOnUiThread(
 		return;
 	}
 
-	if (requestType == "ExportDiagnosticsBundle") {
-		if (!telemetryHistory_) {
+	if (requestType == "GetUiTimingSamples") {
+		complete(RequestOutcome::Success(buildUiTimingSamplesPayload(requestData)));
+		return;
+	}
+
+	if (requestType == "ExportSupportBundle" || requestType == "ExportDiagnosticsBundle") {
+		const bool isSupportBundle = (requestType == "ExportSupportBundle");
+		if (!isSupportBundle && !telemetryHistory_) {
 			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Telemetry history store is unavailable."));
 			return;
 		}
@@ -864,37 +1318,99 @@ void AutomationHostBridge::dispatchOnUiThread(
 			lastUtcMs = requestData["lastUtcMs"].get<std::int64_t>();
 		}
 
-		if (recordId.empty()) {
-			if (const auto status = telemetryHistory_->Status(); status && !status->reports.empty()) {
-				recordId = status->reports.front().record_id;
+		bool hasTelemetryRecords = false;
+		if (telemetryHistory_) {
+			if (recordId.empty()) {
+				if (const auto status = telemetryHistory_->Status(); status && !status->reports.empty()) {
+					recordId = status->reports.front().record_id;
+					hasTelemetryRecords = true;
+				} else if (!telemetryHistory_->CurrentRecords().empty()) {
+					hasTelemetryRecords = true;
+				}
+			} else {
+				hasTelemetryRecords = true;
 			}
 		}
 
+		const auto buildFallbackSupportDir = [&]() -> std::filesystem::path {
+			const std::string runSeg = SanitizeRunIdSegment(
+				diagnostics_ ? diagnostics_->run_id() : std::string_view("support"));
+			return destPath / ("support-bundle-" + runSeg);
+		};
+
+		if (isSupportBundle && (!telemetryHistory_ || !hasTelemetryRecords)) {
+			const std::string reason = telemetryHistory_ ? "no_records" : "telemetry_store_unavailable";
+			const nlohmann::json bundleRes = writeSupportBundleArtifacts(
+				buildFallbackSupportDir(), false, reason);
+			if (!bundleRes.value("ok", false)) {
+				complete(RequestOutcome::Failure(
+					RequestStatusCode::InternalError,
+					bundleRes.value("error", std::string("Support bundle export failed."))));
+				return;
+			}
+			complete(RequestOutcome::Success(bundleRes));
+			return;
+		}
+
 		struct ExportCompleteState {
+			AutomationHostBridge *bridge;
 			std::shared_ptr<std::atomic<bool>> alive;
+			QPointer<QApplication> appGuard;
+			std::filesystem::path fallbackDir;
+			bool isSupportBundle;
 			CompleteFn complete;
 		};
-		auto state = std::make_shared<ExportCompleteState>(ExportCompleteState{alive_, std::move(complete)});
+		auto state = std::make_shared<ExportCompleteState>(ExportCompleteState{
+			this, alive_, app_, buildFallbackSupportDir(), isSupportBundle, std::move(complete)});
 		auto exportCallback = livekit::telemetry::TelemetryHistoryStore::ExportCallback(
 			[state](livekit::telemetry::TelemetryExportResult result) {
-				if (!state->alive->load(std::memory_order_acquire)) {
+				if (!state->alive->load(std::memory_order_acquire) || !state->appGuard) {
 					state->complete(RequestOutcome::Failure(
 						RequestStatusCode::ShuttingDown,
 						"Application stopped during export."));
 					return;
 				}
-				if (!result.success) {
+				const bool queued = QMetaObject::invokeMethod(
+					state->appGuard.data(),
+					[state, result = std::move(result)]() mutable {
+						if (!state->alive->load(std::memory_order_acquire)) {
+							state->complete(RequestOutcome::Failure(
+								RequestStatusCode::ShuttingDown,
+								"Application stopped during export."));
+							return;
+						}
+						if (!result.success) {
+							if (state->isSupportBundle) {
+								const nlohmann::json fallbackRes = state->bridge->writeSupportBundleArtifacts(
+									state->fallbackDir,
+									false,
+									result.reason.empty() ? std::string("telemetry_export_unavailable") : result.reason);
+								if (fallbackRes.value("ok", false)) {
+									state->complete(RequestOutcome::Success(fallbackRes));
+									return;
+								}
+							}
+							state->complete(RequestOutcome::Failure(
+								RequestStatusCode::InternalError,
+								result.reason.empty() ? std::string("Diagnostic export failed.") : result.reason));
+							return;
+						}
+						const nlohmann::json bundleRes = state->bridge->writeSupportBundleArtifacts(
+							result.report_directory, true, result.reason);
+						if (!bundleRes.value("ok", false)) {
+							state->complete(RequestOutcome::Failure(
+								RequestStatusCode::InternalError,
+								bundleRes.value("error", std::string("Failed to write support bundle manifest."))));
+							return;
+						}
+						state->complete(RequestOutcome::Success(bundleRes));
+					},
+					Qt::QueuedConnection);
+				if (!queued) {
 					state->complete(RequestOutcome::Failure(
-						RequestStatusCode::InternalError,
-						result.reason.empty() ? std::string("Diagnostic export failed.") : result.reason));
-					return;
+						RequestStatusCode::ShuttingDown,
+						"Failed to post export completion to Qt UI loop."));
 				}
-				const auto dirQStr = cohavora::platform::QStringFromPath(result.report_directory);
-				state->complete(RequestOutcome::Success({
-					{"ok", true},
-					{"reportDirectory", dirQStr.toStdString()},
-					{"reason", result.reason},
-				}));
 			});
 
 		std::string frameTraceJson;
@@ -916,6 +1432,14 @@ void AutomationHostBridge::dispatchOnUiThread(
 				lastUtcMs,
 				std::move(frameTraceJson));
 		if (!accepted) {
+			if (isSupportBundle) {
+				const nlohmann::json fallbackRes = writeSupportBundleArtifacts(
+					buildFallbackSupportDir(), false, "telemetry_export_rejected");
+				if (fallbackRes.value("ok", false)) {
+					state->complete(RequestOutcome::Success(fallbackRes));
+					return;
+				}
+			}
 			state->complete(RequestOutcome::Failure(
 				RequestStatusCode::InvalidRequestState,
 				"Telemetry history store rejected export request."));

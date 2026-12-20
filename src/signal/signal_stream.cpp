@@ -2,7 +2,64 @@
 #include "livekit_rtc.pb.h"
 #include "telemetry/diagnostic_pipeline.h"
 
+#include <google/protobuf/arena.h>
+#include <array>
+#include <vector>
+
 namespace livekit {
+
+namespace {
+
+class SignalArenaPool : public std::enable_shared_from_this<SignalArenaPool> {
+public:
+    static constexpr size_t kInitialBlockBytes = 16 * 1024;
+    static constexpr size_t kMaxPooledArenas = 8;
+
+    struct Slot {
+        alignas(8) std::array<char, kInitialBlockBytes> initial_block{};
+        google::protobuf::Arena arena;
+
+        Slot()
+            : arena(MakeOptions(initial_block.data(), initial_block.size())) {}
+
+    private:
+        static google::protobuf::ArenaOptions MakeOptions(char* block, size_t size) noexcept {
+            google::protobuf::ArenaOptions opts;
+            opts.initial_block = block;
+            opts.initial_block_size = size;
+            opts.start_block_size = 4096;
+            opts.max_block_size = 64 * 1024;
+            return opts;
+        }
+    };
+
+    std::unique_ptr<Slot> Acquire() {
+        {
+            std::lock_guard lock(mutex_);
+            if (!free_slots_.empty()) {
+                auto slot = std::move(free_slots_.back());
+                free_slots_.pop_back();
+                return slot;
+            }
+        }
+        return std::make_unique<Slot>();
+    }
+
+    void Release(std::unique_ptr<Slot> slot) noexcept {
+        if (!slot) return;
+        slot->arena.Reset();
+        std::lock_guard lock(mutex_);
+        if (free_slots_.size() < kMaxPooledArenas) {
+            free_slots_.push_back(std::move(slot));
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::unique_ptr<Slot>> free_slots_;
+};
+
+} // namespace
 
 SignalStream::SignalStream(std::shared_ptr<WebSocketClient> ws_client)
     : ws_client_(ws_client) {
@@ -85,13 +142,21 @@ void SignalStream::SetupCallbacks() {
     if (!ws_client_) return;
 
     auto weak_self = weak_from_this();
+    auto arena_pool = std::make_shared<SignalArenaPool>();
 
-    ws_client_->SetOnMessage([weak_self](const std::vector<uint8_t>& payload) {
+    ws_client_->SetOnMessage([weak_self, arena_pool](const std::vector<uint8_t>& payload) {
         auto self = weak_self.lock();
         if (!self) return;
 
-        auto resp = std::make_shared<livekit::proto::SignalResponse>();
-        if (resp->ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+        auto slot = arena_pool->Acquire();
+        auto* raw_resp = google::protobuf::Arena::Create<livekit::proto::SignalResponse>(&slot->arena);
+        if (raw_resp->ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+            auto* raw_slot = slot.release();
+            std::shared_ptr<livekit::proto::SignalResponse> resp(
+                raw_resp,
+                [arena_pool, raw_slot](livekit::proto::SignalResponse*) noexcept {
+                    arena_pool->Release(std::unique_ptr<SignalArenaPool::Slot>(raw_slot));
+                });
             MessageCallback callback;
             {
                 std::lock_guard lock(self->callback_mutex_);
@@ -99,6 +164,7 @@ void SignalStream::SetupCallbacks() {
             }
             if (callback) callback(resp);
         } else {
+            arena_pool->Release(std::move(slot));
             diagnostic::Event issue;
             issue.kind = diagnostic::EventKind::SignalIssue;
             issue.thread_role = diagnostic::ThreadRole::Session;

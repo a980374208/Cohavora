@@ -2,6 +2,7 @@
 #include "meeting_encryption.h"
 #include "api/crypto/frame_crypto_transformer.h"
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -11,6 +12,46 @@
 namespace livekit {
 
 namespace {
+struct ThreadLocalCipherCtx {
+    EVP_CIPHER_CTX* ctx = nullptr;
+    ~ThreadLocalCipherCtx() {
+        if (ctx) {
+            EVP_CIPHER_CTX_free(ctx);
+            ctx = nullptr;
+        }
+    }
+    EVP_CIPHER_CTX* Acquire() noexcept {
+        if (!ctx) {
+            ctx = EVP_CIPHER_CTX_new();
+        } else {
+            EVP_CIPHER_CTX_reset(ctx);
+        }
+        return ctx;
+    }
+};
+
+EVP_CIPHER_CTX* AcquireThreadCipherCtx() noexcept {
+    thread_local ThreadLocalCipherCtx holder;
+    return holder.Acquire();
+}
+
+unsigned ClassifyMimeCodecBit(std::string_view mime) noexcept {
+    const size_t n = mime.size();
+    if (n == 10 && mime[0] == 'a' && std::memcmp(mime.data(), "audio/opus", 10) == 0) {
+        return 0;
+    }
+    if (n == 9 && mime[0] == 'v' && std::memcmp(mime.data(), "video/", 6) == 0) {
+        if (mime[6] == 'V' && mime[7] == 'P') {
+            if (mime[8] == '8') return 1;
+            if (mime[8] == '9') return 2;
+        } else if (mime[6] == 'H' && mime[7] == '2' && mime[8] == '6') {
+            return 4;
+        }
+    } else if (n == 10 && mime[0] == 'v' && std::memcmp(mime.data(), "video/H264", 10) == 0) {
+        return 3;
+    }
+    return 4;
+}
 class MediaReceiverHook : public webrtc::FrameTransformerInterface {
 public:
     explicit MediaReceiverHook(std::shared_ptr<MediaReceiverGate> gate) : gate_(std::move(gate)) {}
@@ -115,6 +156,7 @@ public:
                 std::shared_ptr<FrameCryptorControl> participant_control = nullptr,
                 std::shared_ptr<void> control_lease = nullptr)
         : cryptor_(std::move(cryptor)),
+          cryptor_slot_(cryptor_ ? std::make_shared<const CryptorSlot>(CryptorSlot{cryptor_}) : nullptr),
           observation_(std::move(observation)),
           index_(std::move(index)),
           owner_(std::move(owner)),
@@ -126,6 +168,7 @@ public:
     }
     void Retire() {
         observation_->retired.store(true, std::memory_order_release);
+        cryptor_slot_.store(nullptr, std::memory_order_release);
         std::shared_ptr<void> retired_owner;
         std::shared_ptr<void> retired_control_lease;
         webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> retired;
@@ -144,8 +187,7 @@ public:
         // drop frames rather than toggling the native transformer to plaintext bypass.
         if (!GateEnabled()) return;
         const auto mime = frame->GetMimeType();
-        unsigned bit = mime == "audio/opus" ? 0 : mime == "video/VP8" ? 1 :
-            mime == "video/VP9" ? 2 : mime == "video/H264" ? 3 : 4;
+        const unsigned bit = ClassifyMimeCodecBit(mime);
         observation_->codec_mask.fetch_or(1u << bit, std::memory_order_relaxed);
         observation_->input.fetch_add(1, std::memory_order_relaxed);
         const bool sender_codec_allowed = bit == observation_->expected_codec ||
@@ -203,12 +245,18 @@ private:
         }
         return index_ ? index_->load(std::memory_order_acquire) : -1;
     }
-    webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> Cryptor() {
-        std::lock_guard lock(cryptor_mutex_);
-        return cryptor_;
+    struct CryptorSlot {
+        webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> cryptor;
+    };
+    webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> Cryptor() const noexcept {
+        if (auto slot = cryptor_slot_.load(std::memory_order_acquire)) {
+            return slot->cryptor;
+        }
+        return nullptr;
     }
     std::mutex cryptor_mutex_;
     webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> cryptor_;
+    std::atomic<std::shared_ptr<const CryptorSlot>> cryptor_slot_;
     std::shared_ptr<E2eeManager::MediaObservation> observation_;
     std::shared_ptr<std::atomic<int>> index_;
     std::shared_ptr<void> owner_;
@@ -238,15 +286,18 @@ bool MediaReceiverGate::SetTarget(uint64_t binding_serial, webrtc::scoped_refptr
         }
         previous.swap(target_);
         target_ = std::move(target);
+        target_slot_.store(
+            target_ ? std::make_shared<const TargetSlot>(TargetSlot{target_}) : nullptr,
+            std::memory_order_release);
         binding_serial_ = binding_serial;
     }
     // Destroying an old backend may join its queue. Never do so under this lock.
     return true;
 }
 void MediaReceiverGate::Transform(std::unique_ptr<webrtc::TransformableFrameInterface> frame) {
-    webrtc::scoped_refptr<webrtc::FrameTransformerInterface> target;
-    { std::lock_guard lock(mutex_); target = target_; }
-    if (target) target->Transform(std::move(frame));
+    if (auto slot = target_slot_.load(std::memory_order_acquire); slot && slot->target) {
+        slot->target->Transform(std::move(frame));
+    }
 }
 void MediaReceiverGate::Register(webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback) {
     std::lock_guard lock(mutex_);
@@ -566,20 +617,18 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
         return false;
     }
 
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    EVP_CIPHER_CTX* ctx = AcquireThreadCipherCtx();
     if (!ctx) {
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
 
     if (1 != EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
 
     if (1 != EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
@@ -590,14 +639,12 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
     int len = 0;
     int ciphertext_len = 0;
     if (1 != EVP_EncryptUpdate(ctx, encrypted_payload.data() + sizeof(iv), &len, unencrypted_payload.data(), static_cast<int>(unencrypted_payload.size()))) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
     ciphertext_len = len;
 
     if (1 != EVP_EncryptFinal_ex(ctx, encrypted_payload.data() + sizeof(iv) + ciphertext_len, &len)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
@@ -605,11 +652,9 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
 
     uint8_t tag[16];
     if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, tag)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::ENCRYPTION_FAILED;
         return false;
     }
-    EVP_CIPHER_CTX_free(ctx);
 
     std::memcpy(encrypted_payload.data() + sizeof(iv) + ciphertext_len, tag, sizeof(tag));
     encrypted_payload.resize(sizeof(iv) + ciphertext_len + sizeof(tag));
@@ -653,20 +698,18 @@ bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, s
     const uint8_t* ciphertext = encrypted_payload.data() + 12;
     const uint8_t* tag = encrypted_payload.data() + 12 + ciphertext_len;
 
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    EVP_CIPHER_CTX* ctx = AcquireThreadCipherCtx();
     if (!ctx) {
         state_ = EncryptionState::DECRYPTION_FAILED;
         return false;
     }
 
     if (1 != EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::DECRYPTION_FAILED;
         return false;
     }
 
     if (1 != EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv)) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::DECRYPTION_FAILED;
         return false;
     }
@@ -675,20 +718,17 @@ bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, s
     int len = 0;
     int plaintext_len = 0;
     if (1 != EVP_DecryptUpdate(ctx, decrypted_payload.data(), &len, ciphertext, static_cast<int>(ciphertext_len))) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::DECRYPTION_FAILED;
         return false;
     }
     plaintext_len = len;
 
     if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, const_cast<uint8_t*>(tag))) {
-        EVP_CIPHER_CTX_free(ctx);
         state_ = EncryptionState::DECRYPTION_FAILED;
         return false;
     }
 
     int ret = EVP_DecryptFinal_ex(ctx, decrypted_payload.data() + plaintext_len, &len);
-    EVP_CIPHER_CTX_free(ctx);
 
     if (ret > 0) {
         plaintext_len += len;

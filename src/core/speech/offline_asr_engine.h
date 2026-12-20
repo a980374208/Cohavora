@@ -16,9 +16,43 @@ namespace cohavora::speech {
 
 inline constexpr size_t kOfflineAsrMaxQueuedFrames = 48;
 inline constexpr size_t kOfflineAsrMaxRecognizerPool = 8;
+inline constexpr size_t kOfflineAsrSherpaMaxBatch = 4;
 inline constexpr int64_t kOfflineAsrDefaultPartialThrottleMs = 350;
 inline constexpr size_t kOfflineAsrMaxCaptionChars = 1024;
 inline constexpr size_t kOfflineAsrMaxInputSamples = 8192;
+
+// Direct C-struct result view compatible with upstream SherpaOnnxOnlineRecognizerResult
+// (zero JSON parsing on the streaming ASR hot path).
+struct SherpaOnnxOnlineRecognizerResultView {
+    const char* text = nullptr;
+    const char* tokens = nullptr;
+    const char* const* tokens_arr = nullptr;
+    float* timestamps = nullptr;
+    int32_t count = 0;
+    const char* json = nullptr;
+};
+
+// Dynamic Sherpa-ONNX C API bindings loaded from sherpa-onnx-c-api or injected by tests.
+struct SherpaOnnxApiTable {
+    void* (*create_recognizer)(const char* model_path, const char* language) = nullptr;
+    void (*destroy_recognizer)(void* recognizer) = nullptr;
+    void* (*create_stream)(void* recognizer) = nullptr;
+    void (*destroy_stream)(void* stream) = nullptr;
+    void (*accept_waveform)(void* stream, int32_t sample_rate, const float* samples, int32_t n) = nullptr;
+    int32_t (*is_ready)(void* recognizer, void* stream) = nullptr;
+    void (*decode_stream)(void* recognizer, void* stream) = nullptr;
+    void (*decode_multiple_streams)(void* recognizer, void** streams, int32_t n) = nullptr;
+    const SherpaOnnxOnlineRecognizerResultView* (*get_result)(void* recognizer, void* stream) = nullptr;
+    void (*destroy_result)(const SherpaOnnxOnlineRecognizerResultView* result) = nullptr;
+    int32_t (*is_endpoint)(void* recognizer, void* stream) = nullptr;
+    void (*reset)(void* recognizer, void* stream) = nullptr;
+
+    [[nodiscard]] bool IsComplete() const noexcept {
+        return create_recognizer && destroy_recognizer && create_stream && destroy_stream &&
+               accept_waveform && is_ready && (decode_multiple_streams || decode_stream) &&
+               get_result && destroy_result && is_endpoint && reset;
+    }
+};
 
 // Dynamic Vosk C ABI bindings loaded at runtime when libvosk is present, or
 // supplied by callers/tests via VoskApiTable.
@@ -64,9 +98,11 @@ using OfflineAsrCaptionCallback = std::function<void(const OfflineAsrCaption&)>;
 // Probes process-wide dynamic Vosk / Sherpa-ONNX C API libraries (cached once).
 OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends();
 const VoskApiTable& GetSystemVoskApi();
+const SherpaOnnxApiTable& GetSystemSherpaApi();
 
-// Returns the active Vosk API table (test override if active, otherwise system).
+// Returns the active Vosk / Sherpa-ONNX API table (test override if active, otherwise system).
 const VoskApiTable& GetActiveVoskApi();
+const SherpaOnnxApiTable& GetActiveSherpaApi();
 
 // RAII override for unit tests to inject a deterministic in-memory VoskApiTable
 // without loading an external dynamic library.
@@ -80,6 +116,20 @@ public:
 
 private:
     const VoskApiTable* previous_ = nullptr;
+};
+
+// RAII override for unit tests to inject a deterministic in-memory SherpaOnnxApiTable
+// (streaming multi-speaker Batch=1..4 direct C-struct decoding, zero JSON parsing).
+class ScopedTestSherpaApiOverride {
+public:
+    explicit ScopedTestSherpaApiOverride(const SherpaOnnxApiTable* table);
+    ~ScopedTestSherpaApiOverride();
+
+    ScopedTestSherpaApiOverride(const ScopedTestSherpaApiOverride&) = delete;
+    ScopedTestSherpaApiOverride& operator=(const ScopedTestSherpaApiOverride&) = delete;
+
+private:
+    const SherpaOnnxApiTable* previous_ = nullptr;
 };
 
 class OfflineAsrEngine {
@@ -117,6 +167,7 @@ private:
                      const std::string& text,
                      bool is_final);
     void RunWorker(VoskApiTable api);
+    void RunSherpaWorker(SherpaOnnxApiTable api);
 
     OfflineAsrOptions options_;
     const VoskApiTable* custom_api_ = nullptr;
