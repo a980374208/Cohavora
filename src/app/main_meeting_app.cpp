@@ -3,6 +3,10 @@
 
 #include <QtCore/QCoreApplication>
 #include <cstdlib>
+#if defined(COHAVORA_HAS_MIMALLOC)
+#include <mimalloc-new-delete.h>
+#endif
+#include "src/platform/memory_trim.h"
 #if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -91,7 +95,11 @@
 // Linux plugins are selected by qt5_import_plugins in CMake.
 #ifdef Q_OS_WIN
 Q_IMPORT_PLUGIN(QWindowsIntegrationPlugin)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
+#else
 Q_IMPORT_PLUGIN(QWindowsVistaStylePlugin)
+#endif
 Q_IMPORT_PLUGIN(QSvgPlugin)
 Q_IMPORT_PLUGIN(QSvgIconPlugin)
 Q_IMPORT_PLUGIN(QJpegPlugin)
@@ -954,6 +962,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 }
 
 int main(int argc, char *argv[]) {
+	cohavora::platform::InitializeAllocatorRuntime();
 #if defined(__linux__) && defined(__GLIBC__)
 	if (!std::getenv("MALLOC_ARENA_MAX")) {
 		::mallopt(M_ARENA_MAX, 4);
