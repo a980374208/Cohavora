@@ -919,15 +919,16 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "Linux Qt 5.15.18 static installation root" FORCE)
     endif()
     unset(cohavora_linux_qt_default)
-    if(NOT EXISTS "${QT_ROOT}/lib/cmake/Qt5/Qt5Config.cmake")
+    if(NOT EXISTS "${QT_ROOT}/lib/cmake/Qt5/Qt5Config.cmake"
+            AND NOT EXISTS "${QT_ROOT}/lib/cmake/Qt6/Qt6Config.cmake")
         message(FATAL_ERROR
-            "A Linux Qt 5.15.18 installation is required at '${QT_ROOT}'; "
+            "A Linux Qt 5.15.18 or Qt 6.11.0 installation is required at '${QT_ROOT}'; "
             "run python3 build/prepare/prepare.py or set QT_ROOT to an existing install root")
     endif()
     set(QT_PATH "${QT_ROOT}")
     include(cmake/CohavoraQtDependencies.cmake)
     cohavora_configure_qt_dependencies(QT_ROOT "${QT_ROOT}")
-    if(COHAVORA_LINUX_PRODUCT_UI)
+    if(COHAVORA_LINUX_PRODUCT_UI AND EXISTS "${QT_ROOT}/lib/libqtlibjpeg.a")
         include(cmake/CohavoraLinuxJpeg.cmake)
         cohavora_isolate_linux_jpeg()
     endif()
@@ -961,7 +962,7 @@ endif()
 
 # Static Qt plugin imports belong to the executable. OBJECT libraries otherwise
 # inject default plugin references while the app links a smaller explicit set.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_PRODUCT_UI AND COHAVORA_BUILD_MEETING_APP)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_PRODUCT_UI AND COHAVORA_BUILD_MEETING_APP AND COHAVORA_QT_NS STREQUAL "Qt5")
     set(cohavora_qt_plugin_types)
     foreach(qt_module IN ITEMS Qt5::Gui Qt5::Network Qt5::WaylandClient)
         get_target_property(module_plugin_types ${qt_module} INTERFACE_QT_PLUGIN_TYPES)

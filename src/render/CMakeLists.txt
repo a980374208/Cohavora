@@ -11,7 +11,7 @@ target_include_directories(cohavora_qt_video_render PUBLIC
 target_link_libraries(cohavora_qt_video_render PUBLIC
     cohavora_core
     cohavora::qt_gui_runtime)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND COHAVORA_QT_NS STREQUAL "Qt5")
     qt5_import_plugins(cohavora_qt_video_render
         EXCLUDE_BY_TYPE egldeviceintegrations
         EXCLUDE_BY_TYPE iconengines

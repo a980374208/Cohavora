@@ -3,6 +3,9 @@ include_guard(GLOBAL)
 if(WIN32)
     set(COHAVORA_QT_VERSION "6.11.0")
     set(COHAVORA_QT_NS "Qt6" CACHE INTERNAL "Active Qt CMake namespace")
+elseif(DEFINED QT_ROOT AND EXISTS "${QT_ROOT}/lib/cmake/Qt6/Qt6Config.cmake")
+    set(COHAVORA_QT_VERSION "6.11.0")
+    set(COHAVORA_QT_NS "Qt6" CACHE INTERNAL "Active Qt CMake namespace")
 else()
     set(COHAVORA_QT_VERSION "5.15.18")
     set(COHAVORA_QT_NS "Qt5" CACHE INTERNAL "Active Qt CMake namespace")
@@ -68,40 +71,44 @@ if(UNIX)
         if(NOT qt_QT_ROOT)
             message(FATAL_ERROR "cohavora_configure_qt_dependencies requires QT_ROOT")
         endif()
-        set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/Qt5")
+        set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/${COHAVORA_QT_NS}")
         set(qt_components Core Gui Widgets Svg Network DBus)
-        find_package(Qt5 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
+        if(COHAVORA_QT_NS STREQUAL "Qt6")
+            list(APPEND qt_components CorePrivate GuiPrivate WidgetsPrivate OpenGL OpenGLWidgets)
+        endif()
+        find_package(${COHAVORA_QT_NS} ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
             COMPONENTS ${qt_components}
             PATHS "${qt_package_dir}"
             NO_DEFAULT_PATH)
 
         if(COHAVORA_LINUX_PRODUCT_UI)
-            if(NOT EXISTS "${qt_QT_ROOT}/lib/cmake/Qt5WaylandClient/Qt5WaylandClientConfig.cmake")
+            if(EXISTS "${qt_QT_ROOT}/lib/cmake/${COHAVORA_QT_NS}WaylandClient/${COHAVORA_QT_NS}WaylandClientConfig.cmake")
+                find_package(${COHAVORA_QT_NS} ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
+                    COMPONENTS WaylandClient PATHS "${qt_package_dir}" NO_DEFAULT_PATH)
+            elseif(COHAVORA_QT_NS STREQUAL "Qt5")
                 message(FATAL_ERROR "ubuntu-product requires the matching static Qt 5.15.18 QtWayland SDK; set QT_ROOT to that installation. The basic ubuntu preset remains available with the original SDK.")
             endif()
-            find_package(Qt5 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
-                COMPONENTS WaylandClient PATHS "${qt_package_dir}" NO_DEFAULT_PATH)
         endif()
 
         add_library(cohavora_qt_core_runtime INTERFACE)
         add_library(cohavora::qt_core_runtime ALIAS cohavora_qt_core_runtime)
-        target_link_libraries(cohavora_qt_core_runtime INTERFACE Qt5::Core)
+        target_link_libraries(cohavora_qt_core_runtime INTERFACE ${COHAVORA_QT_NS}::Core)
 
         add_library(cohavora_qt_network_runtime INTERFACE)
         add_library(cohavora::qt_network_runtime ALIAS cohavora_qt_network_runtime)
-        target_link_libraries(cohavora_qt_network_runtime INTERFACE Qt5::Network)
+        target_link_libraries(cohavora_qt_network_runtime INTERFACE ${COHAVORA_QT_NS}::Network)
 
         add_library(cohavora_qt_gui_runtime INTERFACE)
         add_library(cohavora::qt_gui_runtime ALIAS cohavora_qt_gui_runtime)
-        target_link_libraries(cohavora_qt_gui_runtime INTERFACE Qt5::Gui)
+        target_link_libraries(cohavora_qt_gui_runtime INTERFACE ${COHAVORA_QT_NS}::Gui)
 
         add_library(cohavora_qt_widgets_runtime INTERFACE)
         add_library(cohavora::qt_widgets_runtime ALIAS cohavora_qt_widgets_runtime)
-        target_link_libraries(cohavora_qt_widgets_runtime INTERFACE Qt5::Widgets)
+        target_link_libraries(cohavora_qt_widgets_runtime INTERFACE ${COHAVORA_QT_NS}::Widgets)
 
         add_library(cohavora_qt_svg_runtime INTERFACE)
         add_library(cohavora::qt_svg_runtime ALIAS cohavora_qt_svg_runtime)
-        target_link_libraries(cohavora_qt_svg_runtime INTERFACE Qt5::Svg)
+        target_link_libraries(cohavora_qt_svg_runtime INTERFACE ${COHAVORA_QT_NS}::Svg)
 
         add_library(cohavora_qt_application_runtime INTERFACE)
         add_library(cohavora::qt_application_runtime ALIAS cohavora_qt_application_runtime)

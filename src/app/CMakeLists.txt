@@ -110,7 +110,9 @@ if(WIN32)
         ASIO_STANDALONE
         WEBRTC_WIN)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(cohavora_app_shell PRIVATE Qt5::WaylandClient)
+    if(TARGET ${COHAVORA_QT_NS}::WaylandClient)
+        target_link_libraries(cohavora_app_shell PRIVATE ${COHAVORA_QT_NS}::WaylandClient)
+    endif()
 endif()
 target_compile_definitions(cohavora_app_shell PRIVATE
     COHAVORA_VERSION="${PROJECT_VERSION}")
@@ -196,14 +198,18 @@ target_compile_definitions(cohavora_app PRIVATE
     ASIO_STANDALONE
     WEBRTC_WIN)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(cohavora_app PRIVATE Qt5::WaylandClient)
-    qt5_import_plugins(cohavora_app
-        INCLUDE_BY_TYPE platforms Qt5::QWaylandIntegrationPlugin Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin
-        INCLUDE_BY_TYPE wayland-shell-integration Qt5::QWaylandXdgShellIntegrationPlugin
-        INCLUDE_BY_TYPE wayland-decoration-client Qt5::QWaylandBradientDecorationPlugin
-        INCLUDE_BY_TYPE wayland-graphics-integration-client Qt5::QWaylandEglClientBufferPlugin
-        INCLUDE_BY_TYPE imageformats Qt5::QJpegPlugin Qt5::QGifPlugin Qt5::QICOPlugin Qt5::QWebpPlugin Qt5::QSvgPlugin
-        INCLUDE_BY_TYPE iconengines Qt5::QSvgIconPlugin)
+    if(COHAVORA_QT_NS STREQUAL "Qt5")
+        target_link_libraries(cohavora_app PRIVATE Qt5::WaylandClient)
+        qt5_import_plugins(cohavora_app
+            INCLUDE_BY_TYPE platforms Qt5::QWaylandIntegrationPlugin Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin
+            INCLUDE_BY_TYPE wayland-shell-integration Qt5::QWaylandXdgShellIntegrationPlugin
+            INCLUDE_BY_TYPE wayland-decoration-client Qt5::QWaylandBradientDecorationPlugin
+            INCLUDE_BY_TYPE wayland-graphics-integration-client Qt5::QWaylandEglClientBufferPlugin
+            INCLUDE_BY_TYPE imageformats Qt5::QJpegPlugin Qt5::QGifPlugin Qt5::QICOPlugin Qt5::QWebpPlugin Qt5::QSvgPlugin
+            INCLUDE_BY_TYPE iconengines Qt5::QSvgIconPlugin)
+    else()
+        target_link_options(cohavora_app PRIVATE -Wl,--allow-shlib-undefined)
+    endif()
 endif()
 
 livekit_deploy_renderer(cohavora_app

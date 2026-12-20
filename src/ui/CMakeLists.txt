@@ -46,7 +46,7 @@ else()
         ../platform/linux/system_power_monitor_linux.cpp
         ../platform/linux/desktop_notification_linux.cpp
         ../platform/linux/os_network_monitor_linux.cpp)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt5::DBus)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE ${COHAVORA_QT_NS}::DBus)
 endif()
 target_include_directories(cohavora_desktop_shell_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_desktop_shell_platform PUBLIC ${COHAVORA_QT_NS}::Core)
@@ -65,7 +65,7 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
         ${cohavora_ui_theme_resources})
     target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
     target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform)
-    target_link_libraries(cohavora_ui_theme PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets Qt5::DBus)
+    target_link_libraries(cohavora_ui_theme PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets ${COHAVORA_QT_NS}::DBus)
     qt5_import_plugins(cohavora_ui_theme
         EXCLUDE_BY_TYPE egldeviceintegrations
         EXCLUDE_BY_TYPE iconengines
@@ -185,8 +185,18 @@ elseif(UNIX)
     # -dev packages, as it already does for the screencast dependencies.
     find_path(COHAVORA_WAYLAND_INCLUDE_DIR wayland-client-core.h
         HINTS ${COHAVORA_SCREENCAST_INCLUDE_DIRS} REQUIRED)
-    find_package(Qt5XkbCommonSupport ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
-        PATHS "${QT_ROOT}/lib/cmake/Qt5XkbCommonSupport" NO_DEFAULT_PATH)
+    if(COHAVORA_QT_NS STREQUAL "Qt5")
+        find_package(Qt5XkbCommonSupport ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
+            PATHS "${QT_ROOT}/lib/cmake/Qt5XkbCommonSupport" NO_DEFAULT_PATH)
+        target_link_libraries(cohavora_ui_theme PRIVATE ${COHAVORA_QT_NS}::DBus
+            Qt5::GuiPrivate Qt5::WaylandClientPrivate Qt5::XkbCommonSupportPrivate X11::xcb X11::xcb_shape)
+    else()
+        target_link_libraries(cohavora_ui_theme PRIVATE ${COHAVORA_QT_NS}::DBus
+            ${COHAVORA_QT_NS}::GuiPrivate X11::xcb X11::xcb_shape)
+        if(TARGET ${COHAVORA_QT_NS}::WaylandClientPrivate)
+            target_link_libraries(cohavora_ui_theme PRIVATE ${COHAVORA_QT_NS}::WaylandClientPrivate)
+        endif()
+    endif()
     target_sources(cohavora_ui_theme PRIVATE
         linux/frameless_dialog_frame_linux.cpp
         linux_system_theme.cpp linux_system_theme.h
@@ -194,9 +204,6 @@ elseif(UNIX)
         linux_xcb_window_shadow.cpp linux_xcb_window_shadow.h)
     target_compile_definitions(cohavora_ui_theme PRIVATE COHAVORA_HAS_LINUX_WINDOW_FRAME=1)
     target_include_directories(cohavora_ui_theme SYSTEM PRIVATE ${COHAVORA_WAYLAND_INCLUDE_DIR})
-    # The product pins Qt 5.15.18. Qt 5 has no public subsurface stacking API.
-    target_link_libraries(cohavora_ui_theme PRIVATE Qt5::DBus
-        Qt5::GuiPrivate Qt5::WaylandClientPrivate Qt5::XkbCommonSupportPrivate X11::xcb X11::xcb_shape)
     set_target_properties(cohavora_ui_theme PROPERTIES AUTOMOC ON)
 endif()
 

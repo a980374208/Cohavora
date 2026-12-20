@@ -14,11 +14,16 @@
 #include <QtGui/QPlatformSurfaceEvent>
 #include <QtGui/QSurfaceFormat>
 #include <QtGui/QWindow>
+#if __has_include(<QtWaylandClient/private/qwaylanddisplay_p.h>)
+#define COHAVORA_HAS_QT_WAYLAND 1
 #include <QtWaylandClient/private/qwaylanddisplay_p.h>
 #include <QtWaylandClient/private/qwaylanddecorationfactory_p.h>
 #include <QtWaylandClient/private/qwaylandsubsurface_p.h>
 #include <QtWaylandClient/private/qwaylandsurface_p.h>
 #include <QtWaylandClient/private/qwaylandwindow_p.h>
+#else
+#define COHAVORA_HAS_QT_WAYLAND 0
+#endif
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
@@ -32,6 +37,7 @@ namespace {
 
 constexpr int kShadowMargin = 24;
 
+#if COHAVORA_HAS_QT_WAYLAND
 bool usesBundledClientDecoration(QtWaylandClient::QWaylandWindow &window) {
     if (!window.decoration()) return false;
     // Match Qt 5's selection rule. Other decoration plugins may already draw
@@ -41,6 +47,7 @@ bool usesBundledClientDecoration(QtWaylandClient::QWaylandWindow &window) {
     if (!keys.contains(key)) key = keys.value(0);
     return key == QLatin1String("bradient");
 }
+#endif
 
 // Fixed-size rounded-rectangle distance field, stretched only through its flat
 // middle. Window resizes copy nine patches; they never blur a full-size window.
@@ -118,6 +125,7 @@ public:
 
     bool configureWayland(QWindow &body) {
         if (configured_) return true;
+#if COHAVORA_HAS_QT_WAYLAND
         // Qt 5.15 has no public ShadowsOnly margins or subsurface stacking
         // API. Use the project's exact QtWayland ABI, without changing xdg
         // window geometry (which remains the real, margin-free body size).
@@ -139,6 +147,10 @@ public:
         parent->commit();
         configured_ = true;
         return true;
+#else
+        Q_UNUSED(body);
+        return false;
+#endif
     }
 
 protected:
@@ -432,11 +444,13 @@ private:
             // An ordinary QDialog can still have a Qt-drawn title bar on
             // GNOME Wayland. Its stock Qt 5 bradient decoration has no outer
             // shadow. A server-side decoration instead belongs to the WM.
+#if COHAVORA_HAS_QT_WAYLAND
             if (wayland && body && body->handle()) {
                 auto *native = static_cast<QtWaylandClient::QWaylandWindow *>(body->handle());
                 clientDecorationFallback_ = usesBundledClientDecoration(*native);
                 if (clientDecorationFallback_) options_.radius = std::max(0, body->frameMargins().left());
             }
+#endif
             if (!clientDecorationFallback_) { if (shadow_) shadow_->hide(); return; }
         }
         const bool visible = normalWindow() && window_->isVisible() &&

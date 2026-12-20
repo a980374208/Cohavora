@@ -18,7 +18,10 @@ set(TDESKTOP_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 # Select platform sources in this product wrapper; the pinned toolkit submodules
 # stay unmodified. Qt's own private targets carry the matching SDK include paths.
 if(UNIX AND NOT APPLE)
-    find_package(Qt5 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED COMPONENTS DBus)
+    find_package(${COHAVORA_QT_NS} ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
+        COMPONENTS DBus
+        PATHS "${QT_PATH}/lib/cmake/${COHAVORA_QT_NS}"
+        NO_DEFAULT_PATH)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(TDESKTOP_GIO REQUIRED IMPORTED_TARGET gio-2.0)
     set(TDESKTOP_PLATFORM_DEFINITIONS CRL_USE_QT)
@@ -137,7 +140,7 @@ target_link_libraries(desktop_lib_base PUBLIC
 )
 if(UNIX AND NOT APPLE)
     target_compile_definitions(desktop_lib_base PRIVATE QT_NO_KEYWORDS)
-    target_link_libraries(desktop_lib_base PRIVATE Qt5::GuiPrivate Qt5::DBus PkgConfig::TDESKTOP_GIO)
+    target_link_libraries(desktop_lib_base PRIVATE ${COHAVORA_QT_NS}::GuiPrivate ${COHAVORA_QT_NS}::DBus PkgConfig::TDESKTOP_GIO)
 endif()
 
 target_compile_definitions(desktop_lib_base PUBLIC ${TDESKTOP_PLATFORM_DEFINITIONS})
@@ -272,14 +275,25 @@ if(WIN32)
         ${QT_PATH}/include/QtWidgets/${COHAVORA_QT_VERSION}/QtWidgets
     )
 else()
-    # Consume the JPEG headers and archives built with this exact static Qt.
-    # A distro JPEG header may describe a different JPEG_LIB_VERSION ABI.
-    target_include_directories(desktop_lib_ui PRIVATE ${QT_PATH}/include/qtlibjpeg)
-    target_link_libraries(desktop_lib_ui PRIVATE
-        ${QT_PATH}/lib/libqtlibjpeg.a
-        ${QT_PATH}/lib/libqtlibjpeg12bits.a
-        ${QT_PATH}/lib/libqtlibjpeg16bits.a
-        ZLIB::ZLIB)
+    if(EXISTS "${QT_PATH}/lib/libqtlibjpeg.a")
+        # Consume the JPEG headers and archives built with this exact static Qt.
+        # A distro JPEG header may describe a different JPEG_LIB_VERSION ABI.
+        target_include_directories(desktop_lib_ui PRIVATE ${QT_PATH}/include/qtlibjpeg)
+        target_link_libraries(desktop_lib_ui PRIVATE
+            ${QT_PATH}/lib/libqtlibjpeg.a
+            ${QT_PATH}/lib/libqtlibjpeg12bits.a
+            ${QT_PATH}/lib/libqtlibjpeg16bits.a
+            ZLIB::ZLIB)
+    else()
+        find_package(JPEG QUIET)
+        if(JPEG_FOUND)
+            target_link_libraries(desktop_lib_ui PRIVATE JPEG::JPEG)
+        elseif(EXISTS "/home/a/work/webrtc-cohavora-linux/src/third_party/libjpeg_turbo/src/jpeglib.h")
+            target_include_directories(desktop_lib_ui PRIVATE "/home/a/work/webrtc-cohavora-linux/src/third_party/libjpeg_turbo/src")
+            target_link_libraries(desktop_lib_ui PRIVATE "/home/a/work/webrtc-cohavora-linux/src/build/linux/debian_bullseye_amd64-sysroot/usr/lib/x86_64-linux-gnu/libjpeg.so")
+        endif()
+        target_link_libraries(desktop_lib_ui PRIVATE ZLIB::ZLIB)
+    endif()
 endif()
 
 target_link_libraries(desktop_lib_ui PUBLIC
@@ -298,9 +312,9 @@ if(WIN32)
         Qt6::OpenGL Qt6::OpenGLWidgets
         dxgi d3d11 dxguid)
 else()
-    target_link_libraries(desktop_lib_ui PUBLIC Qt5::CorePrivate Qt5::GuiPrivate Qt5::WidgetsPrivate)
+    target_link_libraries(desktop_lib_ui PUBLIC ${COHAVORA_QT_NS}::CorePrivate ${COHAVORA_QT_NS}::GuiPrivate ${COHAVORA_QT_NS}::WidgetsPrivate $<$<STREQUAL:${COHAVORA_QT_NS},Qt6>:Qt6::OpenGL;Qt6::OpenGLWidgets>)
     if(NOT APPLE)
-        target_link_libraries(desktop_lib_ui PRIVATE Qt5::DBus)
+        target_link_libraries(desktop_lib_ui PRIVATE ${COHAVORA_QT_NS}::DBus)
     endif()
 endif()
 
