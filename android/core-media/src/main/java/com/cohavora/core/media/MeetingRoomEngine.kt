@@ -166,6 +166,8 @@ interface KernelRoomApi {
         coalesceWindowMs: Int
     ): Int = -1
 
+    fun setRemoteAudioPcmEnabled(roomHandle: Long, enabled: Boolean): Int = 0
+
     fun submitViewportIntent(
         roomHandle: Long,
         viewRevision: Long,
@@ -551,6 +553,9 @@ object NativeKernelRoomApi : KernelRoomApi {
         detachedShareSid
     )
 
+    override fun setRemoteAudioPcmEnabled(roomHandle: Long, enabled: Boolean): Int =
+        KernelV1.setRemoteAudioPcmEnabled(roomHandle, enabled)
+
     override fun disconnectAsync(
         roomHandle: Long,
         onComplete: (Int, String?) -> Unit
@@ -894,6 +899,8 @@ interface CaptureControl {
  * - Strictly rejects stale callbacks by generation counter;
  * - Integrates zero-copy VideoRenderRouter, MicrophoneCapturer, and Camera2VideoCapturer; remote audio mixing and playback are exclusively owned by native WebRTC ADM (OpenSLESPlayer), while `onAudio` only drives remote speaking-state detection.
  */
+private val NOOP_REMOTE_AUDIO_SINK: (String, ShortArray, Int, Int) -> Unit = { _, _, _, _ -> }
+
 class MeetingRoomEngine internal constructor(
     private val api: KernelRoomApi,
     private val videoRenderRouter: VideoRenderRouter,
@@ -904,7 +911,7 @@ class MeetingRoomEngine internal constructor(
     private val audioHotplugStopper: () -> Unit = {},
     private val audioFocusAcquirer: ((AudioInterruptionEvent) -> Unit) -> Boolean = { true },
     private val audioFocusAbandoner: () -> Unit = {},
-    private val enqueueRemoteAudio: (sid: String, pcm: ShortArray, sampleRate: Int, channels: Int) -> Unit = { _, _, _, _ -> },
+    private val enqueueRemoteAudio: (sid: String, pcm: ShortArray, sampleRate: Int, channels: Int) -> Unit = NOOP_REMOTE_AUDIO_SINK,
     private val removeRemoteAudio: (sid: String) -> Unit = {},
     private val clearRemoteAudio: () -> Unit = {},
     private val permissionChecker: (String) -> Boolean,
@@ -977,7 +984,7 @@ class MeetingRoomEngine internal constructor(
         audioHotplugStopper = audioRouteController::stopMonitoring,
         audioFocusAcquirer = audioFocusController::acquire,
         audioFocusAbandoner = audioFocusController::abandon,
-        enqueueRemoteAudio = { _, _, _, _ -> },
+        enqueueRemoteAudio = NOOP_REMOTE_AUDIO_SINK,
         removeRemoteAudio = {},
         clearRemoteAudio = {},
         permissionChecker = { perm ->
@@ -1105,7 +1112,10 @@ class MeetingRoomEngine internal constructor(
         minutesDirProvider = minutesDirProvider,
         localSpeechTap = localSpeechTap,
         uiStateProvider = { mutableUiState.value },
-        updateUiState = { transform -> mutableUiState.update(transform) },
+        updateUiState = { transform ->
+            mutableUiState.update(transform)
+            syncRemoteAudioPcmDemandLocked()
+        },
         generationProvider = { generation },
         runtimeHandleProvider = { runtimeHandle },
         roomHandleProvider = { roomHandle },
@@ -1561,6 +1571,8 @@ class MeetingRoomEngine internal constructor(
                 rollbackStartupLocked(epoch, AppStrings.get(S.media_room_create_failed), MeetingDiagnosticError.CreateRoomFailed)
                 return@post
             }
+            lastSyncedRemoteAudioPcmEnabled = null
+            syncRemoteAudioPcmDemandLocked()
 
             if (enableE2ee) {
                 if (e2eeSharedKey == null || e2eeSharedKey.isEmpty() || !api.hasE2ee() ||
@@ -2479,6 +2491,7 @@ class MeetingRoomEngine internal constructor(
             localRecorder.start(dir, st.meetingCode.ifBlank { st.meetingId })
         }.onSuccess { file ->
             DiagnosticEventRingBuffer.record("Recording", "INFO", "started")
+            syncRemoteAudioPcmDemandLocked()
             mutableLiveTicker.update { it.copy(localRecordingSeconds = 0L) }
             mutableUiState.update {
                 it.copy(
@@ -2503,6 +2516,7 @@ class MeetingRoomEngine internal constructor(
 
     private fun stopLocalRecordingLocked() {
         val result = runCatchingLogged(E2E_LOG_TAG, "stop_local_recording") { localRecorder.stop() }.getOrNull()
+        syncRemoteAudioPcmDemandLocked()
         if (result == null && !mutableUiState.value.localRecordingActive) return
         if (result == null || !result.completed) {
             val partial = result?.takeIf { it.bytesWritten > 0 && it.file.isFile }
@@ -4948,6 +4962,33 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
+    private var lastSyncedRemoteAudioPcmEnabled: Boolean? = null
+
+    private fun syncRemoteAudioPcmDemandLocked() {
+        val handle = roomHandle
+        if (handle == 0L) {
+            lastSyncedRemoteAudioPcmEnabled = null
+            return
+        }
+        val needed = (enqueueRemoteAudio !== NOOP_REMOTE_AUDIO_SINK) ||
+            localRecorder.isActive() ||
+            speechTranscriptCoordinator.needsRemoteAudioPcm()
+        if (lastSyncedRemoteAudioPcmEnabled == needed) return
+        if (api.setRemoteAudioPcmEnabled(handle, needed) == 0) {
+            lastSyncedRemoteAudioPcmEnabled = needed
+        }
+    }
+
+    private fun extendRemoteSpeakingWindow(epoch: Long, participant: String) {
+        if (participant.isEmpty()) return
+        val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        if ((remoteSpeakingUntilMs[participant] ?: 0L) < now + 250L) {
+            synchronized(remoteSpeakingUntilMs) {
+                if (speakingEpoch == epoch) remoteSpeakingUntilMs[participant] = now + 500L
+            }
+        }
+    }
+
     private fun mutePublishedAudioQuietly() {
         if (roomHandle != 0L && audioPublished && audioSource != 0L) {
             runCatchingLogged(E2E_LOG_TAG, "mute_published_audio_quietly") { api.setLocalAudioMuted(roomHandle, audioSource, true) { _, _ -> } }
@@ -6168,13 +6209,13 @@ class MeetingRoomEngine internal constructor(
                 idx += step
             }
             if (peak > 800) {
-                val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-                if ((remoteSpeakingUntilMs[participant] ?: 0L) < now + 250L) {
-                    synchronized(remoteSpeakingUntilMs) {
-                        if (speakingEpoch == epoch) remoteSpeakingUntilMs[participant] = now + 500L
-                    }
-                }
+                extendRemoteSpeakingWindow(epoch, participant)
             }
+        }
+
+        override fun onRemoteVoiceActivity(participant: String, sid: String, speaking: Boolean) {
+            if (!speaking || generation != epoch || closed.get()) return
+            extendRemoteSpeakingWindow(epoch, participant)
         }
 
         private fun applyStreamOperateModeration(op: MeetingModerationCodec.StreamOperateEvent) {

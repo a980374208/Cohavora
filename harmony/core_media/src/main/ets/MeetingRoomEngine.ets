@@ -1367,6 +1367,7 @@ export class MeetingRoomEngine {
       const callbacks: NativeRoomCallbacks = this.buildRoomCallbacks(params, gen);
       const room: number = KernelNativeBridge.roomCreate(callbacks);
       this.roomHandle = room;
+      this.syncRemoteAudioPcmDemand();
       this.remoteControlViewVisible = false;
       this.remoteControlSession = new NativeRemoteControlSession(room, {
         peerStamp: (peerIdentity: string): RemoteControlPeerStamp | null => {
@@ -1478,6 +1479,7 @@ export class MeetingRoomEngine {
       try { KernelNativeBridge.micCaptureAttachRecorder(this.micCaptureHandle, 0); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'leaveMicDetachRecorder', err as Object); }
     }
     this.offlineSpeech.stop();
+    this.syncRemoteAudioPcmDemand();
     this.captionAgentController.stop();
     this.standaloneTranslationQueue.stop();
     this.speechMode = MeetingSpeechMode.OFF;
@@ -2668,6 +2670,7 @@ export class MeetingRoomEngine {
           }
         }
         this.speechStatusText = AppStrings.get('speech_offline_vosk');
+        this.syncRemoteAudioPcmDemand();
       }
     }
     if (!started) {
@@ -2675,6 +2678,7 @@ export class MeetingRoomEngine {
         try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'captionsFallbackDetachAsr', err as Object); }
       }
       this.offlineSpeech.stop();
+      this.syncRemoteAudioPcmDemand();
       await this.speechEngine.start(languageCode);
       started = this.speechEngine.isRunning();
       this.syncMicSpeechPcmCallback();
@@ -3091,6 +3095,7 @@ export class MeetingRoomEngine {
       try { KernelNativeBridge.micCaptureAttachOfflineAsr(this.micCaptureHandle, 0, '', ''); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'publishCaptionFailedDetachAsr', err as Object); }
     }
     this.offlineSpeech.stop();
+    this.syncRemoteAudioPcmDemand();
     this.captionAgentController.stop();
     this.standaloneTranslationQueue.stop();
     this.speechEngine.stop().catch((err: Object) => {
@@ -3805,6 +3810,7 @@ export class MeetingRoomEngine {
   }
 
   private syncMicSpeechPcmCallback(): void {
+    this.syncRemoteAudioPcmDemand();
     if (this.micCaptureHandle <= 0) {
       return;
     }
@@ -3823,6 +3829,17 @@ export class MeetingRoomEngine {
       }
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'syncMicSpeechPcmCallback', err as Object);
+    }
+  }
+
+  private syncRemoteAudioPcmDemand(): void {
+    if (this.roomHandle <= 0) {
+      return;
+    }
+    try {
+      KernelNativeBridge.roomSetRemoteAudioPcmEnabled(this.roomHandle, this.offlineSpeech.isRunning());
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'syncRemoteAudioPcmDemand', CohavoraLogger.formatSafeError(err as Object));
     }
   }
 
