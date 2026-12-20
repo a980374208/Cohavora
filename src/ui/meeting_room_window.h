@@ -217,6 +217,7 @@ protected:
 private slots:
 	void onTimerTick();
 	void onRemoteRenderTick();
+	void onProactiveRemoteRenderWake();
 
 private:
 	friend class ::CameraOwnerInspectionAccess;
@@ -469,6 +470,8 @@ private:
 	void bindLocalMediaSources();
 	void attachCoordinatorSession();
 	void stopLiveKitSession(bool requestLeave = true);
+	std::function<void()> makeVideoRenderReadyNotifier();
+	void scheduleRemoteRenderPull();
 
 	std::shared_ptr<OpenMeeting::MeetingCoordinator> _coordinator;
 
@@ -476,6 +479,11 @@ private:
 	int _elapsedSeconds = 0;
 	QTimer *_meetingTimer = nullptr;
 	QTimer *_remoteRenderTimer = nullptr;
+	QTimer *_remoteRenderCoalesceTimer = nullptr;
+	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _videoRenderUiGate;
+	std::shared_ptr<std::atomic<bool>> _remoteRenderPullQueued =
+		std::make_shared<std::atomic<bool>>(false);
+	std::chrono::steady_clock::time_point _lastRemoteRenderPullSteady{};
 	std::unique_ptr<livekit::render::VideoRenderSession> _remoteRenderSession;
 	std::atomic<bool> _usingGpuBackend{false};
 	bool _gpuBackendActivationAttempted = false;
@@ -641,6 +649,7 @@ private:
 	QPointer<MeetingUI::Window::AppSurfaceHost> _pollSurfaceHost;
 	bool _perimeterMediaLoadFrozen = false;
 	bool _registeredHighLoadMeeting = false;
+	int _reportedEffectMediaStreams = 0;
 	QRect _topBandRect;
 	QRect computeTopBandRect() const;
 	void syncPerimeterSurfaceHosts();

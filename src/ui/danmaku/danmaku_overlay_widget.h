@@ -65,7 +65,12 @@ signals:
 protected:
     void paintEvent(QPaintEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+    bool handleNativePassThrough(void *message, long *result);
+#else
     bool nativeEvent(const QByteArray &eventType, void *message, long *result) override;
+#endif
 
 private:
     struct ActiveSprite {
