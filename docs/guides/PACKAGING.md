@@ -78,7 +78,7 @@ After verifying the installer signature, generate the Ed25519-signed `latest.jso
 ### Preprocessor Parameters & Behavior
 
 - Standard packages bundle `Cohavora.exe`, `renderers/*.dll`, application icons, and [LICENSE](../../LICENSE). Pass `-IncludeHevc` to `build-installer.ps1` to verify and bundle the optional HEVC decoder runtime and its licenses.
-- `AppBuildDir` defaults to `../Cohavora-private/build-debug/src/app/Release/` when compiling the `.iss` directly; override it to point at `out/build/windows-x64-release/src/app/Release` or a clean `cmake --install` staging directory.
+- `AppBuildDir` defaults to `../Cohavora-test/build-debug/src/app/Release/` when compiling the `.iss` directly; override it to point at `out/build/windows-x64-release/src/app/Release` or a clean `cmake --install` staging directory.
 - Installer behavior: supports Simplified Chinese & English, desktop shortcuts, optional auto-launch, per-machine (`/ALLUSERS`) or per-user (`/CURRENTUSER`) installation, in-place upgrades via fixed `AppId`, and silent installation (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="<path>"`). User data/credentials are preserved on uninstall.
 - NSIS via CPack (`-G NSIS`) remains an independent legacy entry with separate uninstall metadata; do not mix upgrades between Inno Setup and NSIS.
 

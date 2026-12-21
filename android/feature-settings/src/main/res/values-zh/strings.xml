@@ -733,4 +733,8 @@
     <string name="settings_fx_paste_empty">剪贴板为空</string>
     <string name="settings_fx_idle_power_save_title">背景静置节能</string>
     <string name="settings_fx_idle_power_save_sub">静置时暂停背景渲染以省电，触摸或切页时刷新；关闭后持续流畅播放</string>
+    <string name="settings_fx_panel_opacity_label">面板不透明度</string>
+    <string name="settings_fx_panel_opacity_simple_hint">简约模式下固定为不透明背景；切换动态背景特效后生效</string>
+    <string name="settings_search_panel_opacity_title">面板不透明度</string>
+    <string name="settings_search_panel_opacity_sub" formatted="false">调节卡片、顶栏、输入框与底栏的半透明玻璃通透度（40%–100%）</string>
 </resources>

@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AppearanceMode, AppLocale, SavedMeetingMinutesItem } from 'core_model';
-import { StatusBadgePillV2, StatusBadgeTone, paletteForMode } from 'core_designsystem';
+import {
+  StatusBadgePillV2,
+  StatusBadgeTone,
+  cardGlass,
+  effectiveGlassBorder,
+  paletteForMode
+} from 'core_designsystem';
 
 export function savedMinutesKey(item: SavedMeetingMinutesItem): string {
   return `${item.id}_${item.createdAtMs}_${item.markdown.length}`;
@@ -16,6 +22,8 @@ export function sameSavedMinutesItem(a: SavedMeetingMinutesItem, b: SavedMeeting
 @ComponentV2
 export struct HomeMinutesHistoryDelegate {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param itemId: string = '';
   @Param meetingTitle: string = '';
   @Param createdAtMs: number = 0;
@@ -57,8 +65,8 @@ export struct HomeMinutesHistoryDelegate {
     .width('100%')
     .padding(14)
     .borderRadius(14)
-    .backgroundColor(paletteForMode(this.themeMode).surface)
-    .border({ width: 1, color: paletteForMode(this.themeMode).border })
+    .backgroundColor(cardGlass(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta))
+    .border({ width: 1, color: effectiveGlassBorder(paletteForMode(this.themeMode), this.effectMode) })
     .onClick(() => {
       this.onOpenDetail(this.itemId);
     })

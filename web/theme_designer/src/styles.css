@@ -3067,7 +3067,7 @@ html[data-tone="teal"] #fx-canvas {
 #sample-confirm header,#sample-confirm footer {display:flex;align-items:center}
 #sample-confirm header {height:40px;border-bottom:1px solid var(--border);padding:0 8px 0 14px;justify-content:space-between}
 #sample-confirm header button {width:30px;height:30px;font-size:18px;color:var(--mk-sub)}
-#sample-confirm p {margin:0;padding:24px 40px 0;height:64px}
+#sample-confirm p {margin:0;padding:24px 40px 0;height:60px}
 /* Qt uses a shorter text line box above standard display scaling. */
 @media (min-resolution:1.25dppx) {
   #sample-confirm p {height:62px}
@@ -3275,7 +3275,7 @@ html[data-tone="teal"] #fx-canvas {
 :where(.client-window:not(.mobile-preview)) .mk-auth-card .mk-auth-close {top:29px;right:7%;font-size:19px}
 :where(.client-window:not(.mobile-preview)) .mk-meet-shell :is(.mk-meet-top-band,.mk-meet-bottom-band) {background:none;border:none;backdrop-filter:none}
 :where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-meet-bar {height:44px;background:linear-gradient(var(--mk-room-header),var(--mk-room-header)),var(--mk-top);padding-inline:14px}
-:where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-warn-strip {height:65px;background:var(--mk-room-notice);font-size:13px;color:var(--mk-ink);border-bottom:1px solid var(--mk-edge)}
+:where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-warn-strip {height:59px;background:var(--mk-room-notice);font-size:13px;color:var(--mk-ink);border-bottom:1px solid var(--mk-edge)}
 :where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-meet-bottom-band {height:72px;flex-basis:72px;gap:10px}
 :where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-cluster {height:46px;padding:5px;justify-content:space-around;box-shadow:0 2px 1px #0002}
 :where(.client-window:not(.mobile-preview)) .mk-meet-shell .mk-cluster-input {width:96px;height:34px}

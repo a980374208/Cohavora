@@ -54,4 +54,9 @@
     <string name="contacts_default_department">企业成员</string>
     <string name="contacts_default_job_title">成员</string>
     <string name="contacts_select_placeholder">选择联系人查看详情</string>
+    <string name="contacts_add_contact_cd">添加联系人</string>
+    <string name="contacts_add_dialog_title">添加联系人</string>
+    <string name="contacts_add_target_label">账号或用户 ID</string>
+    <string name="contacts_add_target_empty_err">请输入对方账号或用户 ID</string>
+    <string name="contacts_add_send_btn">发送申请</string>
 </resources>

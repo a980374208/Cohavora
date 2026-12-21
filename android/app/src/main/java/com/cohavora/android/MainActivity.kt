@@ -224,7 +224,8 @@ private data class NavRootSessionSlice(
     val incomingCall: CallSessionUi?,
     val outgoingCall: CallSessionUi?,
     val meetingEndedNotice: MeetingEndedNotice?,
-    val showBiometricEnrollDialog: Boolean = false
+    val showBiometricEnrollDialog: Boolean = false,
+    val pendingContactRequestCount: Int = 0
 ) {
     companion object {
         fun from(state: AppSessionUiState) = NavRootSessionSlice(
@@ -233,7 +234,8 @@ private data class NavRootSessionSlice(
             incomingCall = state.incomingCall,
             outgoingCall = state.outgoingCall,
             meetingEndedNotice = state.meetingEndedNotice,
-            showBiometricEnrollDialog = state.showBiometricEnrollDialog
+            showBiometricEnrollDialog = state.showBiometricEnrollDialog,
+            pendingContactRequestCount = state.contactRequests.count { !it.accepted }
         )
     }
 }
@@ -276,6 +278,10 @@ private data class NavRootShareSlice(
 class MainActivity : ComponentActivity() {
     private val inPipModeState = mutableStateOf(false)
     private val pipLeaveTriggerState = mutableStateOf(0)
+    private var callMediaSession: android.media.session.MediaSession? = null
+    @Volatile private var mediaSessionHasIncomingCall: Boolean = false
+    @Volatile private var mediaSessionHasOutgoingCall: Boolean = false
+    @Volatile private var mediaSessionInMeeting: Boolean = false
     private val openMeetingTriggerState = mutableStateOf(0)
     private val systemLocaleState = mutableStateOf(AppLocale.currentSystemLocale())
     private val pipEligibleState = AtomicBoolean(false)
@@ -409,7 +415,11 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localizedConfig,
                 LocalAppLanguage provides effectiveLanguage
             ) {
-                CohavoraTheme(appearanceMode = effectiveAppearance, visualEffectMode = settings.visualEffectMode) {
+                CohavoraTheme(
+                    appearanceMode = effectiveAppearance,
+                    visualEffectMode = settings.visualEffectMode,
+                    panelOpacityDelta = settings.panelOpacityDelta
+                ) {
                     if (startupReady) {
                         val (meetingEngine, sessionController) = remember(app) {
                             bindEngineAndSessionRefs(app)
@@ -427,6 +437,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onEnterPip = { enterMeetingPip() },
                             onSyncLockscreenCallWake = { active -> setLockscreenCallWake(active) },
+                            onSyncCallMediaSession = { hasIn, hasOut, inMeeting ->
+                                syncCallMediaSession(hasIn, hasOut, inMeeting)
+                            },
                             onSelectLanguage = { lang ->
                                 settingsStore.setAppLanguage(lang)
                                 AppLocale.setSelectedLanguage(lang)
@@ -640,12 +653,105 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        releaseCallMediaSession()
         automationWsHost?.stop()
         automationWsHost = null
         orientationController?.release()
         orientationController = null
         runCatchingLogged(LOG_TAG, "unregister_pip_receiver") { unregisterReceiver(pipActionReceiver) }
         super.onDestroy()
+    }
+
+    private fun syncCallMediaSession(hasIncoming: Boolean, hasOutgoing: Boolean, inMeeting: Boolean) {
+        mediaSessionHasIncomingCall = hasIncoming
+        mediaSessionHasOutgoingCall = hasOutgoing
+        mediaSessionInMeeting = inMeeting
+        if (!hasIncoming && !hasOutgoing && !inMeeting) {
+            releaseCallMediaSession()
+            return
+        }
+        val session = callMediaSession ?: runCatchingLogged(LOG_TAG, "create_call_media_session") {
+            android.media.session.MediaSession(this, "CohavoraCallSession").apply {
+                setCallback(object : android.media.session.MediaSession.Callback() {
+                    override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        val keyEvent: android.view.KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                        }
+                        if (keyEvent == null || keyEvent.action != android.view.KeyEvent.ACTION_DOWN || keyEvent.repeatCount > 0) {
+                            return super.onMediaButtonEvent(mediaButtonIntent)
+                        }
+                        return when (keyEvent.keyCode) {
+                            android.view.KeyEvent.KEYCODE_HEADSETHOOK,
+                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+                            android.view.KeyEvent.KEYCODE_CALL -> {
+                                when {
+                                    mediaSessionHasIncomingCall -> {
+                                        sessionControllerRef?.acceptIncomingCall()
+                                        true
+                                    }
+                                    mediaSessionInMeeting -> {
+                                        val eng = meetingEngineRef
+                                        if (eng != null) {
+                                            eng.setMicrophone(!eng.uiState.value.micEnabled)
+                                        }
+                                        true
+                                    }
+                                    else -> super.onMediaButtonEvent(mediaButtonIntent)
+                                }
+                            }
+                            android.view.KeyEvent.KEYCODE_ENDCALL,
+                            android.view.KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                when {
+                                    mediaSessionHasIncomingCall -> {
+                                        sessionControllerRef?.rejectIncomingCall()
+                                        true
+                                    }
+                                    mediaSessionHasOutgoingCall -> {
+                                        sessionControllerRef?.cancelOutgoingCall()
+                                        true
+                                    }
+                                    mediaSessionInMeeting -> {
+                                        meetingEngineRef?.leaveRoom()
+                                        true
+                                    }
+                                    else -> super.onMediaButtonEvent(mediaButtonIntent)
+                                }
+                            }
+                            else -> super.onMediaButtonEvent(mediaButtonIntent)
+                        }
+                    }
+                })
+                setPlaybackState(
+                    android.media.session.PlaybackState.Builder()
+                        .setActions(
+                            android.media.session.PlaybackState.ACTION_PLAY_PAUSE or
+                                android.media.session.PlaybackState.ACTION_PLAY or
+                                android.media.session.PlaybackState.ACTION_STOP
+                        )
+                        .setState(android.media.session.PlaybackState.STATE_PLAYING, 0L, 1f)
+                        .build()
+                )
+            }
+        }.getOrNull()?.also { callMediaSession = it } ?: return
+        runCatchingLogged(LOG_TAG, "activate_call_media_session") {
+            if (!session.isActive) {
+                session.isActive = true
+            }
+        }
+    }
+
+    private fun releaseCallMediaSession() {
+        val session = callMediaSession ?: return
+        callMediaSession = null
+        runCatchingLogged(LOG_TAG, "release_call_media_session") {
+            session.isActive = false
+            session.setCallback(null)
+            session.release()
+        }
     }
 
     private fun canUseSystemPip(): Boolean =
@@ -804,6 +910,7 @@ private fun CohavoraNavRoot(
     ) -> Unit,
     onEnterPip: () -> Unit,
     onSyncLockscreenCallWake: (active: Boolean) -> Unit = {},
+    onSyncCallMediaSession: (hasIncoming: Boolean, hasOutgoing: Boolean, inMeeting: Boolean) -> Unit = { _, _, _ -> },
     onSelectLanguage: (AppLanguage) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -979,6 +1086,13 @@ private fun CohavoraNavRoot(
         } else if (!rootRoom.hasActiveMeeting) {
             onSyncLockscreenCallWake(false)
         }
+    }
+    LaunchedEffect(rootSession.incomingCall != null, rootSession.outgoingCall != null, rootRoom.hasActiveMeeting) {
+        onSyncCallMediaSession(
+            rootSession.incomingCall != null,
+            rootSession.outgoingCall != null,
+            rootRoom.hasActiveMeeting
+        )
     }
     LaunchedEffect(currentRoute, isInPipMode) {
         if (currentRoute != Routes.Settings) {
@@ -1482,7 +1596,10 @@ private fun CohavoraNavRoot(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
+    var pendingAttachmentRecipient by remember { mutableStateOf("") }
     val pickAttachmentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val recipientSnapshot = pendingAttachmentRecipient
+        pendingAttachmentRecipient = ""
         if (uri == null) return@rememberLauncherForActivityResult
         exportScope.launch {
             val loaded = withContext(Dispatchers.IO) {
@@ -1520,7 +1637,7 @@ private fun CohavoraNavRoot(
                 }
             }
             loaded.onSuccess { (mediaType, name, bytes) ->
-                meetingEngine.sendChatAttachment(mediaType, name, bytes)
+                meetingEngine.sendChatAttachment(mediaType, name, bytes, recipientIdentity = recipientSnapshot)
             }.onFailure { err ->
                 val text = AppStrings.get(
                     when (err.message) {
@@ -1533,6 +1650,14 @@ private fun CohavoraNavRoot(
             }
         }
     }
+    val blockedDirectOpenExts = remember {
+        setOf(
+            "apk", "aab", "dex", "jar", "sh", "bash", "so", "bin", "run", "hap",
+            "exe", "msi", "msp", "bat", "cmd", "com", "scr", "ps1", "vbs",
+            "js", "jse", "hta", "reg", "lnk", "url", "dll", "py", "rb", "pl",
+            "dmg", "pkg", "iso", "img", "svg"
+        )
+    }
     val openAttachmentCallback: (ChatMessageUi) -> Unit = { item ->
         if (item.localFilePath.isBlank()) {
             Toast.makeText(context, AppStrings.get(S.app_attachment_not_ready), Toast.LENGTH_SHORT).show()
@@ -1542,15 +1667,26 @@ private fun CohavoraNavRoot(
                 if (!file.exists()) {
                     Toast.makeText(context, AppStrings.get(S.app_attachment_cache_cleared), Toast.LENGTH_SHORT).show()
                 } else {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    val ext = item.fileName.substringAfterLast('.', "").lowercase()
-                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                        ?: if (item.kind == com.cohavora.core.model.ChatMessageKind.Image) "image/*" else "*/*"
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, mime)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    fun normalizedExt(rawName: String): String {
+                        val base = rawName.substringAfterLast('/').substringAfterLast('\\')
+                            .substringBefore(':').trimEnd('.', ' ', '\t')
+                        val dot = base.lastIndexOf('.')
+                        return if (dot >= 0 && dot + 1 < base.length) base.substring(dot + 1).lowercase() else ""
                     }
-                    context.startActivity(intent)
+                    val ext = normalizedExt(item.fileName)
+                    val diskExt = normalizedExt(file.name)
+                    if (ext in blockedDirectOpenExts || diskExt in blockedDirectOpenExts) {
+                        Toast.makeText(context, AppStrings.get(S.app_attachment_open_failed), Toast.LENGTH_LONG).show()
+                    } else {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                            ?: if (item.kind == com.cohavora.core.model.ChatMessageKind.Image) "image/*" else "*/*"
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(intent)
+                    }
                 }
             }.onFailure { ex ->
                 val tip = AppStrings.get(
@@ -1826,6 +1962,7 @@ private fun CohavoraNavRoot(
                 CohavoraNavigationRail(
                     currentTab = currentMainTab ?: lastMainTab,
                     showMeetingTab = rootRoom.hasActiveMeeting,
+                    contactsBadgeCount = rootSession.pendingContactRequestCount,
                     onSelectTab = onSelectMainTab
                 )
             }
@@ -2329,7 +2466,7 @@ private fun CohavoraNavRoot(
                     onSwitchCamera = meetingEngine::switchCamera,
                     onToggleHandRaised = meetingEngine::toggleHandRaised,
                     inviteContactsLabel = inviteLabel,
-                    onInviteContacts = if (inviteContacts.isEmpty()) null else { { showInviteContacts = true } },
+                    onInviteContacts = if (sessionState.isActiveDirectCall || inviteContacts.isEmpty()) null else { { showInviteContacts = true } },
                     onSendSipDtmf = { code, digit, targetIdentity, onResult ->
                         val cleanTarget = targetIdentity.trim()
                         if (cleanTarget.isEmpty()) {
@@ -2338,8 +2475,10 @@ private fun CohavoraNavRoot(
                             meetingEngine.sendSipDtmf(code, digit, listOf(cleanTarget), onResult)
                         }
                     },
-                    onSendChatMessage = meetingEngine::sendChatMessage,
+                    onSendChatMessage = { txt -> meetingEngine.sendChatMessage(txt) },
+                    onSendChatMessageTo = { txt, recipient -> meetingEngine.sendChatMessage(txt, recipient) },
                     onPickChatAttachment = {
+                        pendingAttachmentRecipient = ""
                         runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }
                             .onFailure {
                                 Toast.makeText(
@@ -2349,6 +2488,19 @@ private fun CohavoraNavRoot(
                                 ).show()
                             }
                     },
+                    onPickChatAttachmentForRecipient = { recipient ->
+                        pendingAttachmentRecipient = recipient
+                        runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }
+                            .onFailure {
+                                pendingAttachmentRecipient = ""
+                                Toast.makeText(
+                                    context,
+                                    AppStrings.get(S.app_attachment_picker_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                    },
+                    onRecallChatMessage = meetingEngine::recallChatMessage,
                     onCancelChatAttachment = meetingEngine::cancelChatAttachment,
                     onOpenChatAttachment = openAttachmentCallback,
                     onSaveChatAttachment = { msg ->
@@ -2363,6 +2515,10 @@ private fun CohavoraNavRoot(
                                 ).show()
                             }
                     },
+                    onSetAllParticipantsMuted = meetingEngine::setAllParticipantsMuted,
+                    onMuteParticipant = meetingEngine::muteParticipant,
+                    onSpotlightParticipant = meetingEngine::spotlightParticipant,
+                    onRemoveParticipant = sessionController::removeMeetingParticipant,
                     onSelectAudioRoute = meetingEngine::applyAudioRoute,
                     onAttachSurface = meetingEngine::attachVideoSurface,
                     onResizeSurface = meetingEngine::resizeVideoSurface,
@@ -2377,7 +2533,18 @@ private fun CohavoraNavRoot(
                         val tip = launchFileExport(File(path), "audio/wav", AppStrings.get(S.app_export_recording_label))
                         Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                     },
-                    onGenerateAiMinutes = meetingEngine::generateAiMeetingMinutes,
+                    onGenerateAiMinutes = { mId, ep, mdl, k ->
+                        meetingEngine.generateAiMeetingMinutes(
+                            meetingId = mId,
+                            endpoint = ep,
+                            model = mdl,
+                            key = k,
+                            protocol = activeAiProfile.protocol,
+                            customHeaders = activeAiProfile.customHeaders,
+                            connectTimeoutMs = activeAiProfile.connectTimeoutMs,
+                            idleTimeoutMs = activeAiProfile.idleTimeoutMs,
+                        )
+                    },
                     onStartDeviceCaptions = meetingEngine::startDeviceCaptions,
                     onStartRoomCaptionAgent = sessionController::startRoomCaptionAgent,
                     onStopMeetingSpeech = meetingEngine::stopMeetingSpeech,
@@ -2392,6 +2559,7 @@ private fun CohavoraNavRoot(
                     defaultTranslationCustomHeaders = translationDefaults.customHeaders,
                     defaultTranslationConnectTimeoutMs = translationDefaults.connectTimeoutMs,
                     defaultTranslationIdleTimeoutMs = translationDefaults.idleTimeoutMs,
+                    defaultTranslationProtocol = translationDefaults.protocol,
                     aiAssistantEndpoint = activeAiProfile.endpoint,
                     aiAssistantModel = activeAiProfile.model,
                     aiAssistantApiKey = aiAssistantApiKey,
@@ -2896,6 +3064,8 @@ private fun CohavoraNavRoot(
                     onSelectAppearance = settingsStore::setAppearanceMode,
                     onSelectVisualEffect = settingsStore::setVisualEffectMode,
                     onToggleBackgroundIdlePowerSave = settingsStore::setBackgroundIdlePowerSave,
+                    onPreviewPanelOpacityDelta = settingsStore::previewPanelOpacityDelta,
+                    onCommitPanelOpacityDelta = settingsStore::setPanelOpacityDelta,
                     onSelectLanguage = onSelectLanguage,
                     onSetMeetingKey = sessionController::setMeetingKey,
                     onUpdateSettings = settingsStore::update,
@@ -3091,6 +3261,7 @@ private fun CohavoraNavRoot(
             FloatingGlassNavBar(
                 currentTab = currentMainTab ?: lastMainTab,
                 showMeetingTab = rootRoom.hasActiveMeeting,
+                contactsBadgeCount = rootSession.pendingContactRequestCount,
                 onSelectTab = onSelectMainTab
             )
         }
@@ -3101,7 +3272,8 @@ private fun CohavoraNavRoot(
             onAcceptIncoming = sessionController::acceptIncomingCall,
             onRejectIncoming = sessionController::rejectIncomingCall,
             onCancelOutgoing = sessionController::cancelOutgoingCall,
-            inForeground = appInForeground
+            inForeground = appInForeground,
+            modifier = Modifier.align(Alignment.TopCenter)
         )
 
         if (rootSession.isAuthenticated && rootSession.showBiometricEnrollDialog) {

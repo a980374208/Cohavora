@@ -54,4 +54,9 @@
     <string name="contacts_default_department">Organization Member</string>
     <string name="contacts_default_job_title">Member</string>
     <string name="contacts_select_placeholder">Select a contact to view details</string>
+    <string name="contacts_add_contact_cd">Add contact</string>
+    <string name="contacts_add_dialog_title">Add Contact</string>
+    <string name="contacts_add_target_label">Account or User ID</string>
+    <string name="contacts_add_target_empty_err">Please enter an account or user ID</string>
+    <string name="contacts_add_send_btn">Send Request</string>
 </resources>

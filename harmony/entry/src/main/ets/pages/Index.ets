@@ -1006,7 +1006,12 @@ struct Index {
         rosiness: cfg.beauty.rosiness,
         sharpen: cfg.beauty.sharpen,
         lutStrength: cfg.beauty.lutStrength,
-        lutId: cfg.beauty.lutId
+        lutId: cfg.beauty.lutId,
+        backlight: cfg.beauty.backlight,
+        underEye: cfg.beauty.underEye,
+        teethWhiten: cfg.beauty.teethWhiten,
+        eyeBrighten: cfg.beauty.eyeBrighten,
+        nasolabial: cfg.beauty.nasolabial
       },
       reshape: {
         enabled: cfg.reshape.enabled,
@@ -1090,7 +1095,12 @@ struct Index {
       rosiness: src.beauty.rosiness,
       sharpen: src.beauty.sharpen,
       lutStrength: src.beauty.lutStrength,
-      lutId: src.beauty.lutId
+      lutId: src.beauty.lutId,
+      backlight: src.beauty.backlight,
+      underEye: src.beauty.underEye,
+      teethWhiten: src.beauty.teethWhiten,
+      eyeBrighten: src.beauty.eyeBrighten,
+      nasolabial: src.beauty.nasolabial
     };
     base.reshape = {
       enabled: src.reshape.enabled,
@@ -1309,6 +1319,7 @@ struct Index {
       }) {
         TabContent() {
           HomeScreen({
+            isTabActive: this.effectiveActiveTab(this.snapshot) === 'home',
             displayName: this.resolveDisplayName(this.snapshot),
             accountLabel: this.resolveAccountEmail(this.snapshot),
             profileEmail: this.snapshot.profile !== null ? this.snapshot.profile.email : '',
@@ -1378,6 +1389,7 @@ struct Index {
 
         TabContent() {
           ContactsScreen({
+            isTabActive: this.effectiveActiveTab(this.snapshot) === 'contacts',
             directory: this.snapshot.directory,
             presence: this.snapshot.presence,
             orgTreeModel: this.controller.orgTreeModel,
@@ -1400,6 +1412,7 @@ struct Index {
         TabContent() {
           Column() {
             SettingsScreen({
+              isTabActive: this.effectiveActiveTab(this.snapshot) === 'settings',
               settings: this.snapshot.settings,
               displayName: this.resolveDisplayName(this.snapshot),
               accountEmail: this.resolveAccountEmail(this.snapshot),

@@ -11,6 +11,7 @@
 #include "src/ui/window/app_dialog.h"
 #include "src/ui/window/app_surface_host.h"
 #include "src/ui/copilot_chat_canvas_widget.h"
+#include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
 #include <QtCore/QAbstractListModel>
@@ -1568,7 +1569,8 @@ void CopilotSidebarWidget::buildUi() {
 	_attachmentStrip->hide();
 	composerLayout->addWidget(_attachmentStrip);
 
-	_inputEdit = new QPlainTextEdit(_composerCard);
+	auto *inputEdit = new MeetingUI::ImePlaceholderPlainTextEdit(_composerCard);
+	_inputEdit = inputEdit;
 	_inputEdit->setObjectName(QStringLiteral("CopilotInputEdit"));
 	_inputEdit->setFrameShape(QFrame::NoFrame);
 	Style::setSurfaceRole(*_inputEdit, Style::SurfaceRole::ContentTransparent);
@@ -1579,7 +1581,7 @@ void CopilotSidebarWidget::buildUi() {
 		_inputEdit->viewport()->setAutoFillBackground(false);
 	}
 	_inputEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copilot message input"));
-	_inputEdit->setPlaceholderText(QCoreApplication::translate(
+	inputEdit->setManagedPlaceholderText(QCoreApplication::translate(
 		"MeetingUI",
 		"Chat with Copilot (/ commands, # context)"));
 	_inputEdit->setFixedHeight(kMinInputHeight);
@@ -2501,6 +2503,7 @@ void CopilotSidebarWidget::onSendOrStopClicked() {
 	}
 	_applyingDictationEdit = true;
 	_inputEdit->clear();
+	static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_inputEdit)->syncPlaceholderForPreedit();
 	_applyingDictationEdit = false;
 	_dictationTracker.beginSession(0);
 	clearPendingImages();
@@ -3028,6 +3031,18 @@ void CopilotSidebarWidget::onModePermClicked() {
 	connect(confirmAllAct, &QAction::triggered, this, [this] {
 		if (_coordinator) {
 			_coordinator->setPermissionMode(AgentPermissionMode::ConfirmAll);
+		}
+	});
+
+	menu.addSeparator();
+	QAction *accountDataAct = menu.addAction(
+		QCoreApplication::translate("MeetingUI", "Allow schedule & contacts reading in this chat"));
+	accountDataAct->setCheckable(true);
+	accountDataAct->setEnabled(_coordinator->canAuthorizeAccountData());
+	accountDataAct->setChecked(_coordinator->isAccountDataAuthorized());
+	connect(accountDataAct, &QAction::triggered, this, [this](bool checked) {
+		if (_coordinator) {
+			_coordinator->authorizeAccountDataForCurrentSession(checked);
 		}
 	});
 
@@ -3983,7 +3998,7 @@ void CopilotSidebarWidget::retranslateUi() {
 	}
 	if (_inputEdit) {
 		_inputEdit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copilot message input"));
-		_inputEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI",
+		static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_inputEdit)->setManagedPlaceholderText(QCoreApplication::translate("MeetingUI",
 			"Chat with Copilot (/ commands, # context)"));
 	}
 	if (_addContextBtn) {

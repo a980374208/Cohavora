@@ -440,7 +440,8 @@ private fun NavBarItemContent(
     item: NavBarItemSpec,
     isSelected: Boolean,
     singleLineEllipsis: Boolean = false,
-    drawSelectionPill: Boolean = true
+    drawSelectionPill: Boolean = true,
+    badgeCount: Int = 0
 ) {
     val p = CohavoraThemeTokens.palette
     val tabLabel = tr(item.tab.labelRef)
@@ -467,6 +468,24 @@ private fun NavBarItemContent(
                     .clip(CircleShape)
                     .background(p.success)
             )
+        } else if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 1.dp, end = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(p.danger)
+                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 10.sp
+                )
+            }
         }
     }
     Spacer(Modifier.height(2.dp))
@@ -488,6 +507,7 @@ fun FloatingGlassNavBar(
     currentTab: MainNavTab,
     onSelectTab: (MainNavTab) -> Unit,
     showMeetingTab: Boolean = false,
+    contactsBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -513,7 +533,7 @@ fun FloatingGlassNavBar(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag(CohavoraTestTags.NAV_BAR),
             shape = RoundedCornerShape(999.dp),
-            color = p.glassBg,
+            color = p.navGlass,
             border = BorderStroke(1.dp, p.glassBorder),
             shadowElevation = if (p.isDark) 14.dp else 8.dp
         ) {
@@ -560,7 +580,8 @@ fun FloatingGlassNavBar(
                         NavBarItemContent(
                             item = item,
                             isSelected = isSelected,
-                            drawSelectionPill = false
+                            drawSelectionPill = false,
+                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0
                         )
                     }
                 }
@@ -577,6 +598,7 @@ fun CohavoraNavigationRail(
     currentTab: MainNavTab,
     onSelectTab: (MainNavTab) -> Unit,
     showMeetingTab: Boolean = false,
+    contactsBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -597,7 +619,7 @@ fun CohavoraNavigationRail(
             .width(80.dp)
             .fillMaxHeight()
             .testTag(CohavoraTestTags.NAV_BAR),
-        color = p.surface
+        color = p.navGlass
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -662,7 +684,8 @@ fun CohavoraNavigationRail(
                             item = item,
                             isSelected = isSelected,
                             singleLineEllipsis = true,
-                            drawSelectionPill = fallbackPillActive
+                            drawSelectionPill = fallbackPillActive,
+                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0
                         )
                     }
                 }

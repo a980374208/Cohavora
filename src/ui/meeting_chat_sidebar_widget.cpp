@@ -4,7 +4,9 @@
 #include "src/ui/meeting_chat_sidebar_widget.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
 
+#include "src/core/chat_attachment_core.h"
 #include "src/core/meeting_chat_store.h"
+#include "base/platform/base_platform_file_utilities.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_chat_item_delegate.h"
@@ -304,8 +306,8 @@ protected:
 // ChatInputEdit implementation
 // ----------------------------------------------------
 ChatInputEdit::ChatInputEdit(QWidget *parent)
-    : QPlainTextEdit(parent) {
-    setPlaceholderText(QCoreApplication::translate("MeetingUI", "Type a message... (Enter to send, Shift+Enter for a new line, Ctrl+V to paste an image)"));
+    : MeetingUI::ImePlaceholderPlainTextEdit(parent) {
+    setManagedPlaceholderText(QCoreApplication::translate("MeetingUI", "Type a message... (Enter to send, Shift+Enter for a new line, Ctrl+V to paste an image)"));
     setMinimumHeight(56);
     setMaximumHeight(112);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -325,12 +327,12 @@ void ChatInputEdit::keyPressEvent(QKeyEvent *e) {
             return;
         }
     }
-    QPlainTextEdit::keyPressEvent(e);
+    MeetingUI::ImePlaceholderPlainTextEdit::keyPressEvent(e);
 }
 
 bool ChatInputEdit::canInsertFromMimeData(const QMimeData *source) const {
     if (!source) return false;
-    return source->hasImage() || QPlainTextEdit::canInsertFromMimeData(source);
+    return source->hasImage() || MeetingUI::ImePlaceholderPlainTextEdit::canInsertFromMimeData(source);
 }
 
 void ChatInputEdit::insertFromMimeData(const QMimeData *source) {
@@ -341,7 +343,7 @@ void ChatInputEdit::insertFromMimeData(const QMimeData *source) {
             return;
         }
     }
-    QPlainTextEdit::insertFromMimeData(source);
+    MeetingUI::ImePlaceholderPlainTextEdit::insertFromMimeData(source);
 }
 
 // ----------------------------------------------------
@@ -1106,6 +1108,7 @@ void MeetingChatSidebarWidget::onSendClicked() {
     if (text.isEmpty()) return;
 
     _inputEdit->clear();
+    _inputEdit->syncPlaceholderForPreedit();
     emit messageSent(text);
 }
 
@@ -1314,7 +1317,42 @@ void MeetingChatSidebarWidget::openImagePreviewForId(const QString &messageId) {
 void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
     const ChatMessageItem item = findMessage(messageId);
     if (item.id.isEmpty() || item.isRecalled) return;
+    const auto isBlockedDirectOpen = [](const QString &fileName, const QString &path) -> bool {
+        const QByteArray nameUtf8 = fileName.toUtf8();
+        const QByteArray pathUtf8 = path.toUtf8();
+        return cohavora::chat::IsDirectOpenBlockedAttachment(
+                   std::string_view(nameUtf8.constData(), static_cast<std::size_t>(nameUtf8.size())))
+            || cohavora::chat::IsDirectOpenBlockedAttachment(
+                   std::string_view(pathUtf8.constData(), static_cast<std::size_t>(pathUtf8.size())));
+    };
+    const auto showBlockedFileNotice = [this](const QString &targetPath) {
+        QMessageBox box(
+            QMessageBox::Warning,
+            QCoreApplication::translate("MeetingUI", "Direct Open Blocked"),
+            QCoreApplication::translate(
+                "MeetingUI",
+                "For your security, executable or script attachments cannot be opened directly from chat.\n\nFile location:\n%1")
+                .arg(targetPath),
+            QMessageBox::Close,
+            this);
+        box.setObjectName(QStringLiteral("chatBlockedAttachmentBox"));
+        box.setAccessibleName(QCoreApplication::translate("MeetingUI", "Direct Open Blocked"));
+        auto *revealBtn = box.addButton(
+            QCoreApplication::translate("MeetingUI", "Show in Folder"),
+            QMessageBox::ActionRole);
+        revealBtn->setObjectName(QStringLiteral("chatBlockedAttachmentRevealButton"));
+        box.setDefaultButton(QMessageBox::Close);
+        box.setEscapeButton(QMessageBox::Close);
+        box.exec();
+        if (box.clickedButton() == revealBtn) {
+            base::Platform::ShowInFolder(targetPath);
+        }
+    };
     if (!item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath)) {
+        if (isBlockedDirectOpen(item.fileName, item.localFilePath)) {
+            showBlockedFileNotice(item.localFilePath);
+            return;
+        }
         QDesktopServices::openUrl(QUrl::fromLocalFile(item.localFilePath));
         return;
     }
@@ -1336,6 +1374,10 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
 
     QSaveFile file(savePath);
     if (file.open(QIODevice::WriteOnly) && file.write(item.fileData) == item.fileData.size() && file.commit()) {
+        if (isBlockedDirectOpen(item.fileName, savePath)) {
+            showBlockedFileNotice(savePath);
+            return;
+        }
         const auto res = QMessageBox::information(
             this,
             QCoreApplication::translate("MeetingUI", "Saved"),

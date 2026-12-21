@@ -144,4 +144,10 @@
     <string name="home_combo_custom">自定义</string>
     <string name="home_meeting_status_unsupported">不支持</string>
     <string name="home_meeting_status_completed">已结束</string>
+    <string name="home_schedule_pwd_dialog_title">需要会议密码</string>
+    <string name="home_schedule_pwd_dialog_desc">请输入会议密码以加入「%1$s」。</string>
+    <string name="home_schedule_pwd_input_label">会议密码</string>
+    <string name="home_schedule_pwd_empty_err">请输入会议密码</string>
+    <string name="home_schedule_pwd_join_btn">加入</string>
+    <string name="home_schedule_pwd_cancel_btn">取消</string>
 </resources>

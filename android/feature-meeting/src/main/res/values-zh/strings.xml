@@ -594,4 +594,22 @@
     <string name="meeting_ft_pres_timeout">超时</string>
     <string name="meeting_ft_pres_unsupported">不支持</string>
     <string name="meeting_ft_pres_reset">重置清除</string>
+    <string name="meeting_mod_mute_all_btn">全员静音</string>
+    <string name="meeting_mod_unmute_all_btn">解除全员静音</string>
+    <string name="meeting_mod_mute_member_cd">静音参会人</string>
+    <string name="meeting_mod_spotlight_cd">设为焦点视频</string>
+    <string name="meeting_mod_unspotlight_cd">取消焦点视频</string>
+    <string name="meeting_mod_remove_member_cd">移出会议</string>
+    <string name="meeting_mod_spotlight_badge">焦点</string>
+    <string name="meeting_mod_all_muted_badge">已全员静音</string>
+    <string name="meeting_mod_remove_confirm_title">移出参会人</string>
+    <string name="meeting_mod_remove_confirm_desc">确定将「%1$s」移出当前会议吗？</string>
+    <string name="meeting_mod_remove_confirm_btn">移出</string>
+    <string name="meeting_mod_cancel_btn">取消</string>
+    <string name="meeting_chat_to_label">发送给：%1$s</string>
+    <string name="meeting_chat_everyone">所有人</string>
+    <string name="meeting_chat_private_badge">私聊</string>
+    <string name="meeting_chat_private_to_badge">私聊 → %1$s</string>
+    <string name="meeting_chat_recall_btn">撤回</string>
+    <string name="meeting_chat_select_recipient_title">选择聊天对象</string>
 </resources>
