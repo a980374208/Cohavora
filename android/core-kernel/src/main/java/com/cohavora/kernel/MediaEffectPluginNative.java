@@ -106,6 +106,12 @@ public final class MediaEffectPluginNative {
         String downloadUrl,
         String destChvpackPath);
     public static native int triggerPackDownload(long runtimeHandle, String packId);
+    public interface PackDownloadHandler {
+        /** Returns null/empty on success, or a short safe error code on failure/cancel. */
+        String download(String downloadUrl, String destPath, long cancelToken);
+    }
+    public static native int setPackDownloadHandler(PackDownloadHandler handler);
+    public static native boolean isPackDownloadCancelled(long cancelToken);
     public static native int setVideoEffectBackgroundRgba(
         long runtimeHandle,
         byte[] rgba,

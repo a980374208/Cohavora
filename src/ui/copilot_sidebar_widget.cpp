@@ -2818,35 +2818,37 @@ void CopilotSidebarWidget::onMoreMenuClicked() {
 	if (!_moreActionsBtn) {
 		return;
 	}
-	QMenu menu(this);
-	Theme::styleMenu(menu, resolvedCurrentTone(this));
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	Theme::styleMenu(*menu, resolvedCurrentTone(this));
 
 	const bool hasCoord = !_coordinator.isNull();
 	const bool hasMessages = hasCoord && !_coordinator->messages().isEmpty();
 
-	QAction *newAct = menu.addAction(
+	QAction *newAct = menu->addAction(
 		Theme::icon(Theme::Icon::Plus, Theme::ColorRole::TextSecondary),
 		QCoreApplication::translate("MeetingUI", "New Chat"));
 	newAct->setEnabled(hasCoord && (hasMessages || _coordinator->isStreaming()));
 	connect(newAct, &QAction::triggered, this, &CopilotSidebarWidget::onNewChatClicked);
 
-	QAction *clearAct = menu.addAction(
+	QAction *clearAct = menu->addAction(
 		Theme::icon(Theme::Icon::Trash, Theme::ColorRole::TextSecondary),
 		QCoreApplication::translate("MeetingUI", "Clear Conversation"));
 	clearAct->setEnabled(hasCoord && (hasMessages || _coordinator->isStreaming()));
 	connect(clearAct, &QAction::triggered, this, &CopilotSidebarWidget::onClearClicked);
 
-	QAction *exportAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Export Conversation (.md)"));
+	QAction *exportAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Export Conversation (.md)"));
 	exportAct->setEnabled(hasCoord && hasMessages);
 	connect(exportAct, &QAction::triggered, this, &CopilotSidebarWidget::onExportConversationClicked);
 
-	menu.addSeparator();
-	QAction *settingsAct = menu.addAction(
+	menu->addSeparator();
+	QAction *settingsAct = menu->addAction(
 		Theme::icon(Theme::Icon::Settings, Theme::ColorRole::TextSecondary),
 		QCoreApplication::translate("MeetingUI", "Copilot Settings..."));
 	connect(settingsAct, &QAction::triggered, this, &CopilotSidebarWidget::openSettingsRequested);
 
-	menu.exec(_moreActionsBtn->mapToGlobal(QPoint(0, _moreActionsBtn->height())));
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(_moreActionsBtn->mapToGlobal(QPoint(0, _moreActionsBtn->height())));
 }
 
 void CopilotSidebarWidget::onModelSwitchClicked() {
@@ -2858,13 +2860,14 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 		return;
 	}
 
-	QMenu menu(this);
-	Theme::styleMenu(menu, resolvedCurrentTone(this));
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	Theme::styleMenu(*menu, resolvedCurrentTone(this));
 
 	const auto &profile = _coordinator->profile();
 	const auto &allProfiles = _coordinator->profiles();
 	if (allProfiles.size() > 1) {
-		QMenu *profileMenu = menu.addMenu(QCoreApplication::translate("MeetingUI", "Switch Profile"));
+		QMenu *profileMenu = menu->addMenu(QCoreApplication::translate("MeetingUI", "Switch Profile"));
 		Theme::styleMenu(*profileMenu, resolvedCurrentTone(this));
 		auto *profileGroup = new QActionGroup(profileMenu);
 		profileGroup->setExclusive(true);
@@ -2884,7 +2887,7 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 				}
 			});
 		}
-		menu.addSeparator();
+		menu->addSeparator();
 	}
 
 	QStringList modelList = _coordinator->cachedModels();
@@ -2893,7 +2896,7 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 	}
 
 	if (!modelList.isEmpty()) {
-		auto *modelGroup = new QActionGroup(&menu);
+		auto *modelGroup = new QActionGroup(menu);
 		modelGroup->setExclusive(true);
 		for (const QString &m : modelList) {
 			const auto caps = _coordinator->resolveModelCapabilities(m);
@@ -2901,7 +2904,7 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 			const QString label = ctxLabel.isEmpty()
 				? m
 				: QStringLiteral("%1  (%2)").arg(m, ctxLabel);
-			QAction *act = menu.addAction(label);
+			QAction *act = menu->addAction(label);
 			act->setCheckable(true);
 			act->setChecked(m == profile.model);
 			modelGroup->addAction(act);
@@ -2911,12 +2914,12 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 				}
 			});
 		}
-		menu.addSeparator();
+		menu->addSeparator();
 	}
 
 	// Reasoning Effort submenu
 	if (profile.protocol != AgentProtocolDialect::CustomWebhookJson) {
-		QMenu *reasonMenu = menu.addMenu(QCoreApplication::translate("MeetingUI", "Reasoning Effort"));
+		QMenu *reasonMenu = menu->addMenu(QCoreApplication::translate("MeetingUI", "Reasoning Effort"));
 		Theme::styleMenu(*reasonMenu, resolvedCurrentTone(this));
 		auto *reasonGroup = new QActionGroup(reasonMenu);
 		reasonGroup->setExclusive(true);
@@ -2950,7 +2953,7 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 		}
 	}
 
-	QAction *refreshAct = menu.addAction(
+	QAction *refreshAct = menu->addAction(
 		Theme::icon(Theme::Icon::Refresh, Theme::ColorRole::TextSecondary),
 		_coordinator->isFetchingModels()
 			? QCoreApplication::translate("MeetingUI", "Refreshing models...")
@@ -2963,26 +2966,28 @@ void CopilotSidebarWidget::onModelSwitchClicked() {
 		}
 	});
 
-	menu.addSeparator();
-	QAction *cfgAct = menu.addAction(
+	menu->addSeparator();
+	QAction *cfgAct = menu->addAction(
 		Theme::icon(Theme::Icon::Settings, Theme::ColorRole::TextSecondary),
 		QCoreApplication::translate("MeetingUI", "Configure Endpoint & API Key..."));
 	connect(cfgAct, &QAction::triggered, this, &CopilotSidebarWidget::openSettingsRequested);
 
-	menu.exec(_modelSwitchBtn->mapToGlobal(QPoint(0, -menu.sizeHint().height())));
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(_modelSwitchBtn->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
 }
 
 void CopilotSidebarWidget::onModePermClicked() {
 	if (!_coordinator || !_modePermBtn) {
 		return;
 	}
-	QMenu menu(this);
-	Theme::styleMenu(menu, resolvedCurrentTone(this));
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	Theme::styleMenu(*menu, resolvedCurrentTone(this));
 
-	auto *modeGroup = new QActionGroup(&menu);
+	auto *modeGroup = new QActionGroup(menu);
 	modeGroup->setExclusive(true);
 
-	QAction *agentAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Interactive (Agent tools)"));
+	QAction *agentAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Interactive (Agent tools)"));
 	agentAct->setCheckable(true);
 	agentAct->setChecked(_coordinator->chatMode() == AgentChatMode::Agent);
 	modeGroup->addAction(agentAct);
@@ -2992,7 +2997,7 @@ void CopilotSidebarWidget::onModePermClicked() {
 		}
 	});
 
-	QAction *askAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Ask (Read-only Q&A)"));
+	QAction *askAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Ask (Read-only Q&A)"));
 	askAct->setCheckable(true);
 	askAct->setChecked(_coordinator->chatMode() == AgentChatMode::Ask);
 	modeGroup->addAction(askAct);
@@ -3002,12 +3007,12 @@ void CopilotSidebarWidget::onModePermClicked() {
 		}
 	});
 
-	menu.addSeparator();
-	auto *permGroup = new QActionGroup(&menu);
+	menu->addSeparator();
+	auto *permGroup = new QActionGroup(menu);
 	permGroup->setExclusive(true);
 	const bool inAgentMode = (_coordinator->chatMode() == AgentChatMode::Agent);
 
-	QAction *manualPermAct = menu.addAction(
+	QAction *manualPermAct = menu->addAction(
 		QCoreApplication::translate("MeetingUI", "Manual permissions (confirm actions)"));
 	manualPermAct->setCheckable(true);
 	manualPermAct->setEnabled(inAgentMode);
@@ -3019,7 +3024,7 @@ void CopilotSidebarWidget::onModePermClicked() {
 		}
 	});
 
-	QAction *confirmAllAct = menu.addAction(
+	QAction *confirmAllAct = menu->addAction(
 		QCoreApplication::translate("MeetingUI", "Confirm all tools (strict)"));
 	confirmAllAct->setCheckable(true);
 	confirmAllAct->setEnabled(inAgentMode);
@@ -3031,8 +3036,8 @@ void CopilotSidebarWidget::onModePermClicked() {
 		}
 	});
 
-	menu.addSeparator();
-	QAction *accountDataAct = menu.addAction(
+	menu->addSeparator();
+	QAction *accountDataAct = menu->addAction(
 		QCoreApplication::translate("MeetingUI", "Allow schedule & contacts reading in this chat"));
 	accountDataAct->setCheckable(true);
 	accountDataAct->setEnabled(_coordinator->canAuthorizeAccountData());
@@ -3043,7 +3048,8 @@ void CopilotSidebarWidget::onModePermClicked() {
 		}
 	});
 
-	menu.exec(_modePermBtn->mapToGlobal(QPoint(0, -menu.sizeHint().height())));
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(_modePermBtn->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
 }
 
 void CopilotSidebarWidget::onDictationToggled() {
@@ -3387,12 +3393,22 @@ void CopilotSidebarWidget::onRenameActiveSession() {
 		Style::ControlRole::Primary,
 		true);
 
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->setWindowModality(Qt::WindowModal);
 	connect(cancelBtn, &QPushButton::clicked, dlg, &MeetingUI::Window::AppDialog::reject);
 	connect(saveBtn, &QPushButton::clicked, dlg, &MeetingUI::Window::AppDialog::accept);
-	if (dlg->exec() == QDialog::Accepted) {
-		_coordinator->renameSession(activeId, edit->text());
-	}
-	dlg->deleteLater();
+	QPointer<CopilotSidebarWidget> self(this);
+	QPointer<MeetingUI::Window::AppDialog> dlgGuard(dlg);
+	QPointer<QLineEdit> editGuard(edit);
+	connect(dlg, &QDialog::finished, this, [self, dlgGuard, editGuard, activeId](int result) {
+		if (result == QDialog::Accepted && self && self->_coordinator && editGuard) {
+			self->_coordinator->renameSession(activeId, editGuard->text());
+		}
+		if (dlgGuard) {
+			dlgGuard->deleteLater();
+		}
+	});
+	dlg->open();
 }
 
 void CopilotSidebarWidget::onDeleteActiveSession() {
@@ -3452,15 +3468,16 @@ void CopilotSidebarWidget::onAddContextClicked() {
 	if (!_coordinator || !_coordinator->isConfigured() || !_addContextBtn) {
 		return;
 	}
-	QMenu menu(this);
-	Theme::styleMenu(menu, resolvedCurrentTone(this));
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	Theme::styleMenu(*menu, resolvedCurrentTone(this));
 
 	for (const auto &desc : kContextChipDescriptors) {
 		const bool alreadySelected = std::any_of(
 			_pendingContextChips.cbegin(),
 			_pendingContextChips.cend(),
 			[&desc](const AgentContextChip &chip) { return chip.kind == desc.kind; });
-		QAction *act = menu.addAction(
+		QAction *act = menu->addAction(
 			QStringLiteral("%1 — %2").arg(
 				QCoreApplication::translate("MeetingUI", desc.displayLabel),
 				QCoreApplication::translate("MeetingUI", desc.description)));
@@ -3475,12 +3492,13 @@ void CopilotSidebarWidget::onAddContextClicked() {
 			}
 		});
 	}
-	menu.addSeparator();
-	QAction *imgAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Attach image..."));
+	menu->addSeparator();
+	QAction *imgAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Attach image..."));
 	imgAct->setEnabled(_pendingImages.size() < kMaxAgentImagesPerMessage);
 	connect(imgAct, &QAction::triggered, this, &CopilotSidebarWidget::onAttachImageClicked);
 
-	menu.exec(_addContextBtn->mapToGlobal(QPoint(0, -menu.sizeHint().height())));
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(_addContextBtn->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
 }
 
 void CopilotSidebarWidget::addPendingContextChip(AgentContextChipKind kind) {

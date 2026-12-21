@@ -54,22 +54,38 @@
 namespace MeetingUI {
 namespace {
 void SaveSummary(QWidget *parent, const QByteArray &bytes, QLabel *status) {
-    QFileDialog picker(parent,QCoreApplication::translate("MeetingUI", "Save safe snapshot"));
-    Platform::ScopedUiaWidgetTreeCleanup cleanup(&picker,false);
-    picker.setOption(QFileDialog::DontUseNativeDialog);
-    picker.setAcceptMode(QFileDialog::AcceptSave);
-    picker.setDefaultSuffix(QStringLiteral("json"));
-    picker.setNameFilter(QStringLiteral("JSON (*.json)"));
-    picker.selectFile(QStringLiteral("telemetry-summary.json"));
-    AppTheme::setTone(picker,AppTheme::Tone::Dark);
-    AppTheme::setStyleVariant(picker,"standard-dialog");
-    AppTheme::styleChoiceControls(picker,AppTheme::Tone::Dark);
-    AppTheme::makeDialogAdaptive(picker,{760,520});
-    if (picker.exec()!=QDialog::Accepted || picker.selectedFiles().isEmpty()) return;
-    QSaveFile output(picker.selectedFiles().front());
-    const bool ok=output.open(QIODevice::WriteOnly) && output.write(bytes)==bytes.size() && output.commit();
-    status->setText(ok ? QCoreApplication::translate("MeetingUI", "Snapshot saved") : QCoreApplication::translate("MeetingUI", "Could not save snapshot"));
-    Platform::NotifyUiaStatus(status,status->text());
+    auto *picker = new QFileDialog(parent, QCoreApplication::translate("MeetingUI", "Save safe snapshot"));
+    picker->setAttribute(Qt::WA_DeleteOnClose);
+    picker->setWindowModality(Qt::WindowModal);
+    picker->setOption(QFileDialog::DontUseNativeDialog);
+    picker->setAcceptMode(QFileDialog::AcceptSave);
+    picker->setDefaultSuffix(QStringLiteral("json"));
+    picker->setNameFilter(QStringLiteral("JSON (*.json)"));
+    picker->selectFile(QStringLiteral("telemetry-summary.json"));
+    AppTheme::setTone(*picker, AppTheme::Tone::Dark);
+    AppTheme::setStyleVariant(*picker, "standard-dialog");
+    AppTheme::styleChoiceControls(*picker, AppTheme::Tone::Dark);
+    AppTheme::makeDialogAdaptive(*picker, {760, 520});
+    QPointer<QFileDialog> pickerGuard(picker);
+    QPointer<QLabel> statusGuard(status);
+    QObject::connect(picker, &QDialog::finished, picker,
+        [pickerGuard, statusGuard, bytes](int result) {
+            if (result == QDialog::Accepted && pickerGuard && !pickerGuard->selectedFiles().isEmpty()) {
+                QSaveFile output(pickerGuard->selectedFiles().front());
+                const bool ok = output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit();
+                if (statusGuard) {
+                    statusGuard->setText(ok
+                        ? QCoreApplication::translate("MeetingUI", "Snapshot saved")
+                        : QCoreApplication::translate("MeetingUI", "Could not save snapshot"));
+                    Platform::NotifyUiaStatus(statusGuard, statusGuard->text());
+                }
+            }
+            if (pickerGuard) {
+                Platform::DisconnectUiaForWidgetTree(pickerGuard);
+                pickerGuard->deleteLater();
+            }
+        });
+    picker->open();
 }
 
 QTableView *MakeTelemetryTable(QWidget *parent, const QStringList &headers) {
@@ -249,71 +265,93 @@ void ShowTelemetryExport(QWidget *parent, std::shared_ptr<livekit::telemetry::Te
                          std::int64_t last_utc_ms,
                          std::string frame_trace_snapshot_json) {
 	if (!store) return;
-	DirectoryIconProvider icons(*QApplication::style());
-	QFileDialog dialog(parent, QCoreApplication::translate("MeetingUI", "Export telemetry report"));
-	MeetingUI::Platform::ScopedUiaWidgetTreeCleanup dialogUiaCleanup(&dialog, false);
-	dialog.setObjectName(QStringLiteral("telemetryExportDirectory"));
-	dialog.setOption(QFileDialog::DontUseNativeDialog);
-	dialog.setOption(QFileDialog::ShowDirsOnly);
-	dialog.setFileMode(QFileDialog::Directory);
-	dialog.setIconProvider(&icons);
-	if (auto *buttons = dialog.findChild<QDialogButtonBox *>()) {
+	auto icons = std::make_shared<DirectoryIconProvider>(*QApplication::style());
+	auto *dialog = new QFileDialog(parent, QCoreApplication::translate("MeetingUI", "Export telemetry report"));
+	dialog->setAttribute(Qt::WA_DeleteOnClose);
+	dialog->setWindowModality(Qt::WindowModal);
+	dialog->setObjectName(QStringLiteral("telemetryExportDirectory"));
+	dialog->setOption(QFileDialog::DontUseNativeDialog);
+	dialog->setOption(QFileDialog::ShowDirsOnly);
+	dialog->setFileMode(QFileDialog::Directory);
+	dialog->setIconProvider(icons.get());
+	QObject::connect(dialog, &QObject::destroyed, [icons] {});
+	if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
 		if (auto *accept = buttons->button(QDialogButtonBox::Open))
 			accept->setObjectName(QStringLiteral("telemetryExportAccept"));
 		if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
 			cancel->setObjectName(QStringLiteral("telemetryExportCancel"));
 	}
-	AppTheme::setTone(dialog, AppTheme::Tone::Light);
-	AppTheme::setStyleVariant(dialog, "standard-dialog");
-	AppTheme::styleChoiceControls(dialog, AppTheme::Tone::Light);
-	AppTheme::makeDialogAdaptive(dialog, {760, 520});
-	if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
-	const auto directory = dialog.selectedFiles().front();
+	AppTheme::setTone(*dialog, AppTheme::Tone::Light);
+	AppTheme::setStyleVariant(*dialog, "standard-dialog");
+	AppTheme::styleChoiceControls(*dialog, AppTheme::Tone::Light);
+	AppTheme::makeDialogAdaptive(*dialog, {760, 520});
 	const QPointer<QWidget> guard(parent);
-	auto cancelled = std::make_shared<std::atomic_bool>(false);
-	auto *progress = new QProgressDialog(
-		QCoreApplication::translate("MeetingUI", "Exporting telemetry report..."),
-		QCoreApplication::translate("MeetingUI", "Cancel"), 0, 0, parent);
-	progress->setAttribute(Qt::WA_DeleteOnClose);
-	progress->setWindowModality(Qt::WindowModal);
-	progress->setMinimumDuration(0);
-	progress->show();
-	const QPointer<QProgressDialog> progressGuard(progress);
-	QObject::connect(progress, &QProgressDialog::canceled, progress,
-		[cancelled] { cancelled->store(true, std::memory_order_release); });
-	const auto destination = cohavora::platform::PathFromQString(directory);
-	const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
-	auto completion = [dispatcher, guard, progressGuard](livekit::telemetry::TelemetryExportResult result) {
-			if (dispatcher) dispatcher->Post( [guard, progressGuard, result = std::move(result)] {
-				if (progressGuard) progressGuard->close();
-				if (!guard) return;
-				QMessageBox message(guard);
-				MeetingUI::Platform::ScopedUiaWidgetTreeCleanup messageUiaCleanup(&message, false);
-				message.setObjectName(QStringLiteral("meetingTelemetryExportResult"));
-				message.setWindowTitle(QCoreApplication::translate(
-					"MeetingUI", "Telemetry export"));
-				message.setIcon(result.success
-					? QMessageBox::Information : QMessageBox::Warning);
-				message.setText(result.success
-					? QCoreApplication::translate("MeetingUI", "Report exported")
-					: QCoreApplication::translate("MeetingUI", "Export failed: %1")
-						.arg(QString::fromStdString(result.reason)));
-				if (result.success) {
-					message.setInformativeText(cohavora::platform::QStringFromPath(result.report_directory));
-				}
-				AppTheme::setTone(message, AppTheme::Tone::Dark);
-				message.setStandardButtons(QMessageBox::Ok);
-				if (auto *dismiss = message.button(QMessageBox::Ok))
-					dismiss->setObjectName(QStringLiteral("meetingTelemetryExportDismiss"));
-				message.exec();
-			});
-		};
-	if (record_id.empty())
-		store->ExportCurrent(destination, std::move(completion), cancelled);
-	else
-		store->ExportReport(std::move(record_id), destination,
-			std::move(completion), cancelled, first_utc_ms, last_utc_ms,
-			std::move(frame_trace_snapshot_json));
+	const QPointer<QFileDialog> dialogGuard(dialog);
+	QObject::connect(dialog, &QDialog::finished, dialog,
+		[guard, dialogGuard, store = std::move(store), record_id = std::move(record_id),
+		 first_utc_ms, last_utc_ms,
+		 frame_trace_snapshot_json = std::move(frame_trace_snapshot_json)](int result) mutable {
+			const bool accepted = (result == QDialog::Accepted && dialogGuard && !dialogGuard->selectedFiles().isEmpty());
+			const QString directory = accepted ? dialogGuard->selectedFiles().front() : QString();
+			if (dialogGuard) {
+				Platform::DisconnectUiaForWidgetTree(dialogGuard);
+				dialogGuard->deleteLater();
+			}
+			if (!accepted || !guard || !store) return;
+			auto cancelled = std::make_shared<std::atomic_bool>(false);
+			auto *progress = new QProgressDialog(
+				QCoreApplication::translate("MeetingUI", "Exporting telemetry report..."),
+				QCoreApplication::translate("MeetingUI", "Cancel"), 0, 0, guard);
+			progress->setAttribute(Qt::WA_DeleteOnClose);
+			progress->setWindowModality(Qt::WindowModal);
+			progress->setMinimumDuration(0);
+			progress->show();
+			const QPointer<QProgressDialog> progressGuard(progress);
+			QObject::connect(progress, &QProgressDialog::canceled, progress,
+				[cancelled] { cancelled->store(true, std::memory_order_release); });
+			const auto destination = cohavora::platform::PathFromQString(directory);
+			const auto dispatcher = OpenMeeting::detail::QtDispatchEndpoint::Create();
+			auto completion = [dispatcher, guard, progressGuard](livekit::telemetry::TelemetryExportResult exportResult) {
+				if (dispatcher) dispatcher->Post([guard, progressGuard, exportResult = std::move(exportResult)] {
+					if (progressGuard) progressGuard->close();
+					if (!guard) return;
+					auto *message = new QMessageBox(guard);
+					message->setAttribute(Qt::WA_DeleteOnClose);
+					message->setWindowModality(Qt::WindowModal);
+					message->setObjectName(QStringLiteral("meetingTelemetryExportResult"));
+					message->setWindowTitle(QCoreApplication::translate(
+						"MeetingUI", "Telemetry export"));
+					message->setIcon(exportResult.success
+						? QMessageBox::Information : QMessageBox::Warning);
+					message->setText(exportResult.success
+						? QCoreApplication::translate("MeetingUI", "Report exported")
+						: QCoreApplication::translate("MeetingUI", "Export failed: %1")
+							.arg(QString::fromStdString(exportResult.reason)));
+					if (exportResult.success) {
+						message->setInformativeText(cohavora::platform::QStringFromPath(exportResult.report_directory));
+					}
+					AppTheme::setTone(*message, AppTheme::Tone::Dark);
+					message->setStandardButtons(QMessageBox::Ok);
+					if (auto *dismiss = message->button(QMessageBox::Ok))
+						dismiss->setObjectName(QStringLiteral("meetingTelemetryExportDismiss"));
+					const QPointer<QMessageBox> msgGuard(message);
+					QObject::connect(message, &QMessageBox::finished, message, [msgGuard](int) {
+						if (msgGuard) {
+							Platform::DisconnectUiaForWidgetTree(msgGuard);
+							msgGuard->deleteLater();
+						}
+					});
+					message->open();
+				});
+			};
+			if (record_id.empty())
+				store->ExportCurrent(destination, std::move(completion), cancelled);
+			else
+				store->ExportReport(std::move(record_id), destination,
+					std::move(completion), cancelled, first_utc_ms, last_utc_ms,
+					std::move(frame_trace_snapshot_json));
+		});
+	dialog->open();
 }
 
 namespace {
@@ -1412,9 +1450,16 @@ QDialog *OpenTelemetryDetailsDialog(
 			const auto last = limitRange->isChecked()
 				? rangeEnd->dateTime().toMSecsSinceEpoch() : 0;
 			if (first > last) {
-				QMessageBox::warning(dialog,
+				auto *warn = new QMessageBox(
+					QMessageBox::Warning,
 					QCoreApplication::translate("MeetingUI", "Telemetry export"),
-					QCoreApplication::translate("MeetingUI", "Invalid time range"));
+					QCoreApplication::translate("MeetingUI", "Invalid time range"),
+					QMessageBox::Ok,
+					dialog);
+				warn->setAttribute(Qt::WA_DeleteOnClose);
+				warn->setWindowModality(Qt::WindowModal);
+				AppTheme::setTone(*warn, AppTheme::Tone::Dark);
+				warn->open();
 				return;
 			}
 			const auto selectedId = current.data(TelemetryReportListModel::RecordIdRole).toString().toStdString();

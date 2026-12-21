@@ -1,5 +1,7 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
+import { http } from '@kit.NetworkKit';
 import {
   AudioNsBackend,
   AudioNsMode,
@@ -12,6 +14,9 @@ import {
 import { JsonFieldReader } from 'core_network';
 
 const ME_LOG_TAG: string = 'MediaEffectsController';
+const MAX_PACK_DOWNLOAD_BYTES: number = 32 * 1024 * 1024;
+const MAX_PACK_DOWNLOAD_REDIRECTS: number = 5;
+const MAX_PACK_URL_LEN: number = 2048;
 
 export const KERNEL_STATUS_OK: number = 0;
 export const KERNEL_STATUS_INVALID_ARGUMENT: number = 1;
@@ -822,6 +827,8 @@ export class MediaEffectsController {
   private state: MediaEffectsUiState = createInitialMediaEffectsUiState();
   private listeners: Array<MediaEffectsControllerListener> = [];
   private bgDecodeGeneration: number = 0;
+  private packDownloadHandlerRegistered: boolean = false;
+  private activePackDownloads: Map<number, http.HttpRequest> = new Map<number, http.HttpRequest>();
 
   public addListener(listener: MediaEffectsControllerListener): void {
     if (this.listeners.indexOf(listener) < 0) {
@@ -1158,6 +1165,7 @@ export class MediaEffectsController {
       return false;
     }
     try {
+      this.ensurePackDownloadHandlerRegistered();
       const cleanPid: string = packId.trim().length > 0 ? packId.trim() : BUILTIN_VISION_EFFECT_PACK_ID;
       MediaEffectNativeBridge.configurePackDownload(cleanPid, downloadUrl.trim(), destChvpackPath.trim());
       this.state.lastActionStatus = KERNEL_STATUS_OK;
@@ -1168,6 +1176,376 @@ export class MediaEffectsController {
       this.recordNativeError(err, 'configurePackDownload failed');
       this.notifyStateChanged();
       return false;
+    }
+  }
+
+  private ensurePackDownloadHandlerRegistered(): void {
+    if (this.packDownloadHandlerRegistered) {
+      return;
+    }
+    MediaEffectNativeBridge.setPackDownloadHandler(
+      (requestId: number, downloadUrl: string, destPath: string): void => {
+        this.runPackDownloadBridgeAsync(requestId, downloadUrl, destPath).catch((err: Object) => {
+          CohavoraLogger.warn(ME_LOG_TAG, 'packDownloadBridge', err);
+        });
+      }
+    );
+    this.packDownloadHandlerRegistered = true;
+  }
+
+  private clearPackDownloadHandler(): void {
+    this.activePackDownloads.forEach((req: http.HttpRequest) => {
+      try {
+        req.destroy();
+      } catch (_destroyErr) {
+      }
+    });
+    this.activePackDownloads.clear();
+    if (!this.packDownloadHandlerRegistered) {
+      return;
+    }
+    this.packDownloadHandlerRegistered = false;
+    try {
+      MediaEffectNativeBridge.setPackDownloadHandler(null);
+    } catch (err) {
+      CohavoraLogger.debug(ME_LOG_TAG, 'clearPackDownloadHandler', CohavoraLogger.formatSafeError(err as Object));
+    }
+  }
+
+  private static validateHttpsPackUrl(rawUrl: string): string {
+    const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_PACK_URL_LEN || trimmed.indexOf('\\') >= 0) {
+      throw new Error('Invalid pack download URL');
+    }
+    for (let i: number = 0; i < trimmed.length; i++) {
+      const code: number = trimmed.charCodeAt(i);
+      if (code <= 0x20 || code === 0x7f) {
+        throw new Error('Pack download URL contains invalid characters');
+      }
+    }
+    if (!trimmed.toLowerCase().startsWith('https://')) {
+      throw new Error('Pack download URL must use HTTPS');
+    }
+    const slashIdx: number = trimmed.indexOf('/', 8);
+    const queryIdx: number = trimmed.indexOf('?', 8);
+    const hashIdx: number = trimmed.indexOf('#', 8);
+    let endIdx: number = trimmed.length;
+    if (slashIdx >= 0 && slashIdx < endIdx) endIdx = slashIdx;
+    if (queryIdx >= 0 && queryIdx < endIdx) endIdx = queryIdx;
+    if (hashIdx >= 0 && hashIdx < endIdx) endIdx = hashIdx;
+    const authority: string = trimmed.substring(8, endIdx);
+    if (authority.length === 0 || authority.indexOf('@') >= 0) {
+      throw new Error('Pack download URL authority is invalid');
+    }
+    return trimmed;
+  }
+
+  private static resolveHttpsRedirect(currentUrl: string, rawLocation: string): string {
+    const loc: string = rawLocation.trim();
+    if (loc.length === 0 || loc.indexOf('\\') >= 0) {
+      throw new Error('Invalid redirect Location header');
+    }
+    const lower: string = loc.toLowerCase();
+    if (lower.startsWith('http://')) {
+      throw new Error('Blocked HTTPS->HTTP redirect during pack download');
+    }
+    if (lower.startsWith('https://')) {
+      return MediaEffectsController.validateHttpsPackUrl(loc);
+    }
+    if (loc.startsWith('/') && !loc.startsWith('//')) {
+      const slashIdx: number = currentUrl.indexOf('/', 8);
+      const origin: string = slashIdx >= 0 ? currentUrl.substring(0, slashIdx) : currentUrl;
+      return MediaEffectsController.validateHttpsPackUrl(`${origin}${loc}`);
+    }
+    throw new Error('Blocked non-HTTPS redirect during pack download');
+  }
+
+  private static parsePackResponseHeaders(headersObj: Object): Record<string, Object> | null {
+    const direct: Record<string, Object> | null = JsonFieldReader.asRecord(headersObj);
+    if (direct !== null) {
+      return direct;
+    }
+    if (typeof headersObj === 'string') {
+      return JsonFieldReader.parseRecord(headersObj);
+    }
+    return null;
+  }
+
+  private static lookupHeaderLower(rec: Record<string, Object>, keyLower: string): string {
+    const keys: Array<string> = Object.keys(rec);
+    for (let i: number = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      if (k.toLowerCase() === keyLower) {
+        const v: Object | undefined = rec[k];
+        return v !== undefined && v !== null ? String(v).trim() : '';
+      }
+    }
+    return '';
+  }
+
+  private static extractPackHeaderStatus(rec: Record<string, Object>): number {
+    const statusVal: string = MediaEffectsController.lookupHeaderLower(rec, ':status');
+    if (statusVal.length > 0) {
+      const n: number = Number(statusVal);
+      if (Number.isInteger(n) && n >= 100 && n <= 599) {
+        return n;
+      }
+    }
+    const line: string = MediaEffectsController.lookupHeaderLower(rec, 'status-line');
+    const match: RegExpMatchArray | null = line.match(/^HTTP\/[0-9.]+\s+([0-9]{3})\b/i);
+    if (match !== null && match.length >= 2) {
+      const parsed: number = Number(match[1]);
+      if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) {
+        return parsed;
+      }
+    }
+    return 0;
+  }
+
+  private async runPackDownloadBridgeAsync(
+    requestId: number,
+    initialUrl: string,
+    destPath: string
+  ): Promise<void> {
+    let ok: boolean = false;
+    let errMsg: string = '';
+    const tmpPath: string = `${destPath}.${requestId}.${Date.now()}.tmp`;
+    let outFd: number = -1;
+    let outOpened: boolean = false;
+    const cleanupTmp = (): void => {
+      if (outFd >= 0) {
+        try {
+          fileIo.closeSync(outFd);
+        } catch (_cErr) {
+        }
+        outFd = -1;
+      }
+      if (outOpened) {
+        outOpened = false;
+        try {
+          if (fileIo.accessSync(tmpPath)) {
+            fileIo.unlinkSync(tmpPath);
+          }
+        } catch (_uErr) {
+        }
+      }
+    };
+
+    try {
+      const cleanDest: string = destPath.trim();
+      if (cleanDest.length === 0) {
+        throw new Error('Empty pack destination path');
+      }
+      const lastSlash: number = cleanDest.lastIndexOf('/');
+      if (lastSlash > 0) {
+        const parentDir: string = cleanDest.substring(0, lastSlash);
+        try {
+          if (!fileIo.accessSync(parentDir)) {
+            fileIo.mkdirSync(parentDir, true);
+          }
+        } catch (_mkErr) {
+        }
+      }
+
+      let currentUrl: string = MediaEffectsController.validateHttpsPackUrl(initialUrl);
+      for (let hop: number = 0; hop <= MAX_PACK_DOWNLOAD_REDIRECTS; hop++) {
+        if (!this.runtimeBoundFlag || MediaEffectNativeBridge.isPackDownloadCancelled(requestId)) {
+          throw new Error('Pack download cancelled');
+        }
+        const req: http.HttpRequest = http.createHttp();
+        this.activePackDownloads.set(requestId, req);
+
+        let cancelled: boolean = false;
+        let sizeExceeded: boolean = false;
+        let redirectError: string = '';
+        let nextRedirectUrl: string = '';
+        let totalBytes: number = 0;
+        let headerStatus: number = 0;
+        let writeErr: string = '';
+
+        const cancelTimer: number = setInterval((): void => {
+          if (!this.runtimeBoundFlag || MediaEffectNativeBridge.isPackDownloadCancelled(requestId)) {
+            cancelled = true;
+            try {
+              req.destroy();
+            } catch (_dErr) {
+            }
+          }
+        }, 100);
+
+        const onHeadersReceive = (headersObj: Object): void => {
+          const rec: Record<string, Object> | null = MediaEffectsController.parsePackResponseHeaders(headersObj);
+          if (rec === null) {
+            return;
+          }
+          headerStatus = MediaEffectsController.extractPackHeaderStatus(rec);
+          const location: string = MediaEffectsController.lookupHeaderLower(rec, 'location');
+          if (location.length > 0 || (headerStatus >= 300 && headerStatus < 400)) {
+            try {
+              nextRedirectUrl = MediaEffectsController.resolveHttpsRedirect(currentUrl, location);
+            } catch (rErr) {
+              redirectError = rErr instanceof Error ? rErr.message : String(rErr);
+            }
+            try {
+              req.destroy();
+            } catch (_rDestroyErr) {
+            }
+            return;
+          }
+          const contentLenRaw: string = MediaEffectsController.lookupHeaderLower(rec, 'content-length');
+          if (contentLenRaw.length > 0) {
+            const declaredLen: number = Number(contentLenRaw);
+            if (Number.isFinite(declaredLen) && declaredLen > MAX_PACK_DOWNLOAD_BYTES) {
+              sizeExceeded = true;
+              try {
+                req.destroy();
+              } catch (_sDestroyErr) {
+              }
+            }
+          }
+        };
+
+        const onDataReceive = (chunk: ArrayBuffer): void => {
+          if (cancelled || sizeExceeded || redirectError.length > 0 || nextRedirectUrl.length > 0 || writeErr.length > 0) {
+            return;
+          }
+          if (!this.runtimeBoundFlag || MediaEffectNativeBridge.isPackDownloadCancelled(requestId)) {
+            cancelled = true;
+            try {
+              req.destroy();
+            } catch (_cdErr) {
+            }
+            return;
+          }
+          if (headerStatus >= 300 && headerStatus < 400) {
+            return;
+          }
+          if (chunk.byteLength === 0) {
+            return;
+          }
+          if (totalBytes + chunk.byteLength > MAX_PACK_DOWNLOAD_BYTES) {
+            sizeExceeded = true;
+            try {
+              req.destroy();
+            } catch (_szErr) {
+            }
+            return;
+          }
+          try {
+            if (outFd < 0) {
+              const f: fileIo.File = fileIo.openSync(
+                tmpPath,
+                fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+              );
+              outFd = f.fd;
+              outOpened = true;
+            }
+            fileIo.writeSync(outFd, chunk);
+            totalBytes += chunk.byteLength;
+          } catch (wErr) {
+            writeErr = wErr instanceof Error ? wErr.message : String(wErr);
+            try {
+              req.destroy();
+            } catch (_wdErr) {
+            }
+          }
+        };
+
+        const opts: http.HttpRequestOptions = {
+          method: http.RequestMethod.GET,
+          expectDataType: http.HttpDataType.ARRAY_BUFFER,
+          usingCache: false,
+          usingProxy: false,
+          connectTimeout: 15000,
+          readTimeout: 60000,
+          maxLimit: MAX_PACK_DOWNLOAD_BYTES
+        };
+        if (deviceInfo.sdkApiVersion >= 23) {
+          opts.maxRedirects = 0;
+        }
+
+        req.on('headersReceive', onHeadersReceive);
+        req.on('dataReceive', onDataReceive);
+
+        let responseCode: number = 0;
+        let requestErr: Error | null = null;
+        try {
+          responseCode = await req.requestInStream(currentUrl, opts);
+        } catch (rErr) {
+          requestErr = rErr instanceof Error ? rErr : new Error(String(rErr));
+        } finally {
+          clearInterval(cancelTimer);
+          try {
+            req.off('headersReceive', onHeadersReceive);
+          } catch (_ohErr) {
+          }
+          try {
+            req.off('dataReceive', onDataReceive);
+          } catch (_odErr) {
+          }
+          if (this.activePackDownloads.get(requestId) === req) {
+            this.activePackDownloads.delete(requestId);
+          }
+          try {
+            req.destroy();
+          } catch (_fdErr) {
+          }
+        }
+
+        if (cancelled || !this.runtimeBoundFlag || MediaEffectNativeBridge.isPackDownloadCancelled(requestId)) {
+          throw new Error('Pack download cancelled');
+        }
+        if (redirectError.length > 0) {
+          throw new Error(redirectError);
+        }
+        if (nextRedirectUrl.length > 0) {
+          cleanupTmp();
+          if (hop >= MAX_PACK_DOWNLOAD_REDIRECTS) {
+            throw new Error('Too many HTTPS redirects during pack download');
+          }
+          currentUrl = nextRedirectUrl;
+          continue;
+        }
+        if (sizeExceeded) {
+          throw new Error('Pack download exceeded 32 MiB limit');
+        }
+        if (writeErr.length > 0) {
+          throw new Error(`Pack write failed: ${writeErr}`);
+        }
+        if (requestErr !== null) {
+          throw requestErr;
+        }
+        if (responseCode >= 300 && responseCode < 400) {
+          throw new Error(`Blocked unverified HTTP redirect (${responseCode})`);
+        }
+        if (responseCode < 200 || responseCode >= 300) {
+          throw new Error(`Pack download HTTP ${responseCode}`);
+        }
+        if (outFd < 0 || totalBytes <= 0) {
+          throw new Error('Pack download returned empty body');
+        }
+        fileIo.fsyncSync(outFd);
+        fileIo.closeSync(outFd);
+        outFd = -1;
+        fileIo.renameSync(tmpPath, cleanDest);
+        outOpened = false;
+        ok = true;
+        return;
+      }
+      throw new Error('Too many HTTPS redirects during pack download');
+    } catch (err) {
+      cleanupTmp();
+      ok = false;
+      errMsg = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (!ok) {
+        cleanupTmp();
+      }
+      try {
+        MediaEffectNativeBridge.completePackDownload(requestId, ok, errMsg);
+      } catch (cErr) {
+        CohavoraLogger.debug(ME_LOG_TAG, 'completePackDownload', CohavoraLogger.formatSafeError(cErr as Object));
+      }
     }
   }
 
@@ -1548,6 +1926,7 @@ export class MediaEffectsController {
     this.attachedVideoSourceHandle = 0;
     this.boundAudioSourceHandle = 0;
 
+    this.clearPackDownloadHandler();
     if (wasBound && videoSrc > 0) {
       try {
         MediaEffectNativeBridge.detachVideoEffectSource(videoSrc);

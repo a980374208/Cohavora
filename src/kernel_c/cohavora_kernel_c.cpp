@@ -74,6 +74,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -85,6 +86,70 @@
 #include <vector>
 
 namespace {
+
+struct StatsDirectExtras {
+    uint64_t generation = 0;
+    double rtt_ms = -1.0;
+    double jitter_ms = -1.0;
+    double video_recv_fps = -1.0;
+};
+
+std::mutex g_stats_extras_mutex;
+std::map<
+    std::weak_ptr<const cohavora::kernel_c_detail::RoomState>,
+    StatsDirectExtras,
+    std::owner_less<std::weak_ptr<const cohavora::kernel_c_detail::RoomState>>> g_stats_extras;
+
+void PruneExpiredStatsExtrasLocked() {
+    for (auto it = g_stats_extras.begin(); it != g_stats_extras.end();) {
+        if (it->first.expired()) {
+            it = g_stats_extras.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void ResetStatsExtras(const cohavora::kernel_c_detail::RoomState& state) {
+    const auto key = state.weak_from_this();
+    std::lock_guard lock(g_stats_extras_mutex);
+    PruneExpiredStatsExtrasLocked();
+    if (!key.expired()) {
+        g_stats_extras.erase(key);
+    }
+}
+
+void SetStatsExtras(
+    const cohavora::kernel_c_detail::RoomState& state,
+    uint64_t generation,
+    double rtt_ms,
+    double jitter_ms,
+    double video_recv_fps) {
+    const auto key = state.weak_from_this();
+    if (key.expired()) return;
+    StatsDirectExtras extras;
+    extras.generation = generation;
+    extras.rtt_ms = (std::isfinite(rtt_ms) && rtt_ms >= 0.0) ? rtt_ms : -1.0;
+    extras.jitter_ms = (std::isfinite(jitter_ms) && jitter_ms >= 0.0) ? jitter_ms : -1.0;
+    extras.video_recv_fps =
+        (std::isfinite(video_recv_fps) && video_recv_fps >= 0.0) ? video_recv_fps : -1.0;
+    std::lock_guard lock(g_stats_extras_mutex);
+    PruneExpiredStatsExtrasLocked();
+    g_stats_extras[key] = extras;
+}
+
+StatsDirectExtras GetStatsExtras(
+    const cohavora::kernel_c_detail::RoomState& state,
+    uint64_t generation) {
+    const auto key = state.weak_from_this();
+    if (key.expired()) return {};
+    std::lock_guard lock(g_stats_extras_mutex);
+    const auto it = g_stats_extras.find(key);
+    if (it == g_stats_extras.end() || it->second.generation != generation) {
+        return {};
+    }
+    return it->second;
+}
 
 struct FrameBudgetTelemetry {
     std::atomic<uint64_t> active_frames{0};
@@ -1218,6 +1283,7 @@ public:
         {
             std::lock_guard stats_lock(owner->stats_mutex);
             owner->stats_baseline.Reset();
+            ResetStatsExtras(*owner);
         }
         std::vector<std::shared_ptr<RemoteDataTrackStreamState>> streams_to_close;
         {
@@ -1249,6 +1315,7 @@ public:
         {
             std::lock_guard stats_lock(owner->stats_mutex);
             owner->stats_baseline.Reset();
+            ResetStatsExtras(*owner);
         }
         auto ticket = owner->gate->TryEnter();
         if (!ticket) return;
@@ -2371,6 +2438,7 @@ void TeardownRoomState(
     }
 
     state->gate->CloseAndDrain();
+    ResetStatsExtras(*state);
     CloseAndDrainTextReaders(*state);
 
     std::vector<std::shared_ptr<RemoteDataTrackStreamState>> dt_streams;
@@ -3014,6 +3082,7 @@ cohavora_status cohavora_room_connect_async(
         {
             std::lock_guard stats_lock(state->stats_mutex);
             state->stats_baseline.Reset();
+            ResetStatsExtras(*state);
         }
 
         livekit::SignalOptions sig_opts;
@@ -3125,6 +3194,7 @@ cohavora_status cohavora_room_disconnect_async(
         {
             std::lock_guard stats_lock(state->stats_mutex);
             state->stats_baseline.Reset();
+            ResetStatsExtras(*state);
         }
 
         std::weak_ptr<RoomState> weak_state = state;
@@ -3932,7 +4002,7 @@ cohavora_status cohavora_room_get_remote_media_plan_status(
 
 namespace {
 
-constexpr auto kStatsWindowLifetime = std::chrono::seconds(6);
+constexpr auto kStatsWindowLifetime = std::chrono::seconds(10);
 constexpr std::size_t kMaxAudioJbBaselineStreams = 64;
 
 cohavora_qos_tier ComputeUnifiedQosTier(double rtt_ms, double loss_pct) noexcept {
@@ -3956,6 +4026,7 @@ struct StatsAggregationMeta {
     bool has_inbound_lost = false;
     double max_remote_fraction_lost = -1.0;
     bool has_audio_samples = false;
+    double video_recv_fps = -1.0;
     std::string video_encoder_impl;
     std::string video_decoder_impl;
     std::unordered_map<std::string, cohavora::kernel_c_detail::AudioJbBaseline> audio_jb_streams;
@@ -4197,6 +4268,7 @@ StatsAggregationMeta FillBaseRoomStatsSnapshot(
     }
 
     meta.has_audio_samples = has_audio_concealed && has_audio_total;
+    meta.video_recv_fps = best_recv_fps;
 
     if (meta.has_inbound_pkts && meta.has_inbound_lost) {
         const uint64_t total_expected =
@@ -4248,6 +4320,7 @@ void PopulateRoomStatsSnapshotV2(
         (baseline.generation != generation ||
          steady_now < baseline.observed_at)) {
         baseline.Reset();
+        ResetStatsExtras(state);
     }
 
     const bool cached_report = baseline.initialized &&
@@ -4277,6 +4350,7 @@ void PopulateRoomStatsSnapshotV2(
     if (baseline.initialized &&
         steady_now - baseline.observed_at > kStatsWindowLifetime) {
         baseline.Reset();
+        ResetStatsExtras(state);
     }
 
     double elapsed_sec = -1.0;
@@ -4373,6 +4447,7 @@ void PopulateRoomStatsSnapshotV2(
     baseline.audio_concealed_samples = base.audio_concealed_samples;
     baseline.audio_total_samples = base.audio_total_samples;
     baseline.audio_jb_streams = std::move(meta.audio_jb_streams);
+    SetStatsExtras(state, generation, base.rtt_ms, base.jitter_ms, meta.video_recv_fps);
 
     out_stats.quality_tier = static_cast<uint8_t>(ComputeUnifiedQosTier(
         base.rtt_ms, out_stats.window_packet_loss_percent));
@@ -7194,11 +7269,19 @@ cohavora_status cohavora_room_fill_direct_telemetry_v4(
             return COHAVORA_STATUS_INVALID_STATE;
         }
 
+        const auto steady_now = std::chrono::steady_clock::now();
         std::memset(out_view, 0, sizeof(*out_view));
         out_view->struct_size = sizeof(cohavora_direct_telemetry_view_v4);
         out_view->room_generation = native->session_generation();
         out_view->monotonic_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+            steady_now.time_since_epoch()).count();
+        out_view->rtt_ms = -1.0f;
+        out_view->jitter_ms = -1.0f;
+        out_view->tx_kbps = -1.0f;
+        out_view->rx_kbps = -1.0f;
+        out_view->packet_loss_ppm = std::numeric_limits<uint32_t>::max();
+        out_view->fps_x100 = std::numeric_limits<uint32_t>::max();
+        out_view->audio_concealed_ppm = std::numeric_limits<uint32_t>::max();
         if (native->connection_state() == livekit::ConnectionState::Connected) {
             out_view->flags |= 1u;
         }
@@ -7208,22 +7291,39 @@ cohavora_status cohavora_room_fill_direct_telemetry_v4(
 
         std::lock_guard stats_lock(state->stats_mutex);
         const auto& b = state->stats_baseline;
-        if (b.initialized && b.has_last_window) {
+        const bool same_gen = b.initialized && b.generation == out_view->room_generation;
+        if (same_gen) {
+            const auto extras = GetStatsExtras(*state, out_view->room_generation);
+            if (std::isfinite(extras.rtt_ms) && extras.rtt_ms >= 0.0) {
+                out_view->rtt_ms = static_cast<float>(extras.rtt_ms);
+            }
+            if (std::isfinite(extras.jitter_ms) && extras.jitter_ms >= 0.0) {
+                out_view->jitter_ms = static_cast<float>(extras.jitter_ms);
+            }
+            if (std::isfinite(extras.video_recv_fps) && extras.video_recv_fps >= 0.0) {
+                out_view->fps_x100 = static_cast<uint32_t>(std::clamp(
+                    std::llround(extras.video_recv_fps * 100.0),
+                    0LL,
+                    static_cast<long long>(std::numeric_limits<uint32_t>::max() - 1u)));
+            }
+        }
+        const bool window_fresh = same_gen && b.has_last_window &&
+            steady_now >= b.last_fresh_window_at &&
+            steady_now - b.last_fresh_window_at <= kStatsWindowLifetime;
+        if (window_fresh) {
             out_view->flags |= 2u;
-            if (b.last_uplink_kbps >= 0.0) {
+            if (std::isfinite(b.last_uplink_kbps) && b.last_uplink_kbps >= 0.0) {
                 out_view->tx_kbps = static_cast<float>(b.last_uplink_kbps);
             }
-            if (b.last_downlink_kbps >= 0.0) {
+            if (std::isfinite(b.last_downlink_kbps) && b.last_downlink_kbps >= 0.0) {
                 out_view->rx_kbps = static_cast<float>(b.last_downlink_kbps);
             }
-            if (b.last_window_audio_jb_ms >= 0.0) {
-                out_view->jitter_ms = static_cast<float>(b.last_window_audio_jb_ms);
-            }
-            if (b.last_window_loss_pct >= 0.0) {
+            if (std::isfinite(b.last_window_loss_pct) && b.last_window_loss_pct >= 0.0) {
                 out_view->packet_loss_ppm = static_cast<uint32_t>(
                     std::clamp(b.last_window_loss_pct * 10000.0, 0.0, 1000000.0));
             }
-            if (b.last_window_audio_concealment_pct >= 0.0) {
+            if (std::isfinite(b.last_window_audio_concealment_pct) &&
+                b.last_window_audio_concealment_pct >= 0.0) {
                 out_view->audio_concealed_ppm = static_cast<uint32_t>(
                     std::clamp(b.last_window_audio_concealment_pct * 10000.0, 0.0, 1000000.0));
             }

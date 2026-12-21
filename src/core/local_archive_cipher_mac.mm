@@ -6,6 +6,8 @@
 #import <Security/Security.h>
 #include <openssl/crypto.h>
 
+#include <cstring>
+
 namespace OpenMeeting {
 namespace {
 
@@ -14,7 +16,8 @@ NSString *const kMacArchiveKeychainAccount = @"master-dek-ver2";
 
 } // namespace
 
-std::optional<QByteArray> loadMacArchiveMasterKey() {
+LocalArchiveCipher::MasterKeyLoadResult loadMacArchiveMasterKey() {
+    LocalArchiveCipher::MasterKeyLoadResult result;
     @autoreleasepool {
         NSDictionary *query = @{
             (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -25,24 +28,30 @@ std::optional<QByteArray> loadMacArchiveMasterKey() {
         };
         CFTypeRef itemRef = nullptr;
         OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &itemRef);
+        if (st == errSecItemNotFound) {
+            result.status = LocalArchiveCipher::KeyLoadStatus::Missing;
+            return result;
+        }
         if (st != errSecSuccess || !itemRef) {
-            return std::nullopt;
+            result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+            return result;
         }
         NSData *data = CFBridgingRelease(itemRef);
-        if (static_cast<int>(data.length) != LocalArchiveCipher::kKeyLength) {
-            return std::nullopt;
+        if (static_cast<int>(data.length) != LocalArchiveCipher::kKeyLength || !data.bytes) {
+            result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+            return result;
         }
-        return QByteArray(static_cast<const char *>(data.bytes), static_cast<int>(data.length));
+        std::memcpy(result.key.data(), data.bytes, LocalArchiveCipher::kKeyLength);
+        result.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+        return result;
     }
 }
 
-bool saveMacArchiveMasterKey(const QByteArray &key) {
-    if (key.size() != LocalArchiveCipher::kKeyLength) {
-        return false;
-    }
+bool saveMacArchiveMasterKey(const LocalArchiveCipher::MasterKey &key) {
     @autoreleasepool {
-        NSData *secretData = [NSData dataWithBytes:key.constData()
-                                            length:static_cast<NSUInteger>(key.size())];
+        NSData *secretData = [NSData dataWithBytesNoCopy:const_cast<uint8_t *>(key.data())
+                                                  length:static_cast<NSUInteger>(key.size())
+                                            freeWhenDone:NO];
         NSDictionary *baseQuery = @{
             (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
             (__bridge id)kSecAttrService: kMacArchiveKeychainService,

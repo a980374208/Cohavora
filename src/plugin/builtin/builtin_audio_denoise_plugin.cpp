@@ -439,9 +439,6 @@ void TryLoadGtcrnModel(BuiltinAudioDenoiseInstance& inst) noexcept {
     if (!g_host_api || !g_host_api->open_pack_asset || !g_host_api->close_pack_asset) {
         return;
     }
-    const std::uint8_t* bytes = nullptr;
-    std::size_t len = 0;
-    void* lease = nullptr;
     const char* candidate_packs[] = {
         inst.pack_id.c_str(),
         "cohavora.audio.gtcrn",
@@ -453,19 +450,30 @@ void TryLoadGtcrnModel(BuiltinAudioDenoiseInstance& inst) noexcept {
         "gtcrn.onnx",
     };
     for (const char* pack : candidate_packs) {
+        if (!pack || pack[0] == '\0') {
+            continue;
+        }
         for (const char* asset : candidate_assets) {
+            const std::uint8_t* bytes = nullptr;
+            std::size_t len = 0;
+            void* lease = nullptr;
             if (g_host_api->open_pack_asset(pack, asset, &bytes, &len, &lease, g_host_api->host_ctx) ==
                     COHAVORA_PLUGIN_OK &&
                 bytes && len >= sizeof(GtcrnPackHeader)) {
                 GtcrnPackHeader hdr{};
                 std::memcpy(&hdr, bytes, sizeof(hdr));
+                bool loaded_valid_pack = false;
                 if (std::memcmp(hdr.magic, "CHVGTCRN", 8) == 0 && hdr.version >= 1) {
                     inst.gtcrn_gain_floor = std::clamp(hdr.gain_floor, 0.02f, 0.5f);
                     inst.gtcrn_smoothing = std::clamp(hdr.smoothing, 0.4f, 0.92f);
                     inst.gtcrn_available.store(true, std::memory_order_release);
+                    loaded_valid_pack = true;
                 }
-                g_host_api->close_pack_asset(lease, g_host_api->host_ctx);
-                if (inst.gtcrn_available.load(std::memory_order_acquire)) {
+                if (lease) {
+                    g_host_api->close_pack_asset(lease, g_host_api->host_ctx);
+                    lease = nullptr;
+                }
+                if (loaded_valid_pack) {
                     return;
                 }
             } else if (lease) {

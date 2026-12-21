@@ -149,6 +149,9 @@ struct lk_render_device {
     FlatResourceTable resources;
     std::vector<Dx11Renderer::SolidInstance> solid_batch;
     std::vector<RECT> dirty_rects;
+    std::vector<RECT> prev_dirty_rects;
+    std::vector<RECT> present_dirty_rects;
+    bool prev_dirty_valid = false;
     std::array<float, 4> last_clear_rgba{ -1.0f, -1.0f, -1.0f, -1.0f };
     uint32_t last_target_w = 0;
     uint32_t last_target_h = 0;
@@ -430,13 +433,19 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
             d->last_target_w == t->pixel_width && d->last_target_h == t->pixel_height &&
             std::memcmp(d->last_clear_rgba.data(), scene->clear_rgba, sizeof(d->last_clear_rgba)) == 0;
         d->dirty_rects.clear();
+        d->present_dirty_rects.clear();
+        bool cur_dirty_overflow = false;
         d->solid_batch.clear();
         const float inv_w = 2.0f / static_cast<float>(t->pixel_width);
         const float inv_h = 2.0f / static_cast<float>(t->pixel_height);
 
         const auto record_dirty = [&](LONG l, LONG top_v, LONG r_v, LONG b_v) {
-            if (!same_frame_backdrop || d->dirty_rects.size() >= 64) return;
+            if (cur_dirty_overflow) return;
             if (l < r_v && top_v < b_v) {
+                if (d->dirty_rects.size() >= 64) {
+                    cur_dirty_overflow = true;
+                    return;
+                }
                 d->dirty_rects.push_back(RECT{l, top_v, r_v, b_v});
             }
         };
@@ -511,9 +520,46 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
         std::memcpy(d->last_clear_rgba.data(), scene->clear_rgba, sizeof(d->last_clear_rgba));
         d->last_target_w = t->pixel_width;
         d->last_target_h = t->pixel_height;
-        const bool use_dirty = same_frame_backdrop && !d->dirty_rects.empty() && d->dirty_rects.size() < 64;
-        if (d->renderer.EndFrameDirty(true, use_dirty ? d->dirty_rects.data() : nullptr,
-                use_dirty ? static_cast<UINT>(d->dirty_rects.size()) : 0u)) return LK_RENDER_OK;
+        bool use_dirty = false;
+        if (same_frame_backdrop && d->prev_dirty_valid && !cur_dirty_overflow) {
+            // Under DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, partial Present1 must cover
+            // both the previous frame's rendered regions (now possibly cleared to
+            // backdrop) and the current frame's regions.
+            d->present_dirty_rects = d->dirty_rects;
+            bool union_overflow = (d->present_dirty_rects.size() >= 64);
+            if (!union_overflow) {
+                for (const RECT& prev : d->prev_dirty_rects) {
+                    const bool duplicate = std::any_of(
+                        d->present_dirty_rects.begin(),
+                        d->present_dirty_rects.end(),
+                        [&](const RECT& cur) {
+                            return cur.left == prev.left && cur.top == prev.top &&
+                                cur.right == prev.right && cur.bottom == prev.bottom;
+                        });
+                    if (duplicate) continue;
+                    if (d->present_dirty_rects.size() >= 64) {
+                        union_overflow = true;
+                        break;
+                    }
+                    d->present_dirty_rects.push_back(prev);
+                }
+            }
+            use_dirty = !union_overflow && !d->present_dirty_rects.empty();
+        }
+        if (d->renderer.EndFrameDirty(true,
+                use_dirty ? d->present_dirty_rects.data() : nullptr,
+                use_dirty ? static_cast<UINT>(d->present_dirty_rects.size()) : 0u)) {
+            if (!cur_dirty_overflow && d->dirty_rects.size() < 64) {
+                d->prev_dirty_rects.swap(d->dirty_rects);
+                d->prev_dirty_valid = true;
+            } else {
+                d->prev_dirty_rects.clear();
+                d->prev_dirty_valid = false;
+            }
+            return LK_RENDER_OK;
+        }
+        d->prev_dirty_rects.clear();
+        d->prev_dirty_valid = false;
         const auto failure = d->renderer.last_present_result();
         return failure == DXGI_ERROR_DEVICE_REMOVED || failure == DXGI_ERROR_DEVICE_RESET ||
             failure == DXGI_ERROR_DEVICE_HUNG || failure == DXGI_ERROR_DRIVER_INTERNAL_ERROR

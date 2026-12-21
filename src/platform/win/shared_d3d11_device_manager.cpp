@@ -189,21 +189,37 @@ std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireForAdap
     std::uint64_t new_gen = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        new_gen = ++generation_;
-        created->generation = new_gen;
-        ++devices_created_;
-        if (had_tdr) {
-            ++tdr_resets_;
-        }
+        // Second health check after reacquiring lock: reuse a healthy entry
+        // inserted concurrently instead of replacing it with a duplicate device.
         bool updated = false;
         for (auto& rec : adapters_) {
-            if (SameLuid(rec.luid, created->adapter_luid)) {
-                rec.entry = created;
-                updated = true;
-                break;
+            if (!SameLuid(rec.luid, created->adapter_luid)) continue;
+            if (rec.entry && rec.entry->device &&
+                SUCCEEDED(rec.entry->device->GetDeviceRemovedReason())) {
+                ++cache_hits_;
+                return rec.entry;
             }
+            if (rec.entry && !had_tdr) {
+                had_tdr = true;
+                failed_gen = rec.entry->generation;
+            }
+            new_gen = ++generation_;
+            created->generation = new_gen;
+            ++devices_created_;
+            if (had_tdr) {
+                ++tdr_resets_;
+            }
+            rec.entry = created;
+            updated = true;
+            break;
         }
         if (!updated) {
+            new_gen = ++generation_;
+            created->generation = new_gen;
+            ++devices_created_;
+            if (had_tdr) {
+                ++tdr_resets_;
+            }
             adapters_.push_back(AdapterRecord{created->adapter_luid, created});
         }
     }
@@ -220,23 +236,32 @@ std::uint64_t SharedD3d11DeviceManager::ReportDeviceRemoved(
     bool retired = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = adapters_.begin(); it != adapters_.end(); ++it) {
-            const bool match = IsZeroLuid(adapter_luid) || SameLuid(it->luid, adapter_luid);
-            if (!match) continue;
-            if (it->entry && (failed_generation == 0 || it->entry->generation <= failed_generation)) {
-                adapters_.erase(it);
+        const bool match_all = IsZeroLuid(adapter_luid);
+        for (auto it = adapters_.begin(); it != adapters_.end();) {
+            const bool match = match_all || SameLuid(it->luid, adapter_luid);
+            if (match && it->entry &&
+                (failed_generation == 0 || it->entry->generation <= failed_generation)) {
+                it = adapters_.erase(it);
                 retired = true;
-                break;
+                if (!match_all) {
+                    break;
+                }
+                continue;
             }
+            ++it;
         }
-        if (retired || failed_generation > 0) {
+        if (retired) {
+            if (match_all || (has_default_luid_ && SameLuid(default_luid_, adapter_luid))) {
+                default_luid_ = LUID{0, 0};
+                has_default_luid_ = false;
+            }
             new_gen = ++generation_;
             ++tdr_resets_;
         } else {
             new_gen = generation_;
         }
     }
-    if (retired || failed_generation > 0) {
+    if (retired) {
         NotifyListeners(adapter_luid, new_gen);
     }
     return new_gen;

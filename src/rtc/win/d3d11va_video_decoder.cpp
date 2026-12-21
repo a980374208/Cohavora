@@ -5,8 +5,10 @@
 #include "rtc/svc_decoder_fallback.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 
@@ -227,20 +229,32 @@ public:
         (void)in_buf->Unlock();
         (void)in_buf->SetCurrentLength(static_cast<DWORD>(input_image.size()));
         (void)in_sample->AddBuffer(in_buf.Get());
-        (void)in_sample->SetSampleTime(static_cast<LONGLONG>(input_image.RtpTimestamp()));
+        if (next_sample_id_ <= 0 || next_sample_id_ > (std::numeric_limits<LONGLONG>::max)() / kSampleTimeStepHns) {
+            next_sample_id_ = 1;
+        }
+        const LONGLONG sample_id = next_sample_id_ * kSampleTimeStepHns;
+        ++next_sample_id_;
+        if (FAILED(in_sample->SetSampleTime(sample_id))) {
+            g_software_rescues.fetch_add(1, std::memory_order_relaxed);
+            return kSoftwareRescueCode;
+        }
         if (input_image._frameType == webrtc::VideoFrameType::kVideoFrameKey) {
             (void)in_sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
         }
 
         HRESULT hr = mft_->ProcessInput(0, in_sample.Get(), 0);
         if (hr == MF_E_NOTACCEPTING) {
-            (void)DrainOutputsLocked(input_image);
+            if (!DrainOutputsLocked(input_image)) {
+                g_software_rescues.fetch_add(1, std::memory_order_relaxed);
+                return kSoftwareRescueCode;
+            }
             hr = mft_->ProcessInput(0, in_sample.Get(), 0);
         }
         if (FAILED(hr)) {
             g_software_rescues.fetch_add(1, std::memory_order_relaxed);
             return kSoftwareRescueCode;
         }
+        PushPendingMetaLocked(sample_id, input_image);
 
         if (!DrainOutputsLocked(input_image)) {
             g_software_rescues.fetch_add(1, std::memory_order_relaxed);
@@ -366,6 +380,7 @@ private:
             Microsoft::WRL::ComPtr<IMFSample> sample;
             sample.Attach(out_buf.pSample);
             if (out_buf.pEvents) out_buf.pEvents->Release();
+            const PendingFrameMeta meta = TakePendingMetaLocked(sample.Get(), meta_image);
 
             Microsoft::WRL::ComPtr<IMFMediaBuffer> media_buf;
             if (FAILED(sample->GetBufferByIndex(0, &media_buf)) || !media_buf) {
@@ -410,10 +425,10 @@ private:
             if (out_frame_buf && callback_) {
                 webrtc::VideoFrame decoded = webrtc::VideoFrame::Builder()
                     .set_video_frame_buffer(std::move(out_frame_buf))
-                    .set_rtp_timestamp(meta_image.RtpTimestamp())
-                    .set_rotation(meta_image.rotation_)
-                    .set_ntp_time_ms(meta_image.ntp_time_ms_)
-                    .set_packet_infos(meta_image.PacketInfos())
+                    .set_rtp_timestamp(meta.rtp_timestamp)
+                    .set_rotation(meta.rotation)
+                    .set_ntp_time_ms(meta.ntp_time_ms)
+                    .set_packet_infos(meta.packet_infos)
                     .build();
                 callback_->Decoded(decoded);
             }
@@ -421,10 +436,97 @@ private:
         return true;
     }
 
+    static constexpr std::size_t kMaxPendingMeta = 64;
+    static constexpr LONGLONG kSampleTimeStepHns = 10000; // 1ms per monotonic sample id
+
+    struct PendingFrameMeta {
+        LONGLONG sample_id = 0;
+        std::uint32_t rtp_timestamp = 0;
+        webrtc::VideoRotation rotation = webrtc::kVideoRotation_0;
+        std::int64_t ntp_time_ms = 0;
+        webrtc::RtpPacketInfos packet_infos;
+    };
+
+    void PushPendingMetaLocked(LONGLONG sample_id, const webrtc::EncodedImage& image) {
+        std::size_t target_idx = kMaxPendingMeta;
+        std::size_t oldest_idx = 0;
+        LONGLONG oldest_id = (std::numeric_limits<LONGLONG>::max)();
+        for (std::size_t i = 0; i < kMaxPendingMeta; ++i) {
+            if (pending_meta_[i].sample_id == 0) {
+                if (target_idx == kMaxPendingMeta) {
+                    target_idx = i;
+                }
+            } else if (pending_meta_[i].sample_id < oldest_id) {
+                oldest_id = pending_meta_[i].sample_id;
+                oldest_idx = i;
+            }
+        }
+        if (target_idx == kMaxPendingMeta) {
+            target_idx = oldest_idx;
+        } else {
+            ++pending_meta_count_;
+        }
+        pending_meta_[target_idx] = PendingFrameMeta{
+            sample_id,
+            image.RtpTimestamp(),
+            image.rotation_,
+            image.ntp_time_ms_,
+            image.PacketInfos(),
+        };
+    }
+
+    PendingFrameMeta TakePendingMetaLocked(
+        IMFSample* sample,
+        const webrtc::EncodedImage& fallback_image) {
+        PendingFrameMeta fallback{
+            0,
+            fallback_image.RtpTimestamp(),
+            fallback_image.rotation_,
+            fallback_image.ntp_time_ms_,
+            fallback_image.PacketInfos(),
+        };
+        if (!sample || pending_meta_count_ == 0) {
+            return fallback;
+        }
+        LONGLONG out_ts = 0;
+        const bool has_ts = SUCCEEDED(sample->GetSampleTime(&out_ts)) && out_ts > 0;
+        if (has_ts) {
+            for (std::size_t i = 0; i < kMaxPendingMeta; ++i) {
+                if (pending_meta_[i].sample_id == out_ts) {
+                    PendingFrameMeta matched = std::move(pending_meta_[i]);
+                    pending_meta_[i] = {};
+                    --pending_meta_count_;
+                    return matched;
+                }
+            }
+            return fallback;
+        }
+        // Driver omitted sample timestamp: only FIFO-pop when unambiguous.
+        if (pending_meta_count_ == 1) {
+            for (std::size_t i = 0; i < kMaxPendingMeta; ++i) {
+                if (pending_meta_[i].sample_id != 0) {
+                    PendingFrameMeta matched = std::move(pending_meta_[i]);
+                    pending_meta_[i] = {};
+                    pending_meta_count_ = 0;
+                    return matched;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    void ClearPendingMetaLocked() noexcept {
+        for (auto& slot : pending_meta_) {
+            slot = {};
+        }
+        pending_meta_count_ = 0;
+    }
+
     void ResetInternalLocked() {
         configured_ = false;
         crop_x_ = 0;
         crop_y_ = 0;
+        ClearPendingMetaLocked();
         if (mft_) {
             (void)mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             (void)mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -446,6 +548,9 @@ private:
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgi_manager_;
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
     std::shared_ptr<D3d11Nv12TexturePool> texture_pool_;
+    std::array<PendingFrameMeta, kMaxPendingMeta> pending_meta_{};
+    std::size_t pending_meta_count_ = 0;
+    LONGLONG next_sample_id_ = 1;
     int crop_x_ = 0;
     int crop_y_ = 0;
     int width_ = 0;

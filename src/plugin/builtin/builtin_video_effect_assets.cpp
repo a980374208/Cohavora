@@ -4,13 +4,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -21,6 +26,8 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
+#include <dlfcn.h>
 #endif
 
 namespace cohavora::plugin {
@@ -195,7 +202,86 @@ std::filesystem::path Utf8ToPath(const std::string& utf8) {
         reinterpret_cast<const char8_t*>(utf8.data() + utf8.size()));
 }
 
+bool StartsWithHttpsScheme(std::string_view url) noexcept {
+    constexpr std::string_view kScheme = "https://";
+    if (url.size() < kScheme.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < kScheme.size(); ++i) {
+        if (static_cast<char>(std::tolower(static_cast<unsigned char>(url[i]))) != kScheme[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #if defined(_WIN32)
+struct ActiveWinHttpDownload {
+    const std::atomic<bool>* cancel_flag = nullptr;
+    std::mutex handle_mutex;
+    HINTERNET h_session = nullptr;
+    HINTERNET h_connect = nullptr;
+    HINTERNET h_req = nullptr;
+    bool aborted = false;
+
+    void CloseHandlesLocked() noexcept {
+        if (h_req) {
+            WinHttpCloseHandle(h_req);
+            h_req = nullptr;
+        }
+        if (h_connect) {
+            WinHttpCloseHandle(h_connect);
+            h_connect = nullptr;
+        }
+        if (h_session) {
+            WinHttpCloseHandle(h_session);
+            h_session = nullptr;
+        }
+    }
+
+    void Abort() noexcept {
+        std::lock_guard<std::mutex> lock(handle_mutex);
+        aborted = true;
+        CloseHandlesLocked();
+    }
+};
+
+std::mutex& ActiveWinHttpMutex() {
+    static auto* const m = new std::mutex();
+    return *m;
+}
+
+std::vector<std::shared_ptr<ActiveWinHttpDownload>>& ActiveWinHttpList() {
+    static auto* const list = new std::vector<std::shared_ptr<ActiveWinHttpDownload>>();
+    return *list;
+}
+
+void RegisterActiveWinHttp(const std::shared_ptr<ActiveWinHttpDownload>& entry) {
+    std::lock_guard<std::mutex> lock(ActiveWinHttpMutex());
+    ActiveWinHttpList().push_back(entry);
+}
+
+void UnregisterActiveWinHttp(const std::shared_ptr<ActiveWinHttpDownload>& entry) noexcept {
+    std::lock_guard<std::mutex> lock(ActiveWinHttpMutex());
+    auto& list = ActiveWinHttpList();
+    list.erase(std::remove(list.begin(), list.end(), entry), list.end());
+}
+
+void AbortActiveWinHttpDownloads(const std::atomic<bool>* cancel_flag) noexcept {
+    std::vector<std::shared_ptr<ActiveWinHttpDownload>> targets;
+    {
+        std::lock_guard<std::mutex> lock(ActiveWinHttpMutex());
+        for (const auto& entry : ActiveWinHttpList()) {
+            if (!cancel_flag || entry->cancel_flag == cancel_flag) {
+                targets.push_back(entry);
+            }
+        }
+    }
+    for (const auto& entry : targets) {
+        entry->Abort();
+    }
+}
+
 bool ParseHttpsUrlWin(const std::string& url,
                       std::wstring& out_host,
                       INTERNET_PORT& out_port,
@@ -235,9 +321,191 @@ bool ParseHttpsUrlWin(const std::string& url,
     }
     return !out_host.empty();
 }
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
+struct CurlDispatch {
+    using CurlEasy = void;
+    using CurlCode = int;
+    using WriteFn = size_t (*)(char*, size_t, size_t, void*);
+    using XferInfoFn = int (*)(void*, int64_t, int64_t, int64_t, int64_t);
+
+    static constexpr int kCurleOk = 0;
+    static constexpr int kCurleAbortedByCallback = 42;
+    static constexpr long kCurlGlobalDefault = 3L;
+    static constexpr long kCurlProtoHttps = 1L << 1;
+
+    // Standard libcurl ABI option IDs (curl/curl.h).
+    static constexpr int kOptWriteData = 10001;
+    static constexpr int kOptUrl = 10002;
+    static constexpr int kOptUserAgent = 10018;
+    static constexpr int kOptLowSpeedLimit = 19;
+    static constexpr int kOptLowSpeedTime = 20;
+    static constexpr int kOptNoProgress = 43;
+    static constexpr int kOptFollowLocation = 52;
+    static constexpr int kOptSslVerifyPeer = 64;
+    static constexpr int kOptMaxRedirs = 68;
+    static constexpr int kOptSslVerifyHost = 81;
+    static constexpr int kOptNoSignal = 99;
+    static constexpr int kOptTimeoutMs = 155;
+    static constexpr int kOptConnectTimeoutMs = 156;
+    static constexpr int kOptProtocols = 181;
+    static constexpr int kOptRedirProtocols = 182;
+    static constexpr int kOptProtocolsStr = 10318;
+    static constexpr int kOptRedirProtocolsStr = 10319;
+    static constexpr int kOptXferInfoData = 10057;
+    static constexpr int kOptWriteFunction = 20011;
+    static constexpr int kOptXferInfoFunction = 20219;
+
+    static constexpr int kInfoEffectiveUrl = 0x100001;
+    static constexpr int kInfoResponseCode = 0x200002;
+
+    void* lib = nullptr;
+    CurlCode (*global_init)(long) = nullptr;
+    CurlEasy* (*easy_init)() = nullptr;
+    void (*easy_cleanup)(CurlEasy*) = nullptr;
+    CurlCode (*easy_setopt)(CurlEasy*, int, ...) = nullptr;
+    CurlCode (*easy_perform)(CurlEasy*) = nullptr;
+    CurlCode (*easy_getinfo)(CurlEasy*, int, ...) = nullptr;
+
+    static CurlDispatch& Instance() {
+        static auto* const inst = new CurlDispatch();
+        return *inst;
+    }
+
+    bool EnsureLoaded() {
+        static std::once_flag once;
+        static bool ok = false;
+        std::call_once(once, [this]() {
+            lib = ::dlopen("libcurl.so.4", RTLD_LAZY | RTLD_LOCAL);
+            if (!lib) {
+                lib = ::dlopen("libcurl.so", RTLD_LAZY | RTLD_LOCAL);
+            }
+            if (!lib) {
+                return;
+            }
+            auto load = [this](auto& fn, const char* name) -> bool {
+                fn = reinterpret_cast<std::decay_t<decltype(fn)>>(::dlsym(lib, name));
+                return fn != nullptr;
+            };
+            if (!load(global_init, "curl_global_init") ||
+                !load(easy_init, "curl_easy_init") ||
+                !load(easy_cleanup, "curl_easy_cleanup") ||
+                !load(easy_setopt, "curl_easy_setopt") ||
+                !load(easy_perform, "curl_easy_perform") ||
+                !load(easy_getinfo, "curl_easy_getinfo")) {
+                return;
+            }
+            if (global_init(kCurlGlobalDefault) != kCurleOk) {
+                return;
+            }
+            ok = true;
+        });
+        return ok;
+    }
+};
+
+struct ActiveLinuxCurlDownload {
+    const std::atomic<bool>* cancel_flag = nullptr;
+    std::atomic<bool> aborted{false};
+};
+
+std::mutex& ActiveCurlMutex() {
+    static auto* const m = new std::mutex();
+    return *m;
+}
+
+std::vector<std::shared_ptr<ActiveLinuxCurlDownload>>& ActiveCurlList() {
+    static auto* const list = new std::vector<std::shared_ptr<ActiveLinuxCurlDownload>>();
+    return *list;
+}
+
+void AbortActiveLinuxCurlDownloads(const std::atomic<bool>* cancel_flag) noexcept {
+    std::lock_guard<std::mutex> lock(ActiveCurlMutex());
+    for (const auto& entry : ActiveCurlList()) {
+        if (!cancel_flag || entry->cancel_flag == cancel_flag) {
+            entry->aborted.store(true, std::memory_order_release);
+        }
+    }
+}
+
+struct CurlWriteCtx {
+    std::ofstream* ofs = nullptr;
+    ActiveLinuxCurlDownload* active = nullptr;
+    uint64_t total_written = 0;
+    std::string err_code;
+
+    [[nodiscard]] bool IsCancelled() const noexcept {
+        return active &&
+               (active->aborted.load(std::memory_order_acquire) ||
+                (active->cancel_flag && active->cancel_flag->load(std::memory_order_acquire)));
+    }
+};
+
+size_t CurlWriteCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* ctx = static_cast<CurlWriteCtx*>(userdata);
+    if (!ctx || !ctx->ofs || ctx->IsCancelled()) {
+        if (ctx && ctx->err_code.empty()) {
+            ctx->err_code = "pack_download_cancelled";
+        }
+        return 0;
+    }
+    if (size != 0 && nmemb > (std::numeric_limits<size_t>::max() / size)) {
+        ctx->err_code = "pack_download_exceeds_limit";
+        return 0;
+    }
+    const size_t bytes = size * nmemb;
+    if (bytes == 0) {
+        return 0;
+    }
+    if (bytes > kMaxPackDownloadBytes || ctx->total_written > kMaxPackDownloadBytes - bytes) {
+        ctx->err_code = "pack_download_exceeds_limit";
+        return 0;
+    }
+    ctx->ofs->write(ptr, static_cast<std::streamsize>(bytes));
+    if (!ctx->ofs->good()) {
+        ctx->err_code = "pack_disk_write_failed";
+        return 0;
+    }
+    ctx->total_written += bytes;
+    return bytes;
+}
+
+int CurlXferInfoCallback(
+    void* clientp,
+    int64_t dltotal,
+    int64_t dlnow,
+    int64_t /*ultotal*/,
+    int64_t /*ulnow*/) {
+    auto* ctx = static_cast<CurlWriteCtx*>(clientp);
+    if (!ctx) {
+        return 1;
+    }
+    if (ctx->IsCancelled()) {
+        if (ctx->err_code.empty()) {
+            ctx->err_code = "pack_download_cancelled";
+        }
+        return 1;
+    }
+    if ((dltotal > 0 && static_cast<uint64_t>(dltotal) > kMaxPackDownloadBytes) ||
+        (dlnow > 0 && static_cast<uint64_t>(dlnow) > kMaxPackDownloadBytes)) {
+        if (ctx->err_code.empty()) {
+            ctx->err_code = "pack_download_exceeds_limit";
+        }
+        return 1;
+    }
+    return 0;
+}
 #endif
 
 } // namespace
+
+#if defined(__APPLE__)
+bool DownloadPackFileHttpsMac(
+    const std::string& download_url,
+    const std::string& dest_path,
+    const std::atomic<bool>* cancel_flag,
+    std::string* out_error);
+void AbortActivePackDownloadsMac(const std::atomic<bool>* cancel_flag) noexcept;
+#endif
 
 VisionPackAssetPaths GetVisionPackAssetPaths(uint32_t backend_kind) noexcept {
     switch (backend_kind) {
@@ -413,10 +681,13 @@ void EnsureDefaultPackDownloadCallbackRegistered() {
     if (ModelPackManager::Instance().HasPackDownloadCallback()) {
         return;
     }
-#if defined(_WIN32)
-    ModelPackManager::Instance().SetPackDownloadCallback(
-        [](const std::string& url, const std::string& dest, std::string* err) {
-            return DownloadPackFileHttpsDefault(url, dest, err);
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
+    ModelPackManager::Instance().SetPackDownloadCancelableCallback(
+        [](const std::string& url,
+           const std::string& dest,
+           const std::atomic<bool>* cancel_flag,
+           std::string* err) {
+            return DownloadPackFileHttpsCancelable(url, dest, cancel_flag, err);
         });
     st.default_downloader_registered = true;
 #endif
@@ -448,16 +719,43 @@ std::string ConfigureVisionPackEnvironmentForDirectory(const std::string& model_
     return dest_path;
 }
 
+void AbortActivePackDownloads(const std::atomic<bool>* cancel_flag) noexcept {
+#if defined(_WIN32)
+    AbortActiveWinHttpDownloads(cancel_flag);
+#elif defined(__APPLE__)
+    AbortActivePackDownloadsMac(cancel_flag);
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
+    AbortActiveLinuxCurlDownloads(cancel_flag);
+#else
+    (void)cancel_flag;
+#endif
+}
+
 bool DownloadPackFileHttpsDefault(
     const std::string& download_url,
     const std::string& dest_path,
+    std::string* out_error) {
+    return DownloadPackFileHttpsCancelable(download_url, dest_path, nullptr, out_error);
+}
+
+bool DownloadPackFileHttpsCancelable(
+    const std::string& download_url,
+    const std::string& dest_path,
+    const std::atomic<bool>* cancel_flag,
     std::string* out_error) {
     if (download_url.empty() || dest_path.empty()) {
         if (out_error) *out_error = "invalid_download_args";
         return false;
     }
-    if (download_url.rfind("https://", 0) != 0) {
+    if (!StartsWithHttpsScheme(download_url)) {
         if (out_error) *out_error = "https_required_for_model_pack";
+        return false;
+    }
+    auto is_cancelled = [cancel_flag]() noexcept -> bool {
+        return cancel_flag && cancel_flag->load(std::memory_order_acquire);
+    };
+    if (is_cancelled()) {
+        if (out_error) *out_error = "pack_download_cancelled";
         return false;
     }
 
@@ -475,6 +773,29 @@ bool DownloadPackFileHttpsDefault(
         return false;
     }
 
+    auto active = std::make_shared<ActiveWinHttpDownload>();
+    active->cancel_flag = cancel_flag;
+    RegisterActiveWinHttp(active);
+
+    auto cleanup_active = [&]() noexcept {
+        UnregisterActiveWinHttp(active);
+        std::lock_guard<std::mutex> lock(active->handle_mutex);
+        active->CloseHandlesLocked();
+    };
+    auto check_aborted = [&]() noexcept -> bool {
+        if (is_cancelled()) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(active->handle_mutex);
+        return active->aborted;
+    };
+
+    if (check_aborted()) {
+        cleanup_active();
+        if (out_error) *out_error = "pack_download_cancelled";
+        return false;
+    }
+
     HINTERNET h_session = WinHttpOpen(
         L"CohavoraModelPack/1.0",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -482,16 +803,39 @@ bool DownloadPackFileHttpsDefault(
         WINHTTP_NO_PROXY_BYPASS,
         0);
     if (!h_session) {
+        cleanup_active();
         if (out_error) *out_error = "winhttp_open_failed";
         return false;
     }
     WinHttpSetTimeouts(h_session, 10000, 10000, 15000, 20000);
+    {
+        std::lock_guard<std::mutex> lock(active->handle_mutex);
+        if (active->aborted || is_cancelled()) {
+            WinHttpCloseHandle(h_session);
+            UnregisterActiveWinHttp(active);
+            if (out_error) *out_error = "pack_download_cancelled";
+            return false;
+        }
+        active->h_session = h_session;
+    }
 
     HINTERNET h_connect = WinHttpConnect(h_session, host.c_str(), port, 0);
     if (!h_connect) {
-        WinHttpCloseHandle(h_session);
-        if (out_error) *out_error = "winhttp_connect_failed";
+        const bool cancelled = check_aborted();
+        cleanup_active();
+        if (out_error) *out_error = cancelled ? "pack_download_cancelled" : "winhttp_connect_failed";
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(active->handle_mutex);
+        if (active->aborted || is_cancelled()) {
+            WinHttpCloseHandle(h_connect);
+            active->CloseHandlesLocked();
+            UnregisterActiveWinHttp(active);
+            if (out_error) *out_error = "pack_download_cancelled";
+            return false;
+        }
+        active->h_connect = h_connect;
     }
 
     HINTERNET h_req = WinHttpOpenRequest(
@@ -503,10 +847,21 @@ bool DownloadPackFileHttpsDefault(
         WINHTTP_DEFAULT_ACCEPT_TYPES,
         WINHTTP_FLAG_SECURE);
     if (!h_req) {
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-        if (out_error) *out_error = "winhttp_request_failed";
+        const bool cancelled = check_aborted();
+        cleanup_active();
+        if (out_error) *out_error = cancelled ? "pack_download_cancelled" : "winhttp_request_failed";
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(active->handle_mutex);
+        if (active->aborted || is_cancelled()) {
+            WinHttpCloseHandle(h_req);
+            active->CloseHandlesLocked();
+            UnregisterActiveWinHttp(active);
+            if (out_error) *out_error = "pack_download_cancelled";
+            return false;
+        }
+        active->h_req = h_req;
     }
 
     DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
@@ -520,8 +875,11 @@ bool DownloadPackFileHttpsDefault(
         std::filesystem::create_directories(dst_p.parent_path(), ec);
     }
 
-    if (WinHttpSendRequest(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(h_req, nullptr)) {
+    if (!check_aborted() &&
+        WinHttpSendRequest(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        !check_aborted() &&
+        WinHttpReceiveResponse(h_req, nullptr) &&
+        !check_aborted()) {
         DWORD status_code = 0;
         DWORD status_size = sizeof(status_code);
         WinHttpQueryHeaders(
@@ -538,6 +896,11 @@ bool DownloadPackFileHttpsDefault(
                 std::array<char, 32768> buf{};
                 bool stream_ok = true;
                 for (;;) {
+                    if (check_aborted()) {
+                        stream_ok = false;
+                        if (out_error) *out_error = "pack_download_cancelled";
+                        break;
+                    }
                     DWORD avail = 0;
                     if (!WinHttpQueryDataAvailable(h_req, &avail)) {
                         stream_ok = false;
@@ -569,13 +932,15 @@ bool DownloadPackFileHttpsDefault(
                     }
                 }
                 ofs.close();
-                if (stream_ok && total_written > 0) {
+                if (stream_ok && total_written > 0 && !check_aborted()) {
                     std::filesystem::rename(tmp_p, dst_p, ec);
                     if (!ec) {
                         ok = true;
                     } else if (out_error) {
                         *out_error = "pack_atomic_rename_failed";
                     }
+                } else if (!stream_ok && check_aborted() && out_error && out_error->empty()) {
+                    *out_error = "pack_download_cancelled";
                 }
             } else if (out_error) {
                 *out_error = "pack_temp_open_failed";
@@ -584,15 +949,126 @@ bool DownloadPackFileHttpsDefault(
             *out_error = "pack_http_status_" + std::to_string(status_code);
         }
     } else if (out_error) {
-        *out_error = "winhttp_send_or_recv_failed";
+        *out_error = check_aborted() ? "pack_download_cancelled" : "winhttp_send_or_recv_failed";
     }
 
     if (!ok) {
         std::filesystem::remove(tmp_p, ec);
     }
-    WinHttpCloseHandle(h_req);
-    WinHttpCloseHandle(h_connect);
-    WinHttpCloseHandle(h_session);
+    cleanup_active();
+    return ok;
+#elif defined(__APPLE__)
+    return DownloadPackFileHttpsMac(download_url, dest_path, cancel_flag, out_error);
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
+    auto& curl = CurlDispatch::Instance();
+    if (!curl.EnsureLoaded()) {
+        if (out_error) *out_error = "libcurl_unavailable";
+        return false;
+    }
+
+    std::error_code ec;
+    const auto dst_p = Utf8ToPath(dest_path);
+    const auto tmp_p = Utf8ToPath(dest_path + ".downloading");
+    if (dst_p.has_parent_path()) {
+        std::filesystem::create_directories(dst_p.parent_path(), ec);
+    }
+    std::ofstream ofs(tmp_p, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) {
+        if (out_error) *out_error = "pack_temp_open_failed";
+        return false;
+    }
+
+    CurlDispatch::CurlEasy* easy = curl.easy_init();
+    if (!easy) {
+        ofs.close();
+        std::filesystem::remove(tmp_p, ec);
+        if (out_error) *out_error = "libcurl_easy_init_failed";
+        return false;
+    }
+
+    auto active = std::make_shared<ActiveLinuxCurlDownload>();
+    active->cancel_flag = cancel_flag;
+    {
+        std::lock_guard<std::mutex> lock(ActiveCurlMutex());
+        ActiveCurlList().push_back(active);
+    }
+
+    CurlWriteCtx wctx{};
+    wctx.ofs = &ofs;
+    wctx.active = active.get();
+
+    curl.easy_setopt(easy, CurlDispatch::kOptUrl, download_url.c_str());
+    curl.easy_setopt(easy, CurlDispatch::kOptUserAgent, "CohavoraModelPack/1.0");
+    curl.easy_setopt(easy, CurlDispatch::kOptNoSignal, 1L);
+    curl.easy_setopt(easy, CurlDispatch::kOptSslVerifyPeer, 1L);
+    curl.easy_setopt(easy, CurlDispatch::kOptSslVerifyHost, 2L);
+    curl.easy_setopt(easy, CurlDispatch::kOptFollowLocation, 1L);
+    curl.easy_setopt(easy, CurlDispatch::kOptMaxRedirs, 10L);
+    curl.easy_setopt(easy, CurlDispatch::kOptConnectTimeoutMs, 10000L);
+    curl.easy_setopt(easy, CurlDispatch::kOptTimeoutMs, 25000L);
+    curl.easy_setopt(easy, CurlDispatch::kOptLowSpeedLimit, 1L);
+    curl.easy_setopt(easy, CurlDispatch::kOptLowSpeedTime, 10L);
+    if (curl.easy_setopt(easy, CurlDispatch::kOptProtocolsStr, "https") != CurlDispatch::kCurleOk) {
+        curl.easy_setopt(easy, CurlDispatch::kOptProtocols, CurlDispatch::kCurlProtoHttps);
+    }
+    if (curl.easy_setopt(easy, CurlDispatch::kOptRedirProtocolsStr, "https") != CurlDispatch::kCurleOk) {
+        curl.easy_setopt(easy, CurlDispatch::kOptRedirProtocols, CurlDispatch::kCurlProtoHttps);
+    }
+    curl.easy_setopt(easy, CurlDispatch::kOptWriteFunction, &CurlWriteCallback);
+    curl.easy_setopt(easy, CurlDispatch::kOptWriteData, &wctx);
+    curl.easy_setopt(easy, CurlDispatch::kOptNoProgress, 0L);
+    curl.easy_setopt(easy, CurlDispatch::kOptXferInfoFunction, &CurlXferInfoCallback);
+    curl.easy_setopt(easy, CurlDispatch::kOptXferInfoData, &wctx);
+
+    CurlDispatch::CurlCode rc = CurlDispatch::kCurleAbortedByCallback;
+    if (!wctx.IsCancelled()) {
+        rc = curl.easy_perform(easy);
+    } else {
+        wctx.err_code = "pack_download_cancelled";
+    }
+
+    long status_code = 0;
+    const char* eff_url = nullptr;
+    curl.easy_getinfo(easy, CurlDispatch::kInfoResponseCode, &status_code);
+    curl.easy_getinfo(easy, CurlDispatch::kInfoEffectiveUrl, &eff_url);
+
+    curl.easy_cleanup(easy);
+    {
+        std::lock_guard<std::mutex> lock(ActiveCurlMutex());
+        auto& list = ActiveCurlList();
+        list.erase(std::remove(list.begin(), list.end(), active), list.end());
+    }
+
+    ofs.close();
+    bool ok = false;
+    if (rc == CurlDispatch::kCurleOk &&
+        status_code == 200 &&
+        wctx.total_written > 0 &&
+        !wctx.IsCancelled() &&
+        (!eff_url || StartsWithHttpsScheme(eff_url))) {
+        std::filesystem::rename(tmp_p, dst_p, ec);
+        if (!ec) {
+            ok = true;
+        } else if (out_error) {
+            *out_error = "pack_atomic_rename_failed";
+        }
+    } else if (out_error) {
+        if (!wctx.err_code.empty()) {
+            *out_error = wctx.err_code;
+        } else if (wctx.IsCancelled() || rc == CurlDispatch::kCurleAbortedByCallback) {
+            *out_error = "pack_download_cancelled";
+        } else if (eff_url && !StartsWithHttpsScheme(eff_url)) {
+            *out_error = "https_redirect_downgrade_blocked";
+        } else if (status_code != 0 && status_code != 200) {
+            *out_error = "pack_http_status_" + std::to_string(status_code);
+        } else {
+            *out_error = "libcurl_download_failed_" + std::to_string(rc);
+        }
+    }
+
+    if (!ok) {
+        std::filesystem::remove(tmp_p, ec);
+    }
     return ok;
 #else
     if (out_error) {

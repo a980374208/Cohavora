@@ -1,4 +1,5 @@
 #include "src/plugin/inference/inference_backend.h"
+#include "src/plugin/pack/model_pack_manager.h"
 #include "src/render/api/render_native_frame_contract.h"
 
 #if defined(__ANDROID__)
@@ -744,6 +745,9 @@ void SyncFallbackFaceSlots(const InferenceFrameView& frame, FaceLandmarksResult&
 
 struct LiteRtSessionWrapper {
     // TfLiteModelCreate requires model_data to outlive TfLiteInterpreter.
+    // Prefer pinning the ModelPackManager lease directly (zero heap copy); fall back to
+    // retained_model_bytes only for non-pack raw buffers (e.g. unit test fixtures).
+    PackAssetLeaseHandle* asset_lease = nullptr;
     std::vector<uint8_t> retained_model_bytes;
     TfLiteModel* model = nullptr;
     TfLiteInterpreter* interpreter = nullptr;
@@ -778,6 +782,10 @@ struct LiteRtSessionWrapper {
             api.ModelDelete(model);
         }
         model = nullptr;
+        if (asset_lease) {
+            ModelPackManager::Instance().CloseAsset(asset_lease);
+            asset_lease = nullptr;
+        }
         using_qnn = false;
         using_qnn_gpu = false;
         using_gpu = false;
@@ -799,8 +807,14 @@ bool BuildLiteRtSession(const TfLiteApiTable& api,
     if (!blob.IsValid()) {
         return false;
     }
-    wrap.retained_model_bytes.assign(blob.data, blob.data + blob.size);
-    wrap.model = api.ModelCreate(wrap.retained_model_bytes.data(), wrap.retained_model_bytes.size());
+    wrap.asset_lease = ModelPackManager::Instance().RetainLeaseForBuffer(blob.data, blob.size);
+    if (wrap.asset_lease) {
+        wrap.model = api.ModelCreate(blob.data, blob.size);
+    } else {
+        wrap.retained_model_bytes.assign(blob.data, blob.data + blob.size);
+        wrap.model = api.ModelCreate(
+            wrap.retained_model_bytes.data(), wrap.retained_model_bytes.size());
+    }
     if (!wrap.model) {
         wrap.Reset(api);
         return false;

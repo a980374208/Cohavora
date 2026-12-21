@@ -643,59 +643,141 @@ void UplinkNoiseSuppressor::shrinkScratchBuffersLocked() {
 }
 
 UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::Configure(const UplinkNoiseSuppressionConfig& config) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    releaseActiveC11InstanceLocked();
-    sessions_.clear();
-    plugin_.reset();
-    configured_sample_rate_ = 0;
-    configured_num_channels_ = 0;
-    configured_samples_per_channel_ = 0;
-    consecutive_errors_ = 0;
-    consecutive_overruns_ = 0;
-    plugin_faulted_ = false;
-    last_error_code_.clear();
-    active_plugin_id_.clear();
-    config_ = config;
+    const uint64_t my_gen = configure_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    if (config_.mode == NoiseSuppressionMode::Off) {
-        active_backend_ = ActiveNoiseSuppressionBackend::Disabled;
-        shrinkScratchBuffersLocked();
-    } else if (config_.mode == NoiseSuppressionMode::Standard) {
-        active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmHigh;
-        shrinkScratchBuffersLocked();
-    } else {
-        ResolvedPlugin resolved = ResolveOrLoadPlugin(config_);
-        if (resolved.legacy_plugin) {
-            plugin_ = std::move(resolved.legacy_plugin);
-            active_plugin_id_ = std::move(resolved.plugin_id);
-            active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
-        } else if (resolved.c11_desc) {
-            c11_desc_ = resolved.c11_desc;
-            c11_host_lease_ = std::move(resolved.c11_lease);
-            active_plugin_id_ = std::move(resolved.plugin_id);
-            active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
-        } else {
-            active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;
-            last_error_code_ = resolved.error_code.empty()
-                ? std::string("plugin_not_found")
-                : resolved.error_code;
+    cohavora::plugin::PluginHost::ScopedLease old_c11_lease;
+    const cohavora_audio_effect_descriptor_v1* old_c11_desc = nullptr;
+    void* old_c11_instance = nullptr;
+    std::vector<std::unique_ptr<AudioFilterSession>> old_sessions;
+    std::shared_ptr<AudioFilterPlugin> old_plugin;
+
+    auto release_retired = [&]() {
+        if (old_c11_instance && old_c11_desc) {
+            if (old_c11_desc->deactivate) {
+                old_c11_desc->deactivate(old_c11_instance);
+            }
+            if (old_c11_desc->destroy_instance) {
+                old_c11_desc->destroy_instance(old_c11_instance);
+            }
         }
+        old_c11_instance = nullptr;
+        old_c11_desc = nullptr;
+        old_sessions.clear();
+        old_plugin.reset();
+        old_c11_lease.Release();
+    };
+
+    auto make_status_locked = [&]() {
+        UplinkNoiseSuppressionStatus out;
+        out.requested_mode = config_.mode;
+        out.active_backend = active_backend_;
+        out.active_plugin_id = active_plugin_id_;
+        out.plugin_frames_processed = plugin_frames_processed_;
+        out.fallback_frames_processed = fallback_frames_processed_;
+        out.plugin_errors = plugin_errors_;
+        out.plugin_faulted = plugin_faulted_;
+        out.last_error_code = last_error_code_;
+        return out;
+    };
+
+    auto detach_active_locked = [&]() {
+        old_c11_instance = c11_instance_;
+        old_c11_desc = c11_desc_;
+        old_c11_lease = std::move(c11_host_lease_);
+        c11_instance_ = nullptr;
+        c11_desc_ = nullptr;
+        old_sessions = std::move(sessions_);
+        sessions_.clear();
+        old_plugin = std::move(plugin_);
+    };
+
+    // Load/resolve external AI filter plugins outside mutex_ so realtime audio
+    // capture threads are never stalled on LoadLibrary/dlopen or filesystem I/O.
+    ResolvedPlugin resolved;
+    uint64_t start_e2ee_epoch = 0;
+    if (config.mode == NoiseSuppressionMode::AiEnhanced) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            start_e2ee_epoch = e2ee_epoch_;
+            if (config.e2ee_required &&
+                active_backend_ == ActiveNoiseSuppressionBackend::AiFilterPlugin &&
+                active_plugin_id_ != cohavora::plugin::kBuiltinAudioDenoisePluginId) {
+                detach_active_locked();
+                configured_sample_rate_ = 0;
+                configured_num_channels_ = 0;
+                configured_samples_per_channel_ = 0;
+                active_plugin_id_.clear();
+                active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;
+            }
+        }
+        release_retired();
+        resolved = ResolveOrLoadPlugin(config);
     }
 
     UplinkNoiseSuppressionStatus out;
-    out.requested_mode = config_.mode;
-    out.active_backend = active_backend_;
-    out.active_plugin_id = active_plugin_id_;
-    out.plugin_frames_processed = plugin_frames_processed_;
-    out.fallback_frames_processed = fallback_frames_processed_;
-    out.plugin_errors = plugin_errors_;
-    out.plugin_faulted = plugin_faulted_;
-    out.last_error_code = last_error_code_;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (configure_generation_.load(std::memory_order_acquire) != my_gen) {
+            out = make_status_locked();
+        } else {
+            const bool e2ee_turned_on_during_load =
+                config.mode == NoiseSuppressionMode::AiEnhanced &&
+                e2ee_epoch_ != start_e2ee_epoch &&
+                config_.e2ee_required;
+            detach_active_locked();
+            configured_sample_rate_ = 0;
+            configured_num_channels_ = 0;
+            configured_samples_per_channel_ = 0;
+            consecutive_errors_ = 0;
+            consecutive_overruns_ = 0;
+            plugin_faulted_ = false;
+            last_error_code_.clear();
+            active_plugin_id_.clear();
+            config_ = config;
+            if (e2ee_turned_on_during_load) {
+                config_.e2ee_required = true;
+                if ((resolved.legacy_plugin || resolved.c11_desc) &&
+                    !IsAudioPluginAdmitted(
+                        resolved.plugin_id,
+                        static_cast<bool>(resolved.legacy_plugin),
+                        /*e2ee_required=*/true)) {
+                    resolved.legacy_plugin.reset();
+                    resolved.c11_desc = nullptr;
+                    resolved.error_code = "e2ee_unsigned_plugin_blocked";
+                }
+            }
+
+            if (config_.mode == NoiseSuppressionMode::Off) {
+                active_backend_ = ActiveNoiseSuppressionBackend::Disabled;
+                shrinkScratchBuffersLocked();
+            } else if (config_.mode == NoiseSuppressionMode::Standard) {
+                active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmHigh;
+                shrinkScratchBuffersLocked();
+            } else if (resolved.legacy_plugin) {
+                plugin_ = std::move(resolved.legacy_plugin);
+                active_plugin_id_ = std::move(resolved.plugin_id);
+                active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+            } else if (resolved.c11_desc) {
+                c11_desc_ = resolved.c11_desc;
+                c11_host_lease_ = std::move(resolved.c11_lease);
+                active_plugin_id_ = std::move(resolved.plugin_id);
+                active_backend_ = ActiveNoiseSuppressionBackend::AiFilterPlugin;
+            } else {
+                active_backend_ = ActiveNoiseSuppressionBackend::WebRtcApmVeryHighFallback;
+                last_error_code_ = resolved.error_code.empty()
+                    ? std::string("plugin_not_found")
+                    : resolved.error_code;
+            }
+            out = make_status_locked();
+        }
+    }
+    release_retired();
     return out;
 }
 
 UplinkNoiseSuppressionStatus UplinkNoiseSuppressor::SetE2eeRequired(bool required) {
     std::lock_guard<std::mutex> lock(mutex_);
+    ++e2ee_epoch_;
     config_.e2ee_required = required;
     if (required && active_backend_ == ActiveNoiseSuppressionBackend::AiFilterPlugin) {
         const bool is_legacy = static_cast<bool>(plugin_);

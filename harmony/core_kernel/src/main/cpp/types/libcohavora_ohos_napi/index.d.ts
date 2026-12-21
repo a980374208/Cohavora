@@ -2198,7 +2198,7 @@ export interface CohavoraOhosNapiModule {
     minInstalledVersionCode: number,
     expectedAbi: string,
     requireSigningBlock: boolean
-  ): RawNapiHapVerifyResult;
+  ): Promise<RawNapiHapVerifyResult>;
 
   accountServiceScope(endpoint: string, account: string): string;
   authClassifyCredentialRejection(code: number): number;
@@ -2431,6 +2431,11 @@ export interface CohavoraOhosNapiModule {
     destChvpackPath: string
   ): number;
   mediaPluginTriggerPackDownload(runtime: Object, packId?: string): number;
+  mediaPluginSetPackDownloadHandler(
+    handler: ((requestId: number, downloadUrl: string, destPath: string) => void) | null
+  ): number;
+  mediaPluginIsPackDownloadCancelled(requestId: number): boolean;
+  mediaPluginCompletePackDownload(requestId: number, ok: boolean, errorMessage: string): void;
   videoEffectSetBackgroundRgba(
     runtime: Object,
     rgba: ArrayBuffer | null,

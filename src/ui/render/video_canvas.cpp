@@ -4,6 +4,8 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QCursor>
 #include <QtGui/QPainter>
+#include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
 #include <QtWidgets/QApplication>
@@ -11,6 +13,7 @@
 #include <QtWidgets/QToolTip>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -30,6 +33,18 @@ VideoCanvas::VideoCanvas(QWidget* parent)
         flushDirtyRender();
     });
     fps_timer_->start();
+    coalesce_timer_ = new QTimer(this);
+    coalesce_timer_->setSingleShot(true);
+    coalesce_timer_->setTimerType(Qt::PreciseTimer);
+    connect(coalesce_timer_, &QTimer::timeout, this, [this] {
+        Q_ASSERT(QThread::currentThread() == thread());
+        if (coalesce_generation_ != render_generation_ || rendering_stopped_ ||
+            renderer_unavailable_emitted_ || !fps_timer_ || !fps_timer_->isActive()) {
+            return;
+        }
+        queued_render_pending_ = false;
+        flushDirtyRender();
+    });
     MeetingUI::AppTheme::observeChanges(*this, [this] {
         // A static or empty stage must repaint without waiting for a video frame.
         stage_dirty_ = true;
@@ -45,11 +60,53 @@ VideoCanvas::~VideoCanvas() {
 }
 void VideoCanvas::stopRendering() {
     ++render_generation_;
+    coalesce_generation_ = 0;
     queued_render_pending_ = false;
+    last_render_steady_ = {};
     rendering_stopped_ = true;
     fps_timer_->stop();
+    if (coalesce_timer_) coalesce_timer_->stop();
     cancelTileToolTip();
     std::vector<RenderFrameMetadata::Ptr>{}.swap(submitted_frames_scratch_);
+}
+int VideoCanvas::activeVideoTileCount() const noexcept {
+    if (!visible_tile_keys_.empty()) {
+        return static_cast<int>(visible_tile_keys_.size());
+    }
+    int count = 0;
+    for (const auto& tile : tiles_) {
+        if (tile.hasVideo) ++count;
+    }
+    return count;
+}
+int VideoCanvas::adaptiveRenderIntervalMs() const {
+    const QScreen* activeScreen = (window() && window()->windowHandle())
+        ? window()->windowHandle()->screen()
+        : screen();
+    const qreal rawHz = (activeScreen && std::isfinite(activeScreen->refreshRate()) &&
+        activeScreen->refreshRate() >= 24.0)
+        ? activeScreen->refreshRate()
+        : 60.0;
+    const qreal clampedHz = std::clamp<qreal>(rawHz, 24.0, 240.0);
+    const int vsyncMs = std::clamp(static_cast<int>(std::lround(1000.0 / clampedHz)), 4, 42);
+    const int activeTiles = activeVideoTileCount();
+    if (activeTiles <= 2) {
+        return std::min(8, vsyncMs);
+    }
+    if (activeTiles <= 8) {
+        return vsyncMs;
+    }
+    if (activeTiles <= 24) {
+        return std::max(vsyncMs, 33);
+    }
+    return std::max(vsyncMs, 50);
+}
+void VideoCanvas::syncFpsTimerInterval() {
+    if (!fps_timer_) return;
+    const int targetMs = std::max(16, adaptiveRenderIntervalMs());
+    if (fps_timer_->interval() != targetMs) {
+        fps_timer_->setInterval(targetMs);
+    }
 }
 void VideoCanvas::scheduleCoalescedRender() {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -66,8 +123,25 @@ void VideoCanvas::scheduleCoalescedRender() {
     if (queued_render_pending_ || in_render_flush_) {
         return;
     }
+    const auto interval = std::chrono::milliseconds(adaptiveRenderIntervalMs());
+    const auto now = std::chrono::steady_clock::now();
+    const bool withinCoalesceWindow =
+        last_render_steady_ != std::chrono::steady_clock::time_point{} &&
+        now > last_render_steady_ &&
+        (now - last_render_steady_) < interval;
     queued_render_pending_ = true;
     const auto gen = render_generation_;
+    if (withinCoalesceWindow && coalesce_timer_) {
+        const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            interval - (now - last_render_steady_)).count();
+        const int delayMs = std::max(1, static_cast<int>((remainingUs + 999) / 1000));
+        coalesce_generation_ = gen;
+        coalesce_timer_->start(delayMs);
+        return;
+    }
+    if (coalesce_timer_ && coalesce_timer_->isActive()) {
+        coalesce_timer_->stop();
+    }
     QMetaObject::invokeMethod(
         this,
         [this, gen]() {
@@ -87,12 +161,18 @@ void VideoCanvas::flushDirtyRender() {
         rendering_stopped_ || in_render_flush_) {
         return;
     }
+    if (coalesce_timer_ && coalesce_timer_->isActive()) {
+        return;
+    }
     if (!isVisible() || width() <= 0 || height() <= 0 ||
         (window() && window()->isMinimized())) {
         return;
     }
     if (!frame_dirty_.exchange(false, std::memory_order_acq_rel)) {
         return;
+    }
+    if (!telemetry_frames_.empty()) {
+        last_render_steady_ = std::chrono::steady_clock::now();
     }
     QPointer<VideoCanvas> alive(this);
     in_render_flush_ = true;
@@ -178,6 +258,7 @@ void VideoCanvas::clearUsers() {
     std::vector<RenderFrameMetadata::Ptr>{}.swap(submitted_frames_scratch_);
     ++layout_expectation_revision_;
     cached_expectation_revision_ = 0;
+    last_render_steady_ = {};
     updateTileToolTip();
     frame_dirty_.store(true, std::memory_order_release);
 }
@@ -446,6 +527,7 @@ void VideoCanvas::updateRenderExpectations() {
     cached_surface_render_expected_ = surface_render_expected_;
     cached_hidden_reason_ = hidden_expectation_reason_;
     cached_expectation_size_ = canvasSize;
+    syncFpsTimerInterval();
 }
 QPoint VideoCanvas::pointerLocalPos() const {
     if (!isVisible() && !hovered_tile_.empty() && hovered_point_) {

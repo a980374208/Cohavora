@@ -23,6 +23,7 @@ const USER_CA_DIRS: Array<string> = [
 const MAX_USER_CA_FILES: number = 64;
 const MAX_SINGLE_CERT_BYTES: number = 256 * 1024;
 const MAX_MERGED_CA_BUNDLE_BYTES: number = 4 * 1024 * 1024;
+let mergedCaTmpSeq: number = 0;
 const USER_CA_CACHE_TTL_MS: number = 30000;
 const IPV4_REGEX: RegExp = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
@@ -238,7 +239,8 @@ export class OpenMeetingHttpClient {
     const bytes: Uint8Array = encoder.encodeInto(mergedPem);
     const outBuf: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(outBuf).set(bytes);
-    const tmpPath: string = `${destPath}.tmp`;
+    mergedCaTmpSeq += 1;
+    const tmpPath: string = `${destPath}.${Date.now()}.${mergedCaTmpSeq}.tmp`;
     let outFile: fs.File | null = null;
     try {
       outFile = await fs.open(

@@ -503,10 +503,12 @@ public:
             RefreshFrameTrace(true);
         });
         connect(frameTraceExport_, &QPushButton::clicked, this, [this] {
-            if (auto room = room_.lock()) {
-                lastFrameTraceRaw_ = room->FrameTraceSnapshotJson();
-                frameTraceLoaded_ = true;
-                RenderFrameTrace(false);
+            if (!frozen_) {
+                if (auto room = room_.lock()) {
+                    lastFrameTraceRaw_ = room->FrameTraceSnapshotJson();
+                    frameTraceLoaded_ = true;
+                    RenderFrameTrace(false);
+                }
             }
             SaveSanitizedFrameTraceJson(this, lastFrameTraceRaw_, frameTraceStatus_);
         });
@@ -545,8 +547,12 @@ public:
                 projection = OpenMeeting::ProjectTelemetrySnapshot(lastFrame_->sourceRecord->snapshot);
             projection.insert(QStringLiteral("pipelineLatency"), PipelineValue());
             QString ftJson;
-            if (auto room = room_.lock()) {
-                ftJson = QString::fromStdString(room->FrameTraceSnapshotJson());
+            if (!frozen_) {
+                if (auto room = room_.lock()) {
+                    ftJson = QString::fromStdString(room->FrameTraceSnapshotJson());
+                } else if (!lastFrameTraceRaw_.empty()) {
+                    ftJson = QString::fromStdString(lastFrameTraceRaw_);
+                }
             } else if (!lastFrameTraceRaw_.empty()) {
                 ftJson = QString::fromStdString(lastFrameTraceRaw_);
             }

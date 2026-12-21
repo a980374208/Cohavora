@@ -14,6 +14,7 @@ import com.cohavora.core.model.AppSettingsState
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.MeetingLayoutMode
+import com.cohavora.core.model.RoomConnectionBannerState
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.StartupPhase
 import com.cohavora.core.model.VideoCodecPreference
@@ -645,7 +646,7 @@ internal class AutomationWsHost(
                         true,
                         STATUS_OK,
                         data = JSONObject()
-                            .put("hasActiveRoom", room.hasActiveMeeting)
+                            .put("hasActiveRoom", room.hasActiveMeeting || room.connectionState == RoomConnectionBannerState.Leaving)
                             .put("stateName", room.connectionState.name)
                             .put("meetingId", room.meetingId)
                             .put("meetingCode", room.meetingCode)
@@ -655,6 +656,7 @@ internal class AutomationWsHost(
                             .put("allMutedByHost", room.allMutedByHost)
                             .put("spotlightParticipantId", room.spotlightParticipantId.orEmpty())
                             .put("participantCount", room.participants.size)
+                            .put("remoteParticipantCount", room.participants.count { !it.isLocal })
                             .put("participants", participantsArray)
                             .put("chatCount", room.chatMessages.size)
                             .put("upcomingCount", session.meetings.size)

@@ -191,12 +191,18 @@ add_library(cohavora_mimalloc_runtime INTERFACE)
 if(COHAVORA_ENABLE_MIMALLOC)
     find_package(mimalloc CONFIG QUIET)
     if(TARGET mimalloc-static)
-        target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc-static)
-        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+        # Restrict static mimalloc and its macro gate to final executables only;
+        # never bind static mimalloc into SHARED_LIBRARY (.so) targets using -Wl,-Bsymbolic-functions.
+        target_link_libraries(cohavora_mimalloc_runtime INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:mimalloc-static>")
+        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:COHAVORA_HAS_MIMALLOC=1>")
         set(_cohavora_has_mimalloc ON)
     elseif(TARGET mimalloc)
-        target_link_libraries(cohavora_mimalloc_runtime INTERFACE mimalloc)
-        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE COHAVORA_HAS_MIMALLOC=1)
+        target_link_libraries(cohavora_mimalloc_runtime INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:mimalloc>")
+        target_compile_definitions(cohavora_mimalloc_runtime INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:COHAVORA_HAS_MIMALLOC=1>")
         set(_cohavora_has_mimalloc ON)
     endif()
 endif()
@@ -990,6 +996,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_LINUX_PRODUCT_UI AND COHAVORA
 endif()
 
 if(TARGET cohavora_app)
+    target_link_libraries(cohavora_app PRIVATE cohavora_mimalloc_runtime)
     include(cmake/CohavoraPackaging.cmake)
     if(CMAKE_GENERATOR MATCHES "^Visual Studio")
         set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY

@@ -815,9 +815,22 @@ export class UserEventStreamClient {
       frameType === 'call.cancelled' ||
       frameType === 'call.timeout'
     ) {
+      const sessRec: Record<string, Object> | null = JsonFieldReader.obj(payload, 'session');
       let kind: UserStreamEventKind = UserStreamEventKind.CALL_INCOMING;
       if (frameType === 'call.accepted') {
         kind = UserStreamEventKind.CALL_ACCEPTED;
+        const ackCallId: string = (
+          JsonFieldReader.str(payload, 'callID') ||
+          (sessRec !== null ? JsonFieldReader.str(sessRec, 'callID') : '')
+        ).trim();
+        if (ackCallId.length > 0 && this.ws !== null) {
+          const ackFrame: Record<string, string> = {};
+          ackFrame['type'] = 'call.accepted.ack';
+          ackFrame['callID'] = ackCallId;
+          this.ws.send(JSON.stringify(ackFrame)).catch((err: Object) => {
+            CohavoraLogger.warn('UserEventStream', 'sendCallAcceptedAck', err);
+          });
+        }
       } else if (frameType === 'call.rejected') {
         kind = UserStreamEventKind.CALL_REJECTED;
       } else if (frameType === 'call.cancelled') {
@@ -825,7 +838,6 @@ export class UserEventStreamClient {
       } else if (frameType === 'call.timeout') {
         kind = UserStreamEventKind.CALL_TIMEOUT;
       }
-      const sessRec: Record<string, Object> | null = JsonFieldReader.obj(payload, 'session');
       const callReason: string = JsonFieldReader.str(
         payload,
         'reason',

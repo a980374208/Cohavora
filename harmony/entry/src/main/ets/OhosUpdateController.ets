@@ -1,5 +1,6 @@
 import { bundleManager, common, wantConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import {
@@ -211,6 +212,25 @@ export class OhosUpdateController {
     return rcp.createSession({ requestConfiguration: reqCfg });
   }
 
+  private resolvePreferredAbi(): string {
+    try {
+      const raw: string = (deviceInfo.abiList ?? '').trim().toLowerCase();
+      if (raw.length === 0) {
+        return '';
+      }
+      const parts: Array<string> = raw.split(',');
+      for (let i: number = 0; i < parts.length; i++) {
+        const token: string = parts[i].trim();
+        if (token === 'arm64-v8a' || token === 'x86_64') {
+          return token;
+        }
+      }
+      return parts[0].trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
   public async checkForUpdate(
     serverBaseUrl: string,
     currentVersionCode: number,
@@ -335,7 +355,7 @@ export class OhosUpdateController {
           rawBytes,
           pkBytes,
           expectedBundleName,
-          '',
+          this.resolvePreferredAbi(),
           effectiveCurrentCode,
           Math.floor(Date.now() / 1000),
           allowDebugHttp
@@ -469,7 +489,7 @@ export class OhosUpdateController {
       ? selfBundleInfo.name
       : (info.bundleName ?? '');
     const minVersionCode: number = Math.max(this.currentVersionCode, selfBundleInfo.versionCode);
-    const res: NativeHapVerifyResult = BusinessNativeBridge.updateVerifyHapArchive(
+    const res: NativeHapVerifyResult = await BusinessNativeBridge.updateVerifyHapArchive(
       hapPath,
       expectedSize,
       info.sha256Hex,

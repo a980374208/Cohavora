@@ -510,11 +510,8 @@ public:
         uint64_t generation,
         std::optional<VideoPublishOptions> video_publish_options = std::nullopt,
         std::optional<AudioPublishPolicy> audio_publish_policy = std::nullopt,
-        bool require_encryption = false
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        , std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory = {}
-#endif
-        );
+        bool require_encryption = false,
+        std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory = {});
     asio::awaitable<std::shared_ptr<TrackPublication>> PublishLocalTrackAsync(
         std::shared_ptr<Track> track,
         const proto::SignalRequest& request);
@@ -832,9 +829,7 @@ private:
     struct PreflightedVideoPublishPlan {
         ResolvedVideoPublishPlan plan;
         std::function<void()> validate_current;
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory;
-#endif
+        std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory;
     };
     asio::awaitable<PreflightedVideoPublishPlan> PreflightVideoPublishPlanAsync(
         std::shared_ptr<LocalVideoTrack> track,
@@ -1593,9 +1588,11 @@ private:
         std::string backup_codec;
         VideoBackupPolicy backup_policy = VideoBackupPolicy::None;
         bool backup_hardware_preflighted = false;
+        bool backup_hardware_h264 = false;
         bool primary_hardware_h264 = false;
         bool is_screen_share = false;
         int primary_configured_layers = 1;
+        int backup_configured_layers = 0;
         uint64_t publication_epoch = 0;
         bool primary_active = false;
         bool backup_active = false;
@@ -1616,6 +1613,8 @@ private:
         bool next_primary_active,
         bool next_backup_active,
         std::chrono::steady_clock::time_point now) noexcept;
+    static bool IsBackupHwH264ActiveForBudgetLocked(
+        const PublishedVideoSenderActivity& entry);
     void ReconcilePublishedVideoSenderLayers(
         uint64_t expected_generation,
         const Track* filter_track = nullptr);
@@ -1629,6 +1628,11 @@ private:
         cohavora::core::VideoThermalPowerLevel::Normal;
     int max_concurrent_hw_h264_sessions_ =
         cohavora::core::DefaultPlatformMaxConcurrentHwH264Sessions();
+    asio::strand<asio::any_io_executor> send_layer_strand_;
+    bool send_layer_reconcile_in_flight_ = false;
+    bool send_layer_reconcile_dirty_ = false;
+    uint64_t send_layer_reconcile_generation_ = 0;
+    uint64_t send_layer_reconcile_epoch_ = 0;
     std::shared_ptr<asio::steady_timer> send_layer_hysteresis_timer_;
     std::chrono::steady_clock::time_point send_layer_hysteresis_deadline_{};
     uint64_t send_layer_hysteresis_seq_ = 0;

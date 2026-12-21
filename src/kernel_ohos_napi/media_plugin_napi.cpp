@@ -2,13 +2,229 @@
 #include "kernel_c/cohavora_media_effect_c.h"
 #include "kernel_c/cohavora_kernel_c.h"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cohavora::ohos_napi {
 namespace {
+
+struct PendingPackDownload {
+    uint64_t request_id = 0;
+    std::string download_url;
+    std::string dest_path;
+    std::atomic<bool> cancelled{false};
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    bool ok = false;
+    std::string error_message;
+};
+
+struct PackDownloadHandlerState {
+    std::mutex mutex;
+    napi_env env = nullptr;
+    napi_threadsafe_function tsfn = nullptr;
+    bool invalidated = false;
+    std::unordered_map<uint64_t, std::shared_ptr<PendingPackDownload>> pending;
+};
+
+struct PackDownloadCallPayload {
+    std::shared_ptr<PackDownloadHandlerState> state;
+    std::shared_ptr<PendingPackDownload> req;
+};
+
+std::mutex g_pack_dl_mutex;
+std::shared_ptr<PackDownloadHandlerState> g_pack_dl_state;
+std::atomic<uint64_t> g_pack_dl_next_id{1};
+
+void WriteErrBuf(char* err_buf, size_t err_cap, const std::string& msg) {
+    if (!err_buf || err_cap == 0) {
+        return;
+    }
+    std::snprintf(err_buf, err_cap, "%s", msg.c_str());
+}
+
+void CompletePendingPackDownloadLocked(const std::shared_ptr<PendingPackDownload>& req,
+                                       bool ok,
+                                       const std::string& err) {
+    if (!req) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(req->mutex);
+        if (!req->done) {
+            req->done = true;
+            req->ok = ok;
+            req->error_message = err;
+        }
+    }
+    req->cv.notify_all();
+}
+
+void InvalidatePackDownloadState(const std::shared_ptr<PackDownloadHandlerState>& state,
+                                 const char* reason) {
+    if (!state) {
+        return;
+    }
+    std::vector<std::shared_ptr<PendingPackDownload>> to_wake;
+    napi_threadsafe_function tsfn_to_release = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->invalidated = true;
+        tsfn_to_release = state->tsfn;
+        state->tsfn = nullptr;
+        to_wake.reserve(state->pending.size());
+        for (auto& [_, req] : state->pending) {
+            if (req) {
+                req->cancelled.store(true, std::memory_order_release);
+                to_wake.push_back(std::move(req));
+            }
+        }
+        state->pending.clear();
+    }
+    const std::string msg = reason ? reason : "Pack download handler cleared";
+    for (const auto& req : to_wake) {
+        CompletePendingPackDownloadLocked(req, false, msg);
+    }
+    ReleaseTsfn(tsfn_to_release);
+}
+
+void CallJsPackDownloadHandler(napi_env env, napi_value js_cb, void*, void* data) {
+    std::unique_ptr<PackDownloadCallPayload> payload(
+        static_cast<PackDownloadCallPayload*>(data));
+    if (!payload || !payload->req) {
+        return;
+    }
+    if (!env || !js_cb || !payload->state || payload->req->cancelled.load(std::memory_order_acquire)) {
+        if (payload->state) {
+            std::lock_guard<std::mutex> lock(payload->state->mutex);
+            payload->state->pending.erase(payload->req->request_id);
+        }
+        CompletePendingPackDownloadLocked(payload->req, false, "Pack download cancelled");
+        return;
+    }
+    napi_value argv[3]{};
+    argv[0] = MakeUint64Number(env, payload->req->request_id);
+    argv[1] = MakeStringView(env, payload->req->download_url);
+    argv[2] = MakeStringView(env, payload->req->dest_path);
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_value ignored = nullptr;
+    if (napi_call_function(env, undefined, js_cb, 3, argv, &ignored) != napi_ok) {
+        bool has_exc = false;
+        napi_is_exception_pending(env, &has_exc);
+        if (has_exc) {
+            napi_value exc = nullptr;
+            napi_get_and_clear_last_exception(env, &exc);
+        }
+        {
+            std::lock_guard<std::mutex> lock(payload->state->mutex);
+            payload->state->pending.erase(payload->req->request_id);
+        }
+        CompletePendingPackDownloadLocked(
+            payload->req, false, "Failed to invoke ArkTS pack download handler");
+    }
+}
+
+int32_t PackDownloadHandlerBridge(const char* download_url,
+                                  const char* dest_path,
+                                  cohavora_pack_download_cancel_check_fn is_cancelled,
+                                  void* cancel_ctx,
+                                  char* err_buf,
+                                  size_t err_cap,
+                                  void*) {
+    if (!download_url || download_url[0] == '\0' || !dest_path || dest_path[0] == '\0') {
+        WriteErrBuf(err_buf, err_cap, "Invalid pack download arguments");
+        return -1;
+    }
+    if (is_cancelled && is_cancelled(cancel_ctx) != 0) {
+        WriteErrBuf(err_buf, err_cap, "Pack download cancelled");
+        return -2;
+    }
+
+    std::shared_ptr<PackDownloadHandlerState> state;
+    {
+        std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+        state = g_pack_dl_state;
+    }
+    if (!state) {
+        WriteErrBuf(err_buf, err_cap, "No OHOS pack download handler registered");
+        return -1;
+    }
+
+    auto req = std::make_shared<PendingPackDownload>();
+    req->request_id = g_pack_dl_next_id.fetch_add(1, std::memory_order_relaxed);
+    req->download_url = download_url;
+    req->dest_path = dest_path;
+
+    auto call_payload = std::make_unique<PackDownloadCallPayload>();
+    call_payload->state = state;
+    call_payload->req = req;
+
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->invalidated || !state->tsfn) {
+            WriteErrBuf(err_buf, err_cap, "OHOS pack download handler unavailable");
+            return -1;
+        }
+        state->pending[req->request_id] = req;
+        PackDownloadCallPayload* raw = call_payload.release();
+        if (napi_call_threadsafe_function(state->tsfn, raw, napi_tsfn_nonblocking) != napi_ok) {
+            delete raw;
+            state->pending.erase(req->request_id);
+            WriteErrBuf(err_buf, err_cap, "Failed to dispatch pack download to ArkTS thread");
+            return -1;
+        }
+    }
+
+    for (;;) {
+        std::unique_lock<std::mutex> lock(req->mutex);
+        if (req->cv.wait_for(lock, std::chrono::milliseconds(100), [&] {
+                return req->done;
+            })) {
+            const bool ok = req->ok;
+            const std::string err = req->error_message;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> slock(state->mutex);
+                state->pending.erase(req->request_id);
+            }
+            if (ok) {
+                return 0;
+            }
+            WriteErrBuf(err_buf, err_cap, err.empty() ? "Pack download failed" : err);
+            return -1;
+        }
+        lock.unlock();
+        if (is_cancelled && is_cancelled(cancel_ctx) != 0) {
+            req->cancelled.store(true, std::memory_order_release);
+            WriteErrBuf(err_buf, err_cap, "Pack download cancelled");
+            return -2;
+        }
+    }
+}
+
+void OnPackDownloadEnvCleanup(void* arg) {
+    auto* target_env = static_cast<napi_env>(arg);
+    std::shared_ptr<PackDownloadHandlerState> old_state;
+    {
+        std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+        if (g_pack_dl_state && g_pack_dl_state->env == target_env) {
+            old_state = std::move(g_pack_dl_state);
+            cohavora_media_plugin_set_pack_download_handler(nullptr, nullptr);
+        }
+    }
+    InvalidatePackDownloadState(old_state, "JS env shutting down");
+}
 
 struct KernelRuntimeBoxPrefix {
     cohavora_kernel_runtime* runtime = nullptr;
@@ -278,6 +494,126 @@ napi_value NapiMediaPluginTriggerPackDownload(napi_env env, napi_callback_info i
         rt, pack_id.empty() ? nullptr : pack_id.c_str()));
 }
 
+napi_value NapiMediaPluginSetPackDownloadHandler(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    const bool clear_only = (argc < 1 || IsNullOrUndefined(env, argv[0]));
+    if (clear_only) {
+        std::shared_ptr<PackDownloadHandlerState> old_state;
+        cohavora_status st = COHAVORA_STATUS_OK;
+        {
+            std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+            st = cohavora_media_plugin_set_pack_download_handler(nullptr, nullptr);
+            old_state = std::move(g_pack_dl_state);
+        }
+        if (old_state) {
+            napi_remove_env_cleanup_hook(env, &OnPackDownloadEnvCleanup, env);
+            InvalidatePackDownloadState(old_state, "Pack download handler cleared");
+        }
+        return MakeInt32(env, static_cast<int32_t>(st));
+    }
+
+    napi_threadsafe_function new_tsfn = nullptr;
+    if (!CreateThreadsafeCallback(
+            env, argv[0], "cohavora_pack_download_handler",
+            &CallJsPackDownloadHandler, nullptr, &new_tsfn, 0) || !new_tsfn) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+
+    auto new_state = std::make_shared<PackDownloadHandlerState>();
+    new_state->env = env;
+    new_state->tsfn = new_tsfn;
+
+    std::shared_ptr<PackDownloadHandlerState> old_state;
+    cohavora_status st = COHAVORA_STATUS_OK;
+    {
+        std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+        old_state = g_pack_dl_state;
+        g_pack_dl_state = new_state;
+        st = cohavora_media_plugin_set_pack_download_handler(
+            &PackDownloadHandlerBridge, nullptr);
+        if (st != COHAVORA_STATUS_OK) {
+            g_pack_dl_state = old_state;
+            old_state.reset();
+        }
+    }
+    if (st != COHAVORA_STATUS_OK) {
+        InvalidatePackDownloadState(new_state, "Failed to register native pack download handler");
+        return MakeInt32(env, static_cast<int32_t>(st));
+    }
+    if (!old_state || old_state->env != env) {
+        napi_add_env_cleanup_hook(env, &OnPackDownloadEnvCleanup, env);
+    }
+    if (old_state) {
+        InvalidatePackDownloadState(old_state, "Pack download handler replaced");
+    }
+    return MakeInt32(env, COHAVORA_STATUS_OK);
+}
+
+napi_value NapiMediaPluginIsPackDownloadCancelled(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    uint64_t request_id = 0;
+    if (argc < 1 || !GetUint64(env, argv[0], &request_id) || request_id == 0) {
+        return MakeBool(env, true);
+    }
+    std::shared_ptr<PackDownloadHandlerState> state;
+    {
+        std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+        state = g_pack_dl_state;
+    }
+    if (!state) {
+        return MakeBool(env, true);
+    }
+    std::shared_ptr<PendingPackDownload> req;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        auto it = state->pending.find(request_id);
+        if (it == state->pending.end() || !it->second) {
+            return MakeBool(env, true);
+        }
+        req = it->second;
+    }
+    return MakeBool(env, req->cancelled.load(std::memory_order_acquire));
+}
+
+napi_value NapiMediaPluginCompletePackDownload(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    uint64_t request_id = 0;
+    bool ok = false;
+    std::string err_msg;
+    if (argc >= 2 && GetUint64(env, argv[0], &request_id) && GetBool(env, argv[1], &ok)) {
+        if (argc >= 3) {
+            GetOptionalUtf8(env, argv[2], &err_msg);
+        }
+        std::shared_ptr<PackDownloadHandlerState> state;
+        {
+            std::lock_guard<std::mutex> lock(g_pack_dl_mutex);
+            state = g_pack_dl_state;
+        }
+        if (state) {
+            std::shared_ptr<PendingPackDownload> req;
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                auto it = state->pending.find(request_id);
+                if (it != state->pending.end()) {
+                    req = it->second;
+                    state->pending.erase(it);
+                }
+            }
+            CompletePendingPackDownloadLocked(req, ok, err_msg);
+        }
+    }
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    return undefined;
+}
+
 napi_value NapiVideoEffectSetBackgroundRgba(napi_env env, napi_callback_info info) {
     size_t argc = 6;
     napi_value argv[6]{};
@@ -494,6 +830,9 @@ void RegisterMediaPluginNapiMethods(std::vector<napi_property_descriptor>& out) 
     out.push_back(MakeMethod("videoEffectDetachSource", &NapiVideoEffectDetachSource));
     out.push_back(MakeMethod("mediaPluginConfigurePackDownload", &NapiMediaPluginConfigurePackDownload));
     out.push_back(MakeMethod("mediaPluginTriggerPackDownload", &NapiMediaPluginTriggerPackDownload));
+    out.push_back(MakeMethod("mediaPluginSetPackDownloadHandler", &NapiMediaPluginSetPackDownloadHandler));
+    out.push_back(MakeMethod("mediaPluginIsPackDownloadCancelled", &NapiMediaPluginIsPackDownloadCancelled));
+    out.push_back(MakeMethod("mediaPluginCompletePackDownload", &NapiMediaPluginCompletePackDownload));
     out.push_back(MakeMethod("videoEffectSetBackgroundRgba", &NapiVideoEffectSetBackgroundRgba));
     out.push_back(MakeMethod("videoEffectSetLutRgba", &NapiVideoEffectSetLutRgba));
     out.push_back(MakeMethod("videoEffectGetDiagnosticsJson", &NapiVideoEffectGetDiagnosticsJson));

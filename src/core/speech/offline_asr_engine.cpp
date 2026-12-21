@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 
 #if defined(_WIN32)
@@ -48,8 +50,8 @@ struct SystemVoskState {
 #endif
 };
 
-// Minimal binary-compatible subset of upstream SherpaOnnxOnlineRecognizerConfig
-// for runtime dynamic loading of sherpa-onnx-c-api (zipformer transducer pack).
+// Binary-compatible subset of upstream k2-fsa/sherpa-onnx c-api.h
+// (SherpaOnnxOnlineRecognizerConfig through hr; v1.12+ ABI).
 struct SherpaDynamicFeatureConfig {
     int32_t sample_rate = 16000;
     int32_t feature_dim = 80;
@@ -70,6 +72,14 @@ struct SherpaDynamicZipformer2CtcConfig {
     const char* model = nullptr;
 };
 
+struct SherpaDynamicNemoCtcConfig {
+    const char* model = nullptr;
+};
+
+struct SherpaDynamicToneCtcConfig {
+    const char* model = nullptr;
+};
+
 struct SherpaDynamicModelConfig {
     SherpaDynamicTransducerConfig transducer{};
     SherpaDynamicParaformerConfig paraformer{};
@@ -83,11 +93,19 @@ struct SherpaDynamicModelConfig {
     const char* bpe_vocab = "";
     const char* tokens_buf = nullptr;
     int32_t tokens_buf_size = 0;
+    SherpaDynamicNemoCtcConfig nemo_ctc{};
+    SherpaDynamicToneCtcConfig t_one_ctc{};
 };
 
 struct SherpaDynamicCtcFstConfig {
     const char* graph = nullptr;
     int32_t max_active = 3000;
+};
+
+struct SherpaDynamicHomophoneReplacerConfig {
+    const char* dict_dir = nullptr;
+    const char* lexicon = nullptr;
+    const char* rule_fsts = nullptr;
 };
 
 struct SherpaDynamicRecognizerConfig {
@@ -107,7 +125,83 @@ struct SherpaDynamicRecognizerConfig {
     float blank_penalty = 0.0f;
     const char* hotwords_buf = nullptr;
     int32_t hotwords_buf_size = 0;
+    SherpaDynamicHomophoneReplacerConfig hr{};
 };
+
+static_assert(std::is_standard_layout_v<SherpaDynamicModelConfig>);
+static_assert(std::is_standard_layout_v<SherpaDynamicRecognizerConfig>);
+
+#if defined(_WIN32)
+std::filesystem::path Utf8ToPath(const char* utf8) {
+    if (!utf8 || utf8[0] == '\0') {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, nullptr, 0);
+    if (needed <= 1) {
+        return {};
+    }
+    std::wstring wide(static_cast<size_t>(needed - 1), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, wide.data(), needed) <= 0) {
+        return {};
+    }
+    return std::filesystem::path(std::move(wide));
+}
+
+std::string PathToUtf8(const std::filesystem::path& path) {
+    const auto u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+HMODULE LoadSafeDllWin(const wchar_t* dll_name) {
+    if (!dll_name || dll_name[0] == L'\0') {
+        return nullptr;
+    }
+    std::vector<wchar_t> exe_buf(MAX_PATH, L'\0');
+    DWORD len = 0;
+    for (;;) {
+        len = GetModuleFileNameW(nullptr, exe_buf.data(), static_cast<DWORD>(exe_buf.size()));
+        if (len == 0) {
+            break;
+        }
+        if (len < exe_buf.size() - 1) {
+            break;
+        }
+        if (exe_buf.size() >= 32768) {
+            len = 0;
+            break;
+        }
+        exe_buf.resize(exe_buf.size() * 2, L'\0');
+    }
+    HMODULE lib = nullptr;
+    if (len > 0) {
+        const std::filesystem::path candidate =
+            std::filesystem::path(std::wstring(exe_buf.data(), len)).parent_path() / dll_name;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+            // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires a fully qualified path and blocks CWD/PATH hijacking.
+            lib = LoadLibraryExW(
+                candidate.c_str(),
+                nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
+    }
+    if (!lib) {
+        lib = LoadLibraryExW(dll_name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    return lib;
+}
+#else
+std::filesystem::path Utf8ToPath(const char* utf8) {
+    if (!utf8 || utf8[0] == '\0') {
+        return {};
+    }
+    return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(utf8)));
+}
+
+std::string PathToUtf8(const std::filesystem::path& path) {
+    return path.string();
+}
+#endif
 
 using SherpaRawCreateRecognizerFn = void* (*)(const SherpaDynamicRecognizerConfig*);
 SherpaRawCreateRecognizerFn g_raw_sherpa_create_recognizer = nullptr;
@@ -116,28 +210,37 @@ void* CreateDynamicSherpaRecognizer(const char* model_path, const char* /*langua
     if (!g_raw_sherpa_create_recognizer || !model_path || model_path[0] == '\0') {
         return nullptr;
     }
-    const std::filesystem::path root(model_path);
-    const std::string enc = (root / "encoder.onnx").string();
-    const std::string dec = (root / "decoder.onnx").string();
-    const std::string join = (root / "joiner.onnx").string();
-    const std::string ctc = (root / "model.onnx").string();
-    const std::string tok = (root / "tokens.txt").string();
-    std::error_code ec;
-    if (!std::filesystem::exists(tok, ec) || ec) {
+    const std::filesystem::path root = Utf8ToPath(model_path);
+    if (root.empty()) {
         return nullptr;
     }
+    const std::filesystem::path enc_path = root / "encoder.onnx";
+    const std::filesystem::path dec_path = root / "decoder.onnx";
+    const std::filesystem::path join_path = root / "joiner.onnx";
+    const std::filesystem::path ctc_path = root / "model.onnx";
+    const std::filesystem::path tok_path = root / "tokens.txt";
+    std::error_code ec;
+    if (!std::filesystem::exists(tok_path, ec) || ec) {
+        return nullptr;
+    }
+
+    const std::string enc = PathToUtf8(enc_path);
+    const std::string dec = PathToUtf8(dec_path);
+    const std::string join = PathToUtf8(join_path);
+    const std::string ctc = PathToUtf8(ctc_path);
+    const std::string tok = PathToUtf8(tok_path);
 
     SherpaDynamicRecognizerConfig cfg{};
     cfg.model_config.tokens = tok.c_str();
     cfg.model_config.num_threads = 2;
     cfg.model_config.provider = "cpu";
-    if (std::filesystem::exists(enc, ec) && !ec &&
-        std::filesystem::exists(dec, ec) && !ec &&
-        std::filesystem::exists(join, ec) && !ec) {
+    if (std::filesystem::exists(enc_path, ec) && !ec &&
+        std::filesystem::exists(dec_path, ec) && !ec &&
+        std::filesystem::exists(join_path, ec) && !ec) {
         cfg.model_config.transducer.encoder = enc.c_str();
         cfg.model_config.transducer.decoder = dec.c_str();
         cfg.model_config.transducer.joiner = join.c_str();
-    } else if (std::filesystem::exists(ctc, ec) && !ec) {
+    } else if (std::filesystem::exists(ctc_path, ec) && !ec) {
         cfg.model_config.zipformer2_ctc.model = ctc.c_str();
     } else {
         return nullptr;
@@ -162,9 +265,9 @@ SystemVoskState& GetSystemVoskState() {
     static std::once_flag once;
     std::call_once(once, []() {
 #if defined(_WIN32)
-        state.lib_handle = LoadLibraryW(L"libvosk.dll");
+        state.lib_handle = LoadSafeDllWin(L"libvosk.dll");
         if (!state.lib_handle) {
-            state.lib_handle = LoadLibraryW(L"vosk.dll");
+            state.lib_handle = LoadSafeDllWin(L"vosk.dll");
         }
 #elif defined(__APPLE__)
         state.lib_handle = dlopen("libvosk.dylib", RTLD_NOW | RTLD_LOCAL);
@@ -202,7 +305,7 @@ SystemVoskState& GetSystemVoskState() {
             }
         }
 #if defined(_WIN32)
-        state.sherpa_handle = LoadLibraryW(L"sherpa-onnx-c-api.dll");
+        state.sherpa_handle = LoadSafeDllWin(L"sherpa-onnx-c-api.dll");
 #elif defined(__APPLE__)
         state.sherpa_handle = dlopen("libsherpa-onnx-c-api.dylib", RTLD_NOW | RTLD_LOCAL);
 #else
@@ -240,6 +343,7 @@ SystemVoskState& GetSystemVoskState() {
                 LoadProc<void (*)(void*, void*)>(state.sherpa_handle, "SherpaOnnxOnlineStreamReset");
             state.sherpa_present = state.sherpa_table.IsComplete();
             if (!state.sherpa_present) {
+                g_raw_sherpa_create_recognizer = nullptr;
                 state.sherpa_table = SherpaOnnxApiTable{};
 #if defined(_WIN32)
                 FreeLibrary(state.sherpa_handle);
@@ -477,10 +581,13 @@ bool OfflineAsrEngine::Start() {
         return false;
     }
 
-    bool expected = false;
-    if (!started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> stop_lock(stop_mutex_);
+    if (started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire) ||
+        joining_) {
         return false;
     }
+    started_.store(true, std::memory_order_release);
     try {
         if (use_sherpa) {
             worker_ = std::thread(&OfflineAsrEngine::RunSherpaWorker, this, sherpa_api);
@@ -525,25 +632,59 @@ bool OfflineAsrEngine::OfferFrame(std::string speaker,
 }
 
 void OfflineAsrEngine::Stop() {
-    bool expected = false;
-    if (!stopped_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        if (worker_.joinable()) {
-            worker_.join();
+    std::thread to_join;
+    bool owns_join = false;
+    bool should_cleanup = false;
+    {
+        std::unique_lock<std::mutex> stop_lock(stop_mutex_);
+        {
+            std::lock_guard<std::mutex> ql(queue_mutex_);
+            stopped_.store(true, std::memory_order_release);
         }
-        return;
+        queue_cv_.notify_all();
+        if (worker_.joinable()) {
+            if (worker_.get_id() == std::this_thread::get_id()) {
+                // Self-stop from inside caption callback: never join self and NEVER detach
+                // because worker captures `this`; leave joinable for external Stop()/dtor.
+                return;
+            }
+            to_join = std::move(worker_);
+            joining_ = true;
+            joining_thread_id_ = to_join.get_id();
+            owns_join = true;
+            should_cleanup = true;
+        } else if (joining_) {
+            if (joining_thread_id_ == std::this_thread::get_id()) {
+                // Worker re-entered Stop() while another thread is joining it.
+                return;
+            }
+            stop_cv_.wait(stop_lock, [this] { return !joining_; });
+            return;
+        } else {
+            should_cleanup = true;
+        }
     }
-    queue_cv_.notify_all();
-    if (worker_.joinable()) {
-        worker_.join();
+    if (to_join.joinable()) {
+        to_join.join();
     }
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        // Release deque backing blocks cleanly after stopping.
-        std::deque<PcmFrame>{}.swap(queue_);
+    if (should_cleanup) {
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            // Release deque backing blocks cleanly after stopping.
+            std::deque<PcmFrame>{}.swap(queue_);
+        }
+        {
+            std::lock_guard<std::mutex> cb_lock(callback_mutex_);
+            on_caption_ = nullptr;
+        }
     }
-    {
-        std::lock_guard<std::mutex> cb_lock(callback_mutex_);
-        on_caption_ = nullptr;
+    if (owns_join) {
+        {
+            std::lock_guard<std::mutex> stop_lock(stop_mutex_);
+            joining_ = false;
+            joining_thread_id_ = std::thread::id{};
+        }
+        stop_cv_.notify_all();
     }
 }
 

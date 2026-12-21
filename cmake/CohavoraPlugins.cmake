@@ -177,6 +177,7 @@ elseif(COHAVORA_IS_OHOS)
 elseif(APPLE)
     target_sources(cohavora_plugins PRIVATE
         ${PROJECT_SOURCE_DIR}/src/plugin/plugin_library_loader_posix.cpp
+        ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_video_effect_assets_mac.mm
         ${PROJECT_SOURCE_DIR}/src/plugin/inference/coreml_inference_backend.h
         ${PROJECT_SOURCE_DIR}/src/plugin/inference/coreml_inference_backend.mm
         ${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_renderer.h

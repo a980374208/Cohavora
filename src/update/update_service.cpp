@@ -6,17 +6,20 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMetaObject>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSysInfo>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
 #include <algorithm>
+#include <mutex>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -210,16 +213,18 @@ QStringList SplitConfigTokens(const QString &raw) {
 } // namespace
 
 #ifdef Q_OS_WIN
-bool VerifyWindowsInstallerSignature(
+namespace {
+
+bool VerifyWindowsInstallerSignatureInternal(
     const QString &filePath,
-    void *lockedFileHandle,
-    const QList<QByteArray> &trustedSignerSha256s,
-    const QStringList &trustedPublisherNames,
+    HANDLE hFile,
+    const QList<QByteArray> &buildTrustedSignerSha256s,
+    const QStringList &buildTrustedPublisherNames,
+    const QList<QByteArray> &manifestSignerSha256s,
     bool offlineCacheOnly) {
-    if (filePath.isEmpty() || !lockedFileHandle || lockedFileHandle == INVALID_HANDLE_VALUE) {
+    if (filePath.isEmpty() || !hFile || hFile == INVALID_HANDLE_VALUE) {
         return false;
     }
-    HANDLE hFile = reinterpret_cast<HANDLE>(lockedFileHandle);
     LARGE_INTEGER zeroOffset{};
     if (!SetFilePointerEx(hFile, zeroOffset, nullptr, FILE_BEGIN)) {
         return false;
@@ -260,7 +265,9 @@ bool VerifyWindowsInstallerSignature(
         return false;
     }
 
-    if (trustedSignerSha256s.isEmpty() && trustedPublisherNames.isEmpty()) {
+    if (buildTrustedSignerSha256s.isEmpty() &&
+        buildTrustedPublisherNames.isEmpty() &&
+        manifestSignerSha256s.isEmpty()) {
         return true;
     }
 
@@ -270,7 +277,7 @@ bool VerifyWindowsInstallerSignature(
         return false;
     }
 
-    if (!trustedPublisherNames.isEmpty()) {
+    if (!buildTrustedPublisherNames.isEmpty()) {
         PCCERT_CONTEXT leaf = signer->pasCertChain[0].pCert;
         const DWORD needed = CertGetNameStringW(
             leaf, CERT_NAME_ATTR_TYPE, 0, const_cast<LPSTR>(szOID_COMMON_NAME), nullptr, 0);
@@ -284,13 +291,14 @@ bool VerifyWindowsInstallerSignature(
             return false;
         }
         const QString leafCn = QString::fromWCharArray(cnBuf.data(), static_cast<int>(copied - 1)).trimmed();
-        if (!trustedPublisherNames.contains(leafCn)) {
+        if (!buildTrustedPublisherNames.contains(leafCn)) {
             return false;
         }
     }
 
-    if (!trustedSignerSha256s.isEmpty()) {
-        bool pinMatched = false;
+    if (!buildTrustedSignerSha256s.isEmpty() || !manifestSignerSha256s.isEmpty()) {
+        bool buildPinMatched = buildTrustedSignerSha256s.isEmpty();
+        bool manifestPinMatched = manifestSignerSha256s.isEmpty();
         for (DWORD idx = 0; idx < signer->csCertChain; ++idx) {
             PCCERT_CONTEXT cert = signer->pasCertChain[idx].pCert;
             if (!cert || !cert->pbCertEncoded || cert->cbCertEncoded == 0) continue;
@@ -298,17 +306,44 @@ bool VerifyWindowsInstallerSignature(
                 reinterpret_cast<const char *>(cert->pbCertEncoded),
                 static_cast<int>(cert->cbCertEncoded));
             const QByteArray digest = QCryptographicHash::hash(der, QCryptographicHash::Sha256);
-            if (trustedSignerSha256s.contains(digest)) {
-                pinMatched = true;
+            if (!buildPinMatched && buildTrustedSignerSha256s.contains(digest)) {
+                buildPinMatched = true;
+            }
+            if (!manifestPinMatched && manifestSignerSha256s.contains(digest)) {
+                manifestPinMatched = true;
+            }
+            if (buildPinMatched && manifestPinMatched) {
                 break;
             }
         }
-        if (!pinMatched) {
+        if (!buildPinMatched || !manifestPinMatched) {
             return false;
         }
     }
 
     return true;
+}
+
+} // namespace
+
+struct UpdateService::SignatureTaskState {
+    std::mutex mutex;
+    UpdateService *owner = nullptr;
+};
+
+bool VerifyWindowsInstallerSignature(
+    const QString &filePath,
+    void *lockedFileHandle,
+    const QList<QByteArray> &trustedSignerSha256s,
+    const QStringList &trustedPublisherNames,
+    bool offlineCacheOnly) {
+    return VerifyWindowsInstallerSignatureInternal(
+        filePath,
+        reinterpret_cast<HANDLE>(lockedFileHandle),
+        trustedSignerSha256s,
+        trustedPublisherNames,
+        QList<QByteArray>(),
+        offlineCacheOnly);
 }
 #endif
 
@@ -426,6 +461,13 @@ void UpdateService::setState(State state, Error error) {
 
 void UpdateService::stopActiveOperation() {
     ++generation_;
+#ifdef Q_OS_WIN
+    if (signatureTaskState_) {
+        std::lock_guard<std::mutex> lock(signatureTaskState_->mutex);
+        signatureTaskState_->owner = nullptr;
+    }
+    signatureTaskState_.reset();
+#endif
     deadline_->stop();
     if (reply_) {
         auto *reply = reply_.data();
@@ -914,23 +956,61 @@ void UpdateService::verifyInstallerChunk(quint64 generation) {
     if (operation_ == Operation::Launch && configuration_.requireAuthenticode) {
         const int fd = file_->handle();
         HANDLE lockedHandle = (fd >= 0) ? reinterpret_cast<HANDLE>(_get_osfhandle(fd)) : INVALID_HANDLE_VALUE;
-        const bool buildTrustOk = VerifyWindowsInstallerSignature(
-            installerPath_,
-            lockedHandle,
-            configuration_.trustedSignerSha256s,
-            configuration_.trustedPublisherNames,
-            false);
-        const bool manifestPinOk = release_.signerSha256s.isEmpty() ||
-            VerifyWindowsInstallerSignature(
-                installerPath_,
+        HANDLE dupHandle = INVALID_HANDLE_VALUE;
+        if (!lockedHandle || lockedHandle == INVALID_HANDLE_VALUE ||
+            !DuplicateHandle(
+                GetCurrentProcess(),
                 lockedHandle,
-                release_.signerSha256s,
-                QStringList(),
-                false);
-        if (!buildTrustOk || !manifestPinOk) {
+                GetCurrentProcess(),
+                &dupHandle,
+                0,
+                FALSE,
+                DUPLICATE_SAME_ACCESS)) {
             fail(Error::Integrity);
             return;
         }
+        std::shared_ptr<void> ownedHandle(dupHandle, [](void *h) {
+            if (h && h != INVALID_HANDLE_VALUE) {
+                CloseHandle(reinterpret_cast<HANDLE>(h));
+            }
+        });
+        auto taskState = std::make_shared<SignatureTaskState>();
+        taskState->owner = this;
+        signatureTaskState_ = taskState;
+        const QString path = installerPath_;
+        const QList<QByteArray> buildPins = configuration_.trustedSignerSha256s;
+        const QStringList buildPublishers = configuration_.trustedPublisherNames;
+        const QList<QByteArray> manifestPins = release_.signerSha256s;
+        // Keep file_ and directoryLock_ open on UpdateService while the single
+        // WinVerifyTrust call runs in the background to prevent TOCTOU tampering.
+        QThreadPool::globalInstance()->start(
+            [taskState, ownedHandle, path, buildPins, buildPublishers, manifestPins, generation]() {
+                {
+                    std::lock_guard<std::mutex> lock(taskState->mutex);
+                    if (!taskState->owner) {
+                        return;
+                    }
+                }
+                const bool signatureOk = VerifyWindowsInstallerSignatureInternal(
+                    path,
+                    reinterpret_cast<HANDLE>(ownedHandle.get()),
+                    buildPins,
+                    buildPublishers,
+                    manifestPins,
+                    false);
+                std::lock_guard<std::mutex> lock(taskState->mutex);
+                if (!taskState->owner) {
+                    return;
+                }
+                UpdateService *owner = taskState->owner;
+                QMetaObject::invokeMethod(
+                    owner,
+                    [owner, generation, signatureOk]() {
+                        owner->finishLaunchAfterSignature(generation, signatureOk);
+                    },
+                    Qt::QueuedConnection);
+            });
+        return;
     }
 #endif
     if (operation_ == Operation::Export) {
@@ -944,6 +1024,22 @@ void UpdateService::verifyInstallerChunk(quint64 generation) {
         setState(State::Exported);
         return;
     }
+    executeVerifiedLaunch(generation);
+}
+
+#ifdef Q_OS_WIN
+void UpdateService::finishLaunchAfterSignature(quint64 generation, bool signatureOk) {
+    if (generation != generation_ || operation_ != Operation::Launch) return;
+    signatureTaskState_.reset();
+    if (!signatureOk) {
+        fail(Error::Integrity);
+        return;
+    }
+    executeVerifiedLaunch(generation);
+}
+#endif
+
+void UpdateService::executeVerifiedLaunch(quint64 generation) {
     // Keep the Windows read lock until the launch API has started the executable.
     // The user explicitly requests startup; Windows presents the existing
     // all-users installer's UAC prompt. No server-supplied arguments are passed.

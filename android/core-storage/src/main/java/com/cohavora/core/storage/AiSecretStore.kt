@@ -26,14 +26,27 @@ class AiSecretStore internal constructor(
     private val _memoryKeys = LinkedHashMap<String, String>()
     @Volatile
     private var activeScopeKey: String = ""
+    @Volatile
+    private var allowLegacyMigration: Boolean = false
 
-    fun setActiveAccountScope(scopeKey: String) {
+    @JvmOverloads
+    fun setActiveAccountScope(scopeKey: String, allowLegacyMigration: Boolean = false) {
         val cleanScope = normalizeScopeKey(scopeKey)
         synchronized(lock) {
+            val legacyDisabled = backing.getBoolean(LEGACY_MIGRATION_DISABLED_KEY, false)
+            val nextAllow = allowLegacyMigration && cleanScope.isNotEmpty() && !legacyDisabled
             if (activeScopeKey != cleanScope) {
                 activeScopeKey = cleanScope
                 _memoryKeys.clear()
             }
+            this.allowLegacyMigration = nextAllow
+        }
+    }
+
+    fun disableLegacyMigration() {
+        synchronized(lock) {
+            allowLegacyMigration = false
+            backing.editStringsAndBooleans(booleans = mapOf(LEGACY_MIGRATION_DISABLED_KEY to true))
         }
     }
 
@@ -57,8 +70,8 @@ class AiSecretStore internal constructor(
 
     fun saveApiKey(profileId: String, apiKey: String, policy: AiKeyStoragePolicy): Boolean {
         synchronized(lock) {
-            val (id, _) = resolveScopedIdsLocked(profileId, isSpeech = false)
-            return saveApiKeyLocked(id, apiKey, policy)
+            val (id, legacyId) = resolveScopedIdsLocked(profileId, isSpeech = false)
+            return saveApiKeyLocked(id, legacyId, apiKey, policy)
         }
     }
 
@@ -71,18 +84,18 @@ class AiSecretStore internal constructor(
 
     fun clearApiKey(profileId: String) {
         synchronized(lock) {
-            val (id, _) = resolveScopedIdsLocked(profileId, isSpeech = false)
-            clearApiKeyLocked(id)
+            val (id, legacyId) = resolveScopedIdsLocked(profileId, isSpeech = false)
+            clearApiKeyLocked(id, legacyId)
         }
     }
 
     fun copyKey(fromProfileId: String, toProfileId: String, targetPolicy: AiKeyStoragePolicy): Boolean {
         synchronized(lock) {
             val (fromId, fromLegacyId) = resolveScopedIdsLocked(fromProfileId, isSpeech = false)
-            val (toId, _) = resolveScopedIdsLocked(toProfileId, isSpeech = false)
+            val (toId, toLegacyId) = resolveScopedIdsLocked(toProfileId, isSpeech = false)
             val sourceKey = readKeyWithoutSideEffectsLocked(fromId, fromLegacyId)
             if (sourceKey.isEmpty()) return false
-            return saveApiKeyLocked(toId, sourceKey, targetPolicy)
+            return saveApiKeyLocked(toId, toLegacyId, sourceKey, targetPolicy)
         }
     }
 
@@ -109,11 +122,11 @@ class AiSecretStore internal constructor(
     fun saveSpeechKey(speechProfileId: String, key: String, policy: AiKeyStoragePolicy): Boolean {
         val clean = key.trim()
         synchronized(lock) {
-            val (storageId, _) = resolveScopedIdsLocked(speechProfileId, isSpeech = true)
+            val (storageId, legacyId) = resolveScopedIdsLocked(speechProfileId, isSpeech = true)
             if (clean.isEmpty()) {
-                return clearApiKeyLocked(storageId)
+                return clearApiKeyLocked(storageId, legacyId)
             }
-            return saveApiKeyLocked(storageId, clean, policy)
+            return saveApiKeyLocked(storageId, legacyId, clean, policy)
         }
     }
 
@@ -130,8 +143,8 @@ class AiSecretStore internal constructor(
 
     fun clearSpeechKey(speechProfileId: String) {
         synchronized(lock) {
-            val (storageId, _) = resolveScopedIdsLocked(speechProfileId, isSpeech = true)
-            clearApiKeyLocked(storageId)
+            val (storageId, legacyId) = resolveScopedIdsLocked(speechProfileId, isSpeech = true)
+            clearApiKeyLocked(storageId, legacyId)
         }
     }
 
@@ -153,10 +166,10 @@ class AiSecretStore internal constructor(
     ): Boolean {
         synchronized(lock) {
             val (fromStorageId, fromLegacyId) = resolveScopedIdsLocked(fromProfileId, isSpeech = true)
-            val (toStorageId, _) = resolveScopedIdsLocked(toProfileId, isSpeech = true)
+            val (toStorageId, toLegacyId) = resolveScopedIdsLocked(toProfileId, isSpeech = true)
             val sourceKey = readKeyWithoutSideEffectsLocked(fromStorageId, fromLegacyId)
             if (sourceKey.isEmpty()) return false
-            return saveApiKeyLocked(toStorageId, sourceKey, targetPolicy)
+            return saveApiKeyLocked(toStorageId, toLegacyId, sourceKey, targetPolicy)
         }
     }
 
@@ -201,20 +214,28 @@ class AiSecretStore internal constructor(
 
     private fun isPersistedOnDiskLocked(id: String, legacyId: String?): Boolean {
         if (backing.getString(prefKey(id), "").isNotEmpty()) return true
-        return legacyId != null && backing.getString(prefKey(legacyId), "").isNotEmpty()
+        return allowLegacyMigration && legacyId != null && backing.getString(prefKey(legacyId), "").isNotEmpty()
     }
 
-    private fun saveApiKeyLocked(id: String, apiKey: String, policy: AiKeyStoragePolicy): Boolean {
+    private fun saveApiKeyLocked(
+        id: String,
+        legacyId: String?,
+        apiKey: String,
+        policy: AiKeyStoragePolicy,
+    ): Boolean {
         val clean = apiKey.trim()
         if (clean.isEmpty()) {
-            return clearApiKeyLocked(id)
+            return clearApiKeyLocked(id, legacyId)
         }
         if (policy == AiKeyStoragePolicy.MemoryOnly) {
             _memoryKeys[id] = clean
-            return removeDiskKeyIfPresentLocked(id)
+            return removeDiskKeyIfPresentLocked(id, legacyId)
         }
         val sealed = sealRecord(id, clean) ?: return false
-        val persisted = backing.editStringsAndBooleans(strings = mapOf(prefKey(id) to sealed))
+        val persisted = backing.editStringsAndBooleans(
+            strings = mapOf(prefKey(id) to sealed),
+            removeKeys = legacyRemoveKeysLocked(id, legacyId),
+        )
         if (persisted) {
             _memoryKeys[id] = clean
         }
@@ -229,7 +250,7 @@ class AiSecretStore internal constructor(
     ) {
         val current = loadApiKeyLocked(id, legacyId, oldPolicy)
         if (newPolicy == AiKeyStoragePolicy.MemoryOnly) {
-            removeDiskKeyIfPresentLocked(id)
+            removeDiskKeyIfPresentLocked(id, legacyId)
             if (current.isNotEmpty()) {
                 _memoryKeys[id] = current
             } else {
@@ -239,7 +260,11 @@ class AiSecretStore internal constructor(
         }
         if (current.isEmpty()) return
         val sealed = sealRecord(id, current) ?: return
-        if (backing.editStringsAndBooleans(strings = mapOf(prefKey(id) to sealed))) {
+        if (backing.editStringsAndBooleans(
+                strings = mapOf(prefKey(id) to sealed),
+                removeKeys = legacyRemoveKeysLocked(id, legacyId),
+            )
+        ) {
             _memoryKeys[id] = current
         }
     }
@@ -260,7 +285,7 @@ class AiSecretStore internal constructor(
                 return decrypted
             }
         }
-        if (legacyId != null) {
+        if (legacyId != null && allowLegacyMigration) {
             val legacyEncoded = backing.getString(prefKey(legacyId), "")
             if (legacyEncoded.isNotEmpty()) {
                 val legacyDecrypted = decryptRecord(legacyId, legacyEncoded)
@@ -291,11 +316,19 @@ class AiSecretStore internal constructor(
             }
             backing.editStringsAndBooleans(removeKeys = listOf(prefKey(id)))
         }
-        if (legacyId != null) {
-            val legacyEncoded = backing.getString(prefKey(legacyId), "")
+        if (legacyId != null && allowLegacyMigration) {
+            val legacyKey = prefKey(legacyId)
+            val legacyEncoded = backing.getString(legacyKey, "")
             if (legacyEncoded.isNotEmpty()) {
                 val legacyDecrypted = decryptRecord(legacyId, legacyEncoded)
                 if (legacyDecrypted != null) {
+                    val sealed = sealRecord(id, legacyDecrypted)
+                    if (sealed != null && legacyKey != prefKey(id)) {
+                        backing.editStringsAndBooleans(
+                            strings = mapOf(prefKey(id) to sealed),
+                            removeKeys = listOf(legacyKey),
+                        )
+                    }
                     _memoryKeys[id] = legacyDecrypted
                     return legacyDecrypted
                 }
@@ -304,15 +337,35 @@ class AiSecretStore internal constructor(
         return ""
     }
 
-    private fun clearApiKeyLocked(id: String): Boolean {
+    private fun clearApiKeyLocked(id: String, legacyId: String? = null): Boolean {
         _memoryKeys.remove(id)
-        return removeDiskKeyIfPresentLocked(id)
+        return removeDiskKeyIfPresentLocked(id, legacyId)
     }
 
-    private fun removeDiskKeyIfPresentLocked(id: String): Boolean {
+    private fun legacyRemoveKeysLocked(id: String, legacyId: String?): List<String> {
+        if (legacyId == null) return emptyList()
         val key = prefKey(id)
-        if (backing.getString(key, "").isEmpty()) return true
-        return backing.editStringsAndBooleans(removeKeys = listOf(key))
+        val legacyKey = prefKey(legacyId)
+        return if (legacyKey != key && backing.getString(legacyKey, "").isNotEmpty()) {
+            listOf(legacyKey)
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun removeDiskKeyIfPresentLocked(id: String, legacyId: String? = null): Boolean {
+        val key = prefKey(id)
+        val keysToRemove = buildList(2) {
+            if (backing.getString(key, "").isNotEmpty()) add(key)
+            if (legacyId != null) {
+                val legacyKey = prefKey(legacyId)
+                if (legacyKey != key && backing.getString(legacyKey, "").isNotEmpty()) {
+                    add(legacyKey)
+                }
+            }
+        }
+        if (keysToRemove.isEmpty()) return true
+        return backing.editStringsAndBooleans(removeKeys = keysToRemove)
     }
 
     private fun sealRecord(normalizedId: String, apiKey: String): String? =
@@ -343,6 +396,7 @@ class AiSecretStore internal constructor(
         private const val KEYSTORE_ALIAS = "cohavora_ai_agent_secret_key"
         private const val KEY_PREFIX = "ai_secret_v1_"
         private const val SPEECH_KEY_PREFIX = "speech__"
+        private const val LEGACY_MIGRATION_DISABLED_KEY = "ai_secret_legacy_migration_disabled_v1"
         private const val RECORD_VERSION = 1
         private const val MAX_PROFILE_ID_LENGTH = 64
 

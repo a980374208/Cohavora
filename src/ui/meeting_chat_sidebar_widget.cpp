@@ -1239,62 +1239,70 @@ void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
     const ChatMessageItem item = srcIdx.data(ItemRole).value<ChatMessageItem>();
     if (item.id.isEmpty() || item.isRecalled) return;
 
-    QMenu menu(this);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
     const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark
         : Theme::Tone::Light;
-    Theme::styleMenu(menu, tone);
+    Theme::styleMenu(*menu, tone);
 
-    QAction *copyAct = nullptr;
+    QPointer<MeetingChatSidebarWidget> self(this);
     if (item.type == ChatMessageType::Text && !item.text.isEmpty()) {
-        copyAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Copy"));
+        QAction *copyAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Copy"));
+        const QString textCopy = item.text;
+        connect(copyAct, &QAction::triggered, this, [textCopy] {
+            QApplication::clipboard()->setText(textCopy);
+        });
     }
 
-    QAction *previewAct = nullptr;
     if (item.type == ChatMessageType::Image && item.status != MessageSendStatus::Receiving &&
         (!item.fileData.isEmpty() || !item.localFilePath.isEmpty())) {
-        previewAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Preview Image"));
+        QAction *previewAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Preview Image"));
+        const QString messageId = item.id;
+        connect(previewAct, &QAction::triggered, this, [self, messageId] {
+            if (self) self->openImagePreviewForId(messageId);
+        });
     }
 
-    QAction *fileAct = nullptr;
     if (item.type == ChatMessageType::File && item.status != MessageSendStatus::Receiving) {
-        fileAct = menu.addAction(item.isMine && !item.localFilePath.isEmpty()
+        QAction *fileAct = menu->addAction(item.isMine && !item.localFilePath.isEmpty()
             ? QCoreApplication::translate("MeetingUI", "Open File")
             : QCoreApplication::translate("MeetingUI", "Save File As..."));
+        const QString messageId = item.id;
+        connect(fileAct, &QAction::triggered, this, [self, messageId] {
+            if (self) self->handleFileActionForId(messageId);
+        });
     }
 
-    QAction *privateAct = nullptr;
     if (!item.isMine && !item.senderIdentity.isEmpty()) {
         const QString who = item.senderName.isEmpty() ? item.senderIdentity : item.senderName;
-        privateAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Send Private Message to %1").arg(who));
+        QAction *privateAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Send Private Message to %1").arg(who));
+        const QString senderId = item.senderIdentity;
+        connect(privateAct, &QAction::triggered, this, [self, senderId] {
+            if (!self) return;
+            self->setPrivateRecipient(senderId);
+            if (self->_inputEdit) self->_inputEdit->setFocus();
+        });
     }
 
-    QAction *recallAct = nullptr;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (item.isMine && item.status == MessageSendStatus::Sent &&
         (item.timestamp <= 0 || now - item.timestamp <= kRecallWindowMs)) {
-        recallAct = menu.addAction(QCoreApplication::translate("MeetingUI", "Recall"));
+        QAction *recallAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Recall"));
+        const QString messageId = item.id;
+        const QString recipientId = item.recipientIdentity;
+        connect(recallAct, &QAction::triggered, this, [self, messageId, recipientId] {
+            if (self) emit self->recallRequested(messageId, recipientId);
+        });
     }
 
-    if (menu.actions().isEmpty()) {
+    if (menu->actions().isEmpty() || !_listView || !_listView->viewport()) {
+        menu->deleteLater();
         return;
     }
 
-    QAction *chosen = menu.exec(_listView->viewport()->mapToGlobal(pos));
-    if (!chosen) return;
-
-    if (chosen == copyAct) {
-        QApplication::clipboard()->setText(item.text);
-    } else if (chosen == previewAct) {
-        openImagePreviewForId(item.id);
-    } else if (chosen == fileAct) {
-        handleFileActionForId(item.id);
-    } else if (chosen == privateAct) {
-        setPrivateRecipient(item.senderIdentity);
-        if (_inputEdit) _inputEdit->setFocus();
-    } else if (chosen == recallAct) {
-        emit recallRequested(item.id, item.recipientIdentity);
-    }
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    menu->popup(_listView->viewport()->mapToGlobal(pos));
 }
 
 void MeetingChatSidebarWidget::openImagePreviewForId(const QString &messageId) {
@@ -1323,7 +1331,7 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
                    std::string_view(pathUtf8.constData(), static_cast<std::size_t>(pathUtf8.size())));
     };
     const auto showBlockedFileNotice = [this](const QString &targetPath) {
-        QMessageBox box(
+        auto *box = new QMessageBox(
             QMessageBox::Warning,
             QCoreApplication::translate("MeetingUI", "Direct Open Blocked"),
             QCoreApplication::translate(
@@ -1332,18 +1340,27 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
                 .arg(targetPath),
             QMessageBox::Close,
             this);
-        box.setObjectName(QStringLiteral("chatBlockedAttachmentBox"));
-        box.setAccessibleName(QCoreApplication::translate("MeetingUI", "Direct Open Blocked"));
-        auto *revealBtn = box.addButton(
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::WindowModal);
+        box->setObjectName(QStringLiteral("chatBlockedAttachmentBox"));
+        box->setAccessibleName(QCoreApplication::translate("MeetingUI", "Direct Open Blocked"));
+        auto *revealBtn = box->addButton(
             QCoreApplication::translate("MeetingUI", "Show in Folder"),
             QMessageBox::ActionRole);
         revealBtn->setObjectName(QStringLiteral("chatBlockedAttachmentRevealButton"));
-        box.setDefaultButton(QMessageBox::Close);
-        box.setEscapeButton(QMessageBox::Close);
-        box.exec();
-        if (box.clickedButton() == revealBtn) {
-            base::Platform::ShowInFolder(targetPath);
-        }
+        box->setDefaultButton(QMessageBox::Close);
+        box->setEscapeButton(QMessageBox::Close);
+        QPointer<QMessageBox> boxGuard(box);
+        QPointer<QAbstractButton> revealGuard(revealBtn);
+        connect(box, &QMessageBox::finished, box, [boxGuard, revealGuard, targetPath](int) {
+            if (boxGuard && revealGuard && boxGuard->clickedButton() == revealGuard) {
+                base::Platform::ShowInFolder(targetPath);
+            }
+            if (boxGuard) {
+                boxGuard->deleteLater();
+            }
+        });
+        box->open();
     };
     if (!item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath)) {
         if (isBlockedDirectOpen(item.fileName, item.localFilePath)) {
@@ -1652,30 +1669,39 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
         }
     }
 
-    SendConfirmDialog dlg(filePaths, this);
-    if (dlg.exec() != QDialog::Accepted) {
-        return;
-    }
+    auto *dlg = new SendConfirmDialog(filePaths, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    QPointer<MeetingChatSidebarWidget> self(this);
+    QPointer<SendConfirmDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, filePaths](int result) {
+        if (result == QDialog::Accepted && self) {
+            static const QStringList imgExts = {"png", "jpg", "jpeg", "bmp", "gif", "webp"};
 
-    static const QStringList imgExts = {"png", "jpg", "jpeg", "bmp", "gif", "webp"};
+            for (const QString &path : filePaths) {
+                if (!self) break;
+                QFileInfo fi(path);
+                if (!fi.exists() || !fi.isFile()) continue;
+                if (fi.size() > kMaxMediaFileBytes) continue;
 
-    for (const QString &path : filePaths) {
-        QFileInfo fi(path);
-        if (!fi.exists() || !fi.isFile()) continue;
-        if (fi.size() > kMaxMediaFileBytes) continue;
+                QFile file(path);
+                if (!file.open(QIODevice::ReadOnly)) continue;
+                const QByteArray data = file.readAll();
+                file.close();
 
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) continue;
-        const QByteArray data = file.readAll();
-        file.close();
-
-        const QString ext = fi.suffix().toLower();
-        if (imgExts.contains(ext)) {
-            emit imageSent(fi.fileName(), data);
-        } else {
-            emit fileSent(fi.fileName(), data);
+                const QString ext = fi.suffix().toLower();
+                if (imgExts.contains(ext)) {
+                    emit self->imageSent(fi.fileName(), data);
+                } else {
+                    emit self->fileSent(fi.fileName(), data);
+                }
+            }
         }
-    }
+        if (dlgGuard) {
+            dlgGuard->deleteLater();
+        }
+    });
+    dlg->open();
 }
 
 } // namespace OpenMeeting

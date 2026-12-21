@@ -3,8 +3,10 @@
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -528,6 +530,12 @@ void SyncFallbackFaceSlots(const InferenceFrameView& frame, FaceLandmarksResult&
     }
 }
 
+std::filesystem::path Utf8ToPath(const std::string& utf8) {
+    return std::filesystem::path(
+        reinterpret_cast<const char8_t*>(utf8.data()),
+        reinterpret_cast<const char8_t*>(utf8.data() + utf8.size()));
+}
+
 std::filesystem::path ExecutableDir() {
 #if defined(_WIN32)
     std::wstring buf(32768, L'\0');
@@ -606,7 +614,7 @@ struct OrtSharedRuntime {
         std::vector<std::filesystem::path> candidates;
         if (!search_dir.empty()) {
             std::error_code ec;
-            const auto dir = std::filesystem::weakly_canonical(std::filesystem::path(search_dir), ec);
+            const auto dir = std::filesystem::weakly_canonical(Utf8ToPath(search_dir), ec);
             if (!ec && std::filesystem::is_directory(dir, ec)) {
 #if defined(_WIN32)
                 candidates.push_back(dir / L"onnxruntime.dll");
@@ -812,7 +820,7 @@ std::filesystem::path BuildOptimizedCachePath(const ModelBlobView& blob,
         return {};
     }
     std::error_code ec;
-    const std::filesystem::path dir(cache_dir);
+    const std::filesystem::path dir = Utf8ToPath(cache_dir);
     std::filesystem::create_directories(dir, ec);
     if (ec) {
         return {};
@@ -884,7 +892,9 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
             std::filesystem::is_regular_file(cache_path, ec) && !ec &&
             std::filesystem::file_size(cache_path, ec) > 0 && !ec;
 
-        auto configure_options = [&](bool load_from_cache, OrtSessionOptions*& so) -> bool {
+        auto configure_options = [&](bool load_from_cache,
+                                     const std::filesystem::path& opt_write_path,
+                                     OrtSessionOptions*& so) -> bool {
             if (!ConsumeStatus(api, api->CreateSessionOptions(&so), error_out)) {
                 return false;
             }
@@ -897,14 +907,14 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
                     so, load_from_cache ? ORT_DISABLE_ALL : ORT_ENABLE_ALL),
                 nullptr);
 
-            if (!load_from_cache && !cache_path.empty() && api->SetOptimizedModelFilePath) {
+            if (!load_from_cache && !opt_write_path.empty() && api->SetOptimizedModelFilePath) {
 #if defined(_WIN32)
-                const std::wstring wpath = cache_path.wstring();
+                const std::wstring wpath = opt_write_path.wstring();
                 if (ConsumeStatus(api, api->SetOptimizedModelFilePath(so, wpath.c_str()), nullptr)) {
                     out_used_cache = true;
                 }
 #else
-                const std::string spath = cache_path.string();
+                const std::string spath = opt_write_path.string();
                 if (ConsumeStatus(api, api->SetOptimizedModelFilePath(so, spath.c_str()), nullptr)) {
                     out_used_cache = true;
                 }
@@ -959,7 +969,7 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
 
         if (has_cached_file && api->CreateSession) {
             OrtSessionOptions* so = nullptr;
-            if (configure_options(true, so)) {
+            if (configure_options(true, {}, so)) {
 #if defined(_WIN32)
                 const std::wstring wpath = cache_path.wstring();
                 const bool ok_cached = ConsumeStatus(
@@ -981,8 +991,23 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
             }
         }
 
+        // Write optimized .ort cache to a unique temp file and atomically rename into place.
+        std::filesystem::path tmp_cache_path;
+        if (!cache_path.empty() && api->SetOptimizedModelFilePath) {
+            static std::atomic<uint64_t> s_cache_tmp_seq{0};
+            const uint64_t seq = s_cache_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
+#if defined(_WIN32)
+            const std::wstring suffix =
+                L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(seq) + L".tmp";
+#else
+            const std::string suffix =
+                "." + std::to_string(::getpid()) + "." + std::to_string(seq) + ".tmp";
+#endif
+            tmp_cache_path = cache_path.parent_path() / (cache_path.filename().native() + suffix);
+        }
+
         OrtSessionOptions* so = nullptr;
-        if (!configure_options(false, so)) {
+        if (!configure_options(false, tmp_cache_path, so)) {
             return false;
         }
         const bool ok = ConsumeStatus(
@@ -993,7 +1018,26 @@ bool CreateWrappedSession(OrtSharedRuntime& rt,
             api->ReleaseSession(*out_session);
             *out_session = nullptr;
         }
-        return ok && *out_session != nullptr;
+        const bool session_ok = (ok && *out_session != nullptr);
+        if (!tmp_cache_path.empty()) {
+            std::error_code tmp_ec;
+            if (session_ok && out_used_cache &&
+                std::filesystem::is_regular_file(tmp_cache_path, tmp_ec) && !tmp_ec &&
+                std::filesystem::file_size(tmp_cache_path, tmp_ec) > 0 && !tmp_ec) {
+                std::error_code ren_ec;
+                std::filesystem::rename(tmp_cache_path, cache_path, ren_ec);
+                if (ren_ec) {
+                    std::error_code rm_ec;
+                    std::filesystem::remove(tmp_cache_path, rm_ec);
+                    out_used_cache = false;
+                }
+            } else {
+                std::error_code rm_ec;
+                std::filesystem::remove(tmp_cache_path, rm_ec);
+                out_used_cache = false;
+            }
+        }
+        return session_ok;
     };
 
     const bool want_hw = (opts.device_preference != InferenceDevicePreference::CpuOnly);
@@ -1782,7 +1826,8 @@ public:
 #if defined(_WIN32)
         std::lock_guard<std::mutex> lock(mutex_);
         InferenceFrameView view{};
-        if (!DownscaleDx11NativeToRgb24(native_frame,
+        if (!DownscaleDx11NativeToRgb24(seg_scaler_slot_,
+                                        native_frame,
                                         std::max<uint32_t>(16u, options_.seg_input_width),
                                         std::max<uint32_t>(16u, options_.seg_input_height),
                                         view, error_out)) {
@@ -1815,7 +1860,7 @@ public:
             dst_h = kMaxEdge;
             dst_w = std::max<uint32_t>(16u, ((src_w * kMaxEdge) / src_h) & ~1u);
         }
-        if (!DownscaleDx11NativeToRgb24(native_frame, dst_w, dst_h, view, error_out)) {
+        if (!DownscaleDx11NativeToRgb24(lm_scaler_slot_, native_frame, dst_w, dst_h, view, error_out)) {
             return false;
         }
         return RunFaceLandmarksLocked(view, out_result, error_out);
@@ -1829,7 +1874,51 @@ public:
 
 private:
 #if defined(_WIN32)
-    bool DownscaleDx11NativeToRgb24(const ::lk_native_frame_descriptor& native_frame,
+    struct NativeDx11ScalerSlot {
+        Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> vp_enum;
+        Microsoft::WRL::ComPtr<ID3D11VideoProcessor> vp_proc;
+        Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> vp_out_view;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_bgra_rt;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_staging;
+        Microsoft::WRL::ComPtr<ID3D11Fence> done_fence;
+        HANDLE done_event = nullptr;
+        uint64_t done_seq = 0;
+        uint32_t src_w = 0;
+        uint32_t src_h = 0;
+        uint32_t dst_w = 0;
+        uint32_t dst_h = 0;
+        uint64_t device_gen = 0;
+        std::vector<uint8_t> bgra_copy;
+        std::vector<uint8_t> rgb24_scratch;
+
+        void Reset() noexcept {
+            if (done_event) {
+                CloseHandle(done_event);
+                done_event = nullptr;
+            }
+            done_fence.Reset();
+            done_seq = 0;
+            vp_out_view.Reset();
+            vp_staging.Reset();
+            vp_bgra_rt.Reset();
+            vp_proc.Reset();
+            vp_enum.Reset();
+            src_w = 0;
+            src_h = 0;
+            dst_w = 0;
+            dst_h = 0;
+            device_gen = 0;
+        }
+
+        void ResetAndReleaseScratch() noexcept {
+            Reset();
+            std::vector<uint8_t>{}.swap(bgra_copy);
+            std::vector<uint8_t>{}.swap(rgb24_scratch);
+        }
+    };
+
+    bool DownscaleDx11NativeToRgb24(NativeDx11ScalerSlot& slot,
+                                    const ::lk_native_frame_descriptor& native_frame,
                                     uint32_t dst_w,
                                     uint32_t dst_h,
                                     InferenceFrameView& out_view,
@@ -1855,11 +1944,6 @@ private:
             return false;
         }
 
-        std::unique_lock<std::mutex> ctx_lock;
-        if (dev_entry->context_mutex) {
-            ctx_lock = std::unique_lock<std::mutex>(*dev_entry->context_mutex);
-        }
-
         using Microsoft::WRL::ComPtr;
         ComPtr<ID3D11VideoDevice> video_dev;
         ComPtr<ID3D11VideoContext> video_ctx;
@@ -1870,6 +1954,7 @@ private:
             return false;
         }
 
+        // Perform thread-safe ID3D11Device object creation/open outside global context_mutex.
         ComPtr<ID3D11Texture2D> shared_nv12;
         const HANDLE h_tex = reinterpret_cast<HANDLE>(native_frame.native_handle);
         HRESULT hr = dev_entry->device->OpenSharedResource(h_tex, IID_PPV_ARGS(&shared_nv12));
@@ -1884,27 +1969,25 @@ private:
             return false;
         }
 
+        ComPtr<ID3D11Fence> input_ready_fence;
         if (native_frame.ready_sync.sync_kind == LK_NATIVE_SYNC_DX11_FENCE &&
             native_frame.ready_sync.handle != 0 &&
             native_frame.ready_sync.value != 0 &&
             dev_entry->device5 && dev_entry->context4) {
-            ComPtr<ID3D11Fence> fence;
-            if (SUCCEEDED(dev_entry->device5->OpenSharedFence(
-                    reinterpret_cast<HANDLE>(native_frame.ready_sync.handle),
-                    IID_PPV_ARGS(&fence))) &&
-                fence) {
-                dev_entry->context4->Wait(fence.Get(), native_frame.ready_sync.value);
-            }
+            dev_entry->device5->OpenSharedFence(
+                reinterpret_cast<HANDLE>(native_frame.ready_sync.handle),
+                IID_PPV_ARGS(&input_ready_fence));
         }
 
         const bool recreate =
-            !vp_bgra_rt_ || !vp_staging_ || !vp_proc_ || !vp_enum_ || !vp_out_view_ ||
-            vp_src_w_ != native_frame.width || vp_src_h_ != native_frame.height ||
-            vp_dst_w_ != dst_w || vp_dst_h_ != dst_h ||
-            vp_device_gen_ != dev_entry->generation;
+            !slot.vp_bgra_rt || !slot.vp_staging || !slot.vp_proc ||
+            !slot.vp_enum || !slot.vp_out_view ||
+            slot.src_w != native_frame.width || slot.src_h != native_frame.height ||
+            slot.dst_w != dst_w || slot.dst_h != dst_h ||
+            slot.device_gen != dev_entry->generation;
 
         if (recreate) {
-            ResetNativeDx11Locked();
+            slot.Reset();
             D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
             cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
             cdesc.InputWidth = native_frame.width;
@@ -1912,9 +1995,9 @@ private:
             cdesc.OutputWidth = dst_w;
             cdesc.OutputHeight = dst_h;
             cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
-            if (FAILED(video_dev->CreateVideoProcessorEnumerator(&cdesc, &vp_enum_)) ||
-                FAILED(video_dev->CreateVideoProcessor(vp_enum_.Get(), 0, &vp_proc_))) {
-                ResetNativeDx11Locked();
+            if (FAILED(video_dev->CreateVideoProcessorEnumerator(&cdesc, &slot.vp_enum)) ||
+                FAILED(video_dev->CreateVideoProcessor(slot.vp_enum.Get(), 0, &slot.vp_proc))) {
+                slot.Reset();
                 return false;
             }
 
@@ -1927,70 +2010,142 @@ private:
             rtd.SampleDesc.Count = 1;
             rtd.Usage = D3D11_USAGE_DEFAULT;
             rtd.BindFlags = D3D11_BIND_RENDER_TARGET;
-            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &vp_bgra_rt_))) {
-                ResetNativeDx11Locked();
+            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &slot.vp_bgra_rt))) {
+                slot.Reset();
                 return false;
             }
 
             D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
             ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
             if (FAILED(video_dev->CreateVideoProcessorOutputView(
-                    vp_bgra_rt_.Get(), vp_enum_.Get(), &ovd, &vp_out_view_))) {
-                ResetNativeDx11Locked();
+                    slot.vp_bgra_rt.Get(), slot.vp_enum.Get(), &ovd, &slot.vp_out_view))) {
+                slot.Reset();
                 return false;
             }
 
             rtd.Usage = D3D11_USAGE_STAGING;
             rtd.BindFlags = 0;
             rtd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &vp_staging_))) {
-                ResetNativeDx11Locked();
+            if (FAILED(dev_entry->device->CreateTexture2D(&rtd, nullptr, &slot.vp_staging))) {
+                slot.Reset();
                 return false;
             }
-            vp_src_w_ = native_frame.width;
-            vp_src_h_ = native_frame.height;
-            vp_dst_w_ = dst_w;
-            vp_dst_h_ = dst_h;
-            vp_device_gen_ = dev_entry->generation;
+            if (dev_entry->device5) {
+                if (SUCCEEDED(dev_entry->device5->CreateFence(
+                        0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&slot.done_fence))) &&
+                    slot.done_fence) {
+                    slot.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                    if (!slot.done_event) {
+                        slot.done_fence.Reset();
+                    }
+                }
+            }
+            slot.src_w = native_frame.width;
+            slot.src_h = native_frame.height;
+            slot.dst_w = dst_w;
+            slot.dst_h = dst_h;
+            slot.device_gen = dev_entry->generation;
         }
 
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
         ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         ComPtr<ID3D11VideoProcessorInputView> in_view;
         if (FAILED(video_dev->CreateVideoProcessorInputView(
-                shared_nv12.Get(), vp_enum_.Get(), &ivd, &in_view))) {
+                shared_nv12.Get(), slot.vp_enum.Get(), &ivd, &in_view))) {
             return false;
         }
 
-        D3D11_VIDEO_PROCESSOR_STREAM stream{};
-        stream.Enable = TRUE;
-        stream.pInputSurface = in_view.Get();
-        if (FAILED(video_ctx->VideoProcessorBlt(
-                vp_proc_.Get(), vp_out_view_.Get(), 0, 1, &stream))) {
-            return false;
+        const size_t bgra_row_bytes = size_t{dst_w} * 4u;
+        slot.bgra_copy.resize(bgra_row_bytes * dst_h);
+
+        bool use_async_fence = (dev_entry->context4 && slot.done_fence && slot.done_event);
+        uint64_t wait_seq = 0;
+
+        {
+            std::unique_lock<std::mutex> ctx_lock;
+            if (dev_entry->context_mutex) {
+                ctx_lock = std::unique_lock<std::mutex>(*dev_entry->context_mutex);
+            }
+            if (input_ready_fence && dev_entry->context4) {
+                dev_entry->context4->Wait(input_ready_fence.Get(), native_frame.ready_sync.value);
+            }
+            D3D11_VIDEO_PROCESSOR_STREAM stream{};
+            stream.Enable = TRUE;
+            stream.pInputSurface = in_view.Get();
+            if (FAILED(video_ctx->VideoProcessorBlt(
+                    slot.vp_proc.Get(), slot.vp_out_view.Get(), 0, 1, &stream))) {
+                return false;
+            }
+            dev_entry->context->CopyResource(slot.vp_staging.Get(), slot.vp_bgra_rt.Get());
+
+            if (use_async_fence) {
+                wait_seq = ++slot.done_seq;
+                if (SUCCEEDED(dev_entry->context4->Signal(slot.done_fence.Get(), wait_seq))) {
+                    dev_entry->context->Flush();
+                } else {
+                    use_async_fence = false;
+                }
+            }
+            if (!use_async_fence) {
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (FAILED(dev_entry->context->Map(slot.vp_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) ||
+                    !mapped.pData) {
+                    return false;
+                }
+                const auto* src_base = static_cast<const uint8_t*>(mapped.pData);
+                for (uint32_t y = 0; y < dst_h; ++y) {
+                    std::memcpy(
+                        slot.bgra_copy.data() + size_t{y} * bgra_row_bytes,
+                        src_base + size_t{y} * mapped.RowPitch,
+                        bgra_row_bytes);
+                }
+                dev_entry->context->Unmap(slot.vp_staging.Get(), 0);
+            }
         }
 
-        dev_entry->context->CopyResource(vp_staging_.Get(), vp_bgra_rt_.Get());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(dev_entry->context->Map(vp_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped)) ||
-            !mapped.pData) {
-            return false;
+        if (use_async_fence) {
+            // Wait for GPU completion outside the global D3D11 context_mutex.
+            if (slot.done_fence->GetCompletedValue() < wait_seq) {
+                ResetEvent(slot.done_event);
+                if (FAILED(slot.done_fence->SetEventOnCompletion(wait_seq, slot.done_event))) {
+                    return false;
+                }
+                if (WaitForSingleObject(slot.done_event, 200) != WAIT_OBJECT_0) {
+                    return false;
+                }
+            }
+            std::unique_lock<std::mutex> ctx_lock;
+            if (dev_entry->context_mutex) {
+                ctx_lock = std::unique_lock<std::mutex>(*dev_entry->context_mutex);
+            }
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(dev_entry->context->Map(slot.vp_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) ||
+                !mapped.pData) {
+                return false;
+            }
+            const auto* src_base = static_cast<const uint8_t*>(mapped.pData);
+            for (uint32_t y = 0; y < dst_h; ++y) {
+                std::memcpy(
+                    slot.bgra_copy.data() + size_t{y} * bgra_row_bytes,
+                    src_base + size_t{y} * mapped.RowPitch,
+                    bgra_row_bytes);
+            }
+            dev_entry->context->Unmap(slot.vp_staging.Get(), 0);
         }
 
-        native_rgb24_scratch_.resize(size_t{dst_w} * dst_h * 3u);
-        const auto* src_base = static_cast<const uint8_t*>(mapped.pData);
+        // Convert BGRA -> RGB24 entirely outside context_mutex.
+        slot.rgb24_scratch.resize(size_t{dst_w} * dst_h * 3u);
         for (uint32_t y = 0; y < dst_h; ++y) {
-            const uint8_t* srow = src_base + size_t{y} * mapped.RowPitch;
-            uint8_t* drow = native_rgb24_scratch_.data() + size_t{y} * dst_w * 3u;
+            const uint8_t* srow = slot.bgra_copy.data() + size_t{y} * bgra_row_bytes;
+            uint8_t* drow = slot.rgb24_scratch.data() + size_t{y} * dst_w * 3u;
             for (uint32_t x = 0; x < dst_w; ++x) {
                 drow[size_t{x} * 3u + 0u] = srow[size_t{x} * 4u + 2u];
                 drow[size_t{x} * 3u + 1u] = srow[size_t{x} * 4u + 1u];
                 drow[size_t{x} * 3u + 2u] = srow[size_t{x} * 4u + 0u];
             }
         }
-        dev_entry->context->Unmap(vp_staging_.Get(), 0);
 
-        out_view.data[0] = native_rgb24_scratch_.data();
+        out_view.data[0] = slot.rgb24_scratch.data();
         out_view.stride_bytes[0] = dst_w * 3u;
         out_view.width = dst_w;
         out_view.height = dst_h;
@@ -1998,19 +2153,6 @@ private:
         out_view.timestamp_us = native_frame.timestamp_us;
         out_view.frame_index = ++native_frame_counter_;
         return true;
-    }
-
-    void ResetNativeDx11Locked() noexcept {
-        vp_out_view_.Reset();
-        vp_staging_.Reset();
-        vp_bgra_rt_.Reset();
-        vp_proc_.Reset();
-        vp_enum_.Reset();
-        vp_src_w_ = 0;
-        vp_src_h_ = 0;
-        vp_dst_w_ = 0;
-        vp_dst_h_ = 0;
-        vp_device_gen_ = 0;
     }
 #endif
 
@@ -2031,8 +2173,8 @@ private:
 #if defined(_WIN32)
         {
             std::lock_guard<std::mutex> d3d_lock(native_d3d_mutex_);
-            ResetNativeDx11Locked();
-            std::vector<uint8_t>{}.swap(native_rgb24_scratch_);
+            seg_scaler_slot_.ResetAndReleaseScratch();
+            lm_scaler_slot_.ResetAndReleaseScratch();
         }
 #endif
     }
@@ -2050,18 +2192,9 @@ private:
     std::vector<uint8_t> u8_scratch_;
 #if defined(_WIN32)
     std::mutex native_d3d_mutex_;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> vp_enum_;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessor> vp_proc_;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> vp_out_view_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_bgra_rt_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> vp_staging_;
-    uint32_t vp_src_w_ = 0;
-    uint32_t vp_src_h_ = 0;
-    uint32_t vp_dst_w_ = 0;
-    uint32_t vp_dst_h_ = 0;
-    uint64_t vp_device_gen_ = 0;
+    NativeDx11ScalerSlot seg_scaler_slot_;
+    NativeDx11ScalerSlot lm_scaler_slot_;
     uint64_t native_frame_counter_ = 0;
-    std::vector<uint8_t> native_rgb24_scratch_;
 #endif
 };
 

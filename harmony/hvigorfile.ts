@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { hvigor, HvigorNode, HvigorPlugin } from '@ohos/hvigor';
 import { appTasks, OhosAppContext, OhosHapContext, OhosPluginId } from '@ohos/hvigor-ohos-plugin';
 
@@ -102,6 +104,27 @@ function injectEntryUpdatePublicKeyMetadata(entryContext: OhosHapContext, pubKey
   entryContext.setModuleJsonOpt(moduleJsonOpt);
 }
 
+function configureLocalDebugSigningIfPresent(appContext: OhosAppContext): void {
+  const localSignConfig = path.join(__dirname, '.sign', 'sign-config.json5');
+  if (!fs.existsSync(localSignConfig)) {
+    return;
+  }
+  const profileOpt = appContext.getBuildProfileOpt();
+  if (!Array.isArray(profileOpt.app.products)) {
+    return;
+  }
+  let updated = false;
+  for (const product of profileOpt.app.products) {
+    if (!product.signingConfig) {
+      product.signingConfig = 'default';
+      updated = true;
+    }
+  }
+  if (updated) {
+    appContext.setBuildProfileOpt(profileOpt);
+  }
+}
+
 function cohavoraReleaseConfigPlugin(): HvigorPlugin {
   return {
     pluginId: 'cohavoraReleaseConfigPlugin',
@@ -114,6 +137,8 @@ function cohavoraReleaseConfigPlugin(): HvigorPlugin {
         const buildMode = (appContext.getBuildMode() || 'debug').trim().toLowerCase();
         if (buildMode === 'release') {
           configureReleaseSigning(appContext);
+        } else {
+          configureLocalDebugSigningIfPresent(appContext);
         }
       });
 

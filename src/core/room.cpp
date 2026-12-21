@@ -580,7 +580,8 @@ proto::DisconnectReason Room::ToProtoDisconnectReason(RoomDisconnectReason reaso
 Room::Room(asio::any_io_executor executor, std::shared_ptr<void> executor_lifetime)
     : executor_lifetime_(std::move(executor_lifetime))
     , callback_gate_(std::make_shared<ExecutorCallbackGate>(executor, executor_lifetime_))
-    , executor_(executor) {
+    , executor_(executor)
+    , send_layer_strand_(asio::make_strand(executor)) {
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     const char* receive_probe = std::getenv("COHAVORA_RECEIVED_FRAME_DIAGNOSTIC");
     received_frame_diagnostics_enabled_ = receive_probe &&
@@ -2805,6 +2806,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     delivery.listeners = std::move(listeners_snapshot);
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
+    cohavora::platform::TrimProcessHeap();
 }
 
 void Room::BeginServerDisconnect(
@@ -2973,6 +2975,12 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
         }
         disconnect_e2ee->RetireStaleGenerationControls(disconnected_generation);
     }
+    data_channels.clear();
+    publisher = nullptr;
+    subscriber = nullptr;
+    publisher_observer.reset();
+    subscriber_observer.reset();
+    data_channel_observers.clear();
     LifecycleListenerDelivery delivery;
     delivery.kind = LifecycleListenerEventKind::Disconnected;
     delivery.generation = disconnected_generation;
@@ -2982,6 +2990,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
     delivery.listeners = std::move(listeners_snapshot);
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
+    cohavora::platform::TrimProcessHeap();
 }
 
 
@@ -3410,6 +3419,9 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
     published_sender_track_ids_.clear();
     published_video_sender_activity_.clear();
     CancelVideoSendLayerHysteresisTimerLocked();
+    ++send_layer_reconcile_epoch_;
+    send_layer_reconcile_dirty_ = false;
+    send_layer_reconcile_generation_ = 0;
     auto sender_crypto_retires = std::move(published_sender_crypto_retires_);
     published_sender_crypto_retires_.clear();
     CancelPendingDtmfLocked();
@@ -3988,8 +4000,10 @@ void Room::HandleSignalMessage(
                         (quality_local_track->source() == TrackSource::ScreenShareVideo);
                 }
                 if (has_codec_map) {
+                    if (!activity.has_codec_sfu_map) {
+                        activity.codec_sfu_qualities.clear();
+                    }
                     activity.has_codec_sfu_map = true;
-                    activity.codec_sfu_qualities.clear();
                     for (const auto& [codec_name, qmap] : codec_quality_map) {
                         PublishedVideoSenderActivity::CodecSfuQualityState st;
                         st.has_update = !qmap.empty();
@@ -7964,19 +7978,49 @@ void Room::ScheduleVideoSendLayerReconcile(
     });
 }
 
+bool Room::IsBackupHwH264ActiveForBudgetLocked(
+    const PublishedVideoSenderActivity& entry) {
+    if (!entry.backup_hardware_h264) return false;
+    if (entry.backup_policy == VideoBackupPolicy::Simulcast ||
+        entry.backup_policy == VideoBackupPolicy::Regression ||
+        entry.backup_active) {
+        return true;
+    }
+    if (!entry.has_codec_sfu_map) {
+        return entry.fallback_sfu_quality.has_update &&
+            (entry.fallback_sfu_quality.low.value_or(false) ||
+             entry.fallback_sfu_quality.medium.value_or(false) ||
+             entry.fallback_sfu_quality.high.value_or(false));
+    }
+    std::string codec = entry.backup_codec;
+    std::transform(codec.begin(), codec.end(), codec.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const auto it = entry.codec_sfu_qualities.find(codec);
+    if (it == entry.codec_sfu_qualities.end() || !it->second.has_update) {
+        return false;
+    }
+    return it->second.low.value_or(false) ||
+        it->second.medium.value_or(false) ||
+        it->second.high.value_or(false);
+}
+
 void Room::ReconcilePublishedVideoSenderLayers(
     uint64_t expected_generation,
     const Track* filter_track) {
     struct TargetTrackSnapshot {
         const Track* track_ptr = nullptr;
         std::string track_sid;
+        std::string rtc_track_id;
+        uint64_t publication_epoch = 0;
         std::shared_ptr<TrackPublication> publication;
         std::shared_ptr<Track> local_track;
         webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track;
         std::vector<std::string> owned_track_ids;
         VideoBackupPolicy backup_policy = VideoBackupPolicy::None;
         bool primary_hardware_h264 = false;
+        bool backup_hardware_h264 = false;
         int hw_layer_cap = 3;
+        int backup_hw_layer_cap = 3;
         bool has_codec_sfu_map = false;
         PublishedVideoSenderActivity::CodecSfuQualityState fallback_sfu_quality;
         std::unordered_map<std::string, PublishedVideoSenderActivity::CodecSfuQualityState>
@@ -7990,30 +8034,54 @@ void Room::ReconcilePublishedVideoSenderLayers(
         bool primary_set_failed = false;
         bool backup_set_failed = false;
     };
+    struct QualityUpdateResult {
+        bool applied;
+        int error_type;
+        std::string active_summary;
+    };
+    struct ReconcileTaskState {
+        std::weak_ptr<Room> weak_room;
+        ExecutorCallbackGate::Ticket ticket;
+        uint64_t expected_generation = 0;
+        uint64_t reconcile_epoch = 0;
+        webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
+        cohavora::core::VideoQualityCeiling user_ceiling =
+            cohavora::core::VideoQualityCeiling::High;
+        cohavora::core::VideoThermalPowerLevel thermal_level =
+            cohavora::core::VideoThermalPowerLevel::Normal;
+        std::vector<TargetTrackSnapshot> snapshots;
+        std::vector<QualityUpdateResult> results;
+        std::int64_t min_recheck_ms = 0;
 
-    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
-    cohavora::core::VideoQualityCeiling user_ceiling = cohavora::core::VideoQualityCeiling::High;
-    cohavora::core::VideoThermalPowerLevel thermal_level =
-        cohavora::core::VideoThermalPowerLevel::Normal;
-    std::vector<TargetTrackSnapshot> snapshots;
-    {
-        std::lock_guard lock(room_mutex_);
-        if (!IsSignalGenerationCurrentLocked(expected_generation) ||
-            !publisher_pc_ || !local_participant_) {
-            return;
-        }
-        pub_pc = publisher_pc_;
-        user_ceiling = video_quality_ceiling_;
-        thermal_level = video_thermal_power_level_;
+        ReconcileTaskState(std::weak_ptr<Room> room,
+                           ExecutorCallbackGate::Ticket t)
+            : weak_room(std::move(room))
+            , ticket(std::move(t)) {}
+    };
 
+    const auto build_snapshots_locked = [this](
+                                            const Track* target_filter,
+                                            std::vector<TargetTrackSnapshot>& out_snaps) {
+        out_snaps.clear();
         std::vector<cohavora::core::ConcurrentHwH264TrackDemand> hw_demands;
         for (const auto& [t_ptr, entry] : published_video_sender_activity_) {
-            if (!entry.primary_hardware_h264) continue;
-            hw_demands.push_back({
-                entry.track_sid.empty() ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr)) : entry.track_sid,
-                entry.is_screen_share,
-                entry.primary_configured_layers,
-            });
+            const std::string key = entry.track_sid.empty()
+                ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
+                : entry.track_sid;
+            if (entry.primary_hardware_h264) {
+                hw_demands.push_back({
+                    key,
+                    entry.is_screen_share,
+                    entry.primary_configured_layers,
+                });
+            }
+            if (IsBackupHwH264ActiveForBudgetLocked(entry)) {
+                hw_demands.push_back({
+                    key + ":backup",
+                    entry.is_screen_share,
+                    std::max(1, entry.backup_configured_layers),
+                });
+            }
         }
         const auto hw_budget = cohavora::core::EvaluateConcurrentHwH264Budget(
             max_concurrent_hw_h264_sessions_, hw_demands, std::nullopt);
@@ -8023,13 +8091,15 @@ void Room::ReconcilePublishedVideoSenderLayers(
         }
 
         for (const auto& [t_ptr, entry] : published_video_sender_activity_) {
-            if (filter_track != nullptr && t_ptr != filter_track) continue;
+            if (target_filter != nullptr && t_ptr != target_filter) continue;
             auto pub = local_participant_->get_publication(entry.track_sid);
             auto local_track = pub ? pub->track() : nullptr;
             if (!local_track || local_track.get() != t_ptr || !local_track->rtc_track()) continue;
             TargetTrackSnapshot snap;
             snap.track_ptr = t_ptr;
             snap.track_sid = entry.track_sid;
+            snap.rtc_track_id = local_track->rtc_track()->id();
+            snap.publication_epoch = entry.publication_epoch;
             snap.publication = std::move(pub);
             snap.local_track = std::move(local_track);
             snap.rtc_track = snap.local_track->rtc_track();
@@ -8039,237 +8109,438 @@ void Room::ReconcilePublishedVideoSenderLayers(
             }
             snap.backup_policy = entry.backup_policy;
             snap.primary_hardware_h264 = entry.primary_hardware_h264;
+            snap.backup_hardware_h264 = entry.backup_hardware_h264;
             const std::string key = entry.track_sid.empty()
                 ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
                 : entry.track_sid;
             if (const auto cap_it = hw_cap_by_key.find(key); cap_it != hw_cap_by_key.end()) {
                 snap.hw_layer_cap = cap_it->second;
             }
+            if (const auto bcap_it = hw_cap_by_key.find(key + ":backup");
+                bcap_it != hw_cap_by_key.end()) {
+                snap.backup_hw_layer_cap = bcap_it->second;
+            }
             snap.has_codec_sfu_map = entry.has_codec_sfu_map;
             snap.fallback_sfu_quality = entry.fallback_sfu_quality;
             snap.codec_sfu_qualities = entry.codec_sfu_qualities;
             snap.primary_controller = entry.primary_layer_controller;
             snap.backup_controller = entry.backup_layer_controller;
-            snapshots.push_back(std::move(snap));
+            out_snaps.push_back(std::move(snap));
         }
-    }
-    if (snapshots.empty() || !pub_pc) return;
-
-    struct QualityUpdateResult {
-        bool applied;
-        int error_type;
-        std::string active_summary;
     };
-    std::vector<QualityUpdateResult> results;
-    std::int64_t min_recheck_ms = 0;
+
+    if (!callback_gate_) return;
+    auto ticket = callback_gate_->Enter("send_layer_reconcile");
+    if (!ticket) return;
+
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pub_pc;
+    cohavora::core::VideoQualityCeiling user_ceiling = cohavora::core::VideoQualityCeiling::High;
+    cohavora::core::VideoThermalPowerLevel thermal_level =
+        cohavora::core::VideoThermalPowerLevel::Normal;
+    uint64_t reconcile_epoch = 0;
+    std::vector<TargetTrackSnapshot> snapshots;
+    {
+        std::lock_guard lock(room_mutex_);
+        if (retired() ||
+            !IsSignalGenerationCurrentLocked(expected_generation) ||
+            !publisher_pc_ || !local_participant_) {
+            return;
+        }
+        if (send_layer_reconcile_in_flight_) {
+            send_layer_reconcile_dirty_ = true;
+            send_layer_reconcile_generation_ = expected_generation;
+            return;
+        }
+        pub_pc = publisher_pc_;
+        user_ceiling = video_quality_ceiling_;
+        thermal_level = video_thermal_power_level_;
+        reconcile_epoch = send_layer_reconcile_epoch_;
+        build_snapshots_locked(filter_track, snapshots);
+        if (snapshots.empty() || !pub_pc) return;
+        send_layer_reconcile_in_flight_ = true;
+        send_layer_reconcile_dirty_ = false;
+    }
 
     auto* signaling = WebRTCManager::Instance().signaling_thread();
-    if (!signaling || signaling->IsQuitting()) return;
+    if (!signaling || signaling->IsQuitting()) {
+        std::lock_guard lock(room_mutex_);
+        send_layer_reconcile_in_flight_ = false;
+        send_layer_reconcile_dirty_ = false;
+        return;
+    }
 
-    const auto now_tp = std::chrono::steady_clock::now();
-    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        now_tp.time_since_epoch()).count();
+    auto* state = new ReconcileTaskState(weak_from_this(), std::move(ticket));
+    state->expected_generation = expected_generation;
+    state->reconcile_epoch = reconcile_epoch;
+    state->pub_pc = std::move(pub_pc);
+    state->user_ceiling = user_ceiling;
+    state->thermal_level = thermal_level;
+    state->snapshots = std::move(snapshots);
 
-    auto run_on_signaling = [&] {
-        {
-            std::lock_guard lock(room_mutex_);
-            if (!IsSignalGenerationCurrentLocked(expected_generation) || publisher_pc_ != pub_pc) {
-                return;
-            }
-        }
-        const auto senders = pub_pc->GetSenders();
-        for (auto& snap : snapshots) {
-            if (!snap.rtc_track ||
-                snap.rtc_track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind) {
-                continue;
-            }
-            for (const auto& sender : senders) {
-                if (!sender || !sender->track()) continue;
-                const auto& sender_track = sender->track();
-                const bool is_primary_sender = (sender_track == snap.rtc_track);
-                const bool owns_sender = is_primary_sender ||
-                    std::find(snap.owned_track_ids.begin(),
-                              snap.owned_track_ids.end(),
-                              sender_track->id()) != snap.owned_track_ids.end();
-                if (!owns_sender) continue;
+    auto execute_reconcile = [](ReconcileTaskState* raw_state) {
+        std::unique_ptr<ReconcileTaskState> owned(raw_state);
+        auto self = owned->weak_room.lock();
+        if (!self) return;
 
-                webrtc::RtpParameters parameters = sender->GetParameters();
-                if (parameters.encodings.empty()) continue;
+        constexpr int kMaxInlinePasses = 8;
+        bool yield_rerun = false;
+        uint64_t next_gen = 0;
 
-                const auto record_sender_activity = [&](const webrtc::RtpParameters& params) {
-                    const bool any_active = std::any_of(
-                        params.encodings.begin(), params.encodings.end(),
-                        [](const auto& enc) { return enc.active; });
-                    if (is_primary_sender) {
-                        snap.saw_primary_sender = true;
-                        snap.primary_any_active |= any_active;
-                    } else {
-                        snap.saw_backup_sender = true;
-                        snap.backup_any_active |= any_active;
-                    }
-                };
+        try {
+            for (int pass = 0; pass < kMaxInlinePasses; ++pass) {
+                bool valid = false;
+                {
+                    std::lock_guard lock(self->room_mutex_);
+                    valid = !self->retired() &&
+                        self->send_layer_reconcile_epoch_ == owned->reconcile_epoch &&
+                        self->IsSignalGenerationCurrentLocked(owned->expected_generation) &&
+                        self->publisher_pc_ == owned->pub_pc;
+                }
+                owned->results.clear();
+                owned->min_recheck_ms = 0;
+                if (valid && owned->pub_pc) {
+                    const auto now_tp = std::chrono::steady_clock::now();
+                    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now_tp.time_since_epoch()).count();
+                    const auto senders = owned->pub_pc->GetSenders();
+                    for (auto& snap : owned->snapshots) {
+                        if (!snap.rtc_track ||
+                            snap.rtc_track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind) {
+                            continue;
+                        }
+                        for (const auto& sender : senders) {
+                            if (!sender || !sender->track()) continue;
+                            const auto& sender_track = sender->track();
+                            const bool is_primary_sender = (sender_track == snap.rtc_track);
+                            const bool owns_sender = is_primary_sender ||
+                                std::find(snap.owned_track_ids.begin(),
+                                          snap.owned_track_ids.end(),
+                                          sender_track->id()) != snap.owned_track_ids.end();
+                            if (!owns_sender) continue;
 
-                const PublishedVideoSenderActivity::CodecSfuQualityState* sfu_state = nullptr;
-                if (snap.has_codec_sfu_map) {
-                    if (!parameters.codecs.empty()) {
-                        std::string s_codec = parameters.codecs[0].name;
-                        std::transform(s_codec.begin(), s_codec.end(), s_codec.begin(),
-                                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                        if (const auto it = snap.codec_sfu_qualities.find(s_codec);
-                            it != snap.codec_sfu_qualities.end()) {
-                            sfu_state = &it->second;
+                            webrtc::RtpParameters parameters = sender->GetParameters();
+                            if (parameters.encodings.empty()) continue;
+
+                            const auto record_sender_activity = [&](const webrtc::RtpParameters& params) {
+                                const bool any_active = std::any_of(
+                                    params.encodings.begin(), params.encodings.end(),
+                                    [](const auto& enc) { return enc.active; });
+                                if (is_primary_sender) {
+                                    snap.saw_primary_sender = true;
+                                    snap.primary_any_active |= any_active;
+                                } else {
+                                    snap.saw_backup_sender = true;
+                                    snap.backup_any_active |= any_active;
+                                }
+                            };
+
+                            const PublishedVideoSenderActivity::CodecSfuQualityState* sfu_state = nullptr;
+                            if (snap.has_codec_sfu_map) {
+                                if (!parameters.codecs.empty()) {
+                                    std::string s_codec = parameters.codecs[0].name;
+                                    std::transform(s_codec.begin(), s_codec.end(), s_codec.begin(),
+                                                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                                    if (const auto it = snap.codec_sfu_qualities.find(s_codec);
+                                        it != snap.codec_sfu_qualities.end()) {
+                                        sfu_state = &it->second;
+                                    }
+                                }
+                                if (!sfu_state) {
+                                    // Do not activate or alter a sender whose codec was omitted by SFU.
+                                    record_sender_activity(parameters);
+                                    continue;
+                                }
+                            } else if (snap.fallback_sfu_quality.has_update) {
+                                sfu_state = &snap.fallback_sfu_quality;
+                            } else {
+                                // Before the first SFU SubscribedQualityUpdate arrives, preserve the
+                                // initial paused state required by PreferRegression / Regression.
+                                const bool initially_paused_by_backup_policy =
+                                    (!is_primary_sender && snap.backup_policy == VideoBackupPolicy::PreferRegression) ||
+                                    (is_primary_sender && snap.backup_policy == VideoBackupPolicy::Regression);
+                                if (initially_paused_by_backup_policy) {
+                                    record_sender_activity(parameters);
+                                    continue;
+                                }
+                            }
+
+                            std::vector<cohavora::core::VideoEncodingSlot> slots;
+                            slots.reserve(parameters.encodings.size());
+                            bool low_cur = true, med_cur = true, high_cur = true;
+                            for (const auto& enc : parameters.encodings) {
+                                cohavora::core::VideoEncodingSlot slot;
+                                slot.rid = enc.rid;
+                                if (enc.scalability_mode.has_value()) {
+                                    slot.scalability_mode = *enc.scalability_mode;
+                                }
+                                slot.current_active = enc.active;
+                                slots.push_back(std::move(slot));
+                                if (enc.rid.empty() || enc.rid == "q") low_cur = enc.active;
+                                else if (enc.rid == "h") med_cur = enc.active;
+                                else high_cur = enc.active;
+                            }
+
+                            cohavora::core::VideoSendLayerInputs inputs;
+                            inputs.user_ceiling = owned->user_ceiling;
+                            inputs.thermal_level = owned->thermal_level;
+                            inputs.is_hardware_encoder = is_primary_sender
+                                ? snap.primary_hardware_h264
+                                : snap.backup_hardware_h264;
+                            inputs.max_active_hardware_layers = !inputs.is_hardware_encoder
+                                ? 3
+                                : (is_primary_sender ? snap.hw_layer_cap : snap.backup_hw_layer_cap);
+                            if (sfu_state && sfu_state->has_update) {
+                                inputs.has_sfu_subscription = true;
+                                if (parameters.encodings.size() == 1) {
+                                    inputs.sfu_low_enabled = sfu_state->low.value_or(false);
+                                    inputs.sfu_medium_enabled = sfu_state->medium.value_or(false);
+                                    inputs.sfu_high_enabled = sfu_state->high.value_or(false);
+                                } else {
+                                    inputs.sfu_low_enabled = sfu_state->low.value_or(low_cur);
+                                    inputs.sfu_medium_enabled = sfu_state->medium.value_or(med_cur);
+                                    inputs.sfu_high_enabled = sfu_state->high.value_or(high_cur);
+                                }
+                            }
+
+                            auto& controller = is_primary_sender ? snap.primary_controller : snap.backup_controller;
+                            const auto decision = controller.Evaluate(now_ms, slots, inputs);
+                            if (decision.next_recheck_after_ms > 0) {
+                                owned->min_recheck_ms = owned->min_recheck_ms == 0
+                                    ? decision.next_recheck_after_ms
+                                    : std::min(owned->min_recheck_ms, decision.next_recheck_after_ms);
+                            }
+                            if (!decision.changed) {
+                                record_sender_activity(parameters);
+                                continue;
+                            }
+
+                            for (std::size_t i = 0; i < parameters.encodings.size() && i < decision.target_active.size(); ++i) {
+                                parameters.encodings[i].active = decision.target_active[i];
+                            }
+                            std::string active_summary;
+                            for (const auto& enc : parameters.encodings) {
+                                active_summary += (enc.rid.empty() ? "single" : enc.rid) + ":" + (enc.active ? "ON " : "OFF ");
+                            }
+                            const auto status = sender->SetParameters(parameters);
+                            if (!status.ok()) {
+                                if (is_primary_sender) snap.primary_set_failed = true;
+                                else snap.backup_set_failed = true;
+                            }
+                            record_sender_activity(status.ok() ? parameters : sender->GetParameters());
+                            owned->results.push_back({status.ok(), static_cast<int>(status.type()), std::move(active_summary)});
                         }
                     }
-                    if (!sfu_state) {
-                        // Do not activate or alter a sender whose codec was omitted by SFU.
-                        record_sender_activity(parameters);
-                        continue;
-                    }
-                } else if (snap.fallback_sfu_quality.has_update) {
-                    sfu_state = &snap.fallback_sfu_quality;
-                } else {
-                    // Before the first SFU SubscribedQualityUpdate arrives, preserve the
-                    // initial paused state required by PreferRegression / Regression.
-                    const bool initially_paused_by_backup_policy =
-                        (!is_primary_sender && snap.backup_policy == VideoBackupPolicy::PreferRegression) ||
-                        (is_primary_sender && snap.backup_policy == VideoBackupPolicy::Regression);
-                    if (initially_paused_by_backup_policy) {
-                        record_sender_activity(parameters);
-                        continue;
-                    }
                 }
 
-                std::vector<cohavora::core::VideoEncodingSlot> slots;
-                slots.reserve(parameters.encodings.size());
-                bool low_cur = true, med_cur = true, high_cur = true;
-                for (const auto& enc : parameters.encodings) {
-                    cohavora::core::VideoEncodingSlot slot;
-                    slot.rid = enc.rid;
-                    if (enc.scalability_mode.has_value()) {
-                        slot.scalability_mode = *enc.scalability_mode;
-                    }
-                    slot.current_active = enc.active;
-                    slots.push_back(std::move(slot));
-                    if (enc.rid.empty() || enc.rid == "q") low_cur = enc.active;
-                    else if (enc.rid == "h") med_cur = enc.active;
-                    else high_cur = enc.active;
+                // Release native WebRTC refs on the signaling thread before taking room_mutex_.
+                owned->pub_pc = nullptr;
+                for (auto& snap : owned->snapshots) {
+                    snap.rtc_track = nullptr;
                 }
 
-                cohavora::core::VideoSendLayerInputs inputs;
-                inputs.user_ceiling = user_ceiling;
-                inputs.thermal_level = thermal_level;
-                inputs.is_hardware_encoder = is_primary_sender && snap.primary_hardware_h264;
-                inputs.max_active_hardware_layers = inputs.is_hardware_encoder ? snap.hw_layer_cap : 3;
-                if (sfu_state && sfu_state->has_update) {
-                    inputs.has_sfu_subscription = true;
-                    if (parameters.encodings.size() == 1) {
-                        inputs.sfu_low_enabled = sfu_state->low.value_or(false);
-                        inputs.sfu_medium_enabled = sfu_state->medium.value_or(false);
-                        inputs.sfu_high_enabled = sfu_state->high.value_or(false);
+                const auto commit_now = std::chrono::steady_clock::now();
+                std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
+                struct TelemetryEmit {
+                    std::string rtc_track_id;
+                    uint64_t pub_epoch = 0;
+                    bool next_primary = false;
+                    bool next_backup = false;
+                };
+                std::vector<TelemetryEmit> telemetry_updates;
+                std::vector<QualityUpdateResult> results_to_log;
+                const std::int64_t min_recheck_ms = owned->min_recheck_ms;
+                const uint64_t pass_generation = owned->expected_generation;
+                bool commit_valid = false;
+                bool continue_inline = false;
+                {
+                    std::lock_guard lock(self->room_mutex_);
+                    const bool epoch_current =
+                        (self->send_layer_reconcile_epoch_ == owned->reconcile_epoch);
+                    commit_valid = valid && epoch_current &&
+                        !self->retired() &&
+                        self->IsSignalGenerationCurrentLocked(owned->expected_generation);
+                    if (commit_valid) {
+                        telemetry_owner = self->session_telemetry_.lock();
+                        for (const auto& snap : owned->snapshots) {
+                            const auto act_it =
+                                self->published_video_sender_activity_.find(snap.track_ptr);
+                            if (act_it == self->published_video_sender_activity_.end()) continue;
+                            if (act_it->second.publication_epoch != snap.publication_epoch) continue;
+                            if (act_it->second.track_sid != snap.track_sid) continue;
+                            if (!self->local_participant_) continue;
+                            const auto current_pub =
+                                self->local_participant_->get_publication(snap.track_sid);
+                            if (current_pub != snap.publication || !current_pub ||
+                                current_pub->track() != snap.local_track) {
+                                continue;
+                            }
+                            if (!snap.primary_set_failed) {
+                                act_it->second.primary_layer_controller = snap.primary_controller;
+                            }
+                            if (!snap.backup_set_failed) {
+                                act_it->second.backup_layer_controller = snap.backup_controller;
+                            }
+                            if (snap.saw_primary_sender || snap.saw_backup_sender) {
+                                const bool next_primary = snap.saw_primary_sender
+                                    ? snap.primary_any_active : act_it->second.primary_active;
+                                const bool next_backup = snap.saw_backup_sender
+                                    ? snap.backup_any_active : act_it->second.backup_active;
+                                TransitionVideoSenderActivityLocked(
+                                    act_it->second, next_primary, next_backup, commit_now);
+                                if (telemetry_owner && snap.publication_epoch != 0 &&
+                                    !snap.rtc_track_id.empty()) {
+                                    telemetry_updates.push_back({
+                                        snap.rtc_track_id,
+                                        snap.publication_epoch,
+                                        next_primary,
+                                        next_backup,
+                                    });
+                                }
+                            }
+                        }
+                        results_to_log.swap(owned->results);
+                    }
+
+                    if (self->send_layer_reconcile_dirty_) {
+                        const uint64_t dirty_gen = self->send_layer_reconcile_generation_;
+                        self->send_layer_reconcile_dirty_ = false;
+                        self->send_layer_reconcile_generation_ = 0;
+                        if (!self->retired() &&
+                            self->IsSignalGenerationCurrentLocked(dirty_gen) &&
+                            self->publisher_pc_ && self->local_participant_) {
+                            if (pass + 1 < kMaxInlinePasses) {
+                                std::vector<TargetTrackSnapshot> next_snaps;
+                                std::vector<cohavora::core::ConcurrentHwH264TrackDemand> hw_demands;
+                                for (const auto& [t_ptr, entry] : self->published_video_sender_activity_) {
+                                    const std::string key = entry.track_sid.empty()
+                                        ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
+                                        : entry.track_sid;
+                                    if (entry.primary_hardware_h264) {
+                                        hw_demands.push_back({key, entry.is_screen_share, entry.primary_configured_layers});
+                                    }
+                                    if (IsBackupHwH264ActiveForBudgetLocked(entry)) {
+                                        hw_demands.push_back({key + ":backup", entry.is_screen_share, std::max(1, entry.backup_configured_layers)});
+                                    }
+                                }
+                                const auto hw_budget = cohavora::core::EvaluateConcurrentHwH264Budget(
+                                    self->max_concurrent_hw_h264_sessions_, hw_demands, std::nullopt);
+                                std::unordered_map<std::string, int> hw_cap_by_key;
+                                for (const auto& [k, cap] : hw_budget.active_track_layer_caps) {
+                                    hw_cap_by_key[k] = cap;
+                                }
+                                for (const auto& [t_ptr, entry] : self->published_video_sender_activity_) {
+                                    auto pub = self->local_participant_->get_publication(entry.track_sid);
+                                    auto local_track = pub ? pub->track() : nullptr;
+                                    if (!local_track || local_track.get() != t_ptr || !local_track->rtc_track()) continue;
+                                    TargetTrackSnapshot snap;
+                                    snap.track_ptr = t_ptr;
+                                    snap.track_sid = entry.track_sid;
+                                    snap.rtc_track_id = local_track->rtc_track()->id();
+                                    snap.publication_epoch = entry.publication_epoch;
+                                    snap.publication = std::move(pub);
+                                    snap.local_track = std::move(local_track);
+                                    snap.rtc_track = snap.local_track->rtc_track();
+                                    if (const auto ids_it = self->published_sender_track_ids_.find(t_ptr);
+                                        ids_it != self->published_sender_track_ids_.end()) {
+                                        snap.owned_track_ids = ids_it->second;
+                                    }
+                                    snap.backup_policy = entry.backup_policy;
+                                    snap.primary_hardware_h264 = entry.primary_hardware_h264;
+                                    snap.backup_hardware_h264 = entry.backup_hardware_h264;
+                                    const std::string key = entry.track_sid.empty()
+                                        ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
+                                        : entry.track_sid;
+                                    if (const auto cap_it = hw_cap_by_key.find(key); cap_it != hw_cap_by_key.end()) {
+                                        snap.hw_layer_cap = cap_it->second;
+                                    }
+                                    if (const auto bcap_it = hw_cap_by_key.find(key + ":backup");
+                                        bcap_it != hw_cap_by_key.end()) {
+                                        snap.backup_hw_layer_cap = bcap_it->second;
+                                    }
+                                    snap.has_codec_sfu_map = entry.has_codec_sfu_map;
+                                    snap.fallback_sfu_quality = entry.fallback_sfu_quality;
+                                    snap.codec_sfu_qualities = entry.codec_sfu_qualities;
+                                    snap.primary_controller = entry.primary_layer_controller;
+                                    snap.backup_controller = entry.backup_layer_controller;
+                                    next_snaps.push_back(std::move(snap));
+                                }
+                                if (!next_snaps.empty()) {
+                                    owned->expected_generation = dirty_gen;
+                                    owned->reconcile_epoch = self->send_layer_reconcile_epoch_;
+                                    owned->pub_pc = self->publisher_pc_;
+                                    owned->user_ceiling = self->video_quality_ceiling_;
+                                    owned->thermal_level = self->video_thermal_power_level_;
+                                    owned->snapshots = std::move(next_snaps);
+                                    continue_inline = true;
+                                } else {
+                                    self->send_layer_reconcile_in_flight_ = false;
+                                }
+                            } else {
+                                self->send_layer_reconcile_in_flight_ = false;
+                                next_gen = dirty_gen;
+                                yield_rerun = true;
+                            }
+                        } else {
+                            self->send_layer_reconcile_in_flight_ = false;
+                        }
                     } else {
-                        inputs.sfu_low_enabled = sfu_state->low.value_or(low_cur);
-                        inputs.sfu_medium_enabled = sfu_state->medium.value_or(med_cur);
-                        inputs.sfu_high_enabled = sfu_state->high.value_or(high_cur);
+                        self->send_layer_reconcile_in_flight_ = false;
                     }
                 }
 
-                auto& controller = is_primary_sender ? snap.primary_controller : snap.backup_controller;
-                const auto decision = controller.Evaluate(now_ms, slots, inputs);
-                if (decision.next_recheck_after_ms > 0) {
-                    min_recheck_ms = min_recheck_ms == 0
-                        ? decision.next_recheck_after_ms
-                        : std::min(min_recheck_ms, decision.next_recheck_after_ms);
+                if (commit_valid) {
+                    for (const auto& u : telemetry_updates) {
+                        telemetry_owner->RecordLocalVideoSenderActivity(
+                            LocalPublishTelemetryKey(u.rtc_track_id),
+                            pass_generation,
+                            u.pub_epoch,
+                            u.next_primary,
+                            u.next_backup,
+                            commit_now);
+                    }
+                    for (const auto& result : results_to_log) {
+                        if (result.applied) {
+                            self->Log("DYNACAST", "LAYER_UPDATE",
+                                      "Unified send-layer adjustment applied [" + result.active_summary + "]");
+                        } else {
+                            self->Log("DYNACAST", "LAYER_UPDATE_FAILED",
+                                      "Dynacast adjustment failed: code=" +
+                                          std::to_string(result.error_type) + ", detail=[omitted]");
+                        }
+                    }
+                    if (min_recheck_ms > 0) {
+                        self->ScheduleVideoSendLayerReconcile(
+                            pass_generation,
+                            std::chrono::milliseconds(min_recheck_ms + 25));
+                    }
                 }
-                if (!decision.changed) {
-                    record_sender_activity(parameters);
-                    continue;
-                }
-
-                for (std::size_t i = 0; i < parameters.encodings.size() && i < decision.target_active.size(); ++i) {
-                    parameters.encodings[i].active = decision.target_active[i];
-                }
-                std::string active_summary;
-                for (const auto& enc : parameters.encodings) {
-                    active_summary += (enc.rid.empty() ? "single" : enc.rid) + ":" + (enc.active ? "ON " : "OFF ");
-                }
-                const auto status = sender->SetParameters(parameters);
-                if (!status.ok()) {
-                    if (is_primary_sender) snap.primary_set_failed = true;
-                    else snap.backup_set_failed = true;
-                }
-                record_sender_activity(status.ok() ? parameters : sender->GetParameters());
-                results.push_back({status.ok(), static_cast<int>(status.type()), std::move(active_summary)});
+                if (!continue_inline) break;
             }
+        } catch (...) {
+            std::lock_guard lock(self->room_mutex_);
+            self->send_layer_reconcile_in_flight_ = false;
+            self->send_layer_reconcile_dirty_ = false;
+            self->send_layer_reconcile_generation_ = 0;
+        }
+
+        // Release native WebRTC refs on the signaling thread before destroying owned.
+        owned->pub_pc = nullptr;
+        for (auto& snap : owned->snapshots) {
+            snap.rtc_track = nullptr;
+        }
+        if (yield_rerun) {
+            self->ReconcilePublishedVideoSenderLayers(next_gen, nullptr);
         }
     };
 
     if (signaling->IsCurrent()) {
-        run_on_signaling();
+        execute_reconcile(state);
     } else {
-        signaling->BlockingCall(run_on_signaling);
-    }
-
-    const auto commit_now = std::chrono::steady_clock::now();
-    std::shared_ptr<telemetry::SessionTelemetry> telemetry_owner;
-    struct TelemetryEmit {
-        std::string rtc_track_id;
-        uint64_t pub_epoch = 0;
-        bool next_primary = false;
-        bool next_backup = false;
-    };
-    std::vector<TelemetryEmit> telemetry_updates;
-    {
-        std::lock_guard lock(room_mutex_);
-        if (!IsSignalGenerationCurrentLocked(expected_generation)) return;
-        telemetry_owner = session_telemetry_.lock();
-        for (const auto& snap : snapshots) {
-            const auto act_it = published_video_sender_activity_.find(snap.track_ptr);
-            if (act_it == published_video_sender_activity_.end()) continue;
-            if (!snap.primary_set_failed) {
-                act_it->second.primary_layer_controller = snap.primary_controller;
-            }
-            if (!snap.backup_set_failed) {
-                act_it->second.backup_layer_controller = snap.backup_controller;
-            }
-            if (snap.saw_primary_sender || snap.saw_backup_sender) {
-                const bool next_primary = snap.saw_primary_sender
-                    ? snap.primary_any_active : act_it->second.primary_active;
-                const bool next_backup = snap.saw_backup_sender
-                    ? snap.backup_any_active : act_it->second.backup_active;
-                TransitionVideoSenderActivityLocked(
-                    act_it->second, next_primary, next_backup, commit_now);
-                if (telemetry_owner && act_it->second.publication_epoch != 0 &&
-                    snap.rtc_track && !snap.rtc_track->id().empty()) {
-                    telemetry_updates.push_back({
-                        snap.rtc_track->id(),
-                        act_it->second.publication_epoch,
-                        next_primary,
-                        next_backup,
-                    });
-                }
-            }
-        }
-    }
-    for (const auto& u : telemetry_updates) {
-        telemetry_owner->RecordLocalVideoSenderActivity(
-            LocalPublishTelemetryKey(u.rtc_track_id),
-            expected_generation,
-            u.pub_epoch,
-            u.next_primary,
-            u.next_backup,
-            commit_now);
-    }
-    for (const auto& result : results) {
-        if (result.applied) {
-            Log("DYNACAST", "LAYER_UPDATE", "Unified send-layer adjustment applied [" + result.active_summary + "]");
-        } else {
-            Log("DYNACAST", "LAYER_UPDATE_FAILED", "Dynacast adjustment failed: code=" +
-                std::to_string(result.error_type) + ", detail=[omitted]");
-        }
-    }
-    if (min_recheck_ms > 0) {
-        ScheduleVideoSendLayerReconcile(
-            expected_generation, std::chrono::milliseconds(min_recheck_ms + 25));
+        // Keep the WebRTC PostTask closure trivially destructible (raw pointer)
+        // across the static-CRT boundary; execute_reconcile takes ownership.
+        signaling->PostTask([state, execute_reconcile]() {
+            execute_reconcile(state);
+        });
     }
 }
 // for ICE. Pin the native object, then reconcile concurrent changes after each call.

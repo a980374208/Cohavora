@@ -52,6 +52,7 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMoveEvent>
 #include <QtGui/QPalette>
+#include <QtGui/QScreen>
 #include <QtGui/QTextDocument>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
@@ -1624,14 +1625,47 @@ void MeetingRoomWindow::onProactiveRemoteRenderWake() {
 	if (!remoteVisible && !screenPreviewActive) {
 		return;
 	}
-	constexpr auto kMinProactivePullInterval = std::chrono::milliseconds(4);
+	int activeTiles = 0;
+	if (_localTile && _localTile->isVideoActive() && !_localTile->isVideoStreamPaused()) {
+		++activeTiles;
+	}
+	for (const auto &[_, tile] : _remoteTiles) {
+		if (tile && tile->isVideoActive() && !tile->isVideoStreamPaused()) {
+			++activeTiles;
+		}
+	}
+	for (const auto &[_, tile] : _remoteScreenTiles) {
+		if (tile && tile->isVideoActive() && !tile->isVideoStreamPaused()) {
+			++activeTiles;
+		}
+	}
+	if (_localScreenTile && _localScreenTile->isVideoActive() && !_localScreenTile->isVideoStreamPaused()) {
+		++activeTiles;
+	}
+	const QScreen *activeScreen = screen();
+	const qreal rawHz = (activeScreen && std::isfinite(activeScreen->refreshRate()) && activeScreen->refreshRate() >= 24.0)
+		? activeScreen->refreshRate()
+		: 60.0;
+	const qreal clampedHz = std::clamp<qreal>(rawHz, 24.0, 240.0);
+	const int vsyncMs = std::clamp(static_cast<int>(std::lround(1000.0 / clampedHz)), 4, 42);
+	int minIntervalMs = vsyncMs;
+	if (activeTiles <= 2) {
+		minIntervalMs = std::min(8, vsyncMs);
+	} else if (activeTiles <= 8) {
+		minIntervalMs = vsyncMs;
+	} else if (activeTiles <= 24) {
+		minIntervalMs = std::max(vsyncMs, 33);
+	} else {
+		minIntervalMs = std::max(vsyncMs, 50);
+	}
+	const auto minProactivePullInterval = std::chrono::milliseconds(minIntervalMs);
 	const auto now = std::chrono::steady_clock::now();
 	if (_lastRemoteRenderPullSteady != std::chrono::steady_clock::time_point{} &&
 		now > _lastRemoteRenderPullSteady &&
-		(now - _lastRemoteRenderPullSteady) < kMinProactivePullInterval) {
+		(now - _lastRemoteRenderPullSteady) < minProactivePullInterval) {
 		if (_remoteRenderCoalesceTimer && !_remoteRenderCoalesceTimer->isActive()) {
 			const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(
-				kMinProactivePullInterval - (now - _lastRemoteRenderPullSteady)).count();
+				minProactivePullInterval - (now - _lastRemoteRenderPullSteady)).count();
 			const int delayMs = std::max(1, static_cast<int>((remainingUs + 999) / 1000));
 			_remoteRenderCoalesceTimer->start(delayMs);
 		}
@@ -1893,12 +1927,20 @@ void MeetingRoomWindow::loadPersistedMeetingChat() {
 	std::optional<bool> savedE2ee;
 	bool wasPlaintext = false;
 	const auto saved = store.loadMessages(scope, mId, &_chatPersistenceLoaded, &savedE2ee, &wasPlaintext);
-	const bool isEncryptedArchive = meetingEncrypted || savedE2ee.value_or(false);
-	if (isEncryptedArchive && !allowEncryptedPersistence) {
+	const std::optional<bool> effectiveE2ee = (meetingEncrypted || savedE2ee == true)
+		? std::optional<bool>(true)
+		: (savedE2ee == false ? std::optional<bool>(false) : std::nullopt);
+	if (effectiveE2ee == true && !allowEncryptedPersistence) {
 		store.deleteHistory(scope, mId);
 		return;
 	}
-	if (isEncryptedArchive && wasPlaintext && _chatPersistenceLoaded && !saved.isEmpty()) {
+	if (!effectiveE2ee.has_value() && !allowEncryptedPersistence) {
+		if (!saved.isEmpty()) {
+			_chatPersistenceLoaded = false;
+		}
+		return;
+	}
+	if (effectiveE2ee == true && wasPlaintext && _chatPersistenceLoaded && !saved.isEmpty()) {
 		store.saveMessages(scope, mId, saved, true);
 	}
 	if (!saved.isEmpty()) {
@@ -1933,13 +1975,29 @@ void MeetingRoomWindow::flushPersistedMeetingChat() {
 		store.deleteHistory(scope, mId);
 		return;
 	}
+	if (!_chatPersistenceLoaded) {
+		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
+		return;
+	}
+	bool existingWritable = false;
+	std::optional<bool> savedE2ee;
+	(void)store.loadMessages(scope, mId, &existingWritable, &savedE2ee);
 	std::optional<bool> e2eeFlag;
-	if (meetingEncrypted) {
+	if (meetingEncrypted || savedE2ee == true) {
 		e2eeFlag = true;
 	} else if (_room || (_coordinator && _coordinator->state() != OpenMeeting::MeetingState::Idle)) {
 		e2eeFlag = false;
+	} else {
+		e2eeFlag = savedE2ee;
 	}
-	if (!_chatPersistenceLoaded || !store.saveMessages(scope, mId, all, e2eeFlag)) {
+	if (e2eeFlag == true && !allowEncryptedPersistence) {
+		store.deleteHistory(scope, mId);
+		return;
+	}
+	if (!e2eeFlag.has_value() && !allowEncryptedPersistence) {
+		return;
+	}
+	if (!existingWritable || !store.saveMessages(scope, mId, all, e2eeFlag)) {
 		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
 	}
 }
@@ -1959,13 +2017,22 @@ void MeetingRoomWindow::loadPersistedMeetingTranscript() {
 		: OpenMeeting::SessionManager::instance().meetingSecurityPreferences()).persistEncryptedMeetingHistory;
 	OpenMeeting::MeetingTranscriptStore store;
 	bool wasPlaintext = false;
-	const auto archive = store.loadArchive(scope, mId, &_transcriptPersistenceLoaded, &wasPlaintext);
-	const bool isEncryptedArchive = meetingEncrypted || archive.e2eeRequired.value_or(false);
-	if (isEncryptedArchive && !allowEncryptedPersistence) {
+	auto archive = store.loadArchive(scope, mId, &_transcriptPersistenceLoaded, &wasPlaintext);
+	const std::optional<bool> effectiveE2ee = (meetingEncrypted || archive.e2eeRequired == true)
+		? std::optional<bool>(true)
+		: (archive.e2eeRequired == false ? std::optional<bool>(false) : std::nullopt);
+	if (effectiveE2ee == true && !allowEncryptedPersistence) {
 		store.deleteArchive(scope, mId);
 		return;
 	}
-	if (isEncryptedArchive && wasPlaintext && _transcriptPersistenceLoaded && !archive.isEmpty()) {
+	if (!effectiveE2ee.has_value() && !allowEncryptedPersistence) {
+		if (!archive.isEmpty()) {
+			_transcriptPersistenceLoaded = false;
+		}
+		return;
+	}
+	if (effectiveE2ee == true && wasPlaintext && _transcriptPersistenceLoaded && !archive.isEmpty()) {
+		archive.e2eeRequired = true;
 		store.saveArchive(scope, mId, archive);
 	}
 	if (!archive.isEmpty()) {
@@ -2022,8 +2089,12 @@ void MeetingRoomWindow::flushPersistedMeetingTranscript(bool refreshMinutes) {
 		} else {
 			archive.e2eeRequired = existing.e2eeRequired;
 		}
-		if (archive.e2eeRequired.value_or(false) && !allowEncryptedPersistence) {
+		if (archive.e2eeRequired == true && !allowEncryptedPersistence) {
 			store.deleteArchive(scope, mId);
+			_minutesSavePending = false;
+			return;
+		}
+		if (!archive.e2eeRequired.has_value() && !allowEncryptedPersistence) {
 			_minutesSavePending = false;
 			return;
 		}

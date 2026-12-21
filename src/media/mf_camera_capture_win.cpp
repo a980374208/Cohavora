@@ -198,7 +198,8 @@ MfDxgiCameraCapturer::~MfDxgiCameraCapturer() {
 
 bool MfDxgiCameraCapturer::Init(const CameraCaptureConfig& config, std::shared_ptr<VideoSource> video_source) {
     if (!video_source) return false;
-    Stop();
+    std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+    StopLocked();
     std::lock_guard<std::mutex> lock(state_mutex_);
     config_ = config;
     video_source_ = std::move(video_source);
@@ -207,9 +208,26 @@ bool MfDxgiCameraCapturer::Init(const CameraCaptureConfig& config, std::shared_p
 }
 
 bool MfDxgiCameraCapturer::Start() {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (running_.load(std::memory_order_acquire)) return true;
-    if (!video_source_) return false;
+    std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+    std::thread stale_worker;
+    CameraCaptureConfig cfg;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (running_.load(std::memory_order_acquire)) return true;
+        if (!video_source_) return false;
+        if (worker_.joinable()) {
+            stale_worker = std::move(worker_);
+        }
+        cfg = config_;
+    }
+    if (stale_worker.joinable()) {
+        if (stale_worker.get_id() == std::this_thread::get_id()) {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            worker_ = std::move(stale_worker);
+            return false;
+        }
+        stale_worker.join();
+    }
 
     const HRESULT hr_co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool co_init_here = SUCCEEDED(hr_co);
@@ -220,20 +238,21 @@ bool MfDxgiCameraCapturer::Start() {
     }
 
     std::string resolved;
-    auto probe_src = OpenCameraMediaSource(config_.device_path, &resolved);
+    auto probe_src = OpenCameraMediaSource(cfg.device_path, &resolved);
     if (probe_src) {
         (void)probe_src->Shutdown();
         probe_src.Reset();
     }
     (void)MFShutdown();
     if (co_init_here) CoUninitialize();
-    if (resolved.empty() && !config_.device_path.empty()) {
+    if (resolved.empty() && !cfg.device_path.empty()) {
         return false;
     }
+
+    std::lock_guard<std::mutex> lock(state_mutex_);
     if (!resolved.empty()) {
         active_device_path_ = resolved;
     }
-
     stop_requested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     try {
@@ -246,9 +265,26 @@ bool MfDxgiCameraCapturer::Start() {
 }
 
 void MfDxgiCameraCapturer::Stop() {
+    std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+    StopLocked();
+}
+
+void MfDxgiCameraCapturer::StopLocked() {
     stop_requested_.store(true, std::memory_order_release);
-    if (worker_.joinable()) {
-        worker_.join();
+    std::thread worker_to_join;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (worker_.joinable()) {
+            worker_to_join = std::move(worker_);
+        }
+    }
+    if (worker_to_join.joinable()) {
+        if (worker_to_join.get_id() != std::this_thread::get_id()) {
+            worker_to_join.join();
+        } else {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            worker_ = std::move(worker_to_join);
+        }
     }
     running_.store(false, std::memory_order_release);
 }
@@ -333,6 +369,11 @@ void MfDxgiCameraCapturer::CaptureLoop() {
             &ts_100ns,
             &sample);
         if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+            if (shared_dev && shared_dev->device &&
+                FAILED(shared_dev->device->GetDeviceRemovedReason())) {
+                win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                    shared_dev->adapter_luid, shared_dev->generation);
+            }
             break;
         }
         if (!sample || (flags & MF_SOURCE_READERF_STREAMTICK)) {

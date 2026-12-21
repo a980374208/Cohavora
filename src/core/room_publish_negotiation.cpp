@@ -35,6 +35,49 @@ detail::BoundedIdleWorkerPool& HardwarePreflightPool() {
     return pool;
 }
 
+template <typename Sender>
+concept HasSetVideoEncoderFactory = requires(
+    Sender* s, std::shared_ptr<webrtc::VideoEncoderFactory> f) {
+    s->SetVideoEncoderFactory(std::move(f)).ok();
+};
+
+template <typename Sender>
+std::optional<webrtc::RTCError> TryInstallSenderVideoEncoderFactory(
+    Sender* sender,
+    std::shared_ptr<webrtc::VideoEncoderFactory> factory) {
+    if constexpr (HasSetVideoEncoderFactory<Sender>) {
+        if (!sender) {
+            return webrtc::RTCError(webrtc::RTCErrorType::INVALID_PARAMETER,
+                                    "sender is null");
+        }
+        return sender->SetVideoEncoderFactory(std::move(factory));
+    } else {
+        (void)sender;
+        (void)factory;
+        return std::nullopt;
+    }
+}
+
+std::shared_ptr<webrtc::VideoEncoderFactory> MakeSoftwarePublicationVideoEncoderFactory() {
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+    return CreateLinuxPublicationVideoEncoderFactory("software", {});
+#else
+    return CreatePublicationVideoEncoderFactory("software");
+#endif
+}
+
+std::shared_ptr<webrtc::VideoEncoderFactory> MakePublicationVideoEncoderFactory(
+    const std::string& preference,
+    [[maybe_unused]] const VideoEncoderCapabilities& capabilities,
+    [[maybe_unused]] const std::vector<webrtc::SdpVideoFormat>& approved_hardware_h264_formats) {
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+    return CreateLinuxPublicationVideoEncoderFactory(
+        preference, capabilities, approved_hardware_h264_formats);
+#else
+    return CreatePublicationVideoEncoderFactory(preference);
+#endif
+}
+
 std::vector<std::string> LocalVideoSenderCodecs() {
     std::vector<std::string> result;
     const auto factory = WebRTCManager::Instance().factory();
@@ -657,11 +700,8 @@ Room::AddTrackToPublisherAsync(
     uint64_t generation,
     std::optional<VideoPublishOptions> video_publish_options,
     std::optional<AudioPublishPolicy> audio_publish_policy,
-    bool require_encryption
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    , std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory
-#endif
-    ) {
+    bool require_encryption,
+    std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory) {
     auto operation_admission = AdmitOperation(OperationKind::PublishTrack, "AddTrackToPublisherAsync");
     if (!track) {
         throw OperationError(OperationKind::PublishTrack,
@@ -786,20 +826,15 @@ Room::AddTrackToPublisherAsync(
         std::string encryption_identity;
         bool require_encryption = false;
         std::shared_ptr<PublisherMutationGuard> mutation_guard;
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory;
-#endif
+        std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory;
     };
     auto* params = new AddTrackTaskParams{
         shared_from_this(), completion, pc, rtc_track, rtc_video_source, stream_id,
         std::move(publish_options), std::move(resolved_audio_policy),
         generation, track->source() == TrackSource::ScreenShareVideo,
         encryption, encryption_identity, require_encryption,
-        std::move(mutation_guard)
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        , std::move(linux_encoder_factory)
-#endif
-        };
+        std::move(mutation_guard),
+        std::move(encoder_factory)};
     WebRTCManager::Instance().signaling_thread()->PostTask(
         [params]() {
             // Destruction happens in this translation unit rather than in the
@@ -892,20 +927,29 @@ Room::AddTrackToPublisherAsync(
                     true)));
                 return;
             }
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
             if (task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
-                auto factory = task.linux_encoder_factory ? task.linux_encoder_factory :
-                    CreateLinuxPublicationVideoEncoderFactory("software", {});
-                const auto installed = sender->SetVideoEncoderFactory(std::move(factory));
-                if (!installed.ok()) {
-                    task.room->RollbackPublishedSenderBundle(task.pc, bundle);
-                    FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
-                        OperationKind::PublishTrack, OperationErrorCode::TrackPublishRejected,
-                        "install_encoder_policy", "immutable video encoder policy could not be installed")));
-                    return;
+                auto factory = task.encoder_factory
+                    ? task.encoder_factory
+                    : MakeSoftwarePublicationVideoEncoderFactory();
+                const auto installed = TryInstallSenderVideoEncoderFactory(
+                    sender.get(), std::move(factory));
+                if (installed.has_value() && !installed->ok()) {
+#if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+                    if (installed->type() == webrtc::RTCErrorType::UNSUPPORTED_OPERATION) {
+                        task.room->Log("TRACK", "ENCODER_POLICY_UNSUPPORTED",
+                            "Per-sender video encoder factory is unsupported by this WebRTC SDK build");
+                    } else
+#endif
+                    {
+                        task.room->RollbackPublishedSenderBundle(task.pc, bundle);
+                        FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                            OperationKind::PublishTrack, OperationErrorCode::TrackPublishRejected,
+                            "install_encoder_policy",
+                            "immutable video encoder policy could not be installed")));
+                        return;
+                    }
                 }
             }
-#endif
             if (transceiver &&
                 task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind &&
                 !task.publish_options.video_codec.empty()) {
@@ -1110,26 +1154,33 @@ Room::AddTrackToPublisherAsync(
                         bundle.scalability_modes.push_back(backup_scalability_mode);
                         bundle.expected_codecs.push_back(backup_spec.codec);
                         bundle.track_ids.push_back(backup_cid);
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
                         // Reuse the immutable preflighted factory when backup H264 passed
                         // independent hardware preflight; otherwise pin software so a delayed
                         // backup Create can never adopt fresh globals.
                         auto backup_factory =
                             (CompareCodecName(backup_spec.codec.c_str(), "h264") == 0 &&
                              !task.publish_options.preflight_h264_formats.empty() &&
-                             task.linux_encoder_factory)
-                                ? task.linux_encoder_factory
-                                : CreateLinuxPublicationVideoEncoderFactory("software", {});
-                        const auto installed = backup_sender->SetVideoEncoderFactory(
-                            std::move(backup_factory));
-                        if (!installed.ok()) {
-                            task.room->RollbackPublishedSenderBundle(task.pc, bundle);
-                            FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
-                                OperationKind::PublishTrack, OperationErrorCode::TrackPublishRejected,
-                                "install_backup_encoder_policy", "immutable backup encoder policy could not be installed")));
-                            return;
-                        }
+                             task.encoder_factory)
+                                ? task.encoder_factory
+                                : MakeSoftwarePublicationVideoEncoderFactory();
+                        const auto installed = TryInstallSenderVideoEncoderFactory(
+                            backup_sender.get(), std::move(backup_factory));
+                        if (installed.has_value() && !installed->ok()) {
+#if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+                            if (installed->type() == webrtc::RTCErrorType::UNSUPPORTED_OPERATION) {
+                                task.room->Log("TRACK", "BACKUP_ENCODER_POLICY_UNSUPPORTED",
+                                    "Per-sender backup video encoder factory is unsupported by this WebRTC SDK build");
+                            } else
 #endif
+                            {
+                                task.room->RollbackPublishedSenderBundle(task.pc, bundle);
+                                FailAwaitable(task.completion, std::make_exception_ptr(OperationError(
+                                    OperationKind::PublishTrack, OperationErrorCode::TrackPublishRejected,
+                                    "install_backup_encoder_policy",
+                                    "immutable backup encoder policy could not be installed")));
+                                return;
+                            }
+                        }
 
                         auto backup_prefs = get_prefs(backup_spec.codec);
                         if (backup_prefs.empty()) {
@@ -2546,7 +2597,8 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         };
         constrain_budget(plan.effective.layers);
         for (auto& spec : plan.effective.simulcast_codecs) constrain_budget(spec.layers);
-        co_return PreflightedVideoPublishPlan{std::move(plan), {}};
+        co_return PreflightedVideoPublishPlan{std::move(plan), {},
+            MakePublicationVideoEncoderFactory(preference, GetVideoEncoderCapabilities(), {})};
     }
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
     plan.requested_backend = preference;
@@ -2570,11 +2622,8 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
 #endif
         );
     if (!plan.ok()) {
-        co_return PreflightedVideoPublishPlan{std::move(plan), {}
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-            , CreateLinuxPublicationVideoEncoderFactory("software", {})
-#endif
-            };
+        co_return PreflightedVideoPublishPlan{std::move(plan), {},
+            MakeSoftwarePublicationVideoEncoderFactory()};
     }
     const bool primary_is_h264 = CompareCodecName(plan.effective_codec.c_str(), "h264") == 0;
     const bool has_h264_backup = !primary_is_h264 &&
@@ -2584,6 +2633,8 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
         (plan.effective.auto_hardware_h264 || explicit_hardware || hardware_available);
     const bool backup_needs_hw = has_h264_backup && !explicit_software &&
         (explicit_hardware || hardware_available);
+    const bool backup_initially_active = backup_needs_hw &&
+        plan.effective.backup_codec_policy != BackupCodecPolicy::PreferRegression;
     if (!primary_needs_hw && !backup_needs_hw) {
         const bool screenshare = track->Track::source() == TrackSource::ScreenShareVideo;
         if (const auto level = SoftwareH264SendLevel(screenshare)) {
@@ -2607,11 +2658,8 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
             }
         }
         apply_dual_encoder_governance(/*backup_hw_ready=*/false);
-        co_return PreflightedVideoPublishPlan{std::move(plan), {}
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-            , CreateLinuxPublicationVideoEncoderFactory("software", {})
-#endif
-            };
+        co_return PreflightedVideoPublishPlan{std::move(plan), {},
+            MakeSoftwarePublicationVideoEncoderFactory()};
     }
 
     auto stale = [] {
@@ -2664,7 +2712,7 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
     auto& target_h264_layers = backup_needs_hw
         ? plan.effective.simulcast_codecs[1].layers
         : plan.effective.layers;
-    if (primary_needs_hw) {
+    if (primary_needs_hw || backup_initially_active) {
         int max_hw_sessions = cohavora::core::DefaultPlatformMaxConcurrentHwH264Sessions();
         std::vector<cohavora::core::ConcurrentHwH264TrackDemand> existing_hw_demands =
             std::move(extra_hw_demands);
@@ -2672,20 +2720,30 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
             std::lock_guard lock(room_mutex_);
             max_hw_sessions = max_concurrent_hw_h264_sessions_;
             for (const auto& [t_ptr, entry] : published_video_sender_activity_) {
-                if (t_ptr == track.get() || !entry.primary_hardware_h264) continue;
-                existing_hw_demands.push_back({
-                    entry.track_sid.empty()
-                        ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
-                        : entry.track_sid,
-                    entry.is_screen_share,
-                    entry.primary_configured_layers,
-                });
+                if (t_ptr == track.get()) continue;
+                const std::string key = entry.track_sid.empty()
+                    ? std::to_string(reinterpret_cast<std::uintptr_t>(t_ptr))
+                    : entry.track_sid;
+                if (entry.primary_hardware_h264) {
+                    existing_hw_demands.push_back({
+                        key,
+                        entry.is_screen_share,
+                        entry.primary_configured_layers,
+                    });
+                }
+                if (IsBackupHwH264ActiveForBudgetLocked(entry)) {
+                    existing_hw_demands.push_back({
+                        key + ":backup",
+                        entry.is_screen_share,
+                        std::max(1, entry.backup_configured_layers),
+                    });
+                }
             }
         }
         const cohavora::core::ConcurrentHwH264TrackDemand candidate_demand{
-            "candidate",
+            backup_initially_active ? "candidate:backup" : "candidate",
             source_type == TrackSource::ScreenShareVideo,
-            static_cast<int>(std::max<std::size_t>(1, plan.effective.layers.size())),
+            static_cast<int>(std::max<std::size_t>(1, target_h264_layers.size())),
         };
         const auto hw_budget = cohavora::core::EvaluateConcurrentHwH264Budget(
             max_hw_sessions, existing_hw_demands, candidate_demand);
@@ -2706,42 +2764,74 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
                         CompareCodecName(codec.c_str(), "vp9") != 0;
                 });
             }
-            // Match preflight failure fallback order: prefer non-H.264 software codecs
-            // (VP8/VP9) first so non-Linux global Auto factories never secretly create
-            // an additional hardware H.264 encoder when the session budget is exhausted.
-            plan = LocalVideoTrack::ResolveHardwarePreflightFallback(
-                eff_w, eff_h, plan, fallback_sender_codecs, enabled_codecs);
-            if (plan.ok()) {
-                plan.fallback_reason = "concurrent_hw_h264_session_budget_exhausted";
-            } else {
-                auto sw_plan = LocalVideoTrack::ResolvePublishPlan(
-                    eff_w, eff_h, requested_snapshot, fallback_sender_codecs,
-                    enabled_codecs, /*prefer_hardware_h264=*/false);
-                const auto sw_level = SoftwareH264SendLevel(source_type == TrackSource::ScreenShareVideo);
-                if (sw_plan.ok() &&
-                    CompareCodecName(sw_plan.effective_codec.c_str(), "h264") == 0 &&
-                    sw_level &&
-                    ConstrainH264PublishOptions(sw_plan.effective, *sw_level)) {
-                    sw_plan.fallback_reason = "concurrent_hw_h264_session_budget_exhausted";
-                    sw_plan.resolved_policy = LocalVideoTrack::DeriveResolvedVideoPublishPolicy(
-                        sw_plan.effective, false);
-                    sw_plan.resolved_policy.encoding = VideoEncodingPolicy::Software;
-                    plan = std::move(sw_plan);
-                } else {
+            if (backup_initially_active) {
+                const bool allow_sw_h264 = preference.empty() || preference == "auto";
+                plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+                    eff_w, eff_h, plan, fallback_sender_codecs, enabled_codecs, allow_sw_h264);
+                if (plan.ok() && plan.effective.simulcast_codecs.size() > 1 &&
+                    CompareCodecName(plan.effective.simulcast_codecs[1].codec.c_str(), "h264") == 0) {
+                    const auto sw_level = SoftwareH264SendLevel(source_type == TrackSource::ScreenShareVideo);
+                    if (!sw_level || !ConstrainH264LayersList(plan.effective.simulcast_codecs[1].layers, *sw_level)) {
+                        plan = LocalVideoTrack::ResolveBackupHardwarePreflightFallback(
+                            eff_w, eff_h, plan, fallback_sender_codecs, enabled_codecs,
+                            /*allow_software_h264=*/false);
+                    }
+                }
+                if (!plan.ok()) {
                     throw OperationError(OperationKind::PublishTrack,
                         OperationErrorCode::CodecUnsupported,
                         "hardware_preflight",
                         "concurrent hardware H.264 session budget exhausted");
                 }
+                plan.fallback_reason = "concurrent_hw_h264_session_budget_exhausted";
+                plan.backup_hardware_preflighted = false;
+            } else {
+                // Match preflight failure fallback order: prefer non-H.264 software codecs
+                // (VP8/VP9) first so non-Linux global Auto factories never secretly create
+                // an additional hardware H.264 encoder when the session budget is exhausted.
+                plan = LocalVideoTrack::ResolveHardwarePreflightFallback(
+                    eff_w, eff_h, plan, fallback_sender_codecs, enabled_codecs);
+                if (plan.ok()) {
+                    plan.fallback_reason = "concurrent_hw_h264_session_budget_exhausted";
+                } else {
+                    auto sw_plan = LocalVideoTrack::ResolvePublishPlan(
+                        eff_w, eff_h, requested_snapshot, fallback_sender_codecs,
+                        enabled_codecs, /*prefer_hardware_h264=*/false);
+                    const auto sw_level = SoftwareH264SendLevel(source_type == TrackSource::ScreenShareVideo);
+                    if (sw_plan.ok() &&
+                        CompareCodecName(sw_plan.effective_codec.c_str(), "h264") == 0 &&
+                        sw_level &&
+                        ConstrainH264PublishOptions(sw_plan.effective, *sw_level)) {
+                        sw_plan.fallback_reason = "concurrent_hw_h264_session_budget_exhausted";
+                        sw_plan.resolved_policy = LocalVideoTrack::DeriveResolvedVideoPublishPolicy(
+                            sw_plan.effective, false);
+                        sw_plan.resolved_policy.encoding = VideoEncodingPolicy::Software;
+                        plan = std::move(sw_plan);
+                    } else {
+                        throw OperationError(OperationKind::PublishTrack,
+                            OperationErrorCode::CodecUnsupported,
+                            "hardware_preflight",
+                            "concurrent hardware H.264 session budget exhausted");
+                    }
+                }
             }
             apply_dual_encoder_governance(/*backup_hw_ready=*/false);
-            co_return PreflightedVideoPublishPlan{std::move(plan), {}
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-                , CreateLinuxPublicationVideoEncoderFactory("software", {})
-#endif
-                };
+            co_return PreflightedVideoPublishPlan{std::move(plan), {},
+                MakeSoftwarePublicationVideoEncoderFactory()};
         }
-        if (plan.effective.simulcast &&
+        if (backup_initially_active) {
+            if (target_h264_layers.size() > static_cast<std::size_t>(hw_budget.candidate_max_layers)) {
+                const auto [eff_w, eff_h] = profile ? std::pair{profile->width, profile->height} : dimensions;
+                VideoPublishOptions backup_opts;
+                backup_opts.simulcast = target_h264_layers.size() > 1;
+                backup_opts.layers = target_h264_layers;
+                LocalVideoTrack::ClampSimulcastLayersToMaxCount(
+                    eff_w, eff_h,
+                    static_cast<std::size_t>(hw_budget.candidate_max_layers),
+                    backup_opts);
+                target_h264_layers = std::move(backup_opts.layers);
+            }
+        } else if (plan.effective.simulcast &&
             plan.effective.layers.size() > static_cast<std::size_t>(hw_budget.candidate_max_layers)) {
             const auto [eff_w, eff_h] = profile ? std::pair{profile->width, profile->height} : dimensions;
             LocalVideoTrack::ClampSimulcastLayersToMaxCount(
@@ -3030,17 +3120,19 @@ asio::awaitable<Room::PreflightedVideoPublishPlan> Room::PreflightVideoPublishPl
                 "hardware_preflight", plan.error);
         }
     }
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    auto encoder_factory = CreateLinuxPublicationVideoEncoderFactory(preference, hardware,
-        plan.effective.preflight_h264_formats);
+    const bool use_software_factory =
+        software_fallback ||
+        plan.effective.preflight_h264_formats.empty() ||
+        (!plan.backup_hardware_preflighted &&
+         plan.resolved_policy.encoding == VideoEncodingPolicy::Software);
+    auto encoder_factory = use_software_factory
+        ? MakeSoftwarePublicationVideoEncoderFactory()
+        : MakePublicationVideoEncoderFactory(
+              preference, hardware, plan.effective.preflight_h264_formats);
     if (!encoder_factory) stale();
-#endif
     co_return PreflightedVideoPublishPlan{std::move(plan),
-        software_fallback ? std::function<void()>{} : std::function<void()>{std::move(validate_current)}
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        , std::move(encoder_factory)
-#endif
-        };
+        software_fallback ? std::function<void()>{} : std::function<void()>{std::move(validate_current)},
+        std::move(encoder_factory)};
 }
 
 asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
@@ -3066,9 +3158,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
     std::optional<ResolvedVideoPublishPlan> video_plan;
     std::optional<ResolvedAudioPublishPlan> audio_plan;
     std::function<void()> validate_video_preflight;
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    std::shared_ptr<webrtc::VideoEncoderFactory> linux_encoder_factory;
-#endif
+    std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory;
     if (auto video = std::dynamic_pointer_cast<LocalVideoTrack>(track)) {
         std::vector<std::string> enabled_codecs;
         std::shared_ptr<LocalParticipant> planning_local;
@@ -3097,9 +3187,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             video, std::move(*video_plan), enabled_codecs, generation);
         video_plan = std::move(preflight.plan);
         validate_video_preflight = std::move(preflight.validate_current);
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-        linux_encoder_factory = std::move(preflight.linux_encoder_factory);
-#endif
+        encoder_factory = std::move(preflight.encoder_factory);
         effective_request = planning_local->BuildTrackPublishRequest(
             track, &video_plan->effective);
         if (video_plan->used_fallback() || !video_plan->fallback_reason.empty()) {
@@ -3275,11 +3363,8 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             audio_plan.has_value()
                 ? std::optional<AudioPublishPolicy>{audio_plan->effective}
                 : std::nullopt,
-            effective_request.add_track().encryption() == proto::Encryption::GCM
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-            , linux_encoder_factory
-#endif
-            );
+            effective_request.add_track().encryption() == proto::Encryption::GCM,
+            encoder_factory);
         co_await NegotiatePublisherAsync(timeouts.negotiation, generation);
         const auto negotiation_readbacks = co_await ApplyAndVerifyPublishedSenderModesAsync(
             sender_bundle, generation);
@@ -3338,12 +3423,19 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                     : std::string{};
                 activity.backup_policy = video_plan->resolved_policy.backup;
                 activity.backup_hardware_preflighted = video_plan->backup_hardware_preflighted;
+                activity.backup_hardware_h264 = has_backup &&
+                    CompareCodecName(activity.backup_codec.c_str(), "h264") == 0 &&
+                    video_plan->backup_hardware_preflighted;
                 activity.primary_hardware_h264 =
                     CompareCodecName(video_plan->effective_codec.c_str(), "h264") == 0 &&
                     video_plan->resolved_policy.encoding == VideoEncodingPolicy::Hardware;
                 activity.is_screen_share = (track->source() == TrackSource::ScreenShareVideo);
                 activity.primary_configured_layers = static_cast<int>(
                     std::max<std::size_t>(1, video_plan->effective.layers.size()));
+                activity.backup_configured_layers = activity.backup_hardware_h264
+                    ? static_cast<int>(std::max<std::size_t>(
+                          1, video_plan->effective.simulcast_codecs[1].layers.size()))
+                    : 0;
                 activity.publication_epoch = local_publication_epoch;
                 TransitionVideoSenderActivityLocked(
                     activity, primary_initially_active, backup_initially_active, commit_now);
@@ -3526,9 +3618,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
     std::vector<std::optional<ResolvedAudioPublishPlan>> audio_plans(
         items.size());
     std::vector<std::function<void()>> validate_video_preflights(items.size());
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    std::vector<std::shared_ptr<webrtc::VideoEncoderFactory>> linux_encoder_factories(items.size());
-#endif
+    std::vector<std::shared_ptr<webrtc::VideoEncoderFactory>> encoder_factories(items.size());
     std::vector<std::string> enabled_codecs;
     std::shared_ptr<LocalParticipant> planning_local;
     std::shared_ptr<E2eeManager> planning_e2ee;
@@ -3587,11 +3677,22 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                     video->Track::source() == TrackSource::ScreenShareVideo,
                     static_cast<int>(std::max<std::size_t>(1, video_plans[index]->effective.layers.size())),
                 });
+            } else if (video_plans[index]->backup_hardware_preflighted &&
+                       video_plans[index]->effective.simulcast_codecs.size() > 1 &&
+                       CompareCodecName(
+                           video_plans[index]->effective.simulcast_codecs[1].codec.c_str(),
+                           "h264") == 0 &&
+                       video_plans[index]->effective.backup_codec_policy !=
+                           BackupCodecPolicy::PreferRegression) {
+                batch_hw_h264_demands.push_back({
+                    "batch_" + std::to_string(index) + ":backup",
+                    video->Track::source() == TrackSource::ScreenShareVideo,
+                    static_cast<int>(std::max<std::size_t>(
+                        1, video_plans[index]->effective.simulcast_codecs[1].layers.size())),
+                });
             }
             validate_video_preflights[index] = std::move(preflight.validate_current);
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-            linux_encoder_factories[index] = std::move(preflight.linux_encoder_factory);
-#endif
+            encoder_factories[index] = std::move(preflight.encoder_factory);
             eff_req = planning_local->BuildTrackPublishRequest(
                 item.track, &video_plans[index]->effective);
             if (video_plans[index]->used_fallback() || !video_plans[index]->fallback_reason.empty()) {
@@ -3795,11 +3896,8 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                     ? std::optional<AudioPublishPolicy>{
                         audio_plans[index]->effective}
                     : std::nullopt,
-                effective_requests[index].add_track().encryption() == proto::Encryption::GCM
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-                , linux_encoder_factories[index]
-#endif
-                ));
+                effective_requests[index].add_track().encryption() == proto::Encryption::GCM,
+                encoder_factories[index]));
         }
 
         // Single combined full SDP renegotiation
@@ -3870,12 +3968,19 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                         : std::string{};
                     activity.backup_policy = plan.resolved_policy.backup;
                     activity.backup_hardware_preflighted = plan.backup_hardware_preflighted;
+                    activity.backup_hardware_h264 = has_backup &&
+                        CompareCodecName(activity.backup_codec.c_str(), "h264") == 0 &&
+                        plan.backup_hardware_preflighted;
                     activity.primary_hardware_h264 =
                         CompareCodecName(plan.effective_codec.c_str(), "h264") == 0 &&
                         plan.resolved_policy.encoding == VideoEncodingPolicy::Hardware;
                     activity.is_screen_share = (items[i].track->source() == TrackSource::ScreenShareVideo);
                     activity.primary_configured_layers = static_cast<int>(
                         std::max<std::size_t>(1, plan.effective.layers.size()));
+                    activity.backup_configured_layers = activity.backup_hardware_h264
+                        ? static_cast<int>(std::max<std::size_t>(
+                              1, plan.effective.simulcast_codecs[1].layers.size()))
+                        : 0;
                     activity.publication_epoch = local_publication_epochs[i];
                     TransitionVideoSenderActivityLocked(
                         activity, primary_initially_active, backup_initially_active,

@@ -10,6 +10,7 @@
 #include "render/render_diagnostics.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -117,6 +118,9 @@ private:
     void showTileToolTip();
     void scheduleCoalescedRender();
     void flushDirtyRender();
+    int activeVideoTileCount() const noexcept;
+    int adaptiveRenderIntervalMs() const;
+    void syncFpsTimerInterval();
     struct Decoration {
         DecorationPainter painter;
         ToolTipProvider toolTip;
@@ -136,12 +140,15 @@ private:
     std::string remote_input_key_;
     QSize last_physical_size_;
     QTimer* fps_timer_ = nullptr;
+    QTimer* coalesce_timer_ = nullptr;
     QTimer* tool_tip_timer_ = nullptr;
     std::string tool_tip_key_;
     QString visible_tool_tip_;
     std::atomic<bool> frame_dirty_{false};
     bool renderer_unavailable_emitted_ = false;
     uint64_t render_generation_ = 1;
+    uint64_t coalesce_generation_ = 0;
+    std::chrono::steady_clock::time_point last_render_steady_{};
     bool queued_render_pending_ = false;
     bool in_render_flush_ = false;
     bool rendering_stopped_ = false;

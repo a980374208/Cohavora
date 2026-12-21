@@ -265,9 +265,12 @@ class AppSessionController(
     private fun speechSecretProfileKey(scopeKey: String, speechProfileId: String): String =
         "${scopeKey}_${speechProfileId}"
 
-    private fun reloadActiveAiSecretState(user: AuthUserSession? = mutableUiState.value.currentUser) {
+    private fun reloadActiveAiSecretState(
+        user: AuthUserSession? = mutableUiState.value.currentUser,
+        allowLegacyMigration: Boolean = false,
+    ) {
         val scopeKey = currentAccountScopeKey(user)
-        aiSecretStore.setActiveAccountScope(scopeKey.orEmpty())
+        aiSecretStore.setActiveAccountScope(scopeKey.orEmpty(), allowLegacyMigration = allowLegacyMigration)
         if (scopeKey == null) {
             mutableAiAssistantApiKey.value = ""
             mutableAiApiKeyPersisted.value = false
@@ -2856,9 +2859,15 @@ class AppSessionController(
         fromExplicitPasswordLogin: Boolean = false
     ) {
         val prevUser = mutableUiState.value.currentUser
-        if (prevUser != null && (prevUser.userId != session.userId || prevUser.serverBaseUrl != session.serverBaseUrl)) {
+        val isAccountSwitch = prevUser != null &&
+            (prevUser.userId != session.userId || prevUser.serverBaseUrl != session.serverBaseUrl)
+        if (prevUser != null && isAccountSwitch) {
             contactsOrgCoordinator.clearAccountCache(prevUser.serverBaseUrl, prevUser.userId)
             aiSecretStore.clearMemorySecrets()
+        }
+        val allowLegacyAiMigration = !fromExplicitPasswordLogin && !isAccountSwitch
+        if (!allowLegacyAiMigration) {
+            aiSecretStore.disableLegacyMigration()
         }
         retireAccountWork()
         val revision = httpClient.currentAuthRevision()
@@ -2874,7 +2883,7 @@ class AppSessionController(
             } else null
             if (httpClient.currentAuthRevision() != revision) return@launch
             finishAuthenticatedLogin(session, rememberAccount, autoLogin, persistSession,
-                fromExplicitPasswordLogin, key, history)
+                fromExplicitPasswordLogin, key, history, allowLegacyAiMigration)
         }
     }
 
@@ -2886,6 +2895,7 @@ class AppSessionController(
         fromExplicitPasswordLogin: Boolean,
         historyScopeKey: String,
         history: Pair<String, List<CopilotSessionData>>?,
+        allowLegacyAiMigration: Boolean = false,
     ) {
         lockedByUserThisSession = false
         exitedFromError = false
@@ -2927,7 +2937,7 @@ class AppSessionController(
             )
         }
 
-        reloadActiveAiSecretState(session)
+        reloadActiveAiSecretState(session, allowLegacyMigration = allowLegacyAiMigration)
         val curSettings = settingsStore.state.value
         meetingEngine.setAssistantChatMode(curSettings.aiChatMode)
         if (history != null && curSettings.activeAiProfile().persistHistory) {

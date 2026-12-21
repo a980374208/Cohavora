@@ -164,7 +164,7 @@ class RhiRenderer {
   std::array<std::unique_ptr<QRhiGraphicsPipeline>, size_t(RhiBlend::Count)> quadPipes_;
   std::array<std::unique_ptr<QRhiGraphicsPipeline>, size_t(RhiBlend::Count)> partPipes_;
 
-  QVector<quint32> lastRpFormat_;
+  std::unique_ptr<QRhiRenderPassDescriptor> lastRpDesc_;
   int lastSampleCount_ = 0;
 
   quint32 coreStride_ = 0;
@@ -316,7 +316,7 @@ class RhiRenderer {
     for (auto &p : corePipes_) p.reset();
     for (auto &p : quadPipes_) p.reset();
     for (auto &p : partPipes_) p.reset();
-    lastRpFormat_.clear();
+    lastRpDesc_.reset();
     lastSampleCount_ = 0;
   }
 
@@ -597,19 +597,25 @@ public:
             }
             if (target->coreSrb) {
               QImage img(tw, th, QImage::Format_RGBA8888);
-              for (int row = 0; row < th; ++row) {
-                std::memcpy(img.scanLine(row), rgba.data() + size_t(row) * size_t(tw) * 4u,
-                            size_t(tw) * 4u);
+              if (img.isNull()) {
+                clearCustomTexSlot(*target);
+                custom_.texUploadFailed = true;
+                custom_.failedTexSha = pkg->sha256;
+              } else {
+                for (int row = 0; row < th; ++row) {
+                  std::memcpy(img.scanLine(row), rgba.data() + size_t(row) * size_t(tw) * 4u,
+                              size_t(tw) * 4u);
+                }
+                pendingUploadImage_ = std::make_unique<QImage>(std::move(img));
+                pendingUploadSlot_ = target;
+                target->w = tw;
+                target->h = th;
+                target->sha256 = pkg->sha256;
+                target->lastUsed = ++customTexSeq_;
+                target->valid = true;
+                custom_.texUploadFailed = false;
+                custom_.failedTexSha = {};
               }
-              pendingUploadImage_ = std::make_unique<QImage>(std::move(img));
-              pendingUploadSlot_ = target;
-              target->w = tw;
-              target->h = th;
-              target->sha256 = pkg->sha256;
-              target->lastUsed = ++customTexSeq_;
-              target->valid = true;
-              custom_.texUploadFailed = false;
-              custom_.failedTexSha = {};
             } else {
               clearCustomTexSlot(*target);
               custom_.texUploadFailed = true;
@@ -641,11 +647,11 @@ public:
     QRhiRenderPassDescriptor *rpDesc = rt->renderPassDescriptor();
     if (!rpDesc)
       return;
-    const QVector<quint32> rpFmt = rpDesc->serializedFormat();
-    if (lastSampleCount_ != sampleCount || lastRpFormat_ != rpFmt) {
+    if (lastSampleCount_ != sampleCount || !lastRpDesc_ ||
+        !lastRpDesc_->isCompatible(rpDesc)) {
       resetPipelines();
+      lastRpDesc_.reset(rpDesc->newCompatibleRenderPassDescriptor());
       lastSampleCount_ = sampleCount;
-      lastRpFormat_ = rpFmt;
     }
 
     QRhiResourceUpdateBatch *u = rhi_->nextResourceUpdateBatch();
@@ -658,12 +664,16 @@ public:
     }
     if (!dummyUploaded_) {
       QImage px(1, 1, QImage::Format_RGBA8888);
-      px.fill(Qt::transparent);
-      u->uploadTexture(dummyTex_.get(), px);
-      dummyUploaded_ = true;
+      if (!px.isNull()) {
+        px.fill(Qt::transparent);
+        u->uploadTexture(dummyTex_.get(), px);
+        dummyUploaded_ = true;
+      }
     }
     if (pendingUploadImage_ && pendingUploadSlot_ && pendingUploadSlot_->tex) {
-      u->uploadTexture(pendingUploadSlot_->tex.get(), *pendingUploadImage_);
+      if (!pendingUploadImage_->isNull()) {
+        u->uploadTexture(pendingUploadSlot_->tex.get(), *pendingUploadImage_);
+      }
       pendingUploadImage_.reset();
       pendingUploadSlot_ = nullptr;
     }

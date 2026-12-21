@@ -38,6 +38,11 @@ MAX_VERSION_CODE = 2_100_000_000
 HAP_SIG_BLOCK_MAGIC_V2 = b"HAP Sig Block 42"
 HAP_SIG_BLOCK_MAGIC_V3 = b"OHOS Sig Block 3"
 REQUIRED_ABIS = ("arm64-v8a", "x86_64")
+ABI_TARGET_KEYS = {
+    "arm64-v8a": "ohos-arm64",
+    "x86_64": "ohos-x86_64",
+}
+TARGET_KEY_ABIS = {target_key: abi for abi, target_key in ABI_TARGET_KEYS.items()}
 BASE_ROOT_FIELDS = {
     "schema",
     "product",
@@ -46,12 +51,16 @@ BASE_ROOT_FIELDS = {
     "notes",
     "force_update",
     "published_at",
-    "ohos-arm64",
 }
 
 
 def validate_payload(payload: object) -> dict:
-    if not isinstance(payload, dict) or set(payload) not in (BASE_ROOT_FIELDS, BASE_ROOT_FIELDS | {"expires_at"}):
+    if not isinstance(payload, dict):
+        raise ManifestError("invalid HarmonyOS update payload fields")
+    keys = set(payload)
+    target_keys = keys & set(TARGET_KEY_ABIS)
+    extra_keys = keys - BASE_ROOT_FIELDS - {"expires_at"} - set(TARGET_KEY_ABIS)
+    if not BASE_ROOT_FIELDS.issubset(keys) or extra_keys or not target_keys:
         raise ManifestError("invalid HarmonyOS update payload fields")
     if (
         type(payload["schema"]) is not int
@@ -66,37 +75,38 @@ def validate_payload(payload: object) -> dict:
         raise ManifestError("notes contain unsupported control characters")
     published_at = validate_timestamp(payload["published_at"])
     validate_optional_expires_at(payload, published_at)
-    hap = payload["ohos-arm64"]
-    if not isinstance(hap, dict) or set(hap) != {
-        "bundle_name",
-        "version_code",
-        "abi",
-        "size",
-        "sha256",
-        "urls",
-    }:
-        raise ManifestError("invalid HarmonyOS HAP fields")
-    if (
-        hap["bundle_name"] != BUNDLE_NAME
-        or type(hap["version_code"]) is not int
-        or not 1 <= hap["version_code"] <= MAX_VERSION_CODE
-    ):
-        raise ManifestError("invalid bundle_name or version_code")
-    if hap["abi"] not in REQUIRED_ABIS:
-        raise ManifestError("invalid HarmonyOS ABI")
-    if type(hap["size"]) is not int or not 1 <= hap["size"] <= MAX_INSTALLER_BYTES:
-        raise ManifestError("HAP size must be between 1 byte and 2 GiB")
-    if not isinstance(hap["sha256"], str) or not re.fullmatch("[a-f0-9]{64}", hap["sha256"]):
-        raise ManifestError("invalid sha256")
-    urls = hap["urls"]
-    if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
-        raise ManifestError("invalid HAP URL count")
-    for url in urls:
-        validate_url(url)
-        if not url.isascii() or urlsplit(url).scheme != "https":
-            raise ManifestError("HarmonyOS HAP URLs must use HTTPS with ASCII URL syntax")
-    if len(set(urls)) != len(urls):
-        raise ManifestError("duplicate HAP URLs")
+    for target_key in sorted(target_keys):
+        hap = payload[target_key]
+        if not isinstance(hap, dict) or set(hap) != {
+            "bundle_name",
+            "version_code",
+            "abi",
+            "size",
+            "sha256",
+            "urls",
+        }:
+            raise ManifestError("invalid HarmonyOS HAP fields")
+        if (
+            hap["bundle_name"] != BUNDLE_NAME
+            or type(hap["version_code"]) is not int
+            or not 1 <= hap["version_code"] <= MAX_VERSION_CODE
+        ):
+            raise ManifestError("invalid bundle_name or version_code")
+        if hap["abi"] not in REQUIRED_ABIS or hap["abi"] != TARGET_KEY_ABIS[target_key]:
+            raise ManifestError("invalid HarmonyOS ABI")
+        if type(hap["size"]) is not int or not 1 <= hap["size"] <= MAX_INSTALLER_BYTES:
+            raise ManifestError("HAP size must be between 1 byte and 2 GiB")
+        if not isinstance(hap["sha256"], str) or not re.fullmatch("[a-f0-9]{64}", hap["sha256"]):
+            raise ManifestError("invalid sha256")
+        urls = hap["urls"]
+        if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
+            raise ManifestError("invalid HAP URL count")
+        for url in urls:
+            validate_url(url)
+            if not url.isascii() or urlsplit(url).scheme != "https":
+                raise ManifestError("HarmonyOS HAP URLs must use HTTPS with ASCII URL syntax")
+        if len(set(urls)) != len(urls):
+            raise ManifestError("duplicate HAP URLs")
     return payload
 
 
@@ -175,6 +185,7 @@ def create(args: argparse.Namespace) -> None:
         expires_at=getattr(args, "expires_at", None),
         expires_in_hours=getattr(args, "expires_in_hours", None),
     )
+    target_key = ABI_TARGET_KEYS[abi]
     raw_payload = {
         "schema": 3,
         "product": "Cohavora",
@@ -183,7 +194,7 @@ def create(args: argparse.Namespace) -> None:
         "notes": release_notes,
         "force_update": args.force_update,
         "published_at": published_at,
-        "ohos-arm64": {
+        target_key: {
             "bundle_name": BUNDLE_NAME,
             "version_code": version_code,
             "abi": abi,
@@ -222,7 +233,13 @@ def verify(args: argparse.Namespace) -> None:
         raise ManifestError("invalid payload or signature length")
     verify_signature(args.openssl, args.public_key_hex, payload_bytes, signature)
     payload = validate_payload(load_json(payload_bytes))
-    hap = payload["ohos-arm64"]
+    preferred_key = ABI_TARGET_KEYS.get(getattr(args, "abi", None) or "")
+    if preferred_key is not None and preferred_key in payload:
+        hap = payload[preferred_key]
+    elif "ohos-arm64" in payload:
+        hap = payload["ohos-arm64"]
+    else:
+        hap = payload["ohos-x86_64"]
     inspected = hap_metadata(args.hap, hap["abi"], allow_unsigned=args.allow_unsigned)
     if inspected != (payload["version"], hap["version_code"], hap["abi"], hap["size"], hap["sha256"]):
         raise ManifestError("local HAP differs from the signed manifest")
@@ -252,6 +269,7 @@ def main() -> int:
     verify_cmd.add_argument("--manifest", required=True, type=Path)
     verify_cmd.add_argument("--public-key-hex", required=True)
     verify_cmd.add_argument("--allow-unsigned", action="store_true")
+    verify_cmd.add_argument("--abi", choices=REQUIRED_ABIS)
 
     args = parser.parse_args()
     try:

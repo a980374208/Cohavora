@@ -910,7 +910,19 @@ void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
         return;
     }
     if (t == QStringLiteral("call.accepted")) {
-        emit callAccepted(parseCallAcceptedEvent(frame.payload));
+        const auto evt = parseCallAcceptedEvent(frame.payload);
+        QString callId = evt.session.callId.trimmed();
+        if (callId.isEmpty()) {
+            callId = frame.payload.value(QStringLiteral("callID")).toString().trimmed();
+        }
+        if (!callId.isEmpty() && _state == EventStreamState::Connected) {
+            const std::string ackJson = cohavora::net_protocol::BuildCallAcceptedAckFrameJson(
+                callId.toUtf8().toStdString());
+            if (!ackJson.empty()) {
+                _transport->sendText(ackJson);
+            }
+        }
+        emit callAccepted(evt);
         return;
     }
     if (t == QStringLiteral("call.rejected")) {

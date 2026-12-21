@@ -4,6 +4,7 @@
 #include "src/plugin/pack/model_pack_verifier.h"
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,12 @@ struct PackAssetLeaseHandle {
 using PackDownloadFn = std::function<bool(
     const std::string& download_url,
     const std::string& dest_path,
+    std::string* out_error)>;
+
+using PackDownloadCancelableFn = std::function<bool(
+    const std::string& download_url,
+    const std::string& dest_path,
+    const std::atomic<bool>* cancel_flag,
     std::string* out_error)>;
 
 using PackAssetDecryptFn = std::function<cohavora_plugin_result(
@@ -82,19 +89,27 @@ public:
 
     void CloseAsset(PackAssetLeaseHandle* lease);
 
+    // Acquires an additional ref-counted lease for a buffer previously returned by OpenAsset
+    // while it remains pinned in the cache. Returns nullptr for non-pack buffers.
+    PackAssetLeaseHandle* RetainLeaseForBuffer(const std::uint8_t* data, std::size_t len);
+
     void SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn);
     void SetPackDownloadCallback(PackDownloadFn download_fn);
+    void SetPackDownloadCancelableCallback(PackDownloadCancelableFn download_fn);
     [[nodiscard]] bool HasPackDownloadCallback() const;
 
     // Ensures a verified model pack (e.g. Sherpa-ONNX ASR voice pack) is available locally.
     // If absent, invokes the registered download callback to stage the pack and verifies
     // Ed25519 signature + SHA-256 digests via ImportPack before exposing it for mmap loading.
+    // If a pre-existing local file fails verification and download_url is non-empty, deletes
+    // and retries download at most once.
     cohavora_plugin_result EnsurePackAvailable(
         const std::string& pack_id,
         const std::string& download_url,
         const std::string& dest_path,
         bool require_signature,
-        std::string* out_error_code = nullptr);
+        std::string* out_error_code = nullptr,
+        const std::atomic<bool>* cancel_flag = nullptr);
 
     cohavora_plugin_result DecryptAsset(
         const char* pack_id,
@@ -130,6 +145,7 @@ private:
     std::vector<CachedAssetBytes> cached_assets_;
     PackAssetDecryptFn decrypt_fn_;
     PackDownloadFn download_fn_;
+    PackDownloadCancelableFn download_cancelable_fn_;
     std::size_t active_leases_ = 0;
 };
 

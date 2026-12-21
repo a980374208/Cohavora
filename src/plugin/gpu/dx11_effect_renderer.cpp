@@ -169,7 +169,21 @@ struct SlotLeaseState {
 
 struct SlotReleaseProxy {
     std::shared_ptr<SlotLeaseState> state;
+    // Own shared DX11 output texture + fence + NT handle so pool teardown/rebuild
+    // never invalidates an in-flight descriptor before its consumer releases it.
+    ComPtr<ID3D11Texture2D> texture_nv12;
+    ComPtr<ID3D11Fence> ready_fence;
+    HANDLE ready_fence_handle = nullptr; // NT handle owned here; closed when refcount hits 0
     std::atomic<uint32_t> refcount{1};
+
+    ~SlotReleaseProxy() noexcept {
+        if (ready_fence_handle) {
+            CloseHandle(ready_fence_handle);
+            ready_fence_handle = nullptr;
+        }
+        ready_fence.Reset();
+        texture_nv12.Reset();
+    }
 };
 
 void ReleasePooledFrameCallback(void* owner, const lk_native_sync_token* retirement_sync) {
@@ -233,10 +247,10 @@ struct OutputPoolSlot {
     SlotReleaseProxy* release_proxy = nullptr;
 
     void Reset() noexcept {
-        if (ready_fence_handle) {
+        if (!release_proxy && ready_fence_handle) {
             CloseHandle(ready_fence_handle);
-            ready_fence_handle = nullptr;
         }
+        ready_fence_handle = nullptr;
         ready_fence.Reset();
         rtv_uv.Reset();
         rtv_y.Reset();
@@ -805,6 +819,34 @@ struct Dx11EffectRenderer::Impl {
         return false;
     }
 
+    void ReleaseIntermediateEffectTargetsLocked() noexcept {
+        rt_pass0_rgb.Reset();
+        rt_skin_down_half.Reset();
+        rt_skin_lowfreq.Reset();
+        rt_pass2_color.Reset();
+        rt_pass2_mask.Reset();
+        rt_pass2_alt_color.Reset();
+        rt_pass2_alt_mask.Reset();
+        rt_pass3_rgba.Reset();
+        cs_guided_tmp.Reset();
+        cs_guided_mask.Reset();
+        rt_kawase_down1.Reset();
+        rt_kawase_down2.Reset();
+        rt_kawase_down3.Reset();
+        rt_kawase_up2.Reset();
+        rt_kawase_up1.Reset();
+        tex_seg_raw.Reset();
+        tex_semantic_mask.Reset();
+        for (auto& rt : rt_mask_ema) {
+            rt.Reset();
+        }
+        mask_ema_index = 0;
+        mask_ema_valid = false;
+        tex_bg_image.Reset();
+        tex_lut.Reset();
+        diag.using_compute_guided_filter = false;
+    }
+
     void ReleaseGpuWorkingResources() noexcept {
         rt_pass0_rgb.Reset();
         rt_skin_down_half.Reset();
@@ -1191,7 +1233,12 @@ struct Dx11EffectRenderer::Impl {
                 slot.height = even_h;
                 slot.allocation_id = g_next_allocation_id.fetch_add(1u, std::memory_order_relaxed);
                 slot.lease_state = std::make_shared<SlotLeaseState>();
-                slot.release_proxy = new SlotReleaseProxy{slot.lease_state, {1u}};
+                slot.release_proxy = new SlotReleaseProxy();
+                slot.release_proxy->state = slot.lease_state;
+                slot.release_proxy->texture_nv12 = slot.texture_nv12;
+                slot.release_proxy->ready_fence = slot.ready_fence;
+                slot.release_proxy->ready_fence_handle = slot.ready_fence_handle;
+                slot.release_proxy->refcount.store(1u, std::memory_order_relaxed);
             }
 
             {
@@ -1335,10 +1382,31 @@ struct Dx11EffectRenderer::Impl {
         const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         context->OMSetBlendState(bs_opaque.Get(), blend_factor, 0xffffffffu);
 
-        // Optional 2D LUT upload (only on revision change)
+        const auto& beauty_cfg = params.config.beauty;
+        const bool any_beauty_effect =
+            beauty_cfg.enabled &&
+            (std::clamp(beauty_cfg.smooth, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.whiten, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.rosiness, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.sharpen, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.backlight, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.under_eye, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.nasolabial, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.teeth_whiten, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.eye_brighten, 0.0f, 1.0f) > 1e-4f ||
+             std::clamp(beauty_cfg.lut_strength, 0.0f, 1.0f) > 1e-4f);
+        const bool any_bg_effect =
+            (params.config.virtual_background.mode == VirtualBackgroundMode::Blur ||
+             params.config.virtual_background.mode == VirtualBackgroundMode::Image);
+        if (!any_beauty_effect && !params.config.reshape.enabled && !any_bg_effect) {
+            ReleaseIntermediateEffectTargetsLocked();
+        }
+
+        // Optional 2D LUT upload (only when beauty is active and revision changed)
         bool has_lut = false;
         uint32_t lut_grid = 64u;
-        if (params.lut_image.rgba_data &&
+        if (any_beauty_effect &&
+            params.lut_image.rgba_data &&
             params.lut_image.width > 0 &&
             params.lut_image.height > 0 &&
             params.lut_image.stride_bytes >= params.lut_image.width * 4u) {
@@ -1358,9 +1426,10 @@ struct Dx11EffectRenderer::Impl {
             }
         }
 
-        // Optional 256x144 RGBA8 semantic face mask upload (only on revision change)
+        // Optional 256x144 RGBA8 semantic face mask upload (only when beauty is active and revision changed)
         bool has_semantic_mask = false;
-        if (params.semantic_face_mask.rgba_data &&
+        if (any_beauty_effect &&
+            params.semantic_face_mask.rgba_data &&
             params.semantic_face_mask.width > 0 &&
             params.semantic_face_mask.height > 0 &&
             params.semantic_face_mask.stride_bytes >= params.semantic_face_mask.width * 4u) {

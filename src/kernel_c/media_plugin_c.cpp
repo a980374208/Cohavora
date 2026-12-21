@@ -944,6 +944,49 @@ cohavora_status cohavora_media_plugin_trigger_pack_download(
     }
 }
 
+cohavora_status cohavora_media_plugin_set_pack_download_handler(
+    cohavora_pack_download_handler_fn handler,
+    void* user_data) {
+    try {
+        if (!handler) {
+            ModelPackManager::Instance().SetPackDownloadCancelableCallback({});
+            return COHAVORA_STATUS_OK;
+        }
+        ModelPackManager::Instance().SetPackDownloadCancelableCallback(
+            [handler, user_data](const std::string& url,
+                                 const std::string& dest,
+                                 const std::atomic<bool>* cancel_flag,
+                                 std::string* out_error) -> bool {
+                auto check_fn = [](void* ctx) -> int32_t {
+                    const auto* flag = static_cast<const std::atomic<bool>*>(ctx);
+                    return (flag && flag->load(std::memory_order_acquire)) ? 1 : 0;
+                };
+                char err_buf[256]{};
+                const int32_t rc = handler(
+                    url.c_str(),
+                    dest.c_str(),
+                    check_fn,
+                    const_cast<void*>(static_cast<const void*>(cancel_flag)),
+                    err_buf,
+                    sizeof(err_buf),
+                    user_data);
+                err_buf[sizeof(err_buf) - 1] = '\0';
+                if (rc != 0) {
+                    if (out_error) {
+                        *out_error = (err_buf[0] != '\0')
+                            ? std::string(err_buf)
+                            : std::string("custom_pack_download_failed");
+                    }
+                    return false;
+                }
+                return true;
+            });
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 cohavora_status cohavora_video_effect_set_background_rgba(
     cohavora_kernel_runtime* runtime,
     const uint8_t* rgba,

@@ -9,6 +9,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -567,7 +568,7 @@ inline bool SaveSanitizedFrameTraceJson(
     QWidget *parent,
     std::string_view rawJson,
     QLabel *status = nullptr) {
-    const auto sanitized = livekit::telemetry::frame_trace::SanitizeFrameTraceSnapshotJson(rawJson);
+    auto sanitized = livekit::telemetry::frame_trace::SanitizeFrameTraceSnapshotJson(rawJson);
     if (!sanitized.is_object() || livekit::telemetry::frame_trace::IsFrameTraceSnapshotIdle(sanitized)) {
         if (status) {
             status->setText(QCoreApplication::translate("MeetingUI", "No frame trace data to save"));
@@ -575,31 +576,41 @@ inline bool SaveSanitizedFrameTraceJson(
         }
         return false;
     }
-    QFileDialog picker(parent, QCoreApplication::translate("MeetingUI", "Save frame trace snapshot"));
-    Platform::ScopedUiaWidgetTreeCleanup cleanup(&picker, false);
-    picker.setOption(QFileDialog::DontUseNativeDialog);
-    picker.setAcceptMode(QFileDialog::AcceptSave);
-    picker.setDefaultSuffix(QStringLiteral("json"));
-    picker.setNameFilter(QStringLiteral("JSON (*.json)"));
-    picker.selectFile(QStringLiteral("frame-trace-snapshot.json"));
-    AppTheme::setTone(picker, AppTheme::Tone::Dark);
-    AppTheme::setStyleVariant(picker, "standard-dialog");
-    AppTheme::styleChoiceControls(picker, AppTheme::Tone::Dark);
-    AppTheme::makeDialogAdaptive(picker, {760, 520});
-    if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty()) {
-        return false;
-    }
-    const std::string dumped = sanitized.dump(2);
-    const QByteArray bytes(dumped.data(), static_cast<int>(dumped.size()));
-    QSaveFile output(picker.selectedFiles().front());
-    const bool ok = output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit();
-    if (status) {
-        status->setText(ok
-            ? QCoreApplication::translate("MeetingUI", "Frame trace snapshot saved")
-            : QCoreApplication::translate("MeetingUI", "Could not save frame trace snapshot"));
-        Platform::NotifyUiaStatus(status, status->text());
-    }
-    return ok;
+    auto *picker = new QFileDialog(parent, QCoreApplication::translate("MeetingUI", "Save frame trace snapshot"));
+    picker->setAttribute(Qt::WA_DeleteOnClose);
+    picker->setWindowModality(Qt::WindowModal);
+    picker->setOption(QFileDialog::DontUseNativeDialog);
+    picker->setAcceptMode(QFileDialog::AcceptSave);
+    picker->setDefaultSuffix(QStringLiteral("json"));
+    picker->setNameFilter(QStringLiteral("JSON (*.json)"));
+    picker->selectFile(QStringLiteral("frame-trace-snapshot.json"));
+    AppTheme::setTone(*picker, AppTheme::Tone::Dark);
+    AppTheme::setStyleVariant(*picker, "standard-dialog");
+    AppTheme::styleChoiceControls(*picker, AppTheme::Tone::Dark);
+    AppTheme::makeDialogAdaptive(*picker, {760, 520});
+    QPointer<QFileDialog> pickerGuard(picker);
+    QPointer<QLabel> statusGuard(status);
+    QObject::connect(picker, &QDialog::finished, picker,
+        [pickerGuard, statusGuard, sanitized = std::move(sanitized)](int result) {
+            if (result == QDialog::Accepted && pickerGuard && !pickerGuard->selectedFiles().isEmpty()) {
+                const std::string dumped = sanitized.dump(2);
+                const QByteArray bytes(dumped.data(), static_cast<int>(dumped.size()));
+                QSaveFile output(pickerGuard->selectedFiles().front());
+                const bool ok = output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit();
+                if (statusGuard) {
+                    statusGuard->setText(ok
+                        ? QCoreApplication::translate("MeetingUI", "Frame trace snapshot saved")
+                        : QCoreApplication::translate("MeetingUI", "Could not save frame trace snapshot"));
+                    Platform::NotifyUiaStatus(statusGuard, statusGuard->text());
+                }
+            }
+            if (pickerGuard) {
+                Platform::DisconnectUiaForWidgetTree(pickerGuard);
+                pickerGuard->deleteLater();
+            }
+        });
+    picker->open();
+    return true;
 }
 
 } // namespace MeetingUI

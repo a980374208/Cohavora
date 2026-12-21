@@ -645,7 +645,7 @@ export class AppSessionController
       reopenLobbyCopilotNonce: 0,
       reopenMeetingCopilotNonce: 0,
       shareAutoLaunchNonce: 0,
-      savedMinutesList: this.copilotCoord.loadInitialSavedMinutes(),
+      savedMinutesList: [],
       openMinutesHistorySignal: 0,
       activeSessions: [],
       activeSessionsLoading: false,
@@ -655,6 +655,7 @@ export class AppSessionController
       viewportPageSyncLayoutMode: '',
       viewportPageSyncNonce: 0
     };
+    this.snapshot.savedMinutesList = this.copilotCoord.loadInitialSavedMinutes();
     this.eventStream.setRecoverableAccessExpiredHandler((failedToken: string) => {
       return this.refreshAccessTokenSingleFlight(failedToken);
     });
@@ -671,6 +672,13 @@ export class AppSessionController
     this.wireEngineCallbacks();
     this.callCoord.wireVoipUiEvents();
     this.copilotCoord.bindListeners();
+    this.copilotCoord.loadInitialSavedMinutesAsync().then((loaded: Array<SavedMeetingMinutesItem>) => {
+      if (loaded.length > 0 || this.snapshot.savedMinutesList.length > 0) {
+        this.patchCopilotState({ savedMinutesList: loaded });
+      }
+    }).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'loadInitialSavedMinutesAsync', err);
+    });
 
     this.meetingEngine.setCaptionAgentCredRequester(
       async (meetingId: string, forceTakeover: boolean, targetLanguage: string): Promise<Record<string, Object> | null> => {

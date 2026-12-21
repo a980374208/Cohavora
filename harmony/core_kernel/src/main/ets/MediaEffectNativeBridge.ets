@@ -170,6 +170,31 @@ export class MediaEffectNativeBridge {
     MediaEffectNativeBridge.assertStatus('mediaPluginTriggerPackDownload', rc);
   }
 
+  public static setPackDownloadHandler(
+    handler: ((requestId: number, downloadUrl: string, destPath: string) => void) | null
+  ): void {
+    const rc: number = MediaEffectNativeBridge
+      .mod('mediaPluginSetPackDownloadHandler')
+      .mediaPluginSetPackDownloadHandler(handler);
+    MediaEffectNativeBridge.assertStatus('mediaPluginSetPackDownloadHandler', rc);
+  }
+
+  public static isPackDownloadCancelled(requestId: number): boolean {
+    return MediaEffectNativeBridge
+      .mod('mediaPluginIsPackDownloadCancelled')
+      .mediaPluginIsPackDownloadCancelled(requestId);
+  }
+
+  public static completePackDownload(
+    requestId: number,
+    ok: boolean,
+    errorMessage: string = ''
+  ): void {
+    MediaEffectNativeBridge
+      .mod('mediaPluginCompletePackDownload')
+      .mediaPluginCompletePackDownload(requestId, ok, errorMessage);
+  }
+
   public static setVideoEffectBackgroundRgba(
     rgba: ArrayBuffer | null,
     width: number,

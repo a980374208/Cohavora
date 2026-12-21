@@ -344,6 +344,11 @@ std::shared_ptr<webrtc::VideoEncoderFactory> CreateLinuxPublicationVideoEncoderF
 // Marks non-Linux encoder capabilities stale so the next worker call to
 // ProbeVideoEncoderCapabilities() re-probes unless hardware retirement failed.
 void InvalidateVideoEncoderCapabilities();
+// Immutable per-sender publication factory. Freezing "software" pins
+// SingleStreamVideoEncoderFactory::preference_override_ to kSoftware so a
+// fallback sender never adopts process-global hardware Auto preference.
+std::shared_ptr<webrtc::VideoEncoderFactory> CreatePublicationVideoEncoderFactory(
+    const std::string& preference);
 #endif
 
 struct VideoEncoderPreflightLayer {

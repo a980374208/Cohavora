@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -111,12 +112,21 @@ struct ModelPackManager::MappedFileSlice {
         slice->file_handle = CreateFileW(
             wpath.c_str(),
             GENERIC_READ,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
             nullptr,
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,
             nullptr);
         if (slice->file_handle == INVALID_HANDLE_VALUE) {
+            return {};
+        }
+        LARGE_INTEGER file_size_li{};
+        if (!GetFileSizeEx(slice->file_handle, &file_size_li) || file_size_li.QuadPart <= 0) {
+            return {};
+        }
+        const std::uint64_t actual_fsize = static_cast<std::uint64_t>(file_size_li.QuadPart);
+        if (offset > actual_fsize || length > (actual_fsize - offset) ||
+            actual_fsize > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
             return {};
         }
         slice->mapping_handle = CreateFileMappingW(
@@ -129,7 +139,7 @@ struct ModelPackManager::MappedFileSlice {
             return {};
         }
         slice->base = static_cast<const std::uint8_t*>(view);
-        slice->mapped_len = static_cast<std::size_t>(fsize);
+        slice->mapped_len = static_cast<std::size_t>(actual_fsize);
         slice->slice_offset = static_cast<std::size_t>(offset);
         slice->slice_size = static_cast<std::size_t>(length);
         return slice;
@@ -140,18 +150,23 @@ struct ModelPackManager::MappedFileSlice {
             return {};
         }
         struct stat st{};
-        if (::fstat(fd, &st) != 0 || st.st_size <= 0 ||
-            static_cast<std::uint64_t>(st.st_size) < offset + length) {
+        if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
             ::close(fd);
             return {};
         }
-        void* view = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        const std::uint64_t actual_fsize = static_cast<std::uint64_t>(st.st_size);
+        if (offset > actual_fsize || length > (actual_fsize - offset) ||
+            actual_fsize > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+            ::close(fd);
+            return {};
+        }
+        void* view = ::mmap(nullptr, static_cast<std::size_t>(actual_fsize), PROT_READ, MAP_PRIVATE, fd, 0);
         ::close(fd);
         if (view == MAP_FAILED || !view) {
             return {};
         }
         slice->base = static_cast<const std::uint8_t*>(view);
-        slice->mapped_len = static_cast<std::size_t>(st.st_size);
+        slice->mapped_len = static_cast<std::size_t>(actual_fsize);
         slice->slice_offset = static_cast<std::size_t>(offset);
         slice->slice_size = static_cast<std::size_t>(length);
         return slice;
@@ -429,6 +444,40 @@ void ModelPackManager::CloseAsset(PackAssetLeaseHandle* lease) {
     }
 }
 
+PackAssetLeaseHandle* ModelPackManager::RetainLeaseForBuffer(
+    const std::uint8_t* data,
+    std::size_t len) {
+    if (!data || len == 0) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& c : cached_assets_) {
+        if (c.mapped && c.mapped->data() == data && c.mapped->size() == len) {
+            auto* lease = new PackAssetLeaseHandle{
+                c.pack_id,
+                c.rel_path,
+                c.bytes,
+                c.mapped,
+                true,
+            };
+            ++active_leases_;
+            return lease;
+        }
+        if (c.bytes && !c.bytes->empty() && c.bytes->data() == data && c.bytes->size() == len) {
+            auto* lease = new PackAssetLeaseHandle{
+                c.pack_id,
+                c.rel_path,
+                c.bytes,
+                nullptr,
+                false,
+            };
+            ++active_leases_;
+            return lease;
+        }
+    }
+    return nullptr;
+}
+
 void ModelPackManager::SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn) {
     std::lock_guard<std::mutex> lock(mutex_);
     decrypt_fn_ = std::move(decrypt_fn);
@@ -437,11 +486,18 @@ void ModelPackManager::SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn) {
 void ModelPackManager::SetPackDownloadCallback(PackDownloadFn download_fn) {
     std::lock_guard<std::mutex> lock(mutex_);
     download_fn_ = std::move(download_fn);
+    download_cancelable_fn_ = {};
+}
+
+void ModelPackManager::SetPackDownloadCancelableCallback(PackDownloadCancelableFn download_fn) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    download_cancelable_fn_ = std::move(download_fn);
+    download_fn_ = {};
 }
 
 bool ModelPackManager::HasPackDownloadCallback() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return static_cast<bool>(download_fn_);
+    return static_cast<bool>(download_cancelable_fn_) || static_cast<bool>(download_fn_);
 }
 
 cohavora_plugin_result ModelPackManager::EnsurePackAvailable(
@@ -449,51 +505,111 @@ cohavora_plugin_result ModelPackManager::EnsurePackAvailable(
     const std::string& download_url,
     const std::string& dest_path,
     bool require_signature,
-    std::string* out_error_code) {
+    std::string* out_error_code,
+    const std::atomic<bool>* cancel_flag) {
     if (pack_id.empty() || dest_path.empty()) {
         if (out_error_code) *out_error_code = "invalid_arg";
         return COHAVORA_PLUGIN_INVALID_ARG;
+    }
+    auto is_cancelled = [cancel_flag]() noexcept -> bool {
+        return cancel_flag && cancel_flag->load(std::memory_order_acquire);
+    };
+    if (is_cancelled()) {
+        if (out_error_code) *out_error_code = "pack_download_cancelled";
+        return COHAVORA_PLUGIN_INTERNAL_ERROR;
     }
     if (HasVerifiedPack(pack_id, require_signature)) {
         if (out_error_code) out_error_code->clear();
         return COHAVORA_PLUGIN_OK;
     }
 
-    std::error_code ec;
-    const auto local_path = Utf8ToPath(dest_path);
-    if (!std::filesystem::exists(local_path, ec) || ec) {
+    auto run_download = [&]() -> cohavora_plugin_result {
         if (download_url.empty()) {
             if (out_error_code) *out_error_code = "pack_missing_no_url";
             return COHAVORA_PLUGIN_VERIFY_FAILED;
         }
-        PackDownloadFn fn;
+        if (is_cancelled()) {
+            if (out_error_code) *out_error_code = "pack_download_cancelled";
+            return COHAVORA_PLUGIN_INTERNAL_ERROR;
+        }
+        PackDownloadCancelableFn cancelable_fn;
+        PackDownloadFn legacy_fn;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            fn = download_fn_;
+            cancelable_fn = download_cancelable_fn_;
+            legacy_fn = download_fn_;
         }
-        if (!fn) {
+        if (!cancelable_fn && !legacy_fn) {
             if (out_error_code) *out_error_code = "download_callback_unset";
             return COHAVORA_PLUGIN_UNSUPPORTED;
         }
         std::string dl_err;
-        if (!fn(download_url, dest_path, &dl_err)) {
+        const bool ok = cancelable_fn
+            ? cancelable_fn(download_url, dest_path, cancel_flag, &dl_err)
+            : legacy_fn(download_url, dest_path, &dl_err);
+        if (!ok) {
             if (out_error_code) {
-                *out_error_code = dl_err.empty() ? std::string("pack_download_failed") : dl_err;
+                *out_error_code = dl_err.empty()
+                    ? (is_cancelled() ? std::string("pack_download_cancelled")
+                                      : std::string("pack_download_failed"))
+                    : dl_err;
             }
             return COHAVORA_PLUGIN_INTERNAL_ERROR;
         }
+        return COHAVORA_PLUGIN_OK;
+    };
+
+    std::error_code ec;
+    const auto local_path = Utf8ToPath(dest_path);
+    const bool existed_initially = std::filesystem::exists(local_path, ec) && !ec;
+    if (!existed_initially) {
+        const cohavora_plugin_result dl_rc = run_download();
+        if (dl_rc != COHAVORA_PLUGIN_OK) {
+            return dl_rc;
+        }
     }
 
+    auto try_import = [&](std::string* imported_id_out, std::string* err_out) -> cohavora_plugin_result {
+        const cohavora_plugin_result import_rc =
+            ImportPack(dest_path, require_signature, imported_id_out, err_out);
+        if (import_rc != COHAVORA_PLUGIN_OK) {
+            return import_rc;
+        }
+        if (*imported_id_out != pack_id) {
+            if (err_out) *err_out = "pack_id_mismatch";
+            return COHAVORA_PLUGIN_VERIFY_FAILED;
+        }
+        return COHAVORA_PLUGIN_OK;
+    };
+
     std::string imported_id;
-    const cohavora_plugin_result rc = ImportPack(dest_path, require_signature, &imported_id, out_error_code);
-    if (rc != COHAVORA_PLUGIN_OK) {
-        return rc;
+    cohavora_plugin_result rc = try_import(&imported_id, out_error_code);
+    if (rc == COHAVORA_PLUGIN_OK) {
+        return COHAVORA_PLUGIN_OK;
     }
-    if (imported_id != pack_id) {
-        if (out_error_code) *out_error_code = "pack_id_mismatch";
-        return COHAVORA_PLUGIN_VERIFY_FAILED;
+
+    // Retry ONCE only when a pre-existing local file failed import/verification and a
+    // download URL is configured (never delete bundled offline packs with empty URL).
+    if (existed_initially && !download_url.empty() && !is_cancelled() &&
+        HasPackDownloadCallback()) {
+        std::error_code type_ec;
+        const bool removable_file =
+            std::filesystem::is_regular_file(local_path, type_ec) ||
+            std::filesystem::is_symlink(local_path, type_ec);
+        if (removable_file && !type_ec) {
+            std::error_code rm_ec;
+            std::filesystem::remove(local_path, rm_ec);
+            if (!rm_ec) {
+                const cohavora_plugin_result dl_rc = run_download();
+                if (dl_rc != COHAVORA_PLUGIN_OK) {
+                    return dl_rc;
+                }
+                imported_id.clear();
+                rc = try_import(&imported_id, out_error_code);
+            }
+        }
     }
-    return COHAVORA_PLUGIN_OK;
+    return rc;
 }
 
 cohavora_plugin_result ModelPackManager::DecryptAsset(

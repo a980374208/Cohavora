@@ -1,4 +1,5 @@
 .hvigor/
+.sign/
 .idea/
 .clangd/
 oh_modules/

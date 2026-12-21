@@ -221,6 +221,9 @@ export class AppSettingsStore {
         } finally {
           await fileIo.close(ptrFile);
         }
+        if (seq === this.customThemeRequestSeq) {
+          await this.cleanupStaleThemeFilesAsync(dir, fileName, seq);
+        }
       } catch (persistErr) {
         CohavoraLogger.warn('AppSettingsStore', 'applyCustomThemePayloadAsync persist', persistErr as Object);
       }
@@ -261,6 +264,9 @@ export class AppSettingsStore {
           } finally {
             await fileIo.close(ptrFile);
           }
+          if (seq === this.customThemeRequestSeq) {
+            await this.cleanupStaleThemeFilesAsync(dir, '', seq);
+          }
         }
       } catch (clearErr) {
         CohavoraLogger.warn('AppSettingsStore', 'clearCustomThemeAsync persist', clearErr as Object);
@@ -274,6 +280,33 @@ export class AppSettingsStore {
     const rev: number = AppStorage.get<number>(CUSTOM_THEME_REV_KEY) ?? 0;
     AppStorage.setOrCreate(CUSTOM_THEME_REV_KEY, rev + 1);
     this.markCustomThemeState(false, seq);
+  }
+
+  private async cleanupStaleThemeFilesAsync(
+    dir: string,
+    keepFileName: string,
+    expectedSeq: number
+  ): Promise<void> {
+    if (expectedSeq !== this.customThemeRequestSeq) {
+      return;
+    }
+    try {
+      const names: Array<string> = await fileIo.listFile(dir);
+      for (let i: number = 0; i < names.length; i++) {
+        if (expectedSeq !== this.customThemeRequestSeq) {
+          return;
+        }
+        const entry: string = names[i];
+        if (!entry.startsWith('theme_') || entry === keepFileName || !this.isSafeSingleSegmentName(entry)) {
+          continue;
+        }
+        try {
+          await fileIo.unlink(`${dir}/${entry}`);
+        } catch (_unlinkErr) {
+        }
+      }
+    } catch (_listErr) {
+    }
   }
 
   private isSafeSingleSegmentName(name: string): boolean {

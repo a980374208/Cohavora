@@ -8,7 +8,6 @@ import com.cohavora.core.model.PipelineStageMetric
 import com.cohavora.kernel.CohavoraLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,14 +46,24 @@ class QosStatsTracker {
         val fpsX100 = view.getInt(56).toLong() and 0xFFFFFFFFL
         val concealedPpm = view.getInt(60).toLong() and 0xFFFFFFFFL
 
-        val rttMs = if (rawRtt.isFinite() && rawRtt >= 0.0) rawRtt else existing.rttMs
-        val jitterMs = if (rawJitter.isFinite() && rawJitter >= 0.0) rawJitter else existing.jitterMs
+        val rttMs = if (rawRtt.isFinite() && rawRtt >= 0.0) rawRtt else -1.0
+        val jitterMs = if (rawJitter.isFinite() && rawJitter >= 0.0) rawJitter else -1.0
         val upKbps = if (windowReady && rawTxKbps.isFinite() && rawTxKbps >= 0.0) rawTxKbps.roundToInt() else -1
         val downKbps = if (windowReady && rawRxKbps.isFinite() && rawRxKbps >= 0.0) rawRxKbps.roundToInt() else -1
-        val lossPct = if (windowReady) (lossPpm / 10_000.0).coerceIn(0.0, 100.0) else -1.0
-        val concealPct = if (windowReady) (concealedPpm / 10_000.0).coerceIn(0.0, 100.0) else existing.audioConcealmentPercent
-        val fps = if (fpsX100 > 0L) fpsX100 / 100.0 else existing.videoRecvFps
-        val historyTs = if (monoMs > 0L) monoMs else TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        val lossPct = if (windowReady && lossPpm in 0L..1_000_000L) {
+            (lossPpm / 10_000.0).coerceIn(0.0, 100.0)
+        } else {
+            -1.0
+        }
+        val concealPct = if (windowReady && concealedPpm in 0L..1_000_000L) {
+            (concealedPpm / 10_000.0).coerceIn(0.0, 100.0)
+        } else {
+            -1.0
+        }
+        val fps = if (fpsX100 in 0L until 0xFFFFFFFFL) fpsX100 / 100.0 else 0.0
+        val historyTs = System.currentTimeMillis()
+        @Suppress("UNUSED_VARIABLE")
+        val unusedMonoMs = monoMs
 
         val sample = QosHistorySample(
             timestampMs = historyTs,
@@ -68,13 +77,17 @@ class QosStatsTracker {
         }
         history.addLast(sample)
 
+        val hasRtt = rttMs.isFinite() && rttMs >= 0.0
+        val hasLoss = lossPct.isFinite() && lossPct >= 0.0
         val derivedTier = when {
-            !windowReady -> existing.qualityTier
-            rttMs in 0.0..80.0 && lossPct in 0.0..1.0 -> NetworkQualityTier.Excellent
-            rttMs in 0.0..180.0 && lossPct in 0.0..3.0 -> NetworkQualityTier.Good
-            rttMs in 0.0..350.0 && lossPct in 0.0..8.0 -> NetworkQualityTier.Fair
-            rttMs > 350.0 || lossPct > 8.0 -> NetworkQualityTier.Poor
-            else -> existing.qualityTier
+            !windowReady -> NetworkQualityTier.Unknown
+            !hasRtt && !hasLoss -> NetworkQualityTier.Unknown
+            (hasRtt && rttMs > 600.0) || (hasLoss && lossPct >= 15.0) -> NetworkQualityTier.Critical
+            (hasRtt && rttMs > 350.0) || (hasLoss && lossPct >= 8.0) -> NetworkQualityTier.Poor
+            (hasRtt && rttMs > 180.0) || (hasLoss && lossPct >= 3.0) -> NetworkQualityTier.Fair
+            (hasRtt && rttMs > 80.0) || (hasLoss && lossPct >= 1.0) -> NetworkQualityTier.Good
+            hasRtt && hasLoss -> NetworkQualityTier.Excellent
+            else -> NetworkQualityTier.Unknown
         }
 
         return existing.copy(
@@ -96,13 +109,7 @@ class QosStatsTracker {
     fun ingestRawJson(rawJson: String): MeetingQosMetrics? {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         val wallTs = obj.optLong("timestampMs", 0L)
-        val nativeTs = obj.optLong("nativeTimestampMs", 0L)
-        val ts = when {
-            nativeTs > 0L -> nativeTs
-            wallTs > 0L -> wallTs
-            else -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-        }
-        val historyTs = if (wallTs > 0L) wallTs else ts
+        val historyTs = if (wallTs > 0L) wallTs else System.currentTimeMillis()
 
         val rttMs = obj.optDouble("rttMs", -1.0).let { if (it.isFinite() && it >= 0.0) it else -1.0 }
         val jitterMs = obj.optDouble("jitterMs", -1.0).let { if (it.isFinite() && it >= 0.0) it else -1.0 }
@@ -292,7 +299,8 @@ class QosStatsTracker {
             0 -> NetworkQualityTier.Excellent
             1 -> NetworkQualityTier.Good
             2 -> NetworkQualityTier.Fair
-            3, 4 -> NetworkQualityTier.Poor
+            3 -> NetworkQualityTier.Poor
+            4 -> NetworkQualityTier.Critical
             else -> NetworkQualityTier.Unknown
         }
 

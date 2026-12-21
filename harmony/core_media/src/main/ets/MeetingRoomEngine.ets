@@ -97,7 +97,7 @@ import { DiagnosticsSupport } from './DiagnosticsSupport';
 import { FrameTraceSnapshotParser } from './FrameTraceSnapshotParser';
 import { LiveTranscriptAggregator, TranscriptListener } from './LiveTranscriptAggregator';
 import { LocalMeetingRecorder } from './LocalMeetingRecorder';
-import { MediaEffectsController } from './MediaEffectsController';
+import { BUILTIN_VISION_EFFECT_PACK_ID, MediaEffectsController } from './MediaEffectsController';
 import {
   DecodedNotifyMeetingEvent,
   MOD_ACTION_END_MEETING_FOR_ALL,
@@ -980,6 +980,11 @@ export class MeetingRoomEngine {
     const packDir: string = `${this.context.filesDir}/model_packs`;
     if (!this.mediaEffectsController.getState().runtimeBound) {
       this.mediaEffectsController.bindRuntime(this.state.e2eeEnabled, packDir);
+      this.mediaEffectsController.configureVisionPackDownload(
+        BUILTIN_VISION_EFFECT_PACK_ID,
+        'https://github.com/a980374208/Cohavora/releases/latest/download/cohavora.vision.effects.litert.v1.chvpack',
+        `${packDir}/cohavora.vision.effects.litert.v1.chvpack`
+      );
     } else {
       this.mediaEffectsController.setE2eeRequired(this.state.e2eeEnabled);
     }

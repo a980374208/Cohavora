@@ -147,55 +147,118 @@ std::string DShowCameraCapturer::GetDevicePath() const {
 class WinPlatformCameraCapturer final : public ICameraCapturer {
 public:
     bool Init(const CameraCaptureConfig& config, std::shared_ptr<VideoSource> video_source) override {
-        config_ = config;
-        video_source_ = std::move(video_source);
-        mf_ = std::make_shared<MfDxgiCameraCapturer>();
-        if (mf_->Init(config_, video_source_)) {
-            active_ = mf_;
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        std::shared_ptr<ICameraCapturer> prev_active;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            prev_active = std::move(active_);
+            mf_.reset();
+            dshow_.reset();
+            config_ = config;
+            video_source_ = video_source;
+        }
+        if (prev_active) {
+            prev_active->Stop();
+        }
+        auto mf = std::make_shared<MfDxgiCameraCapturer>();
+        if (mf->Init(config, video_source)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            mf_ = mf;
+            active_ = std::move(mf);
             return true;
         }
-        dshow_ = std::make_shared<DShowCameraCapturer>();
-        if (dshow_->Init(config_, video_source_)) {
-            active_ = dshow_;
+        auto dshow = std::make_shared<DShowCameraCapturer>();
+        if (dshow->Init(config, video_source)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            dshow_ = dshow;
+            active_ = std::move(dshow);
             return true;
         }
-        active_.reset();
         return false;
     }
 
     bool Start() override {
-        if (active_ && active_->Start()) {
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        std::shared_ptr<ICameraCapturer> active;
+        std::shared_ptr<MfDxgiCameraCapturer> mf;
+        std::shared_ptr<VideoSource> video_source;
+        CameraCaptureConfig config;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active = active_;
+            mf = mf_;
+            video_source = video_source_;
+            config = config_;
+        }
+        if (active && active->Start()) {
             return true;
         }
         // Rescue via DirectShow when Media Foundation DXGI cannot open the camera.
-        if (active_ == mf_ && video_source_) {
-            mf_->Stop();
-            dshow_ = std::make_shared<DShowCameraCapturer>();
-            if (dshow_->Init(config_, video_source_) && dshow_->Start()) {
-                active_ = dshow_;
-                return true;
+        if (active && active == mf && video_source) {
+            mf->Stop();
+            auto dshow = std::make_shared<DShowCameraCapturer>();
+            if (dshow->Init(config, video_source)) {
+                if (dshow->Start()) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    dshow_ = dshow;
+                    active_ = std::move(dshow);
+                    return true;
+                }
+                dshow->Stop();
             }
         }
         return false;
     }
 
     void Stop() override {
-        if (active_) active_->Stop();
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        std::shared_ptr<ICameraCapturer> active;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active = active_;
+        }
+        if (active) active->Stop();
     }
 
     bool IsRunning() const noexcept override {
-        return active_ ? active_->IsRunning() : false;
+        try {
+            std::shared_ptr<ICameraCapturer> active;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                active = active_;
+            }
+            return active ? active->IsRunning() : false;
+        } catch (...) {
+            return false;
+        }
     }
 
     CameraCaptureConfig GetConfig() const override {
-        return active_ ? active_->GetConfig() : config_;
+        std::shared_ptr<ICameraCapturer> active;
+        CameraCaptureConfig fallback;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active = active_;
+            fallback = config_;
+        }
+        return active ? active->GetConfig() : fallback;
     }
 
     std::string GetDevicePath() const override {
-        return active_ ? active_->GetDevicePath() : config_.device_path;
+        std::shared_ptr<ICameraCapturer> active;
+        std::string fallback;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active = active_;
+            fallback = config_.device_path;
+        }
+        return active ? active->GetDevicePath() : fallback;
     }
 
 private:
+    // Lock order: lifecycle_mutex_ -> mutex_.
+    std::mutex lifecycle_mutex_;
+    mutable std::mutex mutex_;
     CameraCaptureConfig config_;
     std::shared_ptr<VideoSource> video_source_;
     std::shared_ptr<MfDxgiCameraCapturer> mf_;
@@ -764,6 +827,7 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
     bool owns_probe = false;
     bool committed_during_start = false;
     std::shared_ptr<ICameraCapturer> active_to_resume;
+    std::shared_ptr<InitialCaptureAttempt> active_to_resume_initial;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         owns_probe = switch_generation_.load() == gen &&
@@ -777,6 +841,7 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
             switch_state_ = CameraSwitchState::Aborted;
             if (active_capturer_ && !active_capturer_->IsRunning()) {
                 active_to_resume = active_capturer_;
+                active_to_resume_initial = active_initial_capture_;
             }
         }
     }
@@ -794,9 +859,51 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
     }
     if (!probe_started) {
         new_probe->Stop();
-        if (active_to_resume && !active_to_resume->Start()) {
-            EmitCaptureTerminal(diagnostic::Outcome::Failure,
-                diagnostic::DeviceSwitchReason::StartFailed, switch_span->operation_id);
+        if (active_to_resume) {
+            bool resumed = false;
+            bool attempted = false;
+            bool superseded_during_resume = false;
+            const auto resume_and_reconcile = [&]() {
+                bool still_current = false;
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    still_current = switch_generation_.load() == gen &&
+                        active_capturer_ == active_to_resume;
+                }
+                if (!still_current) return;
+                attempted = true;
+                active_to_resume->Stop();
+                resumed = active_to_resume->Start();
+                if (!resumed) {
+                    active_to_resume->Stop();
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    if (active_capturer_ == active_to_resume) {
+                        active_capturer_.reset();
+                        if (active_initial_capture_ == active_to_resume_initial) {
+                            active_initial_capture_.reset();
+                        }
+                    }
+                } else {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    superseded_during_resume =
+                        switch_generation_.load() != gen ||
+                        active_capturer_ != active_to_resume;
+                }
+            };
+            if (active_to_resume_initial) {
+                std::lock_guard<std::mutex> attempt_lock(active_to_resume_initial->lifecycle_mutex);
+                if (!active_to_resume_initial->stopped) {
+                    resume_and_reconcile();
+                }
+            } else {
+                resume_and_reconcile();
+            }
+            if (superseded_during_resume) {
+                active_to_resume->Stop();
+            } else if (attempted && !resumed) {
+                EmitCaptureTerminal(diagnostic::Outcome::Failure,
+                    diagnostic::DeviceSwitchReason::StartFailed, switch_span->operation_id);
+            }
         }
         switch_span->Finish(diagnostic::Outcome::Failure,
             diagnostic::DeviceSwitchReason::StartFailed);
@@ -868,6 +975,7 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
                                              std::shared_ptr<DeviceSwitchSpan> switch_span) {
     std::shared_ptr<ICameraCapturer> timed_out_probe;
     std::shared_ptr<ICameraCapturer> active_to_resume;
+    std::shared_ptr<InitialCaptureAttempt> active_to_resume_initial;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         if (switch_generation_.load() != generation || switch_state_ != CameraSwitchState::Probing) {
@@ -881,6 +989,7 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
         timed_out_probe = std::move(probing_capturer_);
         if (active_capturer_ && !active_capturer_->IsRunning()) {
             active_to_resume = active_capturer_;
+            active_to_resume_initial = active_initial_capture_;
         }
     }
 
@@ -892,9 +1001,51 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
             timed_out_probe->Stop();
         });
     }
-    if (active_to_resume && !active_to_resume->Start()) {
-        EmitCaptureTerminal(diagnostic::Outcome::Failure,
-            diagnostic::DeviceSwitchReason::StartFailed, switch_span->operation_id);
+    if (active_to_resume) {
+        bool resumed = false;
+        bool attempted = false;
+        bool superseded_during_resume = false;
+        const auto resume_and_reconcile = [&]() {
+            bool still_current = false;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                still_current = switch_generation_.load() == generation &&
+                    active_capturer_ == active_to_resume;
+            }
+            if (!still_current) return;
+            attempted = true;
+            active_to_resume->Stop();
+            resumed = active_to_resume->Start();
+            if (!resumed) {
+                active_to_resume->Stop();
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                if (active_capturer_ == active_to_resume) {
+                    active_capturer_.reset();
+                    if (active_initial_capture_ == active_to_resume_initial) {
+                        active_initial_capture_.reset();
+                    }
+                }
+            } else {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                superseded_during_resume =
+                    switch_generation_.load() != generation ||
+                    active_capturer_ != active_to_resume;
+            }
+        };
+        if (active_to_resume_initial) {
+            std::lock_guard<std::mutex> attempt_lock(active_to_resume_initial->lifecycle_mutex);
+            if (!active_to_resume_initial->stopped) {
+                resume_and_reconcile();
+            }
+        } else {
+            resume_and_reconcile();
+        }
+        if (superseded_during_resume) {
+            active_to_resume->Stop();
+        } else if (attempted && !resumed) {
+            EmitCaptureTerminal(diagnostic::Outcome::Failure,
+                diagnostic::DeviceSwitchReason::StartFailed, switch_span->operation_id);
+        }
     }
 
     switch_span->Finish(diagnostic::Outcome::Timeout,

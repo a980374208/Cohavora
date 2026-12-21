@@ -137,21 +137,22 @@ public:
     }
 
     void Shutdown() {
-        DestroyVSync();
         std::thread to_join;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!started_) {
-                return;
+            if (started_) {
+                stopping_ = true;
+                work_pending_ = true;
+                to_join = std::move(worker_);
+            } else {
+                stopping_ = true;
             }
-            stopping_ = true;
-            work_pending_ = true;
-            to_join = std::move(worker_);
         }
         work_cv_.notify_all();
         if (to_join.joinable()) {
             to_join.join();
         }
+        DestroyVSync();
     }
 
     void RecordSubmittedFrame(const std::string& slot_id,
@@ -481,6 +482,7 @@ public:
             binding_.participant_identity = std::move(participant_identity);
             binding_.track_sid = std::move(track_sid);
             binding_.is_local_camera = is_local_camera;
+            ++binding_generation_;
             last_notified_w_ = 0;
             last_notified_h_ = 0;
             if (binding_changed) {
@@ -509,6 +511,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             binding_ = TrackBinding{};
+            ++binding_generation_;
             dead_frame = std::exchange(pending_frame_, nullptr);
             dead_native = std::move(pending_native_frame_);
             pending_cpu_.reset();
@@ -527,6 +530,50 @@ public:
                 engine_->WakeSlot(std::move(self));
             }
         }
+    }
+
+    bool ClearTrackBindingForRoomAndWait(const cohavora_room* room) {
+        if (!room) return false;
+        cohavora_video_frame* dead_frame = nullptr;
+        std::shared_ptr<OhosNativeImageReader::Frame> dead_native;
+        bool matched = false;
+        bool need_wake = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (binding_.room != room) {
+                return false;
+            }
+            matched = true;
+            binding_ = TrackBinding{};
+            ++binding_generation_;
+            dead_frame = std::exchange(pending_frame_, nullptr);
+            dead_native = std::move(pending_native_frame_);
+            pending_cpu_.reset();
+            last_notified_w_ = 0;
+            last_notified_h_ = 0;
+            release_scratch_requested_ = true;
+            need_wake = (engine_ != nullptr && engine_->IsAlive());
+        }
+        if (engine_) {
+            engine_->CancelPendingForSlot(id_);
+        }
+        ReleaseFrame(dead_frame, nullptr);
+        dead_native.reset();
+        if (need_wake) {
+            if (auto self = weak_from_this().lock()) {
+                engine_->WakeSlot(std::move(self));
+            }
+        }
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            destroy_cv_.wait(lock, [this] {
+                return !gl_busy_ || !engine_ || !engine_->IsAlive();
+            });
+        }
+        if (engine_) {
+            engine_->CancelPendingForSlot(id_);
+        }
+        return matched;
     }
 
     void SetFrameSizeCallback(XComponentFrameSizeCallback cb) {
@@ -1165,6 +1212,7 @@ private:
     bool fit_contain_ = true;
 
     TrackBinding binding_{};
+    uint64_t binding_generation_ = 0;
     cohavora_video_frame* pending_frame_ = nullptr;
     std::shared_ptr<OhosNativeImageReader::Frame> pending_native_frame_;
     uint32_t pending_native_rot_ = 0;
@@ -1361,15 +1409,11 @@ void SharedGlEngine::Run() {
                 if (window_to_clean) {
                     eglMakeCurrent(display_, pbuffer_surface_, pbuffer_surface_, context_);
                     OH_NativeWindow_CleanCache(window_to_clean);
-                    bool notify = false;
                     {
                         std::lock_guard<std::mutex> lock(slot->mutex_);
                         slot->gl_busy_ = false;
-                        notify = slot->surface_destroy_pending_;
                     }
-                    if (notify) {
-                        slot->destroy_cv_.notify_all();
-                    }
+                    slot->destroy_cv_.notify_all();
                 }
             }
         }
@@ -1429,6 +1473,9 @@ void SharedGlEngine::Run() {
                     slot->gl_busy_ = false;
                 }
             }
+            if (!destroyed_mid_create) {
+                slot->destroy_cv_.notify_all();
+            }
             if (destroyed_mid_create) {
                 if (new_surf != EGL_NO_SURFACE) {
                     eglMakeCurrent(display_, pbuffer_surface_, pbuffer_surface_, context_);
@@ -1475,6 +1522,7 @@ void SharedGlEngine::Run() {
             bool can_render = false;
             const cohavora_room* bound_room = nullptr;
             std::string bound_track_sid;
+            uint64_t captured_gen = 0;
 
             {
                 std::lock_guard<std::mutex> lock(slot->mutex_);
@@ -1497,6 +1545,7 @@ void SharedGlEngine::Run() {
                     fit = slot->fit_contain_;
                     bound_room = slot->binding_.room;
                     bound_track_sid = slot->binding_.track_sid;
+                    captured_gen = slot->binding_generation_;
                     slot->gl_busy_ = true;
                 }
             }
@@ -1522,15 +1571,11 @@ void SharedGlEngine::Run() {
                     slot->ReleaseFrame(frame, nullptr);
                 }
                 native_frame.reset();
-                bool notify_destroy = false;
                 {
                     std::lock_guard<std::mutex> lock(slot->mutex_);
                     slot->gl_busy_ = false;
-                    notify_destroy = slot->surface_destroy_pending_;
                 }
-                if (notify_destroy) {
-                    slot->destroy_cv_.notify_all();
-                }
+                slot->destroy_cv_.notify_all();
                 continue;
             }
             switched_to_slot_surface = true;
@@ -1573,12 +1618,21 @@ void SharedGlEngine::Run() {
                                 ops.notify_rendered(frame, draw_us);
                             }
                             if (bound_room != nullptr && ops.get_metadata && ops.report_presentation) {
-                                cohavora_video_frame_metadata meta{};
-                                meta.struct_size = sizeof(meta);
-                                if (ops.get_metadata(frame, &meta) == COHAVORA_STATUS_OK &&
-                                    meta.has_frame_id != 0 && meta.frame_id != 0) {
-                                    RecordSubmittedFrame(
-                                        slot->id_, bound_room, bound_track_sid, meta.frame_id, ops);
+                                bool binding_still_valid = false;
+                                {
+                                    std::lock_guard<std::mutex> lock(slot->mutex_);
+                                    binding_still_valid =
+                                        (slot->binding_generation_ == captured_gen &&
+                                         slot->binding_.room == bound_room);
+                                }
+                                if (binding_still_valid) {
+                                    cohavora_video_frame_metadata meta{};
+                                    meta.struct_size = sizeof(meta);
+                                    if (ops.get_metadata(frame, &meta) == COHAVORA_STATUS_OK &&
+                                        meta.has_frame_id != 0 && meta.frame_id != 0) {
+                                        RecordSubmittedFrame(
+                                            slot->id_, bound_room, bound_track_sid, meta.frame_id, ops);
+                                    }
                                 }
                             }
                         }
@@ -1671,7 +1725,6 @@ void SharedGlEngine::Run() {
             const int32_t eff_w = swapped ? f_h : f_w;
             const int32_t eff_h = swapped ? f_w : f_h;
             XComponentFrameSizeCallback size_cb;
-            bool notify_destroy = false;
             {
                 std::lock_guard<std::mutex> lock(slot->mutex_);
                 slot->gl_busy_ = false;
@@ -1694,13 +1747,10 @@ void SharedGlEngine::Run() {
                         size_cb = slot->frame_size_cb_;
                     }
                 }
-                notify_destroy = slot->surface_destroy_pending_;
             }
+            slot->destroy_cv_.notify_all();
             if (size_cb && eff_w > 0 && eff_h > 0) {
                 size_cb(eff_w, eff_h);
-            }
-            if (notify_destroy) {
-                slot->destroy_cv_.notify_all();
             }
         }
 
@@ -2051,9 +2101,10 @@ void OhosXComponentRendererRegistry::UnbindAllForRoom(const cohavora_room* room)
         }
     }
     for (const auto& slot : all_slots) {
-        if (slot->MatchesRoom(room)) {
-            slot->ClearTrackBinding();
-        }
+        slot->ClearTrackBindingForRoomAndWait(room);
+    }
+    if (impl_->engine) {
+        impl_->engine->CancelPendingForRoom(room);
     }
 }
 

@@ -1318,7 +1318,19 @@ struct GlSlotLeaseState {
 
 struct GlSlotReleaseProxy {
     std::shared_ptr<GlSlotLeaseState> state;
+    // Own a dup()'d DMA-BUF fd closed only when refcount reaches 0, so destroying/rebuilding
+    // the output pool never closes an in-flight consumer's fd.
+    int32_t dmabuf_fd = -1;
     std::atomic<uint32_t> refcount{1};
+
+    ~GlSlotReleaseProxy() noexcept {
+#if !defined(_WIN32)
+        if (dmabuf_fd >= 0) {
+            ::close(dmabuf_fd);
+            dmabuf_fd = -1;
+        }
+#endif
+    }
 };
 
 void ReleaseGlPooledFrameCallback(void* owner, const lk_native_sync_token* retirement_sync) {
@@ -2412,7 +2424,16 @@ struct GlDesktopEffectRenderer::Impl {
                 slot.height = h;
                 slot.allocation_id = g_gl_next_alloc_id.fetch_add(1u, std::memory_order_relaxed);
                 slot.lease_state = std::make_shared<GlSlotLeaseState>();
-                slot.release_proxy = new GlSlotReleaseProxy{slot.lease_state, {1u}};
+                int32_t proxy_dmabuf_fd = -1;
+#if !defined(_WIN32)
+                if (slot.dmabuf_fd >= 0) {
+                    proxy_dmabuf_fd = ::dup(slot.dmabuf_fd);
+                }
+#endif
+                slot.release_proxy = new GlSlotReleaseProxy();
+                slot.release_proxy->state = slot.lease_state;
+                slot.release_proxy->dmabuf_fd = proxy_dmabuf_fd;
+                slot.release_proxy->refcount.store(1u, std::memory_order_relaxed);
             }
 
             {
@@ -3136,9 +3157,11 @@ struct GlDesktopEffectRenderer::Impl {
             gl.Flush();
         }
 
+        const int32_t leased_dmabuf_fd =
+            slot.release_proxy ? slot.release_proxy->dmabuf_fd : -1;
         if (out_gpu_view) {
             out_gpu_view->gl_texture_id = slot.tex;
-            out_gpu_view->dmabuf_fd = slot.dmabuf_fd;
+            out_gpu_view->dmabuf_fd = (leased_dmabuf_fd >= 0) ? leased_dmabuf_fd : slot.dmabuf_fd;
             out_gpu_view->dmabuf_fourcc = slot.dmabuf_fourcc;
             out_gpu_view->dmabuf_stride = slot.dmabuf_stride;
             out_gpu_view->dmabuf_offset = slot.dmabuf_offset;
@@ -3153,7 +3176,7 @@ struct GlDesktopEffectRenderer::Impl {
 
             lk_native_frame_descriptor desc{};
             desc.struct_size = sizeof(desc);
-            desc.frame_kind = (slot.dmabuf_fd >= 0) ? LK_NATIVE_FRAME_LINUX_DMABUF : 0u;
+            desc.frame_kind = (leased_dmabuf_fd >= 0) ? LK_NATIVE_FRAME_LINUX_DMABUF : 0u;
             desc.path = static_cast<uint32_t>(params.output_path);
             desc.width = slot.width;
             desc.height = slot.height;
@@ -3162,8 +3185,8 @@ struct GlDesktopEffectRenderer::Impl {
             desc.color_range = params.color_range;
             desc.timestamp_us = timestamp_us;
             desc.allocation_id = slot.allocation_id;
-            desc.native_handle = (slot.dmabuf_fd >= 0)
-                ? static_cast<uintptr_t>(slot.dmabuf_fd)
+            desc.native_handle = (leased_dmabuf_fd >= 0)
+                ? static_cast<uintptr_t>(leased_dmabuf_fd)
                 : static_cast<uintptr_t>(slot.tex);
             desc.ready_sync.struct_size = sizeof(desc.ready_sync);
             if (sync_fd >= 0) {

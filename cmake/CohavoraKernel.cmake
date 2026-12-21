@@ -273,7 +273,6 @@ target_link_libraries(cohavora_kernel_rtc PUBLIC
     cohavora_whiteboard_model
     cohavora_business_core
     cohavora_plugins
-    cohavora_mimalloc_runtime
     cohavora_fast_json
     asio::asio
     OpenSSL::SSL

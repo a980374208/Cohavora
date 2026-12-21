@@ -160,6 +160,7 @@ struct TriggerMask {
     bool has_colon = false;
     bool has_equal = false;
     bool has_url_query = false;
+    bool has_url_authority = false;
     bool has_eyj = false;
     bool has_bearer = false;
     bool has_api_hint = false;
@@ -171,6 +172,7 @@ TriggerMask ScanTriggers(std::string_view in) noexcept {
     const size_t n = in.size();
     bool has_q_or_hash = false;
     bool has_slash_slash = false;
+    bool has_at = false;
     for (size_t i = 0; i < n; ++i) {
         const unsigned char ch = static_cast<unsigned char>(p[i]);
         switch (ch) {
@@ -194,6 +196,9 @@ TriggerMask ScanTriggers(std::string_view in) noexcept {
         case '?':
         case '#':
             has_q_or_hash = true;
+            break;
+        case '@':
+            has_at = true;
             break;
         case 'e':
             if (i + 2 < n && p[i + 1] == 'y' && p[i + 2] == 'J') {
@@ -233,6 +238,7 @@ TriggerMask ScanTriggers(std::string_view in) noexcept {
         }
     }
     m.has_url_query = has_slash_slash && has_q_or_hash;
+    m.has_url_authority = has_slash_slash && has_at;
     return m;
 }
 
@@ -356,17 +362,21 @@ std::optional<std::string> TryRedactJsonSecrets(std::string_view in) {
                         }
                         ++val_end;
                     }
+                    if (!mutated) {
+                        out.reserve(n);
+                        mutated = true;
+                    }
+                    out.append(in.substr(copied, (cur + 1) - copied));
                     if (val_end < n && p[val_end] == '"') {
-                        if (!mutated) {
-                            out.reserve(n);
-                            mutated = true;
-                        }
-                        out.append(in.substr(copied, (cur + 1) - copied));
                         out.append("***\"");
                         copied = val_end + 1;
-                        i = copied;
-                        continue;
+                    } else {
+                        // Truncated/unclosed JSON secret value: redact from opening quote to end-of-string.
+                        out.append("***");
+                        copied = n;
                     }
+                    i = copied;
+                    continue;
                 }
             }
             i = key_end + 1;
@@ -462,8 +472,16 @@ std::optional<std::string> TryRedactBearerAndHeaders(std::string_view in, bool h
     return out;
 }
 
-std::optional<std::string> TryRedactJwtAndUrls(std::string_view in, bool has_url_query, bool has_eyj) {
-    if (!has_url_query && !has_eyj) return std::nullopt;
+bool IsAsciiAlpha(unsigned char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+bool IsSchemeChar(unsigned char ch) noexcept {
+    return IsAsciiAlpha(ch) || (ch >= '0' && ch <= '9') || ch == '+' || ch == '.' || ch == '-';
+}
+
+std::optional<std::string> TryRedactJwtAndUrls(std::string_view in, bool has_url_query, bool has_url_authority, bool has_eyj) {
+    if (!has_url_query && !has_url_authority && !has_eyj) return std::nullopt;
     std::string out;
     bool mutated = false;
     size_t copied = 0;
@@ -471,43 +489,82 @@ std::optional<std::string> TryRedactJwtAndUrls(std::string_view in, bool has_url
     const size_t n = in.size();
     size_t i = 0;
     while (i < n) {
-        if (has_url_query && (p[i] == 'h' || p[i] == 'H' || p[i] == 'w' || p[i] == 'W')) {
-            bool is_url = false;
-            for (std::string_view scheme : {"https://", "http://", "wss://", "ws://"}) {
-                if (i + scheme.size() < n && EqualsIgnoreCase(in.substr(i, scheme.size()), scheme)) {
-                    size_t cur = i + scheme.size();
-                    while (cur < n) {
-                        const char ch = p[cur];
+        if ((has_url_query || has_url_authority) &&
+            p[i] == ':' && i + 2 < n && p[i + 1] == '/' && p[i + 2] == '/') {
+            size_t scheme_start = i;
+            while (scheme_start > copied && (i - scheme_start) < 16 &&
+                   IsSchemeChar(static_cast<unsigned char>(p[scheme_start - 1]))) {
+                --scheme_start;
+            }
+            if (scheme_start < i && IsAsciiAlpha(static_cast<unsigned char>(p[scheme_start])) &&
+                HasWordBoundaryBefore(in, scheme_start)) {
+                const std::string_view scheme = in.substr(scheme_start, i - scheme_start);
+                if (!EqualsIgnoreCase(scheme, "file")) {
+                    const size_t auth_start = i + 3;
+                    size_t auth_end = auth_start;
+                    size_t auth_at = std::string_view::npos;
+                    while (auth_end < n) {
+                        const char ch = p[auth_end];
                         if (IsAsciiSpace(static_cast<unsigned char>(ch)) ||
-                            ch == '"' || ch == '\'' || ch == '<' || ch == '>') {
+                            ch == '"' || ch == '\'' || ch == '<' || ch == '>' ||
+                            ch == '/' || ch == '?' || ch == '#') {
                             break;
                         }
-                        if (ch == '?' || ch == '#') {
-                            size_t q_end = cur + 1;
-                            while (q_end < n) {
-                                const char qch = p[q_end];
-                                if (IsAsciiSpace(static_cast<unsigned char>(qch)) ||
-                                    qch == '"' || qch == '\'' || qch == '<' || qch == '>') {
-                                    break;
-                                }
-                                ++q_end;
-                            }
-                            if (q_end > cur + 1) {
-                                if (!mutated) { out.reserve(n); mutated = true; }
-                                out.append(in.substr(copied, cur - copied));
-                                out.append("?<redacted>");
-                                copied = q_end;
-                                i = q_end;
-                                is_url = true;
-                            }
-                            break;
+                        if (ch == '@') {
+                            auth_at = auth_end;
                         }
-                        ++cur;
+                        ++auth_end;
                     }
-                    if (is_url) break;
+                    bool url_mutated = false;
+                    if (has_url_authority && auth_at != std::string_view::npos && auth_end > auth_start) {
+                        if (!mutated) { out.reserve(n); mutated = true; }
+                        out.append(in.substr(copied, auth_start - copied));
+                        out.append("<redacted>@");
+                        copied = auth_at + 1;
+                        url_mutated = true;
+                    }
+                    const bool redact_query_for_scheme =
+                        EqualsIgnoreCase(scheme, "https") || EqualsIgnoreCase(scheme, "http") ||
+                        EqualsIgnoreCase(scheme, "wss") || EqualsIgnoreCase(scheme, "ws");
+                    if (has_url_query && redact_query_for_scheme) {
+                        size_t cur = auth_end;
+                        while (cur < n) {
+                            const char ch = p[cur];
+                            if (IsAsciiSpace(static_cast<unsigned char>(ch)) ||
+                                ch == '"' || ch == '\'' || ch == '<' || ch == '>') {
+                                break;
+                            }
+                            if (ch == '?' || ch == '#') {
+                                size_t q_end = cur + 1;
+                                while (q_end < n) {
+                                    const char qch = p[q_end];
+                                    if (IsAsciiSpace(static_cast<unsigned char>(qch)) ||
+                                        qch == '"' || qch == '\'' || qch == '<' || qch == '>') {
+                                        break;
+                                    }
+                                    ++q_end;
+                                }
+                                if (q_end > cur + 1) {
+                                    if (!mutated) { out.reserve(n); mutated = true; }
+                                    out.append(in.substr(copied, cur - copied));
+                                    out.append("?<redacted>");
+                                    copied = q_end;
+                                    i = q_end;
+                                    url_mutated = true;
+                                }
+                                break;
+                            }
+                            ++cur;
+                        }
+                    }
+                    if (url_mutated) {
+                        if (i < auth_end) {
+                            i = auth_end;
+                        }
+                        continue;
+                    }
                 }
             }
-            if (is_url) continue;
         }
         if (has_eyj && p[i] == 'e' && HasWordBoundaryBefore(in, i) && i + 16 < n &&
             p[i + 1] == 'y' && p[i + 2] == 'J') {
@@ -725,8 +782,8 @@ std::string RedactLogText(std::string_view raw_text) {
             cur = owned;
         }
     }
-    if (mask.has_url_query || mask.has_eyj) {
-        if (auto next = TryRedactJwtAndUrls(cur, mask.has_url_query, mask.has_eyj)) {
+    if (mask.has_url_query || mask.has_url_authority || mask.has_eyj) {
+        if (auto next = TryRedactJwtAndUrls(cur, mask.has_url_query, mask.has_url_authority, mask.has_eyj)) {
             owned = std::move(*next);
             cur = owned;
         }

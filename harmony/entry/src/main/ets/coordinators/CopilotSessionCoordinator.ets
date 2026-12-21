@@ -255,6 +255,15 @@ export class CopilotSessionCoordinator {
     );
   }
 
+  public async loadInitialSavedMinutesAsync(): Promise<Array<SavedMeetingMinutesItem>> {
+    const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
+    return this.minutesHistoryStore.loadAsync(
+      this.context.filesDir,
+      this.currentMinutesScopeKey(),
+      allowEncrypted
+    );
+  }
+
   public clearSavedMinutesMemory(): void {
     this.minutesHistoryStore.clearInMemory();
   }

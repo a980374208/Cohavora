@@ -92,6 +92,9 @@ signals:
 
 private:
     enum class Operation { None, Manifest, Installer, Launch, Export };
+#ifdef Q_OS_WIN
+    struct SignatureTaskState;
+#endif
 
     bool hasValidConfiguration();
     bool isAllowedRequest(const QUrl &url) const;
@@ -106,6 +109,10 @@ private:
     void retryOrFail(Error error);
     void fail(Error error);
     void verifyInstallerChunk(quint64 generation);
+#ifdef Q_OS_WIN
+    void finishLaunchAfterSignature(quint64 generation, bool signatureOk);
+#endif
+    void executeVerifiedLaunch(quint64 generation);
     bool exportDirectoryMatchesPath() const;
     bool isCurrent(QNetworkReply *reply, quint64 generation) const;
 
@@ -134,6 +141,9 @@ private:
     std::unique_ptr<QTemporaryDir> downloadDirectory_;
     std::unique_ptr<QFile> file_;
     std::unique_ptr<QCryptographicHash> hash_;
+#ifdef Q_OS_WIN
+    std::shared_ptr<SignatureTaskState> signatureTaskState_;
+#endif
     std::unique_ptr<QSaveFile> exportFile_;
     std::unique_ptr<QTemporaryDir> exportDirectory_;
     int exportParentDescriptor_ = -1;

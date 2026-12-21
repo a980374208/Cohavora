@@ -2,6 +2,7 @@ package com.cohavora.core.media
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import com.cohavora.kernel.MediaEffectPluginNative
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -17,7 +18,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
 
 enum class VirtualBackgroundModeUi(val wireName: String) {
     Off("off"),
@@ -324,6 +331,230 @@ class MediaEffectsController(
 
         private const val MAX_CUSTOM_BG_WIDTH = 1280
         private const val MAX_CUSTOM_BG_HEIGHT = 720
+        private const val MAX_PACK_DOWNLOAD_BYTES = 32L * 1024L * 1024L
+        private const val MAX_PACK_REDIRECTS = 5
+        private const val PACK_DOWNLOAD_CONNECT_TIMEOUT_MS = 15_000
+        private const val PACK_DOWNLOAD_READ_TIMEOUT_MS = 30_000
+        private const val PACK_CANCEL_POLL_INTERVAL_MS = 100L
+        private const val PACK_DOWNLOAD_BUFFER_BYTES = 16 * 1024
+
+        private val packDownloadHandlerRegistered = AtomicBoolean(false)
+        private val packDownloadHandler = MediaEffectPluginNative.PackDownloadHandler { downloadUrl, destPath, cancelToken ->
+            val pollCancel = cancelToken > 0L
+            downloadPackWithHttps(
+                downloadUrl = downloadUrl.orEmpty(),
+                destPath = destPath.orEmpty(),
+                isCancelled = if (pollCancel) {
+                    { MediaEffectPluginNative.isPackDownloadCancelled(cancelToken) }
+                } else {
+                    { false }
+                },
+                enableCancelWatcher = pollCancel,
+            )
+        }
+
+        private fun ensurePackDownloadHandlerRegistered() {
+            if (!packDownloadHandlerRegistered.compareAndSet(false, true)) return
+            val st = runCatching {
+                MediaEffectPluginNative.setPackDownloadHandler(packDownloadHandler)
+            }.getOrDefault(COHAVORA_STATUS_INIT_FAILED)
+            if (st != COHAVORA_STATUS_OK) {
+                packDownloadHandlerRegistered.set(false)
+            }
+        }
+
+        private fun safeIsCancelled(check: () -> Boolean): Boolean =
+            runCatching { check() }.getOrDefault(true)
+
+        private fun moveFileAtomically(tempFile: File, destFile: File): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    java.nio.file.Files.move(
+                        tempFile.toPath(),
+                        destFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    )
+                    return true
+                } catch (_: Exception) {
+                    // Fall through to POSIX renameTo / non-atomic replace.
+                }
+            }
+            if (tempFile.renameTo(destFile)) {
+                return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return try {
+                    java.nio.file.Files.move(
+                        tempFile.toPath(),
+                        destFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            return false
+        }
+
+        internal fun downloadPackWithHttps(
+            downloadUrl: String,
+            destPath: String,
+            isCancelled: () -> Boolean,
+            enableCancelWatcher: Boolean = true,
+        ): String? {
+            val trimmedUrl = downloadUrl.trim()
+            val trimmedDest = destPath.trim()
+            if (trimmedUrl.isEmpty()) return "invalid_url"
+            if (trimmedDest.isEmpty()) return "invalid_dest"
+
+            var currentUrl = runCatching { URL(trimmedUrl) }.getOrNull() ?: return "invalid_url"
+            if (!currentUrl.protocol.equals("https", ignoreCase = true) || currentUrl.host.isNullOrBlank()) {
+                return "insecure_url"
+            }
+
+            val destFile = File(trimmedDest)
+            val parentDir = destFile.parentFile ?: return "invalid_dest"
+            if (!parentDir.exists() && !parentDir.mkdirs()) {
+                return "io_error"
+            }
+
+            val activeConn = AtomicReference<HttpsURLConnection?>(null)
+            val cancelled = AtomicBoolean(false)
+            val watcherDone = AtomicBoolean(false)
+            val waitObj = Object()
+            var tempFile: File? = null
+            var moved = false
+
+            val watcher = if (enableCancelWatcher) {
+                Thread({
+                    while (!watcherDone.get()) {
+                        if (safeIsCancelled(isCancelled)) {
+                            cancelled.set(true)
+                            runCatching { activeConn.get()?.disconnect() }
+                            break
+                        }
+                        synchronized(waitObj) {
+                            if (!watcherDone.get()) {
+                                runCatching { waitObj.wait(PACK_CANCEL_POLL_INTERVAL_MS) }
+                            }
+                        }
+                    }
+                }, "chv-pack-dl-cancel").apply {
+                    isDaemon = true
+                    start()
+                }
+            } else {
+                null
+            }
+
+            try {
+                var hops = 0
+                var conn: HttpsURLConnection? = null
+                while (true) {
+                    if (cancelled.get() || safeIsCancelled(isCancelled)) {
+                        return "cancelled"
+                    }
+                    if (!currentUrl.protocol.equals("https", ignoreCase = true) || currentUrl.host.isNullOrBlank()) {
+                        return if (hops == 0) "insecure_url" else "insecure_redirect"
+                    }
+                    val opened = runCatching { currentUrl.openConnection() as? HttpsURLConnection }.getOrNull()
+                        ?: return "insecure_url"
+                    opened.instanceFollowRedirects = false
+                    opened.useCaches = false
+                    opened.connectTimeout = PACK_DOWNLOAD_CONNECT_TIMEOUT_MS
+                    opened.readTimeout = PACK_DOWNLOAD_READ_TIMEOUT_MS
+                    opened.requestMethod = "GET"
+                    activeConn.set(opened)
+                    if (cancelled.get() || safeIsCancelled(isCancelled)) {
+                        opened.disconnect()
+                        return "cancelled"
+                    }
+                    val statusCode = opened.responseCode
+                    if (cancelled.get() || safeIsCancelled(isCancelled)) {
+                        opened.disconnect()
+                        return "cancelled"
+                    }
+                    if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
+                        statusCode == 307 || statusCode == 308
+                    ) {
+                        val location = opened.getHeaderField("Location")?.trim().orEmpty()
+                        activeConn.compareAndSet(opened, null)
+                        opened.disconnect()
+                        if (location.isEmpty()) return "invalid_redirect"
+                        if (hops >= MAX_PACK_REDIRECTS) return "too_many_redirects"
+                        val nextUrl = runCatching { URL(currentUrl, location) }.getOrNull()
+                            ?: return "invalid_redirect"
+                        if (!nextUrl.protocol.equals("https", ignoreCase = true) || nextUrl.host.isNullOrBlank()) {
+                            return "insecure_redirect"
+                        }
+                        currentUrl = nextUrl
+                        hops += 1
+                        continue
+                    }
+                    if (statusCode != HttpsURLConnection.HTTP_OK) {
+                        activeConn.compareAndSet(opened, null)
+                        opened.disconnect()
+                        return "http_error_$statusCode"
+                    }
+                    conn = opened
+                    break
+                }
+
+                val finalConn = conn ?: return "network_error"
+                val contentLength = finalConn.contentLengthLong
+                if (contentLength > MAX_PACK_DOWNLOAD_BYTES) {
+                    return "pack_too_large"
+                }
+
+                val outTemp = File(parentDir, "${destFile.name}.${System.nanoTime()}.tmp")
+                tempFile = outTemp
+                var totalBytes = 0L
+                val buffer = ByteArray(PACK_DOWNLOAD_BUFFER_BYTES)
+                finalConn.inputStream.use { input ->
+                    FileOutputStream(outTemp).use { output ->
+                        while (true) {
+                            if (cancelled.get() || safeIsCancelled(isCancelled)) {
+                                return "cancelled"
+                            }
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            totalBytes += read.toLong()
+                            if (totalBytes > MAX_PACK_DOWNLOAD_BYTES) {
+                                return "pack_too_large"
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                        runCatching { output.fd.sync() }
+                    }
+                }
+                if (cancelled.get() || safeIsCancelled(isCancelled)) {
+                    return "cancelled"
+                }
+                if (!moveFileAtomically(outTemp, destFile)) {
+                    return "rename_failed"
+                }
+                moved = true
+                return null
+            } catch (_: IOException) {
+                return if (cancelled.get() || safeIsCancelled(isCancelled)) "cancelled" else "network_error"
+            } catch (_: SecurityException) {
+                return "network_error"
+            } catch (_: Exception) {
+                return if (cancelled.get() || safeIsCancelled(isCancelled)) "cancelled" else "io_error"
+            } finally {
+                watcherDone.set(true)
+                synchronized(waitObj) { waitObj.notifyAll() }
+                watcher?.let { runCatching { it.join(500L) } }
+                activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+                if (!moved) {
+                    tempFile?.let { runCatching { it.delete() } }
+                }
+            }
+        }
 
         fun defaultVirtualBgPresets(): List<VirtualBackgroundPresetUi> = listOf(
             VirtualBackgroundPresetUi(
@@ -393,6 +624,7 @@ class MediaEffectsController(
         synchronized(lock) {
             boundRuntimeHandle = runtimeHandle
         }
+        ensurePackDownloadHandlerRegistered()
         MediaEffectPluginNative.setE2eeRequired(runtimeHandle, e2eeRequired)
         _state.update {
             it.copy(

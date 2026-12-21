@@ -382,6 +382,16 @@ class UserEventStreamClient internal constructor(
         writePresenceWatch(activeWs, fixedUserIds, viewportUserIds)
     }
 
+    private fun sendCallAcceptedAck(serial: Long, authGen: Long, callId: String) {
+        val socket = synchronized(this@UserEventStreamClient) {
+            if (serial == connectionSerial.get() && authGen == activeAuthGen) activeWs else null
+        } ?: return
+        val ack = JSONObject()
+            .put("type", "call.accepted.ack")
+            .put("callID", callId)
+        socket.send(ack.toString())
+    }
+
     private fun writePresenceWatch(socket: WebSocket?, fixedUserIds: List<String>?, viewportUserIds: List<String>?) {
         val frame = JSONObject().put("type", "presence.watch")
         fixedUserIds?.let { ids ->
@@ -760,7 +770,14 @@ class UserEventStreamClient internal constructor(
             }
 
             "call.incoming" -> deliverFrame(UserStreamEvent.CallIncoming(OpenMeetingJsonParsers.parseCallSession(payload)))
-            "call.accepted" -> deliverFrame(UserStreamEvent.CallAccepted(OpenMeetingJsonParsers.parseAcceptCallResponse(payload)))
+            "call.accepted" -> {
+                val accepted = OpenMeetingJsonParsers.parseAcceptCallResponse(payload)
+                val callId = accepted.session.callId.ifBlank { payload.safeString("callID") }.trim()
+                if (callId.isNotBlank()) {
+                    sendCallAcceptedAck(serial, authGen, callId)
+                }
+                deliverFrame(UserStreamEvent.CallAccepted(accepted))
+            }
             "call.rejected" -> deliverFrame(UserStreamEvent.CallRejected(OpenMeetingJsonParsers.parseCallSession(payload)))
             "call.cancelled" -> deliverFrame(UserStreamEvent.CallCancelled(OpenMeetingJsonParsers.parseCallSession(payload)))
             "call.timeout" -> deliverFrame(UserStreamEvent.CallTimeout(OpenMeetingJsonParsers.parseCallSession(payload)))

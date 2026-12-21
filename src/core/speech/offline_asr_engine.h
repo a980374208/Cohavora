@@ -176,6 +176,10 @@ private:
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
     std::deque<PcmFrame> queue_;
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
+    bool joining_ = false;
+    std::thread::id joining_thread_id_{};
     std::thread worker_;
     std::atomic<bool> started_{false};
     std::atomic<bool> stopped_{false};

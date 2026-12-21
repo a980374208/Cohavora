@@ -895,7 +895,18 @@ struct SlotLeaseState {
 struct SlotReleaseProxy {
     std::shared_ptr<SlotLeaseState> state;
     CVPixelBufferRef pixel_buffer = nullptr;
+    // Retain MTLSharedEvent until refcount hits 0 so pool teardown/Shutdown cannot
+    // leave in-flight ready_sync.handle dangling.
+    id<MTLSharedEvent> ready_event = nil;
     std::atomic<uint32_t> refcount{1};
+
+    ~SlotReleaseProxy() noexcept {
+        if (pixel_buffer) {
+            CVPixelBufferRelease(pixel_buffer);
+            pixel_buffer = nullptr;
+        }
+        COHAVORA_MTL_RELEASE(ready_event);
+    }
 };
 
 void DrainSlotCompletedPendingLocked(SlotLeaseState& st) noexcept {
@@ -1665,12 +1676,8 @@ struct MetalEffectRenderer::Impl {
             output_pool = nullptr;
         }
         for (auto& s : output_slots) {
-            if (s.lease_state) {
-                std::lock_guard<std::mutex> lock(s.lease_state->mutex);
-                DrainSlotCompletedPendingLocked(*s.lease_state);
-                s.lease_state->in_use = false;
-                s.lease_state->discard_buffer = false;
-            }
+            // Detach old lease_state instead of mutating in_use on in-flight prior-resolution frames.
+            s.lease_state = std::make_shared<SlotLeaseState>();
         }
 
         NSDictionary* pool_attrs = @{
@@ -2558,6 +2565,7 @@ struct MetalEffectRenderer::Impl {
         auto* proxy = new SlotReleaseProxy();
         proxy->state = slot->lease_state;
         proxy->pixel_buffer = out_pb;
+        proxy->ready_event = (slot->ready_event != nil) ? COHAVORA_MTL_RETAIN(slot->ready_event) : nil;
         proxy->refcount.store(1u, std::memory_order_relaxed);
 
         lk_native_frame_descriptor desc{};

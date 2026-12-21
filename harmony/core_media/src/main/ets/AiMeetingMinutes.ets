@@ -16,6 +16,7 @@ import {
   createDefaultAiAgentProfile
 } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
+import { CredentialStore } from 'core_storage';
 import { CoreMediaStrings } from './CoreMediaStrings';
 import { AiModelCapabilitiesResolver, AppliedCustomHeaderFlags } from './AiModelCapabilities';
 import {
@@ -29,6 +30,8 @@ import {
 import { SafeAiHttpHelper } from './SafeAiHttpHelper';
 
 const MINUTES_LOG_TAG: string = 'AiMeetingMinutes';
+const MINUTES_HUKS_KEY_ALIAS: string = 'cohavora_meeting_minutes_aes256_gcm_v1';
+const MINUTES_HUKS_PREFIX: string = 'v1:';
 
 export interface StructuredMeetingMinutes {
   title: string;
@@ -1291,12 +1294,22 @@ export class AiMeetingMinutes {
   }
 }
 
+interface ParsedMinutesResult {
+  items: Array<SavedMeetingMinutesItem>;
+  prunedEncrypted: boolean;
+}
+
 /**
  * Atomic file-backed persistence store keeping up to 20 structured meeting minutes locally.
  */
 export class MeetingMinutesHistoryStore {
   private items: Array<SavedMeetingMinutesItem> = [];
   private loadedPath: string = '';
+  private deletedIds: Set<string> = new Set<string>();
+  private accountEpoch: number = 0;
+  private storeSeq: number = 0;
+  private persistTmpSeq: number = 0;
+  private writeChain: Promise<void> = Promise.resolve();
 
   public getItems(): Array<SavedMeetingMinutesItem> {
     return this.items.slice();
@@ -1305,6 +1318,10 @@ export class MeetingMinutesHistoryStore {
   private static sanitizeScope(raw: string): string {
     const cleaned: string = raw.trim().replace(/[^A-Za-z0-9_-]/g, '_');
     return cleaned.length > 0 ? cleaned.slice(0, 64) : 'guest';
+  }
+
+  private static buildAadLabel(scopeKey: string): string {
+    return `cohavora.minutes.v1:${MeetingMinutesHistoryStore.sanitizeScope(scopeKey)}`;
   }
 
   private static resolveScopedDir(filesDir: string): string {
@@ -1316,6 +1333,81 @@ export class MeetingMinutesHistoryStore {
     return `${MeetingMinutesHistoryStore.resolveScopedDir(filesDir)}/minutes_history_${safeScope}.json`;
   }
 
+  private static parseMinutesArray(
+    jsonText: string,
+    allowEncryptedPersistence: boolean
+  ): ParsedMinutesResult | null {
+    const rootObj: Object | null = JSON.parse(jsonText);
+    if (!Array.isArray(rootObj)) {
+      return null;
+    }
+    const arr: Array<Object> = rootObj as Array<Object>;
+    const parsed: Array<SavedMeetingMinutesItem> = [];
+    let prunedEncrypted: boolean = false;
+    for (let i: number = 0; i < arr.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(arr[i]);
+      if (rec === null) {
+        continue;
+      }
+      const id: string = JsonFieldReader.str(rec, 'id');
+      if (id.length === 0) {
+        continue;
+      }
+      const itemE2ee: boolean = JsonFieldReader.bool(rec, 'e2eeRequired', false);
+      if (itemE2ee && !allowEncryptedPersistence) {
+        prunedEncrypted = true;
+        continue;
+      }
+      const sourceRaw: string = JsonFieldReader.str(rec, 'source');
+      const rawStructured: Array<Object> = JsonFieldReader.arr(rec, 'actionItemsStructured');
+      const parsedStructured: Array<CopilotActionItemUi> = [];
+      for (let j: number = 0; j < rawStructured.length; j++) {
+        const itemRec: Record<string, Object> | null = JsonFieldReader.asRecord(rawStructured[j]);
+        if (itemRec === null) {
+          continue;
+        }
+        const task: string = JsonFieldReader.str(itemRec, 'task').trim();
+        if (task.length === 0) {
+          continue;
+        }
+        const owner: string = JsonFieldReader.str(itemRec, 'owner').trim();
+        parsedStructured.push({ owner: owner, task: task });
+      }
+      const minutesSourceRaw: string = JsonFieldReader.str(rec, 'minutesSource');
+      let resolvedMinutesSource: MeetingMinutesSource;
+      if (minutesSourceRaw === MeetingMinutesSource.AI_GENERATED) {
+        resolvedMinutesSource = MeetingMinutesSource.AI_GENERATED;
+      } else if (minutesSourceRaw === MeetingMinutesSource.MANUAL) {
+        resolvedMinutesSource = MeetingMinutesSource.MANUAL;
+      } else if (minutesSourceRaw === MeetingMinutesSource.LOCAL_AUTO) {
+        resolvedMinutesSource = MeetingMinutesSource.LOCAL_AUTO;
+      } else {
+        resolvedMinutesSource = sourceRaw === 'llm_enhanced'
+          ? MeetingMinutesSource.AI_GENERATED
+          : MeetingMinutesSource.LOCAL_AUTO;
+      }
+      parsed.push({
+        id: id,
+        meetingId: JsonFieldReader.str(rec, 'meetingId'),
+        meetingTitle: JsonFieldReader.str(rec, 'meetingTitle'),
+        createdAtMs: JsonFieldReader.num(rec, 'createdAtMs', 0),
+        summary: JsonFieldReader.str(rec, 'summary'),
+        keyPoints: JsonFieldReader.strList(rec, 'keyPoints'),
+        decisions: JsonFieldReader.strList(rec, 'decisions'),
+        actionItems: AiMeetingMinutes.formatStructuredActions(parsedStructured),
+        actionItemsStructured: parsedStructured,
+        markdown: JsonFieldReader.str(rec, 'markdown'),
+        source: sourceRaw === 'llm_enhanced' ? 'llm_enhanced' : 'native_c_extractor',
+        minutesSource: resolvedMinutesSource,
+        e2eeRequired: itemE2ee
+      });
+    }
+    parsed.sort((a: SavedMeetingMinutesItem, b: SavedMeetingMinutesItem): number =>
+      b.createdAtMs - a.createdAtMs
+    );
+    return { items: parsed.slice(0, MAX_SAVED_MINUTES_HISTORY), prunedEncrypted: prunedEncrypted };
+  }
+
   public load(
     filesDir: string,
     scopeKey: string = 'guest',
@@ -1323,6 +1415,9 @@ export class MeetingMinutesHistoryStore {
   ): Array<SavedMeetingMinutesItem> {
     const scopedPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
     const priorUnscopedPath: string = `${filesDir}/minutes_history.json`;
+    if (this.loadedPath !== scopedPath) {
+      this.deletedIds.clear();
+    }
     this.loadedPath = scopedPath;
     let sourcePath: string = scopedPath;
     let migratedFromUnscoped: boolean = false;
@@ -1336,93 +1431,119 @@ export class MeetingMinutesHistoryStore {
           return [];
         }
       }
-      const text: string = fileIo.readTextSync(sourcePath);
-      const rootObj: Object | null = JSON.parse(text);
-      if (!Array.isArray(rootObj)) {
+      const text: string = fileIo.readTextSync(sourcePath).trim();
+      if (text.startsWith(MINUTES_HUKS_PREFIX)) {
+        // HUKS decryption is asynchronous in API 20; loadAsync() populates encrypted entries.
+        return this.items.slice();
+      }
+      const decoded: ParsedMinutesResult | null = MeetingMinutesHistoryStore.parseMinutesArray(text, allowEncryptedPersistence);
+      if (decoded === null) {
         this.items = [];
         return [];
       }
-      const arr: Array<Object> = rootObj as Array<Object>;
-      const parsed: Array<SavedMeetingMinutesItem> = [];
-      let prunedEncrypted: boolean = false;
-      for (let i: number = 0; i < arr.length; i++) {
-        const rec: Record<string, Object> | null = JsonFieldReader.asRecord(arr[i]);
-        if (rec === null) {
-          continue;
-        }
-        const id: string = JsonFieldReader.str(rec, 'id');
-        if (id.length === 0) {
-          continue;
-        }
-        const itemE2ee: boolean = JsonFieldReader.bool(rec, 'e2eeRequired', false);
-        if (itemE2ee && !allowEncryptedPersistence) {
-          prunedEncrypted = true;
-          continue;
-        }
-        const sourceRaw: string = JsonFieldReader.str(rec, 'source');
-        const rawStructured: Array<Object> = JsonFieldReader.arr(rec, 'actionItemsStructured');
-        const parsedStructured: Array<CopilotActionItemUi> = [];
-        for (let j: number = 0; j < rawStructured.length; j++) {
-          const itemRec: Record<string, Object> | null = JsonFieldReader.asRecord(rawStructured[j]);
-          if (itemRec === null) {
-            continue;
-          }
-          const task: string = JsonFieldReader.str(itemRec, 'task').trim();
-          if (task.length === 0) {
-            continue;
-          }
-          const owner: string = JsonFieldReader.str(itemRec, 'owner').trim();
-          parsedStructured.push({ owner: owner, task: task });
-        }
-        const minutesSourceRaw: string = JsonFieldReader.str(rec, 'minutesSource');
-        let resolvedMinutesSource: MeetingMinutesSource;
-        if (minutesSourceRaw === MeetingMinutesSource.AI_GENERATED) {
-          resolvedMinutesSource = MeetingMinutesSource.AI_GENERATED;
-        } else if (minutesSourceRaw === MeetingMinutesSource.MANUAL) {
-          resolvedMinutesSource = MeetingMinutesSource.MANUAL;
-        } else if (minutesSourceRaw === MeetingMinutesSource.LOCAL_AUTO) {
-          resolvedMinutesSource = MeetingMinutesSource.LOCAL_AUTO;
-        } else {
-          resolvedMinutesSource = sourceRaw === 'llm_enhanced'
-            ? MeetingMinutesSource.AI_GENERATED
-            : MeetingMinutesSource.LOCAL_AUTO;
-        }
-        parsed.push({
-          id: id,
-          meetingId: JsonFieldReader.str(rec, 'meetingId'),
-          meetingTitle: JsonFieldReader.str(rec, 'meetingTitle'),
-          createdAtMs: JsonFieldReader.num(rec, 'createdAtMs', 0),
-          summary: JsonFieldReader.str(rec, 'summary'),
-          keyPoints: JsonFieldReader.strList(rec, 'keyPoints'),
-          decisions: JsonFieldReader.strList(rec, 'decisions'),
-          actionItems: AiMeetingMinutes.formatStructuredActions(parsedStructured),
-          actionItemsStructured: parsedStructured,
-          markdown: JsonFieldReader.str(rec, 'markdown'),
-          source: sourceRaw === 'llm_enhanced' ? 'llm_enhanced' : 'native_c_extractor',
-          minutesSource: resolvedMinutesSource,
-          e2eeRequired: itemE2ee
-        });
-      }
-      parsed.sort((a: SavedMeetingMinutesItem, b: SavedMeetingMinutesItem): number =>
-        b.createdAtMs - a.createdAtMs
+      this.items = decoded.items;
+      // Migrate legacy plaintext files to HUKS-encrypted storage asynchronously.
+      this.enqueuePersistEncrypted(
+        filesDir,
+        scopeKey,
+        allowEncryptedPersistence,
+        migratedFromUnscoped ? priorUnscopedPath : ''
       );
-      this.items = parsed.slice(0, MAX_SAVED_MINUTES_HISTORY);
-      if (migratedFromUnscoped || prunedEncrypted) {
-        this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
-        if (migratedFromUnscoped) {
-          try {
-            if (fileIo.accessSync(priorUnscopedPath)) {
-              fileIo.unlinkSync(priorUnscopedPath);
-            }
-          } catch (_) {
-          }
-        }
-      }
       return this.items.slice();
     } catch (err) {
       CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.load', err as Object);
       this.items = [];
       return [];
+    }
+  }
+
+  public async loadAsync(
+    filesDir: string,
+    scopeKey: string = 'guest',
+    allowEncryptedPersistence: boolean = false
+  ): Promise<Array<SavedMeetingMinutesItem>> {
+    const myEpoch: number = this.accountEpoch;
+    const mySeq: number = this.storeSeq;
+    const scopedPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
+    const priorUnscopedPath: string = `${filesDir}/minutes_history.json`;
+    if (this.loadedPath !== scopedPath) {
+      this.deletedIds.clear();
+    }
+    this.loadedPath = scopedPath;
+    let sourcePath: string = scopedPath;
+    let migratedFromUnscoped: boolean = false;
+    try {
+      if (!fileIo.accessSync(scopedPath)) {
+        if (fileIo.accessSync(priorUnscopedPath)) {
+          sourcePath = priorUnscopedPath;
+          migratedFromUnscoped = true;
+        } else {
+          if (myEpoch === this.accountEpoch && mySeq === this.storeSeq) {
+            this.items = [];
+          }
+          return this.items.slice();
+        }
+      }
+      const rawText: string = fileIo.readTextSync(sourcePath).trim();
+      if (myEpoch !== this.accountEpoch) {
+        return [];
+      }
+      let jsonText: string = rawText;
+      let wasEncrypted: boolean = false;
+      if (rawText.startsWith(MINUTES_HUKS_PREFIX)) {
+        wasEncrypted = true;
+        const plainBytes: Uint8Array = await CredentialStore.decryptBytesWithHuks(
+          MINUTES_HUKS_KEY_ALIAS,
+          MeetingMinutesHistoryStore.buildAadLabel(scopeKey),
+          rawText
+        );
+        if (myEpoch !== this.accountEpoch) {
+          return [];
+        }
+        const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+        jsonText = decoder.decodeToString(plainBytes);
+      }
+      const decoded: ParsedMinutesResult | null = MeetingMinutesHistoryStore.parseMinutesArray(jsonText, allowEncryptedPersistence);
+      if (decoded === null) {
+        if (myEpoch === this.accountEpoch && mySeq === this.storeSeq) {
+          this.items = [];
+        }
+        return this.items.slice();
+      }
+      if (myEpoch !== this.accountEpoch) {
+        return [];
+      }
+      if (mySeq === this.storeSeq) {
+        this.items = decoded.items;
+      } else if (this.loadedPath === scopedPath) {
+        const merged: Array<SavedMeetingMinutesItem> = this.items.slice();
+        const existingIds: Set<string> = new Set<string>();
+        for (let i: number = 0; i < merged.length; i++) {
+          existingIds.add(merged[i].id);
+        }
+        for (let i: number = 0; i < decoded.items.length; i++) {
+          const entry: SavedMeetingMinutesItem = decoded.items[i];
+          if (!existingIds.has(entry.id) && !this.deletedIds.has(entry.id)) {
+            merged.push(entry);
+          }
+        }
+        merged.sort((a: SavedMeetingMinutesItem, b: SavedMeetingMinutesItem): number =>
+          b.createdAtMs - a.createdAtMs
+        );
+        this.items = merged.slice(0, MAX_SAVED_MINUTES_HISTORY);
+      }
+      if (!wasEncrypted || migratedFromUnscoped || decoded.prunedEncrypted) {
+        this.enqueuePersistEncrypted(
+          filesDir,
+          scopeKey,
+          allowEncryptedPersistence,
+          migratedFromUnscoped ? priorUnscopedPath : ''
+        );
+      }
+      return this.items.slice();
+    } catch (err) {
+      CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.loadAsync', err as Object);
+      return this.items.slice();
     }
   }
 
@@ -1436,6 +1557,8 @@ export class MeetingMinutesHistoryStore {
     if (this.loadedPath !== scopedPath && this.items.length === 0) {
       this.load(filesDir, scopeKey, allowEncryptedPersistence);
     }
+    this.storeSeq += 1;
+    this.deletedIds.delete(item.id);
     const next: Array<SavedMeetingMinutesItem> = [item];
     for (let i: number = 0; i < this.items.length; i++) {
       if (this.items[i].id !== item.id) {
@@ -1449,7 +1572,7 @@ export class MeetingMinutesHistoryStore {
     if (item.e2eeRequired && !allowEncryptedPersistence) {
       return this.items.slice();
     }
-    this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
+    this.enqueuePersistEncrypted(filesDir, scopeKey, allowEncryptedPersistence, '');
     return this.items.slice();
   }
 
@@ -1459,6 +1582,8 @@ export class MeetingMinutesHistoryStore {
     scopeKey: string = 'guest',
     allowEncryptedPersistence: boolean = false
   ): Array<SavedMeetingMinutesItem> {
+    this.storeSeq += 1;
+    this.deletedIds.add(id);
     const next: Array<SavedMeetingMinutesItem> = [];
     for (let i: number = 0; i < this.items.length; i++) {
       if (this.items[i].id !== id) {
@@ -1466,55 +1591,86 @@ export class MeetingMinutesHistoryStore {
       }
     }
     this.items = next;
-    this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
+    this.enqueuePersistEncrypted(filesDir, scopeKey, allowEncryptedPersistence, '');
     return this.items.slice();
   }
 
   public clearInMemory(): void {
+    this.accountEpoch += 1;
+    this.storeSeq += 1;
     this.items = [];
     this.loadedPath = '';
+    this.deletedIds.clear();
   }
 
-  private persistSync(
+  private enqueuePersistEncrypted(
     filesDir: string,
-    scopeKey: string = 'guest',
-    allowEncryptedPersistence: boolean = false
+    scopeKey: string,
+    allowEncryptedPersistence: boolean,
+    legacyUnlinkPath: string
   ): void {
     const dirPath: string = MeetingMinutesHistoryStore.resolveScopedDir(filesDir);
     const targetPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
-    const tmpPath: string = `${targetPath}.tmp`;
-    const diskItems: Array<SavedMeetingMinutesItem> = allowEncryptedPersistence
+    const aadLabel: string = MeetingMinutesHistoryStore.buildAadLabel(scopeKey);
+    const myEpoch: number = this.accountEpoch;
+    this.persistTmpSeq += 1;
+    const tmpPath: string = `${targetPath}.${Date.now()}.${this.persistTmpSeq}.tmp`;
+    const diskItems: Array<SavedMeetingMinutesItem> = (allowEncryptedPersistence
       ? this.items
-      : this.items.filter((it: SavedMeetingMinutesItem): boolean => !it.e2eeRequired);
+      : this.items.filter((it: SavedMeetingMinutesItem): boolean => !it.e2eeRequired)
+    ).slice();
     const serialized: string = JSON.stringify(diskItems);
-    const bytes: ArrayBuffer = MeetingMinutesHistoryStore.encodeUtf8(serialized);
-    try {
+    const plainBytes: Uint8Array = new util.TextEncoder('utf-8').encodeInto(serialized);
+
+    this.writeChain = this.writeChain.then(async (): Promise<void> => {
+      if (myEpoch !== this.accountEpoch) {
+        return;
+      }
       try {
-        if (!fileIo.accessSync(dirPath)) {
-          fileIo.mkdirSync(dirPath);
+        const wrapped: string = await CredentialStore.encryptBytesWithHuks(
+          MINUTES_HUKS_KEY_ALIAS,
+          aadLabel,
+          plainBytes
+        );
+        if (myEpoch !== this.accountEpoch) {
+          return;
         }
-      } catch (_) {
-      }
-      const f: fileIo.File = fileIo.openSync(
-        tmpPath,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
-      );
-      try {
-        fileIo.writeSync(f.fd, bytes);
-      } finally {
-        fileIo.closeSync(f);
-      }
-      try {
-        if (fileIo.accessSync(targetPath)) {
-          fileIo.unlinkSync(targetPath);
+        const outBytes: ArrayBuffer = MeetingMinutesHistoryStore.encodeUtf8(wrapped);
+        try {
+          if (!fileIo.accessSync(dirPath)) {
+            fileIo.mkdirSync(dirPath, true);
+          }
+        } catch (_mkErr) {
+        }
+        const f: fileIo.File = fileIo.openSync(
+          tmpPath,
+          fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+        );
+        try {
+          fileIo.writeSync(f.fd, outBytes);
+          fileIo.fsyncSync(f.fd);
+        } finally {
+          fileIo.closeSync(f);
+        }
+        fileIo.renameSync(tmpPath, targetPath);
+        if (legacyUnlinkPath.length > 0) {
+          try {
+            if (fileIo.accessSync(legacyUnlinkPath)) {
+              fileIo.unlinkSync(legacyUnlinkPath);
+            }
+          } catch (_uErr) {
+          }
         }
       } catch (err) {
-        CohavoraLogger.debug(MINUTES_LOG_TAG, 'history.unlinkPrevious', CohavoraLogger.formatSafeError(err as Object));
+        try {
+          if (fileIo.accessSync(tmpPath)) {
+            fileIo.unlinkSync(tmpPath);
+          }
+        } catch (_cleanErr) {
+        }
+        CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.persistEncrypted', err as Object);
       }
-      fileIo.renameSync(tmpPath, targetPath);
-    } catch (err) {
-      CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.persistSync', err as Object);
-    }
+    });
   }
 
   private static encodeUtf8(text: string): ArrayBuffer {

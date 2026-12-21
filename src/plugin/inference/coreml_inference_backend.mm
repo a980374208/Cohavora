@@ -174,18 +174,19 @@ bool LoadCoreMlModelFromBlob(
             }
             if (candidate.rfind(kPrefix, 0) == 0) {
                 candidate.erase(0, kPrefixLen);
-            }
-            if (!candidate.empty() && candidate.find('\0') == std::string::npos) {
-                NSString* ns_path = [NSString stringWithUTF8String:candidate.c_str()];
-                if (ns_path && [[NSFileManager defaultManager] fileExistsAtPath:ns_path]) {
-                    NSURL* src_url = [NSURL fileURLWithPath:ns_path];
+                if (!candidate.empty() && candidate.find('\0') == std::string::npos) {
+                    NSString* ns_path = [NSString stringWithUTF8String:candidate.c_str()];
+                    if (ns_path && [[NSFileManager defaultManager] fileExistsAtPath:ns_path]) {
+                        NSURL* src_url = [NSURL fileURLWithPath:ns_path];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    if ([ns_path hasSuffix:@".mlmodel"]) {
-                        compiled_url = [MLModel compileModelAtURL:src_url error:&ns_err];
-                        owns_temp_url = (compiled_url != nil);
-                    } else {
-                        compiled_url = src_url;
+                        if ([ns_path hasSuffix:@".mlmodel"]) {
+                            compiled_url = [MLModel compileModelAtURL:src_url error:&ns_err];
+                            owns_temp_url = (compiled_url != nil);
+                        } else {
+                            compiled_url = src_url;
+                        }
+#pragma clang diagnostic pop
                     }
                 }
             }
@@ -193,6 +194,8 @@ bool LoadCoreMlModelFromBlob(
 
         // Otherwise treat blob as raw .mlmodel protobuf bytes and compile to a temporary .mlmodelc
         if (compiled_url == nil) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
             NSString* tmp_dir = NSTemporaryDirectory();
             NSString* tmp_name =
                 [NSString stringWithFormat:@"cohavora_%@.mlmodel", [[NSUUID UUID] UUIDString]];
@@ -205,8 +208,8 @@ bool LoadCoreMlModelFromBlob(
                 [[NSFileManager defaultManager] removeItemAtURL:tmp_model_url error:nil];
                 owns_temp_url = (compiled_url != nil);
             }
-        }
 #pragma clang diagnostic pop
+        }
 
         if (compiled_url == nil) {
             if (error_out && ns_err) {
@@ -1086,6 +1089,11 @@ struct CoreMlInferenceBackend::Impl {
             const size_t src_stride = CVPixelBufferGetBytesPerRow(mask_pb);
             const uint8_t* src_base =
                 static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(mask_pb));
+            if (src_w == 0u || src_h == 0u || src_base == nullptr || src_stride < src_w) {
+                CVPixelBufferUnlockBaseAddress(mask_pb, kCVPixelBufferLock_ReadOnly);
+                COHAVORA_CML_RELEASE(req);
+                return false;
+            }
 
             const uint32_t dst_w = std::max<uint32_t>(16u, options.seg_input_width);
             const uint32_t dst_h = std::max<uint32_t>(16u, options.seg_input_height);

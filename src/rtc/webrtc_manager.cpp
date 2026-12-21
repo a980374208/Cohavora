@@ -1010,9 +1010,11 @@ public:
                 }
             }
 #if defined(__ANDROID__)
-            for (auto& format : android::H264EncoderFormats()) {
-                if (!format.IsCodecInList(formats)) {
-                    formats.push_back(std::move(format));
+            if (preference != EncoderPreference::kSoftware) {
+                for (auto& format : android::H264EncoderFormats()) {
+                    if (!format.IsCodecInList(formats)) {
+                        formats.push_back(std::move(format));
+                    }
                 }
             }
 #endif
@@ -1307,10 +1309,11 @@ public:
 #if defined(__ANDROID__)
         if (CompareCodecName(format.name.c_str(), "H264") == 0) {
             std::unique_ptr<webrtc::VideoEncoder> encoder;
-            if (preference == EncoderPreference::kSoftware &&
-                webrtc::H264Encoder::IsSupported()) {
-                encoder = webrtc::CreateH264Encoder(
-                    env, webrtc::H264EncoderSettings::Parse(format));
+            if (preference == EncoderPreference::kSoftware) {
+                if (webrtc::H264Encoder::IsSupported()) {
+                    encoder = webrtc::CreateH264Encoder(
+                        env, webrtc::H264EncoderSettings::Parse(format));
+                }
             } else {
                 encoder = android::CreateAndroidH264HardwareEncoder(env, format);
             }
@@ -3280,6 +3283,12 @@ std::shared_ptr<webrtc::VideoEncoderFactory> CreateLinuxPublicationVideoEncoderF
     const auto selected = plan.backend == detail::LinuxHardwareEncoderBackend::Nvenc ? EncoderPreference::kNvenc :
         (plan.backend == detail::LinuxHardwareEncoderBackend::Qsv ? EncoderPreference::kQsv : EncoderPreference::kVaapi);
     return std::make_shared<CustomVideoEncoderFactory>(selected, plan, approved_hardware_h264_formats);
+}
+#else
+std::shared_ptr<webrtc::VideoEncoderFactory> CreatePublicationVideoEncoderFactory(
+        const std::string& preference) {
+    const auto parsed = ParseEncoderPreference(preference);
+    return std::make_shared<CustomVideoEncoderFactory>(false, parsed);
 }
 #endif
 

@@ -146,7 +146,65 @@ std::vector<std::string> ClampIds(const std::vector<std::string>& ids, size_t ma
     return out;
 }
 
+std::string ExtractCallIdFromAcceptedPayload(std::string_view payload_json) {
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::ParseReadOnly(payload_json);
+    yyjson_val* root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    if (!root || !yyjson_is_obj(root)) {
+        return {};
+    }
+    if (yyjson_val* session = yyjson_obj_get(root, "session"); session && yyjson_is_obj(session)) {
+        if (const auto id = cohavora::json::GetStringView(session, "callID")) {
+            std::string trimmed = TrimAscii(*id);
+            if (!trimmed.empty()) return trimmed;
+        }
+    }
+    if (const auto id = cohavora::json::GetStringView(root, "callID")) {
+        return TrimAscii(*id);
+    }
+    return {};
+#else
+    auto root = nlohmann::json::parse(payload_json, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) {
+        return {};
+    }
+    if (root.contains("session") && root["session"].is_object()) {
+        const auto& session = root["session"];
+        if (session.contains("callID") && session["callID"].is_string()) {
+            std::string trimmed = TrimAscii(session["callID"].get<std::string>());
+            if (!trimmed.empty()) return trimmed;
+        }
+    }
+    if (root.contains("callID") && root["callID"].is_string()) {
+        return TrimAscii(root["callID"].get<std::string>());
+    }
+    return {};
+#endif
+}
+
 } // namespace
+
+std::string BuildCallAcceptedAckFrameJson(std::string_view call_id) {
+    const std::string trimmed = TrimAscii(call_id);
+    if (trimmed.empty()) {
+        return {};
+    }
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::NewMutDoc();
+    if (!doc) return {};
+    yyjson_mut_val* frame = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), frame);
+    yyjson_mut_obj_add_str(doc.get(), frame, "type", "call.accepted.ack");
+    yyjson_mut_obj_add_strn(doc.get(), frame, "callID", trimmed.data(), trimmed.size());
+    if (auto serialized = cohavora::json::WriteMutDoc(doc.get())) {
+        return std::move(*serialized);
+    }
+    return {};
+#else
+    return std::string("{\"type\":\"call.accepted.ack\",\"callID\":") +
+           nlohmann::json(trimmed).dump() + "}";
+#endif
+}
 
 EventStreamFrameType ClassifyEventStreamFrameType(std::string_view type_name) noexcept {
     if (type_name == "hello_ok") return EventStreamFrameType::HelloOk;
@@ -619,6 +677,18 @@ void UserEventStreamEngine::DispatchParsedFrame(const ParsedEventFrame& frame) {
 
     if (frame.seq > 0 && frame.seq <= last_seq_) {
         return;
+    }
+
+    if (frame.kind == EventStreamFrameType::CallAccepted &&
+        hooks_.ws_send_text && active_connection_id_ != 0 &&
+        state_ == EventStreamState::Connected) {
+        const std::string call_id = ExtractCallIdFromAcceptedPayload(frame.payload_json);
+        if (!call_id.empty()) {
+            const std::string ack = BuildCallAcceptedAckFrameJson(call_id);
+            if (!ack.empty()) {
+                hooks_.ws_send_text(active_connection_id_, ack);
+            }
+        }
     }
 
     if (hooks_.on_event) {

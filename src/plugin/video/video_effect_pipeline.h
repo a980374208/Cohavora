@@ -308,6 +308,7 @@ private:
         uint32_t height = 0;
         int64_t timestamp_us = 0;
         uint64_t frame_index = 0;
+        uint64_t source_generation = 0;
         bool need_seg = false;
         bool need_landmarks = false;
         uint32_t max_faces = kDefaultMaxReshapeFaces;
@@ -412,6 +413,7 @@ private:
     std::atomic<InferenceActivationMode> activation_mode_{InferenceActivationMode::Inactive};
     std::atomic<bool> hardware_accelerated_{false};
     std::atomic<bool> pack_download_in_flight_{false};
+    std::atomic<bool> pack_download_cancel_{false};
     std::atomic<uint64_t> pack_ready_generation_{0};
     uint64_t loaded_pack_generation_ = 0;
     std::chrono::steady_clock::time_point last_pack_download_attempt_{};
@@ -448,6 +450,7 @@ private:
     int64_t last_landmark_ts_us_ = -1;
     std::vector<InferencePoint2f> solver_points_tmp_;
 
+    std::atomic<uint64_t> source_generation_{0};
     mutable std::mutex result_mutex_;
     std::shared_ptr<const SegmentationResult> latest_seg_result_;
     int64_t latest_seg_ts_us_ = -1;

@@ -89,6 +89,7 @@ EventStreamFrameType ClassifyEventStreamFrameType(std::string_view type_name) no
 EventStreamAuthFailureKind ClassifyEventStreamAuthFailure(
     uint32_t http_status,
     std::string_view handshake_detail) noexcept;
+std::string BuildCallAcceptedAckFrameJson(std::string_view call_id);
 
 struct WsConnectRequest {
     uint64_t connection_id = 0;

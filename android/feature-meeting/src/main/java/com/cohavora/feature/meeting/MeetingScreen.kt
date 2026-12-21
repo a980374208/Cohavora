@@ -4383,6 +4383,7 @@ private fun MeetingTopQosPill(
         NetworkQualityTier.Good -> Color(0xFF38BDF8)
         NetworkQualityTier.Fair -> Color(0xFFFBBF24)
         NetworkQualityTier.Poor -> Color(0xFFEF4444)
+        NetworkQualityTier.Critical -> Color(0xFFDC2626)
         NetworkQualityTier.Unknown -> Color(0xFF94A3B8)
     }
     val qosLabel = if (qos.available) {
@@ -4450,6 +4451,7 @@ private fun TelemetrySheetContent(
         NetworkQualityTier.Good -> BadgeTone.Accent
         NetworkQualityTier.Fair -> BadgeTone.Warning
         NetworkQualityTier.Poor -> BadgeTone.Danger
+        NetworkQualityTier.Critical -> BadgeTone.Danger
         NetworkQualityTier.Unknown -> BadgeTone.Accent
     }
 

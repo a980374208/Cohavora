@@ -219,7 +219,10 @@ private:
             device_.copy_from(shared->device.Get());
             context_.copy_from(shared->context.Get());
             adapter_luid_ = shared->adapter_luid;
-            device_context_mutex_ = shared->context_mutex;
+            device_context_mutex_ = shared->context_mutex
+                ? shared->context_mutex
+                : std::make_shared<std::mutex>();
+            using_shared_device_ = true;
         } else {
             HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -235,6 +238,7 @@ private:
             }
             QueryD3d11AdapterLuid(device_.get(), &adapter_luid_);
             device_context_mutex_ = std::make_shared<std::mutex>();
+            using_shared_device_ = false;
         }
         auto dxgi = device_.as<IDXGIDevice>();
         winrt::com_ptr<IInspectable> inspectable;
@@ -273,7 +277,16 @@ private:
         buffers_.Clear();
         gpu_buffers_.Clear();
         staging_ = nullptr;
-        if (context_) { context_->ClearState(); context_->Flush(); }
+        if (context_) {
+            std::unique_lock<std::mutex> ctx_lock;
+            if (device_context_mutex_) {
+                ctx_lock = std::unique_lock<std::mutex>(*device_context_mutex_);
+            }
+            if (!using_shared_device_) {
+                context_->ClearState();
+            }
+            context_->Flush();
+        }
         context_ = nullptr;
         if (winrt_device_) {
             try { winrt_device_.Close(); }
@@ -283,6 +296,7 @@ private:
         const bool had_device = static_cast<bool>(device_);
         device_ = nullptr;
         device_context_mutex_.reset();
+        using_shared_device_ = false;
         if (had_device) Report(DesktopCaptureProbePhase::D3dReleased);
     }
     HWND window_ = nullptr;
@@ -300,6 +314,7 @@ private:
     winrt::com_ptr<ID3D11Texture2D> staging_;
     LUID adapter_luid_{};
     std::shared_ptr<std::mutex> device_context_mutex_;
+    bool using_shared_device_ = false;
     std::unique_ptr<webrtc::SharedDesktopFrame> latest_;
     DesktopFrameBufferPool buffers_;
     D3d11DesktopFrameTexturePool gpu_buffers_;
@@ -517,6 +532,10 @@ private:
             shared && shared->device && shared->context) {
             device_ = shared->device;
             context_ = shared->context;
+            device_context_mutex_ = shared->context_mutex
+                ? shared->context_mutex
+                : std::make_shared<std::mutex>();
+            using_shared_device_ = true;
         } else {
             D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
             HRESULT created = D3D11CreateDevice(
@@ -551,9 +570,10 @@ private:
             if (SUCCEEDED(device_.As(&mt)) && mt) {
                 mt->SetMultithreadProtected(TRUE);
             }
+            device_context_mutex_ = std::make_shared<std::mutex>();
+            using_shared_device_ = false;
         }
 
-        device_context_mutex_ = std::make_shared<std::mutex>();
         if (FAILED(matched_output->DuplicateOutput(device_.Get(), duplication_.GetAddressOf())) ||
             !duplication_) {
             Close();
@@ -595,13 +615,20 @@ private:
         latest_.reset();
         gpu_buffers_.Clear();
         if (context_) {
-            context_->ClearState();
+            std::unique_lock<std::mutex> ctx_lock;
+            if (device_context_mutex_) {
+                ctx_lock = std::unique_lock<std::mutex>(*device_context_mutex_);
+            }
+            if (!using_shared_device_) {
+                context_->ClearState();
+            }
             context_->Flush();
         }
         context_.Reset();
         const bool had_device = static_cast<bool>(device_);
         device_.Reset();
         device_context_mutex_.reset();
+        using_shared_device_ = false;
         if (had_device && report_) {
             try { report_(DesktopCaptureProbePhase::D3dReleased); } catch (...) {}
         }
@@ -619,6 +646,7 @@ private:
     int expected_logical_height_ = 0;
     LUID adapter_luid_{};
     std::shared_ptr<std::mutex> device_context_mutex_;
+    bool using_shared_device_ = false;
     std::unique_ptr<webrtc::SharedDesktopFrame> latest_;
     D3d11DesktopFrameTexturePool gpu_buffers_;
 };

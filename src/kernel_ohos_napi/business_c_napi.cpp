@@ -4682,22 +4682,9 @@ napi_value NapiUpdateAuthenticateOhosManifest(napi_env env, napi_callback_info i
     return obj;
 }
 
-napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
-    size_t argc = 9;
-    napi_value argv[9]{};
-    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-    napi_value obj = nullptr;
-    napi_create_object(env, &obj);
-
-    auto make_fail = [&](const char* msg) {
-        SetProp(env, obj, "ok", MakeBool(env, false));
-        SetProp(env, obj, "bundleName", MakeString(env, ""));
-        SetProp(env, obj, "versionCode", MakeInt64Number(env, 0));
-        SetProp(env, obj, "versionName", MakeString(env, ""));
-        SetProp(env, obj, "errorMessage", MakeString(env, msg ? msg : "HAP verification failed"));
-        return obj;
-    };
-
+struct VerifyHapArchiveRequest {
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
     std::string hap_path;
     int64_t expected_size = 0;
     std::string expected_sha256;
@@ -4707,51 +4694,140 @@ napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
     int64_t min_installed_code = 0;
     std::string expected_abi;
     bool require_signing_block = true;
-    if (argc < 9 ||
-        !GetUtf8(env, argv[0], &hap_path) ||
-        !GetInt64(env, argv[1], &expected_size) ||
-        !GetUtf8(env, argv[2], &expected_sha256) ||
-        !GetOptionalUtf8(env, argv[3], &expected_bundle) ||
-        !GetOptionalUtf8(env, argv[4], &expected_ver_name) ||
-        !GetInt64(env, argv[5], &expected_ver_code) ||
-        !GetInt64(env, argv[6], &min_installed_code) ||
-        !GetOptionalUtf8(env, argv[7], &expected_abi) ||
-        !GetBool(env, argv[8], &require_signing_block)) {
-        return make_fail("Invalid HAP verification arguments");
-    }
+    bool ok = false;
+    std::string bundle_name;
+    int64_t version_code = 0;
+    std::string version_name;
+    std::string error_message;
+};
 
+napi_value BuildHapVerifyResultObject(napi_env env,
+                                      bool ok,
+                                      const std::string& bundle_name,
+                                      int64_t version_code,
+                                      const std::string& version_name,
+                                      const std::string& error_message) {
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "ok", MakeBool(env, ok));
+    SetProp(env, obj, "bundleName", MakeString(env, bundle_name.c_str()));
+    SetProp(env, obj, "versionCode", MakeInt64Number(env, version_code));
+    SetProp(env, obj, "versionName", MakeString(env, version_name.c_str()));
+    SetProp(env, obj, "errorMessage", MakeString(env, error_message.c_str()));
+    return obj;
+}
+
+void ExecuteVerifyHapArchive(napi_env, void* data) {
+    auto* req = static_cast<VerifyHapArchiveRequest*>(data);
+    if (!req) return;
     std::string json_buf(8192, '\0');
     size_t out_len = 0;
     char err_buf[256]{};
     const auto st = cohavora_update_verify_hap_file_json(
-        hap_path.c_str(),
-        expected_size,
-        expected_sha256.c_str(),
-        expected_bundle.c_str(),
-        expected_ver_name.c_str(),
-        expected_ver_code,
-        min_installed_code,
-        expected_abi.c_str(),
-        require_signing_block ? 1u : 0u,
+        req->hap_path.c_str(),
+        req->expected_size,
+        req->expected_sha256.c_str(),
+        req->expected_bundle.c_str(),
+        req->expected_ver_name.c_str(),
+        req->expected_ver_code,
+        req->min_installed_code,
+        req->expected_abi.c_str(),
+        req->require_signing_block ? 1u : 0u,
         json_buf.data(),
         json_buf.size(),
         &out_len,
         err_buf,
         sizeof(err_buf));
     if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
-        return make_fail(err_buf[0] != '\0' ? err_buf : "HAP archive verification failed");
+        req->ok = false;
+        req->error_message = err_buf[0] != '\0' ? err_buf : "HAP archive verification failed";
+        return;
     }
     json_buf.resize(out_len);
     const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
     if (parsed.is_discarded() || !parsed.is_object()) {
-        return make_fail("Invalid HAP verification response");
+        req->ok = false;
+        req->error_message = "Invalid HAP verification response";
+        return;
     }
-    SetProp(env, obj, "ok", MakeBool(env, true));
-    SetProp(env, obj, "bundleName", MakeString(env, parsed.value("bundleName", std::string()).c_str()));
-    SetProp(env, obj, "versionCode", MakeInt64Number(env, parsed.value("versionCode", int64_t{0})));
-    SetProp(env, obj, "versionName", MakeString(env, parsed.value("versionName", std::string()).c_str()));
-    SetProp(env, obj, "errorMessage", MakeString(env, ""));
-    return obj;
+    req->ok = true;
+    req->bundle_name = parsed.value("bundleName", std::string());
+    req->version_code = parsed.value("versionCode", int64_t{0});
+    req->version_name = parsed.value("versionName", std::string());
+    req->error_message.clear();
+}
+
+void CompleteVerifyHapArchive(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<VerifyHapArchiveRequest> req(
+        static_cast<VerifyHapArchiveRequest*>(data));
+    if (!req) return;
+    const bool ok = (status == napi_ok && req->ok);
+    const std::string err = ok ? std::string{}
+        : (!req->error_message.empty() ? req->error_message : "Async HAP verification failed");
+    napi_value result = BuildHapVerifyResultObject(
+        env,
+        ok,
+        ok ? req->bundle_name : std::string{},
+        ok ? req->version_code : 0,
+        ok ? req->version_name : std::string{},
+        err);
+    napi_resolve_deferred(env, req->deferred, result);
+    if (req->work) {
+        napi_delete_async_work(env, req->work);
+    }
+}
+
+napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
+    size_t argc = 9;
+    napi_value argv[9]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok || !deferred || !promise) {
+        return MakeNull(env);
+    }
+
+    auto req = std::make_unique<VerifyHapArchiveRequest>();
+    req->deferred = deferred;
+    if (argc < 9 ||
+        !GetUtf8(env, argv[0], &req->hap_path) ||
+        !GetInt64(env, argv[1], &req->expected_size) ||
+        !GetUtf8(env, argv[2], &req->expected_sha256) ||
+        !GetOptionalUtf8(env, argv[3], &req->expected_bundle) ||
+        !GetOptionalUtf8(env, argv[4], &req->expected_ver_name) ||
+        !GetInt64(env, argv[5], &req->expected_ver_code) ||
+        !GetInt64(env, argv[6], &req->min_installed_code) ||
+        !GetOptionalUtf8(env, argv[7], &req->expected_abi) ||
+        !GetBool(env, argv[8], &req->require_signing_block)) {
+        napi_resolve_deferred(
+            env,
+            deferred,
+            BuildHapVerifyResultObject(env, false, "", 0, "", "Invalid HAP verification arguments"));
+        return promise;
+    }
+
+    napi_value work_name = MakeString(env, "cohavora_update_verify_hap_archive");
+    if (napi_create_async_work(
+            env, nullptr, work_name,
+            &ExecuteVerifyHapArchive, &CompleteVerifyHapArchive,
+            req.get(), &req->work) != napi_ok || !req->work) {
+        napi_resolve_deferred(
+            env,
+            deferred,
+            BuildHapVerifyResultObject(env, false, "", 0, "", "Failed to create async work"));
+        return promise;
+    }
+    if (napi_queue_async_work(env, req->work) != napi_ok) {
+        napi_delete_async_work(env, req->work);
+        napi_resolve_deferred(
+            env,
+            deferred,
+            BuildHapVerifyResultObject(env, false, "", 0, "", "Failed to queue async work"));
+        return promise;
+    }
+    req.release();
+    return promise;
 }
 
 } // namespace

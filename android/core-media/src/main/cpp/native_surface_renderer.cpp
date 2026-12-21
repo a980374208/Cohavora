@@ -843,7 +843,9 @@ RENDER_JNI(void, nativeDestroyContext)(JNIEnv*, jclass, jlong ctxHandle) {
         eglMakeCurrent(ctx->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (ctx->pbuffer != EGL_NO_SURFACE) eglDestroySurface(ctx->display, ctx->pbuffer);
         if (ctx->context != EGL_NO_CONTEXT) eglDestroyContext(ctx->display, ctx->context);
-        eglTerminate(ctx->display);
+        // Do NOT call eglTerminate(ctx->display): EGL_DEFAULT_DISPLAY is
+        // process-shared across threads/renderers on Android.
+        eglReleaseThread();
     }
     std::vector<uint8_t>{}.swap(ctx->scratchPlane);
     delete ctx;
@@ -939,7 +941,13 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     if (dstW <= 0 || dstH <= 0) return kDrawFailed;
 
     auto* hardwareBuffer = reinterpret_cast<AHardwareBuffer*>(static_cast<uintptr_t>(ahbHandle));
-    if (TryPresentViaSurfaceControl(
+    // Disabled by default: TryPresentViaSurfaceControl lacks an
+    // ASurfaceTransaction_setOnComplete release fence, so returning -1 can allow
+    // upstream to recycle the AHardwareBuffer while HWC is still reading it.
+    // Fall back to the fenced GLES OES zero-copy EGLImageKHR + EGLSyncKHR path.
+    constexpr bool kEnableSurfaceControlPresent = false;
+    if (kEnableSurfaceControlPresent &&
+        TryPresentViaSurfaceControl(
             ctx, win, hardwareBuffer, readySyncKind, readySyncFd,
             srcWidth, srcHeight, dstW, dstH, rotationDeg, mirrorX == JNI_TRUE)) {
         return -1;

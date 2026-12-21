@@ -9,6 +9,7 @@
 #include <openssl/rand.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 #ifdef Q_OS_WIN
@@ -35,11 +36,6 @@
 
 namespace OpenMeeting {
 
-#ifdef Q_OS_MACOS
-std::optional<QByteArray> loadMacArchiveMasterKey();
-bool saveMacArchiveMasterKey(const QByteArray &key);
-#endif
-
 namespace {
 
 constexpr char kMagicBytes[LocalArchiveCipher::kMagicLength] = {'C', 'O', 'H', 'A', 'R', 'C', 'H', '2'};
@@ -47,22 +43,40 @@ constexpr auto kDpapiKeySettingsPath = "security/localArchiveKeyDpapi";
 constexpr auto kLinuxKeyRecordSettingsPath = "security/localArchiveKeyRecord";
 constexpr int kMaxDpapiBlobBytes = 16 * 1024;
 
+void secureWipeBytes(void *ptr, size_t len) noexcept {
+    if (!ptr || len == 0) {
+        return;
+    }
+#ifdef Q_OS_WIN
+    SecureZeroMemory(ptr, static_cast<SIZE_T>(len));
+#else
+    OPENSSL_cleanse(ptr, len);
+#endif
+}
+
 void secureWipe(QByteArray &buf) {
     if (!buf.isEmpty()) {
-#ifdef Q_OS_WIN
-        SecureZeroMemory(buf.data(), static_cast<SIZE_T>(buf.size()));
-#else
-        OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
-#endif
+        secureWipeBytes(buf.data(), static_cast<size_t>(buf.size()));
     }
     buf.clear();
 }
 
+#ifdef Q_OS_LINUX
+void secureWipeString(QString &str) {
+    if (!str.isEmpty()) {
+        secureWipeBytes(str.data(), static_cast<size_t>(str.size()) * sizeof(QChar));
+    }
+    str.clear();
+}
+#endif
+
 struct MasterKeyState {
     std::mutex mutex;
-    QByteArray cachedKey;
+    bool hasCachedKey = false;
+    LocalArchiveCipher::MasterKey cachedKey{};
     bool testOverrideActive = false;
-    std::optional<QByteArray> testOverrideKey;
+    bool hasTestOverrideKey = false;
+    LocalArchiveCipher::MasterKey testOverrideKey{};
     std::once_flag exitHookOnce;
 };
 
@@ -104,36 +118,25 @@ QSettings openArchiveKeySettings() {
 }
 
 #ifdef Q_OS_WIN
-bool dpapiTransform(const QByteArray &in, QByteArray &out, bool encrypt) {
+bool dpapiProtect(const LocalArchiveCipher::MasterKey &key, QByteArray &outBlob) {
     DATA_BLOB src{
-        static_cast<DWORD>(in.size()),
-        reinterpret_cast<BYTE *>(const_cast<char *>(in.constData())),
+        static_cast<DWORD>(key.size()),
+        reinterpret_cast<BYTE *>(const_cast<uint8_t *>(key.data())),
     };
     DATA_BLOB dst{};
-    const BOOL ok = encrypt
-        ? CryptProtectData(
+    if (!CryptProtectData(
             &src,
             L"Cohavora Local Archive Key",
             nullptr,
             nullptr,
             nullptr,
             CRYPTPROTECT_UI_FORBIDDEN,
-            &dst)
-        : CryptUnprotectData(
-            &src,
-            nullptr,
-            nullptr,
-            nullptr,
-            nullptr,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &dst);
-    if (!ok) {
+            &dst)) {
         return false;
     }
-    const DWORD maxAllowed = static_cast<DWORD>(encrypt ? kMaxDpapiBlobBytes : LocalArchiveCipher::kKeyLength);
-    const bool valid = dst.cbData > 0 && dst.cbData <= maxAllowed;
+    const bool valid = dst.cbData > 0 && dst.cbData <= static_cast<DWORD>(kMaxDpapiBlobBytes);
     if (valid) {
-        out = QByteArray(reinterpret_cast<const char *>(dst.pbData), static_cast<int>(dst.cbData));
+        outBlob = QByteArray(reinterpret_cast<const char *>(dst.pbData), static_cast<int>(dst.cbData));
     }
     if (dst.pbData) {
         SecureZeroMemory(dst.pbData, dst.cbData);
@@ -142,36 +145,69 @@ bool dpapiTransform(const QByteArray &in, QByteArray &out, bool encrypt) {
     return valid;
 }
 
-std::optional<QByteArray> loadPlatformMasterKey() {
+bool dpapiUnprotect(const QByteArray &blob, LocalArchiveCipher::MasterKey &outKey) {
+    DATA_BLOB src{
+        static_cast<DWORD>(blob.size()),
+        reinterpret_cast<BYTE *>(const_cast<char *>(blob.constData())),
+    };
+    DATA_BLOB dst{};
+    if (!CryptUnprotectData(
+            &src,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &dst)) {
+        return false;
+    }
+    const bool valid = dst.cbData == static_cast<DWORD>(LocalArchiveCipher::kKeyLength) && dst.pbData != nullptr;
+    if (valid) {
+        std::memcpy(outKey.data(), dst.pbData, LocalArchiveCipher::kKeyLength);
+    }
+    if (dst.pbData) {
+        SecureZeroMemory(dst.pbData, dst.cbData);
+        LocalFree(dst.pbData);
+    }
+    return valid;
+}
+
+LocalArchiveCipher::MasterKeyLoadResult loadPlatformMasterKey() {
+    LocalArchiveCipher::MasterKeyLoadResult result;
     QSettings settings = openArchiveKeySettings();
     const QString encoded = settings.value(QLatin1String(kDpapiKeySettingsPath)).toString().trimmed();
     if (encoded.isEmpty()) {
-        return std::nullopt;
+        result.status = LocalArchiveCipher::KeyLoadStatus::Missing;
+        return result;
     }
-    const QByteArray blob = QByteArray::fromBase64(encoded.toLatin1());
+    QByteArray blob = QByteArray::fromBase64(encoded.toLatin1());
     if (blob.isEmpty() || blob.size() > kMaxDpapiBlobBytes) {
-        return std::nullopt;
+        secureWipe(blob);
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
-    QByteArray plain;
-    if (!dpapiTransform(blob, plain, false) || plain.size() != LocalArchiveCipher::kKeyLength) {
-        secureWipe(plain);
-        return std::nullopt;
+    if (!dpapiUnprotect(blob, result.key)) {
+        secureWipe(blob);
+        LocalArchiveCipher::wipeMasterKey(result.key);
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
-    return plain;
+    secureWipe(blob);
+    result.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+    return result;
 }
 
-bool savePlatformMasterKey(const QByteArray &key) {
-    if (key.size() != LocalArchiveCipher::kKeyLength) {
-        return false;
-    }
+bool savePlatformMasterKey(const LocalArchiveCipher::MasterKey &key) {
     QByteArray blob;
-    if (!dpapiTransform(key, blob, true) || blob.isEmpty()) {
+    if (!dpapiProtect(key, blob) || blob.isEmpty()) {
         secureWipe(blob);
         return false;
     }
-    QSettings settings = openArchiveKeySettings();
-    settings.setValue(QLatin1String(kDpapiKeySettingsPath), QString::fromLatin1(blob.toBase64()));
+    QByteArray b64 = blob.toBase64();
     secureWipe(blob);
+    QSettings settings = openArchiveKeySettings();
+    settings.setValue(QLatin1String(kDpapiKeySettingsPath), QString::fromLatin1(b64));
+    secureWipe(b64);
     settings.sync();
     return settings.status() == QSettings::NoError;
 }
@@ -219,37 +255,61 @@ SecretServiceResult runLinuxSecretBlocking(int timeoutMs, LaunchFn &&launch) {
     return std::move(sync->result);
 }
 
-std::optional<QByteArray> loadPlatformMasterKey() {
+LocalArchiveCipher::MasterKeyLoadResult loadPlatformMasterKey() {
+    LocalArchiveCipher::MasterKeyLoadResult result;
     QSettings settings = openArchiveKeySettings();
     const QString uuid = settings.value(QLatin1String(kLinuxKeyRecordSettingsPath)).toString().trimmed();
+    if (uuid.isEmpty()) {
+        result.status = LocalArchiveCipher::KeyLoadStatus::Missing;
+        return result;
+    }
     if (!isValidUuid(uuid)) {
-        return std::nullopt;
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
     const auto res = runLinuxSecretBlocking(2500, [&](SecretServiceTransport &t, SecretServiceTransport::Completion cb) {
         return t.load(uuid, CredentialStore::Interaction::Background, std::move(cb));
     });
-    if (res.status != CredentialStatus::Ready || !res.secret || res.secret->bytes().isEmpty()) {
-        return std::nullopt;
+    if (res.status == CredentialStatus::Empty) {
+        result.status = LocalArchiveCipher::KeyLoadStatus::Missing;
+        return result;
+    }
+    if ((res.status != CredentialStatus::Ready && res.status != CredentialStatus::Migrated) ||
+        !res.secret || res.secret->bytes().isEmpty()) {
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
     const QJsonDocument doc = QJsonDocument::fromJson(res.secret->bytes());
     if (!doc.isObject()) {
-        return std::nullopt;
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
-    QByteArray decoded = QByteArray::fromBase64(doc.object().value(QStringLiteral("dek")).toString().toLatin1());
+    QString dekStr = doc.object().value(QStringLiteral("dek")).toString();
+    QByteArray b64 = dekStr.toLatin1();
+    secureWipeString(dekStr);
+    QByteArray decoded = QByteArray::fromBase64(b64);
+    secureWipe(b64);
     if (decoded.size() != LocalArchiveCipher::kKeyLength) {
         secureWipe(decoded);
-        return std::nullopt;
+        result.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return result;
     }
-    return decoded;
+    std::memcpy(result.key.data(), decoded.constData(), LocalArchiveCipher::kKeyLength);
+    secureWipe(decoded);
+    result.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+    return result;
 }
 
-bool savePlatformMasterKey(const QByteArray &key) {
-    if (key.size() != LocalArchiveCipher::kKeyLength) {
-        return false;
-    }
+bool savePlatformMasterKey(const LocalArchiveCipher::MasterKey &key) {
+    QByteArray b64 = QByteArray::fromRawData(
+        reinterpret_cast<const char *>(key.data()),
+        static_cast<int>(key.size())).toBase64();
+    QString b64Str = QString::fromLatin1(b64);
+    secureWipe(b64);
     QJsonObject obj;
     obj.insert(QStringLiteral("ver"), 2);
-    obj.insert(QStringLiteral("dek"), QString::fromLatin1(key.toBase64()));
+    obj.insert(QStringLiteral("dek"), b64Str);
+    secureWipeString(b64Str);
     QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     auto secret = std::make_shared<SecretBytes>(payload);
     secureWipe(payload);
@@ -279,24 +339,25 @@ bool savePlatformMasterKey(const QByteArray &key) {
     return true;
 }
 #elif defined(Q_OS_MACOS)
-std::optional<QByteArray> loadPlatformMasterKey() {
+LocalArchiveCipher::MasterKeyLoadResult loadPlatformMasterKey() {
     return loadMacArchiveMasterKey();
 }
 
-bool savePlatformMasterKey(const QByteArray &key) {
+bool savePlatformMasterKey(const LocalArchiveCipher::MasterKey &key) {
     return saveMacArchiveMasterKey(key);
 }
 #else
-std::optional<QByteArray> loadPlatformMasterKey() {
-    return std::nullopt;
+LocalArchiveCipher::MasterKeyLoadResult loadPlatformMasterKey() {
+    return {};
 }
 
-bool savePlatformMasterKey(const QByteArray &) {
+bool savePlatformMasterKey(const LocalArchiveCipher::MasterKey &) {
     return false;
 }
 #endif
 
-std::optional<QByteArray> resolveMasterKey(bool createIfMissing) {
+LocalArchiveCipher::MasterKeyLoadResult resolveMasterKey(bool createIfMissing) {
+    LocalArchiveCipher::MasterKeyLoadResult out;
     auto &st = masterKeyState();
     std::lock_guard<std::mutex> lock(st.mutex);
     std::call_once(st.exitHookOnce, [] {
@@ -304,36 +365,54 @@ std::optional<QByteArray> resolveMasterKey(bool createIfMissing) {
     });
 
     if (st.testOverrideActive) {
-        if (!st.testOverrideKey || st.testOverrideKey->size() != LocalArchiveCipher::kKeyLength) {
-            return std::nullopt;
+        if (!st.hasTestOverrideKey) {
+            out.status = LocalArchiveCipher::KeyLoadStatus::Missing;
+            return out;
         }
-        return *st.testOverrideKey;
+        out.key = st.testOverrideKey;
+        out.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+        return out;
     }
 
-    if (st.cachedKey.size() == LocalArchiveCipher::kKeyLength) {
-        return st.cachedKey;
+    if (st.hasCachedKey) {
+        out.key = st.cachedKey;
+        out.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+        return out;
     }
 
-    if (auto loaded = loadPlatformMasterKey(); loaded && loaded->size() == LocalArchiveCipher::kKeyLength) {
-        st.cachedKey = std::move(*loaded);
-        return st.cachedKey;
+    LocalArchiveCipher::MasterKeyLoadResult loaded = loadPlatformMasterKey();
+    if (loaded.status == LocalArchiveCipher::KeyLoadStatus::Loaded) {
+        st.cachedKey = loaded.key;
+        st.hasCachedKey = true;
+        return loaded;
+    }
+    if (loaded.status == LocalArchiveCipher::KeyLoadStatus::TransientFailure) {
+        // Never replace, overwrite, erase, or negatively cache transient keystore failures
+        // so subsequent calls auto-recover once unlocked.
+        return loaded;
     }
 
     if (!createIfMissing) {
-        return std::nullopt;
+        return loaded;
     }
 
-    QByteArray generated(LocalArchiveCipher::kKeyLength, Qt::Uninitialized);
-    if (RAND_bytes(reinterpret_cast<unsigned char *>(generated.data()), LocalArchiveCipher::kKeyLength) != 1) {
-        secureWipe(generated);
-        return std::nullopt;
+    LocalArchiveCipher::MasterKey generated{};
+    if (RAND_bytes(generated.data(), LocalArchiveCipher::kKeyLength) != 1) {
+        LocalArchiveCipher::wipeMasterKey(generated);
+        out.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return out;
     }
     if (!savePlatformMasterKey(generated)) {
-        secureWipe(generated);
-        return std::nullopt;
+        LocalArchiveCipher::wipeMasterKey(generated);
+        out.status = LocalArchiveCipher::KeyLoadStatus::TransientFailure;
+        return out;
     }
-    st.cachedKey = std::move(generated);
-    return st.cachedKey;
+    st.cachedKey = generated;
+    st.hasCachedKey = true;
+    out.key = generated;
+    out.status = LocalArchiveCipher::KeyLoadStatus::Loaded;
+    LocalArchiveCipher::wipeMasterKey(generated);
+    return out;
 }
 
 bool looksLikeJsonObject(const QByteArray &raw) {
@@ -348,6 +427,33 @@ bool looksLikeJsonObject(const QByteArray &raw) {
 
 } // namespace
 
+LocalArchiveCipher::MasterKeyLoadResult::~MasterKeyLoadResult() {
+    wipeMasterKey(key);
+}
+
+LocalArchiveCipher::MasterKeyLoadResult::MasterKeyLoadResult(MasterKeyLoadResult &&other) noexcept
+    : status(other.status)
+    , key(other.key) {
+    other.status = KeyLoadStatus::Missing;
+    wipeMasterKey(other.key);
+}
+
+LocalArchiveCipher::MasterKeyLoadResult &LocalArchiveCipher::MasterKeyLoadResult::operator=(
+    MasterKeyLoadResult &&other) noexcept {
+    if (this != &other) {
+        wipeMasterKey(key);
+        status = other.status;
+        key = other.key;
+        other.status = KeyLoadStatus::Missing;
+        wipeMasterKey(other.key);
+    }
+    return *this;
+}
+
+void LocalArchiveCipher::wipeMasterKey(MasterKey &key) noexcept {
+    secureWipeBytes(key.data(), key.size());
+}
+
 bool LocalArchiveCipher::isEncryptedEnvelope(const QByteArray &rawBytes) {
     return rawBytes.size() >= kEnvelopeOverheadBytes &&
         std::memcmp(rawBytes.constData(), kMagicBytes, kMagicLength) == 0;
@@ -358,15 +464,10 @@ std::optional<QByteArray> LocalArchiveCipher::sealArchiveBlob(
     const QString &storeKind,
     const QString &safeScope,
     const QString &safeRecordId) {
-    auto keyOpt = resolveMasterKey(/*createIfMissing=*/true);
-    if (!keyOpt || keyOpt->size() != kKeyLength) {
+    MasterKeyLoadResult keyRes = resolveMasterKey(/*createIfMissing=*/true);
+    if (keyRes.status != KeyLoadStatus::Loaded) {
         return std::nullopt;
     }
-    QByteArray key = std::move(*keyOpt);
-    struct KeyGuard {
-        QByteArray &k;
-        ~KeyGuard() { secureWipe(k); }
-    } keyGuard{key};
 
     unsigned char iv[kIvLength]{};
     if (RAND_bytes(iv, kIvLength) != 1) {
@@ -399,7 +500,7 @@ std::optional<QByteArray> LocalArchiveCipher::sealArchiveBlob(
             ctx,
             nullptr,
             nullptr,
-            reinterpret_cast<const unsigned char *>(key.constData()),
+            keyRes.key.data(),
             iv) == 1;
     if (ok && !aad.isEmpty()) {
         int aadOut = 0;
@@ -460,15 +561,10 @@ std::optional<QByteArray> LocalArchiveCipher::openArchiveBlob(
         return std::nullopt;
     }
 
-    auto keyOpt = resolveMasterKey(/*createIfMissing=*/false);
-    if (!keyOpt || keyOpt->size() != kKeyLength) {
+    MasterKeyLoadResult keyRes = resolveMasterKey(/*createIfMissing=*/false);
+    if (keyRes.status != KeyLoadStatus::Loaded) {
         return std::nullopt;
     }
-    QByteArray key = std::move(*keyOpt);
-    struct KeyGuard {
-        QByteArray &k;
-        ~KeyGuard() { secureWipe(k); }
-    } keyGuard{key};
 
     const unsigned char *ivPtr = reinterpret_cast<const unsigned char *>(rawBytes.constData() + kMagicLength + 1);
     const unsigned char *tagPtr = reinterpret_cast<const unsigned char *>(rawBytes.constData() + kMagicLength + 1 + kIvLength);
@@ -495,7 +591,7 @@ std::optional<QByteArray> LocalArchiveCipher::openArchiveBlob(
             ctx,
             nullptr,
             nullptr,
-            reinterpret_cast<const unsigned char *>(key.constData()),
+            keyRes.key.data(),
             ivPtr) == 1;
     if (ok && !aad.isEmpty()) {
         int aadOut = 0;
@@ -540,7 +636,8 @@ std::optional<QByteArray> LocalArchiveCipher::openArchiveBlob(
 void LocalArchiveCipher::clearCachedMasterKey() {
     auto &st = masterKeyState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    secureWipe(st.cachedKey);
+    wipeMasterKey(st.cachedKey);
+    st.hasCachedKey = false;
 }
 
 void LocalArchiveCipher::hardenPrivateArchivePath(const QString &dirPath, const QString &filePath) {
@@ -559,23 +656,69 @@ void LocalArchiveCipher::hardenPrivateArchivePath(const QString &dirPath, const 
 #endif
 }
 
-LocalArchiveCipher::ScopedTestMasterKey::ScopedTestMasterKey(std::optional<QByteArray> keyOrUnavailable) {
+LocalArchiveCipher::ScopedTestMasterKey::ScopedTestMasterKey(std::nullopt_t) {
     auto &st = masterKeyState();
     std::lock_guard<std::mutex> lock(st.mutex);
     _hadPrevOverride = st.testOverrideActive;
+    _hadPrevKey = st.hasTestOverrideKey;
     _prevKey = st.testOverrideKey;
     st.testOverrideActive = true;
-    st.testOverrideKey = std::move(keyOrUnavailable);
+    wipeMasterKey(st.testOverrideKey);
+    st.hasTestOverrideKey = false;
+}
+
+LocalArchiveCipher::ScopedTestMasterKey::ScopedTestMasterKey(const MasterKey &key) {
+    auto &st = masterKeyState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    _hadPrevOverride = st.testOverrideActive;
+    _hadPrevKey = st.hasTestOverrideKey;
+    _prevKey = st.testOverrideKey;
+    st.testOverrideActive = true;
+    st.testOverrideKey = key;
+    st.hasTestOverrideKey = true;
+}
+
+LocalArchiveCipher::ScopedTestMasterKey::ScopedTestMasterKey(const std::optional<MasterKey> &keyOrUnavailable) {
+    auto &st = masterKeyState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    _hadPrevOverride = st.testOverrideActive;
+    _hadPrevKey = st.hasTestOverrideKey;
+    _prevKey = st.testOverrideKey;
+    st.testOverrideActive = true;
+    if (keyOrUnavailable) {
+        st.testOverrideKey = *keyOrUnavailable;
+        st.hasTestOverrideKey = true;
+    } else {
+        wipeMasterKey(st.testOverrideKey);
+        st.hasTestOverrideKey = false;
+    }
+}
+
+LocalArchiveCipher::ScopedTestMasterKey::ScopedTestMasterKey(const QByteArray &key) {
+    auto &st = masterKeyState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    _hadPrevOverride = st.testOverrideActive;
+    _hadPrevKey = st.hasTestOverrideKey;
+    _prevKey = st.testOverrideKey;
+    st.testOverrideActive = true;
+    if (key.size() == kKeyLength) {
+        std::memcpy(st.testOverrideKey.data(), key.constData(), kKeyLength);
+        st.hasTestOverrideKey = true;
+    } else {
+        wipeMasterKey(st.testOverrideKey);
+        st.hasTestOverrideKey = false;
+    }
 }
 
 LocalArchiveCipher::ScopedTestMasterKey::~ScopedTestMasterKey() {
     auto &st = masterKeyState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    if (st.testOverrideKey) {
-        secureWipe(*st.testOverrideKey);
-    }
+    wipeMasterKey(st.testOverrideKey);
     st.testOverrideActive = _hadPrevOverride;
-    st.testOverrideKey = std::move(_prevKey);
+    st.hasTestOverrideKey = _hadPrevKey;
+    st.testOverrideKey = _prevKey;
+    wipeMasterKey(_prevKey);
+    _hadPrevKey = false;
 }
 
 } // namespace OpenMeeting

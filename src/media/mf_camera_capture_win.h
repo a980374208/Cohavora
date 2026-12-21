@@ -31,7 +31,11 @@ public:
 
 private:
     void CaptureLoop();
+    void StopLocked();
 
+    // Lock order: lifecycle_mutex_ -> state_mutex_.
+    // CaptureLoop() must NEVER acquire lifecycle_mutex_.
+    mutable std::mutex lifecycle_mutex_;
     mutable std::mutex state_mutex_;
     CameraCaptureConfig config_;
     std::shared_ptr<VideoSource> video_source_;

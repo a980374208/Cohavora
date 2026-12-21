@@ -108,6 +108,20 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_media_plugin_trigger_pack_downloa
     cohavora_kernel_runtime* runtime,
     const char* pack_id);
 
+typedef int32_t (*cohavora_pack_download_cancel_check_fn)(void* cancel_ctx);
+typedef int32_t (*cohavora_pack_download_handler_fn)(
+    const char* download_url,
+    const char* dest_path,
+    cohavora_pack_download_cancel_check_fn is_cancelled,
+    void* cancel_ctx,
+    char* err_buf,
+    size_t err_cap,
+    void* user_data);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_media_plugin_set_pack_download_handler(
+    cohavora_pack_download_handler_fn handler,
+    void* user_data);
+
 COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_set_background_rgba(
     cohavora_kernel_runtime* runtime,
     const uint8_t* rgba,

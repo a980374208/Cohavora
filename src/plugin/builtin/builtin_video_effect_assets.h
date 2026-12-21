@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -85,11 +86,21 @@ void EnsureDefaultPackDownloadCallbackRegistered();
 std::string ConfigureVisionPackEnvironmentForDirectory(const std::string& model_packs_dir);
 
 // Streaming HTTPS downloader with size cap (32 MiB) and atomic temp-file rename.
-// Implemented natively on Windows via WinHTTP; returns false on platforms that require
-// host-supplied download callbacks.
+// Implemented natively on Windows (WinHTTP), macOS (NSURLSession), and Linux (libcurl dlopen);
+// returns false on mobile/OHOS platforms that require host-supplied download callbacks.
 bool DownloadPackFileHttpsDefault(
     const std::string& download_url,
     const std::string& dest_path,
     std::string* out_error = nullptr);
+
+bool DownloadPackFileHttpsCancelable(
+    const std::string& download_url,
+    const std::string& dest_path,
+    const std::atomic<bool>* cancel_flag,
+    std::string* out_error = nullptr);
+
+// Immediately aborts active platform pack downloads associated with `cancel_flag`
+// (or all active downloads when `cancel_flag == nullptr`). Safe to call from Stop().
+void AbortActivePackDownloads(const std::atomic<bool>* cancel_flag = nullptr) noexcept;
 
 } // namespace cohavora::plugin

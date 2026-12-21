@@ -2,8 +2,16 @@
 #include "cohavora_kernel_c.h"
 #include "jni_room.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 namespace {
 
@@ -80,6 +88,193 @@ jlongArray MakeLongArray(JNIEnv* env, const jlong* values, jsize count) {
         return nullptr;
     }
     return arr;
+}
+
+void WriteDownloadError(char* err_buf, size_t err_cap, std::string_view msg) noexcept {
+    if (!err_buf || err_cap == 0) return;
+    const size_t n = std::min(msg.size(), err_cap - 1u);
+    if (n > 0) {
+        std::memcpy(err_buf, msg.data(), n);
+    }
+    err_buf[n] = '\0';
+}
+
+class ScopedVmEnv final {
+public:
+    explicit ScopedVmEnv(JavaVM* vm) : vm_(vm ? vm : cohavora::jni::g_jvm) {
+        if (!vm_) return;
+        const jint get_res = vm_->GetEnv(reinterpret_cast<void**>(&env_), JNI_VERSION_1_6);
+        if (get_res == JNI_OK) {
+            return;
+        }
+        if (get_res == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+            if (vm_->AttachCurrentThread(&env_, nullptr) == JNI_OK) {
+                attached_ = true;
+            }
+#else
+            void* raw_env = nullptr;
+            if (vm_->AttachCurrentThread(&raw_env, nullptr) == JNI_OK) {
+                env_ = static_cast<JNIEnv*>(raw_env);
+                attached_ = true;
+            }
+#endif
+        }
+    }
+
+    ~ScopedVmEnv() {
+        if (attached_ && vm_) {
+            vm_->DetachCurrentThread();
+        }
+    }
+
+    ScopedVmEnv(const ScopedVmEnv&) = delete;
+    ScopedVmEnv& operator=(const ScopedVmEnv&) = delete;
+
+    JNIEnv* get() const noexcept { return env_; }
+
+private:
+    JavaVM* vm_ = nullptr;
+    JNIEnv* env_ = nullptr;
+    bool attached_ = false;
+};
+
+struct PackDownloadHandlerCtx {
+    JavaVM* vm = nullptr;
+    jobject handler_ref = nullptr;
+    jmethodID download_method = nullptr;
+
+    ~PackDownloadHandlerCtx() {
+        if (handler_ref) {
+            ScopedVmEnv env_scope(vm);
+            if (JNIEnv* env = env_scope.get()) {
+                env->DeleteGlobalRef(handler_ref);
+            }
+            handler_ref = nullptr;
+        }
+    }
+};
+
+struct PackDownloadCancelBridge {
+    std::mutex mu;
+    cohavora_pack_download_cancel_check_fn fn = nullptr;
+    void* ctx = nullptr;
+    bool active = false;
+};
+
+std::mutex g_set_download_handler_mu;
+std::mutex g_download_handler_mu;
+std::shared_ptr<PackDownloadHandlerCtx> g_download_handler;
+
+std::mutex g_cancel_bridges_mu;
+std::atomic<int64_t> g_next_cancel_token{1};
+std::unordered_map<int64_t, std::shared_ptr<PackDownloadCancelBridge>> g_cancel_bridges;
+
+struct ScopedCancelBridgeGuard {
+    int64_t token = 0;
+    std::shared_ptr<PackDownloadCancelBridge> bridge;
+
+    ~ScopedCancelBridgeGuard() {
+        if (token > 0) {
+            std::lock_guard lock(g_cancel_bridges_mu);
+            g_cancel_bridges.erase(token);
+        }
+        if (bridge) {
+            std::lock_guard lock(bridge->mu);
+            bridge->active = false;
+            bridge->fn = nullptr;
+            bridge->ctx = nullptr;
+        }
+    }
+};
+
+int32_t PackDownloadHandlerNative(
+    const char* download_url,
+    const char* dest_path,
+    cohavora_pack_download_cancel_check_fn is_cancelled,
+    void* cancel_ctx,
+    char* err_buf,
+    size_t err_cap,
+    void* /*user_data*/) noexcept {
+    try {
+        if (!download_url || !dest_path) {
+            WriteDownloadError(err_buf, err_cap, "invalid_argument");
+            return -1;
+        }
+        if (is_cancelled && is_cancelled(cancel_ctx) != 0) {
+            WriteDownloadError(err_buf, err_cap, "cancelled");
+            return -1;
+        }
+        std::shared_ptr<PackDownloadHandlerCtx> handler;
+        {
+            std::lock_guard lock(g_download_handler_mu);
+            handler = g_download_handler;
+        }
+        if (!handler || !handler->handler_ref || !handler->download_method) {
+            WriteDownloadError(err_buf, err_cap, "no_download_handler");
+            return -1;
+        }
+
+        ScopedCancelBridgeGuard cancel_guard;
+        if (is_cancelled) {
+            auto bridge = std::make_shared<PackDownloadCancelBridge>();
+            bridge->fn = is_cancelled;
+            bridge->ctx = cancel_ctx;
+            bridge->active = true;
+            const int64_t token = g_next_cancel_token.fetch_add(1, std::memory_order_relaxed);
+            {
+                std::lock_guard lock(g_cancel_bridges_mu);
+                g_cancel_bridges.emplace(token, bridge);
+            }
+            cancel_guard.token = token;
+            cancel_guard.bridge = std::move(bridge);
+        }
+
+        ScopedVmEnv env_scope(handler->vm);
+        JNIEnv* env = env_scope.get();
+        if (!env) {
+            WriteDownloadError(err_buf, err_cap, "jni_env_unavailable");
+            return -1;
+        }
+        if (env->PushLocalFrame(8) != 0) {
+            ClearPendingJavaException(env);
+            WriteDownloadError(err_buf, err_cap, "jni_local_frame_failed");
+            return -1;
+        }
+
+        int32_t rc = -1;
+        jstring jurl = SafeNewStringUtf(env, download_url);
+        jstring jdest = jurl ? SafeNewStringUtf(env, dest_path) : nullptr;
+        if (!jurl || !jdest) {
+            ClearPendingJavaException(env);
+            WriteDownloadError(err_buf, err_cap, "jni_string_failed");
+        } else {
+            jobject ret = env->CallObjectMethod(
+                handler->handler_ref,
+                handler->download_method,
+                jurl,
+                jdest,
+                static_cast<jlong>(cancel_guard.token));
+            if (env->ExceptionCheck()) {
+                ClearPendingJavaException(env);
+                WriteDownloadError(err_buf, err_cap, "java_exception");
+            } else if (!ret) {
+                rc = 0;
+            } else {
+                const std::string err_code = JStringToUtf8(env, static_cast<jstring>(ret));
+                if (err_code.empty()) {
+                    rc = 0;
+                } else {
+                    WriteDownloadError(err_buf, err_cap, err_code);
+                }
+            }
+        }
+        env->PopLocalFrame(nullptr);
+        return rc;
+    } catch (...) {
+        WriteDownloadError(err_buf, err_cap, "native_exception");
+        return -1;
+    }
 }
 
 } // namespace
@@ -225,6 +420,91 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_detachVideoEffectSource(
         auto* src = UnwrapVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_video_effect_detach_source(rt, src));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_setPackDownloadHandler(
+        JNIEnv* env, jclass, jobject handler) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        std::lock_guard set_lock(g_set_download_handler_mu);
+        if (!handler) {
+            const cohavora_status st = cohavora_media_plugin_set_pack_download_handler(nullptr, nullptr);
+            std::shared_ptr<PackDownloadHandlerCtx> old_handler;
+            if (st == COHAVORA_STATUS_OK) {
+                std::lock_guard lock(g_download_handler_mu);
+                old_handler = std::move(g_download_handler);
+            }
+            old_handler.reset();
+            return static_cast<jint>(st);
+        }
+
+        JavaVM* vm = nullptr;
+        if (env->GetJavaVM(&vm) != JNI_OK || !vm) {
+            vm = cohavora::jni::g_jvm;
+        }
+        jclass cls = env->GetObjectClass(handler);
+        if (!cls || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (cls) env->DeleteLocalRef(cls);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        jmethodID mid = env->GetMethodID(
+            cls, "download", "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;");
+        env->DeleteLocalRef(cls);
+        if (!mid || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        jobject global_ref = env->NewGlobalRef(handler);
+        if (!global_ref || env->ExceptionCheck()) {
+            ClearPendingJavaException(env);
+            if (global_ref) env->DeleteGlobalRef(global_ref);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+
+        auto next = std::make_shared<PackDownloadHandlerCtx>();
+        next->vm = vm;
+        next->handler_ref = global_ref;
+        next->download_method = mid;
+
+        std::shared_ptr<PackDownloadHandlerCtx> old_handler;
+        {
+            std::lock_guard lock(g_download_handler_mu);
+            old_handler = std::exchange(g_download_handler, next);
+        }
+        const cohavora_status st =
+            cohavora_media_plugin_set_pack_download_handler(&PackDownloadHandlerNative, nullptr);
+        if (st != COHAVORA_STATUS_OK) {
+            std::lock_guard lock(g_download_handler_mu);
+            g_download_handler = std::move(old_handler);
+            next.reset();
+            return static_cast<jint>(st);
+        }
+        old_handler.reset();
+        return static_cast<jint>(st);
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_isPackDownloadCancelled(
+        JNIEnv* env, jclass, jlong cancel_token) {
+    return JniBoundary<jboolean>(env, JNI_TRUE, [&]() -> jboolean {
+        if (cancel_token <= 0) return JNI_TRUE;
+        std::shared_ptr<PackDownloadCancelBridge> bridge;
+        {
+            std::lock_guard lock(g_cancel_bridges_mu);
+            const auto it = g_cancel_bridges.find(static_cast<int64_t>(cancel_token));
+            if (it == g_cancel_bridges.end()) {
+                return JNI_TRUE;
+            }
+            bridge = it->second;
+        }
+        std::lock_guard bridge_lock(bridge->mu);
+        if (!bridge->active || !bridge->fn) {
+            return JNI_TRUE;
+        }
+        return bridge->fn(bridge->ctx) != 0 ? JNI_TRUE : JNI_FALSE;
     });
 }
 
