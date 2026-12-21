@@ -104,4 +104,21 @@ export class AnnotationStrings {
   public static stopShare(): string {
     return AnnotationStrings.isEn() ? 'Stop Share' : '停止共享';
   }
+
+  public static dragHandleLabel(): string {
+    return AnnotationStrings.isEn() ? 'Drag annotation toolbar' : '拖拽批注工具栏';
+  }
+
+  public static colorChoiceLabel(colorHex: string): string {
+    if (AnnotationStrings.isEn()) {
+      if (colorHex === '#FFEF4444') return 'Red ink';
+      if (colorHex === '#FFF59E0B') return 'Amber ink';
+      if (colorHex === '#FF10B981') return 'Green ink';
+      return 'Blue ink';
+    }
+    if (colorHex === '#FFEF4444') return '红色画笔';
+    if (colorHex === '#FFF59E0B') return '橙黄画笔';
+    if (colorHex === '#FF10B981') return '绿色画笔';
+    return '蓝色画笔';
+  }
 }

@@ -61,8 +61,12 @@ export function normalizeVideoCodecPreference(raw: string): VideoCodecPreference
 
 export function resolvePublishVideoCodec(
   codecPref: VideoCodecPreference,
-  _encoderMode: VideoEncoderMode
+  _encoderMode: VideoEncoderMode,
+  e2eeRequired: boolean = false
 ): string {
+  if (e2eeRequired && (codecPref === VideoCodecPreference.H265 || codecPref === VideoCodecPreference.AV1)) {
+    return VideoCodecPreference.H264;
+  }
   if (
     codecPref === VideoCodecPreference.H264 ||
     codecPref === VideoCodecPreference.H265 ||
@@ -75,11 +79,43 @@ export function resolvePublishVideoCodec(
   return VideoCodecPreference.AUTO;
 }
 
+export const BASE_PANEL_OPACITY_PERCENT: number = 72;
+export const MIN_PANEL_OPACITY_PERCENT: number = 40;
+export const MAX_PANEL_OPACITY_PERCENT: number = 100;
+export const MIN_PANEL_OPACITY_DELTA: number = MIN_PANEL_OPACITY_PERCENT - BASE_PANEL_OPACITY_PERCENT;
+export const MAX_PANEL_OPACITY_DELTA: number = MAX_PANEL_OPACITY_PERCENT - BASE_PANEL_OPACITY_PERCENT;
+
+export function clampPanelOpacityDelta(delta: number): number {
+  if (!Number.isFinite(delta)) {
+    return 0;
+  }
+  return Math.max(MIN_PANEL_OPACITY_DELTA, Math.min(MAX_PANEL_OPACITY_DELTA, Math.round(delta)));
+}
+
+export function panelOpacityPercentFromDelta(delta: number): number {
+  return Math.max(
+    MIN_PANEL_OPACITY_PERCENT,
+    Math.min(MAX_PANEL_OPACITY_PERCENT, BASE_PANEL_OPACITY_PERCENT + clampPanelOpacityDelta(delta))
+  );
+}
+
+export function panelOpacityDeltaFromPercent(percent: number): number {
+  if (!Number.isFinite(percent)) {
+    return 0;
+  }
+  const clampedPct: number = Math.max(
+    MIN_PANEL_OPACITY_PERCENT,
+    Math.min(MAX_PANEL_OPACITY_PERCENT, Math.round(percent))
+  );
+  return clampedPct - BASE_PANEL_OPACITY_PERCENT;
+}
+
 export interface UserSettings {
   serverUrl: string;
   allowHttpCleartext: boolean;
   trustUserCa: boolean;
   visualEffectMode: string;
+  panelOpacityDelta: number;
   appearanceMode: AppearanceMode;
   appLanguage: AppLanguage;
   defaultMicOn: boolean;
@@ -89,6 +125,7 @@ export interface UserSettings {
   videoEncoderMode: VideoEncoderMode;
   videoCodecPreference: VideoCodecPreference;
   e2eeEnabled: boolean;
+  persistEncryptedMeetingHistory: boolean;
   mirrorLocalCamera: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
@@ -138,6 +175,7 @@ export function createDefaultUserSettings(): UserSettings {
     allowHttpCleartext: true,
     trustUserCa: false,
     visualEffectMode: 'nebula',
+    panelOpacityDelta: 0,
     appearanceMode: AppearanceMode.TEAL,
     appLanguage: AppLanguage.SYSTEM,
     defaultMicOn: true,
@@ -147,6 +185,7 @@ export function createDefaultUserSettings(): UserSettings {
     videoEncoderMode: VideoEncoderMode.AUTO,
     videoCodecPreference: VideoCodecPreference.AUTO,
     e2eeEnabled: false,
+    persistEncryptedMeetingHistory: false,
     mirrorLocalCamera: true,
     noiseSuppression: true,
     autoGainControl: true,
@@ -204,6 +243,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     allowHttpCleartext: src.allowHttpCleartext,
     trustUserCa: src.trustUserCa,
     visualEffectMode: src.visualEffectMode,
+    panelOpacityDelta: clampPanelOpacityDelta(src.panelOpacityDelta),
     appearanceMode: src.appearanceMode,
     appLanguage: src.appLanguage,
     defaultMicOn: src.defaultMicOn,
@@ -213,6 +253,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     videoEncoderMode: src.videoEncoderMode,
     videoCodecPreference: src.videoCodecPreference,
     e2eeEnabled: src.e2eeEnabled,
+    persistEncryptedMeetingHistory: src.persistEncryptedMeetingHistory,
     mirrorLocalCamera: src.mirrorLocalCamera,
     noiseSuppression: src.noiseSuppression,
     autoGainControl: src.autoGainControl,

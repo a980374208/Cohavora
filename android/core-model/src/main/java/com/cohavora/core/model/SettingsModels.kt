@@ -76,6 +76,7 @@ enum class AiVoiceInputMode {
 data class AppSettingsState(
     val visualEffectMode: VisualEffectMode = VisualEffectMode.Nebula,
     val backgroundIdlePowerSave: Boolean = true,
+    val panelOpacityDelta: Int = 0,
     val appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
     val appLanguage: AppLanguage = AppLanguage.System,
     val autoMicOnJoin: Boolean = false,
@@ -88,6 +89,7 @@ data class AppSettingsState(
     val codecPreference: VideoCodecPreference = VideoCodecPreference.H264Hardware,
     val audioRoute: AudioRoute = AudioRoute.SystemDefault,
     val e2eeDefault: Boolean = false,
+    val persistEncryptedMeetingHistory: Boolean = false,
     val sharePrivacyShield: Boolean = false,
     val shareQualityMode: ShareQualityMode = ShareQualityMode.Smooth,
     val shareSystemAudioDefault: Boolean = false,
@@ -198,5 +200,19 @@ data class AppSettingsState(
         const val DEFAULT_VAD_THRESHOLD_DB = -42
         const val DEFAULT_VAD_SILENCE_COMMIT_MS = 600
         const val DEFAULT_TRANSLATION_TARGET_LANGUAGE = "zh"
+        const val BASE_PANEL_OPACITY_PERCENT = 72
+        const val MIN_PANEL_OPACITY_PERCENT = 40
+        const val MAX_PANEL_OPACITY_PERCENT = 100
+        const val MIN_PANEL_OPACITY_DELTA = MIN_PANEL_OPACITY_PERCENT - BASE_PANEL_OPACITY_PERCENT
+        const val MAX_PANEL_OPACITY_DELTA = MAX_PANEL_OPACITY_PERCENT - BASE_PANEL_OPACITY_PERCENT
+
+        fun clampPanelOpacityDelta(delta: Int): Int =
+            delta.coerceIn(MIN_PANEL_OPACITY_DELTA, MAX_PANEL_OPACITY_DELTA)
+
+        fun panelOpacityPercentFromDelta(delta: Int): Int =
+            (BASE_PANEL_OPACITY_PERCENT + delta).coerceIn(MIN_PANEL_OPACITY_PERCENT, MAX_PANEL_OPACITY_PERCENT)
+
+        fun panelOpacityDeltaFromPercent(percent: Int): Int =
+            percent.coerceIn(MIN_PANEL_OPACITY_PERCENT, MAX_PANEL_OPACITY_PERCENT) - BASE_PANEL_OPACITY_PERCENT
     }
 }

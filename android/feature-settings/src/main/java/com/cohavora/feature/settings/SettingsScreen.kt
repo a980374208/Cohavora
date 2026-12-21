@@ -91,6 +91,8 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -263,6 +265,8 @@ fun SettingsScreen(
     activeMeetingCode: String? = null,
     onSelectVisualEffect: (VisualEffectMode) -> Unit,
     onToggleBackgroundIdlePowerSave: (Boolean) -> Unit = {},
+    onPreviewPanelOpacityDelta: (Int) -> Unit = {},
+    onCommitPanelOpacityDelta: (Int) -> Unit = {},
     onSelectAppearance: (AppearanceMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
@@ -2108,7 +2112,11 @@ fun SettingsScreen(
                         }
 
                         item(key = "visual_effect") {
-                            HighlightCard(highlighted = false, cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
+                            HighlightCard(
+                                highlighted = highlightedItemId == "panel_opacity",
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
                                 Column {
                                     Column(
                                         modifier = Modifier.padding(14.dp),
@@ -2186,6 +2194,65 @@ fun SettingsScreen(
                                                     modifier = Modifier.testTag("settings_fx_clear")
                                                 )
                                             }
+                                        }
+                                    }
+                                    HorizontalDivider(color = p.border)
+                                    val isSimpleFx = settings.visualEffectMode == VisualEffectMode.Simple
+                                    val opacityPercent = AppSettingsState.panelOpacityPercentFromDelta(settings.panelOpacityDelta)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = tr(S.settings_fx_panel_opacity_label),
+                                                color = if (isSimpleFx) p.textMuted else p.text,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "$opacityPercent%",
+                                                color = if (isSimpleFx) p.textMuted else p.accent,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        Slider(
+                                            value = opacityPercent.toFloat(),
+                                            onValueChange = { raw ->
+                                                val nextDelta = AppSettingsState.panelOpacityDeltaFromPercent(raw.roundToInt())
+                                                onPreviewPanelOpacityDelta(nextDelta)
+                                            },
+                                            onValueChangeFinished = {
+                                                onCommitPanelOpacityDelta(settings.panelOpacityDelta)
+                                            },
+                                            valueRange = AppSettingsState.MIN_PANEL_OPACITY_PERCENT.toFloat()..AppSettingsState.MAX_PANEL_OPACITY_PERCENT.toFloat(),
+                                            enabled = !isSimpleFx,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = p.accent,
+                                                activeTrackColor = p.accent,
+                                                inactiveTrackColor = p.surfaceAlt,
+                                                disabledThumbColor = p.textMuted,
+                                                disabledActiveTrackColor = p.textMuted
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_fx_panel_opacity_slider")
+                                        )
+                                        if (isSimpleFx) {
+                                            Text(
+                                                text = tr(S.settings_fx_panel_opacity_simple_hint),
+                                                color = p.textMuted,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 15.sp
+                                            )
                                         }
                                     }
                                     HorizontalDivider(color = p.border)
@@ -4466,6 +4533,7 @@ fun SettingsScreen(
 
 private fun scrollKeyForEntry(entryId: String): String = when (entryId) {
     "appearance_mode" -> "appearance_mode"
+    "panel_opacity" -> "visual_effect"
     "app_language" -> "app_language"
     "auto_mic", "auto_cam", "network_hud", "keep_screen_on" -> "general_join_prefs"
     "audio_route" -> "audio_route"
@@ -4503,7 +4571,7 @@ private fun subPageScrollKeys(
     aboutSubTab: AboutSubTab
 ): List<String> = when (page) {
     SettingsPage.Root -> emptyList()
-    SettingsPage.General -> listOf("appearance_mode", "app_language", "general_join_prefs")
+    SettingsPage.General -> listOf("appearance_mode", "visual_effect", "app_language", "general_join_prefs")
     SettingsPage.AudioVideo -> when (avSubTab) {
         AvSubTab.Audio -> listOf("audio_route", "mic_test", "speaker_test", "audio_denoise")
         AvSubTab.Video -> listOf("camera_card", "camera_video_preset", "video_codec", "media_diagnostics", "plugin_packs")

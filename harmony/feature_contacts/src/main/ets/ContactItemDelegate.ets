@@ -12,12 +12,16 @@ import {
 import {
   AvatarCircle,
   AvatarCircleV2,
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   CohavoraCard,
   CohavoraPalette,
   StatusBadgePill,
   StatusBadgePillV2,
   StatusBadgeTone,
+  cardGlass,
+  effectiveGlassBorder,
   paletteForMode
 } from 'core_designsystem';
 import { ContactsStrings } from './ContactsStrings';
@@ -43,6 +47,8 @@ function toneForPresence(status: UserPresenceStatus): StatusBadgeTone {
 @Reusable
 @Component
 export struct ContactItemDelegate {
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
 
@@ -149,10 +155,14 @@ export struct ContactItemDelegate {
     .width('100%')
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .borderRadius(14)
-    .backgroundColor(this.isSelected ? this.palette().accentSoft : this.palette().surface)
+    .backgroundColor(
+      this.isSelected ? this.palette().accentSoft : cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta)
+    )
     .border({
       width: 1,
-      color: this.isSelected ? this.palette().accent : this.palette().border
+      color: this.isSelected
+        ? this.palette().accent
+        : effectiveGlassBorder(this.palette(), this.effectMode)
     })
     .onClick(() => {
       this.onSelect(this.contact);

@@ -8,6 +8,8 @@ import {
 } from 'core_designsystem';
 import { MeetingStrings } from '../MeetingStrings';
 
+// Note: ChatMessageDelegate is rendered inside Repeat().template() which handles node recycling natively;
+// ArkUI forbids combining @ReusableV2 inside Repeat.template().
 @ComponentV2
 export struct ChatMessageDelegate {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;

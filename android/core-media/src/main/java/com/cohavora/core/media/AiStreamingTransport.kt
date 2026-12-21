@@ -274,6 +274,55 @@ object AiStreamingTransport {
         return builder.build()
     }
 
+    internal fun buildNonStreamingCall(
+        endpoint: String,
+        model: String,
+        apiKey: String,
+        protocol: AiProtocolDialect,
+        systemPrompt: String,
+        userText: String,
+        temperature: Double? = null,
+        customHeaders: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+        idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    ): Call {
+        val profile = AiAgentProfile(
+            protocol = protocol,
+            endpoint = endpoint.trim(),
+            model = model.trim(),
+            temperature = temperature ?: AiAgentProfile.DEFAULT_TEMPERATURE,
+            reasoningEffort = AiReasoningEffort.Default,
+            enableSemanticFollowups = false,
+            customHeaders = customHeaders,
+            connectTimeoutMs = connectTimeoutMs,
+            idleTimeoutMs = idleTimeoutMs,
+        )
+        val req = buildChatRequest(
+            profile = profile,
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            turns = listOf(TurnPayload(role = TurnRole.User, content = userText)),
+            toolsJson = null,
+            stream = false,
+        )
+        return MeetingAiTransport.clientForTimeouts(connectTimeoutMs, idleTimeoutMs).newCall(req)
+    }
+
+    internal fun extractNonStreamingResponseText(rawJson: String, cleanKey: String = ""): String {
+        var resolvedText = ""
+        var failure: Throwable? = null
+        parseNonStreamingJsonPayload(
+            payload = rawJson,
+            cleanKey = cleanKey.trim(),
+            enableFollowupExtraction = false,
+            onDelta = {},
+            onSuccess = { msg -> resolvedText = msg.content },
+            onFailure = { err -> failure = err },
+        )
+        failure?.let { throw it }
+        return resolvedText.trim()
+    }
+
     fun executeStream(
         request: Request,
         protocol: AiProtocolDialect,

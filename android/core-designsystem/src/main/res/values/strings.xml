@@ -43,6 +43,12 @@
     <string name="ds_copilot_empty_in_meeting_desc">• Summarize meeting chat, live transcript, and action items\n• Diagnose A/V quality and network telemetry\n• Attach screenshots or #context chips, or type / for commands</string>
     <string name="ds_copilot_empty_lobby_title">Lobby AI Copilot</string>
     <string name="ds_copilot_empty_lobby_desc">• Check schedule, devices, app updates, and preferences\n• Start quick meetings or join by ID with confirmation\n• Attach images, pick #schedule context, or type / for commands</string>
+    <string name="ds_copilot_quick_meeting_summary">Summarize key decisions and action items</string>
+    <string name="ds_copilot_quick_meeting_qos">Diagnose current audio/video quality</string>
+    <string name="ds_copilot_quick_meeting_chat">Recap recent meeting chat</string>
+    <string name="ds_copilot_quick_lobby_schedule">Check my upcoming meetings today</string>
+    <string name="ds_copilot_quick_lobby_devices">Check audio and video device status</string>
+    <string name="ds_copilot_quick_lobby_start">Start a quick instant meeting</string>
     <string name="ds_copilot_sender_me">Me</string>
     <string name="ds_copilot_sender_assistant">AI Copilot</string>
     <string name="ds_copilot_streaming_badge">Generating…</string>

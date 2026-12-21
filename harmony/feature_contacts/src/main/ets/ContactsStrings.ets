@@ -24,6 +24,7 @@ addContactsStr('tab_contacts', '联系人与群组', 'Contacts & Groups');
 addContactsStr('tab_org_tree', '企业组织架构', 'Organization');
 addContactsStr('contacts_header', '常用联系人 ({0})', 'Contacts ({0})');
 addContactsStr('groups_header', '协作群组 ({0})', 'Groups ({0})');
+addContactsStr('ungrouped_group', '未分组', 'Ungrouped');
 addContactsStr('group_members', '{0} 位成员', '{0} members');
 addContactsStr('org_expand_all', '全部展开', 'Expand All');
 addContactsStr('org_collapse_all', '全部收起', 'Collapse All');

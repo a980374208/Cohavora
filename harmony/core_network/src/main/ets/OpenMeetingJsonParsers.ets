@@ -359,6 +359,11 @@ export class OpenMeetingJsonParsers {
     const duration: number = creatorDef !== null ? JsonFieldReader.num(creatorDef, 'meetingDuration') : 0;
     const durationMin: number = duration > 0 ? Math.max(1, Math.round(duration / 60)) : 60;
     const pwd: string = creatorDef !== null ? JsonFieldReader.str(creatorDef, 'password') : '';
+    const hasPwd: boolean =
+      pwd.length > 0 ||
+      (creatorDef !== null && JsonFieldReader.bool(creatorDef, 'hasPassword', false)) ||
+      (infoObj !== null && JsonFieldReader.bool(infoObj, 'hasPassword', false)) ||
+      JsonFieldReader.bool(item, 'hasPassword', false);
     const repeatObj: Record<string, Object> | null = JsonFieldReader.obj(item, 'repeatInfo');
     const repeatType: string = repeatObj !== null
       ? JsonFieldReader.str(repeatObj, 'repeatType', 'None')
@@ -382,7 +387,7 @@ export class OpenMeetingJsonParsers {
       startTimeMs: startTimeMs,
       durationMinutes: durationMin,
       status: status,
-      hasPassword: pwd.length > 0 || JsonFieldReader.bool(item, 'hasPassword', false),
+      hasPassword: hasPwd,
       participantIds: JsonFieldReader.strList(item, 'participantUserIDs'),
       canJoin: status === MeetingRecordStatus.SCHEDULED || status === MeetingRecordStatus.IN_PROGRESS,
       canCancel: status === MeetingRecordStatus.SCHEDULED && JsonFieldReader.bool(item, 'canCancel', true),
@@ -473,7 +478,8 @@ export class OpenMeetingJsonParsers {
         signature: JsonFieldReader.str(src, 'signature'),
         personalMeetingId: JsonFieldReader.str(src, 'personalMeetingID'),
         groupIds: JsonFieldReader.strList(f, 'groupIDs'),
-        isBlocked: JsonFieldReader.bool(f, 'isBlocked', false)
+        isBlocked: JsonFieldReader.bool(f, 'isBlocked', false),
+        isFavorite: JsonFieldReader.bool(f, 'isFavorite', false)
       });
     }
 
@@ -786,6 +792,57 @@ export class OpenMeetingJsonParsers {
       return hostFromDef;
     }
     return sysGen !== null ? JsonFieldReader.str(sysGen, 'creatorUserID').trim() : '';
+  }
+
+  public static parseCoHostUserIdsFromRoomMetadata(rawMetadata: string): Array<string> {
+    const trimmed: string = rawMetadata.trim();
+    if (trimmed.length === 0) {
+      return [];
+    }
+    const root: Record<string, Object> | null = JsonFieldReader.parseRecord(trimmed);
+    if (root === null) {
+      return [];
+    }
+    const detailObj: Record<string, Object> | null = JsonFieldReader.obj(root, 'detail');
+    const infoObj: Record<string, Object> | null = detailObj !== null ? JsonFieldReader.obj(detailObj, 'info') : null;
+    const creatorDef: Record<string, Object> | null = infoObj !== null ? JsonFieldReader.obj(infoObj, 'creatorDefinedMeeting') : null;
+    const effectiveHost: string = OpenMeetingJsonParsers.parseHostUserIdFromRoomMetadata(trimmed);
+    const out: Array<string> = [];
+    const pushUnique = (rawId: string): void => {
+      const id: string = rawId.trim();
+      if (id.length > 0 && id !== effectiveHost && out.indexOf(id) < 0) {
+        out.push(id);
+      }
+    };
+    const collectFrom = (obj: Record<string, Object> | null): void => {
+      if (obj === null) {
+        return;
+      }
+      const keys: Array<string> = ['coHostUSerID', 'coHostUserID', 'coHostUserIDs', 'cohostUserIds', 'coHostUserIds'];
+      for (let k: number = 0; k < keys.length; k++) {
+        const key: string = keys[k];
+        const arr: Array<Object> = JsonFieldReader.arr(obj, key);
+        if (arr.length > 0) {
+          for (let i: number = 0; i < arr.length; i++) {
+            if (typeof arr[i] === 'string') {
+              pushUnique(arr[i] as string);
+            }
+          }
+          continue;
+        }
+        const single: string = JsonFieldReader.str(obj, key).trim();
+        if (single.length > 0) {
+          const parts: Array<string> = single.split(',');
+          for (let i: number = 0; i < parts.length; i++) {
+            pushUnique(parts[i]);
+          }
+        }
+      }
+    };
+    collectFrom(creatorDef);
+    collectFrom(infoObj);
+    collectFrom(root);
+    return out;
   }
 
   public static parseAgentToken(data: Record<string, Object>, expectedMeetingId: string): AgentTokenResult {

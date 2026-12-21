@@ -1,9 +1,12 @@
 import { AppearanceMode, AppStrings } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraPalette,
+  navGlassBg,
   paletteForMode
 } from './CohavoraTheme';
 import { CohavoraTestTags } from './CohavoraTestTags';
@@ -14,7 +17,7 @@ struct RailTabButton {
 
   @Prop tabId: string = '';
   @Prop label: string = '';
-  @Prop iconSymbol: string = '●';
+  @Prop symbolRes: Resource = $r('sys.symbol.calendar');
   @Prop active: boolean = false;
   @Prop badgeCount: number = 0;
   @Prop activeDot: boolean = false;
@@ -36,20 +39,19 @@ struct RailTabButton {
     Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Stack({ alignContent: Alignment.Center }) {
-          Text(this.iconSymbol)
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(
+          SymbolGlyph(this.symbolRes)
+            .fontSize(19)
+            .fontColor([
               this.active
-                ? paletteForMode(this.themeMode).onAccent
-                : paletteForMode(this.themeMode).textSub
-            )
+                ? paletteForMode(this.themeMode).accent
+                : paletteForMode(this.themeMode).textMuted
+            ])
             .accessibilityLevel('no')
         }
         .width(48)
-        .height(34)
-        .borderRadius(14)
-        .backgroundColor(this.active ? paletteForMode(this.themeMode).accent : Color.Transparent)
+        .height(28)
+        .borderRadius(999)
+        .backgroundColor(this.active ? paletteForMode(this.themeMode).accentSoft : Color.Transparent)
         .animation({ duration: 180, curve: Curve.FastOutSlowIn })
 
         if (this.badgeCount > 0) {
@@ -101,6 +103,8 @@ struct RailTabButton {
 @Component
 export struct CohavoraNavigationRail {
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageProp(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
   @StorageProp(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
 
@@ -127,7 +131,7 @@ export struct CohavoraNavigationRail {
         RailTabButton({
           tabId: 'home',
           label: this.homeLabel,
-          iconSymbol: '⌂',
+          symbolRes: $r('sys.symbol.calendar'),
           active: this.activeTabId === 'home',
           badgeCount: 0,
           tag: CohavoraTestTags.NAV_TAB_HOME,
@@ -142,7 +146,7 @@ export struct CohavoraNavigationRail {
         RailTabButton({
           tabId: 'contacts',
           label: this.contactsLabel,
-          iconSymbol: '☺',
+          symbolRes: $r('sys.symbol.person_2_fill'),
           active: this.activeTabId === 'contacts',
           badgeCount: this.contactsBadgeCount,
           tag: CohavoraTestTags.NAV_TAB_CONTACTS,
@@ -158,7 +162,7 @@ export struct CohavoraNavigationRail {
           RailTabButton({
             tabId: 'meeting',
             label: this.meetingLabel,
-            iconSymbol: '▶',
+            symbolRes: $r('sys.symbol.video_fill'),
             active: this.activeTabId === 'meeting',
             badgeCount: 0,
             activeDot: true,
@@ -175,7 +179,7 @@ export struct CohavoraNavigationRail {
         RailTabButton({
           tabId: 'settings',
           label: this.settingsLabel,
-          iconSymbol: '⚙',
+          symbolRes: $r('sys.symbol.gearshape_fill'),
           active: this.activeTabId === 'settings',
           badgeCount: 0,
           tag: CohavoraTestTags.NAV_TAB_SETTINGS,
@@ -201,8 +205,7 @@ export struct CohavoraNavigationRail {
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.Top)
-    .backgroundColor(this.palette().glassBg)
-    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .backgroundColor(navGlassBg(this.palette(), this.effectMode, this.panelOpacityDelta))
     .border({
       width: { right: 1 },
       color: this.palette().glassBorder

@@ -99,20 +99,43 @@ import { LiveTranscriptAggregator, TranscriptListener } from './LiveTranscriptAg
 import { LocalMeetingRecorder } from './LocalMeetingRecorder';
 import { MediaEffectsController } from './MediaEffectsController';
 import {
+  DecodedNotifyMeetingEvent,
+  MOD_ACTION_END_MEETING_FOR_ALL,
+  MOD_ACTION_LOWER_HAND,
+  MOD_ACTION_MUTE_ALL,
+  MOD_ACTION_MUTE_PARTICIPANT,
+  MOD_ACTION_REMOVE_PARTICIPANT,
+  MOD_ACTION_SPOTLIGHT,
+  MOD_ACTION_STREAM_OPERATE,
+  MOD_ACTION_UNMUTE_ALL,
   MeetingModerationCodec,
   ModerationCommandType,
   ModerationPacket,
+  RoomAuthorityInfo,
   StreamOperateEvent,
   TOPIC_CONTROL,
   TOPIC_MODERATION
 } from './MeetingModerationCodec';
-import { NativeMediaIntentDriver } from './NativeMediaIntentDriver';
+import {
+  MEDIA_INTERRUPT_AUDIO_FOCUS_TRANSIENT,
+  NativeMediaIntentDriver,
+  RECONNECT_POLICY_PRESERVE_INTENT
+} from './NativeMediaIntentDriver';
 import {
   NativeRemoteControlSession,
   RemoteControlPeerStamp,
   TOPIC_REMOTE_CONTROL_V2
 } from './NativeRemoteControlSession';
-import { NativeSessionLifecycleDriver } from './NativeSessionLifecycleDriver';
+import {
+  LIFECYCLE_TRACK_AUDIO,
+  LIFECYCLE_TRACK_VIDEO,
+  NativeSessionLifecycleDriver,
+  STARTUP_MODE_PER_TRACK_INDEPENDENT,
+  TRACK_REQ_NOT_REQUESTED,
+  TRACK_REQ_OPTIONAL,
+  TRACK_STARTUP_FAILED,
+  TRACK_STARTUP_READY
+} from './NativeSessionLifecycleDriver';
 import { OhosAudioFocusController } from './OhosAudioFocusController';
 import { OhosAudioRouteController } from './OhosAudioRouteController';
 import { OhosCameraCapturer } from './OhosCameraCapturer';
@@ -208,6 +231,9 @@ export class MeetingRoomEngine {
   private readonly crashEvidenceStore: CrashEvidenceStore;
 
   private lifecycleDriver: NativeSessionLifecycleDriver | null = null;
+  private mediaIntentDriver: NativeMediaIntentDriver | null = null;
+  private whiteboardViewportActive: boolean = false;
+  private nativeRoomConnectGen: number = 0;
   private remoteControlSession: NativeRemoteControlSession | null = null;
   private remoteControlViewVisible: boolean = false;
   private remoteControlForeground: boolean = true;
@@ -218,6 +244,7 @@ export class MeetingRoomEngine {
   private roomHandle: number = 0;
   private whiteboardHandle: number = 0;
   private trustedHostIdentity: string = '';
+  private currentCoHostIdentities: Array<string> = [];
   private configuredWbAuthority: string = '';
   private configuredDanmakuPollSid: string = '';
   private activeRoomSid: string = '';
@@ -1269,9 +1296,31 @@ export class MeetingRoomEngine {
         }
       },
       onCaptureInterrupted: (interrupted: boolean) => {
+        let shouldMuteCapture: boolean = interrupted || !this.state.micEnabled;
+        if (this.mediaIntentDriver !== null) {
+          try {
+            const tr = interrupted
+              ? this.mediaIntentDriver.onSystemInterrupt(
+                  this.currentRoomGeneration,
+                  MEDIA_INTERRUPT_AUDIO_FOCUS_TRANSIENT,
+                  false
+                )
+              : this.mediaIntentDriver.onSystemResume(
+                  this.currentRoomGeneration,
+                  MEDIA_INTERRUPT_AUDIO_FOCUS_TRANSIENT
+                );
+            if (!interrupted) {
+              shouldMuteCapture = !(tr.snapshot.micEffective && tr.snapshot.micAutoResumePermitted && this.state.micEnabled);
+            } else {
+              shouldMuteCapture = !tr.snapshot.micEffective;
+            }
+          } catch (intentErr) {
+            CohavoraLogger.debug(LOG_TAG, 'mediaIntentInterrupt', CohavoraLogger.formatSafeError(intentErr as Object));
+          }
+        }
         if (this.micCaptureHandle > 0) {
           try {
-            KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, interrupted || !this.state.micEnabled);
+            KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, shouldMuteCapture);
           } catch (err) {
             CohavoraLogger.warn(LOG_TAG, 'micCaptureMuteOnInterrupt', err as Object);
           }
@@ -1291,12 +1340,39 @@ export class MeetingRoomEngine {
 
     const driver: NativeSessionLifecycleDriver = new NativeSessionLifecycleDriver();
     this.lifecycleDriver = driver;
-    driver.dispatch(
-      SessionLifecycleEventType.START_CONNECT,
-      0,
-      '',
-      this.networkMonitor.getCurrentPathKind()
-    );
+    this.nativeRoomConnectGen = 0;
+    try {
+      driver.beginSession({
+        sessionGeneration: gen,
+        startupMode: STARTUP_MODE_PER_TRACK_INDEPENDENT,
+        reconnectPolicy: RECONNECT_POLICY_PRESERVE_INTENT,
+        audioRequirement: params.initialMicOn ? TRACK_REQ_OPTIONAL : TRACK_REQ_NOT_REQUESTED,
+        videoRequirement: params.initialCameraOn ? TRACK_REQ_OPTIONAL : TRACK_REQ_NOT_REQUESTED,
+        encryptionRequired: params.e2eeEnabled
+      });
+    } catch (_lcErr) {
+      driver.dispatch(
+        SessionLifecycleEventType.START_CONNECT,
+        0,
+        '',
+        this.networkMonitor.getCurrentPathKind()
+      );
+    }
+    try {
+      const intentDriver: NativeMediaIntentDriver = new NativeMediaIntentDriver();
+      intentDriver.beginSession(
+        gen,
+        RECONNECT_POLICY_PRESERVE_INTENT,
+        params.initialMicOn,
+        params.initialCameraOn,
+        this.settings.preferFrontCamera ? 'front' : 'back'
+      );
+      this.mediaIntentDriver = intentDriver;
+    } catch (miErr) {
+      CohavoraLogger.debug(LOG_TAG, 'mediaIntentBeginSession', CohavoraLogger.formatSafeError(miErr as Object));
+      this.mediaIntentDriver = null;
+    }
+    this.whiteboardViewportActive = false;
 
     this.state = {
       meetingId: params.meetingId,
@@ -1399,6 +1475,7 @@ export class MeetingRoomEngine {
       this.directoryNamedParticipants.clear();
       this.participantSids.clear();
       this.trustedHostIdentity = params.hostIdentity.trim();
+      this.currentCoHostIdentities = [];
       this.configuredWbAuthority = '';
       this.configuredDanmakuPollSid = '';
       this.activeRoomSid = '';
@@ -1551,10 +1628,24 @@ export class MeetingRoomEngine {
     this.state.e2eeRecoveryNeeded = false;
 
     if (this.lifecycleDriver !== null) {
-      this.lifecycleDriver.dispatch(SessionLifecycleEventType.LEAVE, 0, reason);
+      try {
+        this.lifecycleDriver.onCancelOrLeave(this.currentRoomGeneration);
+        this.lifecycleDriver.completeTeardown(this.currentRoomGeneration);
+      } catch (_lcLeaveErr) {
+        this.lifecycleDriver.dispatch(SessionLifecycleEventType.LEAVE, 0, reason);
+      }
       this.lifecycleDriver.close();
       this.lifecycleDriver = null;
     }
+    if (this.mediaIntentDriver !== null) {
+      try {
+        this.mediaIntentDriver.endSession(this.currentRoomGeneration);
+      } catch (_miEndErr) {
+      }
+      this.mediaIntentDriver.close();
+      this.mediaIntentDriver = null;
+    }
+    this.whiteboardViewportActive = false;
 
     this.audioFocusController.stop();
     this.audioRouteController.stop();
@@ -1566,6 +1657,7 @@ export class MeetingRoomEngine {
     this.lastParsedWbScene = null;
     this.whiteboardScene = createEmptyWhiteboardScene();
     this.trustedHostIdentity = '';
+    this.currentCoHostIdentities = [];
     this.configuredWbAuthority = '';
     this.activeRoomSid = '';
 
@@ -1597,10 +1689,22 @@ export class MeetingRoomEngine {
         this.state.localIdentity
       );
       if (!outcome.allowed) {
+        if (!micPermissionGranted && this.mediaIntentDriver !== null) {
+          try {
+            this.mediaIntentDriver.onPermissionDenied(this.currentRoomGeneration, false);
+          } catch (_miPermErr) {
+          }
+        }
         this.state.errorBanner = outcome.reasonMessage;
         this.notifyState();
         resultOutcome = outcome;
         return;
+      }
+      if (this.mediaIntentDriver !== null) {
+        try {
+          this.mediaIntentDriver.setUserMicDesired(this.currentRoomGeneration, outcome.effectiveValue);
+        } catch (_miMicErr) {
+        }
       }
 
       if (outcome.effectiveValue) {
@@ -1689,10 +1793,26 @@ export class MeetingRoomEngine {
         this.state.localIdentity
       );
       if (!outcome.allowed) {
+        if (!cameraPermissionGranted && this.mediaIntentDriver !== null) {
+          try {
+            this.mediaIntentDriver.onPermissionDenied(this.currentRoomGeneration, true);
+          } catch (_miCamPermErr) {
+          }
+        }
         this.state.errorBanner = outcome.reasonMessage;
         this.notifyState();
         resultOutcome = outcome;
         return;
+      }
+      if (this.mediaIntentDriver !== null) {
+        try {
+          this.mediaIntentDriver.setUserCamDesired(
+            this.currentRoomGeneration,
+            outcome.effectiveValue,
+            this.state.frontCamera ? 'front' : 'back'
+          );
+        } catch (_miCamErr) {
+        }
       }
 
       const gen: number = this.currentRoomGeneration;
@@ -1700,7 +1820,8 @@ export class MeetingRoomEngine {
       if (outcome.effectiveValue && room > 0) {
         const videoCodec: string = resolvePublishVideoCodec(
           this.settings.videoCodecPreference,
-          this.settings.videoEncoderMode
+          this.settings.videoEncoderMode,
+          this.state.e2eeEnabled
         );
         try {
           await this.cameraCapturer.startCaptureAndPublish(
@@ -1821,10 +1942,18 @@ export class MeetingRoomEngine {
     if (outcome.effectiveValue && this.roomHandle > 0) {
       const room: number = this.roomHandle;
       this.state.errorBanner = '';
-      const resolvedCodec: string =
+      const rawRequestedCodec: string =
         options.videoCodec !== undefined && options.videoCodec.trim().length > 0
           ? options.videoCodec.trim().toLowerCase()
-          : resolvePublishVideoCodec(this.settings.videoCodecPreference, this.settings.videoEncoderMode);
+          : resolvePublishVideoCodec(
+              this.settings.videoCodecPreference,
+              this.settings.videoEncoderMode,
+              this.state.e2eeEnabled
+            );
+      const resolvedCodec: string =
+        this.state.e2eeEnabled && (rawRequestedCodec === 'h265' || rawRequestedCodec === 'av1')
+          ? 'h264'
+          : rawRequestedCodec;
       const effectiveShareOptions: ScreenShareOptions = {
         captureSystemAudio: options.captureSystemAudio,
         privacyModeEnabled: options.privacyModeEnabled,
@@ -2044,6 +2173,14 @@ export class MeetingRoomEngine {
     this.applyCurrentViewportMediaPlan();
   }
 
+  public setWhiteboardViewportActive(active: boolean): void {
+    if (this.whiteboardViewportActive === active) {
+      return;
+    }
+    this.whiteboardViewportActive = active;
+    this.applyCurrentViewportMediaPlan();
+  }
+
   public getViewportMediaPlanSnapshot(): NativeViewportMediaPlan {
     const visible: Array<string> = this.viewportVisibleIdentities.slice(0);
     if (visible.length === 0 && this.viewportRemoteVideoEnabled && this.viewportMaxTiles > 0) {
@@ -2061,7 +2198,8 @@ export class MeetingRoomEngine {
     const pinnedLocalTarget: number = pinnedIsLocal ? KernelLocalVideoTarget.CAMERA : KernelLocalVideoTarget.NONE;
     const pinnedRemote: string = pinnedIsLocal ? '' : rawPinned;
     const effectiveWindowVisible: boolean = this.viewportWindowVisible && this.remoteControlForeground;
-    const effectiveRemoteVideo: boolean = this.viewportRemoteVideoEnabled && effectiveWindowVisible;
+    const effectiveRemoteVideo: boolean =
+      this.viewportRemoteVideoEnabled && effectiveWindowVisible && !this.whiteboardViewportActive;
     return {
       maxVisibleVideoTiles: this.viewportMaxTiles,
       preferredMaxWidth: this.viewportWidth,
@@ -2102,6 +2240,8 @@ export class MeetingRoomEngine {
     out['pinnedIdentity'] = plan.pinnedIdentity;
     out['visibleCount'] = plan.visibleIdentities.length;
     out['visibleIdentities'] = plan.visibleIdentities;
+    out['remoteVideoEnabled'] = plan.remoteVideoEnabled === true;
+    out['whiteboardViewportActive'] = this.whiteboardViewportActive;
     return JSON.stringify(out);
   }
 
@@ -2424,6 +2564,53 @@ export class MeetingRoomEngine {
     if (this.roomHandle <= 0) {
       return;
     }
+    const activeHost: string = this.effectiveHostIdentity();
+    if (
+      command === ModerationCommandType.MUTE_PARTICIPANT ||
+      command === ModerationCommandType.REMOVE_PARTICIPANT
+    ) {
+      if (!MeetingModerationCodec.authorizeAction(
+        false,
+        this.state.localIdentity,
+        this.state.localIdentity,
+        targetIdentity,
+        activeHost,
+        this.currentCoHostIdentities,
+        command === ModerationCommandType.REMOVE_PARTICIPANT
+          ? MOD_ACTION_REMOVE_PARTICIPANT
+          : MOD_ACTION_MUTE_PARTICIPANT
+      )) {
+        return;
+      }
+    } else if (command === ModerationCommandType.END_MEETING_FOR_ALL) {
+      if (!MeetingModerationCodec.authorizeAction(
+        false,
+        this.state.localIdentity,
+        this.state.localIdentity,
+        '',
+        activeHost,
+        this.currentCoHostIdentities,
+        MOD_ACTION_END_MEETING_FOR_ALL
+      )) {
+        return;
+      }
+    } else if (
+      command === ModerationCommandType.MUTE_ALL ||
+      command === ModerationCommandType.UNMUTE_ALL ||
+      command === ModerationCommandType.SPOTLIGHT
+    ) {
+      if (!MeetingModerationCodec.authorizeAction(
+        false,
+        this.state.localIdentity,
+        this.state.localIdentity,
+        targetIdentity,
+        activeHost,
+        this.currentCoHostIdentities,
+        MOD_ACTION_UNMUTE_ALL
+      )) {
+        return;
+      }
+    }
     const packet: ModerationPacket = {
       command: command,
       senderIdentity: this.state.localIdentity,
@@ -2451,14 +2638,40 @@ export class MeetingRoomEngine {
     ) {
       const targets: Array<string> = [];
       if (targetIdentity.length > 0) {
-        targets.push(targetIdentity);
+        if (MeetingModerationCodec.authorizeAction(
+          false,
+          this.state.localIdentity,
+          this.state.localIdentity,
+          targetIdentity,
+          activeHost,
+          this.currentCoHostIdentities,
+          MOD_ACTION_STREAM_OPERATE
+        )) {
+          targets.push(targetIdentity);
+        }
       } else {
         for (let i: number = 0; i < this.state.participants.length; i++) {
           const p = this.state.participants[i];
-          if (!p.isLocal && p.identity.length > 0) {
+          if (
+            !p.isLocal &&
+            p.identity.length > 0 &&
+            !p.identity.startsWith('lk-agent-') &&
+            MeetingModerationCodec.authorizeAction(
+              false,
+              this.state.localIdentity,
+              this.state.localIdentity,
+              p.identity,
+              activeHost,
+              this.currentCoHostIdentities,
+              MOD_ACTION_STREAM_OPERATE
+            )
+          ) {
             targets.push(p.identity);
           }
         }
+      }
+      if (targets.length === 0) {
+        return;
       }
       const micOnEntry: boolean = command === ModerationCommandType.UNMUTE_ALL;
       const pbPayload: ArrayBuffer = MeetingModerationCodec.encodeStreamOperateMicrophone(
@@ -2496,13 +2709,8 @@ export class MeetingRoomEngine {
     if (this.trustedHostIdentity !== cleanHost || this.state.hostIdentity !== cleanHost) {
       this.trustedHostIdentity = cleanHost;
       this.state.hostIdentity = cleanHost;
-      this.state.localRole = this.state.localIdentity === cleanHost
-        ? ParticipantRole.HOST
-        : ParticipantRole.ATTENDEE;
-      for (let i: number = 0; i < this.state.participants.length; i++) {
-        const p: ParticipantUiState = this.state.participants[i];
-        p.role = p.identity === cleanHost ? ParticipantRole.HOST : ParticipantRole.ATTENDEE;
-      }
+      this.currentCoHostIdentities = this.currentCoHostIdentities.filter((id: string) => id !== cleanHost);
+      this.applyResolvedRolesToState();
       this.notifyState();
     }
     if (this.state.connected) {
@@ -2998,7 +3206,7 @@ export class MeetingRoomEngine {
         livekitUrl: livekitUrl,
         livekitToken: livekitToken,
         hostUserId: '',
-        e2eeRequired: false
+        e2eeRequired: this.state.e2eeEnabled
       },
       translationCfg,
       this.createRoomAgentTranslationDeliveredCallback(),
@@ -3376,12 +3584,30 @@ export class MeetingRoomEngine {
           }
           this.refreshHostAndSidFromNativeRoom();
           if (this.lifecycleDriver !== null) {
-            this.lifecycleDriver.dispatch(
-              SessionLifecycleEventType.CONNECTED,
-              0,
-              '',
-              this.networkMonitor.getCurrentPathKind()
-            );
+            this.nativeRoomConnectGen += 1;
+            try {
+              if (recovered) {
+                this.lifecycleDriver.onReconnected(gen, this.nativeRoomConnectGen);
+              } else {
+                this.lifecycleDriver.onRoomConnected(gen, this.nativeRoomConnectGen);
+              }
+            } catch (_lcConnErr) {
+              this.lifecycleDriver.dispatch(
+                SessionLifecycleEventType.CONNECTED,
+                0,
+                '',
+                this.networkMonitor.getCurrentPathKind()
+              );
+            }
+          }
+          if (recovered && this.mediaIntentDriver !== null) {
+            try {
+              const resIntent = this.mediaIntentDriver.onReconnectCompleted(gen);
+              if (!resIntent.snapshot.micEffective && this.state.micEnabled) {
+                this.state.micEnabled = false;
+              }
+            } catch (_miRecErr) {
+            }
           }
           this.applyCurrentViewportMediaPlan();
           this.recorder.rebindRoom(this.roomHandle);
@@ -3418,11 +3644,23 @@ export class MeetingRoomEngine {
                   }
                 }
                 this.updateLocalParticipantFlags();
+                if (this.lifecycleDriver !== null) {
+                  try {
+                    this.lifecycleDriver.onTrackStartupResult(gen, LIFECYCLE_TRACK_AUDIO, TRACK_STARTUP_READY, false);
+                  } catch (_lcAudOkErr) {
+                  }
+                }
                 this.notifyState();
               })
               .catch((err: Object): void => {
                 CohavoraLogger.warn(LOG_TAG, 'connectedEnsureMicPublished', err);
                 if (gen !== this.currentRoomGeneration) return;
+                if (this.lifecycleDriver !== null) {
+                  try {
+                    this.lifecycleDriver.onTrackStartupResult(gen, LIFECYCLE_TRACK_AUDIO, TRACK_STARTUP_FAILED, false);
+                  } catch (_lcAudFailErr) {
+                  }
+                }
                 this.stopMicrophonePublish().finally((): void => {
                   if (gen !== this.currentRoomGeneration) return;
                   this.state.micEnabled = false;
@@ -3438,7 +3676,8 @@ export class MeetingRoomEngine {
             const connectRoom: number = this.roomHandle;
             const videoCodec: string = resolvePublishVideoCodec(
               this.settings.videoCodecPreference,
-              this.settings.videoEncoderMode
+              this.settings.videoEncoderMode,
+              this.state.e2eeEnabled
             );
             this.cameraCapturer
               .startCaptureAndPublish(
@@ -3457,11 +3696,23 @@ export class MeetingRoomEngine {
                 }
                 this.attachLocalCameraEffectsSource();
                 this.updateLocalParticipantFlags();
+                if (this.lifecycleDriver !== null) {
+                  try {
+                    this.lifecycleDriver.onTrackStartupResult(gen, LIFECYCLE_TRACK_VIDEO, TRACK_STARTUP_READY, false);
+                  } catch (_lcVidOkErr) {
+                  }
+                }
                 this.notifyState();
               })
               .catch((err: Object): void => {
                 CohavoraLogger.warn(LOG_TAG, 'connectedStartCameraCapture', err);
                 if (gen !== this.currentRoomGeneration) return;
+                if (this.lifecycleDriver !== null) {
+                  try {
+                    this.lifecycleDriver.onTrackStartupResult(gen, LIFECYCLE_TRACK_VIDEO, TRACK_STARTUP_FAILED, false);
+                  } catch (_lcVidFailErr) {
+                  }
+                }
                 this.detachLocalCameraEffectsSource();
                 this.cameraCapturer.stopCapture(connectRoom).finally((): void => {
                   if (gen !== this.currentRoomGeneration) return;
@@ -3500,6 +3751,10 @@ export class MeetingRoomEngine {
             }
           }
           if (this.lifecycleDriver !== null) {
+            try {
+              this.lifecycleDriver.onReconnecting(gen);
+            } catch (_lcReconnErr) {
+            }
             const snap: SessionLifecycleSnapshot = this.lifecycleDriver.dispatch(
               SessionLifecycleEventType.DISCONNECTED_RECOVERABLE,
               reason,
@@ -3507,6 +3762,12 @@ export class MeetingRoomEngine {
               this.networkMonitor.getCurrentPathKind()
             );
             this.state.reconnectAttempt = snap.attempt;
+          }
+          if (this.mediaIntentDriver !== null) {
+            try {
+              this.mediaIntentDriver.onReconnectStarted(gen);
+            } catch (_miReconnErr) {
+            }
           }
         } else if (connState === KernelConnectionState.FAILED || connState === KernelConnectionState.DISCONNECTED) {
           this.state.connected = false;
@@ -3522,12 +3783,16 @@ export class MeetingRoomEngine {
             }
           }
           if (this.lifecycleDriver !== null) {
-            this.lifecycleDriver.dispatch(
-              SessionLifecycleEventType.DISCONNECTED_FATAL,
-              reason,
-              message,
-              this.networkMonitor.getCurrentPathKind()
-            );
+            try {
+              this.lifecycleDriver.onDisconnected(gen);
+            } catch (_lcDiscErr) {
+              this.lifecycleDriver.dispatch(
+                SessionLifecycleEventType.DISCONNECTED_FATAL,
+                reason,
+                message,
+                this.networkMonitor.getCurrentPathKind()
+              );
+            }
           }
         }
         this.notifyState();
@@ -3609,6 +3874,42 @@ export class MeetingRoomEngine {
           if (topic === 'system' && !fromServer) return;
           if (topic === TOPIC_CONTROL && (origin !== KernelSenderOrigin.REMOTE || senderIdentity.length === 0)) return;
           const bytes: Uint8Array = new Uint8Array(payload);
+          if (topic === 'system' && fromServer) {
+            const notifyEv: DecodedNotifyMeetingEvent | null = MeetingModerationCodec.decodeNotifyForLocal(
+              bytes,
+              this.state.localIdentity
+            );
+            if (notifyEv !== null) {
+              if (notifyEv.type === 'streamOperate' && notifyEv.matchedLocal) {
+                const ctrlEv: StreamOperateEvent = {
+                  operatorUserId: notifyEv.operatorUserId,
+                  hasCameraOnEntry: notifyEv.hasCameraOnEntry,
+                  cameraOnEntry: notifyEv.cameraOnEntry,
+                  hasMicrophoneOnEntry: notifyEv.hasMicrophoneOnEntry,
+                  microphoneOnEntry: notifyEv.microphoneOnEntry
+                };
+                this.handleControlEvent(ctrlEv, senderIdentity, true);
+              } else if (notifyEv.type === 'meetingHost' && notifyEv.userId.length > 0) {
+                this.handleServerMeetingHostNotify(notifyEv.userId, notifyEv.hostType);
+              } else if (
+                notifyEv.type === 'kickOff' &&
+                notifyEv.userId === this.state.localIdentity &&
+                (notifyEv.reasonCode === 1 || notifyEv.reasonCode === 2)
+              ) {
+                const notice: string = MeetingDisconnectNotice.format(
+                  MeetingDisconnectReason.REMOVED_BY_HOST,
+                  notifyEv.reason
+                );
+                if (this.disconnectNoticeListener !== null) {
+                  this.disconnectNoticeListener(MeetingDisconnectReason.REMOVED_BY_HOST, notice);
+                }
+                this.leaveMeeting('removed_by_host').catch((err: Object) => {
+                  CohavoraLogger.warn(LOG_TAG, 'serverKickOffLeave', err);
+                });
+              }
+            }
+            return;
+          }
           const ctrlEv: StreamOperateEvent | null = MeetingModerationCodec.decodeStreamOperate(
             bytes,
             this.state.localIdentity
@@ -4053,17 +4354,33 @@ export class MeetingRoomEngine {
     }
     try {
       const rawMeta: string = KernelNativeBridge.roomGetMetadata(this.roomHandle);
-      const metaHost: string = OpenMeetingJsonParsers.parseHostUserIdFromRoomMetadata(rawMeta);
+      const authority: RoomAuthorityInfo = MeetingModerationCodec.parseRoomAuthority(rawMeta);
+      const metaHost: string = authority.effectiveHostUserId.length > 0
+        ? authority.effectiveHostUserId
+        : OpenMeetingJsonParsers.parseHostUserIdFromRoomMetadata(rawMeta);
+      const metaCoHosts: Array<string> = authority.valid
+        ? authority.coHostUserIds
+        : OpenMeetingJsonParsers.parseCoHostUserIdsFromRoomMetadata(rawMeta);
+      let changed: boolean = false;
       if (metaHost.length > 0 && metaHost !== this.trustedHostIdentity) {
         this.trustedHostIdentity = metaHost;
         this.state.hostIdentity = metaHost;
-        this.state.localRole = this.state.localIdentity === metaHost
-          ? ParticipantRole.HOST
-          : ParticipantRole.ATTENDEE;
-        for (let i: number = 0; i < this.state.participants.length; i++) {
-          const p: ParticipantUiState = this.state.participants[i];
-          p.role = p.identity === metaHost ? ParticipantRole.HOST : ParticipantRole.ATTENDEE;
-        }
+        changed = true;
+      }
+      const nextCoHosts: Array<string> = metaCoHosts.filter((id: string) => id !== this.effectiveHostIdentity());
+      if (
+        nextCoHosts.length !== this.currentCoHostIdentities.length ||
+        nextCoHosts.some((id: string, idx: number) => id !== this.currentCoHostIdentities[idx])
+      ) {
+        this.currentCoHostIdentities = nextCoHosts;
+        changed = true;
+      }
+      if (authority.valid && this.state.canParticipantsShareScreen !== authority.canParticipantsShareScreen) {
+        this.state.canParticipantsShareScreen = authority.canParticipantsShareScreen;
+        changed = true;
+      }
+      if (changed) {
+        this.applyResolvedRolesToState();
         this.notifyState();
       }
     } catch (err) {
@@ -4562,24 +4879,71 @@ export class MeetingRoomEngine {
     return this.resolveEffectiveRemoteName(identity, '');
   }
 
-  private isHostIdentity(identity: string): boolean {
-    if (identity.length === 0) {
-      return false;
+  private effectiveHostIdentity(): string {
+    return this.trustedHostIdentity.length > 0 ? this.trustedHostIdentity : this.state.hostIdentity;
+  }
+
+  private resolveParticipantRoleForIdentity(identity: string): ParticipantRole {
+    const clean: string = identity.trim();
+    if (clean.length === 0) {
+      return ParticipantRole.ATTENDEE;
     }
-    if (this.state.hostIdentity.length > 0 && identity === this.state.hostIdentity) {
-      return true;
+    const hostId: string = this.effectiveHostIdentity();
+    if (hostId.length > 0 && clean === hostId) {
+      return ParticipantRole.HOST;
     }
+    if (this.currentCoHostIdentities.indexOf(clean) >= 0) {
+      return ParticipantRole.CO_HOST;
+    }
+    return ParticipantRole.ATTENDEE;
+  }
+
+  private applyResolvedRolesToState(): void {
+    this.state.localRole = this.resolveParticipantRoleForIdentity(this.state.localIdentity);
     for (let i: number = 0; i < this.state.participants.length; i++) {
-      if (this.state.participants[i].identity === identity) {
-        return this.state.participants[i].role === ParticipantRole.HOST;
+      const p: ParticipantUiState = this.state.participants[i];
+      p.role = this.resolveParticipantRoleForIdentity(p.identity);
+    }
+  }
+
+  private handleServerMeetingHostNotify(userId: string, hostType: string): void {
+    const cleanUid: string = userId.trim();
+    if (cleanUid.length === 0) {
+      return;
+    }
+    if (hostType === 'host') {
+      this.updateMeetingHost(this.state.meetingId, cleanUid);
+      return;
+    }
+    if (hostType === 'coHost') {
+      if (cleanUid !== this.effectiveHostIdentity() && this.currentCoHostIdentities.indexOf(cleanUid) < 0) {
+        this.currentCoHostIdentities.push(cleanUid);
+        this.applyResolvedRolesToState();
+        this.notifyState();
+      }
+      return;
+    }
+    if (hostType === 'cancelCoHost') {
+      const idx: number = this.currentCoHostIdentities.indexOf(cleanUid);
+      if (idx >= 0) {
+        this.currentCoHostIdentities.splice(idx, 1);
+        this.applyResolvedRolesToState();
+        this.notifyState();
       }
     }
-    return false;
   }
 
   private handleControlEvent(ev: StreamOperateEvent, sender: string, fromServer: boolean = false): void {
-    if (!fromServer && (sender.length === 0 || !this.isHostIdentity(sender))) return;
-    if (!fromServer && this.state.localRole !== ParticipantRole.ATTENDEE) return;
+    const allowed: boolean = MeetingModerationCodec.authorizeAction(
+      fromServer,
+      sender,
+      ev.operatorUserId,
+      this.state.localIdentity,
+      this.effectiveHostIdentity(),
+      this.currentCoHostIdentities,
+      MOD_ACTION_STREAM_OPERATE
+    );
+    if (!allowed) return;
     const notSelf: boolean = ev.operatorUserId !== this.state.localIdentity;
     const notices: Array<string> = [];
     if (ev.hasMicrophoneOnEntry) {
@@ -4617,51 +4981,81 @@ export class MeetingRoomEngine {
   }
 
   private handleModerationPacket(packet: ModerationPacket, sender: string): void {
-    const senderIsHost: boolean = this.isHostIdentity(sender.length > 0 ? sender : packet.senderIdentity);
+    const cleanSender: string = sender.trim();
+    if (cleanSender.length === 0) return;
+    const claimedSender: string = packet.senderIdentity.trim();
+    if (claimedSender.length > 0 && claimedSender !== cleanSender) return;
+    const activeHost: string = this.effectiveHostIdentity();
     if (packet.command === ModerationCommandType.MUTE_ALL) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, '__room__', activeHost, this.currentCoHostIdentities, MOD_ACTION_UNMUTE_ALL
+      )) return;
       this.state.allMutedByHost = true;
-      if (this.state.localRole === ParticipantRole.ATTENDEE && this.state.micEnabled) {
+      const localAffected: boolean = MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, this.state.localIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_MUTE_ALL
+      );
+      if (localAffected && this.state.micEnabled) {
         this.toggleMicrophone(true, true).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'moderationMuteAll', err);
         });
       }
     } else if (packet.command === ModerationCommandType.UNMUTE_ALL) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, this.state.localIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_UNMUTE_ALL
+      )) return;
       this.state.allMutedByHost = false;
     } else if (
       packet.command === ModerationCommandType.MUTE_PARTICIPANT &&
       packet.targetIdentity === this.state.localIdentity
     ) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, this.state.localIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_MUTE_PARTICIPANT
+      )) return;
       if (this.state.micEnabled) {
         this.toggleMicrophone(true, true).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'moderationMuteSelf', err);
         });
       }
     } else if (packet.command === ModerationCommandType.SPOTLIGHT) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, packet.targetIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_SPOTLIGHT
+      )) return;
       this.state.spotlightParticipantId = packet.targetIdentity;
     } else if (packet.command === ModerationCommandType.LOWER_HAND) {
-      const target: string = packet.targetIdentity;
-      const who: string = sender.length > 0 ? sender : packet.senderIdentity;
-      const isSelfLower: boolean = target.length > 0 && target === who;
-      if (!isSelfLower && !senderIsHost) {
+      const target: string = packet.targetIdentity.trim();
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, target, activeHost, this.currentCoHostIdentities, MOD_ACTION_LOWER_HAND
+      )) {
         return;
       }
-      if (target.length === 0 || target === this.state.localIdentity) {
-        this.state.handRaised = false;
-      }
-      for (let i: number = 0; i < this.state.participants.length; i++) {
-        const p: ParticipantUiState = this.state.participants[i];
-        if (target.length === 0 || p.identity === target) {
-          p.handRaised = false;
+      if (target.length === 0) {
+        if (MeetingModerationCodec.authorizeAction(
+          false, cleanSender, claimedSender, this.state.localIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_LOWER_HAND
+        )) {
+          this.state.handRaised = false;
+        }
+        for (let i: number = 0; i < this.state.participants.length; i++) {
+          const p: ParticipantUiState = this.state.participants[i];
+          if (MeetingModerationCodec.authorizeAction(
+            false, cleanSender, claimedSender, p.identity, activeHost, this.currentCoHostIdentities, MOD_ACTION_LOWER_HAND
+          )) {
+            p.handRaised = false;
+          }
+        }
+      } else {
+        if (target === this.state.localIdentity) {
+          this.state.handRaised = false;
+        }
+        for (let i: number = 0; i < this.state.participants.length; i++) {
+          const p: ParticipantUiState = this.state.participants[i];
+          if (p.identity === target) {
+            p.handRaised = false;
+          }
         }
       }
     } else if (packet.command === ModerationCommandType.RAISE_HAND) {
-      const who: string = sender.length > 0 ? sender : packet.senderIdentity;
       for (let i: number = 0; i < this.state.participants.length; i++) {
-        if (this.state.participants[i].identity === who) {
+        if (this.state.participants[i].identity === cleanSender) {
           this.state.participants[i].handRaised = packet.valueBool;
         }
       }
@@ -4669,7 +5063,9 @@ export class MeetingRoomEngine {
       packet.command === ModerationCommandType.REMOVE_PARTICIPANT &&
       packet.targetIdentity === this.state.localIdentity
     ) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, this.state.localIdentity, activeHost, this.currentCoHostIdentities, MOD_ACTION_REMOVE_PARTICIPANT
+      )) return;
       const notice: string = MeetingDisconnectNotice.format(MeetingDisconnectReason.REMOVED_BY_HOST, '');
       if (this.disconnectNoticeListener !== null) {
         this.disconnectNoticeListener(MeetingDisconnectReason.REMOVED_BY_HOST, notice);
@@ -4679,7 +5075,9 @@ export class MeetingRoomEngine {
       });
       return;
     } else if (packet.command === ModerationCommandType.END_MEETING_FOR_ALL) {
-      if (!senderIsHost) return;
+      if (!MeetingModerationCodec.authorizeAction(
+        false, cleanSender, claimedSender, '', activeHost, this.currentCoHostIdentities, MOD_ACTION_END_MEETING_FOR_ALL
+      )) return;
       const notice: string = MeetingDisconnectNotice.format(MeetingDisconnectReason.HOST_ENDED, '');
       if (this.disconnectNoticeListener !== null) {
         this.disconnectNoticeListener(MeetingDisconnectReason.HOST_ENDED, notice);
@@ -4718,7 +5116,9 @@ export class MeetingRoomEngine {
       identity: identity,
       displayName: resolvedName,
       faceUrl: '',
-      role: identity === hostIdentity ? ParticipantRole.HOST : ParticipantRole.ATTENDEE,
+      role: identity === hostIdentity
+        ? ParticipantRole.HOST
+        : this.resolveParticipantRoleForIdentity(identity),
       isLocal: identity === this.state.localIdentity,
       isSpeaking: false,
       audioLevel: 0,

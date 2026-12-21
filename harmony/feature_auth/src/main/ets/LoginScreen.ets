@@ -8,6 +8,8 @@ import {
 import {
   AvatarCircle,
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
@@ -22,6 +24,12 @@ import {
   CohavoraTestTags,
   StatusBadgePill,
   StatusBadgeTone,
+  cardAltGlass,
+  cardGlass,
+  controlPillGlass,
+  effectiveGlassBorder,
+  inputGlass,
+  isSimpleEffectMode,
   paletteForMode
 } from 'core_designsystem';
 import { AuthStrings } from './AuthStrings';
@@ -30,6 +38,8 @@ import { AuthMode, LoginCallbacks, createDefaultLoginCallbacks } from './AuthTyp
 @Component
 export struct LoginScreen {
   private effectInput: EffectInput = new EffectInput();
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
@@ -50,6 +60,7 @@ export struct LoginScreen {
   @Prop infoText: string = '';
   @Prop @Watch('onLoginPrefsPropChanged') rememberAccount: boolean = true;
   @Prop @Watch('onLoginPrefsPropChanged') autoLogin: boolean = true;
+  @Prop showGuestTab: boolean = false;
   callbacks: LoginCallbacks = createDefaultLoginCallbacks();
   onClearSavedCredentials?: () => void;
   onBiometricAutoPromptConsumed?: () => void;
@@ -260,7 +271,7 @@ export struct LoginScreen {
     .height(36)
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
-    .backgroundColor(this.authMode === mode ? this.palette().surface : 'transparent')
+    .backgroundColor(this.authMode === mode ? cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta) : 'transparent')
     .onClick(() => {
       if (!this.busy) {
         this.localErrorText = '';
@@ -271,39 +282,41 @@ export struct LoginScreen {
 
   @Builder
   private renderHeroHeader() {
-    Stack() {
-      EffectBackground({ scene: EffectScene.LOGIN, input: this.effectInput })
-      Row({ space: 13 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width(48)
-            .height(48)
-            .borderRadius(15)
-            .backgroundColor(this.palette().surface)
-          CohavoraLogoMark({ sizeVp: 34 })
-            .accessibilityLevel('no')
-        }
-        Column({ space: 3 }) {
-          Text('Cohavora')
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-          Text(this.t('brand_tagline'))
-            .fontSize(12)
-            .fontColor(this.palette().textSub)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+    Row({ space: 13 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(48)
+          .height(48)
+          .borderRadius(15)
+          .backgroundColor(
+            this.palette().isDark ? '#E617272E' : cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta)
+          )
+          .border({
+            width: 1,
+            color: this.palette().isDark
+              ? '#4756EFE0'
+              : effectiveGlassBorder(this.palette(), this.effectMode)
+          })
+        CohavoraLogoMark({ sizeVp: 34 })
+          .accessibilityLevel('no')
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: 22, right: 78, top: 35, bottom: 35 })
+      Column({ space: 3 }) {
+        Text('Cohavora')
+          .fontSize(24)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+        Text(this.t('brand_tagline'))
+          .fontSize(12)
+          .fontColor(this.palette().textSub)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
     .constraintSize({ maxWidth: 520 })
-    .height(LayoutPolicy.wrapContent)
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 22, right: 24, top: 6, bottom: 16 })
     .margin({ top: this.topAvoidInsetVp })
-    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
   }
 
   @Builder
@@ -373,7 +386,9 @@ export struct LoginScreen {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               StatusBadgePill({
                 text: this.t('biometric_card_badge'),
-                tone: StatusBadgeTone.SUCCESS
+                tone: StatusBadgeTone.SUCCESS,
+                showSymbol: true,
+                symbolRes: $r('sys.symbol.lock_shield_fill')
               })
             }
             .layoutWeight(1)
@@ -418,20 +433,31 @@ export struct LoginScreen {
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().textSub)
-        TextInput({ text: this.accountDraft, placeholder: this.t('account_placeholder') })
-          .id(CohavoraTestTags.LOGIN_ACCOUNT_INPUT)
-          .width('100%')
-          .height(46)
-          .borderRadius(14)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .placeholderColor(this.palette().textMuted)
-          .enabled(!this.busy)
-          .onChange((val: string) => {
-            this.accountEdited = true;
-            this.accountDraft = val;
-            this.localErrorText = '';
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          TextInput({ text: this.accountDraft, placeholder: this.t('account_placeholder') })
+            .id(CohavoraTestTags.LOGIN_ACCOUNT_INPUT)
+            .width('100%')
+            .height(46)
+            .padding({ left: 40, right: 14 })
+            .borderRadius(14)
+            .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({ width: 1, color: this.palette().border })
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().textMuted)
+            .enabled(!this.busy)
+            .onChange((val: string) => {
+              this.accountEdited = true;
+              this.accountDraft = val;
+              this.localErrorText = '';
+            })
+          SymbolGlyph($r('sys.symbol.person_fill'))
+            .fontSize(17)
+            .fontColor([this.palette().textSub])
+            .margin({ left: 14 })
+            .accessibilityLevel('no')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -441,24 +467,35 @@ export struct LoginScreen {
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().textSub)
-        TextInput({ text: this.passwordDraft, placeholder: this.t('password_placeholder') })
-          .id(CohavoraTestTags.LOGIN_PASSWORD_INPUT)
-          .width('100%')
-          .height(46)
-          .borderRadius(14)
-          .type(InputType.Password)
-          .showPasswordIcon(true)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .placeholderColor(this.palette().textMuted)
-          .enabled(!this.busy)
-          .onChange((val: string) => {
-            this.passwordDraft = val;
-            this.localErrorText = '';
-          })
-          .onSubmit(() => {
-            this.submitCurrentMode();
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          TextInput({ text: this.passwordDraft, placeholder: this.t('password_placeholder') })
+            .id(CohavoraTestTags.LOGIN_PASSWORD_INPUT)
+            .width('100%')
+            .height(46)
+            .padding({ left: 40, right: 14 })
+            .borderRadius(14)
+            .type(InputType.Password)
+            .showPasswordIcon(true)
+            .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({ width: 1, color: this.palette().border })
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().textMuted)
+            .enabled(!this.busy)
+            .onChange((val: string) => {
+              this.passwordDraft = val;
+              this.localErrorText = '';
+            })
+            .onSubmit(() => {
+              this.submitCurrentMode();
+            })
+          SymbolGlyph($r('sys.symbol.lock_fill'))
+            .fontSize(17)
+            .fontColor([this.palette().textSub])
+            .margin({ left: 14 })
+            .accessibilityLevel('no')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -534,19 +571,30 @@ export struct LoginScreen {
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().textSub)
-        TextInput({ text: this.regAccountDraft, placeholder: this.t('reg_account_placeholder') })
-          .id('cohavora_login_reg_account_input')
-          .width('100%')
-          .height(46)
-          .borderRadius(14)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .placeholderColor(this.palette().textMuted)
-          .enabled(!this.busy)
-          .onChange((val: string) => {
-            this.regAccountDraft = val;
-            this.localErrorText = '';
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          TextInput({ text: this.regAccountDraft, placeholder: this.t('reg_account_placeholder') })
+            .id('cohavora_login_reg_account_input')
+            .width('100%')
+            .height(46)
+            .padding({ left: 40, right: 14 })
+            .borderRadius(14)
+            .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({ width: 1, color: this.palette().border })
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().textMuted)
+            .enabled(!this.busy)
+            .onChange((val: string) => {
+              this.regAccountDraft = val;
+              this.localErrorText = '';
+            })
+          SymbolGlyph($r('sys.symbol.person_fill'))
+            .fontSize(17)
+            .fontColor([this.palette().textSub])
+            .margin({ left: 14 })
+            .accessibilityLevel('no')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -556,19 +604,30 @@ export struct LoginScreen {
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().textSub)
-        TextInput({ text: this.regNicknameDraft, placeholder: this.t('reg_nickname_placeholder') })
-          .id('cohavora_login_reg_nickname_input')
-          .width('100%')
-          .height(46)
-          .borderRadius(14)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .placeholderColor(this.palette().textMuted)
-          .enabled(!this.busy)
-          .onChange((val: string) => {
-            this.regNicknameDraft = val;
-            this.localErrorText = '';
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          TextInput({ text: this.regNicknameDraft, placeholder: this.t('reg_nickname_placeholder') })
+            .id('cohavora_login_reg_nickname_input')
+            .width('100%')
+            .height(46)
+            .padding({ left: 40, right: 14 })
+            .borderRadius(14)
+            .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({ width: 1, color: this.palette().border })
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().textMuted)
+            .enabled(!this.busy)
+            .onChange((val: string) => {
+              this.regNicknameDraft = val;
+              this.localErrorText = '';
+            })
+          SymbolGlyph($r('sys.symbol.person_fill'))
+            .fontSize(17)
+            .fontColor([this.palette().textSub])
+            .margin({ left: 14 })
+            .accessibilityLevel('no')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -578,24 +637,35 @@ export struct LoginScreen {
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().textSub)
-        TextInput({ text: this.regPasswordDraft, placeholder: this.t('reg_password_placeholder') })
-          .id('cohavora_login_reg_password_input')
-          .width('100%')
-          .height(46)
-          .borderRadius(14)
-          .type(InputType.Password)
-          .showPasswordIcon(true)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .placeholderColor(this.palette().textMuted)
-          .enabled(!this.busy)
-          .onChange((val: string) => {
-            this.regPasswordDraft = val;
-            this.localErrorText = '';
-          })
-          .onSubmit(() => {
-            this.submitCurrentMode();
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          TextInput({ text: this.regPasswordDraft, placeholder: this.t('reg_password_placeholder') })
+            .id('cohavora_login_reg_password_input')
+            .width('100%')
+            .height(46)
+            .padding({ left: 40, right: 14 })
+            .borderRadius(14)
+            .type(InputType.Password)
+            .showPasswordIcon(true)
+            .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({ width: 1, color: this.palette().border })
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().textMuted)
+            .enabled(!this.busy)
+            .onChange((val: string) => {
+              this.regPasswordDraft = val;
+              this.localErrorText = '';
+            })
+            .onSubmit(() => {
+              this.submitCurrentMode();
+            })
+          SymbolGlyph($r('sys.symbol.lock_fill'))
+            .fontSize(17)
+            .fontColor([this.palette().textSub])
+            .margin({ left: 14 })
+            .accessibilityLevel('no')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -626,7 +696,8 @@ export struct LoginScreen {
           .width('100%')
           .height(46)
           .borderRadius(14)
-          .backgroundColor(this.palette().surfaceAlt)
+          .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+          .border({ width: 1, color: this.palette().border })
           .fontColor(this.palette().text)
           .placeholderColor(this.palette().textMuted)
           .enabled(!this.busy)
@@ -661,7 +732,9 @@ export struct LoginScreen {
   }
 
   build() {
-    Scroll() {
+    Stack({ alignContent: Alignment.Top }) {
+      EffectBackground({ scene: EffectScene.FULL_WINDOW, input: this.effectInput })
+      Scroll() {
       Column({ space: 0 }) {
         this.renderHeroHeader()
 
@@ -686,14 +759,16 @@ export struct LoginScreen {
               Row({ space: 4 }) {
                 this.renderSegmentTab(AuthMode.Account, this.t('tab_account'), CohavoraTestTags.LOGIN_TAB_ACCOUNT)
                 this.renderSegmentTab(AuthMode.Register, this.t('tab_register'), CohavoraTestTags.LOGIN_TAB_REGISTER)
-                this.renderSegmentTab(AuthMode.Guest, this.t('tab_guest'), 'cohavora_login_tab_guest')
+                if (this.showGuestTab) {
+                  this.renderSegmentTab(AuthMode.Guest, this.t('tab_guest'), 'cohavora_login_tab_guest')
+                }
               }
               .width('100%')
               .padding(4)
               .borderRadius(14)
-              .backgroundColor(this.palette().surfaceAlt)
+              .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
 
-              if (this.authMode === AuthMode.Account) {
+              if (this.authMode === AuthMode.Account || (!this.showGuestTab && this.authMode === AuthMode.Guest)) {
                 this.renderAccountForm()
               } else if (this.authMode === AuthMode.Register) {
                 this.renderRegisterForm()
@@ -717,18 +792,24 @@ export struct LoginScreen {
                 .border({ width: 1, color: this.palette().danger })
               }
 
-              Row() {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.externaldrive'))
+                  .fontSize(15)
+                  .fontColor([this.palette().textSub])
+                  .accessibilityLevel('no')
                 Text(this.t('advanced_toggle'))
                   .fontSize(12.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette().textSub)
-                Text(this.showAdvanced ? '▲' : '▼')
-                  .fontSize(11)
-                  .fontColor(this.palette().textMuted)
+                SymbolGlyph(this.showAdvanced ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                  .fontSize(14)
+                  .fontColor([this.palette().textSub])
+                  .accessibilityLevel('no')
               }
               .id(CohavoraTestTags.LOGIN_ADVANCED_TOGGLE)
               .width('100%')
-              .justifyContent(FlexAlign.SpaceBetween)
+              .justifyContent(FlexAlign.Start)
+              .alignItems(VerticalAlign.Center)
               .padding({ top: 4, bottom: 4 })
               .onClick(() => {
                 this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
@@ -747,7 +828,8 @@ export struct LoginScreen {
                       .width('100%')
                       .height(42)
                       .borderRadius(12)
-                      .backgroundColor(this.palette().surfaceAlt)
+                      .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+                      .border({ width: 1, color: this.palette().border })
                       .fontColor(this.palette().text)
                       .onChange((val: string) => {
                         this.serverUrlEdited = true;
@@ -766,7 +848,8 @@ export struct LoginScreen {
                       .width('100%')
                       .height(42)
                       .borderRadius(12)
-                      .backgroundColor(this.palette().surfaceAlt)
+                      .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+                      .border({ width: 1, color: this.palette().border })
                       .fontColor(this.palette().text)
                       .onChange((val: string) => {
                         this.regUrlEdited = true;
@@ -791,7 +874,7 @@ export struct LoginScreen {
                   .width('100%')
                   .padding({ left: 12, right: 12, top: 4, bottom: 4 })
                   .borderRadius(12)
-                  .backgroundColor(this.palette().surfaceAlt)
+                  .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
                 }
                 .width('100%')
               }
@@ -799,18 +882,30 @@ export struct LoginScreen {
           }
 
           Row({ space: 8 }) {
-            StatusBadgePill({ text: 'E2EE', tone: StatusBadgeTone.SUCCESS })
+            StatusBadgePill({
+              text: 'E2EE',
+              tone: StatusBadgeTone.SUCCESS,
+              showSymbol: true,
+              symbolRes: $r('sys.symbol.lock_fill')
+            })
             Text(this.t('footer_security'))
               .layoutWeight(1)
               .fontSize(11)
-              .fontColor(this.palette().textMuted)
+              .fontColor(this.palette().textSub)
             Text(`Cohavora Kernel ${EXPECTED_KERNEL_ABI_TAG}`)
               .fontSize(11)
-              .fontColor(this.palette().textMuted)
+              .fontColor(this.palette().textSub)
           }
           .width('100%')
           .justifyContent(FlexAlign.SpaceBetween)
-          .padding({ left: 4, right: 4, top: 4 })
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(999)
+          .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+          .border({
+            width: isSimpleEffectMode(this.effectMode) ? 0 : 1,
+            color: this.palette().glassBorder
+          })
         }
         .width('100%')
         .constraintSize({ maxWidth: 520 })
@@ -824,11 +919,16 @@ export struct LoginScreen {
       .width('100%')
       .alignItems(HorizontalAlign.Center)
     }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#00000000')
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    }
     .id(CohavoraTestTags.LOGIN_SCREEN)
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette().bg)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
   }
 }

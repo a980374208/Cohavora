@@ -6,9 +6,9 @@
   "admission_status": "unverified",
   "upstream_commit": "7f7e8b66d86db9c4cca0f3d2f2709597c2f3e34c",
   "files": {
-    "patched/frame_crypto_transformer.cc": "503199170cf8abf85dd1948136d04e9454841bbba938a167f475b6ddd9f5879c",
+    "patched/frame_crypto_transformer.cc": "f319eab4a3b1e3f129677b0e28c780b2bc000e738589944e21338c116a9227b2",
     "patched/include/api/crypto/frame_crypto_transformer.h": "db59f8699330474d0bdf5cffe9cdb084f31841d374c94a23100bcdddb285aea6",
-    "patched/manifest.json": "bf1bdd06882f9d34a6b0e09224a21e80f0d27abd54faf45970bdb9bfac9ed204",
+    "patched/manifest.json": "5f73e52494127795df7e11f9670c4305763c548af52394bd4058934730667f91",
     "media-guard/media-guard-manifest.json": "1db1e02bcea9572d4848012e1f0bdd098047b5143c5fab5464d64d7c59a3514a",
     "licenses/WebRTC-BSD.txt": "5d57f76601b87e2069605ccef52e5caaa5eeb7a2f76e34aa65a0102637d28376",
     "licenses/Apache-2.0.txt": "88046bf22d5b4f4b8cc85079ae6aae5424a3a1999db952ed152828ff325b2c6d",

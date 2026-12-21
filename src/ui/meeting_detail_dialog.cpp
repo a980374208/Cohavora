@@ -141,6 +141,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 	_timeZoneLabel = detailValue(bodyParent);
 	_meetingStatusLabel = detailValue(bodyParent);
 	_repeatLabel = detailValue(bodyParent);
+	_passwordLabel = detailValue(bodyParent);
 	_encryptionLabel = detailValue(bodyParent);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting ID"), _meetingIdLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Created By"), _creatorLabel);
@@ -149,6 +150,7 @@ MeetingDetailDialog::MeetingDetailDialog(
 	form->addRow(QCoreApplication::translate("MeetingUI", "Time Zone"), _timeZoneLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Status"), _meetingStatusLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Repeat"), _repeatLabel);
+	form->addRow(QCoreApplication::translate("MeetingUI", "Meeting Password"), _passwordLabel);
 	form->addRow(QCoreApplication::translate("MeetingUI", "Encryption"), _encryptionLabel);
 	root->addLayout(form);
 
@@ -296,6 +298,11 @@ void MeetingDetailDialog::populate(
 		? QCoreApplication::translate("MeetingUI", "System Time Zone") : meeting.timeZone);
 	_meetingStatusLabel->setText(MeetingListModel::statusText(meeting.status));
 	_repeatLabel->setText(MeetingListModel::repeatText(meeting.repeatRule, meeting.timeZone));
+	if (_passwordLabel) {
+		_passwordLabel->setText((meeting.hasPassword || !detail.password.trimmed().isEmpty())
+			? QCoreApplication::translate("MeetingUI", "Password Protected")
+			: QCoreApplication::translate("MeetingUI", "None (Default)"));
+	}
 	if (_encryptionLabel) {
 		if (meeting.e2eeRequired.has_value()) {
 			_encryptionLabel->setText(*meeting.e2eeRequired
@@ -392,7 +399,21 @@ void MeetingDetailDialog::copyMeetingId() {
 void MeetingDetailDialog::openChatHistory() {
 	const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
 		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
-	const auto messages = OpenMeeting::MeetingChatStore().loadMessages(scope, _meetingId);
+	OpenMeeting::MeetingChatStore store;
+	bool chatWritable = false;
+	std::optional<bool> savedE2ee;
+	bool wasPlaintext = false;
+	auto messages = store.loadMessages(scope, _meetingId, &chatWritable, &savedE2ee, &wasPlaintext);
+	const bool isEncryptedMeeting =
+		savedE2ee.value_or(false) || (_detail && _detail->record.e2eeRequired.value_or(false));
+	const bool allowEncryptedPersistence =
+		_session.meetingSecurityPreferences().persistEncryptedMeetingHistory;
+	if (isEncryptedMeeting && !allowEncryptedPersistence) {
+		store.deleteHistory(scope, _meetingId);
+		messages.clear();
+	} else if (isEncryptedMeeting && wasPlaintext && chatWritable && !messages.isEmpty()) {
+		store.saveMessages(scope, _meetingId, messages, true);
+	}
 	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
 		? _detail->record.title.trimmed()
 		: QCoreApplication::translate("MeetingUI", "Meeting Chat History");
@@ -473,7 +494,21 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
 	OpenMeeting::MeetingTranscriptStore store;
 	bool archiveWritable = false;
-	OpenMeeting::MeetingTranscriptArchive archive = store.loadArchive(scope, _meetingId, &archiveWritable);
+	bool wasPlaintext = false;
+	OpenMeeting::MeetingTranscriptArchive archive =
+		store.loadArchive(scope, _meetingId, &archiveWritable, &wasPlaintext);
+	const bool isEncryptedMeeting = archive.e2eeRequired.value_or(false)
+		|| (_detail && _detail->record.e2eeRequired.value_or(false));
+	const bool allowEncryptedPersistence =
+		_session.meetingSecurityPreferences().persistEncryptedMeetingHistory;
+	if (isEncryptedMeeting && !allowEncryptedPersistence) {
+		store.deleteArchive(scope, _meetingId);
+		archive = OpenMeeting::MeetingTranscriptArchive{};
+		archiveWritable = false;
+	} else if (isEncryptedMeeting && wasPlaintext && archiveWritable && !archive.isEmpty()) {
+		archive.e2eeRequired = true;
+		store.saveArchive(scope, _meetingId, archive);
+	}
 	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
 		? _detail->record.title.trimmed()
 		: (!archive.meetingTitle.trimmed().isEmpty()

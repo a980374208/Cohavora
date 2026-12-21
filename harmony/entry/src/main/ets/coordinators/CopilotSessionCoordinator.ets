@@ -238,8 +238,25 @@ export class CopilotSessionCoordinator {
     });
   }
 
+  private currentMinutesScopeKey(): string {
+    const sess: AuthSession | null = this.host.getSession();
+    if (sess === null || sess.userId.trim().length === 0) {
+      return 'guest';
+    }
+    return `${sess.serverBaseUrl.trim().toLowerCase()}_${sess.userId.trim()}`;
+  }
+
   public loadInitialSavedMinutes(): Array<SavedMeetingMinutesItem> {
-    return this.minutesHistoryStore.load(this.context.filesDir);
+    const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
+    return this.minutesHistoryStore.load(
+      this.context.filesDir,
+      this.currentMinutesScopeKey(),
+      allowEncrypted
+    );
+  }
+
+  public clearSavedMinutesMemory(): void {
+    this.minutesHistoryStore.clearInMemory();
   }
 
   public clearCallerBeforeAiSettings(): void {
@@ -1310,19 +1327,27 @@ export class CopilotSessionCoordinator {
   }
 
   public saveGeneratedMinutes(minutes: StructuredMeetingMinutes): void {
-    const meetingId: string = this.host.getMeetingState().meetingId;
-    const item: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(meetingId, minutes);
+    const mState: MeetingUiState = this.host.getMeetingState();
+    const meetingId: string = mState.meetingId;
+    const e2eeRequired: boolean = mState.e2eeEnabled;
+    const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
+    const item: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(meetingId, minutes, e2eeRequired);
     const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.saveItem(
       this.context.filesDir,
-      item
+      item,
+      this.currentMinutesScopeKey(),
+      allowEncrypted
     );
     this.host.patchCopilotState({ savedMinutesList: updated });
   }
 
   public deleteSavedMinutes(id: string): void {
+    const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
     const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.deleteById(
       this.context.filesDir,
-      id
+      id,
+      this.currentMinutesScopeKey(),
+      allowEncrypted
     );
     this.host.patchCopilotState({ savedMinutesList: updated });
   }
@@ -1474,10 +1499,17 @@ export class CopilotSessionCoordinator {
         cancelHandle: cancelHandle
       }
     ).then((minutes: StructuredMeetingMinutes) => {
-      const savedItem: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(meetingId, minutes);
+      const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
+      const savedItem: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(
+        meetingId,
+        minutes,
+        snap.e2eeEnabled
+      );
       const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.saveItem(
         this.context.filesDir,
-        savedItem
+        savedItem,
+        this.currentMinutesScopeKey(),
+        allowEncrypted
       );
       const sourceLabel: string =
         minutes.minutesSource === MeetingMinutesSource.AI_GENERATED || minutes.source === 'llm_enhanced'

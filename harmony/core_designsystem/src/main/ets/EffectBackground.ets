@@ -7,6 +7,7 @@ import {
   COHAVORA_EFFECT_KEY,
   COHAVORA_THEME_MODE_KEY,
   CohavoraTheme,
+  customThemeScrim,
   paletteForMode
 } from './CohavoraTheme';
 
@@ -69,6 +70,7 @@ class EffectController extends XComponentController {
 export struct EffectBackground {
   @Prop scene: EffectScene = EffectScene.LOGIN;
   @Prop @Watch('refresh') phase: EffectState = EffectState.IDLE;
+  @Prop @Watch('refresh') renderBackground: boolean = true;
   @StorageLink(COHAVORA_EFFECT_KEY) @Watch('refresh') effectMode: string = 'nebula';
   @StorageLink(COHAVORA_CUSTOM_THEME_REV_KEY) @Watch('refresh') customThemeRev: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) @Watch('refresh') themeMode: AppearanceMode = AppearanceMode.TEAL;
@@ -95,6 +97,7 @@ export struct EffectBackground {
     this.controller.created = (sid: string) => {
       if (!this.live || this.reduced) return;
       this.release();
+      this.visible = true;
       this.surface = sid;
       this.input.id = EffectInput.host?.attach(sid, this.scene) ?? 0;
       if (!this.input.id) hilog.warn(0, 'VisualEffects', 'Surface attachment unavailable');
@@ -123,6 +126,7 @@ export struct EffectBackground {
     this.input.id = 0;
     this.surface = '';
     this.displayed = false;
+    this.visible = true;
   }
 
   private firstFrame(id: number, remaining: number): void {
@@ -138,10 +142,18 @@ export struct EffectBackground {
     }
   }
 
+  private isFullContainerScene(): boolean {
+    return (
+      this.scene === EffectScene.FULL_WINDOW ||
+      this.scene === EffectScene.HOME ||
+      this.scene === EffectScene.ROOM_PERIMETER
+    );
+  }
+
   private refresh(): void {
     const id = this.input.id;
     if (id === 0 || !this.live) return;
-    if (this.effectMode === 'off') {
+    if (this.effectMode === 'off' || !this.renderBackground) {
       this.release();
       return;
     }
@@ -150,11 +162,17 @@ export struct EffectBackground {
     const _rev: number = this.customThemeRev;
     if (_rev < 0) return;
     const modeCode: number = CohavoraTheme.visualEffectModeCode(this.effectMode);
+    const bgColorHex: string = (
+      this.scene === EffectScene.HOME ||
+      this.scene === EffectScene.LOGIN ||
+      this.scene === EffectScene.FULL_WINDOW ||
+      this.scene === EffectScene.ROOM_PERIMETER
+    ) ? p.bg : p.surface;
     EffectInput.host?.configure(
       id,
       state,
-      Number.parseInt((this.scene === EffectScene.HOME || this.scene === EffectScene.LOGIN || this.scene === EffectScene.FULL_WINDOW || this.scene === EffectScene.ROOM_PERIMETER ? p.bg : p.surface).substring(1), 16),
-      Number.parseInt(p.accent.substring(1), 16),
+      Number.parseInt(bgColorHex.substring(1), 16) >>> 0,
+      Number.parseInt(p.accent.substring(1), 16) >>> 0,
       this.getUIContext().vp2px(1),
       modeCode
     );
@@ -162,21 +180,36 @@ export struct EffectBackground {
   }
 
   build() {
-    if (!this.reduced && this.effectMode !== 'off') {
-      XComponent({ type: XComponentType.TEXTURE, controller: this.controller })
-        .width('100%')
-        .height(LayoutPolicy.matchParent)
-        .opacity(this.displayed ? 1 : 0.001)
-        .hitTestBehavior(HitTestMode.None)
-        .accessibilityLevel('no')
-        .onAreaChange((_previous: Area, current: Area) => {
-          this.input.widthVp = Math.max(1, Number(current.width));
-          this.input.heightVp = Math.max(1, Number(current.height));
-        })
-        .onVisibleAreaChange([0, 1], (_expanding: boolean, ratio: number) => {
-          this.visible = ratio > 0;
-          this.refresh();
-        })
+    if (!this.reduced && this.effectMode !== 'off' && this.renderBackground) {
+      Stack() {
+        XComponent({ type: XComponentType.TEXTURE, controller: this.controller })
+          .width('100%')
+          .height(this.isFullContainerScene() ? '100%' : LayoutPolicy.matchParent)
+          .opacity(this.displayed ? 1 : 0.001)
+          .hitTestBehavior(HitTestMode.None)
+          .accessibilityLevel('no')
+          .onAreaChange((_previous: Area, current: Area) => {
+            this.input.widthVp = Math.max(1, Number(current.width));
+            this.input.heightVp = Math.max(1, Number(current.height));
+          })
+          .onVisibleAreaChange([0, 1], (_expanding: boolean, ratio: number) => {
+            this.visible = ratio > 0;
+            this.refresh();
+          })
+
+        if (this.effectMode === 'custom' && this.displayed) {
+          Column()
+            .width('100%')
+            .height(this.isFullContainerScene() ? '100%' : LayoutPolicy.matchParent)
+            .backgroundColor(customThemeScrim(paletteForMode(this.themeMode)))
+            .hitTestBehavior(HitTestMode.None)
+            .accessibilityLevel('no')
+        }
+      }
+      .width('100%')
+      .height(this.isFullContainerScene() ? '100%' : LayoutPolicy.matchParent)
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no')
     }
   }
 }

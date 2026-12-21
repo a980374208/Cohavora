@@ -335,6 +335,7 @@ WhiteboardPanel::WhiteboardPanel(QWidget *parent)
     AppTheme::styleChoiceControls(*this, AppTheme::Tone::Light);
     updateThemeIcons();
     AppTheme::observeChanges(*this, [this] {
+        AppTheme::styleChoiceControls(*this, AppTheme::Tone::Light);
         updateThemeIcons();
         layoutFloatingBars();
     });

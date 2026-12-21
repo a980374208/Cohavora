@@ -1,6 +1,10 @@
-import { AppearanceMode } from 'core_model';
+import {
+  AppearanceMode,
+  clampPanelOpacityDelta
+} from 'core_model';
 
 export const COHAVORA_EFFECT_KEY: string = 'cohavora_visual_effect';
+export const COHAVORA_PANEL_OPACITY_DELTA_KEY: string = 'cohavora_panel_opacity_delta';
 export const COHAVORA_CUSTOM_THEME_NAME_KEY: string = 'cohavora_custom_theme_name';
 export const COHAVORA_CUSTOM_THEME_REV_KEY: string = 'cohavora_custom_theme_rev';
 export const COHAVORA_CUSTOM_THEME_LOADED_KEY: string = 'cohavora_custom_theme_loaded';
@@ -163,6 +167,7 @@ export class CohavoraTheme {
     AppStorage.setOrCreate(COHAVORA_USER_THEME_MODE_KEY, mode);
     AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_LOADED_KEY, false);
+    AppStorage.setOrCreate(COHAVORA_PANEL_OPACITY_DELTA_KEY, 0);
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY, 0);
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_BG_RGB_KEY, 0);
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY, -1);
@@ -186,6 +191,19 @@ export class CohavoraTheme {
   public static setVisualEffectMode(mode: string): void {
     AppStorage.setOrCreate(COHAVORA_EFFECT_KEY, CohavoraTheme.normalizeVisualEffectMode(mode));
     CohavoraTheme.syncEffectiveAppearanceMode();
+  }
+
+  public static getVisualEffectMode(): string {
+    return CohavoraTheme.normalizeVisualEffectMode(AppStorage.get<string>(COHAVORA_EFFECT_KEY));
+  }
+
+  public static setPanelOpacityDelta(delta: number): void {
+    AppStorage.setOrCreate(COHAVORA_PANEL_OPACITY_DELTA_KEY, clampPanelOpacityDelta(delta));
+  }
+
+  public static getPanelOpacityDelta(): number {
+    const raw: number | undefined = AppStorage.get<number>(COHAVORA_PANEL_OPACITY_DELTA_KEY);
+    return clampPanelOpacityDelta(raw !== undefined ? raw : 0);
   }
 
   public static normalizeVisualEffectMode(raw: string | undefined | null): string {
@@ -330,8 +348,155 @@ export function argbNumberToHex(argb: number): string {
   return '#' + unsigned.toString(16).padStart(8, '0').toUpperCase();
 }
 
-export function scheduleGlass(p: CohavoraPalette): string {
-  const rgb: number = Number.parseInt(p.accent.substring(1), 16);
-  const alpha: string = p.isDark ? '8C' : (((rgb >> 8) & 255) > (rgb & 255) ? '99' : 'A6');
-  return '#' + alpha + p.surface.substring(3);
+export function withHexAlpha(hexArgb: string, alpha01: number): string {
+  const clamped: number = Math.max(0, Math.min(1, Number.isFinite(alpha01) ? alpha01 : 1));
+  const alphaByte: number = Math.round(clamped * 255);
+  const alphaHex: string = alphaByte.toString(16).padStart(2, '0').toUpperCase();
+  const rgbPart: string = hexArgb.length === 9
+    ? hexArgb.substring(3)
+    : (hexArgb.startsWith('#') ? hexArgb.substring(1) : hexArgb);
+  return '#' + alphaHex + rgbPart.toUpperCase();
+}
+
+export function isSimpleEffectMode(raw?: string): boolean {
+  const resolved: string = CohavoraTheme.normalizeVisualEffectMode(
+    raw !== undefined ? raw : CohavoraTheme.getVisualEffectMode()
+  );
+  return resolved === 'off';
+}
+
+function resolveGlassEffectMode(raw?: string): string {
+  return CohavoraTheme.normalizeVisualEffectMode(
+    raw !== undefined ? raw : CohavoraTheme.getVisualEffectMode()
+  );
+}
+
+function isGreenDominantAccent(p: CohavoraPalette): boolean {
+  const rgbHex: string = p.accent.length === 9 ? p.accent.substring(3) : p.accent.substring(1);
+  const rgb: number = Number.parseInt(rgbHex, 16);
+  const green: number = (rgb >> 8) & 255;
+  const blue: number = rgb & 255;
+  return green > blue;
+}
+
+function resolveOpacityDelta(opacityDelta?: number): number {
+  const raw: number = opacityDelta !== undefined ? opacityDelta : CohavoraTheme.getPanelOpacityDelta();
+  return clampPanelOpacityDelta(raw) / 100.0;
+}
+
+function adjustGlassAlpha(base: number, opacityDelta: number | undefined, minVal: number, maxVal: number): number {
+  const adjusted: number = base + resolveOpacityDelta(opacityDelta);
+  return Math.max(minVal, Math.min(maxVal, adjusted));
+}
+
+export function scheduleGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.78 : 0.85)
+    : (p.isDark ? 0.68 : (isGreenDominantAccent(p) ? 0.73 : 0.78));
+  return withHexAlpha(p.surface, adjustGlassAlpha(base, opacityDelta, 0.30, 0.98));
+}
+
+export function cardGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.80 : 0.86)
+    : (p.isDark ? 0.72 : (isGreenDominantAccent(p) ? 0.78 : 0.82));
+  return withHexAlpha(p.surface, adjustGlassAlpha(base, opacityDelta, 0.30, 0.98));
+}
+
+export function cardAltGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surfaceAlt;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.84 : 0.88)
+    : (p.isDark ? 0.76 : 0.82);
+  return withHexAlpha(p.surfaceAlt, adjustGlassAlpha(base, opacityDelta, 0.32, 0.98));
+}
+
+export function headerGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.42 : 0.54)
+    : (p.isDark ? 0.28 : 0.40);
+  const alpha: number = adjustGlassAlpha(base, opacityDelta, 0.16, 0.96);
+  return p.isDark ? withHexAlpha(p.bg, alpha) : withHexAlpha(p.surface, alpha);
+}
+
+export function headerGlassMid(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.42 : 0.54)
+    : (p.isDark ? 0.28 : 0.40);
+  const alpha: number = adjustGlassAlpha(base, opacityDelta, 0.16, 0.96) * 0.5;
+  return p.isDark ? withHexAlpha(p.bg, alpha) : withHexAlpha(p.surface, alpha);
+}
+
+export function topBarGradientColors(
+  p: CohavoraPalette,
+  effectMode?: string,
+  opacityDelta?: number
+): Array<[ResourceColor, number]> {
+  if (isSimpleEffectMode(effectMode)) {
+    return [[p.surface, 0.0], [p.surface, 1.0]];
+  }
+  const transparentEnd: string = withHexAlpha(p.isDark ? p.bg : p.surface, 0.0);
+  return [
+    [headerGlass(p, effectMode, opacityDelta), 0.0],
+    [headerGlassMid(p, effectMode, opacityDelta), 0.55],
+    [transparentEnd, 1.0]
+  ];
+}
+
+export function controlPillGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return '#00000000';
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.76 : 0.86)
+    : (p.isDark ? 0.56 : 0.72);
+  return withHexAlpha(p.surface, adjustGlassAlpha(base, opacityDelta, 0.25, 0.96));
+}
+
+export function inputGlass(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = mode === 'custom'
+    ? (p.isDark ? 0.86 : 0.92)
+    : (p.isDark ? 0.80 : 0.88);
+  return withHexAlpha(p.surface, adjustGlassAlpha(base, opacityDelta, 0.40, 0.98));
+}
+
+export function navGlassBg(p: CohavoraPalette, effectMode?: string, opacityDelta?: number): string {
+  const mode: string = resolveGlassEffectMode(effectMode);
+  if (mode === 'off') {
+    return p.surface;
+  }
+  const base: number = p.isDark ? 0.88 : 0.94;
+  return withHexAlpha(p.glassBg, adjustGlassAlpha(base, opacityDelta, 0.35, 0.98));
+}
+
+export function effectiveGlassBorder(p: CohavoraPalette, effectMode?: string): string {
+  return isSimpleEffectMode(effectMode) ? p.border : p.glassBorder;
+}
+
+export function customThemeScrim(p: CohavoraPalette): string {
+  return withHexAlpha(p.bg, p.isDark ? 0.16 : 0.12);
 }

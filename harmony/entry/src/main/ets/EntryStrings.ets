@@ -14,7 +14,7 @@ export class EntryStrings {
   }
 
   public static tabHome(): string {
-    return EntryStrings.isEn() ? 'Home' : '首页';
+    return EntryStrings.isEn() ? 'Meetings' : '会议';
   }
 
   public static tabContacts(): string {
@@ -22,7 +22,7 @@ export class EntryStrings {
   }
 
   public static tabMeeting(): string {
-    return EntryStrings.isEn() ? 'Meeting' : '会议';
+    return EntryStrings.isEn() ? 'In Meeting' : '会中';
   }
 
   public static tabSettings(): string {
@@ -282,5 +282,17 @@ export class EntryStrings {
     return EntryStrings.isEn()
       ? 'Verified update package exported. Open it from Files to complete installation.'
       : '已完成验签并导出安装包，请在文件管理中打开完成安装';
+  }
+
+  public static diagnosticsExported(): string {
+    return EntryStrings.isEn()
+      ? 'Redacted diagnostics report exported'
+      : '脱敏诊断报告已导出';
+  }
+
+  public static diagnosticsSavedCacheFallback(): string {
+    return EntryStrings.isEn()
+      ? 'Redacted diagnostics saved to local cache and copied to clipboard'
+      : '脱敏诊断报告已保存至本地缓存并复制到剪贴板';
   }
 }

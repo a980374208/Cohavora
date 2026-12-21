@@ -101,6 +101,9 @@ class AppSettingsStore internal constructor(
         return AppSettingsState(
             visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, null)),
             backgroundIdlePowerSave = prefs.getBoolean(KEY_BG_IDLE_POWER_SAVE, true),
+            panelOpacityDelta = AppSettingsState.clampPanelOpacityDelta(
+                prefs.getInt(KEY_PANEL_OPACITY_DELTA, 0)
+            ),
             appearanceMode = AppearanceMode.fromKey(prefs.getString(KEY_APPEARANCE, AppearanceMode.Obsidian.key)),
             appLanguage = AppLanguage.fromId(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.System.id)),
             autoMicOnJoin = prefs.getBoolean("auto_mic", false),
@@ -119,6 +122,7 @@ class AppSettingsStore internal constructor(
                 it.name == prefs.getString(KEY_AUDIO_ROUTE, AudioRoute.SystemDefault.name)
             } ?: AudioRoute.SystemDefault,
             e2eeDefault = prefs.getBoolean(KEY_E2EE_DEFAULT, false),
+            persistEncryptedMeetingHistory = prefs.getBoolean(KEY_PERSIST_ENCRYPTED_MEETING_HISTORY, false),
             sharePrivacyShield = prefs.getBoolean("share_privacy_shield", false),
             shareQualityMode = ShareQualityMode.entries.firstOrNull {
                 it.name == prefs.getString(KEY_SHARE_QUALITY_MODE, ShareQualityMode.Smooth.name)
@@ -179,11 +183,15 @@ class AppSettingsStore internal constructor(
         )
     }
 
+    private var lastPersistedValues: MutableMap<String, Any?>? = null
+
     fun hasStoredAppLanguage(): Boolean = prefs.contains(KEY_APP_LANGUAGE)
 
     fun setAppLanguage(language: AppLanguage) {
         synchronized(this) {
+            if (mutableState.value.appLanguage == language && prefs.contains(KEY_APP_LANGUAGE)) return
             prefs.edit().putString(KEY_APP_LANGUAGE, language.id).apply()
+            lastPersistedValues?.set(KEY_APP_LANGUAGE, language.id)
             mutableState.update { it.copy(appLanguage = language) }
         }
     }
@@ -192,6 +200,7 @@ class AppSettingsStore internal constructor(
         synchronized(this) {
             if (mutableState.value.visualEffectMode == mode) return
             prefs.edit().putString(KEY_EFFECT, mode.key).apply()
+            lastPersistedValues?.set(KEY_EFFECT, mode.key)
             mutableState.update { it.copy(visualEffectMode = mode) }
         }
     }
@@ -200,16 +209,92 @@ class AppSettingsStore internal constructor(
         synchronized(this) {
             if (mutableState.value.backgroundIdlePowerSave == enabled) return
             prefs.edit().putBoolean(KEY_BG_IDLE_POWER_SAVE, enabled).apply()
+            lastPersistedValues?.set(KEY_BG_IDLE_POWER_SAVE, enabled)
             mutableState.update { it.copy(backgroundIdlePowerSave = enabled) }
+        }
+    }
+
+    fun previewPanelOpacityDelta(delta: Int) {
+        val clamped = AppSettingsState.clampPanelOpacityDelta(delta)
+        mutableState.update { cur ->
+            if (cur.panelOpacityDelta == clamped) cur else cur.copy(panelOpacityDelta = clamped)
+        }
+    }
+
+    fun setPanelOpacityDelta(delta: Int) {
+        val clamped = AppSettingsState.clampPanelOpacityDelta(delta)
+        synchronized(this) {
+            if (mutableState.value.panelOpacityDelta == clamped &&
+                prefs.contains(KEY_PANEL_OPACITY_DELTA) &&
+                prefs.getInt(KEY_PANEL_OPACITY_DELTA, 0) == clamped
+            ) {
+                return
+            }
+            prefs.edit().putInt(KEY_PANEL_OPACITY_DELTA, clamped).apply()
+            lastPersistedValues?.set(KEY_PANEL_OPACITY_DELTA, clamped)
+            mutableState.update { it.copy(panelOpacityDelta = clamped) }
         }
     }
 
     fun setAppearanceMode(mode: AppearanceMode) {
         synchronized(this) {
+            if (mutableState.value.appearanceMode == mode && prefs.contains(KEY_APPEARANCE)) return
             prefs.edit().putString(KEY_APPEARANCE, mode.key).apply()
+            lastPersistedValues?.set(KEY_APPEARANCE, mode.key)
             mutableState.update { it.copy(appearanceMode = mode) }
         }
     }
+
+    private fun buildPersistedSnapshot(state: AppSettingsState): MutableMap<String, Any?> = linkedMapOf(
+        KEY_EFFECT to state.visualEffectMode.key,
+        KEY_BG_IDLE_POWER_SAVE to state.backgroundIdlePowerSave,
+        KEY_PANEL_OPACITY_DELTA to state.panelOpacityDelta,
+        KEY_APPEARANCE to state.appearanceMode.key,
+        KEY_APP_LANGUAGE to state.appLanguage.id,
+        "auto_mic" to state.autoMicOnJoin,
+        "auto_cam" to state.autoCamOnJoin,
+        "show_network_hud" to state.showNetworkHud,
+        "keep_screen_on" to state.keepScreenOn,
+        "cam_mirror" to state.camMirror,
+        KEY_PREFER_FRONT_CAMERA to state.preferFrontCamera,
+        KEY_CAMERA_VIDEO_PRESET to state.cameraVideoPreset.name,
+        KEY_CODEC_PREF to state.codecPreference.name,
+        KEY_AUDIO_ROUTE to state.audioRoute.name,
+        KEY_E2EE_DEFAULT to state.e2eeDefault,
+        KEY_PERSIST_ENCRYPTED_MEETING_HISTORY to state.persistEncryptedMeetingHistory,
+        "share_privacy_shield" to state.sharePrivacyShield,
+        KEY_SHARE_QUALITY_MODE to state.shareQualityMode.name,
+        KEY_SHARE_SYSTEM_AUDIO_DEFAULT to state.shareSystemAudioDefault,
+        KEY_SHARE_CALL_PROTECTION to state.shareCallProtection,
+        KEY_SHARE_FLOATING_BAR to state.shareFloatingBar,
+        KEY_SKIP_SHARE_PRE_SHEET to state.skipSharePreSheet,
+        KEY_SHARE_DND_PROTECTION to state.shareDndProtection,
+        KEY_SHARE_STATUS_BAR_MASK to state.shareStatusBarMask,
+        "copilot_captions" to state.copilotAutoCaptions,
+        "copilot_translate" to state.copilotTranslate,
+        "copilot_minutes" to state.copilotAutoMinutes,
+        KEY_AI_ASSISTANT_ALLOW_ACTIONS to state.aiAssistantAllowActions,
+        KEY_AI_ASSISTANT_ALLOW_DIRECTORY to state.aiAssistantAllowDirectory,
+        KEY_AI_VOICE_INPUT_MODE to state.aiVoiceInputMode.name,
+        KEY_ACTIVE_AI_PROFILE_ID to state.activeAiProfileId,
+        KEY_AI_CHAT_MODE to state.aiChatMode.name,
+        KEY_AI_VAD_AUTO_SEGMENT to state.aiVadAutoSegment,
+        KEY_AI_VAD_THRESHOLD_DB to state.aiVadThresholdDb,
+        KEY_AI_VAD_SILENCE_COMMIT_MS to state.aiVadSilenceCommitMs,
+        KEY_AI_SPEECH_SOURCE_MODE to state.aiSpeechSourceMode.wireValue,
+        KEY_ACTIVE_AI_SPEECH_PROFILE_ID to state.activeAiSpeechProfileId,
+        KEY_AI_CAPTION_DISPLAY_MODE to state.aiCaptionDisplayMode.wireValue,
+        KEY_AI_TRANSLATION_TARGET_LANGUAGE to state.aiTranslationTargetLanguage,
+        KEY_AI_TRANSLATION_WORKING_MODE to state.aiTranslationWorkingMode.wireValue,
+        KEY_AI_PREFER_ROOM_AGENT_TRANSLATION to state.aiPreferRoomAgentTranslation,
+        KEY_AI_TRANSLATION_INCLUDE_LOCAL_MIC to state.aiTranslationIncludeLocalMic,
+        KEY_AI_TRANSLATION_PROFILE_ID to state.aiTranslationProfileId,
+        KEY_AI_TRANSLATION_MODEL_OVERRIDE to state.aiTranslationModelOverride,
+        KEY_AI_TRANSLATION_SYSTEM_PROMPT to state.aiTranslationSystemPrompt,
+        KEY_PREFS_SCHEMA_VERSION to CURRENT_SCHEMA_VERSION,
+        KEY_AI_PROFILES_JSON to if (state.aiProfiles.isNotEmpty()) serializeProfilesJson(state.aiProfiles) else null,
+        KEY_AI_SPEECH_PROFILES_JSON to if (state.aiSpeechProfiles.isNotEmpty()) serializeSpeechProfilesJson(state.aiSpeechProfiles) else null,
+    )
 
     fun update(transform: (AppSettingsState) -> AppSettingsState) {
         synchronized(this) {
@@ -218,6 +303,7 @@ class AppSettingsStore internal constructor(
                 val profileReconciled = reconcileAiProfileConsistency(current, rawNext)
                 val speechReconciled = reconcileAiSpeechProfileConsistency(current, profileReconciled)
                 val next = speechReconciled.copy(
+                    panelOpacityDelta = AppSettingsState.clampPanelOpacityDelta(speechReconciled.panelOpacityDelta),
                     aiVadThresholdDb = speechReconciled.aiVadThresholdDb
                         .coerceIn(MIN_VAD_THRESHOLD_DB, MAX_VAD_THRESHOLD_DB),
                     aiVadSilenceCommitMs = speechReconciled.aiVadSilenceCommitMs
@@ -229,62 +315,26 @@ class AppSettingsStore internal constructor(
                     aiTranslationProfileId = speechReconciled.aiTranslationProfileId.trim(),
                     aiTranslationModelOverride = speechReconciled.aiTranslationModelOverride.trim(),
                 )
-                val editor = prefs.edit()
-                    .putString(KEY_EFFECT, next.visualEffectMode.key)
-                    .putBoolean(KEY_BG_IDLE_POWER_SAVE, next.backgroundIdlePowerSave)
-                    .putString(KEY_APPEARANCE, next.appearanceMode.key)
-                    .putString(KEY_APP_LANGUAGE, next.appLanguage.id)
-                    .putBoolean("auto_mic", next.autoMicOnJoin)
-                    .putBoolean("auto_cam", next.autoCamOnJoin)
-                    .putBoolean("show_network_hud", next.showNetworkHud)
-                    .putBoolean("keep_screen_on", next.keepScreenOn)
-                    .putBoolean("cam_mirror", next.camMirror)
-                    .putBoolean(KEY_PREFER_FRONT_CAMERA, next.preferFrontCamera)
-                    .putString(KEY_CAMERA_VIDEO_PRESET, next.cameraVideoPreset.name)
-                    .putString(KEY_CODEC_PREF, next.codecPreference.name)
-                    .putString(KEY_AUDIO_ROUTE, next.audioRoute.name)
-                    .putBoolean(KEY_E2EE_DEFAULT, next.e2eeDefault)
-                    .putBoolean("share_privacy_shield", next.sharePrivacyShield)
-                    .putString(KEY_SHARE_QUALITY_MODE, next.shareQualityMode.name)
-                    .putBoolean(KEY_SHARE_SYSTEM_AUDIO_DEFAULT, next.shareSystemAudioDefault)
-                    .putBoolean(KEY_SHARE_CALL_PROTECTION, next.shareCallProtection)
-                    .putBoolean(KEY_SHARE_FLOATING_BAR, next.shareFloatingBar)
-                    .putBoolean(KEY_SKIP_SHARE_PRE_SHEET, next.skipSharePreSheet)
-                    .putBoolean(KEY_SHARE_DND_PROTECTION, next.shareDndProtection)
-                    .putBoolean(KEY_SHARE_STATUS_BAR_MASK, next.shareStatusBarMask)
-                    .putBoolean("copilot_captions", next.copilotAutoCaptions)
-                    .putBoolean("copilot_translate", next.copilotTranslate)
-                    .putBoolean("copilot_minutes", next.copilotAutoMinutes)
-                    .putBoolean(KEY_AI_ASSISTANT_ALLOW_ACTIONS, next.aiAssistantAllowActions)
-                    .putBoolean(KEY_AI_ASSISTANT_ALLOW_DIRECTORY, next.aiAssistantAllowDirectory)
-                    .putString(KEY_AI_VOICE_INPUT_MODE, next.aiVoiceInputMode.name)
-                    .putString(KEY_ACTIVE_AI_PROFILE_ID, next.activeAiProfileId)
-                    .putString(KEY_AI_CHAT_MODE, next.aiChatMode.name)
-                    .putBoolean(KEY_AI_VAD_AUTO_SEGMENT, next.aiVadAutoSegment)
-                    .putInt(KEY_AI_VAD_THRESHOLD_DB, next.aiVadThresholdDb)
-                    .putInt(KEY_AI_VAD_SILENCE_COMMIT_MS, next.aiVadSilenceCommitMs)
-                    .putString(KEY_AI_SPEECH_SOURCE_MODE, next.aiSpeechSourceMode.wireValue)
-                    .putString(KEY_ACTIVE_AI_SPEECH_PROFILE_ID, next.activeAiSpeechProfileId)
-                    .putString(KEY_AI_CAPTION_DISPLAY_MODE, next.aiCaptionDisplayMode.wireValue)
-                    .putString(KEY_AI_TRANSLATION_TARGET_LANGUAGE, next.aiTranslationTargetLanguage)
-                    .putString(KEY_AI_TRANSLATION_WORKING_MODE, next.aiTranslationWorkingMode.wireValue)
-                    .putBoolean(KEY_AI_PREFER_ROOM_AGENT_TRANSLATION, next.aiPreferRoomAgentTranslation)
-                    .putBoolean(KEY_AI_TRANSLATION_INCLUDE_LOCAL_MIC, next.aiTranslationIncludeLocalMic)
-                    .putString(KEY_AI_TRANSLATION_PROFILE_ID, next.aiTranslationProfileId)
-                    .putString(KEY_AI_TRANSLATION_MODEL_OVERRIDE, next.aiTranslationModelOverride)
-                    .putString(KEY_AI_TRANSLATION_SYSTEM_PROMPT, next.aiTranslationSystemPrompt)
-                    .putInt(KEY_PREFS_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
-                if (next.aiProfiles.isNotEmpty()) {
-                    editor.putString(KEY_AI_PROFILES_JSON, serializeProfilesJson(next.aiProfiles))
-                } else {
-                    editor.remove(KEY_AI_PROFILES_JSON)
+                val nextValues = buildPersistedSnapshot(next)
+                val prevValues = lastPersistedValues
+                var dirty = false
+                var editor: SharedPreferences.Editor? = null
+                for ((key, value) in nextValues) {
+                    val unchanged = prevValues != null && prevValues.containsKey(key) && prevValues[key] == value
+                    if (unchanged) continue
+                    val targetEditor = editor ?: prefs.edit().also { editor = it }
+                    when (value) {
+                        null -> targetEditor.remove(key)
+                        is Boolean -> targetEditor.putBoolean(key, value)
+                        is Int -> targetEditor.putInt(key, value)
+                        is String -> targetEditor.putString(key, value)
+                    }
+                    dirty = true
                 }
-                if (next.aiSpeechProfiles.isNotEmpty()) {
-                    editor.putString(KEY_AI_SPEECH_PROFILES_JSON, serializeSpeechProfilesJson(next.aiSpeechProfiles))
-                } else {
-                    editor.remove(KEY_AI_SPEECH_PROFILES_JSON)
+                if (dirty) {
+                    editor?.apply()
                 }
-                editor.apply()
+                lastPersistedValues = nextValues
                 next
             }
         }
@@ -1128,6 +1178,7 @@ class AppSettingsStore internal constructor(
         const val PREFS_NAME = "cohavora_app_settings"
         const val KEY_EFFECT = "visual_effect_mode"
         const val KEY_BG_IDLE_POWER_SAVE = "background_idle_power_save"
+        const val KEY_PANEL_OPACITY_DELTA = "panel_opacity_delta"
         const val KEY_APPEARANCE = "appearance_mode"
         const val KEY_APP_LANGUAGE = "ui_language"
         const val KEY_PREFER_FRONT_CAMERA = "prefer_front_camera"
@@ -1135,6 +1186,7 @@ class AppSettingsStore internal constructor(
         const val KEY_CAMERA_VIDEO_PRESET = "camera_video_preset"
         const val KEY_AUDIO_ROUTE = "audio_route"
         const val KEY_E2EE_DEFAULT = "e2ee_default"
+        const val KEY_PERSIST_ENCRYPTED_MEETING_HISTORY = "persist_encrypted_meeting_history"
         const val KEY_SHARE_QUALITY_MODE = "share_quality_mode"
         const val KEY_SHARE_SYSTEM_AUDIO_DEFAULT = "share_system_audio_default"
         const val KEY_SHARE_CALL_PROTECTION = "share_call_protection"

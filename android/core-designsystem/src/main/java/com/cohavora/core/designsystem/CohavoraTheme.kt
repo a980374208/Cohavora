@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,7 @@ val BusinessLightPalette = CohavoraPalette(
 
 val LocalVisualEffectMode = staticCompositionLocalOf { VisualEffectMode.Nebula }
 val LocalCohavoraPalette = staticCompositionLocalOf { ObsidianPalette }
+val LocalPanelOpacityDelta = compositionLocalOf { 0 }
 
 val LocalAppLanguage = staticCompositionLocalOf { ResolvedAppLanguage.English }
 
@@ -170,6 +172,7 @@ fun paletteFor(mode: AppearanceMode): CohavoraPalette = when (mode) {
 fun CohavoraTheme(
     appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
     visualEffectMode: VisualEffectMode = VisualEffectMode.Nebula,
+    panelOpacityDelta: Int = 0,
     content: @Composable () -> Unit
 ) {
     val p = paletteFor(appearanceMode)
@@ -205,7 +208,11 @@ fun CohavoraTheme(
         )
     }
 
-    CompositionLocalProvider(LocalCohavoraPalette provides p, LocalVisualEffectMode provides visualEffectMode) {
+    CompositionLocalProvider(
+        LocalCohavoraPalette provides p,
+        LocalVisualEffectMode provides visualEffectMode,
+        LocalPanelOpacityDelta provides panelOpacityDelta.coerceIn(-32, 28)
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = CohavoraTypography,
@@ -214,17 +221,25 @@ fun CohavoraTheme(
     }
 }
 
+private fun adjustGlassAlpha(base: Float, deltaPercent: Int, minVal: Float, maxVal: Float): Float =
+    (base + deltaPercent.coerceIn(-32, 28) / 100f).coerceIn(minVal, maxVal)
+
 val CohavoraPalette.scheduleGlass: Color
     @Composable
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> surface
-        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.78f else 0.85f)
-        else -> surface.copy(alpha = when {
-            isDark -> 0.68f
-            accent.green > accent.blue -> 0.73f
-            else -> 0.78f
-        })
+        VisualEffectMode.Custom -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.78f else 0.85f, LocalPanelOpacityDelta.current, 0.30f, 0.98f)
+        )
+        else -> {
+            val base = when {
+                isDark -> 0.68f
+                accent.green > accent.blue -> 0.73f
+                else -> 0.78f
+            }
+            surface.copy(alpha = adjustGlassAlpha(base, LocalPanelOpacityDelta.current, 0.30f, 0.98f))
+        }
     }
 
 val CohavoraPalette.cardGlass: Color
@@ -232,12 +247,17 @@ val CohavoraPalette.cardGlass: Color
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> surface
-        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.80f else 0.86f)
-        else -> surface.copy(alpha = when {
-            isDark -> 0.72f
-            accent.green > accent.blue -> 0.78f
-            else -> 0.82f
-        })
+        VisualEffectMode.Custom -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.80f else 0.86f, LocalPanelOpacityDelta.current, 0.30f, 0.98f)
+        )
+        else -> {
+            val base = when {
+                isDark -> 0.72f
+                accent.green > accent.blue -> 0.78f
+                else -> 0.82f
+            }
+            surface.copy(alpha = adjustGlassAlpha(base, LocalPanelOpacityDelta.current, 0.30f, 0.98f))
+        }
     }
 
 val CohavoraPalette.cardAltGlass: Color
@@ -245,8 +265,12 @@ val CohavoraPalette.cardAltGlass: Color
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> surfaceAlt
-        VisualEffectMode.Custom -> surfaceAlt.copy(alpha = if (isDark) 0.84f else 0.88f)
-        else -> surfaceAlt.copy(alpha = if (isDark) 0.76f else 0.82f)
+        VisualEffectMode.Custom -> surfaceAlt.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.84f else 0.88f, LocalPanelOpacityDelta.current, 0.32f, 0.98f)
+        )
+        else -> surfaceAlt.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.76f else 0.82f, LocalPanelOpacityDelta.current, 0.32f, 0.98f)
+        )
     }
 
 val CohavoraPalette.headerGlass: Color
@@ -254,8 +278,16 @@ val CohavoraPalette.headerGlass: Color
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> surface
-        VisualEffectMode.Custom -> if (isDark) bg.copy(alpha = 0.42f) else surface.copy(alpha = 0.54f)
-        else -> if (isDark) bg.copy(alpha = 0.28f) else surface.copy(alpha = 0.40f)
+        VisualEffectMode.Custom -> {
+            val base = if (isDark) 0.42f else 0.54f
+            val target = if (isDark) bg else surface
+            target.copy(alpha = adjustGlassAlpha(base, LocalPanelOpacityDelta.current, 0.16f, 0.96f))
+        }
+        else -> {
+            val base = if (isDark) 0.28f else 0.40f
+            val target = if (isDark) bg else surface
+            target.copy(alpha = adjustGlassAlpha(base, LocalPanelOpacityDelta.current, 0.16f, 0.96f))
+        }
     }
 
 val CohavoraPalette.controlPillGlass: Color
@@ -263,8 +295,12 @@ val CohavoraPalette.controlPillGlass: Color
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> Color.Transparent
-        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.76f else 0.86f)
-        else -> surface.copy(alpha = if (isDark) 0.56f else 0.72f)
+        VisualEffectMode.Custom -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.76f else 0.86f, LocalPanelOpacityDelta.current, 0.25f, 0.96f)
+        )
+        else -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.56f else 0.72f, LocalPanelOpacityDelta.current, 0.25f, 0.96f)
+        )
     }
 
 val CohavoraPalette.inputGlass: Color
@@ -272,6 +308,20 @@ val CohavoraPalette.inputGlass: Color
     @ReadOnlyComposable
     get() = when (LocalVisualEffectMode.current) {
         VisualEffectMode.Simple -> surface
-        VisualEffectMode.Custom -> surface.copy(alpha = if (isDark) 0.86f else 0.92f)
-        else -> surface.copy(alpha = if (isDark) 0.80f else 0.88f)
+        VisualEffectMode.Custom -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.86f else 0.92f, LocalPanelOpacityDelta.current, 0.40f, 0.98f)
+        )
+        else -> surface.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.80f else 0.88f, LocalPanelOpacityDelta.current, 0.40f, 0.98f)
+        )
+    }
+
+val CohavoraPalette.navGlass: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = when (LocalVisualEffectMode.current) {
+        VisualEffectMode.Simple -> surface
+        else -> glassBg.copy(
+            alpha = adjustGlassAlpha(if (isDark) 0.88f else 0.94f, LocalPanelOpacityDelta.current, 0.35f, 0.98f)
+        )
     }

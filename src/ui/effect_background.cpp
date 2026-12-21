@@ -990,6 +990,8 @@ public:
     update();
   }
 
+  const CornerRadii &corners() const { return corners_; }
+
   void setOrigin(const SurfaceOrigin &origin) {
     if (originsEqual(origin_, origin))
       return;
@@ -1502,6 +1504,12 @@ void setEffectCorners(QWidget *host,
                       const Cohavora::Effects::CornerRadii &radii) {
   if (auto *bg = findBackground(host))
     bg->setCorners(radii);
+}
+
+Cohavora::Effects::CornerRadii effectCorners(const QWidget *host) {
+  if (const auto *bg = findBackground(host))
+    return bg->corners();
+  return {};
 }
 
 void setEffectOrigin(QWidget *host,

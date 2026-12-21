@@ -202,6 +202,12 @@ object OpenMeetingJsonParsers {
         val repeatType = obj.optJSONObject("repeatInfo")?.safeString("repeatType")?.ifBlank { "None" } ?: "None"
         val settingObj = obj.optJSONObject("setting")
         val e2eeState = parseExplicitE2eePolicyState(obj)
+        val password = creator.safeString("password")
+        val hasPassword = password.isNotBlank() ||
+            obj.optBoolean("hasPassword", false) ||
+            info.optBoolean("hasPassword", false) ||
+            creator.optBoolean("hasPassword", false) ||
+            (settingObj?.optBoolean("hasPassword", false) ?: false)
 
         return MeetingScheduleItem(
             id = meetingId,
@@ -216,7 +222,7 @@ object OpenMeetingJsonParsers {
             hostUserId = hostUserId,
             scheduledTimeSeconds = scheduledSec,
             durationSeconds = durationSec,
-            password = creator.safeString("password"),
+            password = password,
             timeZone = creator.safeString("timeZone").ifBlank { "Asia/Shanghai" },
             repeatType = repeatType,
             inviteeUserIds = invitees,
@@ -224,7 +230,8 @@ object OpenMeetingJsonParsers {
             canParticipantsUnmuteMicrophone = settingObj?.optBoolean("canParticipantsUnmuteMicrophone", true) ?: true,
             canParticipantsShareScreen = settingObj?.optBoolean("canParticipantsShareScreen", true) ?: true,
             displayStartTimeSeconds = effectiveStart,
-            e2eeState = e2eeState
+            e2eeState = e2eeState,
+            hasPassword = hasPassword
         )
     }
 

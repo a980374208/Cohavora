@@ -54,7 +54,7 @@ const DEFAULT_PAGE_WIDTH_UNIT: number = 1920;
 const DEFAULT_PAGE_HEIGHT_UNIT: number = 1080;
 const MIN_VIEWPORT_SCALE: number = 1.0;
 const MAX_VIEWPORT_SCALE: number = 4.0;
-const MAX_OFFSCREEN_PAGE_DIM: number = 640;
+const MAX_OFFSCREEN_PAGE_DIM: number = 1920;
 const WB_LOG_TAG: string = 'WhiteboardScreen';
 
 export interface WhiteboardPageUi {
@@ -272,6 +272,7 @@ export struct WhiteboardScreen {
   private committedSelectedMoveId: string = '';
   private sceneListener: ((scene: WhiteboardScene) => void) | null = null;
   private dragAnchorNorm: WhiteboardPoint | null = null;
+  private selectMovedInGesture: boolean = false;
 
   aboutToAppear(): void {
     if (this.pages.length === 0) {
@@ -1113,6 +1114,39 @@ export struct WhiteboardScreen {
         return;
       }
       if (this.selectedTool === WhiteboardUiTool.SELECT_MOVE) {
+        if (this.selectMovedInGesture && this.selectedMoveId.length > 0 && this.isKernelMode()) {
+          const page: WhiteboardPageUi = this.activePage();
+          let movedItem: WhiteboardItemUi | null = null;
+          for (let i: number = 0; i < page.items.length; i++) {
+            if (page.items[i].id === this.selectedMoveId) {
+              movedItem = page.items[i];
+              break;
+            }
+          }
+          if (movedItem !== null) {
+            const coreTool: WhiteboardTool | null = mapUiToolToCore(movedItem.tool);
+            if (coreTool !== null && movedItem.tool !== WhiteboardUiTool.LASER_POINTER) {
+              const oldId: string = movedItem.id;
+              const newId: string = `wb_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+              movedItem.id = newId;
+              movedItem.createdAtMs = Date.now();
+              this.selectedMoveId = newId;
+              this.meetingEngine!.eraseWhiteboardObject(oldId);
+              const syncedStroke: WhiteboardStroke = {
+                id: newId,
+                authorId: movedItem.authorId,
+                tool: coreTool,
+                colorArgb: movedItem.colorArgb,
+                widthNormalized: movedItem.widthNormalized,
+                points: copyPoints(movedItem.points),
+                createdAtMs: movedItem.createdAtMs,
+                text: movedItem.text
+              };
+              this.meetingEngine!.addWhiteboardStroke(syncedStroke);
+            }
+          }
+        }
+        this.selectMovedInGesture = false;
         this.dragAnchorNorm = null;
         this.pendingDownNorm = null;
         return;
@@ -1172,6 +1206,7 @@ export struct WhiteboardScreen {
         const hit: WhiteboardItemUi | null = this.findItemNear(normPt.x, normPt.y);
         const nextMoveId: string = hit !== null ? hit.id : '';
         this.dragAnchorNorm = normPt;
+        this.selectMovedInGesture = false;
         if (nextMoveId !== this.selectedMoveId) {
           this.selectedMoveId = nextMoveId;
           this.committedNeedsFullRebuild = true;
@@ -1219,6 +1254,7 @@ export struct WhiteboardScreen {
         const dy: number = pt.y - this.dragAnchorNorm.y;
         this.dragAnchorNorm = pt;
         if (this.selectedMoveId.length > 0 && (dx !== 0 || dy !== 0)) {
+          this.selectMovedInGesture = true;
           this.translateSelectedItem(dx, dy);
           this.committedNeedsFullRebuild = true;
           this.committedDirty = true;
@@ -1741,6 +1777,7 @@ export struct WhiteboardScreen {
           }
         })
         .width(56)
+        .id('cohavora_whiteboard_back_btn')
 
         Column() {
           Text(WhiteboardStrings.title())

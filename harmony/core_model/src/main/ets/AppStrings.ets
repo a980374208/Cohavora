@@ -22,8 +22,8 @@ reg('grounding_share_quality_smooth', '流畅优先 (1080p 30fps)', 'Smooth (108
 
 // App & Tabs
 reg('app_name', 'Cohavora', 'Cohavora');
-reg('nav_home', '首页', 'Home');
-reg('nav_meetings', '会议', 'Meetings');
+reg('nav_home', '会议', 'Meetings');
+reg('nav_meetings', '会中', 'In Meeting');
 reg('nav_contacts', '通讯录', 'Contacts');
 reg('nav_settings', '设置', 'Settings');
 
@@ -342,11 +342,12 @@ reg('room_agent_confirm_desc_start', '开启共享房间字幕代理，为参会
 
 // Accessibility Labels (Navigation, Common Actions, Whiteboard, Meeting)
 reg('a11y_nav_rail_tab', '导航标签', 'Navigation tab');
-reg('a11y_nav_home', '首页', 'Home');
-reg('a11y_nav_meetings', '会议', 'Meetings');
+reg('a11y_nav_home', '会议', 'Meetings');
+reg('a11y_nav_meetings', '会中', 'In Meeting');
 reg('a11y_nav_contacts', '通讯录', 'Contacts');
 reg('a11y_nav_settings', '设置', 'Settings');
 reg('a11y_btn_close', '关闭', 'Close');
+reg('a11y_btn_clear', '清除', 'Clear');
 reg('a11y_btn_back', '返回', 'Back');
 reg('a11y_btn_send', '发送', 'Send');
 reg('a11y_btn_more', '更多操作', 'More options');

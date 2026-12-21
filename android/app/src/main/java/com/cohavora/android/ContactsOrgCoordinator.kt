@@ -337,12 +337,31 @@ internal class ContactsOrgCoordinator(
     fun sendContactRequest(userId: String, greeting: String) {
         val target = userId.trim()
         if (target.isEmpty()) return
+        val cleanGreeting = greeting.trim()
         sessionScopeProvider().launch {
-            when (val res = httpClient.sendContactRequest(target, greeting.trim())) {
+            var resolvedUserId = target
+            when (val searchRes = httpClient.searchDirectory(target)) {
+                is ApiResult.Success -> {
+                    val candidates = searchRes.data
+                    val exactMatch = candidates.firstOrNull { c ->
+                        c.userId.equals(target, ignoreCase = true) ||
+                            c.account.equals(target, ignoreCase = true) ||
+                            (c.email.isNotBlank() && c.email.equals(target, ignoreCase = true)) ||
+                            (c.phone.isNotBlank() && c.phone == target)
+                    }
+                    val resolved = exactMatch ?: candidates.singleOrNull()
+                    if (resolved != null && resolved.userId.isNotBlank()) {
+                        resolvedUserId = resolved.userId
+                    }
+                }
+                is ApiResult.Failure -> Unit
+            }
+            when (val res = httpClient.sendContactRequest(resolvedUserId, cleanGreeting)) {
                 is ApiResult.Success -> {
                     updateUiState {
                         it.copy(statusMessage = AppStrings.get(S.app_contact_req_sent_status), statusIsError = false)
                     }
+                    refreshContactRequests()
                 }
                 is ApiResult.Failure -> {
                     updateUiState {

@@ -37,6 +37,8 @@ addSetStr('logout_btn', '退出登录（清除加密凭据）', 'Sign Out (Clear
 addSetStr('profile_user_id', '用户 ID', 'User ID');
 addSetStr('profile_email', '账号邮箱', 'Email');
 addSetStr('profile_minutes_btn', '查看 AI 会议纪要历史', 'Open AI Minutes History');
+addSetStr('profile_status_online', '实时在线', 'Online');
+addSetStr('edit_profile_link', '编辑资料 ›', 'Edit Profile ›');
 
 addSetStr('appearance_section', '外观主题（实时热切换）', 'Appearance (Live Hot-Swap)');
 addSetStr('appearance_obsidian', '沉浸暗夜', 'Obsidian');
@@ -68,6 +70,9 @@ addSetStr('fx_custom_cleared_toast', '已清除自定义主题', 'Custom theme c
 addSetStr('fx_custom_read_failed', '无法读取主题文件，或大小超过 20 MB 限制', 'Failed to read theme file or size exceeds 20 MB limit');
 addSetStr('fx_custom_save_failed', '主题文件保存失败，未更改当前主题', 'Failed to save theme file; current theme unchanged');
 addSetStr('fx_custom_invalid_prefix', '主题校验失败：', 'Invalid theme: ');
+addSetStr('fx_panel_opacity_label', '面板不透明度', 'Panel Opacity');
+addSetStr('fx_panel_opacity_simple_hint', '简约模式下固定为不透明背景；切换动态背景特效后生效', 'Fixed to opaque surfaces in Simple mode; takes effect with dynamic effects');
+addSetStr('fx_panel_opacity_search_sub', '调节卡片、顶栏、输入框与底栏的半透明玻璃通透度（40%–100%）', 'Adjust translucency of glass cards, headers, inputs, and navigation bar (40%–100%)');
 addSetStr('language_section', '界面语言', 'App Language');
 addSetStr('language_system', '跟随系统', 'Follow System');
 addSetStr('language_system_sub', '根据系统区域自动选择简体中文或 English', 'Automatically follow system locale');

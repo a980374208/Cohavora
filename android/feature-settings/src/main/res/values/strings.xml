@@ -733,4 +733,8 @@
     <string name="settings_fx_paste_empty">Clipboard is empty</string>
     <string name="settings_fx_idle_power_save_title">Background idle power saving</string>
     <string name="settings_fx_idle_power_save_sub">Pause background rendering while idle to save battery; disable for continuous motion</string>
+    <string name="settings_fx_panel_opacity_label">Panel Opacity</string>
+    <string name="settings_fx_panel_opacity_simple_hint">Fixed to opaque surfaces in Simple mode; takes effect with dynamic effects</string>
+    <string name="settings_search_panel_opacity_title">Panel Opacity</string>
+    <string name="settings_search_panel_opacity_sub" formatted="false">Adjust translucency of glass cards, headers, inputs, and navigation bar (40%–100%)</string>
 </resources>

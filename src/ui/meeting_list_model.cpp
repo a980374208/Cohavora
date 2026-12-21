@@ -97,9 +97,14 @@ QVariant MeetingListModel::data(const QModelIndex &index, int role) const {
 			: (*meeting.e2eeRequired
 				? QCoreApplication::translate("MeetingUI", "End-to-End Encrypted (E2EE)")
 				: QCoreApplication::translate("MeetingUI", "Standard Transport Encryption"));
-		return QStringLiteral("%1\n%2: %3").arg(
+		const QString pwdStatus = meeting.hasPassword
+			? QCoreApplication::translate("MeetingUI", "Password Protected")
+			: QCoreApplication::translate("MeetingUI", "None (Default)");
+		return QStringLiteral("%1\n%2: %3\n%4: %5").arg(
 			QCoreApplication::translate("MeetingUI", "%1\nMeeting ID: %2")
 				.arg(displayTitle(meeting), meeting.meetingId),
+			QCoreApplication::translate("MeetingUI", "Meeting Password"),
+			pwdStatus,
 			QCoreApplication::translate("MeetingUI", "Encryption"),
 			encStatus);
 	}

@@ -114,6 +114,20 @@ export class ContactsDirectoryCoordinator {
 
   public applyContactsAndTree(dir: ContactDirectorySnapshot, tree: OrgTreeModel): void {
     this.latestOrgTree = tree;
+    const syncedStarred: Set<string> = new Set<string>();
+    let hasExplicitFavoriteFlag: boolean = false;
+    for (let i: number = 0; i < dir.friends.length; i++) {
+      const f: ContactUser = dir.friends[i];
+      if (f.isFavorite !== undefined) {
+        hasExplicitFavoriteFlag = true;
+      }
+      if (f.isFavorite === true) {
+        syncedStarred.add(f.userId);
+      }
+    }
+    if (hasExplicitFavoriteFlag) {
+      this.starredIds = syncedStarred;
+    }
     this.host.patchContactsState({ directory: dir });
     this.applyFilteredContacts(this.host.getContactSearchQuery(), true);
     this.friendRequestsDataSource.updateItems(
@@ -212,7 +226,7 @@ export class ContactsDirectoryCoordinator {
         }
         const nextDir: ContactDirectorySnapshot =
           snapRes.ok && snapRes.data !== null ? snapRes.data : this.host.getDirectory();
-        if (reqRes.ok && reqRes.data !== null && reqRes.data.length > 0) {
+        if (reqRes.ok && reqRes.data !== null) {
           nextDir.friendRequests = reqRes.data;
         }
         const nextTree: OrgTreeModel =

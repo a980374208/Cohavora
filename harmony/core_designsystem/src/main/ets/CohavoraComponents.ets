@@ -2,8 +2,12 @@ import { AppearanceMode, AppStrings, UserPresenceStatus } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   CohavoraPalette,
+  cardGlass,
+  effectiveGlassBorder,
+  navGlassBg,
   scheduleGlass,
   paletteForMode
 } from './CohavoraTheme';
@@ -126,7 +130,8 @@ export struct CohavoraLogoMark {
 @Component
 export struct CohavoraCard {
   @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
-  @Prop glass: boolean = false;
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
+  @Prop glass: boolean = true;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @BuilderParam content: () => void = emptyCardSlot;
   @Prop cardPadding: number = 16;
@@ -141,10 +146,16 @@ export struct CohavoraCard {
     .width('100%')
     .padding(this.cardPadding)
     .borderRadius(this.cardRadius)
-    .backgroundColor(this.glass && this.effectMode !== 'off' ? scheduleGlass(paletteForMode(this.themeMode)) : paletteForMode(this.themeMode).surface)
+    .backgroundColor(
+      this.glass
+        ? cardGlass(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta)
+        : paletteForMode(this.themeMode).surface
+    )
     .border({
       width: 1,
-      color: paletteForMode(this.themeMode).border
+      color: this.glass
+        ? effectiveGlassBorder(paletteForMode(this.themeMode), this.effectMode)
+        : paletteForMode(this.themeMode).border
     })
   }
 }
@@ -152,7 +163,8 @@ export struct CohavoraCard {
 @Component
 export struct CohavoraHeroCard {
   @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
-  @Prop glass: boolean = false;
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
+  @Prop glass: boolean = true;
   private effectInput: EffectInput = new EffectInput();
 
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
@@ -176,12 +188,18 @@ export struct CohavoraHeroCard {
     .width('100%')
     .height(LayoutPolicy.wrapContent)
     .borderRadius(this.cardRadius)
-    .backgroundColor(this.glass && this.effectMode !== 'off' ? scheduleGlass(paletteForMode(this.themeMode)) : paletteForMode(this.themeMode).surfaceTonal)
+    .backgroundColor(
+      this.glass
+        ? scheduleGlass(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta)
+        : paletteForMode(this.themeMode).surfaceTonal
+    )
     .clip(true)
     .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     .border({
       width: 1,
-      color: paletteForMode(this.themeMode).accentSoft
+      color: this.glass
+        ? effectiveGlassBorder(paletteForMode(this.themeMode), this.effectMode)
+        : paletteForMode(this.themeMode).accentSoft
     })
   }
 }
@@ -196,16 +214,23 @@ export struct CohavoraPrimaryButton {
   @Prop btnTag: string = '';
   @Prop btnHeight: number = 48;
   @Prop accessibilityLabel: string = '';
+  @Prop showSymbol: boolean = false;
+  @Prop symbolRes: Resource = $r('sys.symbol.video_fill');
   onAction: () => void = () => {};
 
   build() {
     Button() {
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         if (this.loading) {
           LoadingProgress()
             .width(18)
             .height(18)
             .color(paletteForMode(this.themeMode).onAccent)
+            .accessibilityLevel('no')
+        } else if (this.showSymbol) {
+          SymbolGlyph(this.symbolRes)
+            .fontSize(16)
+            .fontColor([paletteForMode(this.themeMode).onAccent])
             .accessibilityLevel('no')
         }
         Text(this.label)
@@ -216,6 +241,7 @@ export struct CohavoraPrimaryButton {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
     }
     .id(this.btnTag.length > 0 ? this.btnTag : undefined)
     .width('100%')
@@ -240,6 +266,8 @@ export struct CohavoraPrimaryButton {
 
 @Component
 export struct CohavoraOutlineButton {
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Prop label: string = '';
   @Prop enabledState: boolean = true;
@@ -249,20 +277,36 @@ export struct CohavoraOutlineButton {
   @Prop fullWidth: boolean = true;
   @Prop horizontalPadding: number = 14;
   @Prop accessibilityLabel: string = '';
+  @Prop showSymbol: boolean = false;
+  @Prop symbolRes: Resource = $r('sys.symbol.plus');
   onAction: () => void = () => {};
 
   build() {
     Button() {
-      Text(this.label)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(
-          this.danger
-            ? paletteForMode(this.themeMode).danger
-            : paletteForMode(this.themeMode).text
-        )
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Row({ space: 6 }) {
+        if (this.showSymbol) {
+          SymbolGlyph(this.symbolRes)
+            .fontSize(16)
+            .fontColor([
+              this.danger
+                ? paletteForMode(this.themeMode).danger
+                : paletteForMode(this.themeMode).text
+            ])
+            .accessibilityLevel('no')
+        }
+        Text(this.label)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(
+            this.danger
+              ? paletteForMode(this.themeMode).danger
+              : paletteForMode(this.themeMode).text
+          )
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
     }
     .id(this.btnTag.length > 0 ? this.btnTag : undefined)
     .width(this.fullWidth ? '100%' : LayoutPolicy.wrapContent)
@@ -271,12 +315,12 @@ export struct CohavoraOutlineButton {
     .borderRadius(14)
     .enabled(this.enabledState)
     .opacity(this.enabledState ? 1.0 : 0.5)
-    .backgroundColor(paletteForMode(this.themeMode).surface)
+    .backgroundColor(cardGlass(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta))
     .border({
       width: 1,
       color: this.danger
         ? paletteForMode(this.themeMode).danger
-        : paletteForMode(this.themeMode).border
+        : effectiveGlassBorder(paletteForMode(this.themeMode), this.effectMode)
     })
     .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.label)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
@@ -295,6 +339,9 @@ export struct StatusBadgePill {
   @Prop tone: StatusBadgeTone = StatusBadgeTone.NEUTRAL;
   @Prop pillTag: string = '';
   @Prop accessibilityLabel: string = '';
+  @Prop showDot: boolean = false;
+  @Prop showSymbol: boolean = false;
+  @Prop symbolRes: Resource = $r('sys.symbol.lock_fill');
 
   private bgColor(p: CohavoraPalette): string {
     switch (this.tone) {
@@ -327,16 +374,24 @@ export struct StatusBadgePill {
   }
 
   build() {
-    Row({ space: 6 }) {
-      Circle({ width: 6, height: 6 })
-        .fill(this.fgColor(paletteForMode(this.themeMode)))
-        .accessibilityLevel('no')
+    Row({ space: 5 }) {
+      if (this.showSymbol) {
+        SymbolGlyph(this.symbolRes)
+          .fontSize(12)
+          .fontColor([this.fgColor(paletteForMode(this.themeMode))])
+          .accessibilityLevel('no')
+      } else if (this.showDot) {
+        Circle({ width: 6, height: 6 })
+          .fill(this.fgColor(paletteForMode(this.themeMode)))
+          .accessibilityLevel('no')
+      }
       Text(this.text)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.fgColor(paletteForMode(this.themeMode)))
         .maxLines(1)
     }
+    .alignItems(VerticalAlign.Center)
     .id(this.pillTag.length > 0 ? this.pillTag : undefined)
     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
     .borderRadius(999)
@@ -354,6 +409,7 @@ export struct AvatarCircle {
   @Prop sizeVp: number = 42;
   @Prop highlighted: boolean = false;
   @Prop presenceStatus: UserPresenceStatus | string = '';
+  @Prop fillColor: string = '';
   @Prop accessibilityLabel: string = '';
 
   private resolvedAccessibilityText(): string {
@@ -392,6 +448,17 @@ export struct AvatarCircle {
     return '';
   }
 
+  private resolvedDotColor(): string {
+    const presenceColor: string = this.presenceDotColor();
+    if (presenceColor.length > 0) {
+      return presenceColor;
+    }
+    if (this.highlighted) {
+      return paletteForMode(this.themeMode).success;
+    }
+    return '';
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
@@ -408,25 +475,28 @@ export struct AvatarCircle {
             .width(this.sizeVp)
             .height(this.sizeVp)
             .borderRadius(this.sizeVp * 0.5)
-            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+            .backgroundColor(
+              this.fillColor.length > 0
+                ? this.fillColor
+                : paletteForMode(this.themeMode).accent
+            )
           Text(this.monogram())
-            .fontSize(this.sizeVp * 0.42)
-            .fontWeight(600)
-            .fontColor(paletteForMode(this.themeMode).accent)
+            .fontSize(this.sizeVp * 0.40)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FFFFFFFF')
             .accessibilityLevel('no')
         }
       }
       .width(this.sizeVp)
       .height(this.sizeVp)
       .borderRadius(this.sizeVp * 0.5)
-      .border({
-        width: this.highlighted ? 2 : 0,
-        color: paletteForMode(this.themeMode).success
-      })
 
-      if (this.presenceDotColor().length > 0) {
-        Circle({ width: Math.max(8, this.sizeVp * 0.25), height: Math.max(8, this.sizeVp * 0.25) })
-          .fill(this.presenceDotColor())
+      if (this.resolvedDotColor().length > 0) {
+        Circle({
+          width: Math.max(10, Math.round(this.sizeVp * 0.27)),
+          height: Math.max(10, Math.round(this.sizeVp * 0.27))
+        })
+          .fill(this.resolvedDotColor())
           .stroke(paletteForMode(this.themeMode).surface)
           .strokeWidth(1.5)
           .accessibilityLevel('no')
@@ -505,35 +575,74 @@ struct FloatingNavTabPill {
     return AppStrings.get('a11y_nav_rail_tab');
   }
 
+  private resolveTabSymbol(): Resource {
+    if (this.tabId === 'contacts') {
+      return $r('sys.symbol.person_2_fill');
+    }
+    if (this.tabId === 'meeting') {
+      return $r('sys.symbol.video_fill');
+    }
+    if (this.tabId === 'settings') {
+      return $r('sys.symbol.gearshape_fill');
+    }
+    return $r('sys.symbol.calendar');
+  }
+
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Row({ space: 4 }) {
-        Text(this.label)
-          .fontSize(13)
-          .fontWeight(this.active ? 600 : FontWeight.Normal)
-          .fontColor(
-            this.active
-              ? paletteForMode(this.themeMode).onAccent
-              : paletteForMode(this.themeMode).textSub
-          )
-          .maxLines(1)
-        if (this.badgeCount > 0) {
+    Column({ space: 2 }) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.resolveTabSymbol())
+            .fontSize(19)
+            .fontColor([
+              this.active
+                ? paletteForMode(this.themeMode).accent
+                : paletteForMode(this.themeMode).textMuted
+            ])
+            .accessibilityLevel('no')
+        }
+        .width(48)
+        .height(28)
+        .borderRadius(999)
+        .backgroundColor(this.fallbackActiveBg ? paletteForMode(this.themeMode).accentSoft : Color.Transparent)
+
+        if (this.tabId === 'meeting') {
+          Circle({ width: 6, height: 6 })
+            .fill(paletteForMode(this.themeMode).success)
+            .margin({ top: 4, right: 8 })
+            .accessibilityLevel('no')
+        } else if (this.badgeCount > 0) {
           Text(this.badgeCount > 99 ? '99+' : this.badgeCount.toString())
-            .fontSize(10)
+            .fontSize(8.5)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFFFF')
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
             .borderRadius(999)
             .backgroundColor(paletteForMode(this.themeMode).danger)
+            .margin({ top: 1, right: 4 })
         }
       }
-      .justifyContent(FlexAlign.Center)
+      .width(48)
+      .height(28)
+
+      Text(this.label)
+        .fontSize(10.5)
+        .fontWeight(this.active ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(
+          this.active
+            ? paletteForMode(this.themeMode).accent
+            : paletteForMode(this.themeMode).textMuted
+        )
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .id(this.tag)
     .width('100%')
-    .height(42)
-    .borderRadius(16)
-    .backgroundColor(this.fallbackActiveBg ? paletteForMode(this.themeMode).accent : Color.Transparent)
+    .height(50)
+    .padding({ top: 4, bottom: 4 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .borderRadius(999)
     .accessibilityText(this.resolvedAccessibilityText())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {
@@ -549,13 +658,15 @@ struct FloatingNavTabPill {
 @Component
 export struct FloatingGlassNavBar {
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
 
   @Prop activeTabId: string = 'home';
   @Prop inMeeting: boolean = false;
-  @Prop homeLabel: string = 'Home';
+  @Prop homeLabel: string = 'Meetings';
   @Prop contactsLabel: string = 'Contacts';
-  @Prop meetingLabel: string = 'Meetings';
+  @Prop meetingLabel: string = 'In Meeting';
   @Prop settingsLabel: string = 'Settings';
   @Prop homeAccessibilityLabel: string = '';
   @Prop contactsAccessibilityLabel: string = '';
@@ -582,33 +693,28 @@ export struct FloatingGlassNavBar {
     return 0;
   }
 
-  private pillWidthVp(): number {
-    const count: number = this.tabCount();
-    const totalGapVp: number = (count - 1) * 4;
-    return Math.max(0, (this.trackWidthVp - totalGapVp) / count);
-  }
-
   private pillOffsetXVp(): number {
-    return this.resolveActiveIndex() * (this.pillWidthVp() + 4);
+    const slotW: number = this.trackWidthVp / this.tabCount();
+    return Math.max(0, (this.resolveActiveIndex() + 0.5) * slotW - 24);
   }
 
   build() {
     Row() {
       Column() {
-        Stack({ alignContent: Alignment.Start }) {
+        Stack({ alignContent: Alignment.TopStart }) {
           if (this.trackWidthVp > 0) {
             Column()
-              .width(this.pillWidthVp())
-              .height(42)
-              .borderRadius(16)
-              .backgroundColor(paletteForMode(this.themeMode).accent)
-              .translate({ x: this.pillOffsetXVp(), y: 0 })
+              .width(48)
+              .height(28)
+              .borderRadius(999)
+              .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+              .translate({ x: this.pillOffsetXVp(), y: 4 })
               .animation({ duration: 200, curve: Curve.FastOutSlowIn })
               .zIndex(0)
               .hitTestBehavior(HitTestMode.None)
           }
 
-          Row({ space: 4 }) {
+          Row() {
             FloatingNavTabPill({
               tabId: 'home',
               active: this.activeTabId === 'home',
@@ -676,11 +782,11 @@ export struct FloatingGlassNavBar {
             .layoutWeight(1)
           }
           .width('100%')
-          .height(42)
+          .height(50)
           .zIndex(1)
         }
         .width('100%')
-        .height(42)
+        .height(50)
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const w: number = Number(newArea.width);
           if (w > 0 && Math.abs(w - this.trackWidthVp) > 0.5) {
@@ -691,17 +797,16 @@ export struct FloatingGlassNavBar {
       .id(CohavoraTestTags.NAV_BAR)
       .width('100%')
       .constraintSize({ maxWidth: 460 })
-      .padding(6)
-      .borderRadius(22)
-      .backgroundColor(paletteForMode(this.themeMode).glassBg)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+      .borderRadius(999)
+      .backgroundColor(navGlassBg(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta))
       .border({
         width: 1,
         color: paletteForMode(this.themeMode).glassBorder
       })
       .shadow({
         radius: 16,
-        color: '#26000000',
+        color: paletteForMode(this.themeMode).isDark ? '#40000000' : '#1E000000',
         offsetX: 0,
         offsetY: 6
       })

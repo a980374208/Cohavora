@@ -26,9 +26,11 @@ import {
 import {
   AvatarCircle,
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
-  EffectBackground, EffectScene,
+  EffectBackground, EffectInput, EffectScene, EffectState,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraOutlineButton,
@@ -36,7 +38,14 @@ import {
   CohavoraPrimaryButton,
   StatusBadgePill,
   StatusBadgeTone,
-  paletteForMode
+  cardAltGlass,
+  cardGlass,
+  controlPillGlass,
+  effectiveGlassBorder,
+  inputGlass,
+  isSimpleEffectMode,
+  paletteForMode,
+  topBarGradientColors
 } from 'core_designsystem';
 import {
   ContactGroupDelegate,
@@ -65,6 +74,7 @@ import { OrgTreeNodeDelegate } from './OrgTreeNodeDelegate';
 
 @Component
 struct ContactsTabPill {
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
 
   @Prop active: boolean = false;
@@ -82,7 +92,9 @@ struct ContactsTabPill {
     .height(34)
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
-    .backgroundColor(this.active ? paletteForMode(this.themeMode).surface : 'transparent')
+    .backgroundColor(
+      this.active ? cardGlass(paletteForMode(this.themeMode), this.effectMode) : 'transparent'
+    )
     .onClick(() => {
       this.onTap();
     })
@@ -156,6 +168,8 @@ struct StarredContactsRepeatListV2 {
 @ComponentV2
 struct OrgTreeRepeatListV2 {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param appLangCode: string = AppStrings.currentLanguageCode();
   @Param nodes: Array<VisibleOrgNode> = [];
   @Param presence: ContactPresenceSnapshot = new ContactPresenceSnapshot();
@@ -203,6 +217,8 @@ struct OrgTreeRepeatListV2 {
   private renderOrgNodeItem(node: VisibleOrgNode) {
     OrgTreeNodeDelegate({
       themeMode: this.themeMode,
+      effectMode: this.effectMode,
+      panelOpacityDelta: this.panelOpacityDelta,
       appLangCode: this.appLangCode,
       node: node,
       presenceStatus: node.member !== null
@@ -278,12 +294,16 @@ struct OrgTreeRepeatListV2 {
 
 @Component({ freezeWhenInactive: true })
 export struct ContactsScreen {
+  private effectInput: EffectInput = new EffectInput();
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_IS_EXPANDED_LAYOUT_KEY) expandedWindow: boolean = false;
 
+  @Prop isTabActive: boolean = true;
   @Prop @Watch('onDirectoryPropChanged') directory: ContactDirectorySnapshot = createEmptyContactDirectory();
   @Prop presence: ContactPresenceSnapshot = new ContactPresenceSnapshot();
   orgTreeModel: OrgTreeLazyModel = new OrgTreeLazyModel();
@@ -530,7 +550,16 @@ export struct ContactsScreen {
       groupInfoKey,
       groupInfoSameContent
     );
-    this.groupedModel.setData(this.directory.groups, this.directory.friends, this.searchDraft);
+    this.groupedModel.setData(
+      this.directory.groups,
+      this.directory.friends,
+      this.searchDraft,
+      this.t('ungrouped_group')
+    );
+  }
+
+  private shouldRenderGroupedContacts(): boolean {
+    return this.searchDraft.trim().length === 0 && this.groupsCount > 0 && this.groupedRowsCount > 0;
   }
 
   private refreshRequestCounts(): void {
@@ -612,24 +641,8 @@ export struct ContactsScreen {
     }
 
     cursor += 1; // Contacts / Org Tree tabs bar
-    cursor += 1; // Contacts section header
-    if (this.contactsCount === 0) {
-      cursor += 1; // Empty contacts placeholder
-    } else {
-      const contactsStart: number = cursor;
-      const contactsEnd: number = cursor + this.contactsCount - 1;
-      if (end >= contactsStart && start <= contactsEnd) {
-        const cFrom: number = Math.max(0, start - contactsStart);
-        const cTo: number = Math.min(this.contactsCount - 1, end - contactsStart);
-        for (let i: number = cFrom; i <= cTo; i++) {
-          appendId(this.contactsDataSource.getData(i).userId);
-        }
-      }
-      cursor += this.contactsCount;
-    }
-
-    cursor += 1; // Groups header
-    if (this.groupedRowsCount > 0) {
+    cursor += 1; // Section header
+    if (this.shouldRenderGroupedContacts()) {
       const groupedStart: number = cursor;
       const groupedEnd: number = cursor + this.groupedRowsCount - 1;
       if (end >= groupedStart && start <= groupedEnd) {
@@ -640,6 +653,18 @@ export struct ContactsScreen {
           if (gRow.kind === GroupedContactRowKind.CONTACT && gRow.contact !== null) {
             appendId(gRow.contact.userId);
           }
+        }
+      }
+    } else if (this.contactsCount === 0) {
+      cursor += 1; // Empty contacts placeholder
+    } else {
+      const contactsStart: number = cursor;
+      const contactsEnd: number = cursor + this.contactsCount - 1;
+      if (end >= contactsStart && start <= contactsEnd) {
+        const cFrom: number = Math.max(0, start - contactsStart);
+        const cTo: number = Math.min(this.contactsCount - 1, end - contactsStart);
+        for (let i: number = cFrom; i <= cTo; i++) {
+          appendId(this.contactsDataSource.getData(i).userId);
         }
       }
     }
@@ -737,55 +762,84 @@ export struct ContactsScreen {
 
   @Builder
   private renderTopBar() {
-    Stack() {
-      EffectBackground({ scene: EffectScene.PANEL })
-      Row({ space: 8 }) {
-        Text(this.t('title'))
-          .fontSize(19)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-          .layoutWeight(1)
+    Row({ space: 8 }) {
+      Text(this.t('title'))
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette().text)
+        .layoutWeight(1)
 
-        if (this.busy) {
-          LoadingProgress()
-            .width(18)
-            .height(18)
-            .color(this.palette().accent)
-        }
-
-        Button(this.t('refresh_btn'))
-          .height(32)
-          .borderRadius(999)
-          .fontSize(11.5)
-          .fontColor(this.palette().text)
-          .backgroundColor(this.palette().surfaceAlt)
-          .onClick(() => {
-            this.callbacks.onRefresh();
-          })
-
-        Button(this.t('add_btn'))
-          .id('cohavora_contacts_add_btn')
-          .height(32)
-          .borderRadius(999)
-          .fontSize(11.5)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().onAccent)
-          .backgroundColor(this.palette().accent)
-          .onClick(() => {
-            this.openAddContactSheet();
-          })
+      if (this.busy) {
+        LoadingProgress()
+          .width(18)
+          .height(18)
+          .color(this.palette().accent)
+          .accessibilityLevel('no')
       }
-      .width('100%')
-      .padding({
-        left: 16,
-        right: 16,
-        top: Math.max(12, this.topAvoidInsetVp + 8),
-        bottom: 10
+
+      Button(this.t('groups_manage_btn'))
+        .height(32)
+        .padding({ left: 10, right: 10 })
+        .borderRadius(999)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette().accent)
+        .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+        .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+        .onClick(() => {
+          this.openManageGroupsSheet();
+        })
+
+      Button() {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(17)
+          .fontColor([this.palette().text])
+          .accessibilityLevel('no')
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+      .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+      .accessibilityText(this.t('refresh_btn'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.callbacks.onRefresh();
       })
-      .border({ width: { bottom: 1 }, color: this.palette().border })
+
+      Button() {
+        SymbolGlyph($r('sys.symbol.person_badge_plus'))
+          .fontSize(17)
+          .fontColor([this.palette().text])
+          .accessibilityLevel('no')
+      }
+      .id('cohavora_contacts_add_btn')
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+      .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+      .accessibilityText(this.t('add_btn'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.openAddContactSheet();
+      })
     }
     .width('100%')
-    .height(LayoutPolicy.wrapContent)
+    .padding({
+      left: 16,
+      right: 16,
+      top: Math.max(12, this.topAvoidInsetVp + 8),
+      bottom: 10
+    })
+    .linearGradient({
+      angle: 180,
+      colors: topBarGradientColors(this.palette(), this.effectMode, this.panelOpacityDelta)
+    })
+    .border({
+      width: { bottom: isSimpleEffectMode(this.effectMode) ? 1 : 0 },
+      color: this.palette().border
+    })
   }
 
   @Builder
@@ -1248,21 +1302,57 @@ export struct ContactsScreen {
   private renderDirectoryPane() {
     List({ space: 10 }) {
       ListItem() {
-        TextInput({ text: this.searchDraft, placeholder: this.t('search_placeholder') })
-          .id('cohavora_contacts_search_input')
+        Stack({ alignContent: Alignment.End }) {
+          Stack({ alignContent: Alignment.Start }) {
+            TextInput({ text: this.searchDraft, placeholder: this.t('search_placeholder') })
+              .id('cohavora_contacts_search_input')
+              .width('100%')
+              .height(44)
+              .padding({ left: 38, right: this.searchDraft.length > 0 ? 36 : 14 })
+              .borderRadius(14)
+              .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+              .fontColor(this.palette().text)
+              .placeholderColor(this.palette().textMuted)
+              .border({ width: 1, color: this.palette().border })
+              .onChange((val: string) => {
+                this.searchDraft = val;
+                this.orgTreeModel.setSearchFilter(val);
+                this.groupedModel.setSearchQuery(val);
+                this.callbacks.onSearchChange(val);
+                this.scheduleRemoteSearch(val);
+              })
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.palette().textSub])
+              .margin({ left: 13 })
+              .accessibilityLevel('no')
+              .hitTestBehavior(HitTestMode.None)
+          }
           .width('100%')
-          .height(44)
-          .borderRadius(14)
-          .backgroundColor(this.palette().surface)
-          .fontColor(this.palette().text)
-          .border({ width: 1, color: this.palette().border })
-          .onChange((val: string) => {
-            this.searchDraft = val;
-            this.orgTreeModel.setSearchFilter(val);
-            this.groupedModel.setSearchQuery(val);
-            this.callbacks.onSearchChange(val);
-            this.scheduleRemoteSearch(val);
-          })
+
+          if (this.searchDraft.length > 0) {
+            Button() {
+              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                .fontSize(16)
+                .fontColor([this.palette().textMuted])
+                .accessibilityLevel('no')
+            }
+            .width(30)
+            .height(30)
+            .margin({ right: 6 })
+            .borderRadius(15)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText(AppStrings.get('a11y_btn_clear'))
+            .onClick(() => {
+              this.searchDraft = '';
+              this.orgTreeModel.setSearchFilter('');
+              this.groupedModel.setSearchQuery('');
+              this.callbacks.onSearchChange('');
+              this.scheduleRemoteSearch('');
+            })
+          }
+        }
+        .width('100%')
       }
 
       if (this.searchDraft.trim().length >= 2 && (this.remoteSearching || this.remoteSearchCount > 0)) {
@@ -1311,10 +1401,21 @@ export struct ContactsScreen {
       ListItem() {
         CohavoraCard({ cardPadding: 12, cardRadius: 16 }) {
           Column({ space: 8 }) {
-            Row() {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.person_2_fill'))
+                  .fontSize(18)
+                  .fontColor([this.palette().accent])
+                  .accessibilityLevel('no')
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(10)
+              .backgroundColor(this.palette().accentSoft)
+
               Column({ space: 2 }) {
                 Text(this.t('requests_title'))
-                  .fontSize(14)
+                  .fontSize(13.5)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette().text)
                 Text(
@@ -1335,10 +1436,12 @@ export struct ContactsScreen {
                     tone: StatusBadgeTone.DANGER
                   })
                 }
-                Text(this.showFriendRequests ? '▲' : '▼')
-                  .fontSize(11)
-                  .fontColor(this.palette().textMuted)
+                SymbolGlyph(this.showFriendRequests ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                  .fontSize(15)
+                  .fontColor([this.palette().textSub])
+                  .accessibilityLevel('no')
               }
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -1407,74 +1510,26 @@ export struct ContactsScreen {
         .width('100%')
         .padding(4)
         .borderRadius(14)
-        .backgroundColor(this.palette().surfaceAlt)
+        .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
       }
 
       if (this.activeTab === ContactsTab.CONTACTS) {
         ListItem() {
-          Text(ContactsStrings.fmt('contacts_header', this.appLangCode, this.contactsCount))
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-            .width('100%')
-        }
-
-        if (this.contactsCount === 0) {
-          ListItem() {
-            CohavoraCard({ cardPadding: 14, cardRadius: 14 }) {
-              Text(this.t('empty_contacts'))
-                .fontSize(12.5)
-                .fontColor(this.palette().textSub)
-                .width('100%')
-            }
-          }
-        }
-
-        LazyForEach(
-          this.contactsDataSource,
-          (user: ContactUser) => {
-            ListItem() {
-              ContactItemDelegate({
-                contact: user,
-                presenceStatus: resolvePresenceStatus(this.presence, user.userId),
-                isSelected: this.selectedContact !== null && this.selectedContact.userId === user.userId,
-                isStarred: this.isUserStarred(user.userId),
-                onSelect: (chosen: ContactUser) => {
-                  this.selectContactForDetail(chosen);
-                },
-                onQuickAudioCall: (chosen: ContactUser) => {
-                  this.callbacks.onStartCall(chosen.userId, contactDisplayName(chosen), CallType.AUDIO);
-                },
-                onQuickVideoCall: (chosen: ContactUser) => {
-                  this.callbacks.onStartCall(chosen.userId, contactDisplayName(chosen), CallType.VIDEO);
-                }
-              })
-              .reuseId('contacts_item_row')
-            }
-          },
-          (user: ContactUser) => contactUserKey(user)
-        )
-
-        ListItem() {
           Row() {
-            Text(ContactsStrings.fmt('groups_header', this.appLangCode, this.groupsCount))
+            Text(
+              this.shouldRenderGroupedContacts()
+                ? ContactsStrings.fmt('groups_header', this.appLangCode, this.groupsCount)
+                : ContactsStrings.fmt('contacts_header', this.appLangCode, this.contactsCount)
+            )
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text)
               .layoutWeight(1)
-            Text(this.t('groups_manage_btn'))
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().accent)
-              .onClick(() => {
-                this.openManageGroupsSheet();
-              })
           }
           .width('100%')
-          .padding({ top: 6 })
         }
 
-        if (this.groupedRowsCount > 0) {
+        if (this.shouldRenderGroupedContacts()) {
           LazyForEach(
             this.groupedModel.dataSource,
             (gRow: GroupedContactRow) => {
@@ -1496,7 +1551,7 @@ export struct ContactsScreen {
                   .width('100%')
                   .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                   .borderRadius(12)
-                  .backgroundColor(this.palette().surfaceAlt)
+                  .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
                   .onClick(() => {
                     this.groupedModel.toggleGroup(gRow.groupId);
                   })
@@ -1522,16 +1577,41 @@ export struct ContactsScreen {
             },
             (gRow: GroupedContactRow) => groupedContactRowKey(gRow)
           )
-        } else if (this.groupsCount > 0) {
+        } else {
+          if (this.contactsCount === 0) {
+            ListItem() {
+              CohavoraCard({ cardPadding: 14, cardRadius: 14 }) {
+                Text(this.t('empty_contacts'))
+                  .fontSize(12.5)
+                  .fontColor(this.palette().textSub)
+                  .width('100%')
+              }
+            }
+          }
+
           LazyForEach(
-            this.groupsDataSource,
-            (grp: GroupInfo) => {
+            this.contactsDataSource,
+            (user: ContactUser) => {
               ListItem() {
-                ContactGroupDelegate({ group: grp })
-                  .reuseId('contacts_group_row')
+                ContactItemDelegate({
+                  contact: user,
+                  presenceStatus: resolvePresenceStatus(this.presence, user.userId),
+                  isSelected: this.selectedContact !== null && this.selectedContact.userId === user.userId,
+                  isStarred: this.isUserStarred(user.userId),
+                  onSelect: (chosen: ContactUser) => {
+                    this.selectContactForDetail(chosen);
+                  },
+                  onQuickAudioCall: (chosen: ContactUser) => {
+                    this.callbacks.onStartCall(chosen.userId, contactDisplayName(chosen), CallType.AUDIO);
+                  },
+                  onQuickVideoCall: (chosen: ContactUser) => {
+                    this.callbacks.onStartCall(chosen.userId, contactDisplayName(chosen), CallType.VIDEO);
+                  }
+                })
+                .reuseId('contacts_item_row')
               }
             },
-            (grp: GroupInfo) => groupInfoKey(grp)
+            (user: ContactUser) => contactUserKey(user)
           )
         }
       } else {
@@ -1574,6 +1654,8 @@ export struct ContactsScreen {
           ListItem() {
             OrgTreeRepeatListV2({
               themeMode: this.themeMode,
+              effectMode: this.effectMode,
+              panelOpacityDelta: this.panelOpacityDelta,
               appLangCode: this.appLangCode,
               nodes: this.orgNodesSnapshot,
               presence: this.presence,
@@ -1621,79 +1703,89 @@ export struct ContactsScreen {
   }
 
   build() {
-    Column() {
-      this.renderTopBar()
+    Stack({ alignContent: Alignment.Top }) {
+      EffectBackground({
+        scene: EffectScene.FULL_WINDOW,
+        input: this.effectInput,
+        phase: (this.isTabActive && !this.sheetVisible) ? EffectState.IDLE : EffectState.SUSPENDED
+      })
+      Column() {
+        this.renderTopBar()
 
-      if (this.isWideLayout) {
-        Row() {
-          Column() {
-            this.renderDirectoryPane()
-          }
-          .width('44%')
-          .height('100%')
-
-          Column()
-            .width(1)
-            .height('100%')
-            .backgroundColor(this.palette().border)
-
-          if (this.selectedContact !== null) {
-            Scroll() {
-              Column() {
-                this.renderProfileDetailBody()
-              }
-              .width('100%')
-              .padding({ left: 20, right: 20, top: 16, bottom: this.effectiveBottomInsetVp() })
-            }
-            .layoutWeight(1)
-            .height('100%')
-            .scrollBar(BarState.Off)
-          } else {
+        if (this.isWideLayout) {
+          Row() {
             Column() {
-              Column() {
-                CohavoraCard({ cardPadding: 24, cardRadius: 20 }) {
-                  Column({ space: 10 }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      Circle({ width: 56, height: 56 })
-                        .fill(this.palette().accentSoft)
-                      Text('☺')
-                        .fontSize(24)
-                        .fontColor(this.palette().accent)
-                    }
-                    Text(this.t('title'))
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette().text)
-                    Text(this.t('detail_empty_hint'))
-                      .fontSize(12.5)
-                      .lineHeight(18)
-                      .fontColor(this.palette().textSub)
-                      .textAlign(TextAlign.Center)
-                  }
-                  .width('100%')
-                  .alignItems(HorizontalAlign.Center)
-                }
-              }
-              .width('100%')
-              .constraintSize({ maxWidth: 340 })
+              this.renderDirectoryPane()
             }
-            .layoutWeight(1)
+            .width('44%')
             .height('100%')
-            .padding({ left: 24, right: 24, bottom: this.effectiveBottomInsetVp() })
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
+
+            Column()
+              .width(1)
+              .height('100%')
+              .backgroundColor(this.palette().border)
+
+            if (this.selectedContact !== null) {
+              Scroll() {
+                Column() {
+                  this.renderProfileDetailBody()
+                }
+                .width('100%')
+                .padding({ left: 20, right: 20, top: 16, bottom: this.effectiveBottomInsetVp() })
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .scrollBar(BarState.Off)
+            } else {
+              Column() {
+                Column() {
+                  CohavoraCard({ cardPadding: 24, cardRadius: 20 }) {
+                    Column({ space: 10 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Circle({ width: 56, height: 56 })
+                          .fill(this.palette().accentSoft)
+                        Text('☺')
+                          .fontSize(24)
+                          .fontColor(this.palette().accent)
+                      }
+                      Text(this.t('title'))
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette().text)
+                      Text(this.t('detail_empty_hint'))
+                        .fontSize(12.5)
+                        .lineHeight(18)
+                        .fontColor(this.palette().textSub)
+                        .textAlign(TextAlign.Center)
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Center)
+                  }
+                }
+                .width('100%')
+                .constraintSize({ maxWidth: 340 })
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .padding({ left: 24, right: 24, bottom: this.effectiveBottomInsetVp() })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+            }
           }
+          .width('100%')
+          .layoutWeight(1)
+        } else {
+          this.renderDirectoryPane()
         }
-        .width('100%')
-        .layoutWeight(1)
-      } else {
-        this.renderDirectoryPane()
       }
+      .width('100%')
+      .height('100%')
     }
     .id('cohavora_contacts_screen')
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette().bg)
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
       const widthVp: number = Number(newSize.width);
       if (widthVp > 0) {

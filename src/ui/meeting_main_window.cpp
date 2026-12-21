@@ -907,8 +907,8 @@ void JoinMeetingDialog::onJoinClicked() {
 
 	QPointer<JoinMeetingDialog> self = this;
 
-	// Phase 1: Join meeting validation
-	session.httpClient().joinMeeting(_cleanMeetingId, password, [self](bool ok, bool pass, const OpenMeeting::HttpError &err) {
+	// Phase 1: Join meeting validation (prefer inline LiveKit credentials when provided)
+	session.httpClient().joinMeetingWithCredentials(_cleanMeetingId, password, [self](bool ok, const OpenMeeting::LiveKitAuthInfo &joinAuth, const OpenMeeting::HttpError &err) {
 		if (!self || self->_isCancelled) {
 			return;
 		}
@@ -923,33 +923,42 @@ void JoinMeetingDialog::onJoinClicked() {
 			return;
 		}
 
-		self->setLoading(true, QCoreApplication::translate("MeetingUI", "Requesting LiveKit credentials..."));
-
-		// Phase 2: Exchange for LiveKit token and URL
-		auto &sess = *self->_session;
-		sess.httpClient().getMeetingToken(self->_cleanMeetingId, [self](bool tokenOk, const OpenMeeting::LiveKitAuthInfo &auth, const OpenMeeting::HttpError &tokenErr) {
-			if (!self || self->_isCancelled) {
-				return;
-			}
+		auto finalizeCredentials = [self](const OpenMeeting::LiveKitAuthInfo &auth) {
 			self->setLoading(false);
-			if (!tokenOk || auth.url.isEmpty() || auth.token.isEmpty()) {
+			if (!self->_encryptionRequest ||
+				!self->_session->applyRoomEncryptionPolicy(auth.e2eeRequired, *self->_encryptionRequest)) {
 				self->revokeEncryptionRequest();
-				self->showError(QCoreApplication::translate("MeetingUI", "Unable to obtain credentials: %1").arg(OpenMeeting::localizedServerErrorMessage(tokenErr, QCoreApplication::translate("MeetingUI", "Invalid credentials response"))));
+				self->showError(QCoreApplication::translate("MeetingUI",
+					"Unable to confirm encryption policy or obtain the required meeting key."));
 				return;
 			}
-
-            if (!self->_encryptionRequest ||
-                !self->_session->applyRoomEncryptionPolicy(auth.e2eeRequired, *self->_encryptionRequest)) {
-                self->revokeEncryptionRequest();
-                self->showError(QCoreApplication::translate("MeetingUI",
-                    "Unable to confirm encryption policy or obtain the required meeting key."));
-                return;
-            }
 			self->_resolvedServerUrl = auth.url;
 			self->_resolvedToken = auth.token;
 
 			self->persistMediaPreferences();
 			self->accept();
+		};
+
+		if (!joinAuth.url.isEmpty() && !joinAuth.token.isEmpty()) {
+			finalizeCredentials(joinAuth);
+			return;
+		}
+
+		self->setLoading(true, QCoreApplication::translate("MeetingUI", "Requesting LiveKit credentials..."));
+
+		// Phase 2 fallback: Exchange for LiveKit token and URL when join_meeting omits inline credentials
+		auto &sess = *self->_session;
+		sess.httpClient().getMeetingToken(self->_cleanMeetingId, [self, finalizeCredentials](bool tokenOk, const OpenMeeting::LiveKitAuthInfo &auth, const OpenMeeting::HttpError &tokenErr) {
+			if (!self || self->_isCancelled) {
+				return;
+			}
+			if (!tokenOk || auth.url.isEmpty() || auth.token.isEmpty()) {
+				self->setLoading(false);
+				self->revokeEncryptionRequest();
+				self->showError(QCoreApplication::translate("MeetingUI", "Unable to obtain credentials: %1").arg(OpenMeeting::localizedServerErrorMessage(tokenErr, QCoreApplication::translate("MeetingUI", "Invalid credentials response"))));
+				return;
+			}
+			finalizeCredentials(auth);
 		});
 	});
 }
@@ -1623,6 +1632,7 @@ void MeetingMainWindow::setupNativeWindow() {
 
 	const bool squareFallback =
 		QOperatingSystemVersion::current() < QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000);
+	setProperty("nativeOpaqueFrameless", true);
 	setProperty("framelessSquareBorder", squareFallback);
 
 	SetWindowPos(_handle, nullptr, 0, 0, 0, 0,
@@ -3301,10 +3311,11 @@ void MeetingMainWindow::handlePendingMeetingEntryDetail() {
 		auto reservation = std::move(_pendingMeetingReservation);
 		const auto meetingId = _pendingMeetingId;
 		const auto settings = state.detail->record.settings;
+		const auto initialPassword = state.detail->password;
 		const bool shareScreen = _pendingShareScreen;
 		clearPendingMeetingEntry();
 		openJoinMeetingDialog(
-			std::move(reservation), meetingId, settings, shareScreen);
+			std::move(reservation), meetingId, settings, shareScreen, initialPassword);
 		return;
 	}
 
@@ -3380,6 +3391,14 @@ void MeetingMainWindow::showMeetingDetail(const QString &meetingId) {
 		if (!reservation) {
 			QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Meeting Busy"),
 				QCoreApplication::translate("MeetingUI", "A meeting is already open or a request is in progress. Finish or close it before trying again."));
+			return;
+		}
+		if (detail->record.hasPassword && detail->password.trimmed().isEmpty()) {
+			openJoinMeetingDialog(
+				std::move(reservation),
+				detail->record.meetingId,
+				detail->record.settings,
+				false);
 			return;
 		}
 
@@ -3862,7 +3881,9 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 	config.displayName = session.nickname();
 	config.audioMuted = !preferences.enableMicrophone;
 	config.videoEnabled = preferences.enableVideo;
-	config.invitationMode = InvitationMode::BusinessMeetingId;
+	config.invitationMode = (handoff.session.mode == OpenMeeting::CallMode::Direct)
+		? InvitationMode::Disabled
+		: InvitationMode::BusinessMeetingId;
 	populateCopilotConfig(config, this, _agentCoordinator, _contactCatalog, _presenceWatch, _callInvite);
 
 	auto coordinator = OpenMeeting::MeetingCoordinator::create();
@@ -4228,7 +4249,11 @@ void MeetingMainWindow::layoutMainWorkspace() {
 		const qreal progress = targetDrawerW > 0
 			? std::clamp(static_cast<qreal>(copilotW) / targetDrawerW, 0.0, 1.0)
 			: 1.0;
-		const int bottomLeftRadius = (isMaximized() || isFullScreen()) ? 0 : kWindowCornerRadius;
+		const bool nativeOpaque = property("nativeOpaqueFrameless").toBool() ||
+			!testAttribute(Qt::WA_TranslucentBackground);
+		const int bottomLeftRadius = (isMaximized() || isFullScreen() || nativeOpaque)
+			? 0
+			: kWindowCornerRadius;
 		auto *scrim = static_cast<CopilotOverlayScrim *>(_copilotOverlayScrim);
 		scrim->setAppearance(progress, bottomLeftRadius);
 		scrim->setGeometry(
@@ -4286,7 +4311,11 @@ void MeetingMainWindow::paintEvent(QPaintEvent *e) {
 	const int w = body.width();
 	const int h = body.height();
 	const bool squareFallback = property("framelessSquareBorder").toBool();
-	const int radius = (isMaximized() || isFullScreen() || squareFallback) ? 0 : kWindowCornerRadius;
+	const bool nativeOpaque = property("nativeOpaqueFrameless").toBool() ||
+		!testAttribute(Qt::WA_TranslucentBackground);
+	const int radius = (isMaximized() || isFullScreen() || squareFallback || nativeOpaque)
+		? 0
+		: kWindowCornerRadius;
 	const auto gp = Style::resolveGlassPalette();
 
 	p.translate(body.topLeft());

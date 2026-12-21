@@ -179,6 +179,16 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "panel_opacity",
+            titleRef = S.settings_search_panel_opacity_title,
+            subtitleRef = S.settings_search_panel_opacity_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "opacity", "panel opacity", "transparency", "translucent", "glass", "card", "general",
+                "透明度", "不透明度", "面板不透明度", "控件透明度", "空间透明度", "半透明", "毛玻璃", "背景特效", "常规"
+            )
+        ),
+        EntrySpec(
             id = "app_language",
             titleRef = S.settings_search_language_title,
             subtitleRef = S.settings_search_language_sub,

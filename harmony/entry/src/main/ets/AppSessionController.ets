@@ -57,6 +57,9 @@ import {
   ScheduledMeetingItem,
   UserProfile,
   UserSettings,
+  clampPanelOpacityDelta,
+  panelOpacityDeltaFromPercent,
+  panelOpacityPercentFromDelta,
   VideoEncoderMode,
   VoiceInputTarget,
   VoiceInputUiState,
@@ -127,6 +130,8 @@ import {
   FrameTraceSnapshotParser,
   MediaEffectsController,
   MeetingRoomEngine,
+  ModerationCommandType,
+  OhosFileExporter,
   StructuredMeetingMinutes,
   getAggregateBoundXComponentRenderStats,
   resolveSharePresetOptions
@@ -478,6 +483,7 @@ export class AppSessionController
   private cachedLoginCallbacks: LoginCallbacks | null = null;
   private cachedHomeCallbacks: HomeCallbacks | null = null;
   private cachedContactsCallbacks: ContactsCallbacks | null = null;
+  private wsCaBundleGeneration: number = 0;
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -931,6 +937,9 @@ export class AppSessionController
       }
     });
 
+    this.updateController.setCanInstallPredicate(() => {
+      return !this.snapshot.meetingState.connected && this.snapshot.callSession === null;
+    });
     this.updateController.addListener((uState: AppUpdateUiState) => {
       this.patchSnapshot({ updateState: uState });
     });
@@ -1062,11 +1071,13 @@ export class AppSessionController
     if (route !== AppSecondaryRoute.NONE) {
       this.meetingEngine.setRemoteControlViewVisible(false);
     }
+    this.meetingEngine.setWhiteboardViewportActive(route === AppSecondaryRoute.WHITEBOARD);
     this.patchSnapshot({ activeRoute: route });
   }
 
   public dismissSecondaryRoute(): void {
     this.meetingEngine.setRemoteControlViewVisible(false);
+    this.meetingEngine.setWhiteboardViewportActive(false);
     this.patchSnapshot({ activeRoute: AppSecondaryRoute.NONE });
   }
 
@@ -1592,6 +1603,7 @@ export class AppSessionController
 
   private applySettingsSideEffects(next: UserSettings): void {
     CohavoraTheme.setVisualEffectMode(next.visualEffectMode);
+    CohavoraTheme.setPanelOpacityDelta(next.panelOpacityDelta);
     CohavoraTheme.setAppearanceMode(next.appearanceMode);
     let systemLang: string = '';
     try {
@@ -1616,6 +1628,7 @@ export class AppSessionController
     const palette = CohavoraTheme.currentPalette();
     EntryRuntimeBridge.updateSystemBarAppearance(this.snapshot.inMeeting || palette.isDark);
     this.httpClient.setTrustUserCa(next.trustUserCa);
+    this.syncWebSocketTlsTrustPolicy(next.trustUserCa);
     try {
       KernelNativeBridge.setTrustUserCa(next.trustUserCa);
     } catch (caErr) {
@@ -1632,6 +1645,24 @@ export class AppSessionController
     } catch (encErr) {
       CohavoraLogger.warn(LOG_TAG, 'setVideoEncoderPreference', encErr as Object);
     }
+  }
+
+  private syncWebSocketTlsTrustPolicy(trustUserCa: boolean): void {
+    this.wsCaBundleGeneration += 1;
+    const gen: number = this.wsCaBundleGeneration;
+    if (!trustUserCa) {
+      this.eventStream.setTrustCaBundlePath('');
+      return;
+    }
+    const caBundlePath: string = `${this.context.cacheDir}/cohavora_ws_ca_bundle.pem`;
+    this.httpClient.buildMergedCaPemBundleAsync(caBundlePath).then((writtenPath: string) => {
+      if (gen !== this.wsCaBundleGeneration || !this.snapshot.settings.trustUserCa) {
+        return;
+      }
+      this.eventStream.setTrustCaBundlePath(writtenPath);
+    }).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'syncWebSocketTlsTrustPolicy', err);
+    });
   }
 
   // --- EntryHostListener ---
@@ -2809,6 +2840,15 @@ export class AppSessionController
       }
     } else if (clearSavedCredentials || clearBiometricBinding) {
       await this.credentialStore.clearActiveSession();
+      const savedAcct: string = this.snapshot.savedAccount.trim();
+      const serverBase: string = this.snapshot.settings.serverUrl.trim();
+      if (savedAcct.length > 0 && serverBase.length > 0) {
+        try {
+          await this.contactsCache.clearScope(AccountScope.create(serverBase, savedAcct));
+        } catch (clearErr) {
+          CohavoraLogger.warn(LOG_TAG, 'logout.clearSavedContactsScope', clearErr as Object);
+        }
+      }
     }
     await this.credentialStore.setLockedByUser(setLockedByUser);
     this.httpClient.setSession(null);
@@ -2830,6 +2870,7 @@ export class AppSessionController
     this.contactsCoord.resetForLogout();
     this.copilotCoord.cancelVoiceInputQuietly();
     this.copilotCoord.cancelAiMeetingMinutes();
+    this.copilotCoord.clearSavedMinutesMemory();
     this.copilotCoord.clearMemoryOnlyProfileSecrets();
     this.aiSecretStore.clearAllMemoryCache();
     this.copilotCoord.setE2eeAuthorized(false);
@@ -2880,6 +2921,7 @@ export class AppSessionController
         minutesGenerating: false,
         minutesErrorText: '',
         minutesSourceLabel: '',
+        savedMinutesList: [],
         chatProbeResult: createIdleCopilotProbeResult(),
         speechProbeResult: createIdleCopilotProbeResult(),
         activeRoute: AppSecondaryRoute.NONE,
@@ -4684,8 +4726,43 @@ export class AppSessionController
       this.meetingEngine.getLatestQos(),
       crashRecords
     );
+    const fileName: string = `cohavora_diagnostics_${Date.now()}.txt`;
+    OhosFileExporter.saveTextWithPicker(this.context, fileName, report).then((savedUri: string) => {
+      if (savedUri.length > 0) {
+        this.patchSnapshot({
+          statusBannerText: EntryStrings.diagnosticsExported()
+        });
+        return;
+      }
+      this.writeDiagnosticsCacheFallback(report);
+    }).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'exportRedactedDiagnostics', err);
+      this.writeDiagnosticsCacheFallback(report);
+    });
+  }
+
+  private writeDiagnosticsCacheFallback(report: string): void {
+    const fallbackPath: string = `${this.context.cacheDir}/cohavora_diagnostics_latest.txt`;
+    try {
+      const encoder: util.TextEncoder = new util.TextEncoder('utf-8');
+      const bytes: Uint8Array = encoder.encodeInto(report);
+      const ab: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(ab).set(bytes);
+      const file: fs.File = fs.openSync(
+        fallbackPath,
+        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+      );
+      try {
+        fs.writeSync(file.fd, ab);
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch (ioErr) {
+      CohavoraLogger.warn(LOG_TAG, 'exportDiagnosticsFallbackWrite', ioErr as Object);
+    }
+    OhosFileExporter.copyTextToClipboard(report).catch(() => false);
     this.patchSnapshot({
-      statusBannerText: `${report.length} bytes diagnostics ready`
+      statusBannerText: EntryStrings.diagnosticsSavedCacheFallback()
     });
   }
 
@@ -4839,11 +4916,12 @@ export class AppSessionController
   // --- AutomationWS Loopback Host ---
 
   public startAutomationWs(port: number, secret: string, readyFilePath: string = ''): boolean {
+    const safeReadyPath: string = AutomationWsHost.sanitizeReadyFilePath(readyFilePath, this.context);
     return this.automationHost.start(port, secret, {
       executeCommand: async (method: string, paramsJson: string): Promise<string> => {
         return this.executeAutomationCommand(method, paramsJson);
       }
-    }, readyFilePath);
+    }, safeReadyPath);
   }
 
   private buildPreferencesJson(): Record<string, Object> {
@@ -4855,6 +4933,11 @@ export class AppSessionController
     res['e2eeDefault'] = s.e2eeEnabled;
     res['trustUserCa'] = s.trustUserCa;
     res['theme'] = s.appearanceMode;
+    res['visualEffectMode'] = s.visualEffectMode;
+    res['panelOpacityDelta'] = clampPanelOpacityDelta(s.panelOpacityDelta);
+    res['panelOpacityPercent'] = panelOpacityPercentFromDelta(s.panelOpacityDelta);
+    res['customThemeLoaded'] = CohavoraTheme.hasCustomThemeLoaded();
+    res['customThemeName'] = CohavoraTheme.getCustomThemeName();
     res['appLanguage'] = s.appLanguage;
     res['videoQuality'] = s.videoQuality;
     res['videoEncoderMode'] = s.videoEncoderMode;
@@ -5047,6 +5130,71 @@ export class AppSessionController
       if (args['trustUserCa'] !== undefined) {
         next.trustUserCa = JsonFieldReader.bool(args, 'trustUserCa', next.trustUserCa);
       }
+      if (args['theme'] !== undefined) {
+        const rawTheme: string = JsonFieldReader.str(args, 'theme').trim().toLowerCase();
+        if (rawTheme === 'obsidian') {
+          next.appearanceMode = AppearanceMode.OBSIDIAN;
+        } else if (rawTheme === 'business_light' || rawTheme === 'businesslight' || rawTheme === 'light') {
+          next.appearanceMode = AppearanceMode.BUSINESS_LIGHT;
+        } else if (rawTheme === 'teal') {
+          next.appearanceMode = AppearanceMode.TEAL;
+        }
+      }
+      if (args['clearCustomTheme'] !== undefined && JsonFieldReader.bool(args, 'clearCustomTheme', false)) {
+        await this.settingsStore.clearCustomThemeAsync();
+        CohavoraTheme.setCustomThemeMeta(false, '', 0, 0, -1);
+        CohavoraTheme.bumpCustomThemeRevision();
+        if (next.visualEffectMode === 'custom') {
+          next.visualEffectMode = 'nebula';
+        }
+      }
+      const customZipB64: string = JsonFieldReader.str(args, 'customThemeZipBase64').trim();
+      const customShareCode: string = JsonFieldReader.str(args, 'customThemeShareCode').trim();
+      if (customZipB64.length > 0) {
+        const helper: util.Base64Helper = new util.Base64Helper();
+        const bytes: Uint8Array = helper.decodeSync(customZipB64);
+        const res: Array<string> | null = await this.settingsStore.applyCustomThemePayloadAsync('zip', bytes);
+        if (res === null || res[0] !== '1') {
+          const reason: string = res !== null ? `${res[1] ?? ''} ${res[2] ?? ''}`.trim() : 'apply failed';
+          throw new Error(`Custom theme zip rejected: ${reason}`);
+        }
+        const resolvedName: string = res.length > 3 ? res[3] : '';
+        const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+        const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+        const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+        const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+        CohavoraTheme.setCustomThemeMeta(true, resolvedName, tonePolicy, bgRgb, meanLuma);
+        CohavoraTheme.bumpCustomThemeRevision();
+        next.visualEffectMode = 'custom';
+      } else if (customShareCode.length > 0) {
+        const codeBytes: Uint8Array = util.TextEncoder.create('utf-8').encodeInto(customShareCode);
+        const res: Array<string> | null = await this.settingsStore.applyCustomThemePayloadAsync('share', codeBytes);
+        if (res === null || res[0] !== '1') {
+          const reason: string = res !== null ? `${res[1] ?? ''} ${res[2] ?? ''}`.trim() : 'apply failed';
+          throw new Error(`Custom theme share code rejected: ${reason}`);
+        }
+        const resolvedName: string = res.length > 3 ? res[3] : '';
+        const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+        const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+        const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+        const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+        CohavoraTheme.setCustomThemeMeta(true, resolvedName, tonePolicy, bgRgb, meanLuma);
+        CohavoraTheme.bumpCustomThemeRevision();
+        next.visualEffectMode = 'custom';
+      }
+      if (args['visualEffectMode'] !== undefined) {
+        const rawFx: string = JsonFieldReader.str(args, 'visualEffectMode').trim().toLowerCase();
+        next.visualEffectMode = CohavoraTheme.normalizeVisualEffectMode(
+          rawFx === 'simple' ? 'off' : rawFx
+        );
+      }
+      if (args['panelOpacityPercent'] !== undefined) {
+        const pct: number = JsonFieldReader.num(args, 'panelOpacityPercent', 72);
+        next.panelOpacityDelta = panelOpacityDeltaFromPercent(pct);
+      } else if (args['panelOpacityDelta'] !== undefined) {
+        const delta: number = JsonFieldReader.num(args, 'panelOpacityDelta', next.panelOpacityDelta);
+        next.panelOpacityDelta = clampPanelOpacityDelta(delta);
+      }
       await this.handleUpdateSettings(next);
       return JSON.stringify(this.buildPreferencesJson());
     }
@@ -5070,6 +5218,8 @@ export class AppSessionController
       out['meetingConnected'] = liveMeeting.connected;
       out['isMeetingReady'] = liveMeeting.connected;
       out['isHost'] = liveMeeting.localRole === ParticipantRole.HOST;
+      out['allMutedByHost'] = liveMeeting.allMutedByHost === true;
+      out['spotlightParticipantId'] = liveMeeting.spotlightParticipantId;
       out['meetingId'] = liveMeeting.meetingId;
       out['meetingCode'] = liveMeeting.meetingNumber;
       out['meetingNumber'] = liveMeeting.meetingNumber;
@@ -5271,6 +5421,35 @@ export class AppSessionController
       out['chatCount'] = this.meetingEngine.getState().chatMessages.length;
       return JSON.stringify(out);
     }
+    if (method === 'RecallChatMessage') {
+      const mid: string = JsonFieldReader.str(args, 'messageId').trim();
+      if (mid.length === 0) {
+        throw new Error('messageId is required.');
+      }
+      this.meetingEngine.recallChatMessage(mid);
+      out['ok'] = true;
+      return JSON.stringify(out);
+    }
+    if (method === 'ModerateMeeting') {
+      const act: string = JsonFieldReader.str(args, 'action').trim().toLowerCase();
+      const target: string = JsonFieldReader.str(args, 'targetIdentity').trim();
+      if (act === 'mute_all') {
+        this.meetingEngine.sendModerationCommand(ModerationCommandType.MUTE_ALL, '', true);
+      } else if (act === 'unmute_all') {
+        this.meetingEngine.sendModerationCommand(ModerationCommandType.UNMUTE_ALL, '', false);
+      } else if (act === 'mute_participant') {
+        this.meetingEngine.sendModerationCommand(ModerationCommandType.MUTE_PARTICIPANT, target, true);
+      } else if (act === 'spotlight') {
+        this.meetingEngine.sendModerationCommand(ModerationCommandType.SPOTLIGHT, target, target.length > 0);
+      } else if (act === 'remove_participant') {
+        await this.removeMeetingParticipant(target);
+      } else {
+        throw new Error(`Unsupported moderation action: ${act}`);
+      }
+      out['ok'] = true;
+      out['action'] = act;
+      return JSON.stringify(out);
+    }
     if (method === 'GetChatMessages') {
       const msgs = this.meetingEngine.getState().chatMessages;
       const arr: Array<Record<string, Object>> = [];
@@ -5282,6 +5461,7 @@ export class AppSessionController
         row['text'] = m.text;
         row['isLocal'] = m.isLocal;
         row['isPrivate'] = m.isPrivate === true;
+        row['recipientIdentity'] = m.recipientIdentity !== undefined ? m.recipientIdentity : '';
         row['recalled'] = m.recalled === true;
         arr.push(row);
       }

@@ -4,6 +4,7 @@
 #include "src/ui/whiteboard/accessible_combo_box.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/agent/agent_coordinator.h"
 
 #include <QtCore/QCoreApplication>
@@ -968,10 +969,11 @@ void CopilotSettingsPage::buildUi() {
 		QCoreApplication::translate("MeetingUI", "Optional, one per line: Header-Name: value"),
 		_copilotChatAdvSection->bodyWidget());
 	headersHintIcon->setObjectName(QStringLiteral("settingsCopilotHeadersHintIcon"));
-	_copilotCustomHeaders = new QPlainTextEdit(_copilotChatAdvSection->bodyWidget());
+	auto *customHeaders = new MeetingUI::ImePlaceholderPlainTextEdit(_copilotChatAdvSection->bodyWidget());
+	_copilotCustomHeaders = customHeaders;
 	_copilotCustomHeaders->setObjectName(QStringLiteral("settingsCopilotHeaders"));
 	_copilotCustomHeaders->setFixedHeight(56);
-	_copilotCustomHeaders->setPlaceholderText(QStringLiteral("X-Custom-Header: value"));
+	customHeaders->setManagedPlaceholderText(QStringLiteral("X-Custom-Header: value"));
 	headersLabel->setBuddy(_copilotCustomHeaders);
 	auto *headersBlockLayout = new QVBoxLayout();
 	headersBlockLayout->setSpacing(4);
@@ -1795,11 +1797,12 @@ void CopilotSettingsPage::buildUi() {
 	auto *trPromptLabel = new QLabel(
 		QCoreApplication::translate("MeetingUI", "Translation Prompt"),
 		_translationOverrideGroup);
-	_translationPromptEdit = new QPlainTextEdit(_translationOverrideGroup);
+	auto *translationPrompt = new MeetingUI::ImePlaceholderPlainTextEdit(_translationOverrideGroup);
+	_translationPromptEdit = translationPrompt;
 	_translationPromptEdit->setObjectName(QStringLiteral("settingsTranslationPrompt"));
 	_translationPromptEdit->setAccessibleName(trPromptLabel->text());
 	_translationPromptEdit->setFixedHeight(58);
-	_translationPromptEdit->setPlaceholderText(QCoreApplication::translate(
+	translationPrompt->setManagedPlaceholderText(QCoreApplication::translate(
 		"MeetingUI", "Optional — leave blank for default prompt; supports {target_language} placeholder"));
 	trPromptLabel->setBuddy(_translationPromptEdit);
 	overrideGroupLayout->addWidget(makeFieldBlock(trPromptLabel, _translationPromptEdit, _translationOverrideGroup));
@@ -3427,6 +3430,7 @@ void CopilotSettingsPage::resetCopilotChatAdvancedDefaults() {
 	if (_copilotCustomHeaders) {
 		const QSignalBlocker b(_copilotCustomHeaders);
 		_copilotCustomHeaders->clear();
+		static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_copilotCustomHeaders)->syncPlaceholderForPreedit();
 	}
 	if (_copilotMaxHistorySpin) {
 		const QSignalBlocker b(_copilotMaxHistorySpin);
@@ -3505,6 +3509,7 @@ void CopilotSettingsPage::resetCopilotTranslationAdvancedDefaults() {
 	if (_translationPromptEdit) {
 		const QSignalBlocker b(_translationPromptEdit);
 		_translationPromptEdit->clear();
+		static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_translationPromptEdit)->syncPlaceholderForPreedit();
 	}
 	if (_translationMaxConcurrentStreamsSpin) {
 		const QSignalBlocker b(_translationMaxConcurrentStreamsSpin);

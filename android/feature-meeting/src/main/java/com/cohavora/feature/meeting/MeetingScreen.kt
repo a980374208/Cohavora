@@ -101,16 +101,20 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -218,6 +222,7 @@ import com.cohavora.core.media.VirtualBackgroundPresetUi
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
+import com.cohavora.core.model.AiProtocolDialect
 import com.cohavora.core.model.AiTranslationWorkingMode
 import com.cohavora.core.model.AppStringRef
 import com.cohavora.core.model.AppStrings
@@ -242,6 +247,7 @@ import com.cohavora.core.model.MeetingRoomUiState
 import com.cohavora.core.model.MeetingStageSelector
 import com.cohavora.core.model.NetworkQualityTier
 import com.cohavora.core.model.NormalizedPoint
+import com.cohavora.core.model.ParticipantKind
 import com.cohavora.core.model.ParticipantUi
 import com.cohavora.core.model.PipelineLatencySample
 import com.cohavora.core.model.PipelineStageMetric
@@ -264,6 +270,8 @@ import com.cohavora.core.model.WhiteboardTool
 import com.cohavora.core.model.formatAudioConcealmentSummary
 import com.cohavora.core.model.remoteSipParticipants
 import com.cohavora.core.model.resolveSipDtmfTargetIdentity
+import com.cohavora.feature.meeting.danmaku.DanmakuControlBottomSheet
+import com.cohavora.feature.meeting.danmaku.DanmakuQuickInputBar
 import com.cohavora.feature.meeting.danmaku.DanmakuStageOverlay
 import com.cohavora.feature.meeting.effects.VideoEffectsBottomSheet
 import com.cohavora.feature.meeting.effects.VideoEffectsSheetStrings
@@ -334,10 +342,17 @@ fun MeetingScreen(
     onInviteContacts: (() -> Unit)? = null,
     onSendSipDtmf: (code: Int, digit: String, targetIdentity: String, onResult: (Boolean, String?) -> Unit) -> Unit = { _, _, _, done -> done(false, null) },
     onSendChatMessage: (String) -> Unit = {},
+    onSendChatMessageTo: (text: String, recipientIdentity: String) -> Unit = { txt, _ -> onSendChatMessage(txt) },
     onPickChatAttachment: () -> Unit = {},
+    onPickChatAttachmentForRecipient: ((recipientIdentity: String) -> Unit)? = null,
+    onRecallChatMessage: (String) -> Unit = {},
     onCancelChatAttachment: (String) -> Unit = {},
     onOpenChatAttachment: (ChatMessageUi) -> Unit = {},
     onSaveChatAttachment: (ChatMessageUi) -> Unit = {},
+    onSetAllParticipantsMuted: (Boolean) -> Unit = {},
+    onMuteParticipant: (String) -> Unit = {},
+    onSpotlightParticipant: (String?) -> Unit = {},
+    onRemoveParticipant: (String) -> Unit = {},
     onSelectAudioRoute: (AudioRoute) -> Unit = {},
     onAttachSurface: (trackKey: String, surface: Surface, width: Int, height: Int) -> Unit = { _, _, _, _ -> },
     onResizeSurface: (trackKey: String, width: Int, height: Int) -> Unit = { _, _, _ -> },
@@ -366,6 +381,7 @@ fun MeetingScreen(
     defaultTranslationCustomHeaders: Map<String, String> = emptyMap(),
     defaultTranslationConnectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
     defaultTranslationIdleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    defaultTranslationProtocol: AiProtocolDialect = AiProtocolDialect.OpenAiChatSse,
     aiAssistantEndpoint: String = "",
     aiAssistantModel: String = "",
     aiAssistantApiKey: String = "",
@@ -574,6 +590,12 @@ fun MeetingScreen(
         }
     }
     var chatDraft by rememberSaveable { mutableStateOf("") }
+    var chatRecipientIdentity by rememberSaveable { mutableStateOf("") }
+    var showChatRecipientPicker by remember { mutableStateOf(false) }
+    var showDanmakuQuickBar by rememberSaveable { mutableStateOf(false) }
+    var showDanmakuControlSheet by rememberSaveable { mutableStateOf(false) }
+    var removeConfirmParticipant by remember { mutableStateOf<ParticipantUi?>(null) }
+    val canModerateHost = roomState.localIsHost || canEndMeetingForAll
     var draftE2eeRecoveryKey by remember { mutableStateOf("") }
     var e2eeRecoveryBusy by remember { mutableStateOf(false) }
     var e2eeRecoveryError by remember { mutableStateOf<String?>(null) }
@@ -761,6 +783,9 @@ fun MeetingScreen(
         if (previousPrimaryId != null && previousPrimaryId !in ids) {
             previousPrimaryId = null
         }
+        if (chatRecipientIdentity.isNotEmpty() && chatRecipientIdentity !in ids) {
+            chatRecipientIdentity = ""
+        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -789,10 +814,11 @@ fun MeetingScreen(
         RoomConnectionBannerState.Idle, RoomConnectionBannerState.Leaving -> Color(0xFF94A3B8)
     }
 
-    val stageSelection = remember(participants, pinnedParticipantId, previousPrimaryId) {
+    val effectivePinnedId = pinnedParticipantId ?: roomState.spotlightParticipantId
+    val stageSelection = remember(participants, effectivePinnedId, previousPrimaryId) {
         MeetingStageSelector.resolveStage(
             participants = participants,
-            pinnedId = pinnedParticipantId,
+            pinnedId = effectivePinnedId,
             previousPrimaryId = previousPrimaryId
         )
     }
@@ -817,7 +843,7 @@ fun MeetingScreen(
     if (isInPipMode) {
         LaunchedEffect(
             remoteShareTrackKey,
-            pinnedParticipantId,
+            effectivePinnedId,
             voiceOnlyMode,
             camEnabled,
             shareState.active,
@@ -836,7 +862,7 @@ fun MeetingScreen(
                     remoteVideoEnabled = !voiceOnlyMode,
                     localParticipantPresent = camEnabled,
                     localScreenSharePresent = shareState.active,
-                    pinnedParticipantId = if (remoteShareTrackKey == null) pinnedParticipantId else null,
+                    pinnedParticipantId = if (remoteShareTrackKey == null) effectivePinnedId else null,
                     shareTrackKey = remoteShareTrackKey,
                     detachedShareActive = false
                 )
@@ -956,7 +982,7 @@ fun MeetingScreen(
         MeetingStageSelector.participantPages(participants, layoutMode, capacity)
     }
     fun pageStage(items: List<ParticipantUi>) =
-        MeetingStageSelector.resolveStage(items, pinnedParticipantId, previousPrimaryId)
+        MeetingStageSelector.resolveStage(items, effectivePinnedId, previousPrimaryId)
     val pagerPageCount = MeetingStageSelector.resolveStagePagerPageCount(
         hasRemoteShare = hasRemoteShare,
         layoutMode = layoutMode,
@@ -983,9 +1009,9 @@ fun MeetingScreen(
         }
     }
 
-    LaunchedEffect(layoutMode, pinnedParticipantId) {
-        if (layoutMode != MeetingLayoutMode.Grid2x2 && pinnedParticipantId != null) {
-            val target = gridPages.indexOfFirst { page -> page.members.any { it.identity == pinnedParticipantId } }
+    LaunchedEffect(layoutMode, effectivePinnedId) {
+        if (layoutMode != MeetingLayoutMode.Grid2x2 && effectivePinnedId != null) {
+            val target = gridPages.indexOfFirst { page -> page.members.any { it.identity == effectivePinnedId } }
             if (target >= 0 && (!hasRemoteShare || pagerState.currentPage > 0)) {
                 pagerState.scrollToPage(target + if (hasRemoteShare) 1 else 0)
             }
@@ -1031,7 +1057,7 @@ fun MeetingScreen(
     val intentPage = if (participantStage) memberPage.demandPage else 0
     val localSeat = if (participantStage) participants.any { it.isLocal } else camEnabled
     val intentShareKey = if (isSharePageZero) remoteShareTrackKey else null
-    val intentPinnedId = if (participantStage || isSharePageZero) null else pinnedParticipantId
+    val intentPinnedId = if (participantStage || isSharePageZero) null else effectivePinnedId
     val intentDetachedActive = isShareDetached && !voiceOnlyMode && remoteShareTrackKey != null
 
     LaunchedEffect(
@@ -2461,44 +2487,54 @@ fun MeetingScreen(
             ) {
                 when (sheet) {
                     MeetingSheet.Participants -> {
-                        Text(tr(S.meeting_participants_title, participants.size), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(tr(S.meeting_participants_title, participants.size), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                if (roomState.allMutedByHost) {
+                                    StatusBadgePill(tr(S.meeting_mod_all_muted_badge), BadgeTone.Warning)
+                                }
+                            }
+                            if (canModerateHost) {
+                                val nextMuteAll = !roomState.allMutedByHost
+                                TextButton(onClick = { onSetAllParticipantsMuted(nextMuteAll) }) {
+                                    Text(
+                                        text = tr(if (nextMuteAll) S.meeting_mod_mute_all_btn else S.meeting_mod_unmute_all_btn),
+                                        color = if (nextMuteAll) p.danger else p.accent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(240.dp),
+                                .height(260.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             items(participants, key = { it.identity }) { member ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        AvatarCircle(member.shortName, Color(member.accentHex), size = 34.dp)
-                                        Column {
-                                            Text(member.displayName, color = p.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            Text("${member.roleLabel} · ${member.deviceType}", color = p.textSub, fontSize = 11.5.sp)
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (member.handRaised) StatusBadgePill(tr(S.meeting_hand_raised_badge), BadgeTone.Warning)
-                                        Icon(
-                                            if (member.audioMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                            contentDescription = null,
-                                            tint = if (member.audioMuted) p.danger else p.success,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Icon(
-                                            if (member.videoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                                            contentDescription = null,
-                                            tint = if (member.videoEnabled) p.accent else p.textMuted,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
+                                val isSpotlighted = roomState.spotlightParticipantId == member.identity
+                                val canModMember = canModerateHost &&
+                                    !member.isLocal &&
+                                    member.participantKind != ParticipantKind.Agent &&
+                                    !member.identity.startsWith("lk-agent-")
+                                MeetingParticipantRowDelegate(
+                                    member = member,
+                                    isSpotlighted = isSpotlighted,
+                                    canModerate = canModMember,
+                                    onMute = { onMuteParticipant(member.identity) },
+                                    onToggleSpotlight = {
+                                        onSpotlightParticipant(if (isSpotlighted) null else member.identity)
+                                    },
+                                    onRequestRemove = { removeConfirmParticipant = member }
+                                )
                                 HorizontalDivider(color = p.border)
                             }
                         }
@@ -2521,10 +2557,16 @@ fun MeetingScreen(
                                 chatListState.animateScrollToItem(chatMessages.lastIndex, 1024)
                             }
                         }
+                        val recipientLabel = if (chatRecipientIdentity.isBlank()) {
+                            tr(S.meeting_chat_everyone)
+                        } else {
+                            participants.firstOrNull { it.identity == chatRecipientIdentity }?.displayName
+                                ?: chatRecipientIdentity
+                        }
                         val submitChat = {
                             val txt = chatDraft.trim()
                             if (txt.isNotEmpty()) {
-                                onSendChatMessage(txt)
+                                onSendChatMessageTo(txt, chatRecipientIdentity)
                                 chatDraft = ""
                             }
                         }
@@ -2553,30 +2595,64 @@ fun MeetingScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(chatMessages, key = { it.id }) { msg ->
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = if (msg.isMine) Alignment.End else Alignment.Start
-                                ) {
-                                    Text("${msg.senderName} · ${msg.timeLabel}", color = p.textMuted, fontSize = 11.sp)
-                                    Spacer(Modifier.height(2.dp))
-                                    if (msg.kind == ChatMessageKind.Text) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (msg.isMine) p.accent else p.surfaceAlt)
-                                                .padding(horizontal = 11.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(msg.content, color = if (msg.isMine) p.onAccent else p.text, fontSize = 12.5.sp)
-                                        }
-                                    } else {
-                                        ChatAttachmentCard(
-                                            msg = msg,
-                                            onCancel = { onCancelChatAttachment(msg.id) },
-                                            onOpen = { onOpenChatAttachment(msg) },
-                                            onSave = { onSaveChatAttachment(msg) }
-                                        )
-                                    }
-                                }
+                                MeetingChatMessageRowDelegate(
+                                    msg = msg,
+                                    onRecall = { onRecallChatMessage(msg.id) },
+                                    onCancelAttachment = { onCancelChatAttachment(msg.id) },
+                                    onOpenAttachment = { onOpenChatAttachment(msg) },
+                                    onSaveAttachment = { onSaveChatAttachment(msg) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { showChatRecipientPicker = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (chatRecipientIdentity.isNotEmpty()) p.accentSoft else p.surfaceAlt,
+                                border = BorderStroke(1.dp, if (chatRecipientIdentity.isNotEmpty()) p.accent else p.border)
+                            ) {
+                                Text(
+                                    text = tr(S.meeting_chat_to_label, recipientLabel),
+                                    color = if (chatRecipientIdentity.isNotEmpty()) p.accent else p.textSub,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { showDanmakuQuickBar = !showDanmakuQuickBar },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (showDanmakuQuickBar) p.accentSoft else p.surfaceAlt,
+                                border = BorderStroke(1.dp, if (showDanmakuQuickBar) p.accent else p.border)
+                            ) {
+                                Text(
+                                    text = tr(S.meeting_chat_danmaku_btn),
+                                    color = if (showDanmakuQuickBar) p.accent else p.textSub,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        if (showDanmakuQuickBar) {
+                            CohavoraCard(
+                                containerColor = p.surfaceAlt,
+                                cornerRadius = 12.dp,
+                                contentPadding = PaddingValues(10.dp)
+                            ) {
+                                DanmakuQuickInputBar(
+                                    danmakuState = danmakuState,
+                                    onSendDanmaku = onSendDanmaku,
+                                    onToggleLocalVisible = onToggleDanmakuLocalVisible
+                                )
                             }
                         }
                         Row(
@@ -2585,7 +2661,13 @@ fun MeetingScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (roomState.chatAttachmentsSupported) {
-                                IconButton(onClick = onPickChatAttachment) {
+                                IconButton(onClick = {
+                                    if (onPickChatAttachmentForRecipient != null) {
+                                        onPickChatAttachmentForRecipient(chatRecipientIdentity)
+                                    } else {
+                                        onPickChatAttachment()
+                                    }
+                                }) {
                                     Icon(Icons.Rounded.AttachFile, contentDescription = tr(S.meeting_chat_attach_desc), tint = p.accent)
                                 }
                             }
@@ -2937,6 +3019,7 @@ fun MeetingScreen(
                                                                             customHeaders = defaultTranslationCustomHeaders,
                                                                             connectTimeoutMs = defaultTranslationConnectTimeoutMs,
                                                                             idleTimeoutMs = defaultTranslationIdleTimeoutMs,
+                                                                            protocol = defaultTranslationProtocol,
                                                                         )
                                                                     } else null
                                                                     transKey = ""
@@ -3017,21 +3100,40 @@ fun MeetingScreen(
                                                 val allowCaptionTranslation = copilotTranslate ||
                                                     roomState.speechTargetLanguage.isNotBlank() ||
                                                     captionDisplayMode == AiCaptionDisplayMode.TranslatedOnly
-                                                roomState.captions.takeLast(6).forEachIndexed { idx, entry ->
-                                                    if (idx > 0) Spacer(Modifier.height(5.dp))
-                                                    val lines = resolveCaptionLines(entry, captionDisplayMode, allowCaptionTranslation)
-                                                    Text(
-                                                        text = lines.primaryText,
-                                                        color = p.text,
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 16.sp
-                                                    )
-                                                    lines.translatedLine?.let { translated ->
-                                                        Text(
-                                                            text = translated,
-                                                            color = p.accent,
-                                                            fontSize = 11.sp
-                                                        )
+                                                val transcriptListState = rememberLazyListState()
+                                                LaunchedEffect(roomState.captions.size) {
+                                                    if (roomState.captions.isNotEmpty()) {
+                                                        transcriptListState.animateScrollToItem(roomState.captions.lastIndex)
+                                                    }
+                                                }
+                                                LazyColumn(
+                                                    state = transcriptListState,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 220.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    items(
+                                                        count = roomState.captions.size,
+                                                        key = { idx -> idx }
+                                                    ) { idx ->
+                                                        val entry = roomState.captions[idx]
+                                                        val lines = resolveCaptionLines(entry, captionDisplayMode, allowCaptionTranslation)
+                                                        Column {
+                                                            Text(
+                                                                text = lines.primaryText,
+                                                                color = p.text,
+                                                                fontSize = 11.5.sp,
+                                                                lineHeight = 16.sp
+                                                            )
+                                                            lines.translatedLine?.let { translated ->
+                                                                Text(
+                                                                    text = translated,
+                                                                    color = p.accent,
+                                                                    fontSize = 11.sp
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3299,6 +3401,15 @@ fun MeetingScreen(
                                     }
                                 )
                             }
+                            add(
+                                MoreTileSpec(
+                                    label = tr(S.meeting_chat_danmaku_btn),
+                                    icon = Icons.AutoMirrored.Rounded.Chat
+                                ) {
+                                    activeSheet = null
+                                    showDanmakuControlSheet = true
+                                }
+                            )
                             add(
                                 MoreTileSpec(
                                     label = moreDanmakuLabel,
@@ -3933,6 +4044,129 @@ fun MeetingScreen(
             }
         }
         }
+    }
+
+    removeConfirmParticipant?.let { member ->
+        AlertDialog(
+            onDismissRequest = { removeConfirmParticipant = null },
+            containerColor = p.surface,
+            titleContentColor = p.text,
+            textContentColor = p.textSub,
+            title = {
+                Text(
+                    text = tr(S.meeting_mod_remove_confirm_title),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = tr(S.meeting_mod_remove_confirm_desc, member.displayName),
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removeConfirmParticipant = null
+                        onRemoveParticipant(member.identity)
+                    }
+                ) {
+                    Text(tr(S.meeting_mod_remove_confirm_btn), color = p.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeConfirmParticipant = null }) {
+                    Text(tr(S.meeting_mod_cancel_btn), color = p.textSub)
+                }
+            }
+        )
+    }
+
+    if (showDanmakuControlSheet) {
+        DanmakuControlBottomSheet(
+            danmakuState = danmakuState,
+            onDismiss = { showDanmakuControlSheet = false },
+            onSendDanmaku = onSendDanmaku,
+            onToggleLocalVisible = onToggleDanmakuLocalVisible,
+            onSetPolicy = onSetDanmakuPolicy
+        )
+    }
+
+    if (showChatRecipientPicker) {
+        val remoteRecipients = remember(participants) {
+            participants.filter {
+                !it.isLocal &&
+                    it.participantKind != ParticipantKind.Agent &&
+                    !it.identity.startsWith("lk-agent-") &&
+                    it.identity.isNotBlank()
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showChatRecipientPicker = false },
+            containerColor = p.surface,
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = {
+                Text(
+                    text = tr(S.meeting_chat_select_recipient_title),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    item(key = "__everyone__") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    chatRecipientIdentity = ""
+                                    showChatRecipientPicker = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(tr(S.meeting_chat_everyone), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                            if (chatRecipientIdentity.isEmpty()) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    items(remoteRecipients, key = { it.identity }) { peer ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    chatRecipientIdentity = peer.identity
+                                    showChatRecipientPicker = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(peer.displayName, color = p.text, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (chatRecipientIdentity == peer.identity) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChatRecipientPicker = false }) {
+                    Text(tr(S.meeting_mod_cancel_btn), color = p.textSub)
+                }
+            }
+        )
     }
     }
 }
@@ -5401,6 +5635,162 @@ private fun DockActionItem(
         }
         Spacer(Modifier.height(2.dp))
         Text(label, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun MeetingParticipantRowDelegate(
+    member: ParticipantUi,
+    isSpotlighted: Boolean,
+    canModerate: Boolean,
+    onMute: () -> Unit,
+    onToggleSpotlight: () -> Unit,
+    onRequestRemove: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AvatarCircle(member.shortName, Color(member.accentHex), size = 34.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = member.displayName,
+                        color = p.text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isSpotlighted) {
+                        StatusBadgePill(tr(S.meeting_mod_spotlight_badge), BadgeTone.Accent)
+                    }
+                }
+                Text(
+                    text = "${member.roleLabel} · ${member.deviceType}",
+                    color = p.textSub,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (member.handRaised) StatusBadgePill(tr(S.meeting_hand_raised_badge), BadgeTone.Warning)
+            if (canModerate) {
+                IconButton(onClick = onMute, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Rounded.MicOff,
+                        contentDescription = tr(S.meeting_mod_mute_member_cd),
+                        tint = if (member.audioMuted) p.textMuted else p.warning,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                IconButton(onClick = onToggleSpotlight, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Rounded.PushPin,
+                        contentDescription = tr(if (isSpotlighted) S.meeting_mod_unspotlight_cd else S.meeting_mod_spotlight_cd),
+                        tint = if (isSpotlighted) p.accent else p.textSub,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                IconButton(onClick = onRequestRemove, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Rounded.PersonRemove,
+                        contentDescription = tr(S.meeting_mod_remove_member_cd),
+                        tint = p.danger,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            } else {
+                Icon(
+                    if (member.audioMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = null,
+                    tint = if (member.audioMuted) p.danger else p.success,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    if (member.videoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                    contentDescription = null,
+                    tint = if (member.videoEnabled) p.accent else p.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingChatMessageRowDelegate(
+    msg: ChatMessageUi,
+    onRecall: () -> Unit,
+    onCancelAttachment: () -> Unit,
+    onOpenAttachment: () -> Unit,
+    onSaveAttachment: () -> Unit
+) {
+    val p = CohavoraThemeTokens.palette
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (msg.isMine) Alignment.End else Alignment.Start
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("${msg.senderName} · ${msg.timeLabel}", color = p.textMuted, fontSize = 11.sp)
+            if (msg.isPrivate) {
+                val badgeLabel = if (msg.isMine && msg.recipientName.isNotBlank()) {
+                    tr(S.meeting_chat_private_to_badge, msg.recipientName)
+                } else {
+                    tr(S.meeting_chat_private_badge)
+                }
+                StatusBadgePill(badgeLabel, BadgeTone.Warning)
+            }
+            if (msg.isMine) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRecall)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(Icons.Rounded.Undo, contentDescription = tr(S.meeting_chat_recall_btn), tint = p.textSub, modifier = Modifier.size(12.dp))
+                    Text(tr(S.meeting_chat_recall_btn), color = p.textSub, fontSize = 10.5.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        if (msg.kind == ChatMessageKind.Text) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (msg.isMine) p.accent else p.surfaceAlt)
+                    .padding(horizontal = 11.dp, vertical = 8.dp)
+            ) {
+                Text(msg.content, color = if (msg.isMine) p.onAccent else p.text, fontSize = 12.5.sp)
+            }
+        } else {
+            ChatAttachmentCard(
+                msg = msg,
+                onCancel = onCancelAttachment,
+                onOpen = onOpenAttachment,
+                onSave = onSaveAttachment
+            )
+        }
     }
 }
 

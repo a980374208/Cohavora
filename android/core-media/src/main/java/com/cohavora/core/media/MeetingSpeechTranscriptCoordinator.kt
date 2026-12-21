@@ -1,6 +1,8 @@
 package com.cohavora.core.media
 
 import android.content.Context
+import com.cohavora.core.model.AiAgentProfile
+import com.cohavora.core.model.AiProtocolDialect
 import com.cohavora.core.model.ApiResult
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.CopilotSummaryUi
@@ -403,7 +405,16 @@ internal class MeetingSpeechTranscriptCoordinator(
         publishTranscriptStateLocked(extractMinutesNow = true)
     }
 
-    fun generateAiMeetingMinutesLocked(meetingId: String, endpoint: String, model: String, key: String) {
+    fun generateAiMeetingMinutesLocked(
+        meetingId: String,
+        endpoint: String,
+        model: String,
+        key: String,
+        protocol: AiProtocolDialect = AiProtocolDialect.OpenAiChatSse,
+        customHeaders: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+        idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    ) {
         val state = uiStateProvider()
         if (state.meetingId != meetingId || meetingId.isBlank() ||
             state.e2eeEnabled || state.connectionState != RoomConnectionBannerState.Connected || minutesCall != null
@@ -411,7 +422,16 @@ internal class MeetingSpeechTranscriptCoordinator(
             return
         }
         val request = runCatchingLogged(TAG, "build_ai_minutes_request") {
-            AiMeetingMinutes.request(endpoint, model, key, state.captions)
+            AiMeetingMinutes.request(
+                endpoint = endpoint,
+                model = model,
+                key = key,
+                captions = state.captions,
+                customHeaders = customHeaders,
+                connectTimeoutMs = connectTimeoutMs,
+                idleTimeoutMs = idleTimeoutMs,
+                protocol = protocol,
+            )
         }.getOrNull()
         if (request == null) {
             updateUiState { it.copy(copilotAiMessage = AppStrings.get(S.media_minutes_ai_prereq)) }

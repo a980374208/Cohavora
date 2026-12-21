@@ -87,14 +87,21 @@ import {
   createDefaultUserSettings,
   createEmptyQosSnapshot,
   createIdleAppUpdateUiState,
+  MIN_PANEL_OPACITY_PERCENT,
+  MAX_PANEL_OPACITY_PERCENT,
+  clampPanelOpacityDelta,
+  panelOpacityDeltaFromPercent,
+  panelOpacityPercentFromDelta,
   normalizeVideoCodecPreference
 } from 'core_model';
 import {
   AvatarCircle,
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
-  EffectBackground, EffectScene,
+  EffectBackground, EffectInput, EffectScene, EffectState,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
   CohavoraOutlineButton,
@@ -105,7 +112,13 @@ import {
   CohavoraTheme,
   StatusBadgePill,
   StatusBadgeTone,
-  paletteForMode
+  cardAltGlass,
+  cardGlass,
+  effectiveGlassBorder,
+  inputGlass,
+  isSimpleEffectMode,
+  paletteForMode,
+  topBarGradientColors
 } from 'core_designsystem';
 import {
   AiModelItemDelegate,
@@ -220,33 +233,61 @@ struct SettingsDirectoryRow {
   @Prop title: string = '';
   @Prop summary: string = '';
   @Prop highlighted: boolean = false;
+  @Prop symbolRes: Resource = $r('sys.symbol.gearshape_fill');
   onTap: () => void = () => {};
 
   build() {
     Row({ space: 10 }) {
-      Column({ space: 2 }) {
+      Row({ space: 11 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.symbolRes)
+            .fontSize(17)
+            .fontColor([
+              this.highlighted
+                ? paletteForMode(this.themeMode).onAccent
+                : paletteForMode(this.themeMode).accent
+            ])
+            .accessibilityLevel('no')
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(9)
+        .backgroundColor(
+          this.highlighted
+            ? paletteForMode(this.themeMode).accent
+            : paletteForMode(this.themeMode).accentSoft
+        )
+
         Text(this.title)
-          .fontSize(14.5)
+          .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(
             this.highlighted ? paletteForMode(this.themeMode).accent : paletteForMode(this.themeMode).text
           )
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 4 }) {
         if (this.summary.length > 0) {
           Text(this.summary)
-            .fontSize(11.5)
+            .fontSize(12)
             .fontColor(paletteForMode(this.themeMode).textSub)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 156 })
         }
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(15)
+          .fontColor([paletteForMode(this.themeMode).textMuted])
+          .accessibilityLevel('no')
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-
-      Text('›')
-        .fontSize(18)
-        .fontColor(paletteForMode(this.themeMode).textMuted)
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .alignItems(VerticalAlign.Center)
     .padding({ left: 14, right: 14, top: 13, bottom: 13 })
     .backgroundColor(
       this.highlighted ? paletteForMode(this.themeMode).accentSoft : 'transparent'
@@ -260,6 +301,8 @@ struct SettingsDirectoryRow {
 @ComponentV2
 struct SettingsSearchResultsRepeatListV2 {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param entries: Array<SettingsSearchEntry> = [];
   @Param bottomInsetVp: number = 84;
   @Event onSelect: (chosen: SettingsSearchEntry) => void = (_chosen: SettingsSearchEntry) => {};
@@ -271,6 +314,8 @@ struct SettingsSearchResultsRepeatListV2 {
           ListItem() {
             SettingsSearchResultDelegate({
               themeMode: this.themeMode,
+              effectMode: this.effectMode,
+              panelOpacityDelta: this.panelOpacityDelta,
               entry: ri.item,
               onSelect: (chosen: SettingsSearchEntry) => {
                 this.onSelect(chosen);
@@ -442,12 +487,16 @@ struct SettingsDiagEventsRepeatListV2 {
 
 @Component({ freezeWhenInactive: true })
 export struct SettingsScreen {
+  private effectInput: EffectInput = new EffectInput();
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_IS_EXPANDED_LAYOUT_KEY) @Watch('onExpandedLayoutChanged') isExpandedLayout: boolean = false;
 
+  @Prop isTabActive: boolean = true;
   @Prop @Watch('onSettingsPropChanged') settings: UserSettings = createDefaultUserSettings();
   @Prop @Watch('onProfilePropsChanged') displayName: string = '';
   @Prop @Watch('onProfilePropsChanged') accountEmail: string = '';
@@ -559,6 +608,8 @@ export struct SettingsScreen {
   @State customThemeBusy: boolean = false;
   private customThemeFallbackReqSeq: number = 0;
   private readonly customThemePersistence: CustomThemePersistence = new CustomThemePersistence();
+  private panelOpacityPersistTimerId: number = -1;
+  private pendingPanelOpacityDelta: number | null = null;
 
   // Kernel & Diagnostics state
   @State kernelSummary: KernelCapabilitySummary | null = null;
@@ -626,6 +677,7 @@ export struct SettingsScreen {
   private fallbackRouteController: OhosAudioRouteController | null = null;
   private lastHandledNavNonce: number = -1;
   private readonly aiListScroller: ListScroller = new ListScroller();
+  private readonly subPageScroller: Scroller = new Scroller();
   private chatAutoFetchTimer: number = -1;
   private speechAutoFetchTimer: number = -1;
   private highlightFadeTimer: number = -1;
@@ -713,6 +765,7 @@ export struct SettingsScreen {
   }
 
   aboutToDisappear(): void {
+    this.flushPendingPanelOpacityDelta();
     this.commitAllPendingAiApiKeys();
     this.clearAiTimersAndFetches();
     this.mediaTester.stopAll().catch(() => {});
@@ -739,6 +792,39 @@ export struct SettingsScreen {
       this.meetingEngine.getMediaEffectsController().removeListener(this.mediaEffectsListener);
     }
     this.mediaEffectsListener = null;
+  }
+
+  private flushPendingPanelOpacityDelta(): void {
+    if (this.panelOpacityPersistTimerId >= 0) {
+      clearTimeout(this.panelOpacityPersistTimerId);
+      this.panelOpacityPersistTimerId = -1;
+    }
+    if (this.pendingPanelOpacityDelta !== null) {
+      const targetDelta: number = clampPanelOpacityDelta(this.pendingPanelOpacityDelta);
+      this.pendingPanelOpacityDelta = null;
+      if (this.settings.panelOpacityDelta !== targetDelta) {
+        this.patchSettings((draft: UserSettings) => {
+          draft.panelOpacityDelta = targetDelta;
+        });
+      }
+    }
+  }
+
+  private handlePanelOpacitySliderChange(rawPercent: number, mode: SliderChangeMode): void {
+    const nextDelta: number = panelOpacityDeltaFromPercent(rawPercent);
+    CohavoraTheme.setPanelOpacityDelta(nextDelta);
+    this.pendingPanelOpacityDelta = nextDelta;
+    if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      this.flushPendingPanelOpacityDelta();
+      return;
+    }
+    if (this.panelOpacityPersistTimerId >= 0) {
+      clearTimeout(this.panelOpacityPersistTimerId);
+    }
+    this.panelOpacityPersistTimerId = setTimeout(() => {
+      this.panelOpacityPersistTimerId = -1;
+      this.flushPendingPanelOpacityDelta();
+    }, 150);
   }
 
   private resolveDenoiseEnum(mode: string): AudioDenoiseModeUi {
@@ -1095,7 +1181,51 @@ export struct SettingsScreen {
         this.scheduleSpeechModelAutoFetch(120);
       }
     }
+    if (page !== SettingsPage.AiAssistant && page !== SettingsPage.Root) {
+      this.scrollNonAiSubPageForTarget(page, targetHighlightId);
+    }
     this.notifySubPageState(page);
+  }
+
+  private scrollNonAiSubPageForTarget(page: SettingsPage, targetId: string): void {
+    const yOffset: number = this.nonAiScrollOffsetForTarget(page, targetId);
+    setTimeout(() => {
+      try {
+        if (yOffset <= 0) {
+          this.subPageScroller.scrollEdge(Edge.Top);
+        } else {
+          this.subPageScroller.scrollTo({
+            xOffset: 0,
+            yOffset: yOffset,
+            animation: { duration: 240, curve: Curve.EaseOut }
+          });
+        }
+      } catch (_err) {
+      }
+    }, 90);
+  }
+
+  private nonAiScrollOffsetForTarget(page: SettingsPage, targetId: string): number {
+    if (targetId.length === 0) {
+      return 0;
+    }
+    if (page === SettingsPage.Profile && targetId === 'profile_change_password') {
+      return 280;
+    }
+    if (page === SettingsPage.General) {
+      if (targetId === 'app_language') return 260;
+      if (targetId === 'network_hud') return 420;
+      if (targetId === 'join_defaults') return 520;
+    }
+    if (page === SettingsPage.AudioVideo) {
+      if (targetId === 'video_encoder') return 320;
+      if (targetId === 'video_codec_pref') return 480;
+      if (targetId === 'local_recorder') return 360;
+    }
+    if (page === SettingsPage.SecurityPrivacy && targetId === 'security_biometric') {
+      return 260;
+    }
+    return 0;
   }
 
   private isReturningToCaller(): boolean {
@@ -3473,49 +3603,81 @@ export struct SettingsScreen {
   @Builder
   private renderRootPane() {
     Column({ space: 0 }) {
-      Stack() {
-        if (!this.isWideLayout) {
-          EffectBackground({ scene: EffectScene.PANEL })
-        }
-        Row() {
-          Text(this.t('page_root'))
-            .fontSize(19)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-          StatusBadgePill({
-            text: this.kernelSummary !== null ? `ABI ${this.kernelSummary.abiTag}` : 'Kernel',
-            tone: StatusBadgeTone.ACCENT
-          })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween)
-        .alignItems(VerticalAlign.Center)
-        .padding({
-          left: 16,
-          right: 16,
-          top: Math.max(12, this.topAvoidInsetVp + 8),
-          bottom: 10
+      Row() {
+        Text(this.t('page_root'))
+          .fontSize(19)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().text)
+        StatusBadgePill({
+          text: this.kernelSummary !== null ? `ABI ${this.kernelSummary.abiTag}` : 'Kernel',
+          tone: StatusBadgeTone.ACCENT
         })
       }
       .width('100%')
-      .height(LayoutPolicy.wrapContent)
+      .justifyContent(FlexAlign.SpaceBetween)
+      .alignItems(VerticalAlign.Center)
+      .padding({
+        left: 16,
+        right: 16,
+        top: Math.max(12, this.topAvoidInsetVp + 8),
+        bottom: 10
+      })
+      .linearGradient({
+        angle: 180,
+        colors: topBarGradientColors(this.palette(), this.effectMode, this.panelOpacityDelta)
+      })
+      .border({
+        width: { bottom: isSimpleEffectMode(this.effectMode) ? 1 : 0 },
+        color: this.palette().border
+      })
 
       Column() {
-        TextInput({ text: this.searchQuery, placeholder: this.t('search_placeholder') })
-          .id(CohavoraTestTags.SETTINGS_SEARCH_INPUT)
+        Stack({ alignContent: Alignment.End }) {
+          Stack({ alignContent: Alignment.Start }) {
+            TextInput({ text: this.searchQuery, placeholder: this.t('search_placeholder') })
+              .id(CohavoraTestTags.SETTINGS_SEARCH_INPUT)
+              .width('100%')
+              .height(44)
+              .padding({ left: 38, right: this.searchQuery.length > 0 ? 36 : 14 })
+              .borderRadius(14)
+              .backgroundColor(inputGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+              .border({ width: 1, color: this.palette().border })
+              .fontColor(this.palette().text)
+              .placeholderColor(this.palette().textMuted)
+              .onChange((val: string) => {
+                this.updateSearchResults(val);
+              })
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.palette().textSub])
+              .margin({ left: 13 })
+              .accessibilityLevel('no')
+              .hitTestBehavior(HitTestMode.None)
+          }
           .width('100%')
-          .height(42)
-          .borderRadius(21)
-          .backgroundColor(this.palette().surfaceAlt)
-          .fontColor(this.palette().text)
-          .onChange((val: string) => {
-            this.updateSearchResults(val);
-          })
+
+          if (this.searchQuery.length > 0) {
+            Button() {
+              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                .fontSize(16)
+                .fontColor([this.palette().textMuted])
+                .accessibilityLevel('no')
+            }
+            .width(30)
+            .height(30)
+            .margin({ right: 6 })
+            .borderRadius(15)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText(AppStrings.get('a11y_btn_clear'))
+            .onClick(() => {
+              this.updateSearchResults('');
+            })
+          }
+        }
+        .width('100%')
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 6, bottom: 10 })
-      .backgroundColor(this.palette().surface)
-      .border({ width: { bottom: 1 }, color: this.palette().border })
+      .padding({ left: 16, right: 16, top: 6, bottom: 8 })
 
       if (this.searchQuery.trim().length > 0) {
         Column({ space: 10 }) {
@@ -3550,6 +3712,8 @@ export struct SettingsScreen {
 
             SettingsSearchResultsRepeatListV2({
               themeMode: this.themeMode,
+              effectMode: this.effectMode,
+              panelOpacityDelta: this.panelOpacityDelta,
               entries: this.searchResultsSnapshot,
               bottomInsetVp: this.effectiveBottomInsetVp(),
               onSelect: (chosen: SettingsSearchEntry) => {
@@ -3577,16 +3741,18 @@ export struct SettingsScreen {
               Row({ space: 12 }) {
                 AvatarCircle({
                   displayName: this.displayName.length > 0 ? this.displayName : 'C',
-                  sizeVp: 46,
+                  sizeVp: 44,
                   highlighted: true
                 })
                 Column({ space: 3 }) {
                   Text(this.displayName.length > 0 ? this.displayName : 'Cohavora')
-                    .fontSize(15.5)
+                    .fontSize(15)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette().text)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                   Text(this.accountEmail.length > 0 ? this.accountEmail : this.userId)
-                    .fontSize(12)
+                    .fontSize(11.5)
                     .fontColor(this.palette().textSub)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3594,9 +3760,17 @@ export struct SettingsScreen {
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                Text('›')
-                  .fontSize(18)
-                  .fontColor(this.palette().textMuted)
+                Column({ space: 4 }) {
+                  StatusBadgePill({
+                    text: this.t('profile_status_online'),
+                    tone: StatusBadgeTone.SUCCESS
+                  })
+                  Text(this.t('edit_profile_link'))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().accent)
+                }
+                .alignItems(HorizontalAlign.End)
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
@@ -3620,36 +3794,40 @@ export struct SettingsScreen {
                     title: this.t('page_general'),
                     summary: `${this.appearanceLabel(this.settings.appearanceMode)} · ${this.languageLabel(this.settings.appLanguage)}`,
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.General,
+                    symbolRes: $r('sys.symbol.slider_horizontal_2'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.General, 0);
                     }
                   })
-                  Divider().color(this.palette().border)
+                  Divider().color(this.palette().border).margin({ left: 54 })
                   SettingsDirectoryRow({
                     title: this.t('page_av'),
                     summary: `${this.settings.videoQuality} · ${this.codecShortLabel(this.settings.videoCodecPreference)} · ${this.encoderShortLabel(this.settings.videoEncoderMode)}`,
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.AudioVideo,
+                    symbolRes: $r('sys.symbol.video_fill'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.AudioVideo, 0);
                     }
                   })
-                  Divider().color(this.palette().border)
+                  Divider().color(this.palette().border).margin({ left: 54 })
                   SettingsDirectoryRow({
                     title: this.t('page_share'),
                     summary: this.shareConfig.privacyMode ? this.t('share_privacy_title') : this.t('share_clarity_title'),
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.ShareProtection,
+                    symbolRes: $r('sys.symbol.screen_share'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.ShareProtection, 0);
                     }
                   })
-                  Divider().color(this.palette().border)
+                  Divider().color(this.palette().border).margin({ left: 54 })
                   SettingsDirectoryRow({
                     title: this.t('page_security'),
                     summary: this.settings.e2eeEnabled ? 'E2EE On' : 'Standard',
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.SecurityPrivacy,
+                    symbolRes: $r('sys.symbol.lock_shield_fill'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.SecurityPrivacy, 0);
@@ -3675,16 +3853,18 @@ export struct SettingsScreen {
                     title: this.t('page_ai'),
                     summary: this.rootAiSummary(),
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.AiAssistant,
+                    symbolRes: $r('sys.symbol.wand_and_stars'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.AiAssistant, 0, 'config');
                     }
                   })
-                  Divider().color(this.palette().border)
+                  Divider().color(this.palette().border).margin({ left: 54 })
                   SettingsDirectoryRow({
                     title: this.t('page_about'),
                     summary: `v${this.appVersion}`,
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.AboutDiagnostics,
+                    symbolRes: $r('sys.symbol.info_circle_fill'),
                     onTap: () => {
                       this.localReturnToCaller = false;
                       this.navigateToPage(SettingsPage.AboutDiagnostics, 0);
@@ -3700,7 +3880,7 @@ export struct SettingsScreen {
           ListItem() {
             CohavoraOutlineButton({
               label: this.t('logout_btn'),
-              danger: true,
+              danger: false,
               btnTag: 'cohavora_settings_logout_btn',
               onAction: () => {
                 this.requestLogout();
@@ -3738,48 +3918,50 @@ export struct SettingsScreen {
 
   @Builder
   private renderSubPageTopBar() {
-    Stack() {
-      EffectBackground({ scene: EffectScene.PANEL })
-      Row({ space: 8 }) {
-        if (!this.isWideLayout || (this.resolvedDetailPage() === SettingsPage.AiAssistant && this.isReturningToCaller())) {
-          Row({ space: 4 }) {
-            Text('‹')
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().accent)
-            Text(this.t('back_btn'))
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().accent)
-          }
-          .id(CohavoraTestTags.SETTINGS_BACK_BTN)
-          .padding({ left: 6, right: 10, top: 4, bottom: 4 })
-          .borderRadius(999)
-          .onClick(() => {
-            this.handleBackAction();
-          })
+    Row({ space: 8 }) {
+      if (!this.isWideLayout || (this.resolvedDetailPage() === SettingsPage.AiAssistant && this.isReturningToCaller())) {
+        Row({ space: 4 }) {
+          Text('‹')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().accent)
+          Text(this.t('back_btn'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accent)
         }
-
-        Text(SettingsSearchIndex.pageTitle(this.resolvedDetailPage(), this.appLangCode))
-          .fontSize(17.5)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .id(CohavoraTestTags.SETTINGS_BACK_BTN)
+        .padding({ left: 6, right: 10, top: 4, bottom: 4 })
+        .borderRadius(999)
+        .onClick(() => {
+          this.handleBackAction();
+        })
       }
-      .width('100%')
-      .padding({
-        left: !this.isWideLayout ? 10 : 16,
-        right: 16,
-        top: Math.max(12, this.topAvoidInsetVp + 8),
-        bottom: 10
-      })
-      .border({ width: { bottom: 1 }, color: this.palette().border })
-      .alignItems(VerticalAlign.Center)
+
+      Text(SettingsSearchIndex.pageTitle(this.resolvedDetailPage(), this.appLangCode))
+        .fontSize(17.5)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette().text)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
-    .height(LayoutPolicy.wrapContent)
+    .padding({
+      left: !this.isWideLayout ? 10 : 16,
+      right: 16,
+      top: Math.max(12, this.topAvoidInsetVp + 8),
+      bottom: 10
+    })
+    .linearGradient({
+      angle: 180,
+      colors: topBarGradientColors(this.palette(), this.effectMode, this.panelOpacityDelta)
+    })
+    .border({
+      width: { bottom: isSimpleEffectMode(this.effectMode) ? 1 : 0 },
+      color: this.palette().border
+    })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -4209,6 +4391,54 @@ export struct SettingsScreen {
               }
             }
             .width('100%')
+
+            Divider().color(this.palette().border)
+
+            Column({ space: 4 }) {
+              Row() {
+                Text(this.t('fx_panel_opacity_label'))
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(isSimpleEffectMode(this.effectMode) ? this.palette().textMuted : this.palette().text)
+                  .layoutWeight(1)
+                Text(`${panelOpacityPercentFromDelta(this.panelOpacityDelta)}%`)
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(isSimpleEffectMode(this.effectMode) ? this.palette().textMuted : this.palette().accent)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Slider({
+                value: panelOpacityPercentFromDelta(this.panelOpacityDelta),
+                min: MIN_PANEL_OPACITY_PERCENT,
+                max: MAX_PANEL_OPACITY_PERCENT,
+                step: 1,
+                style: SliderStyle.OutSet
+              })
+                .id('cohavora_settings_panel_opacity_slider')
+                .width('100%')
+                .enabled(!isSimpleEffectMode(this.effectMode))
+                .selectedColor(isSimpleEffectMode(this.effectMode) ? this.palette().textMuted : this.palette().accent)
+                .trackColor(this.palette().surfaceAlt)
+                .blockColor(isSimpleEffectMode(this.effectMode) ? this.palette().textMuted : this.palette().accent)
+                .accessibilityText(this.t('fx_panel_opacity_label'))
+                .onChange((val: number, mode: SliderChangeMode) => {
+                  if (!isSimpleEffectMode(this.effectMode)) {
+                    this.handlePanelOpacitySliderChange(val, mode);
+                  }
+                })
+
+              if (isSimpleEffectMode(this.effectMode)) {
+                Text(this.t('fx_panel_opacity_simple_hint'))
+                  .fontSize(11.5)
+                  .fontColor(this.palette().textMuted)
+                  .lineHeight(16)
+                  .width('100%')
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
         }
@@ -8977,7 +9207,7 @@ export struct SettingsScreen {
         .width('100%')
         .layoutWeight(1)
       } else {
-        Scroll() {
+        Scroll(this.subPageScroller) {
           Column({ space: 12 }) {
             if (this.resolvedDetailPage() === SettingsPage.Profile) {
               this.renderProfileSubPage()
@@ -9120,6 +9350,11 @@ export struct SettingsScreen {
 
   build() {
     Stack() {
+      EffectBackground({
+        scene: EffectScene.FULL_WINDOW,
+        input: this.effectInput,
+        phase: (this.isTabActive && !this.aiSheetVisible) ? EffectState.IDLE : EffectState.SUSPENDED
+      })
       Column() {
         if (this.statusToast.length > 0) {
           Row() {
@@ -9201,6 +9436,7 @@ export struct SettingsScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette().bg)
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
       const widthVp: number = Number(newSize.width);
       if (widthVp > 0) {

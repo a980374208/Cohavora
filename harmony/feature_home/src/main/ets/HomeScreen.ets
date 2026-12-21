@@ -36,7 +36,9 @@ import {
 import {
   AvatarCircle,
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
   COHAVORA_IS_EXPANDED_LAYOUT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
   CohavoraCard,
@@ -52,7 +54,13 @@ import {
   CohavoraComboBox,
   CohavoraComboOptionItem,
   StatusBadgeTone,
-  paletteForMode
+  cardAltGlass,
+  cardGlass,
+  controlPillGlass,
+  effectiveGlassBorder,
+  isSimpleEffectMode,
+  paletteForMode,
+  topBarGradientColors
 } from 'core_designsystem';
 import { HomeStrings } from './HomeStrings';
 import {
@@ -110,26 +118,24 @@ export struct HomeAssistantEntryCard {
     if (this.pendingCount > 0) {
       return StatusBadgeTone.WARNING;
     }
-    if (this.busy || this.messageCount > 0) {
-      return StatusBadgeTone.ACCENT;
-    }
-    return StatusBadgeTone.NEUTRAL;
+    return StatusBadgeTone.ACCENT;
   }
 
   build() {
     Column() {
-      CohavoraCard({ cardPadding: 14, cardRadius: 18 }) {
-        Row({ space: 12 }) {
+      CohavoraCard({ cardPadding: 14, cardRadius: 16 }) {
+        Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            Circle({ width: 38, height: 38 })
+            Circle({ width: 34, height: 34 })
               .fill(this.palette().accentSoft)
-            Text('AI')
-              .fontSize(13)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().accent)
+              .accessibilityLevel('no')
+            SymbolGlyph($r('sys.symbol.wand_and_stars'))
+              .fontSize(18)
+              .fontColor([this.palette().accent])
+              .accessibilityLevel('no')
           }
-          .width(38)
-          .height(38)
+          .width(34)
+          .height(34)
 
           Column({ space: 3 }) {
             Text(HomeStrings.tr('assistant_card_title', this.appLangCode))
@@ -173,6 +179,8 @@ export struct HomeAssistantEntryCard {
 @ComponentV2
 struct HomeMinutesRepeatListV2 {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param items: Array<SavedMeetingMinutesItem> = [];
   @Event onOpenDetail: (id: string) => void = (_id: string) => {};
 
@@ -183,6 +191,8 @@ struct HomeMinutesRepeatListV2 {
           ListItem() {
             HomeMinutesHistoryDelegate({
               themeMode: this.themeMode,
+              effectMode: this.effectMode,
+              panelOpacityDelta: this.panelOpacityDelta,
               itemId: ri.item.id,
               meetingTitle: ri.item.meetingTitle,
               createdAtMs: ri.item.createdAtMs,
@@ -206,12 +216,15 @@ struct HomeMinutesRepeatListV2 {
 @Component({ freezeWhenInactive: true })
 export struct HomeScreen {
   private effectInput: EffectInput = new EffectInput();
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink(APP_LANGUAGE_STORAGE_KEY) appLangCode: string = AppStrings.currentLanguageCode();
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_IS_EXPANDED_LAYOUT_KEY) expandedWindow: boolean = false;
 
+  @Prop isTabActive: boolean = true;
   @Prop displayName: string = '';
   @Prop accountLabel: string = '';
   @Prop profileEmail: string = '';
@@ -998,26 +1011,49 @@ export struct HomeScreen {
         })
         .accessibilityText(AppStrings.get('a11y_avatar_badge'))
         Column({ space: 3 }) {
-          Text(this.displayName.length > 0 ? this.displayName : 'Cohavora')
-            .fontSize(14.5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().text)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 4 }) {
+            Text(this.displayName.length > 0 ? this.displayName : 'Cohavora')
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 160 })
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(13)
+              .fontColor([this.palette().textSub])
+              .accessibilityLevel('no')
+          }
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.openEditProfileSheet();
+          })
+
           Row({ space: 6 }) {
             if (this.userMeetingCode.length > 0) {
-              Text(`ID ${this.userMeetingCode}`)
-                .fontSize(11)
-                .fontColor(this.palette().textSub)
-                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-                .borderRadius(999)
-                .backgroundColor(this.palette().surfaceAlt)
-                .onClick(() => {
-                  this.copyPlainText(
-                    this.userMeetingCode,
-                    HomeStrings.fmt('copied_code_toast', this.appLangCode, this.userMeetingCode)
-                  );
-                })
+              Row({ space: 5 }) {
+                Text(`ID ${this.userMeetingCode}`)
+                  .fontSize(11)
+                  .fontColor(this.palette().textSub)
+                SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
+                  .fontSize(11)
+                  .fontColor([this.palette().textSub])
+                  .accessibilityLevel('no')
+              }
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .borderRadius(999)
+              .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+              .border({
+                width: isSimpleEffectMode(this.effectMode) ? 0 : 1,
+                color: this.palette().glassBorder
+              })
+              .onClick(() => {
+                this.copyPlainText(
+                  this.userMeetingCode,
+                  HomeStrings.fmt('copied_code_toast', this.appLangCode, this.userMeetingCode)
+                );
+              })
             }
           }
         }
@@ -1026,28 +1062,42 @@ export struct HomeScreen {
       }
       .layoutWeight(1)
 
-      Button(this.t('copilot_btn'))
+      Row({ space: 8 }) {
+        Button() {
+          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+            .fontSize(17)
+            .fontColor([this.palette().text])
+            .accessibilityLevel('no')
+        }
         .id('cohavora_home_ai_copilot_btn')
-        .height(32)
-        .borderRadius(999)
-        .fontSize(11.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette().onAccent)
-        .backgroundColor(this.palette().accent)
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+        .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+        .accessibilityText(this.t('copilot_btn'))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
           this.openAiCopilotSheet();
         })
 
-      Button(this.t('refresh_btn'))
-        .height(32)
-        .borderRadius(999)
-        .fontSize(11.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette().text)
-        .backgroundColor(this.palette().surfaceAlt)
+        Button() {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(17)
+            .fontColor([this.palette().text])
+            .accessibilityLevel('no')
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+        .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+        .accessibilityText(this.t('refresh_btn'))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
           this.callbacks.onRefreshCatalog();
         })
+      }
     }
     .width('100%')
     .padding({
@@ -1056,8 +1106,14 @@ export struct HomeScreen {
       top: Math.max(12, this.topAvoidInsetVp + 8),
       bottom: 10
     })
-    .backgroundColor(this.palette().surface)
-    .border({ width: { bottom: 1 }, color: this.palette().border })
+    .linearGradient({
+      angle: 180,
+      colors: topBarGradientColors(this.palette(), this.effectMode, this.panelOpacityDelta)
+    })
+    .border({
+      width: { bottom: isSimpleEffectMode(this.effectMode) ? 1 : 0 },
+      color: this.palette().border
+    })
   }
 
   @Builder
@@ -1099,14 +1155,19 @@ export struct HomeScreen {
   private renderAuroraHeroCard() {
     CohavoraHeroCard({ glass: true, cardPadding: 18, cardRadius: 22 }) {
       Column({ space: 14 }) {
-        Row() {
+        Row({ space: 8 }) {
           Column({ space: 3 }) {
             Text(this.t('hero_badge'))
               .fontSize(11.5)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().accent)
             Text(this.t('hero_tagline'))
-              .fontSize(17.5)
+              .width('100%')
+              .minFontSize(11)
+              .maxFontSize(17)
+              .maxLines(1)
+              .heightAdaptivePolicy(TextHeightAdaptivePolicy.MAX_LINES_FIRST)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text)
           }
@@ -1115,7 +1176,9 @@ export struct HomeScreen {
 
           StatusBadgePill({
             text: this.t('e2ee_ready'),
-            tone: StatusBadgeTone.SUCCESS
+            tone: StatusBadgeTone.SUCCESS,
+            showSymbol: true,
+            symbolRes: $r('sys.symbol.lock_fill')
           })
         }
         .width('100%')
@@ -1126,9 +1189,11 @@ export struct HomeScreen {
             CohavoraPrimaryButton({
               label: this.t('quick_meeting'),
               btnTag: CohavoraTestTags.HOME_QUICK_MEETING_BTN,
-              btnHeight: 44,
+              btnHeight: 42,
               loading: this.actionBusy,
               enabledState: !this.actionBusy,
+              showSymbol: true,
+              symbolRes: $r('sys.symbol.video_fill'),
               onAction: () => {
                 if (!this.actionBusy) {
                   this.callbacks.onQuickMeeting();
@@ -1142,8 +1207,10 @@ export struct HomeScreen {
             CohavoraOutlineButton({
               label: this.t('join_meeting'),
               btnTag: CohavoraTestTags.HOME_JOIN_MEETING_BTN,
-              btnHeight: 44,
+              btnHeight: 42,
               enabledState: !this.actionBusy,
+              showSymbol: true,
+              symbolRes: $r('sys.symbol.plus'),
               onAction: () => {
                 if (!this.actionBusy) {
                   this.openJoinSheet();
@@ -1161,55 +1228,94 @@ export struct HomeScreen {
   @Builder
   private renderQuickActionPills() {
     Row({ space: 8 }) {
-      Button(this.t('pill_schedule'))
-        .id('cohavora_home_schedule_pill_btn')
-        .layoutWeight(1)
-        .height(40)
-        .borderRadius(999)
-        .fontSize(12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette().text)
-        .backgroundColor(this.palette().surface)
-        .border({ width: 1, color: this.palette().border })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-        .onClick(() => {
-          this.openScheduleSheet();
-        })
+      Button() {
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.calendar'))
+            .fontSize(15)
+            .fontColor([this.palette().accent])
+            .accessibilityLevel('no')
+          Text(this.t('pill_schedule'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      .id('cohavora_home_schedule_pill_btn')
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 8, right: 8 })
+      .borderRadius(999)
+      .backgroundColor(cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+      .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .onClick(() => {
+        this.openScheduleSheet();
+      })
 
-      Button(this.t('pill_wireless_share'))
-        .id(CohavoraTestTags.HOME_WIRELESS_SHARE_BTN)
-        .layoutWeight(1)
-        .height(40)
-        .borderRadius(999)
-        .fontSize(12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette().text)
-        .backgroundColor(this.palette().surface)
-        .border({ width: 1, color: this.palette().border })
-        .enabled(!this.actionBusy || this.hasActiveMeeting)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-        .onClick(() => {
-          if (this.hasActiveMeeting) {
-            this.callbacks.onOpenWirelessShare();
-          } else if (!this.actionBusy) {
-            this.openWirelessShareSheet();
-          }
-        })
+      Button() {
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.screen_share'))
+            .fontSize(15)
+            .fontColor([this.palette().accent])
+            .accessibilityLevel('no')
+          Text(this.t('pill_wireless_share'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      .id(CohavoraTestTags.HOME_WIRELESS_SHARE_BTN)
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 8, right: 8 })
+      .borderRadius(999)
+      .backgroundColor(cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+      .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+      .enabled(!this.actionBusy || this.hasActiveMeeting)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .onClick(() => {
+        if (this.hasActiveMeeting) {
+          this.callbacks.onOpenWirelessShare();
+        } else if (!this.actionBusy) {
+          this.openWirelessShareSheet();
+        }
+      })
 
-      Button(this.t('pill_ai_minutes'))
-        .id('cohavora_home_ai_minutes_btn')
-        .layoutWeight(1)
-        .height(40)
-        .borderRadius(999)
-        .fontSize(12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette().text)
-        .backgroundColor(this.palette().surface)
-        .border({ width: 1, color: this.palette().border })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-        .onClick(() => {
-          this.openMinutesHistorySheet();
-        })
+      Button() {
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.doc_plaintext'))
+            .fontSize(15)
+            .fontColor([this.palette().accent])
+            .accessibilityLevel('no')
+          Text(this.t('pill_ai_minutes'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      .id('cohavora_home_ai_minutes_btn')
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 8, right: 8 })
+      .borderRadius(999)
+      .backgroundColor(cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+      .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .onClick(() => {
+        this.openMinutesHistorySheet();
+      })
     }
     .width('100%')
   }
@@ -2410,6 +2516,8 @@ export struct HomeScreen {
       } else {
         HomeMinutesRepeatListV2({
           themeMode: this.themeMode,
+          effectMode: this.effectMode,
+          panelOpacityDelta: this.panelOpacityDelta,
           items: this.savedMinutesSnapshot,
           onOpenDetail: (id: string) => {
             for (let i: number = 0; i < this.savedMinutesList.length; i++) {
@@ -2614,15 +2722,37 @@ export struct HomeScreen {
               .fontColor(this.palette().text)
             if (this.catalogLoading) {
               LoadingProgress()
-                .width(16)
-                .height(16)
+                .width(14)
+                .height(14)
                 .color(this.palette().accent)
+                .accessibilityLevel('no')
             }
           }
+          .alignItems(VerticalAlign.Center)
+          .padding({
+            left: isSimpleEffectMode(this.effectMode) ? 0 : 10,
+            right: isSimpleEffectMode(this.effectMode) ? 0 : 10,
+            top: isSimpleEffectMode(this.effectMode) ? 0 : 4,
+            bottom: isSimpleEffectMode(this.effectMode) ? 0 : 4
+          })
+          .borderRadius(999)
+          .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+          .border({
+            width: isSimpleEffectMode(this.effectMode) ? 0 : 1,
+            color: this.palette().glassBorder
+          })
+
           Text(this.t('new_schedule_link'))
-            .fontSize(12.5)
+            .fontSize(12)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().accent)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({
+              width: isSimpleEffectMode(this.effectMode) ? 0 : 1,
+              color: this.palette().glassBorder
+            })
             .onClick(() => {
               this.openScheduleSheet();
             })
@@ -2684,12 +2814,26 @@ export struct HomeScreen {
       )
 
       ListItem() {
-        Text(HomeStrings.fmt('history_header', this.appLangCode, this.historyCount))
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().text)
-          .width('100%')
-          .padding({ top: 6 })
+        Row() {
+          Text(HomeStrings.fmt('history_header', this.appLangCode, this.historyCount))
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+            .padding({
+              left: isSimpleEffectMode(this.effectMode) ? 0 : 10,
+              right: isSimpleEffectMode(this.effectMode) ? 0 : 10,
+              top: isSimpleEffectMode(this.effectMode) ? 0 : 4,
+              bottom: isSimpleEffectMode(this.effectMode) ? 0 : 4
+            })
+            .borderRadius(999)
+            .backgroundColor(controlPillGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+            .border({
+              width: isSimpleEffectMode(this.effectMode) ? 0 : 1,
+              color: this.palette().glassBorder
+            })
+        }
+        .width('100%')
+        .padding({ top: 6 })
       }
 
       if (this.historyCount === 0) {
@@ -2736,55 +2880,57 @@ export struct HomeScreen {
   }
 
   build() {
-    Column() {
-      this.renderTopBar()
+    Stack({ alignContent: Alignment.Top }) {
+      EffectBackground({
+        scene: EffectScene.FULL_WINDOW,
+        input: this.effectInput,
+        renderBackground: !this.hasActiveMeeting,
+        phase: (this.isTabActive && !this.sheetVisible) ? EffectState.IDLE : EffectState.SUSPENDED
+      })
+      Column() {
+        this.renderTopBar()
 
-      if (this.toastText.length > 0) {
-        Row() {
-          Text(this.toastText)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().accent)
-            .layoutWeight(1)
-          Text('✕')
-            .fontSize(12)
-            .fontColor(this.palette().textMuted)
-            .onClick(() => {
-              this.toastText = '';
-            })
+        if (this.toastText.length > 0) {
+          Row() {
+            Text(this.toastText)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().accent)
+              .layoutWeight(1)
+            Text('✕')
+              .fontSize(12)
+              .fontColor(this.palette().textMuted)
+              .onClick(() => {
+                this.toastText = '';
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+          .backgroundColor(this.palette().accentSoft)
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-        .backgroundColor(this.palette().accentSoft)
-      }
 
-      if (this.onlineSessionsCount() > 1) {
-        Row({ space: 8 }) {
-          Text(HomeStrings.fmt('multi_device_banner', this.appLangCode, this.onlineSessionsCount()))
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().text)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text('>')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textSub)
+        if (this.onlineSessionsCount() > 1) {
+          Row({ space: 8 }) {
+            Text(HomeStrings.fmt('multi_device_banner', this.appLangCode, this.onlineSessionsCount()))
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().text)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('>')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().textSub)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor(cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+          .onClick(() => {
+            this.openActiveSessionsSheet();
+          })
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor(this.palette().surfaceAlt)
-        .onClick(() => {
-          this.openActiveSessionsSheet();
-        })
-      }
 
-      Stack() {
-        if (!this.hasActiveMeeting) {
-          EffectBackground({ scene: EffectScene.HOME, input: this.effectInput,
-            phase: this.sheetVisible ? EffectState.SUSPENDED : EffectState.IDLE })
-        }
         Column() {
           if (this.isWideLayout) {
             Row({ space: 16 }) {
@@ -2818,16 +2964,16 @@ export struct HomeScreen {
           }
         }
         .width('100%')
-        .height('100%')
+        .layoutWeight(1)
       }
       .width('100%')
-      .layoutWeight(1)
-      .onTouch((event: TouchEvent) => this.effectInput.handle(event))
+      .height('100%')
     }
     .id(CohavoraTestTags.HOME_SCREEN)
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette().bg)
+    .onTouch((event: TouchEvent) => this.effectInput.handle(event))
     .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
       const widthVp: number = Number(newSize.width);
       if (widthVp > 0) {

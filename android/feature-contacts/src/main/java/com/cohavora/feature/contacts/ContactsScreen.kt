@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -53,11 +54,13 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -177,6 +180,10 @@ fun ContactsScreen(
     var deleteContactConfirm by rememberSaveable { mutableStateOf(false) }
     val defaultRequestGreeting = tr(S.contacts_default_request_greeting)
     var requestGreeting by rememberSaveable { mutableStateOf(defaultRequestGreeting) }
+    var showAddContactDialog by rememberSaveable { mutableStateOf(false) }
+    var addContactTarget by rememberSaveable { mutableStateOf("") }
+    var addContactGreeting by rememberSaveable { mutableStateOf(defaultRequestGreeting) }
+    var addContactError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val rootDeptIds = remember(orgDepartments) { OrgTreeBuilder.rootDepartmentIds(orgDepartments) }
     LaunchedEffect(rootDeptIds) {
@@ -215,6 +222,9 @@ fun ContactsScreen(
 
     LaunchedEffect(query) {
         val kw = query.trim()
+        if (kw.isNotEmpty()) {
+            delay(320L)
+        }
         onSearchDirectory(kw)
     }
 
@@ -331,52 +341,54 @@ fun ContactsScreen(
                             )
                         }
                     }
+                }
+            }
 
-                    if (showRequests && contactRequests.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        HorizontalDivider(color = p.border)
-                        contactRequests.forEach { req ->
+            if (showRequests && contactRequests.isNotEmpty()) {
+                items(contactRequests, key = { "req|${it.requestId}" }) { req ->
+                    CohavoraCard(
+                        cornerRadius = 14.dp,
+                        containerColor = p.surfaceAlt,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp),
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AvatarCircle(req.shortName, Color(req.avatarColorHex), size = 32.dp)
-                                    Column {
-                                        Text(req.name, color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                        Text(req.greeting, color = p.textSub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
+                                AvatarCircle(req.shortName, Color(req.avatarColorHex), size = 32.dp)
+                                Column {
+                                    Text(req.name, color = p.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text(req.greeting, color = p.textSub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                if (req.accepted) {
-                                    StatusBadgePill(tr(S.contacts_request_added_badge), BadgeTone.Success)
-                                } else {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(p.surfaceAlt)
-                                                .clickable { onHandleRequest(req.requestId, false) }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(tr(S.contacts_request_reject), color = p.textSub, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(p.accent)
-                                                .clickable { onHandleRequest(req.requestId, true) }
-                                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(tr(S.contacts_request_accept), color = p.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            if (req.accepted) {
+                                StatusBadgePill(tr(S.contacts_request_added_badge), BadgeTone.Success)
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(p.surface)
+                                            .clickable { onHandleRequest(req.requestId, false) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(tr(S.contacts_request_reject), color = p.textSub, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(p.accent)
+                                            .clickable { onHandleRequest(req.requestId, true) }
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(tr(S.contacts_request_accept), color = p.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -659,6 +671,22 @@ fun ContactsScreen(
                                 .clip(actionPillShape)
                                 .background(p.controlPillGlass)
                                 .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, actionPillShape) else Modifier)
+                                .clickable {
+                                    addContactTarget = ""
+                                    addContactGreeting = defaultRequestGreeting
+                                    addContactError = null
+                                    showAddContactDialog = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.PersonAdd, contentDescription = tr(S.contacts_add_contact_cd), tint = p.text, modifier = Modifier.size(19.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(actionPillShape)
+                                .background(p.controlPillGlass)
+                                .then(if (!isSimpleFx) Modifier.border(1.dp, p.glassBorder, actionPillShape) else Modifier)
                                 .clickable { showRequests = !showRequests },
                             contentAlignment = Alignment.Center
                         ) {
@@ -820,61 +848,68 @@ fun ContactsScreen(
                 if (contactGroups.isEmpty()) {
                     Text(tr(S.contacts_no_custom_groups), color = p.textMuted, fontSize = 12.5.sp)
                 } else {
-                    contactGroups.forEach { grp ->
-                        val memberCount = contacts.count { it.groupId == grp.groupId || grp.groupId in it.groupIds }
-                        CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                            if (renamingGroupId == grp.groupId) {
-                                OutlinedTextField(
-                                    value = renameGroupDraft,
-                                    onValueChange = { renameGroupDraft = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    label = { Text(tr(S.contacts_rename_group_label)) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CohavoraOutlineButton(
-                                        text = tr(S.contacts_cancel_btn),
-                                        onClick = { renamingGroupId = null },
-                                        modifier = Modifier.weight(1f)
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(contactGroups, key = { it.groupId }) { grp ->
+                            val memberCount = contacts.count { it.groupId == grp.groupId || grp.groupId in it.groupIds }
+                            CohavoraCard(containerColor = p.surfaceAlt, cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                                if (renamingGroupId == grp.groupId) {
+                                    OutlinedTextField(
+                                        value = renameGroupDraft,
+                                        onValueChange = { renameGroupDraft = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text(tr(S.contacts_rename_group_label)) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp)
                                     )
-                                    CohavoraPrimaryButton(
-                                        text = tr(S.contacts_save_name_btn),
-                                        onClick = {
-                                            val updated = renameGroupDraft.trim()
-                                            if (updated.isNotEmpty()) {
-                                                onRenameGroup(grp.groupId, updated)
-                                                renamingGroupId = null
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(grp.name, color = p.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Text(tr(S.contacts_group_member_count, memberCount), color = p.textSub, fontSize = 11.5.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CohavoraOutlineButton(
+                                            text = tr(S.contacts_cancel_btn),
+                                            onClick = { renamingGroupId = null },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CohavoraPrimaryButton(
+                                            text = tr(S.contacts_save_name_btn),
+                                            onClick = {
+                                                val updated = renameGroupDraft.trim()
+                                                if (updated.isNotEmpty()) {
+                                                    onRenameGroup(grp.groupId, updated)
+                                                    renamingGroupId = null
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(onClick = {
-                                            deleteGroupConfirmId = null
-                                            renamingGroupId = grp.groupId
-                                            renameGroupDraft = grp.name
-                                        }) { Text(tr(S.contacts_rename_btn), fontSize = 12.sp) }
-                                        if (deleteGroupConfirmId == grp.groupId) {
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(grp.name, color = p.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(tr(S.contacts_group_member_count, memberCount), color = p.textSub, fontSize = 11.5.sp)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             TextButton(onClick = {
                                                 deleteGroupConfirmId = null
-                                                onDeleteGroup(grp.groupId)
-                                            }) { Text(tr(S.contacts_confirm_delete_btn), color = p.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                        } else {
-                                            TextButton(onClick = { deleteGroupConfirmId = grp.groupId }) {
-                                                Text(tr(S.contacts_delete_btn), color = p.danger, fontSize = 12.sp)
+                                                renamingGroupId = grp.groupId
+                                                renameGroupDraft = grp.name
+                                            }) { Text(tr(S.contacts_rename_btn), fontSize = 12.sp) }
+                                            if (deleteGroupConfirmId == grp.groupId) {
+                                                TextButton(onClick = {
+                                                    deleteGroupConfirmId = null
+                                                    onDeleteGroup(grp.groupId)
+                                                }) { Text(tr(S.contacts_confirm_delete_btn), color = p.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                            } else {
+                                                TextButton(onClick = { deleteGroupConfirmId = grp.groupId }) {
+                                                    Text(tr(S.contacts_delete_btn), color = p.danger, fontSize = 12.sp)
+                                                }
                                             }
                                         }
                                     }
@@ -885,6 +920,76 @@ fun ContactsScreen(
                 }
             }
         }
+    }
+
+    if (showAddContactDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showAddContactDialog = false
+                addContactError = null
+            },
+            containerColor = p.surface,
+            titleContentColor = p.text,
+            textContentColor = p.textSub,
+            title = {
+                Text(
+                    text = tr(S.contacts_add_dialog_title),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = addContactTarget,
+                        onValueChange = {
+                            addContactTarget = it
+                            addContactError = null
+                        },
+                        label = { Text(tr(S.contacts_add_target_label)) },
+                        singleLine = true,
+                        isError = addContactError != null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = addContactGreeting,
+                        onValueChange = { addContactGreeting = it },
+                        label = { Text(tr(S.contacts_request_greeting_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    addContactError?.let { err ->
+                        Text(err, color = p.danger, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmedTarget = addContactTarget.trim()
+                        if (trimmedTarget.isEmpty()) {
+                            addContactError = AppStrings.get(S.contacts_add_target_empty_err)
+                        } else {
+                            showAddContactDialog = false
+                            addContactError = null
+                            onSendContactRequest(trimmedTarget, addContactGreeting.trim())
+                        }
+                    }
+                ) {
+                    Text(tr(S.contacts_add_send_btn), color = p.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showAddContactDialog = false
+                        addContactError = null
+                    }
+                ) {
+                    Text(tr(S.contacts_cancel_btn), color = p.textSub)
+                }
+            }
+        )
     }
 }
 

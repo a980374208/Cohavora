@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -296,6 +298,29 @@ fun HomeScreen(
     var joinE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
     var joinE2eeKey by rememberSaveable { mutableStateOf("") }
     var joinSheetError by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPasswordMeeting by remember { mutableStateOf<MeetingScheduleItem?>(null) }
+    var pendingMeetingPassword by rememberSaveable { mutableStateOf("") }
+    var pendingPasswordError by rememberSaveable { mutableStateOf<String?>(null) }
+    val isMeetingLocallyActive: (MeetingScheduleItem) -> Boolean = { m ->
+        val normItemId = normalizeMeetingId(m.id)
+        val normItemCode = normalizeMeetingId(m.meetingCode)
+        val normActiveId = activeMeetingId?.let(::normalizeMeetingId).orEmpty()
+        val normActiveCode = activeMeetingCode?.let(::normalizeMeetingId).orEmpty()
+        (normActiveId.isNotEmpty() && (normItemId == normActiveId || normItemCode == normActiveId)) ||
+            (normActiveCode.isNotEmpty() && (normItemId == normActiveCode || normItemCode == normActiveCode))
+    }
+    val requestJoinScheduledMeeting: (MeetingScheduleItem) -> Unit = { meeting ->
+        val targetJoinId = meeting.id.ifBlank { meeting.meetingCode }
+        if (isMeetingLocallyActive(meeting)) {
+            onJoinMeeting(targetJoinId, meeting.password, null, null, null, null)
+        } else if (meeting.hasPassword) {
+            pendingPasswordMeeting = meeting
+            pendingMeetingPassword = meeting.password
+            pendingPasswordError = null
+        } else {
+            onJoinMeeting(targetJoinId, "", null, null, null, null)
+        }
+    }
     var wsCode by rememberSaveable { mutableStateOf("") }
     var wsPwd by rememberSaveable { mutableStateOf("") }
     var wsMicOn by rememberSaveable { mutableStateOf(defaultMicOnJoin) }
@@ -602,7 +627,14 @@ fun HomeScreen(
             activeSheet = HomeSheet.MeetingDetail
         }
         val joinScheduledMeeting: (String) -> Unit = { targetJoinId ->
-            onJoinMeeting(targetJoinId, "", null, null, null, null)
+            val matched = meetings.firstOrNull {
+                it.id == targetJoinId || it.meetingCode == targetJoinId
+            }
+            if (matched != null) {
+                requestJoinScheduledMeeting(matched)
+            } else {
+                onJoinMeeting(targetJoinId, "", null, null, null, null)
+            }
         }
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -1161,39 +1193,45 @@ fun HomeScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Text(tr(S.home_no_contacts_available), color = p.textMuted, fontSize = 12.sp)
                                 } else {
-                                    contacts.forEach { contact ->
-                                        val picked = contact.userId in scheduleInviteeIds
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    scheduleInviteeIds = if (picked) {
-                                                        scheduleInviteeIds - contact.userId
-                                                    } else {
-                                                        scheduleInviteeIds + contact.userId
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                    ) {
+                                        items(contacts, key = { it.userId }) { contact ->
+                                            val picked = contact.userId in scheduleInviteeIds
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        scheduleInviteeIds = if (picked) {
+                                                            scheduleInviteeIds - contact.userId
+                                                        } else {
+                                                            scheduleInviteeIds + contact.userId
+                                                        }
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    AvatarCircle(contact.shortName, androidx.compose.ui.graphics.Color(contact.avatarColorHex), size = 28.dp)
+                                                    Column {
+                                                        Text(contact.name, color = p.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text(contact.department, color = p.textSub, fontSize = 11.sp)
                                                     }
                                                 }
-                                                .padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                AvatarCircle(contact.shortName, androidx.compose.ui.graphics.Color(contact.avatarColorHex), size = 28.dp)
-                                                Column {
-                                                    Text(contact.name, color = p.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text(contact.department, color = p.textSub, fontSize = 11.sp)
-                                                }
+                                                Checkbox(
+                                                    checked = picked,
+                                                    onCheckedChange = { checked ->
+                                                        scheduleInviteeIds = if (checked) {
+                                                            (scheduleInviteeIds + contact.userId).distinct()
+                                                        } else {
+                                                            scheduleInviteeIds - contact.userId
+                                                        }
+                                                    }
+                                                )
                                             }
-                                            Checkbox(
-                                                checked = picked,
-                                                onCheckedChange = { checked ->
-                                                    scheduleInviteeIds = if (checked) {
-                                                        (scheduleInviteeIds + contact.userId).distinct()
-                                                    } else {
-                                                        scheduleInviteeIds - contact.userId
-                                                    }
-                                                }
-                                            )
                                         }
                                     }
                                 }
@@ -1335,9 +1373,8 @@ fun HomeScreen(
                                 },
                                 icon = Icons.Rounded.Videocam,
                                 onClick = {
-                                    val targetId = detail.id.ifBlank { detail.meetingCode }
                                     activeSheet = null
-                                    onJoinMeeting(targetId, detail.password, null, null, null, null)
+                                    requestJoinScheduledMeeting(detail)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1639,6 +1676,80 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    pendingPasswordMeeting?.let { targetMeeting ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingPasswordMeeting = null
+                pendingPasswordError = null
+            },
+            containerColor = p.surface,
+            titleContentColor = p.text,
+            textContentColor = p.textSub,
+            title = {
+                Text(
+                    text = tr(S.home_schedule_pwd_dialog_title),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr(
+                            S.home_schedule_pwd_dialog_desc,
+                            targetMeeting.title.ifBlank { targetMeeting.meetingCode }
+                        ),
+                        fontSize = 13.sp,
+                        color = p.textSub
+                    )
+                    OutlinedTextField(
+                        value = pendingMeetingPassword,
+                        onValueChange = {
+                            pendingMeetingPassword = it
+                            pendingPasswordError = null
+                        },
+                        label = { Text(tr(S.home_schedule_pwd_input_label)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = pendingPasswordError != null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pendingPasswordError?.let { err ->
+                        Text(err, color = p.danger, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmedPwd = pendingMeetingPassword.trim()
+                        if (trimmedPwd.isEmpty()) {
+                            pendingPasswordError = AppStrings.get(S.home_schedule_pwd_empty_err)
+                        } else {
+                            val targetId = targetMeeting.id.ifBlank { targetMeeting.meetingCode }
+                            pendingPasswordMeeting = null
+                            pendingMeetingPassword = ""
+                            pendingPasswordError = null
+                            onJoinMeeting(targetId, trimmedPwd, null, null, null, null)
+                        }
+                    }
+                ) {
+                    Text(tr(S.home_schedule_pwd_join_btn), color = p.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingPasswordMeeting = null
+                        pendingPasswordError = null
+                    }
+                ) {
+                    Text(tr(S.home_schedule_pwd_cancel_btn), color = p.textSub)
+                }
+            }
+        )
     }
 }
 

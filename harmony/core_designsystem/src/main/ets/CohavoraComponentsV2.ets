@@ -15,6 +15,9 @@ export struct StatusBadgePillV2 {
   @Param tone: StatusBadgeTone = StatusBadgeTone.NEUTRAL;
   @Param pillTag: string = '';
   @Param accessibilityLabel: string = '';
+  @Param showDot: boolean = false;
+  @Param showSymbol: boolean = false;
+  @Param symbolRes: Resource = $r('sys.symbol.lock_fill');
 
   private bgColor(p: CohavoraPalette): string {
     switch (this.tone) {
@@ -47,16 +50,24 @@ export struct StatusBadgePillV2 {
   }
 
   build() {
-    Row({ space: 6 }) {
-      Circle({ width: 6, height: 6 })
-        .fill(this.fgColor(paletteForMode(this.themeMode)))
-        .accessibilityLevel('no')
+    Row({ space: 5 }) {
+      if (this.showSymbol) {
+        SymbolGlyph(this.symbolRes)
+          .fontSize(12)
+          .fontColor([this.fgColor(paletteForMode(this.themeMode))])
+          .accessibilityLevel('no')
+      } else if (this.showDot) {
+        Circle({ width: 6, height: 6 })
+          .fill(this.fgColor(paletteForMode(this.themeMode)))
+          .accessibilityLevel('no')
+      }
       Text(this.text)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.fgColor(paletteForMode(this.themeMode)))
         .maxLines(1)
     }
+    .alignItems(VerticalAlign.Center)
     .id(this.pillTag.length > 0 ? this.pillTag : undefined)
     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
     .borderRadius(999)
@@ -74,6 +85,7 @@ export struct AvatarCircleV2 {
   @Param sizeVp: number = 42;
   @Param highlighted: boolean = false;
   @Param presenceStatus: UserPresenceStatus | string = '';
+  @Param fillColor: string = '';
   @Param accessibilityLabel: string = '';
 
   private resolvedAccessibilityText(): string {
@@ -112,6 +124,17 @@ export struct AvatarCircleV2 {
     return '';
   }
 
+  private resolvedDotColor(): string {
+    const presenceColor: string = this.presenceDotColor();
+    if (presenceColor.length > 0) {
+      return presenceColor;
+    }
+    if (this.highlighted) {
+      return paletteForMode(this.themeMode).success;
+    }
+    return '';
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
@@ -128,25 +151,28 @@ export struct AvatarCircleV2 {
             .width(this.sizeVp)
             .height(this.sizeVp)
             .borderRadius(this.sizeVp * 0.5)
-            .backgroundColor(paletteForMode(this.themeMode).accentSoft)
+            .backgroundColor(
+              this.fillColor.length > 0
+                ? this.fillColor
+                : paletteForMode(this.themeMode).accent
+            )
           Text(this.monogram())
-            .fontSize(this.sizeVp * 0.42)
-            .fontWeight(600)
-            .fontColor(paletteForMode(this.themeMode).accent)
+            .fontSize(this.sizeVp * 0.40)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FFFFFFFF')
             .accessibilityLevel('no')
         }
       }
       .width(this.sizeVp)
       .height(this.sizeVp)
       .borderRadius(this.sizeVp * 0.5)
-      .border({
-        width: this.highlighted ? 2 : 0,
-        color: paletteForMode(this.themeMode).success
-      })
 
-      if (this.presenceDotColor().length > 0) {
-        Circle({ width: Math.max(8, this.sizeVp * 0.25), height: Math.max(8, this.sizeVp * 0.25) })
-          .fill(this.presenceDotColor())
+      if (this.resolvedDotColor().length > 0) {
+        Circle({
+          width: Math.max(10, Math.round(this.sizeVp * 0.27)),
+          height: Math.max(10, Math.round(this.sizeVp * 0.27))
+        })
+          .fill(this.resolvedDotColor())
           .stroke(paletteForMode(this.themeMode).surface)
           .strokeWidth(1.5)
           .accessibilityLevel('no')

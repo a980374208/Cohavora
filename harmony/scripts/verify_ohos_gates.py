@@ -334,12 +334,15 @@ def check_sdk_version_parity(ohos_root: Path, errors: List[str]) -> None:
             r"harmony/build-profile\.json5[^\n]*?compatibleSdkVersion[^\n]*?targetSdkVersion[^\n]*?当前均为\s*`([^`]+)`",
             agents_text,
         )
-        if not m:
+        if m:
+            documented_sdk = m.group(1).strip()
+        elif not re.search(
+            r"harmony/build-profile\.json5[^\n]*?compatibleSdkVersion[^\n]*?targetSdkVersion[^\n]*?为准",
+            agents_text,
+        ):
             errors.append(
                 "[sdk-version-parity] AGENTS.md missing explicit compatibleSdkVersion/targetSdkVersion baseline declaration"
             )
-        else:
-            documented_sdk = m.group(1).strip()
 
     for idx, prod in enumerate(products):
         prod_name = str(prod.get("name", f"product[{idx}]"))
@@ -559,6 +562,77 @@ def check_interactive_icon_a11y(
             )
 
 
+def check_strings_bilingual_integrity(ohos_root: Path, modules: List[Path], errors: List[str]) -> None:
+    """Scan *Strings.ets files to block Chinese-only hardcoded returns and empty bilingual table entries."""
+    lang_guard_re = re.compile(
+        r"\b(?:isEn|isZh|currentLanguageCode|langCode|AppStrings|tr|fmt|ZH|EN)\b|_ZH\b|_EN\b"
+    )
+    table_call_re = re.compile(
+        r"\b(?:reg|add[A-Za-z0-9_]*Str)\s*\(\s*['\"]([^'\"]+)['\"]\s*,\s*(['\"`])(.*?)\2\s*,\s*(['\"`])(.*?)\4\s*\)",
+        re.DOTALL,
+    )
+    method_header_re = re.compile(
+        r"\bpublic\s+static\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*:\s*string\s*\{"
+    )
+    for mod in modules:
+        for ets_file in collect_ets_files(mod):
+            if not ets_file.name.endswith("Strings.ets") or ets_file.name == "AppStrings.ets":
+                continue
+            rel = str(ets_file.relative_to(ohos_root)).replace("\\", "/")
+            raw = ets_file.read_text(encoding="utf-8")
+            no_comments = strip_comments_preserving_strings(raw)
+
+            for m in table_call_re.finditer(no_comments):
+                key, zh_val, en_val = m.group(1), m.group(3).strip(), m.group(5).strip()
+                if not zh_val or not en_val:
+                    line_no = no_comments.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"[strings-bilingual-gate] {rel}:{line_no}: empty ZH or EN literal for key '{key}'"
+                    )
+
+            lines = no_comments.splitlines()
+            for idx, line in enumerate(lines):
+                mh = method_header_re.search(line)
+                if not mh:
+                    continue
+                method_name = mh.group(1)
+                end_idx = find_matching_brace_line(lines, idx, start_col=mh.end() - 1)
+                body = "\n".join(lines[idx : end_idx + 1])
+                if re.search(r"\breturn\s+(?:''|\"\")\s*;", body):
+                    if "if" not in body and "?" not in body:
+                        errors.append(
+                            f"[strings-bilingual-gate] {rel}:{idx + 1}: {method_name}() unconditionally returns empty string"
+                        )
+                if CJK_HAN_PATTERN.search(body) and not lang_guard_re.search(body):
+                    errors.append(
+                        f"[strings-bilingual-gate] {rel}:{idx + 1}: {method_name}() returns hardcoded Chinese without English branch"
+                    )
+
+
+def check_full_window_theme_parity(ohos_root: Path, errors: List[str]) -> None:
+    """Enforce Android-aligned EffectScene.FULL_WINDOW root mounting on all 4 main pages."""
+    required_full_window_screens = [
+        ("feature_auth/src/main/ets/LoginScreen.ets", ("EffectScene.LOGIN",)),
+        ("feature_home/src/main/ets/HomeScreen.ets", ("EffectScene.HOME",)),
+        ("feature_contacts/src/main/ets/ContactsScreen.ets", ("EffectScene.PANEL",)),
+        ("feature_settings/src/main/ets/SettingsScreen.ets", ("EffectScene.PANEL",)),
+    ]
+    for rel, forbidden_scenes in required_full_window_screens:
+        target = ohos_root / rel
+        if not target.is_file():
+            continue
+        cleaned = strip_comments_preserving_strings(target.read_text(encoding="utf-8"))
+        if "EffectScene.FULL_WINDOW" not in cleaned:
+            errors.append(
+                f"[full-window-theme-gate] {rel}: must mount EffectBackground with EffectScene.FULL_WINDOW"
+            )
+        for bad in forbidden_scenes:
+            if bad in cleaned:
+                errors.append(
+                    f"[full-window-theme-gate] {rel}: forbidden legacy local scene {bad} (use root EffectScene.FULL_WINDOW)"
+                )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run HarmonyOS static architecture, MVD, strict-ArkTS, and i18n gates.")
     parser.add_argument(
@@ -613,6 +687,8 @@ def main() -> int:
             errors.append("[no-arkts-kernel-fallback] KernelNativeBridge.ets must import libcohavora_ohos_napi.so directly.")
 
     check_i18n_resources(ohos_root, modules, errors)
+    check_strings_bilingual_integrity(ohos_root, modules, errors)
+    check_full_window_theme_parity(ohos_root, errors)
     check_napi_dts_parity(ohos_root, errors)
     check_auth_request_policy(ohos_root, errors)
     check_sdk_version_parity(ohos_root, errors)

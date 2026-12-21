@@ -1,5 +1,6 @@
 #include "whiteboard_canvas.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 #include <QtCore/QThread>
@@ -572,9 +573,10 @@ void WhiteboardCanvas::openTextEditor(QPointF position) {
     AppTheme::setTone(*textBox_, AppTheme::Tone::Light);
     auto *layout = new QVBoxLayout(textBox_);
     layout->setContentsMargins(8, 8, 8, 8);
-    textEdit_ = new QPlainTextEdit(textBox_);
+    auto *textEdit = new MeetingUI::ImePlaceholderPlainTextEdit(textBox_);
+    textEdit_ = textEdit;
     textEdit_->setObjectName(QStringLiteral("whiteboardTextEditor"));
-    textEdit_->setPlaceholderText(tr("Enter text (Ctrl+Enter to apply, Esc to cancel)"));
+    textEdit->setManagedPlaceholderText(tr("Enter text (Ctrl+Enter to apply, Esc to cancel)"));
     Style::setSurfaceRole(*textEdit_, Style::SurfaceRole::InputField);
     Style::setTypographyRole(*textEdit_, Style::TypographyRole::Body);
     textEdit_->installEventFilter(this);

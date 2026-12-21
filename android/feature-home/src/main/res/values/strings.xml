@@ -144,4 +144,10 @@
     <string name="home_combo_custom">Custom</string>
     <string name="home_meeting_status_unsupported">Unsupported</string>
     <string name="home_meeting_status_completed">Completed</string>
+    <string name="home_schedule_pwd_dialog_title">Meeting Password Required</string>
+    <string name="home_schedule_pwd_dialog_desc">Enter the meeting password to join %1$s.</string>
+    <string name="home_schedule_pwd_input_label">Meeting password</string>
+    <string name="home_schedule_pwd_empty_err">Please enter the meeting password</string>
+    <string name="home_schedule_pwd_join_btn">Join</string>
+    <string name="home_schedule_pwd_cancel_btn">Cancel</string>
 </resources>

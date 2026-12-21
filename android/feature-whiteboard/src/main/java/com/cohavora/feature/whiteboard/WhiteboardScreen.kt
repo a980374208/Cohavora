@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -829,7 +830,44 @@ fun WhiteboardScreen(
                         }
                     }
                 )
-                Text("$displayPageNumber / $totalPageCount", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                if (totalPageCount > 1) {
+                    LazyRow(
+                        modifier = Modifier.widthIn(max = 128.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(totalPageCount, key = { it }) { pageIdx ->
+                            val isSelected = pageIdx == (displayPageNumber - 1)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isSelected) Color(0xFF0D7A67) else Color(0x28FFFFFF))
+                                    .clickable {
+                                        if (wbState.connectedToKernel && kernelPages.isNotEmpty()) {
+                                            if (wbState.canAdmin) {
+                                                val target = kernelPages.getOrNull(pageIdx)
+                                                if (target != null) onSelectPage(target.pageId)
+                                            } else {
+                                                toastMsg = AppStrings.get(S.wb_err_only_host_switch_page)
+                                            }
+                                        } else {
+                                            currentPage = pageIdx
+                                        }
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${pageIdx + 1}",
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text("$displayPageNumber / $totalPageCount", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = tr(S.wb_next_page_cd),
@@ -1647,6 +1685,9 @@ private fun isHit(
     val sy = st.y * pageRect.height
     val ex = en.x * pageRect.width
     val ey = en.y * pageRect.height
+    if (s.tool == WhiteboardTool.Line || s.tool == WhiteboardTool.Arrow) {
+        return distancePointToSegment(px, py, sx, sy, ex, ey) <= maxOf(tolPx, 12f)
+    }
     return px in (min(sx, ex) - tolPx)..(maxOf(sx, ex) + tolPx) &&
         py in (min(sy, ey) - tolPx)..(maxOf(sy, ey) + tolPx)
 }

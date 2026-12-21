@@ -147,6 +147,7 @@ import {
   TranscriptSegmentDelegate
 } from './mvd/TranscriptSegmentDelegate';
 import {
+  DanmakuComposerBar,
   DanmakuRenderItem,
   DanmakuStageOverlay
 } from './danmaku/DanmakuStageOverlay';
@@ -964,6 +965,7 @@ export struct MeetingScreen {
     localIsAuthority: false
   };
   @State danmakuCooldownMs: number = 0;
+  @State danmakuComposerVisible: boolean = false;
   @State pollCards: Array<PollCardItem> = [];
   @State pollLocalIsHost: boolean = false;
   @State pollLocalIsAuthority: boolean = false;
@@ -1225,6 +1227,7 @@ export struct MeetingScreen {
     this.pagerTimer = -1;
     this.remoteShareVisible = false;
     this.meetingEngine?.setRemoteControlViewVisible(false);
+    this.meetingEngine?.setWhiteboardViewportActive(false);
     if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.MINUTES) {
       this.handleMinutesSheetClosed();
     }
@@ -1380,7 +1383,12 @@ export struct MeetingScreen {
         rosiness: cfg.beauty.rosiness,
         sharpen: cfg.beauty.sharpen,
         lutStrength: cfg.beauty.lutStrength,
-        lutId: cfg.beauty.lutId
+        lutId: cfg.beauty.lutId,
+        backlight: cfg.beauty.backlight,
+        underEye: cfg.beauty.underEye,
+        teethWhiten: cfg.beauty.teethWhiten,
+        eyeBrighten: cfg.beauty.eyeBrighten,
+        nasolabial: cfg.beauty.nasolabial
       },
       reshape: {
         enabled: cfg.reshape.enabled,
@@ -1464,7 +1472,12 @@ export struct MeetingScreen {
       rosiness: src.beauty.rosiness,
       sharpen: src.beauty.sharpen,
       lutStrength: src.beauty.lutStrength,
-      lutId: src.beauty.lutId
+      lutId: src.beauty.lutId,
+      backlight: src.beauty.backlight,
+      underEye: src.beauty.underEye,
+      teethWhiten: src.beauty.teethWhiten,
+      eyeBrighten: src.beauty.eyeBrighten,
+      nasolabial: src.beauty.nasolabial
     };
     base.reshape = {
       enabled: src.reshape.enabled,
@@ -3139,6 +3152,11 @@ export struct MeetingScreen {
         targetStreamId: this.meetingState.activeShareTrackSid,
         drawMode: !passive && this.annotationDrawMode,
         hideBottomToolbar: passive,
+        contentWidth: this.remoteShareFrameWidth,
+        contentHeight: this.remoteShareFrameHeight,
+        viewportScale: this.remoteShareTransform.scale,
+        viewportOffsetX: this.remoteShareTransform.offsetX,
+        viewportOffsetY: this.remoteShareTransform.offsetY,
         annotationBus: this.meetingEngine.getAnnotationBus(),
         onToggleDrawMode: (nextDraw: boolean) => {
           this.annotationDrawMode = nextDraw;
@@ -3242,9 +3260,6 @@ export struct MeetingScreen {
             this.renderRemoteShareVideo();
           },
           overlayContent: () => {
-            if (!this.annotationOverlayActive) {
-              this.renderRemoteShareAnnotation(true);
-            }
           }
         })
         .width('100%')
@@ -3268,9 +3283,7 @@ export struct MeetingScreen {
               }))
         }
 
-        if (this.annotationOverlayActive) {
-          this.renderRemoteShareAnnotation(false);
-        }
+        this.renderRemoteShareAnnotation(!this.annotationOverlayActive);
 
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           StatusBadgePill({
@@ -3621,7 +3634,7 @@ export struct MeetingScreen {
       {
         key: 'copilot_minutes',
         label: MeetingStrings.moreCopilotTile(),
-        symbolRes: $r('sys.symbol.AI_star_3'),
+        symbolRes: $r('sys.symbol.wand_and_stars'),
         onTap: () => {
           this.openSheet(MeetingActiveSheet.MINUTES);
         }
@@ -3630,9 +3643,11 @@ export struct MeetingScreen {
         key: 'whiteboard',
         label: MeetingStrings.whiteboard(),
         symbolRes: $r('sys.symbol.paintbrush_fill'),
+        testTag: 'cohavora_meeting_more_whiteboard_tile',
         onTap: () => {
           this.dismissSheet();
           this.showInlineWhiteboard = true;
+          this.meetingEngine?.setWhiteboardViewportActive(true);
         }
       },
       {
@@ -3724,6 +3739,18 @@ export struct MeetingScreen {
     }
 
     tiles.push({
+      key: 'danmaku_send',
+      label: MeetingStrings.moreDanmakuTile(),
+      symbolRes: $r('sys.symbol.message'),
+      highlighted: this.danmakuComposerVisible,
+      testTag: 'cohavora_meeting_more_danmaku_send_tile',
+      onTap: () => {
+        this.dismissSheet();
+        this.danmakuComposerVisible = !this.danmakuComposerVisible;
+      }
+    });
+
+    tiles.push({
       key: 'danmaku',
       label: MeetingStrings.moreDanmakuToggleTile(this.danmakuPolicy.localVisible),
       symbolRes: this.danmakuPolicy.localVisible
@@ -3754,7 +3781,7 @@ export struct MeetingScreen {
     tiles.push({
       key: 'video_effects',
       label: MeetingStrings.moreVideoEffectsTile(),
-      symbolRes: $r('sys.symbol.AI_star_3'),
+      symbolRes: $r('sys.symbol.wand_and_stars'),
       highlighted: this.mediaEffectsHasActiveVideo,
       testTag: 'cohavora_meeting_more_video_effects_tile',
       onTap: () => {
@@ -4534,6 +4561,24 @@ export struct MeetingScreen {
         .borderRadius(999)
         .onClick(() => {
           this.chatRecipientPickerOpen = !this.chatRecipientPickerOpen;
+        })
+
+        Button({ type: ButtonType.Normal }) {
+          Text(MeetingStrings.moreDanmakuTile())
+            .fontSize(12)
+            .fontColor(this.danmakuComposerVisible ? paletteForMode(this.themeMode).onAccent : paletteForMode(this.themeMode).accent)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        }
+        .accessibilityText(MeetingStrings.moreDanmakuTile())
+        .backgroundColor(
+          this.danmakuComposerVisible
+            ? paletteForMode(this.themeMode).accent
+            : paletteForMode(this.themeMode).accentSoft
+        )
+        .borderRadius(999)
+        .onClick(() => {
+          this.dismissSheet();
+          this.danmakuComposerVisible = true;
         })
 
         Button({ type: ButtonType.Circle }) {
@@ -6481,6 +6526,43 @@ export struct MeetingScreen {
         .layoutWeight(1)
         .padding({ left: 10, right: 10 })
 
+        if (this.danmakuComposerVisible) {
+          Column() {
+            DanmakuComposerBar({
+              themeMode: this.themeMode,
+              policyEnabled: this.danmakuPolicy.enabled,
+              hostOnly: this.danmakuPolicy.hostOnly,
+              localVisible: this.danmakuPolicy.localVisible,
+              localIsAuthority: this.danmakuPolicy.localIsAuthority || this.isLocalHost(),
+              cooldownRemainingMs: this.danmakuCooldownMs,
+              strings: MeetingStrings.danmakuOverlayStrings(),
+              onSendDanmaku: (text: string, colorIndex: number, sizeTier: number, style: number) => {
+                const ctrl: DanmakuPollController | null =
+                  this.meetingEngine !== null ? this.meetingEngine.getDanmakuPollController() : null;
+                if (ctrl === null) {
+                  return;
+                }
+                const outcome = ctrl.sendDanmaku(text, colorIndex, sizeTier, style);
+                if (!outcome.ok) {
+                  this.showTempToast(MeetingStrings.danmakuSendFailedToast(outcome.reasonCode));
+                }
+              },
+              onToggleLocalVisible: (visible: boolean) => {
+                this.meetingEngine?.getDanmakuPollController().setDanmakuLocalVisible(visible);
+              },
+              onUpdatePolicy: (enabled: boolean, hostOnly: boolean) => {
+                this.meetingEngine?.getDanmakuPollController().setDanmakuPolicy(enabled, hostOnly);
+              },
+              onClose: () => {
+                this.danmakuComposerVisible = false;
+              }
+            })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 540 })
+          .padding({ left: 12, right: 12, bottom: 6 })
+        }
+
         // Floating Dark Glass Bottom Dock
         Row({ space: 6 }) {
           MeetingDockButton({
@@ -6592,6 +6674,7 @@ export struct MeetingScreen {
           },
           onClose: () => {
             this.showInlineWhiteboard = false;
+            this.meetingEngine?.setWhiteboardViewportActive(false);
           }
         })
         .width('100%')

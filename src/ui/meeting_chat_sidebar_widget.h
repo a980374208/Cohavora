@@ -17,12 +17,12 @@
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QShowEvent>
+#include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/ui/window/app_dialog.h"
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
-#include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QWidget>
 
@@ -41,7 +41,7 @@ class MeetingChatModel;
 // ----------------------------------------------------
 // ChatInputEdit: Multi-line input box supporting Enter-to-send and clipboard image paste (Ctrl+V)
 // ----------------------------------------------------
-class ChatInputEdit : public QPlainTextEdit {
+class ChatInputEdit : public MeetingUI::ImePlaceholderPlainTextEdit {
     Q_OBJECT
 public:
     explicit ChatInputEdit(QWidget *parent = nullptr);

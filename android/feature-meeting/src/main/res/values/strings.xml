@@ -594,4 +594,22 @@
     <string name="meeting_ft_pres_timeout">Timeout</string>
     <string name="meeting_ft_pres_unsupported">Unsupported</string>
     <string name="meeting_ft_pres_reset">Reset</string>
+    <string name="meeting_mod_mute_all_btn">Mute All</string>
+    <string name="meeting_mod_unmute_all_btn">Unmute All</string>
+    <string name="meeting_mod_mute_member_cd">Mute participant</string>
+    <string name="meeting_mod_spotlight_cd">Spotlight participant</string>
+    <string name="meeting_mod_unspotlight_cd">Cancel spotlight</string>
+    <string name="meeting_mod_remove_member_cd">Remove participant</string>
+    <string name="meeting_mod_spotlight_badge">Spotlight</string>
+    <string name="meeting_mod_all_muted_badge">All Muted</string>
+    <string name="meeting_mod_remove_confirm_title">Remove Participant</string>
+    <string name="meeting_mod_remove_confirm_desc">Remove %1$s from this meeting?</string>
+    <string name="meeting_mod_remove_confirm_btn">Remove</string>
+    <string name="meeting_mod_cancel_btn">Cancel</string>
+    <string name="meeting_chat_to_label">To: %1$s</string>
+    <string name="meeting_chat_everyone">Everyone</string>
+    <string name="meeting_chat_private_badge">Private</string>
+    <string name="meeting_chat_private_to_badge">Private → %1$s</string>
+    <string name="meeting_chat_recall_btn">Recall</string>
+    <string name="meeting_chat_select_recipient_title">Select Recipient</string>
 </resources>

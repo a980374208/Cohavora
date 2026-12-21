@@ -20,7 +20,7 @@ if(NOT DEFINED OHOS_STL OR OHOS_STL STREQUAL "")
 endif()
 set(OHOS_STL "${OHOS_STL}" CACHE STRING "OHOS C++ STL")
 
-set(_cohavora_ohos_sdk_native "E:/vsSource/WebRTC/Cohavora-private/ohos-sdk-native")
+set(_cohavora_ohos_sdk_native "E:/vsSource/WebRTC/Cohavora-test/ohos-sdk-native")
 if(NOT EXISTS "${_cohavora_ohos_sdk_native}/build/cmake/ohos.toolchain.cmake")
     if(DEFINED ENV{OHOS_SDK_NATIVE} AND NOT "$ENV{OHOS_SDK_NATIVE}" STREQUAL "")
         file(TO_CMAKE_PATH "$ENV{OHOS_SDK_NATIVE}" _cohavora_ohos_sdk_native)

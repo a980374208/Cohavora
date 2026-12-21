@@ -43,6 +43,12 @@
     <string name="ds_copilot_empty_in_meeting_desc">• 总结会议聊天、实时字幕、核心结论与待办行动项\n• 诊断当前音视频质量、渲染与网络遥测状态\n• 支持附加图片、#上下文胶囊或输入 / 触发快捷指令</string>
     <string name="ds_copilot_empty_lobby_title">会前大厅 AI 助手</string>
     <string name="ds_copilot_empty_lobby_desc">• 查询日程、音视频设备、应用更新与客户端偏好设置\n• 经确认后发起快速会议或按会议号加入会议\n• 支持附加图片、#上下文胶囊或输入 / 触发快捷指令</string>
+    <string name="ds_copilot_quick_meeting_summary">总结会议要点与待办行动项</string>
+    <string name="ds_copilot_quick_meeting_qos">诊断当前音视频与网络质量</string>
+    <string name="ds_copilot_quick_meeting_chat">提炼最近会议聊天重点</string>
+    <string name="ds_copilot_quick_lobby_schedule">查看我今天的日程安排</string>
+    <string name="ds_copilot_quick_lobby_devices">检查音视频设备与权限状态</string>
+    <string name="ds_copilot_quick_lobby_start">帮我发起一场快速会议</string>
     <string name="ds_copilot_sender_me">我</string>
     <string name="ds_copilot_sender_assistant">AI 助手</string>
     <string name="ds_copilot_streaming_badge">生成中…</string>

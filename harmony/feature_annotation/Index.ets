@@ -6,6 +6,8 @@ export {
   ANN_STORAGE_ACTION_SEQ,
   ANN_STORAGE_ACTION_CMD,
   ANN_STORAGE_DUAL_WINDOW,
+  ANN_STORAGE_TOOL,
+  ANN_STORAGE_COLOR,
   OverlayWindowAdapter,
   ParentWindowBounds,
   AnnotationOverlayCapability,

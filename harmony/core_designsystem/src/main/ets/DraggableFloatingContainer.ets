@@ -1,8 +1,11 @@
 import { AppearanceMode, FloatingPosition, FloatingWindowPhysics } from 'core_model';
 import {
   COHAVORA_BOTTOM_INSET_VP_KEY,
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
+  navGlassBg,
   paletteForMode
 } from './CohavoraTheme';
 
@@ -16,6 +19,8 @@ function emptyFloatingContent(): void {}
 @Component
 export struct DraggableFloatingContainer {
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_TOP_INSET_VP_KEY) topAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
 
@@ -49,8 +54,7 @@ export struct DraggableFloatingContainer {
         .height(72)
         .justifyContent(FlexAlign.Center)
         .borderRadius(14)
-        .backgroundColor(paletteForMode(this.themeMode).glassBg)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+        .backgroundColor(navGlassBg(paletteForMode(this.themeMode), this.effectMode, this.panelOpacityDelta))
         .border({ width: 1, color: paletteForMode(this.themeMode).glassBorder })
         .shadow({ radius: 12, color: '#33000000', offsetX: 0, offsetY: 4 })
         .position({

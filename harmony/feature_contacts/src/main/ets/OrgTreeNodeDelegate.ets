@@ -11,14 +11,20 @@ import {
   CohavoraPalette,
   StatusBadgePillV2,
   StatusBadgeTone,
+  cardAltGlass,
+  cardGlass,
+  effectiveGlassBorder,
   paletteForMode
 } from 'core_designsystem';
 import { ContactsStrings } from './ContactsStrings';
 import { createPlaceholderOrgNode } from './ContactsTypes';
 
+@ReusableV2
 @ComponentV2
 export struct OrgTreeNodeDelegate {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param appLangCode: string = AppStrings.currentLanguageCode();
 
   @Param node: VisibleOrgNode = createPlaceholderOrgNode();
@@ -111,8 +117,12 @@ export struct OrgTreeNodeDelegate {
         .layoutWeight(1)
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(14)
-        .backgroundColor(this.node.depth === 0 ? this.palette().surfaceAlt : this.palette().surface)
-        .border({ width: 1, color: this.palette().border })
+        .backgroundColor(
+          this.node.depth === 0
+            ? cardAltGlass(this.palette(), this.effectMode, this.panelOpacityDelta)
+            : cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta)
+        )
+        .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
         .onClick(() => {
           this.onToggleFolder(this.node.departmentId);
         })
@@ -188,10 +198,14 @@ export struct OrgTreeNodeDelegate {
         .layoutWeight(1)
         .padding({ left: 12, right: 12, top: 9, bottom: 9 })
         .borderRadius(14)
-        .backgroundColor(this.isSelected ? this.palette().accentSoft : this.palette().surface)
+        .backgroundColor(
+          this.isSelected ? this.palette().accentSoft : cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta)
+        )
         .border({
           width: 1,
-          color: this.isSelected ? this.palette().accent : this.palette().border
+          color: this.isSelected
+            ? this.palette().accent
+            : effectiveGlassBorder(this.palette(), this.effectMode)
         })
         .onClick(() => {
           if (this.node.member !== null) {

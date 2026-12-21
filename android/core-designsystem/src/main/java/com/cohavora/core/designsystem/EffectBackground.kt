@@ -4,30 +4,24 @@ import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.VisualEffectMode
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.RuntimeShader
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -672,70 +666,6 @@ private class EffectTexture(context: Context, val scene: EffectScene) :
     }
 }
 
-private const val AGSL_AMBIENT_SHADER = """
-uniform float2 uRes;
-uniform float uTime;
-uniform float4 uBg;
-uniform float4 uAccent;
-uniform float uStyle;
-
-half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / max(uRes, float2(1.0, 1.0));
-    float2 p = uv * 2.0 - 1.0;
-    float t = uTime * 0.35;
-    float w1 = sin(p.x * 2.1 + t) * cos(p.y * 1.7 - t * 0.8);
-    float w2 = cos((p.x + p.y) * 1.8 - t * 0.65);
-    float glow = clamp(0.18 + 0.14 * w1 + 0.10 * w2, 0.0, 0.42);
-    float aura = (uStyle > 0.5) ? smoothstep(0.95, 0.10, length(p - float2(0.18 * sin(t), 0.14 * cos(t)))) * 0.28 : 0.0;
-    float3 col = mix(uBg.rgb, uAccent.rgb, clamp(glow + aura, 0.0, 0.55));
-    return half4(half3(col), 1.0h);
-}
-"""
-
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-@Composable
-private fun AgslAmbientBackdrop(
-    bgArgb: Int,
-    accentArgb: Int,
-    style: VisualEffectMode,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val shader = remember { RuntimeShader(AGSL_AMBIENT_SHADER) }
-    var elapsedSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
-        var startNs = 0L
-        while (true) {
-            withFrameNanos { frameNs ->
-                if (startNs == 0L) startNs = frameNs
-                elapsedSec = ((frameNs - startNs) / 1_000_000_000.0).toFloat() % 3600f
-            }
-        }
-    }
-    val bgR = ((bgArgb shr 16) and 0xFF) / 255f
-    val bgG = ((bgArgb shr 8) and 0xFF) / 255f
-    val bgB = (bgArgb and 0xFF) / 255f
-    val acR = ((accentArgb shr 16) and 0xFF) / 255f
-    val acG = ((accentArgb shr 8) and 0xFF) / 255f
-    val acB = (accentArgb and 0xFF) / 255f
-    val styleCode = if (style == VisualEffectMode.Nebula) 1f else 0f
-
-    Box(
-        modifier = modifier.drawWithCache {
-            shader.setFloatUniform("uRes", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-            shader.setFloatUniform("uBg", bgR, bgG, bgB, 1f)
-            shader.setFloatUniform("uAccent", acR, acG, acB, 1f)
-            shader.setFloatUniform("uStyle", styleCode)
-            val brush = ShaderBrush(shader)
-            onDrawBehind {
-                shader.setFloatUniform("uTime", elapsedSec)
-                drawRect(brush = brush)
-            }
-        }
-    )
-}
-
 @Composable
 fun EffectBox(
     scene: EffectScene,
@@ -781,24 +711,11 @@ fun EffectBox(
             host[0]?.point(0f, 0f, false)
         }
     }
-    val useAgslGpuBackdrop = enabled &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        effect != VisualEffectMode.Custom &&
-        scene != EffectScene.Hero &&
-        scene != EffectScene.Login
     val bgArgb = (if (scene == EffectScene.Home || scene == EffectScene.Login || scene == EffectScene.FullWindow || scene == EffectScene.RoomPerimeter) p.bg else p.surface).toArgb()
     val accentArgb = p.accent.toArgb()
 
     Box(modifier.then(input)) {
-        if (useAgslGpuBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            AgslAmbientBackdrop(
-                bgArgb = bgArgb,
-                accentArgb = accentArgb,
-                style = effect,
-                active = state != EffectState.Suspended,
-                modifier = Modifier.matchParentSize()
-            )
-        } else if (enabled) {
+        if (enabled) {
             AndroidView(
                 factory = { context -> EffectTexture(context, scene).also { host[0] = it } },
                 modifier = Modifier.matchParentSize().onGloballyPositioned {

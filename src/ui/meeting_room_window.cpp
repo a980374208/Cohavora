@@ -1881,7 +1881,26 @@ void MeetingRoomWindow::loadPersistedMeetingChat() {
 	const QString mId = effectiveMeetingId();
 	if (mId.isEmpty()) return;
 	_chatSidebar->setMeetingInfo(mId, windowTitle());
-	const auto saved = OpenMeeting::MeetingChatStore().loadMessages(chatAccountScopeKey(), mId, &_chatPersistenceLoaded);
+	const QString scope = chatAccountScopeKey();
+	const bool roomEncrypted = _room && _room->e2ee_manager() &&
+		_room->e2ee_manager()->enabled() &&
+		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
+	const bool meetingEncrypted = roomEncrypted || (_coordinator && _coordinator->requiresEncryption());
+	const bool allowEncryptedPersistence = (_cameraSessionManager
+		? _cameraSessionManager->meetingSecurityPreferences()
+		: OpenMeeting::SessionManager::instance().meetingSecurityPreferences()).persistEncryptedMeetingHistory;
+	OpenMeeting::MeetingChatStore store;
+	std::optional<bool> savedE2ee;
+	bool wasPlaintext = false;
+	const auto saved = store.loadMessages(scope, mId, &_chatPersistenceLoaded, &savedE2ee, &wasPlaintext);
+	const bool isEncryptedArchive = meetingEncrypted || savedE2ee.value_or(false);
+	if (isEncryptedArchive && !allowEncryptedPersistence) {
+		store.deleteHistory(scope, mId);
+		return;
+	}
+	if (isEncryptedArchive && wasPlaintext && _chatPersistenceLoaded && !saved.isEmpty()) {
+		store.saveMessages(scope, mId, saved, true);
+	}
 	if (!saved.isEmpty()) {
 		_chatSidebar->setPersistedMessages(saved);
 	}
@@ -1901,7 +1920,26 @@ void MeetingRoomWindow::flushPersistedMeetingChat() {
 	if (mId.isEmpty()) return;
 	const auto all = _chatSidebar->allMessages();
 	if (all.isEmpty()) return;
-	if (!_chatPersistenceLoaded || !OpenMeeting::MeetingChatStore().saveMessages(chatAccountScopeKey(), mId, all)) {
+	const QString scope = chatAccountScopeKey();
+	const bool roomEncrypted = _room && _room->e2ee_manager() &&
+		_room->e2ee_manager()->enabled() &&
+		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
+	const bool meetingEncrypted = roomEncrypted || (_coordinator && _coordinator->requiresEncryption());
+	const bool allowEncryptedPersistence = (_cameraSessionManager
+		? _cameraSessionManager->meetingSecurityPreferences()
+		: OpenMeeting::SessionManager::instance().meetingSecurityPreferences()).persistEncryptedMeetingHistory;
+	OpenMeeting::MeetingChatStore store;
+	if (meetingEncrypted && !allowEncryptedPersistence) {
+		store.deleteHistory(scope, mId);
+		return;
+	}
+	std::optional<bool> e2eeFlag;
+	if (meetingEncrypted) {
+		e2eeFlag = true;
+	} else if (_room || (_coordinator && _coordinator->state() != OpenMeeting::MeetingState::Idle)) {
+		e2eeFlag = false;
+	}
+	if (!_chatPersistenceLoaded || !store.saveMessages(scope, mId, all, e2eeFlag)) {
 		QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not save meeting history."), this);
 	}
 }
@@ -1911,7 +1949,25 @@ void MeetingRoomWindow::loadPersistedMeetingTranscript() {
 	const QString mId = effectiveMeetingId();
 	if (mId.isEmpty()) return;
 	_transcriptSidebar->setMeetingInfo(mId, windowTitle());
-	const auto archive = OpenMeeting::MeetingTranscriptStore().loadArchive(chatAccountScopeKey(), mId, &_transcriptPersistenceLoaded);
+	const QString scope = chatAccountScopeKey();
+	const bool roomEncrypted = _room && _room->e2ee_manager() &&
+		_room->e2ee_manager()->enabled() &&
+		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
+	const bool meetingEncrypted = roomEncrypted || (_coordinator && _coordinator->requiresEncryption());
+	const bool allowEncryptedPersistence = (_cameraSessionManager
+		? _cameraSessionManager->meetingSecurityPreferences()
+		: OpenMeeting::SessionManager::instance().meetingSecurityPreferences()).persistEncryptedMeetingHistory;
+	OpenMeeting::MeetingTranscriptStore store;
+	bool wasPlaintext = false;
+	const auto archive = store.loadArchive(scope, mId, &_transcriptPersistenceLoaded, &wasPlaintext);
+	const bool isEncryptedArchive = meetingEncrypted || archive.e2eeRequired.value_or(false);
+	if (isEncryptedArchive && !allowEncryptedPersistence) {
+		store.deleteArchive(scope, mId);
+		return;
+	}
+	if (isEncryptedArchive && wasPlaintext && _transcriptPersistenceLoaded && !archive.isEmpty()) {
+		store.saveArchive(scope, mId, archive);
+	}
 	if (!archive.isEmpty()) {
 		_transcriptSidebar->setPersistedArchive(archive);
 		_lastMinutesTranscriptCount = archive.entries.size();
@@ -1942,6 +1998,20 @@ void MeetingRoomWindow::flushPersistedMeetingTranscript(bool refreshMinutes) {
 		_room->e2ee_manager()->enabled() &&
 		_room->e2ee_manager()->encryption_type() != livekit::EncryptionType::NONE;
 	const bool coordinatorEncrypted = _coordinator && _coordinator->requiresEncryption();
+	const bool allowEncryptedPersistence = (_cameraSessionManager
+		? _cameraSessionManager->meetingSecurityPreferences()
+		: OpenMeeting::SessionManager::instance().meetingSecurityPreferences()).persistEncryptedMeetingHistory;
+	if ((roomEncrypted || coordinatorEncrypted) && !allowEncryptedPersistence) {
+		if (refreshMinutes && !archive.entries.isEmpty() && archive.minutes.isEmpty()) {
+			archive.minutes = OpenMeeting::MeetingMinutesService::buildExtractiveMinutes(
+				mId, windowTitle(), archive.entries, collectTranscriptParticipantNames());
+			_transcriptSidebar->setMinutesDocument(archive.minutes);
+			_lastMinutesTranscriptCount = archive.entries.size();
+		}
+		store.deleteArchive(scope, mId);
+		_minutesSavePending = false;
+		return;
+	}
 	bool writable = _transcriptPersistenceLoaded;
 	if (writable) {
 		const auto existing = store.loadArchive(scope, mId, &writable);
@@ -1951,6 +2021,11 @@ void MeetingRoomWindow::flushPersistedMeetingTranscript(bool refreshMinutes) {
 			archive.e2eeRequired = false;
 		} else {
 			archive.e2eeRequired = existing.e2eeRequired;
+		}
+		if (archive.e2eeRequired.value_or(false) && !allowEncryptedPersistence) {
+			store.deleteArchive(scope, mId);
+			_minutesSavePending = false;
+			return;
 		}
 		// The detail dialog can save newer minutes while this room is open.
 		if (writable && !_minutesSavePending) {
@@ -3823,7 +3898,10 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
             (local || trackKeyForRenderKey(renderKey) == key);
     };
     const auto target = currentParticipant();
-    const auto canManage = [this, local] { return local || (_coordinator && _coordinator->isHost()); };
+    const auto canManage = [this, local, targetIdentity = target ? target->identity : QString()] {
+        return local || (_coordinator && !targetIdentity.isEmpty() &&
+            _coordinator->canModerateParticipant(targetIdentity));
+    };
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("videoTileActions"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -3834,21 +3912,25 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
     };
     if (target && canManage()) {
         const bool muted = local ? _pendingAudioMuted.value_or(_config.audioMuted) : target->isAudioMuted;
-        if (!muted || target->permissions.can_publish) {
+        const bool allowMic = target->permissions.AllowsTrackSource(livekit::TrackSource::Microphone);
+        if (!muted || allowMic) {
             add(muted ? (local ? tr("Unmute") : tr("Request unmute")) : tr("Mute"), "tileMicrophone",
                 [this, local, muted, currentParticipant, canManage] {
                     const auto now = currentParticipant();
-                    if (!now || !canManage() || (muted && !now->permissions.can_publish)) return;
+                    if (!now || !canManage() ||
+                        (muted && !now->permissions.AllowsTrackSource(livekit::TrackSource::Microphone))) return;
                     if (local) requestLocalMicrophone(!muted);
                     else _coordinator->requestParticipantMicrophone(now->identity, muted);
                 });
         }
         const bool enabled = local ? _pendingVideoEnabled.value_or(_config.videoEnabled) : target->isVideoEnabled;
-        if (!screenShare && (enabled || target->permissions.can_publish)) {
+        const bool allowCam = target->permissions.AllowsTrackSource(livekit::TrackSource::Camera);
+        if (!screenShare && (enabled || allowCam)) {
             add(enabled ? tr("Stop video") : (local ? tr("Start video") : tr("Request video")), "tileCamera",
                 [this, local, enabled, currentParticipant, canManage] {
                     const auto now = currentParticipant();
-                    if (!now || !canManage() || (!enabled && !now->permissions.can_publish)) return;
+                    if (!now || !canManage() ||
+                        (!enabled && !now->permissions.AllowsTrackSource(livekit::TrackSource::Camera))) return;
                     if (local) requestLocalCamera(!enabled);
                     else _coordinator->requestParticipantCamera(now->identity, !enabled);
                 });

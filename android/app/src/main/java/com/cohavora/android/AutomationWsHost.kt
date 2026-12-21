@@ -3,11 +3,14 @@ package com.cohavora.android
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.util.Base64
+import com.cohavora.core.designsystem.CustomThemeHost
 import com.cohavora.core.kernel.KernelInfoProvider
 import com.cohavora.core.media.AndroidDiagnosticsExporter
 import com.cohavora.core.media.NativeSurfaceRendererBridge
 import com.cohavora.core.media.DiagnosticEventRingBuffer
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
+import com.cohavora.core.model.AppSettingsState
 import com.cohavora.core.model.AppearanceMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.MeetingLayoutMode
@@ -15,6 +18,7 @@ import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.StartupPhase
 import com.cohavora.core.model.VideoCodecPreference
 import com.cohavora.core.model.ViewportIntentUi
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.kernel.AutomationWsBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -489,52 +493,117 @@ internal class AutomationWsHost(
                 }
 
                 "SetClientPreferences" -> {
-                    app.settingsStore.update { cur ->
-                        var next = cur
-                        if (req.has("enableMicrophoneOnJoin")) {
-                            next = next.copy(autoMicOnJoin = req.optBoolean("enableMicrophoneOnJoin", next.autoMicOnJoin))
+                    val wantClearCustom = req.optBoolean("clearCustomTheme", false)
+                    val zipB64 = req.optString("customThemeZipBase64", "").trim()
+                    val shareCode = req.optString("customThemeShareCode", "").trim()
+                    val applyPrefs = { forceCustomMode: Boolean ->
+                        app.settingsStore.update { cur ->
+                            var next = cur
+                            if (req.has("enableMicrophoneOnJoin")) {
+                                next = next.copy(autoMicOnJoin = req.optBoolean("enableMicrophoneOnJoin", next.autoMicOnJoin))
+                            }
+                            if (req.has("enableCameraOnJoin")) {
+                                next = next.copy(autoCamOnJoin = req.optBoolean("enableCameraOnJoin", next.autoCamOnJoin))
+                            }
+                            if (req.has("preferFrontCamera")) {
+                                next = next.copy(preferFrontCamera = req.optBoolean("preferFrontCamera", next.preferFrontCamera))
+                            }
+                            val e2eeFlag = when {
+                                req.has("allMeetingsE2ee") -> req.optBoolean("allMeetingsE2ee", next.e2eeDefault)
+                                req.has("e2eeDefault") -> req.optBoolean("e2eeDefault", next.e2eeDefault)
+                                else -> null
+                            }
+                            if (e2eeFlag != null) {
+                                next = next.copy(e2eeDefault = e2eeFlag)
+                            }
+                            if (req.has("theme")) {
+                                next = next.copy(appearanceMode = AppearanceMode.fromKey(req.optString("theme")))
+                            }
+                            if (forceCustomMode) {
+                                next = next.copy(visualEffectMode = VisualEffectMode.Custom)
+                            } else if (wantClearCustom && next.visualEffectMode == VisualEffectMode.Custom) {
+                                next = next.copy(visualEffectMode = VisualEffectMode.Nebula)
+                            }
+                            if (req.has("visualEffectMode")) {
+                                val rawFx = req.optString("visualEffectMode").trim().lowercase()
+                                val normalizedFx = if (rawFx == "simple") "off" else rawFx
+                                next = next.copy(visualEffectMode = VisualEffectMode.fromKey(normalizedFx))
+                            }
+                            if (req.has("panelOpacityPercent")) {
+                                val pct = req.optInt("panelOpacityPercent", AppSettingsState.BASE_PANEL_OPACITY_PERCENT)
+                                next = next.copy(panelOpacityDelta = AppSettingsState.panelOpacityDeltaFromPercent(pct))
+                            } else if (req.has("panelOpacityDelta")) {
+                                val delta = req.optInt("panelOpacityDelta", next.panelOpacityDelta)
+                                next = next.copy(panelOpacityDelta = AppSettingsState.clampPanelOpacityDelta(delta))
+                            }
+                            if (req.has("cameraVideoCodec")) {
+                                val codecName = req.optString("cameraVideoCodec")
+                                VideoCodecPreference.entries.firstOrNull {
+                                    it.name.equals(codecName, ignoreCase = true)
+                                }?.let { next = next.copy(codecPreference = it) }
+                            }
+                            if (req.has("audioRoute")) {
+                                val routeName = req.optString("audioRoute")
+                                AudioRoute.entries.firstOrNull {
+                                    it.name.equals(routeName, ignoreCase = true)
+                                }?.let { next = next.copy(audioRoute = it) }
+                            }
+                            if (req.has("shareQualityMode")) {
+                                val modeName = req.optString("shareQualityMode")
+                                ShareQualityMode.entries.firstOrNull {
+                                    it.name.equals(modeName, ignoreCase = true)
+                                }?.let { next = next.copy(shareQualityMode = it) }
+                            }
+                            next
                         }
-                        if (req.has("enableCameraOnJoin")) {
-                            next = next.copy(autoCamOnJoin = req.optBoolean("enableCameraOnJoin", next.autoCamOnJoin))
+                        if (req.optBoolean("clearE2eeKey", req.optBoolean("clear_e2ee_key", false))) {
+                            app.sessionController.clearMeetingKey()
                         }
-                        if (req.has("preferFrontCamera")) {
-                            next = next.copy(preferFrontCamera = req.optBoolean("preferFrontCamera", next.preferFrontCamera))
-                        }
-                        val e2eeFlag = when {
-                            req.has("allMeetingsE2ee") -> req.optBoolean("allMeetingsE2ee", next.e2eeDefault)
-                            req.has("e2eeDefault") -> req.optBoolean("e2eeDefault", next.e2eeDefault)
-                            else -> null
-                        }
-                        if (e2eeFlag != null) {
-                            next = next.copy(e2eeDefault = e2eeFlag)
-                        }
-                        if (req.has("theme")) {
-                            next = next.copy(appearanceMode = AppearanceMode.fromKey(req.optString("theme")))
-                        }
-                        if (req.has("cameraVideoCodec")) {
-                            val codecName = req.optString("cameraVideoCodec")
-                            VideoCodecPreference.entries.firstOrNull {
-                                it.name.equals(codecName, ignoreCase = true)
-                            }?.let { next = next.copy(codecPreference = it) }
-                        }
-                        if (req.has("audioRoute")) {
-                            val routeName = req.optString("audioRoute")
-                            AudioRoute.entries.firstOrNull {
-                                it.name.equals(routeName, ignoreCase = true)
-                            }?.let { next = next.copy(audioRoute = it) }
-                        }
-                        if (req.has("shareQualityMode")) {
-                            val modeName = req.optString("shareQualityMode")
-                            ShareQualityMode.entries.firstOrNull {
-                                it.name.equals(modeName, ignoreCase = true)
-                            }?.let { next = next.copy(shareQualityMode = it) }
-                        }
-                        next
                     }
-                    if (req.optBoolean("clearE2eeKey", req.optBoolean("clear_e2ee_key", false))) {
-                        app.sessionController.clearMeetingKey()
+
+                    if (wantClearCustom || zipB64.isNotEmpty() || shareCode.isNotEmpty()) {
+                        scope.launch {
+                            try {
+                                var appliedCustom = false
+                                if (wantClearCustom) {
+                                    withContext(Dispatchers.IO) {
+                                        CustomThemeHost.clear(app)
+                                    }
+                                }
+                                if (zipB64.isNotEmpty()) {
+                                    val decoded = runCatching { Base64.decode(zipB64, Base64.DEFAULT) }.getOrNull()
+                                    if (decoded == null || decoded.isEmpty()) {
+                                        completeOnce(false, STATUS_INVALID_FIELD, "Invalid customThemeZipBase64 payload.")
+                                        return@launch
+                                    }
+                                    val res = withContext(Dispatchers.IO) {
+                                        CustomThemeHost.applyZipBytes(app, decoded)
+                                    }
+                                    if (!res.ok) {
+                                        completeOnce(false, STATUS_INVALID_FIELD, "Custom theme zip rejected: ${res.errorCode} ${res.errorMessage}")
+                                        return@launch
+                                    }
+                                    appliedCustom = true
+                                } else if (shareCode.isNotEmpty()) {
+                                    val res = withContext(Dispatchers.IO) {
+                                        CustomThemeHost.applyShareCode(app, shareCode)
+                                    }
+                                    if (!res.ok) {
+                                        completeOnce(false, STATUS_INVALID_FIELD, "Custom theme share code rejected: ${res.errorCode} ${res.errorMessage}")
+                                        return@launch
+                                    }
+                                    appliedCustom = true
+                                }
+                                applyPrefs(appliedCustom)
+                                completeOnce(true, STATUS_OK, data = serializePreferences())
+                            } finally {
+                                completeOnce(false, STATUS_SHUTTING_DOWN, "Cancelled during host shutdown.")
+                            }
+                        }
+                    } else {
+                        applyPrefs(false)
+                        completeOnce(true, STATUS_OK, data = serializePreferences())
                     }
-                    completeOnce(true, STATUS_OK, data = serializePreferences())
                 }
 
                 "GetSessionState" -> {
@@ -581,9 +650,15 @@ internal class AutomationWsHost(
                             .put("meetingId", room.meetingId)
                             .put("meetingCode", room.meetingCode)
                             .put("isMeetingReady", room.operationalReady)
-                            .put("isHost", session.isActiveMeetingHost)
+                            .put("isHost", session.isActiveMeetingHost || room.localIsHost)
+                            .put("localIsHost", room.localIsHost)
+                            .put("allMutedByHost", room.allMutedByHost)
+                            .put("spotlightParticipantId", room.spotlightParticipantId.orEmpty())
                             .put("participantCount", room.participants.size)
                             .put("participants", participantsArray)
+                            .put("chatCount", room.chatMessages.size)
+                            .put("upcomingCount", session.meetings.size)
+                            .put("friendCount", session.contacts.size)
                             .put("localAudioMuted", !room.micEnabled)
                             .put("localVideoEnabled", room.camEnabled)
                             .put("activeScreenShareTrackKey", room.activeScreenShareTrackKey.orEmpty())
@@ -926,8 +1001,56 @@ internal class AutomationWsHost(
                         completeOnce(false, STATUS_INVALID_STATE, "No active meeting.")
                         return
                     }
-                    app.meetingEngine.sendChatMessage(text)
+                    val recipient = req.optString("recipientIdentity", "").trim()
+                    app.meetingEngine.sendChatMessage(text, recipient)
                     completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true))
+                }
+
+                "RecallChatMessage" -> {
+                    val msgId = req.optString("messageId", "").trim()
+                    if (msgId.isEmpty()) {
+                        completeOnce(false, STATUS_INVALID_FIELD, "Non-empty 'messageId' is required.")
+                        return
+                    }
+                    if (!app.meetingEngine.uiState.value.hasActiveMeeting) {
+                        completeOnce(false, STATUS_INVALID_STATE, "No active meeting.")
+                        return
+                    }
+                    app.meetingEngine.recallChatMessage(msgId)
+                    completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true))
+                }
+
+                "ModerateMeeting" -> {
+                    if (!app.meetingEngine.uiState.value.hasActiveMeeting) {
+                        completeOnce(false, STATUS_INVALID_STATE, "No active meeting.")
+                        return
+                    }
+                    val action = req.optString("action", "").trim().lowercase()
+                    val target = req.optString("targetIdentity", "").trim()
+                    when (action) {
+                        "mute_all" -> app.meetingEngine.setAllParticipantsMuted(true)
+                        "unmute_all" -> app.meetingEngine.setAllParticipantsMuted(false)
+                        "mute_participant" -> {
+                            if (target.isEmpty()) {
+                                completeOnce(false, STATUS_INVALID_FIELD, "targetIdentity is required.")
+                                return
+                            }
+                            app.meetingEngine.muteParticipant(target)
+                        }
+                        "spotlight" -> app.meetingEngine.spotlightParticipant(target.ifEmpty { null })
+                        "remove_participant" -> {
+                            if (target.isEmpty()) {
+                                completeOnce(false, STATUS_INVALID_FIELD, "targetIdentity is required.")
+                                return
+                            }
+                            app.sessionController.removeMeetingParticipant(target)
+                        }
+                        else -> {
+                            completeOnce(false, STATUS_INVALID_FIELD, "Unsupported moderation action: $action")
+                            return
+                        }
+                    }
+                    completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("action", action))
                 }
 
                 "GetChatMessages" -> {
@@ -942,6 +1065,8 @@ internal class AutomationWsHost(
                                 .put("fileName", m.fileName)
                                 .put("fileHashHex", m.fileHashHex)
                                 .put("isMine", m.isMine)
+                                .put("isPrivate", m.isPrivate)
+                                .put("recipientIdentity", m.recipientIdentity)
                                 .put("kind", m.kind.name)
                         )
                     }
@@ -1028,7 +1153,14 @@ internal class AutomationWsHost(
 
                 "GetMediaEffectsState" -> {
                     val fx = app.meetingEngine.mediaEffectsController
+                    if (!fx.state.value.runtimeBound) {
+                        app.meetingEngine.ensureMediaEffectsBound()
+                    }
                     fx.refreshCatalog()
+                    val videoDiagRaw = fx.getVideoEffectDiagnosticsJson()
+                    val videoDiagObj = videoDiagRaw?.let { raw ->
+                        runCatching { JSONObject(raw) }.getOrNull()
+                    } ?: JSONObject.NULL
                     val st = fx.state.value
                     val catArr = JSONArray()
                     for (item in st.catalog) {
@@ -1061,6 +1193,7 @@ internal class AutomationWsHost(
                             .put("audioSourceBound", st.audioSourceBound)
                             .put("hasActiveVideoEffect", st.videoConfig.hasAnyActiveEffect)
                             .put("videoConfigJson", st.videoConfig.toJsonString())
+                            .put("videoDiagnostics", videoDiagObj)
                             .put("audioDenoiseMode", st.audioDenoiseMode.name)
                             .put("activeAudioPluginId", st.activeAudioPluginId)
                             .put("e2eeBlockedPluginId", st.e2eeBlockedPluginId ?: JSONObject.NULL)
@@ -1072,45 +1205,86 @@ internal class AutomationWsHost(
                     )
                 }
 
-                "SetVideoEffectConfig" -> {
+                "SetVideoEffectConfig", "SetMediaEffects" -> {
                     val fx = app.meetingEngine.mediaEffectsController
-                    val cur = fx.state.value.videoConfig
-                    val vbMode = req.optString("virtualBackgroundMode", "").trim().lowercase()
-                    val nextVb = when (vbMode) {
-                        "off" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Off)
-                        "blur" -> cur.virtualBackground.copy(
-                            mode = com.cohavora.core.media.VirtualBackgroundModeUi.Blur,
-                            blurStrength = req.optDouble("blurStrength", 0.75).toFloat()
-                        )
-                        "plugin" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Plugin)
-                        else -> cur.virtualBackground
+                    if (!fx.state.value.runtimeBound) {
+                        app.meetingEngine.ensureMediaEffectsBound()
                     }
-                    val nextBeauty = if (req.has("beautyEnabled") || req.has("smooth") || req.has("whiten")) {
-                        cur.beauty.copy(
-                            enabled = req.optBoolean("beautyEnabled", true),
-                            smooth = req.optDouble("smooth", cur.beauty.smooth.toDouble()).toFloat(),
-                            whiten = req.optDouble("whiten", cur.beauty.whiten.toDouble()).toFloat(),
-                            rosiness = req.optDouble("rosiness", cur.beauty.rosiness.toDouble()).toFloat(),
-                            sharpen = req.optDouble("sharpen", cur.beauty.sharpen.toDouble()).toFloat()
+                    val rawJsonCfg = req.optString("videoEffectConfigJson", "")
+                        .ifBlank { req.optString("videoConfigJson", "") }
+                        .trim()
+                    val ok = if (rawJsonCfg.isNotEmpty()) {
+                        fx.updateExternalPluginParamsJson(
+                            com.cohavora.core.media.MediaEffectsController.BUILTIN_VIDEO_EFFECT_SCHEMA_ID,
+                            rawJsonCfg
                         )
                     } else {
-                        cur.beauty
-                    }
-                    val nextExt = if (req.has("externalPluginId") || req.has("externalPluginActive")) {
-                        cur.externalPlugin.copy(
-                            activePluginId = req.optString("externalPluginId", cur.externalPlugin.activePluginId),
-                            active = req.optBoolean("externalPluginActive", cur.externalPlugin.active)
+                        val cur = fx.state.value.videoConfig
+                        val vbMode = req.optString("virtualBackgroundMode", "").trim().lowercase()
+                        val nextVb = when (vbMode) {
+                            "off" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Off)
+                            "blur" -> cur.virtualBackground.copy(
+                                mode = com.cohavora.core.media.VirtualBackgroundModeUi.Blur,
+                                blurStrength = req.optDouble("blurStrength", 0.75).toFloat(),
+                                edgeFeather = req.optDouble("edgeFeather", cur.virtualBackground.edgeFeather.toDouble()).toFloat()
+                            )
+                            "image" -> cur.virtualBackground.copy(
+                                mode = com.cohavora.core.media.VirtualBackgroundModeUi.Image,
+                                imagePath = req.optString("imagePath", cur.virtualBackground.imagePath),
+                                edgeFeather = req.optDouble("edgeFeather", cur.virtualBackground.edgeFeather.toDouble()).toFloat()
+                            )
+                            "plugin" -> cur.virtualBackground.copy(mode = com.cohavora.core.media.VirtualBackgroundModeUi.Plugin)
+                            else -> cur.virtualBackground
+                        }
+                        val nextBeauty = if (
+                            req.has("beautyEnabled") || req.has("smooth") || req.has("whiten") ||
+                            req.has("rosiness") || req.has("sharpen") || req.has("lutId") ||
+                            req.has("lutStrength") || req.has("backlight") || req.has("underEye") ||
+                            req.has("teethWhiten") || req.has("eyeBrighten") || req.has("nasolabial")
+                        ) {
+                            cur.beauty.copy(
+                                enabled = req.optBoolean("beautyEnabled", true),
+                                smooth = req.optDouble("smooth", cur.beauty.smooth.toDouble()).toFloat(),
+                                whiten = req.optDouble("whiten", cur.beauty.whiten.toDouble()).toFloat(),
+                                rosiness = req.optDouble("rosiness", cur.beauty.rosiness.toDouble()).toFloat(),
+                                sharpen = req.optDouble("sharpen", cur.beauty.sharpen.toDouble()).toFloat(),
+                                lutId = req.optString("lutId", cur.beauty.lutId),
+                                lutStrength = req.optDouble("lutStrength", cur.beauty.lutStrength.toDouble()).toFloat(),
+                                backlight = req.optDouble("backlight", cur.beauty.backlight.toDouble()).toFloat(),
+                                underEye = req.optDouble("underEye", cur.beauty.underEye.toDouble()).toFloat(),
+                                teethWhiten = req.optDouble("teethWhiten", cur.beauty.teethWhiten.toDouble()).toFloat(),
+                                eyeBrighten = req.optDouble("eyeBrighten", cur.beauty.eyeBrighten.toDouble()).toFloat(),
+                                nasolabial = req.optDouble("nasolabial", cur.beauty.nasolabial.toDouble()).toFloat()
+                            )
+                        } else {
+                            cur.beauty
+                        }
+                        val nextReshape = if (req.has("reshapeEnabled") || req.has("slimFace") || req.has("eyeEnlarge")) {
+                            cur.reshape.copy(
+                                enabled = req.optBoolean("reshapeEnabled", true),
+                                slimFace = req.optDouble("slimFace", cur.reshape.slimFace.toDouble()).toFloat(),
+                                eyeEnlarge = req.optDouble("eyeEnlarge", cur.reshape.eyeEnlarge.toDouble()).toFloat()
+                            )
+                        } else {
+                            cur.reshape
+                        }
+                        val nextExt = if (req.has("externalPluginId") || req.has("externalPluginActive")) {
+                            cur.externalPlugin.copy(
+                                activePluginId = req.optString("externalPluginId", cur.externalPlugin.activePluginId),
+                                active = req.optBoolean("externalPluginActive", cur.externalPlugin.active)
+                            )
+                        } else {
+                            cur.externalPlugin
+                        }
+                        fx.setVideoEffectConfig(
+                            cur.copy(
+                                virtualBackground = nextVb,
+                                beauty = nextBeauty,
+                                reshape = nextReshape,
+                                externalPlugin = nextExt
+                            )
                         )
-                    } else {
-                        cur.externalPlugin
                     }
-                    val ok = fx.setVideoEffectConfig(
-                        cur.copy(
-                            virtualBackground = nextVb,
-                            beauty = nextBeauty,
-                            externalPlugin = nextExt
-                        )
-                    )
                     val st = fx.state.value
                     completeOnce(
                         ok,
@@ -1171,6 +1345,9 @@ internal class AutomationWsHost(
                         return
                     }
                     val fx = app.meetingEngine.mediaEffectsController
+                    if (!fx.state.value.runtimeBound) {
+                        app.meetingEngine.ensureMediaEffectsBound()
+                    }
                     val packId = fx.importChvpack(path)
                     val st = fx.state.value
                     completeOnce(
@@ -1209,6 +1386,16 @@ internal class AutomationWsHost(
                     val diagnosticDurationMs = req.optInt("diagnosticDurationMs", 0)
                     val maxBytesPerSec = req.optInt("maxBytesPerSec", 0)
                     val sfuTrailerStripVerified = req.optBoolean("sfuTrailerStripVerified", false)
+                    val targetTrackSids = mutableListOf<String>()
+                    val rawTrackSids = req.optJSONArray("targetTrackSids")
+                    if (rawTrackSids != null) {
+                        for (i in 0 until rawTrackSids.length()) {
+                            val sid = rawTrackSids.optString(i, "").trim()
+                            if (sid.isNotEmpty() && targetTrackSids.size < 2) {
+                                targetTrackSids.add(sid)
+                            }
+                        }
+                    }
                     if (sampleIntervalMs < 0 || diagnosticDurationMs < 0 || maxBytesPerSec < 0) {
                         completeOnce(false, STATUS_INVALID_FIELD, "FrameTrace intervals and budget must be non-negative.")
                         return
@@ -1219,7 +1406,8 @@ internal class AutomationWsHost(
                         sampleIntervalMs = sampleIntervalMs,
                         diagnosticDurationMs = diagnosticDurationMs,
                         maxBytesPerSec = maxBytesPerSec,
-                        sfuTrailerStripVerified = sfuTrailerStripVerified
+                        sfuTrailerStripVerified = sfuTrailerStripVerified,
+                        targetTrackSids = targetTrackSids
                     ) { rc, applied ->
                         completeOnce(
                             rc == 0,
@@ -1230,6 +1418,7 @@ internal class AutomationWsHost(
                                 .put("status", rc)
                                 .put("mode", mode)
                                 .put("enablePacketTrailer", enablePacketTrailer)
+                                .put("targetTrackSids", JSONArray(targetTrackSids))
                                 .put("applied", applied)
                         )
                     }
@@ -1322,6 +1511,11 @@ internal class AutomationWsHost(
             .put("e2eeDefault", st.e2eeDefault)
             .put("hasMeetingEncryptionKey", app.sessionController.uiState.value.hasMeetingKey)
             .put("theme", st.appearanceMode.key)
+            .put("visualEffectMode", st.visualEffectMode.key)
+            .put("panelOpacityDelta", st.panelOpacityDelta)
+            .put("panelOpacityPercent", AppSettingsState.panelOpacityPercentFromDelta(st.panelOpacityDelta))
+            .put("customThemeLoaded", CustomThemeHost.hasCustomThemeLoaded)
+            .put("customThemeName", CustomThemeHost.loadedThemeName)
     }
 
     companion object {

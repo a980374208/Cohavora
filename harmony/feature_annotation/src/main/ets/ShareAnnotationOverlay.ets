@@ -2,7 +2,10 @@ import {
   AnnotationPoint,
   AnnotationStroke,
   AnnotationTool,
-  AppearanceMode
+  AppearanceMode,
+  ShareFitRect,
+  ShareViewportMath,
+  ViewportTransformState
 } from 'core_model';
 import {
   COHAVORA_THEME_MODE_KEY,
@@ -86,27 +89,105 @@ export function mapUiAnnotationTool(tool: AnnotationUiTool): AnnotationTool | nu
   }
 }
 
+function mapNormalizedToCanvasPoint(
+  nx: number,
+  ny: number,
+  w: number,
+  h: number,
+  contentWidth: number,
+  contentHeight: number,
+  transform: ViewportTransformState
+): AnnotationPoint {
+  const fit: ShareFitRect = ShareViewportMath.computeFitRect(w, h, contentWidth, contentHeight);
+  const baseX: number = fit.left + nx * fit.width;
+  const baseY: number = fit.top + ny * fit.height;
+  const scale: number = transform.scale > 0 ? transform.scale : 1.0;
+  const cx: number = w * 0.5;
+  const cy: number = h * 0.5;
+  return {
+    x: cx + (baseX - cx) * scale + transform.offsetX,
+    y: cy + (baseY - cy) * scale + transform.offsetY
+  };
+}
+
+function distancePointToSegmentNorm(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx: number = bx - ax;
+  const dy: number = by - ay;
+  const lenSq: number = dx * dx + dy * dy;
+  if (lenSq <= 1e-8) {
+    return Math.hypot(px - ax, py - ay);
+  }
+  const t: number = Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function hitTestAnnotationItemNorm(item: AnnotationOverlayItem, nx: number, ny: number, threshold: number): boolean {
+  if (item.points.length === 0) {
+    return false;
+  }
+  if (item.points.length === 1 || item.tool === AnnotationUiTool.TEXT) {
+    return Math.hypot(item.points[0].x - nx, item.points[0].y - ny) <= threshold * 1.4;
+  }
+  const first: AnnotationPoint = item.points[0];
+  const last: AnnotationPoint = item.points[item.points.length - 1];
+  if (item.tool === AnnotationUiTool.RECTANGLE || item.tool === AnnotationUiTool.ELLIPSE) {
+    const minX: number = Math.min(first.x, last.x);
+    const maxX: number = Math.max(first.x, last.x);
+    const minY: number = Math.min(first.y, last.y);
+    const maxY: number = Math.max(first.y, last.y);
+    if (nx < minX - threshold || nx > maxX + threshold || ny < minY - threshold || ny > maxY + threshold) {
+      return false;
+    }
+    const nearLeft: boolean = Math.abs(nx - minX) <= threshold;
+    const nearRight: boolean = Math.abs(nx - maxX) <= threshold;
+    const nearTop: boolean = Math.abs(ny - minY) <= threshold;
+    const nearBottom: boolean = Math.abs(ny - maxY) <= threshold;
+    return nearLeft || nearRight || nearTop || nearBottom;
+  }
+  if (item.tool === AnnotationUiTool.LINE || item.tool === AnnotationUiTool.ARROW) {
+    return distancePointToSegmentNorm(nx, ny, first.x, first.y, last.x, last.y) <= threshold;
+  }
+  for (let p: number = 0; p < item.points.length - 1; p++) {
+    if (distancePointToSegmentNorm(nx, ny, item.points[p].x, item.points[p].y, item.points[p + 1].x, item.points[p + 1].y) <= threshold) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function drawAnnotationItem(
   ctx: CanvasRenderer,
   item: AnnotationOverlayItem,
   w: number,
-  h: number
+  h: number,
+  contentWidth: number = 0,
+  contentHeight: number = 0,
+  transform: ViewportTransformState = { scale: 1.0, offsetX: 0, offsetY: 0 }
 ): void {
   if (item.points.length === 0) {
     return;
   }
-  const strokePx: number = Math.max(2, item.widthNormalized * Math.min(w, h));
+  const fit: ShareFitRect = ShareViewportMath.computeFitRect(w, h, contentWidth, contentHeight);
+  const effScale: number = transform.scale > 0 ? transform.scale : 1.0;
+  const strokePx: number = Math.max(2, item.widthNormalized * Math.min(fit.width, fit.height) * effScale);
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.globalAlpha = 1.0;
 
   if (item.tool === AnnotationUiTool.TEXT) {
-    const pt = item.points[0];
+    const pt = mapNormalizedToCanvasPoint(item.points[0].x, item.points[0].y, w, h, contentWidth, contentHeight, transform);
     const fontSize: number = Math.max(15, Math.round(strokePx * 4.0));
     ctx.font = `700 ${fontSize}px sans-serif`;
     ctx.fillStyle = argbIntToCssRgba(item.colorArgb);
-    ctx.fillText(item.text, pt.x * w, pt.y * h);
+    ctx.fillText(item.text, pt.x, pt.y);
     ctx.restore();
     return;
   }
@@ -122,23 +203,25 @@ export function drawAnnotationItem(
     ctx.lineWidth = strokePx;
   }
 
-  const first = item.points[0];
-  const last = item.points[item.points.length - 1];
+  const firstRaw: AnnotationPoint = item.points[0];
+  const lastRaw: AnnotationPoint = item.points[item.points.length - 1];
+  const first: AnnotationPoint = mapNormalizedToCanvasPoint(firstRaw.x, firstRaw.y, w, h, contentWidth, contentHeight, transform);
+  const last: AnnotationPoint = mapNormalizedToCanvasPoint(lastRaw.x, lastRaw.y, w, h, contentWidth, contentHeight, transform);
 
   if (item.tool === AnnotationUiTool.RECTANGLE) {
     ctx.strokeRect(
-      Math.min(first.x, last.x) * w,
-      Math.min(first.y, last.y) * h,
-      Math.abs(last.x - first.x) * w,
-      Math.abs(last.y - first.y) * h
+      Math.min(first.x, last.x),
+      Math.min(first.y, last.y),
+      Math.abs(last.x - first.x),
+      Math.abs(last.y - first.y)
     );
   } else if (item.tool === AnnotationUiTool.ELLIPSE) {
     ctx.beginPath();
     ctx.ellipse(
-      ((first.x + last.x) * 0.5) * w,
-      ((first.y + last.y) * 0.5) * h,
-      Math.max(1, Math.abs(last.x - first.x) * 0.5 * w),
-      Math.max(1, Math.abs(last.y - first.y) * 0.5 * h),
+      (first.x + last.x) * 0.5,
+      (first.y + last.y) * 0.5,
+      Math.max(1, Math.abs(last.x - first.x) * 0.5),
+      Math.max(1, Math.abs(last.y - first.y) * 0.5),
       0,
       0,
       Math.PI * 2
@@ -146,14 +229,14 @@ export function drawAnnotationItem(
     ctx.stroke();
   } else if (item.tool === AnnotationUiTool.LINE) {
     ctx.beginPath();
-    ctx.moveTo(first.x * w, first.y * h);
-    ctx.lineTo(last.x * w, last.y * h);
+    ctx.moveTo(first.x, first.y);
+    ctx.lineTo(last.x, last.y);
     ctx.stroke();
   } else if (item.tool === AnnotationUiTool.ARROW) {
-    const x1: number = first.x * w;
-    const y1: number = first.y * h;
-    const x2: number = last.x * w;
-    const y2: number = last.y * h;
+    const x1: number = first.x;
+    const y1: number = first.y;
+    const x2: number = last.x;
+    const y2: number = last.y;
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
@@ -168,9 +251,18 @@ export function drawAnnotationItem(
     ctx.stroke();
   } else {
     ctx.beginPath();
-    ctx.moveTo(first.x * w, first.y * h);
+    ctx.moveTo(first.x, first.y);
     for (let i = 1; i < item.points.length; i++) {
-      ctx.lineTo(item.points[i].x * w, item.points[i].y * h);
+      const pt: AnnotationPoint = mapNormalizedToCanvasPoint(
+        item.points[i].x,
+        item.points[i].y,
+        w,
+        h,
+        contentWidth,
+        contentHeight,
+        transform
+      );
+      ctx.lineTo(pt.x, pt.y);
     }
     ctx.stroke();
   }
@@ -192,6 +284,11 @@ export struct ShareAnnotationCanvasStage {
   @Prop hideBottomToolbar: boolean = false;
   @Prop readOnly: boolean = false;
   @Prop modeStatusLabel: string = '';
+  @Prop @Watch('onViewportChanged') contentWidth: number = 0;
+  @Prop @Watch('onViewportChanged') contentHeight: number = 0;
+  @Prop @Watch('onViewportChanged') viewportScale: number = 1.0;
+  @Prop @Watch('onViewportChanged') viewportOffsetX: number = 0;
+  @Prop @Watch('onViewportChanged') viewportOffsetY: number = 0;
   @StorageProp(ANN_STORAGE_ACTION_SEQ) @Watch('onExternalActionChanged') externalActionSeq: number = 0;
 
   annotationBus: AnnotationSyncBus | null = null;
@@ -229,6 +326,19 @@ export struct ShareAnnotationCanvasStage {
     this.redraw();
   }
 
+  onViewportChanged(): void {
+    this.committedDirty = true;
+    this.redraw();
+  }
+
+  private currentTransform(): ViewportTransformState {
+    return {
+      scale: this.viewportScale > 0 ? this.viewportScale : 1.0,
+      offsetX: this.viewportOffsetX,
+      offsetY: this.viewportOffsetY
+    };
+  }
+
   onTargetStreamChanged(): void {
     this.activeDraft = null;
     this.laserPoint = null;
@@ -246,6 +356,22 @@ export struct ShareAnnotationCanvasStage {
       this.performUndo();
     } else if (cmd === 'clear') {
       this.performClear();
+    } else if (cmd.startsWith('tool:')) {
+      const toolKey: string = cmd.substring(5);
+      if (toolKey === 'pen') {
+        this.selectedTool = AnnotationUiTool.PEN;
+      } else if (toolKey === 'highlight') {
+        this.selectedTool = AnnotationUiTool.HIGHLIGHT;
+      } else if (toolKey === 'eraser') {
+        this.selectedTool = AnnotationUiTool.ERASER;
+      } else if (toolKey === 'laser') {
+        this.selectedTool = AnnotationUiTool.LASER;
+      }
+    } else if (cmd.startsWith('color:')) {
+      const parsed: number = Number(cmd.substring(6));
+      if (!Number.isNaN(parsed) && parsed !== 0) {
+        this.selectedColorArgb = parsed;
+      }
     }
   }
 
@@ -324,30 +450,68 @@ export struct ShareAnnotationCanvasStage {
 
   private eraseNear(nx: number, ny: number): void {
     const threshold: number = 0.055;
-    let erased: boolean = false;
-    const kept: Array<AnnotationOverlayItem> = [];
-    for (let i = 0; i < this.items.length; i++) {
-      const item = this.items[i];
-      let hit: boolean = false;
-      for (let p = 0; p < item.points.length; p++) {
-        const dx: number = item.points[p].x - nx;
-        const dy: number = item.points[p].y - ny;
-        if (Math.sqrt(dx * dx + dy * dy) <= threshold) {
-          hit = true;
-          break;
-        }
+    const onlineRoom: boolean = this.annotationBus !== null && this.roomHandle > 0;
+    let erasedCount: number = 0;
+    let lastLocalIdx: number = -1;
+    let erasedOnlyLastLocal: boolean = true;
+    for (let i: number = 0; i < this.items.length; i++) {
+      if (!onlineRoom || this.items[i].authorId === this.localIdentity) {
+        lastLocalIdx = i;
       }
+    }
+    const kept: Array<AnnotationOverlayItem> = [];
+    const keptLocal: Array<AnnotationOverlayItem> = [];
+    for (let i: number = 0; i < this.items.length; i++) {
+      const item = this.items[i];
+      const canErase: boolean = !onlineRoom || item.authorId === this.localIdentity;
+      const hit: boolean = canErase && hitTestAnnotationItemNorm(item, nx, ny, threshold);
       if (hit) {
-        erased = true;
+        erasedCount += 1;
+        if (i !== lastLocalIdx) {
+          erasedOnlyLastLocal = false;
+        }
       } else {
         kept.push(item);
+        if (item.authorId === this.localIdentity) {
+          keptLocal.push(item);
+        }
       }
     }
-    if (erased) {
-      this.items = kept;
-      this.committedDirty = true;
-      this.redraw();
+    if (erasedCount === 0) {
+      return;
     }
+    if (onlineRoom && this.annotationBus !== null) {
+      if (erasedCount === 1 && erasedOnlyLastLocal) {
+        try {
+          this.annotationBus.undoByAuthor(this.roomHandle, this.localIdentity, this.targetStreamId);
+        } catch (_err) {
+        }
+      } else {
+        try {
+          this.annotationBus.clearOwnStrokes(this.roomHandle, this.localIdentity, this.targetStreamId);
+          for (let i: number = 0; i < keptLocal.length; i++) {
+            const k: AnnotationOverlayItem = keptLocal[i];
+            const mappedTool: AnnotationTool | null = mapUiAnnotationTool(k.tool);
+            const coreTool: AnnotationTool = mappedTool !== null ? mappedTool : AnnotationTool.PEN;
+            const wireStroke: AnnotationStroke = {
+              strokeId: k.id,
+              authorId: k.authorId,
+              tool: coreTool,
+              colorArgb: k.colorArgb,
+              widthNormalized: k.widthNormalized,
+              points: copyAnnotationPoints(k.points),
+              targetStreamId: k.targetStreamId
+            };
+            this.annotationBus.publishStroke(this.roomHandle, wireStroke, k.tool, k.text, true);
+          }
+        } catch (_err) {
+        }
+      }
+      return;
+    }
+    this.items = kept;
+    this.committedDirty = true;
+    this.redraw();
   }
 
   private commitItem(item: AnnotationOverlayItem): void {
@@ -404,9 +568,18 @@ export struct ShareAnnotationCanvasStage {
   private toNorm(touch: TouchObject): AnnotationPoint {
     const w: number = Math.max(1, this.canvasWidth);
     const h: number = Math.max(1, this.canvasHeight);
+    const norm: Array<number> = ShareViewportMath.inverseTransformNormalized(
+      touch.x,
+      touch.y,
+      w,
+      h,
+      this.contentWidth,
+      this.contentHeight,
+      this.currentTransform()
+    );
     return {
-      x: Math.min(1, Math.max(0, touch.x / w)),
-      y: Math.min(1, Math.max(0, touch.y / h))
+      x: norm[0],
+      y: norm[1]
     };
   }
 
@@ -543,8 +716,9 @@ export struct ShareAnnotationCanvasStage {
     }
     const offCtx: OffscreenCanvasRenderingContext2D = this.committedCtx;
     offCtx.clearRect(0, 0, w, h);
+    const tf: ViewportTransformState = this.currentTransform();
     for (let i = 0; i < this.items.length; i++) {
-      drawAnnotationItem(offCtx, this.items[i], w, h);
+      drawAnnotationItem(offCtx, this.items[i], w, h, this.contentWidth, this.contentHeight, tf);
     }
     const nextBitmap: ImageBitmap = this.committedCanvas.transferToImageBitmap();
     if (this.committedBitmap !== null) {
@@ -591,14 +765,24 @@ export struct ShareAnnotationCanvasStage {
     if (this.committedBitmap !== null) {
       this.ctx.drawImage(this.committedBitmap, 0, 0, w, h);
     }
+    const tf: ViewportTransformState = this.currentTransform();
     if (this.activeDraft !== null) {
-      drawAnnotationItem(this.ctx, this.activeDraft, w, h);
+      drawAnnotationItem(this.ctx, this.activeDraft, w, h, this.contentWidth, this.contentHeight, tf);
     }
     const laserPoint: AnnotationPoint | null =
       this.laserPoint ?? this.annotationBus?.getLaserPoint(this.targetStreamId) ?? null;
     if (laserPoint !== null) {
-      const lx: number = laserPoint.x * w;
-      const ly: number = laserPoint.y * h;
+      const mappedLaser: AnnotationPoint = mapNormalizedToCanvasPoint(
+        laserPoint.x,
+        laserPoint.y,
+        w,
+        h,
+        this.contentWidth,
+        this.contentHeight,
+        tf
+      );
+      const lx: number = mappedLaser.x;
+      const ly: number = mappedLaser.y;
       this.ctx.save();
       this.ctx.fillStyle = 'rgba(239, 68, 68, 0.30)';
       this.ctx.beginPath();
@@ -900,7 +1084,11 @@ export struct ShareAnnotationCanvasStage {
     }
     .width('100%')
     .height('100%')
-    .hitTestBehavior(this.drawMode ? HitTestMode.Default : HitTestMode.None)
+    .hitTestBehavior(
+      this.hideBottomToolbar
+        ? HitTestMode.None
+        : (this.drawMode ? HitTestMode.Default : HitTestMode.Transparent)
+    )
   }
 }
 
@@ -911,6 +1099,11 @@ export struct ShareAnnotationOverlay {
   @Prop targetStreamId: string = 'screen_share';
   @Prop drawMode: boolean = true;
   @Prop hideBottomToolbar: boolean = false;
+  @Prop contentWidth: number = 0;
+  @Prop contentHeight: number = 0;
+  @Prop viewportScale: number = 1.0;
+  @Prop viewportOffsetX: number = 0;
+  @Prop viewportOffsetY: number = 0;
   annotationBus: AnnotationSyncBus | null = null;
   onToggleDrawMode: (nextDrawMode: boolean) => void = (_m: boolean) => {};
   onExit: () => void = () => {};
@@ -924,6 +1117,11 @@ export struct ShareAnnotationOverlay {
       hideBottomToolbar: this.hideBottomToolbar,
       readOnly: this.hideBottomToolbar,
       showGlowingToggleBall: false,
+      contentWidth: this.contentWidth,
+      contentHeight: this.contentHeight,
+      viewportScale: this.viewportScale,
+      viewportOffsetX: this.viewportOffsetX,
+      viewportOffsetY: this.viewportOffsetY,
       annotationBus: this.annotationBus,
       onToggleDrawMode: this.onToggleDrawMode,
       onExit: this.onExit

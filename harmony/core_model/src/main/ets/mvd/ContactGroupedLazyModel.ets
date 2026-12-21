@@ -43,6 +43,8 @@ export function groupedContactRowSameContent(a: GroupedContactRow, b: GroupedCon
     ac.userId === bc.userId &&
     ac.nickname === bc.nickname &&
     ac.remark === bc.remark &&
+    ac.faceUrl === bc.faceUrl &&
+    ac.position === bc.position &&
     ac.departmentName === bc.departmentName
   );
 }
@@ -58,20 +60,26 @@ export class ContactGroupedLazyModel {
   private groups: Array<GroupInfo> = [];
   private friends: Array<ContactUser> = [];
   private query: string = '';
+  private ungroupedLabel: string = 'Ungrouped';
   private expandedGroups: Set<string> = new Set<string>();
   private initializedDefaults: boolean = false;
 
   public setData(
     groups: Array<GroupInfo>,
     friends: Array<ContactUser>,
-    searchQuery: string = this.query
+    searchQuery: string = this.query,
+    ungroupedLabel?: string
   ): void {
     this.groups = groups.slice();
     this.friends = friends.slice();
     this.query = searchQuery.trim().toLowerCase();
+    if (ungroupedLabel !== undefined && ungroupedLabel.trim().length > 0) {
+      this.ungroupedLabel = ungroupedLabel.trim();
+    }
     if (!this.initializedDefaults && groups.length > 0) {
       this.initializedDefaults = true;
       this.expandedGroups.add(groups[0].groupId);
+      this.expandedGroups.add('__ungrouped__');
     }
     this.rebuild();
   }
@@ -105,6 +113,10 @@ export class ContactGroupedLazyModel {
 
   private rebuild(): void {
     const rows: Array<GroupedContactRow> = [];
+    const knownGroupIds: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.groups.length; i++) {
+      knownGroupIds.add(this.groups[i].groupId);
+    }
     for (let i: number = 0; i < this.groups.length; i++) {
       const grp: GroupInfo = this.groups[i];
       const members: Array<ContactUser> = [];
@@ -140,6 +152,50 @@ export class ContactGroupedLazyModel {
             memberCount: 0,
             contact: m
           });
+        }
+      }
+    }
+    if (this.groups.length > 0) {
+      const ungroupedMembers: Array<ContactUser> = [];
+      for (let j: number = 0; j < this.friends.length; j++) {
+        const friend: ContactUser = this.friends[j];
+        const gIds: Array<string> = friend.groupIds ?? [];
+        let inKnownGroup: boolean = false;
+        for (let gIdx: number = 0; gIdx < gIds.length; gIdx++) {
+          if (knownGroupIds.has(gIds[gIdx])) {
+            inKnownGroup = true;
+            break;
+          }
+        }
+        if (!inKnownGroup && this.matchesQuery(friend)) {
+          ungroupedMembers.push(friend);
+        }
+      }
+      if (ungroupedMembers.length > 0) {
+        const ugKey: string = '__ungrouped__';
+        const ugExpanded: boolean = this.query.length > 0 || this.expandedGroups.has(ugKey);
+        rows.push({
+          rowKey: `grp_hdr:${ugKey}`,
+          kind: GroupedContactRowKind.GROUP_HEADER,
+          groupId: ugKey,
+          groupName: this.ungroupedLabel,
+          expanded: ugExpanded,
+          memberCount: ungroupedMembers.length,
+          contact: null
+        });
+        if (ugExpanded) {
+          for (let k: number = 0; k < ungroupedMembers.length; k++) {
+            const m: ContactUser = ungroupedMembers[k];
+            rows.push({
+              rowKey: `grp_mem:${ugKey}:${m.userId}`,
+              kind: GroupedContactRowKind.CONTACT,
+              groupId: ugKey,
+              groupName: this.ungroupedLabel,
+              expanded: true,
+              memberCount: 0,
+              contact: m
+            });
+          }
         }
       }
     }

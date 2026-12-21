@@ -2,12 +2,15 @@ package com.cohavora.android
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.CancellationSignal
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
 import com.cohavora.core.model.AiKeyStoragePolicy
+import com.cohavora.core.model.AiProtocolDialect
 import com.cohavora.core.model.AiSpeechProfile
 import com.cohavora.core.model.AiSpeechSourceMode
 import com.cohavora.core.model.AiTranslationWorkingMode
@@ -161,6 +164,7 @@ data class AppSessionUiState(
     val activeMeetingCode: String = "",
     val activeLiveKit: LiveKitAuthCredentials? = null,
     val isActiveMeetingHost: Boolean = false,
+    val isActiveDirectCall: Boolean = false,
     val endingMeetingBusy: Boolean = false,
     val hasMeetingKey: Boolean = false,
     val userProfile: UserProfileDetail = UserProfileDetail(),
@@ -246,6 +250,7 @@ class AppSessionController(
         val customHeaders: Map<String, String> = emptyMap(),
         val connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
         val idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+        val protocol: AiProtocolDialect = AiProtocolDialect.OpenAiChatSse,
     )
 
     private fun currentAccountScopeKey(user: AuthUserSession? = mutableUiState.value.currentUser): String? {
@@ -262,6 +267,7 @@ class AppSessionController(
 
     private fun reloadActiveAiSecretState(user: AuthUserSession? = mutableUiState.value.currentUser) {
         val scopeKey = currentAccountScopeKey(user)
+        aiSecretStore.setActiveAccountScope(scopeKey.orEmpty())
         if (scopeKey == null) {
             mutableAiAssistantApiKey.value = ""
             mutableAiApiKeyPersisted.value = false
@@ -657,6 +663,7 @@ class AppSessionController(
             customHeaders = profile.customHeaders,
             connectTimeoutMs = profile.connectTimeoutMs,
             idleTimeoutMs = profile.idleTimeoutMs,
+            protocol = profile.protocol,
         )
     }
 
@@ -787,6 +794,7 @@ class AppSessionController(
         syncCoordinatorsAuthGeneration()
         meetingKey?.fill(0)
         meetingKey = null
+        aiSecretStore.setActiveAccountScope("")
         aiSecretStore.clearMemorySecrets()
         synchronized(sessionFallbackKeyLock) {
             sessionFallbackChatKeys.clear()
@@ -876,6 +884,10 @@ class AppSessionController(
     private var lockedByUserThisSession: Boolean = false
     private var exitedFromError: Boolean = false
     private var activeBiometricCancel: CancellationSignal? = null
+    private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var connectivityManagerRef: ConnectivityManager? = null
+    @Volatile
+    private var lastObservedNetworkHandle: Long? = null
 
     init {
         meetingEngine.setAssistantChatMode(settingsStore.state.value.aiChatMode)
@@ -883,6 +895,7 @@ class AppSessionController(
         observeAppLanguageChanges()
         observeEventStream()
         observeMeetingSessionEnded()
+        registerNetworkChangeObserver()
         httpClient.onTokenRefreshNeeded = { failedToken ->
             refreshAccessTokenSingleFlight(failedToken)
         }
@@ -2501,6 +2514,7 @@ class AppSessionController(
                 activeMeetingCode = "",
                 activeLiveKit = null,
                 isActiveMeetingHost = false,
+                isActiveDirectCall = false,
                 endingMeetingBusy = false
             )
         }
@@ -2512,6 +2526,25 @@ class AppSessionController(
             sessionScope.launch {
                 runSuspendCatching("leave_meeting_http") { httpClient.leaveMeeting(meetingId) }
                 if (authRev == httpClient.currentAuthRevision()) refreshMeetings()
+            }
+        }
+    }
+
+    fun removeMeetingParticipant(targetIdentity: String) {
+        val cleanTarget = targetIdentity.trim()
+        val st = mutableUiState.value
+        val meetingId = st.activeMeetingId.ifBlank { meetingEngine.uiState.value.meetingId }
+        if (cleanTarget.isEmpty() || meetingId.isBlank()) return
+        if (!st.isActiveMeetingHost && !meetingEngine.uiState.value.localIsHost) return
+        meetingEngine.sendRemoveParticipantModeration(cleanTarget)
+        sessionScope.launch {
+            when (val res = httpClient.removeParticipants(meetingId, listOf(cleanTarget))) {
+                is ApiResult.Success -> Unit
+                is ApiResult.Failure -> {
+                    meetingEngine.showBanner(
+                        formatApiError(AppStrings.get(S.app_err_prefix_remove_participant), res.error)
+                    )
+                }
             }
         }
     }
@@ -2547,6 +2580,7 @@ class AppSessionController(
                             activeMeetingCode = "",
                             activeLiveKit = null,
                             isActiveMeetingHost = false,
+                            isActiveDirectCall = false,
                             endingMeetingBusy = false,
                             meetings = removeEndedMeetingFromList(it.meetings, meetingId),
                             statusMessage = AppStrings.get(S.app_meeting_ended_all_status),
@@ -2821,6 +2855,11 @@ class AppSessionController(
         persistSession: Boolean = true,
         fromExplicitPasswordLogin: Boolean = false
     ) {
+        val prevUser = mutableUiState.value.currentUser
+        if (prevUser != null && (prevUser.userId != session.userId || prevUser.serverBaseUrl != session.serverBaseUrl)) {
+            contactsOrgCoordinator.clearAccountCache(prevUser.serverBaseUrl, prevUser.userId)
+            aiSecretStore.clearMemorySecrets()
+        }
         retireAccountWork()
         val revision = httpClient.currentAuthRevision()
         val key = aiSessionHistoryStore.accountScopeKey(session.serverBaseUrl, session.userId)
@@ -2933,8 +2972,47 @@ class AppSessionController(
                 }
             }
         }
-        eventStream.reconnectNow(forceProbeIfConnected = true)
+        eventStream.notifyAppForegrounded()
         syncPushTokenIfAuthenticated()
+    }
+
+    private fun registerNetworkChangeObserver() {
+        runCatchingLogged(E2E_LOG_TAG, "registerNetworkCallback") {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val handle = network.networkHandle
+                    val prev = lastObservedNetworkHandle
+                    lastObservedNetworkHandle = handle
+                    if (prev == null || prev == handle) return
+                    if (!mutableUiState.value.isAuthenticated) return
+                    CohavoraLog.i(E2E_LOG_TAG, "NET", "networkSwitched prev=$prev next=$handle")
+                    httpClient.evictIdleConnections()
+                    eventStream.notifyNetworkChanged()
+                }
+
+                override fun onLost(network: Network) {
+                    if (lastObservedNetworkHandle == network.networkHandle) {
+                        lastObservedNetworkHandle = -1L
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            connectivityManagerRef = cm
+            registeredNetworkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkChangeObserver() {
+        val cb = registeredNetworkCallback ?: return
+        registeredNetworkCallback = null
+        val cm = connectivityManagerRef
+        connectivityManagerRef = null
+        if (cm != null) {
+            runCatchingLogged(E2E_LOG_TAG, "unregisterNetworkCallback") {
+                cm.unregisterNetworkCallback(cb)
+            }
+        }
     }
 
     private fun resolveTargetPushProvider(explicitProvider: String? = null): String? {
@@ -3052,6 +3130,7 @@ class AppSessionController(
                             activeMeetingCode = "",
                             activeLiveKit = null,
                             isActiveMeetingHost = false,
+                            isActiveDirectCall = false,
                             endingMeetingBusy = false,
                             statusMessage = notice?.message ?: state.statusMessage,
                             statusIsError = if (notice != null) false else state.statusIsError,
@@ -3471,7 +3550,10 @@ class AppSessionController(
     }
 
     private fun forceKickToLogin(reason: String) {
+        val currentAccount = mutableUiState.value.currentUser
         val leavingSession = httpClient.currentSession()
+        val leavingServerUrl = currentAccount?.serverBaseUrl ?: leavingSession?.serverBaseUrl
+        val leavingUserId = currentAccount?.userId ?: leavingSession?.userId
         val pushDeviceId = pushRegistrationStore.getOrCreateDeviceId()
         val pushProviders = collectProvidersForUnregister()
         activeBiometricCancel?.cancel()
@@ -3489,6 +3571,10 @@ class AppSessionController(
         httpClient.setSession(null)
         syncCoordinatorsAuthGeneration()
         teardownLocalSession(kickedNotice = reason)
+        if (!leavingServerUrl.isNullOrBlank() && !leavingUserId.isNullOrBlank()) {
+            contactsOrgCoordinator.clearAccountCache(leavingServerUrl, leavingUserId)
+        }
+        aiSecretStore.clearMemorySecrets()
         if (leavingSession != null && pushProviders.isNotEmpty()) {
             scope.launch {
                 for (provider in pushProviders) {
@@ -3578,6 +3664,7 @@ class AppSessionController(
                     activeMeetingTitle = AppStrings.get(S.app_default_meeting_title),
                     activeMeetingCode = "",
                     isActiveMeetingHost = false,
+                    isActiveDirectCall = false,
                     actionBusy = false,
                     statusMessage = reason,
                     statusIsError = true
@@ -3616,10 +3703,21 @@ class AppSessionController(
             initialFrontCamera = settings.preferFrontCamera,
             cameraPreset = settings.cameraVideoPreset,
         )
-        initialHostUserId?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            meetingEngine.updateMeetingHost(credentials.meetingId, it)
+        val isDirectCall = callMode == CallMode.Direct
+        mutableUiState.update {
+            it.copy(
+                isActiveDirectCall = isDirectCall,
+                isActiveMeetingHost = if (isDirectCall) false else it.isActiveMeetingHost
+            )
         }
-        refreshActiveMeetingHostRole(credentials.meetingId)
+        if (isDirectCall) {
+            stopHostRefresh()
+        } else {
+            initialHostUserId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                meetingEngine.updateMeetingHost(credentials.meetingId, it)
+            }
+            refreshActiveMeetingHostRole(credentials.meetingId)
+        }
         mutableNavEvents.tryEmit(AppNavEvent.NavigateMeeting)
         return null
     }
@@ -3648,6 +3746,7 @@ class AppSessionController(
     }
 
     internal fun closeForTest() {
+        unregisterNetworkChangeObserver()
         retireAccountWork()
         eventStream.stop()
         scope.cancel()

@@ -1,5 +1,6 @@
 #include "src/ui/copilot_chat_canvas_widget.h"
 
+#include "src/core/chat_attachment_core.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/style/design_tokens.h"
@@ -2803,15 +2804,22 @@ void CopilotChatCanvasWidget::mouseReleaseEvent(QMouseEvent *event) {
 	}
 
 	if (activated && !dragMoved) {
-		const QString urlStr = activated->url();
-		if (urlStr.startsWith(QStringLiteral("cohavora://"), Qt::CaseInsensitive)) {
-			emit internalActionTriggered(QUrl(urlStr));
-		} else if (!urlStr.isEmpty() &&
-			(urlStr.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) ||
-			 urlStr.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
-			QDesktopServices::openUrl(QUrl(urlStr));
-		} else {
+		const QString urlStr = activated->url().trimmed();
+		if (urlStr.isEmpty()) {
 			ActivateClickHandler(this, activated, event->button());
+		} else {
+			const QByteArray urlUtf8 = urlStr.toUtf8();
+			if (cohavora::chat::IsAllowedRichTextExternalUrl(
+					std::string_view(urlUtf8.constData(), static_cast<std::size_t>(urlUtf8.size())))) {
+				if (urlStr.startsWith(QStringLiteral("cohavora://"), Qt::CaseInsensitive)) {
+					emit internalActionTriggered(QUrl(urlStr));
+				} else {
+					const QUrl parsed(urlStr, QUrl::StrictMode);
+					if (parsed.isValid() && !parsed.host().trimmed().isEmpty()) {
+						QDesktopServices::openUrl(parsed);
+					}
+				}
+			}
 		}
 		clearSelection();
 	} else if (_selAnchor == _selCursor) {

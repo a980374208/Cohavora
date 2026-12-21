@@ -232,6 +232,7 @@ interface KernelRoomApi {
     ): Int
 
     fun createVideoSource(runtimeHandle: Long, width: Int, height: Int): Long
+    fun createEncodedVideoSource(runtimeHandle: Long, width: Int, height: Int, codec: String): Long = 0L
     fun destroyVideoSource(sourceHandle: Long)
     fun muteVideoOnReconnect(sourceHandle: Long) = Unit
     fun publishVideo(
@@ -334,6 +335,8 @@ interface KernelRoomApi {
 
     fun reliableBufferedAmount(roomHandle: Long): Long = 0L
     fun roomStatsJson(roomHandle: Long): String? = null
+    fun fillDirectTelemetryV4(roomHandle: Long, directBuf: java.nio.ByteBuffer): Int = -1
+    fun fillDirectAudioLevelsV4(roomHandle: Long, directBuf: java.nio.ByteBuffer): Int = -1
     fun setFrameTraceConfig(
         roomHandle: Long,
         mode: Int,
@@ -342,6 +345,23 @@ interface KernelRoomApi {
         maxBytesPerSec: Int = 0,
         sfuTrailerStripVerified: Boolean = false
     ): Int = 13
+
+    fun setFrameTraceConfig(
+        roomHandle: Long,
+        mode: Int,
+        sampleIntervalMs: Int = 0,
+        diagnosticDurationMs: Int = 0,
+        maxBytesPerSec: Int = 0,
+        sfuTrailerStripVerified: Boolean = false,
+        targetTrackSids: List<String>
+    ): Int = setFrameTraceConfig(
+        roomHandle,
+        mode,
+        sampleIntervalMs,
+        diagnosticDurationMs,
+        maxBytesPerSec,
+        sfuTrailerStripVerified
+    )
 
     fun frameTraceSnapshotJson(roomHandle: Long): String? = null
     fun videoFrameTraceId(frameHandle: Long): Long = 0L
@@ -618,6 +638,9 @@ object NativeKernelRoomApi : KernelRoomApi {
     override fun createVideoSource(runtimeHandle: Long, width: Int, height: Int): Long =
         KernelV1.createVideo(runtimeHandle, width, height)
 
+    override fun createEncodedVideoSource(runtimeHandle: Long, width: Int, height: Int, codec: String): Long =
+        KernelV1.createEncodedVideo(runtimeHandle, width, height, codec)
+
     override fun destroyVideoSource(sourceHandle: Long) {
         KernelV1.destroyVideo(sourceHandle)
     }
@@ -774,22 +797,35 @@ object NativeKernelRoomApi : KernelRoomApi {
     override fun reliableBufferedAmount(roomHandle: Long) = KernelV1.reliableBufferedAmount(roomHandle)
     override fun roomStatsJson(roomHandle: Long): String? =
         KernelV1.roomStatsJson(roomHandle)
+    override fun fillDirectTelemetryV4(roomHandle: Long, directBuf: java.nio.ByteBuffer): Int =
+        CohavoraKernelBridge.nativeFillDirectTelemetryV4(roomHandle, directBuf)
+    override fun fillDirectAudioLevelsV4(roomHandle: Long, directBuf: java.nio.ByteBuffer): Int =
+        CohavoraKernelBridge.nativeFillDirectAudioLevelsV4(roomHandle, directBuf)
     override fun setFrameTraceConfig(
         roomHandle: Long,
         mode: Int,
         sampleIntervalMs: Int,
         diagnosticDurationMs: Int,
         maxBytesPerSec: Int,
-        sfuTrailerStripVerified: Boolean
-    ): Int = KernelV1.setFrameTraceConfig(
-        roomHandle,
-        mode,
-        sampleIntervalMs,
-        diagnosticDurationMs,
-        maxBytesPerSec,
-        sfuTrailerStripVerified,
-        null
-    )
+        sfuTrailerStripVerified: Boolean,
+        targetTrackSids: List<String>
+    ): Int {
+        val cleaned = targetTrackSids
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .toList()
+        return KernelV1.setFrameTraceConfig(
+            roomHandle,
+            mode,
+            sampleIntervalMs,
+            diagnosticDurationMs,
+            maxBytesPerSec,
+            sfuTrailerStripVerified,
+            cleaned.takeIf { it.isNotEmpty() }?.toTypedArray()
+        )
+    }
 
     override fun frameTraceSnapshotJson(roomHandle: Long): String? =
         KernelV1.frameTraceSnapshotJson(roomHandle)
@@ -1056,6 +1092,13 @@ class MeetingRoomEngine internal constructor(
     private val pendingInboundDiskSaves = HashSet<String>()
     private val statsPollInFlight = AtomicBoolean(false)
     private val qosTracker = QosStatsTracker()
+    private val directTelemetryBuf: java.nio.ByteBuffer =
+        java.nio.ByteBuffer.allocateDirect(QosStatsTracker.DIRECT_TELEMETRY_V4_BYTES)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    private val directAudioLevelsBuf: java.nio.ByteBuffer =
+        java.nio.ByteBuffer.allocateDirect(QosStatsTracker.DIRECT_AUDIO_LEVEL_SLOT_BYTES * 64)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    private var directTelemetrySamplesSinceJson: Int = 0
     private var statsTickCounter: Long = 0L
     private var hasStatsSample: Boolean = false
     private var lastStatsSampleMonoNanos: Long = 0L
@@ -1229,6 +1272,7 @@ class MeetingRoomEngine internal constructor(
     private var frameTraceDiagnosticDurationMs: Int = 0
     private var frameTraceMaxBytesPerSec: Int = 0
     private var frameTraceSfuStripVerified: Boolean = false
+    private var frameTraceTargetTrackSids: List<String> = emptyList()
     private var frameTraceUiVisible: Boolean = false
     private var frameTraceWarmupTask: ScheduledFuture<*>? = null
     @Volatile private var annotationSource: Pair<String, String>? = null
@@ -2165,7 +2209,7 @@ class MeetingRoomEngine internal constructor(
                 name = "camera",
                 codec = codecName,
                 simulcast = true,
-                frameMetadataFlags = if (frameTraceEnablePacketTrailer) 2 else 0
+                frameMetadataFlags = if (frameTraceEnablePacketTrailer && !mutableUiState.value.e2eeEnabled) 2 else 0
             ) { status, sid, detail ->
                 val delivery: () -> Unit = {
                     val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
@@ -2290,12 +2334,22 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
-    fun sendChatMessage(rawText: String) = post { sendChatMessageLocked(rawText) }
+    fun sendChatMessage(rawText: String, recipientIdentity: String = "") = post {
+        sendChatMessageLocked(rawText, recipientIdentity)
+    }
 
-    private fun sendChatMessageLocked(rawText: String) {
+    private fun sendChatMessageLocked(rawText: String, recipientIdentity: String = "") {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val st = mutableUiState.value
+        val cleanRecipient = recipientIdentity.trim().takeUnless { it == localIdentity }.orEmpty()
+        val isPrivate = cleanRecipient.isNotEmpty()
+        val recipientName = if (isPrivate) {
+            val rawName = lastSnapshotParticipants.firstOrNull { it.identity == cleanRecipient }?.name
+            resolveParticipantName(rawName, cleanRecipient, cleanRecipient)
+        } else {
+            ""
+        }
         val msgId = "android-${System.currentTimeMillis()}-${++msgSeq}"
         val seq = maxOf(lastChatSeq + 1L, System.currentTimeMillis() * 1000L)
         lastChatSeq = seq
@@ -2305,20 +2359,30 @@ class MeetingRoomEngine internal constructor(
             timeLabel = formatTimeNow(),
             content = text,
             isMine = true,
-            displayOrder = nextChatDisplayOrderLocked()
+            isPrivate = isPrivate,
+            senderIdentity = localIdentity,
+            displayOrder = nextChatDisplayOrderLocked(),
+            recipientIdentity = cleanRecipient,
+            recipientName = recipientName
         )
         mutableUiState.update { it.copy(chatMessages = appendSortedChatMessages(it.chatMessages, outgoing)) }
         speechTranscriptCoordinator.refreshCopilotSummaryLocked()
 
         if (roomHandle != 0L && st.connectionState == RoomConnectionBannerState.Connected) {
-            val payload = attachmentCoordinator.buildChatTextJson(msgId, text, seq)
-                .toByteArray(Charsets.UTF_8)
+            val payload = attachmentCoordinator.buildChatTextJson(
+                messageId = msgId,
+                text = text,
+                seq = seq,
+                isPrivate = isPrivate,
+                toIdentity = cleanRecipient
+            ).toByteArray(Charsets.UTF_8)
+            val dests = if (isPrivate) arrayOf(cleanRecipient) else null
             val status = runCatchingLogged(E2E_LOG_TAG, "send_chat_packet") {
-                api.sendPacket(roomHandle, WINDOWS_CHAT_TOPIC, payload, true, null)
+                api.sendPacket(roomHandle, WINDOWS_CHAT_TOPIC, payload, true, dests)
             }.getOrDefault(-1)
             if (status != 0) {
                 mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_chat_send_failed, status)) }
-            } else {
+            } else if (!isPrivate) {
                 danmakuPollController.onLocalPublicChat(msgId, text)
             }
         }
@@ -2382,6 +2446,13 @@ class MeetingRoomEngine internal constructor(
 
         val targetCacheFileName = attachmentCoordinator.buildCacheFileName(msgId, cleanName)
         val meetingIdSnapshot = st.meetingId
+        val cleanRecipient = recipientIdentity.trim().takeUnless { it == localIdentity }.orEmpty()
+        val recipientName = if (cleanRecipient.isNotEmpty()) {
+            val rawName = lastSnapshotParticipants.firstOrNull { it.identity == cleanRecipient }?.name
+            resolveParticipantName(rawName, cleanRecipient, cleanRecipient)
+        } else {
+            ""
+        }
         val outgoing = ChatMessageUi(
             id = msgId,
             senderName = effectiveLocalDisplayName(),
@@ -2395,8 +2466,12 @@ class MeetingRoomEngine internal constructor(
             fileSizeBytes = payloadBytes.size.toLong(),
             fileHashHex = enqueued.fileHashHex,
             localFilePath = "",
-            isPrivate = recipientIdentity.trim().isNotEmpty(),
-            displayOrder = nextChatDisplayOrderLocked()
+            isPrivate = cleanRecipient.isNotEmpty(),
+            senderIdentity = localIdentity,
+            attachmentSequence = seq,
+            displayOrder = nextChatDisplayOrderLocked(),
+            recipientIdentity = cleanRecipient,
+            recipientName = recipientName
         )
         mutableUiState.update { it.copy(chatMessages = appendSortedChatMessages(it.chatMessages, outgoing)) }
         enqueueAttachmentCacheWrite(
@@ -2453,6 +2528,36 @@ class MeetingRoomEngine internal constructor(
                     } else msg
                 }
             )
+        }
+    }
+
+    fun recallChatMessage(messageId: String) = post {
+        val id = messageId.trim()
+        if (id.isEmpty()) return@post
+        val st = mutableUiState.value
+        val target = st.chatMessages.firstOrNull { it.id == id && it.isMine } ?: return@post
+        if (target.kind != ChatMessageKind.Text) {
+            attachmentCoordinator.cancelOutbound(id)
+        }
+        mutableUiState.update { state ->
+            state.copy(chatMessages = state.chatMessages.filterNot { it.id == id })
+        }
+        speechTranscriptCoordinator.refreshCopilotSummaryLocked()
+
+        if (roomHandle != 0L && st.connectionState == RoomConnectionBannerState.Connected) {
+            val wireMessageId = if (target.kind != ChatMessageKind.Text && target.attachmentSequence > 0L) {
+                "attachment-seq/${target.attachmentSequence}"
+            } else {
+                target.id
+            }
+            val isPriv = target.isPrivate && target.recipientIdentity.isNotBlank()
+            val toId = if (isPriv) target.recipientIdentity else ""
+            val payload = attachmentCoordinator.buildChatRecallJson(wireMessageId, isPriv, toId)
+                .toByteArray(Charsets.UTF_8)
+            val dests = if (isPriv) arrayOf(toId) else null
+            runCatchingLogged(E2E_LOG_TAG, "send_chat_recall") {
+                api.sendPacket(roomHandle, WINDOWS_CHAT_TOPIC, payload, true, dests)
+            }
         }
     }
 
@@ -3151,6 +3256,128 @@ class MeetingRoomEngine internal constructor(
         )
     }
 
+    private fun isLocalStrictHostLocked(): Boolean {
+        val localId = localIdentity.ifBlank {
+            lastSnapshotParticipants.firstOrNull { it.isLocal }?.identity.orEmpty()
+        }.trim()
+        if (localId.isEmpty()) return false
+        val hostId = whiteboardCoordinator.trustedWhiteboardAuthority.trim()
+        return hostId.isNotEmpty() && hostId == localId
+    }
+
+    private fun isLocalHostOrCohostLocked(): Boolean {
+        val localId = localIdentity.ifBlank {
+            lastSnapshotParticipants.firstOrNull { it.isLocal }?.identity.orEmpty()
+        }.trim()
+        if (localId.isEmpty()) return false
+        val hostId = whiteboardCoordinator.trustedWhiteboardAuthority.trim()
+        return (hostId.isNotEmpty() && hostId == localId) || localId in localCohostIdentities
+    }
+
+    private fun canLocalModerateTargetLocked(targetIdentity: String): Boolean {
+        val localId = localIdentity.ifBlank {
+            lastSnapshotParticipants.firstOrNull { it.isLocal }?.identity.orEmpty()
+        }.trim()
+        val cleanTarget = targetIdentity.trim()
+        if (localId.isEmpty() || cleanTarget.isEmpty() || cleanTarget == localId || cleanTarget.startsWith("lk-agent-")) {
+            return false
+        }
+        return MeetingModerationCodec.authorizeAction(
+            originIsServer = false,
+            senderIdentity = localId,
+            claimedOperatorId = localId,
+            targetIdentity = cleanTarget,
+            effectiveHostId = whiteboardCoordinator.trustedWhiteboardAuthority.trim(),
+            coHostIds = localCohostIdentities,
+            actionKind = ProtocolNative.MOD_ACTION_STREAM_OPERATE,
+        )
+    }
+
+    private fun syncLocalHostStateLocked() {
+        val isHost = isLocalHostOrCohostLocked()
+        mutableUiState.update { state ->
+            if (state.localIsHost == isHost) state else state.copy(localIsHost = isHost)
+        }
+    }
+
+    private fun sendModerationJsonLocked(
+        command: String,
+        targetIdentity: String = "",
+        valueBool: Boolean = true,
+    ): Boolean {
+        val room = roomHandle
+        val st = mutableUiState.value
+        if (closed.get() || room == 0L || st.connectionState != RoomConnectionBannerState.Connected) {
+            return false
+        }
+        val payload = JSONObject()
+            .put("command", command)
+            .put("senderIdentity", localIdentity)
+            .put("targetIdentity", targetIdentity)
+            .put("valueBool", valueBool)
+            .put("timestampMs", System.currentTimeMillis())
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        return runCatchingLogged(E2E_LOG_TAG, "send_moderation_json") {
+            api.sendPacket(room, MODERATION_TOPIC, payload, true, null) == 0
+        }.getOrDefault(false)
+    }
+
+    fun setAllParticipantsMuted(muteAll: Boolean) = post {
+        val st = mutableUiState.value
+        if (closed.get() || roomHandle == 0L || st.connectionState != RoomConnectionBannerState.Connected ||
+            !isLocalHostOrCohostLocked()
+        ) {
+            return@post
+        }
+        val remoteIds = st.participants
+            .filter {
+                !it.isLocal &&
+                    it.participantKind != ParticipantKind.Agent &&
+                    !it.identity.startsWith("lk-agent-") &&
+                    it.identity.isNotBlank() &&
+                    canLocalModerateTargetLocked(it.identity)
+            }
+            .map { it.identity }
+        if (remoteIds.isNotEmpty()) {
+            sendHostStreamModerationLocked(remoteIds, cameraOn = null, microphoneOn = !muteAll)
+        }
+        sendModerationJsonLocked(if (muteAll) "mute_all" else "unmute_all", "", muteAll)
+        mutableUiState.update { it.copy(allMutedByHost = muteAll) }
+    }
+
+    fun muteParticipant(targetIdentity: String) = post {
+        val cleanTarget = targetIdentity.trim()
+        val st = mutableUiState.value
+        if (cleanTarget.isEmpty() || cleanTarget == localIdentity ||
+            closed.get() || roomHandle == 0L || st.connectionState != RoomConnectionBannerState.Connected ||
+            !canLocalModerateTargetLocked(cleanTarget)
+        ) {
+            return@post
+        }
+        sendHostStreamModerationLocked(listOf(cleanTarget), cameraOn = null, microphoneOn = false)
+        sendModerationJsonLocked("mute_participant", cleanTarget, true)
+    }
+
+    fun spotlightParticipant(targetIdentity: String?) = post {
+        val st = mutableUiState.value
+        if (closed.get() || roomHandle == 0L || st.connectionState != RoomConnectionBannerState.Connected ||
+            !isLocalHostOrCohostLocked()
+        ) {
+            return@post
+        }
+        val cleanTarget = targetIdentity?.trim().orEmpty()
+        val nextSpotlight = cleanTarget.takeIf { it.isNotEmpty() }
+        mutableUiState.update { it.copy(spotlightParticipantId = nextSpotlight) }
+        sendModerationJsonLocked("spotlight", cleanTarget, nextSpotlight != null)
+    }
+
+    fun sendRemoveParticipantModeration(targetIdentity: String) = post {
+        val cleanTarget = targetIdentity.trim()
+        if (cleanTarget.isEmpty() || cleanTarget == localIdentity || !canLocalModerateTargetLocked(cleanTarget)) return@post
+        sendModerationJsonLocked("remove_participant", cleanTarget, true)
+    }
+
     private fun sendHostStreamModerationLocked(
         targetUserIds: List<String>,
         cameraOn: Boolean?,
@@ -3455,8 +3682,27 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
-    fun generateAiMeetingMinutes(meetingId: String, endpoint: String, model: String, key: String) = post {
-        speechTranscriptCoordinator.generateAiMeetingMinutesLocked(meetingId, endpoint, model, key)
+    @JvmOverloads
+    fun generateAiMeetingMinutes(
+        meetingId: String,
+        endpoint: String,
+        model: String,
+        key: String,
+        protocol: AiProtocolDialect = AiProtocolDialect.OpenAiChatSse,
+        customHeaders: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
+        idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    ) = post {
+        speechTranscriptCoordinator.generateAiMeetingMinutesLocked(
+            meetingId = meetingId,
+            endpoint = endpoint,
+            model = model,
+            key = key,
+            protocol = protocol,
+            customHeaders = customHeaders,
+            connectTimeoutMs = connectTimeoutMs,
+            idleTimeoutMs = idleTimeoutMs,
+        )
     }
 
     fun cancelAiMeetingMinutes() = post {
@@ -3788,7 +4034,23 @@ class MeetingRoomEngine internal constructor(
             failVideo()
             return
         }
-        screenVideoSource = api.createVideoSource(runtimeHandle, encW, encH)
+        val shareCodec = resolveVideoCodecName(activeCodecPref)
+        val wantZeroCopyEncodedShare = shareCodec.equals("h264", ignoreCase = true) &&
+            !shareStatusBarMaskEnabled &&
+            SurfaceVideoCodecEncoder.hasHardwareAvcEncoder()
+        var usingEncodedShareSource = false
+        screenVideoSource = if (wantZeroCopyEncodedShare) {
+            val encodedSrc = api.createEncodedVideoSource(runtimeHandle, encW, encH, "h264")
+            if (encodedSrc != 0L) {
+                usingEncodedShareSource = true
+                encodedSrc
+            } else {
+                api.createVideoSource(runtimeHandle, encW, encH)
+            }
+        } else {
+            api.createVideoSource(runtimeHandle, encW, encH)
+        }
+        mgr.setEncodedVideoSourceMode(usingEncodedShareSource)
         if (screenVideoSource == 0L) {
             failVideo()
             return
@@ -3990,6 +4252,7 @@ class MeetingRoomEngine internal constructor(
     fun updateMeetingHost(meetingId: String, host: String) = post {
         if (roomHandle == 0L || mutableUiState.value.meetingId != meetingId) return@post
         whiteboardCoordinator.onHostUpdated(host)
+        syncLocalHostStateLocked()
         configureOrUpdateDanmakuPollLocked()
     }
 
@@ -4350,12 +4613,19 @@ class MeetingRoomEngine internal constructor(
         diagnosticDurationMs: Int = 0,
         maxBytesPerSec: Int = 0,
         sfuTrailerStripVerified: Boolean = false,
+        targetTrackSids: List<String> = emptyList(),
         onResult: (status: Int, applied: Boolean) -> Unit = { _, _ -> }
     ) = post {
         if (mode !in 0..2 || sampleIntervalMs < 0 || diagnosticDurationMs < 0 || maxBytesPerSec < 0) {
             onResult(1, false)
             return@post
         }
+        val cleanedTargetSids = targetTrackSids
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .toList()
         frameTraceWarmupTask?.cancel(false)
         frameTraceWarmupTask = null
         frameTraceMode = mode
@@ -4364,6 +4634,7 @@ class MeetingRoomEngine internal constructor(
         frameTraceDiagnosticDurationMs = diagnosticDurationMs
         frameTraceMaxBytesPerSec = maxBytesPerSec
         frameTraceSfuStripVerified = sfuTrailerStripVerified
+        frameTraceTargetTrackSids = cleanedTargetSids
         syncPresentationReportingLocked()
         val active = roomHandle
         if (active == 0L) {
@@ -4376,7 +4647,8 @@ class MeetingRoomEngine internal constructor(
             sampleIntervalMs,
             diagnosticDurationMs,
             maxBytesPerSec,
-            sfuTrailerStripVerified
+            sfuTrailerStripVerified,
+            cleanedTargetSids
         )
         if (rc == 0 && frameTraceUiVisible) {
             val epoch = generation
@@ -4418,6 +4690,7 @@ class MeetingRoomEngine internal constructor(
         val metaJson = runCatchingLogged(E2E_LOG_TAG, "read_room_metadata") { api.roomMetadata(roomHandle) }.getOrNull()
         localCohostIdentities = parseCohostUserIdsFromRoomMetadata(metaJson)
         whiteboardCoordinator.seedTrustedAuthorityIfBlank(metaJson)
+        syncLocalHostStateLocked()
         val currentNativeGen = runCatchingLogged(E2E_LOG_TAG, "read_room_generation") { api.roomSessionGeneration(roomHandle) }.getOrDefault(0L)
         val resolvedNativeGen = if (currentNativeGen > 0L) currentNativeGen else 0L
 
@@ -4495,7 +4768,8 @@ class MeetingRoomEngine internal constructor(
                     frameTraceSampleIntervalMs,
                     frameTraceDiagnosticDurationMs,
                     frameTraceMaxBytesPerSec,
-                    frameTraceSfuStripVerified
+                    frameTraceSfuStripVerified,
+                    frameTraceTargetTrackSids
                 )
             }.getOrDefault(-1)
             if (rc != 0) {
@@ -5150,17 +5424,62 @@ class MeetingRoomEngine internal constructor(
         val submitted = runCatchingLogged(E2E_LOG_TAG, "submit_stats_sample") {
             statsExecutor.execute {
                 try {
-                    val raw = synchronized(statsLifetimeLock) {
+                    val useDirectFastPath = hasStatsSample && (directTelemetrySamplesSinceJson < 3)
+                    var directAudioCount = -1
+                    val directOk: Boolean
+                    val raw: String?
+                    synchronized(statsLifetimeLock) {
                         if (closed.get() || generation != epoch || roomHandle != room) return@execute
-                        runCatchingLogged(E2E_LOG_TAG, "read_room_stats_json") { api.roomStatsJson(room) }.getOrNull()
-                    } ?: return@execute
+                        directAudioCount = runCatching {
+                            api.fillDirectAudioLevelsV4(room, directAudioLevelsBuf)
+                        }.getOrDefault(-1)
+                        val directStatus = if (useDirectFastPath) {
+                            runCatching { api.fillDirectTelemetryV4(room, directTelemetryBuf) }.getOrDefault(-1)
+                        } else {
+                            -1
+                        }
+                        if (directStatus == 0) {
+                            directOk = true
+                            raw = null
+                        } else {
+                            directOk = false
+                            raw = runCatchingLogged(E2E_LOG_TAG, "read_room_stats_json") { api.roomStatsJson(room) }.getOrNull()
+                        }
+                    }
+                    val directAudioSnapshot: LongArray? = if (directAudioCount > 0) {
+                        val capped = minOf(directAudioCount, 64)
+                        val view = directAudioLevelsBuf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        val packed = LongArray(capped * 2)
+                        for (i in 0 until capped) {
+                            val base = i * QosStatsTracker.DIRECT_AUDIO_LEVEL_SLOT_BYTES
+                            packed[i * 2] = view.getLong(base)
+                            val q15 = view.getShort(base + 8).toInt() and 0xFFFF
+                            val speakingByte = view.get(base + 10).toInt() and 0xFF
+                            val isLocalByte = view.get(base + 12).toInt() and 0xFF
+                            packed[i * 2 + 1] = q15.toLong() or ((speakingByte.toLong() and 1L) shl 16) or ((isLocalByte.toLong() and 1L) shl 17)
+                        }
+                        packed
+                    } else null
+                    val directMetrics: MeetingQosMetrics? = if (directOk) {
+                        qosTracker.ingestDirectTelemetryV4(directTelemetryBuf, mutableLiveTicker.value.qosMetrics)
+                    } else null
+                    if (!directOk && raw == null) return@execute
                     forEpoch(epoch) {
                         if (roomHandle != room || nativeRoomGeneration != sampleGeneration ||
                             qosConnectionEpoch != sampleConnectionEpoch ||
                             mutableUiState.value.connectionState != RoomConnectionBannerState.Connected ||
                             System.nanoTime() - requestedAtNanos !in 0L..QOS_SAMPLE_LIFETIME_NANOS
                         ) return@forEpoch
-                        val parsed = qosTracker.ingestRawJson(raw) ?: return@forEpoch
+                        val parsed = if (directMetrics != null) {
+                            directTelemetrySamplesSinceJson += 1
+                            directMetrics
+                        } else {
+                            directTelemetrySamplesSinceJson = 0
+                            qosTracker.ingestRawJson(raw ?: return@forEpoch) ?: return@forEpoch
+                        }
+                        if (directAudioSnapshot != null) {
+                            applyDirectAudioLevelsLocked(epoch, directAudioSnapshot)
+                        }
                         lastStatsSampleMonoNanos = requestedAtNanos
                         hasStatsSample = true
                         mutableLiveTicker.update { it.copy(qosMetrics = parsed) }
@@ -5176,8 +5495,55 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
+    private fun fnv1a64(text: String): Long {
+        var hash = -3750763034362895579L // 0xcbf29ce484222325
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        for (b in bytes) {
+            hash = hash xor (b.toLong() and 0xFFL)
+            hash *= 1099511628211L // 0x100000001b3
+        }
+        return hash
+    }
+
+    private fun applyDirectAudioLevelsLocked(epoch: Long, packed: LongArray) {
+        if (speakingEpoch != epoch) return
+        val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        val participants = mutableUiState.value.participants
+        if (participants.isEmpty()) return
+        val byHash = HashMap<Long, String>(participants.size * 2)
+        for (p in participants) {
+            if (!p.isLocal && p.identity.isNotEmpty()) {
+                byHash[fnv1a64(p.identity)] = p.identity
+            }
+        }
+        var anyChanged = false
+        var idx = 0
+        while (idx + 1 < packed.size) {
+            val hash = packed[idx]
+            val meta = packed[idx + 1]
+            idx += 2
+            val isLocalSlot = ((meta ushr 17) and 1L) != 0L
+            if (isLocalSlot) continue
+            val speaking = ((meta ushr 16) and 1L) != 0L
+            val levelNorm = (meta and 0xFFFFL).toFloat() / 32767.0f
+            val identity = byHash[hash] ?: continue
+            if (speaking || levelNorm >= 0.015f) {
+                synchronized(remoteSpeakingUntilMs) {
+                    if (speakingEpoch == epoch) {
+                        remoteSpeakingUntilMs[identity] = now + 2_200L
+                    }
+                }
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            refreshSpeaking()
+        }
+    }
+
     private fun clearQosSampleLocked() {
         hasStatsSample = false
+        directTelemetrySamplesSinceJson = 0
         lastStatsSampleMonoNanos = 0L
         qosTracker.reset()
         mutableLiveTicker.update { it.copy(qosMetrics = MeetingQosMetrics()) }
@@ -5386,14 +5752,20 @@ class MeetingRoomEngine internal constructor(
             }
         }
 
+        val localIsHostNow = isLocalHostOrCohostLocked()
         mutableUiState.update {
             val nextShareSize = if (screenShareKey == it.activeScreenShareTrackKey) it.activeScreenShareSize else null
+            val nextSpotlight = it.spotlightParticipantId?.takeIf { spotId ->
+                list.any { member -> member.identity == spotId }
+            }
             it.copy(
                 participants = list,
                 activeScreenShareTrackKey = screenShareKey,
                 activeScreenShareSize = nextShareSize,
                 rendererMetrics = videoRenderRouter.metrics.value,
-                subscribedVideoTrackKeys = subscribedKeys
+                subscribedVideoTrackKeys = subscribedKeys,
+                localIsHost = localIsHostNow,
+                spotlightParticipantId = nextSpotlight
             )
         }
         remoteControlController.onRemoteShareTrackChanged(screenSharePeerId, screenShareSid)
@@ -5932,7 +6304,10 @@ class MeetingRoomEngine internal constructor(
             it.copy(
                 remoteMediaPlan = RemoteMediaPlanStatusUi(),
                 subscribedVideoTrackKeys = emptySet(),
-                renderedVideoTrackKeys = emptySet()
+                renderedVideoTrackKeys = emptySet(),
+                localIsHost = false,
+                allMutedByHost = false,
+                spotlightParticipantId = null
             )
         }
 
@@ -5953,9 +6328,12 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
-    private fun resolveVideoCodecName(pref: VideoCodecPreference): String = when (pref) {
+    private fun resolveVideoCodecName(
+        pref: VideoCodecPreference,
+        e2eeEnabled: Boolean = mutableUiState.value.e2eeEnabled
+    ): String = when (pref) {
         VideoCodecPreference.H264Hardware -> "h264"
-        VideoCodecPreference.HevcPowerSave -> "h265"
+        VideoCodecPreference.HevcPowerSave -> if (e2eeEnabled) "h264" else "h265"
         VideoCodecPreference.Av1Fallback -> "vp8"
     }
 
@@ -6325,20 +6703,70 @@ class MeetingRoomEngine internal constructor(
 
         override fun onPacket(origin: Int, participant: String, topic: String, payload: ByteArray) = forEpoch(epoch) {
             val cleanTopic = topic.trim()
+            val effectiveHost = whiteboardCoordinator.trustedWhiteboardAuthority.trim()
             if (topic == "system") {
                 val server = origin == KernelV1.Events.SENDER_SERVER && participant.isEmpty()
                 if (!server) return@forEpoch
-                val op = MeetingModerationCodec.decodeStreamOperateForLocal(payload, localIdentity) ?: return@forEpoch
-                applyStreamOperateModeration(op)
+                when (val ev = MeetingModerationCodec.decodeNotifyForLocal(payload, localIdentity)) {
+                    is MeetingModerationCodec.NotifyMeetingEvent.StreamOperate -> {
+                        if (ev.matchedLocal) {
+                            applyStreamOperateModeration(ev.event)
+                        }
+                    }
+                    is MeetingModerationCodec.NotifyMeetingEvent.MeetingHost -> {
+                        val uid = ev.userId.trim()
+                        if (uid.isNotEmpty()) {
+                            when (ev.hostType) {
+                                "host" -> {
+                                    whiteboardCoordinator.onHostUpdated(uid)
+                                    localCohostIdentities = localCohostIdentities - uid
+                                    syncLocalHostStateLocked()
+                                    configureOrUpdateDanmakuPollLocked()
+                                    rebuildParticipants()
+                                }
+                                "coHost" -> {
+                                    if (uid != whiteboardCoordinator.trustedWhiteboardAuthority.trim()) {
+                                        localCohostIdentities = localCohostIdentities + uid
+                                        syncLocalHostStateLocked()
+                                        configureOrUpdateDanmakuPollLocked()
+                                        rebuildParticipants()
+                                    }
+                                }
+                                "cancelCoHost" -> {
+                                    if (uid in localCohostIdentities) {
+                                        localCohostIdentities = localCohostIdentities - uid
+                                        syncLocalHostStateLocked()
+                                        configureOrUpdateDanmakuPollLocked()
+                                        rebuildParticipants()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is MeetingModerationCodec.NotifyMeetingEvent.KickOff -> {
+                        if (ev.userId == localIdentity && (ev.reasonCode == 1 || ev.reasonCode == 2)) {
+                            leaveRoom()
+                        }
+                    }
+                    null -> Unit
+                }
                 return@forEpoch
             }
             if (cleanTopic.isEmpty()) {
                 val op = MeetingModerationCodec.decodeStreamOperateForLocal(payload, localIdentity)
                 if (op != null) {
                     val server = origin == KernelV1.Events.SENDER_SERVER && participant.isEmpty()
-                    val host = origin == KernelV1.Events.SENDER_REMOTE &&
-                        participant.isNotEmpty() && whiteboardCoordinator.isTrustedModerationSender(participant)
-                    if (server || host) {
+                    val remoteOk = origin == KernelV1.Events.SENDER_REMOTE && participant.isNotEmpty()
+                    if ((server || remoteOk) && MeetingModerationCodec.authorizeAction(
+                            originIsServer = server,
+                            senderIdentity = participant,
+                            claimedOperatorId = op.operatorUserId,
+                            targetIdentity = localIdentity,
+                            effectiveHostId = effectiveHost,
+                            coHostIds = localCohostIdentities,
+                            actionKind = ProtocolNative.MOD_ACTION_STREAM_OPERATE,
+                        )
+                    ) {
                         applyStreamOperateModeration(op)
                     }
                     return@forEpoch
@@ -6353,23 +6781,146 @@ class MeetingRoomEngine internal constructor(
                     remoteHandRaised[participant] = obj.optBoolean("raised", false)
                     rebuildParticipants()
                 }
-            } else if (cleanTopic == MODERATION_TOPIC && api === NativeKernelRoomApi) {
+            } else if (cleanTopic == MODERATION_TOPIC) {
                 if (participant.isBlank() || participant == localIdentity) return@forEpoch
-                val command = ProtocolNative.moderationDecodeHandCommand(payload, System.currentTimeMillis())
-                    ?.let { JSONObject(it) } ?: return@forEpoch
-                if (command.optBoolean("raise")) {
-                    remoteHandRaised[participant] = command.optBoolean("raised")
+                val handCmd = if (api === NativeKernelRoomApi) {
+                    ProtocolNative.moderationDecodeHandCommand(payload, System.currentTimeMillis())
+                        ?.let { runCatching { JSONObject(it) }.getOrNull() }
                 } else {
-                    val target = command.optString("target").trim()
-                    if (target != participant && !whiteboardCoordinator.isTrustedModerationSender(participant)) {
-                        return@forEpoch
-                    }
-                    if (target.isEmpty() || target == localIdentity) {
-                        mutableUiState.update { it.copy(handRaised = false) }
-                    }
-                    if (target.isEmpty()) remoteHandRaised.clear() else remoteHandRaised.remove(target)
+                    null
                 }
-                rebuildParticipants()
+                if (handCmd != null) {
+                    if (handCmd.optBoolean("raise")) {
+                        remoteHandRaised[participant] = handCmd.optBoolean("raised")
+                    } else {
+                        val target = handCmd.optString("target").trim()
+                        val allowed = MeetingModerationCodec.authorizeAction(
+                            originIsServer = false,
+                            senderIdentity = participant,
+                            claimedOperatorId = participant,
+                            targetIdentity = target,
+                            effectiveHostId = effectiveHost,
+                            coHostIds = localCohostIdentities,
+                            actionKind = ProtocolNative.MOD_ACTION_LOWER_HAND,
+                        )
+                        if (!allowed) return@forEpoch
+                        if (target.isEmpty()) {
+                            if (MeetingModerationCodec.authorizeAction(
+                                    false, participant, participant, localIdentity,
+                                    effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_LOWER_HAND,
+                                )
+                            ) {
+                                mutableUiState.update { it.copy(handRaised = false) }
+                            }
+                            remoteHandRaised.keys.toList().forEach { uid ->
+                                if (MeetingModerationCodec.authorizeAction(
+                                        false, participant, participant, uid,
+                                        effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_LOWER_HAND,
+                                    )
+                                ) {
+                                    remoteHandRaised.remove(uid)
+                                }
+                            }
+                        } else {
+                            if (target == localIdentity) {
+                                mutableUiState.update { it.copy(handRaised = false) }
+                            }
+                            remoteHandRaised.remove(target)
+                        }
+                    }
+                    rebuildParticipants()
+                } else {
+                    val modObj = runCatchingLogged(E2E_LOG_TAG, "parse_moderation_json") {
+                        JSONObject(payload.toString(Charsets.UTF_8))
+                    }.getOrNull() ?: return@forEpoch
+                    val cmdName = modObj.optString("command", "").trim()
+                    val claimedSender = modObj.optString("senderIdentity", "").trim()
+                    if (claimedSender.isNotEmpty() && claimedSender != participant) return@forEpoch
+                    val target = modObj.optString("targetIdentity", "").trim()
+                    when (cmdName) {
+                        "mute_all" -> {
+                            val senderAuthorizedForRoom = MeetingModerationCodec.authorizeAction(
+                                false, participant, claimedSender, "__room__",
+                                effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_UNMUTE_ALL,
+                            )
+                            if (!senderAuthorizedForRoom) return@forEpoch
+                            mutableUiState.update { it.copy(allMutedByHost = true) }
+                            val stNow = mutableUiState.value
+                            val localAffected = MeetingModerationCodec.authorizeAction(
+                                false, participant, claimedSender, localIdentity,
+                                effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_MUTE_ALL,
+                            )
+                            if (localAffected && (stNow.micEnabled || stNow.micBusy)) {
+                                setMicrophoneLocked(false, generation, fromStartup = false)
+                                mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_muted_mic)) }
+                            }
+                        }
+                        "unmute_all" -> {
+                            if (!MeetingModerationCodec.authorizeAction(
+                                    false, participant, claimedSender, localIdentity,
+                                    effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_UNMUTE_ALL,
+                                )
+                            ) return@forEpoch
+                            mutableUiState.update { it.copy(allMutedByHost = false) }
+                        }
+                        "mute_participant" -> {
+                            if (target != localIdentity || !MeetingModerationCodec.authorizeAction(
+                                    false, participant, claimedSender, localIdentity,
+                                    effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_MUTE_PARTICIPANT,
+                                )
+                            ) return@forEpoch
+                            val stNow = mutableUiState.value
+                            if (stNow.micEnabled || stNow.micBusy) {
+                                setMicrophoneLocked(false, generation, fromStartup = false)
+                                mutableUiState.update { it.copy(bannerMessage = AppStrings.get(S.media_mod_host_muted_mic)) }
+                            }
+                        }
+                        "spotlight" -> {
+                            if (!MeetingModerationCodec.authorizeAction(
+                                    false, participant, claimedSender, target,
+                                    effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_SPOTLIGHT,
+                                )
+                            ) return@forEpoch
+                            val nextSpot = target.takeIf { it.isNotEmpty() }
+                            mutableUiState.update { it.copy(spotlightParticipantId = nextSpot) }
+                        }
+                        "raise_hand" -> {
+                            remoteHandRaised[participant] = modObj.optBoolean("valueBool", true)
+                            rebuildParticipants()
+                        }
+                        "lower_hand" -> {
+                            if (!MeetingModerationCodec.authorizeAction(
+                                    false, participant, claimedSender, target,
+                                    effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_LOWER_HAND,
+                                )
+                            ) return@forEpoch
+                            if (target.isEmpty()) {
+                                if (MeetingModerationCodec.authorizeAction(
+                                        false, participant, claimedSender, localIdentity,
+                                        effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_LOWER_HAND,
+                                    )
+                                ) {
+                                    mutableUiState.update { it.copy(handRaised = false) }
+                                }
+                                remoteHandRaised.keys.toList().forEach { uid ->
+                                    if (MeetingModerationCodec.authorizeAction(
+                                            false, participant, claimedSender, uid,
+                                            effectiveHost, localCohostIdentities, ProtocolNative.MOD_ACTION_LOWER_HAND,
+                                        )
+                                    ) {
+                                        remoteHandRaised.remove(uid)
+                                    }
+                                }
+                            } else {
+                                if (target == localIdentity) {
+                                    mutableUiState.update { it.copy(handRaised = false) }
+                                }
+                                remoteHandRaised.remove(target)
+                            }
+                            rebuildParticipants()
+                        }
+                    }
+                }
             } else if (cleanTopic == AnnotationPacketCodec.SCOPED_TOPIC) {
                 val (owner, sid) = syncAnnotationSource() ?: return@forEpoch
                 val msg = AnnotationPacketCodec.decode(participant, payload) ?: return@forEpoch
@@ -6543,14 +7094,26 @@ class MeetingRoomEngine internal constructor(
             }.getOrDefault(0L)
         }
         if (runtimeHandle != 0L) {
-            val packDir = appContextForScreen
-                ?.let { File(it.filesDir, "effect_packs").apply { mkdirs() }.absolutePath }
+            val modelPacksDir = appContextForScreen
+                ?.let { File(it.filesDir, "model_packs").apply { mkdirs() } }
+            val effectPacksDir = appContextForScreen
+                ?.let { File(it.filesDir, "effect_packs").apply { mkdirs() } }
             if (!mediaEffectsController.state.value.runtimeBound) {
                 mediaEffectsController.bindRuntime(
                     runtimeHandle = runtimeHandle,
                     e2eeRequired = e2eeRequired,
-                    packDirPath = packDir
+                    packDirPath = modelPacksDir?.absolutePath ?: effectPacksDir?.absolutePath
                 )
+                if (modelPacksDir != null) {
+                    mediaEffectsController.configureVisionPackDownload(
+                        packId = MediaEffectsController.BUILTIN_VISION_EFFECT_PACK_ID,
+                        downloadUrl = "https://github.com/a980374208/Cohavora/releases/latest/download/cohavora.vision.effects.litert.v1.chvpack",
+                        destChvpackPath = File(modelPacksDir, "cohavora.vision.effects.litert.v1.chvpack").absolutePath
+                    )
+                }
+                if (effectPacksDir != null) {
+                    mediaEffectsController.registerPackDir(effectPacksDir.absolutePath)
+                }
             } else {
                 mediaEffectsController.setE2eeRequired(e2eeRequired)
             }
@@ -6564,31 +7127,7 @@ class MeetingRoomEngine internal constructor(
     private fun parseCohostUserIdsFromRoomMetadata(metadataJson: String?): Set<String> {
         val raw = metadataJson?.trim().orEmpty()
         if (raw.isEmpty()) return emptySet()
-        val root = runCatchingLogged(E2E_LOG_TAG, "parse_room_metadata_cohosts") { JSONObject(raw) }.getOrNull() ?: return emptySet()
-        val info = root.optJSONObject("detail")?.optJSONObject("info") ?: root
-        val creatorDef = info.optJSONObject("creatorDefinedMeeting")
-        val out = LinkedHashSet<String>()
-        fun collectFrom(obj: JSONObject?) {
-            if (obj == null) return
-            for (key in listOf("coHostUserIDs", "cohostUserIds", "coHostUserIds")) {
-                val arr = obj.optJSONArray(key)
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val id = arr.optString(i, "").trim()
-                        if (id.isNotEmpty()) out.add(id)
-                    }
-                }
-            }
-            for (key in listOf("coHostUSerID", "coHostUserID", "cohostUserId")) {
-                val single = obj.optString(key, "").trim()
-                if (single.isNotEmpty()) {
-                    single.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { out.add(it) }
-                }
-            }
-        }
-        collectFrom(creatorDef)
-        collectFrom(info)
-        return out
+        return MeetingModerationCodec.parseRoomAuthority(raw).coHostUserIds
     }
 
     private fun configureOrUpdateDanmakuPollLocked() {
@@ -6626,12 +7165,21 @@ class MeetingRoomEngine internal constructor(
                 appendIncomingChat(participantIdentity, parsed.text)
             }
             ChatAttachmentNative.PKT_CHAT_TEXT -> {
+                if (parsed.isPrivate &&
+                    parsed.toIdentity.isNotBlank() &&
+                    localIdentity.isNotBlank() &&
+                    parsed.toIdentity != localIdentity
+                ) {
+                    return
+                }
                 appendIncomingChat(
                     participantIdentity = participantIdentity,
                     rawContent = parsed.text,
                     messageIdOverride = parsed.messageId.ifEmpty { null },
                     extractJson = false,
-                    wireSeq = parsed.seq
+                    wireSeq = parsed.seq,
+                    isPrivate = parsed.isPrivate,
+                    recipientIdentity = parsed.toIdentity
                 )
             }
             ChatAttachmentNative.PKT_CHAT_RECALL -> {
@@ -6868,6 +7416,15 @@ class MeetingRoomEngine internal constructor(
                     if (kind == ChatMessageKind.Image) S.media_chat_image_summary else S.media_chat_file_summary,
                     outcome.fileName,
                 )
+                val cleanRecip = outcome.recipientIdentity.trim()
+                val recipName = when {
+                    cleanRecip.isEmpty() -> ""
+                    cleanRecip == localIdentity -> effectiveLocalDisplayName()
+                    else -> {
+                        val rawName = lastSnapshotParticipants.firstOrNull { it.identity == cleanRecip }?.name
+                        resolveParticipantName(rawName, cleanRecip, cleanRecip)
+                    }
+                }
                 mutableUiState.update { state ->
                     if (state.chatMessages.any { it.id == outcome.uiTransferId }) return@update state
                     val item = ChatMessageUi(
@@ -6885,7 +7442,9 @@ class MeetingRoomEngine internal constructor(
                         fileSizeBytes = outcome.totalSize,
                         fileHashHex = outcome.fileHashHex,
                         isPrivate = outcome.isPrivate,
-                        displayOrder = nextChatDisplayOrderLocked()
+                        displayOrder = nextChatDisplayOrderLocked(),
+                        recipientIdentity = cleanRecip,
+                        recipientName = recipName
                     )
                     state.copy(chatMessages = appendSortedChatMessages(state.chatMessages, item))
                 }
@@ -7151,7 +7710,9 @@ class MeetingRoomEngine internal constructor(
         rawContent: String,
         messageIdOverride: String? = null,
         extractJson: Boolean = true,
-        wireSeq: Long = 0L
+        wireSeq: Long = 0L,
+        isPrivate: Boolean = false,
+        recipientIdentity: String = ""
     ) {
         if (participantIdentity == localIdentity && localIdentity.isNotEmpty()) return
         val content = if (extractJson) {
@@ -7213,6 +7774,15 @@ class MeetingRoomEngine internal constructor(
             ?.name
         val senderName = resolveParticipantName(rawName, participantIdentity, participantIdentity)
 
+        val cleanRecip = recipientIdentity.trim()
+        val recipName = when {
+            cleanRecip.isEmpty() -> ""
+            cleanRecip == localIdentity -> effectiveLocalDisplayName()
+            else -> {
+                val rawRecipName = lastSnapshotParticipants.firstOrNull { it.identity == cleanRecip }?.name
+                resolveParticipantName(rawRecipName, cleanRecip, cleanRecip)
+            }
+        }
         val item = ChatMessageUi(
             id = uiId,
             senderIdentity = participantIdentity,
@@ -7220,7 +7790,10 @@ class MeetingRoomEngine internal constructor(
             timeLabel = formatTimeNow(),
             content = content,
             isMine = false,
-            displayOrder = nextChatDisplayOrderLocked()
+            isPrivate = isPrivate,
+            displayOrder = nextChatDisplayOrderLocked(),
+            recipientIdentity = cleanRecip,
+            recipientName = recipName
         )
         mutableUiState.update { it.copy(chatMessages = appendSortedChatMessages(it.chatMessages, item)) }
         speechTranscriptCoordinator.refreshCopilotSummaryLocked()

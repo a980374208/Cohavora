@@ -36,6 +36,7 @@ void setEffectCoverage(QWidget *host, EffectCoverage coverage);
 void setEffectBoundary(QWidget *host, QWidget *boundary);
 void setEffectCorners(QWidget *host,
                       const Cohavora::Effects::CornerRadii &radii);
+Cohavora::Effects::CornerRadii effectCorners(const QWidget *host);
 void setEffectOrigin(QWidget *host,
                      const Cohavora::Effects::SurfaceOrigin &origin);
 void setEffectPackage(QWidget *host,

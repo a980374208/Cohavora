@@ -1,4 +1,5 @@
-import { AutomationWsBridge } from 'core_kernel';
+import { AutomationWsBridge, CohavoraLogger } from 'core_kernel';
+import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { JSON } from '@kit.ArkTS';
 
@@ -20,6 +21,34 @@ export class AutomationWsHost {
   private bridge: AutomationWsBridge | null = null;
   private activePort: number = 0;
   private activeSecret: string = '';
+
+  public static sanitizeReadyFilePath(rawPath: string, context: common.Context): string {
+    const trimmed: string = rawPath.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    if (trimmed.indexOf('\0') >= 0 || trimmed.indexOf('\\') >= 0) {
+      CohavoraLogger.warn('AutomationWsHost', 'rejectReadyFile.invalidChars', 'rejected unsafe path');
+      return '';
+    }
+    const normalized: string = trimmed.replace(/\/+/g, '/');
+    const segments: Array<string> = normalized.split('/');
+    for (let i: number = 0; i < segments.length; i++) {
+      if (segments[i] === '..' || segments[i] === '.') {
+        CohavoraLogger.warn('AutomationWsHost', 'rejectReadyFile.traversal', 'rejected path traversal');
+        return '';
+      }
+    }
+    const filesRoot: string = context.filesDir.replace(/\/+$/, '');
+    const cacheRoot: string = context.cacheDir.replace(/\/+$/, '');
+    const insideFiles: boolean = filesRoot.length > 0 && normalized.startsWith(`${filesRoot}/`);
+    const insideCache: boolean = cacheRoot.length > 0 && normalized.startsWith(`${cacheRoot}/`);
+    if (!insideFiles && !insideCache) {
+      CohavoraLogger.warn('AutomationWsHost', 'rejectReadyFile.outsideSandbox', 'rejected path outside filesDir/cacheDir');
+      return '';
+    }
+    return normalized;
+  }
 
   public start(
     port: number,

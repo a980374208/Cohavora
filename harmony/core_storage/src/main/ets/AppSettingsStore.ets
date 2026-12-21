@@ -3,7 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { JSON } from '@kit.ArkTS';
+import { JSON, util } from '@kit.ArkTS';
 import {
   AiAgentProfile,
   AiCaptionDisplayMode,
@@ -23,6 +23,7 @@ import {
   DEFAULT_VAD_THRESHOLD_DB,
   MAX_AI_PROFILES,
   UserSettings,
+  clampPanelOpacityDelta,
   VideoCodecPreference,
   VideoEncoderMode,
   VideoQualityPreset,
@@ -158,6 +159,121 @@ export class AppSettingsStore {
     this.customThemeRestoreDone = true;
     this.customThemeLoadedCache = loaded;
     this.customThemeRestoreInFlight = null;
+  }
+
+  public async applyCustomThemePayloadAsync(
+    kind: 'zip' | 'share',
+    payload: Uint8Array
+  ): Promise<Array<string> | null> {
+    if (payload.byteLength <= 0 || payload.byteLength > MAX_CUSTOM_THEME_ARCHIVE_BYTES) {
+      return ['0', 'INVALID_SIZE', 'Custom theme payload size out of bounds.'];
+    }
+    const shareText: string = kind === 'share'
+      ? new util.TextDecoder('utf-8').decodeToString(payload).trim()
+      : '';
+    const check: Array<string> = kind === 'share'
+      ? KernelNativeBridge.validateThemeShareCode(shareText)
+      : KernelNativeBridge.validateThemeZip(payload);
+    if (check[0] !== '1') {
+      return check;
+    }
+    const seq: number = this.beginCustomThemeMutation();
+    const res: Array<string> = kind === 'share'
+      ? KernelNativeBridge.setCustomThemeShareCode(0, shareText)
+      : KernelNativeBridge.setCustomThemeZip(0, payload);
+    if (res[0] !== '1') {
+      return res;
+    }
+    if (this.filesDir.length > 0) {
+      const dir: string = `${this.filesDir}/visual_effects`;
+      try {
+        try {
+          if (!(await fileIo.access(dir))) {
+            await fileIo.mkdir(dir);
+          }
+        } catch (_) {
+        }
+        const ext: string = kind === 'share' ? 'share' : 'cohatheme';
+        const fileName: string = `theme_${Date.now()}_${seq}.${ext}`;
+        const filePath: string = `${dir}/${fileName}`;
+        const f: fileIo.File = await fileIo.open(
+          filePath,
+          fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+        );
+        try {
+          const copyBuf: ArrayBuffer = new ArrayBuffer(payload.byteLength);
+          new Uint8Array(copyBuf).set(payload);
+          await fileIo.write(f.fd, copyBuf);
+          await fileIo.fsync(f.fd);
+        } finally {
+          await fileIo.close(f);
+        }
+        const ptrFile: fileIo.File = await fileIo.open(
+          `${dir}/${POINTER_FILE}`,
+          fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+        );
+        try {
+          const ptrBytes: Uint8Array = util.TextEncoder.create('utf-8').encodeInto(`${kind}:${fileName}`);
+          const ptrBuf: ArrayBuffer = new ArrayBuffer(ptrBytes.byteLength);
+          new Uint8Array(ptrBuf).set(ptrBytes);
+          await fileIo.write(ptrFile.fd, ptrBuf);
+          await fileIo.fsync(ptrFile.fd);
+        } finally {
+          await fileIo.close(ptrFile);
+        }
+      } catch (persistErr) {
+        CohavoraLogger.warn('AppSettingsStore', 'applyCustomThemePayloadAsync persist', persistErr as Object);
+      }
+    }
+    const name: string = res.length > 3 ? res[3] : '';
+    const tonePolicy: number = res.length > 4 ? Number(res[4]) || 0 : 0;
+    const bgRgb: number = res.length > 5 ? (Number(res[5]) >>> 0) : 0;
+    const rawLuma: number = res.length > 6 ? Number(res[6]) : -1;
+    const meanLuma: number = Number.isFinite(rawLuma) ? rawLuma : -1;
+    AppStorage.setOrCreate(CUSTOM_THEME_LOADED_KEY, true);
+    AppStorage.setOrCreate(CUSTOM_THEME_NAME_KEY, name);
+    AppStorage.setOrCreate(CUSTOM_THEME_TONE_POLICY_KEY, tonePolicy);
+    AppStorage.setOrCreate(CUSTOM_THEME_BG_RGB_KEY, bgRgb);
+    AppStorage.setOrCreate(CUSTOM_THEME_MEAN_LUMA_KEY, meanLuma);
+    const rev: number = AppStorage.get<number>(CUSTOM_THEME_REV_KEY) ?? 0;
+    AppStorage.setOrCreate(CUSTOM_THEME_REV_KEY, rev + 1);
+    this.markCustomThemeState(true, seq);
+    return res;
+  }
+
+  public async clearCustomThemeAsync(): Promise<void> {
+    const seq: number = this.beginCustomThemeMutation();
+    KernelNativeBridge.clearCustomTheme(0);
+    if (this.filesDir.length > 0) {
+      const dir: string = `${this.filesDir}/visual_effects`;
+      try {
+        if (await fileIo.access(dir)) {
+          const ptrFile: fileIo.File = await fileIo.open(
+            `${dir}/${POINTER_FILE}`,
+            fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+          );
+          try {
+            const noneBytes: Uint8Array = util.TextEncoder.create('utf-8').encodeInto('none');
+            const noneBuf: ArrayBuffer = new ArrayBuffer(noneBytes.byteLength);
+            new Uint8Array(noneBuf).set(noneBytes);
+            await fileIo.write(ptrFile.fd, noneBuf);
+            await fileIo.fsync(ptrFile.fd);
+          } finally {
+            await fileIo.close(ptrFile);
+          }
+        }
+      } catch (clearErr) {
+        CohavoraLogger.warn('AppSettingsStore', 'clearCustomThemeAsync persist', clearErr as Object);
+      }
+    }
+    AppStorage.setOrCreate(CUSTOM_THEME_LOADED_KEY, false);
+    AppStorage.setOrCreate(CUSTOM_THEME_NAME_KEY, '');
+    AppStorage.setOrCreate(CUSTOM_THEME_TONE_POLICY_KEY, 0);
+    AppStorage.setOrCreate(CUSTOM_THEME_BG_RGB_KEY, 0);
+    AppStorage.setOrCreate(CUSTOM_THEME_MEAN_LUMA_KEY, -1);
+    const rev: number = AppStorage.get<number>(CUSTOM_THEME_REV_KEY) ?? 0;
+    AppStorage.setOrCreate(CUSTOM_THEME_REV_KEY, rev + 1);
+    this.markCustomThemeState(false, seq);
   }
 
   private isSafeSingleSegmentName(name: string): boolean {
@@ -417,6 +533,7 @@ export class AppSettingsStore {
       allowHttpCleartext: Boolean(this.prefs.getSync('allowHttpCleartext', d.allowHttpCleartext)),
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
       visualEffectMode: resolvedEffect,
+      panelOpacityDelta: clampPanelOpacityDelta(Number(this.prefs.getSync('panelOpacityDelta', d.panelOpacityDelta))),
       appearanceMode: appearanceModeFromStorage(rawAppearance),
       appLanguage: AppLocale.appLanguageFromStorage(rawLang),
       defaultMicOn: Boolean(this.prefs.getSync('defaultMicOn', d.defaultMicOn)),
@@ -426,6 +543,9 @@ export class AppSettingsStore {
       videoEncoderMode: this.parseEncoderMode(rawEncoder),
       videoCodecPreference: normalizeVideoCodecPreference(rawCodecPref),
       e2eeEnabled: Boolean(this.prefs.getSync('e2eeEnabled', d.e2eeEnabled)),
+      persistEncryptedMeetingHistory: Boolean(
+        this.prefs.getSync('persistEncryptedMeetingHistory', d.persistEncryptedMeetingHistory)
+      ),
       mirrorLocalCamera: Boolean(this.prefs.getSync('mirrorLocalCamera', d.mirrorLocalCamera)),
       noiseSuppression: Boolean(this.prefs.getSync('noiseSuppression', d.noiseSuppression)),
       autoGainControl: Boolean(this.prefs.getSync('autoGainControl', d.autoGainControl)),
@@ -793,6 +913,7 @@ export class AppSettingsStore {
     prefsDirty = this.putBoolIfChanged('allowHttpCleartext', reconciled.allowHttpCleartext) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('trustUserCa', reconciled.trustUserCa) || prefsDirty;
     prefsDirty = this.putStringIfChanged('visualEffectMode', reconciled.visualEffectMode) || prefsDirty;
+    prefsDirty = this.putNumberIfChanged('panelOpacityDelta', clampPanelOpacityDelta(reconciled.panelOpacityDelta)) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appearanceMode', reconciled.appearanceMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appLanguage', reconciled.appLanguage) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('defaultMicOn', reconciled.defaultMicOn) || prefsDirty;
@@ -802,6 +923,10 @@ export class AppSettingsStore {
     prefsDirty = this.putNumberIfChanged('videoEncoderMode', reconciled.videoEncoderMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('videoCodecPreference', reconciled.videoCodecPreference) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('e2eeEnabled', reconciled.e2eeEnabled) || prefsDirty;
+    prefsDirty = this.putBoolIfChanged(
+      'persistEncryptedMeetingHistory',
+      reconciled.persistEncryptedMeetingHistory
+    ) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('mirrorLocalCamera', reconciled.mirrorLocalCamera) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('noiseSuppression', reconciled.noiseSuppression) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('autoGainControl', reconciled.autoGainControl) || prefsDirty;
@@ -881,6 +1006,7 @@ export class AppSettingsStore {
     snap['allowHttpCleartext'] = s.allowHttpCleartext;
     snap['trustUserCa'] = s.trustUserCa;
     snap['visualEffectMode'] = s.visualEffectMode;
+    snap['panelOpacityDelta'] = clampPanelOpacityDelta(s.panelOpacityDelta);
     snap['appearanceMode'] = s.appearanceMode;
     snap['appLanguage'] = s.appLanguage;
     snap['defaultMicOn'] = s.defaultMicOn;
@@ -890,6 +1016,7 @@ export class AppSettingsStore {
     snap['videoEncoderMode'] = s.videoEncoderMode;
     snap['videoCodecPreference'] = s.videoCodecPreference;
     snap['e2eeEnabled'] = s.e2eeEnabled;
+    snap['persistEncryptedMeetingHistory'] = s.persistEncryptedMeetingHistory;
     snap['mirrorLocalCamera'] = s.mirrorLocalCamera;
     snap['noiseSuppression'] = s.noiseSuppression;
     snap['autoGainControl'] = s.autoGainControl;

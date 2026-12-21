@@ -1201,6 +1201,9 @@ class AssistantVoiceInputController internal constructor(
     private var sessionGen = 0L
     private var activeTarget = ""
     private var usingCloudBackend = false
+    private var usingOfflineVoskBackend = false
+    private var offlineVoskSpeech: OfflineMeetingSpeech? = null
+    private var offlineCommittedAny = false
     private var activeEndpoint = ""
     private var activeApiKey = ""
     private var activeSpeechModel = ""
@@ -1338,21 +1341,24 @@ class AssistantVoiceInputController internal constructor(
                 }
 
                 AiVoiceInputMode.Auto -> {
+                    val allowCloud = !(inMeeting && e2eeEnabled) && cloudKeyValid && speechPlan != null && speechPlan.unsupportedReason == null
                     if (sysAvailable && !(inMeeting && meetingMicActive)) {
                         startSystemRecognizerLocked(gen, target)
-                    } else if (speechPlan?.unsupportedReason != null) {
-                        setErrorLocked(target, speechPlan.unsupportedReason)
-                    } else if (cloudKeyValid && speechPlan != null) {
+                    } else if (allowCloud) {
                         startCloudRecordingLocked(
                             gen = gen,
                             target = target,
                             endpoint = effectiveEndpoint,
                             apiKey = cleanKey,
-                            plan = speechPlan,
+                            plan = speechPlan!!,
                             useMeetingMicTap = inMeeting && meetingMicActive,
                             vadAutoSegment = vadAutoSegment,
                             usedCustomEndpoint = usedCustomEndpoint,
                         )
+                    } else if (inMeeting && meetingMicActive && OfflineMeetingSpeech.available(appContext)) {
+                        startOfflineVoskMeetingTapLocked(gen, target)
+                    } else if (speechPlan?.unsupportedReason != null) {
+                        setErrorLocked(target, speechPlan.unsupportedReason)
                     } else if (sysAvailable) {
                         setErrorLocked(target, AppStrings.get(S.media_voice_mic_busy_in_meeting))
                     } else {
@@ -1368,7 +1374,9 @@ class AssistantVoiceInputController internal constructor(
             val current = mutableState.value
             if (current.phase != VoiceInputPhase.Listening) return@runOnMain
             val gen = sessionGen
-            if (!usingCloudBackend) {
+            if (usingOfflineVoskBackend) {
+                finishOfflineVoskLocked(gen)
+            } else if (!usingCloudBackend) {
                 val recognizer = speechRecognizer
                 if (recognizer != null) {
                     runCatchingLogged(TAG, "stop_system_recognizer") { recognizer.stopListening() }
@@ -2089,8 +2097,97 @@ class AssistantVoiceInputController internal constructor(
         )
     }
 
+    private fun startOfflineVoskMeetingTapLocked(gen: Long, target: String) {
+        usingCloudBackend = false
+        usingOfflineVoskBackend = true
+        offlineCommittedAny = false
+        activeTarget = target
+        val speech = OfflineMeetingSpeech(
+            context = appContext,
+            onReady = {
+                runOnMain {
+                    if (sessionGen != gen || !usingOfflineVoskBackend) return@runOnMain
+                    mutableState.value = mutableState.value.copy(
+                        phase = VoiceInputPhase.Listening,
+                        target = target,
+                        backendLabel = "Offline Vosk",
+                        errorMessage = null,
+                    )
+                }
+            },
+            onCaption = { cap ->
+                runOnMain {
+                    if (sessionGen != gen || !usingOfflineVoskBackend) return@runOnMain
+                    val clean = cap.text.trim()
+                    if (clean.isEmpty()) return@runOnMain
+                    if (cap.final) {
+                        offlineCommittedAny = true
+                        commitSegmentKeepPhaseLocked(target, clean)
+                    } else {
+                        mutableState.value = mutableState.value.copy(partialText = clean)
+                    }
+                }
+            },
+            onFailure = {
+                runOnMain {
+                    if (sessionGen != gen || !usingOfflineVoskBackend) return@runOnMain
+                    stopOfflineVoskLocked()
+                    setErrorLocked(target, AppStrings.get(S.media_voice_no_engine_available))
+                }
+            },
+        )
+        offlineVoskSpeech = speech
+        activeTapAttached = true
+        recordingActive.set(true)
+        mutableState.value = mutableState.value.copy(
+            phase = VoiceInputPhase.Listening,
+            target = target,
+            partialText = "",
+            audioLevel = 0f,
+            backendLabel = "Offline Vosk",
+            errorMessage = null,
+        )
+        meetingEngine.setVoiceInputPcmTap { pcm, rate, channels ->
+            if (!recordingActive.get() || sessionGen != gen || !usingOfflineVoskBackend) return@setVoiceInputPcmTap
+            val level = MicrophoneLevelMonitor.computeNormalizedLevel(pcm, pcm.size)
+            speech.offer("local", "voice_input", pcm, rate, channels)
+            runOnMain {
+                if (sessionGen == gen && usingOfflineVoskBackend && mutableState.value.phase == VoiceInputPhase.Listening) {
+                    mutableState.value = mutableState.value.copy(audioLevel = level)
+                }
+            }
+        }
+        speech.start()
+    }
+
+    private fun finishOfflineVoskLocked(gen: Long) {
+        if (sessionGen != gen || !usingOfflineVoskBackend) return
+        val leftover = mutableState.value.partialText.trim()
+        val hadCommit = offlineCommittedAny
+        val target = activeTarget
+        stopOfflineVoskLocked()
+        when {
+            leftover.isNotEmpty() -> commitResultLocked(target, leftover)
+            hadCommit -> resetToIdleLocked()
+            else -> setErrorLocked(target, AppStrings.get(S.media_voice_transcribe_empty))
+        }
+    }
+
+    private fun stopOfflineVoskLocked() {
+        usingOfflineVoskBackend = false
+        offlineCommittedAny = false
+        recordingActive.set(false)
+        if (activeTapAttached) {
+            activeTapAttached = false
+            meetingEngine.setVoiceInputPcmTap(null)
+        }
+        offlineVoskSpeech?.close()
+        offlineVoskSpeech = null
+    }
+
     private fun cancelLocked(clearError: Boolean) {
         ++sessionGen
+        stopOfflineVoskLocked()
         destroySystemRecognizerLocked()
         stopCloudCaptureLocked()
         activeStreamingSession?.abort()

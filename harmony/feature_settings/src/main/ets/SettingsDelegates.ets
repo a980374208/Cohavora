@@ -8,6 +8,8 @@ import {
   CohavoraPalette,
   StatusBadgePillV2,
   StatusBadgeTone,
+  cardGlass,
+  effectiveGlassBorder,
   paletteForMode
 } from 'core_designsystem';
 import { AudioRouteEndpoint, CrashEvidenceRecord } from 'core_media';
@@ -31,6 +33,8 @@ import {
 @ComponentV2
 export struct SettingsSearchResultDelegate {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
+  @Param effectMode: string = 'nebula';
+  @Param panelOpacityDelta: number = 0;
   @Param entry: SettingsSearchEntry = createPlaceholderSearchEntry();
   @Event onSelect: (entry: SettingsSearchEntry) => void = (_entry: SettingsSearchEntry) => {};
 
@@ -65,8 +69,8 @@ export struct SettingsSearchResultDelegate {
     .width('100%')
     .padding(12)
     .borderRadius(16)
-    .backgroundColor(this.palette().surface)
-    .border({ width: 1, color: this.palette().border })
+    .backgroundColor(cardGlass(this.palette(), this.effectMode, this.panelOpacityDelta))
+    .border({ width: 1, color: effectiveGlassBorder(this.palette(), this.effectMode) })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       this.onSelect(this.entry);

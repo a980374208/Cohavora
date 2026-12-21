@@ -2305,7 +2305,8 @@ void CohavoraStyle::applySemanticPalette(QWidget *widget) const {
   const QColor accentCol = AppTheme::color(AppTheme::ColorRole::Accent);
   const QColor accentSoftCol = AppTheme::color(AppTheme::ColorRole::AccentSoft);
 
-  if (sem != SemanticState::Normal) {
+  if (sem != SemanticState::Normal &&
+      !(sRole == SurfaceRole::Banner && sem == SemanticState::Accent)) {
     const QColor semCol = colorForSemanticState(sem);
     pal.setColor(QPalette::All, QPalette::WindowText, semCol);
     pal.setColor(QPalette::All, QPalette::Text, semCol);

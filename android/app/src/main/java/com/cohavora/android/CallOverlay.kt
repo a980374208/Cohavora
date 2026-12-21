@@ -10,20 +10,20 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
@@ -107,8 +107,10 @@ fun CallOverlay(
     AnimatedVisibility(
         visible = liveActive != null,
         enter = fadeIn(tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(if (reduceMotion) 0 else 180, easing = FastOutSlowInEasing), initialScale = 0.92f),
-        exit = fadeOut(tween(if (reduceMotion) 0 else 140))
+            slideInVertically(tween(if (reduceMotion) 0 else 200, easing = FastOutSlowInEasing)) { -it },
+        exit = fadeOut(tween(if (reduceMotion) 0 else 140)) +
+            slideOutVertically(tween(if (reduceMotion) 0 else 140)) { -it },
+        modifier = modifier
     ) {
         val currentCall = active ?: return@AnimatedVisibility
         val peerName = if (isIncoming) {
@@ -126,38 +128,28 @@ fun CallOverlay(
         )
 
         Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(Color(0xB805080D))
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.TopCenter
         ) {
             CohavoraCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth(),
                 containerColor = p.surface,
                 borderColor = p.glassBorder,
-                cornerRadius = 26.dp,
-                contentPadding = PaddingValues(24.dp)
+                cornerRadius = 20.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusBadgePill(
-                            text = callKindLabel,
-                            tone = BadgeTone.Accent,
-                            icon = if (currentCall.mediaType == CallMediaType.Audio) Icons.Rounded.Call else Icons.Rounded.Videocam
-                        )
-                        if (currentCall.e2eeRequired == true) {
-                            StatusBadgePill(text = "E2EE", tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
-                        }
-                    }
-
-                    Spacer(Modifier.height(4.dp))
                     Box(
-                        modifier = Modifier.size(124.dp),
+                        modifier = Modifier.size(52.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!reduceMotion && liveActive != null) {
@@ -166,110 +158,56 @@ fun CallOverlay(
                         AvatarCircle(
                             initials = initials,
                             backgroundColor = Color(0xFF0D7A67),
-                            size = 76.dp,
+                            size = 44.dp,
                             status = PresenceStatus.Online
                         )
                     }
 
-                    Text(
-                        text = peerName,
-                        color = p.text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Text(
-                        text = tr(if (isIncoming) S.app_call_incoming_hint else S.app_call_outgoing_hint),
-                        color = p.textSub,
-                        fontSize = 13.sp
-                    )
-
-                    if (currentCall.meetingTitle.isNotBlank()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatusBadgePill(
+                                text = callKindLabel,
+                                tone = BadgeTone.Accent,
+                                icon = if (currentCall.mediaType == CallMediaType.Audio) Icons.Rounded.Call else Icons.Rounded.Videocam
+                            )
+                            if (currentCall.e2eeRequired == true) {
+                                StatusBadgePill(text = "E2EE", tone = BadgeTone.Success, icon = Icons.Rounded.Lock)
+                            }
+                        }
                         Text(
-                            text = currentCall.meetingTitle,
-                            color = p.accent,
+                            text = peerName,
+                            color = p.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = currentCall.meetingTitle.ifBlank {
+                                tr(if (isIncoming) S.app_call_incoming_hint else S.app_call_outgoing_hint)
+                            },
+                            color = p.textSub,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(Modifier.height(10.dp))
-
                     if (isIncoming) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onRejectIncoming()
-                                    },
-                                    modifier = Modifier
-                                        .size(62.dp)
-                                        .clip(CircleShape),
-                                    shape = CircleShape,
-                                    color = p.danger
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Rounded.CallEnd,
-                                            contentDescription = tr(S.app_call_hangup_desc),
-                                            tint = Color.White,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                    }
-                                }
-                                Text(tr(S.app_call_reject), color = p.textSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onAcceptIncoming()
-                                    },
-                                    modifier = Modifier
-                                        .size(62.dp)
-                                        .clip(CircleShape),
-                                    shape = CircleShape,
-                                    color = p.success
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            if (currentCall.mediaType == CallMediaType.Audio) Icons.Rounded.Call else Icons.Rounded.Videocam,
-                                            contentDescription = tr(S.app_call_accept),
-                                            tint = Color.White,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                    }
-                                }
-                                Text(tr(S.app_call_accept), color = p.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onCancelOutgoing()
+                                    onRejectIncoming()
                                 },
                                 modifier = Modifier
-                                    .size(62.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape),
                                 shape = CircleShape,
                                 color = p.danger
@@ -277,13 +215,53 @@ fun CallOverlay(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Rounded.CallEnd,
-                                        contentDescription = tr(S.app_call_cancel),
+                                        contentDescription = tr(S.app_call_reject),
                                         tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
-                            Text(tr(S.app_call_cancel), color = p.textSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onAcceptIncoming()
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape),
+                                shape = CircleShape,
+                                color = p.success
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        if (currentCall.mediaType == CallMediaType.Audio) Icons.Rounded.Call else Icons.Rounded.Videocam,
+                                        contentDescription = tr(S.app_call_accept),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onCancelOutgoing()
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape),
+                            shape = CircleShape,
+                            color = p.danger
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.CallEnd,
+                                    contentDescription = tr(S.app_call_cancel),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -305,9 +283,9 @@ private fun CallPulseRingsCanvas(ringColor: Color) {
         label = "pulsePhase"
     )
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val baseRadius = 38.dp.toPx()
-        val maxRadius = size.minDimension * 0.5f - 2.dp.toPx()
-        val strokePx = 2.dp.toPx()
+        val baseRadius = 21.dp.toPx()
+        val maxRadius = size.minDimension * 0.5f - 1.dp.toPx()
+        val strokePx = 1.6.dp.toPx()
         val p1 = phase
         val p2 = (phase + 0.48f) % 1f
         val r1 = baseRadius + (maxRadius - baseRadius) * p1

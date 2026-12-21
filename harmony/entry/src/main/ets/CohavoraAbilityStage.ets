@@ -58,6 +58,7 @@ export default class CohavoraAbilityStage extends AbilityStage {
       const effectiveEffect: string =
         settings.visualEffectMode === 'custom' && !restoredCustom ? 'nebula' : settings.visualEffectMode;
       CohavoraTheme.setVisualEffectMode(effectiveEffect);
+      CohavoraTheme.setPanelOpacityDelta(settings.panelOpacityDelta);
       CohavoraTheme.setAppearanceMode(settings.appearanceMode);
       AppStrings.setLanguagePreference(settings.appLanguage, systemLang);
       AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());

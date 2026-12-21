@@ -96,7 +96,8 @@ data class MeetingScheduleItem(
     val canParticipantsUnmuteMicrophone: Boolean = true,
     val canParticipantsShareScreen: Boolean = true,
     val displayStartTimeSeconds: Long = scheduledTimeSeconds,
-    val e2eeState: E2eePolicyState = if (e2eeEnabled) E2eePolicyState.ENABLED else E2eePolicyState.DISABLED
+    val e2eeState: E2eePolicyState = if (e2eeEnabled) E2eePolicyState.ENABLED else E2eePolicyState.DISABLED,
+    val hasPassword: Boolean = password.isNotBlank()
 ) {
     val e2eeConfirmed: Boolean?
         get() = when (e2eeState) {
@@ -290,6 +291,7 @@ data class RoomAgentTranslationConfig(
     val customHeaders: Map<String, String> = emptyMap(),
     val connectTimeoutMs: Int = AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
     val idleTimeoutMs: Int = AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+    val protocol: AiProtocolDialect = AiProtocolDialect.OpenAiChatSse,
 )
 
 data class MeetingAssistantUi(
@@ -456,7 +458,10 @@ data class MeetingRoomUiState(
     val frameTraceActive: Boolean = false,
     val frameTraceMode: FrameTraceModeUi = FrameTraceModeUi.Off,
     val renderedVideoTrackKeys: Set<String> = emptySet(),
-    val systemNetworkHint: SystemNetworkHint = SystemNetworkHint.None
+    val systemNetworkHint: SystemNetworkHint = SystemNetworkHint.None,
+    val localIsHost: Boolean = false,
+    val allMutedByHost: Boolean = false,
+    val spotlightParticipantId: String? = null
 ) {
     val isRealMeetingActive: Boolean
         get() = connectionState in setOf(
@@ -504,7 +509,9 @@ data class ChatMessageUi(
     val isPrivate: Boolean = false,
     val senderIdentity: String = "",
     val attachmentSequence: Long = 0L,
-    val displayOrder: Long = 0L
+    val displayOrder: Long = 0L,
+    val recipientIdentity: String = "",
+    val recipientName: String = ""
 )
 
 data class CopilotActionItemUi(

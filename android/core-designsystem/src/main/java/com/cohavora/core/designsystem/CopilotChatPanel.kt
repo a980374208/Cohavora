@@ -384,6 +384,49 @@ fun CopilotChatPanel(
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp
                             )
+                            val quickPromptHints = if (inMeeting) {
+                                listOf(
+                                    tr(S.ds_copilot_quick_meeting_summary),
+                                    tr(S.ds_copilot_quick_meeting_qos),
+                                    tr(S.ds_copilot_quick_meeting_chat),
+                                )
+                            } else {
+                                listOf(
+                                    tr(S.ds_copilot_quick_lobby_schedule),
+                                    tr(S.ds_copilot_quick_lobby_devices),
+                                    tr(S.ds_copilot_quick_lobby_start),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                quickPromptHints.forEach { hint ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable(enabled = canInteract && !conversation.busy) {
+                                                if (draftText.isBlank()) {
+                                                    onSendPrompt(hint, selectedChips)
+                                                } else {
+                                                    draftText = hint
+                                                }
+                                            },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = p.surface,
+                                        border = BorderStroke(1.dp, p.border)
+                                    ) {
+                                        Text(
+                                            text = hint,
+                                            color = p.accent,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

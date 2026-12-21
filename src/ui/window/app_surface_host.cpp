@@ -337,7 +337,8 @@ bool AppSurfaceHost::eventFilter(QObject *watched, QEvent *event) {
     const auto *propEvent =
         static_cast<const QDynamicPropertyChangeEvent *>(event);
     if (propEvent &&
-        propEvent->propertyName() == QByteArrayLiteral("framelessSquareBorder")) {
+        (propEvent->propertyName() == QByteArrayLiteral("framelessSquareBorder") ||
+         propEvent->propertyName() == QByteArrayLiteral("nativeOpaqueFrameless"))) {
       applyCornerAndInset();
       syncLayout();
     }
@@ -417,6 +418,9 @@ void AppSurfaceHost::applyCornerAndInset() {
       win && (win->isMaximized() || win->isFullScreen());
   const bool squareBorder =
       host_->property("framelessSquareBorder").toBool();
+  const bool opaqueTopLevel =
+      isTopLevel && (host_->property("nativeOpaqueFrameless").toBool() ||
+                     !host_->testAttribute(Qt::WA_TranslucentBackground));
 
   int inset = 0;
   Cohavora::Effects::CornerRadii radii{};
@@ -426,6 +430,9 @@ void AppSurfaceHost::applyCornerAndInset() {
       radii = {};
     } else if (squareBorder) {
       inset = 1;
+      radii = {};
+    } else if (opaqueTopLevel) {
+      inset = 0;
       radii = {};
     } else {
       inset = 0;

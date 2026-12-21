@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -80,10 +81,10 @@ fun CopilotMarkdownText(
     val inlineCodeFg = if (p.isDark) p.accent else p.accent2
     val inlineCodeFontSize = (fontSize.value * 0.92f).sp
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
+    SelectionContainer(modifier = modifier) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Heading -> {
@@ -213,6 +214,7 @@ fun CopilotMarkdownText(
                     )
                 }
             }
+        }
         }
     }
 }

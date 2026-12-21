@@ -8,6 +8,8 @@ export const ANN_STORAGE_DRAW_MODE: string = 'cohavora_ann_draw_mode';
 export const ANN_STORAGE_ACTION_SEQ: string = 'cohavora_ann_action_seq';
 export const ANN_STORAGE_ACTION_CMD: string = 'cohavora_ann_action_cmd';
 export const ANN_STORAGE_DUAL_WINDOW: string = 'cohavora_ann_dual_window';
+export const ANN_STORAGE_TOOL: string = 'cohavora_ann_tool';
+export const ANN_STORAGE_COLOR: string = 'cohavora_ann_color';
 
 export interface AnnotationOverlayCapability {
   subWindowSupported: boolean;
@@ -168,6 +170,11 @@ export class AnnotationSubWindowController {
   private subWindow: window.Window | null = null;
   private toolbarWindow: window.Window | null = null;
   private drawModeEnabled: boolean = true;
+  private toolbarBounds: ParentWindowBounds | null = null;
+  private toolbarX: number = 0;
+  private toolbarY: number = 0;
+  private toolbarW: number = 0;
+  private toolbarH: number = 0;
 
   public static probeCapabilities(): AnnotationOverlayCapability {
     let pipSupported: boolean = false;
@@ -241,6 +248,13 @@ export class AnnotationSubWindowController {
         true
       );
       this.toolbarWindow = barWin;
+      this.toolbarBounds = bounds;
+      this.toolbarX = barX;
+      this.toolbarY = barY;
+      this.toolbarW = barW;
+      this.toolbarH = barH;
+      AppStorage.setOrCreate(ANN_STORAGE_TOOL, 'pen');
+      AppStorage.setOrCreate(ANN_STORAGE_COLOR, 0xFFEF4444);
       AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, barWin !== null);
       return true;
     } catch (_err) {
@@ -278,11 +292,43 @@ export class AnnotationSubWindowController {
     AppStorage.setOrCreate(ANN_STORAGE_ACTION_SEQ, prev + 1);
   }
 
+  public setSelectedTool(tool: string): void {
+    AppStorage.setOrCreate(ANN_STORAGE_TOOL, tool);
+    this.dispatchToolbarAction(`tool:${tool}`);
+  }
+
+  public setSelectedColor(colorArgb: number): void {
+    AppStorage.setOrCreate(ANN_STORAGE_COLOR, colorArgb);
+    this.dispatchToolbarAction(`color:${colorArgb}`);
+  }
+
+  public moveToolbarBy(dxVp: number, dyVp: number): void {
+    const win: window.Window | null = this.toolbarWindow;
+    const bounds: ParentWindowBounds | null = this.toolbarBounds;
+    if (win === null || bounds === null) {
+      return;
+    }
+    const density: number = bounds.density > 0 ? bounds.density : 3;
+    const minX: number = bounds.leftPx;
+    const minY: number = bounds.topPx;
+    const maxX: number = Math.max(minX, bounds.leftPx + bounds.widthPx - this.toolbarW);
+    const maxY: number = Math.max(minY, bounds.topPx + bounds.heightPx - this.toolbarH);
+    const nextX: number = Math.max(minX, Math.min(maxX, Math.round(this.toolbarX + dxVp * density)));
+    const nextY: number = Math.max(minY, Math.min(maxY, Math.round(this.toolbarY + dyVp * density)));
+    if (nextX === this.toolbarX && nextY === this.toolbarY) {
+      return;
+    }
+    this.toolbarX = nextX;
+    this.toolbarY = nextY;
+    win.moveWindowTo(nextX, nextY).catch(() => {});
+  }
+
   public async close(): Promise<void> {
     const canvasWin: window.Window | null = this.subWindow;
     const barWin: window.Window | null = this.toolbarWindow;
     this.subWindow = null;
     this.toolbarWindow = null;
+    this.toolbarBounds = null;
     AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, false);
     if (barWin !== null) {
       try {

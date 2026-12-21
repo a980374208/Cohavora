@@ -3,6 +3,7 @@
 #include "src/core/meeting_transcript_store.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_icons.h"
+#include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/ui/meeting_transcript_item_delegate.h"
 #include "src/ui/meeting_transcript_model.h"
 #include "src/ui/style/design_tokens.h"
@@ -507,9 +508,10 @@ void MeetingTranscriptSidebarWidget::setupUi() {
     Style::setTypographyRole(*_minutesPreview, Style::TypographyRole::Body);
     _minutesStack->addWidget(_minutesPreview);
 
-    _minutesEditor = new QPlainTextEdit(_minutesStack);
+    auto *minutesEditor = new MeetingUI::ImePlaceholderPlainTextEdit(_minutesStack);
+    _minutesEditor = minutesEditor;
     _minutesEditor->setObjectName(QStringLiteral("MinutesEditorView"));
-    _minutesEditor->setPlaceholderText(
+    minutesEditor->setManagedPlaceholderText(
         QCoreApplication::translate("MeetingUI", "Edit meeting minutes in Markdown..."));
     Style::setSurfaceRole(*_minutesEditor, Style::SurfaceRole::InputField);
     QFont monoFont(QStringLiteral("Consolas"));
@@ -982,6 +984,7 @@ void MeetingTranscriptSidebarWidget::onToggleEditMinutesClicked() {
         _editingMinutes = true;
         if (_minutesEditor) {
             _minutesEditor->setPlainText(_minutes.isEmpty() ? QString() : _minutes.toMarkdown());
+            static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_minutesEditor)->syncPlaceholderForPreedit();
         }
         refreshMinutesView();
         return;

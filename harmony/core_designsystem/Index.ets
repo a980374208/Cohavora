@@ -1,5 +1,7 @@
 export { EffectBackground, EffectInput, EffectScene, EffectState } from './src/main/ets/EffectBackground';
 export {
+  COHAVORA_EFFECT_KEY,
+  COHAVORA_PANEL_OPACITY_DELTA_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_USER_THEME_MODE_KEY,
   COHAVORA_CUSTOM_THEME_LOADED_KEY,
@@ -17,7 +19,20 @@ export {
   BUSINESS_LIGHT_PALETTE,
   paletteForMode,
   CohavoraTheme,
-  argbNumberToHex
+  argbNumberToHex,
+  withHexAlpha,
+  isSimpleEffectMode,
+  scheduleGlass,
+  cardGlass,
+  cardAltGlass,
+  headerGlass,
+  headerGlassMid,
+  topBarGradientColors,
+  controlPillGlass,
+  inputGlass,
+  navGlassBg,
+  effectiveGlassBorder,
+  customThemeScrim
 } from './src/main/ets/CohavoraTheme';
 
 export { CohavoraTestTags } from './src/main/ets/CohavoraTestTags';

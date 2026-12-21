@@ -8,9 +8,9 @@ import shutil
 import zipfile
 
 DEFAULT_SOURCE_OVERLAY = Path(
-    "E:/vsSource/WebRTC/Cohavora-private/out/webrtc-7f7e8b6-v5-e2ee/cohavora-e2ee-backend-7f7e8b6-v5"
+    "E:/vsSource/WebRTC/Cohavora-test/out/webrtc-7f7e8b6-v5-e2ee/cohavora-e2ee-backend-7f7e8b6-v5"
 )
-DEFAULT_OUTPUT_BASE = Path("E:/vsSource/WebRTC/Cohavora-private/out/ohos-e2ee")
+DEFAULT_OUTPUT_BASE = Path("E:/vsSource/WebRTC/Cohavora-test/out/ohos-e2ee")
 
 ARCH_CONFIGS = {
     "x86_64": {
@@ -28,10 +28,10 @@ ARCH_CONFIGS = {
 }
 
 EXPECTED_FILES = {
-    "patched/frame_crypto_transformer.cc": "503199170cf8abf85dd1948136d04e9454841bbba938a167f475b6ddd9f5879c",
+    "patched/frame_crypto_transformer.cc": "f319eab4a3b1e3f129677b0e28c780b2bc000e738589944e21338c116a9227b2",
     "patched/include/api/crypto/frame_crypto_transformer.h": "db59f8699330474d0bdf5cffe9cdb084f31841d374c94a23100bcdddb285aea6",
     "patched/include/api/crypto/cohavora_iv_sequence.h": "99a597fefbce8fbc24bb9a6bebe5237ab8c307aedc0d9ba5e746dd352acf40c7",
-    "patched/manifest.json": "bf1bdd06882f9d34a6b0e09224a21e80f0d27abd54faf45970bdb9bfac9ed204",
+    "patched/manifest.json": "5f73e52494127795df7e11f9670c4305763c548af52394bd4058934730667f91",
     "media-guard/media-guard-manifest.json": "1db1e02bcea9572d4848012e1f0bdd098047b5143c5fab5464d64d7c59a3514a",
     "media-guard/channel_receive.cc": "01cd62b7c0fa360490e030d62d9119fb56c56f6c499da83ab8567df31d9c6958",
     "media-guard/channel_send.cc": "6148b1c57c6688df7e3d216323eb8458b2a7f6aac5dc01c00e4d829074d12b6e",

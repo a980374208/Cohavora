@@ -14,6 +14,7 @@ export interface ContactUser {
   personalMeetingId?: string;
   groupIds?: Array<string>;
   isBlocked?: boolean;
+  isFavorite?: boolean;
 }
 
 export enum FriendRequestStatus {

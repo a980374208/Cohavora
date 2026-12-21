@@ -41,6 +41,15 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     keywords: ['theme', 'appearance', 'obsidian', 'teal', 'light', 'dark', '外观', '主题', '暗夜', '青岚', '亮色']
   },
   {
+    id: 'panel_opacity',
+    titleKey: 'fx_panel_opacity_label',
+    subtitleKey: 'fx_panel_opacity_search_sub',
+    page: SettingsPage.General,
+    subTabIndex: 0,
+    highlightItemId: 'panel_opacity',
+    keywords: ['opacity', 'panel opacity', 'transparency', 'translucent', 'glass', 'card', '透明度', '不透明度', '面板不透明度', '控件透明度', '空间透明度', '半透明', '毛玻璃', '背景特效']
+  },
+  {
     id: 'app_language',
     titleKey: 'language_section',
     subtitleKey: 'language_system_sub',
