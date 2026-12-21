@@ -101,6 +101,18 @@ Window::AppDialogOptions makeDetailDialogOptions(const QSize &preferredSize, boo
 	return opts;
 }
 
+std::optional<bool> resolveHistoryE2eeState(
+		std::optional<bool> archiveE2ee,
+		std::optional<bool> detailE2ee) {
+	if (archiveE2ee == true || detailE2ee == true) {
+		return true;
+	}
+	if (archiveE2ee == false) {
+		return false;
+	}
+	return std::nullopt;
+}
+
 } // namespace
 
 MeetingDetailDialog::MeetingDetailDialog(
@@ -252,11 +264,16 @@ MeetingDetailDialog::MeetingDetailDialog(
 void MeetingDetailDialog::updateDetail() {
 	const auto &state = _controller.detailState();
 	if (state.meetingId != _meetingId) return;
+	const bool loadingDetail = (state.state == OpenMeeting::MeetingCatalogLoadState::Loading || state.refreshing);
 	if (state.detail) {
 		_detail = state.detail;
 		const bool freshForJoin = !state.refreshing && state.error.code == 0 &&
 			state.state == OpenMeeting::MeetingCatalogLoadState::Ready;
 		populate(*state.detail, freshForJoin);
+		if (loadingDetail) {
+			if (_chatHistoryButton) _chatHistoryButton->setEnabled(false);
+			if (_minutesButton) _minutesButton->setEnabled(false);
+		}
 		_retryButton->hide();
 		if (state.refreshing) {
 			Style::setSemanticState(*_stateLabel, Style::SemanticState::Accent);
@@ -269,7 +286,7 @@ void MeetingDetailDialog::updateDetail() {
 	}
 
 	setActionsEnabled(false);
-	if (state.state == OpenMeeting::MeetingCatalogLoadState::Loading || state.refreshing) {
+	if (loadingDetail) {
 		_titleLabel->setText(QCoreApplication::translate("MeetingUI", "Loading meeting..."));
 		Style::setSemanticState(*_stateLabel, Style::SemanticState::Accent);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Loading the latest meeting details..."));
@@ -279,6 +296,18 @@ void MeetingDetailDialog::updateDetail() {
 		Style::setSemanticState(*_stateLabel, Style::SemanticState::Warning);
 		_stateLabel->setText(QCoreApplication::translate("MeetingUI", "Unable to load meeting details. Check your network and try again."));
 		_retryButton->show();
+		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
+			_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
+		if (_chatHistoryButton) {
+			const bool hasChat = OpenMeeting::MeetingChatStore().hasHistory(scope, _meetingId);
+			_chatHistoryButton->setVisible(hasChat);
+			_chatHistoryButton->setEnabled(hasChat);
+		}
+		if (_minutesButton) {
+			const bool hasArchive = OpenMeeting::MeetingTranscriptStore().hasArchive(scope, _meetingId);
+			_minutesButton->setVisible(hasArchive);
+			_minutesButton->setEnabled(hasArchive);
+		}
 	}
 }
 
@@ -325,11 +354,22 @@ void MeetingDetailDialog::populate(
 		(meeting.status == OpenMeeting::MeetingStatus::Scheduled ||
 		 meeting.status == OpenMeeting::MeetingStatus::InProgress);
 	_copyButton->setEnabled(true);
-	if (_chatHistoryButton) {
+	const auto &detailState = _controller.detailState();
+	const bool historyReady = !(detailState.meetingId == _meetingId &&
+		(detailState.state == OpenMeeting::MeetingCatalogLoadState::Loading || detailState.refreshing));
+	if (_chatHistoryButton || _minutesButton) {
 		const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
 			_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
-		_chatHistoryButton->setVisible(OpenMeeting::MeetingChatStore().hasHistory(scope, _meetingId));
-		_chatHistoryButton->setEnabled(true);
+		if (_chatHistoryButton) {
+			const bool hasChat = OpenMeeting::MeetingChatStore().hasHistory(scope, _meetingId);
+			_chatHistoryButton->setVisible(hasChat);
+			_chatHistoryButton->setEnabled(hasChat && historyReady);
+		}
+		if (_minutesButton) {
+			const bool hasArchive = OpenMeeting::MeetingTranscriptStore().hasArchive(scope, _meetingId);
+			_minutesButton->setVisible(hasArchive);
+			_minutesButton->setEnabled(hasArchive && historyReady);
+		}
 	}
 	_joinButton->setEnabled(canJoin);
 	_editButton->setEnabled(canManage);
@@ -400,6 +440,11 @@ void MeetingDetailDialog::copyMeetingId() {
 }
 
 void MeetingDetailDialog::openChatHistory() {
+	const auto &detailState = _controller.detailState();
+	if (detailState.meetingId == _meetingId &&
+		(detailState.state == OpenMeeting::MeetingCatalogLoadState::Loading || detailState.refreshing)) {
+		return;
+	}
 	const auto scope = OpenMeeting::MeetingChatStore::accountScopeKey(
 		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
 	OpenMeeting::MeetingChatStore store;
@@ -407,14 +452,19 @@ void MeetingDetailDialog::openChatHistory() {
 	std::optional<bool> savedE2ee;
 	bool wasPlaintext = false;
 	auto messages = store.loadMessages(scope, _meetingId, &chatWritable, &savedE2ee, &wasPlaintext);
-	const bool isEncryptedMeeting =
-		savedE2ee.value_or(false) || (_detail && _detail->record.e2eeRequired.value_or(false));
+	const std::optional<bool> effectiveE2ee = resolveHistoryE2eeState(
+		savedE2ee, _detail ? _detail->record.e2eeRequired : std::nullopt);
 	const bool allowEncryptedPersistence =
 		_session.meetingSecurityPreferences().persistEncryptedMeetingHistory;
-	if (isEncryptedMeeting && !allowEncryptedPersistence) {
-		store.deleteHistory(scope, _meetingId);
+	bool blockedByPolicy = false;
+	if (!allowEncryptedPersistence && effectiveE2ee != false) {
+		blockedByPolicy = true;
+		if (effectiveE2ee == true) {
+			store.deleteHistory(scope, _meetingId);
+		}
 		messages.clear();
-	} else if (isEncryptedMeeting && wasPlaintext && chatWritable && !messages.isEmpty()) {
+		chatWritable = false;
+	} else if (effectiveE2ee == true && wasPlaintext && chatWritable && !messages.isEmpty()) {
 		store.saveMessages(scope, _meetingId, messages, true);
 	}
 	const QString title = (_detail && !_detail->record.title.trimmed().isEmpty())
@@ -430,9 +480,11 @@ void MeetingDetailDialog::openChatHistory() {
 	layout->setSpacing(12);
 
 	auto *header = new QLabel(
-		QCoreApplication::translate("MeetingUI", "%1 (%2 messages)")
-			.arg(title)
-			.arg(messages.size()),
+		blockedByPolicy
+			? QCoreApplication::translate("MeetingUI", "%1 (hidden by encryption policy)").arg(title)
+			: QCoreApplication::translate("MeetingUI", "%1 (%2 messages)")
+				.arg(title)
+				.arg(messages.size()),
 		dialog.contentWidget());
 	Style::setTypographyRole(*header, Style::TypographyRole::Subtitle);
 	layout->addWidget(header);
@@ -493,6 +545,11 @@ void MeetingDetailDialog::openChatHistory() {
 }
 
 void MeetingDetailDialog::openTranscriptAndMinutes() {
+	const auto &detailState = _controller.detailState();
+	if (detailState.meetingId == _meetingId &&
+		(detailState.state == OpenMeeting::MeetingCatalogLoadState::Loading || detailState.refreshing)) {
+		return;
+	}
 	const auto scope = OpenMeeting::MeetingTranscriptStore::accountScopeKey(
 		_session.isLoggedIn(), _session.userId(), _session.serverBaseUrl());
 	OpenMeeting::MeetingTranscriptStore store;
@@ -500,15 +557,19 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	bool wasPlaintext = false;
 	OpenMeeting::MeetingTranscriptArchive archive =
 		store.loadArchive(scope, _meetingId, &archiveWritable, &wasPlaintext);
-	const bool isEncryptedMeeting = archive.e2eeRequired.value_or(false)
-		|| (_detail && _detail->record.e2eeRequired.value_or(false));
+	const std::optional<bool> effectiveE2ee = resolveHistoryE2eeState(
+		archive.e2eeRequired, _detail ? _detail->record.e2eeRequired : std::nullopt);
 	const bool allowEncryptedPersistence =
 		_session.meetingSecurityPreferences().persistEncryptedMeetingHistory;
-	if (isEncryptedMeeting && !allowEncryptedPersistence) {
-		store.deleteArchive(scope, _meetingId);
+	bool blockedByPolicy = false;
+	if (!allowEncryptedPersistence && effectiveE2ee != false) {
+		blockedByPolicy = true;
+		if (effectiveE2ee == true) {
+			store.deleteArchive(scope, _meetingId);
+		}
 		archive = OpenMeeting::MeetingTranscriptArchive{};
 		archiveWritable = false;
-	} else if (isEncryptedMeeting && wasPlaintext && archiveWritable && !archive.isEmpty()) {
+	} else if (effectiveE2ee == true && wasPlaintext && archiveWritable && !archive.isEmpty()) {
 		archive.e2eeRequired = true;
 		store.saveArchive(scope, _meetingId, archive);
 	}
@@ -538,9 +599,11 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	layout->setSpacing(10);
 
 	auto *header = new QLabel(
-		QCoreApplication::translate("MeetingUI", "%1 (%2 segments)")
-			.arg(title)
-			.arg(archive.entries.size()),
+		blockedByPolicy
+			? QCoreApplication::translate("MeetingUI", "%1 (hidden by encryption policy)").arg(title)
+			: QCoreApplication::translate("MeetingUI", "%1 (%2 segments)")
+				.arg(title)
+				.arg(archive.entries.size()),
 		dialog.contentWidget());
 	Style::setTypographyRole(*header, Style::TypographyRole::Subtitle);
 	layout->addWidget(header);
@@ -568,6 +631,7 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	auto *editBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Edit"), minutesTab);
 	editBtn->setObjectName(QStringLiteral("secondary"));
 	Style::setControlRole(*editBtn, Style::ControlRole::Secondary);
+	editBtn->setEnabled(archiveWritable);
 	minutesToolbar->addWidget(regenBtn);
 	minutesToolbar->addWidget(editBtn);
 	minutesToolbar->addStretch();
@@ -652,9 +716,8 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 			minutesMeta->setText(err);
 		});
 	connect(regenBtn, &QPushButton::clicked, &dialog, [&]() {
-		const std::optional<bool> effectiveE2ee = archive.e2eeRequired.has_value()
-			? archive.e2eeRequired
-			: (_detail ? _detail->record.e2eeRequired : std::nullopt);
+		const std::optional<bool> effectiveE2ee = resolveHistoryE2eeState(
+			archive.e2eeRequired, _detail ? _detail->record.e2eeRequired : std::nullopt);
 		const auto policy = !effectiveE2ee.has_value()
 			? OpenMeeting::MinutesEncryptionPolicy::UnknownForceLocal
 			: (*effectiveE2ee
@@ -790,6 +853,8 @@ void MeetingDetailDialog::applyThemeTone() {
 
 void MeetingDetailDialog::setActionsEnabled(bool enabled) {
 	_copyButton->setEnabled(enabled);
+	if (_chatHistoryButton) _chatHistoryButton->setEnabled(enabled);
+	if (_minutesButton) _minutesButton->setEnabled(enabled);
 	_joinButton->setEnabled(enabled);
 	_editButton->setEnabled(enabled);
 	_cancelMeetingButton->setEnabled(enabled);

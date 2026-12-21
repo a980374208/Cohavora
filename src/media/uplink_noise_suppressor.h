@@ -8,6 +8,7 @@
 #include "../rtc/audio_filter_plugin.h"
 #include "api/audio/audio_processing.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -130,6 +131,8 @@ private:
     void tripCircuitBreakerLocked(const char* error_code, bool* tripped_fallback);
 
     mutable std::mutex mutex_;
+    std::atomic<uint64_t> configure_generation_{0};
+    uint64_t e2ee_epoch_ = 0;
     UplinkNoiseSuppressionConfig config_;
     std::shared_ptr<AudioFilterPlugin> plugin_;
     std::vector<std::unique_ptr<AudioFilterSession>> sessions_;

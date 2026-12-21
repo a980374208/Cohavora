@@ -96,6 +96,7 @@
     <string name="model_qos_good">Good</string>
     <string name="model_qos_fair">Fair</string>
     <string name="model_qos_poor">Poor</string>
+    <string name="model_qos_critical">Critical</string>
     <string name="model_qos_unknown">Sampling</string>
 
     <!-- Remote control phases -->

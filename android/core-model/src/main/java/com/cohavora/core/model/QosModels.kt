@@ -8,6 +8,7 @@ enum class NetworkQualityTier {
     Good,
     Fair,
     Poor,
+    Critical,
     Unknown;
 
     val labelRef: AppStringRef
@@ -16,6 +17,7 @@ enum class NetworkQualityTier {
             Good -> S.model_qos_good
             Fair -> S.model_qos_fair
             Poor -> S.model_qos_poor
+            Critical -> S.model_qos_critical
             Unknown -> S.model_qos_unknown
         }
 

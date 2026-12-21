@@ -1409,6 +1409,7 @@ void VideoEffectPipeline::ClearLutImage() noexcept {
 
 void VideoEffectPipeline::Start() {
     pipeline_stopped_.store(false, std::memory_order_release);
+    pack_download_cancel_.store(false, std::memory_order_release);
     EnsureWorkerStarted();
 }
 
@@ -1438,6 +1439,8 @@ void VideoEffectPipeline::Stop() noexcept {
     try {
         std::lock_guard frame_lock(frame_mutex_);
         pipeline_stopped_.store(true, std::memory_order_release);
+        pack_download_cancel_.store(true, std::memory_order_release);
+        AbortActivePackDownloads(&pack_download_cancel_);
         {
             std::lock_guard<std::mutex> lock(mailbox_mutex_);
             worker_stopping_ = true;
@@ -1456,6 +1459,7 @@ void VideoEffectPipeline::Stop() noexcept {
                 std::lock_guard<std::mutex> lock(backend_mutex_);
                 dl_thread = std::move(pack_download_thread_);
             }
+            AbortActivePackDownloads(&pack_download_cancel_);
             if (dl_thread.joinable() &&
                 dl_thread.get_id() != std::this_thread::get_id()) {
                 dl_thread.join();
@@ -1622,6 +1626,14 @@ bool VideoEffectPipeline::IsPrivacyShieldRequired() const noexcept {
 
 void VideoEffectPipeline::NotifySourceChanged() noexcept {
     try {
+        bool worker_active = false;
+        {
+            std::lock_guard<std::mutex> lock(mailbox_mutex_);
+            source_generation_.fetch_add(1, std::memory_order_acq_rel);
+            worker_active = worker_running_;
+            pending_slot_.has_frame = false;
+            pending_slot_.ReleaseNativeLease();
+        }
         {
             std::lock_guard<std::mutex> rlock(result_mutex_);
             latest_seg_result_.reset();
@@ -1631,13 +1643,6 @@ void VideoEffectPipeline::NotifySourceChanged() noexcept {
             latest_mesh_ts_us_ = -1;
             latest_semantic_mask_.reset();
             latest_semantic_mask_rev_ = 0;
-        }
-        bool worker_active = false;
-        {
-            std::lock_guard<std::mutex> lock(mailbox_mutex_);
-            worker_active = worker_running_;
-            pending_slot_.has_frame = false;
-            pending_slot_.ReleaseNativeLease();
         }
         {
             std::lock_guard<std::mutex> lock(cadence_mutex_);
@@ -1832,7 +1837,7 @@ void VideoEffectPipeline::MaybeTriggerOnDemandVisionPackDownloadLocked(
     pack_download_thread_ = std::thread([this, pack_id, url, dest, require_sig]() {
         std::string dl_err;
         const auto rc = ModelPackManager::Instance().EnsurePackAvailable(
-            pack_id, url, dest, require_sig, &dl_err);
+            pack_id, url, dest, require_sig, &dl_err, &pack_download_cancel_);
         if (rc == COHAVORA_PLUGIN_OK &&
             ModelPackManager::Instance().HasVerifiedPack(pack_id, require_sig)) {
             pack_ready_generation_.fetch_add(1, std::memory_order_acq_rel);
@@ -1893,6 +1898,7 @@ void VideoEffectPipeline::InferenceWorkerLoop() {
             local_slot.height = pending_slot_.height;
             local_slot.timestamp_us = pending_slot_.timestamp_us;
             local_slot.frame_index = pending_slot_.frame_index;
+            local_slot.source_generation = source_generation_.load(std::memory_order_acquire);
             local_slot.need_seg = pending_slot_.need_seg;
             local_slot.need_landmarks = pending_slot_.need_landmarks;
             local_slot.max_faces = pending_slot_.max_faces;
@@ -2192,6 +2198,9 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
     }
 
     std::lock_guard<std::mutex> lock(result_mutex_);
+    if (slot.source_generation != source_generation_.load(std::memory_order_acquire)) {
+        return;
+    }
     if (ran_seg) {
         latest_seg_result_ = std::move(seg_snapshot);
         latest_seg_ts_us_ = slot.timestamp_us;
@@ -3607,10 +3616,10 @@ void VideoEffectPipeline::RecordSuccess(uint64_t elapsed_us, bool is_inference) 
         is_inference ? &consecutive_inference_failures_ : &consecutive_render_failures_;
     if (elapsed_us > options_.circuit_break_threshold_us) {
         streak->store(options_.max_consecutive_failures, std::memory_order_release);
-        circuit_broken_.store(true, std::memory_order_release);
         if (controller_) {
             circuit_broken_config_rev_.store(controller_->GetRevision(), std::memory_order_release);
         }
+        circuit_broken_.store(true, std::memory_order_release);
         return;
     }
 
@@ -3644,10 +3653,10 @@ void VideoEffectPipeline::RecordFailure(bool is_inference) noexcept {
         is_inference ? &consecutive_inference_failures_ : &consecutive_render_failures_;
     const uint32_t failures = streak->fetch_add(1, std::memory_order_acq_rel) + 1u;
     if (failures >= options_.max_consecutive_failures) {
-        circuit_broken_.store(true, std::memory_order_release);
         if (controller_) {
             circuit_broken_config_rev_.store(controller_->GetRevision(), std::memory_order_release);
         }
+        circuit_broken_.store(true, std::memory_order_release);
     }
 }
 

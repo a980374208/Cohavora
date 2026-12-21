@@ -96,6 +96,7 @@
     <string name="model_qos_good">良好</string>
     <string name="model_qos_fair">一般</string>
     <string name="model_qos_poor">较差</string>
+    <string name="model_qos_critical">极差</string>
     <string name="model_qos_unknown">采样中</string>
 
     <!-- Remote control phases -->

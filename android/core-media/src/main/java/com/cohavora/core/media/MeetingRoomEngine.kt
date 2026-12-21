@@ -1738,6 +1738,9 @@ class MeetingRoomEngine internal constructor(
                 startupCommitted = false,
                 operationalReady = false,
                 connectionState = RoomConnectionBannerState.Leaving,
+                participants = emptyList(),
+                spotlightParticipantId = null,
+                activeScreenShareTrackKey = null,
                 canRecoverE2eeKey = false,
                 micEnabled = false,
                 micBusy = false,
@@ -5427,7 +5430,7 @@ class MeetingRoomEngine internal constructor(
         val submitted = runCatchingLogged(E2E_LOG_TAG, "submit_stats_sample") {
             statsExecutor.execute {
                 try {
-                    val useDirectFastPath = hasStatsSample && (directTelemetrySamplesSinceJson < 3)
+                    val useDirectFastPath = hasStatsSample && (directTelemetrySamplesSinceJson < 2)
                     var directAudioCount = -1
                     val directOk: Boolean
                     val raw: String?

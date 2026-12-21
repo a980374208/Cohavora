@@ -1490,7 +1490,7 @@ export class BusinessNativeBridge {
     };
   }
 
-  public static updateVerifyHapArchive(
+  public static async updateVerifyHapArchive(
     hapPath: string,
     expectedSize: number,
     expectedSha256Hex: string,
@@ -1500,8 +1500,8 @@ export class BusinessNativeBridge {
     minInstalledVersionCode: number,
     expectedAbi: string,
     requireSigningBlock: boolean
-  ): NativeHapVerifyResult {
-    const raw: RawNapiHapVerifyResult = BusinessNativeBridge
+  ): Promise<NativeHapVerifyResult> {
+    const raw: RawNapiHapVerifyResult = await BusinessNativeBridge
       .mod('updateVerifyHapArchive')
       .updateVerifyHapArchive(
         hapPath,
