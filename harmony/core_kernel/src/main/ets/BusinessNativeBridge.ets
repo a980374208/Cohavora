@@ -19,11 +19,13 @@ import {
   RawNapiCatalogWriteCompleteResult,
   RawNapiChatParsedPacket,
   RawNapiEndpointEvaluateResult,
+  RawNapiHapVerifyResult,
   RawNapiInboundTransferKey,
   RawNapiMediaIntentSnapshotResult,
   RawNapiMediaIntentTransitionResult,
   RawNapiMinutesExtractResult,
   RawNapiMinutesLine,
+  RawNapiOhosVerifiedManifest,
   RawNapiOutboundCancelResult,
   RawNapiOutboundEnqueueResult,
   RawNapiOutboundPollResult,
@@ -151,6 +153,29 @@ class RemoteControlRecord {
     this.roomHandle = roomHandle;
     this.runtimeExt = runtimeExt;
   }
+}
+
+export interface NativeOhosVerifiedManifest {
+  versionName: string;
+  versionCode: number;
+  bundleName: string;
+  abi: string;
+  size: number;
+  sha256Hex: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+  publishedAtSec: number;
+  expiresAtSec: number;
+  updateAvailable: boolean;
+  urls: Array<string>;
+}
+
+export interface NativeHapVerifyResult {
+  ok: boolean;
+  bundleName: string;
+  versionCode: number;
+  versionName: string;
+  errorMessage: string;
 }
 
 export interface NativeBiometricPolicyInput {
@@ -1366,41 +1391,51 @@ export class BusinessNativeBridge {
     publicKeyHex: string,
     currentVersionCode: number
   ): NativeUpdateManifestInfo {
-    const obj = JSON.parse(manifestJson) as Record<string, Object>;
-    const latestVersionName: string = typeof obj['versionName'] === 'string' ? (obj['versionName'] as string) : '';
-    const latestVersionCode: number = typeof obj['versionCode'] === 'number' ? (obj['versionCode'] as number) : 0;
-    const forceUpdate: boolean = typeof obj['forceUpdate'] === 'boolean' ? (obj['forceUpdate'] as boolean) : false;
-    const downloadUrl: string = typeof obj['downloadUrl'] === 'string' ? (obj['downloadUrl'] as string) : '';
-    const sha256Hex: string = typeof obj['sha256'] === 'string' ? (obj['sha256'] as string) : '';
-    const releaseNotes: string = typeof obj['releaseNotes'] === 'string' ? (obj['releaseNotes'] as string) : '';
-    const sigB64: string = typeof obj['signature'] === 'string' ? (obj['signature'] as string) : '';
-    const payloadText: string = typeof obj['signedPayload'] === 'string'
-      ? (obj['signedPayload'] as string)
-      : `${latestVersionCode}:${sha256Hex}:${downloadUrl}`;
-
-    let verified: boolean = false;
-    if (sigB64.length > 0 && publicKeyHex.length === 64) {
-      const mod: CohavoraOhosNapiModule = BusinessNativeBridge.mod('ed25519Verify');
-      const sigBytes: Uint8Array | null = mod.chatDecodeBase64Strict(sigB64);
-      const pkBytes: Uint8Array | null = BusinessNativeBridge.decodeHexBytes(publicKeyHex);
-      if (sigBytes !== null && pkBytes !== null) {
-        const enc: util.TextEncoder = new util.TextEncoder();
-        const payloadBytes: Uint8Array = payloadText.length > 0
-          ? enc.encodeInto(payloadText)
-          : new Uint8Array(0);
-        const rc: number = mod.ed25519Verify(payloadBytes, sigBytes, pkBytes);
-        verified = rc === 0;
-      }
+    const pkBytes: Uint8Array | null = BusinessNativeBridge.decodeHexBytes(publicKeyHex);
+    if (pkBytes === null || pkBytes.byteLength !== 32 || manifestJson.length === 0) {
+      return {
+        updateAvailable: false,
+        forceUpdate: false,
+        latestVersionName: '',
+        latestVersionCode: 0,
+        downloadUrl: '',
+        sha256Hex: '',
+        releaseNotes: '',
+        signatureVerified: false
+      };
+    }
+    const enc: util.TextEncoder = new util.TextEncoder();
+    const rawBytes: Uint8Array = enc.encodeInto(manifestJson);
+    const verified: NativeOhosVerifiedManifest | null = BusinessNativeBridge.updateAuthenticateOhosManifest(
+      rawBytes,
+      pkBytes,
+      '',
+      '',
+      currentVersionCode,
+      Math.floor(Date.now() / 1000),
+      false
+    );
+    if (verified === null) {
+      return {
+        updateAvailable: false,
+        forceUpdate: false,
+        latestVersionName: '',
+        latestVersionCode: 0,
+        downloadUrl: '',
+        sha256Hex: '',
+        releaseNotes: '',
+        signatureVerified: false
+      };
     }
     return {
-      updateAvailable: verified && latestVersionCode > currentVersionCode,
-      forceUpdate: verified && forceUpdate,
-      latestVersionName: latestVersionName,
-      latestVersionCode: latestVersionCode,
-      downloadUrl: downloadUrl,
-      sha256Hex: sha256Hex,
-      releaseNotes: releaseNotes,
-      signatureVerified: verified
+      updateAvailable: verified.updateAvailable,
+      forceUpdate: verified.forceUpdate,
+      latestVersionName: verified.versionName,
+      latestVersionCode: verified.versionCode,
+      downloadUrl: verified.urls.length > 0 ? verified.urls[0] : '',
+      sha256Hex: verified.sha256Hex,
+      releaseNotes: verified.releaseNotes,
+      signatureVerified: true
     };
   }
 
@@ -1411,6 +1446,78 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge
       .mod('updateManifestAuthenticate')
       .updateManifestAuthenticate(envelope, publicKey);
+  }
+
+  public static updateAuthenticateOhosManifest(
+    envelope: ArrayBuffer | Uint8Array,
+    publicKey: ArrayBuffer | Uint8Array,
+    expectedBundleName: string,
+    preferredAbi: string,
+    currentVersionCode: number,
+    nowEpochSec: number,
+    allowDebugHttp: boolean = false
+  ): NativeOhosVerifiedManifest | null {
+    const raw: RawNapiOhosVerifiedManifest | null = BusinessNativeBridge
+      .mod('updateAuthenticateOhosManifest')
+      .updateAuthenticateOhosManifest(
+        envelope,
+        publicKey,
+        expectedBundleName,
+        preferredAbi,
+        currentVersionCode,
+        nowEpochSec,
+        allowDebugHttp
+      );
+    if (raw === null) {
+      return null;
+    }
+    return {
+      versionName: raw.versionName,
+      versionCode: raw.versionCode,
+      bundleName: raw.bundleName,
+      abi: raw.abi,
+      size: raw.size,
+      sha256Hex: raw.sha256Hex,
+      releaseNotes: raw.releaseNotes,
+      forceUpdate: raw.forceUpdate,
+      publishedAtSec: raw.publishedAtSec,
+      expiresAtSec: raw.expiresAtSec,
+      updateAvailable: raw.updateAvailable,
+      urls: raw.urls.slice()
+    };
+  }
+
+  public static updateVerifyHapArchive(
+    hapPath: string,
+    expectedSize: number,
+    expectedSha256Hex: string,
+    expectedBundleName: string,
+    expectedVersionName: string,
+    expectedVersionCode: number,
+    minInstalledVersionCode: number,
+    expectedAbi: string,
+    requireSigningBlock: boolean
+  ): NativeHapVerifyResult {
+    const raw: RawNapiHapVerifyResult = BusinessNativeBridge
+      .mod('updateVerifyHapArchive')
+      .updateVerifyHapArchive(
+        hapPath,
+        expectedSize,
+        expectedSha256Hex,
+        expectedBundleName,
+        expectedVersionName,
+        expectedVersionCode,
+        minInstalledVersionCode,
+        expectedAbi,
+        requireSigningBlock
+      );
+    return {
+      ok: raw.ok,
+      bundleName: raw.bundleName,
+      versionCode: raw.versionCode,
+      versionName: raw.versionName,
+      errorMessage: raw.errorMessage
+    };
   }
 
   public static annotationShouldProject(

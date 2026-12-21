@@ -5,6 +5,8 @@
 #include <QString>
 #include <QUrl>
 
+#include <array>
+#include <cstdint>
 #include <optional>
 
 namespace Cohavora::Update {
@@ -23,6 +25,10 @@ struct Release {
     bool forceUpdate = false;
     Artifact artifact = Artifact::WindowsInstaller;
     QString packageVersion;
+    qint64 publishedAtEpochSec = 0;
+    std::optional<qint64> expiresAtEpochSec;
+    QList<QByteArray> signerSha256s;
+    std::array<std::uint8_t, 32> manifestDigest{};
 };
 
 bool IsSecureUrl(const QUrl &url);
@@ -34,6 +40,11 @@ bool IsAllowedUpdateUrl(const QUrl &url);
 bool IsAllowedUpdateUrlText(const QString &text);
 bool IsValidVersion(const QString &version);
 bool IsNewerVersion(const QString &candidate, const QString &current);
+bool IsManifestFresh(
+    const Release &release,
+    qint64 nowEpochSec,
+    qint64 maxAgeSeconds = 0,
+    qint64 maxFutureSkewSeconds = 300);
 
 // publicKey is the 32-byte Ed25519 trust anchor. Parse authenticates the exact
 // payload bytes before interpreting release fields; every failure is closed.

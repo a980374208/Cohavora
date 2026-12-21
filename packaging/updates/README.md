@@ -190,3 +190,9 @@ python3 packaging/updates/android_update_manifest.py --aapt "$Aapt" --apksigner-
 ```
 
 用户从设置页手动检查并下载。APK 下载到应用私有目录，复核后交给系统安装器，由用户确认安装。Android 8 及以上若未允许此来源，应用打开系统授权页面，用户返回后需再次选择安装。会中禁止打开安装器。清单中的 `force_update` 仅用于更新提示。
+
+## 新鲜度字段 `expires_at` 两步迁移与默认 HTTPS 策略（S5-01 / S5-02 / S5-03）
+
+- **两步迁移策略**：Windows（`schema: 1`）、Linux（`schema: 2`）、Android 与 HarmonyOS（`schema: 3`）客户端均已支持可选顶层字段 `expires_at`（UTC `YYYY-MM-DDTHH:MM:SSZ`，必须晚于 `published_at`）。四个发行脚本默认**不输出** `expires_at`，避免尚在运行的旧客户端因严格字段集合校验而拒绝清单；待支持 `expires_at` 的客户端全量覆盖后，再通过 `--expires-at` 或 `--expires-in-hours <小时>` 开启清单有效期签发。
+- **Windows 默认 HTTPS 与 Authenticode 校验**：客户端默认主源已收紧为 HTTPS，且 `COHAVORA_UPDATE_ALLOW_HTTP_ORIGIN` 默认关闭；`update_manifest.py` 默认仅接受 HTTPS 下载地址，仅当显式传入 `--allow-http-primary` 时才允许固定静态 HTTP 主源。Windows 支持在构建配置中通过 `COHAVORA_UPDATE_TRUSTED_SIGNER_SHA256S`（支持多证书轮换）与 `COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES` 校验安装器 Authenticode 签名。
+- **HarmonyOS 原生统一认证与有界 HAP 校验**：`ohos_update_manifest.py` 生成的 `schema: 3` 签名信封由客户端经 NAPI 调用共享核心统一验签、验字段和验新鲜度；下载完成后由共享核心对同一 HAP 文件以流式 SHA-256、签名块与有界 Central Directory（仅限 `pack.info` / `module.json` 小文件解压）完成完整性校验。

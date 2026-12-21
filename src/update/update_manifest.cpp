@@ -1,6 +1,7 @@
 #include "update_manifest.h"
 #include "ed25519_signature.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -9,8 +10,10 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 
@@ -272,14 +275,17 @@ bool VerifySignature(const QByteArray &payload, const QByteArray &signature,
     return VerifyEd25519(view(payload), view(signature), view(publicKey));
 }
 
-bool IsUtcTimestamp(const QJsonValue &value) {
-    if (!value.isString()) return false;
+std::optional<qint64> ParseUtcTimestampSec(const QJsonValue &value) {
+    if (!value.isString()) return std::nullopt;
     const auto timestamp = value.toString();
     static const QRegularExpression format(QStringLiteral(
         "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"));
-    if (!format.match(timestamp).hasMatch()) return false;
+    if (!format.match(timestamp).hasMatch()) return std::nullopt;
     const auto parsed = QDateTime::fromString(timestamp, Qt::ISODate);
-    return parsed.isValid() && parsed.toUTC().toString(Qt::ISODate) == timestamp;
+    if (!parsed.isValid() || parsed.toUTC().toString(Qt::ISODate) != timestamp) {
+        return std::nullopt;
+    }
+    return parsed.toUTC().toSecsSinceEpoch();
 }
 
 } // namespace
@@ -339,6 +345,23 @@ bool IsNewerVersion(const QString &candidate, const QString &current) {
     return next && installed && *next > *installed;
 }
 
+bool IsManifestFresh(
+    const Release &release,
+    qint64 nowEpochSec,
+    qint64 maxAgeSeconds,
+    qint64 maxFutureSkewSeconds) {
+    if (release.publishedAtEpochSec <= 0) return false;
+    if (release.expiresAtEpochSec.has_value()) {
+        if (*release.expiresAtEpochSec <= release.publishedAtEpochSec) return false;
+        if (nowEpochSec > 0 && nowEpochSec > *release.expiresAtEpochSec) return false;
+    }
+    if (maxAgeSeconds > 0 && nowEpochSec > 0) {
+        if (release.publishedAtEpochSec > nowEpochSec + maxFutureSkewSeconds) return false;
+        if (nowEpochSec - release.publishedAtEpochSec > maxAgeSeconds) return false;
+    }
+    return true;
+}
+
 static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
                                     const QByteArray &publicKey, bool linuxPackage) {
     if (envelope.isEmpty() || envelope.size() > MaxManifestBytes
@@ -361,6 +384,12 @@ static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
     const auto notes = object->value(QStringLiteral("notes"));
     const auto forceUpdate = object->value(QStringLiteral("force_update"));
     const auto platform = object->value(linuxPackage ? QStringLiteral("linux-amd64-deb") : QStringLiteral("windows-x64"));
+    const auto publishedAtSec = ParseUtcTimestampSec(object->value(QStringLiteral("published_at")));
+    std::optional<qint64> expiresAtSec;
+    if (object->contains(QStringLiteral("expires_at"))) {
+        expiresAtSec = ParseUtcTimestampSec(object->value(QStringLiteral("expires_at")));
+        if (!expiresAtSec || !publishedAtSec || *expiresAtSec <= *publishedAtSec) return std::nullopt;
+    }
     if (!schema.isDouble() || schema.toDouble() != (linuxPackage ? 2 : 1)
         || !product.isString() || product.toString() != QStringLiteral("Cohavora")
         || !channel.isString() || channel.toString() != QStringLiteral("stable")
@@ -368,7 +397,7 @@ static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
         || !notes.isString() || !IsText(notes.toString())
         || notes.toString().toUtf8().size() > MaxNotesBytes
         || (!forceUpdate.isUndefined() && !forceUpdate.isBool())
-        || !IsUtcTimestamp(object->value(QStringLiteral("published_at")))
+        || !publishedAtSec
         || !platform.isObject()) return std::nullopt;
 
     const auto installer = platform.toObject();
@@ -376,9 +405,13 @@ static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
         const QSet<QString> fields{QStringLiteral("schema"),QStringLiteral("product"),QStringLiteral("channel"),
             QStringLiteral("version"),QStringLiteral("notes"),QStringLiteral("force_update"),
             QStringLiteral("published_at"),QStringLiteral("linux-amd64-deb")};
-        if (object->size() != fields.size()) return std::nullopt;
-        for (auto it = object->begin(); it != object->end(); ++it)
-            if (!fields.contains(it.key())) return std::nullopt;
+        const int expectedRootSize = fields.size() + (expiresAtSec.has_value() ? 1 : 0);
+        if (object->size() != expectedRootSize) return std::nullopt;
+        for (auto it = object->begin(); it != object->end(); ++it) {
+            if (!fields.contains(it.key()) && it.key() != QStringLiteral("expires_at")) {
+                return std::nullopt;
+            }
+        }
         if (installer.size() != 10 || installer.value("platform") != QStringLiteral("linux") ||
             installer.value("architecture") != QStringLiteral("amd64") ||
             installer.value("package_format") != QStringLiteral("deb") ||
@@ -412,7 +445,43 @@ static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
     release.sha256 = QByteArray::fromHex(hash);
     release.size = static_cast<qint64>(size);
     release.artifact = linuxPackage ? Artifact::Ubuntu2404Amd64Deb : Artifact::WindowsInstaller;
-    if (linuxPackage) release.packageVersion = installer.value("package_version").toString();
+    release.publishedAtEpochSec = *publishedAtSec;
+    release.expiresAtEpochSec = expiresAtSec;
+    const QByteArray payloadDigest = QCryptographicHash::hash(*payload, QCryptographicHash::Sha256);
+    if (payloadDigest.size() == 32) {
+        std::memcpy(release.manifestDigest.data(), payloadDigest.constData(), 32);
+    }
+    if (linuxPackage) {
+        release.packageVersion = installer.value("package_version").toString();
+    } else {
+        const auto appendSignerPin = [](const QJsonValue &val, QList<QByteArray> &out, QSet<QString> &seen) -> bool {
+            if (!val.isString()) return false;
+            const auto text = val.toString();
+            const auto raw = text.toLatin1();
+            if (raw.size() != 64 || seen.contains(text)) return false;
+            for (const char ch : raw) {
+                if ((ch < '0' || ch > '9') && (ch < 'a' || ch > 'f')) return false;
+            }
+            seen.insert(text);
+            out.append(QByteArray::fromHex(raw));
+            return true;
+        };
+        QSet<QString> seenPins;
+        if (installer.contains(QStringLiteral("signer_sha256"))) {
+            if (!appendSignerPin(installer.value(QStringLiteral("signer_sha256")), release.signerSha256s, seenPins)) {
+                return std::nullopt;
+            }
+        }
+        if (installer.contains(QStringLiteral("signer_sha256s"))) {
+            const auto arrVal = installer.value(QStringLiteral("signer_sha256s"));
+            if (!arrVal.isArray()) return std::nullopt;
+            const auto arr = arrVal.toArray();
+            if (arr.isEmpty() || arr.size() > 8) return std::nullopt;
+            for (const auto &item : arr) {
+                if (!appendSignerPin(item, release.signerSha256s, seenPins)) return std::nullopt;
+            }
+        }
+    }
     QSet<QString> uniqueUrls;
     for (const auto &entry : urls) {
         if (!entry.isString()) return std::nullopt;

@@ -13,18 +13,20 @@ from urllib.parse import urlsplit
 from update_manifest import (
     MAX_ENVELOPE_BYTES, MAX_INSTALLER_BYTES, MAX_PAYLOAD_BYTES, MAX_URLS,
     ManifestError, atomic_write, decode_base64, installer_identity, load_json,
-    public_key_hex, reject_private_key_in_repository, sign_payload, validate_notes,
+    public_key_hex, reject_private_key_in_repository, resolve_optional_expires_at,
+    sign_payload, validate_notes, validate_optional_expires_at,
     validate_timestamp, validate_url, validate_version, verify_signature,
 )
 
 PACKAGE = "com.cohavora.android"
 MAX_VERSION_CODE = 2_100_000_000
+BASE_ROOT_FIELDS = {
+    "schema", "product", "channel", "version", "notes", "force_update", "published_at", "android-arm64",
+}
 
 
 def validate_payload(payload: object) -> dict:
-    if not isinstance(payload, dict) or set(payload) != {
-        "schema", "product", "channel", "version", "notes", "force_update", "published_at", "android-arm64",
-    }:
+    if not isinstance(payload, dict) or set(payload) not in (BASE_ROOT_FIELDS, BASE_ROOT_FIELDS | {"expires_at"}):
         raise ManifestError("invalid Android update payload fields")
     if type(payload["schema"]) is not int or payload["schema"] != 3 or (
         payload["product"], payload["channel"]
@@ -34,7 +36,8 @@ def validate_payload(payload: object) -> dict:
     notes = validate_notes(payload["notes"])
     if any(128 <= ord(c) <= 159 for c in notes):
         raise ManifestError("notes contain unsupported control characters")
-    validate_timestamp(payload["published_at"])
+    published_at = validate_timestamp(payload["published_at"])
+    validate_optional_expires_at(payload, published_at)
     apk = payload["android-arm64"]
     if not isinstance(apk, dict) or set(apk) != {"package", "version_code", "signer_sha256", "size", "sha256", "urls"}:
         raise ManifestError("invalid Android APK fields")
@@ -99,13 +102,22 @@ def create(args: argparse.Namespace) -> None:
     if args.notes_file:
         with args.notes_file.open("rb") as notes:
             release_notes = notes.read(8193).decode("utf-8")
-    payload = validate_payload({
+    published_at = getattr(args, "published_at", None) or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    expires_at = resolve_optional_expires_at(
+        published_at,
+        expires_at=getattr(args, "expires_at", None),
+        expires_in_hours=getattr(args, "expires_in_hours", None),
+    )
+    raw_payload = {
         "schema": 3, "product": "Cohavora", "channel": "stable", "version": version,
         "notes": release_notes, "force_update": args.force_update,
-        "published_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "published_at": published_at,
         "android-arm64": {"package": PACKAGE, "version_code": version_code, "signer_sha256": signer,
                           "size": size, "sha256": digest, "urls": args.url},
-    })
+    }
+    if expires_at is not None:
+        raw_payload["expires_at"] = expires_at
+    payload = validate_payload(raw_payload)
     content = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(content) > MAX_PAYLOAD_BYTES:
         raise ManifestError("payload exceeds 48 KiB")
@@ -151,6 +163,9 @@ def main() -> int:
     create_cmd.add_argument("--url", required=True, action="append")
     create_cmd.add_argument("--notes-file", type=Path)
     create_cmd.add_argument("--force-update", action="store_true")
+    create_cmd.add_argument("--published-at")
+    create_cmd.add_argument("--expires-at")
+    create_cmd.add_argument("--expires-in-hours", type=int)
     create_cmd.add_argument("--output", required=True, type=Path)
     verify_cmd = subcommands.add_parser("verify")
     verify_cmd.add_argument("--apk", required=True, type=Path)

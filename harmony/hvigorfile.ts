@@ -29,10 +29,20 @@ function validateUpdatePublicKeyHex(rawHex: string): string {
   return normalized;
 }
 
+function isLocalUnsignedReleaseAllowed(): boolean {
+  return readEnvTrimmed('COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE') === '1';
+}
+
 function configureReleaseSigning(appContext: OhosAppContext): void {
   const presentKeys = SIGNING_ENV_KEYS.filter((k) => readEnvTrimmed(k).length > 0);
   if (presentKeys.length === 0) {
-    return;
+    if (isLocalUnsignedReleaseAllowed()) {
+      return;
+    }
+    throw new Error(
+      `OHOS release build requires signing env vars (${SIGNING_ENV_KEYS.join(', ')}); ` +
+        `set COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1 only for local obfuscation verification.`
+    );
   }
   if (presentKeys.length !== SIGNING_ENV_KEYS.length) {
     const missingKeys = SIGNING_ENV_KEYS.filter((k) => readEnvTrimmed(k).length === 0);
@@ -121,7 +131,13 @@ function cohavoraReleaseConfigPlugin(): HvigorPlugin {
         }
         const rawPubKeyHex = readEnvTrimmed('COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX');
         if (rawPubKeyHex.length === 0) {
-          return;
+          if (isLocalUnsignedReleaseAllowed()) {
+            return;
+          }
+          throw new Error(
+            'OHOS release build requires valid 64-hex COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX ' +
+              '(or set COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1 for local obfuscation verification).'
+          );
         }
         const validatedHex = validateUpdatePublicKeyHex(rawPubKeyHex);
         injectEntryUpdatePublicKeyMetadata(hapContext, validatedHex);

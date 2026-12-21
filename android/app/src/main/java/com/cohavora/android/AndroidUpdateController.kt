@@ -98,7 +98,7 @@ internal class AndroidUpdateController(
         val (release, installedCode) = withContext(Dispatchers.IO) {
             val current = installedSnapshot()
             val expectedSigner = current.signerSha256
-            val fetched = firstUsable(sources) { url ->
+            val fetched = selectFreshestManifest(sources, current.versionCode) { url ->
                 fetchStream(url) { contentLength, stream ->
                     require(contentLength in -1L..MAX_UPDATE_ENVELOPE.toLong())
                     val bytes = ByteArrayOutputStream()
@@ -379,6 +379,32 @@ internal class AndroidUpdateController(
         return fetch(initial) { body ->
             read(body.contentLength(), body.byteStream())
         }
+    }
+
+    private suspend fun selectFreshestManifest(
+        urls: List<HttpUrl>,
+        installedCode: Long,
+        fetchOne: suspend (HttpUrl) -> AndroidUpdateManifest,
+    ): AndroidUpdateManifest {
+        var best: AndroidUpdateManifest? = null
+        for (url in urls) {
+            try {
+                val manifest = fetchOne(url)
+                if (best == null || manifest.versionCode > best.versionCode ||
+                    (manifest.versionCode == best.versionCode && manifest.publishedAtEpochSec > best.publishedAtEpochSec)
+                ) {
+                    best = manifest
+                }
+                if (manifest.versionCode > installedCode) {
+                    return manifest
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Product diagnostics must not contain response content, URLs, or filesystem paths.
+            }
+        }
+        return best ?: throw IOException("No valid update source")
     }
 
     private suspend fun <T> firstUsable(urls: List<HttpUrl>, use: suspend (HttpUrl) -> T): T {

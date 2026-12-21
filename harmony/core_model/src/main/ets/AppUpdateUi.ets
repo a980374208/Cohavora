@@ -4,7 +4,11 @@ export interface AppUpdateInfo {
   latestVersionName: string;
   latestVersionCode: number;
   downloadUrl: string;
+  mirrorUrls?: Array<string>;
   sha256Hex: string;
+  expectedSizeBytes?: number;
+  bundleName?: string;
+  abi?: string;
   releaseNotes: string;
   signatureVerified: boolean;
 }

@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 internal const val MAX_UPDATE_ENVELOPE = 96 * 1024
 private const val MAX_APK_BYTES = 2L * 1024 * 1024 * 1024
@@ -34,22 +35,38 @@ internal data class AndroidUpdateManifest(
     val size: Long,
     val sha256: String,
     val urls: List<HttpUrl>,
+    val publishedAtEpochSec: Long = 0L,
+    val expiresAtEpochSec: Long? = null,
 ) {
     companion object {
-        fun authenticate(envelope: ByteArray, key: ByteArray, packageName: String): AndroidUpdateManifest {
+        private val BASE_ROOT_KEYS = setOf(
+            "schema", "product", "channel", "version", "notes", "force_update", "published_at", "android-arm64",
+        )
+
+        fun authenticate(
+            envelope: ByteArray,
+            key: ByteArray,
+            packageName: String,
+            nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        ): AndroidUpdateManifest {
             val payload = requireNotNull(UpdateManifestNative.authenticate(envelope, key))
             val root = JSONObject(payload.toString(Charsets.UTF_8))
-            require(root.keys().asSequence().toSet() ==
-                setOf("schema", "product", "channel", "version", "notes", "force_update", "published_at", "android-arm64"))
+            val rootKeys = root.keys().asSequence().toSet()
+            require(rootKeys == BASE_ROOT_KEYS || rootKeys == BASE_ROOT_KEYS + "expires_at")
             require(root.integer("schema") == 3L && root.opt("product") == "Cohavora" && root.opt("channel") == "stable")
             val version = root.string("version")
             require(VERSION.matches(version) && version.split('.').all { it.toIntOrNull() != null })
             val notes = root.string("notes")
             require(notes.toByteArray(Charsets.UTF_8).size <= 8192 &&
                 notes.none { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' })
-            val published = root.string("published_at")
-            require(UTC.matches(published) &&
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX", Locale.ROOT).apply { isLenient = false }.parse(published) != null)
+            val publishedAtEpochSec = parseUtcEpochSec(root.string("published_at"))
+            val expiresAtEpochSec = if (root.has("expires_at")) {
+                parseUtcEpochSec(root.string("expires_at")).also { exp ->
+                    require(exp > publishedAtEpochSec && nowEpochSec <= exp)
+                }
+            } else {
+                null
+            }
             val apk = root.opt("android-arm64") as? JSONObject ?: error("APK object")
             require(apk.keys().asSequence().toSet() == setOf("package", "version_code", "signer_sha256", "size", "sha256", "urls"))
             require(apk.opt("package") == packageName)
@@ -63,7 +80,18 @@ internal data class AndroidUpdateManifest(
                 apk.string("signer_sha256").also { require(SHA256.matches(it)) },
                 apk.integer("size").also { require(it in 1..MAX_APK_BYTES) },
                 apk.string("sha256").also { require(SHA256.matches(it)) }, mirrors,
+                publishedAtEpochSec, expiresAtEpochSec,
             )
+        }
+
+        private fun parseUtcEpochSec(raw: String): Long {
+            require(UTC.matches(raw))
+            val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).apply {
+                isLenient = false
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val parsed = requireNotNull(format.parse(raw))
+            return parsed.time / 1000L
         }
 
         private fun JSONObject.string(name: String): String = opt(name) as? String ?: error(name)

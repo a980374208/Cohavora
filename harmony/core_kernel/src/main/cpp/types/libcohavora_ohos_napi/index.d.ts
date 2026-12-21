@@ -32,6 +32,29 @@ export interface RawNapiBiometricLogoutEffect {
   shouldUnbindPushToken: boolean;
 }
 
+export interface RawNapiOhosVerifiedManifest {
+  versionName: string;
+  versionCode: number;
+  bundleName: string;
+  abi: string;
+  size: number;
+  sha256Hex: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+  publishedAtSec: number;
+  expiresAtSec: number;
+  updateAvailable: boolean;
+  urls: Array<string>;
+}
+
+export interface RawNapiHapVerifyResult {
+  ok: boolean;
+  bundleName: string;
+  versionCode: number;
+  versionName: string;
+  errorMessage: string;
+}
+
 export interface RawNapiPlatformIdentity {
   os: string;
   osVersion: string;
@@ -2156,6 +2179,26 @@ export interface CohavoraOhosNapiModule {
     envelope: ArrayBuffer | Uint8Array,
     publicKey: ArrayBuffer | Uint8Array
   ): Uint8Array | null;
+  updateAuthenticateOhosManifest(
+    envelope: ArrayBuffer | Uint8Array,
+    publicKey: ArrayBuffer | Uint8Array,
+    expectedBundleName: string,
+    preferredAbi: string,
+    currentVersionCode: number,
+    nowEpochSec: number,
+    allowDebugHttp?: boolean
+  ): RawNapiOhosVerifiedManifest | null;
+  updateVerifyHapArchive(
+    hapPath: string,
+    expectedSize: number,
+    expectedSha256Hex: string,
+    expectedBundleName: string,
+    expectedVersionName: string,
+    expectedVersionCode: number,
+    minInstalledVersionCode: number,
+    expectedAbi: string,
+    requireSigningBlock: boolean
+  ): RawNapiHapVerifyResult;
 
   accountServiceScope(endpoint: string, account: string): string;
   authClassifyCredentialRejection(code: number): number;

@@ -4580,47 +4580,6 @@ napi_value NapiEd25519Verify(napi_env env, napi_callback_info info) {
     return MakeInt32(env, cohavora_ed25519_verify(payload, plen, sig, slen, pk, pklen));
 }
 
-nlohmann::json ParseStrictUpdateJsonObject(std::string_view bytes) {
-    using Json = nlohmann::json;
-    std::vector<std::set<std::string>> keys;
-    auto value = Json::parse(bytes, [&](int depth, Json::parse_event_t event, Json& member) {
-        if (depth > 16) throw std::invalid_argument("depth");
-        if (event == Json::parse_event_t::object_start) keys.emplace_back();
-        else if (event == Json::parse_event_t::object_end) keys.pop_back();
-        else if (event == Json::parse_event_t::key &&
-                 !keys.back().insert(member.get<std::string>()).second) {
-            throw std::invalid_argument("duplicate");
-        }
-        return true;
-    });
-    if (!value.is_object()) throw std::invalid_argument("object");
-    return value;
-}
-
-std::string DecodeCanonicalUpdateBase64(const std::string& text, std::size_t limit) {
-    if (text.empty() || text.size() % 4 != 0 || text.size() > 4 * ((limit + 2) / 3)) return {};
-    std::string decoded(text.size() / 4 * 3, '\0');
-    auto size = EVP_DecodeBlock(
-        reinterpret_cast<unsigned char*>(decoded.data()),
-        reinterpret_cast<const unsigned char*>(text.data()),
-        static_cast<int>(text.size()));
-    if (size < 0) return {};
-    if (text.back() == '=') --size;
-    if (text.size() >= 2 && text[text.size() - 2] == '=') --size;
-    if (size <= 0 || static_cast<std::size_t>(size) > limit) return {};
-    decoded.resize(static_cast<std::size_t>(size));
-    std::string encoded(text.size() + 1, '\0');
-    const auto length = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(encoded.data()),
-        reinterpret_cast<const unsigned char*>(decoded.data()),
-        static_cast<int>(size));
-    if (length != static_cast<int>(text.size()) ||
-        std::string_view(encoded.data(), text.size()) != text) {
-        return {};
-    }
-    return decoded;
-}
-
 napi_value NapiUpdateManifestAuthenticate(napi_env env, napi_callback_info info) {
     constexpr std::size_t kMaxEnvelope = 96 * 1024;
     constexpr std::size_t kMaxPayload = 48 * 1024;
@@ -4636,28 +4595,163 @@ napi_value NapiUpdateManifestAuthenticate(napi_env env, napi_callback_info info)
     if (!env_ptr || env_len == 0 || env_len > kMaxEnvelope || !pk_ptr || pk_len != 32) {
         return MakeNull(env);
     }
-    try {
-        const std::string_view env_view(reinterpret_cast<const char*>(env_ptr), env_len);
-        const auto root = ParseStrictUpdateJsonObject(env_view);
-        if (root.size() != 2) return MakeNull(env);
-        const std::string payload = DecodeCanonicalUpdateBase64(root.at("payload").get<std::string>(), kMaxPayload);
-        const std::string signature = DecodeCanonicalUpdateBase64(root.at("signature").get<std::string>(), 64);
-        if (payload.empty() || signature.size() != 64) return MakeNull(env);
-        if (cohavora_ed25519_verify(
-                reinterpret_cast<const uint8_t*>(payload.data()),
-                payload.size(),
-                reinterpret_cast<const uint8_t*>(signature.data()),
-                signature.size(),
-                pk_ptr,
-                pk_len) != COHAVORA_BIZ_STATUS_OK) {
-            return MakeNull(env);
-        }
-        (void)ParseStrictUpdateJsonObject(payload);
-        return MakeUint8Array(
-            env, reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
-    } catch (...) {
+    std::vector<uint8_t> payload(kMaxPayload);
+    size_t out_len = 0;
+    const auto st = cohavora_update_authenticate_envelope(
+        env_ptr, env_len, pk_ptr, pk_len, payload.data(), payload.size(), &out_len);
+    if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0 || out_len > kMaxPayload) {
         return MakeNull(env);
     }
+    return MakeUint8Array(env, payload.data(), out_len);
+}
+
+napi_value NapiUpdateAuthenticateOhosManifest(napi_env env, napi_callback_info info) {
+    constexpr std::size_t kMaxEnvelope = 96 * 1024;
+    constexpr std::size_t kMaxJsonOut = 64 * 1024;
+    size_t argc = 7;
+    napi_value argv[7]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    const uint8_t *env_ptr = nullptr, *pk_ptr = nullptr;
+    size_t env_len = 0, pk_len = 0;
+    std::string expected_bundle;
+    std::string preferred_abi;
+    int64_t current_version_code = 0;
+    int64_t now_epoch_sec = 0;
+    bool allow_debug_http = false;
+    if (argc < 6 ||
+        !BorrowByteSpan(env, argv[0], &env_ptr, &env_len) ||
+        !BorrowByteSpan(env, argv[1], &pk_ptr, &pk_len) ||
+        !GetOptionalUtf8(env, argv[2], &expected_bundle) ||
+        !GetOptionalUtf8(env, argv[3], &preferred_abi) ||
+        !GetInt64(env, argv[4], &current_version_code) ||
+        !GetInt64(env, argv[5], &now_epoch_sec)) {
+        return MakeNull(env);
+    }
+    if (argc >= 7 && !IsNullOrUndefined(env, argv[6])) {
+        (void)GetBool(env, argv[6], &allow_debug_http);
+    }
+    if (!env_ptr || env_len == 0 || env_len > kMaxEnvelope || !pk_ptr || pk_len != 32) {
+        return MakeNull(env);
+    }
+    std::string json_buf(kMaxJsonOut, '\0');
+    size_t out_len = 0;
+    char err_buf[256]{};
+    const auto st = cohavora_update_authenticate_ohos_manifest_json(
+        env_ptr,
+        env_len,
+        pk_ptr,
+        pk_len,
+        expected_bundle.c_str(),
+        preferred_abi.c_str(),
+        current_version_code,
+        now_epoch_sec,
+        allow_debug_http ? 1u : 0u,
+        json_buf.data(),
+        json_buf.size(),
+        &out_len,
+        err_buf,
+        sizeof(err_buf));
+    if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
+        return MakeNull(env);
+    }
+    json_buf.resize(out_len);
+    const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        return MakeNull(env);
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "versionName", MakeString(env, parsed.value("version", std::string()).c_str()));
+    SetProp(env, obj, "versionCode", MakeInt64Number(env, parsed.value("versionCode", int64_t{0})));
+    SetProp(env, obj, "bundleName", MakeString(env, parsed.value("bundleName", std::string()).c_str()));
+    SetProp(env, obj, "abi", MakeString(env, parsed.value("abi", std::string()).c_str()));
+    SetProp(env, obj, "size", MakeInt64Number(env, parsed.value("size", int64_t{0})));
+    SetProp(env, obj, "sha256Hex", MakeString(env, parsed.value("sha256", std::string()).c_str()));
+    SetProp(env, obj, "releaseNotes", MakeString(env, parsed.value("notes", std::string()).c_str()));
+    SetProp(env, obj, "forceUpdate", MakeBool(env, parsed.value("forceUpdate", false)));
+    SetProp(env, obj, "publishedAtSec", MakeInt64Number(env, parsed.value("publishedAtSec", int64_t{0})));
+    SetProp(env, obj, "expiresAtSec", MakeInt64Number(env, parsed.value("expiresAtSec", int64_t{0})));
+    SetProp(env, obj, "updateAvailable", MakeBool(env, parsed.value("updateAvailable", false)));
+    const auto urls = parsed.value("urls", std::vector<std::string>{});
+    napi_value url_arr = nullptr;
+    napi_create_array_with_length(env, urls.size(), &url_arr);
+    for (size_t i = 0; i < urls.size(); ++i) {
+        napi_set_element(env, url_arr, static_cast<uint32_t>(i), MakeString(env, urls[i].c_str()));
+    }
+    SetProp(env, obj, "urls", url_arr);
+    return obj;
+}
+
+napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
+    size_t argc = 9;
+    napi_value argv[9]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+
+    auto make_fail = [&](const char* msg) {
+        SetProp(env, obj, "ok", MakeBool(env, false));
+        SetProp(env, obj, "bundleName", MakeString(env, ""));
+        SetProp(env, obj, "versionCode", MakeInt64Number(env, 0));
+        SetProp(env, obj, "versionName", MakeString(env, ""));
+        SetProp(env, obj, "errorMessage", MakeString(env, msg ? msg : "HAP verification failed"));
+        return obj;
+    };
+
+    std::string hap_path;
+    int64_t expected_size = 0;
+    std::string expected_sha256;
+    std::string expected_bundle;
+    std::string expected_ver_name;
+    int64_t expected_ver_code = 0;
+    int64_t min_installed_code = 0;
+    std::string expected_abi;
+    bool require_signing_block = true;
+    if (argc < 9 ||
+        !GetUtf8(env, argv[0], &hap_path) ||
+        !GetInt64(env, argv[1], &expected_size) ||
+        !GetUtf8(env, argv[2], &expected_sha256) ||
+        !GetOptionalUtf8(env, argv[3], &expected_bundle) ||
+        !GetOptionalUtf8(env, argv[4], &expected_ver_name) ||
+        !GetInt64(env, argv[5], &expected_ver_code) ||
+        !GetInt64(env, argv[6], &min_installed_code) ||
+        !GetOptionalUtf8(env, argv[7], &expected_abi) ||
+        !GetBool(env, argv[8], &require_signing_block)) {
+        return make_fail("Invalid HAP verification arguments");
+    }
+
+    std::string json_buf(8192, '\0');
+    size_t out_len = 0;
+    char err_buf[256]{};
+    const auto st = cohavora_update_verify_hap_file_json(
+        hap_path.c_str(),
+        expected_size,
+        expected_sha256.c_str(),
+        expected_bundle.c_str(),
+        expected_ver_name.c_str(),
+        expected_ver_code,
+        min_installed_code,
+        expected_abi.c_str(),
+        require_signing_block ? 1u : 0u,
+        json_buf.data(),
+        json_buf.size(),
+        &out_len,
+        err_buf,
+        sizeof(err_buf));
+    if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
+        return make_fail(err_buf[0] != '\0' ? err_buf : "HAP archive verification failed");
+    }
+    json_buf.resize(out_len);
+    const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        return make_fail("Invalid HAP verification response");
+    }
+    SetProp(env, obj, "ok", MakeBool(env, true));
+    SetProp(env, obj, "bundleName", MakeString(env, parsed.value("bundleName", std::string()).c_str()));
+    SetProp(env, obj, "versionCode", MakeInt64Number(env, parsed.value("versionCode", int64_t{0})));
+    SetProp(env, obj, "versionName", MakeString(env, parsed.value("versionName", std::string()).c_str()));
+    SetProp(env, obj, "errorMessage", MakeString(env, ""));
+    return obj;
 }
 
 } // namespace
@@ -4923,6 +5017,8 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("minutesExtract", &NapiMinutesExtract));
     out.push_back(MakeMethod("ed25519Verify", &NapiEd25519Verify));
     out.push_back(MakeMethod("updateManifestAuthenticate", &NapiUpdateManifestAuthenticate));
+    out.push_back(MakeMethod("updateAuthenticateOhosManifest", &NapiUpdateAuthenticateOhosManifest));
+    out.push_back(MakeMethod("updateVerifyHapArchive", &NapiUpdateVerifyHapArchive));
 }
 
 } // namespace cohavora::ohos_napi

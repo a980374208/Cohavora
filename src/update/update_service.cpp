@@ -2,6 +2,7 @@
 #include "src/update/update_config.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -26,6 +27,9 @@
 #include <Aclapi.h>
 #include <Sddl.h>
 #include <Shellapi.h>
+#include <Softpub.h>
+#include <wincrypt.h>
+#include <wintrust.h>
 #include <fcntl.h>
 #include <io.h>
 #include <vector>
@@ -48,14 +52,6 @@ bool LinuxPackagePlatformSupported() {
         QSysInfo::productVersion() == QStringLiteral("24.04");
 #else
     return false;
-#endif
-}
-
-bool AllowedRequest(const QUrl &url) {
-#ifdef Q_OS_WIN
-    return IsAllowedUpdateUrl(url);
-#else
-    return IsSecureUrl(url);
 #endif
 }
 
@@ -198,7 +194,123 @@ struct ScopedDirectoryLock {
     }
 };
 
+QStringList SplitConfigTokens(const QString &raw) {
+    QStringList out;
+    const auto parts = raw.split(QChar(';'));
+    for (const auto &part : parts) {
+        const auto subparts = part.split(QChar(','));
+        for (const auto &token : subparts) {
+            const auto trimmed = token.trimmed();
+            if (!trimmed.isEmpty()) out.append(trimmed);
+        }
+    }
+    return out;
+}
+
 } // namespace
+
+#ifdef Q_OS_WIN
+bool VerifyWindowsInstallerSignature(
+    const QString &filePath,
+    void *lockedFileHandle,
+    const QList<QByteArray> &trustedSignerSha256s,
+    const QStringList &trustedPublisherNames,
+    bool offlineCacheOnly) {
+    if (filePath.isEmpty() || !lockedFileHandle || lockedFileHandle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    HANDLE hFile = reinterpret_cast<HANDLE>(lockedFileHandle);
+    LARGE_INTEGER zeroOffset{};
+    if (!SetFilePointerEx(hFile, zeroOffset, nullptr, FILE_BEGIN)) {
+        return false;
+    }
+
+    const auto nativePath = QDir::toNativeSeparators(filePath);
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = reinterpret_cast<LPCWSTR>(nativePath.utf16());
+    fileInfo.hFile = hFile;
+    fileInfo.pgKnownSubject = nullptr;
+
+    WINTRUST_DATA trustData{};
+    trustData.cbStruct = sizeof(trustData);
+    trustData.dwUIChoice = WTD_UI_NONE;
+    trustData.fdwRevocationChecks = offlineCacheOnly ? WTD_REVOKE_NONE : WTD_REVOKE_WHOLECHAIN;
+    trustData.dwUnionChoice = WTD_CHOICE_FILE;
+    trustData.pFile = &fileInfo;
+    trustData.dwStateAction = WTD_STATEACTION_VERIFY;
+    trustData.dwProvFlags = WTD_SAFER_FLAG | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT |
+        (offlineCacheOnly ? WTD_CACHE_ONLY_URL_RETRIEVAL : 0);
+
+    GUID actionId = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    struct StateCloser {
+        WINTRUST_DATA *data;
+        GUID *action;
+        ~StateCloser() {
+            if (data && data->hWVTStateData) {
+                data->dwStateAction = WTD_STATEACTION_CLOSE;
+                WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), action, data);
+            }
+        }
+    } closer{&trustData, &actionId};
+
+    const LONG trustStatus = WinVerifyTrust(
+        static_cast<HWND>(INVALID_HANDLE_VALUE), &actionId, &trustData);
+    if (trustStatus != ERROR_SUCCESS) {
+        return false;
+    }
+
+    if (trustedSignerSha256s.isEmpty() && trustedPublisherNames.isEmpty()) {
+        return true;
+    }
+
+    CRYPT_PROVIDER_DATA *provData = WTHelperProvDataFromStateData(trustData.hWVTStateData);
+    CRYPT_PROVIDER_SGNR *signer = provData ? WTHelperGetProvSignerFromChain(provData, 0, FALSE, 0) : nullptr;
+    if (!signer || signer->csCertChain == 0 || !signer->pasCertChain || !signer->pasCertChain[0].pCert) {
+        return false;
+    }
+
+    if (!trustedPublisherNames.isEmpty()) {
+        PCCERT_CONTEXT leaf = signer->pasCertChain[0].pCert;
+        const DWORD needed = CertGetNameStringW(
+            leaf, CERT_NAME_ATTR_TYPE, 0, const_cast<LPSTR>(szOID_COMMON_NAME), nullptr, 0);
+        if (needed <= 1) {
+            return false;
+        }
+        std::vector<wchar_t> cnBuf(needed, L'\0');
+        const DWORD copied = CertGetNameStringW(
+            leaf, CERT_NAME_ATTR_TYPE, 0, const_cast<LPSTR>(szOID_COMMON_NAME), cnBuf.data(), needed);
+        if (copied <= 1) {
+            return false;
+        }
+        const QString leafCn = QString::fromWCharArray(cnBuf.data(), static_cast<int>(copied - 1)).trimmed();
+        if (!trustedPublisherNames.contains(leafCn)) {
+            return false;
+        }
+    }
+
+    if (!trustedSignerSha256s.isEmpty()) {
+        bool pinMatched = false;
+        for (DWORD idx = 0; idx < signer->csCertChain; ++idx) {
+            PCCERT_CONTEXT cert = signer->pasCertChain[idx].pCert;
+            if (!cert || !cert->pbCertEncoded || cert->cbCertEncoded == 0) continue;
+            const QByteArray der(
+                reinterpret_cast<const char *>(cert->pbCertEncoded),
+                static_cast<int>(cert->cbCertEncoded));
+            const QByteArray digest = QCryptographicHash::hash(der, QCryptographicHash::Sha256);
+            if (trustedSignerSha256s.contains(digest)) {
+                pinMatched = true;
+                break;
+            }
+        }
+        if (!pinMatched) {
+            return false;
+        }
+    }
+
+    return true;
+}
+#endif
 
 UpdateService::UpdateService(Configuration configuration, QString currentVersion, QObject *parent,
                              QNetworkAccessManager *network)
@@ -226,13 +338,15 @@ UpdateService::~UpdateService() {
 Configuration UpdateService::BuildConfiguration() {
     Configuration result;
 #ifdef Q_OS_WIN
+    result.allowCleartextStaticOrigin = (COHAVORA_UPDATE_ALLOW_HTTP_ORIGIN_INT != 0);
+    result.requireAuthenticode = true;
     const auto primaryText = QString::fromUtf8(COHAVORA_UPDATE_PRIMARY_URL);
 #else
     const auto primaryText = QString::fromUtf8(COHAVORA_LINUX_UPDATE_PRIMARY_URL);
 #endif
     result.primaryUrl = QUrl(primaryText);
     if (result.primaryUrl.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0
-        && !IsAllowedUpdateUrlText(primaryText)) {
+        && (!result.allowCleartextStaticOrigin || !IsAllowedUpdateUrlText(primaryText))) {
         // Keep the original-text rejection visible to hasValidConfiguration()
         // after QUrl has canonicalized escaped characters and padded ports.
         result.primaryUrl = QUrl(QStringLiteral("invalid-update-primary"));
@@ -250,14 +364,35 @@ Configuration UpdateService::BuildConfiguration() {
     });
     result.publicKey = key.isEmpty() ? QByteArray() :
         validHex ? QByteArray::fromHex(key) : QByteArray(1, '\0');
+#ifdef Q_OS_WIN
+    for (const auto &hexToken : SplitConfigTokens(QString::fromUtf8(COHAVORA_UPDATE_TRUSTED_SIGNER_SHA256S))) {
+        const auto clean = QString(hexToken).remove(QChar(':')).toLatin1();
+        const bool okHex = clean.size() == 64 && std::all_of(clean.cbegin(), clean.cend(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        });
+        result.trustedSignerSha256s.append(okHex ? QByteArray::fromHex(clean) : QByteArray(1, '\0'));
+    }
+    result.trustedPublisherNames = SplitConfigTokens(QString::fromUtf8(COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES));
+#endif
     return result;
+}
+
+bool UpdateService::isAllowedRequest(const QUrl &url) const {
+#ifdef Q_OS_WIN
+    return configuration_.allowCleartextStaticOrigin ? IsAllowedUpdateUrl(url) : IsSecureUrl(url);
+#else
+    return IsSecureUrl(url);
+#endif
 }
 
 bool UpdateService::checksConfigured() const {
 #ifndef Q_OS_WIN
     if (!LinuxPackagePlatformSupported()) return false;
 #endif
-    return AllowedRequest(configuration_.primaryUrl) && configuration_.publicKey.size() == 32 &&
+    const bool validPins = std::all_of(
+        configuration_.trustedSignerSha256s.cbegin(), configuration_.trustedSignerSha256s.cend(),
+        [](const QByteArray &pin) { return pin.size() == 32; });
+    return isAllowedRequest(configuration_.primaryUrl) && configuration_.publicKey.size() == 32 && validPins &&
         (configuration_.fallbackUrl.isEmpty() || IsSecureUrl(configuration_.fallbackUrl));
 }
 
@@ -269,10 +404,14 @@ bool UpdateService::hasValidConfiguration() {
         fail(Error::NotConfigured);
         return false;
     }
-    if (!AllowedRequest(configuration_.primaryUrl) ||
+    const bool validPins = std::all_of(
+        configuration_.trustedSignerSha256s.cbegin(), configuration_.trustedSignerSha256s.cend(),
+        [](const QByteArray &pin) { return pin.size() == 32; });
+    if (!isAllowedRequest(configuration_.primaryUrl) ||
         (!configuration_.fallbackUrl.isEmpty() && !IsSecureUrl(configuration_.fallbackUrl)) ||
-        configuration_.publicKey.size() != 32 || !IsValidVersion(currentVersion_) ||
-        configuration_.requestTimeoutMs <= 0 || configuration_.downloadTimeoutMs <= 0) {
+        configuration_.publicKey.size() != 32 || !validPins || !IsValidVersion(currentVersion_) ||
+        configuration_.requestTimeoutMs <= 0 || configuration_.downloadTimeoutMs <= 0 ||
+        configuration_.maxManifestAgeSeconds < 0) {
         fail(Error::InvalidConfiguration);
         return false;
     }
@@ -310,6 +449,7 @@ void UpdateService::stopActiveOperation() {
     if (directoryLock_) CloseHandle(directoryLock_);
 #endif
     directoryLock_ = nullptr;
+    manifestBytes_ = QByteArray();
     operation_ = Operation::None;
     drainQueued_ = false;
     launchPending_ = false;
@@ -328,6 +468,7 @@ void UpdateService::check() {
     if (operation_ != Operation::None) return;
     stopActiveOperation();
     discardDownload();
+    bestManifestCandidate_.reset();
     release_ = {};
     exportedPackagePath_.clear();
     if (!hasValidConfiguration()) return;
@@ -401,7 +542,7 @@ void UpdateService::beginDownloadSource() {
 }
 
 void UpdateService::beginRequest(const QUrl &url) {
-    if (!AllowedRequest(url)) {
+    if (!isAllowedRequest(url)) {
         retryOrFail(operation_ == Operation::Manifest ? Error::InvalidManifest : Error::Integrity);
         return;
     }
@@ -524,7 +665,7 @@ void UpdateService::finishReply(QNetworkReply *reply, quint64 generation) {
         }
         // A signed HTTP primary may redirect within the allowed Web subtree or
         // to HTTPS. Requests that started on HTTPS never downgrade to HTTP.
-        if (!AllowedRequest(target)
+        if (!isAllowedRequest(target)
             || !canonicalWebLocation
             || (IsSecureUrl(reply->url()) && !IsSecureUrl(target))
             || ++redirectCount_ > MaximumRedirects) {
@@ -548,19 +689,52 @@ void UpdateService::finishReply(QNetworkReply *reply, quint64 generation) {
     if (!isCurrent(reply, generation) || reply->bytesAvailable() > 0) return;
 
     if (operation_ == Operation::Manifest) {
+        const QByteArray rawManifest = std::exchange(manifestBytes_, QByteArray());
 #ifdef Q_OS_WIN
-        const auto parsed = ParseManifest(manifestBytes_, configuration_.publicKey);
+        const auto parsed = ParseManifest(rawManifest, configuration_.publicKey);
 #else
-        const auto parsed = ParseLinuxManifest(manifestBytes_, configuration_.publicKey);
+        const auto parsed = ParseLinuxManifest(rawManifest, configuration_.publicKey);
 #endif
         if (!parsed) {
             retryOrFail(Error::InvalidManifest);
             return;
         }
+        const qint64 nowSec = configuration_.referenceNowEpochSec.value_or(
+            QDateTime::currentSecsSinceEpoch());
+        if (!IsManifestFresh(*parsed, nowSec, configuration_.maxManifestAgeSeconds)) {
+            retryOrFail(Error::InvalidManifest);
+            return;
+        }
+        if (highestSeenPublishedAtSec_ > 0 && parsed->publishedAtEpochSec < highestSeenPublishedAtSec_) {
+            retryOrFail(Error::InvalidManifest);
+            return;
+        }
+        const bool hasAllowedDownloadUrl = std::any_of(
+            parsed->urls.cbegin(), parsed->urls.cend(),
+            [this](const QUrl &u) { return isAllowedRequest(u); });
+        if (!hasAllowedDownloadUrl) {
+            retryOrFail(Error::InvalidManifest);
+            return;
+        }
+        if (!bestManifestCandidate_
+            || IsNewerVersion(parsed->version, bestManifestCandidate_->version)
+            || (parsed->version == bestManifestCandidate_->version
+                && parsed->publishedAtEpochSec > bestManifestCandidate_->publishedAtEpochSec)) {
+            bestManifestCandidate_ = *parsed;
+        }
         const bool newer = IsNewerVersion(parsed->version, currentVersion_);
-        release_ = *parsed;
+        if (!newer && sourceIndex_ + 1 < sources_.size()) {
+            retryOrFail(Error::None);
+            return;
+        }
+        const Release chosen = *bestManifestCandidate_;
+        bestManifestCandidate_.reset();
+        highestSeenPublishedAtSec_ = std::max(highestSeenPublishedAtSec_, chosen.publishedAtEpochSec);
+        lastVerifiedManifestDigest_ = chosen.manifestDigest;
+        const bool chosenNewer = IsNewerVersion(chosen.version, currentVersion_);
+        release_ = chosen;
         stopActiveOperation();
-        setState(newer ? State::Available : State::UpToDate);
+        setState(chosenNewer ? State::Available : State::UpToDate);
         return;
     }
 
@@ -588,6 +762,16 @@ void UpdateService::retryOrFail(Error error) {
     stopActiveOperation();
     ++sourceIndex_;
     if (sourceIndex_ >= sources_.size()) {
+        if (operation == Operation::Manifest && bestManifestCandidate_.has_value()) {
+            const Release chosen = *bestManifestCandidate_;
+            bestManifestCandidate_.reset();
+            highestSeenPublishedAtSec_ = std::max(highestSeenPublishedAtSec_, chosen.publishedAtEpochSec);
+            lastVerifiedManifestDigest_ = chosen.manifestDigest;
+            const bool chosenNewer = IsNewerVersion(chosen.version, currentVersion_);
+            release_ = chosen;
+            setState(chosenNewer ? State::Available : State::UpToDate);
+            return;
+        }
         fail(error);
         return;
     }
@@ -596,6 +780,7 @@ void UpdateService::retryOrFail(Error error) {
 }
 
 void UpdateService::fail(Error error) {
+    bestManifestCandidate_.reset();
     stopActiveOperation();
     discardDownload();
     setState(State::Failed, error);
@@ -604,6 +789,7 @@ void UpdateService::fail(Error error) {
 void UpdateService::cancel() {
     Q_ASSERT(QThread::currentThread() == thread());
     if (operation_ == Operation::None && state_ != State::Ready) return;
+    bestManifestCandidate_.reset();
     stopActiveOperation();
     discardDownload();
     setState(State::Idle);
@@ -724,6 +910,29 @@ void UpdateService::verifyInstallerChunk(quint64 generation) {
         fail(Error::Integrity);
         return;
     }
+#ifdef Q_OS_WIN
+    if (operation_ == Operation::Launch && configuration_.requireAuthenticode) {
+        const int fd = file_->handle();
+        HANDLE lockedHandle = (fd >= 0) ? reinterpret_cast<HANDLE>(_get_osfhandle(fd)) : INVALID_HANDLE_VALUE;
+        const bool buildTrustOk = VerifyWindowsInstallerSignature(
+            installerPath_,
+            lockedHandle,
+            configuration_.trustedSignerSha256s,
+            configuration_.trustedPublisherNames,
+            false);
+        const bool manifestPinOk = release_.signerSha256s.isEmpty() ||
+            VerifyWindowsInstallerSignature(
+                installerPath_,
+                lockedHandle,
+                release_.signerSha256s,
+                QStringList(),
+                false);
+        if (!buildTrustOk || !manifestPinOk) {
+            fail(Error::Integrity);
+            return;
+        }
+    }
+#endif
     if (operation_ == Operation::Export) {
         if (!exportDirectoryMatchesPath()) { fail(Error::Disk); return; }
         if (!exportFile_->commit()) { fail(Error::Disk); return; }

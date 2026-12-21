@@ -1,9 +1,13 @@
-import { bundleManager, common } from '@kit.AbilityKit';
-import { JSON, util } from '@kit.ArkTS';
-import { fileIo as fs } from '@kit.CoreFileKit';
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { bundleManager, common, wantConstant } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { BusinessNativeBridge, CohavoraLogger, NativeUpdateManifestInfo } from 'core_kernel';
+import {
+  BusinessNativeBridge,
+  CohavoraLogger,
+  NativeHapVerifyResult,
+  NativeOhosVerifiedManifest
+} from 'core_kernel';
 import {
   AppUpdateCheckPhase,
   AppUpdateInfo,
@@ -13,23 +17,14 @@ import {
 import { OhosFileExporter } from 'core_media';
 import { ServiceEndpointEvaluation, ServiceEndpointPolicy } from 'core_network';
 import { updateManager } from '@kit.AppGalleryKit';
+import { EntryStrings } from './EntryStrings';
 
 export const DEFAULT_UPDATE_PUBKEY_HEX: string = '';
 const UPDATE_PUBKEY_METADATA_NAME: string = 'cohavora.update.ed25519PublicKeyHex';
 const ZERO_PUBKEY_REGEX: RegExp = /^[0]+$/;
 const HEX64_REGEX: RegExp = /^[0-9a-f]{64}$/i;
-const SHA256_READ_CHUNK_BYTES: number = 64 * 1024;
+const MAX_UPDATE_ENVELOPE_BYTES: number = 96 * 1024;
 const LOG_TAG: string = 'OhosUpdateController';
-
-function bytesToHexLower(bytes: Uint8Array): string {
-  const hexChars: string = '0123456789abcdef';
-  let out: string = '';
-  for (let i: number = 0; i < bytes.length; i++) {
-    const b: number = bytes[i];
-    out += hexChars.charAt((b >> 4) & 0x0F) + hexChars.charAt(b & 0x0F);
-  }
-  return out;
-}
 
 function hexToBytes(hex: string): Uint8Array | null {
   if (hex.length === 0 || (hex.length % 2) !== 0) {
@@ -58,6 +53,12 @@ export class OhosUpdateController {
   private downloadGeneration: number = 0;
   private allowCleartext: boolean = false;
   private lastIsDebugBuild: boolean = false;
+  private currentVersionCode: number = 0;
+  private canInstallPredicate: () => boolean = () => true;
+
+  public setCanInstallPredicate(predicate: () => boolean): void {
+    this.canInstallPredicate = predicate;
+  }
 
   public addListener(listener: (next: AppUpdateUiState) => void): void {
     this.listeners.push(listener);
@@ -210,43 +211,6 @@ export class OhosUpdateController {
     return rcp.createSession({ requestConfiguration: reqCfg });
   }
 
-  private tryAuthenticateManifestJson(
-    rawJson: string,
-    publicKeyHex: string,
-    isDebug: boolean
-  ): string {
-    let parsedObj: Record<string, Object> | null = null;
-    try {
-      parsedObj = JSON.parse(rawJson) as Record<string, Object>;
-    } catch (pErr) {
-      CohavoraLogger.warn(LOG_TAG, 'manifest.parseJson', pErr as Object);
-      throw new Error('Malformed update manifest JSON');
-    }
-    if (parsedObj === null) {
-      throw new Error('Malformed update manifest JSON');
-    }
-    const envHex = parsedObj['envelopeHex'];
-    if (typeof envHex === 'string' && envHex.length > 0) {
-      const pkBytes: Uint8Array | null = hexToBytes(publicKeyHex);
-      const envBytes: Uint8Array | null = hexToBytes(envHex);
-      if (pkBytes === null || envBytes === null) {
-        throw new Error('Update manifest envelope key/encoding invalid');
-      }
-      const authBytes: Uint8Array | null = BusinessNativeBridge.updateManifestAuthenticate(
-        envBytes,
-        pkBytes
-      );
-      if (authBytes === null || authBytes.byteLength === 0) {
-        throw new Error('Update manifest envelope authentication failed');
-      }
-      return util.TextDecoder.create('utf-8').decodeToString(authBytes);
-    }
-    if (!isDebug && publicKeyHex.length !== 64) {
-      throw new Error('Missing update verification public key');
-    }
-    return rawJson;
-  }
-
   public async checkForUpdate(
     serverBaseUrl: string,
     currentVersionCode: number,
@@ -255,6 +219,7 @@ export class OhosUpdateController {
     allowCleartext: boolean = false
   ): Promise<AppUpdateUiState> {
     this.allowCleartext = allowCleartext;
+    this.currentVersionCode = currentVersionCode;
     this.lastIsDebugBuild = this.isDebugBuild(context);
 
     this.emit({
@@ -315,7 +280,8 @@ export class OhosUpdateController {
     }
 
     const resolvedKeyHex: string = this.resolvePublicKeyHex(publicKeyHex);
-    if (!this.lastIsDebugBuild && resolvedKeyHex.length !== 64) {
+    const pkBytes: Uint8Array | null = resolvedKeyHex.length === 64 ? hexToBytes(resolvedKeyHex) : null;
+    if (pkBytes === null || pkBytes.byteLength !== 32) {
       const keyErrState: AppUpdateUiState = {
         phase: AppUpdateCheckPhase.ERROR,
         info: null,
@@ -329,6 +295,20 @@ export class OhosUpdateController {
       return keyErrState;
     }
 
+    let expectedBundleName: string = '';
+    let effectiveCurrentCode: number = currentVersionCode;
+    try {
+      const selfInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (selfInfo.name !== undefined && selfInfo.name.length > 0) {
+        expectedBundleName = selfInfo.name;
+      }
+      if (selfInfo.versionCode > effectiveCurrentCode) {
+        effectiveCurrentCode = selfInfo.versionCode;
+      }
+    } catch (bErr) {
+      CohavoraLogger.debug(LOG_TAG, 'checkForUpdate.bundleInfo', CohavoraLogger.formatSafeError(bErr as Object));
+    }
+
     const session: rcp.Session = this.createSecuredRcpSession(6000, 6000);
     try {
       const url: string = `${baseEval.canonicalUrl}/updates/ohos/manifest.json`;
@@ -337,41 +317,61 @@ export class OhosUpdateController {
         throw new Error('Update manifest redirect blocked');
       }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
-        const rawText: string = resp.toString() ?? '';
-        const cleanManifest: string = this.tryAuthenticateManifestJson(
-          rawText,
-          resolvedKeyHex,
-          this.lastIsDebugBuild
-        );
-        const verified: NativeUpdateManifestInfo = BusinessNativeBridge.updateManifestVerifyAndCompare(
-          cleanManifest,
-          resolvedKeyHex,
-          currentVersionCode
-        );
-        if (!verified.signatureVerified) {
-          throw new Error('Update manifest signature verification failed');
+        let rawBytes: Uint8Array;
+        if (resp.body !== undefined && resp.body !== null) {
+          rawBytes = new Uint8Array(resp.body);
+        } else {
+          const rawText: string = resp.toString() ?? '';
+          if (rawText.length > MAX_UPDATE_ENVELOPE_BYTES) {
+            throw new Error('Update manifest exceeds size limit');
+          }
+          rawBytes = new util.TextEncoder().encodeInto(rawText);
         }
-        if (verified.downloadUrl.trim().length > 0) {
+        if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_UPDATE_ENVELOPE_BYTES) {
+          throw new Error('Update manifest exceeds size limit');
+        }
+        const allowDebugHttp: boolean = this.lastIsDebugBuild && allowCleartext;
+        const verified: NativeOhosVerifiedManifest | null = BusinessNativeBridge.updateAuthenticateOhosManifest(
+          rawBytes,
+          pkBytes,
+          expectedBundleName,
+          '',
+          effectiveCurrentCode,
+          Math.floor(Date.now() / 1000),
+          allowDebugHttp
+        );
+        if (verified === null) {
+          throw new Error('Update manifest signature or schema verification failed');
+        }
+        const validatedMirrors: Array<string> = [];
+        for (let i: number = 0; i < verified.urls.length; i++) {
           const dlEval: ServiceEndpointEvaluation = ServiceEndpointPolicy.evaluate(
-            verified.downloadUrl,
-            allowCleartext
+            verified.urls[i],
+            allowDebugHttp
           );
-          if (!dlEval.isRequestAllowed()) {
-            throw new Error(dlEval.getReason());
+          if (dlEval.isRequestAllowed()) {
+            validatedMirrors.push(dlEval.canonicalUrl);
           }
-          if (!this.lastIsDebugBuild && verified.sha256Hex.length !== 64) {
-            throw new Error('Update manifest missing SHA-256 digest');
-          }
+        }
+        if (validatedMirrors.length === 0) {
+          throw new Error('No permitted download URL in verified update manifest');
+        }
+        if (verified.sha256Hex.length !== 64 || verified.size <= 0) {
+          throw new Error('Update manifest missing verified SHA-256 digest or size');
         }
         const info: AppUpdateInfo = {
           updateAvailable: verified.updateAvailable,
           forceUpdate: verified.forceUpdate,
-          latestVersionName: verified.latestVersionName,
-          latestVersionCode: verified.latestVersionCode,
-          downloadUrl: verified.downloadUrl,
+          latestVersionName: verified.versionName,
+          latestVersionCode: verified.versionCode,
+          downloadUrl: validatedMirrors[0],
+          mirrorUrls: validatedMirrors,
           sha256Hex: verified.sha256Hex,
+          expectedSizeBytes: verified.size,
+          bundleName: verified.bundleName,
+          abi: verified.abi,
           releaseNotes: verified.releaseNotes,
-          signatureVerified: verified.signatureVerified
+          signatureVerified: true
         };
         const doneState: AppUpdateUiState = {
           phase: verified.updateAvailable ? AppUpdateCheckPhase.AVAILABLE : AppUpdateCheckPhase.UP_TO_DATE,
@@ -447,30 +447,44 @@ export class OhosUpdateController {
     }
   }
 
-  private async computeFileSha256HexAsync(filePath: string, generation: number): Promise<string> {
-    const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
-    const file: fs.File = await fs.open(filePath, fs.OpenMode.READ_ONLY);
-    try {
-      const readBuf: ArrayBuffer = new ArrayBuffer(SHA256_READ_CHUNK_BYTES);
-      while (true) {
-        if (generation !== this.downloadGeneration) {
-          throw new Error('Download cancelled');
-        }
-        const bytesRead: number = await fs.read(file.fd, readBuf);
-        if (bytesRead <= 0) {
-          break;
-        }
-        const chunkView: Uint8Array = new Uint8Array(readBuf, 0, bytesRead);
-        await md.update({ data: chunkView });
-      }
-      const digestBlob: cryptoFramework.DataBlob = await md.digest();
-      return bytesToHexLower(digestBlob.data);
-    } finally {
-      try {
-        await fs.close(file);
-      } catch (closeErr) {
-        CohavoraLogger.warn(LOG_TAG, 'computeSha256.close', closeErr as Object);
-      }
+  private async verifyHapArchiveIntegrityAsync(
+    hapPath: string,
+    info: AppUpdateInfo,
+    debugBuild: boolean,
+    generation: number
+  ): Promise<void> {
+    if (generation !== this.downloadGeneration) {
+      throw new Error('Download cancelled');
+    }
+    const expectedSize: number = info.expectedSizeBytes ?? 0;
+    if (!info.signatureVerified || info.sha256Hex.length !== 64 || expectedSize <= 0) {
+      throw new Error('Update package metadata incomplete');
+    }
+    const st: fs.Stat = await fs.stat(hapPath);
+    if (st.size !== expectedSize) {
+      throw new Error(`HAP size mismatch (${st.size} != ${expectedSize})`);
+    }
+    const selfBundleInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+    const expectedBundleName: string = selfBundleInfo.name.length > 0
+      ? selfBundleInfo.name
+      : (info.bundleName ?? '');
+    const minVersionCode: number = Math.max(this.currentVersionCode, selfBundleInfo.versionCode);
+    const res: NativeHapVerifyResult = BusinessNativeBridge.updateVerifyHapArchive(
+      hapPath,
+      expectedSize,
+      info.sha256Hex,
+      expectedBundleName,
+      info.latestVersionName,
+      info.latestVersionCode,
+      minVersionCode,
+      info.abi ?? '',
+      !debugBuild
+    );
+    if (generation !== this.downloadGeneration) {
+      throw new Error('Download cancelled');
+    }
+    if (!res.ok) {
+      throw new Error(res.errorMessage.length > 0 ? res.errorMessage : 'HAP archive verification failed');
     }
   }
 
@@ -481,11 +495,12 @@ export class OhosUpdateController {
     }
     const debugBuild: boolean = this.isDebugBuild(context);
     this.lastIsDebugBuild = debugBuild;
-    if (!info.signatureVerified || (!debugBuild && info.sha256Hex.length !== 64)) {
+    const expectedSize: number = info.expectedSizeBytes ?? 0;
+    if (!info.signatureVerified || info.sha256Hex.length !== 64 || expectedSize <= 0) {
       this.emit({
         phase: AppUpdateCheckPhase.ERROR,
         info: info,
-        errorMessage: 'Update package missing verified signature or SHA-256 digest',
+        errorMessage: 'Update package missing verified signature, size, or SHA-256 digest',
         lastCheckedAtMs: this.state.lastCheckedAtMs,
         downloadProgressPct: 0,
         downloadedFilePath: '',
@@ -494,15 +509,28 @@ export class OhosUpdateController {
       return;
     }
 
-    const dlEval: ServiceEndpointEvaluation = ServiceEndpointPolicy.evaluate(
-      info.downloadUrl,
-      this.allowCleartext
-    );
-    if (!dlEval.isRequestAllowed()) {
+    const allowDebugHttp: boolean = debugBuild && this.allowCleartext;
+    const rawCandidates: Array<string> = (info.mirrorUrls !== undefined && info.mirrorUrls.length > 0)
+      ? info.mirrorUrls
+      : [info.downloadUrl];
+    const allowedUrls: Array<string> = [];
+    let lastPolicyErr: string = 'Invalid download URL';
+    for (let i: number = 0; i < rawCandidates.length; i++) {
+      const dlEval: ServiceEndpointEvaluation = ServiceEndpointPolicy.evaluate(
+        rawCandidates[i],
+        allowDebugHttp
+      );
+      if (dlEval.isRequestAllowed()) {
+        allowedUrls.push(dlEval.canonicalUrl);
+      } else {
+        lastPolicyErr = dlEval.getReason();
+      }
+    }
+    if (allowedUrls.length === 0) {
       this.emit({
         phase: AppUpdateCheckPhase.ERROR,
         info: info,
-        errorMessage: dlEval.getReason(),
+        errorMessage: lastPolicyErr,
         lastCheckedAtMs: this.state.lastCheckedAtMs,
         downloadProgressPct: 0,
         downloadedFilePath: '',
@@ -524,31 +552,6 @@ export class OhosUpdateController {
 
     if (generation !== this.downloadGeneration) return;
     let lastPct: number = -1;
-    const session: rcp.Session = this.createSecuredRcpSession(
-      10000,
-      60000,
-      (totalSize: number, transferredSize: number) => {
-        if (generation !== this.downloadGeneration || this.activeDownloadSession === null) {
-          return;
-        }
-        const pct: number = totalSize > 0
-          ? Math.min(99, Math.max(0, Math.round((transferredSize * 100) / totalSize)))
-          : 0;
-        if (pct !== lastPct) {
-          lastPct = pct;
-          this.emit({
-            phase: AppUpdateCheckPhase.DOWNLOADING,
-            info: info,
-            errorMessage: '',
-            lastCheckedAtMs: this.state.lastCheckedAtMs,
-            downloadProgressPct: pct,
-            downloadedFilePath: '',
-            sourceLabel: 'private'
-          });
-        }
-      }
-    );
-    this.activeDownloadSession = session;
 
     try {
       this.emit({
@@ -561,27 +564,93 @@ export class OhosUpdateController {
         sourceLabel: 'private'
       });
 
-      if (generation !== this.downloadGeneration) return;
-      const resp: rcp.Response = await session.downloadToFile(dlEval.canonicalUrl, {
-        kind: 'file',
-        file: destPath
-      });
-
-      if (generation !== this.downloadGeneration) throw new Error('Download cancelled');
-      if (resp.statusCode >= 300 && resp.statusCode < 400) {
-        throw new Error('Update package download redirect blocked');
+      let downloadError: Error | null = null;
+      let downloadOk: boolean = false;
+      for (let mIdx: number = 0; mIdx < allowedUrls.length; mIdx++) {
+        if (generation !== this.downloadGeneration) {
+          throw new Error('Download cancelled');
+        }
+        let sizeLimitExceeded: boolean = false;
+        let mirrorSession: rcp.Session | null = null;
+        try {
+          try {
+            await fs.unlink(destPath);
+          } catch (_preRm) {
+          }
+          mirrorSession = this.createSecuredRcpSession(
+            10000,
+            60000,
+            (totalSize: number, transferredSize: number) => {
+              if (generation !== this.downloadGeneration || this.activeDownloadSession !== mirrorSession) {
+                return;
+              }
+              if (transferredSize > expectedSize || (totalSize > 0 && totalSize !== expectedSize)) {
+                sizeLimitExceeded = true;
+                try {
+                  mirrorSession?.cancel();
+                } catch (_abortErr) {
+                }
+                return;
+              }
+              const denom: number = totalSize > 0 ? totalSize : expectedSize;
+              const pct: number = denom > 0
+                ? Math.min(99, Math.max(0, Math.round((transferredSize * 100) / denom)))
+                : 0;
+              if (pct !== lastPct) {
+                lastPct = pct;
+                this.emit({
+                  phase: AppUpdateCheckPhase.DOWNLOADING,
+                  info: info,
+                  errorMessage: '',
+                  lastCheckedAtMs: this.state.lastCheckedAtMs,
+                  downloadProgressPct: pct,
+                  downloadedFilePath: '',
+                  sourceLabel: 'private'
+                });
+              }
+            }
+          );
+          this.activeDownloadSession = mirrorSession;
+          const resp: rcp.Response = await mirrorSession.downloadToFile(allowedUrls[mIdx], {
+            kind: 'file',
+            file: destPath
+          });
+          if (generation !== this.downloadGeneration) throw new Error('Download cancelled');
+          if (sizeLimitExceeded) {
+            throw new Error('Update package exceeded manifest size limit');
+          }
+          if (resp.statusCode >= 300 && resp.statusCode < 400) {
+            throw new Error('Update package download redirect blocked');
+          }
+          if (resp.statusCode < 200 || resp.statusCode >= 300) {
+            throw new Error(`HTTP ${resp.statusCode}`);
+          }
+          await this.verifyHapArchiveIntegrityAsync(destPath, info, debugBuild, generation);
+          downloadOk = true;
+          break;
+        } catch (mirrorErr) {
+          downloadError = sizeLimitExceeded
+            ? new Error('Update package exceeded manifest size limit')
+            : (mirrorErr instanceof Error ? mirrorErr : new Error(String(mirrorErr)));
+          if (generation !== this.downloadGeneration) {
+            throw downloadError;
+          }
+          CohavoraLogger.warn(LOG_TAG, 'download.mirrorFailed', mirrorErr as Object);
+        } finally {
+          if (mirrorSession !== null) {
+            if (this.activeDownloadSession === mirrorSession) {
+              this.activeDownloadSession = null;
+            }
+            try {
+              mirrorSession.close();
+            } catch (dErr) {
+              CohavoraLogger.debug(LOG_TAG, 'download.sessionClose', CohavoraLogger.formatSafeError(dErr as Object));
+            }
+          }
+        }
       }
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw new Error(`HTTP ${resp.statusCode}`);
-      }
-
-      const actualHex: string = await this.computeFileSha256HexAsync(destPath, generation);
-      if (generation !== this.downloadGeneration) throw new Error('Download cancelled');
-      if (
-        (info.sha256Hex.length === 64 || !debugBuild) &&
-        actualHex !== info.sha256Hex.toLowerCase()
-      ) {
-        throw new Error('SHA-256 verification failed');
+      if (!downloadOk) {
+        throw downloadError !== null ? downloadError : new Error('Update download failed');
       }
 
       this.emit({
@@ -613,19 +682,23 @@ export class OhosUpdateController {
           sourceLabel: 'private'
         });
       }
-    } finally {
-      if (this.activeDownloadSession === session) {
-        this.activeDownloadSession = null;
-        try {
-          session.close();
-        } catch (dErr) {
-          CohavoraLogger.debug(LOG_TAG, 'download.sessionClose', CohavoraLogger.formatSafeError(dErr as Object));
-        }
-      }
     }
   }
 
   public async triggerDownloadOrOpen(context: common.UIAbilityContext): Promise<void> {
+    if (!this.canInstallPredicate()) {
+      this.emit({
+        phase: this.state.phase,
+        info: this.state.info,
+        errorMessage: EntryStrings.updateBlockedInMeeting(),
+        lastCheckedAtMs: this.state.lastCheckedAtMs,
+        downloadProgressPct: this.state.downloadProgressPct,
+        downloadedFilePath: this.state.downloadedFilePath,
+        sourceLabel: this.state.sourceLabel
+      });
+      return;
+    }
+
     if (this.state.sourceLabel === 'appgallery') {
       try {
         await updateManager.showUpdateDialog(context);
@@ -641,34 +714,70 @@ export class OhosUpdateController {
     }
     const localPath: string = this.state.downloadedFilePath ?? '';
     if (this.state.phase === AppUpdateCheckPhase.READY_TO_INSTALL && localPath.length > 0) {
+      const debugBuild: boolean = this.isDebugBuild(context);
+      try {
+        await this.verifyHapArchiveIntegrityAsync(localPath, info, debugBuild, this.downloadGeneration);
+      } catch (verifyErr) {
+        CohavoraLogger.warn(LOG_TAG, 'preInstallVerifyFailed', verifyErr as Object);
+        this.emit({
+          phase: AppUpdateCheckPhase.ERROR,
+          info: info,
+          errorMessage: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+          lastCheckedAtMs: this.state.lastCheckedAtMs,
+          downloadProgressPct: 0,
+          downloadedFilePath: '',
+          sourceLabel: 'private'
+        });
+        return;
+      }
+
+      try {
+        const pkgUri: string = fileUri.getUriFromPath(localPath);
+        await context.startAbility({
+          action: 'ohos.want.action.viewData',
+          uri: pkgUri,
+          type: 'application/vnd.harmonyos.hap',
+          flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+        });
+        if (!info.forceUpdate) {
+          this.dismiss();
+        }
+        return;
+      } catch (installErr) {
+        CohavoraLogger.debug(
+          LOG_TAG,
+          'installAbility.fallbackToExport',
+          CohavoraLogger.formatSafeError(installErr as Object)
+        );
+      }
+
       const saved: string = await OhosFileExporter.saveLocalFileWithPicker(
         context,
         localPath,
         `cohavora_${info.latestVersionName || info.latestVersionCode}.hap`
       );
-      if (saved.length > 0 && !info.forceUpdate) {
-        this.dismiss();
+      if (saved.length > 0) {
+        if (!info.forceUpdate) {
+          this.dismiss();
+        } else {
+          this.emit({
+            phase: AppUpdateCheckPhase.READY_TO_INSTALL,
+            info: info,
+            errorMessage: EntryStrings.updateHapExportedHint(),
+            lastCheckedAtMs: this.state.lastCheckedAtMs,
+            downloadProgressPct: 100,
+            downloadedFilePath: localPath,
+            sourceLabel: 'private'
+          });
+        }
       }
       return;
     }
 
-    if (info.downloadUrl.trim().length > 0) {
-      if (info.downloadUrl.toLowerCase().endsWith('.hap') || info.sha256Hex.length === 64) {
-        await this.startPrivateDownload(context);
-        return;
-      }
-      try {
-        await context.startAbility({
-          action: 'ohos.want.action.viewData',
-          entities: ['entity.system.browsable'],
-          uri: info.downloadUrl
-        });
-      } catch (err) {
-        CohavoraLogger.warn(LOG_TAG, 'triggerDownloadOrOpen.startAbility', err as Object);
-      }
-      if (!info.forceUpdate) {
-        this.dismiss();
-      }
+    if (info.downloadUrl.trim().length > 0 && info.signatureVerified && info.sha256Hex.length === 64 &&
+      (info.expectedSizeBytes ?? 0) > 0) {
+      await this.startPrivateDownload(context);
+      return;
     }
   }
 }

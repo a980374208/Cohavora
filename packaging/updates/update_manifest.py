@@ -49,7 +49,7 @@ def validate_version(value: str) -> str:
     return value
 
 
-def validate_url(value: str) -> str:
+def validate_url(value: str, *, allow_http_primary: bool = False) -> str:
     if not isinstance(value, str) or not value or utf8_size(value) > MAX_URL_BYTES:
         raise ManifestError("each download URL must be nonempty and at most 4096 UTF-8 bytes")
     if "\\" in value or "#" in value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
@@ -64,7 +64,7 @@ def validate_url(value: str) -> str:
     if parsed.scheme == "https":
         if port is not None and port != 443:
             raise ManifestError("HTTPS download URLs must use port 443")
-    elif parsed.scheme == "http":
+    elif parsed.scheme == "http" and allow_http_primary:
         if parsed.netloc not in (HTTP_PRIMARY_HOST, f"{HTTP_PRIMARY_HOST}:80"):
             raise ManifestError("HTTP download URLs must use the configured primary host 123.56.225.164 on port 80")
         # Match the client's fixed static Web origin. ASCII object names avoid
@@ -75,18 +75,54 @@ def validate_url(value: str) -> str:
         if any(not re.fullmatch(r"[A-Za-z0-9._-]+", segment) or segment in (".", "..") for segment in segments):
             raise ManifestError("HTTP object paths must use ASCII letters, digits, dot, underscore or hyphen without empty or dot segments")
     else:
-        raise ManifestError("download URLs must use HTTPS or the fixed HTTP primary Web origin")
+        raise ManifestError("download URLs must use HTTPS (pass --allow-http-primary only for explicit static HTTP origin)")
     return value
 
 
-def validate_timestamp(value: str) -> str:
+def parse_utc_timestamp(value: object, field_name: str = "published_at") -> dt.datetime:
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value):
-        raise ManifestError("published_at must be UTC YYYY-MM-DDTHH:MM:SSZ")
+        raise ManifestError(f"{field_name} must be UTC YYYY-MM-DDTHH:MM:SSZ")
     try:
-        dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        parsed = dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
-        raise ManifestError("published_at is not a valid UTC timestamp") from exc
+        raise ManifestError(f"{field_name} is not a valid UTC timestamp") from exc
+    return parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def validate_timestamp(value: str, field_name: str = "published_at") -> str:
+    parse_utc_timestamp(value, field_name=field_name)
     return value
+
+
+def validate_optional_expires_at(payload: dict, published_at: str) -> str | None:
+    if "expires_at" not in payload:
+        return None
+    expires_raw = payload.get("expires_at")
+    published_dt = parse_utc_timestamp(published_at, field_name="published_at")
+    expires_dt = parse_utc_timestamp(expires_raw, field_name="expires_at")
+    if expires_dt <= published_dt:
+        raise ManifestError("expires_at must be strictly later than published_at")
+    return str(expires_raw)
+
+
+def resolve_optional_expires_at(
+    published_at: str,
+    expires_at: str | None = None,
+    expires_in_hours: int | None = None,
+) -> str | None:
+    if expires_at is not None and expires_in_hours is not None:
+        raise ManifestError("--expires-at and --expires-in-hours cannot be combined")
+    published_dt = parse_utc_timestamp(published_at, field_name="published_at")
+    if expires_at is not None:
+        expires_dt = parse_utc_timestamp(expires_at, field_name="expires_at")
+        if expires_dt <= published_dt:
+            raise ManifestError("expires_at must be strictly later than published_at")
+        return expires_at
+    if expires_in_hours is not None:
+        if type(expires_in_hours) is not int or not 1 <= expires_in_hours <= 24 * 365 * 5:
+            raise ManifestError("--expires-in-hours must be an integer between 1 and 43800")
+        return (published_dt + dt.timedelta(hours=expires_in_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
 
 
 def validate_notes(notes: object) -> str:
@@ -97,7 +133,7 @@ def validate_notes(notes: object) -> str:
     return notes
 
 
-def validate_payload(payload: object) -> dict:
+def validate_payload(payload: object, *, allow_http_primary: bool = False) -> dict:
     if not isinstance(payload, dict):
         raise ManifestError("payload must be a JSON object")
     if type(payload.get("schema")) is not int or payload["schema"] != 1:
@@ -105,7 +141,8 @@ def validate_payload(payload: object) -> dict:
     if payload.get("product") != "Cohavora" or payload.get("channel") != "stable":
         raise ManifestError("product/channel must be Cohavora/stable")
     validate_version(payload.get("version"))
-    validate_timestamp(payload.get("published_at"))
+    published_at = validate_timestamp(payload.get("published_at"))
+    validate_optional_expires_at(payload, published_at)
     validate_notes(payload.get("notes"))
     # Legacy signed manifests omit this field and mean false. Do not coerce
     # strings, integers or null into an update policy.
@@ -120,11 +157,24 @@ def validate_payload(payload: object) -> dict:
     digest = artifact.get("sha256")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ManifestError("sha256 must be 64 lowercase hexadecimal characters")
+    if "signer_sha256" in artifact:
+        pin = artifact.get("signer_sha256")
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+            raise ManifestError("signer_sha256 must be 64 lowercase hexadecimal characters")
+    if "signer_sha256s" in artifact:
+        pins = artifact.get("signer_sha256s")
+        if not isinstance(pins, list) or not 1 <= len(pins) <= MAX_URLS:
+            raise ManifestError("signer_sha256s must contain between 1 and 8 SHA-256 hex digests")
+        for pin in pins:
+            if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+                raise ManifestError("each signer_sha256s entry must be 64 lowercase hexadecimal characters")
+        if len(set(pins)) != len(pins):
+            raise ManifestError("duplicate signer_sha256s entries are not allowed")
     urls = artifact.get("urls")
     if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
         raise ManifestError("urls must contain between 1 and 8 download URLs")
     for url in urls:
-        validate_url(url)
+        validate_url(url, allow_http_primary=allow_http_primary)
     if len(set(urls)) != len(urls):
         raise ManifestError("duplicate download URLs are not allowed")
     return payload
@@ -239,12 +289,14 @@ def release_settings(args: argparse.Namespace) -> dict:
             raise ManifestError("release config must be a JSON object")
         required = {"latest_version", "force_update", "download_url"}
         optional = {"fallback_download_url", "release_notes", "published_at"}
-        if not required <= set(config) or set(config) - required - optional:
+        optional_extra = optional | {"expires_at"}
+        if not required <= set(config) or set(config) - required - optional_extra:
             raise ManifestError("release config requires latest_version, force_update and download_url; optional fields are fallback_download_url, release_notes and published_at")
         version = validate_version(config["latest_version"])
         if type(config["force_update"]) is not bool:
             raise ManifestError("release config force_update must be a JSON boolean")
-        primary = validate_url(config["download_url"])
+        allow_http_primary = bool(getattr(args, "allow_http_primary", False))
+        primary = validate_url(config["download_url"], allow_http_primary=allow_http_primary)
         fallback = validate_url(config.get("fallback_download_url", f"{GITHUB_RELEASES}/v{version}/Cohavora-{version}-x64-Setup.exe"))
         if urlsplit(fallback).scheme != "https":
             raise ManifestError("fallback_download_url must use HTTPS")
@@ -252,25 +304,43 @@ def release_settings(args: argparse.Namespace) -> dict:
             raise ManifestError("primary and fallback download URLs must differ")
         notes = validate_notes(config.get("release_notes", ""))
         published_at = validate_timestamp(config["published_at"]) if "published_at" in config else None
+        expires_at = validate_timestamp(config["expires_at"], field_name="expires_at") if "expires_at" in config else None
         return {"version": version, "force_update": config["force_update"],
-                "urls": [primary, fallback], "notes": notes, "published_at": published_at}
+                "urls": [primary, fallback], "notes": notes, "published_at": published_at,
+                "expires_at": expires_at, "expires_in_hours": getattr(args, "expires_in_hours", None)}
     return {"version": validate_version(args.version), "force_update": bool(args.force_update),
             "urls": args.url, "notes": args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else (args.notes or ""),
-            "published_at": args.published_at}
+            "published_at": args.published_at,
+            "expires_at": getattr(args, "expires_at", None),
+            "expires_in_hours": getattr(args, "expires_in_hours", None)}
 
 
 def create_manifest(args: argparse.Namespace) -> None:
     settings = release_settings(args)
+    allow_http_primary = bool(getattr(args, "allow_http_primary", False))
     private_key = args.private_key.resolve()
     key_hex = public_key_hex(args.openssl, private_key)
     size, digest = installer_identity(args.installer)
     published_at = settings["published_at"] or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = validate_payload({
+    expires_at = resolve_optional_expires_at(
+        published_at,
+        expires_at=settings["expires_at"],
+        expires_in_hours=settings["expires_in_hours"],
+    )
+    artifact = {"size": size, "sha256": digest, "urls": settings["urls"]}
+    signer_pins = getattr(args, "signer_sha256", None)
+    if signer_pins:
+        normalized_pins = [p.replace(":", "").strip().lower() for p in signer_pins]
+        artifact["signer_sha256s"] = normalized_pins
+    raw_payload = {
         "schema": 1, "product": "Cohavora", "channel": "stable",
         "version": settings["version"], "force_update": settings["force_update"],
         "published_at": published_at, "notes": settings["notes"],
-        "windows-x64": {"size": size, "sha256": digest, "urls": settings["urls"]},
-    })
+        "windows-x64": artifact,
+    }
+    if expires_at is not None:
+        raw_payload["expires_at"] = expires_at
+    payload = validate_payload(raw_payload, allow_http_primary=allow_http_primary)
     payload_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(payload_bytes) > MAX_PAYLOAD_BYTES:
         raise ManifestError("payload exceeds 48 KiB")
@@ -340,7 +410,10 @@ def verify_manifest(args: argparse.Namespace) -> None:
     if not payload_bytes or len(payload_bytes) > MAX_PAYLOAD_BYTES or len(signature) != 64:
         raise ManifestError("invalid payload/signature length")
     verify_signature(args.openssl, args.public_key_hex, payload_bytes, signature)
-    payload = validate_payload(load_json(payload_bytes))
+    payload = validate_payload(
+        load_json(payload_bytes),
+        allow_http_primary=bool(getattr(args, "allow_http_primary", False)),
+    )
     if args.installer:
         size, digest = installer_identity(args.installer)
         artifact = payload["windows-x64"]
@@ -367,6 +440,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     create.add_argument("--force-update", action="store_true", default=None, help="record force_update=true (client enforcement is deferred)")
     create.add_argument("--output", type=Path, required=True)
     create.add_argument("--published-at", help="UTC YYYY-MM-DDTHH:MM:SSZ (default: current UTC)")
+    create.add_argument("--expires-at", help="optional UTC YYYY-MM-DDTHH:MM:SSZ freshness deadline (omitted by default)")
+    create.add_argument("--expires-in-hours", type=int, help="optional hours after published_at for expires_at (omitted by default)")
+    create.add_argument("--allow-http-primary", action="store_true", help="explicitly allow fixed static HTTP primary download URL")
+    create.add_argument("--signer-sha256", action="append", help="optional Authenticode leaf/issuer certificate SHA-256 hex digest; repeatable")
     notes = create.add_mutually_exclusive_group()
     notes.add_argument("--notes", help="plain text release notes")
     notes.add_argument("--notes-file", type=Path, help="UTF-8 plain text release notes file")
@@ -374,11 +451,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     verify.add_argument("--manifest", type=Path, required=True)
     verify.add_argument("--public-key-hex", required=True)
     verify.add_argument("--installer", type=Path)
+    verify.add_argument("--allow-http-primary", action="store_true", help="explicitly allow fixed static HTTP primary download URL")
     args = parser.parse_args(argv)
     if args.command == "create":
         if args.config:
-            if any(getattr(args, field) is not None for field in ("version", "url", "force_update", "notes", "notes_file", "published_at")):
-                parser.error("--config cannot be combined with --version, --url, --force-update, --notes, --notes-file or --published-at")
+            if any(getattr(args, field) is not None for field in ("version", "url", "force_update", "notes", "notes_file", "published_at", "expires_at")):
+                parser.error("--config cannot be combined with --version, --url, --force-update, --notes, --notes-file, --published-at or --expires-at")
         elif args.version is None or args.url is None:
             parser.error("create requires --config or both --version and --url")
     return args

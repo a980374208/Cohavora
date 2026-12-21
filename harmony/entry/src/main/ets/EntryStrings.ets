@@ -271,4 +271,16 @@ export class EntryStrings {
   public static disconnectNoticeConfirm(): string {
     return EntryStrings.isEn() ? 'Got It' : '知道了';
   }
+
+  public static updateBlockedInMeeting(): string {
+    return EntryStrings.isEn()
+      ? 'Leave the active meeting or call before installing an update.'
+      : '当前处于会议或通话中，请先结束后再安装更新';
+  }
+
+  public static updateHapExportedHint(): string {
+    return EntryStrings.isEn()
+      ? 'Verified update package exported. Open it from Files to complete installation.'
+      : '已完成验签并导出安装包，请在文件管理中打开完成安装';
+  }
 }

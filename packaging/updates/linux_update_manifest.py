@@ -27,7 +27,7 @@ def validate_package_version(value: object, version: str) -> str:
 
 
 def validate_payload(value: object) -> dict:
-    if not isinstance(value,dict) or set(value) != ROOT_FIELDS or type(value.get('schema')) is not int or value['schema'] != 2:
+    if not isinstance(value,dict) or set(value) not in (ROOT_FIELDS, ROOT_FIELDS | {'expires_at'}) or type(value.get('schema')) is not int or value['schema'] != 2:
         raise common.ManifestError('Linux payload requires exactly the schema-2 fields')
     artifact = value.get('linux-amd64-deb')
     if not isinstance(artifact,dict) or set(artifact) != set(TARGET) | {'package_version','size','sha256','urls'}:
@@ -83,10 +83,19 @@ def check_deb(path: Path, version: str) -> tuple[int,str,str]:
 def create(args) -> None:
     version=common.validate_version(args.version)
     size,digest,package_version=check_deb(args.deb,version)
-    payload=validate_payload({'schema':2,'product':'Cohavora','channel':'stable','version':version,
+    published_at = args.published_at or dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    expires_at = common.resolve_optional_expires_at(
+        published_at,
+        expires_at=getattr(args, 'expires_at', None),
+        expires_in_hours=getattr(args, 'expires_in_hours', None),
+    )
+    raw_payload = {'schema':2,'product':'Cohavora','channel':'stable','version':version,
         'notes':args.notes,'force_update':False,
-        'published_at':args.published_at or dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'linux-amd64-deb':dict(TARGET,package_version=package_version,size=size,sha256=digest,urls=args.url)})
+        'published_at':published_at,
+        'linux-amd64-deb':dict(TARGET,package_version=package_version,size=size,sha256=digest,urls=args.url)}
+    if expires_at is not None:
+        raw_payload['expires_at'] = expires_at
+    payload=validate_payload(raw_payload)
     encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
     if len(encoded)>common.MAX_PAYLOAD_BYTES: raise common.ManifestError('Payload exceeds 48 KiB')
     signature=common.sign_payload(args.openssl,args.private_key,encoded)
@@ -128,6 +137,8 @@ def main() -> int:
     signing.add_argument('--url',action='append',required=True)
     signing.add_argument('--notes',default='')
     signing.add_argument('--published-at')
+    signing.add_argument('--expires-at')
+    signing.add_argument('--expires-in-hours',type=int)
     signing.add_argument('--output',type=Path,required=True)
     checking=actions.add_parser('verify')
     checking.add_argument('--manifest',type=Path,required=True)

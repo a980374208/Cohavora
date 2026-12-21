@@ -65,6 +65,10 @@ add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.cpp
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_static_frame_policy.h
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_static_frame_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/update/update_manifest_core.h
+    ${PROJECT_SOURCE_DIR}/src/core/update/update_manifest_core.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/update/hap_package_verifier.h
+    ${PROJECT_SOURCE_DIR}/src/core/update/hap_package_verifier.cpp
     ${PROJECT_SOURCE_DIR}/src/core/video_send_layer_controller.h
     ${PROJECT_SOURCE_DIR}/src/core/video_send_layer_controller.cpp)
 target_include_directories(cohavora_business_core PUBLIC "${PROJECT_SOURCE_DIR}")

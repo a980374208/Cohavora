@@ -5,9 +5,13 @@
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QUrl>
 
+#include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 class QFile;
 class QCryptographicHash;
@@ -30,7 +34,24 @@ struct Configuration {
     QByteArray publicKey;
     int requestTimeoutMs = 10000;
     int downloadTimeoutMs = 15 * 60 * 1000;
+    bool allowCleartextStaticOrigin = false;
+    qint64 maxManifestAgeSeconds = 0;
+    std::optional<qint64> referenceNowEpochSec;
+    bool requireAuthenticode = true;
+    QList<QByteArray> trustedSignerSha256s;
+    QStringList trustedPublisherNames;
 };
+
+#ifdef Q_OS_WIN
+// Verifies embedded Authenticode trust on an already-opened read-locked HANDLE,
+// optionally enforcing certificate SHA-256 rotation pins and publisher Common Names.
+bool VerifyWindowsInstallerSignature(
+    const QString &filePath,
+    void *lockedFileHandle,
+    const QList<QByteArray> &trustedSignerSha256s,
+    const QStringList &trustedPublisherNames,
+    bool offlineCacheOnly = false);
+#endif
 
 // All methods and state belong to the QObject's thread. Network callbacks and
 // bounded file work are queued on that same thread, independently of Session.
@@ -73,6 +94,7 @@ private:
     enum class Operation { None, Manifest, Installer, Launch, Export };
 
     bool hasValidConfiguration();
+    bool isAllowedRequest(const QUrl &url) const;
     void setState(State state, Error error = Error::None);
     void stopActiveOperation();
     void discardDownload();
@@ -101,6 +123,9 @@ private:
     qsizetype sourceIndex_ = 0;
     int redirectCount_ = 0;
     QByteArray manifestBytes_;
+    std::optional<Release> bestManifestCandidate_;
+    qint64 highestSeenPublishedAtSec_ = 0;
+    std::array<std::uint8_t, 32> lastVerifiedManifestDigest_{};
     qint64 receivedBytes_ = 0;
     bool drainQueued_ = false;
     bool launchPending_ = false;
