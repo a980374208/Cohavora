@@ -542,10 +542,28 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantPermissionsChange
         QPointer<MeetingCoordinator> owner(coordinator);
         const auto it = coordinator->_participants.find(identity);
         if (it == coordinator->_participants.end()) return;
+        const bool isLocal = it->second.isLocal;
         it->second.permissions = newPermission;
         coordinator->updateParticipantListAndNotify();
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
         emit owner->participantPermissionsChanged(identity, newPermission);
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+        if (isLocal) {
+            emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
+            if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+            if (!newPermission.AllowsTrackSource(livekit::TrackSource::ScreenShareVideo) &&
+                owner->_screenShareSnapshot.state != livekit::ScreenShareState::Idle) {
+                owner->stopScreenShare();
+            }
+            if (!newPermission.AllowsTrackSource(livekit::TrackSource::Microphone) &&
+                !owner->_audioMuted) {
+                owner->setLocalAudioMuted(true);
+            }
+            if (!newPermission.AllowsTrackSource(livekit::TrackSource::Camera) &&
+                owner->_videoEnabled) {
+                owner->setLocalVideoEnabled(false);
+            }
+        }
     });
 }
 
@@ -661,7 +679,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantConnected(std::sh
         info.identity = id;
         info.name = realNick;
         info.isLocal = false;
-        info.isHost = (id == coordinator->_meetingDetail.effectiveHostUserId());
+        info.isHost = coordinator->_meetingDetail.isHostUser(id);
+        info.isCoHost = coordinator->_meetingDetail.isCoHostUser(id);
         info.isAudioMuted = true;
         info.isVideoEnabled = false;
         CopyParticipantState(p, &info);
@@ -1101,7 +1120,11 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                 const std::string_view rawJson(
                     reinterpret_cast<const char *>(event.data.data()), event.data.size());
                 if (const auto pkt = cohavora::moderation::DecodeModerationJson(rawJson)) {
-                    const QString senderId = QString::fromStdString(event.sender.key.identity);
+                    const QString senderId = QString::fromStdString(event.sender.key.identity).trimmed();
+                    const QString claimedSender = QString::fromStdString(pkt->sender_identity).trimmed();
+                    if (!claimedSender.isEmpty() && claimedSender != senderId) {
+                        return;
+                    }
                     if (pkt->command == cohavora::moderation::ModerationJsonCommand::RaiseHand) {
                         if (!senderId.isEmpty()) {
                             if (const auto it = _participants.find(senderId); it != _participants.end()) {
@@ -1112,10 +1135,12 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                         }
                     } else if (pkt->command == cohavora::moderation::ModerationJsonCommand::LowerHand) {
                         const QString targetId = QString::fromStdString(pkt->target_identity).trimmed();
-                        const bool isSelfLower = !targetId.isEmpty() && targetId == senderId;
-                        const bool isAuthorizedHost = !senderId.isEmpty() &&
-                            senderId == _meetingDetail.effectiveHostUserId();
-                        if (isSelfLower || isAuthorizedHost) {
+                        if (authorizeInboundModerationOnUiThread(
+                                false,
+                                senderId,
+                                claimedSender,
+                                targetId,
+                                static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand))) {
                             QString localId = _sessionManager.userId();
                             if (localId.isEmpty() && _room && _room->local_participant()) {
                                 localId = QString::fromStdString(_room->local_participant()->identity());
@@ -1123,12 +1148,25 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                             if (targetId.isEmpty()) {
                                 QStringList changedIds;
                                 for (auto &[id, info] : _participants) {
-                                    if (info.isHandRaised) {
+                                    if (info.isHandRaised &&
+                                        (id == senderId || authorizeInboundModerationOnUiThread(
+                                            false,
+                                            senderId,
+                                            claimedSender,
+                                            id,
+                                            static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand)))) {
                                         info.isHandRaised = false;
                                         changedIds.push_back(id);
                                     }
                                 }
-                                const bool localCleared = std::exchange(_localHandRaised, false);
+                                const bool localAuthorized =
+                                    localId == senderId || authorizeInboundModerationOnUiThread(
+                                        false,
+                                        senderId,
+                                        claimedSender,
+                                        localId,
+                                        static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand));
+                                const bool localCleared = localAuthorized && std::exchange(_localHandRaised, false);
                                 if (!changedIds.isEmpty() || localCleared) {
                                     updateParticipantListAndNotify();
                                 }
@@ -1361,7 +1399,8 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         info.identity = identity;
         info.name = ResolveParticipantNickname(event.participant.state);
         info.isLocal = event.participant.is_local;
-        info.isHost = identity == _meetingDetail.effectiveHostUserId();
+        info.isHost = _meetingDetail.isHostUser(identity);
+        info.isCoHost = _meetingDetail.isCoHostUser(identity);
         if (info.isLocal) info.isHandRaised = _localHandRaised;
         info.isAudioMuted = info.isLocal ? _audioMuted : true;
         info.hasScreenShareAudio = false;

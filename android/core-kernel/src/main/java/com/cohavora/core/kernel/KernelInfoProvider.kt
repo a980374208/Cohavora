@@ -35,13 +35,14 @@ object KernelInfoProvider {
                 encoderPreference = "MediaCodec H.264",
                 summary = "Native JNI unavailable (preview or non-arm64)"
             )
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            val safeReason = err.javaClass.simpleName.ifBlank { "Throwable" }
             KernelDiagnosticSnapshot(
                 loaded = false,
                 abiTag = "error",
                 e2eeAvailable = false,
-                encoderPreference = "MediaCodec H.264",
-                summary = "Kernel probe failed"
+                encoderPreference = "probe_error",
+                summary = "Kernel probe failed ($safeReason)"
             )
         }
     }

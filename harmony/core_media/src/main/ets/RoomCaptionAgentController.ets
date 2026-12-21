@@ -422,6 +422,10 @@ export class RoomCaptionAgentController {
     onAgentFailed: (reason: string) => void
   ): void {
     this.stop();
+    if (credentials.e2eeRequired) {
+      onAgentFailed('Room caption agent is disabled in strict E2EE meetings');
+      return;
+    }
     this.activeSessionSeq += 1;
     const seq: number = this.activeSessionSeq;
     this.translationQueue.configure(

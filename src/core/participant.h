@@ -80,6 +80,31 @@ struct ParticipantPermission {
     bool can_publish_data = true;
     bool can_update_metadata = true;
     bool hidden = false;
+    std::vector<TrackSource> can_publish_sources;
+
+    bool AllowsTrackSource(TrackSource source) const noexcept {
+        if (!can_publish) {
+            return false;
+        }
+        if (can_publish_sources.empty() || source == TrackSource::Unknown) {
+            return true;
+        }
+        return std::find(can_publish_sources.begin(), can_publish_sources.end(), source) !=
+            can_publish_sources.end();
+    }
+
+    bool operator==(const ParticipantPermission& other) const noexcept {
+        return can_subscribe == other.can_subscribe &&
+            can_publish == other.can_publish &&
+            can_publish_data == other.can_publish_data &&
+            can_update_metadata == other.can_update_metadata &&
+            hidden == other.hidden &&
+            can_publish_sources == other.can_publish_sources;
+    }
+
+    bool operator!=(const ParticipantPermission& other) const noexcept {
+        return !(*this == other);
+    }
 };
 
 struct ParticipantTrackPermission {

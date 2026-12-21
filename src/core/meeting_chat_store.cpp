@@ -163,16 +163,38 @@ bool MeetingChatStore::hasHistory(
 }
 
 QVector<ChatMessageItem> MeetingChatStore::loadMessages(
-    const QString &accountScope, const QString &meetingId, bool *writable) const {
+    const QString &accountScope,
+    const QString &meetingId,
+    bool *writable,
+    std::optional<bool> *e2eeRequiredOut,
+    bool *wasPlaintextOut) const {
     QVector<ChatMessageItem> result;
     if (writable) *writable = false;
+    if (e2eeRequiredOut) *e2eeRequiredOut = std::nullopt;
+    if (wasPlaintextOut) *wasPlaintextOut = false;
     if (meetingId.trimmed().isEmpty()) return result;
-    const auto source = readHistoryObject(historyFilePath(accountScope, meetingId),
-        kChatStorageSchemaVersion, QStringLiteral("messages"), kMaxHistoryFileBytes, true);
+    const QString safeScope = meetingArchiveSegment(accountScope, QStringLiteral("anonymous"));
+    const QString safeMeeting = meetingArchiveSegment(meetingId, QStringLiteral("meeting"));
+    const auto source = readHistoryObject(
+        historyFilePath(accountScope, meetingId),
+        kChatStorageSchemaVersion,
+        QStringLiteral("messages"),
+        kMaxHistoryFileBytes,
+        true,
+        QStringLiteral("meeting_chat"),
+        safeScope,
+        safeMeeting,
+        wasPlaintextOut);
     if (!source) return result;
     if (writable) *writable = true;
     if (source->isEmpty()) return result;
     const auto &root = *source;
+    if (e2eeRequiredOut) {
+        const QJsonValue e2eeVal = root.value(QStringLiteral("e2eeRequired"));
+        if (e2eeVal.isBool()) {
+            *e2eeRequiredOut = e2eeVal.toBool();
+        }
+    }
     const QJsonArray array = root.value(QStringLiteral("messages")).toArray();
     result.reserve(std::min<int>(static_cast<int>(array.size()), kMaxPersistedMessages));
     for (const QJsonValue &val : array) {
@@ -193,7 +215,8 @@ QVector<ChatMessageItem> MeetingChatStore::loadMessages(
 bool MeetingChatStore::saveMessages(
     const QString &accountScope,
     const QString &meetingId,
-    const QVector<ChatMessageItem> &messages) const {
+    const QVector<ChatMessageItem> &messages,
+    std::optional<bool> e2eeRequired) const {
     if (meetingId.trimmed().isEmpty()) {
         return false;
     }
@@ -226,9 +249,16 @@ bool MeetingChatStore::saveMessages(
     root.insert(QStringLiteral("version"), kChatStorageSchemaVersion);
     root.insert(QStringLiteral("meetingId"), meetingId.trimmed());
     root.insert(QStringLiteral("updatedAtMs"), QDateTime::currentMSecsSinceEpoch());
+    if (e2eeRequired.has_value()) {
+        root.insert(QStringLiteral("e2eeRequired"), *e2eeRequired);
+    }
     root.insert(QStringLiteral("messages"), array);
 
-    return saveBoundedMeetingArchive(path, root, QStringLiteral("messages"), kMaxHistoryFileBytes);
+    const QString safeScope = meetingArchiveSegment(accountScope, QStringLiteral("anonymous"));
+    const QString safeMeeting = meetingArchiveSegment(meetingId, QStringLiteral("meeting"));
+    return saveBoundedMeetingArchive(
+        path, root, QStringLiteral("messages"), kMaxHistoryFileBytes,
+        QStringLiteral("meeting_chat"), safeScope, safeMeeting);
 }
 
 bool MeetingChatStore::deleteHistory(

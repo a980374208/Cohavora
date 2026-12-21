@@ -308,7 +308,7 @@ int HostCertVerifyCallback(X509_STORE_CTX* store_ctx, void* /*arg*/) {
     }
 
     int effective_ok = (base_ok == 1 && host_match_ok) ? 1 : 0;
-    if (effective_ok == 0 && host_match_ok) {
+    if (effective_ok == 0 && host_match_ok && GetOhosTrustUserCa()) {
         if (VerifyWithOhosNetStack(host, chain_ders)) {
             effective_ok = 1;
         }

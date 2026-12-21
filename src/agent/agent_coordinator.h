@@ -94,6 +94,9 @@ public:
 	[[nodiscard]] bool isEncryptedMeeting() const;
 	[[nodiscard]] bool isE2eeContextAuthorized() const;
 	void authorizeE2eeContextForCurrentMeeting(bool authorized);
+	[[nodiscard]] bool canAuthorizeAccountData() const;
+	[[nodiscard]] bool isAccountDataAuthorized() const;
+	void authorizeAccountDataForCurrentSession(bool authorized);
 
 	[[nodiscard]] bool isContextSendingEnabled() const { return _sendMeetingContext; }
 	void setContextSendingEnabled(bool enabled);
@@ -331,6 +334,8 @@ private:
 		bool isMeetingTransitionSuccess,
 		const QString &localSummaryMessage);
 	void expireAllPendingActions(const QString &reason, bool meetingScopedOnly = false);
+	[[nodiscard]] static bool isCrossDomainAccountScope(AgentToolScope scope);
+	void revokeAccountDataAuthorization(const QString &expireReason = QString());
 	void onCatalogWriteStateChanged();
 	void finalizeCatalogAction(AgentPendingToolAction &action);
 	bool finalizeActionOutcome(const QString &actionId, const ToolExecutionOutcome &outcome);
@@ -414,6 +419,11 @@ private:
 	bool _e2eeAuthorized = false;
 	QString _e2eeAuthorizedMeetingId;
 	uint64_t _e2eeAuthorizedSession = 0;
+	bool _accountDataAuthorized = false;
+	QString _accountDataAuthorizedSessionId;
+	QString _accountDataAuthorizedOrigin;
+	uint64_t _accountDataAuthorizedAuthGen = 0;
+	uint64_t _accountDataAuthNonce = 0;
 
 	QVector<AgentChatMessage> _messages;
 	QVector<AgentPendingToolAction> _pendingActions;

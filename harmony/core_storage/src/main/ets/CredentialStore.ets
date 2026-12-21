@@ -17,6 +17,8 @@ const KEY_LAST_ACCOUNT: string = 'pref_last_account';
 const KEY_BIOMETRIC_PROTECTED: string = 'pref_biometric_protected';
 const KEY_LOCKED_BY_USER: string = 'pref_locked_by_user';
 const ENROLL_DISMISSED_PREFIX: string = 'pref_bio_enroll_dismissed_';
+const META_SID_PREFIX: string = 'meta_sid_';
+const META_TVER_PREFIX: string = 'meta_tver_';
 const KEY_DEVICE_ID: string = 'pref_device_id';
 const HUKS_KEY_ALIAS: string = 'cohavora_credential_aes256_gcm_v1';
 const HUKS_BIO_KEY_ALIAS: string = 'cohavora_credential_bio_aes256_gcm_v2';
@@ -462,14 +464,29 @@ export class CredentialStore {
   ): Promise<void> {
     const scope: AccountScope = AccountScope.create(session.serverBaseUrl, session.userId);
     const alias: string = `${ASSET_ALIAS_PREFIX}${scope.scopeKey}`;
-    if (!this.isBiometricProtected() && session.sessionId !== undefined && session.sessionId.length > 0) {
-      const existing: AuthSession | null = await this.loadSessionByScopeKey(scope.scopeKey);
+    const metaSidKey: string = `${META_SID_PREFIX}${scope.scopeKey}`;
+    const metaTverKey: string = `${META_TVER_PREFIX}${scope.scopeKey}`;
+    if (session.sessionId !== undefined && session.sessionId.length > 0) {
+      const prevSid: string = String(this.prefs.getSync(metaSidKey, ''));
+      const prevTverRaw: preferences.ValueType = this.prefs.getSync(metaTverKey, 0);
+      const prevTver: number = typeof prevTverRaw === 'number' ? prevTverRaw : Number(prevTverRaw);
       if (
-        existing !== null &&
-        existing.sessionId === session.sessionId &&
-        (existing.tokenVersion ?? 0) > (session.tokenVersion ?? 0)
+        prevSid.length > 0 &&
+        prevSid === session.sessionId &&
+        Number.isFinite(prevTver) &&
+        prevTver > (session.tokenVersion ?? 0)
       ) {
         return;
+      }
+      if (!this.isBiometricProtected()) {
+        const existing: AuthSession | null = await this.loadSessionByScopeKey(scope.scopeKey);
+        if (
+          existing !== null &&
+          existing.sessionId === session.sessionId &&
+          (existing.tokenVersion ?? 0) > (session.tokenVersion ?? 0)
+        ) {
+          return;
+        }
       }
     }
     const payloadObj: Record<string, Object> = {};
@@ -529,11 +546,6 @@ export class CredentialStore {
     }
 
     if (!assetSaved) {
-      try {
-        await this.removeAssetByAliasAsync(alias);
-      } catch (rmErr) {
-        CohavoraLogger.warn('CredentialStore', 'cleanupAssetOnFallback', rmErr as Object);
-      }
       if (protectWithBiometric) {
         try {
           const bioWrapped: string = await CredentialStore.encryptBytesWithBiometricHuks(
@@ -543,12 +555,21 @@ export class CredentialStore {
           );
           this.prefs.putSync(alias, bioWrapped);
           storedWithBiometric = true;
+          try {
+            await this.removeAssetByAliasAsync(alias);
+          } catch (rmErr) {
+            CohavoraLogger.warn('CredentialStore', 'cleanupAssetOnFallback', rmErr as Object);
+          }
         } catch (bioWrapErr) {
           CohavoraLogger.warn('CredentialStore', 'saveSessionBioHuksFailClosed', bioWrapErr as Object);
+          const curActive: string = String(this.prefs.getSync(ACTIVE_SCOPE_KEY, ''));
+          const alreadyHasSaved: boolean = curActive === scope.scopeKey && (await this.hasSavedSessionAvailable());
+          if (alreadyHasSaved) {
+            return;
+          }
           if (this.prefs.hasSync(alias)) {
             this.prefs.deleteSync(alias);
           }
-          const curActive: string = String(this.prefs.getSync(ACTIVE_SCOPE_KEY, ''));
           if (curActive === scope.scopeKey) {
             this.prefs.deleteSync(ACTIVE_SCOPE_KEY);
           }
@@ -561,6 +582,11 @@ export class CredentialStore {
           const wrappedEnvelope: string = await this.encryptWithHuks(scope.scopeKey, plainBytes);
           this.prefs.putSync(alias, wrappedEnvelope);
           storedWithBiometric = false;
+          try {
+            await this.removeAssetByAliasAsync(alias);
+          } catch (rmErr) {
+            CohavoraLogger.warn('CredentialStore', 'cleanupAssetOnFallback', rmErr as Object);
+          }
         } catch (huksErr) {
           CohavoraLogger.warn('CredentialStore', 'saveSessionHuksError', huksErr as Object);
           throw new Error(
@@ -572,6 +598,10 @@ export class CredentialStore {
       this.prefs.deleteSync(alias);
     }
 
+    if (session.sessionId !== undefined && session.sessionId.length > 0) {
+      this.prefs.putSync(metaSidKey, session.sessionId);
+      this.prefs.putSync(metaTverKey, session.tokenVersion ?? 0);
+    }
     this.prefs.putSync(KEY_BIOMETRIC_PROTECTED, storedWithBiometric);
     this.prefs.putSync(ACTIVE_SCOPE_KEY, scope.scopeKey);
     await this.prefs.flush();
@@ -692,6 +722,16 @@ export class CredentialStore {
       this.prefs.deleteSync(alias);
       dirty = true;
     }
+    const metaSidKey: string = `${META_SID_PREFIX}${scope.scopeKey}`;
+    const metaTverKey: string = `${META_TVER_PREFIX}${scope.scopeKey}`;
+    if (this.prefs.hasSync(metaSidKey)) {
+      this.prefs.deleteSync(metaSidKey);
+      dirty = true;
+    }
+    if (this.prefs.hasSync(metaTverKey)) {
+      this.prefs.deleteSync(metaTverKey);
+      dirty = true;
+    }
     const activeScope: string = String(this.prefs.getSync(ACTIVE_SCOPE_KEY, ''));
     if (activeScope === scope.scopeKey) {
       this.prefs.deleteSync(ACTIVE_SCOPE_KEY);
@@ -716,6 +756,14 @@ export class CredentialStore {
       if (this.prefs.hasSync(alias)) {
         this.prefs.deleteSync(alias);
       }
+      const metaSidKey: string = `${META_SID_PREFIX}${activeScope}`;
+      const metaTverKey: string = `${META_TVER_PREFIX}${activeScope}`;
+      if (this.prefs.hasSync(metaSidKey)) {
+        this.prefs.deleteSync(metaSidKey);
+      }
+      if (this.prefs.hasSync(metaTverKey)) {
+        this.prefs.deleteSync(metaTverKey);
+      }
       this.prefs.deleteSync(ACTIVE_SCOPE_KEY);
     }
     this.prefs.putSync(KEY_BIOMETRIC_PROTECTED, false);
@@ -723,11 +771,35 @@ export class CredentialStore {
     await this.prefs.flush();
   }
 
+  public isAccessTokenExpired(
+    session: AuthSession,
+    skewMs: number = 30000,
+    nowMs: number = Date.now()
+  ): boolean {
+    const accessExpMs: number = (session.accessTokenExpiresAtMs ?? 0) > 0
+      ? (session.accessTokenExpiresAtMs ?? 0)
+      : session.expiresAtMs;
+    if (accessExpMs <= 0) {
+      return false;
+    }
+    const calibratedNowMs: number = nowMs + (session.serverClockOffsetMs ?? 0);
+    return calibratedNowMs + Math.max(0, skewMs) >= accessExpMs;
+  }
+
   public isSessionExpired(session: AuthSession, nowMs: number = Date.now()): boolean {
-    if (session.imToken.trim().length === 0 && session.chatToken.trim().length === 0) {
+    const hasRefresh: boolean = session.refreshToken !== undefined && session.refreshToken.trim().length > 0;
+    if (session.imToken.trim().length === 0 && session.chatToken.trim().length === 0 && !hasRefresh) {
       return true;
     }
-    if (session.expiresAtMs > 0 && nowMs >= session.expiresAtMs) {
+    const calibratedNowMs: number = nowMs + (session.serverClockOffsetMs ?? 0);
+    if (hasRefresh) {
+      const refreshExpMs: number = session.refreshTokenExpiresAtMs ?? 0;
+      if (refreshExpMs > 0 && calibratedNowMs >= refreshExpMs) {
+        return true;
+      }
+      return false;
+    }
+    if (session.expiresAtMs > 0 && calibratedNowMs >= session.expiresAtMs) {
       return true;
     }
     return false;

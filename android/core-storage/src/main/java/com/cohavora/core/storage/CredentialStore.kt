@@ -42,6 +42,61 @@ data class SavedSessionMetadata(
 interface TokenCipher {
     fun encrypt(plaintext: ByteArray): ByteArray
     fun decrypt(blob: ByteArray): ByteArray
+    fun encrypt(plaintext: ByteArray, associatedData: ByteArray?): ByteArray = encrypt(plaintext)
+    fun decrypt(blob: ByteArray, associatedData: ByteArray?): ByteArray = decrypt(blob)
+}
+
+internal object AesGcmTokenBlobCodec {
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    const val BLOB_VERSION_V2_AAD: Byte = 0xA1.toByte()
+
+    fun encrypt(key: SecretKey, plaintext: ByteArray, associatedData: ByteArray?): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        if (associatedData != null && associatedData.isNotEmpty()) {
+            cipher.updateAAD(associatedData)
+        }
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plaintext)
+        return if (associatedData != null && associatedData.isNotEmpty()) {
+            ByteArray(2 + iv.size + encrypted.size).apply {
+                this[0] = BLOB_VERSION_V2_AAD
+                this[1] = iv.size.toByte()
+                System.arraycopy(iv, 0, this, 2, iv.size)
+                System.arraycopy(encrypted, 0, this, 2 + iv.size, encrypted.size)
+            }
+        } else {
+            ByteArray(1 + iv.size + encrypted.size).apply {
+                this[0] = iv.size.toByte()
+                System.arraycopy(iv, 0, this, 1, iv.size)
+                System.arraycopy(encrypted, 0, this, 1 + iv.size, encrypted.size)
+            }
+        }
+    }
+
+    fun decrypt(key: SecretKey, blob: ByteArray, associatedData: ByteArray?): ByteArray {
+        require(blob.size > 13) { "Ciphertext too short" }
+        val isV2Aad = blob[0] == BLOB_VERSION_V2_AAD
+        val ivLen: Int
+        val ivStart: Int
+        if (isV2Aad) {
+            require(blob.size > 14) { "Ciphertext v2 too short" }
+            ivLen = blob[1].toInt() and 0xFF
+            ivStart = 2
+        } else {
+            ivLen = blob[0].toInt() and 0xFF
+            ivStart = 1
+        }
+        require(ivLen in 12..16 && blob.size > ivStart + ivLen) { "Invalid IV length" }
+        val iv = blob.copyOfRange(ivStart, ivStart + ivLen)
+        val encrypted = blob.copyOfRange(ivStart + ivLen, blob.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        if (isV2Aad && associatedData != null && associatedData.isNotEmpty()) {
+            cipher.updateAAD(associatedData)
+        }
+        return cipher.doFinal(encrypted)
+    }
 }
 
 interface KeyValueBacking {
@@ -76,28 +131,15 @@ class AndroidKeystoreTokenCipher(
     private val keyAlias: String = DEFAULT_KEY_ALIAS
 ) : TokenCipher {
 
-    override fun encrypt(plaintext: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(plaintext)
-        return ByteArray(1 + iv.size + encrypted.size).apply {
-            this[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, this, 1, iv.size)
-            System.arraycopy(encrypted, 0, this, 1 + iv.size, encrypted.size)
-        }
-    }
+    override fun encrypt(plaintext: ByteArray): ByteArray = encrypt(plaintext, null)
 
-    override fun decrypt(blob: ByteArray): ByteArray {
-        require(blob.size > 13) { "Ciphertext too short" }
-        val ivLen = blob[0].toInt() and 0xFF
-        require(ivLen in 12..16 && blob.size > 1 + ivLen) { "Invalid IV length" }
-        val iv = blob.copyOfRange(1, 1 + ivLen)
-        val encrypted = blob.copyOfRange(1 + ivLen, blob.size)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
-        return cipher.doFinal(encrypted)
-    }
+    override fun encrypt(plaintext: ByteArray, associatedData: ByteArray?): ByteArray =
+        AesGcmTokenBlobCodec.encrypt(getOrCreateSecretKey(), plaintext, associatedData)
+
+    override fun decrypt(blob: ByteArray): ByteArray = decrypt(blob, null)
+
+    override fun decrypt(blob: ByteArray, associatedData: ByteArray?): ByteArray =
+        AesGcmTokenBlobCodec.decrypt(getOrCreateSecretKey(), blob, associatedData)
 
     private fun getOrCreateSecretKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -371,7 +413,7 @@ class CredentialStore internal constructor(
         val scoped = backing.getString(KEY_SCOPED_SESSION, "")
         if (scoped.isEmpty()) return 0L
         val record = runCatchingLogged(LOG_TAG, "readStoredTokenVersion") {
-            JSONObject(String(cipher.decrypt(base64Decode(scoped)), StandardCharsets.UTF_8))
+            JSONObject(String(cipher.decrypt(base64Decode(scoped), slotAad(KEY_SCOPED_SESSION)), StandardCharsets.UTF_8))
         }.getOrNull() ?: return 0L
         if (record.optString("scope") != scope) return 0L
         if (record.optString("sessionId") != sessionId) return 0L
@@ -526,7 +568,7 @@ class CredentialStore internal constructor(
                 return
             } else if (mode == BiometricProtectionMode.WEAK_GATE) {
                 val sealedWeak = runCatchingLogged(LOG_TAG, "sealWeakBiometricSession") {
-                    base64Encode(cipher.encrypt(payloadBytes))
+                    base64Encode(cipher.encrypt(payloadBytes, slotAad(KEY_BIO_SCOPED_SESSION)))
                 }.getOrNull()
                 val ok = backing.editStringsAndBooleans(
                     strings = mapOf(
@@ -560,7 +602,9 @@ class CredentialStore internal constructor(
             biometricCipher.deleteKey()
         }
         val sealed = payloadBytes?.let { bytes ->
-            runCatchingLogged(LOG_TAG, "sealSession") { base64Encode(cipher.encrypt(bytes)) }.getOrNull()
+            runCatchingLogged(LOG_TAG, "sealSession") {
+                base64Encode(cipher.encrypt(bytes, slotAad(KEY_SCOPED_SESSION)))
+            }.getOrNull()
         }
         val ok = backing.editStringsAndBooleans(
             strings = mapOf(
@@ -751,7 +795,7 @@ class CredentialStore internal constructor(
         val deviceId = getOrCreateDeviceId()
         val payloadBytes = buildSessionPayload(meta, session, deviceId) ?: return false
         val sealedWeak = runCatchingLogged(LOG_TAG, "enableWeakBiometricProtection") {
-            base64Encode(cipher.encrypt(payloadBytes))
+            base64Encode(cipher.encrypt(payloadBytes, slotAad(KEY_BIO_SCOPED_SESSION)))
         }.getOrNull() ?: return false
         biometricCipher.deleteKey()
         val ok = backing.editStringsAndBooleans(
@@ -798,11 +842,16 @@ class CredentialStore internal constructor(
                 )
                 buildSessionPayload(updatedMeta, currentSession, getOrCreateDeviceId())?.let { bytes ->
                     runCatchingLogged(LOG_TAG, "disableBiometricReseal") {
-                        base64Encode(cipher.encrypt(bytes))
+                        base64Encode(cipher.encrypt(bytes, slotAad(KEY_SCOPED_SESSION)))
                     }.getOrNull()
                 }
             }
-            prevMode == BiometricProtectionMode.WEAK_GATE && meta.rememberAccount && existingBio.isNotEmpty() -> existingBio
+            prevMode == BiometricProtectionMode.WEAK_GATE && meta.rememberAccount && existingBio.isNotEmpty() -> {
+                runCatchingLogged(LOG_TAG, "disableWeakBiometricRebindSlot") {
+                    val plain = cipher.decrypt(base64Decode(existingBio), slotAad(KEY_BIO_SCOPED_SESSION))
+                    base64Encode(cipher.encrypt(plain, slotAad(KEY_SCOPED_SESSION)))
+                }.getOrNull()
+            }
             else -> backing.getString(KEY_SCOPED_SESSION, "").takeIf { it.isNotEmpty() }
         }
         backing.editStringsAndBooleans(
@@ -928,7 +977,7 @@ class CredentialStore internal constructor(
             return null
         }
         val record = runCatchingLogged(LOG_TAG, "restoreWeakBiometricSession") {
-            JSONObject(String(cipher.decrypt(base64Decode(raw)), StandardCharsets.UTF_8))
+            JSONObject(String(cipher.decrypt(base64Decode(raw), slotAad(KEY_BIO_SCOPED_SESSION)), StandardCharsets.UTF_8))
         }.getOrNull() ?: return invalidate()
         val session = parseAndValidateSessionRecord(record, meta, scope, automatic = false) ?: return invalidate()
         setLockedByUser(false)
@@ -956,10 +1005,13 @@ class CredentialStore internal constructor(
             scope != deriveScope(expected.serverUrl, expected.userId) ||
             !expected.rememberAccount || (automatic && (!meta.autoLogin || !expected.autoLogin))) return null
         val record = runCatchingLogged(LOG_TAG, "restoreSession") {
-            JSONObject(String(cipher.decrypt(base64Decode(scoped)), StandardCharsets.UTF_8))
+            JSONObject(String(cipher.decrypt(base64Decode(scoped), slotAad(KEY_SCOPED_SESSION)), StandardCharsets.UTF_8))
         }.getOrNull() ?: return invalidate()
         return parseAndValidateSessionRecord(record, meta, scope, automatic)
     }
+
+    private fun slotAad(slotKey: String): ByteArray =
+        "cohavora.cred.v2:$slotKey".toByteArray(StandardCharsets.UTF_8)
 
     private fun parseAndValidateSessionRecord(
         record: JSONObject,

@@ -15,13 +15,15 @@
 using namespace cohavora::jni;
 
 namespace {
+constexpr uint32_t kMaxInFlightDataTrackFrames = 64u;
+
 template <typename T> T *pointer(jlong handle) { return reinterpret_cast<T *>(handle); }
 cohavora_room *room(jlong handle) {
-    auto *wrapper = pointer<JniRoomWrapper>(handle);
+    auto *wrapper = UnwrapCheckedRoom(handle);
     return wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
 }
 cohavora_kernel_runtime *runtime(jlong handle) {
-    auto *wrapper = pointer<JniRuntimeWrapper>(handle);
+    auto *wrapper = UnwrapCheckedRuntime(handle);
     return wrapper ? wrapper->runtime : nullptr;
 }
 jbyteArray bytes(JNIEnv *env, const void *data, size_t length) {
@@ -341,6 +343,19 @@ void removed(const char *who, const char *sid, void *ctx) {
 }
 void remoteDataTrackFrame(const char *who, const char *sid, const uint8_t *data, size_t len,
                           uint8_t has_timestamp, uint64_t user_timestamp, void *ctx) {
+    auto *owner = static_cast<JniRoomWrapper *>(ctx);
+    if (!owner || owner->magic.load(std::memory_order_acquire) != kJniMagicRoom)
+        return;
+    const uint32_t active = owner->data_track_in_flight_frames.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    if (active > kMaxInFlightDataTrackFrames) {
+        owner->data_track_in_flight_frames.fetch_sub(1u, std::memory_order_acq_rel);
+        owner->data_track_dropped_frames.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+    struct InFlightGuard {
+        std::atomic<uint32_t> *counter;
+        ~InFlightGuard() { counter->fetch_sub(1u, std::memory_order_acq_rel); }
+    } guard{&owner->data_track_in_flight_frames};
     invoke(ctx, &EventMethodCache::on_data_track_frame, [&](JNIEnv *e, jobject listener, jmethodID m) {
         auto participant = SafeNewStringUtf(e, who);
         auto track = SafeNewStringUtf(e, sid);
@@ -485,6 +500,9 @@ void trackPublished(cohavora_status s, cohavora_local_data_track *track, const c
 }
 void remoteTrackSubscribed(cohavora_status s, cohavora_remote_data_track_stream *stream,
                                const char *detail, void *context) {
+    if (s == COHAVORA_STATUS_OK && stream) {
+        cohavora_remote_data_track_set_pipeline_options(stream, kMaxInFlightDataTrackFrames);
+    }
     auto *ctx = static_cast<CompletionContext *>(context);
     ScopedJniEnv attached;
     auto e = attached.get();
@@ -2034,16 +2052,16 @@ ENTRY(jint, subscribeDataTrack)(JNIEnv *e, jclass, jlong h, jstring sid, jint bu
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         if (buffer_size < 0 || max_partial_frames < 0)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
-        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *owner = UnwrapCheckedRoom(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
         auto track_sid = JStringToUtf8(e, sid);
         cohavora_data_track_subscribe_options opt{};
         opt.struct_size = sizeof(opt);
-        opt.buffer_size = static_cast<uint32_t>(buffer_size);
+        opt.buffer_size = static_cast<uint32_t>(buffer_size > 0 ? (std::min)(buffer_size, static_cast<jint>(kMaxInFlightDataTrackFrames)) : static_cast<jint>(kMaxInFlightDataTrackFrames));
         opt.has_target_fps = (has_target_fps == JNI_TRUE) ? 1u : 0u;
-        opt.max_partial_frames = static_cast<uint32_t>(max_partial_frames);
+        opt.max_partial_frames = static_cast<uint32_t>(max_partial_frames > 0 ? max_partial_frames : static_cast<jint>(kMaxInFlightDataTrackFrames));
         opt.target_fps = target_fps;
         return async(e, h, cb, [&](auto *room_ptr, auto *ctx) {
             return cohavora_room_subscribe_data_track_async(
@@ -2505,7 +2523,7 @@ ENTRY(jlong, createEndpointTokenSource)(JNIEnv *e, jclass, jlong rt, jstring url
 }
 ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options_json, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        auto *wrapper = UnwrapCheckedTokenSource(h);
         if (!wrapper || !wrapper->source || !cb)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto cls = e->GetObjectClass(cb);
@@ -2541,14 +2559,15 @@ ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options
 }
 ENTRY(jint, invalidateTokenSource)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        auto *wrapper = UnwrapCheckedTokenSource(h);
         return cohavora_token_source_invalidate(wrapper ? wrapper->source : nullptr);
     });
 }
 ENTRY(void, destroyTokenSource)(JNIEnv *e, jclass, jlong h) {
     JniBoundaryVoid(e, [&]() {
-        auto *wrapper = pointer<JniTokenSourceWrapper>(h);
+        auto *wrapper = UnwrapCheckedTokenSource(h);
         if (!wrapper) return;
+        wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
         cohavora_token_source_destroy(wrapper->source);
         wrapper->source = nullptr;
         std::vector<TokenFetchContext *> leftover;

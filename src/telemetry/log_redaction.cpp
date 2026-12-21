@@ -95,13 +95,27 @@ struct SdpMediaDetail {
 
 bool IsSensitiveText(std::string_view value) {
     const auto lower = LowerAscii(value);
-    constexpr std::array<std::string_view, 22> markers = {
+    constexpr std::string_view markers[] = {
         "access_token=", "access_token%3d", "refresh_token=", "refresh_token%3d",
         "refreshtoken", "rt_",
         "token=", "token%3d", "password=", "password%3d", "credential=",
         "credential%3d", "secret=", "secret%3d", "authorization:",
         "proxy-authorization:", "cookie:", "set-cookie:", "a=ice-pwd:",
-        "a=ice-ufrag:", "candidate:", "\"token\":"
+        "a=ice-ufrag:", "candidate:", "\"token\":",
+        "e2ee_key=", "e2ee_key%3d", "\"e2ee_key\":",
+        "e2eekey=", "e2eekey%3d", "\"e2eekey\":",
+        "shared_key=", "shared_key%3d", "\"shared_key\":",
+        "sharedkey=", "sharedkey%3d", "\"sharedkey\":",
+        "private_key=", "private_key%3d", "\"private_key\":",
+        "privatekey=", "privatekey%3d", "\"privatekey\":",
+        "passphrase=", "passphrase%3d", "\"passphrase\":",
+        "api_key=", "api_key%3d", "\"api_key\":",
+        "apikey=", "apikey%3d", "\"apikey\":",
+        "x-cohavora-push-secret:", "\"x-cohavora-push-secret\":",
+        "sec-websocket-protocol:", "\"sec-websocket-protocol\":",
+        "\"authorization\":",
+        "pwd=", "pwd%3d", "\"pwd\":",
+        "pin=", "pin%3d", "\"pin\":"
     };
     for (const auto marker : markers) {
         if (lower.find(marker) != std::string::npos) return true;

@@ -133,6 +133,10 @@ void ContactCatalogController::handleAccountChange(bool loggedIn) {
 
     if (loggedIn && _session.isLoggedIn()) {
         const QString key = ContactSnapshotStore::accountScopeKey(true, _session.userId(), _session.serverBaseUrl());
+        if (!_activeAccountScopeKey.isEmpty() && _activeAccountScopeKey != key) {
+            _store.clear(_activeAccountScopeKey);
+        }
+        _activeAccountScopeKey = key;
         const auto cached = _store.load(key);
         _syncSeq = cached.syncSeq;
         _treeVersion = cached.treeVersion;
@@ -141,6 +145,9 @@ void ContactCatalogController::handleAccountChange(bool loggedIn) {
         _groups = cached.groups;
         _departments = cached.departments;
         cacheContactProfiles();
+    } else if (!_activeAccountScopeKey.isEmpty()) {
+        _store.clear(_activeAccountScopeKey);
+        _activeAccountScopeKey.clear();
     }
 
     emit contactsChanged();

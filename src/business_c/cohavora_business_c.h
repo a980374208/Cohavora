@@ -3013,6 +3013,44 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_business_verify_compos
     size_t fb_len,
     cohavora_fb_composite_summary_v4* out_summary);
 
+/* =========================================================================
+ * 18. Unified Role Authority Metadata & Moderation Authorization Matrix
+ * ========================================================================= */
+
+#define COHAVORA_MODERATION_ACTION_KICK_OFF_NOTIFY 0
+#define COHAVORA_MODERATION_ACTION_MEETING_HOST_NOTIFY 1
+#define COHAVORA_MODERATION_ACTION_STREAM_OPERATE 2
+#define COHAVORA_MODERATION_ACTION_MUTE_PARTICIPANT 3
+#define COHAVORA_MODERATION_ACTION_MUTE_ALL 4
+#define COHAVORA_MODERATION_ACTION_UNMUTE_ALL 5
+#define COHAVORA_MODERATION_ACTION_LOWER_HAND 6
+#define COHAVORA_MODERATION_ACTION_REMOVE_PARTICIPANT 7
+#define COHAVORA_MODERATION_ACTION_END_MEETING_FOR_ALL 8
+#define COHAVORA_MODERATION_ACTION_SPOTLIGHT 9
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_parse_room_authority_json(
+    const char* raw_metadata_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_moderation_authorize_action(
+    uint8_t origin_is_server,
+    const char* sender_identity,
+    const char* claimed_operator_id,
+    const char* target_identity,
+    const char* effective_host_id,
+    const char* const* cohost_ids,
+    size_t cohost_count,
+    int32_t action_kind);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_notify_json(
+    const uint8_t* data,
+    size_t len,
+    const char* local_user_id,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
 #ifdef __cplusplus
 }
 #endif

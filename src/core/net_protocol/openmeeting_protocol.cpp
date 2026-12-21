@@ -602,6 +602,9 @@ bool ValidateMeetingCatalogDetailJson(const nlohmann::json& detail_obj) {
         if (cdef.contains("repeatInfo") && !cdef["repeatInfo"].is_null()) {
             if (!ValidateRepeatRuleJson(cdef["repeatInfo"], true)) return false;
         }
+        if (cdef.contains("hasPassword") && !cdef["hasPassword"].is_null() && !cdef["hasPassword"].is_boolean()) {
+            return false;
+        }
     }
     return true;
 }

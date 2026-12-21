@@ -12,12 +12,17 @@ import { SafeLogRedactor } from './SafeLogRedactor';
 import { ServiceEndpointEvaluation, ServiceEndpointPolicy } from './ServiceEndpointPolicy';
 
 const RCP_ERR_SESSION_CLOSED: number = 1007900993;
+const SYSTEM_CA_FILES: Array<string> = [
+  '/etc/ssl/certs/cacert.pem',
+  '/etc/ssl/certs/ca-certificates.crt'
+];
 const USER_CA_DIRS: Array<string> = [
   '/data/certificates/user_cacerts/0',
   '/data/certificates/user_cacerts'
 ];
 const MAX_USER_CA_FILES: number = 64;
 const MAX_SINGLE_CERT_BYTES: number = 256 * 1024;
+const MAX_MERGED_CA_BUNDLE_BYTES: number = 4 * 1024 * 1024;
 const USER_CA_CACHE_TTL_MS: number = 30000;
 const IPV4_REGEX: RegExp = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
@@ -153,6 +158,139 @@ export class OpenMeetingHttpClient {
 
   public isTrustUserCa(): boolean {
     return this.trustUserCa;
+  }
+
+  public async buildMergedCaPemBundleAsync(destPath: string): Promise<string> {
+    if (destPath.trim().length === 0) {
+      return '';
+    }
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+    const encoder: util.TextEncoder = new util.TextEncoder('utf-8');
+    const b64: util.Base64Helper = new util.Base64Helper();
+    const parts: Array<string> = [];
+    let totalChars: number = 0;
+
+    const appendPemText = (text: string): void => {
+      const trimmed: string = text.trim();
+      if (trimmed.length === 0 || totalChars + trimmed.length + 2 > MAX_MERGED_CA_BUNDLE_BYTES) {
+        return;
+      }
+      parts.push(trimmed);
+      totalChars += trimmed.length + 2;
+    };
+
+    for (let i: number = 0; i < SYSTEM_CA_FILES.length; i++) {
+      const sysBytes: Uint8Array | null = await this.readCaFileBytesBounded(
+        SYSTEM_CA_FILES[i],
+        MAX_MERGED_CA_BUNDLE_BYTES
+      );
+      if (sysBytes !== null && sysBytes.byteLength > 0) {
+        appendPemText(decoder.decodeToString(sysBytes));
+        break;
+      }
+    }
+
+    let userCertCount: number = 0;
+    for (let dIdx: number = 0; dIdx < USER_CA_DIRS.length; dIdx++) {
+      const dirPath: string = USER_CA_DIRS[dIdx];
+      let names: Array<string> = [];
+      try {
+        names = await fs.listFile(dirPath);
+      } catch (_dirErr) {
+        continue;
+      }
+      for (let fIdx: number = 0; fIdx < names.length && userCertCount < MAX_USER_CA_FILES; fIdx++) {
+        const entryName: string = names[fIdx];
+        if (entryName.length === 0 || entryName.startsWith('.')) {
+          continue;
+        }
+        const rawBytes: Uint8Array | null = await this.readCertFileBytes(`${dirPath}/${entryName}`);
+        if (rawBytes === null || rawBytes.byteLength === 0) {
+          continue;
+        }
+        const asText: string = decoder.decodeToString(rawBytes);
+        if (asText.indexOf('-----BEGIN CERTIFICATE-----') >= 0) {
+          appendPemText(asText);
+          userCertCount += 1;
+        } else {
+          try {
+            const encoded: string = b64.encodeToStringSync(rawBytes);
+            if (encoded.length > 0) {
+              const wrappedLines: Array<string> = ['-----BEGIN CERTIFICATE-----'];
+              for (let off: number = 0; off < encoded.length; off += 64) {
+                wrappedLines.push(encoded.slice(off, Math.min(encoded.length, off + 64)));
+              }
+              wrappedLines.push('-----END CERTIFICATE-----');
+              appendPemText(wrappedLines.join('\n'));
+              userCertCount += 1;
+            }
+          } catch (_b64Err) {
+            continue;
+          }
+        }
+      }
+    }
+
+    if (parts.length === 0) {
+      return '';
+    }
+    const mergedPem: string = `${parts.join('\n')}\n`;
+    const bytes: Uint8Array = encoder.encodeInto(mergedPem);
+    const outBuf: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(outBuf).set(bytes);
+    const tmpPath: string = `${destPath}.tmp`;
+    let outFile: fs.File | null = null;
+    try {
+      outFile = await fs.open(
+        tmpPath,
+        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+      );
+      await fs.write(outFile.fd, outBuf);
+      await fs.fsync(outFile.fd);
+      await fs.close(outFile);
+      outFile = null;
+      await fs.rename(tmpPath, destPath);
+      return destPath;
+    } catch (writeErr) {
+      CohavoraLogger.warn('OpenMeetingHttp', 'writeMergedCaBundle', writeErr as Object);
+      if (outFile !== null) {
+        try {
+          await fs.close(outFile);
+        } catch (_closeErr) {
+        }
+      }
+      try {
+        await fs.unlink(tmpPath);
+      } catch (_unlinkErr) {
+      }
+      return '';
+    }
+  }
+
+  private async readCaFileBytesBounded(path: string, maxBytes: number): Promise<Uint8Array | null> {
+    let file: fs.File | null = null;
+    try {
+      const stat = await fs.stat(path);
+      if (stat.size <= 0 || stat.size > maxBytes) {
+        return null;
+      }
+      file = await fs.open(path, fs.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(stat.size);
+      const readLen: number = await fs.read(file.fd, buf);
+      if (readLen <= 0) {
+        return null;
+      }
+      return new Uint8Array(buf, 0, readLen);
+    } catch (_err) {
+      return null;
+    } finally {
+      if (file !== null) {
+        try {
+          await fs.close(file);
+        } catch (_cErr) {
+        }
+      }
+    }
   }
 
   public destroy(): void {

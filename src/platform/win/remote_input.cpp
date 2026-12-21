@@ -1,6 +1,7 @@
 #include "remote_input.h"
 #include "src/core/remote_control/input_arbitration.h"
 #include "src/core/remote_control/usb_hid_keymap.h"
+#include "src/core/remote_control/win_key_policy.h"
 #include <windows.h>
 #include <array>
 #include <atomic>
@@ -40,6 +41,7 @@ public:
             (lease_ && lease_->valid)) return false;
         binding_ = binding; lease_ = std::move(lease); queue_.clear();
         arbitration_.reset();
+        winFilter_.reset();
         sessionReady_ = false;
         ++activeSessionId_;
         lastMouseMoveNotifyMs_.store(0, std::memory_order_relaxed);
@@ -74,6 +76,7 @@ public:
     void pause(bool value) override {
         std::lock_guard lock(mutex_);
         arbitration_.pause(value);
+        winFilter_.reset();
         updateFastThrottleLocked();
         queue_.clear();
         wake();
@@ -82,6 +85,7 @@ public:
     void stop() override {
         std::lock_guard lock(mutex_);
         if (lease_) lease_->valid = false;
+        winFilter_.reset();
         queue_.clear();
         wake();
     }
@@ -148,33 +152,56 @@ private:
             if (lease_) lease_->valid = false;
         }
         release(); // Release remote modifiers before forwarding the local event.
+        winFilter_.reset();
         updateFastThrottleLocked();
         wake();
     }
-    bool execute(const Input& value) {
+    enum class ExecuteOutcome : uint8_t {
+        Applied = 0,
+        BlockedByPolicy = 1,
+        SystemFailed = 2,
+    };
+    ExecuteOutcome execute(const Input& value) {
         int keyCode = value.code;
         bool keyExtended = value.extended;
         if (value.kind == InputKind::Key && value.keyEncoding == NativeKeyEncoding::UsbHid) {
             const auto mapped = UsbHidToWinSet1(static_cast<uint16_t>(value.code));
-            if (!mapped.valid()) return false;
+            if (!mapped.valid()) return ExecuteOutcome::SystemFailed;
             keyCode = mapped.scan_code;
             keyExtended = mapped.extended;
         }
-        if (value.kind == InputKind::Key && !value.down && !keys_.contains({keyCode,keyExtended})) return true;
-        if (value.kind == InputKind::Button && !value.down && !buttons_.contains(value.code)) return true;
         INPUT input[2]{};
-        UINT count = 1;
+        UINT count = 0;
+        FilteredKeySequence keySeq{};
         if (value.kind == InputKind::Key) {
-            input[0].type = INPUT_KEYBOARD;
-            input[0].ki.wScan = WORD(keyCode);
-            input[0].ki.dwFlags = KEYEVENTF_SCANCODE | (keyExtended ? KEYEVENTF_EXTENDEDKEY : 0) |
-                (value.down ? 0 : KEYEVENTF_KEYUP);
-            input[0].ki.dwExtraInfo = InputMarker;
+            keySeq = winFilter_.filter(static_cast<uint8_t>(keyCode), keyExtended, value.down);
+            if (keySeq.action == KeyPolicyAction::BlockByPolicy) {
+                return ExecuteOutcome::BlockedByPolicy;
+            }
+            for (uint8_t i = 0; i < keySeq.count; ++i) {
+                const auto &step = keySeq.steps[i];
+                if (!step.down && !keys_.contains({step.scan_code, step.extended})) {
+                    continue;
+                }
+                input[count].type = INPUT_KEYBOARD;
+                input[count].ki.wScan = WORD(step.scan_code);
+                input[count].ki.dwFlags = KEYEVENTF_SCANCODE | (step.extended ? KEYEVENTF_EXTENDEDKEY : 0) |
+                    (step.down ? 0 : KEYEVENTF_KEYUP);
+                input[count].ki.dwExtraInfo = InputMarker;
+                ++count;
+            }
+            if (count == 0) {
+                return ExecuteOutcome::Applied;
+            }
         } else {
+            if (value.kind == InputKind::Button && !value.down && !buttons_.contains(value.code)) {
+                return ExecuteOutcome::Applied;
+            }
             const auto point = MapAbsolute(value.x,value.y,binding_,
                 GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),
                 GetSystemMetrics(SM_CXVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN));
-            if (!point) return false;
+            if (!point) return ExecuteOutcome::SystemFailed;
+            count = 1;
             input[0].type = INPUT_MOUSE;
             input[0].mi.dx = point->x; input[0].mi.dy = point->y;
             input[0].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -188,28 +215,33 @@ private:
         }
         const uint64_t now = NowMs();
         if (lastDesktopCheckMs_ == 0 || now < lastDesktopCheckMs_ || (now - lastDesktopCheckMs_) >= 20) {
-            if (!InteractiveDesktop()) return false;
+            if (!InteractiveDesktop()) return ExecuteOutcome::SystemFailed;
             lastDesktopCheckMs_ = now;
         }
-        const auto key = std::pair(keyCode,keyExtended);
         const UINT sent = SendInput(count,input,sizeof(INPUT));
         if (value.kind == InputKind::Key) {
-            if (sent != 1) return false;
-            if (value.down) keys_.insert(key); else keys_.erase(key);
+            if (sent != count) return ExecuteOutcome::SystemFailed;
+            for (UINT i = 0; i < count; ++i) {
+                const int sc = int(input[i].ki.wScan);
+                const bool ext = (input[i].ki.dwFlags & KEYEVENTF_EXTENDEDKEY) != 0;
+                const bool isDown = (input[i].ki.dwFlags & KEYEVENTF_KEYUP) == 0;
+                if (isDown) keys_.insert({sc, ext}); else keys_.erase({sc, ext});
+            }
             updateFastThrottleLocked();
-            return true;
+            return ExecuteOutcome::Applied;
         }
         if (value.kind == InputKind::Button) {
-            if (sent != 2) return false;
+            if (sent != 2) return ExecuteOutcome::SystemFailed;
             if (value.down) buttons_.insert(value.code); else buttons_.erase(value.code);
             updateFastThrottleLocked();
-            return true;
+            return ExecuteOutcome::Applied;
         }
-        return sent == count;
+        return sent == count ? ExecuteOutcome::Applied : ExecuteOutcome::SystemFailed;
     }
     void release() {
         if (releasing_) return;
         releasing_ = true;
+        winFilter_.reset();
         // Retry failed releases while alive; never grant another controller
         // while an earlier injection has an unconfirmed release.
         for (auto it = keys_.begin(); it != keys_.end();) {
@@ -363,7 +395,8 @@ private:
                         arbitration_.poll(now,keys_.empty() && buttons_.empty());
                         if (!queue_.empty()) {
                             const auto value = queue_.front(); queue_.pop_front();
-                            if (arbitration_.accepts(value.epoch) && !execute(value.input)) {
+                            if (arbitration_.accepts(value.epoch) &&
+                                execute(value.input) == ExecuteOutcome::SystemFailed) {
                                 lease_->valid = false; queue_.clear(); release(); sessionReady_ = false;
                             }
                         }
@@ -396,6 +429,7 @@ private:
     struct PendingInput { Input input; uint64_t epoch; };
     std::deque<PendingInput> queue_;
     InputArbitration arbitration_;
+    WinSystemKeyFilter winFilter_;
     bool releasing_ = false;
     bool sessionReady_ = false;
     uint64_t activeSessionId_ = 0;

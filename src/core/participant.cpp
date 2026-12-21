@@ -565,7 +565,7 @@ void LocalParticipant::PublishTrack(std::shared_ptr<Track> track) {
                              "legacy_publish",
                              "Room participants must use PublishTrackAsync");
     }
-    if (!permission().can_publish) {
+    if (!permission().AllowsTrackSource(track->source())) {
         EmitParticipantIssue(diagnostic::ParticipantIssueReason::PublishTrackDenied);
         return;
     }
@@ -591,11 +591,11 @@ asio::awaitable<std::shared_ptr<TrackPublication>> LocalParticipant::PublishTrac
                              "validate",
                              "track is null");
     }
-    if (!permission().can_publish) {
+    if (!permission().AllowsTrackSource(track->source())) {
         throw OperationError(OperationKind::PublishTrack,
                              OperationErrorCode::PermissionDenied,
                              "validate_permission",
-                             "participant is not allowed to publish tracks");
+                             "participant is not allowed to publish track source");
     }
     if (!async_publish_track_handler_) {
         throw OperationError(OperationKind::PublishTrack,
@@ -621,11 +621,14 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> LocalParticipant
                                  "track is null");
         }
     }
-    if (!permission().can_publish) {
-        throw OperationError(OperationKind::PublishTrack,
-                             OperationErrorCode::PermissionDenied,
-                             "validate_permission",
-                             "participant is not allowed to publish tracks");
+    const auto perm = permission();
+    for (const auto& track : tracks) {
+        if (!perm.AllowsTrackSource(track->source())) {
+            throw OperationError(OperationKind::PublishTrack,
+                                 OperationErrorCode::PermissionDenied,
+                                 "validate_permission",
+                                 "participant is not allowed to publish track source");
+        }
     }
     if (!async_publish_tracks_batch_handler_) {
         // Fallback to sequential publishing if batch handler is not attached

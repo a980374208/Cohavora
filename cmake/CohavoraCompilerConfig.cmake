@@ -9,6 +9,7 @@ option(COHAVORA_PGO_GENERATE "Build with Profile-Guided Optimization instrumenta
 option(COHAVORA_PGO_USE "Build using collected Profile-Guided Optimization profiles" OFF)
 set(COHAVORA_PGO_PROFILE_DIR "" CACHE PATH "Directory storing PGO profile data")
 option(COHAVORA_ENABLE_MIMALLOC "Enable static mimalloc global allocator and teardown trimming" ON)
+option(COHAVORA_ENABLE_BINARY_HARDENING "Enable stack protection, ASLR, DEP/NX, CFG/CET, FORTIFY_SOURCE, and RELRO binary hardening" ON)
 
 if(COHAVORA_PGO_GENERATE AND COHAVORA_PGO_USE)
     message(FATAL_ERROR "COHAVORA_PGO_GENERATE and COHAVORA_PGO_USE cannot be enabled simultaneously.")
@@ -25,6 +26,20 @@ if(MSVC)
         "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${_cohavora_msvc_cpp_options}>"
         "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:/Gw;/Gy;/Zc:inline>"
     )
+    if(COHAVORA_ENABLE_BINARY_HARDENING)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/GS>"
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:/guard:cf>"
+        )
+        add_link_options(
+            /DYNAMICBASE
+            /HIGHENTROPYVA
+            /NXCOMPAT
+            "$<$<CONFIG:RelWithDebInfo,Release>:/INCREMENTAL:NO>"
+            "$<$<CONFIG:RelWithDebInfo,Release>:/GUARD:CF>"
+            "$<$<CONFIG:RelWithDebInfo,Release>:/CETCOMPAT>"
+        )
+    endif()
     if(COHAVORA_PGO_GENERATE)
         add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/GL>")
         add_link_options(
@@ -56,6 +71,16 @@ else()
     add_compile_options(
         "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:-ffunction-sections;-fdata-sections>"
     )
+    if(COHAVORA_ENABLE_BINARY_HARDENING)
+        set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-fstack-protector-strong>"
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=2>"
+        )
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+            add_link_options(-Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+        endif()
+    endif()
     if(COHAVORA_ENABLE_LTO)
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-flto=thin>")

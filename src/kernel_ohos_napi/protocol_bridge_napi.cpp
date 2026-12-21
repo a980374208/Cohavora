@@ -466,6 +466,81 @@ napi_value NapiModerationDecodeHandJson(napi_env env, napi_callback_info info) {
     return MakeInt32(env, raised != 0 ? 1 : 0);
 }
 
+napi_value NapiModerationParseRoomAuthorityJson(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string raw_json;
+    if (argc < 1 || !GetUtf8(env, argv[0], &raw_json)) {
+        return MakeString(env, "");
+    }
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_parse_room_authority_json(raw_json.c_str(), buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, "");
+    }
+    return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
+}
+
+napi_value NapiModerationAuthorizeAction(napi_env env, napi_callback_info info) {
+    size_t argc = 7;
+    napi_value argv[7]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    bool origin_is_server = false;
+    std::string sender;
+    std::string claimed;
+    std::string target;
+    std::string host;
+    std::vector<std::string> cohosts;
+    int32_t action_kind = -1;
+    if (argc < 7 ||
+        !GetBool(env, argv[0], &origin_is_server) ||
+        !GetUtf8(env, argv[1], &sender) ||
+        !GetUtf8(env, argv[2], &claimed) ||
+        !GetUtf8(env, argv[3], &target) ||
+        !GetUtf8(env, argv[4], &host) ||
+        !GetStringArray(env, argv[5], &cohosts) ||
+        !GetInt32(env, argv[6], &action_kind)) {
+        return MakeBool(env, false);
+    }
+    std::vector<const char*> ptrs;
+    ptrs.reserve(cohosts.size());
+    for (const auto& cid : cohosts) {
+        ptrs.push_back(cid.c_str());
+    }
+    const uint8_t allowed = cohavora_moderation_authorize_action(
+        origin_is_server ? 1u : 0u,
+        sender.c_str(),
+        claimed.c_str(),
+        target.c_str(),
+        host.c_str(),
+        ptrs.empty() ? nullptr : ptrs.data(),
+        ptrs.size(),
+        action_kind);
+    return MakeBool(env, allowed != 0u);
+}
+
+napi_value NapiModerationDecodeNotifyJson(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    const uint8_t* ptr = nullptr;
+    size_t len = 0;
+    std::string local_id;
+    if (argc < 2 || !BorrowByteSpan(env, argv[0], &ptr, &len) || len == 0) {
+        return MakeString(env, "");
+    }
+    GetUtf8(env, argv[1], &local_id);
+    std::string out;
+    if (!FetchBizStr([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_decode_notify_json(ptr, len, local_id.c_str(), buf, cap, out_len);
+        }, out)) {
+        return MakeString(env, "");
+    }
+    return out.empty() ? MakeString(env, "") : MakeStringView(env, out);
+}
+
 napi_value NapiTranscriptAggregatorCreate(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1]{};
@@ -911,6 +986,9 @@ void RegisterProtocolBridgeNapiMethods(std::vector<napi_property_descriptor>& ou
     out.push_back(MakeMethod("moderationDecodeStreamOperateLocal", &NapiModerationDecodeStreamOperateLocal));
     out.push_back(MakeMethod("moderationEncodeHandJson", &NapiModerationEncodeHandJson));
     out.push_back(MakeMethod("moderationDecodeHandJson", &NapiModerationDecodeHandJson));
+    out.push_back(MakeMethod("moderationParseRoomAuthorityJson", &NapiModerationParseRoomAuthorityJson));
+    out.push_back(MakeMethod("moderationAuthorizeAction", &NapiModerationAuthorizeAction));
+    out.push_back(MakeMethod("moderationDecodeNotifyJson", &NapiModerationDecodeNotifyJson));
     out.push_back(MakeMethod("transcriptAggregatorCreate", &NapiTranscriptAggregatorCreate));
     out.push_back(MakeMethod("transcriptAggregatorDestroy", &NapiTranscriptAggregatorDestroy));
     out.push_back(MakeMethod("transcriptAggregatorClear", &NapiTranscriptAggregatorClear));

@@ -2,6 +2,7 @@
 #include "src/core/meeting_chat_store.h"
 #include "src/core/danmaku/danmaku_session_controller.h"
 #include "src/core/detail/meeting_coordinator_internal.h"
+#include "src/core/moderation/meeting_moderation_codec.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
 #include "src/telemetry/diagnostic_pipeline.h"
@@ -1041,9 +1042,26 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
 
     const QString &localUserId = session->localUserId();
     const bool isServerOrigin = sender.origin == livekit::SenderOrigin::Server;
+    const QString senderIdentity = QString::fromStdString(participantIdentity).trimmed();
+    const bool trustedRemoteTransport =
+        !isServerOrigin &&
+        sender.origin == livekit::SenderOrigin::Remote &&
+        !senderIdentity.isEmpty() &&
+        sender.encryptionCurrent() &&
+        livekit::IsParticipantTicketActive(sender.ticket, sender.key);
 
-    // 1. KickOff removal signaling
+    // 1. KickOff removal signaling (strictly server-only for ALL reason codes)
     if (notify.has_kickoffmeetingdata()) {
+        if (!isServerOrigin) {
+            gate->Post([sessionGeneration](MeetingCoordinator* self) {
+                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                MeetingUI::LogToConsole(
+                    MeetingUI::LogCategory::Error,
+                    "UNTRUSTED_KICK_OFF",
+                    "[Coordinator] Ignored KickOffMeetingData from non-server participant");
+            });
+            return;
+        }
         const auto &kick = notify.kickoffmeetingdata();
         if (!kick.has_reasoncode()) return;
         switch (kick.reasoncode()) {
@@ -1062,7 +1080,7 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                 : QString::fromStdString(
                     livekit::secure_log::OpaqueSummary("kick_reason"));
             int code = static_cast<int>(kick.reasoncode());
-            gate->Post([sessionGeneration, sender, reason, safeReason, code, isServerOrigin](MeetingCoordinator* self) {
+            gate->Post([sessionGeneration, sender, reason, safeReason, code](MeetingCoordinator* self) {
                 QPointer<MeetingCoordinator> owner(self);
                 const auto valid = [&] {
                     return owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) &&
@@ -1075,13 +1093,6 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
                     QCoreApplication::translate("MeetingUI", "Removal signal received: %1 (code: %2)").arg(safeReason).arg(code));
                 if (!valid()) return;
                 if (code == static_cast<int>(openmeeting::meeting::KickOffReason::DuplicatedLogin)) {
-                    if (!isServerOrigin) {
-                        MeetingUI::LogToConsole(
-                            MeetingUI::LogCategory::Error,
-                            "UNTRUSTED_DUPLICATED_LOGIN",
-                            "[Coordinator] Ignore DuplicatedLogin from a participant data message");
-                        return;
-                    }
                     return;
                 }
                 emit owner->kickedOff(reason, code);
@@ -1092,28 +1103,89 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
         }
     }
 
-    // 2. StreamOperateData remote stream control signaling (mute/unmute mic, enable/disable camera)
+    // 2. MeetingHostData role update signaling (strictly server-only)
+    if (notify.has_meetinghostdata()) {
+        if (!isServerOrigin) {
+            gate->Post([sessionGeneration](MeetingCoordinator* self) {
+                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                MeetingUI::LogToConsole(
+                    MeetingUI::LogCategory::Error,
+                    "UNTRUSTED_HOST_NOTIFY",
+                    "[Coordinator] Ignored MeetingHostData from non-server participant");
+            });
+            return;
+        }
+        const auto &hostData = notify.meetinghostdata();
+        const QString targetUser = QString::fromStdString(hostData.userid()).trimmed();
+        const QString hostType = QString::fromStdString(hostData.hosttype()).trimmed();
+        const QString opNickname = QString::fromStdString(hostData.operatornickname()).trimmed();
+        if (!targetUser.isEmpty() && !hostType.isEmpty()) {
+            gate->Post([sessionGeneration, targetUser, hostType, opNickname](MeetingCoordinator* self) {
+                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                if (hostType == QLatin1String("host")) {
+                    self->applyMeetingHost(targetUser, opNickname);
+                } else if (hostType == QLatin1String("coHost")) {
+                    self->applyMeetingCoHostChangeOnUiThread(targetUser, true);
+                } else if (hostType == QLatin1String("cancelCoHost")) {
+                    self->applyMeetingCoHostChangeOnUiThread(targetUser, false);
+                }
+            });
+        }
+        return;
+    }
+
+    // 3. StreamOperateData remote stream control signaling (server OR authorized host/co-host via role matrix)
     if (notify.has_streamoperatedata()) {
+        if (!isServerOrigin && !trustedRemoteTransport) {
+            return;
+        }
         const auto &streamData = notify.streamoperatedata();
-        QString opUser = QString::fromStdString(notify.operatoruserid());
+        const QString claimedOpUser = QString::fromStdString(notify.operatoruserid()).trimmed();
+        const QString trustedOpDisplay = isServerOrigin ? claimedOpUser : senderIdentity;
         for (int i = 0; i < streamData.operation_size(); ++i) {
             const auto &op = streamData.operation(i);
             if (QString::fromStdString(op.userid()) == localUserId) {
                 if (op.has_cameraonentry()) {
                     const bool camEnable = op.cameraonentry().value();
-                    gate->Post([sessionGeneration, sender, camEnable, opUser](MeetingCoordinator* self) {
+                    gate->Post([sessionGeneration, sender, isServerOrigin, senderIdentity, claimedOpUser,
+                                trustedOpDisplay, localUserId, camEnable](MeetingCoordinator* self) {
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                             !self->isSenderContextCurrentOnUiThread(sender)) return;
-                        emit self->remoteMuteRequested(true, !camEnable, opUser);
+                        if (!self->authorizeInboundModerationOnUiThread(
+                                isServerOrigin,
+                                senderIdentity,
+                                claimedOpUser,
+                                localUserId,
+                                static_cast<int>(cohavora::moderation::ModerationActionKind::StreamOperate))) {
+                            MeetingUI::LogToConsole(
+                                MeetingUI::LogCategory::Error,
+                                "UNTRUSTED_STREAM_OPERATE",
+                                "[Coordinator] Rejected unauthorized remote camera StreamOperateData");
+                            return;
+                        }
+                        emit self->remoteMuteRequested(true, !camEnable, trustedOpDisplay);
                     });
                 }
 
                 if (op.has_microphoneonentry()) {
                     const bool micEnable = op.microphoneonentry().value();
-                    gate->Post([sessionGeneration, sender, micEnable, opUser](MeetingCoordinator* self) {
+                    gate->Post([sessionGeneration, sender, isServerOrigin, senderIdentity, claimedOpUser,
+                                trustedOpDisplay, localUserId, micEnable](MeetingCoordinator* self) {
                         if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                             !self->isSenderContextCurrentOnUiThread(sender)) return;
-                        emit self->remoteMuteRequested(false, !micEnable, opUser);
+                        if (!self->authorizeInboundModerationOnUiThread(
+                                isServerOrigin,
+                                senderIdentity,
+                                claimedOpUser,
+                                localUserId,
+                                static_cast<int>(cohavora::moderation::ModerationActionKind::StreamOperate))) {
+                            MeetingUI::LogToConsole(
+                                MeetingUI::LogCategory::Error,
+                                "UNTRUSTED_STREAM_OPERATE",
+                                "[Coordinator] Rejected unauthorized remote microphone StreamOperateData");
+                            return;
+                        }
+                        emit self->remoteMuteRequested(false, !micEnable, trustedOpDisplay);
                     });
                 }
             }

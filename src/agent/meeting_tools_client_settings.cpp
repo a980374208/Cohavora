@@ -235,6 +235,7 @@ QJsonObject serializeClientPreferences(
 	payload.insert(QStringLiteral("screenShareE2ee"), sec.screenShareE2ee);
 	payload.insert(QStringLiteral("meetingDetailsE2ee"), sec.meetingDetailsE2ee);
 	payload.insert(QStringLiteral("allMeetingsE2ee"), sec.allMeetingsE2ee);
+	payload.insert(QStringLiteral("persistEncryptedMeetingHistory"), sec.persistEncryptedMeetingHistory);
 	payload.insert(QStringLiteral("hasMeetingEncryptionKey"), sessionManager.hasMeetingEncryptionKey());
 	if (hostSettings) {
 		if (hostSettings->getTheme) {
@@ -1046,6 +1047,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			applySecBool(QStringLiteral("screen_share_e2ee"), sec.screenShareE2ee);
 			applySecBool(QStringLiteral("meeting_details_e2ee"), sec.meetingDetailsE2ee);
 			applySecBool(QStringLiteral("all_meetings_e2ee"), sec.allMeetingsE2ee);
+			applySecBool(QStringLiteral("persist_encrypted_meeting_history"), sec.persistEncryptedMeetingHistory);
 			if (secChanged) {
 				ctx.sessionManager->setMeetingSecurityPreferences(sec);
 			}

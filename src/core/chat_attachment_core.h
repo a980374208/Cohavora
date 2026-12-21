@@ -56,6 +56,9 @@ using Sha256Digest = std::array<std::uint8_t, 32>;
     std::string_view scope_id,
     std::string_view raw_file_name);
 
+[[nodiscard]] bool IsDirectOpenBlockedAttachment(std::string_view file_name_or_path) noexcept;
+[[nodiscard]] bool IsAllowedRichTextExternalUrl(std::string_view raw_url) noexcept;
+
 enum class ChatPacketKind : std::int32_t {
     PlainText = 0,
     ChatText = 1,

@@ -14,6 +14,8 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <aclapi.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace livekit::diagnostic {
@@ -334,6 +336,8 @@ bool DiagnosticFileSink::OpenSegment() noexcept {
             failure_reason_ = FailureReason::DirectoryUnavailable;
             return false;
         }
+#else
+        (void)::chmod(root_.c_str(), 0700);
 #endif
         if (Stopped() || !BindQuotaIdentity()) return false;
         std::filesystem::create_directories(run_directory_, error);
@@ -357,6 +361,8 @@ bool DiagnosticFileSink::OpenSegment() noexcept {
             }
             run_lease_ = handle;
         }
+#else
+        (void)::chmod(run_directory_.c_str(), 0700);
 #endif
         char name[32]{};
         std::snprintf(name, sizeof(name), "segment-%06u.jsonl", segment_index_);
@@ -388,6 +394,7 @@ bool DiagnosticFileSink::OpenSegment() noexcept {
             output_.clear();
             return false;
         }
+        (void)::chmod(path.c_str(), 0600);
         quota_checked_segment_ = false;
         // Query the opened stream itself, not a separately resolved pathname.
         // app only guarantees seeking before writes, so explicitly seek here.

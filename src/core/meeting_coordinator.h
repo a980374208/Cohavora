@@ -92,13 +92,24 @@ struct MeetingDetail {
     QString meetingName;
     QString creatorUserId;
     QString hostUserId;
+    QStringList coHostUserIds;
     QString effectiveHostUserId() const {
         return hostUserId.isEmpty() ? creatorUserId : hostUserId;
+    }
+    bool isHostUser(const QString &uid) const {
+        const QString host = effectiveHostUserId();
+        return !uid.isEmpty() && !host.isEmpty() && uid == host;
+    }
+    bool isCoHostUser(const QString &uid) const {
+        return !uid.isEmpty() && !isHostUser(uid) && coHostUserIds.contains(uid);
     }
     int64_t startTime = 0;
     int64_t endTime = 0;
     bool disableMicrophoneOnJoin = false;
     bool disableCameraOnJoin = false;
+    bool canParticipantsEnableCamera = true;
+    bool canParticipantsUnmuteMicrophone = true;
+    bool canParticipantsShareScreen = true;
     bool lockMeeting = false;
     bool canJoinEarly = true;
 };
@@ -132,6 +143,7 @@ struct ParticipantInfo {
     QString name;
     bool isLocal = false;
     bool isHost = false;
+    bool isCoHost = false;
     bool isHandRaised = false;
     livekit::ParticipantKind kind = livekit::ParticipantKind::Standard;
     bool isEncrypted = false;
@@ -194,6 +206,10 @@ public:
     const MeetingDetail &meetingDetail() const { return _meetingDetail; }
     const MeetingRoomInfo &roomInfo() const { return _roomInfo; }
     bool isHost() const;
+    bool isCoHost() const;
+    bool isHostOrCoHost() const { return isHost() || isCoHost(); }
+    bool canModerateParticipant(const QString &targetUserId) const;
+    bool canPublishLocalTrackSource(livekit::TrackSource source) const;
     bool isLocalHandRaised() const { return _localHandRaised; }
     bool hasSipParticipants() const;
     static InitialMediaState resolveInitialMediaState(
@@ -272,7 +288,9 @@ public:
     static livekit::remote_control::Capabilities remoteControlCapabilities();
     static bool remoteControlAvailable() { return remoteControlCapabilities().canControl(); }
     bool canStartScreenShare() const {
-        return isMeetingReady() && livekit::DesktopCaptureSupported();
+        return isMeetingReady() &&
+            livekit::DesktopCaptureSupported() &&
+            canPublishLocalTrackSource(livekit::TrackSource::ScreenShareVideo);
     }
     void requestScreenShareSources();
     void startScreenShare(livekit::DesktopSource source, std::optional<int> fps = std::nullopt);
@@ -598,6 +616,7 @@ private:
         std::function<void(const QString &, ResultCallback<bool>, HttpRequestContext)> leaveMeetingWithContext;
         std::function<void(const QString &, ResultCallback<bool>, HttpRequestContext)> endMeetingWithContext;
         std::function<void(const QString &, const QString &, ResultCallback<bool>, HttpRequestContext)> setMeetingHost;
+        std::function<void(const QString &, const QString &, ResultCallback<LiveKitAuthInfo>, HttpRequestContext)> joinMeetingForCredentialsWithContext;
     };
     using RoomStartHook = std::function<void(const QString &, const QString &)>;
     enum class AdmissionStage {
@@ -618,6 +637,13 @@ private:
     uint64_t invalidateAdmission();
     void finishLeavingMeeting(bool endedForAll);
     void applyMeetingHost(const QString &userId, const QString &operatorName);
+    void applyMeetingCoHostChangeOnUiThread(const QString &userId, bool assigned);
+    bool authorizeInboundModerationOnUiThread(
+        bool originIsServer,
+        const QString &senderIdentity,
+        const QString &claimedOperatorId,
+        const QString &targetIdentity,
+        int actionKind) const;
     void failEncryptionAdmission(const QString &detail);
     void attachAdmissionTelemetry(
         const std::shared_ptr<livekit::telemetry::SessionTelemetry> &telemetry);

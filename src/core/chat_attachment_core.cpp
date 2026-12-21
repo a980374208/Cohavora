@@ -1598,4 +1598,91 @@ void OutboundAttachmentQueue::PruneCache(std::int64_t now_ms) {
     }
 }
 
+bool IsDirectOpenBlockedAttachment(std::string_view file_name_or_path) noexcept {
+    if (file_name_or_path.empty()) return false;
+    std::size_t sep = file_name_or_path.find_last_of("/\\");
+    std::string_view base = (sep == std::string_view::npos)
+        ? file_name_or_path
+        : file_name_or_path.substr(sep + 1u);
+    // Strip NTFS Alternate Data Stream suffix (e.g., payload.exe:Zone.Identifier).
+    if (const std::size_t colon = base.find(':'); colon != std::string_view::npos) {
+        base = base.substr(0, colon);
+    }
+    while (!base.empty() && (base.back() == ' ' || base.back() == '\t' || base.back() == '.')) {
+        base.remove_suffix(1u);
+    }
+    const std::size_t dot = base.rfind('.');
+    if (dot == std::string_view::npos || dot + 1u >= base.size()) {
+        return false;
+    }
+    const std::string_view raw_ext = base.substr(dot + 1u);
+    if (raw_ext.empty() || raw_ext.size() > 16u) {
+        return false;
+    }
+    char lower_buf[16]{};
+    for (std::size_t i = 0; i < raw_ext.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw_ext[i]);
+        lower_buf[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+    }
+    const std::string_view ext(lower_buf, raw_ext.size());
+    static constexpr std::array<std::string_view, 71> kBlockedExts = {
+        "exe", "msi", "msp", "mst", "bat", "cmd", "com", "scr", "pif",
+        "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "mjs", "cjs",
+        "wsf", "wsh", "hta", "cpl", "reg", "lnk", "url", "website", "scf",
+        "inf", "ins", "isp", "jar", "jnlp", "apk", "aab", "dex", "hap",
+        "app", "command", "workflow", "action", "sh", "bash", "zsh", "csh",
+        "ksh", "fish", "desktop", "appimage", "run", "bin", "dmg", "pkg",
+        "mpkg", "iso", "img", "vhd", "vhdx", "dll", "so", "dylib", "ocx",
+        "sys", "drv", "py", "pyw", "rb", "pl", "php", "lua", "tcl", "chm",
+    };
+    for (const auto blocked : kBlockedExts) {
+        if (ext == blocked) return true;
+    }
+    return ext == "hlp" || ext == "mht" || ext == "mhtml" || ext == "svg";
+}
+
+bool IsAllowedRichTextExternalUrl(std::string_view raw_url) noexcept {
+    while (!raw_url.empty() && (raw_url.front() == ' ' || raw_url.front() == '\t')) {
+        raw_url.remove_prefix(1u);
+    }
+    while (!raw_url.empty() && (raw_url.back() == ' ' || raw_url.back() == '\t')) {
+        raw_url.remove_suffix(1u);
+    }
+    if (raw_url.empty() || raw_url.size() > 2048u) {
+        return false;
+    }
+    for (const char ch : raw_url) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u <= 0x1Fu || u == 0x7Fu) {
+            return false;
+        }
+    }
+    const auto starts_ci = [](std::string_view s, std::string_view prefix) noexcept -> bool {
+        if (s.size() < prefix.size()) return false;
+        for (std::size_t i = 0; i < prefix.size(); ++i) {
+            unsigned char a = static_cast<unsigned char>(s[i]);
+            unsigned char b = static_cast<unsigned char>(prefix[i]);
+            if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+            if (a != b) return false;
+        }
+        return true;
+    };
+    if (starts_ci(raw_url, "cohavora://")) {
+        const std::string_view rest = raw_url.substr(11u);
+        return !rest.empty() && rest.front() != '/' && rest.front() != ' ';
+    }
+    std::string_view rest;
+    if (starts_ci(raw_url, "https://")) {
+        rest = raw_url.substr(8u);
+    } else if (starts_ci(raw_url, "http://")) {
+        rest = raw_url.substr(7u);
+    } else {
+        return false;
+    }
+    if (rest.empty()) return false;
+    const char first = rest.front();
+    return first != '/' && first != '\\' && first != '?' && first != '#' && first != ' ';
+}
+
 } // namespace cohavora::chat

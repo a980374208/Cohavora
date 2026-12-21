@@ -1,5 +1,6 @@
 #include "src/core/contact_snapshot_store.h"
 
+#include "src/core/local_archive_cipher.h"
 #include "src/core/service_account_scope.h"
 
 #include <QtCore/QDir>
@@ -79,7 +80,13 @@ ContactCacheSnapshot ContactSnapshotStore::load(const QString &accountKey) const
     if (file.size() <= 0 || file.size() > kMaxSnapshotBytes) {
         return snap;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    const QByteArray raw = file.readAll();
+    const auto plain = LocalArchiveCipher::openArchiveBlob(
+        raw, QStringLiteral("contacts_cache"), safeScopeKey(accountKey), QStringLiteral("snapshot"));
+    if (!plain) {
+        return snap;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(*plain);
     if (!doc.isObject()) return snap;
     const QJsonObject root = doc.object();
     if (root.value(QStringLiteral("version")).toInt(0) != kSnapshotSchemaVersion) {
@@ -130,16 +137,28 @@ bool ContactSnapshotStore::save(const QString &accountKey, const ContactCacheSna
     root.insert(QStringLiteral("groups"), groupsArr);
     root.insert(QStringLiteral("departments"), deptsArr);
 
+    const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (data.size() + LocalArchiveCipher::kEnvelopeOverheadBytes > kMaxSnapshotBytes) {
+        return false;
+    }
+    const auto sealed = LocalArchiveCipher::sealArchiveBlob(
+        data, QStringLiteral("contacts_cache"), safeScopeKey(accountKey), QStringLiteral("snapshot"));
+    if (!sealed || sealed->size() > kMaxSnapshotBytes) {
+        return false;
+    }
     QSaveFile saveFile(path);
     if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (data.size() > kMaxSnapshotBytes || saveFile.write(data) != data.size()) {
+    if (saveFile.write(*sealed) != sealed->size()) {
         saveFile.cancelWriting();
         return false;
     }
-    return saveFile.commit();
+    if (!saveFile.commit()) {
+        return false;
+    }
+    LocalArchiveCipher::hardenPrivateArchivePath(fi.absolutePath(), path);
+    return true;
 }
 
 bool ContactSnapshotStore::clear(const QString &accountKey) const {

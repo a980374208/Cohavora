@@ -429,6 +429,72 @@ Java_com_cohavora_kernel_ProtocolNative_moderationDecodeHandCommand(
     });
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationParseRoomAuthorityJson(
+    JNIEnv* env, jclass, jstring rawMetadataJson) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string raw = JStringToUtf8(env, rawMetadataJson);
+        std::string out;
+        const bool ok = FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_parse_room_authority_json(raw.c_str(), buf, cap, out_len);
+        }, out);
+        return ok && !out.empty() ? SafeNewStringUtf(env, out) : nullptr;
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationAuthorizeAction(
+    JNIEnv* env,
+    jclass,
+    jboolean originIsServer,
+    jstring senderIdentity,
+    jstring claimedOperatorId,
+    jstring targetIdentity,
+    jstring effectiveHostId,
+    jobjectArray coHostIds,
+    jint actionKind) {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+        const std::string sender = JStringToUtf8(env, senderIdentity);
+        const std::string claimed = JStringToUtf8(env, claimedOperatorId);
+        const std::string target = JStringToUtf8(env, targetIdentity);
+        const std::string host = JStringToUtf8(env, effectiveHostId);
+        const std::vector<std::string> cohosts = JStringArrayToVector(env, coHostIds);
+        std::vector<const char*> ptrs;
+        ptrs.reserve(cohosts.size());
+        for (const auto& cid : cohosts) {
+            ptrs.push_back(cid.c_str());
+        }
+        const uint8_t allowed = cohavora_moderation_authorize_action(
+            originIsServer == JNI_TRUE ? 1u : 0u,
+            sender.c_str(),
+            claimed.c_str(),
+            target.c_str(),
+            host.c_str(),
+            ptrs.empty() ? nullptr : ptrs.data(),
+            ptrs.size(),
+            static_cast<int32_t>(actionKind));
+        return allowed != 0u ? JNI_TRUE : JNI_FALSE;
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationDecodeNotifyJson(
+    JNIEnv* env, jclass, jbyteArray payload, jstring localUserId) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const auto bytes = JByteArrayToBytes(env, payload);
+        if (bytes.empty()) {
+            return nullptr;
+        }
+        const std::string local_id = JStringToUtf8(env, localUserId);
+        std::string out;
+        const bool ok = FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_decode_notify_json(
+                bytes.data(), bytes.size(), local_id.c_str(), buf, cap, out_len);
+        }, out);
+        return ok && !out.empty() ? SafeNewStringUtf(env, out) : nullptr;
+    });
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_ProtocolNative_transcriptCreate(
     JNIEnv* env, jclass, jint maxEntries) {

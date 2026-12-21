@@ -33,6 +33,45 @@ export interface StreamOperateEvent {
   microphoneOnEntry: boolean;
 }
 
+export interface RoomAuthorityInfo {
+  valid: boolean;
+  meetingId: string;
+  creatorUserId: string;
+  hostUserId: string;
+  effectiveHostUserId: string;
+  coHostUserIds: Array<string>;
+  canParticipantsEnableCamera: boolean;
+  canParticipantsUnmuteMicrophone: boolean;
+  canParticipantsShareScreen: boolean;
+}
+
+export interface DecodedNotifyMeetingEvent {
+  type: string;
+  operatorUserId: string;
+  matchedLocal: boolean;
+  hasCameraOnEntry: boolean;
+  cameraOnEntry: boolean;
+  hasMicrophoneOnEntry: boolean;
+  microphoneOnEntry: boolean;
+  operatorNickname: string;
+  userId: string;
+  hostType: string;
+  nickname: string;
+  reasonCode: number;
+  reason: string;
+}
+
+export const MOD_ACTION_KICK_OFF_NOTIFY: number = 0;
+export const MOD_ACTION_MEETING_HOST_NOTIFY: number = 1;
+export const MOD_ACTION_STREAM_OPERATE: number = 2;
+export const MOD_ACTION_MUTE_PARTICIPANT: number = 3;
+export const MOD_ACTION_MUTE_ALL: number = 4;
+export const MOD_ACTION_UNMUTE_ALL: number = 5;
+export const MOD_ACTION_LOWER_HAND: number = 6;
+export const MOD_ACTION_REMOVE_PARTICIPANT: number = 7;
+export const MOD_ACTION_END_MEETING_FOR_ALL: number = 8;
+export const MOD_ACTION_SPOTLIGHT: number = 9;
+
 export class MeetingModerationCodec {
   public static encode(packet: ModerationPacket): string {
     return BusinessNativeBridge.moderationEncodeJson(
@@ -167,6 +206,106 @@ export class MeetingModerationCodec {
       return false;
     }
     return null;
+  }
+
+  public static parseRoomAuthority(rawMetadata: string): RoomAuthorityInfo {
+    const empty: RoomAuthorityInfo = {
+      valid: false,
+      meetingId: '',
+      creatorUserId: '',
+      hostUserId: '',
+      effectiveHostUserId: '',
+      coHostUserIds: [],
+      canParticipantsEnableCamera: true,
+      canParticipantsUnmuteMicrophone: true,
+      canParticipantsShareScreen: true
+    };
+    const trimmed: string = rawMetadata.trim();
+    if (trimmed.length === 0) {
+      return empty;
+    }
+    const json: string = BusinessNativeBridge.moderationParseRoomAuthorityJson(trimmed);
+    if (json.length === 0) {
+      return empty;
+    }
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(json);
+    if (rec === null) {
+      return empty;
+    }
+    const rawCoHosts: Array<Object> = JsonFieldReader.arr(rec, 'coHostUserIds');
+    const coHostUserIds: Array<string> = [];
+    for (let i: number = 0; i < rawCoHosts.length; i++) {
+      if (typeof rawCoHosts[i] === 'string') {
+        const cid: string = (rawCoHosts[i] as string).trim();
+        if (cid.length > 0 && coHostUserIds.indexOf(cid) < 0) {
+          coHostUserIds.push(cid);
+        }
+      }
+    }
+    return {
+      valid: JsonFieldReader.bool(rec, 'valid', false),
+      meetingId: JsonFieldReader.str(rec, 'meetingId').trim(),
+      creatorUserId: JsonFieldReader.str(rec, 'creatorUserId').trim(),
+      hostUserId: JsonFieldReader.str(rec, 'hostUserId').trim(),
+      effectiveHostUserId: JsonFieldReader.str(rec, 'effectiveHostUserId').trim(),
+      coHostUserIds: coHostUserIds,
+      canParticipantsEnableCamera: JsonFieldReader.bool(rec, 'canParticipantsEnableCamera', true),
+      canParticipantsUnmuteMicrophone: JsonFieldReader.bool(rec, 'canParticipantsUnmuteMicrophone', true),
+      canParticipantsShareScreen: JsonFieldReader.bool(rec, 'canParticipantsShareScreen', true)
+    };
+  }
+
+  public static authorizeAction(
+    originIsServer: boolean,
+    senderIdentity: string,
+    claimedOperatorId: string,
+    targetIdentity: string,
+    effectiveHostId: string,
+    coHostIds: Array<string>,
+    actionKind: number
+  ): boolean {
+    return BusinessNativeBridge.moderationAuthorizeAction(
+      originIsServer,
+      senderIdentity,
+      claimedOperatorId,
+      targetIdentity,
+      effectiveHostId,
+      coHostIds,
+      actionKind
+    );
+  }
+
+  public static decodeNotifyForLocal(
+    payload: ArrayBuffer | Uint8Array,
+    localIdentity: string
+  ): DecodedNotifyMeetingEvent | null {
+    const json: string = BusinessNativeBridge.moderationDecodeNotifyJson(payload, localIdentity.trim());
+    if (json.length === 0) {
+      return null;
+    }
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(json);
+    if (rec === null) {
+      return null;
+    }
+    const evType: string = JsonFieldReader.str(rec, 'type');
+    if (evType.length === 0) {
+      return null;
+    }
+    return {
+      type: evType,
+      operatorUserId: JsonFieldReader.str(rec, 'operatorUserId').trim(),
+      matchedLocal: JsonFieldReader.bool(rec, 'matchedLocal', false),
+      hasCameraOnEntry: JsonFieldReader.bool(rec, 'hasCameraOnEntry', false),
+      cameraOnEntry: JsonFieldReader.bool(rec, 'cameraOnEntry', false),
+      hasMicrophoneOnEntry: JsonFieldReader.bool(rec, 'hasMicrophoneOnEntry', false),
+      microphoneOnEntry: JsonFieldReader.bool(rec, 'microphoneOnEntry', false),
+      operatorNickname: JsonFieldReader.str(rec, 'operatorNickname').trim(),
+      userId: JsonFieldReader.str(rec, 'userId').trim(),
+      hostType: JsonFieldReader.str(rec, 'hostType').trim(),
+      nickname: JsonFieldReader.str(rec, 'nickname').trim(),
+      reasonCode: JsonFieldReader.num(rec, 'reasonCode', -1),
+      reason: JsonFieldReader.str(rec, 'reason')
+    };
   }
 
   private static commandToInt(cmd: ModerationCommandType): number {

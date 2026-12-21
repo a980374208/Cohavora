@@ -247,6 +247,7 @@ nlohmann::json SerializePreferencesSnapshot(const OpenMeeting::SessionManager &s
 		{"screenShareE2ee", sec.screenShareE2ee},
 		{"meetingDetailsE2ee", sec.meetingDetailsE2ee},
 		{"allMeetingsE2ee", sec.allMeetingsE2ee},
+		{"persistEncryptedMeetingHistory", sec.persistEncryptedMeetingHistory},
 		{"hasMeetingEncryptionKey", session.hasMeetingEncryptionKey()},
 		{"theme", MeetingUI::AppTheme::themeId(MeetingUI::AppTheme::selectedTheme()).toStdString()},
 		{"language", MeetingUI::AppTranslation::languageId(MeetingUI::AppTranslation::selectedLanguage()).toStdString()},
@@ -1828,6 +1829,7 @@ void AutomationHostBridge::dispatchOnUiThread(
 		setSecBool("screenShareE2ee", "screen_share_e2ee", sec.screenShareE2ee);
 		setSecBool("meetingDetailsE2ee", "meeting_details_e2ee", sec.meetingDetailsE2ee);
 		setSecBool("allMeetingsE2ee", "all_meetings_e2ee", sec.allMeetingsE2ee);
+		setSecBool("persistEncryptedMeetingHistory", "persist_encrypted_meeting_history", sec.persistEncryptedMeetingHistory);
 		if (secChanged) {
 			session.setMeetingSecurityPreferences(sec);
 		}

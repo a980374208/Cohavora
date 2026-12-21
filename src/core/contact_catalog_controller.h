@@ -156,6 +156,7 @@ private:
     qint64 _pendingRequestCount = 0;
     bool _loading = false;
     QString _lastError;
+    QString _activeAccountScopeKey;
 
     quint64 _snapshotGeneration = 0;
     quint64 _orgTreeGeneration = 0;

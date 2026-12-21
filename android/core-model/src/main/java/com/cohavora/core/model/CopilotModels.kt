@@ -470,6 +470,7 @@ data class CopilotSessionData(
     val title: String,
     val updatedAtMs: Long = 0L,
     val messages: List<CopilotMessageUi> = emptyList(),
+    val pendingActions: List<CopilotPendingActionUi> = emptyList(),
 )
 
 data class CopilotProbeResultUi(

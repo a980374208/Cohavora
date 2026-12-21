@@ -2673,6 +2673,43 @@ export class BusinessNativeBridge {
       .moderationDecodeHandJson(rawJson);
   }
 
+  public static moderationParseRoomAuthorityJson(rawMetadataJson: string): string {
+    return BusinessNativeBridge
+      .mod('moderationParseRoomAuthorityJson')
+      .moderationParseRoomAuthorityJson(rawMetadataJson);
+  }
+
+  public static moderationAuthorizeAction(
+    originIsServer: boolean,
+    senderIdentity: string,
+    claimedOperatorId: string,
+    targetIdentity: string,
+    effectiveHostId: string,
+    coHostIds: Array<string>,
+    actionKind: number
+  ): boolean {
+    return BusinessNativeBridge
+      .mod('moderationAuthorizeAction')
+      .moderationAuthorizeAction(
+        originIsServer,
+        senderIdentity,
+        claimedOperatorId,
+        targetIdentity,
+        effectiveHostId,
+        coHostIds,
+        actionKind
+      );
+  }
+
+  public static moderationDecodeNotifyJson(
+    payload: ArrayBuffer | Uint8Array,
+    localUserId: string
+  ): string {
+    return BusinessNativeBridge
+      .mod('moderationDecodeNotifyJson')
+      .moderationDecodeNotifyJson(payload, localUserId);
+  }
+
   public static transcriptCreate(maxEntries: number): Object {
     return BusinessNativeBridge
       .mod('transcriptAggregatorCreate')

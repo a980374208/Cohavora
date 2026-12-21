@@ -853,6 +853,41 @@ void OpenMeetingHttpClient::joinMeeting(const QString &meetingId, const QString 
     }, true, std::move(context));
 }
 
+void OpenMeetingHttpClient::joinMeetingWithCredentials(const QString &meetingId, const QString &password,
+                                                       ResultCallback<LiveKitAuthInfo> callback,
+                                                       HttpRequestContext context) {
+    QJsonObject body;
+    body["userID"] = _currentUser.userId;
+    body["meetingID"] = meetingId;
+    if (!password.isEmpty()) {
+        body["password"] = password;
+    }
+
+    sendPost("/meeting/join_meeting", body, [callback, meetingId](bool ok, const QJsonValue &data, const HttpError &err) {
+        if (!ok) {
+            if (callback) callback(false, LiveKitAuthInfo{}, err);
+            return;
+        }
+        LiveKitAuthInfo auth;
+        auth.meetingId = meetingId;
+        if (data.isObject()) {
+            const QJsonObject root = data.toObject();
+            const auto policy = root.value(QStringLiteral("e2eeRequired"));
+            if (policy.isBool()) {
+                auth.e2eeRequired = policy.toBool();
+            }
+            const QString resolvedMeetingId = root.value(QStringLiteral("meetingID")).toString();
+            if (!resolvedMeetingId.isEmpty()) {
+                auth.meetingId = resolvedMeetingId;
+            }
+            const QJsonObject liveKit = root.value(QStringLiteral("liveKit")).toObject();
+            auth.url = liveKit.value(QStringLiteral("url")).toString();
+            auth.token = liveKit.value(QStringLiteral("token")).toString();
+        }
+        if (callback) callback(true, auth, err);
+    }, true, std::move(context));
+}
+
 void OpenMeetingHttpClient::getMeetingToken(const QString &meetingId,
                                             ResultCallback<LiveKitAuthInfo> callback,
                                             HttpRequestContext context) {

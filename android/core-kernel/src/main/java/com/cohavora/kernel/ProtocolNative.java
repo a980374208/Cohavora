@@ -65,6 +65,28 @@ public final class ProtocolNative {
     public static native String moderationDecodeHandCommand(byte[] payload, long nowMs);
     public static native String moderationDecodeStreamOperateLocalJson(byte[] payload, String localUserId);
 
+    public static final int MOD_ACTION_KICK_OFF_NOTIFY = 0;
+    public static final int MOD_ACTION_MEETING_HOST_NOTIFY = 1;
+    public static final int MOD_ACTION_STREAM_OPERATE = 2;
+    public static final int MOD_ACTION_MUTE_PARTICIPANT = 3;
+    public static final int MOD_ACTION_MUTE_ALL = 4;
+    public static final int MOD_ACTION_UNMUTE_ALL = 5;
+    public static final int MOD_ACTION_LOWER_HAND = 6;
+    public static final int MOD_ACTION_REMOVE_PARTICIPANT = 7;
+    public static final int MOD_ACTION_END_MEETING_FOR_ALL = 8;
+    public static final int MOD_ACTION_SPOTLIGHT = 9;
+
+    public static native String moderationParseRoomAuthorityJson(String rawMetadataJson);
+    public static native boolean moderationAuthorizeAction(
+        boolean originIsServer,
+        String senderIdentity,
+        String claimedOperatorId,
+        String targetIdentity,
+        String effectiveHostId,
+        String[] coHostIds,
+        int actionKind);
+    public static native String moderationDecodeNotifyJson(byte[] payload, String localUserId);
+
     public static native long transcriptCreate(int maxEntries);
     public static native void transcriptDestroy(long handle);
     public static native void transcriptClear(long handle);

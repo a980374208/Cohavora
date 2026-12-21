@@ -639,6 +639,98 @@ cohavora_business_status cohavora_moderation_decode_json(
     }
 }
 
+cohavora_business_status cohavora_moderation_parse_room_authority_json(
+    const char* raw_metadata_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (!raw_metadata_json) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const auto parsed = cohavora::moderation::ParseRoomAuthorityMetadata(
+            SafeStringView(raw_metadata_json));
+        const std::string serialized =
+            cohavora::moderation::SerializeRoomAuthorityMetadataJson(parsed);
+        return WriteStringBuffer(serialized, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    }
+}
+
+uint8_t cohavora_moderation_authorize_action(
+    uint8_t origin_is_server,
+    const char* sender_identity,
+    const char* claimed_operator_id,
+    const char* target_identity,
+    const char* effective_host_id,
+    const char* const* cohost_ids,
+    size_t cohost_count,
+    int32_t action_kind) {
+    if (action_kind < COHAVORA_MODERATION_ACTION_KICK_OFF_NOTIFY ||
+        action_kind > COHAVORA_MODERATION_ACTION_SPOTLIGHT) {
+        return 0u;
+    }
+    if (cohost_count > 0 && !cohost_ids) {
+        return 0u;
+    }
+    try {
+        std::vector<std::string> cohosts;
+        const size_t capped = (std::min)(cohost_count, static_cast<size_t>(COHAVORA_MODERATION_MAX_TARGETS));
+        cohosts.reserve(capped);
+        for (size_t i = 0; i < capped; ++i) {
+            if (cohost_ids[i] && cohost_ids[i][0] != '\0') {
+                cohosts.emplace_back(cohost_ids[i]);
+            }
+        }
+        const bool allowed = cohavora::moderation::AuthorizeModerationAction(
+            origin_is_server != 0u,
+            SafeStringView(sender_identity),
+            SafeStringView(claimed_operator_id),
+            SafeStringView(target_identity),
+            SafeStringView(effective_host_id),
+            cohosts,
+            static_cast<cohavora::moderation::ModerationActionKind>(action_kind));
+        return allowed ? 1u : 0u;
+    } catch (...) {
+        return 0u;
+    }
+}
+
+cohavora_business_status cohavora_moderation_decode_notify_json(
+    const uint8_t* data,
+    size_t len,
+    const char* local_user_id,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    if (!data || len == 0) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const auto serialized = cohavora::moderation::DecodeNotifyMeetingDataToJson(
+            data, len, SafeStringView(local_user_id));
+        if (!serialized) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        return WriteStringBuffer(*serialized, out_buf, out_cap, out_len);
+    } catch (const std::bad_alloc&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (const std::invalid_argument&) {
+        return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception&) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
+    }
+}
+
 cohavora_transcript_aggregator* cohavora_transcript_aggregator_create(size_t max_entries) {
     return GuardValue<cohavora_transcript_aggregator*>(nullptr, [&]() {
         const size_t effective = max_entries == 0

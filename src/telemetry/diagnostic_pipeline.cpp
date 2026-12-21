@@ -1,6 +1,7 @@
 #include "diagnostic_pipeline.h"
 
 #include "diagnostic_file_sink.h"
+#include "src/core/detail/atomic_shared_ptr.h"
 
 #include <algorithm>
 #include <random>
@@ -15,8 +16,8 @@
 namespace livekit::diagnostic {
 namespace {
 
-std::atomic<std::shared_ptr<std::weak_ptr<DiagnosticPipeline>>>& BusinessPipelineSlot() noexcept {
-    static auto* slot = new std::atomic<std::shared_ptr<std::weak_ptr<DiagnosticPipeline>>>();
+livekit::detail::AtomicSharedPtr<std::weak_ptr<DiagnosticPipeline>>& BusinessPipelineSlot() noexcept {
+    static auto* slot = new livekit::detail::AtomicSharedPtr<std::weak_ptr<DiagnosticPipeline>>();
     return *slot;
 }
 

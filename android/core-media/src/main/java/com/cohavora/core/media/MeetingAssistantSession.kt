@@ -2995,12 +2995,22 @@ internal class MeetingAssistantSession(
 
     private fun capturePersistenceSnapshotLocked(): Pair<String, List<CopilotSessionData>>? {
         if (persistenceListener == null) return null
+        val activePending = pendingEntries.values.map {
+            CopilotPendingActionUi(
+                pendingId = it.pendingId,
+                callId = it.callId,
+                toolId = it.action.tool.id,
+                preview = it.action.preview,
+                inMeeting = it.inMeeting,
+            )
+        }
         val list = sessions.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS).map { s ->
             CopilotSessionData(
                 sessionId = s.sessionId,
                 title = s.title,
                 updatedAtMs = s.updatedAtMs,
                 messages = s.uiMessages.takeLast(MAX_MESSAGES_PER_SESSION).map { it.copy(isStreaming = false) },
+                pendingActions = if (s.sessionId == activeSessionId) activePending else emptyList(),
             )
         }
         return (activeSessionId to list).also { pendingPersistence = it }

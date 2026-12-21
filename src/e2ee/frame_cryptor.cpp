@@ -256,7 +256,7 @@ private:
     }
     std::mutex cryptor_mutex_;
     webrtc::scoped_refptr<webrtc::FrameCryptorTransformer> cryptor_;
-    std::atomic<std::shared_ptr<const CryptorSlot>> cryptor_slot_;
+    detail::AtomicSharedPtr<const CryptorSlot> cryptor_slot_;
     std::shared_ptr<E2eeManager::MediaObservation> observation_;
     std::shared_ptr<std::atomic<int>> index_;
     std::shared_ptr<void> owner_;
@@ -590,8 +590,9 @@ void FrameCryptor::set_key_index(int index) {
 
 bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload, std::vector<uint8_t>& encrypted_payload) {
     if (!enabled()) {
-        encrypted_payload = unencrypted_payload;
-        return true;
+        encrypted_payload.clear();
+        state_ = EncryptionState::INTERNAL_ERROR;
+        return false;
     }
 
     if (!key_provider_) {
@@ -665,8 +666,9 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
 
 bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, std::vector<uint8_t>& decrypted_payload) {
     if (!enabled()) {
-        decrypted_payload = encrypted_payload;
-        return true;
+        decrypted_payload.clear();
+        state_ = EncryptionState::INTERNAL_ERROR;
+        return false;
     }
 
     if (encrypted_payload.size() < (12 + 16)) { // 12-byte IV + 16-byte Tag minimum

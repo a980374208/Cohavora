@@ -95,9 +95,14 @@ public:
     void createImmediateMeeting(const QString &title, int durationSeconds, ResultCallback<LiveKitAuthInfo> callback,
                                 HttpRequestContext context = {});
 
-    // 4. Join meeting (Phase 1: business validation)
+    // 4. Join meeting (Phase 1: business validation; legacy bool callback)
     void joinMeeting(const QString &meetingId, const QString &password, ResultCallback<bool> callback,
                      HttpRequestContext context = {});
+
+    // 4.1 Join meeting and parse inline LiveKit credentials when returned by server (empty url/token triggers fallback)
+    void joinMeetingWithCredentials(const QString &meetingId, const QString &password,
+                                    ResultCallback<LiveKitAuthInfo> callback,
+                                    HttpRequestContext context = {});
 
     // 5. Exchange for meeting LiveKit Token (Phase 2: credential retrieval)
     void getMeetingToken(const QString &meetingId, ResultCallback<LiveKitAuthInfo> callback,

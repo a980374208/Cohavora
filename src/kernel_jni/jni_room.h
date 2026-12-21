@@ -53,7 +53,13 @@ private:
     bool attached_ = false;
 };
 
+constexpr uint32_t kJniMagicRuntime = 0x43485652u;
+constexpr uint32_t kJniMagicRoom = 0x4348524Du;
+constexpr uint32_t kJniMagicTokenSource = 0x4348544Bu;
+constexpr uint32_t kJniMagicDestroyed = 0xDEAD0000u;
+
 struct JniRuntimeWrapper {
+    std::atomic<uint32_t> magic{kJniMagicRuntime};
     cohavora_kernel_runtime* runtime = nullptr;
     std::shared_ptr<TlsVerifierContext> tls_ctx;
 };
@@ -106,7 +112,10 @@ struct EventMethodCache {
 };
 
 struct JniRoomWrapper {
+    std::atomic<uint32_t> magic{kJniMagicRoom};
     std::atomic<cohavora_room*> room{nullptr};
+    std::atomic<uint32_t> data_track_in_flight_frames{0};
+    std::atomic<uint64_t> data_track_dropped_frames{0};
     RoomListenerContext* room_listener = nullptr;
     std::mutex wb_config_mutex;
     std::string wb_doc_id;
@@ -135,10 +144,29 @@ struct TokenFetchContext {
 };
 
 struct JniTokenSourceWrapper {
+    std::atomic<uint32_t> magic{kJniMagicTokenSource};
     cohavora_token_source* source = nullptr;
     std::mutex fetches_mutex;
     std::vector<TokenFetchContext*> pending_fetches;
 };
+
+inline JniRuntimeWrapper* UnwrapCheckedRuntime(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    auto* w = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(handle));
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicRuntime) ? w : nullptr;
+}
+
+inline JniRoomWrapper* UnwrapCheckedRoom(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    auto* w = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(handle));
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicRoom) ? w : nullptr;
+}
+
+inline JniTokenSourceWrapper* UnwrapCheckedTokenSource(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    auto* w = reinterpret_cast<JniTokenSourceWrapper*>(static_cast<uintptr_t>(handle));
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicTokenSource) ? w : nullptr;
+}
 
 void ReleaseRoomCompletion(CompletionContext* ctx, JNIEnv* env);
 std::string JStringToUtf8(JNIEnv* env, jstring value);

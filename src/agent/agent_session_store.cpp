@@ -451,8 +451,15 @@ QString AgentSessionStore::sessionFilePath(const QString &accountKey) const {
 
 AgentSessionStore::LoadedSessions AgentSessionStore::loadAccountSessions(const QString &accountKey) const {
 	LoadedSessions loaded;
-	const auto source = readHistoryObject(sessionFilePath(accountKey), kStorageSchemaVersion,
-		QStringLiteral("sessions"), kMaxSessionFileBytes);
+	const auto source = readHistoryObject(
+		sessionFilePath(accountKey),
+		kStorageSchemaVersion,
+		QStringLiteral("sessions"),
+		kMaxSessionFileBytes,
+		false,
+		QStringLiteral("agent_sessions"),
+		safeScopeKey(accountKey),
+		QStringLiteral("sessions"));
 	loaded.writable = source.has_value();
 	if (!source || source->isEmpty()) return loaded;
 	const auto &root = *source;
@@ -567,15 +574,24 @@ bool AgentSessionStore::saveAccountSessions(
 
 	const auto bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
 	if (timings) timings->serializationNs = timer.nsecsElapsed() - timings->preparationNs;
-	if (bytes.size() > kMaxSessionFileBytes) return false;
+	if (bytes.size() + LocalArchiveCipher::kEnvelopeOverheadBytes > kMaxSessionFileBytes) return false;
+	const QString scope = safeScopeKey(accountKey);
 	if (!readHistoryObject(path, kStorageSchemaVersion, QStringLiteral("sessions"),
-			kMaxSessionFileBytes)) return false;
+			kMaxSessionFileBytes, false, QStringLiteral("agent_sessions"), scope, QStringLiteral("sessions"))) {
+		return false;
+	}
+	const auto sealed = LocalArchiveCipher::sealArchiveBlob(
+		bytes, QStringLiteral("agent_sessions"), scope, QStringLiteral("sessions"));
+	if (!sealed || sealed->size() > kMaxSessionFileBytes) return false;
 	QSaveFile save(path);
 	if (!save.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		return false;
 	}
-	if (save.write(bytes) != bytes.size()) return false;
+	if (save.write(*sealed) != sealed->size()) return false;
 	const bool committed = save.commit();
+	if (committed) {
+		LocalArchiveCipher::hardenPrivateArchivePath(fi.absolutePath(), path);
+	}
 	if (timings) timings->commitNs = timer.nsecsElapsed() - timings->preparationNs - timings->serializationNs;
 	return committed;
 }

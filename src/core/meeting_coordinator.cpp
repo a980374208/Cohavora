@@ -1631,6 +1631,21 @@ static ParsedOpenMeetingMetadata ParseOpenMeetingMetadata(const std::string &met
         return result;
     }
 
+    const auto authority = cohavora::moderation::ParseRoomAuthorityMetadata(metadata);
+    if (authority.valid) {
+        parsed.coHostUserIds.clear();
+        for (const auto &cid : authority.cohost_user_ids) {
+            const QString qcid = QString::fromStdString(cid);
+            if (!qcid.isEmpty() && qcid != parsed.effectiveHostUserId() &&
+                !parsed.coHostUserIds.contains(qcid)) {
+                parsed.coHostUserIds.push_back(qcid);
+            }
+        }
+        parsed.canParticipantsEnableCamera = authority.can_participants_enable_camera;
+        parsed.canParticipantsUnmuteMicrophone = authority.can_participants_unmute_microphone;
+        parsed.canParticipantsShareScreen = authority.can_participants_share_screen;
+    }
+
     result.state = OpenMeetingMetadataState::Valid;
     result.detail = std::move(parsed);
     return result;
@@ -1739,6 +1754,11 @@ MeetingCoordinator::AdmissionBackend MeetingCoordinator::makeDefaultAdmissionBac
     backend.setMeetingHost = [&sessionManager](const QString &meetingId,
         const QString &hostUserId, ResultCallback<bool> callback, HttpRequestContext context) {
         sessionManager.httpClient().setMeetingHost(meetingId, hostUserId,
+            std::move(callback), std::move(context));
+    };
+    backend.joinMeetingForCredentialsWithContext = [&sessionManager](const QString &meetingId,
+        const QString &password, ResultCallback<LiveKitAuthInfo> callback, HttpRequestContext context) {
+        sessionManager.httpClient().joinMeetingWithCredentials(meetingId, password,
             std::move(callback), std::move(context));
     };
     return backend;
@@ -1882,6 +1902,87 @@ bool MeetingCoordinator::isHost() const {
     QString myUserId = _sessionManager.userId();
     if (myUserId.isEmpty()) return false;
     return myUserId == _meetingDetail.effectiveHostUserId();
+}
+
+bool MeetingCoordinator::isCoHost() const {
+    QString myUserId = _sessionManager.userId();
+    if (myUserId.isEmpty()) return false;
+    return _meetingDetail.isCoHostUser(myUserId);
+}
+
+bool MeetingCoordinator::canModerateParticipant(const QString &targetUserId) const {
+    const QString myUserId = _sessionManager.userId().trimmed();
+    const QString target = targetUserId.trimmed();
+    if (myUserId.isEmpty() || target.isEmpty() || target == myUserId) return false;
+    if (target.startsWith(QStringLiteral("lk-agent-"))) return false;
+    std::vector<std::string> cohosts;
+    cohosts.reserve(static_cast<size_t>(_meetingDetail.coHostUserIds.size()));
+    for (const auto &cid : _meetingDetail.coHostUserIds) {
+        cohosts.push_back(cid.toStdString());
+    }
+    return cohavora::moderation::AuthorizeModerationAction(
+        false,
+        myUserId.toStdString(),
+        myUserId.toStdString(),
+        target.toStdString(),
+        _meetingDetail.effectiveHostUserId().toStdString(),
+        cohosts,
+        cohavora::moderation::ModerationActionKind::StreamOperate);
+}
+
+bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source) const {
+    if (_room && _room->local_participant()) {
+        if (!_room->local_participant()->permission().AllowsTrackSource(source)) {
+            return false;
+        }
+    }
+    for (const auto &[_, info] : _participants) {
+        if (info.isLocal) {
+            if (!info.permissions.AllowsTrackSource(source)) {
+                return false;
+            }
+            break;
+        }
+    }
+    if (!_meetingDetail.meetingId.isEmpty() && !isHostOrCoHost()) {
+        switch (source) {
+        case livekit::TrackSource::Camera:
+            return _meetingDetail.canParticipantsEnableCamera;
+        case livekit::TrackSource::Microphone:
+            return _meetingDetail.canParticipantsUnmuteMicrophone;
+        case livekit::TrackSource::ScreenShareVideo:
+        case livekit::TrackSource::ScreenShareAudio:
+            return _meetingDetail.canParticipantsShareScreen;
+        case livekit::TrackSource::Unknown:
+            break;
+        }
+    }
+    return true;
+}
+
+bool MeetingCoordinator::authorizeInboundModerationOnUiThread(
+    bool originIsServer,
+    const QString &senderIdentity,
+    const QString &claimedOperatorId,
+    const QString &targetIdentity,
+    int actionKind) const {
+    if (actionKind < static_cast<int>(cohavora::moderation::ModerationActionKind::KickOffNotify) ||
+        actionKind > static_cast<int>(cohavora::moderation::ModerationActionKind::Spotlight)) {
+        return false;
+    }
+    std::vector<std::string> cohosts;
+    cohosts.reserve(static_cast<size_t>(_meetingDetail.coHostUserIds.size()));
+    for (const auto &cid : _meetingDetail.coHostUserIds) {
+        cohosts.push_back(cid.toStdString());
+    }
+    return cohavora::moderation::AuthorizeModerationAction(
+        originIsServer,
+        senderIdentity.toStdString(),
+        claimedOperatorId.toStdString(),
+        targetIdentity.toStdString(),
+        _meetingDetail.effectiveHostUserId().toStdString(),
+        cohosts,
+        static_cast<cohavora::moderation::ModerationActionKind>(actionKind));
 }
 
 uint64_t MeetingCoordinator::beginAdmission(AdmissionStage stage) {
@@ -2282,29 +2383,38 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         return;
     }
 
-    // Phase 1: Authenticate password and meeting validity with the backend
-    ResultCallback<bool> joined =
-                [owner, generation, requestedMeetingId](bool ok, bool, const HttpError &err) {
-        if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+    auto handleJoinFailure = [owner, generation](const HttpError &err) {
+        const QString detail = err.message;
+        const QString message = detail.isEmpty()
+            ? QCoreApplication::translate("MeetingUI", "The meeting does not exist or the password is incorrect") : detail;
+        owner->finishAdmissionTelemetry(
+            generation, livekit::telemetry::OperationOutcome::Failure);
+        owner->_admissionStage = AdmissionStage::None;
+        owner->setState(MeetingState::Failed, detail);
+        if (!owner || owner->_admissionGeneration != generation ||
+            owner->_admissionStage != AdmissionStage::None) {
             return;
         }
-        if (!ok) {
-            const QString detail = err.message;
-            const QString message = detail.isEmpty()
-                ? QCoreApplication::translate("MeetingUI", "The meeting does not exist or the password is incorrect") : detail;
-            owner->finishAdmissionTelemetry(
-                generation, livekit::telemetry::OperationOutcome::Failure);
-            owner->_admissionStage = AdmissionStage::None;
-            owner->setState(MeetingState::Failed, detail);
-            if (!owner || owner->_admissionGeneration != generation ||
-                owner->_admissionStage != AdmissionStage::None) {
-                return;
-            }
-            emit owner->errorOccurred(QCoreApplication::translate("MeetingUI", "Meeting Authentication Failed"), message);
-            return;
-        }
+        emit owner->errorOccurred(QCoreApplication::translate("MeetingUI", "Meeting Authentication Failed"), message);
+    };
 
-        // Phase 2: Exchange for LiveKit access token and gateway URL
+    auto completeWithCredentials = [owner, generation](const LiveKitAuthInfo &auth) {
+        if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
+            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            owner->_admissionStage = AdmissionStage::None;
+            owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
+                "Unable to confirm encryption policy or obtain the required meeting key."));
+            return;
+        }
+        // Phase 3: Start LiveKit room connection and media publishing
+        const QString url = auth.url;
+        const QString token = auth.token;
+        owner->_admissionStage = AdmissionStage::ReadyToStart;
+        owner->startRoomSession(url, token, generation);
+    };
+
+    auto fetchFallbackToken = [owner, generation, requestedMeetingId, completeWithCredentials]() {
+        // Phase 2: Exchange for LiveKit access token and gateway URL when join_meeting omits inline credentials
         owner->_admissionStage = AdmissionStage::FetchingToken;
         livekit::diagnostic::Event stageEvent;
         stageEvent.kind = livekit::diagnostic::EventKind::AdmissionStageChanged;
@@ -2321,9 +2431,9 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
             return;
         }
         ResultCallback<LiveKitAuthInfo> tokenReceived =
-            [owner, generation](bool tokenOk,
-                                                            const LiveKitAuthInfo &auth,
-                                                            const HttpError &tokenErr) {
+            [owner, generation, completeWithCredentials](bool tokenOk,
+                                                         const LiveKitAuthInfo &auth,
+                                                         const HttpError &tokenErr) {
             if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::FetchingToken)) {
                 return;
             }
@@ -2342,19 +2452,7 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
                 emit owner->errorOccurred(QCoreApplication::translate("MeetingUI", "Unable to Obtain Credentials"), message);
                 return;
             }
-
-            if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
-                owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
-                owner->_admissionStage = AdmissionStage::None;
-                owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
-                    "Unable to confirm encryption policy or obtain the required meeting key."));
-                return;
-            }
-            // Phase 3: Start LiveKit room connection and media publishing
-            const QString url = auth.url;
-            const QString token = auth.token;
-            owner->_admissionStage = AdmissionStage::ReadyToStart;
-            owner->startRoomSession(url, token, generation);
+            completeWithCredentials(auth);
         };
         if (owner->_admissionBackend.getMeetingTokenWithContext)
             owner->_admissionBackend.getMeetingTokenWithContext(
@@ -2362,6 +2460,41 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         else
             owner->_admissionBackend.getMeetingToken(
                 requestedMeetingId, std::move(tokenReceived));
+    };
+
+    // Phase 1: Authenticate password and meeting validity with the backend (consuming inline LiveKit credentials when present)
+    if (owner->_admissionBackend.joinMeetingForCredentialsWithContext) {
+        ResultCallback<LiveKitAuthInfo> joinedWithCredentials =
+            [owner, generation, handleJoinFailure, completeWithCredentials, fetchFallbackToken](
+                bool ok, const LiveKitAuthInfo &auth, const HttpError &err) {
+            if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+                return;
+            }
+            if (!ok) {
+                handleJoinFailure(err);
+                return;
+            }
+            if (!auth.url.isEmpty() && !auth.token.isEmpty()) {
+                completeWithCredentials(auth);
+                return;
+            }
+            fetchFallbackToken();
+        };
+        owner->_admissionBackend.joinMeetingForCredentialsWithContext(requestedMeetingId,
+            requestedPassword, std::move(joinedWithCredentials), owner->admissionHttpContext());
+        return;
+    }
+
+    ResultCallback<bool> joined =
+                [owner, generation, handleJoinFailure, fetchFallbackToken](bool ok, bool, const HttpError &err) {
+        if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+            return;
+        }
+        if (!ok) {
+            handleJoinFailure(err);
+            return;
+        }
+        fetchFallbackToken();
     };
     if (owner->_admissionBackend.joinMeetingWithContext)
         owner->_admissionBackend.joinMeetingWithContext(requestedMeetingId,
@@ -4346,6 +4479,10 @@ void MeetingCoordinator::setLocalVideoAvailable(bool available) {
 }
 
 void MeetingCoordinator::setLocalAudioMuted(bool muted) {
+    if (!muted && _state == MeetingState::InMeeting &&
+        !canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
+        muted = true;
+    }
     ++_requestedAudioMuteRevision;
     _requestedAudioMuted = muted;
     applyLocalAudioState();
@@ -4376,6 +4513,10 @@ void MeetingCoordinator::applyLocalAudioState() {
 }
 
 void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
+    if (enabled && _state == MeetingState::InMeeting &&
+        !canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
+        enabled = false;
+    }
     ++_requestedVideoMuteRevision;
     _requestedVideoEnabled = enabled;
     applyLocalVideoState();
@@ -4400,7 +4541,7 @@ void MeetingCoordinator::applyLocalVideoState() {
 }
 
 void MeetingCoordinator::requestParticipantMute(const QString &targetUserId, bool isVideo, bool mute) {
-    if (!isHost()) return;
+    if (!canModerateParticipant(targetUserId)) return;
     openmeeting::meeting::NotifyMeetingData notify;
     notify.set_operatoruserid(_sessionManager.userId().toStdString());
 
@@ -4425,18 +4566,19 @@ void MeetingCoordinator::requestParticipantMicrophone(const QString &targetUserI
 }
 
 void MeetingCoordinator::muteAllParticipants(bool muteMic, bool /*allowSelfUnmute*/) {
-    if (!_room || _state != MeetingState::InMeeting || !isHost()) return;
+    if (!_room || _state != MeetingState::InMeeting || !isHostOrCoHost()) return;
     openmeeting::meeting::NotifyMeetingData notify;
     notify.set_operatoruserid(_sessionManager.userId().toStdString());
 
     auto *streamOp = notify.mutable_streamoperatedata();
     for (const auto &[uid, info] : _participants) {
-        if (!info.isLocal) {
+        if (!info.isLocal && !info.isAgent && canModerateParticipant(uid)) {
             auto *op = streamOp->add_operation();
             op->set_userid(uid.toStdString());
             op->mutable_microphoneonentry()->set_value(!muteMic);
         }
     }
+    if (streamOp->operation_size() == 0) return;
 
     sendNotifyData(notify, true);
 }
@@ -4485,7 +4627,11 @@ void MeetingCoordinator::applyMeetingHost(const QString &userId, const QString &
     ++_meetingHostRevision;
     _whiteboardCanAdmin = _whiteboardCanEdit = false;
     _meetingDetail.hostUserId = userId;
-    for (auto &[id, participant] : _participants) participant.isHost = (id == userId);
+    _meetingDetail.coHostUserIds.removeAll(userId);
+    for (auto &[id, participant] : _participants) {
+        participant.isHost = (id == userId);
+        participant.isCoHost = _meetingDetail.isCoHostUser(id);
+    }
     configureWhiteboardRuntimeOnUiThread();
     QPointer<MeetingCoordinator> owner(this);
     const auto generation = _admissionGeneration;
@@ -4497,11 +4643,43 @@ void MeetingCoordinator::applyMeetingHost(const QString &userId, const QString &
     emit owner->meetingDetailUpdated(detail);
     if (!owner || owner->_admissionGeneration != generation ||
         owner->_meetingHostRevision != hostRevision) return;
+    emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
+    if (!owner || owner->_admissionGeneration != generation ||
+        owner->_meetingHostRevision != hostRevision) return;
     emit owner->hostRoleChanged(userId, operatorName);
 }
 
+void MeetingCoordinator::applyMeetingCoHostChangeOnUiThread(const QString &userId, bool assigned) {
+    const QString clean = userId.trimmed();
+    if (clean.isEmpty()) return;
+    bool changed = false;
+    if (assigned) {
+        if (clean != _meetingDetail.effectiveHostUserId() && !_meetingDetail.coHostUserIds.contains(clean)) {
+            _meetingDetail.coHostUserIds.push_back(clean);
+            changed = true;
+        }
+    } else {
+        if (_meetingDetail.coHostUserIds.removeAll(clean) > 0) {
+            changed = true;
+        }
+    }
+    if (!changed) return;
+    for (auto &[id, participant] : _participants) {
+        participant.isHost = _meetingDetail.isHostUser(id);
+        participant.isCoHost = _meetingDetail.isCoHostUser(id);
+    }
+    QPointer<MeetingCoordinator> owner(this);
+    const auto generation = _admissionGeneration;
+    updateParticipantListAndNotify();
+    if (!owner || owner->_admissionGeneration != generation) return;
+    const auto detail = owner->_meetingDetail;
+    emit owner->meetingDetailUpdated(detail);
+    if (!owner || owner->_admissionGeneration != generation) return;
+    emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
+}
+
 void MeetingCoordinator::kickParticipant(const QString &targetUserId, const QString &reason) {
-    if (!isHost()) return;
+    if (!canModerateParticipant(targetUserId)) return;
     if (!_currentMeetingId.isEmpty() && _sessionManager.isLoggedIn()) {
         if (_state != MeetingState::InMeeting || _sessionInvalidated || targetUserId.isEmpty()) return;
         const auto admissionGeneration = _admissionGeneration;
@@ -4724,6 +4902,7 @@ void MeetingCoordinator::ensureLocalParticipant() {
     }
     localInfo.isLocal = true;
     localInfo.isHost = isHost();
+    localInfo.isCoHost = isCoHost();
     localInfo.isHandRaised = _localHandRaised;
     localInfo.isAudioMuted = _audioMuted;
     localInfo.isVideoEnabled = _videoEnabled;
@@ -4943,11 +5122,14 @@ void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
         _meetingDetail = MeetingDetail{};
         for (auto &[identity, participant] : _participants) {
             participant.isHost = false;
+            participant.isCoHost = false;
         }
         updateParticipantListAndNotify();
         if (!current()) return;
         const auto detail = owner->_meetingDetail;
         emit owner->meetingDetailUpdated(detail);
+        if (!current()) return;
+        emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
         return;
     }
     const auto parsed = ParseOpenMeetingMetadata(metadata);
@@ -4963,14 +5145,21 @@ void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
     }
 
     for (auto &[identity, participant] : _participants) {
-        participant.isHost = (identity == _meetingDetail.effectiveHostUserId());
+        participant.isHost = _meetingDetail.isHostUser(identity);
+        participant.isCoHost = _meetingDetail.isCoHostUser(identity);
     }
 
     updateParticipantListAndNotify();
     if (!current()) return;
     const auto updatedDetail = owner->_meetingDetail;
     emit owner->meetingDetailUpdated(updatedDetail);
+    if (!current()) return;
+    emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
     if (owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
+        if (!owner->canPublishLocalTrackSource(livekit::TrackSource::ScreenShareVideo) &&
+            owner->_screenShareSnapshot.state != livekit::ScreenShareState::Idle) {
+            owner->stopScreenShare();
+        }
         owner->configureWhiteboardRuntimeOnUiThread();
     }
     if (current() && !previousHost.isEmpty() &&

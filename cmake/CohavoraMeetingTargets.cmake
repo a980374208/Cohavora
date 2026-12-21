@@ -14,6 +14,8 @@ add_library(cohavora_meeting_network STATIC
     ${PROJECT_SOURCE_DIR}/src/net/session_manager.cpp
     ${PROJECT_SOURCE_DIR}/src/net/credential_store.h
     ${PROJECT_SOURCE_DIR}/src/net/credential_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/local_archive_cipher.h
+    ${PROJECT_SOURCE_DIR}/src/core/local_archive_cipher.cpp
     ${PROJECT_SOURCE_DIR}/src/net/service_endpoint_policy.h
     ${PROJECT_SOURCE_DIR}/src/net/service_endpoint_policy.cpp)
 
@@ -38,7 +40,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(APPLE)
     enable_language(OBJCXX)
     target_sources(cohavora_meeting_network PRIVATE
-        ${PROJECT_SOURCE_DIR}/src/net/credential_store_mac.mm)
+        ${PROJECT_SOURCE_DIR}/src/net/credential_store_mac.mm
+        ${PROJECT_SOURCE_DIR}/src/core/local_archive_cipher_mac.mm)
     target_link_libraries(cohavora_meeting_network PRIVATE
         "-framework Security"
         "-framework Foundation")
@@ -170,6 +173,13 @@ target_link_libraries(cohavora_agent PUBLIC
     OpenSSL::Crypto)
 if(WIN32)
     target_link_libraries(cohavora_agent PRIVATE crypt32)
+elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(cohavora_agent PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/agent/agent_secret_store_mac.mm)
+    target_link_libraries(cohavora_agent PRIVATE
+        "-framework Security"
+        "-framework Foundation")
 endif()
 set_target_properties(cohavora_agent PROPERTIES
     AUTOMOC ON

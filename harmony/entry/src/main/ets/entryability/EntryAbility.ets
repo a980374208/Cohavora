@@ -109,6 +109,10 @@ export default class EntryAbility extends UIAbility {
     const selfBundle: string = this.context.abilityInfo !== undefined ? this.context.abilityInfo.bundleName : '';
     const rawCaller = params['ohos.aafwk.param.callerBundleName'];
     const isSelfCaller: boolean = typeof rawCaller === 'string' && selfBundle.length > 0 && rawCaller === selfBundle;
+    const callerBundle: string = typeof rawCaller === 'string' ? rawCaller.trim() : '';
+    const isTrustedDebugCaller: boolean = isDebug && (
+      isSelfCaller || callerBundle.length === 0 || callerBundle === 'com.ohos.shell'
+    );
 
     const rawCallAction = params[WANT_EXTRA_CALL_ACTION];
     const rawCallId = params[WANT_EXTRA_CALL_ID];
@@ -125,7 +129,7 @@ export default class EntryAbility extends UIAbility {
     const rawShareAction = params[WANT_EXTRA_SHARE_ACTION];
 
     let portNum: number = 0;
-    if (isDebug) {
+    if (isTrustedDebugCaller) {
       if (typeof rawPort === 'number') {
         portNum = rawPort;
       } else if (typeof rawPort === 'string') {
@@ -140,20 +144,20 @@ export default class EntryAbility extends UIAbility {
       callAction: isSelfCaller && typeof rawCallAction === 'string' ? rawCallAction : '',
       callId: isSelfCaller && typeof rawCallId === 'string' ? rawCallId : '',
       meetingId: typeof rawMeetingId === 'string' ? rawMeetingId : '',
-      automationPort: isDebug ? portNum : 0,
-      automationSecret: isDebug && typeof rawSecret === 'string' ? rawSecret : '',
-      automationReadyFile: isDebug && typeof rawReadyFile === 'string' ? rawReadyFile : '',
-      autoLoginAccount: isDebug && typeof rawAccount === 'string' ? rawAccount : '',
-      autoLoginPassword: isDebug && typeof rawPassword === 'string' ? rawPassword : '',
-      debugIncomingCallId: isDebug && typeof rawDebugCallId === 'string' ? rawDebugCallId : '',
-      debugCallerName: isDebug && typeof rawDebugCaller === 'string' ? rawDebugCaller : '',
-      debugCallType: isDebug && typeof rawDebugCallType === 'string' ? rawDebugCallType : '',
+      automationPort: isTrustedDebugCaller ? portNum : 0,
+      automationSecret: isTrustedDebugCaller && typeof rawSecret === 'string' ? rawSecret : '',
+      automationReadyFile: isTrustedDebugCaller && typeof rawReadyFile === 'string' ? rawReadyFile : '',
+      autoLoginAccount: isTrustedDebugCaller && typeof rawAccount === 'string' ? rawAccount : '',
+      autoLoginPassword: isTrustedDebugCaller && typeof rawPassword === 'string' ? rawPassword : '',
+      debugIncomingCallId: isTrustedDebugCaller && typeof rawDebugCallId === 'string' ? rawDebugCallId : '',
+      debugCallerName: isTrustedDebugCaller && typeof rawDebugCaller === 'string' ? rawDebugCaller : '',
+      debugCallType: isTrustedDebugCaller && typeof rawDebugCallType === 'string' ? rawDebugCallType : '',
       shareAction: isSelfCaller && typeof rawShareAction === 'string' ? rawShareAction : '',
       voipPushCallId: '',
       voipPushCallerName: '',
       voipPushCallType: '',
       voipPushSignalJson: '',
-      debugPushWakeJson: isDebug && typeof rawDebugPushWake === 'string' ? rawDebugPushWake : ''
+      debugPushWakeJson: isTrustedDebugCaller && typeof rawDebugPushWake === 'string' ? rawDebugPushWake : ''
     };
   }
 

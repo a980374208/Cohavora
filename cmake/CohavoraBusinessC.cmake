@@ -20,20 +20,53 @@ add_library(cohavora_business_c STATIC
 )
 
 find_package(flatbuffers CONFIG QUIET)
-find_path(COHAVORA_FLATBUFFERS_INCLUDE_DIR
-    NAMES flatbuffers/flatbuffers.h
-    HINTS
+unset(COHAVORA_FLATBUFFERS_INCLUDE_DIR CACHE)
+unset(COHAVORA_FLATBUFFERS_INCLUDE_DIR)
+set(_cohavora_flatbuffers_isolated_inc "")
+
+if(NOT TARGET flatbuffers::flatbuffers)
+    set(_cohavora_fb_candidate_roots "")
+    if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+        list(APPEND _cohavora_fb_candidate_roots
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
+    endif()
+    list(APPEND _cohavora_fb_candidate_roots
         "${PROJECT_SOURCE_DIR}/deps/vcpkg_installed/x64-windows-static/include"
-        "${PROJECT_SOURCE_DIR}/deps/vcpkg_installed/x64-windows/include"
-        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include")
+        "${PROJECT_SOURCE_DIR}/deps/vcpkg_installed/x64-windows/include")
+
+    set(_cohavora_fb_src_dir "")
+    foreach(_fb_root IN LISTS _cohavora_fb_candidate_roots)
+        if(EXISTS "${_fb_root}/flatbuffers/flatbuffers.h")
+            set(_cohavora_fb_src_dir "${_fb_root}/flatbuffers")
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _cohavora_fb_src_dir)
+        message(FATAL_ERROR
+            "cohavora_business_c requires flatbuffers/flatbuffers.h (checked target vcpkg triplet and deps/vcpkg_installed).")
+    endif()
+
+    set(_cohavora_flatbuffers_isolated_inc
+        "${CMAKE_CURRENT_BINARY_DIR}/cohavora_flatbuffers_headers")
+    file(MAKE_DIRECTORY "${_cohavora_flatbuffers_isolated_inc}")
+    file(COPY "${_cohavora_fb_src_dir}"
+         DESTINATION "${_cohavora_flatbuffers_isolated_inc}")
+endif()
 
 target_include_directories(cohavora_business_c
     PUBLIC
         "${PROJECT_SOURCE_DIR}/src/business_c"
     PRIVATE
         "${PROJECT_SOURCE_DIR}"
-        $<$<BOOL:${COHAVORA_FLATBUFFERS_INCLUDE_DIR}>:${COHAVORA_FLATBUFFERS_INCLUDE_DIR}>
 )
+
+if(_cohavora_flatbuffers_isolated_inc)
+    set_source_files_properties(
+        "${PROJECT_SOURCE_DIR}/src/business_c/events_fb_v4_c.cpp"
+        PROPERTIES INCLUDE_DIRECTORIES "${_cohavora_flatbuffers_isolated_inc}"
+    )
+endif()
 
 if(TARGET flatbuffers::flatbuffers)
     target_link_libraries(cohavora_business_c PRIVATE flatbuffers::flatbuffers)

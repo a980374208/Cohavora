@@ -23,7 +23,10 @@ public:
     [[nodiscard]] bool hasArchive(
         const QString &accountScope, const QString &meetingId) const;
     [[nodiscard]] MeetingTranscriptArchive loadArchive(
-        const QString &accountScope, const QString &meetingId, bool *writable = nullptr) const;
+        const QString &accountScope,
+        const QString &meetingId,
+        bool *writable = nullptr,
+        bool *wasPlaintextOut = nullptr) const;
     bool saveArchive(
         const QString &accountScope,
         const QString &meetingId,

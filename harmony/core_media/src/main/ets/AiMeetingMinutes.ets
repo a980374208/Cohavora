@@ -787,7 +787,11 @@ export class AiMeetingMinutes {
     };
   }
 
-  public static buildSavedItem(meetingId: string, minutes: StructuredMeetingMinutes): SavedMeetingMinutesItem {
+  public static buildSavedItem(
+    meetingId: string,
+    minutes: StructuredMeetingMinutes,
+    e2eeRequired: boolean = false
+  ): SavedMeetingMinutesItem {
     return {
       id: util.generateRandomUUID(true),
       meetingId: meetingId,
@@ -800,7 +804,8 @@ export class AiMeetingMinutes {
       actionItemsStructured: minutes.actionItemsStructured.slice(),
       markdown: minutes.markdown,
       source: minutes.source,
-      minutesSource: minutes.minutesSource
+      minutesSource: minutes.minutesSource,
+      e2eeRequired: e2eeRequired
     };
   }
 
@@ -1291,21 +1296,47 @@ export class AiMeetingMinutes {
  */
 export class MeetingMinutesHistoryStore {
   private items: Array<SavedMeetingMinutesItem> = [];
-  private loadedDir: string = '';
+  private loadedPath: string = '';
 
   public getItems(): Array<SavedMeetingMinutesItem> {
     return this.items.slice();
   }
 
-  public load(filesDir: string): Array<SavedMeetingMinutesItem> {
-    this.loadedDir = filesDir;
-    const filePath: string = `${filesDir}/minutes_history.json`;
+  private static sanitizeScope(raw: string): string {
+    const cleaned: string = raw.trim().replace(/[^A-Za-z0-9_-]/g, '_');
+    return cleaned.length > 0 ? cleaned.slice(0, 64) : 'guest';
+  }
+
+  private static resolveScopedDir(filesDir: string): string {
+    return `${filesDir}/no_backup`;
+  }
+
+  private static resolveScopedPath(filesDir: string, scopeKey: string): string {
+    const safeScope: string = MeetingMinutesHistoryStore.sanitizeScope(scopeKey);
+    return `${MeetingMinutesHistoryStore.resolveScopedDir(filesDir)}/minutes_history_${safeScope}.json`;
+  }
+
+  public load(
+    filesDir: string,
+    scopeKey: string = 'guest',
+    allowEncryptedPersistence: boolean = false
+  ): Array<SavedMeetingMinutesItem> {
+    const scopedPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
+    const priorUnscopedPath: string = `${filesDir}/minutes_history.json`;
+    this.loadedPath = scopedPath;
+    let sourcePath: string = scopedPath;
+    let migratedFromUnscoped: boolean = false;
     try {
-      if (!fileIo.accessSync(filePath)) {
-        this.items = [];
-        return [];
+      if (!fileIo.accessSync(scopedPath)) {
+        if (fileIo.accessSync(priorUnscopedPath)) {
+          sourcePath = priorUnscopedPath;
+          migratedFromUnscoped = true;
+        } else {
+          this.items = [];
+          return [];
+        }
       }
-      const text: string = fileIo.readTextSync(filePath);
+      const text: string = fileIo.readTextSync(sourcePath);
       const rootObj: Object | null = JSON.parse(text);
       if (!Array.isArray(rootObj)) {
         this.items = [];
@@ -1313,6 +1344,7 @@ export class MeetingMinutesHistoryStore {
       }
       const arr: Array<Object> = rootObj as Array<Object>;
       const parsed: Array<SavedMeetingMinutesItem> = [];
+      let prunedEncrypted: boolean = false;
       for (let i: number = 0; i < arr.length; i++) {
         const rec: Record<string, Object> | null = JsonFieldReader.asRecord(arr[i]);
         if (rec === null) {
@@ -1320,6 +1352,11 @@ export class MeetingMinutesHistoryStore {
         }
         const id: string = JsonFieldReader.str(rec, 'id');
         if (id.length === 0) {
+          continue;
+        }
+        const itemE2ee: boolean = JsonFieldReader.bool(rec, 'e2eeRequired', false);
+        if (itemE2ee && !allowEncryptedPersistence) {
+          prunedEncrypted = true;
           continue;
         }
         const sourceRaw: string = JsonFieldReader.str(rec, 'source');
@@ -1362,13 +1399,25 @@ export class MeetingMinutesHistoryStore {
           actionItemsStructured: parsedStructured,
           markdown: JsonFieldReader.str(rec, 'markdown'),
           source: sourceRaw === 'llm_enhanced' ? 'llm_enhanced' : 'native_c_extractor',
-          minutesSource: resolvedMinutesSource
+          minutesSource: resolvedMinutesSource,
+          e2eeRequired: itemE2ee
         });
       }
       parsed.sort((a: SavedMeetingMinutesItem, b: SavedMeetingMinutesItem): number =>
         b.createdAtMs - a.createdAtMs
       );
       this.items = parsed.slice(0, MAX_SAVED_MINUTES_HISTORY);
+      if (migratedFromUnscoped || prunedEncrypted) {
+        this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
+        if (migratedFromUnscoped) {
+          try {
+            if (fileIo.accessSync(priorUnscopedPath)) {
+              fileIo.unlinkSync(priorUnscopedPath);
+            }
+          } catch (_) {
+          }
+        }
+      }
       return this.items.slice();
     } catch (err) {
       CohavoraLogger.warn(MINUTES_LOG_TAG, 'history.load', err as Object);
@@ -1377,9 +1426,15 @@ export class MeetingMinutesHistoryStore {
     }
   }
 
-  public saveItem(filesDir: string, item: SavedMeetingMinutesItem): Array<SavedMeetingMinutesItem> {
-    if (this.loadedDir !== filesDir && this.items.length === 0) {
-      this.load(filesDir);
+  public saveItem(
+    filesDir: string,
+    item: SavedMeetingMinutesItem,
+    scopeKey: string = 'guest',
+    allowEncryptedPersistence: boolean = false
+  ): Array<SavedMeetingMinutesItem> {
+    const scopedPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
+    if (this.loadedPath !== scopedPath && this.items.length === 0) {
+      this.load(filesDir, scopeKey, allowEncryptedPersistence);
     }
     const next: Array<SavedMeetingMinutesItem> = [item];
     for (let i: number = 0; i < this.items.length; i++) {
@@ -1391,11 +1446,19 @@ export class MeetingMinutesHistoryStore {
       }
     }
     this.items = next;
-    this.persistSync(filesDir);
+    if (item.e2eeRequired && !allowEncryptedPersistence) {
+      return this.items.slice();
+    }
+    this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
     return this.items.slice();
   }
 
-  public deleteById(filesDir: string, id: string): Array<SavedMeetingMinutesItem> {
+  public deleteById(
+    filesDir: string,
+    id: string,
+    scopeKey: string = 'guest',
+    allowEncryptedPersistence: boolean = false
+  ): Array<SavedMeetingMinutesItem> {
     const next: Array<SavedMeetingMinutesItem> = [];
     for (let i: number = 0; i < this.items.length; i++) {
       if (this.items[i].id !== id) {
@@ -1403,16 +1466,35 @@ export class MeetingMinutesHistoryStore {
       }
     }
     this.items = next;
-    this.persistSync(filesDir);
+    this.persistSync(filesDir, scopeKey, allowEncryptedPersistence);
     return this.items.slice();
   }
 
-  private persistSync(filesDir: string): void {
-    const targetPath: string = `${filesDir}/minutes_history.json`;
-    const tmpPath: string = `${filesDir}/minutes_history.json.tmp`;
-    const serialized: string = JSON.stringify(this.items);
+  public clearInMemory(): void {
+    this.items = [];
+    this.loadedPath = '';
+  }
+
+  private persistSync(
+    filesDir: string,
+    scopeKey: string = 'guest',
+    allowEncryptedPersistence: boolean = false
+  ): void {
+    const dirPath: string = MeetingMinutesHistoryStore.resolveScopedDir(filesDir);
+    const targetPath: string = MeetingMinutesHistoryStore.resolveScopedPath(filesDir, scopeKey);
+    const tmpPath: string = `${targetPath}.tmp`;
+    const diskItems: Array<SavedMeetingMinutesItem> = allowEncryptedPersistence
+      ? this.items
+      : this.items.filter((it: SavedMeetingMinutesItem): boolean => !it.e2eeRequired);
+    const serialized: string = JSON.stringify(diskItems);
     const bytes: ArrayBuffer = MeetingMinutesHistoryStore.encodeUtf8(serialized);
     try {
+      try {
+        if (!fileIo.accessSync(dirPath)) {
+          fileIo.mkdirSync(dirPath);
+        }
+      } catch (_) {
+      }
       const f: fileIo.File = fileIo.openSync(
         tmpPath,
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC

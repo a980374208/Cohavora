@@ -85,6 +85,7 @@ export class UserEventStreamClient {
   private lastWsActivityMs: number = 0;
   private presenceHandle: number = 0;
   private viewportTimerId: number = -1;
+  private customCaPath: string = '';
   private onRecoverableAccessExpired: WsTokenRefreshNeededHandler | null = null;
 
   private eventListeners: Array<UserStreamEventListener> = [];
@@ -92,6 +93,25 @@ export class UserEventStreamClient {
 
   public setRecoverableAccessExpiredHandler(handler: WsTokenRefreshNeededHandler | null): void {
     this.onRecoverableAccessExpired = handler;
+  }
+
+  public setTrustCaBundlePath(caPath: string): void {
+    const clean: string = caPath.trim();
+    if (this.customCaPath === clean) {
+      return;
+    }
+    this.customCaPath = clean;
+    if (
+      this.activeToken.trim().length > 0 &&
+      this.activeBaseUrl.trim().length > 0 &&
+      this.state !== EventStreamConnectionState.DISCONNECTED
+    ) {
+      this.clearTimers();
+      this.closeCurrentSocket('tls_ca_policy_changed');
+      this.retryAttempt = 0;
+      this.connectionSerial += 1;
+      this.openConnection(this.connectionSerial, this.activeAuthGen, false);
+    }
   }
 
   public updateToken(nextToken: string): void {
@@ -451,6 +471,9 @@ export class UserEventStreamClient {
       header: headerMap,
       proxy: 'no-proxy'
     };
+    if (this.customCaPath.length > 0) {
+      connectOpts.caPath = this.customCaPath;
+    }
     if (deviceInfo.sdkApiVersion >= 21) {
       connectOpts.pingInterval = 25;
       connectOpts.pongTimeout = 10;

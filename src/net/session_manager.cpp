@@ -28,6 +28,7 @@ constexpr auto kQuickMeetingsE2ee = "security/quickMeetingsE2ee";
 constexpr auto kScreenShareE2ee = "security/screenShareE2ee";
 constexpr auto kMeetingDetailsE2ee = "security/meetingDetailsE2ee";
 constexpr auto kAllMeetingsE2ee = "security/allMeetingsE2ee";
+constexpr auto kPersistEncryptedMeetingHistory = "security/persistEncryptedMeetingHistory";
 #if defined(__linux__)
 constexpr auto kVideoEncoderPreferencePlatform = VideoEncoderPreferencePlatform::Linux;
 #else
@@ -391,7 +392,8 @@ void SessionManager::setMeetingSecurityPreferences(const MeetingSecurityPreferen
     if (_meetingSecurityPrefs.quickMeetingsE2ee == prefs.quickMeetingsE2ee &&
         _meetingSecurityPrefs.screenShareE2ee == prefs.screenShareE2ee &&
         _meetingSecurityPrefs.meetingDetailsE2ee == prefs.meetingDetailsE2ee &&
-        _meetingSecurityPrefs.allMeetingsE2ee == prefs.allMeetingsE2ee) {
+        _meetingSecurityPrefs.allMeetingsE2ee == prefs.allMeetingsE2ee &&
+        _meetingSecurityPrefs.persistEncryptedMeetingHistory == prefs.persistEncryptedMeetingHistory) {
         return;
     }
     _meetingSecurityPrefs = prefs;
@@ -1563,6 +1565,8 @@ void SessionManager::loadFromSettings() {
     _meetingSecurityPrefs.quickMeetingsE2ee = _settings->value(kQuickMeetingsE2ee, false).toBool();
     _meetingSecurityPrefs.screenShareE2ee = _settings->value(kScreenShareE2ee, false).toBool();
     _meetingSecurityPrefs.meetingDetailsE2ee = _settings->value(kMeetingDetailsE2ee, false).toBool();
+    _meetingSecurityPrefs.persistEncryptedMeetingHistory =
+        _settings->value(kPersistEncryptedMeetingHistory, false).toBool();
 
     httpClient().setBaseUrl(_serverBaseUrl);
     resetAuthentication();
@@ -1685,6 +1689,8 @@ void SessionManager::saveToSettings() {
     _settings->setValue(kScreenShareE2ee, _meetingSecurityPrefs.screenShareE2ee);
     _settings->setValue(kMeetingDetailsE2ee, _meetingSecurityPrefs.meetingDetailsE2ee);
     _settings->setValue(kAllMeetingsE2ee, _meetingSecurityPrefs.allMeetingsE2ee);
+    _settings->setValue(
+        kPersistEncryptedMeetingHistory, _meetingSecurityPrefs.persistEncryptedMeetingHistory);
 
     _settings->sync();
     _lastPersistedSettings = nextSnapshot;

@@ -11,6 +11,7 @@
 #include <QtCore/QUuid>
 #include <QtCore/QVariant>
 #include <optional>
+#include "src/core/local_archive_cipher.h"
 
 namespace OpenMeeting {
 
@@ -64,16 +65,31 @@ inline QString meetingArchivePath(const QString &baseDirectory,
 // Missing is a valid first save. A failed read must never become an empty
 // snapshot. Only meeting archives have the legacy oversize backup below.
 inline std::optional<QJsonObject> readHistoryObject(const QString &path, int version,
-        const QString &rowsKey, qint64 limit, bool backupOversize = false) {
+        const QString &rowsKey, qint64 limit, bool backupOversize = false,
+        const QString &storeKind = {}, const QString &safeScope = {}, const QString &safeRecordId = {},
+        bool *wasPlaintextOut = nullptr) {
+    if (wasPlaintextOut) *wasPlaintextOut = false;
     QFile file(path);
     if (!file.exists()) return QJsonObject{};
     if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
     const auto size = file.size();
     if (size > limit && backupOversize) return QJsonObject{};
     if (size <= 0 || size > limit) return std::nullopt;
-    const auto bytes = file.read(size + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() != size) return std::nullopt;
-    const auto root = QJsonDocument::fromJson(bytes).object();
+    const auto rawBytes = file.read(size + 1);
+    if (file.error() != QFileDevice::NoError || rawBytes.size() != size) return std::nullopt;
+    const QFileInfo fi(path);
+    QDir parentDir = fi.dir();
+    const QString effScope = safeScope.isEmpty() ? parentDir.dirName() : safeScope;
+    const QString effRecord = safeRecordId.isEmpty() ? fi.completeBaseName() : safeRecordId;
+    QString effKind = storeKind;
+    if (effKind.isEmpty()) {
+        parentDir.cdUp();
+        effKind = parentDir.dirName();
+    }
+    const auto plainBytes = LocalArchiveCipher::openArchiveBlob(
+        rawBytes, effKind, effScope, effRecord, wasPlaintextOut);
+    if (!plainBytes) return std::nullopt;
+    const auto root = QJsonDocument::fromJson(*plainBytes).object();
     if (root.value(QStringLiteral("version")).toInt() != version ||
         !root.value(rowsKey).isArray()) return std::nullopt;
     return root;
@@ -81,22 +97,34 @@ inline std::optional<QJsonObject> readHistoryObject(const QString &path, int ver
 
 // Retain the newest rows that fit alongside the archive metadata.
 inline bool saveBoundedMeetingArchive(const QString &path, QJsonObject root,
-        const QString &rowsKey, qint64 limit) {
+        const QString &rowsKey, qint64 limit,
+        const QString &storeKind = {}, const QString &safeScope = {}, const QString &safeRecordId = {}) {
+    const QFileInfo fi(path);
+    QDir parentDir = fi.dir();
+    const QString effScope = safeScope.isEmpty() ? parentDir.dirName() : safeScope;
+    const QString effRecord = safeRecordId.isEmpty() ? fi.completeBaseName() : safeRecordId;
+    QString effKind = storeKind;
+    if (effKind.isEmpty()) {
+        parentDir.cdUp();
+        effKind = parentDir.dirName();
+    }
     if (!readHistoryObject(path, root.value(QStringLiteral("version")).toInt(),
-                           rowsKey, limit, true)) return false;
+                           rowsKey, limit, true, effKind, effScope, effRecord)) return false;
+    const qint64 maxPlainLimit = limit - LocalArchiveCipher::kEnvelopeOverheadBytes;
+    if (maxPlainLimit <= 0) return false;
     auto payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (payload.size() > limit) {
+    if (payload.size() > maxPlainLimit) {
         payload.clear();
         auto rows = root.take(rowsKey).toArray();
         root.insert(rowsKey, QJsonArray{});
         qint64 bytes = QJsonDocument(root).toJson(QJsonDocument::Compact).size();
-        if (bytes > limit) return false;
+        if (bytes > maxPlainLimit) return false;
         int first = rows.size();
         while (first > 0) {
             const auto rowBytes = QJsonDocument(rows.at(first - 1).toObject())
                 .toJson(QJsonDocument::Compact).size();
             const qint64 cost = qint64(rowBytes) + (first < rows.size() ? 1 : 0);
-            if (cost > limit - bytes) break;
+            if (cost > maxPlainLimit - bytes) break;
             bytes += cost;
             --first;
         }
@@ -105,14 +133,18 @@ inline bool saveBoundedMeetingArchive(const QString &path, QJsonObject root,
         for (int i = first; i < rows.size(); ++i) retained.append(rows.at(i));
         root.insert(rowsKey, retained);
         payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
-        if (payload.size() > limit) return false;
+        if (payload.size() > maxPlainLimit) return false;
     }
+    const auto sealed = LocalArchiveCipher::sealArchiveBlob(payload, effKind, effScope, effRecord);
+    if (!sealed || sealed->size() > limit) return false;
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size()) return false;
+    if (!file.open(QIODevice::WriteOnly) || file.write(*sealed) != sealed->size()) return false;
     if (QFileInfo(path).size() > limit &&
         !QFile::copy(path, path + QStringLiteral(".oversize-") + QUuid::createUuid().toString(QUuid::WithoutBraces)))
         return false;
-    return file.commit();
+    if (!file.commit()) return false;
+    LocalArchiveCipher::hardenPrivateArchivePath(fi.absolutePath(), path);
+    return true;
 }
 
 } // namespace OpenMeeting

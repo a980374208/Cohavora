@@ -2805,6 +2805,18 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	scopeHintIcon->setObjectName(QStringLiteral("settingsAllE2eeHintIcon"));
 	_allE2ee->setAccessibleDescription(scopeHintText);
 	scopeBody->addLayout(makeTitleWithHintRow(_allE2ee, scopeHintIcon));
+	_persistEncryptedHistory = new QCheckBox(QCoreApplication::translate(
+		"MeetingUI", "Save encrypted meeting history locally"), scopeCard);
+	_persistEncryptedHistory->setObjectName(QStringLiteral("settingsPersistEncryptedHistory"));
+	_persistEncryptedHistory->setAccessibleName(QCoreApplication::translate(
+		"MeetingUI", "Save encrypted meeting history locally"));
+	bindTranslatedText(_persistEncryptedHistory, QT_TRANSLATE_NOOP("MeetingUI", "Save encrypted meeting history locally"));
+	const auto persistHintText = QCoreApplication::translate(
+		"MeetingUI", "Off by default. When off, chat, transcripts, and minutes from end-to-end encrypted meetings remain in memory only and are not saved to disk.");
+	auto *persistHintIcon = makeHintIcon(_persistEncryptedHistory->text(), persistHintText, scopeCard);
+	persistHintIcon->setObjectName(QStringLiteral("settingsPersistEncryptedHistoryHintIcon"));
+	_persistEncryptedHistory->setAccessibleDescription(persistHintText);
+	scopeBody->addLayout(makeTitleWithHintRow(_persistEncryptedHistory, persistHintIcon));
 	layout->addWidget(scopeCard);
 
 	// Card 2: Session Encryption Key
@@ -2984,6 +2996,9 @@ QWidget *SettingsDialog::buildSecurityPage() {
 	connect(_allE2ee, &QCheckBox::toggled, this, [this] {
 		commitSecurityPreferences();
 	});
+	connect(_persistEncryptedHistory, &QCheckBox::toggled, this, [this] {
+		commitSecurityPreferences();
+	});
 	connect(_e2eeKey, &QLineEdit::textChanged, this, [this] {
 		updateSecurityKeyControls();
 	});
@@ -3002,10 +3017,14 @@ void SettingsDialog::syncSecurityControls() {
 	const QSignalBlocker screenShareBlocker(_screenShareE2ee);
 	const QSignalBlocker meetingDetailsBlocker(_meetingDetailsE2ee);
 	const QSignalBlocker allBlocker(_allE2ee);
+	const QSignalBlocker persistBlocker(_persistEncryptedHistory);
 	_quickE2ee->setChecked(value.quickMeetingsE2ee || value.allMeetingsE2ee);
 	_screenShareE2ee->setChecked(value.screenShareE2ee || value.allMeetingsE2ee);
 	_meetingDetailsE2ee->setChecked(value.meetingDetailsE2ee || value.allMeetingsE2ee);
 	_allE2ee->setChecked(value.allMeetingsE2ee);
+	if (_persistEncryptedHistory) {
+		_persistEncryptedHistory->setChecked(value.persistEncryptedMeetingHistory);
+	}
 	_quickE2ee->setEnabled(!value.allMeetingsE2ee);
 	_screenShareE2ee->setEnabled(!value.allMeetingsE2ee);
 	_meetingDetailsE2ee->setEnabled(!value.allMeetingsE2ee);
@@ -3030,6 +3049,9 @@ void SettingsDialog::commitSecurityPreferences() {
 		value.meetingDetailsE2ee = _meetingDetailsE2ee->isChecked();
 	}
 	value.allMeetingsE2ee = _allE2ee->isChecked();
+	if (_persistEncryptedHistory) {
+		value.persistEncryptedMeetingHistory = _persistEncryptedHistory->isChecked();
+	}
 	_session.setMeetingSecurityPreferences(value);
 	syncSecurityControls();
 }

@@ -4,6 +4,7 @@
 
 #include <QtCore/QString>
 #include <QtCore/QVector>
+#include <optional>
 
 namespace OpenMeeting {
 
@@ -23,11 +24,16 @@ public:
     [[nodiscard]] bool hasHistory(
         const QString &accountScope, const QString &meetingId) const;
     [[nodiscard]] QVector<ChatMessageItem> loadMessages(
-        const QString &accountScope, const QString &meetingId, bool *writable = nullptr) const;
+        const QString &accountScope,
+        const QString &meetingId,
+        bool *writable = nullptr,
+        std::optional<bool> *e2eeRequiredOut = nullptr,
+        bool *wasPlaintextOut = nullptr) const;
     bool saveMessages(
         const QString &accountScope,
         const QString &meetingId,
-        const QVector<ChatMessageItem> &messages) const;
+        const QVector<ChatMessageItem> &messages,
+        std::optional<bool> e2eeRequired = std::nullopt) const;
     bool deleteHistory(
         const QString &accountScope, const QString &meetingId) const;
 

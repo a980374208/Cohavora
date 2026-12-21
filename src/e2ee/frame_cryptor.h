@@ -9,6 +9,7 @@
 #include <string_view>
 #include <variant>
 #include <atomic>
+#include "src/core/detail/atomic_shared_ptr.h"
 #include "key_provider.h"
 #include "media_encryption_status.h"
 #include "media_frame_evidence.h"
@@ -45,7 +46,7 @@ private:
     std::mutex mutex_;
     uint64_t binding_serial_ = 0;
     webrtc::scoped_refptr<webrtc::FrameTransformerInterface> target_;
-    std::atomic<std::shared_ptr<const TargetSlot>> target_slot_;
+    detail::AtomicSharedPtr<const TargetSlot> target_slot_;
     webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback_;
     std::map<uint32_t, webrtc::scoped_refptr<webrtc::TransformedFrameCallback>> sinks_;
 };
@@ -73,6 +74,8 @@ struct E2eeOptions {
     // Explicit DataPacket send slot; independent of media cryptors and receive-key installation.
     int data_packet_key_index{0};
     int media_key_index{0};
+    // Strict E2EE default: do not honor SFU-supplied unencrypted SIF trailer frames unless explicitly opted in.
+    bool allow_sif_passthrough{false};
 };
 
 struct FrameCryptorControl {
@@ -218,6 +221,7 @@ public:
     // Pins the on/off policy from publish planning through sender commit.
     std::shared_ptr<void> AcquireMediaPublishPolicy();
     bool enabled() const { std::lock_guard lock(mutex_); return enabled_; }
+    bool allow_sif_passthrough() const noexcept { return options_.allow_sif_passthrough; }
     EncryptionType encryption_type() const { return options_.encryption_type; }
     struct DataPacketState {
         bool enabled;

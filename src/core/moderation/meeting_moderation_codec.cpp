@@ -532,4 +532,329 @@ std::optional<ModerationJsonPacket> DecodeModerationJson(
     return out;
 }
 
+namespace {
+
+constexpr size_t kMaxRoomAuthorityMetadataBytes = 65536;
+
+void AppendCoHostIdsFromValue(
+    const nlohmann::json& value,
+    std::vector<std::string>& out) {
+    auto push_unique = [&out](std::string_view raw) {
+        std::string trimmed = TrimWhitespace(raw);
+        if (trimmed.empty()) return;
+        if (std::find(out.begin(), out.end(), trimmed) == out.end()) {
+            out.push_back(std::move(trimmed));
+        }
+    };
+    if (value.is_array()) {
+        for (const auto& item : value) {
+            if (item.is_string()) {
+                push_unique(item.get<std::string>());
+            }
+        }
+        return;
+    }
+    if (value.is_string()) {
+        const std::string raw = value.get<std::string>();
+        size_t start = 0;
+        while (start <= raw.size()) {
+            size_t delim = raw.find_first_of(",;", start);
+            if (delim == std::string::npos) {
+                delim = raw.size();
+            }
+            push_unique(std::string_view(raw).substr(start, delim - start));
+            if (delim == raw.size()) break;
+            start = delim + 1;
+        }
+    }
+}
+
+void ExtractCoHostIdsFromObject(
+    const nlohmann::json& obj,
+    std::vector<std::string>& out) {
+    if (!obj.is_object()) return;
+    static constexpr const char* kKeys[] = {
+        "coHostUSerID",
+        "coHostUserID",
+        "coHostUserIDs",
+        "cohostUserIds",
+        "coHostUserIds",
+    };
+    for (const char* key : kKeys) {
+        auto it = obj.find(key);
+        if (it != obj.end()) {
+            AppendCoHostIdsFromValue(*it, out);
+        }
+    }
+}
+
+std::string ReadStringField(const nlohmann::json& obj, const char* key) {
+    if (!obj.is_object()) return {};
+    auto it = obj.find(key);
+    if (it != obj.end() && it->is_string()) {
+        return TrimWhitespace(it->get<std::string>());
+    }
+    return {};
+}
+
+bool ReadBoolField(const nlohmann::json& obj, const char* key, bool default_value) {
+    if (!obj.is_object()) return default_value;
+    auto it = obj.find(key);
+    if (it != obj.end() && it->is_boolean()) {
+        return it->get<bool>();
+    }
+    return default_value;
+}
+
+} // namespace
+
+RoomAuthorityMetadata ParseRoomAuthorityMetadata(std::string_view room_metadata_json) {
+    RoomAuthorityMetadata out;
+    if (room_metadata_json.empty() || room_metadata_json.size() > kMaxRoomAuthorityMetadataBytes) {
+        return out;
+    }
+    auto root = nlohmann::json::parse(room_metadata_json, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) {
+        return out;
+    }
+
+    bool recognized = false;
+    const nlohmann::json* detail_obj = nullptr;
+    if (auto it = root.find("detail"); it != root.end() && it->is_object()) {
+        detail_obj = &(*it);
+        recognized = true;
+    }
+
+    if (detail_obj) {
+        if (auto info_it = detail_obj->find("info"); info_it != detail_obj->end() && info_it->is_object()) {
+            if (auto sys_it = info_it->find("systemGenerated"); sys_it != info_it->end() && sys_it->is_object()) {
+                out.meeting_id = ReadStringField(*sys_it, "meetingID");
+                out.creator_user_id = ReadStringField(*sys_it, "creatorUserID");
+            }
+            if (auto cd_it = info_it->find("creatorDefinedMeeting"); cd_it != info_it->end() && cd_it->is_object()) {
+                out.host_user_id = ReadStringField(*cd_it, "hostUserID");
+                ExtractCoHostIdsFromObject(*cd_it, out.cohost_user_ids);
+            }
+            ExtractCoHostIdsFromObject(*info_it, out.cohost_user_ids);
+        }
+        if (auto set_it = detail_obj->find("setting"); set_it != detail_obj->end() && set_it->is_object()) {
+            out.can_participants_enable_camera =
+                ReadBoolField(*set_it, "canParticipantsEnableCamera", true);
+            out.can_participants_unmute_microphone =
+                ReadBoolField(*set_it, "canParticipantsUnmuteMicrophone", true);
+            out.can_participants_share_screen =
+                ReadBoolField(*set_it, "canParticipantsShareScreen", true);
+            out.disable_camera_on_join =
+                ReadBoolField(*set_it, "disableCameraOnJoin", false);
+            out.disable_microphone_on_join =
+                ReadBoolField(*set_it, "disableMicrophoneOnJoin", false);
+            out.lock_meeting =
+                ReadBoolField(*set_it, "lockMeeting", false);
+        }
+    }
+
+    // Legacy / flat metadata fallback fields.
+    if (out.host_user_id.empty()) {
+        out.host_user_id = ReadStringField(root, "hostUserID");
+        if (out.host_user_id.empty()) {
+            out.host_user_id = ReadStringField(root, "hostUserId");
+        }
+    }
+    if (out.creator_user_id.empty()) {
+        out.creator_user_id = ReadStringField(root, "creatorUserID");
+        if (out.creator_user_id.empty()) {
+            out.creator_user_id = ReadStringField(root, "creatorUserId");
+        }
+    }
+    ExtractCoHostIdsFromObject(root, out.cohost_user_ids);
+
+    out.effective_host_user_id = !out.host_user_id.empty()
+        ? out.host_user_id
+        : out.creator_user_id;
+
+    if (!out.effective_host_user_id.empty()) {
+        out.cohost_user_ids.erase(
+            std::remove(out.cohost_user_ids.begin(), out.cohost_user_ids.end(), out.effective_host_user_id),
+            out.cohost_user_ids.end());
+    }
+
+    out.valid = recognized || !out.effective_host_user_id.empty() || !out.cohost_user_ids.empty();
+    return out;
+}
+
+std::string SerializeRoomAuthorityMetadataJson(const RoomAuthorityMetadata& meta) {
+    nlohmann::json obj = {
+        {"valid", meta.valid},
+        {"meetingId", meta.meeting_id},
+        {"creatorUserId", meta.creator_user_id},
+        {"hostUserId", meta.host_user_id},
+        {"effectiveHostUserId", meta.effective_host_user_id},
+        {"coHostUserIds", meta.cohost_user_ids},
+        {"canParticipantsEnableCamera", meta.can_participants_enable_camera},
+        {"canParticipantsUnmuteMicrophone", meta.can_participants_unmute_microphone},
+        {"canParticipantsShareScreen", meta.can_participants_share_screen},
+        {"disableCameraOnJoin", meta.disable_camera_on_join},
+        {"disableMicrophoneOnJoin", meta.disable_microphone_on_join},
+        {"lockMeeting", meta.lock_meeting},
+    };
+    return obj.dump();
+}
+
+ModerationRole ResolveModerationRole(
+    std::string_view user_id,
+    std::string_view effective_host_id,
+    const std::vector<std::string>& cohost_ids) {
+    const std::string clean_user = TrimWhitespace(user_id);
+    if (clean_user.empty()) {
+        return ModerationRole::Attendee;
+    }
+    const std::string clean_host = TrimWhitespace(effective_host_id);
+    if (!clean_host.empty() && clean_user == clean_host) {
+        return ModerationRole::Host;
+    }
+    for (const auto& cid : cohost_ids) {
+        if (TrimWhitespace(cid) == clean_user) {
+            return ModerationRole::CoHost;
+        }
+    }
+    return ModerationRole::Attendee;
+}
+
+bool AuthorizeModerationAction(
+    bool origin_is_server,
+    std::string_view sender_identity,
+    std::string_view claimed_operator_id,
+    std::string_view target_identity,
+    std::string_view effective_host_id,
+    const std::vector<std::string>& cohost_ids,
+    ModerationActionKind action) {
+    // KickOffMeetingData and MeetingHostData protobuf notices are strictly server-only.
+    if (action == ModerationActionKind::KickOffNotify ||
+        action == ModerationActionKind::MeetingHostNotify) {
+        return origin_is_server;
+    }
+
+    if (origin_is_server) {
+        return true;
+    }
+
+    const std::string sender = TrimWhitespace(sender_identity);
+    if (sender.empty()) {
+        return false;
+    }
+    const std::string claimed = TrimWhitespace(claimed_operator_id);
+    if (!claimed.empty() && claimed != sender) {
+        return false;
+    }
+
+    const std::string target = TrimWhitespace(target_identity);
+    const ModerationRole sender_role = ResolveModerationRole(sender, effective_host_id, cohost_ids);
+    const ModerationRole target_role = target.empty()
+        ? ModerationRole::Attendee
+        : ResolveModerationRole(target, effective_host_id, cohost_ids);
+
+    switch (action) {
+    case ModerationActionKind::EndMeetingForAll:
+        return sender_role == ModerationRole::Host;
+    case ModerationActionKind::Spotlight:
+    case ModerationActionKind::UnmuteAll:
+        return sender_role == ModerationRole::Host || sender_role == ModerationRole::CoHost;
+    case ModerationActionKind::LowerHand:
+        if (!target.empty() && target == sender) {
+            return true;
+        }
+        if (target.empty()) {
+            return sender_role == ModerationRole::Host || sender_role == ModerationRole::CoHost;
+        }
+        if (target_role == ModerationRole::Host) {
+            return false;
+        }
+        if (sender_role == ModerationRole::Host) {
+            return true;
+        }
+        if (sender_role == ModerationRole::CoHost) {
+            return target_role == ModerationRole::Attendee;
+        }
+        return false;
+    case ModerationActionKind::StreamOperate:
+    case ModerationActionKind::MuteParticipant:
+    case ModerationActionKind::MuteAll:
+    case ModerationActionKind::RemoveParticipant:
+        if (target.empty()) {
+            return false;
+        }
+        if (target_role == ModerationRole::Host) {
+            return false;
+        }
+        if (sender_role == ModerationRole::Host) {
+            return true;
+        }
+        if (sender_role == ModerationRole::CoHost) {
+            return target_role == ModerationRole::Attendee;
+        }
+        return false;
+    case ModerationActionKind::KickOffNotify:
+    case ModerationActionKind::MeetingHostNotify:
+        return false;
+    }
+    return false;
+}
+
+std::optional<std::string> DecodeNotifyMeetingDataToJson(
+    const uint8_t* data,
+    size_t len,
+    std::string_view local_user_id) {
+    const auto parsed = DecodeNotifyMeetingData(data, len);
+    if (!parsed) {
+        return std::nullopt;
+    }
+    const std::string me = TrimWhitespace(local_user_id);
+    nlohmann::json obj = {
+        {"operatorUserId", parsed->operator_user_id},
+    };
+    switch (parsed->type) {
+    case NotifyMessageType::StreamOperate: {
+        bool matched = false;
+        std::optional<bool> cam;
+        std::optional<bool> mic;
+        if (!me.empty()) {
+            for (const auto& op : parsed->stream_operate.operations) {
+                if (op.user_id == me && (op.camera_on_entry.has_value() || op.microphone_on_entry.has_value())) {
+                    matched = true;
+                    if (op.camera_on_entry.has_value()) cam = op.camera_on_entry;
+                    if (op.microphone_on_entry.has_value()) mic = op.microphone_on_entry;
+                }
+            }
+        }
+        obj["type"] = "streamOperate";
+        obj["matchedLocal"] = matched;
+        obj["hasCameraOnEntry"] = cam.has_value();
+        obj["cameraOnEntry"] = cam.value_or(false);
+        obj["hasMicrophoneOnEntry"] = mic.has_value();
+        obj["microphoneOnEntry"] = mic.value_or(false);
+        return obj.dump();
+    }
+    case NotifyMessageType::MeetingHost: {
+        obj["type"] = "meetingHost";
+        obj["operatorNickname"] = parsed->meeting_host.operator_nickname;
+        obj["userId"] = parsed->meeting_host.user_id;
+        obj["hostType"] = parsed->meeting_host.host_type;
+        return obj.dump();
+    }
+    case NotifyMessageType::KickOffMeeting: {
+        if (!parsed->kick_off.reason_code.has_value()) {
+            return std::nullopt;
+        }
+        obj["type"] = "kickOff";
+        obj["userId"] = parsed->kick_off.user_id;
+        obj["nickname"] = parsed->kick_off.nickname;
+        obj["reasonCode"] = *parsed->kick_off.reason_code;
+        obj["reason"] = parsed->kick_off.reason;
+        return obj.dump();
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
 } // namespace cohavora::moderation

@@ -298,14 +298,20 @@ ResolvedVideoPublishPlan ResolveVideoPublishPlan(
     const auto profile = track ? track->screen_share_profile() : std::nullopt;
     const auto [width, height] = profile ? std::pair{profile->width, profile->height}
         : source ? source->dimensions() : std::pair{1280,720};
-    const auto requested = track->requested_publish_options();
+    auto requested = track->requested_publish_options();
     auto sender_codecs = LocalVideoSenderCodecs();
     const bool screenshare = requested.source == TrackSource::ScreenShareVideo;
-    if (encrypted_auto && (requested.video_codec.empty() ||
-        CompareCodecName(requested.video_codec.c_str(), "auto") == 0)) {
-        // Preserve the automatic choice until hardware policy is resolved,
-        // while keeping E2EE-supported single-codec profiles (VP8/H264 for
+    if (encrypted_auto) {
+        // Strict E2EE single-codec policy: disable multi-codec backup senders and
+        // constrain candidate sender codecs to E2EE-supported codecs (VP8/H264 for
         // camera; VP9/VP8/H264 for screen share).
+        requested.backup_codec.reset();
+        requested.auto_backup_codec = false;
+        requested.simulcast_codecs.clear();
+        if (requested.policy.has_value()) {
+            requested.policy->backup = VideoBackupPolicy::None;
+            requested.policy->backup_codec.reset();
+        }
         std::erase_if(sender_codecs, [screenshare](const std::string& codec) {
             return CompareCodecName(codec.c_str(), "vp8") != 0 &&
                 CompareCodecName(codec.c_str(), "h264") != 0 &&
@@ -1191,9 +1197,16 @@ Room::AddTrackToPublisherAsync(
                 try {
                     for (const auto& protected_sender : bundle.senders) {
                         std::function<void()> retire_cryptor;
+                        const bool is_video =
+                            task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind;
+                        const std::string sender_codec = !is_video
+                            ? std::string("opus")
+                            : ((protected_sender != bundle.primary && task.publish_options.backup_codec.has_value())
+                                ? *task.publish_options.backup_codec
+                                : task.publish_options.video_codec);
                         auto cryptor = task.encryption->CreateSenderCryptor(
                             WebRTCManager::Instance().signaling_thread(), task.encryption_identity,
-                            protected_sender->track()->id(), task.rtc_track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind ? task.publish_options.video_codec : "opus",
+                            protected_sender->track()->id(), sender_codec,
                             task.generation, protected_sender == bundle.primary &&
                                 task.publish_options.auto_hardware_h264 &&
                                 task.publish_options.allow_vp8_fallback,

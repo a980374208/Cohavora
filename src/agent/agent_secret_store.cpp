@@ -379,6 +379,8 @@ private:
 
 	mutable std::unique_ptr<SecretServiceTransport> _transport;
 };
+#elif defined(Q_OS_MACOS)
+// Implemented in src/agent/agent_secret_store_mac.mm.
 #else
 class UnavailableSlotBackend final : public AgentSecretStore::SlotBackend {
 public:
@@ -397,11 +399,17 @@ public:
 };
 #endif
 
+#ifdef Q_OS_MACOS
+std::unique_ptr<AgentSecretStore::SlotBackend> makeMacAgentSecretSlotBackend();
+#endif
+
 std::unique_ptr<AgentSecretStore::SlotBackend> makeDefaultSlotBackend() {
 #ifdef Q_OS_WIN
 	return std::make_unique<DpapiSlotBackend>();
 #elif defined(Q_OS_LINUX)
 	return std::make_unique<LinuxSecretServiceSlotBackend>();
+#elif defined(Q_OS_MACOS)
+	return makeMacAgentSecretSlotBackend();
 #else
 	return std::make_unique<UnavailableSlotBackend>();
 #endif

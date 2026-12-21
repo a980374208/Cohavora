@@ -329,6 +329,14 @@ bool parseMeetingCatalogDetail(
     if (e2eeVal.isBool()) {
         record.e2eeRequired = e2eeVal.toBool();
     }
+    const auto readHasPasswordFlag = [](const QJsonObject &src) {
+        const auto val = src.value(QStringLiteral("hasPassword"));
+        return val.isBool() && val.toBool();
+    };
+    record.hasPassword = !parsed.password.trimmed().isEmpty() ||
+        readHasPasswordFlag(creator) ||
+        readHasPasswordFlag(info) ||
+        readHasPasswordFlag(object);
     if (!parseSettings(object.value(QStringLiteral("setting")), &record.settings, errorMessage) ||
         !parseRepeatRule(object.value(QStringLiteral("repeatInfo")), &record.repeatRule, errorMessage)) return false;
     *detail = std::move(parsed);

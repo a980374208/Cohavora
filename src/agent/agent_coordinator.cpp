@@ -1,5 +1,7 @@
 #include "src/agent/agent_coordinator.h"
 
+#include "src/core/local_archive_cipher.h"
+
 #include "src/agent/agent_speech_probe_audio.h"
 #include "src/agent/openai_compatible_transport.h"
 #include "src/core/call_invite_controller.h"
@@ -796,6 +798,9 @@ void AgentCoordinator::setProfile(const AgentProfile &profile) {
 		(previousCount != _profiles.size());
 	_profile = next;
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
+	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+	}
 	if (connectionChanged) {
 		cancelProbe();
 	}
@@ -899,6 +904,9 @@ QString AgentCoordinator::createProfile(const QString &displayName, const AgentP
 	_profile = created;
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
+	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+	}
 
 	cancelProbe();
 	const QString effectiveSttUrl = dictationSttBaseUrl();
@@ -941,6 +949,9 @@ bool AgentCoordinator::switchProfile(const QString &profileId) {
 	_profile = next;
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
+	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+	}
 
 	cancelProbe();
 	const QString effectiveSttUrl = dictationSttBaseUrl();
@@ -994,6 +1005,9 @@ bool AgentCoordinator::deleteProfile(const QString &profileId) {
 		_profile = normalizeProfileValues(_profiles.front(), _profiles.front().id);
 		historyPolicyChanged(previousPersist);
 		_sendMeetingContext = _profile.sendMeetingContextByDefault;
+		if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+			revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+		}
 		cancelProbe();
 		const QString effectiveSttUrl = dictationSttBaseUrl();
 		if (effectiveSttUrl.isEmpty() ||
@@ -1300,6 +1314,104 @@ void AgentCoordinator::authorizeE2eeContextForCurrentMeeting(bool authorized) {
 	emit contextStateChanged();
 }
 
+bool AgentCoordinator::isCrossDomainAccountScope(AgentToolScope scope) {
+	return scope == AgentToolScope::AccountCatalog || scope == AgentToolScope::AccountContacts;
+}
+
+bool AgentCoordinator::canAuthorizeAccountData() const {
+	return _sessionManager.isLoggedIn() && (_catalog != nullptr || _contacts != nullptr || _callInvite != nullptr);
+}
+
+bool AgentCoordinator::isAccountDataAuthorized() const {
+	if (!_accountDataAuthorized || !_sessionManager.isLoggedIn()) {
+		return false;
+	}
+	if (_accountDataAuthorizedAuthGen != _sessionManager.authGeneration()) {
+		return false;
+	}
+	if (_activeSessionId.isEmpty() || _accountDataAuthorizedSessionId != _activeSessionId) {
+		return false;
+	}
+	if (_accountDataAuthorizedOrigin.isEmpty() || !isSameAgentOrigin(_accountDataAuthorizedOrigin, _profile.baseUrl)) {
+		return false;
+	}
+	return true;
+}
+
+void AgentCoordinator::authorizeAccountDataForCurrentSession(bool authorized) {
+	if (!authorized || !_sessionManager.isLoggedIn() || _activeSessionId.isEmpty() ||
+		!evaluateAgentEndpoint(_profile.baseUrl).allowed) {
+		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
+		return;
+	}
+	++_accountDataAuthNonce;
+	_accountDataAuthorized = true;
+	_accountDataAuthorizedSessionId = _activeSessionId;
+	_accountDataAuthorizedOrigin = _profile.baseUrl;
+	_accountDataAuthorizedAuthGen = _sessionManager.authGeneration();
+	invalidateFollowups(false, true, false);
+	emit contextStateChanged();
+}
+
+void AgentCoordinator::revokeAccountDataAuthorization(const QString &expireReason) {
+	const bool wasAuthorized = _accountDataAuthorized || !_accountDataAuthorizedSessionId.isEmpty();
+	++_accountDataAuthNonce;
+	_accountDataAuthorized = false;
+	_accountDataAuthorizedSessionId.clear();
+	_accountDataAuthorizedOrigin.clear();
+	_accountDataAuthorizedAuthGen = 0;
+
+	if (!expireReason.isEmpty()) {
+		QStringList toExpire;
+		for (const auto &action : _pendingActions) {
+			if (action.status != AgentPendingActionStatus::Pending &&
+				action.status != AgentPendingActionStatus::Approved) {
+				continue;
+			}
+			if (!isCrossDomainAccountScope(action.scope)) {
+				continue;
+			}
+			const auto def = _toolRegistry.findTool(action.toolName);
+			if (!def.has_value() || def->risk != AgentToolRisk::ReadOnly) {
+				continue;
+			}
+			toExpire.push_back(action.actionId);
+		}
+		for (const QString &actionId : toExpire) {
+			const int idx = indexOfPendingAction(actionId);
+			if (idx < 0) {
+				continue;
+			}
+			AgentPendingToolAction &action = _pendingActions[idx];
+			if (action.status != AgentPendingActionStatus::Pending &&
+				action.status != AgentPendingActionStatus::Approved) {
+				continue;
+			}
+			action.status = AgentPendingActionStatus::Expired;
+			action.resultMessage = expireReason;
+			QJsonObject statusObj;
+			statusObj.insert(QStringLiteral("ok"), false);
+			statusObj.insert(QStringLiteral("status"), QStringLiteral("revoked"));
+			statusObj.insert(QStringLiteral("error"), expireReason);
+			updateToolMessageForAction(action.actionId,
+				QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
+			const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
+			updateToolInvocationPartForAction(
+				action.actionId,
+				AgentResponsePart::ToolState::Failed,
+				pres.pastTenseMessage,
+				action.resultMessage);
+			emit pendingActionUpdated(action);
+			resolvePendingActionInRound(action.actionId, false, false, false, {});
+		}
+	}
+
+	if (wasAuthorized) {
+		invalidateFollowups(false, true, false);
+		emit contextStateChanged();
+	}
+}
+
 void AgentCoordinator::setContextSendingEnabled(bool enabled) {
 	if (_sendMeetingContext == enabled) {
 		return;
@@ -1329,6 +1441,9 @@ void AgentCoordinator::setPermissionMode(AgentPermissionMode mode) {
 	}
 	_permissionMode = mode;
 	_settings->setValue(QStringLiteral("agent/permissionMode"), static_cast<int>(_permissionMode));
+	if (_permissionMode == AgentPermissionMode::ConfirmAll) {
+		revokeAccountDataAuthorization();
+	}
 	emit permissionModeChanged(_permissionMode);
 }
 
@@ -3343,7 +3458,9 @@ void AgentCoordinator::handleCompletedToolCalls(
 		return;
 	}
 
-	if (_catalog && !_catalog->upcomingState().hasSnapshot) {
+	const bool canAutoPreFetchCatalog =
+		(_permissionMode != AgentPermissionMode::ConfirmAll) && isAccountDataAuthorized();
+	if (canAutoPreFetchCatalog && _catalog && !_catalog->upcomingState().hasSnapshot) {
 		const bool needsUpcomingSnapshot = std::any_of(
 			toolCalls.cbegin(),
 			toolCalls.cend(),
@@ -3354,15 +3471,21 @@ void AgentCoordinator::handleCompletedToolCalls(
 			_catalog->refreshUpcoming();
 			if (_catalog->upcomingState().refreshing) {
 				const uint64_t waitNonce = _requestNonce;
+				const uint64_t authNonce = _accountDataAuthNonce;
 				auto conn = std::make_shared<QMetaObject::Connection>();
 				*conn = connect(_catalog, &MeetingCatalogController::upcomingChanged, this,
-					[this, conn, waitNonce, token, apiKey, toolRound, toolCalls]() {
+					[this, conn, waitNonce, authNonce, token, apiKey, toolRound, toolCalls]() {
 						if (_catalog && _catalog->upcomingState().refreshing) {
 							return;
 						}
 						disconnect(*conn);
 						if (waitNonce != _requestNonce || !isGenerationCurrent(token)) {
 							emit streamingStateChanged(false);
+							return;
+						}
+						if (authNonce != _accountDataAuthNonce || !isAccountDataAuthorized() ||
+							_permissionMode == AgentPermissionMode::ConfirmAll) {
+							handleCompletedToolCalls(token, apiKey, toolRound, toolCalls);
 							return;
 						}
 						handleCompletedToolCalls(token, apiKey, toolRound, toolCalls);
@@ -3456,7 +3579,10 @@ void AgentCoordinator::handleCompletedToolCalls(
 			continue;
 		}
 
-		if (def->risk == AgentToolRisk::ReadOnly && _permissionMode != AgentPermissionMode::ConfirmAll) {
+		const bool requiresCrossDomainAuth = isCrossDomainAccountScope(def->scope) && !isAccountDataAuthorized();
+		if (def->risk == AgentToolRisk::ReadOnly &&
+			_permissionMode != AgentPermissionMode::ConfirmAll &&
+			!requiresCrossDomainAuth) {
 			const AgentToolResult res = _toolRegistry.executeReadOnly(rawCall.name, args, viewCtx);
 			toolMsg.content = res.content;
 			_messages.push_back(toolMsg);
@@ -3491,9 +3617,18 @@ void AgentCoordinator::handleCompletedToolCalls(
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, args, true);
 			prepared.title = pres.invocationMessage.isEmpty() ? rawCall.name : pres.invocationMessage;
 			const QString argsCompact = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
-			prepared.summary = (argsCompact.isEmpty() || argsCompact == QStringLiteral("{}"))
-				? QCoreApplication::translate("MeetingUI", "Read-only query requiring confirmation under current permission mode.")
-				: argsCompact;
+			if (requiresCrossDomainAuth && _permissionMode != AgentPermissionMode::ConfirmAll) {
+				const QString baseDesc = QCoreApplication::translate(
+					"MeetingUI",
+					"Allow Copilot to read account schedule and contacts data in this conversation.");
+				prepared.summary = (argsCompact.isEmpty() || argsCompact == QStringLiteral("{}"))
+					? baseDesc
+					: QStringLiteral("%1 (%2)").arg(baseDesc, argsCompact);
+			} else {
+				prepared.summary = (argsCompact.isEmpty() || argsCompact == QStringLiteral("{}"))
+					? QCoreApplication::translate("MeetingUI", "Read-only query requiring confirmation under current permission mode.")
+					: argsCompact;
+			}
 			prepared.normalizedArgs = args;
 		} else if (!_toolRegistry.preparePendingAction(rawCall.name, args, viewCtx, prepared, descErr)) {
 			QJsonObject errObj;
@@ -3767,14 +3902,81 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 	};
 	auto asyncBridge = std::make_shared<AsyncCompletionBridge>();
 	const QString actionIdCopy = action.actionId;
+	const QString toolNameCopy = action.toolName;
+	const QJsonObject argsCopy = action.arguments;
 	const SessionGenerationToken expectedToken = action.generationToken;
 	const uint64_t expectedConversationNonce = _conversationNonce;
 
 	ToolExecutionOutcome outcome;
 	if (toolDef.has_value() && toolDef->risk == AgentToolRisk::ReadOnly) {
+		const bool isCrossDomain = isCrossDomainAccountScope(toolDef->scope);
+		const bool grantSessionAuth = isCrossDomain && (_permissionMode != AgentPermissionMode::ConfirmAll);
+		if (grantSessionAuth) {
+			authorizeAccountDataForCurrentSession(true);
+		}
+		if (toolNameCopy == QStringLiteral("list_scheduled_meetings") &&
+			_catalog && !_catalog->upcomingState().hasSnapshot) {
+			_catalog->refreshUpcoming();
+			if (_catalog && _catalog->upcomingState().refreshing) {
+				const int curIdx = indexOfPendingAction(actionIdCopy);
+				if (curIdx < 0 || _pendingActions[curIdx].status != AgentPendingActionStatus::Approved) {
+					return false;
+				}
+				const uint64_t expectedAuthNonce = _accountDataAuthNonce;
+				_pendingActions[curIdx].resultMessage = QCoreApplication::translate(
+					"MeetingUI", "Loading scheduled meetings...");
+				const auto pres = MeetingToolRegistry::describeToolInvocation(toolNameCopy, argsCopy, true);
+				updateToolInvocationPartForAction(
+					actionIdCopy,
+					AgentResponsePart::ToolState::Running,
+					pres.invocationMessage,
+					_pendingActions[curIdx].resultMessage);
+				emit pendingActionUpdated(_pendingActions[curIdx]);
+
+				const QPointer<AgentCoordinator> self(this);
+				auto conn = std::make_shared<QMetaObject::Connection>();
+				*conn = connect(_catalog, &MeetingCatalogController::upcomingChanged, this,
+					[self, conn, actionIdCopy, toolNameCopy, argsCopy, expectedToken, expectedConversationNonce, expectedAuthNonce, grantSessionAuth]() {
+						if (!self) {
+							disconnect(*conn);
+							return;
+						}
+						if (self->_catalog && self->_catalog->upcomingState().refreshing) {
+							return;
+						}
+						disconnect(*conn);
+						if (self->_conversationNonce != expectedConversationNonce ||
+							!self->isGenerationCurrent(expectedToken)) {
+							return;
+						}
+						const int idxNow = self->indexOfPendingAction(actionIdCopy);
+						if (idxNow < 0 || self->_pendingActions[idxNow].status != AgentPendingActionStatus::Approved) {
+							return;
+						}
+						if (grantSessionAuth &&
+							(self->_accountDataAuthNonce != expectedAuthNonce || !self->isAccountDataAuthorized())) {
+							return;
+						}
+						ToolExecutionOutcome asyncOutcome;
+						asyncOutcome.toolResult = self->_toolRegistry.executeReadOnly(
+							toolNameCopy,
+							argsCopy,
+							self->buildToolViewContext());
+						asyncOutcome.uiStatusMessage = asyncOutcome.toolResult.success
+							? extractToolResultSummary(asyncOutcome.toolResult.content)
+							: asyncOutcome.toolResult.errorMessage;
+						self->finalizeActionOutcome(actionIdCopy, asyncOutcome);
+					});
+				return true;
+			}
+		}
+		const int curIdx = indexOfPendingAction(actionIdCopy);
+		if (curIdx < 0 || _pendingActions[curIdx].status != AgentPendingActionStatus::Approved) {
+			return false;
+		}
 		outcome.toolResult = _toolRegistry.executeReadOnly(
-			action.toolName,
-			action.arguments,
+			toolNameCopy,
+			argsCopy,
 			buildToolViewContext());
 		outcome.uiStatusMessage = outcome.toolResult.success
 			? extractToolResultSummary(outcome.toolResult.content)
@@ -4588,9 +4790,20 @@ void AgentCoordinator::onAuthSessionChanged() {
 	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 		QStringLiteral("Account session changed."));
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Account session changed."));
+	revokeAccountDataAuthorization();
+	_e2eeAuthorized = false;
+	_e2eeAuthorizedMeetingId.clear();
+	_e2eeAuthorizedSession = 0;
+	_recentMeetingChat.clear();
+	_recentTranscripts.clear();
+	_latestTelemetrySnapshot.clear();
 	invalidateFollowups(false, true, true);
 	_persistTimer.stop();
 	drainHistoryWrites();
+	if (!_sessionManager.isLoggedIn()) {
+		_secretStore.clearMemorySecrets();
+		LocalArchiveCipher::clearCachedMasterKey();
+	}
 	if (_historyError != HistoryError::None && _profile.persistChatHistory) {
 		syncActiveSessionSnapshot(false);
 		_unsavedHistory.insert(_currentAccountKey, {{_activeSessionId, _sessions, _historyWritable}, _historyError});
@@ -4830,6 +5043,7 @@ QString AgentCoordinator::createNewSession() {
 	}
 	stopActiveRequest();
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Switched conversation."));
+	revokeAccountDataAuthorization();
 	_activeToolRound.reset();
 	_inFlightActionByGroup.clear();
 	_pendingActions.clear();
@@ -4866,6 +5080,7 @@ bool AgentCoordinator::switchSession(const QString &sessionId) {
 
 	stopActiveRequest();
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Switched conversation."));
+	revokeAccountDataAuthorization();
 	_activeToolRound.reset();
 	_inFlightActionByGroup.clear();
 	_pendingActions.clear();
@@ -4909,6 +5124,7 @@ bool AgentCoordinator::deleteSession(const QString &sessionId) {
 	if (deletingActive) {
 		stopActiveRequest();
 		expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Conversation deleted."));
+		revokeAccountDataAuthorization();
 		_activeToolRound.reset();
 		_inFlightActionByGroup.clear();
 		_pendingActions.clear();
@@ -4964,6 +5180,7 @@ bool AgentCoordinator::renameSession(const QString &sessionId, const QString &ne
 bool AgentCoordinator::clearAllSavedSessions() {
 	stopActiveRequest();
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Conversation cleared."));
+	revokeAccountDataAuthorization();
 	_activeToolRound.reset();
 	_inFlightActionByGroup.clear();
 	_pendingActions.clear();

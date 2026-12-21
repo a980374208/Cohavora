@@ -1837,8 +1837,12 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         installed_session_generation_ = generation;
         join_response_ = join_res;
         if (e2ee_manager_ && e2ee_manager_->enabled()) {
-            const auto& trailer = join_res->sif_trailer();
-            e2ee_manager_->PrepareMediaSession({trailer.begin(), trailer.end()});
+            if (e2ee_manager_->allow_sif_passthrough()) {
+                const auto& trailer = join_res->sif_trailer();
+                e2ee_manager_->PrepareMediaSession({trailer.begin(), trailer.end()});
+            } else {
+                e2ee_manager_->PrepareMediaSession({});
+            }
         }
         const std::string joined_room_sid = join_res->has_room()
             ? join_res->room().sid()
@@ -1907,6 +1911,19 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
             local_permission.can_publish_data = permission.can_publish_data();
             local_permission.can_update_metadata = permission.can_update_metadata();
             local_permission.hidden = permission.hidden();
+            local_permission.can_publish_sources.reserve(
+                static_cast<size_t>(permission.can_publish_sources_size()));
+            for (int s = 0; s < permission.can_publish_sources_size(); ++s) {
+                const auto src = TrackSourceFromProto(permission.can_publish_sources(s));
+                if (src != TrackSource::Unknown &&
+                    std::find(local_permission.can_publish_sources.begin(),
+                              local_permission.can_publish_sources.end(), src) ==
+                        local_permission.can_publish_sources.end()) {
+                    local_permission.can_publish_sources.push_back(src);
+                }
+            }
+            std::sort(local_permission.can_publish_sources.begin(),
+                      local_permission.can_publish_sources.end());
         }
         local_participant_->set_permission(local_permission);
         local_participant_->set_name(join_res->participant().name());
@@ -4572,6 +4589,18 @@ void Room::UpdateParticipants(
                 new_perm.can_publish_data = pb_perm.can_publish_data();
                 new_perm.can_update_metadata = pb_perm.can_update_metadata();
                 new_perm.hidden = pb_perm.hidden();
+                new_perm.can_publish_sources.reserve(
+                    static_cast<size_t>(pb_perm.can_publish_sources_size()));
+                for (int s = 0; s < pb_perm.can_publish_sources_size(); ++s) {
+                    const auto src = TrackSourceFromProto(pb_perm.can_publish_sources(s));
+                    if (src != TrackSource::Unknown &&
+                        std::find(new_perm.can_publish_sources.begin(),
+                                  new_perm.can_publish_sources.end(), src) ==
+                            new_perm.can_publish_sources.end()) {
+                        new_perm.can_publish_sources.push_back(src);
+                    }
+                }
+                std::sort(new_perm.can_publish_sources.begin(), new_perm.can_publish_sources.end());
             }
 
             if (local_participant_ && p_info.sid() == local_participant_->sid()) {
@@ -4593,11 +4622,7 @@ void Room::UpdateParticipants(
                     changed_attributes_events.push_back({local_participant_, new_attrs});
                 }
                 auto old_perm = local_participant_->permission();
-                if (old_perm.can_publish != new_perm.can_publish ||
-                    old_perm.can_subscribe != new_perm.can_subscribe ||
-                    old_perm.can_publish_data != new_perm.can_publish_data ||
-                    old_perm.can_update_metadata != new_perm.can_update_metadata ||
-                    old_perm.hidden != new_perm.hidden) {
+                if (old_perm != new_perm) {
                     local_participant_->set_permission(new_perm);
                     changed_permissions_events.push_back({local_participant_, old_perm, new_perm});
                 }
@@ -4697,11 +4722,7 @@ void Room::UpdateParticipants(
                         changed_attributes_events.push_back({remote, new_attrs});
                     }
                     auto old_perm = remote->permission();
-                    if (old_perm.can_publish != new_perm.can_publish ||
-                        old_perm.can_subscribe != new_perm.can_subscribe ||
-                        old_perm.can_publish_data != new_perm.can_publish_data ||
-                        old_perm.can_update_metadata != new_perm.can_update_metadata ||
-                        old_perm.hidden != new_perm.hidden) {
+                    if (old_perm != new_perm) {
                         remote->set_permission(new_perm);
                         changed_permissions_events.push_back({remote, old_perm, new_perm});
                     }
