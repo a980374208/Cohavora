@@ -1908,6 +1908,51 @@ Meeting ID: %2</source>
         <translation>清空</translation>
     </message>
     <message>
+        <source>Filter Preset</source>
+        <translation>滤镜预设</translation>
+    </message>
+    <message>
+        <source>Original</source>
+        <translation>原色</translation>
+    </message>
+    <message>
+        <source>Natural</source>
+        <translation>自然</translation>
+    </message>
+    <message>
+        <source>Clear</source>
+        <comment>video filter preset</comment>
+        <translation>清透</translation>
+    </message>
+    <message>
+        <source>Warm</source>
+        <translation>暖阳</translation>
+    </message>
+    <message>
+        <source>Backlight</source>
+        <translation>逆光补偿</translation>
+    </message>
+    <message>
+        <source>Under-Eye</source>
+        <translation>眼下淡化</translation>
+    </message>
+    <message>
+        <source>Fine Retouch</source>
+        <translation>细节微美妆</translation>
+    </message>
+    <message>
+        <source>Teeth Whiten</source>
+        <translation>白牙</translation>
+    </message>
+    <message>
+        <source>Eye Brighten</source>
+        <translation>亮眼</translation>
+    </message>
+    <message>
+        <source>Nasolabial</source>
+        <translation>法令纹淡化</translation>
+    </message>
+    <message>
         <source>● Console Ready (0 entries)</source>
         <translation>● 控制台就绪 (0条)</translation>
     </message>

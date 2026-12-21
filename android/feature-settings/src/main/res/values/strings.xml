@@ -691,6 +691,12 @@
     <string name="settings_media_effects_beauty_active">Beauty On</string>
     <string name="settings_media_effects_reshape_active">Reshape On</string>
     <string name="settings_media_effects_open_video_btn">Beauty</string>
+    <string name="settings_media_effects_lut_natural">Filter: Natural</string>
+    <string name="settings_media_effects_lut_clear">Filter: Clear</string>
+    <string name="settings_media_effects_lut_warm">Filter: Warm</string>
+    <string name="settings_media_effects_video_diag_real_model">AI Model Active</string>
+    <string name="settings_media_effects_video_diag_downloading">Downloading Pack</string>
+    <string name="settings_media_effects_video_diag_fallback">Lite Fallback</string>
     <string name="settings_combo_custom">Custom</string>
     <string name="settings_fx_title">Background effects</string>
     <string name="settings_fx_simple">Simple</string>
