@@ -21,10 +21,13 @@ class SurfaceVideoCodecEncoder private constructor(
     private val codec: MediaCodec,
     val inputSurface: Surface,
     val codecName: String,
+    val encodedWidth: Int,
+    val encodedHeight: Int,
     private val thread: HandlerThread,
     private val handler: Handler,
     private val onStats: (frames: Long, bitrateKbps: Int) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onEncodedPacket: ((data: ByteArray, presentationTimeUs: Long, isKeyFrame: Boolean, width: Int, height: Int) -> Unit)? = null
 ) : AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -32,24 +35,56 @@ class SurfaceVideoCodecEncoder private constructor(
     private val windowBytes = AtomicLong(0L)
 
     @Volatile
+    private var codecConfigBytes: ByteArray? = null
+
+    @Volatile
     private var windowStartNs: Long = System.nanoTime()
 
     private fun handleOutputBuffer(index: Int, info: MediaCodec.BufferInfo) {
         if (closed.get()) return
         runCatching {
-            if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                val count = frameCounter.incrementAndGet()
-                val bytes = windowBytes.addAndGet(info.size.toLong())
-                val now = System.nanoTime()
-                val elapsedMs = (now - windowStartNs) / 1_000_000L
-                val kbps = if (elapsedMs >= 500L) {
-                    windowStartNs = now
-                    windowBytes.set(0L)
-                    ((bytes * 8L) / elapsedMs).toInt()
-                } else {
-                    0
+            val packetCallback = onEncodedPacket
+            if (info.size > 0) {
+                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                if (packetCallback != null || isConfig) {
+                    val outBuf = codec.getOutputBuffer(index)
+                    if (outBuf != null && info.offset >= 0 && info.offset + info.size <= outBuf.capacity()) {
+                        val dup = outBuf.duplicate()
+                        dup.position(info.offset)
+                        dup.limit(info.offset + info.size)
+                        val raw = ByteArray(info.size)
+                        dup.get(raw)
+                        if (isConfig) {
+                            codecConfigBytes = raw
+                        } else if (packetCallback != null) {
+                            val keyFlag = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 || containsH264Idr(raw)
+                            val cfg = codecConfigBytes
+                            val payload = if (keyFlag && cfg != null && cfg.isNotEmpty() && !containsH264Sps(raw)) {
+                                ByteArray(cfg.size + raw.size).apply {
+                                    System.arraycopy(cfg, 0, this, 0, cfg.size)
+                                    System.arraycopy(raw, 0, this, cfg.size, raw.size)
+                                }
+                            } else {
+                                raw
+                            }
+                            packetCallback(payload, info.presentationTimeUs, keyFlag, encodedWidth, encodedHeight)
+                        }
+                    }
                 }
-                onStats(count, kbps)
+                if (!isConfig) {
+                    val count = frameCounter.incrementAndGet()
+                    val bytes = windowBytes.addAndGet(info.size.toLong())
+                    val now = System.nanoTime()
+                    val elapsedMs = (now - windowStartNs) / 1_000_000L
+                    val kbps = if (elapsedMs >= 500L) {
+                        windowStartNs = now
+                        windowBytes.set(0L)
+                        ((bytes * 8L) / elapsedMs).toInt()
+                    } else {
+                        0
+                    }
+                    onStats(count, kbps)
+                }
             }
             codec.releaseOutputBuffer(index, false)
         }
@@ -107,6 +142,45 @@ class SurfaceVideoCodecEncoder private constructor(
         internal val inputsAcquired = AtomicLong()
         private const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
 
+        fun hasHardwareAvcEncoder(): Boolean {
+            return runCatching {
+                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                list.codecInfos.any { info ->
+                    info.isEncoder &&
+                        info.supportedTypes.any { it.equals(MIME_AVC, ignoreCase = true) } &&
+                        !info.name.startsWith("OMX.google.", ignoreCase = true) &&
+                        !info.name.startsWith("c2.android.", ignoreCase = true)
+                }
+            }.getOrDefault(false)
+        }
+
+        private fun findH264NaluType(data: ByteArray, targetType: Int): Boolean {
+            var i = 0
+            val n = data.size
+            while (i + 3 < n) {
+                if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+                    val startLen = when {
+                        data[i + 2].toInt() == 1 -> 3
+                        i + 4 < n && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 -> 4
+                        else -> 0
+                    }
+                    if (startLen > 0) {
+                        val headerIdx = i + startLen
+                        if (headerIdx < n && ((data[headerIdx].toInt() and 0x1F) == targetType)) {
+                            return true
+                        }
+                        i = headerIdx + 1
+                        continue
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
+        private fun containsH264Idr(data: ByteArray): Boolean = findH264NaluType(data, 5)
+        private fun containsH264Sps(data: ByteArray): Boolean = findH264NaluType(data, 7)
+
         fun probeHardwareAvcName(): String {
             return runCatching {
                 val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -125,7 +199,8 @@ class SurfaceVideoCodecEncoder private constructor(
             height: Int,
             qualityMode: ShareQualityMode,
             onStats: (frames: Long, bitrateKbps: Int) -> Unit,
-            onError: (String) -> Unit
+            onError: (String) -> Unit,
+            onEncodedPacket: ((data: ByteArray, presentationTimeUs: Long, isKeyFrame: Boolean, width: Int, height: Int) -> Unit)? = null
         ): SurfaceVideoCodecEncoder? {
             val w = (width / 16) * 16
             val h = (height / 16) * 16
@@ -182,10 +257,13 @@ class SurfaceVideoCodecEncoder private constructor(
                     codec = created,
                     inputSurface = surface,
                     codecName = hwName,
+                    encodedWidth = w,
+                    encodedHeight = h,
                     thread = thread,
                     handler = handler,
                     onStats = onStats,
-                    onError = onError
+                    onError = onError,
+                    onEncodedPacket = onEncodedPacket
                 )
                 created.start()
                 wrapper

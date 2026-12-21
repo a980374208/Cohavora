@@ -84,7 +84,11 @@ class UserEventStreamClient internal constructor(
     private val maxBackoffMs: Long = 0L,
     private val retryDelay: (Long, Long, Int, Int) -> Long = { initial, maximum, attempt, jitter ->
         UserEventRetryNative.delayMs(initial, maximum, attempt, jitter)
-    }
+    },
+    private val silenceTimeoutMs: Long = DEFAULT_SILENCE_TIMEOUT_MS,
+    private val foregroundProbeTimeoutMs: Long = DEFAULT_FOREGROUND_PROBE_TIMEOUT_MS,
+    private val foregroundIdleThresholdMs: Long = DEFAULT_FOREGROUND_IDLE_THRESHOLD_MS,
+    private val monoClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     constructor(
         heartbeatIntervalMs: Long = 20_000L,
@@ -224,6 +228,12 @@ class UserEventStreamClient internal constructor(
     private var reconnectJob: Job? = null
 
     @Volatile
+    private var foregroundProbeJob: Job? = null
+
+    @Volatile
+    private var lastInboundAtMonoMs: Long = 0L
+
+    @Volatile
     private var retryAttempt = 0
 
     @Volatile
@@ -296,6 +306,51 @@ class UserEventStreamClient internal constructor(
     }
 
     @Synchronized
+    fun notifyAppForegrounded() {
+        if (activeToken.isBlank() || activeBaseUrl.isBlank()) return
+        if (mutableState.value != EventStreamConnectionState.Connected) {
+            reconnectNow(forceProbeIfConnected = false)
+            return
+        }
+        val nowMono = monoClockMs()
+        val lastIn = lastInboundAtMonoMs
+        val serial = connectionSerial.get()
+        if (!sendPingFrame()) {
+            triggerSilentReconnect(serial)
+            return
+        }
+        if (lastIn > 0L && nowMono - lastIn < foregroundIdleThresholdMs) {
+            return
+        }
+        foregroundProbeJob?.cancel()
+        foregroundProbeJob = scope.launch {
+            delay(foregroundProbeTimeoutMs)
+            synchronized(this@UserEventStreamClient) {
+                if (serial == connectionSerial.get() &&
+                    mutableState.value == EventStreamConnectionState.Connected &&
+                    lastInboundAtMonoMs < nowMono
+                ) {
+                    CohavoraLog.w(LOG_TAG, "foregroundProbeTimeout timeoutMs=$foregroundProbeTimeoutMs")
+                    triggerSilentReconnect(serial)
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun notifyNetworkChanged() {
+        if (activeToken.isBlank() || activeBaseUrl.isBlank()) return
+        runCatching { client.connectionPool.evictAll() }
+        val serial = connectionSerial.incrementAndGet()
+        wakeEnqueueWaiters()
+        cancelBackgroundJobs()
+        val prevWs = activeWs.also { activeWs = null }
+        prevWs?.cancel()
+        retryAttempt = 0
+        openConnection(serial, activeAuthGen, initial = false)
+    }
+
+    @Synchronized
     fun stop() {
         connectionSerial.incrementAndGet()
         wakeEnqueueWaiters()
@@ -340,6 +395,7 @@ class UserEventStreamClient internal constructor(
 
     fun ingestFrameForTesting(jsonText: String, expectedAuthGen: Long) {
         if (expectedAuthGen != activeAuthGen || activeToken.isEmpty()) return
+        lastInboundAtMonoMs = monoClockMs()
         val obj = runCatchingLogged(LOG_TAG, "parseTestFrame") { JSONObject(jsonText) }.getOrNull() ?: return
         dispatchSingleFrame(obj, connectionSerial.get(), expectedAuthGen)
     }
@@ -368,6 +424,7 @@ class UserEventStreamClient internal constructor(
                         return
                     }
                     retryAttempt = 0
+                    lastInboundAtMonoMs = monoClockMs()
                     if (cachedFixedWatch != null || cachedViewportWatch != null) {
                         writePresenceWatch(webSocket, cachedFixedWatch, cachedViewportWatch)
                     }
@@ -378,6 +435,7 @@ class UserEventStreamClient internal constructor(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (serial != connectionSerial.get() || authGen != activeAuthGen || activeWs !== webSocket) return
+                lastInboundAtMonoMs = monoClockMs()
                 val obj = runCatchingLogged(LOG_TAG, "parseWsFrame") { JSONObject(text) }.getOrNull() ?: return
                 dispatchSingleFrame(obj, serial, authGen)
             }
@@ -486,16 +544,46 @@ class UserEventStreamClient internal constructor(
             while (serial == connectionSerial.get()) {
                 delay(heartbeatIntervalMs)
                 if (serial != connectionSerial.get()) break
-                sendPingFrame()
+                val nowMono = monoClockMs()
+                val lastIn = lastInboundAtMonoMs
+                if (silenceTimeoutMs > 0L && lastIn > 0L && nowMono - lastIn >= silenceTimeoutMs) {
+                    CohavoraLog.w(LOG_TAG, "silenceWatchdogReconnect silentMs=${nowMono - lastIn}")
+                    synchronized(this@UserEventStreamClient) {
+                        triggerSilentReconnect(serial)
+                    }
+                    break
+                }
+                if (!sendPingFrame()) {
+                    synchronized(this@UserEventStreamClient) {
+                        triggerSilentReconnect(serial)
+                    }
+                    break
+                }
             }
         }
     }
 
-    private fun sendPingFrame() {
+    private fun triggerSilentReconnect(expectedSerial: Long) {
+        if (expectedSerial != connectionSerial.get() ||
+            activeToken.isBlank() ||
+            activeBaseUrl.isBlank() ||
+            mutableState.value == EventStreamConnectionState.Disconnected
+        ) {
+            return
+        }
+        val nextSerial = connectionSerial.incrementAndGet()
+        wakeEnqueueWaiters()
+        cancelBackgroundJobs()
+        val previous = activeWs.also { activeWs = null }
+        previous?.cancel()
+        scheduleReconnect(nextSerial, activeAuthGen)
+    }
+
+    private fun sendPingFrame(): Boolean {
         val ping = JSONObject()
             .put("type", "ping")
             .put("manualStatus", manualStatusWire)
-        activeWs?.send(ping.toString())
+        return activeWs?.send(ping.toString()) == true
     }
 
     private fun scheduleReconnect(serial: Long, authGen: Long) {
@@ -518,6 +606,8 @@ class UserEventStreamClient internal constructor(
         heartbeatJob = null
         reconnectJob?.cancel()
         reconnectJob = null
+        foregroundProbeJob?.cancel()
+        foregroundProbeJob = null
     }
 
     private fun wakeEnqueueWaiters() {
@@ -690,5 +780,8 @@ class UserEventStreamClient internal constructor(
     companion object {
         private const val LOG_TAG = "UserEventStreamClient"
         const val WS_CLOSE_SESSION_KICKED = 4001
+        const val DEFAULT_SILENCE_TIMEOUT_MS = 50_000L
+        const val DEFAULT_FOREGROUND_PROBE_TIMEOUT_MS = 4_000L
+        const val DEFAULT_FOREGROUND_IDLE_THRESHOLD_MS = 15_000L
     }
 }

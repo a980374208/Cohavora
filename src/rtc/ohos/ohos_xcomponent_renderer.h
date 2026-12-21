@@ -35,6 +35,10 @@ struct CohavoraVideoFrameOps {
     void (*notify_rendered)(const cohavora_video_frame* frame, int64_t draw_us) = nullptr;
     cohavora_status (*get_view)(const cohavora_video_frame* frame,
                                 cohavora_video_frame_view* out_view) = nullptr;
+    cohavora_status (*get_metadata)(const cohavora_video_frame* frame,
+                                    cohavora_video_frame_metadata* out_metadata) = nullptr;
+    cohavora_status (*report_presentation)(cohavora_room* room,
+                                           const cohavora_frame_presentation_v1* report) = nullptr;
 };
 
 using XComponentFrameSizeCallback = std::function<void(int32_t width, int32_t height)>;

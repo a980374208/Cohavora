@@ -1,5 +1,6 @@
 #include "x11_capture.h"
 #include "../screen_share_quality.h"
+#include "../../core/screen_share/screen_share_static_frame_policy.h"
 
 #include <libyuv.h>
 
@@ -27,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1020,6 +1022,19 @@ struct X11DesktopCapture::Run final {
         ShmSurface shm;
         bool shm_disabled = false;
         std::vector<std::uint8_t> bgra;
+        struct StaticBufferReleaseGuard {
+            std::vector<std::uint8_t>& bgra_ref;
+            Run* run_ptr;
+            ~StaticBufferReleaseGuard() {
+                std::vector<std::uint8_t>{}.swap(bgra_ref);
+                std::vector<std::uint8_t>{}.swap(run_ptr->prev_bgra);
+                run_ptr->prev_w = 0;
+                run_ptr->prev_h = 0;
+                run_ptr->last_emitted_frame.reset();
+                run_ptr->last_emitted_profile.reset();
+                run_ptr->static_policy.Reset();
+            }
+        } buffer_release_guard{bgra, this};
         bool has_xfixes_cursor = false;
         if (api.has_fixes) {
             int fixes_ev_base = 0, fixes_err_base = 0;
@@ -1203,12 +1218,41 @@ struct X11DesktopCapture::Run final {
                 OverlayXFixesCursor(dpy, has_xfixes_cursor, origin_x, origin_y, cap_w, cap_h,
                                     bgra.data(), cap_w * 4);
                 try {
-                    ScreenShareFrameProfile profile;
-                    auto i420 = ConvertBgraToScaledI420(bgra.data(), cap_w, cap_h,
-                                                        req_quality, req_rev, profile);
-                    if (Deliver(i420, profile, q_cb)) {
-                        g_x11_backend.store(used_backend, std::memory_order_relaxed);
-                        g_x11_frames.fetch_add(1, std::memory_order_relaxed);
+                    const auto resolved_profile =
+                        ResolveScreenShareProfile(cap_w, cap_h, req_quality, req_rev);
+                    if (!resolved_profile) {
+                        throw std::runtime_error("x11 screen profile unsupported");
+                    }
+                    const bool profile_changed =
+                        !last_emitted_profile || *last_emitted_profile != *resolved_profile;
+                    const bool has_damage =
+                        cohavora::core::screen_share::CompareAndUpdateBgraFrame(
+                            bgra.data(), cap_w * 4, cap_w, cap_h,
+                            prev_bgra, prev_w, prev_h);
+                    const std::int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        Clock::now().time_since_epoch()).count();
+                    const auto decision =
+                        static_policy.Evaluate(now_us, has_damage, profile_changed);
+                    if (decision.should_emit) {
+                        if (decision.is_repeat_frame && last_emitted_frame && !profile_changed) {
+                            VideoFrame repeat = *last_emitted_frame;
+                            repeat.setIsRepeatFrame(true);
+                            if (Deliver(repeat, *resolved_profile, q_cb)) {
+                                g_x11_backend.store(used_backend, std::memory_order_relaxed);
+                                g_x11_frames.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        } else {
+                            ScreenShareFrameProfile profile;
+                            auto i420 = ConvertBgraToScaledI420(bgra.data(), cap_w, cap_h,
+                                                                req_quality, req_rev, profile);
+                            i420.setIsRepeatFrame(decision.is_repeat_frame);
+                            last_emitted_frame = i420;
+                            last_emitted_profile = profile;
+                            if (Deliver(i420, profile, q_cb)) {
+                                g_x11_backend.store(used_backend, std::memory_order_relaxed);
+                                g_x11_frames.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        }
                     }
                 } catch (...) {
                     g_x11_failures.fetch_add(1, std::memory_order_relaxed);
@@ -1321,6 +1365,12 @@ private:
     ScreenShareQuality quality;
     std::uint64_t revision = 0;
     QualityCallback quality_callback;
+    cohavora::core::screen_share::ScreenShareStaticFramePolicy static_policy;
+    std::vector<std::uint8_t> prev_bgra;
+    int prev_w = 0;
+    int prev_h = 0;
+    std::optional<VideoFrame> last_emitted_frame;
+    std::optional<ScreenShareFrameProfile> last_emitted_profile;
 };
 
 X11DesktopCapture::X11DesktopCapture() = default;

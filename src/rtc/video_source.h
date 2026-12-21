@@ -46,6 +46,7 @@ struct VideoCaptureOptions {
     std::int64_t timestamp_us = 0;
     VideoRotation rotation = VideoRotation::VIDEO_ROTATION_0;
     std::optional<VideoFrameMetadata> metadata;
+    bool is_repeat_frame = false;
 };
 
 // Counters describe frame delivery at the capture/RTC API boundary, not encoder

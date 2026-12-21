@@ -815,18 +815,24 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                         run->paused.load(std::memory_order_acquire)) {
                         return;
                     }
-                    run->source->captureFrame(frame);
-                    if (frame.hasNativeBuffer()) {
-                        run->preview->SubmitLazyPreview("screen", run->id, [captured = frame]([[maybe_unused]] auto target) {
+                    VideoCaptureOptions capture_opts;
+                    capture_opts.is_repeat_frame = frame.isRepeatFrame();
+                    run->source->captureFrame(frame, capture_opts);
+                    const bool skip_repeat_preview =
+                        frame.isRepeatFrame() && run->first_frame.load(std::memory_order_acquire);
+                    if (!skip_repeat_preview) {
+                        if (frame.hasNativeBuffer()) {
+                            run->preview->SubmitLazyPreview("screen", run->id, [captured = frame]([[maybe_unused]] auto target) {
 #ifdef _WIN32
-                            if (target == render::VideoRenderRouter::PreviewTarget::Dx11) {
-                                if (auto native = render::NativeScreenPreview::Create(captured)) return native;
-                            }
+                                if (target == render::VideoRenderRouter::PreviewTarget::Dx11) {
+                                    if (auto native = render::NativeScreenPreview::Create(captured)) return native;
+                                }
 #endif
-                            return render::VideoRenderFrame::FromScreenPixels(captured);
-                        });
-                    } else {
-                        run->preview->SubmitPreview("screen", run->id, render::VideoRenderFrame::FromScreenPixels(frame));
+                                return render::VideoRenderFrame::FromScreenPixels(captured);
+                            });
+                        } else {
+                            run->preview->SubmitPreview("screen", run->id, render::VideoRenderFrame::FromScreenPixels(frame));
+                        }
                     }
                     run->first_frame.store(true, std::memory_order_release);
                 }

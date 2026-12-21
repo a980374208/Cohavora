@@ -63,6 +63,8 @@ public:
     int width() const noexcept { return width_; }
     int height() const noexcept { return height_; }
     VideoBufferType type() const noexcept { return type_; }
+    bool isRepeatFrame() const noexcept { return is_repeat_frame_; }
+    void setIsRepeatFrame(bool repeat) noexcept { is_repeat_frame_ = repeat; }
 
     std::uint8_t* data() noexcept;
     const std::uint8_t* data() const noexcept;
@@ -110,6 +112,7 @@ private:
     bool immutable_nv12_ = false;
 #endif
     std::shared_ptr<std::vector<std::uint8_t>> shared_data_;
+    bool is_repeat_frame_{false};
 };
 
 #ifndef LK_RENDER_MODULE_BUILD

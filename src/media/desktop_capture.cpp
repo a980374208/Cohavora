@@ -1,6 +1,7 @@
 #include "desktop_capture.h"
 #include "d3d11_nv12_frame_buffer.h"
 #include "screen_display_identity.h"
+#include "../core/screen_share/screen_share_static_frame_policy.h"
 #include <limits>
 
 #include "modules/desktop_capture/desktop_capturer.h"
@@ -378,12 +379,17 @@ public:
         converted_.reset();
         scaled_.reset();
         last_applied_.reset();
+        std::vector<std::uint8_t>{}.swap(prev_gdi_bgra_);
+        prev_gdi_w_ = 0;
+        prev_gdi_h_ = 0;
+        static_policy_.Reset();
     }
 private:
     struct PendingFrame {
         std::unique_ptr<webrtc::DesktopFrame> frame;
         ScreenShareFrameProfile profile;
         QualityCallback applied;
+        bool has_damage = true;
     };
     static std::int64_t NowNs() {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -454,12 +460,26 @@ private:
             if (w >= 2 && h >= 2) Fail(CaptureFailure::UnsupportedQuality);
             return;
         }
+        // Keep the window capture watchdog alive on valid backend frames even when
+        // static-frame suppression skips downstream conversion/delivery.
+        last_frame_ns_.store(NowNs(), std::memory_order_relaxed);
+        const bool incoming_is_gpu = D3d11TextureDesktopFrame::FromDesktopFrame(frame.get()) != nullptr;
+        const bool incoming_is_gdi =
+            raw_capturer_id == webrtc::DesktopCapturerId::kWindowCapturerWinGdi ||
+            raw_capturer_id == webrtc::DesktopCapturerId::kScreenCapturerWinGdi;
+        bool incoming_has_damage =
+            (incoming_is_gpu || !incoming_is_gdi) ? !frame->updated_region().is_empty() : true;
         {
             std::lock_guard lock(conversion_mutex_);
             if (stopped_.load()) return;
+            // Preserve damage if a static poll overwrites an unconsumed damaged frame
+            // while ConvertAndDeliver is still processing the previous frame.
+            if (pending_.has_value() && pending_->has_damage) {
+                incoming_has_damage = true;
+            }
             // One in-flight frame plus one newest pending frame. The backend
             // retains its device owner and never waits for conversion/delivery.
-            pending_ = PendingFrame{std::move(frame), *profile, active_callback_};
+            pending_ = PendingFrame{std::move(frame), *profile, active_callback_, incoming_has_damage};
         }
         conversion_wake_.notify_one();
     }
@@ -467,8 +487,38 @@ private:
         const auto& frame = pending.frame;
         const auto& profile = pending.profile;
         const int w = frame->size().width(), h = frame->size().height();
+        const std::int64_t now_ns = NowNs();
+        last_frame_ns_.store(now_ns, std::memory_order_relaxed);
 
-        if (const auto* gpu_frame = D3d11TextureDesktopFrame::FromDesktopFrame(frame.get())) {
+        const auto* gpu_frame = D3d11TextureDesktopFrame::FromDesktopFrame(frame.get());
+        const std::uint32_t raw_capturer_id =
+            frame->capturer_id() & ~kD3d11TextureDesktopFrameCapturerIdBit;
+        const bool is_gdi_backend =
+            raw_capturer_id == webrtc::DesktopCapturerId::kWindowCapturerWinGdi ||
+            raw_capturer_id == webrtc::DesktopCapturerId::kScreenCapturerWinGdi;
+        const bool profile_changed = !last_applied_ || *last_applied_ != profile;
+
+        bool has_damage = true;
+        if (gpu_frame || !is_gdi_backend) {
+            // Zero-copy damage signal from WGC / DXGI updated_region (preserved across mailbox overwrite).
+            has_damage = pending.has_damage;
+            if (!prev_gdi_bgra_.empty()) {
+                std::vector<std::uint8_t>{}.swap(prev_gdi_bgra_);
+                prev_gdi_w_ = 0;
+                prev_gdi_h_ = 0;
+            }
+        } else {
+            has_damage = cohavora::core::screen_share::CompareAndUpdateBgraFrame(
+                frame->data(), frame->stride(), w, h,
+                prev_gdi_bgra_, prev_gdi_w_, prev_gdi_h_);
+        }
+
+        const auto decision = static_policy_.Evaluate(now_ns / 1000, has_damage, profile_changed);
+        if (!decision.should_emit) {
+            return;
+        }
+
+        if (gpu_frame) {
             const auto& prepared = gpu_frame->preparedNV12();
             if (scaled_source_ != prepared || (scaled_texture_ &&
                 (scaled_texture_->width() != profile.width || scaled_texture_->height() != profile.height))) {
@@ -502,6 +552,7 @@ private:
             if (nv12) {
                 const bool nv12_native = nv12->type() == webrtc::VideoFrameBuffer::Type::kNative;
                 VideoFrame delivered_gpu(std::move(nv12), VideoBufferType::NV12);
+                delivered_gpu.setIsRepeatFrame(decision.is_repeat_frame);
                 last_frame_ns_.store(NowNs(), std::memory_order_relaxed);
                 if (!stopped_.load(std::memory_order_acquire) && frame_) {
                     auto &count = nv12_native ? delivered_native : delivered_cpu;
@@ -527,6 +578,32 @@ private:
         }
         scaled_texture_ = nullptr;
         scaled_source_ = nullptr;
+
+        // Reuse the converter's already-converted CPU NV12 buffer on static keepalive
+        // ticks without holding a second cross-frame reference that would break
+        // overwriteNV12()'s exclusive-buffer reuse on the next damaged frame.
+        if (decision.is_repeat_frame && !profile_changed && !probe_.force_cpu_conversion) {
+            const VideoFrame* cached_cpu = nullptr;
+            if (profile.width == w && profile.height == h) {
+                if (converted_ && converted_->width() == w && converted_->height() == h &&
+                    converted_->type() == VideoBufferType::NV12) {
+                    cached_cpu = &*converted_;
+                }
+            } else if (scaled_ && scaled_->width() == profile.width && scaled_->height() == profile.height &&
+                       scaled_->type() == VideoBufferType::NV12) {
+                cached_cpu = &*scaled_;
+            }
+            if (cached_cpu) {
+                VideoFrame repeat_cpu = *cached_cpu;
+                repeat_cpu.setIsRepeatFrame(true);
+                last_frame_ns_.store(NowNs(), std::memory_order_relaxed);
+                if (!stopped_.load(std::memory_order_acquire) && frame_) {
+                    delivered_cpu.fetch_add(1, std::memory_order_relaxed);
+                    frame_(repeat_cpu);
+                }
+                return;
+            }
+        }
 
         if (!converted_ || converted_->width() != w || converted_->height() != h ||
                 converted_->type() != VideoBufferType::NV12) {
@@ -558,10 +635,12 @@ private:
             }
             delivered = &*scaled_;
         } else scaled_.reset();
+        VideoFrame delivered_cpu_frame = *delivered;
+        delivered_cpu_frame.setIsRepeatFrame(decision.is_repeat_frame);
         last_frame_ns_.store(NowNs(), std::memory_order_relaxed);
         if (!stopped_.load(std::memory_order_acquire) && frame_) {
             delivered_cpu.fetch_add(1, std::memory_order_relaxed);
-            frame_(*delivered);
+            frame_(delivered_cpu_frame);
             if (!stopped_.load(std::memory_order_acquire) && (!last_applied_ || *last_applied_ != profile)) {
                 last_applied_ = profile;
                 if (pending.applied) pending.applied(profile);
@@ -585,6 +664,10 @@ private:
     webrtc::scoped_refptr<D3d11Nv12FrameBuffer> scaled_source_;
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> scaled_texture_;
     std::optional<VideoFrame> converted_, scaled_; // converter-owned reusable buffers
+    cohavora::core::screen_share::ScreenShareStaticFramePolicy static_policy_; // converter only
+    std::vector<std::uint8_t> prev_gdi_bgra_; // converter only, released via swap on Stop()
+    int prev_gdi_w_ = 0;
+    int prev_gdi_h_ = 0;
     FrameCallback frame_;
     EndCallback ended_;
     std::atomic<std::int64_t> last_frame_ns_{0};

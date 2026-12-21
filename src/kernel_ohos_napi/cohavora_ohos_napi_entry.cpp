@@ -33,6 +33,8 @@ void EnsureOhosPlatformHooksRegistered() {
         ops.release_with_sync = &cohavora_video_frame_release_with_sync;
         ops.get_view = &cohavora_video_frame_get_view;
         ops.notify_rendered = &cohavora_video_frame_notify_rendered_v1;
+        ops.get_metadata = &cohavora_video_frame_get_metadata;
+        ops.report_presentation = &cohavora_room_report_frame_presentation_v1;
         livekit::ohos::OhosXComponentRendererRegistry::Instance().SetFrameOps(ops);
 
         COHAVORA_OHOS_LOGI("Cohavora OHOS platform hooks initialized");

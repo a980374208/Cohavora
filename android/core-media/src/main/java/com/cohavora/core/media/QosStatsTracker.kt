@@ -6,6 +6,8 @@ import com.cohavora.core.model.QosHistorySample
 import com.cohavora.core.model.PipelineLatencySample
 import com.cohavora.core.model.PipelineStageMetric
 import com.cohavora.kernel.CohavoraLog
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import org.json.JSONArray
@@ -21,6 +23,73 @@ class QosStatsTracker {
     @Synchronized
     fun reset() {
         history.clear()
+    }
+
+    @Synchronized
+    fun ingestDirectTelemetryV4(
+        buf: ByteBuffer,
+        existing: MeetingQosMetrics = MeetingQosMetrics()
+    ): MeetingQosMetrics? {
+        if (buf.capacity() < DIRECT_TELEMETRY_V4_BYTES) return null
+        val view = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val structSize = view.getInt(0)
+        if (structSize < DIRECT_TELEMETRY_V4_BYTES) return null
+        val flags = view.getInt(4)
+        val connected = (flags and 1) != 0
+        if (!connected) return null
+        val windowReady = (flags and 2) != 0
+        val monoMs = view.getLong(24)
+        val rawRtt = view.getFloat(32).toDouble()
+        val rawJitter = view.getFloat(36).toDouble()
+        val rawTxKbps = view.getFloat(40).toDouble()
+        val rawRxKbps = view.getFloat(44).toDouble()
+        val lossPpm = view.getInt(48).toLong() and 0xFFFFFFFFL
+        val fpsX100 = view.getInt(56).toLong() and 0xFFFFFFFFL
+        val concealedPpm = view.getInt(60).toLong() and 0xFFFFFFFFL
+
+        val rttMs = if (rawRtt.isFinite() && rawRtt >= 0.0) rawRtt else existing.rttMs
+        val jitterMs = if (rawJitter.isFinite() && rawJitter >= 0.0) rawJitter else existing.jitterMs
+        val upKbps = if (windowReady && rawTxKbps.isFinite() && rawTxKbps >= 0.0) rawTxKbps.roundToInt() else -1
+        val downKbps = if (windowReady && rawRxKbps.isFinite() && rawRxKbps >= 0.0) rawRxKbps.roundToInt() else -1
+        val lossPct = if (windowReady) (lossPpm / 10_000.0).coerceIn(0.0, 100.0) else -1.0
+        val concealPct = if (windowReady) (concealedPpm / 10_000.0).coerceIn(0.0, 100.0) else existing.audioConcealmentPercent
+        val fps = if (fpsX100 > 0L) fpsX100 / 100.0 else existing.videoRecvFps
+        val historyTs = if (monoMs > 0L) monoMs else TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+
+        val sample = QosHistorySample(
+            timestampMs = historyTs,
+            rttMs = rttMs,
+            uplinkKbps = upKbps,
+            downlinkKbps = downKbps,
+            lossPercent = lossPct
+        )
+        if (history.size >= MAX_HISTORY_POINTS) {
+            history.removeFirst()
+        }
+        history.addLast(sample)
+
+        val derivedTier = when {
+            !windowReady -> existing.qualityTier
+            rttMs in 0.0..80.0 && lossPct in 0.0..1.0 -> NetworkQualityTier.Excellent
+            rttMs in 0.0..180.0 && lossPct in 0.0..3.0 -> NetworkQualityTier.Good
+            rttMs in 0.0..350.0 && lossPct in 0.0..8.0 -> NetworkQualityTier.Fair
+            rttMs > 350.0 || lossPct > 8.0 -> NetworkQualityTier.Poor
+            else -> existing.qualityTier
+        }
+
+        return existing.copy(
+            available = true,
+            windowReady = windowReady,
+            qualityTier = derivedTier,
+            rttMs = rttMs,
+            jitterMs = jitterMs,
+            packetLossPercent = lossPct,
+            uplinkKbps = upKbps,
+            downlinkKbps = downKbps,
+            videoRecvFps = fps,
+            audioConcealmentPercent = concealPct,
+            history = history.toList()
+        )
     }
 
     @Synchronized
@@ -227,8 +296,10 @@ class QosStatsTracker {
             else -> NetworkQualityTier.Unknown
         }
 
-    private companion object {
+    internal companion object {
         const val MAX_HISTORY_POINTS = 30
+        const val DIRECT_TELEMETRY_V4_BYTES = 64
+        const val DIRECT_AUDIO_LEVEL_SLOT_BYTES = 16
         val PIPELINE_STAGE_KEYS = arrayOf(
             "captureMs", "encodeMs", "sendQueueMs", "linkRttMs", "networkRttEstimateMs",
             "assemblyMs", "jitterBufferMs", "decodeMs", "renderMs", "renderDrawMs", "audioPlayoutMs"

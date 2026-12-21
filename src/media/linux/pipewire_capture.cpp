@@ -152,6 +152,23 @@ std::unique_ptr<CpuFrame> CopyCpuBuffer(const spa_buffer &buffer, const spa_vide
     frame->format = (format.format == SPA_VIDEO_FORMAT_RGBA || format.format == SPA_VIDEO_FORMAT_RGBx)
         ? CpuFrame::Format::Rgba : CpuFrame::Format::Bgra;
     frame->transform = transform;
+    if (const auto *damage_meta = spa_buffer_find_meta(&buffer, SPA_META_VideoDamage);
+        damage_meta && damage_meta->data && damage_meta->size >= sizeof(spa_meta_region)) {
+        bool any_damage = false;
+        const auto *region = static_cast<const spa_meta_region*>(damage_meta->data);
+        const std::size_t count = damage_meta->size / sizeof(spa_meta_region);
+        for (std::size_t i = 0; i < count; ++i) {
+            // PipeWire SPA_META_VideoDamage arrays terminate at the first invalid region sentinel.
+            if (!spa_meta_region_is_valid(&region[i])) {
+                break;
+            }
+            if (region[i].region.size.width > 0 && region[i].region.size.height > 0) {
+                any_damage = true;
+                break;
+            }
+        }
+        frame->has_damage = any_damage;
+    }
     frame->pixels.resize(std::size_t(cropped_width) * cropped_height * 4);
     const auto *source = static_cast<const std::uint8_t*>(data.data) + offset +
         std::uint64_t(y) * stride + std::uint64_t(x) * 4;
@@ -343,7 +360,7 @@ public:
         format_ = info;
         format_valid_ = true;
         ready_.store(streaming_);
-        std::uint8_t storage[1024];
+        std::uint8_t storage[2048];
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
         const spa_pod *params[] = {
             static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
@@ -365,16 +382,39 @@ public:
             static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
                 SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
                 SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoTransform),
-                SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_videotransform))))
+                SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_videotransform)))),
+            static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
+                SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+                SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoDamage),
+                SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(
+                    sizeof(spa_meta_region) * 16, sizeof(spa_meta_region), sizeof(spa_meta_region) * 16)))
         };
-        if (api_->pw_stream_update_params(stream_, params, 4) < 0)
+        if (api_->pw_stream_update_params(stream_, params, 5) < 0)
             failure_.store(PipeWireFailure::Format);
+    }
+
+    static bool BufferHasVideoDamage(const spa_buffer *buffer) noexcept {
+        if (!buffer) return true;
+        const auto *damage_meta = spa_buffer_find_meta(buffer, SPA_META_VideoDamage);
+        if (!damage_meta || !damage_meta->data || damage_meta->size < sizeof(spa_meta_region)) {
+            return true;
+        }
+        const auto *region = static_cast<const spa_meta_region*>(damage_meta->data);
+        const std::size_t count = damage_meta->size / sizeof(spa_meta_region);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!spa_meta_region_is_valid(&region[i])) break;
+            if (region[i].region.size.width > 0 && region[i].region.size.height > 0) return true;
+        }
+        return false;
     }
 
     void Process() noexcept {
         pw_buffer *latest = nullptr;
         while (auto *buffer = api_->pw_stream_dequeue_buffer(stream_)) {
-            if (latest) api_->pw_stream_queue_buffer(stream_, latest);
+            if (latest) {
+                if (BufferHasVideoDamage(latest->buffer)) dropped_damage_pending_ = true;
+                api_->pw_stream_queue_buffer(stream_, latest);
+            }
             latest = buffer;
         }
         if (!latest) return;
@@ -385,15 +425,27 @@ public:
     void CopyBuffer(const spa_buffer *buffer) {
         if (!format_valid_ || !buffer || buffer->n_datas != 1) return;
         const auto now = std::chrono::steady_clock::now();
-        if (now < next_copy_) return;
+        if (now < next_copy_) {
+            if (BufferHasVideoDamage(buffer)) dropped_damage_pending_ = true;
+            return;
+        }
         auto frame = CopyCpuBuffer(*buffer, format_);
         if (!frame) return;
+        if (dropped_damage_pending_) {
+            frame->has_damage = true;
+            dropped_damage_pending_ = false;
+        }
         {
             std::lock_guard lock(frame_mutex_);
+            if (latest_ && latest_->has_damage) {
+                frame->has_damage = true;
+            }
             latest_ = std::move(frame);
         }
         next_copy_ = now + std::chrono::nanoseconds(1000000000 / std::clamp(fps_.load(), 1, 30));
     }
+
+    bool dropped_damage_pending_ = false;
 
     const PipeWireApi *api_ = nullptr;
     pw_thread_loop *loop_ = nullptr;

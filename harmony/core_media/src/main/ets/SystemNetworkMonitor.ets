@@ -12,8 +12,10 @@ export type NetworkPathListener = (pathKind: KernelNetworkPathKind, available: b
 export class SystemNetworkMonitor {
   private netConn: connection.NetConnection | null = null;
   private currentPath: KernelNetworkPathKind = KernelNetworkPathKind.NONE;
+  private currentNetId: number = -1;
   private available: boolean = true;
   private lastNotifiedPath: KernelNetworkPathKind = KernelNetworkPathKind.NONE;
+  private lastNotifiedNetId: number = -1;
   private lastNotifiedAvailable: boolean = true;
   private listeners: Array<NetworkPathListener> = [];
 
@@ -28,19 +30,25 @@ export class SystemNetworkMonitor {
       this.netConn = conn;
       conn.on('netAvailable', (handle: connection.NetHandle) => {
         this.available = true;
+        this.currentNetId = handle.netId;
         this.queryCapabilitiesForHandle(handle);
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
         this.available = true;
+        if (data.netHandle !== undefined && data.netHandle !== null) {
+          this.currentNetId = data.netHandle.netId;
+        }
         this.updateFromCaps(data.netCap);
       });
       conn.on('netLost', (_handle: connection.NetHandle) => {
         this.available = false;
+        this.currentNetId = -1;
         this.currentPath = KernelNetworkPathKind.NONE;
         this.notify();
       });
       conn.on('netUnavailable', () => {
         this.available = false;
+        this.currentNetId = -1;
         this.currentPath = KernelNetworkPathKind.NONE;
         this.notify();
       });
@@ -96,9 +104,11 @@ export class SystemNetworkMonitor {
       const defaultHandle: connection.NetHandle = connection.getDefaultNetSync();
       if (defaultHandle.netId > 0) {
         this.available = true;
+        this.currentNetId = defaultHandle.netId;
         this.queryCapabilitiesForHandle(defaultHandle);
       } else {
         this.available = false;
+        this.currentNetId = -1;
         this.currentPath = KernelNetworkPathKind.NONE;
       }
     } catch (err) {
@@ -136,10 +146,15 @@ export class SystemNetworkMonitor {
   }
 
   private notify(): void {
-    if (this.currentPath === this.lastNotifiedPath && this.available === this.lastNotifiedAvailable) {
+    if (
+      this.currentPath === this.lastNotifiedPath &&
+      this.available === this.lastNotifiedAvailable &&
+      this.currentNetId === this.lastNotifiedNetId
+    ) {
       return;
     }
     this.lastNotifiedPath = this.currentPath;
+    this.lastNotifiedNetId = this.currentNetId;
     this.lastNotifiedAvailable = this.available;
     for (let i: number = 0; i < this.listeners.length; i++) {
       this.listeners[i](this.currentPath, this.available);

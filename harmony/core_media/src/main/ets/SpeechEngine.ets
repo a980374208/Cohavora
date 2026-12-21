@@ -7,7 +7,16 @@ import { AppStrings } from 'core_model';
 import { SafeLogRedactor } from 'core_network';
 import { AiModelCapabilitiesResolver } from './AiModelCapabilities';
 import { CoreMediaStrings } from './CoreMediaStrings';
-import { SpeechTranscriptionResult, VoiceSpeechSupport } from './StreamingSpeechClient';
+import {
+  SpeechTranscriptionResult,
+  StreamingSpeechCallbacks,
+  StreamingSpeechConfig,
+  StreamingSpeechPlan,
+  StreamingSpeechPlanner,
+  StreamingSpeechResult,
+  StreamingSpeechSession,
+  VoiceSpeechSupport
+} from './StreamingSpeechClient';
 import { buildWavFileTask } from './SpeechWavWorker';
 
 const SPEECH_LOG_TAG: string = 'SpeechEngine';
@@ -15,6 +24,7 @@ const SPEECH_LOG_TAG: string = 'SpeechEngine';
 export enum SpeechEngineBackend {
   IDLE = 'idle',
   CORE_SPEECH_KIT = 'core_speech_kit',
+  STREAMING_WS = 'streaming_ws',
   WHISPER_HTTP_STREAM = 'whisper_http_stream'
 }
 
@@ -459,6 +469,8 @@ export class SpeechEngine {
   private whisperUploading: boolean = false;
   private whisperPumpPromise: Promise<void> | null = null;
   private activeWhisperReq: http.HttpRequest | null = null;
+  private streamingSession: StreamingSpeechSession | null = null;
+  private streamingFallbackUrl: string = '';
   private coreSpeechPendingBytes: Uint8Array = new Uint8Array(0);
   private sessionAudioBytes: number = 0;
   private sessionStartedAtMs: number = 0;
@@ -588,11 +600,13 @@ export class SpeechEngine {
       this.backend = SpeechEngineBackend.CORE_SPEECH_KIT;
       this.emitStatus(this.backend, AppStrings.get('speech_core_kit'));
     } else if (this.allowCloud() && this.whisperUrl.length > 0) {
-      this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
-      const fallbackLabel: string = isEnglish
-        ? CoreMediaStrings.speechEnFallbackWhisper(AppStrings.get('speech_fallback_whisper'))
-        : AppStrings.get('speech_fallback_whisper');
-      this.emitStatus(this.backend, fallbackLabel);
+      if (!this.tryStartStreamingWs(sessionId, isEnglish)) {
+        this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
+        const fallbackLabel: string = isEnglish
+          ? CoreMediaStrings.speechEnFallbackWhisper(AppStrings.get('speech_fallback_whisper'))
+          : AppStrings.get('speech_fallback_whisper');
+        this.emitStatus(this.backend, fallbackLabel);
+      }
     } else {
       this.running = false;
       this.backend = SpeechEngineBackend.IDLE;
@@ -624,6 +638,8 @@ export class SpeechEngine {
     const bytes: Uint8Array = new Uint8Array(pcmBuffer);
     if (this.backend === SpeechEngineBackend.CORE_SPEECH_KIT && this.engine !== null) {
       this.writeChunksToCoreSpeechKit(bytes);
+    } else if (this.backend === SpeechEngineBackend.STREAMING_WS && this.streamingSession !== null) {
+      this.pushToStreamingWs(bytes);
     } else if (this.backend === SpeechEngineBackend.WHISPER_HTTP_STREAM) {
       this.appendForWhisper(bytes);
     }
@@ -632,6 +648,17 @@ export class SpeechEngine {
   public async stop(): Promise<void> {
     this.running = false;
     await this.stopPcmCapturer();
+
+    if (this.streamingSession !== null) {
+      const wsSession: StreamingSpeechSession = this.streamingSession;
+      this.streamingSession = null;
+      this.streamingFallbackUrl = '';
+      try {
+        wsSession.abort();
+      } catch (err) {
+        CohavoraLogger.debug(SPEECH_LOG_TAG, 'stop.abortStreamingSession', CohavoraLogger.formatSafeError(err as Object));
+      }
+    }
 
     if (this.backend === SpeechEngineBackend.WHISPER_HTTP_STREAM) {
       if (this.vadEnabled) {
@@ -811,10 +838,112 @@ export class SpeechEngine {
     }
   }
 
+  private tryStartStreamingWs(sessionId: string, isEnglish: boolean): boolean {
+    if (!this.allowCloud() || this.whisperUrl.length === 0) {
+      return false;
+    }
+    const plan: StreamingSpeechPlan = StreamingSpeechPlanner.resolve(
+      this.whisperUrl,
+      this.whisperModel,
+      this.whisperUsedCustomEndpoint,
+      false
+    );
+    if (!plan.isStreamingWs || plan.wsProtocol === null || plan.unsupportedReason.length > 0) {
+      return false;
+    }
+    const resolvedEndpoint: string = plan.resolvedUrl.length > 0 ? plan.resolvedUrl : this.whisperUrl;
+    const resolvedModel: string = plan.effectiveModel.length > 0 ? plan.effectiveModel : this.whisperModel;
+    const lang: string = this.whisperLanguage !== 'auto'
+      ? this.whisperLanguage
+      : (isEnglish ? 'en' : 'zh');
+    const cfg: StreamingSpeechConfig = {
+      protocol: plan.wsProtocol,
+      endpointUrl: resolvedEndpoint,
+      apiKey: this.whisperApiKey,
+      model: resolvedModel,
+      language: lang,
+      prompt: this.whisperPrompt,
+      customHeaders: this.whisperCustomHeaders,
+      enableServerVad: this.vadEnabled,
+      connectTimeoutMs: this.whisperConnectTimeoutMs,
+      idleTimeoutMs: this.whisperIdleTimeoutMs,
+      allowCleartextHttp: false
+    };
+    let createdSession: StreamingSpeechSession | null = null;
+    const callbacks: StreamingSpeechCallbacks = {
+      onReady: (): void => {
+        if (!this.running || this.activeSessionId !== sessionId || this.backend !== SpeechEngineBackend.STREAMING_WS) {
+          return;
+        }
+        this.emitStatus(SpeechEngineBackend.STREAMING_WS, AppStrings.get('speech_listening'));
+      },
+      onResult: (res: StreamingSpeechResult): void => {
+        if (!this.running || this.activeSessionId !== sessionId || this.backend !== SpeechEngineBackend.STREAMING_WS) {
+          return;
+        }
+        const cleanText: string = res.text.trim();
+        if (cleanText.length > 0 && this.transcriptCallback !== null) {
+          this.transcriptCallback({
+            text: cleanText,
+            isFinal: res.isFinal,
+            language: this.languageTag,
+            backend: SpeechEngineBackend.STREAMING_WS
+          });
+        }
+      },
+      onError: (safeError: string): void => {
+        if (!this.running || this.activeSessionId !== sessionId || this.backend !== SpeechEngineBackend.STREAMING_WS) {
+          return;
+        }
+        if (this.streamingSession === createdSession) {
+          this.streamingSession = null;
+        }
+        const fallbackHttp: string = this.streamingFallbackUrl;
+        this.streamingFallbackUrl = '';
+        if (this.allowCloud() && fallbackHttp.length > 0) {
+          this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
+          this.emitStatus(this.backend, AppStrings.get('speech_fallback_whisper'));
+        } else {
+          this.emitStatus(SpeechEngineBackend.STREAMING_WS, safeError);
+        }
+      },
+      onFinished: (): void => {
+        if (this.streamingSession === createdSession) {
+          this.streamingSession = null;
+        }
+      }
+    };
+    createdSession = new StreamingSpeechSession(cfg, callbacks);
+    this.streamingSession = createdSession;
+    this.streamingFallbackUrl = plan.fallbackUrl;
+    this.backend = SpeechEngineBackend.STREAMING_WS;
+    const statusLabel: string = isEnglish
+      ? CoreMediaStrings.speechEnFallbackWhisper(AppStrings.get('speech_fallback_whisper'))
+      : AppStrings.get('speech_fallback_whisper');
+    this.emitStatus(this.backend, statusLabel);
+    createdSession.start();
+    return true;
+  }
+
+  private pushToStreamingWs(bytes: Uint8Array): void {
+    const session: StreamingSpeechSession | null = this.streamingSession;
+    if (session === null || !this.allowCloud()) {
+      return;
+    }
+    if (this.audioLevelCallback !== null) {
+      const rms: number = StreamingSpeechSession.computeLePcm16Rms(bytes);
+      this.audioLevelCallback(Math.min(1, rms * 3.0), rms > 0.012);
+    }
+    session.pushPcm16Bytes(bytes, SAMPLE_RATE_HZ);
+  }
+
   private handleRecognitionFailure(): void {
     if (this.allowCloud() && this.whisperUrl.length > 0) {
-      this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
-      this.emitStatus(this.backend, AppStrings.get('speech_fallback_whisper'));
+      const isEnglish: boolean = this.languageTag.toLowerCase().startsWith('en');
+      if (!this.tryStartStreamingWs(this.activeSessionId, isEnglish)) {
+        this.backend = SpeechEngineBackend.WHISPER_HTTP_STREAM;
+        this.emitStatus(this.backend, AppStrings.get('speech_fallback_whisper'));
+      }
     } else {
       this.stop().catch((err: Object): void => {
         CohavoraLogger.warn(SPEECH_LOG_TAG, 'handleRecognitionFailure.stop', err);
@@ -880,7 +1009,9 @@ export class SpeechEngine {
         CohavoraLogger.warn(SPEECH_LOG_TAG, 'writeChunksToCoreSpeech', err as Object);
         this.coreSpeechPendingBytes = new Uint8Array(0);
         this.handleRecognitionFailure();
-        if (this.backend === SpeechEngineBackend.WHISPER_HTTP_STREAM) {
+        if (this.backend === SpeechEngineBackend.STREAMING_WS && this.streamingSession !== null) {
+          this.pushToStreamingWs(combined.subarray(offset));
+        } else if (this.backend === SpeechEngineBackend.WHISPER_HTTP_STREAM) {
           this.appendForWhisper(combined.subarray(offset));
         }
         return;

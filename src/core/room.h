@@ -23,6 +23,7 @@
 #include "participant.h"
 #include "participant_event.h"
 #include "video_demand_types.h"
+#include "video_send_layer_controller.h"
 #include "crash_handler.h"
 #include "safe_spawn.h"
 #include "chat_message.h"
@@ -471,6 +472,14 @@ public:
     std::optional<LocalVideoBackupDiagnostics> GetLocalVideoBackupDiagnostics(
         const std::string& track_sid) const;
 
+    // === Unified video send-layer controls (SFU ∩ UserCap ∩ ThermalCap ∩ HwBudgetCap) ===
+    void SetVideoQualityCeiling(cohavora::core::VideoQualityCeiling ceiling);
+    cohavora::core::VideoQualityCeiling video_quality_ceiling() const noexcept;
+    void SetVideoThermalPowerLevel(cohavora::core::VideoThermalPowerLevel level);
+    cohavora::core::VideoThermalPowerLevel video_thermal_power_level() const noexcept;
+    void SetMaxConcurrentHardwareH264Sessions(int max_sessions);
+    int max_concurrent_hardware_h264_sessions() const noexcept;
+
     // === Per-remote-participant volume and mute management ===
     void SetParticipantVolume(const std::string& identity_or_sid, double volume);
     void SetParticipantMuted(const std::string& identity_or_sid, bool muted);
@@ -831,7 +840,8 @@ private:
         std::shared_ptr<LocalVideoTrack> track,
         ResolvedVideoPublishPlan plan,
         std::vector<std::string> enabled_codecs,
-        uint64_t generation);
+        uint64_t generation,
+        std::vector<cohavora::core::ConcurrentHwH264TrackDemand> extra_hw_demands = {});
     void RollbackPublishedSenderBundle(
         const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc,
         const PublishedSenderBundle& bundle);
@@ -1572,11 +1582,20 @@ private:
     std::unordered_map<const Track*, std::vector<std::string>>
         published_sender_track_ids_;
     struct PublishedVideoSenderActivity {
+        struct CodecSfuQualityState {
+            bool has_update = false;
+            std::optional<bool> low;
+            std::optional<bool> medium;
+            std::optional<bool> high;
+        };
         std::string track_sid;
         std::string primary_codec;
         std::string backup_codec;
         VideoBackupPolicy backup_policy = VideoBackupPolicy::None;
         bool backup_hardware_preflighted = false;
+        bool primary_hardware_h264 = false;
+        bool is_screen_share = false;
+        int primary_configured_layers = 1;
         uint64_t publication_epoch = 0;
         bool primary_active = false;
         bool backup_active = false;
@@ -1586,12 +1605,33 @@ private:
         std::chrono::nanoseconds backup_active_accumulated{0};
         uint64_t dual_active_transitions = 0;
         uint64_t regression_transitions = 0;
+        bool has_codec_sfu_map = false;
+        CodecSfuQualityState fallback_sfu_quality;
+        std::unordered_map<std::string, CodecSfuQualityState> codec_sfu_qualities;
+        cohavora::core::VideoSendLayerController primary_layer_controller;
+        cohavora::core::VideoSendLayerController backup_layer_controller;
     };
     static void TransitionVideoSenderActivityLocked(
         PublishedVideoSenderActivity& activity,
         bool next_primary_active,
         bool next_backup_active,
         std::chrono::steady_clock::time_point now) noexcept;
+    void ReconcilePublishedVideoSenderLayers(
+        uint64_t expected_generation,
+        const Track* filter_track = nullptr);
+    void ScheduleVideoSendLayerReconcile(
+        uint64_t expected_generation,
+        std::chrono::milliseconds delay = std::chrono::milliseconds(0));
+    void CancelVideoSendLayerHysteresisTimerLocked();
+    cohavora::core::VideoQualityCeiling video_quality_ceiling_ =
+        cohavora::core::VideoQualityCeiling::High;
+    cohavora::core::VideoThermalPowerLevel video_thermal_power_level_ =
+        cohavora::core::VideoThermalPowerLevel::Normal;
+    int max_concurrent_hw_h264_sessions_ =
+        cohavora::core::DefaultPlatformMaxConcurrentHwH264Sessions();
+    std::shared_ptr<asio::steady_timer> send_layer_hysteresis_timer_;
+    std::chrono::steady_clock::time_point send_layer_hysteresis_deadline_{};
+    uint64_t send_layer_hysteresis_seq_ = 0;
     std::unordered_map<const Track*, PublishedVideoSenderActivity>
         published_video_sender_activity_;
     std::unordered_map<const Track*, std::vector<std::function<void()>>>

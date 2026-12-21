@@ -522,6 +522,48 @@ VideoPublishOptions LocalVideoTrack::ComputeSimulcastOptions(int width, int heig
     return opts;
 }
 
+void LocalVideoTrack::ClampSimulcastLayersToMaxCount(
+    int width,
+    int height,
+    std::size_t max_layers,
+    VideoPublishOptions& opts) {
+    if (max_layers == 0 || !opts.simulcast || opts.layers.size() <= max_layers) {
+        return;
+    }
+    // opts.layers is ordered highest-to-lowest (f/h/q for 3 layers, h/q for 2).
+    if (max_layers == 1) {
+        VideoLayerSetting full = opts.layers.front();
+        if (width > 0 && height > 0) {
+            full.width = width;
+            full.height = height;
+        }
+        full.rid = "q";
+        full.scale_resolution_down_by = 1.0;
+        opts.simulcast = false;
+        opts.layers = { full };
+    } else if (max_layers == 2 && opts.layers.size() >= 3) {
+        // Preserve full resolution on "h" and middle (e.g. 360p) preset on "q"
+        // to match ComputeSimulcastOptions' 2-layer topology (h/q).
+        VideoLayerSetting high_layer = opts.layers.front();
+        if (width > 0 && height > 0) {
+            high_layer.width = width;
+            high_layer.height = height;
+        }
+        high_layer.rid = "h";
+        high_layer.scale_resolution_down_by = 1.0;
+
+        VideoLayerSetting low_layer = opts.layers[1];
+        low_layer.rid = "q";
+        opts.layers = { high_layer, low_layer };
+    } else {
+        opts.layers.resize(max_layers);
+    }
+
+    if (!opts.simulcast_codecs.empty()) {
+        opts.simulcast_codecs[0].layers = opts.layers;
+    }
+}
+
 VideoPublishOptions LocalVideoTrack::ComputeMultiCodecSimulcastOptions(int width, int height, const VideoPublishOptions& input_options) {
     VideoPublishOptions normalized_input = input_options;
     NormalizeRequestedVideoPublishOptions(normalized_input);

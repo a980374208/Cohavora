@@ -1,4 +1,8 @@
 export {
+  RawNapiSessionSnapshot,
+  RawNapiSessionTransitionResult
+} from 'libcohavora_ohos_napi.so';
+export {
   EXPECTED_KERNEL_ABI_VERSION,
   EXPECTED_KERNEL_ABI_TAG,
   EXPECTED_BUSINESS_ABI_VERSION,

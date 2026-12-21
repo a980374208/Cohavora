@@ -18,6 +18,7 @@ struct CpuFrame {
     int height = 0;
     Format format = Format::Bgra;
     std::uint32_t transform = 0;
+    bool has_damage = true;
     std::vector<std::uint8_t> pixels;
 };
 

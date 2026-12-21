@@ -85,6 +85,12 @@ class ScreenShareManager : ScreenShareController {
 
     @Volatile
     private var pausedByCallFlag: Boolean = false
+    @Volatile
+    private var encodedVideoSourceMode: Boolean = false
+
+    override fun setEncodedVideoSourceMode(enabled: Boolean) {
+        encodedVideoSourceMode = enabled
+    }
 
     @Volatile
     private var userAudioEnabled: Boolean = true
@@ -212,31 +218,23 @@ class ScreenShareManager : ScreenShareController {
         val hwName: String
         val pipelineLabel: String
 
-        if (screenVideoSource != 0L) {
+        val useZeroCopyEncodedSurface =
+            (screenVideoSource == 0L) || (encodedVideoSourceMode && !statusBarMaskEnabled)
+
+        if (!useZeroCopyEncodedSurface) {
             hwName = SurfaceVideoCodecEncoder.probeHardwareAvcName()
             val reader = createScreenImageReader(captureGen, screenVideoSource, encW, encH, handler, ::reportFirstFrame)
             synchronized(lock) { imageReader = reader }
             targetSurface = reader.surface
             pipelineLabel = AppStrings.get(S.media_share_pipeline_kernel_rgba, hwName)
         } else {
-            val encoder = SurfaceVideoCodecEncoder.create(
+            val encoder = createSurfaceEncoderForCapture(
+                captureGen = captureGen,
                 width = encW,
                 height = encH,
                 qualityMode = qualityMode,
-                onStats = { count, kbps ->
-                    if (activeGeneration == captureGen) {
-                        mutableState.update { st ->
-                            st.copy(
-                                encodedFrames = count,
-                                estimatedBitrateKbps = if (kbps > 0) kbps else st.estimatedBitrateKbps
-                            )
-                        }
-                        if (count == 1L) reportFirstFrame()
-                    }
-                },
-                onError = { err ->
-                    mutableState.update { it.copy(statusMessage = err) }
-                }
+                screenVideoSource = screenVideoSource,
+                onFirstFrame = ::reportFirstFrame
             )
             if (encoder == null) {
                 stopInternal()
@@ -321,6 +319,88 @@ class ScreenShareManager : ScreenShareController {
             "CohavoraE2E",
             "[ScreenShare] capture configured ${encW}x${encH}@${fps}fps mode=$pipelineLabel sysAudioActive=${sysCap != null}"
         )
+    }
+
+    private fun createSurfaceEncoderForCapture(
+        captureGen: Long,
+        width: Int,
+        height: Int,
+        qualityMode: ShareQualityMode,
+        screenVideoSource: Long,
+        onFirstFrame: (() -> Unit)?
+    ): SurfaceVideoCodecEncoder? {
+        var firstFrameCb = onFirstFrame
+        val packetHandler: ((ByteArray, Long, Boolean, Int, Int) -> Unit)? = if (screenVideoSource != 0L) {
+            { data, ptsUs, isKeyFrame, encW, encH ->
+                if (!pausedFlag && synchronized(lock) { activeGeneration == captureGen }) {
+                    val rtpTs = ((ptsUs * 9L) / 100L).toInt()
+                    val status = KernelV1.pushEncodedVideo(
+                        screenVideoSource,
+                        data,
+                        ptsUs,
+                        rtpTs,
+                        isKeyFrame,
+                        encW,
+                        encH,
+                        0,
+                        false,
+                        0L,
+                        false,
+                        0,
+                        null
+                    )
+                    if (status == 0) {
+                        mutableState.update { st -> st.copy(uplinkFrames = st.uplinkFrames + 1L) }
+                        firstFrameCb?.invoke()
+                        firstFrameCb = null
+                    }
+                    pollEncodedFeedbackLocked(captureGen, screenVideoSource)
+                }
+            }
+        } else {
+            null
+        }
+        return SurfaceVideoCodecEncoder.create(
+            width = width,
+            height = height,
+            qualityMode = qualityMode,
+            onStats = { count, kbps ->
+                if (activeGeneration == captureGen) {
+                    mutableState.update { st ->
+                        st.copy(
+                            encodedFrames = count,
+                            estimatedBitrateKbps = if (kbps > 0) kbps else st.estimatedBitrateKbps
+                        )
+                    }
+                    if (count == 1L) {
+                        firstFrameCb?.invoke()
+                        firstFrameCb = null
+                    }
+                }
+            },
+            onError = { err ->
+                mutableState.update { it.copy(statusMessage = err) }
+            },
+            onEncodedPacket = packetHandler
+        )
+    }
+
+    private fun pollEncodedFeedbackLocked(captureGen: Long, screenVideoSource: Long) {
+        if (screenVideoSource == 0L) return
+        val enc = synchronized(lock) {
+            if (activeGeneration == captureGen) surfaceEncoder else null
+        } ?: return
+        var drained = 0
+        while (drained < 4) {
+            val fb = runCatching { KernelV1.takeEncodedVideoFeedback(screenVideoSource) }.getOrNull() ?: break
+            if (fb.requestKeyFrame) {
+                enc.requestKeyFrame()
+            }
+            if (fb.hasTargetBitrateBps && fb.targetBitrateBps > 0) {
+                enc.updateBitrate(fb.targetBitrateBps)
+            }
+            drained++
+        }
     }
 
     private fun targetFpsFor(mode: ShareQualityMode): Int =
@@ -484,8 +564,10 @@ class ScreenShareManager : ScreenShareController {
             if (vd != null) {
                 runCatchingLogged(TAG, "set_paused_surface") { vd.surface = if (paused) null else surf }
             }
-            if (!paused) {
-                surfaceEncoder?.requestKeyFrame()
+            if (!paused || encodedVideoSourceMode) {
+                if (!paused) {
+                    surfaceEncoder?.requestKeyFrame()
+                }
                 videoSrc = 0L
                 w = 0
                 pubH = 0
@@ -644,8 +726,38 @@ class ScreenShareManager : ScreenShareController {
             val state = mutableState.value
             val mode = requestedMode ?: state.qualityMode
             val oldReader = imageReader
+            val oldEncoder = surfaceEncoder
             val (width, height) = computeAlignedCaptureSize(rawScreenWidth, rawScreenHeight, mode)
-            if (oldReader != null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
+            if (oldEncoder != null && oldReader == null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
+                val nextEncoder = createSurfaceEncoderForCapture(
+                    captureGen = generation,
+                    width = width,
+                    height = height,
+                    qualityMode = mode,
+                    screenVideoSource = currentScreenVideoSource,
+                    onFirstFrame = onFirstFrame
+                )
+                val applied = nextEncoder != null && runCatchingLogged(TAG, "resize_surface_encoder_display") {
+                    display.resize(width, height, rawDensityDpi)
+                    display.surface = nextEncoder.inputSurface
+                }.isSuccess
+                if (!applied) {
+                    if (nextEncoder != null) {
+                        runCatchingLogged(TAG, "rollback_surface_encoder_display") {
+                            display.resize(activeCaptureWidth, activeCaptureHeight, rawDensityDpi)
+                            display.surface = oldEncoder.inputSurface
+                        }
+                        runCatchingLogged(TAG, "close_failed_surface_encoder") { nextEncoder.close() }
+                    }
+                    mutableState.update { it.copy(statusMessage = AppStrings.get(S.media_share_resize_failed)) }
+                    return
+                }
+                surfaceEncoder = nextEncoder
+                activeCaptureWidth = width
+                activeCaptureHeight = height
+                runCatchingLogged(TAG, "close_old_surface_encoder") { oldEncoder.close() }
+                Log.i("CohavoraE2E", "[ScreenShare] resized surface encoder ${width}x${height} source=${rawScreenWidth}x${rawScreenHeight}")
+            } else if (oldReader != null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
                 val nextReader = runCatchingLogged(TAG, "create_resized_reader") {
                     createScreenImageReader(generation, currentScreenVideoSource, width, height, handler, onFirstFrame)
                 }.getOrNull()

@@ -8,14 +8,17 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <ace/xcomponent/native_interface_xcomponent.h>
+#include <native_vsync/native_vsync.h>
 #include <native_window/external_window.h>
 #include <qos/qos.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -134,6 +137,7 @@ public:
     }
 
     void Shutdown() {
+        DestroyVSync();
         std::thread to_join;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -150,7 +154,185 @@ public:
         }
     }
 
+    void RecordSubmittedFrame(const std::string& slot_id,
+                              const cohavora_room* room,
+                              const std::string& track_sid,
+                              uint32_t frame_id,
+                              const CohavoraVideoFrameOps& ops) {
+        if (!room || frame_id == 0 || !ops.report_presentation) {
+            return;
+        }
+        std::weak_ptr<VSyncState>* cb_token = nullptr;
+        OH_NativeVSync* vsync_to_request = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+            if (!vsync_state_->alive.load(std::memory_order_acquire) || native_vsync_ == nullptr) {
+                return;
+            }
+            auto it = vsync_state_->pending_by_slot.find(slot_id);
+            if (it != vsync_state_->pending_by_slot.end()) {
+                const PendingPresentation& prev = it->second;
+                if (prev.room && prev.frame_id != 0 && prev.ops.report_presentation) {
+                    cohavora_frame_presentation_v1 sup{};
+                    sup.struct_size = sizeof(sup);
+                    sup.frame_id = prev.frame_id;
+                    sup.status = COHAVORA_PRESENTATION_SUPERSEDED;
+                    sup.source = COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE;
+                    sup.present_id = prev.present_id;
+                    sup.sync_refresh_count = vsync_state_->sync_refresh_count;
+                    sup.presented_at_steady_us = NowSteadyUs();
+                    sup.track_sid = prev.track_sid.empty() ? nullptr : prev.track_sid.c_str();
+                    prev.ops.report_presentation(const_cast<cohavora_room*>(prev.room), &sup);
+                }
+            }
+            PendingPresentation entry{};
+            entry.room = room;
+            entry.track_sid = track_sid;
+            entry.frame_id = frame_id;
+            entry.present_id = ++vsync_state_->next_present_id;
+            entry.ops = ops;
+            vsync_state_->pending_by_slot[slot_id] = std::move(entry);
+            if (!vsync_state_->request_pending) {
+                vsync_state_->request_pending = true;
+                vsync_to_request = native_vsync_;
+                cb_token = new std::weak_ptr<VSyncState>(vsync_state_);
+            }
+        }
+        if (vsync_to_request != nullptr && cb_token != nullptr) {
+            const int rc = OH_NativeVSync_RequestFrame(
+                vsync_to_request, &SharedGlEngine::OnNativeVSyncCallback, cb_token);
+            if (rc != 0) {
+                delete cb_token;
+                std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+                vsync_state_->request_pending = false;
+            }
+        }
+    }
+
+    void CancelPendingForSlot(const std::string& slot_id) {
+        if (slot_id.empty()) return;
+        std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+        vsync_state_->pending_by_slot.erase(slot_id);
+    }
+
+    void CancelPendingForRoom(const cohavora_room* room) {
+        if (!room) return;
+        std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+        for (auto it = vsync_state_->pending_by_slot.begin();
+             it != vsync_state_->pending_by_slot.end();) {
+            if (it->second.room == room) {
+                it = vsync_state_->pending_by_slot.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
 private:
+    struct PendingPresentation {
+        const cohavora_room* room = nullptr;
+        std::string track_sid;
+        uint32_t frame_id = 0;
+        uint32_t present_id = 0;
+        CohavoraVideoFrameOps ops{};
+    };
+
+    struct VSyncState {
+        std::mutex mutex;
+        std::atomic<bool> alive{true};
+        bool request_pending = false;
+        uint32_t next_present_id = 0;
+        uint32_t sync_refresh_count = 0;
+        std::unordered_map<std::string, PendingPresentation> pending_by_slot;
+    };
+
+    static int64_t NowSteadyUs() noexcept {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    static int64_t MonotonicNsToSteadyUs(long long timestamp_ns) noexcept {
+        const int64_t steady_now_us = NowSteadyUs();
+        if (timestamp_ns <= 0) {
+            return steady_now_us;
+        }
+        struct timespec ts {};
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            return static_cast<int64_t>(timestamp_ns / 1000LL);
+        }
+        const int64_t mono_now_ns =
+            static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+        const int64_t delta_ns = static_cast<int64_t>(timestamp_ns) - mono_now_ns;
+        constexpr int64_t kMaxPlausibleDeltaNs = 5000000000LL; // 5s sanity guard
+        if (delta_ns < -kMaxPlausibleDeltaNs || delta_ns > kMaxPlausibleDeltaNs) {
+            return steady_now_us;
+        }
+        return steady_now_us + (delta_ns / 1000LL);
+    }
+
+    static void OnNativeVSyncCallback(long long timestamp_ns, void* data) {
+        std::unique_ptr<std::weak_ptr<VSyncState>> token(
+            static_cast<std::weak_ptr<VSyncState>*>(data));
+        if (!token) {
+            return;
+        }
+        auto state = token->lock();
+        if (!state || !state->alive.load(std::memory_order_acquire)) {
+            return;
+        }
+        const int64_t presented_steady_us = MonotonicNsToSteadyUs(timestamp_ns);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->request_pending = false;
+        if (!state->alive.load(std::memory_order_acquire)) {
+            state->pending_by_slot.clear();
+            return;
+        }
+        const uint32_t refresh_count = ++state->sync_refresh_count;
+        for (const auto& [_, entry] : state->pending_by_slot) {
+            if (!entry.room || entry.frame_id == 0 || !entry.ops.report_presentation) {
+                continue;
+            }
+            cohavora_frame_presentation_v1 report{};
+            report.struct_size = sizeof(report);
+            report.frame_id = entry.frame_id;
+            report.status = COHAVORA_PRESENTATION_CONFIRMED;
+            report.source = COHAVORA_PRESENTATION_SRC_EXTERNAL_NATIVE;
+            report.present_id = entry.present_id;
+            report.present_refresh_count = refresh_count;
+            report.sync_refresh_count = refresh_count;
+            report.presented_at_steady_us = presented_steady_us;
+            report.track_sid = entry.track_sid.empty() ? nullptr : entry.track_sid.c_str();
+            entry.ops.report_presentation(const_cast<cohavora_room*>(entry.room), &report);
+        }
+        state->pending_by_slot.clear();
+    }
+
+    void InitVSync() {
+        std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+        vsync_state_->alive.store(true, std::memory_order_release);
+        if (native_vsync_ == nullptr) {
+            constexpr char kVSyncName[] = "CohavoraXComponent";
+            native_vsync_ = OH_NativeVSync_Create(kVSyncName, sizeof(kVSyncName) - 1);
+            if (native_vsync_ == nullptr) {
+                COHAVORA_OHOS_LOGW("OH_NativeVSync_Create returned null; frame presentation VSync timestamps disabled");
+            }
+        }
+    }
+
+    void DestroyVSync() {
+        OH_NativeVSync* to_destroy = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(vsync_state_->mutex);
+            vsync_state_->alive.store(false, std::memory_order_release);
+            vsync_state_->request_pending = false;
+            vsync_state_->pending_by_slot.clear();
+            to_destroy = std::exchange(native_vsync_, nullptr);
+        }
+        if (to_destroy != nullptr) {
+            OH_NativeVSync_Destroy(to_destroy);
+        }
+    }
+
     bool InitEgl();
     void CleanupEgl();
     void Run();
@@ -164,6 +346,8 @@ private:
     bool work_pending_ = false;
     std::atomic<bool> alive_{false};
     std::vector<std::shared_ptr<RenderSlot>> tracked_slots_;
+    std::shared_ptr<VSyncState> vsync_state_ = std::make_shared<VSyncState>();
+    OH_NativeVSync* native_vsync_ = nullptr;
 
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLConfig config_ = nullptr;
@@ -332,6 +516,9 @@ public:
             last_notified_h_ = 0;
             release_scratch_requested_ = true;
             need_wake = (engine_ != nullptr && engine_->IsAlive());
+        }
+        if (engine_) {
+            engine_->CancelPendingForSlot(id_);
         }
         ReleaseFrame(dead_frame, nullptr);
         dead_native.reset();
@@ -1054,11 +1241,13 @@ bool SharedGlEngine::InitEgl() {
         return false;
     }
 
+    InitVSync();
     COHAVORA_OHOS_LOGI("Shared XComponent GL engine initialized (requested_es=2)");
     return true;
 }
 
 void SharedGlEngine::CleanupEgl() {
+    DestroyVSync();
     if (display_ != EGL_NO_DISPLAY) {
         if (pbuffer_surface_ != EGL_NO_SURFACE && context_ != EGL_NO_CONTEXT) {
             eglMakeCurrent(display_, pbuffer_surface_, pbuffer_surface_, context_);
@@ -1284,6 +1473,8 @@ void SharedGlEngine::Run() {
             bool fit = true;
             bool clear_scratch = false;
             bool can_render = false;
+            const cohavora_room* bound_room = nullptr;
+            std::string bound_track_sid;
 
             {
                 std::lock_guard<std::mutex> lock(slot->mutex_);
@@ -1304,6 +1495,8 @@ void SharedGlEngine::Run() {
                     vp_h = slot->height_;
                     mirror = slot->mirror_horizontal_;
                     fit = slot->fit_contain_;
+                    bound_room = slot->binding_.room;
+                    bound_track_sid = slot->binding_.track_sid;
                     slot->gl_busy_ = true;
                 }
             }
@@ -1373,10 +1566,21 @@ void SharedGlEngine::Run() {
                     drawn = painter_->DrawFrameView(view, vp_w, vp_h, mirror, fit);
                     if (drawn) {
                         const bool submitted = eglSwapBuffers(display_, surf) == EGL_TRUE;
-                        if (submitted && ops.notify_rendered) {
-                            const auto draw_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now() - start_t).count();
-                            ops.notify_rendered(frame, draw_us);
+                        if (submitted) {
+                            if (ops.notify_rendered) {
+                                const auto draw_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - start_t).count();
+                                ops.notify_rendered(frame, draw_us);
+                            }
+                            if (bound_room != nullptr && ops.get_metadata && ops.report_presentation) {
+                                cohavora_video_frame_metadata meta{};
+                                meta.struct_size = sizeof(meta);
+                                if (ops.get_metadata(frame, &meta) == COHAVORA_STATUS_OK &&
+                                    meta.has_frame_id != 0 && meta.frame_id != 0) {
+                                    RecordSubmittedFrame(
+                                        slot->id_, bound_room, bound_track_sid, meta.frame_id, ops);
+                                }
+                            }
                         }
                         slot->logged_draw_fail_ = false;
                     } else if (!slot->logged_draw_fail_) {
@@ -1835,6 +2039,9 @@ void OhosXComponentRendererRegistry::UnbindTrackTarget(const std::string& xcompo
 
 void OhosXComponentRendererRegistry::UnbindAllForRoom(const cohavora_room* room) {
     if (!room) return;
+    if (impl_->engine) {
+        impl_->engine->CancelPendingForRoom(room);
+    }
     std::vector<std::shared_ptr<RenderSlot>> all_slots;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);

@@ -195,6 +195,25 @@ export class OhosScreenShareManager {
         this.options.privacyModeEnabled,
         this.preferredVideoCodec
       );
+      const fps: number = nextOpts.highClarityMode ? 12 : 24;
+      let hotUpdated: boolean = false;
+      if (this.nativeCaptureHandle > 0) {
+        try {
+          hotUpdated = KernelNativeBridge.screenCaptureUpdateVideoSpec(
+            this.nativeCaptureHandle,
+            nextOpts.frameWidth,
+            nextOpts.frameHeight,
+            fps
+          );
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'rotationHotUpdate', CohavoraLogger.formatSafeError(err as Object));
+          hotUpdated = false;
+        }
+      }
+      if (hotUpdated) {
+        this.options = nextOpts;
+        return;
+      }
       this.rotationRestartInFlight = true;
       this.startScreenShare(targetRoom, nextOpts)
         .catch((err: Object): void => {

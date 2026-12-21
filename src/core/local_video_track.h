@@ -48,6 +48,11 @@ public:
 
     static VideoPublishOptions ComputeSimulcastOptions(int width, int height, const VideoPublishOptions& input_options);
     static VideoPublishOptions ComputeMultiCodecSimulcastOptions(int width, int height, const VideoPublishOptions& input_options);
+    static void ClampSimulcastLayersToMaxCount(
+        int width,
+        int height,
+        std::size_t max_layers,
+        VideoPublishOptions& opts);
     static ResolvedVideoPublishPlan ResolvePublishPlan(
         int width,
         int height,

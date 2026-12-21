@@ -268,7 +268,16 @@ private:
     size_t bit_pos_ = 0;
 };
 
-std::optional<std::pair<int32_t, int32_t>> ParseH265SpsDimensions(
+struct H265SpsMeta {
+    int32_t width = 0;
+    int32_t height = 0;
+    uint32_t chroma_format_idc = 1;
+    uint32_t bit_depth_luma = 8;
+    uint32_t bit_depth_chroma = 8;
+    bool hw_supported = true;
+};
+
+std::optional<H265SpsMeta> ParseH265SpsMeta(
     webrtc::ArrayView<const uint8_t> nal_payload_after_header) {
     if (nal_payload_after_header.size() < 15) return {};
     std::vector<uint8_t> rbsp;
@@ -338,9 +347,22 @@ std::optional<std::pair<int32_t, int32_t>> ParseH265SpsDimensions(
             pic_height -= crop_h;
         }
     }
+    uint32_t bit_depth_luma_minus8 = 0;
+    uint32_t bit_depth_chroma_minus8 = 0;
+    if (!br.ReadUe(bit_depth_luma_minus8) || !br.ReadUe(bit_depth_chroma_minus8)) {
+        return {};
+    }
     if (pic_width > 0 && pic_width <= 4096 && pic_height > 0 && pic_height <= 4096) {
-        return std::pair<int32_t, int32_t>{
-            static_cast<int32_t>(pic_width), static_cast<int32_t>(pic_height)};
+        H265SpsMeta meta{};
+        meta.width = static_cast<int32_t>(pic_width);
+        meta.height = static_cast<int32_t>(pic_height);
+        meta.chroma_format_idc = chroma_format_idc;
+        meta.bit_depth_luma = 8u + bit_depth_luma_minus8;
+        meta.bit_depth_chroma = 8u + bit_depth_chroma_minus8;
+        meta.hw_supported = (chroma_format_idc == 1u &&
+                             bit_depth_luma_minus8 == 0u &&
+                             bit_depth_chroma_minus8 == 0u);
+        return meta;
     }
     return {};
 }
@@ -538,11 +560,17 @@ ParsedKeyFrameMeta InspectKeyFrameMeta(
             if (nalu.payload_size < 3) continue;
             const uint8_t nal_type = (bytes[nalu.payload_start_offset] >> 1) & 0x3F;
             if (nal_type != 33u) continue;
-            if (auto dim = ParseH265SpsDimensions(
+            if (auto sps = ParseH265SpsMeta(
                     bytes.subview(nalu.payload_start_offset + 2, nalu.payload_size - 2))) {
-                meta.width = dim->first;
-                meta.height = dim->second;
+                meta.width = sps->width;
+                meta.height = sps->height;
                 meta.has_dimensions = true;
+                meta.hw_supported = sps->hw_supported;
+                if (!sps->hw_supported) {
+                    COHAVORA_OHOS_LOGW(
+                        "OHOS AVCodec H.265 SPS unsupported for HW decode (chroma=%{public}u, luma=%{public}ubit, chroma_bd=%{public}ubit); falling back to SW",
+                        sps->chroma_format_idc, sps->bit_depth_luma, sps->bit_depth_chroma);
+                }
                 return meta;
             }
         }
@@ -639,6 +667,10 @@ public:
         if (!input_image.data() || input_image.size() == 0) {
             return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
         }
+        if ((input_image._encodedWidth > 0 && input_image._encodedWidth < 16) ||
+            (input_image._encodedHeight > 0 && input_image._encodedHeight < 16)) {
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
         const bool is_key = (input_image.FrameType() == webrtc::VideoFrameType::kVideoFrameKey);
         if (need_key_ && !is_key) {
             return WEBRTC_VIDEO_CODEC_ERROR;
@@ -649,12 +681,19 @@ public:
             return is_hardware_ ? WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE : WEBRTC_VIDEO_CODEC_ERROR;
         }
         if (is_hardware_ && livekit::rtc::IsMultiSpatialLayerSvcFrame(codec_type_, input_image)) {
+            COHAVORA_OHOS_LOGI(
+                "Multi-spatial-layer SVC stream on OHOS hardware decoder (codec=%{public}d); "
+                "falling back to software decoder",
+                static_cast<int>(codec_type_));
             CloseSession();
             need_key_ = true;
             return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
         }
         if (is_key) {
             const ParsedKeyFrameMeta meta = InspectKeyFrameMeta(input_image, codec_type_);
+            if (meta.has_dimensions && (meta.width < 16 || meta.height < 16)) {
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
             if (is_hardware_ && !meta.hw_supported) {
                 CloseSession();
                 need_key_ = true;

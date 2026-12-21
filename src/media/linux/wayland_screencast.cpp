@@ -1,5 +1,6 @@
 #include "wayland_screencast.h"
 #include "pipewire_capture.h"
+#include "../../core/screen_share/screen_share_static_frame_policy.h"
 
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -438,8 +440,6 @@ struct WaylandScreencast::Run final : std::enable_shared_from_this<Run> {
             }
         }
         if (!ready) return;
-        auto pixels = pipewire.TakeFrame();
-        if (!pixels) return;
         ScreenShareQuality requested;
         std::uint64_t requested_revision;
         QualityCallback applied;
@@ -450,28 +450,103 @@ struct WaylandScreencast::Run final : std::enable_shared_from_this<Run> {
             applied = quality_callback;
         }
         pipewire.SetFrameRate(requested.fps);
-        auto i420 = ConvertCpuFrame(*pixels);
-        auto planes = i420.planeInfos();
-        const auto profile = ResolveScreenShareProfile(i420.width(), i420.height(), requested, requested_revision);
-        if (!profile) { Finish(DesktopCapturePhase::Failed, "capture_profile_unsupported"); return; }
-        if (profile->width != i420.width() || profile->height != i420.height()) {
-            auto scaled = VideoFrame::create(profile->width, profile->height, VideoBufferType::I420);
+        const std::int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now().time_since_epoch()).count();
+        auto scale_from_source = [&](const VideoFrame &src, const ScreenShareFrameProfile &profile, VideoFrame &out) -> bool {
+            if (profile.width == src.width() && profile.height == src.height()) {
+                out = src;
+                return true;
+            }
+            auto scaled = VideoFrame::create(profile.width, profile.height, VideoBufferType::I420);
             auto output = scaled.planeInfos();
-            planes = i420.planeInfos();
+            auto planes = src.planeInfos();
             if (libyuv::I420Scale(
                     reinterpret_cast<const std::uint8_t*>(planes[0].data_ptr), planes[0].stride,
                     reinterpret_cast<const std::uint8_t*>(planes[1].data_ptr), planes[1].stride,
-                    reinterpret_cast<const std::uint8_t*>(planes[2].data_ptr), planes[2].stride, i420.width(), i420.height(),
+                    reinterpret_cast<const std::uint8_t*>(planes[2].data_ptr), planes[2].stride, src.width(), src.height(),
                     reinterpret_cast<std::uint8_t*>(output[0].data_ptr), output[0].stride,
                     reinterpret_cast<std::uint8_t*>(output[1].data_ptr), output[1].stride,
                     reinterpret_cast<std::uint8_t*>(output[2].data_ptr), output[2].stride, scaled.width(), scaled.height(),
                     libyuv::kFilterBox) != 0) {
-                Finish(DesktopCapturePhase::Failed, "capture_scaling_failed"); return;
+                return false;
             }
-            i420 = std::move(scaled);
+            out = std::move(scaled);
+            return true;
+        };
+
+        auto pixels = pipewire.TakeFrame();
+        if (!pixels) {
+            // Wayland PipeWire stops pushing buffers when the surface is static.
+            if (!last_source_i420 || !last_delivered_profile) return;
+            const auto profile = ResolveScreenShareProfile(
+                last_source_i420->width(), last_source_i420->height(), requested, requested_revision);
+            if (!profile) { Finish(DesktopCapturePhase::Failed, "capture_profile_unsupported"); return; }
+            const bool profile_changed = (*profile != *last_delivered_profile);
+            const auto decision = static_policy.Evaluate(now_us, /*has_damage=*/false, profile_changed);
+            if (!decision.should_emit) return;
+            if (profile_changed || !last_delivered_frame) {
+                VideoFrame rebuilt;
+                if (!scale_from_source(*last_source_i420, *profile, rebuilt)) {
+                    Finish(DesktopCapturePhase::Failed, "capture_scaling_failed"); return;
+                }
+                last_delivered_frame = std::move(rebuilt);
+                last_delivered_profile = *profile;
+            }
+            VideoFrame out = *last_delivered_frame;
+            out.setIsRepeatFrame(decision.is_repeat_frame);
+            if (!Accepting()) return;
+            if (frame) frame(out);
+            if (!Accepting()) return;
+            if (applied) applied(*last_delivered_profile);
+            delivered_frames.fetch_add(1, std::memory_order_relaxed);
+            return;
         }
+
+        const bool rotated_swap = (pixels->transform & 1u) != 0u;
+        const int logical_w = rotated_swap ? pixels->height : pixels->width;
+        const int logical_h = rotated_swap ? pixels->width : pixels->height;
+        const bool quick_static_match =
+            !pixels->has_damage && last_delivered_frame && last_delivered_profile &&
+            last_delivered_profile->source_width == logical_w &&
+            last_delivered_profile->source_height == logical_h &&
+            pixels->transform == last_source_transform &&
+            last_delivered_profile->quality == requested &&
+            last_delivered_profile->revision == requested_revision;
+        if (quick_static_match) {
+            const auto decision = static_policy.Evaluate(now_us, /*has_damage=*/false, /*force_fresh=*/false);
+            if (!decision.should_emit) return;
+            VideoFrame out = *last_delivered_frame;
+            out.setIsRepeatFrame(decision.is_repeat_frame);
+            if (!Accepting()) return;
+            if (frame) frame(out);
+            if (!Accepting()) return;
+            if (applied) applied(*last_delivered_profile);
+            delivered_frames.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
+        auto source_i420 = ConvertCpuFrame(*pixels);
+        const auto profile = ResolveScreenShareProfile(
+            source_i420.width(), source_i420.height(), requested, requested_revision);
+        if (!profile) { Finish(DesktopCapturePhase::Failed, "capture_profile_unsupported"); return; }
+        const bool transform_changed =
+            !last_delivered_profile || pixels->transform != last_source_transform;
+        const bool profile_changed =
+            !last_delivered_profile || *last_delivered_profile != *profile || transform_changed;
+        const auto decision = static_policy.Evaluate(now_us, pixels->has_damage, profile_changed);
+        if (!decision.should_emit) return;
+
+        VideoFrame delivered;
+        if (!scale_from_source(source_i420, *profile, delivered)) {
+            Finish(DesktopCapturePhase::Failed, "capture_scaling_failed"); return;
+        }
+        delivered.setIsRepeatFrame(decision.is_repeat_frame);
+        last_source_i420 = std::move(source_i420);
+        last_source_transform = pixels->transform;
+        last_delivered_frame = delivered;
+        last_delivered_profile = *profile;
         if (!Accepting()) return;
-        if (frame) frame(i420);
+        if (frame) frame(delivered);
         if (!Accepting()) return;
         if (applied) applied(*profile);
         delivered_frames.fetch_add(1, std::memory_order_relaxed);
@@ -486,6 +561,11 @@ struct WaylandScreencast::Run final : std::enable_shared_from_this<Run> {
     void Cleanup() noexcept {
         if (timer) { g_source_destroy(timer); g_source_unref(timer); timer = nullptr; }
         pipewire.Stop();
+        last_source_i420.reset();
+        last_source_transform = 0;
+        last_delivered_frame.reset();
+        last_delivered_profile.reset();
+        static_policy.Reset();
         if (remote_fd >= 0) { ::close(remote_fd); remote_fd = -1; }
         if (connection) {
             if (response_subscription) g_dbus_connection_signal_unsubscribe(connection, response_subscription);
@@ -539,6 +619,11 @@ struct WaylandScreencast::Run final : std::enable_shared_from_this<Run> {
     std::uint32_t portal_version = 0, cursor_mode = 1, node = 0;
     int remote_fd = -1;
     PipeWireCapture pipewire;
+    cohavora::core::screen_share::ScreenShareStaticFramePolicy static_policy;
+    std::optional<VideoFrame> last_source_i420;
+    std::uint32_t last_source_transform = 0;
+    std::optional<VideoFrame> last_delivered_frame;
+    std::optional<ScreenShareFrameProfile> last_delivered_profile;
     Clock::time_point connection_deadline{}, setup_deadline{};
 };
 

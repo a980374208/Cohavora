@@ -89,6 +89,11 @@ class AudioPlaybackCaptureCapturer private constructor(
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                     .addMatchingUsage(AudioAttributes.USAGE_GAME)
                     .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .excludeUid(android.os.Process.myUid())
+                    .excludeUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .excludeUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+                    .excludeUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .excludeUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                     .build()
 
                 val minBuf = AudioRecord.getMinBufferSize(

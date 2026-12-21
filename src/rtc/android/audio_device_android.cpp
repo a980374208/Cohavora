@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -45,7 +49,9 @@ constexpr aaudio_sharing_mode_t kAAudioSharingShared = 1;
 constexpr aaudio_performance_mode_t kAAudioPerfLowLatency = 12;
 constexpr aaudio_usage_t kAAudioUsageVoiceCommunication = 2;
 constexpr aaudio_content_type_t kAAudioContentSpeech = 1;
+constexpr aaudio_input_preset_t kAAudioInputPresetVoiceRecognition = 6;
 constexpr aaudio_input_preset_t kAAudioInputPresetVoiceCommunication = 7;
+constexpr aaudio_result_t kAAudioErrorDisconnected = -899;
 constexpr aaudio_data_callback_result_t kAAudioCallbackContinue = 0;
 constexpr aaudio_data_callback_result_t kAAudioCallbackStop = 1;
 
@@ -83,6 +89,8 @@ struct AAudioApiTable {
     int32_t (*stream_get_xrun_count)(AAudioStreamOpaque*) = nullptr;
     int32_t (*stream_get_frames_per_burst)(AAudioStreamOpaque*) = nullptr;
     aaudio_result_t (*stream_set_buffer_size)(AAudioStreamOpaque*, int32_t) = nullptr;
+    aaudio_result_t (*stream_get_timestamp)(AAudioStreamOpaque*, clockid_t, int64_t*, int64_t*) = nullptr;
+    int64_t (*stream_get_frames_written)(AAudioStreamOpaque*) = nullptr;
 
     bool IsComplete() const noexcept {
         return create_stream_builder && builder_delete && builder_set_direction &&
@@ -130,6 +138,8 @@ const AAudioApiTable& GetAAudioApi() noexcept {
         api.stream_get_xrun_count = LoadSym<decltype(api.stream_get_xrun_count)>(lib, "AAudioStream_getXRunCount");
         api.stream_get_frames_per_burst = LoadSym<decltype(api.stream_get_frames_per_burst)>(lib, "AAudioStream_getFramesPerBurst");
         api.stream_set_buffer_size = LoadSym<decltype(api.stream_set_buffer_size)>(lib, "AAudioStream_setBufferSizeInFrames");
+        api.stream_get_timestamp = LoadSym<decltype(api.stream_get_timestamp)>(lib, "AAudioStream_getTimestamp");
+        api.stream_get_frames_written = LoadSym<decltype(api.stream_get_frames_written)>(lib, "AAudioStream_getFramesWritten");
         if (!api.IsComplete()) {
             dlclose(lib);
             api = AAudioApiTable{};
@@ -180,11 +190,14 @@ public:
     bool RecordingIsInitialized() const override { return recording_initialized_; }
 
     int32_t StartRecording() override {
+        std::lock_guard<std::mutex> lock(stream_mutex_);
         if (!recording_initialized_ || !stream_) return -1;
         if (recording_.load(std::memory_order_acquire)) return 0;
         staging_count_ = 0;
+        desired_recording_.store(true, std::memory_order_release);
         recording_.store(true, std::memory_order_release);
         if (api_.stream_request_start(stream_) != kAAudioOk) {
+            desired_recording_.store(false, std::memory_order_release);
             recording_.store(false, std::memory_order_release);
             return -1;
         }
@@ -192,7 +205,10 @@ public:
     }
 
     int32_t StopRecording() override {
+        desired_recording_.store(false, std::memory_order_release);
         recording_.store(false, std::memory_order_release);
+        JoinReopenWorker();
+        std::lock_guard<std::mutex> lock(stream_mutex_);
         if (stream_) {
             api_.stream_request_stop(stream_);
             api_.stream_close(stream_);
@@ -216,12 +232,22 @@ public:
     bool IsNoiseSuppressorSupported() const override { return true; }
 
     int32_t EnableBuiltInAEC(bool enable) override {
+        const bool prev_voice_comm = hw_aec_enabled_ || hw_ns_enabled_;
         hw_aec_enabled_ = enable;
+        const bool next_voice_comm = hw_aec_enabled_ || hw_ns_enabled_;
+        if (prev_voice_comm != next_voice_comm && desired_recording_.load(std::memory_order_acquire)) {
+            ScheduleAsyncReopen();
+        }
         return 0;
     }
 
     int32_t EnableBuiltInNS(bool enable) override {
+        const bool prev_voice_comm = hw_aec_enabled_ || hw_ns_enabled_;
         hw_ns_enabled_ = enable;
+        const bool next_voice_comm = hw_aec_enabled_ || hw_ns_enabled_;
+        if (prev_voice_comm != next_voice_comm && desired_recording_.load(std::memory_order_acquire)) {
+            ScheduleAsyncReopen();
+        }
         return 0;
     }
 
@@ -252,7 +278,11 @@ private:
         api_.builder_set_sharing_mode(builder, sharing_mode);
         api_.builder_set_performance_mode(builder, kAAudioPerfLowLatency);
         if (api_.builder_set_input_preset) {
-            api_.builder_set_input_preset(builder, kAAudioInputPresetVoiceCommunication);
+            const aaudio_input_preset_t preset =
+                (hw_aec_enabled_ || hw_ns_enabled_)
+                    ? kAAudioInputPresetVoiceCommunication
+                    : kAAudioInputPresetVoiceRecognition;
+            api_.builder_set_input_preset(builder, preset);
         }
         api_.builder_set_data_callback(builder, &OnDataCallback, this);
         if (api_.builder_set_error_callback) {
@@ -315,10 +345,80 @@ private:
         return kAAudioCallbackContinue;
     }
 
-    static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t) {
+    void JoinReopenWorker() {
+        std::thread worker;
+        {
+            std::lock_guard<std::mutex> lock(reopen_mutex_);
+            reopen_stop_.store(true, std::memory_order_release);
+            worker = std::move(reopen_thread_);
+        }
+        reopen_cv_.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+        reopen_stop_.store(false, std::memory_order_release);
+    }
+
+    void ScheduleAsyncReopen() {
+        std::lock_guard<std::mutex> lock(reopen_mutex_);
+        if (reopen_in_flight_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (reopen_thread_.joinable()) {
+            reopen_thread_.join();
+        }
+        reopen_stop_.store(false, std::memory_order_release);
+        reopen_thread_ = std::thread([this]() {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                {
+                    std::unique_lock<std::mutex> cv_lock(reopen_cv_mutex_);
+                    reopen_cv_.wait_for(cv_lock, std::chrono::milliseconds(80), [this]() {
+                        return reopen_stop_.load(std::memory_order_acquire) ||
+                               !desired_recording_.load(std::memory_order_acquire);
+                    });
+                }
+                if (reopen_stop_.load(std::memory_order_acquire) ||
+                    !desired_recording_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                std::lock_guard<std::mutex> lock(stream_mutex_);
+                if (!desired_recording_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (stream_) {
+                    api_.stream_request_stop(stream_);
+                    api_.stream_close(stream_);
+                    stream_ = nullptr;
+                }
+                if (OpenStream(kAAudioSharingExclusive) || OpenStream(kAAudioSharingShared)) {
+                    const int32_t sr = api_.stream_get_sample_rate(stream_);
+                    const int32_t ch = api_.stream_get_channel_count(stream_);
+                    actual_sample_rate_ = sr > 0 ? sr : requested_sample_rate_;
+                    actual_channels_ = ch > 0 ? ch : requested_channels_;
+                    frames_per_10ms_ = static_cast<size_t>(actual_sample_rate_ / 100);
+                    staging_.assign(frames_per_10ms_ * static_cast<size_t>(actual_channels_) * 4, 0);
+                    staging_count_ = 0;
+                    if (audio_buffer_) {
+                        audio_buffer_->SetRecordingSampleRate(static_cast<uint32_t>(actual_sample_rate_));
+                        audio_buffer_->SetRecordingChannels(static_cast<size_t>(actual_channels_));
+                    }
+                    recording_.store(true, std::memory_order_release);
+                    if (api_.stream_request_start(stream_) == kAAudioOk) {
+                        break;
+                    }
+                    recording_.store(false, std::memory_order_release);
+                }
+            }
+            reopen_in_flight_.store(false, std::memory_order_release);
+        });
+    }
+
+    static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t error) {
         auto* self = static_cast<AAudioInputDevice*>(user_data);
-        if (self) {
-            self->recording_.store(false, std::memory_order_release);
+        if (!self) return;
+        self->recording_.store(false, std::memory_order_release);
+        if (error == kAAudioErrorDisconnected && self->desired_recording_.load(std::memory_order_acquire)) {
+            self->ScheduleAsyncReopen();
         }
     }
 
@@ -332,8 +432,16 @@ private:
     bool recording_initialized_ = false;
     bool hw_aec_enabled_ = true;
     bool hw_ns_enabled_ = true;
+    std::atomic<bool> desired_recording_{false};
     std::atomic<bool> recording_{false};
     std::atomic<bool> muted_{false};
+    std::mutex stream_mutex_;
+    std::mutex reopen_mutex_;
+    std::mutex reopen_cv_mutex_;
+    std::condition_variable reopen_cv_;
+    std::atomic<bool> reopen_stop_{false};
+    std::atomic<bool> reopen_in_flight_{false};
+    std::thread reopen_thread_;
     webrtc::AudioDeviceBuffer* audio_buffer_ = nullptr;
     AAudioStreamOpaque* stream_ = nullptr;
     std::vector<int16_t> staging_;
@@ -383,12 +491,15 @@ public:
     bool PlayoutIsInitialized() const override { return playout_initialized_; }
 
     int32_t StartPlayout() override {
+        std::lock_guard<std::mutex> lock(stream_mutex_);
         if (!playout_initialized_ || !stream_) return -1;
         if (playing_.load(std::memory_order_acquire)) return 0;
         fifo_read_ = 0;
         fifo_write_ = 0;
+        desired_playing_.store(true, std::memory_order_release);
         playing_.store(true, std::memory_order_release);
         if (api_.stream_request_start(stream_) != kAAudioOk) {
+            desired_playing_.store(false, std::memory_order_release);
             playing_.store(false, std::memory_order_release);
             return -1;
         }
@@ -396,7 +507,10 @@ public:
     }
 
     int32_t StopPlayout() override {
+        desired_playing_.store(false, std::memory_order_release);
         playing_.store(false, std::memory_order_release);
+        JoinReopenWorker();
+        std::lock_guard<std::mutex> lock(stream_mutex_);
         if (stream_) {
             api_.stream_request_stop(stream_);
             api_.stream_close(stream_);
@@ -422,13 +536,44 @@ public:
     }
 
     int GetPlayoutUnderrunCount() override {
+        std::lock_guard<std::mutex> lock(stream_mutex_);
         if (stream_ && api_.stream_get_xrun_count) {
             return api_.stream_get_xrun_count(stream_);
         }
         return 0;
     }
 
+    std::optional<webrtc::AudioDeviceModule::Stats> GetStats() const override {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        if (stats_.total_samples_count == 0) {
+            return std::nullopt;
+        }
+        return stats_;
+    }
+
 private:
+    double EstimatePlayoutDelaySecondsLocked(AAudioStreamOpaque* stream) const {
+        if (stream && api_.stream_get_timestamp && api_.stream_get_frames_written && actual_sample_rate_ > 0) {
+            int64_t presented_pos = 0;
+            int64_t presented_ns = 0;
+            if (api_.stream_get_timestamp(stream, CLOCK_MONOTONIC, &presented_pos, &presented_ns) == kAAudioOk) {
+                const int64_t written = api_.stream_get_frames_written(stream);
+                struct timespec now_ts{};
+                if (clock_gettime(CLOCK_MONOTONIC, &now_ts) == 0 && written >= presented_pos) {
+                    const int64_t now_ns =
+                        static_cast<int64_t>(now_ts.tv_sec) * 1'000'000'000LL + now_ts.tv_nsec;
+                    const double queued_s =
+                        static_cast<double>(written - presented_pos) / static_cast<double>(actual_sample_rate_);
+                    const double elapsed_since_ts_s = static_cast<double>(now_ns - presented_ns) / 1e9;
+                    const double est_s = queued_s - elapsed_since_ts_s;
+                    if (est_s >= 0.005 && est_s <= 0.250) {
+                        return est_s;
+                    }
+                }
+            }
+        }
+        return 0.020;
+    }
     bool OpenStream(aaudio_sharing_mode_t sharing_mode) {
         AAudioStreamBuilderOpaque* builder = nullptr;
         if (api_.create_stream_builder(&builder) != kAAudioOk || !builder) {
@@ -467,7 +612,7 @@ private:
     }
 
     static aaudio_data_callback_result_t OnDataCallback(
-        AAudioStreamOpaque*,
+        AAudioStreamOpaque* stream,
         void* user_data,
         void* audio_data,
         int32_t num_frames) {
@@ -510,13 +655,92 @@ private:
             self->fifo_read_ += copy_n;
             written += copy_n;
         }
+        if (self->actual_sample_rate_ > 0) {
+            const double delay_s = self->EstimatePlayoutDelaySecondsLocked(stream);
+            const double dur_s = static_cast<double>(num_frames) / static_cast<double>(self->actual_sample_rate_);
+            std::lock_guard<std::mutex> slock(self->stats_mutex_);
+            self->stats_.total_samples_count += static_cast<uint64_t>(num_frames);
+            self->stats_.total_samples_duration_s += dur_s;
+            self->stats_.total_playout_delay_s += delay_s * static_cast<double>(num_frames);
+        }
         return kAAudioCallbackContinue;
     }
 
-    static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t) {
+    void JoinReopenWorker() {
+        std::thread worker;
+        {
+            std::lock_guard<std::mutex> lock(reopen_mutex_);
+            reopen_stop_.store(true, std::memory_order_release);
+            worker = std::move(reopen_thread_);
+        }
+        reopen_cv_.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+        reopen_stop_.store(false, std::memory_order_release);
+    }
+
+    void ScheduleAsyncReopen() {
+        std::lock_guard<std::mutex> lock(reopen_mutex_);
+        if (reopen_in_flight_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (reopen_thread_.joinable()) {
+            reopen_thread_.join();
+        }
+        reopen_stop_.store(false, std::memory_order_release);
+        reopen_thread_ = std::thread([this]() {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                {
+                    std::unique_lock<std::mutex> cv_lock(reopen_cv_mutex_);
+                    reopen_cv_.wait_for(cv_lock, std::chrono::milliseconds(80), [this]() {
+                        return reopen_stop_.load(std::memory_order_acquire) ||
+                               !desired_playing_.load(std::memory_order_acquire);
+                    });
+                }
+                if (reopen_stop_.load(std::memory_order_acquire) ||
+                    !desired_playing_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                std::lock_guard<std::mutex> lock(stream_mutex_);
+                if (!desired_playing_.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (stream_) {
+                    api_.stream_request_stop(stream_);
+                    api_.stream_close(stream_);
+                    stream_ = nullptr;
+                }
+                if (OpenStream(kAAudioSharingExclusive) || OpenStream(kAAudioSharingShared)) {
+                    const int32_t sr = api_.stream_get_sample_rate(stream_);
+                    const int32_t ch = api_.stream_get_channel_count(stream_);
+                    actual_sample_rate_ = sr > 0 ? sr : requested_sample_rate_;
+                    actual_channels_ = ch > 0 ? ch : requested_channels_;
+                    frames_per_10ms_ = static_cast<size_t>(actual_sample_rate_ / 100);
+                    playout_fifo_.assign(frames_per_10ms_ * static_cast<size_t>(actual_channels_) * 4, 0);
+                    fifo_read_ = 0;
+                    fifo_write_ = 0;
+                    if (audio_buffer_) {
+                        audio_buffer_->SetPlayoutSampleRate(static_cast<uint32_t>(actual_sample_rate_));
+                        audio_buffer_->SetPlayoutChannels(static_cast<size_t>(actual_channels_));
+                    }
+                    playing_.store(true, std::memory_order_release);
+                    if (api_.stream_request_start(stream_) == kAAudioOk) {
+                        break;
+                    }
+                    playing_.store(false, std::memory_order_release);
+                }
+            }
+            reopen_in_flight_.store(false, std::memory_order_release);
+        });
+    }
+
+    static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t error) {
         auto* self = static_cast<AAudioOutputDevice*>(user_data);
-        if (self) {
-            self->playing_.store(false, std::memory_order_release);
+        if (!self) return;
+        self->playing_.store(false, std::memory_order_release);
+        if (error == kAAudioErrorDisconnected && self->desired_playing_.load(std::memory_order_acquire)) {
+            self->ScheduleAsyncReopen();
         }
     }
 
@@ -528,7 +752,17 @@ private:
     size_t frames_per_10ms_ = 480;
     bool initialized_ = false;
     bool playout_initialized_ = false;
+    std::atomic<bool> desired_playing_{false};
     std::atomic<bool> playing_{false};
+    std::mutex stream_mutex_;
+    std::mutex reopen_mutex_;
+    std::mutex reopen_cv_mutex_;
+    std::condition_variable reopen_cv_;
+    std::atomic<bool> reopen_stop_{false};
+    std::atomic<bool> reopen_in_flight_{false};
+    std::thread reopen_thread_;
+    mutable std::mutex stats_mutex_;
+    webrtc::AudioDeviceModule::Stats stats_{};
     webrtc::AudioDeviceBuffer* audio_buffer_ = nullptr;
     AAudioStreamOpaque* stream_ = nullptr;
     std::vector<int16_t> playout_fifo_;

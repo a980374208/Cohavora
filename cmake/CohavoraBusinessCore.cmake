@@ -62,7 +62,11 @@ add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_engine.h
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/followup_engine.cpp
     ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.h
-    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.cpp)
+    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_adaptation_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_static_frame_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/screen_share/screen_share_static_frame_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/video_send_layer_controller.h
+    ${PROJECT_SOURCE_DIR}/src/core/video_send_layer_controller.cpp)
 target_include_directories(cohavora_business_core PUBLIC "${PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_business_core PRIVATE
     OpenSSL::Crypto

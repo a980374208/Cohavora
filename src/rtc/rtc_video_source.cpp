@@ -181,6 +181,7 @@ void RtcVideoSource::WorkerLoop() {
                 if (!mailbox_cv_.wait_for(lock, std::chrono::milliseconds(500), ready)) {
                     lock.unlock();
                     static_screen_frame_->set_timestamp_us(webrtc::TimeMicros());
+                    static_screen_frame_->set_is_repeat_frame(true);
                     output_frames_.fetch_add(1, std::memory_order_relaxed);
                     OnFrame(*static_screen_frame_);
                     continue;
@@ -440,10 +441,12 @@ void RtcVideoSource::ProcessFrame(const VideoFrame& frame, const VideoCaptureOpt
     }
 #endif
 
+    const bool is_repeat_frame = options.is_repeat_frame || frame.isRepeatFrame();
     webrtc::VideoFrame rtc_frame = webrtc::VideoFrame::Builder()
                                        .set_video_frame_buffer(frame_buffer)
                                        .set_rotation(rtc_rotation)
                                        .set_timestamp_us(timestamp_us)
+                                       .set_is_repeat_frame(is_repeat_frame)
                                        .build();
 
     // This counts API submissions, even when the bridge has no encoder sink.

@@ -87,6 +87,7 @@ public:
                 if (latest_) {
                     cached = latest_->Share();
                     cached->set_capturer_id(latest_->capturer_id());
+                    cached->mutable_updated_region()->Clear();
                 }
                 callback_->OnCaptureResult(cached ? Result::SUCCESS : Result::ERROR_TEMPORARY,
                     std::move(cached));
@@ -131,6 +132,7 @@ public:
                     if (latest_) {
                         cached = latest_->Share();
                         cached->set_capturer_id(latest_->capturer_id());
+                        cached->mutable_updated_region()->Clear();
                     }
                     callback_->OnCaptureResult(cached ? Result::SUCCESS : Result::ERROR_TEMPORARY,
                         std::move(cached));
@@ -141,6 +143,8 @@ public:
                 latest_ = std::move(gpu_shared);
                 auto delivered = latest_->Share();
                 delivered->set_capturer_id(latest_->capturer_id());
+                delivered->mutable_updated_region()->SetRect(
+                    webrtc::DesktopRect::MakeWH(width, height));
                 callback_->OnCaptureResult(Result::SUCCESS, std::move(delivered));
                 return;
             }
@@ -161,8 +165,14 @@ public:
             if (!output) {
                 // Both slots are pinned by readers. Drop this fresh frame
                 // without waiting for consumers or allocating spill buffers.
-                callback_->OnCaptureResult(latest_ ? Result::SUCCESS : Result::ERROR_TEMPORARY,
-                    latest_ ? latest_->Share() : nullptr);
+                std::unique_ptr<webrtc::SharedDesktopFrame> cached;
+                if (latest_) {
+                    cached = latest_->Share();
+                    cached->set_capturer_id(latest_->capturer_id());
+                    cached->mutable_updated_region()->Clear();
+                }
+                callback_->OnCaptureResult(cached ? Result::SUCCESS : Result::ERROR_TEMPORARY,
+                    std::move(cached));
                 return;
             }
             D3D11_BOX box{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
@@ -183,7 +193,11 @@ public:
             }
             output->set_capturer_id(webrtc::DesktopCapturerId::kWgcCapturerWin);
             latest_ = output->Share();
-            callback_->OnCaptureResult(Result::SUCCESS, latest_->Share());
+            auto delivered = latest_->Share();
+            delivered->set_capturer_id(latest_->capturer_id());
+            delivered->mutable_updated_region()->SetRect(
+                webrtc::DesktopRect::MakeWH(width, height));
+            callback_->OnCaptureResult(Result::SUCCESS, std::move(delivered));
         } catch (...) {
             Close();
             callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
@@ -333,6 +347,7 @@ public:
                 auto shared = latest_->Share();
                 shared->set_capture_time_ms(0);
                 shared->set_capturer_id(latest_->capturer_id());
+                shared->mutable_updated_region()->Clear();
                 callback_->OnCaptureResult(Result::SUCCESS, std::move(shared));
             } else {
                 callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
@@ -350,6 +365,7 @@ public:
             if (latest_) {
                 cached = latest_->Share();
                 cached->set_capturer_id(latest_->capturer_id());
+                cached->mutable_updated_region()->Clear();
             }
             callback_->OnCaptureResult(
                 cached ? Result::SUCCESS : Result::ERROR_TEMPORARY,
@@ -391,6 +407,21 @@ public:
             }
         }
 
+        const bool had_previous = static_cast<bool>(latest_);
+        const bool frame_changed = !had_previous ||
+            frame_info.LastPresentTime.QuadPart != 0 ||
+            frame_info.AccumulatedFrames > 0 ||
+            frame_info.TotalMetadataBufferSize > 0 ||
+            frame_info.LastMouseUpdateTime.QuadPart != 0;
+        if (!frame_changed && latest_) {
+            auto shared = latest_->Share();
+            shared->set_capture_time_ms(0);
+            shared->set_capturer_id(latest_->capturer_id());
+            shared->mutable_updated_region()->Clear();
+            callback_->OnCaptureResult(Result::SUCCESS, std::move(shared));
+            return;
+        }
+
         auto gpu_shared = gpu_buffers_.CaptureTexture(
             device_.Get(),
             context_.Get(),
@@ -407,6 +438,7 @@ public:
             if (latest_) {
                 cached = latest_->Share();
                 cached->set_capturer_id(latest_->capturer_id());
+                cached->mutable_updated_region()->Clear();
             }
             callback_->OnCaptureResult(
                 cached ? Result::SUCCESS : Result::ERROR_TEMPORARY,
@@ -422,6 +454,8 @@ public:
         latest_ = std::move(gpu_shared);
         auto delivered = latest_->Share();
         delivered->set_capturer_id(latest_->capturer_id());
+        delivered->mutable_updated_region()->SetRect(
+            webrtc::DesktopRect::MakeWH(delivered->size().width(), delivered->size().height()));
         callback_->OnCaptureResult(Result::SUCCESS, std::move(delivered));
     }
 

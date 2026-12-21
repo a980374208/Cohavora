@@ -52,4 +52,5 @@ interface ScreenShareController : ScreenShareCodecPipeline, AutoCloseable {
     fun setSystemAudioEnabled(enabled: Boolean, screenAudioSource: Long): Boolean
     fun updateQualityMode(mode: ShareQualityMode, onComplete: (ShareQualityMode) -> Unit)
     fun updateStatusBarMask(enabled: Boolean, statusBarHeightPx: Int) {}
+    fun setEncodedVideoSourceMode(enabled: Boolean) {}
 }
