@@ -23,12 +23,16 @@
 
 #include "dx11_effect_shaders_bc.h"
 #include "src/platform/win/shared_d3d11_device_manager.h"
+#include "src/plugin/video/video_effect_pipeline.h"
 
 namespace cohavora::plugin {
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+constexpr uint32_t kAsyncInferWidth = 640u;
+constexpr uint32_t kAsyncInferHeight = 360u;
 
 struct alignas(16) Pass1CBuffer {
     float yuv_row0[4]{};
@@ -39,9 +43,14 @@ struct alignas(16) Pass1CBuffer {
     float lut_params[4]{};    // lut_strength, lut_grid_size, has_lut, input_format
     float frame_size[4]{};    // w, h, 1/w, 1/h
     uint32_t meta_counts[4]{}; // active_faces, beauty_enabled, 0, 0
+    float adv_params[4]{};    // backlight, under_eye_scale, teeth_whiten, eye_brighten
+    float adapt_params[4]{};  // confidence_fade, backlight_lift, estimated_noise, has_semantic_mask
+    float extra_flags[4]{};   // has_skin_lowfreq, face_area_scale, 0, 0
     float ellipses[12][4]{};
     float ellipse_trig[12][4]{};
 };
+static_assert(sizeof(Pass1CBuffer) == 560 && (sizeof(Pass1CBuffer) % 16) == 0,
+              "Pass1CBuffer must match HLSL Pass1Params 16-byte layout");
 
 struct alignas(16) Pass2CBuffer {
     float eye_warps[4][4]{};
@@ -56,7 +65,7 @@ struct alignas(16) Pass3CBuffer {
     float bg_params[4]{};   // mode, blur_strength, edge_feather, has_mask
     float tex_info[4]{};    // frame_w, frame_h, mask_w, mask_h
     float bg_uv_xform[4]{}; // scale_x, scale_y, offset_x, offset_y
-    float flags[4]{};       // has_bg_image, 0, 0, 0
+    float flags[4]{};       // has_bg_image, has_pre_guided_mask, privacy_shield, blur_premul_bg
 };
 
 struct alignas(16) Nv12CBuffer {
@@ -343,6 +352,23 @@ uint32_t InferLutGridSize(const EffectImageInput& lut) noexcept {
     return 64u;
 }
 
+float ComputeFaceAreaScale(const FaceReshapeMeshOutput* mesh) noexcept {
+    if (!mesh || mesh->active_face_count == 0u) {
+        return 1.0f;
+    }
+    const uint32_t n = (std::min)(mesh->active_face_count, kMaxReshapeFaces);
+    float max_area = 0.0f;
+    for (uint32_t f = 0; f < n; ++f) {
+        max_area = (std::max)(max_area, mesh->faces[f].bounding_area);
+    }
+    if (max_area <= 1e-5f) {
+        return 1.0f;
+    }
+    const float t = std::clamp((max_area - 0.003f) / (0.022f - 0.003f), 0.0f, 1.0f);
+    const float smooth_t = t * t * (3.0f - 2.0f * t);
+    return 0.55f + 0.45f * smooth_t;
+}
+
 } // namespace
 
 struct Dx11EffectRenderer::Impl {
@@ -369,10 +395,13 @@ struct Dx11EffectRenderer::Impl {
     ComPtr<ID3D11InputLayout> mesh_input_layout;
 
     ComPtr<ID3D11PixelShader> ps_decode_rgb;
+    ComPtr<ID3D11PixelShader> ps_prepass_skin_down;
+    ComPtr<ID3D11PixelShader> ps_prepass_skin_guided;
     ComPtr<ID3D11PixelShader> ps_pass1_beauty;
     ComPtr<ID3D11PixelShader> ps_pass2_reshape;
     ComPtr<ID3D11PixelShader> ps_mask_ema;
     ComPtr<ID3D11PixelShader> ps_kawase_down;
+    ComPtr<ID3D11PixelShader> ps_kawase_down_bg_premul;
     ComPtr<ID3D11PixelShader> ps_kawase_up;
     ComPtr<ID3D11PixelShader> ps_pass3_composite;
     ComPtr<ID3D11PixelShader> ps_nv12_y;
@@ -398,6 +427,8 @@ struct Dx11EffectRenderer::Impl {
 
     // Intermediate GPU render targets (allocated on demand at frame resolution)
     RenderTarget2D rt_pass0_rgb;
+    RenderTarget2D rt_skin_down_half;
+    RenderTarget2D rt_skin_lowfreq;
     RenderTarget2D rt_pass1;
     RenderTarget2D rt_pass2_color;
     RenderTarget2D rt_pass2_mask;
@@ -406,6 +437,16 @@ struct Dx11EffectRenderer::Impl {
     RenderTarget2D rt_pass3_rgba;
     ComputeTarget2D cs_guided_tmp;
     ComputeTarget2D cs_guided_mask;
+
+    // Dual-slot 640x360 zero-wait async inference downsample ring (allocated lazily on request)
+    RenderTarget2D rt_infer_640x360;
+    std::array<ComPtr<ID3D11Texture2D>, 2> staging_infer{};
+    std::array<bool, 2> staging_infer_pending{false, false};
+    std::array<int64_t, 2> staging_infer_ts{0, 0};
+    std::array<uint32_t, 2> staging_infer_rot{0, 0};
+    std::array<uint32_t, 2> staging_infer_w{0, 0};
+    std::array<uint32_t, 2> staging_infer_h{0, 0};
+    uint32_t infer_write_slot = 0;
 
     // Dual-Kawase 3-level pyramid (W/2, W/4, W/8, plus upsample W/4 & W/2)
     RenderTarget2D rt_kawase_down1;
@@ -416,6 +457,7 @@ struct Dx11EffectRenderer::Impl {
 
     // Mask textures & temporal EMA ping-pong
     DynamicTexture2D tex_seg_raw;
+    DynamicTexture2D tex_semantic_mask;
     std::array<RenderTarget2D, 2> rt_mask_ema{};
     uint32_t mask_ema_index = 0;
     bool mask_ema_valid = false;
@@ -572,6 +614,12 @@ struct Dx11EffectRenderer::Impl {
                 kDx11Bc_PS_DecodeInputRgb, sizeof(kDx11Bc_PS_DecodeInputRgb), nullptr, &ps_decode_rgb),
                 "CreatePixelShader(PS_DecodeInputRgb)") ||
             !check_hr(device->CreatePixelShader(
+                kDx11Bc_PS_PrePass_SkinDown, sizeof(kDx11Bc_PS_PrePass_SkinDown), nullptr, &ps_prepass_skin_down),
+                "CreatePixelShader(PS_PrePass_SkinDown)") ||
+            !check_hr(device->CreatePixelShader(
+                kDx11Bc_PS_PrePass_SkinGuided, sizeof(kDx11Bc_PS_PrePass_SkinGuided), nullptr, &ps_prepass_skin_guided),
+                "CreatePixelShader(PS_PrePass_SkinGuided)") ||
+            !check_hr(device->CreatePixelShader(
                 kDx11Bc_PS_Pass1_Beauty, sizeof(kDx11Bc_PS_Pass1_Beauty), nullptr, &ps_pass1_beauty),
                 "CreatePixelShader(PS_Pass1_Beauty)") ||
             !check_hr(device->CreatePixelShader(
@@ -583,6 +631,9 @@ struct Dx11EffectRenderer::Impl {
             !check_hr(device->CreatePixelShader(
                 kDx11Bc_PS_KawaseDown, sizeof(kDx11Bc_PS_KawaseDown), nullptr, &ps_kawase_down),
                 "CreatePixelShader(PS_KawaseDown)") ||
+            !check_hr(device->CreatePixelShader(
+                kDx11Bc_PS_KawaseDownBgPremul, sizeof(kDx11Bc_PS_KawaseDownBgPremul), nullptr, &ps_kawase_down_bg_premul),
+                "CreatePixelShader(PS_KawaseDownBgPremul)") ||
             !check_hr(device->CreatePixelShader(
                 kDx11Bc_PS_KawaseUp, sizeof(kDx11Bc_PS_KawaseUp), nullptr, &ps_kawase_up),
                 "CreatePixelShader(PS_KawaseUp)") ||
@@ -713,8 +764,51 @@ struct Dx11EffectRenderer::Impl {
         return true;
     }
 
+    void ReleaseAsyncInferResourcesLocked() noexcept {
+        rt_infer_640x360.Reset();
+        for (auto& st : staging_infer) {
+            st.Reset();
+        }
+        staging_infer_pending = {false, false};
+        staging_infer_ts = {0, 0};
+        staging_infer_rot = {0, 0};
+        staging_infer_w = {0, 0};
+        staging_infer_h = {0, 0};
+        infer_write_slot = 0;
+    }
+
+    bool EnsureInferStagingSlot(uint32_t slot, uint32_t inf_w, uint32_t inf_h, HRESULT& out_hr) {
+        const uint32_t idx = slot & 1u;
+        if (staging_infer[idx] && staging_infer_w[idx] == inf_w && staging_infer_h[idx] == inf_h) {
+            out_hr = S_OK;
+            return true;
+        }
+        staging_infer[idx].Reset();
+        staging_infer_pending[idx] = false;
+        staging_infer_w[idx] = 0u;
+        staging_infer_h[idx] = 0u;
+        D3D11_TEXTURE2D_DESC sd{};
+        sd.Width = inf_w;
+        sd.Height = inf_h;
+        sd.MipLevels = 1;
+        sd.ArraySize = 1;
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        out_hr = device->CreateTexture2D(&sd, nullptr, &staging_infer[idx]);
+        if (SUCCEEDED(out_hr) && staging_infer[idx]) {
+            staging_infer_w[idx] = inf_w;
+            staging_infer_h[idx] = inf_h;
+            return true;
+        }
+        return false;
+    }
+
     void ReleaseGpuWorkingResources() noexcept {
         rt_pass0_rgb.Reset();
+        rt_skin_down_half.Reset();
+        rt_skin_lowfreq.Reset();
         rt_pass1.Reset();
         rt_pass2_color.Reset();
         rt_pass2_mask.Reset();
@@ -723,12 +817,14 @@ struct Dx11EffectRenderer::Impl {
         rt_pass3_rgba.Reset();
         cs_guided_tmp.Reset();
         cs_guided_mask.Reset();
+        ReleaseAsyncInferResourcesLocked();
         rt_kawase_down1.Reset();
         rt_kawase_down2.Reset();
         rt_kawase_down3.Reset();
         rt_kawase_up2.Reset();
         rt_kawase_up1.Reset();
         tex_seg_raw.Reset();
+        tex_semantic_mask.Reset();
         for (auto& rt : rt_mask_ema) {
             rt.Reset();
         }
@@ -779,10 +875,13 @@ struct Dx11EffectRenderer::Impl {
         ps_nv12_y.Reset();
         ps_pass3_composite.Reset();
         ps_kawase_up.Reset();
+        ps_kawase_down_bg_premul.Reset();
         ps_kawase_down.Reset();
         ps_mask_ema.Reset();
         ps_pass2_reshape.Reset();
         ps_pass1_beauty.Reset();
+        ps_prepass_skin_guided.Reset();
+        ps_prepass_skin_down.Reset();
         ps_decode_rgb.Reset();
         mesh_input_layout.Reset();
         vs_mesh_warp.Reset();
@@ -987,8 +1086,9 @@ struct Dx11EffectRenderer::Impl {
     }
 
     void UnbindPixelSrvs() noexcept {
-        ID3D11ShaderResourceView* nulls[4] = {nullptr, nullptr, nullptr, nullptr};
-        context->PSSetShaderResources(0, 4, nulls);
+        ID3D11ShaderResourceView* nulls[6] = {
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+        context->PSSetShaderResources(0, 6, nulls);
     }
 
     OutputPoolSlot* AcquirePoolSlot(uint32_t w, uint32_t h, HRESULT& out_hr) {
@@ -1204,7 +1304,7 @@ struct Dx11EffectRenderer::Impl {
         return SUCCEEDED(out_hr);
     }
 
-    // Executes the 3-Pass GPU pipeline on bound input SRVs (input_format: 0=RGBA, 1=NV12, 2=I420).
+    // Executes the PrePass + 3-Pass GPU pipeline on bound input SRVs (input_format: 0=RGBA, 1=NV12, 2=I420).
     // Final RGBA8 result is in `out_final_rt` (guaranteed valid on success, zero CPU readback).
     bool ExecuteThreePassPipeline(
         ID3D11ShaderResourceView* in_srv0,
@@ -1213,6 +1313,8 @@ struct Dx11EffectRenderer::Impl {
         uint32_t input_format,
         uint32_t width,
         uint32_t height,
+        int64_t frame_timestamp_us,
+        uint32_t frame_rotation_degrees,
         const EffectFrameParams& params,
         RenderTarget2D*& out_final_rt,
         HRESULT& out_hr,
@@ -1256,17 +1358,50 @@ struct Dx11EffectRenderer::Impl {
             }
         }
 
+        // Optional 256x144 RGBA8 semantic face mask upload (only on revision change)
+        bool has_semantic_mask = false;
+        if (params.semantic_face_mask.rgba_data &&
+            params.semantic_face_mask.width > 0 &&
+            params.semantic_face_mask.height > 0 &&
+            params.semantic_face_mask.stride_bytes >= params.semantic_face_mask.width * 4u) {
+            if (EnsureAndUploadDynamicTexture(
+                    tex_semantic_mask,
+                    params.semantic_face_mask.rgba_data,
+                    params.semantic_face_mask.width,
+                    params.semantic_face_mask.height,
+                    params.semantic_face_mask.stride_bytes,
+                    params.semantic_face_mask.revision,
+                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    out_hr)) {
+                has_semantic_mask = true;
+            } else if (IsDeviceLostHr(out_hr, device.Get())) {
+                return false;
+            }
+        }
+
         // ---------------------------------------------------------------------
-        // Pass 1: YUV/RGBA decode + Skin Beauty + Feature Protection + LUT
+        // PrePass + Pass 1: Async 640x360 Sample, Low-Freq Skin Base & Beauty
         // ---------------------------------------------------------------------
         {
             Pass1CBuffer cb1{};
             FillYuvMatrix(params.color_matrix, params.color_range, cb1);
             const auto& beauty = params.config.beauty;
-            cb1.beauty_params[0] = std::clamp(beauty.smooth, 0.0f, 1.0f);
-            cb1.beauty_params[1] = std::clamp(beauty.whiten, 0.0f, 1.0f);
-            cb1.beauty_params[2] = std::clamp(beauty.rosiness, 0.0f, 1.0f);
-            cb1.beauty_params[3] = std::clamp(beauty.sharpen, 0.0f, 1.0f);
+            const float smooth_amt = std::clamp(beauty.smooth, 0.0f, 1.0f);
+            const float whiten_amt = std::clamp(beauty.whiten, 0.0f, 1.0f);
+            const float rosy_amt = std::clamp(beauty.rosiness, 0.0f, 1.0f);
+            const float sharp_amt = std::clamp(beauty.sharpen, 0.0f, 1.0f);
+            const float backlight_amt = std::clamp(beauty.backlight, 0.0f, 1.0f);
+            const float under_eye_amt = std::clamp(beauty.under_eye, 0.0f, 1.0f);
+            const float nasolabial_amt = std::clamp(beauty.nasolabial, 0.0f, 1.0f);
+            const float under_eye_scale = (std::max)(under_eye_amt, nasolabial_amt);
+            const float teeth_amt = std::clamp(beauty.teeth_whiten, 0.0f, 1.0f);
+            const float eye_bright_amt = std::clamp(beauty.eye_brighten, 0.0f, 1.0f);
+            const float est_noise = std::clamp(params.estimated_noise, 0.0f, 1.0f);
+
+            cb1.beauty_params[0] = smooth_amt;
+            cb1.beauty_params[1] = whiten_amt;
+            cb1.beauty_params[2] = rosy_amt;
+            cb1.beauty_params[3] = sharp_amt;
             cb1.lut_params[0] = std::clamp(beauty.lut_strength, 0.0f, 1.0f);
             cb1.lut_params[1] = static_cast<float>(lut_grid);
             cb1.lut_params[2] = has_lut ? 1.0f : 0.0f;
@@ -1292,23 +1427,34 @@ struct Dx11EffectRenderer::Impl {
             }
             cb1.meta_counts[0] = active_faces;
             cb1.meta_counts[1] = beauty.enabled ? 1u : 0u;
+            cb1.adv_params[0] = backlight_amt;
+            cb1.adv_params[1] = under_eye_scale;
+            cb1.adv_params[2] = teeth_amt;
+            cb1.adv_params[3] = eye_bright_amt;
+            cb1.adapt_params[0] = std::clamp(params.tracking_confidence_fade, 0.0f, 1.0f);
+            cb1.adapt_params[1] = std::clamp(params.backlight_lift, 0.0f, 1.0f);
+            cb1.adapt_params[2] = est_noise;
+            cb1.adapt_params[3] = has_semantic_mask ? 1.0f : 0.0f;
+            cb1.extra_flags[0] = 0.0f; // has_skin_lowfreq (set after PrePass)
+            cb1.extra_flags[1] = ComputeFaceAreaScale(params.reshape_mesh);
 
             if (!UpdateConstantBuffer(cb_pass1.Get(), cb1, out_hr)) {
                 return false;
             }
 
             // When input is YUV (NV12/I420) and multi-tap beauty filtering is active,
-            // decode YUV->RGB once into rt_pass0_rgb so PS_Pass1_Beauty performs 13
-            // RGBA L1-cached reads instead of 26..39 YUV reads + 13 matrix multiplies.
+            // decode YUV->RGB once into rt_pass0_rgb so PS_Pass1_Beauty and PrePass
+            // perform RGBA L1-cached reads instead of repeated YUV matrix multiplies.
             const bool need_pre_decode =
                 (input_format != 0u) &&
                 beauty.enabled &&
-                (cb1.beauty_params[0] > 1e-4f || cb1.beauty_params[3] > 1e-4f) &&
+                (smooth_amt > 1e-4f || sharp_amt > 1e-4f || under_eye_scale > 1e-4f || eye_bright_amt > 1e-4f) &&
                 ps_decode_rgb;
 
             ID3D11ShaderResourceView* p1_srv0 = in_srv0;
             ID3D11ShaderResourceView* p1_srv1 = in_srv1;
             ID3D11ShaderResourceView* p1_srv2 = in_srv2;
+            bool cb1_dirty = false;
             if (need_pre_decode) {
                 if (!EnsureRenderTarget(rt_pass0_rgb, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
                     if (out_error) *out_error = "Failed to allocate Pass 0 RGB decode RT";
@@ -1334,12 +1480,115 @@ struct Dx11EffectRenderer::Impl {
                 p1_srv2 = nullptr;
             }
 
+            // Optional zero-wait aspect-preserving async inference downsample (captures raw pre-effect frame)
+            if (params.request_async_inference_sample && ps_prepass_skin_down) {
+                uint32_t inf_w = kAsyncInferWidth;
+                uint32_t inf_h = kAsyncInferHeight;
+                ComputeAspectPreservingInferenceSize(width, height, kAsyncInferWidth, &inf_w, &inf_h);
+                const uint32_t wslot = infer_write_slot & 1u;
+                HRESULT inf_hr = S_OK;
+                if (EnsureRenderTarget(
+                        rt_infer_640x360, inf_w, inf_h,
+                        DXGI_FORMAT_R8G8B8A8_UNORM, inf_hr) &&
+                    EnsureInferStagingSlot(wslot, inf_w, inf_h, inf_hr)) {
+                    ID3D11RenderTargetView* inf_rtvs[1] = {rt_infer_640x360.rtv.Get()};
+                    context->OMSetRenderTargets(1, inf_rtvs, nullptr);
+                    SetViewport(inf_w, inf_h);
+                    ID3D11ShaderResourceView* inf_srvs[3] = {p1_srv0, p1_srv1, p1_srv2};
+                    context->PSSetShaderResources(0, 3, inf_srvs);
+                    ID3D11Buffer* cbs[1] = {cb_pass1.Get()};
+                    context->PSSetConstantBuffers(0, 1, cbs);
+                    context->PSSetShader(ps_prepass_skin_down.Get(), nullptr, 0);
+                    DrawFullscreen();
+                    UnbindPixelSrvs();
+                    ID3D11RenderTargetView* null_rtv[1] = {nullptr};
+                    context->OMSetRenderTargets(1, null_rtv, nullptr);
+
+                    context->CopyResource(staging_infer[wslot].Get(), rt_infer_640x360.texture.Get());
+                    staging_infer_pending[wslot] = true;
+                    staging_infer_ts[wslot] = frame_timestamp_us;
+                    staging_infer_rot[wslot] = frame_rotation_degrees;
+                    infer_write_slot = wslot ^ 1u;
+                } else if (IsDeviceLostHr(inf_hr, device.Get())) {
+                    out_hr = inf_hr;
+                    return false;
+                }
+            }
+
+            // On-demand PrePass low-frequency variance-guided skin base (W/2 -> W/4).
+            // Runs strictly on pre-reshape raw input; NEVER reuses Pass 3 post-reshape pyramid.
+            bool has_skin_lowfreq = false;
+            const bool need_skin_lowfreq =
+                beauty.enabled &&
+                (smooth_amt > 1e-4f || whiten_amt > 1e-4f || rosy_amt > 1e-4f ||
+                 backlight_amt > 1e-4f || under_eye_amt > 1e-4f || nasolabial_amt > 1e-4f) &&
+                ps_prepass_skin_down && ps_prepass_skin_guided;
+            if (need_skin_lowfreq) {
+                const uint32_t w2 = (std::max)(1u, width / 2u);
+                const uint32_t h2 = (std::max)(1u, height / 2u);
+                const uint32_t w4 = (std::max)(1u, width / 4u);
+                const uint32_t h4 = (std::max)(1u, height / 4u);
+                if (!EnsureRenderTarget(rt_skin_down_half, w2, h2, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
+                    !EnsureRenderTarget(rt_skin_lowfreq, w4, h4, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
+                    return false;
+                }
+
+                // Step 1: Downsample raw input -> W/2xH/2
+                {
+                    ID3D11RenderTargetView* d_rtvs[1] = {rt_skin_down_half.rtv.Get()};
+                    context->OMSetRenderTargets(1, d_rtvs, nullptr);
+                    SetViewport(w2, h2);
+                    ID3D11ShaderResourceView* d_srvs[3] = {p1_srv0, p1_srv1, p1_srv2};
+                    context->PSSetShaderResources(0, 3, d_srvs);
+                    ID3D11Buffer* cbs[1] = {cb_pass1.Get()};
+                    context->PSSetConstantBuffers(0, 1, cbs);
+                    context->PSSetShader(ps_prepass_skin_down.Get(), nullptr, 0);
+                    DrawFullscreen();
+                    UnbindPixelSrvs();
+                }
+
+                // Step 2: 9-tap variance-preserving guided filter W/2 -> W/4
+                {
+                    KawaseCBuffer gcb{};
+                    gcb.k_params[0] = 1.0f / static_cast<float>(w2);
+                    gcb.k_params[1] = 1.0f / static_cast<float>(h2);
+                    gcb.k_params[2] = 0.008f + 0.022f * smooth_amt + 0.015f * est_noise;
+                    gcb.k_params[3] = 1.75f;
+                    if (!UpdateConstantBuffer(cb_kawase.Get(), gcb, out_hr)) {
+                        return false;
+                    }
+                    ID3D11RenderTargetView* g_rtvs[1] = {rt_skin_lowfreq.rtv.Get()};
+                    context->OMSetRenderTargets(1, g_rtvs, nullptr);
+                    SetViewport(w4, h4);
+                    ID3D11ShaderResourceView* g_srvs[1] = {rt_skin_down_half.srv.Get()};
+                    context->PSSetShaderResources(0, 1, g_srvs);
+                    ID3D11Buffer* cbs[1] = {cb_kawase.Get()};
+                    context->PSSetConstantBuffers(0, 1, cbs);
+                    context->PSSetShader(ps_prepass_skin_guided.Get(), nullptr, 0);
+                    DrawFullscreen();
+                    UnbindPixelSrvs();
+                }
+
+                has_skin_lowfreq = true;
+                cb1.extra_flags[0] = 1.0f;
+                cb1_dirty = true;
+            }
+
+            if (cb1_dirty && !UpdateConstantBuffer(cb_pass1.Get(), cb1, out_hr)) {
+                return false;
+            }
+
             ID3D11RenderTargetView* rtvs[1] = {rt_pass1.rtv.Get()};
             context->OMSetRenderTargets(1, rtvs, nullptr);
             SetViewport(width, height);
-            ID3D11ShaderResourceView* srvs[4] = {
-                p1_srv0, p1_srv1, p1_srv2, has_lut ? tex_lut.srv.Get() : nullptr};
-            context->PSSetShaderResources(0, 4, srvs);
+            ID3D11ShaderResourceView* srvs[6] = {
+                p1_srv0,
+                p1_srv1,
+                p1_srv2,
+                has_lut ? tex_lut.srv.Get() : nullptr,
+                has_skin_lowfreq ? rt_skin_lowfreq.srv.Get() : nullptr,
+                has_semantic_mask ? tex_semantic_mask.srv.Get() : nullptr};
+            context->PSSetShaderResources(0, 6, srvs);
             ID3D11Buffer* cbs[1] = {cb_pass1.Get()};
             context->PSSetConstantBuffers(0, 1, cbs);
             context->PSSetShader(ps_pass1_beauty.Get(), nullptr, 0);
@@ -1411,7 +1660,7 @@ struct Dx11EffectRenderer::Impl {
             } else if (IsDeviceLostHr(out_hr, device.Get())) {
                 return false;
             }
-        } else if (!need_bg) {
+        } else if (!need_bg || params.virtual_bg_privacy_shield) {
             mask_ema_valid = false;
         }
 
@@ -1580,63 +1829,8 @@ struct Dx11EffectRenderer::Impl {
             }
         }
 
-        // Run Dual-Kawase pyramid for Blur mode (or as graceful fallback if Image not yet loaded)
-        const bool need_kawase = (bg_mode == VirtualBackgroundMode::Blur) || !has_bg_image;
-        if (need_kawase) {
-            const uint32_t w2 = (std::max)(1u, width / 2u);
-            const uint32_t h2 = (std::max)(1u, height / 2u);
-            const uint32_t w4 = (std::max)(1u, width / 4u);
-            const uint32_t h4 = (std::max)(1u, height / 4u);
-            const uint32_t w8 = (std::max)(1u, width / 8u);
-            const uint32_t h8 = (std::max)(1u, height / 8u);
-
-            if (!EnsureRenderTarget(rt_kawase_down1, w2, h2, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
-                !EnsureRenderTarget(rt_kawase_down2, w4, h4, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
-                !EnsureRenderTarget(rt_kawase_down3, w8, h8, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
-                !EnsureRenderTarget(rt_kawase_up2, w4, h4, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
-                !EnsureRenderTarget(rt_kawase_up1, w2, h2, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
-                return false;
-            }
-
-            const float blur_scale =
-                0.75f + 1.50f * std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
-
-            auto run_kawase = [&](
-                ID3D11PixelShader* ps,
-                ID3D11ShaderResourceView* src_srv,
-                RenderTarget2D& dst_rt,
-                float scale) -> bool {
-                KawaseCBuffer kcb{};
-                kcb.k_params[0] = 1.0f / static_cast<float>(dst_rt.width);
-                kcb.k_params[1] = 1.0f / static_cast<float>(dst_rt.height);
-                kcb.k_params[2] = scale;
-                if (!UpdateConstantBuffer(cb_kawase.Get(), kcb, out_hr)) {
-                    return false;
-                }
-                ID3D11RenderTargetView* rtvs[1] = {dst_rt.rtv.Get()};
-                context->OMSetRenderTargets(1, rtvs, nullptr);
-                SetViewport(dst_rt.width, dst_rt.height);
-                ID3D11ShaderResourceView* srvs[1] = {src_srv};
-                context->PSSetShaderResources(0, 1, srvs);
-                ID3D11Buffer* cbs[1] = {cb_kawase.Get()};
-                context->PSSetConstantBuffers(0, 1, cbs);
-                context->PSSetShader(ps, nullptr, 0);
-                DrawFullscreen();
-                UnbindPixelSrvs();
-                return true;
-            };
-
-            if (!run_kawase(ps_kawase_down.Get(), post_pass2_color->srv.Get(), rt_kawase_down1, blur_scale) ||
-                !run_kawase(ps_kawase_down.Get(), rt_kawase_down1.srv.Get(), rt_kawase_down2, blur_scale) ||
-                !run_kawase(ps_kawase_down.Get(), rt_kawase_down2.srv.Get(), rt_kawase_down3, blur_scale) ||
-                !run_kawase(ps_kawase_up.Get(), rt_kawase_down3.srv.Get(), rt_kawase_up2, blur_scale) ||
-                !run_kawase(ps_kawase_up.Get(), rt_kawase_up2.srv.Get(), rt_kawase_up1, blur_scale)) {
-                return false;
-            }
-        }
-
-        // Dispatch CS_5_0 groupshared separable luma-guided bilateral mask refinement
-        // when compute shaders are available (eliminates 9-tap PS bilateral loop).
+        // Dispatch CS_5_0 groupshared separable luma-guided bilateral mask refinement first
+        // so both foreground-stripped Kawase down1 and Pass 3 composite share the refined mask.
         bool used_cs_guided = false;
         ID3D11ShaderResourceView* composite_mask_srv =
             (has_mask && post_pass2_mask) ? post_pass2_mask->srv.Get() : nullptr;
@@ -1692,13 +1886,83 @@ struct Dx11EffectRenderer::Impl {
             }
         }
 
+        // Run Dual-Kawase pyramid for Blur mode (or as graceful fallback if Image not yet loaded).
+        // When has_mask is active, use PS_KawaseDownBgPremul on layer 1 to strip foreground halo bleed.
+        const bool privacy_shield_active = params.virtual_bg_privacy_shield && !has_mask;
+        const float eff_blur_strength = privacy_shield_active
+            ? 1.0f
+            : std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+        const bool need_kawase = (bg_mode == VirtualBackgroundMode::Blur) || !has_bg_image;
+        bool blur_premul_bg = false;
+        if (need_kawase) {
+            const uint32_t w2 = (std::max)(1u, width / 2u);
+            const uint32_t h2 = (std::max)(1u, height / 2u);
+            const uint32_t w4 = (std::max)(1u, width / 4u);
+            const uint32_t h4 = (std::max)(1u, height / 4u);
+            const uint32_t w8 = (std::max)(1u, width / 8u);
+            const uint32_t h8 = (std::max)(1u, height / 8u);
+
+            if (!EnsureRenderTarget(rt_kawase_down1, w2, h2, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
+                !EnsureRenderTarget(rt_kawase_down2, w4, h4, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
+                !EnsureRenderTarget(rt_kawase_down3, w8, h8, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
+                !EnsureRenderTarget(rt_kawase_up2, w4, h4, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr) ||
+                !EnsureRenderTarget(rt_kawase_up1, w2, h2, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
+                return false;
+            }
+
+            const float blur_scale = 0.75f + 1.50f * eff_blur_strength;
+
+            auto run_kawase = [&](
+                ID3D11PixelShader* ps,
+                ID3D11ShaderResourceView* src_srv0,
+                ID3D11ShaderResourceView* src_srv1,
+                RenderTarget2D& dst_rt,
+                float scale) -> bool {
+                KawaseCBuffer kcb{};
+                kcb.k_params[0] = 1.0f / static_cast<float>(dst_rt.width);
+                kcb.k_params[1] = 1.0f / static_cast<float>(dst_rt.height);
+                kcb.k_params[2] = scale;
+                if (!UpdateConstantBuffer(cb_kawase.Get(), kcb, out_hr)) {
+                    return false;
+                }
+                ID3D11RenderTargetView* rtvs[1] = {dst_rt.rtv.Get()};
+                context->OMSetRenderTargets(1, rtvs, nullptr);
+                SetViewport(dst_rt.width, dst_rt.height);
+                ID3D11ShaderResourceView* srvs[2] = {src_srv0, src_srv1};
+                context->PSSetShaderResources(0, 2, srvs);
+                ID3D11Buffer* cbs[1] = {cb_kawase.Get()};
+                context->PSSetConstantBuffers(0, 1, cbs);
+                context->PSSetShader(ps, nullptr, 0);
+                DrawFullscreen();
+                UnbindPixelSrvs();
+                return true;
+            };
+
+            const bool use_bg_premul =
+                has_mask && composite_mask_srv != nullptr && ps_kawase_down_bg_premul;
+            blur_premul_bg = use_bg_premul;
+
+            if (!run_kawase(
+                    use_bg_premul ? ps_kawase_down_bg_premul.Get() : ps_kawase_down.Get(),
+                    post_pass2_color->srv.Get(),
+                    use_bg_premul ? composite_mask_srv : nullptr,
+                    rt_kawase_down1,
+                    blur_scale) ||
+                !run_kawase(ps_kawase_down.Get(), rt_kawase_down1.srv.Get(), nullptr, rt_kawase_down2, blur_scale) ||
+                !run_kawase(ps_kawase_down.Get(), rt_kawase_down2.srv.Get(), nullptr, rt_kawase_down3, blur_scale) ||
+                !run_kawase(ps_kawase_up.Get(), rt_kawase_down3.srv.Get(), nullptr, rt_kawase_up2, blur_scale) ||
+                !run_kawase(ps_kawase_up.Get(), rt_kawase_up2.srv.Get(), nullptr, rt_kawase_up1, blur_scale)) {
+                return false;
+            }
+        }
+
         if (!EnsureRenderTarget(rt_pass3_rgba, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, out_hr)) {
             return false;
         }
 
         Pass3CBuffer cb3{};
         cb3.bg_params[0] = static_cast<float>(static_cast<int32_t>(bg_mode));
-        cb3.bg_params[1] = std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+        cb3.bg_params[1] = eff_blur_strength;
         cb3.bg_params[2] = std::clamp(params.config.virtual_background.edge_feather, 0.0f, 1.0f);
         cb3.bg_params[3] = has_mask ? 1.0f : 0.0f;
         cb3.tex_info[0] = static_cast<float>(width);
@@ -1726,6 +1990,8 @@ struct Dx11EffectRenderer::Impl {
         }
         cb3.flags[0] = has_bg_image ? 1.0f : 0.0f;
         cb3.flags[1] = used_cs_guided ? 1.0f : 0.0f;
+        cb3.flags[2] = params.virtual_bg_privacy_shield ? 1.0f : 0.0f;
+        cb3.flags[3] = blur_premul_bg ? 1.0f : 0.0f;
 
         if (!UpdateConstantBuffer(cb_pass3.Get(), cb3, out_hr)) {
             return false;
@@ -2024,12 +2290,96 @@ void Dx11EffectRenderer::ReleaseFallbackBuffers() noexcept {
     impl_->staging_readback_h = 0;
     impl_->staging_readback_fmt = DXGI_FORMAT_UNKNOWN;
     std::vector<uint8_t>{}.swap(impl_->fallback_cpu_buf);
+    impl_->ReleaseAsyncInferResourcesLocked();
 }
 
 void Dx11EffectRenderer::ResetTemporalState() noexcept {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->mask_ema_valid = false;
     impl_->mask_ema_index = 0;
+    impl_->staging_infer_pending = {false, false};
+}
+
+bool Dx11EffectRenderer::PollAsyncInferenceCpuFrame(
+    cohavora_video_cpu_frame_v1* out_lowres_frame,
+    std::vector<uint8_t>& out_storage) {
+    if (!out_lowres_frame) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->initialized || !impl_->context) {
+        return false;
+    }
+    if (!impl_->staging_infer_pending[0] && !impl_->staging_infer_pending[1]) {
+        return false;
+    }
+
+    auto ctx_lock = impl_->LockSharedContextIfNeeded();
+    // Prefer the most recently submitted slot if ready; otherwise fall back to the older pending slot.
+    const uint32_t newest = (impl_->infer_write_slot ^ 1u) & 1u;
+    const uint32_t older = impl_->infer_write_slot & 1u;
+    const uint32_t order[2] = {newest, older};
+
+    for (uint32_t slot : order) {
+        if (!impl_->staging_infer_pending[slot] || !impl_->staging_infer[slot]) {
+            continue;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const HRESULT hr = impl_->context->Map(
+            impl_->staging_infer[slot].Get(),
+            0,
+            D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT,
+            &mapped);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            continue;
+        }
+        if (FAILED(hr) || !mapped.pData) {
+            impl_->staging_infer_pending[slot] = false;
+            continue;
+        }
+
+        const uint32_t slot_w = impl_->staging_infer_w[slot];
+        const uint32_t slot_h = impl_->staging_infer_h[slot];
+        if (slot_w == 0u || slot_h == 0u) {
+            impl_->context->Unmap(impl_->staging_infer[slot].Get(), 0);
+            impl_->staging_infer_pending[slot] = false;
+            continue;
+        }
+        const uint32_t row_bytes = slot_w * 4u;
+        out_storage.resize(size_t{row_bytes} * slot_h);
+        const uint8_t* src_ptr = static_cast<const uint8_t*>(mapped.pData);
+        for (uint32_t y = 0; y < slot_h; ++y) {
+            std::memcpy(
+                out_storage.data() + size_t{y} * row_bytes,
+                src_ptr + size_t{y} * mapped.RowPitch,
+                row_bytes);
+        }
+        impl_->context->Unmap(impl_->staging_infer[slot].Get(), 0);
+
+        impl_->staging_infer_pending[slot] = false;
+        if (slot == newest) {
+            // Supersede any older unpolled slot so callers never see timestamps go backwards.
+            impl_->staging_infer_pending[older] = false;
+        }
+
+        *out_lowres_frame = cohavora_video_cpu_frame_v1{};
+        out_lowres_frame->struct_size = sizeof(cohavora_video_cpu_frame_v1);
+        out_lowres_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA;
+        out_lowres_frame->width = slot_w;
+        out_lowres_frame->height = slot_h;
+        out_lowres_frame->rotation_degrees = impl_->staging_infer_rot[slot];
+        out_lowres_frame->plane_count = 1u;
+        out_lowres_frame->timestamp_us = impl_->staging_infer_ts[slot];
+        out_lowres_frame->planes[0].data = out_storage.data();
+        out_lowres_frame->planes[0].stride_bytes = row_bytes;
+        out_lowres_frame->planes[0].width_samples = slot_w;
+        out_lowres_frame->planes[0].height_samples = slot_h;
+        out_lowres_frame->planes[0].reserved = 0;
+        return true;
+    }
+
+    return false;
 }
 
 bool Dx11EffectRenderer::ReinitializeAfterDeviceLoss(std::string* out_error) {
@@ -2128,6 +2478,8 @@ bool Dx11EffectRenderer::ProcessNativeFrame(
                     1u, // NV12
                     in_frame.width,
                     in_frame.height,
+                    in_frame.timestamp_us,
+                    in_frame.rotation_degrees,
                     params,
                     final_rgba,
                     hr,
@@ -2222,6 +2574,7 @@ bool Dx11EffectRenderer::ProcessCpuToNative(
             if (!impl_->ExecuteThreePassPipeline(
                     srv0, srv1, srv2, fmt_code,
                     in_frame.width, in_frame.height,
+                    in_frame.timestamp_us, in_frame.rotation_degrees,
                     params, final_rgba, hr, out_error)) {
                 if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
                 if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {
@@ -2312,6 +2665,7 @@ bool Dx11EffectRenderer::ProcessCpuToCpuFallback(
         if (!impl_->ExecuteThreePassPipeline(
                 srv0, srv1, srv2, fmt_code,
                 in_frame.width, in_frame.height,
+                in_frame.timestamp_us, in_frame.rotation_degrees,
                 params, final_rgba, hr, out_error)) {
             if (ctx_lock.owns_lock()) { ctx_lock.unlock(); }
             if (attempt == 0 && IsDeviceLostHr(hr, impl_->device.Get())) {

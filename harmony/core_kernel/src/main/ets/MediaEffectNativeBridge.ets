@@ -150,6 +150,62 @@ export class MediaEffectNativeBridge {
     MediaEffectNativeBridge.assertStatus('videoEffectDetachSource', rc);
   }
 
+  public static configurePackDownload(
+    packId: string,
+    downloadUrl: string,
+    destChvpackPath: string
+  ): void {
+    const runtimeExt: Object = MediaEffectNativeBridge.resolveRuntimeExt('mediaPluginConfigurePackDownload');
+    const rc: number = MediaEffectNativeBridge
+      .mod('mediaPluginConfigurePackDownload')
+      .mediaPluginConfigurePackDownload(runtimeExt, packId, downloadUrl, destChvpackPath);
+    MediaEffectNativeBridge.assertStatus('mediaPluginConfigurePackDownload', rc);
+  }
+
+  public static triggerPackDownload(packId: string = ''): void {
+    const runtimeExt: Object = MediaEffectNativeBridge.resolveRuntimeExt('mediaPluginTriggerPackDownload');
+    const rc: number = MediaEffectNativeBridge
+      .mod('mediaPluginTriggerPackDownload')
+      .mediaPluginTriggerPackDownload(runtimeExt, packId);
+    MediaEffectNativeBridge.assertStatus('mediaPluginTriggerPackDownload', rc);
+  }
+
+  public static setVideoEffectBackgroundRgba(
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number,
+    sourceKey: string = ''
+  ): void {
+    const runtimeExt: Object = MediaEffectNativeBridge.resolveRuntimeExt('videoEffectSetBackgroundRgba');
+    const rc: number = MediaEffectNativeBridge
+      .mod('videoEffectSetBackgroundRgba')
+      .videoEffectSetBackgroundRgba(runtimeExt, rgba, width, height, strideBytes, sourceKey);
+    MediaEffectNativeBridge.assertStatus('videoEffectSetBackgroundRgba', rc);
+  }
+
+  public static setVideoEffectLutRgba(
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number
+  ): void {
+    const runtimeExt: Object = MediaEffectNativeBridge.resolveRuntimeExt('videoEffectSetLutRgba');
+    const rc: number = MediaEffectNativeBridge
+      .mod('videoEffectSetLutRgba')
+      .videoEffectSetLutRgba(runtimeExt, rgba, width, height, strideBytes);
+    MediaEffectNativeBridge.assertStatus('videoEffectSetLutRgba', rc);
+  }
+
+  public static getVideoEffectDiagnosticsJson(): string {
+    const runtimeExt: Object = MediaEffectNativeBridge.resolveRuntimeExt('videoEffectGetDiagnosticsJson');
+    const res: RawNapiMediaStringResult = MediaEffectNativeBridge
+      .mod('videoEffectGetDiagnosticsJson')
+      .videoEffectGetDiagnosticsJson(runtimeExt);
+    MediaEffectNativeBridge.assertStatus('videoEffectGetDiagnosticsJson', res.status);
+    return res.value;
+  }
+
   public static setAudioDenoiseMode(
     audioSourceHandle: number,
     mode: AudioNsMode,

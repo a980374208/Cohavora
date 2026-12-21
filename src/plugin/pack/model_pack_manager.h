@@ -84,6 +84,7 @@ public:
 
     void SetAssetDecryptCallback(PackAssetDecryptFn decrypt_fn);
     void SetPackDownloadCallback(PackDownloadFn download_fn);
+    [[nodiscard]] bool HasPackDownloadCallback() const;
 
     // Ensures a verified model pack (e.g. Sherpa-ONNX ASR voice pack) is available locally.
     // If absent, invokes the registered download callback to stage the pack and verifies

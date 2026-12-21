@@ -17,6 +17,8 @@ add_library(cohavora_plugins STATIC
     ${PROJECT_SOURCE_DIR}/src/plugin/pack/model_pack_manager.cpp
     ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_audio_denoise_plugin.h
     ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_audio_denoise_plugin.cpp
+    ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_video_effect_assets.h
+    ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_video_effect_assets.cpp
     ${PROJECT_SOURCE_DIR}/src/plugin/builtin/one_euro_filter.h
     ${PROJECT_SOURCE_DIR}/src/plugin/builtin/face_reshape_mesh_solver.h
     ${PROJECT_SOURCE_DIR}/src/plugin/builtin/face_reshape_mesh_solver.cpp
@@ -64,7 +66,7 @@ if(WIN32)
         ${PROJECT_SOURCE_DIR}/src/platform/win/shared_d3d11_device_manager.h
         ${PROJECT_SOURCE_DIR}/src/platform/win/shared_d3d11_device_manager.cpp
     )
-    target_link_libraries(cohavora_plugins PRIVATE d3d11 dxgi)
+    target_link_libraries(cohavora_plugins PRIVATE d3d11 dxgi winhttp)
     if(NOT COHAVORA_BUILD_KERNEL_ONLY)
         # Locate Windows SDK fxc.exe for build-time /O3 shader precompilation.
         set(_COHAVORA_FXC_HINTS)
@@ -131,6 +133,7 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID AND NOT COHAVORA_IS_OHOS)
     target_link_libraries(cohavora_plugins PRIVATE ${CMAKE_DL_LIBS})
 elseif(ANDROID)
     find_library(COHAVORA_PLUGINS_ANDROID_LIB android REQUIRED)
+    find_library(COHAVORA_PLUGINS_ANDROID_LOG log REQUIRED)
     find_library(COHAVORA_PLUGINS_ANDROID_EGL EGL REQUIRED)
     find_library(COHAVORA_PLUGINS_ANDROID_GLES NAMES GLESv3 GLESv2 REQUIRED)
     target_sources(cohavora_plugins PRIVATE
@@ -141,12 +144,14 @@ elseif(ANDROID)
         ${PROJECT_SOURCE_DIR}/src/plugin/gpu/gles3_surface_bridge_android.cpp
     )
     set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/plugin/inference/android_inference_backend.cpp
         ${PROJECT_SOURCE_DIR}/src/plugin/gpu/gles3_surface_bridge_android.cpp
         PROPERTIES COMPILE_DEFINITIONS __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
     )
     target_link_libraries(cohavora_plugins PRIVATE
         ${CMAKE_DL_LIBS}
         "${COHAVORA_PLUGINS_ANDROID_LIB}"
+        "${COHAVORA_PLUGINS_ANDROID_LOG}"
         "${COHAVORA_PLUGINS_ANDROID_EGL}"
         "${COHAVORA_PLUGINS_ANDROID_GLES}"
     )

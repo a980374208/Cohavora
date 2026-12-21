@@ -38,6 +38,11 @@ export interface VideoEffectsSkinBeautyConfig {
   sharpen: number;
   lutStrength: number;
   lutId: string;
+  backlight?: number;
+  underEye?: number;
+  teethWhiten?: number;
+  eyeBrighten?: number;
+  nasolabial?: number;
 }
 
 export interface VideoEffectsFaceReshapeConfig {
@@ -130,6 +135,17 @@ export interface VideoEffectsSheetStrings {
   beautyRosiness: string;
   beautySharpen: string;
   beautyLutStrength: string;
+  beautyLutPresetLabel?: string;
+  beautyLutOriginal?: string;
+  beautyLutNatural?: string;
+  beautyLutClear?: string;
+  beautyLutWarm?: string;
+  beautyBacklight?: string;
+  beautyUnderEye?: string;
+  beautyFineRetouchTitle?: string;
+  beautyTeethWhiten?: string;
+  beautyEyeBrighten?: string;
+  beautyNasolabial?: string;
   reshapeEnableLabel: string;
   reshapeResetBtn: string;
   reshapeSingleFaceHint: string;
@@ -180,6 +196,17 @@ export function defaultVideoEffectsSheetStrings(
       beautyRosiness: 'Rosiness',
       beautySharpen: 'Clarity Sharpen',
       beautyLutStrength: 'Color Filter (LUT)',
+      beautyLutPresetLabel: 'Filter Preset',
+      beautyLutOriginal: 'Original',
+      beautyLutNatural: 'Natural',
+      beautyLutClear: 'Clear',
+      beautyLutWarm: 'Warm',
+      beautyBacklight: 'Backlight',
+      beautyUnderEye: 'Under-Eye',
+      beautyFineRetouchTitle: 'Fine Retouch',
+      beautyTeethWhiten: 'Teeth Whiten',
+      beautyEyeBrighten: 'Eye Brighten',
+      beautyNasolabial: 'Nasolabial',
       reshapeEnableLabel: 'Facial Reshape (8-Dim)',
       reshapeResetBtn: 'Reset Reshape',
       reshapeSingleFaceHint: 'Primary speaker single-face lock (max_faces = 1)',
@@ -226,6 +253,17 @@ export function defaultVideoEffectsSheetStrings(
     beautyRosiness: '气色红润',
     beautySharpen: '清晰锐化',
     beautyLutStrength: '滤镜调色 (LUT)',
+    beautyLutPresetLabel: '滤镜预设',
+    beautyLutOriginal: '原色',
+    beautyLutNatural: '自然',
+    beautyLutClear: '清透',
+    beautyLutWarm: '暖阳',
+    beautyBacklight: '逆光补偿',
+    beautyUnderEye: '眼下淡化',
+    beautyFineRetouchTitle: '细节微美妆',
+    beautyTeethWhiten: '白牙',
+    beautyEyeBrighten: '亮眼',
+    beautyNasolabial: '法令纹淡化',
     reshapeEnableLabel: '启用五官微调（8 维）',
     reshapeResetBtn: '重置微调',
     reshapeSingleFaceHint: '主讲人单脸锁定防路人误形变（max_faces = 1）',
@@ -374,7 +412,12 @@ export function createDefaultVideoEffectsConfigState(): VideoEffectsConfigState 
       rosiness: 0.0,
       sharpen: 0.0,
       lutStrength: 0.0,
-      lutId: ''
+      lutId: '',
+      backlight: 0.0,
+      underEye: 0.0,
+      teethWhiten: 0.0,
+      eyeBrighten: 0.0,
+      nasolabial: 0.0
     },
     reshape: {
       enabled: false,
@@ -412,7 +455,12 @@ function cloneVideoEffectsConfigState(src: VideoEffectsConfigState): VideoEffect
       rosiness: src.beauty.rosiness,
       sharpen: src.beauty.sharpen,
       lutStrength: src.beauty.lutStrength,
-      lutId: src.beauty.lutId
+      lutId: src.beauty.lutId,
+      backlight: src.beauty.backlight ?? 0.0,
+      underEye: src.beauty.underEye ?? 0.0,
+      teethWhiten: src.beauty.teethWhiten ?? 0.0,
+      eyeBrighten: src.beauty.eyeBrighten ?? 0.0,
+      nasolabial: src.beauty.nasolabial ?? 0.0
     },
     reshape: {
       enabled: src.reshape.enabled,
@@ -907,6 +955,43 @@ export struct VideoEffectsSheet {
 
   @Local private activeTab: number = 0; // 0=Bg, 1=Beauty, 2=Reshape, 3=Plugins
   @Local private localNotice: string = '';
+  @Local private fineRetouchExpanded: boolean = false;
+
+  private lutPresetLabelText(): string {
+    return this.strings.beautyLutPresetLabel ?? AppStrings.get('effects_beauty_lut_preset');
+  }
+
+  private lutOptionTitle(presetId: string): string {
+    if (presetId === 'natural') {
+      return this.strings.beautyLutNatural ?? AppStrings.get('effects_beauty_lut_natural');
+    }
+    if (presetId === 'clear') {
+      return this.strings.beautyLutClear ?? AppStrings.get('effects_beauty_lut_clear');
+    }
+    if (presetId === 'warm') {
+      return this.strings.beautyLutWarm ?? AppStrings.get('effects_beauty_lut_warm');
+    }
+    return this.strings.beautyLutOriginal ?? AppStrings.get('effects_beauty_lut_original');
+  }
+
+  private buildLutComboItems(): Array<CohavoraComboOptionItem> {
+    const cur: string = this.config.beauty.lutId.trim();
+    const ids: Array<string> = ['', 'natural', 'clear', 'warm'];
+    const out: Array<CohavoraComboOptionItem> = [];
+    for (let i: number = 0; i < ids.length; i++) {
+      const id: string = ids[i];
+      const isSel: boolean = (id === '' && cur !== 'natural' && cur !== 'clear' && cur !== 'warm') || cur === id;
+      out.push({
+        id: id,
+        title: this.lutOptionTitle(id),
+        subtitle: '',
+        selected: isSel,
+        badgeText: '',
+        badgeTone: StatusBadgeTone.NEUTRAL
+      });
+    }
+    return out;
+  }
 
   private palette(): CohavoraPalette {
     return paletteForMode(this.themeMode);
@@ -1183,6 +1268,36 @@ export struct VideoEffectsSheet {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
+            Column({ space: 6 }) {
+              Text(this.lutPresetLabelText())
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().text)
+                .width('100%')
+              CohavoraComboBox({
+                themeMode: this.themeMode,
+                selectedTitle: this.lutOptionTitle(this.config.beauty.lutId.trim()),
+                items: this.buildLutComboItems(),
+                onChoose: (presetId: string) => {
+                  this.updateBeautyField((n) => {
+                    n.beauty.lutId = presetId;
+                    if (presetId.length > 0) {
+                      n.beauty.enabled = true;
+                      if (n.beauty.lutStrength <= 1e-4) {
+                        n.beauty.lutStrength = 0.65;
+                      }
+                    } else {
+                      n.beauty.lutStrength = 0.0;
+                    }
+                  });
+                }
+              })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(12)
+            .backgroundColor(this.palette().surfaceAlt)
+
             EffectSliderRowV2({
               themeMode: this.themeMode,
               label: this.strings.beautySmooth,
@@ -1228,6 +1343,72 @@ export struct VideoEffectsSheet {
                 this.updateBeautyField((n) => { n.beauty.lutStrength = v; });
               }
             })
+            EffectSliderRowV2({
+              themeMode: this.themeMode,
+              label: this.strings.beautyBacklight ?? AppStrings.get('effects_beauty_backlight'),
+              value: this.config.beauty.backlight ?? 0.0,
+              enabledState: this.config.beauty.enabled,
+              onValueChange: (v: number) => {
+                this.updateBeautyField((n) => { n.beauty.backlight = v; });
+              }
+            })
+            EffectSliderRowV2({
+              themeMode: this.themeMode,
+              label: this.strings.beautyUnderEye ?? AppStrings.get('effects_beauty_under_eye'),
+              value: this.config.beauty.underEye ?? 0.0,
+              enabledState: this.config.beauty.enabled,
+              onValueChange: (v: number) => {
+                this.updateBeautyField((n) => { n.beauty.underEye = v; });
+              }
+            })
+
+            Row({ space: 8 }) {
+              Text(this.strings.beautyFineRetouchTitle ?? AppStrings.get('effects_beauty_fine_retouch'))
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().text)
+                .layoutWeight(1)
+              Text(this.fineRetouchExpanded ? '▲' : '▼')
+                .fontSize(11)
+                .fontColor(this.palette().textSub)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(10)
+            .backgroundColor(this.palette().surfaceAlt)
+            .onClick(() => {
+              this.fineRetouchExpanded = !this.fineRetouchExpanded;
+            })
+
+            if (this.fineRetouchExpanded) {
+              EffectSliderRowV2({
+                themeMode: this.themeMode,
+                label: this.strings.beautyTeethWhiten ?? AppStrings.get('effects_beauty_teeth_whiten'),
+                value: this.config.beauty.teethWhiten ?? 0.0,
+                enabledState: this.config.beauty.enabled,
+                onValueChange: (v: number) => {
+                  this.updateBeautyField((n) => { n.beauty.teethWhiten = v; });
+                }
+              })
+              EffectSliderRowV2({
+                themeMode: this.themeMode,
+                label: this.strings.beautyEyeBrighten ?? AppStrings.get('effects_beauty_eye_brighten'),
+                value: this.config.beauty.eyeBrighten ?? 0.0,
+                enabledState: this.config.beauty.enabled,
+                onValueChange: (v: number) => {
+                  this.updateBeautyField((n) => { n.beauty.eyeBrighten = v; });
+                }
+              })
+              EffectSliderRowV2({
+                themeMode: this.themeMode,
+                label: this.strings.beautyNasolabial ?? AppStrings.get('effects_beauty_nasolabial'),
+                value: this.config.beauty.nasolabial ?? 0.0,
+                enabledState: this.config.beauty.enabled,
+                onValueChange: (v: number) => {
+                  this.updateBeautyField((n) => { n.beauty.nasolabial = v; });
+                }
+              })
+            }
           }
           .width('100%')
         }

@@ -426,6 +426,7 @@ public:
     }
     bool setVideoEffectConfigJson(const QString &json, QString *outError = nullptr);
     QString videoEffectConfigJson() const;
+    QString videoEffectDiagnosticsJson() const;
     QString listMediaPluginsJson() const;
     QString getMediaPluginSchemaJson(const QString &pluginId, QString *outError = nullptr) const;
     bool setMediaPluginActive(const QString &pluginId, bool active, QString *outError = nullptr);

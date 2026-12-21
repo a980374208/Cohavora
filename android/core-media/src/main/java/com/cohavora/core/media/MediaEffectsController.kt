@@ -1,5 +1,7 @@
 package com.cohavora.core.media
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.cohavora.kernel.MediaEffectPluginNative
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 enum class VirtualBackgroundModeUi(val wireName: String) {
@@ -52,7 +55,12 @@ data class SkinBeautyConfigUi(
     val rosiness: Float = 0f,
     val sharpen: Float = 0f,
     val lutStrength: Float = 0f,
-    val lutId: String = ""
+    val lutId: String = "",
+    val backlight: Float = 0f,
+    val underEye: Float = 0f,
+    val teethWhiten: Float = 0f,
+    val eyeBrighten: Float = 0f,
+    val nasolabial: Float = 0f
 ) {
     val isIdentity: Boolean
         get() = !enabled || (
@@ -60,7 +68,12 @@ data class SkinBeautyConfigUi(
                 whiten <= 1e-4f &&
                 rosiness <= 1e-4f &&
                 sharpen <= 1e-4f &&
-                lutStrength <= 1e-4f
+                lutStrength <= 1e-4f &&
+                backlight <= 1e-4f &&
+                underEye <= 1e-4f &&
+                teethWhiten <= 1e-4f &&
+                eyeBrighten <= 1e-4f &&
+                nasolabial <= 1e-4f
             )
 
     fun normalized(): SkinBeautyConfigUi = copy(
@@ -69,7 +82,12 @@ data class SkinBeautyConfigUi(
         rosiness = rosiness.coerceIn(0f, 1f),
         sharpen = sharpen.coerceIn(0f, 1f),
         lutStrength = lutStrength.coerceIn(0f, 1f),
-        lutId = lutId.trim()
+        lutId = lutId.trim(),
+        backlight = backlight.coerceIn(0f, 1f),
+        underEye = underEye.coerceIn(0f, 1f),
+        teethWhiten = teethWhiten.coerceIn(0f, 1f),
+        eyeBrighten = eyeBrighten.coerceIn(0f, 1f),
+        nasolabial = nasolabial.coerceIn(0f, 1f)
     )
 }
 
@@ -161,6 +179,11 @@ data class VideoEffectConfigUi(
                 put("sharpen", norm.beauty.sharpen.toDouble())
                 put("lut_strength", norm.beauty.lutStrength.toDouble())
                 put("lut_id", norm.beauty.lutId)
+                put("backlight", norm.beauty.backlight.toDouble())
+                put("under_eye", norm.beauty.underEye.toDouble())
+                put("teeth_whiten", norm.beauty.teethWhiten.toDouble())
+                put("eye_brighten", norm.beauty.eyeBrighten.toDouble())
+                put("nasolabial", norm.beauty.nasolabial.toDouble())
             })
             put("reshape", JSONObject().apply {
                 put("enabled", norm.reshape.enabled)
@@ -273,7 +296,8 @@ data class MediaEffectsUiState(
     val e2eeBlockedPluginId: String? = null,
     val lastActionStatus: Int = MediaEffectsController.COHAVORA_STATUS_OK,
     val lastActionMessage: String? = null,
-    val lastActionError: Boolean = false
+    val lastActionError: Boolean = false,
+    val videoDiagnosticsJson: String? = null
 )
 
 /**
@@ -296,6 +320,10 @@ class MediaEffectsController(
 
         const val BUILTIN_AUDIO_DENOISE_PLUGIN_ID = "cohavora.builtin.audio_denoise"
         const val BUILTIN_VIDEO_EFFECT_SCHEMA_ID = "builtin.video_effect"
+        const val BUILTIN_VISION_EFFECT_PACK_ID = "cohavora.vision.effects.v1"
+
+        private const val MAX_CUSTOM_BG_WIDTH = 1280
+        private const val MAX_CUSTOM_BG_HEIGHT = 720
 
         fun defaultVirtualBgPresets(): List<VirtualBackgroundPresetUi> = listOf(
             VirtualBackgroundPresetUi(
@@ -666,23 +694,123 @@ class MediaEffectsController(
         return setVideoEffectConfig(next)
     }
 
+    fun configureVisionPackDownload(
+        packId: String = BUILTIN_VISION_EFFECT_PACK_ID,
+        downloadUrl: String = "",
+        destChvpackPath: String
+    ): Boolean {
+        val runtime = boundRuntimeHandle
+        if (runtime == 0L || destChvpackPath.isBlank()) return false
+        val st = MediaEffectPluginNative.configurePackDownload(
+            runtime,
+            packId.trim().ifBlank { BUILTIN_VISION_EFFECT_PACK_ID },
+            downloadUrl.trim(),
+            destChvpackPath.trim()
+        )
+        _state.update {
+            it.copy(
+                lastActionStatus = st,
+                lastActionError = st != COHAVORA_STATUS_OK
+            )
+        }
+        return st == COHAVORA_STATUS_OK
+    }
+
+    fun triggerVisionPackDownload(packId: String = BUILTIN_VISION_EFFECT_PACK_ID): Boolean {
+        val runtime = boundRuntimeHandle
+        if (runtime == 0L) return false
+        val st = MediaEffectPluginNative.triggerPackDownload(
+            runtime,
+            packId.trim().ifBlank { BUILTIN_VISION_EFFECT_PACK_ID }
+        )
+        _state.update {
+            it.copy(
+                lastActionStatus = st,
+                lastActionError = st != COHAVORA_STATUS_OK
+            )
+        }
+        return st == COHAVORA_STATUS_OK
+    }
+
+    fun setCustomBackgroundRgba(
+        rgba: ByteArray?,
+        width: Int,
+        height: Int,
+        strideBytes: Int = if (width > 0) width * 4 else 0,
+        sourceKey: String = ""
+    ): Boolean {
+        val runtime = boundRuntimeHandle
+        if (runtime == 0L) return false
+        val st = MediaEffectPluginNative.setVideoEffectBackgroundRgba(
+            runtime,
+            rgba,
+            if (rgba == null) 0 else width,
+            if (rgba == null) 0 else height,
+            if (rgba == null) 0 else strideBytes,
+            sourceKey
+        )
+        return st == COHAVORA_STATUS_OK
+    }
+
+    fun setCustomLutRgba(
+        rgba: ByteArray?,
+        width: Int,
+        height: Int,
+        strideBytes: Int = if (width > 0) width * 4 else 0
+    ): Boolean {
+        val runtime = boundRuntimeHandle
+        if (runtime == 0L) return false
+        val st = MediaEffectPluginNative.setVideoEffectLutRgba(
+            runtime,
+            rgba,
+            if (rgba == null) 0 else width,
+            if (rgba == null) 0 else height,
+            if (rgba == null) 0 else strideBytes
+        )
+        return st == COHAVORA_STATUS_OK
+    }
+
+    fun getVideoEffectDiagnosticsJson(): String? {
+        val runtime = boundRuntimeHandle
+        if (runtime == 0L) return null
+        val json = MediaEffectPluginNative.getVideoEffectDiagnosticsJson(runtime)
+        _state.update { it.copy(videoDiagnosticsJson = json) }
+        return json
+    }
+
     fun selectVirtualBackgroundPreset(preset: VirtualBackgroundPresetUi): Boolean {
         return when (preset.kind) {
-            VirtualBackgroundPresetKind.Off -> updateVideoEffectConfig { cfg ->
-                cfg.copy(virtualBackground = cfg.virtualBackground.copy(mode = VirtualBackgroundModeUi.Off))
+            VirtualBackgroundPresetKind.Off -> {
+                setCustomBackgroundRgba(null, 0, 0, 0, "")
+                updateVideoEffectConfig { cfg ->
+                    cfg.copy(virtualBackground = cfg.virtualBackground.copy(mode = VirtualBackgroundModeUi.Off))
+                }
             }
-            VirtualBackgroundPresetKind.Blur -> updateVideoEffectConfig { cfg ->
-                cfg.copy(virtualBackground = cfg.virtualBackground.copy(mode = VirtualBackgroundModeUi.Blur))
+            VirtualBackgroundPresetKind.Blur -> {
+                setCustomBackgroundRgba(null, 0, 0, 0, "")
+                updateVideoEffectConfig { cfg ->
+                    cfg.copy(virtualBackground = cfg.virtualBackground.copy(mode = VirtualBackgroundModeUi.Blur))
+                }
             }
-            VirtualBackgroundPresetKind.Image -> updateVideoEffectConfig { cfg ->
-                cfg.copy(
-                    virtualBackground = cfg.virtualBackground.copy(
-                        mode = VirtualBackgroundModeUi.Image,
-                        imagePath = preset.imagePath
+            VirtualBackgroundPresetKind.Image -> {
+                val path = preset.imagePath.trim()
+                val updated = updateVideoEffectConfig { cfg ->
+                    cfg.copy(
+                        virtualBackground = cfg.virtualBackground.copy(
+                            mode = VirtualBackgroundModeUi.Image,
+                            imagePath = path
+                        )
                     )
-                )
+                }
+                if (path.isEmpty() || path.startsWith("preset://")) {
+                    setCustomBackgroundRgba(null, 0, 0, 0, "")
+                } else {
+                    decodeAndUploadCustomBackgroundAsync(path)
+                }
+                updated
             }
             VirtualBackgroundPresetKind.Plugin -> {
+                setCustomBackgroundRgba(null, 0, 0, 0, "")
                 val targetPlugin = preset.pluginId.ifBlank { _state.value.videoConfig.externalPlugin.activePluginId }
                 if (targetPlugin.isNotBlank()) {
                     val actSt = setPluginActive(targetPlugin, true)
@@ -734,6 +862,7 @@ class MediaEffectsController(
         if (current.videoConfig.virtualBackground.mode == VirtualBackgroundModeUi.Image &&
             current.videoConfig.virtualBackground.imagePath == target.imagePath
         ) {
+            setCustomBackgroundRgba(null, 0, 0, 0, "")
             updateVideoEffectConfig { cfg ->
                 cfg.copy(
                     virtualBackground = cfg.virtualBackground.copy(
@@ -745,15 +874,22 @@ class MediaEffectsController(
         }
     }
 
-    fun resetBeauty(): Boolean = updateVideoEffectConfig { cfg ->
-        cfg.copy(beauty = SkinBeautyConfigUi())
+    fun resetBeauty(): Boolean {
+        setCustomLutRgba(null, 0, 0, 0)
+        return updateVideoEffectConfig { cfg ->
+            cfg.copy(beauty = SkinBeautyConfigUi())
+        }
     }
 
     fun resetReshape(): Boolean = updateVideoEffectConfig { cfg ->
         cfg.copy(reshape = FaceReshapeConfigUi())
     }
 
-    fun resetAllVideoEffects(): Boolean = setVideoEffectConfig(VideoEffectConfigUi())
+    fun resetAllVideoEffects(): Boolean {
+        setCustomBackgroundRgba(null, 0, 0, 0, "")
+        setCustomLutRgba(null, 0, 0, 0)
+        return setVideoEffectConfig(VideoEffectConfigUi())
+    }
 
     fun updateExternalPluginParamsJson(pluginId: String, paramsJson: String): Boolean {
         val cleanObj = runCatching { JSONObject(paramsJson) }.getOrNull() ?: return false
@@ -928,6 +1064,103 @@ class MediaEffectsController(
         scope.cancel()
     }
 
+    private fun decodeAndUploadCustomBackgroundAsync(imagePath: String) {
+        val gen = bindGen.get()
+        if (boundRuntimeHandle == 0L || imagePath.isBlank()) return
+        scope.launch {
+            val decoded = decodeLocalImageToRgba(imagePath)
+            if (bindGen.get() != gen) return@launch
+            val curBg = _state.value.videoConfig.virtualBackground
+            if (curBg.mode != VirtualBackgroundModeUi.Image || curBg.imagePath != imagePath) {
+                return@launch
+            }
+            if (decoded != null) {
+                setCustomBackgroundRgba(
+                    rgba = decoded.rgba,
+                    width = decoded.width,
+                    height = decoded.height,
+                    strideBytes = decoded.width * 4,
+                    sourceKey = decoded.sourceKey
+                )
+            }
+        }
+    }
+
+    private data class DecodedRgbaBitmap(
+        val rgba: ByteArray,
+        val width: Int,
+        val height: Int,
+        val sourceKey: String
+    )
+
+    private fun decodeLocalImageToRgba(imagePath: String): DecodedRgbaBitmap? {
+        return runCatching {
+            val file = File(imagePath)
+            if (!file.exists() || !file.isFile) return null
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(imagePath, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            while ((srcW / (sampleSize * 2)) >= MAX_CUSTOM_BG_WIDTH &&
+                (srcH / (sampleSize * 2)) >= MAX_CUSTOM_BG_HEIGHT
+            ) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val rawBitmap = BitmapFactory.decodeFile(imagePath, decodeOpts) ?: return null
+            var scaledBitmap = rawBitmap
+            try {
+                if (rawBitmap.width > MAX_CUSTOM_BG_WIDTH || rawBitmap.height > MAX_CUSTOM_BG_HEIGHT) {
+                    val scale = minOf(
+                        MAX_CUSTOM_BG_WIDTH.toFloat() / rawBitmap.width.toFloat(),
+                        MAX_CUSTOM_BG_HEIGHT.toFloat() / rawBitmap.height.toFloat()
+                    )
+                    val dstW = (rawBitmap.width * scale).toInt().coerceAtLeast(1)
+                    val dstH = (rawBitmap.height * scale).toInt().coerceAtLeast(1)
+                    scaledBitmap = Bitmap.createScaledBitmap(rawBitmap, dstW, dstH, true)
+                }
+                val argbBitmap = if (scaledBitmap.config == Bitmap.Config.ARGB_8888) {
+                    scaledBitmap
+                } else {
+                    scaledBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }
+                try {
+                    val w = argbBitmap.width
+                    val h = argbBitmap.height
+                    if (w <= 0 || h <= 0) return null
+                    val pixels = IntArray(w * h)
+                    argbBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                    val rgba = ByteArray(w * h * 4)
+                    var outIdx = 0
+                    for (argb in pixels) {
+                        rgba[outIdx++] = ((argb shr 16) and 0xFF).toByte()
+                        rgba[outIdx++] = ((argb shr 8) and 0xFF).toByte()
+                        rgba[outIdx++] = (argb and 0xFF).toByte()
+                        rgba[outIdx++] = ((argb ushr 24) and 0xFF).toByte()
+                    }
+                    val sourceKey = "$imagePath|${file.length()}|${file.lastModified()}"
+                    DecodedRgbaBitmap(rgba = rgba, width = w, height = h, sourceKey = sourceKey)
+                } finally {
+                    if (argbBitmap !== scaledBitmap) {
+                        argbBitmap.recycle()
+                    }
+                }
+            } finally {
+                if (scaledBitmap !== rawBitmap) {
+                    scaledBitmap.recycle()
+                }
+                rawBitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
     private fun mergeAudioOptions(rawJson: String?, engineName: String): String {
         val obj = runCatching {
             if (rawJson.isNullOrBlank()) JSONObject() else JSONObject(rawJson)
@@ -1002,7 +1235,12 @@ class MediaEffectsController(
             rosiness = (beautyObj?.optDouble("rosiness", 0.0) ?: 0.0).toFloat(),
             sharpen = (beautyObj?.optDouble("sharpen", 0.0) ?: 0.0).toFloat(),
             lutStrength = (beautyObj?.optDouble("lut_strength", 0.0) ?: 0.0).toFloat(),
-            lutId = beautyObj?.optString("lut_id", "").orEmpty()
+            lutId = beautyObj?.optString("lut_id", "").orEmpty(),
+            backlight = (beautyObj?.optDouble("backlight", 0.0) ?: 0.0).toFloat(),
+            underEye = (beautyObj?.optDouble("under_eye", 0.0) ?: 0.0).toFloat(),
+            teethWhiten = (beautyObj?.optDouble("teeth_whiten", 0.0) ?: 0.0).toFloat(),
+            eyeBrighten = (beautyObj?.optDouble("eye_brighten", 0.0) ?: 0.0).toFloat(),
+            nasolabial = (beautyObj?.optDouble("nasolabial", 0.0) ?: 0.0).toFloat()
         )
         val reshape = FaceReshapeConfigUi(
             enabled = reshapeObj?.optBoolean("enabled", false) ?: false,

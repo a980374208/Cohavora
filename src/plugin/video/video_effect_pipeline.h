@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,8 @@
 #include "src/render/api/render_native_frame_contract.h"
 
 namespace cohavora::plugin {
+
+struct PackAssetLeaseHandle;
 
 struct VideoEffectMaskView {
     const uint8_t* data = nullptr;
@@ -42,10 +46,16 @@ struct VideoEffectRenderInput {
     VideoEffectConfig config{};
     const FaceReshapeMeshOutput* reshape_mesh = nullptr;
     VideoEffectMaskView segmentation_mask{};
+    VideoEffectImageView semantic_face_mask{}; // 256x144 RGBA8: R=FaceOval skin, G=under_eye/nasolabial, B=teeth, A=eye_brighten
     VideoEffectImageView background_image{};
     VideoEffectImageView lut_image{};
     uint32_t rotation_degrees = 0;
     int64_t timestamp_us = 0;
+    float tracking_confidence_fade = 1.0f; // [0, 1] smooth staleness TTL fade (150ms->350ms)
+    float backlight_lift = 0.0f;           // [0, 1] temporally damped face backlight lift
+    float estimated_noise = 0.0f;          // [0, 1] low-light sensor noise level
+    bool virtual_bg_privacy_shield = false; // Fail-closed heavy blur/solid bg when seg mask unavailable
+    bool request_async_inference_sample = false; // Triggers 640x360 ping-pong GPU downsample slot
 };
 
 // Decoupled GPU/accelerated renderer interface implemented by platform adapters
@@ -56,6 +66,10 @@ public:
 
     [[nodiscard]] virtual bool SupportsNativeFrameKind(uint32_t frame_kind) const noexcept {
         (void)frame_kind;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool SupportsCpuToNative() const noexcept {
         return false;
     }
 
@@ -77,6 +91,19 @@ public:
         return false;
     }
 
+    virtual bool ProcessCpuToNative(const cohavora_video_cpu_frame_v1& in_frame,
+                                    const VideoEffectRenderInput& input,
+                                    lk_native_frame_descriptor* out_frame,
+                                    std::string* out_error = nullptr) {
+        (void)in_frame;
+        (void)input;
+        (void)out_frame;
+        if (out_error) {
+            *out_error = "cpu_to_native_unsupported";
+        }
+        return false;
+    }
+
     virtual bool ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
                                  const VideoEffectRenderInput& input,
                                  cohavora_video_cpu_frame_v1* out_frame,
@@ -90,12 +117,31 @@ public:
         return false;
     }
 
+    // Non-blocking poll of the renderer's dual-slot 640x360 ping-pong async GPU downsample ring
+    // (DX11 DO_NOT_WAIT staging / GL & GLES3 PBO). Returns true when a prior frame's RGBA8
+    // sample is ready without stalling the capture/render thread.
+    virtual bool PollAsyncInferenceCpuFrame(cohavora_video_cpu_frame_v1* out_lowres_frame,
+                                            std::vector<uint8_t>& out_storage) {
+        (void)out_lowres_frame;
+        (void)out_storage;
+        return false;
+    }
+
+    // Zero-copy Apple IOSurface CVPixelBuffer 640x360 async inference sample acquisition.
+    // Caller assumes ownership via out_lowres_native->release_fn when true is returned.
+    virtual bool AcquireAsyncInferenceNativeFrame(lk_native_frame_descriptor* out_lowres_native) {
+        (void)out_lowres_native;
+        return false;
+    }
+
+    virtual void ResetTemporalState() noexcept {}
     virtual void ReleaseResources() noexcept {}
 };
 
 struct VideoEffectPipelineOptions {
-    uint32_t inference_width = 256;
-    uint32_t inference_height = 144;
+    uint32_t inference_width = 640;               // 640x360 preserves small-face landmarks for 256x256 V2 ROI crop
+    uint32_t inference_height = 360;
+    uint64_t seg_min_interval_us = 50000;         // ~20fps decoupled portrait segmentation cadence
     uint64_t step_down_threshold_us = 28000;      // >28ms steps down inference to 15fps
     uint64_t circuit_break_threshold_us = 80000;  // >80ms trips circuit breaker
     uint32_t max_consecutive_failures = 3;        // 3 consecutive failures trip breaker
@@ -103,13 +149,42 @@ struct VideoEffectPipelineOptions {
     uint32_t recovery_fast_frames = 15;           // consecutive <=20ms frames to restore 30fps
     bool e2ee_required = false;
     bool enable_cpu_fallback = true;
+    bool enable_on_demand_pack_download = true;
     std::string optimized_model_cache_dir;
 };
+
+// Computes even-aligned aspect-preserving dimensions capped by max_long_edge so
+// portrait cameras (e.g. 720x960 -> 480x640) are not squashed into 16:9 640x360.
+inline void ComputeAspectPreservingInferenceSize(
+    uint32_t src_w,
+    uint32_t src_h,
+    uint32_t max_long_edge,
+    uint32_t* out_w,
+    uint32_t* out_h) noexcept {
+    const uint32_t cap = std::max<uint32_t>(64u, max_long_edge & ~1u);
+    if (src_w == 0u || src_h == 0u) {
+        if (out_w) *out_w = cap;
+        if (out_h) *out_h = std::max<uint32_t>(16u, ((cap * 9u) / 16u) & ~1u);
+        return;
+    }
+    const uint32_t long_edge = std::max(src_w, src_h);
+    double scale = 1.0;
+    if (long_edge > cap) {
+        scale = static_cast<double>(cap) / static_cast<double>(long_edge);
+    }
+    uint32_t w = static_cast<uint32_t>(std::lround(static_cast<double>(src_w) * scale));
+    uint32_t h = static_cast<uint32_t>(std::lround(static_cast<double>(src_h) * scale));
+    w = std::clamp<uint32_t>((w + 1u) & ~1u, 16u, cap);
+    h = std::clamp<uint32_t>((h + 1u) & ~1u, 16u, cap);
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
 
 struct VideoEffectPipelineDiagnostics {
     uint64_t frames_processed = 0;
     uint64_t frames_effect_rendered = 0;
     uint64_t frames_passed_through = 0;
+    uint64_t privacy_shield_frames = 0;
     uint64_t inference_submitted = 0;
     uint64_t inference_completed = 0;
     uint64_t inference_dropped = 0;
@@ -121,7 +196,12 @@ struct VideoEffectPipelineDiagnostics {
     bool throttled_to_15fps = false;
     bool circuit_broken = false;
     InferenceBackendKind backend_kind = InferenceBackendKind::Unknown;
+    InferenceActivationMode activation_mode = InferenceActivationMode::Inactive;
     bool hardware_accelerated = false;
+    bool pack_downloading = false;
+    bool real_model_active = false;
+    float backlight_lift = 0.0f;
+    float estimated_noise = 0.0f;
 };
 
 // Video effect pipeline mounted upstream of VideoSource sink fanout:
@@ -176,6 +256,8 @@ public:
 
     [[nodiscard]] bool ShouldProcess() const noexcept;
     [[nodiscard]] bool CanProcessNativeFrame(uint32_t frame_kind) const noexcept;
+    [[nodiscard]] bool CanProcessCpuToNative() const noexcept;
+    [[nodiscard]] bool IsPrivacyShieldRequired() const noexcept;
     [[nodiscard]] bool IsCircuitBroken() const noexcept {
         return circuit_broken_.load(std::memory_order_acquire);
     }
@@ -183,10 +265,20 @@ public:
         return throttled_to_15fps_.load(std::memory_order_acquire);
     }
 
+    // Clears cached face meshes / temporal EMA state on camera switch or topology change.
+    void NotifySourceChanged() noexcept;
+
+    // Triggers non-blocking on-demand download + Ed25519 verification of the configured vision pack.
+    void TriggerVisionPackDownloadAsync();
+
     // Returns true and populates out_frame when an effect was applied.
     // Returns false to pass through the original frame unmodified (off, circuit-broken, or failure).
     bool ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
                          cohavora_video_cpu_frame_v1& out_frame);
+
+    // Uploads a CPU frame to the GPU renderer and outputs a zero-readback native GPU handle.
+    bool ProcessCpuToNativeFrame(const cohavora_video_cpu_frame_v1& in_frame,
+                                 lk_native_frame_descriptor& out_frame);
 
     // Zero-copy native GPU frame processing path.
     // Returns true and populates out_frame when processed by an attached GPU renderer or native plugin.
@@ -220,6 +312,7 @@ private:
         bool need_landmarks = false;
         uint32_t max_faces = kDefaultMaxReshapeFaces;
         FaceReshapeParams reshape_params{};
+        FaceSemanticMaskParams semantic_params{};
         std::vector<uint8_t> rgb24;
 
         void ReleaseNativeLease() noexcept {
@@ -251,7 +344,38 @@ private:
 
     void MaybeSubmitCpuInference(const cohavora_video_cpu_frame_v1& frame,
                                  const VideoEffectConfig& cfg);
+    void PollRendererAsyncInference(IVideoEffectRenderer* renderer, const VideoEffectConfig& cfg);
     bool ShouldSubmitForCadence(int64_t timestamp_us) noexcept;
+    bool ShouldRunSegmentationForCadence(int64_t timestamp_us) noexcept;
+    void CheckGeometryOrTimestampReset(uint32_t width, uint32_t height, uint32_t rotation, int64_t ts_us);
+    struct ActiveBackendHolder {
+        std::unique_ptr<IInferenceBackend> backend;
+        std::array<PackAssetLeaseHandle*, 3> pack_leases{nullptr, nullptr, nullptr};
+        std::mutex exec_mutex;
+        bool initialized = false;
+        bool loaded_from_pack = false;
+        bool from_injected = false;
+
+        ~ActiveBackendHolder() noexcept {
+            ShutdownAndCloseLeases();
+        }
+        void ShutdownAndCloseLeases() noexcept;
+    };
+
+    void MaybeTriggerOnDemandVisionPackDownloadLocked(const VideoEffectConfig& cfg);
+    bool TryOpenVisionPackAssetsLocked(InferenceBackendKind kind,
+                                       std::array<PackAssetLeaseHandle*, 3>& out_leases,
+                                       InferenceModelAssets& out_assets);
+    void PopulateRenderInput(const VideoEffectConfig& cfg,
+                             uint32_t rotation_degrees,
+                             int64_t timestamp_us,
+                             bool request_async_sample,
+                             VideoEffectRenderInput& out_input,
+                             std::shared_ptr<const FaceReshapeMeshOutput>& mesh_ref,
+                             std::shared_ptr<const FaceSemanticMaskOutput>& sem_ref,
+                             std::shared_ptr<const SegmentationResult>& seg_ref,
+                             std::shared_ptr<const std::vector<uint8_t>>& bg_copy,
+                             std::shared_ptr<const std::vector<uint8_t>>& lut_copy);
     void DownsampleToRgb24(const cohavora_video_cpu_frame_v1& src,
                            uint32_t dst_w,
                            uint32_t dst_h,
@@ -283,11 +407,19 @@ private:
 
     std::mutex backend_mutex_;
     std::unique_ptr<IInferenceBackend> injected_backend_;
-    std::unique_ptr<IInferenceBackend> active_backend_;
-    bool backend_initialized_ = false;
-    InferenceBackendKind backend_kind_ = InferenceBackendKind::Unknown;
-    bool hardware_accelerated_ = false;
+    std::shared_ptr<ActiveBackendHolder> active_backend_holder_;
+    std::atomic<InferenceBackendKind> backend_kind_{InferenceBackendKind::Unknown};
+    std::atomic<InferenceActivationMode> activation_mode_{InferenceActivationMode::Inactive};
+    std::atomic<bool> hardware_accelerated_{false};
+    std::atomic<bool> pack_download_in_flight_{false};
+    std::atomic<uint64_t> pack_ready_generation_{0};
+    uint64_t loaded_pack_generation_ = 0;
+    std::chrono::steady_clock::time_point last_pack_download_attempt_{};
+    bool has_pack_download_attempt_ = false;
+    std::thread pack_download_thread_;
+    std::atomic<bool> pipeline_stopped_{false};
 
+    mutable std::mutex cadence_mutex_;
     mutable std::mutex mailbox_mutex_;
     std::condition_variable mailbox_cv_;
     bool worker_stopping_ = false;
@@ -301,15 +433,29 @@ private:
 
     // Capture-thread reusable downsample buffer (freed with swap() on Stop).
     std::vector<uint8_t> capture_downsample_rgb24_;
+    std::vector<uint8_t> async_poll_rgba_storage_;
+    uint32_t last_input_width_ = 0;
+    uint32_t last_input_height_ = 0;
+    uint32_t last_input_rotation_ = 0;
+    int64_t last_input_ts_us_ = -1;
+    int64_t last_seg_submitted_ts_us_ = -1;
+    std::chrono::steady_clock::time_point last_seg_submitted_wall_{};
+    bool has_last_seg_submitted_wall_ = false;
 
     // Worker-only solver & scratch (freed with swap() on Stop).
     FaceReshapeMeshSolver mesh_solver_{};
+    FaceSemanticMaskGenerator semantic_mask_gen_{};
+    int64_t last_landmark_ts_us_ = -1;
     std::vector<InferencePoint2f> solver_points_tmp_;
 
     mutable std::mutex result_mutex_;
     std::shared_ptr<const SegmentationResult> latest_seg_result_;
+    int64_t latest_seg_ts_us_ = -1;
     uint64_t latest_seg_revision_ = 0;
     std::shared_ptr<const FaceReshapeMeshOutput> latest_mesh_;
+    int64_t latest_mesh_ts_us_ = -1;
+    std::shared_ptr<const FaceSemanticMaskOutput> latest_semantic_mask_;
+    uint64_t latest_semantic_mask_rev_ = 0;
     std::shared_ptr<const std::vector<uint8_t>> bg_image_rgba_;
     std::string bg_source_key_;
     uint32_t bg_image_w_ = 0;
@@ -341,6 +487,7 @@ private:
     std::atomic<uint64_t> frames_processed_{0};
     std::atomic<uint64_t> frames_effect_rendered_{0};
     std::atomic<uint64_t> frames_passed_through_{0};
+    std::atomic<uint64_t> privacy_shield_frames_{0};
     std::atomic<uint64_t> inference_submitted_{0};
     std::atomic<uint64_t> inference_completed_{0};
     std::atomic<uint64_t> inference_dropped_{0};

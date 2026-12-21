@@ -114,6 +114,12 @@ android {
     buildFeatures.buildConfig = true
     composeOptions.kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

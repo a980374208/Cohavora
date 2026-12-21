@@ -2682,8 +2682,32 @@ void AutomationHostBridge::dispatchOnUiThread(
 				result["plugins"] = std::move(plugins);
 			}
 			result["audioDiagnostics"] = coordinator->audioSourceDiagnosticsSummary().toStdString();
+			auto videoDiag = nlohmann::json::parse(coordinator->videoEffectDiagnosticsJson().toStdString(), nullptr, false);
+			if (!videoDiag.is_discarded()) {
+				result["videoDiagnostics"] = std::move(videoDiag);
+			}
 		}
 		complete(RequestOutcome::Success(std::move(result)));
+		return;
+	}
+
+	if (requestType == "OpenVideoEffectsDialog") {
+		auto *room = resolveRoomWindow();
+		if (!room) {
+			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Active meeting room window is required."));
+			return;
+		}
+		room->showVideoEffectsDialog();
+		complete(RequestOutcome::Success({{"ok", true}}));
+		return;
+	}
+
+	if (requestType == "CloseVideoEffectsDialog") {
+		auto *room = resolveRoomWindow();
+		if (room) {
+			room->retireVideoEffectsDialog(false);
+		}
+		complete(RequestOutcome::Success({{"ok", true}}));
 		return;
 	}
 

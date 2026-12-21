@@ -50,6 +50,8 @@ struct FaceLandmarkView {
     float confidence = 1.0f;          // [0.0, 1.0]
     uint64_t face_id = 0;             // Optional tracker ID for primary lock & 1-Euro reset.
     FaceLandmarkFormat format = FaceLandmarkFormat::Auto;
+    bool is_heuristic_fallback = false;
+    float motion_speed = 0.0f;        // Smoothed normalized centroid speed (coords/sec).
 };
 
 // Forward mesh vertex: rasterize at (dst_x, dst_y) in normalized [0, 1] image coords,
@@ -99,6 +101,7 @@ struct SolvedFaceMesh {
     float center_x = 0.5f;
     float center_y = 0.5f;
     float bounding_area = 0.0f;
+    float confidence = 1.0f;
     bool has_deformation = false;
 };
 
@@ -108,10 +111,67 @@ struct FaceReshapeMeshOutput {
     bool has_any_deformation = false;
 };
 
+// Packed 4-channel 256x144 RGBA8 facial semantic mask generated on the async inference
+// worker (zero heap allocation, zero extra mobile GPU FBO switches, 100% bit-exact parity):
+//   R: 36-point MediaPipe FaceOval clean skin soft mask (eyes/brows/lips subtracted, * confidence)
+//   G: Shadow-fill mask for under-eye tear-trough (P2) + optional nasolabial ribbon (P3)
+//   B: 20-point inner-lip oral cavity mask for conservative teeth de-yellowing (P3, 0 when closed)
+//   A: Eye sclera + 478-point iris ring mask for subtle eye brightening (P3)
+inline constexpr uint32_t kFaceSemanticMaskWidth = 256;
+inline constexpr uint32_t kFaceSemanticMaskHeight = 144;
+
+struct FaceSemanticMaskOutput {
+    std::array<uint8_t, size_t{kFaceSemanticMaskWidth} * kFaceSemanticMaskHeight * 4u> rgba{};
+    uint32_t width = kFaceSemanticMaskWidth;
+    uint32_t height = kFaceSemanticMaskHeight;
+    uint32_t active_face_count = 0;
+    float backlight_lift = 0.0f;    // [0, 1] temporally damped face backlight exposure lift
+    float estimated_noise = 0.0f;   // [0, 1] temporally damped low-light sensor noise estimate
+    float mean_face_luma = 0.5f;    // [0, 1]
+    float mean_bg_luma = 0.5f;      // [0, 1]
+    bool valid = false;
+};
+
+struct FaceSemanticMaskParams {
+    float under_eye = 0.0f;
+    float nasolabial = 0.0f;
+    float teeth_whiten = 0.0f;
+    float eye_brighten = 0.0f;
+};
+
+// Zero-dynamic-heap-allocation generator for FaceSemanticMaskOutput + face/bg photometric stats.
+class FaceSemanticMaskGenerator {
+public:
+    void Reset() noexcept;
+
+    // Generates the 4-channel 256x144 RGBA8 semantic mask from stabilized faces and optionally
+    // samples a low-res RGB24 frame to compute temporally damped backlight_lift and estimated_noise.
+    bool Generate(
+        const FaceLandmarkView* faces,
+        size_t face_count,
+        const FaceSemanticMaskParams& params,
+        const uint8_t* lowres_rgb24,
+        uint32_t rgb_w,
+        uint32_t rgb_h,
+        uint32_t rgb_stride_bytes,
+        float dt_sec,
+        FaceSemanticMaskOutput* out_mask) noexcept;
+
+private:
+    std::array<uint8_t, size_t{kFaceSemanticMaskWidth} * kFaceSemanticMaskHeight * 4u> scratch_rgba_{};
+    float damped_backlight_lift_ = 0.0f;
+    float damped_noise_ = 0.0f;
+    bool photometry_initialized_ = false;
+};
+
 // Zero-dynamic-heap-allocation 2D facial reshape mesh solver (~264 triangles).
 class FaceReshapeMeshSolver {
 public:
-    FaceReshapeMeshSolver() noexcept = default;
+    FaceReshapeMeshSolver() noexcept {
+        for (auto& stab : stabilizers_) {
+            stab.ConfigureMediaPipeRegionalParams();
+        }
+    }
 
     void SetMaxFaces(uint32_t max_faces) noexcept;
     uint32_t MaxFaces() const noexcept { return max_faces_; }
@@ -133,6 +193,18 @@ public:
         const FaceReshapeParams& params,
         float dt_sec,
         FaceReshapeMeshOutput* out_mesh) noexcept;
+
+    // Applies per-slot real-timestamp 1-Euro landmark stabilization (handling variable FPS
+    // 10..30Hz, pauses >500ms, and regional eye/lip vs contour cutoffs) without heap allocation.
+    // Optionally returns the stabilized FaceLandmarkViews (backed by internal buffers until next call).
+    bool SolveStabilizedTimestampUs(
+        const FaceLandmarkView* faces,
+        size_t face_count,
+        const FaceReshapeParams& params,
+        int64_t timestamp_us,
+        FaceReshapeMeshOutput* out_mesh,
+        std::array<FaceLandmarkView, kMaxReshapeFaces>* out_stabilized_views = nullptr,
+        uint32_t* out_stabilized_count = nullptr) noexcept;
 
     // Compile-time constant 264-triangle topology index list (792 uint16_t indices).
     static const std::array<uint16_t, kReshapeMeshIndexCount>& TriangleIndices() noexcept;

@@ -1,4 +1,5 @@
 #include "src/plugin/gpu/gles3_effect_renderer.h"
+#include "src/plugin/video/video_effect_pipeline.h"
 
 #include <GLES2/gl2ext.h>
 
@@ -21,8 +22,29 @@
 #ifndef GL_RED
 #define GL_RED 0x1903
 #endif
+#ifndef GL_RG8
+#define GL_RG8 0x822B
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
 #ifndef GL_UNPACK_ROW_LENGTH
 #define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH 0x0D02
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER_BINDING
+#define GL_PIXEL_PACK_BUFFER_BINDING 0x88ED
+#endif
+#ifndef GL_STREAM_READ
+#define GL_STREAM_READ 0x88E1
+#endif
+#ifndef GL_MAP_READ_BIT
+#define GL_MAP_READ_BIT 0x0001
 #endif
 #ifndef EGL_OPENGL_ES3_BIT
 #define EGL_OPENGL_ES3_BIT 0x0040
@@ -39,6 +61,10 @@ namespace {
 
 constexpr uint32_t kMaxKawaseLevels = 4;
 constexpr uint32_t kMaxProtectionEllipses = kMaxReshapeFaces * 6; // 12
+constexpr uint32_t kAsyncInferWidth = 640;
+constexpr uint32_t kAsyncInferHeight = 360;
+constexpr uint32_t kAsyncInferSlots = 2;
+constexpr size_t kAsyncInferBytes = size_t{kAsyncInferWidth} * kAsyncInferHeight * 4u;
 
 uint64_t NowMicros() noexcept {
     using clock = std::chrono::steady_clock;
@@ -122,6 +148,7 @@ struct SavedGlState {
     GLint vao = 0;
     GLint array_buf = 0;
     GLint element_buf = 0;
+    GLint pack_buf = 0;
     GLint active_tex = GL_TEXTURE0;
     GLint viewport[4] = {0, 0, 0, 0};
     GLboolean blend = GL_FALSE;
@@ -136,6 +163,7 @@ struct SavedGlState {
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &array_buf);
         glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &element_buf);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buf);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active_tex);
         glGetIntegerv(GL_VIEWPORT, viewport);
         blend = glIsEnabled(GL_BLEND);
@@ -154,6 +182,7 @@ struct SavedGlState {
         glBindVertexArray(static_cast<GLuint>(vao));
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(array_buf));
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(element_buf));
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(pack_buf));
         glActiveTexture(static_cast<GLenum>(active_tex));
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
@@ -246,8 +275,10 @@ uniform int u_rotation_mode; // 0:0, 1:90, 2:180, 3:270
 uniform float u_mirror_h;
 out vec2 v_src_uv;
 out vec2 v_norm_uv;
+out vec2 v_dst_uv;
 void main() {
     gl_Position = vec4(a_pos, 0.0, 1.0);
+    v_dst_uv = a_uv;
     vec2 uv = a_uv;
     if (u_mirror_h > 0.5) {
         uv.x = 1.0 - uv.x;
@@ -265,9 +296,111 @@ void main() {
 }
 )";
 
+// Decodes uploaded CPU NV12 (R8 Y + RG8 UV) or I420 (R8 Y + R8 U + R8 V) into RGBA8.
+constexpr const char* kCpuYuvDecodeFs300 = R"(#version 300 es
+precision highp float;
+uniform sampler2D u_plane0;
+uniform sampler2D u_plane1;
+uniform sampler2D u_plane2;
+uniform int u_yuv_format; // 1=NV12, 2=I420
+in vec2 v_uv;
+out vec4 frag_color;
+void main() {
+    float y = texture(u_plane0, v_uv).r;
+    vec2 uv_ch;
+    if (u_yuv_format == 1) {
+        uv_ch = texture(u_plane1, v_uv).rg;
+    } else {
+        uv_ch = vec2(texture(u_plane1, v_uv).r, texture(u_plane2, v_uv).r);
+    }
+    float yl = (y - 16.0 / 255.0) * 1.164383;
+    float u = uv_ch.x - 0.5;
+    float v = uv_ch.y - 0.5;
+    vec3 rgb = vec3(
+        yl + 1.596027 * v,
+        yl - 0.391762 * u - 0.812968 * v,
+        yl + 2.017232 * u);
+    frag_color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+}
+)";
+
+std::string BuildBlitInputFragmentShader300(bool use_external_oes) {
+    std::string fs;
+    fs.reserve(512);
+    fs += "#version 300 es\n";
+    if (use_external_oes) {
+        fs += "#extension GL_OES_EGL_image_external_essl3 : require\n";
+    }
+    fs += "precision mediump float;\n";
+    fs += use_external_oes
+              ? "uniform samplerExternalOES u_input_tex;\n"
+              : "uniform sampler2D u_input_tex;\n";
+    fs += R"(
+uniform vec2 u_uv_max;
+in vec2 v_src_uv;
+out vec4 frag_color;
+void main() {
+    vec2 uv = clamp(v_src_uv, vec2(0.0), u_uv_max);
+    frag_color = vec4(texture(u_input_tex, uv).rgb, 1.0);
+}
+)";
+    return fs;
+}
+
+std::string BuildPrepassLowFreqFragmentShader300(bool use_external_oes) {
+    std::string fs;
+    fs.reserve(2048);
+    fs += "#version 300 es\n";
+    if (use_external_oes) {
+        fs += "#extension GL_OES_EGL_image_external_essl3 : require\n";
+    }
+    fs += "precision highp float;\n";
+    fs += use_external_oes
+              ? "uniform samplerExternalOES u_input_tex;\n"
+              : "uniform sampler2D u_input_tex;\n";
+    fs += R"(
+uniform vec2 u_texel_size;
+uniform vec2 u_uv_max;
+uniform float u_smooth;
+uniform float u_estimated_noise;
+in vec2 v_src_uv;
+out vec4 frag_color;
+void main() {
+    vec2 uv = clamp(v_src_uv, vec2(0.0), u_uv_max);
+    vec3 center = texture(u_input_tex, uv).rgb;
+    float noise_amt = clamp(u_estimated_noise, 0.0, 1.0);
+    float sigma_r = 0.08 + 0.06 * clamp(u_smooth, 0.0, 1.0) + 0.06 * noise_amt;
+    float inv_two_sigma2 = 1.0 / max(0.004, 2.0 * sigma_r * sigma_r);
+    vec2 s1 = u_texel_size * 2.5;
+    vec2 s2 = u_texel_size * 4.5;
+
+    const vec2 kOffsets[8] = vec2[8](
+        vec2( 1.0,  0.0), vec2(-1.0,  0.0),
+        vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+        vec2( 1.0,  1.0), vec2(-1.0,  1.0),
+        vec2( 1.0, -1.0), vec2(-1.0, -1.0)
+    );
+
+    vec3 sum = center * 1.5;
+    float wsum = 1.5;
+    for (int i = 0; i < 8; ++i) {
+        vec2 off = (i < 4) ? (kOffsets[i] * s1) : (kOffsets[i] * s2);
+        vec3 s = texture(u_input_tex, clamp(uv + off, vec2(0.0), u_uv_max)).rgb;
+        vec3 d = s - center;
+        float spatial = (i < 4) ? 1.0 : 0.75;
+        float w = spatial * exp(-dot(d, d) * inv_two_sigma2);
+        sum += s * w;
+        wsum += w;
+    }
+    frag_color = vec4(clamp(sum / max(wsum, 1e-4), 0.0, 1.0), 1.0);
+}
+)";
+    return fs;
+}
+
 std::string BuildPass1FragmentShader300(bool use_external_oes) {
     std::string fs;
-    fs.reserve(4096);
+    fs.reserve(8192);
     fs += "#version 300 es\n";
     if (use_external_oes) {
         fs += "#extension GL_OES_EGL_image_external_essl3 : require\n";
@@ -280,6 +413,8 @@ std::string BuildPass1FragmentShader300(bool use_external_oes) {
     }
     fs += R"(
 uniform sampler2D u_lut_tex;
+uniform sampler2D u_skin_lowfreq_tex;
+uniform sampler2D u_semantic_mask_tex;
 uniform vec2 u_texel_size;
 uniform vec2 u_uv_max;
 uniform float u_smooth;
@@ -287,13 +422,22 @@ uniform float u_whiten;
 uniform float u_rosiness;
 uniform float u_sharpen;
 uniform float u_lut_strength;
+uniform float u_backlight;
+uniform float u_shadow_cap;
+uniform float u_teeth_whiten;
+uniform float u_eye_brighten;
+uniform float u_conf_fade;
+uniform float u_estimated_noise;
 uniform int u_has_lut;
+uniform int u_has_lowfreq;
+uniform int u_has_semantic_mask;
 uniform int u_protect_count;
 uniform vec4 u_protect_center_invr[12]; // xy=center, zw=1/rx,1/ry
 uniform vec2 u_protect_rot[12];         // x=cos(angle), y=sin(angle)
 
 in vec2 v_src_uv;
 in vec2 v_norm_uv;
+in vec2 v_dst_uv;
 out vec4 frag_color;
 
 float evalProtection(vec2 uv) {
@@ -303,22 +447,47 @@ float evalProtection(vec2 uv) {
             break;
         }
         vec4 cr = u_protect_center_invr[i];
+        if (cr.z <= 0.0 || cr.w <= 0.0) {
+            continue;
+        }
         vec2 cs = u_protect_rot[i];
         vec2 d = uv - cr.xy;
         vec2 local = vec2(d.x * cs.x + d.y * cs.y, -d.x * cs.y + d.y * cs.x);
         vec2 q = local * cr.zw;
-        float dist2 = dot(q, q);
-        float w = 1.0 - smoothstep(0.45, 1.05, dist2);
+        float dist = length(q);
+        float w = 1.0 - smoothstep(0.65, 1.18, dist);
         p = max(p, w);
     }
     return clamp(p, 0.0, 1.0);
 }
 
-float evalSkinProb(vec3 rgb) {
+float evalMouthRegion(vec2 uv) {
+    float m = 0.0;
+    for (int f = 0; f < 2; ++f) {
+        int idx = f * 6 + 4;
+        if (idx >= u_protect_count) {
+            break;
+        }
+        vec4 cr = u_protect_center_invr[idx];
+        if (cr.z <= 0.0 || cr.w <= 0.0) {
+            continue;
+        }
+        vec2 cs = u_protect_rot[idx];
+        vec2 d = uv - cr.xy;
+        vec2 local = vec2(d.x * cs.x + d.y * cs.y, -d.x * cs.y + d.y * cs.x);
+        float dist = length(local * cr.zw);
+        m = max(m, 1.0 - smoothstep(0.95, 1.85, dist));
+    }
+    return m;
+}
+
+float evalSkinCore(vec3 rgb) {
     float cb = 0.5 - 0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b;
     float cr = 0.5 + 0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b;
-    float w_cb = smoothstep(0.27, 0.32, cb) * (1.0 - smoothstep(0.49, 0.55, cb));
-    float w_cr = smoothstep(0.50, 0.54, cr) * (1.0 - smoothstep(0.66, 0.72, cr));
+    float w_cb = smoothstep(70.0 / 255.0, 82.0 / 255.0, cb) *
+                 (1.0 - smoothstep(125.0 / 255.0, 136.0 / 255.0, cb));
+    float w_cr = smoothstep(128.0 / 255.0, 138.0 / 255.0, cr) *
+                 (1.0 - smoothstep(182.0 / 255.0, 198.0 / 255.0, cr));
     return clamp(w_cb * w_cr, 0.0, 1.0);
 }
 
@@ -338,24 +507,68 @@ vec3 sampleHaldClut(vec3 rgb) {
 void main() {
     vec2 uv = clamp(v_src_uv, vec2(0.0), u_uv_max);
     vec3 center = texture(u_input_tex, uv).rgb;
-    float protect = evalProtection(v_norm_uv);
-    float skin_prob = evalSkinProb(center);
-    vec3 color = center;
 
-    if (u_smooth > 0.001 || u_sharpen > 0.001) {
-        vec2 step1 = u_texel_size * (1.15 + 2.25 * u_smooth);
-        vec2 step2 = step1 * 1.85;
+    bool lut_active = (u_has_lut > 0 && u_lut_strength > 0.0001);
+    if (u_smooth <= 0.0001 && u_whiten <= 0.0001 && u_rosiness <= 0.0001 &&
+        u_sharpen <= 0.0001 && !lut_active && u_backlight <= 0.0001 &&
+        u_shadow_cap <= 0.0001 && u_teeth_whiten <= 0.0001 && u_eye_brighten <= 0.0001) {
+        frag_color = vec4(clamp(center, 0.0, 1.0), 1.0);
+        return;
+    }
+
+    float protect = evalProtection(v_norm_uv);
+    float mouth_region = evalMouthRegion(v_norm_uv);
+    float conf_fade = clamp(u_conf_fade, 0.0, 1.0);
+    float noise_amt = clamp(u_estimated_noise, 0.0, 1.0);
+    bool has_sem = (u_has_semantic_mask > 0);
+    vec4 sem = has_sem ? texture(u_semantic_mask_tex, clamp(v_norm_uv, vec2(0.0), vec2(1.0))) : vec4(0.0);
+    vec3 low_freq = (u_has_lowfreq > 0)
+        ? texture(u_skin_lowfreq_tex, clamp(v_dst_uv, vec2(0.0), vec2(1.0))).rgb
+        : center;
+
+    vec3 mask_rgb = (u_has_lowfreq > 0) ? low_freq : center;
+    float mask_luma = dot(mask_rgb, vec3(0.299, 0.587, 0.114));
+    float skin_core = evalSkinCore(mask_rgb);
+    float skin_prob = has_sem
+        ? clamp(skin_core + 0.15 * smoothstep(0.08, 0.25, mask_luma), 0.0, 1.0)
+        : skin_core;
+    // Joint semantic skin mask: FaceOval * skin_prob * (1 - protect) * conf_fade
+    float face_oval = has_sem ? sem.r : 1.0;
+    float skin_mask = clamp(face_oval * skin_prob * (1.0 - protect) * conf_fade, 0.0, 1.0);
+    float lip_score = (mask_rgb.r - mask_rgb.g) - 1.3 * max(0.0, mask_rgb.g - mask_rgb.b);
+    float lip_guard = 1.0 - 0.85 * mouth_region * smoothstep(0.145, 0.225, lip_score);
+    float orig_luma = dot(center, vec3(0.299, 0.587, 0.114));
+    float orig_cb = 0.5 - 0.168736 * center.r - 0.331264 * center.g + 0.5 * center.b;
+    float orig_cr = 0.5 + 0.5 * center.r - 0.418688 * center.g - 0.081312 * center.b;
+    float dark_achrom = (1.0 - smoothstep(0.18, 0.36, orig_luma)) *
+                        (1.0 - smoothstep(0.08, 0.15, orig_cr - orig_cb));
+    float near_black = 1.0 - smoothstep(0.10, 0.21, orig_luma);
+    float dark_hair_guard = max(dark_achrom, near_black);
+    float tone_skin_mask = has_sem
+        ? clamp(face_oval * (0.08 + 0.92 * skin_prob) * lip_guard * (1.0 - 0.78 * dark_hair_guard) * conf_fade, 0.0, 1.0)
+        : clamp(skin_prob * lip_guard * (1.0 - 0.78 * dark_hair_guard), 0.0, 1.0);
+
+    vec3 color = center;
+    vec3 blur4 = center;
+
+    // 1. Noise-adaptive dual-frequency skin smoothing + local detail basis
+    if (u_smooth > 0.0001 || u_sharpen > 0.0001 || u_eye_brighten > 0.0001) {
+        vec2 step1 = u_texel_size * (1.15 + 1.85 * u_smooth);
+        vec2 step2 = step1 * 1.75;
         vec3 s0 = texture(u_input_tex, clamp(uv + vec2(step1.x, 0.0), vec2(0.0), u_uv_max)).rgb;
         vec3 s1 = texture(u_input_tex, clamp(uv - vec2(step1.x, 0.0), vec2(0.0), u_uv_max)).rgb;
         vec3 s2 = texture(u_input_tex, clamp(uv + vec2(0.0, step1.y), vec2(0.0), u_uv_max)).rgb;
         vec3 s3 = texture(u_input_tex, clamp(uv - vec2(0.0, step1.y), vec2(0.0), u_uv_max)).rgb;
-        vec3 s4 = texture(u_input_tex, clamp(uv + vec2(step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
-        vec3 s5 = texture(u_input_tex, clamp(uv + vec2(-step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
-        vec3 s6 = texture(u_input_tex, clamp(uv + vec2(step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
-        vec3 s7 = texture(u_input_tex, clamp(uv + vec2(-step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
+        blur4 = 0.25 * (s0 + s1 + s2 + s3);
 
-        if (u_smooth > 0.001) {
-            float inv_two_sigma2 = 1.0 / (2.0 * (0.045 + 0.14 * u_smooth) * (0.045 + 0.14 * u_smooth));
+        if (u_smooth > 0.0001) {
+            vec3 s4 = texture(u_input_tex, clamp(uv + vec2(step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
+            vec3 s5 = texture(u_input_tex, clamp(uv + vec2(-step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
+            vec3 s6 = texture(u_input_tex, clamp(uv + vec2(step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
+            vec3 s7 = texture(u_input_tex, clamp(uv + vec2(-step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
+
+            float sigma_r = 0.045 + 0.11 * u_smooth + 0.075 * noise_amt;
+            float inv_two_sigma2 = 1.0 / max(0.003, 2.0 * sigma_r * sigma_r);
             vec3 sum = center;
             float wsum = 1.0;
             vec3 d;
@@ -370,34 +583,149 @@ void main() {
             d = s6 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s6 * w; wsum += w;
             d = s7 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s7 * w; wsum += w;
 
-            vec3 smoothed = sum / max(wsum, 1e-4);
-            float smooth_mask = u_smooth * mix(0.22, 1.0, skin_prob) * (1.0 - protect);
-            color = mix(color, smoothed, clamp(smooth_mask, 0.0, 0.92));
+            vec3 bilat = sum / max(wsum, 1e-4);
+            vec3 lf_ref = (u_has_lowfreq > 0) ? low_freq : bilat;
+            vec3 lf_diff = lf_ref - bilat;
+            float lf_edge_w = exp(-dot(lf_diff, lf_diff) * (inv_two_sigma2 * 1.4));
+            vec3 guided_base = mix(bilat, lf_ref, lf_edge_w * (0.45 + 0.35 * u_smooth));
+
+            float micro_y = dot(center - bilat, vec3(0.299, 0.587, 0.114));
+            float tex_clamp = mix(0.045, 0.015, noise_amt);
+            float clean_tex = clamp(micro_y, -tex_clamp, tex_clamp);
+            float tex_keep = mix(0.32, 0.06, noise_amt) * (1.0 - 0.45 * u_smooth);
+
+            vec3 smoothed = clamp(guided_base + vec3(clean_tex * tex_keep), 0.0, 1.0);
+            color = mix(color, smoothed, clamp(u_smooth * skin_mask, 0.0, 0.94));
         }
+    }
 
-        if (u_sharpen > 0.001) {
-            vec3 blur4 = 0.25 * (s0 + s1 + s2 + s3);
-            vec3 high_pass = center - blur4;
-            float detail_boost = u_sharpen * (0.40 + 0.60 * protect);
-            color = clamp(color + high_pass * (detail_boost * 0.85), 0.0, 1.0);
+    // 2. Soft-Knee face backlight exposure compensation (excludes dark pupils, no black floor haze)
+    if (u_backlight > 0.0001) {
+        float bl_w = clamp(u_backlight * tone_skin_mask, 0.0, 1.0);
+        if (bl_w > 0.0001) {
+            float y = dot(color, vec3(0.299, 0.587, 0.114));
+            float dark_guard = smoothstep(0.06, 0.18, y);
+            float knee = (1.0 - y) * (1.0 - y) / (1.0 + 1.5 * y);
+            float target_y = clamp(y + bl_w * dark_guard * 0.52 * knee, 0.0, 0.98);
+            float max_gain = mix(2.15, 1.55, noise_amt);
+            float gain = clamp(target_y / max(y, 0.025), 1.0, max_gain);
+            float lift_blend = clamp((gain - 1.0) * 3.0, 0.0, 1.0);
+            vec3 lifted = color * gain;
+            vec3 soft_out = lifted / (vec3(1.0) + max(lifted - vec3(0.88), vec3(0.0)) * 0.65);
+            vec3 final_lift = mix(lifted, soft_out, lift_blend);
+            color = clamp(mix(color, final_lift, clamp(bl_w * dark_guard * 1.35, 0.0, 1.0)), 0.0, 1.0);
         }
     }
 
-    if (u_whiten > 0.001) {
-        float luma = dot(color, vec3(0.299, 0.587, 0.114));
-        float lifted = pow(max(luma, 1e-4), 1.0 - 0.30 * u_whiten);
-        float delta = (lifted - luma) * (0.35 + 0.65 * skin_prob) * (1.0 - 0.45 * protect);
-        color = clamp(color + vec3(delta * 0.96, delta * 0.99, delta * 1.03), 0.0, 1.0);
+    // 3. Under-eye tear-trough / nasolabial unidirectional dark-region low-frequency compensation
+    if (has_sem && u_shadow_cap > 0.0001) {
+        float shadow_w = min(sem.g, u_shadow_cap) * conf_fade * (1.0 - 0.75 * protect);
+        if (shadow_w > 0.0001) {
+            vec3 ref_skin = (u_has_lowfreq > 0) ? low_freq : color;
+            float cur_y = dot(color, vec3(0.299, 0.587, 0.114));
+            float ref_y = dot(ref_skin, vec3(0.299, 0.587, 0.114));
+            float deficit = max(0.0, ref_y - cur_y);
+            float fill_w = clamp(shadow_w * (0.45 + 2.4 * deficit), 0.0, 0.78);
+            vec3 target_col = mix(color, max(color, ref_skin), fill_w);
+            float dark_w = smoothstep(0.05, 0.18, cur_y) * smoothstep(0.04, 0.60, 1.0 - cur_y);
+            target_col += vec3(0.058, 0.048, 0.035) *
+                          (shadow_w * dark_w * (0.55 + 1.8 * deficit));
+            color = clamp(max(color, target_col), 0.0, 1.0);
+        }
     }
 
-    if (u_rosiness > 0.001) {
-        float blush_w = u_rosiness * skin_prob * (1.0 - protect);
-        color = clamp(color + vec3(0.065, -0.015, -0.022) * blush_w, 0.0, 1.0);
+    // 4. Whitening (tone-mapped luminance lift anchored at blacks & highlights)
+    if (u_whiten > 0.0001) {
+        float w_eff = clamp(u_whiten, 0.0, 1.0) / (1.0 + 0.15 * clamp(u_whiten, 0.0, 1.0));
+        float cur_y = dot(color, vec3(0.299, 0.587, 0.114));
+        float dark_anchor = smoothstep(0.06, 0.20, cur_y);
+        float hi_guard = 1.0 - smoothstep(0.68, 0.90, cur_y);
+        float w_weight = w_eff * tone_skin_mask * dark_anchor * hi_guard;
+        float luma_lift = w_weight * 0.190 * (1.0 - cur_y) * (0.38 + 0.62 * cur_y);
+        vec3 chroma_lift = w_weight * 0.048 * (1.0 - color) * (0.35 + 0.65 * color);
+        vec3 gain_dir = (color / max(cur_y, 0.08)) * 0.60 + 0.40;
+        vec3 lifted = color + luma_lift * gain_dir + chroma_lift;
+        color = clamp(lifted, 0.0, 1.0);
     }
 
-    if (u_has_lut > 0 && u_lut_strength > 0.001) {
+    // 5. Rosiness (subtle warm cheek/skin blush)
+    if (u_rosiness > 0.0001) {
+        float r_weight = u_rosiness * tone_skin_mask;
+        color.r = clamp(color.r + r_weight * 0.112 * (1.0 - color.r * 0.5), 0.0, 1.0);
+        color.g = clamp(color.g - r_weight * 0.014, 0.0, 1.0);
+        color.b = clamp(color.b - r_weight * 0.026, 0.0, 1.0);
+        float lip_sel = clamp((1.0 - lip_guard) / 0.85, 0.0, 1.0);
+        float face_gate = has_sem ? clamp(max(sem.r, protect) * conf_fade, 0.0, 1.0) : 1.0;
+        float lip_y = dot(color, vec3(0.299, 0.587, 0.114));
+        float lip_v = u_rosiness * lip_sel * face_gate * smoothstep(0.14, 0.32, lip_y);
+        color.r = clamp(color.r + lip_v * 0.055 * (1.0 - color.r * 0.5), 0.0, 1.0);
+        color.g = clamp(color.g + lip_v * 0.004, 0.0, 1.0);
+        color.b = clamp(color.b - lip_v * 0.024, 0.0, 1.0);
+    }
+
+    // 6. Noise-attenuated detail sharpen (portrait/feature masked)
+    if (u_sharpen > 0.0001) {
+        float raw_detail_y = dot(center - blur4, vec3(0.299, 0.587, 0.114));
+        float sharp_noise = clamp((noise_amt - 0.22) / 0.55, 0.0, 1.0) * (1.0 - protect);
+        float sharp_clamp = mix(0.16, 0.022, sharp_noise);
+        float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
+        float sharp_mask = has_sem
+            ? clamp(max(sem.r * 0.55, protect) * conf_fade, 0.0, 1.0)
+            : clamp(max(skin_prob * 0.45, protect), 0.0, 1.0);
+        float noise_atten = 1.0 - 0.65 * noise_amt * (1.0 - protect);
+        float detail_boost = u_sharpen * (0.45 + 0.35 * protect) * sharp_mask * noise_atten;
+        color = clamp(color + vec3(detail_y * detail_boost), 0.0, 1.0);
+    }
+
+    // 7. 512x512 (64^3, 8x8) Hald CLUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth)
+    if (lut_active) {
         vec3 lut_rgb = sampleHaldClut(color);
-        color = mix(color, lut_rgb, clamp(u_lut_strength, 0.0, 1.0));
+        float lut_w = has_sem
+            ? clamp(u_lut_strength, 0.0, 1.0) * mix(0.30, 1.0, clamp(max(sem.r, protect) * conf_fade, 0.0, 1.0))
+            : clamp(u_lut_strength, 0.0, 1.0);
+        lut_w *= (0.30 + 0.70 * lip_guard);
+        color = mix(color, lut_rgb, lut_w);
+    }
+
+    // 8. Conservative teeth de-yellowing (post-LUT; excludes dark-red tongue, gums & dark cavity)
+    if (has_sem && u_teeth_whiten > 0.0001) {
+        float raw_teeth = min(sem.b, u_teeth_whiten) * conf_fade;
+        if (raw_teeth > 0.0001) {
+            float ty = dot(color, vec3(0.299, 0.587, 0.114));
+            float cmax = max(color.r, max(color.g, color.b));
+            float cmin = min(color.r, min(color.g, color.b));
+            float sat = (cmax > 1e-4) ? ((cmax - cmin) / cmax) : 0.0;
+            float w_luma = smoothstep(0.26, 0.45, ty);
+            float w_not_red = 1.0 - smoothstep(0.06, 0.16, color.r - color.g);
+            float w_sat = 1.0 - smoothstep(0.32, 0.55, sat);
+            float teeth_w = raw_teeth * w_luma * w_not_red * w_sat;
+            if (teeth_w > 0.0001) {
+                vec3 deyellow = mix(color, vec3(ty), clamp(teeth_w * 0.66, 0.0, 0.72));
+                deyellow.b = min(1.0, deyellow.b + teeth_w * 0.055 * (1.0 - deyellow.b));
+                deyellow += vec3(teeth_w * 0.125 * (1.0 - ty));
+                color = clamp(deyellow, 0.0, 1.0);
+            }
+        }
+    }
+
+    // 9. Subtle eye brightening (post-LUT; sclera clean-up + iris clarity + catchlight)
+    if (has_sem && u_eye_brighten > 0.0001) {
+        float eye_w = min(sem.a, u_eye_brighten) * conf_fade;
+        if (eye_w > 0.0001) {
+            float ey = dot(color, vec3(0.299, 0.587, 0.114));
+            float cmax = max(color.r, max(color.g, color.b));
+            float cmin = min(color.r, min(color.g, color.b));
+            float sat = (cmax > 1e-4) ? ((cmax - cmin) / cmax) : 0.0;
+            float sclera_w = smoothstep(0.35, 0.65, ey) * (1.0 - smoothstep(0.22, 0.45, sat));
+            vec3 eye_col = color + vec3(eye_w * sclera_w * 0.12 * (1.0 - ey));
+            eye_col = mix(eye_col, vec3(dot(eye_col, vec3(0.299, 0.587, 0.114))), eye_w * sclera_w * 0.28);
+            float iris_w = smoothstep(0.08, 0.25, ey) * (1.0 - 0.5 * sclera_w);
+            vec3 eye_detail = center - blur4;
+            eye_col += eye_detail * (eye_w * iris_w * 0.72 * (1.0 - 0.5 * noise_amt));
+            float catchlight = smoothstep(0.60, 0.90, ey);
+            eye_col += vec3(eye_w * catchlight * 0.11);
+            color = clamp(eye_col, 0.0, 1.0);
+        }
     }
 
     frag_color = vec4(clamp(color, 0.0, 1.0), 1.0);
@@ -461,6 +789,36 @@ void main() {
 }
 )";
 
+// First Kawase downsample with foreground-stripped premultiplication (rgb*(1-m), 1-m)
+// to eliminate hair/shoulder halos around the portrait boundary.
+constexpr const char* kKawaseDownBgPremulFs300 = R"(#version 300 es
+precision mediump float;
+uniform sampler2D u_tex; // rgb=frame color, a=warped portrait mask
+uniform vec2 u_halfpixel;
+uniform float u_offset;
+uniform int u_has_mask;
+in vec2 v_uv;
+out vec4 frag_color;
+void main() {
+    vec2 o = u_halfpixel * u_offset;
+    vec4 s0 = texture(u_tex, v_uv);
+    vec4 s1 = texture(u_tex, clamp(v_uv - o, vec2(0.0), vec2(1.0)));
+    vec4 s2 = texture(u_tex, clamp(v_uv + o, vec2(0.0), vec2(1.0)));
+    vec4 s3 = texture(u_tex, clamp(v_uv + vec2(o.x, -o.y), vec2(0.0), vec2(1.0)));
+    vec4 s4 = texture(u_tex, clamp(v_uv - vec2(o.x, -o.y), vec2(0.0), vec2(1.0)));
+
+    float w0 = (u_has_mask > 0) ? clamp(1.0 - s0.a, 0.0, 1.0) : 1.0;
+    float w1 = (u_has_mask > 0) ? clamp(1.0 - s1.a, 0.0, 1.0) : 1.0;
+    float w2 = (u_has_mask > 0) ? clamp(1.0 - s2.a, 0.0, 1.0) : 1.0;
+    float w3 = (u_has_mask > 0) ? clamp(1.0 - s3.a, 0.0, 1.0) : 1.0;
+    float w4 = (u_has_mask > 0) ? clamp(1.0 - s4.a, 0.0, 1.0) : 1.0;
+
+    vec3 sum_rgb = s0.rgb * (4.0 * w0) + s1.rgb * w1 + s2.rgb * w2 + s3.rgb * w3 + s4.rgb * w4;
+    float sum_w = 4.0 * w0 + w1 + w2 + w3 + w4;
+    frag_color = vec4(sum_rgb * 0.125, sum_w * 0.125);
+}
+)";
+
 constexpr const char* kKawaseDownFs300 = R"(#version 300 es
 precision mediump float;
 uniform sampler2D u_tex;
@@ -470,12 +828,12 @@ in vec2 v_uv;
 out vec4 frag_color;
 void main() {
     vec2 o = u_halfpixel * u_offset;
-    vec3 sum = texture(u_tex, v_uv).rgb * 4.0;
-    sum += texture(u_tex, clamp(v_uv - o, vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + o, vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + vec2(o.x, -o.y), vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv - vec2(o.x, -o.y), vec2(0.0), vec2(1.0))).rgb;
-    frag_color = vec4(sum * 0.125, 1.0);
+    vec4 sum = texture(u_tex, v_uv) * 4.0;
+    sum += texture(u_tex, clamp(v_uv - o, vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + o, vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + vec2(o.x, -o.y), vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv - vec2(o.x, -o.y), vec2(0.0), vec2(1.0)));
+    frag_color = sum * 0.125;
 }
 )";
 
@@ -488,27 +846,30 @@ in vec2 v_uv;
 out vec4 frag_color;
 void main() {
     vec2 o = u_halfpixel * u_offset;
-    vec3 sum = texture(u_tex, clamp(v_uv + vec2(-o.x * 2.0, 0.0), vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + vec2(-o.x, o.y), vec2(0.0), vec2(1.0))).rgb * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2(0.0, o.y * 2.0), vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + vec2(o.x, o.y), vec2(0.0), vec2(1.0))).rgb * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2(o.x * 2.0, 0.0), vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + vec2(o.x, -o.y), vec2(0.0), vec2(1.0))).rgb * 2.0;
-    sum += texture(u_tex, clamp(v_uv + vec2(0.0, -o.y * 2.0), vec2(0.0), vec2(1.0))).rgb;
-    sum += texture(u_tex, clamp(v_uv + vec2(-o.x, -o.y), vec2(0.0), vec2(1.0))).rgb * 2.0;
-    frag_color = vec4(sum * (1.0 / 12.0), 1.0);
+    vec4 sum = texture(u_tex, clamp(v_uv + vec2(-o.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + vec2(-o.x, o.y), vec2(0.0), vec2(1.0))) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(0.0, o.y * 2.0), vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + vec2(o.x, o.y), vec2(0.0), vec2(1.0))) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(o.x * 2.0, 0.0), vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + vec2(o.x, -o.y), vec2(0.0), vec2(1.0))) * 2.0;
+    sum += texture(u_tex, clamp(v_uv + vec2(0.0, -o.y * 2.0), vec2(0.0), vec2(1.0)));
+    sum += texture(u_tex, clamp(v_uv + vec2(-o.x, -o.y), vec2(0.0), vec2(1.0))) * 2.0;
+    frag_color = sum * (1.0 / 12.0);
 }
 )";
 
 constexpr const char* kPass3CompositeFs300 = R"(#version 300 es
 precision highp float;
 uniform sampler2D u_pass2_tex; // rgb=warped foreground, a=warped mask
-uniform sampler2D u_bg_tex;    // Dual-Kawase blur or virtual background image
+uniform sampler2D u_bg_tex;    // Premul Dual-Kawase blur or virtual background image
 uniform vec2 u_texel_size;
 uniform vec2 u_bg_uv_scale;
 uniform vec2 u_bg_uv_offset;
 uniform float u_edge_feather;
-uniform int u_vb_mode; // 0=passthrough, 1=blur, 2=image
+uniform float u_blur_strength;
+uniform int u_vb_mode;        // 0=passthrough, 1=blur, 2=image
+uniform int u_has_mask;       // 0/1
+uniform int u_privacy_shield; // 1 when fail-closed privacy shield is active without seg mask
 
 in vec2 v_uv;
 out vec4 frag_color;
@@ -524,37 +885,54 @@ void main() {
         return;
     }
 
-    // Joint bilateral guided feathering on synchronously warped mask alpha.
-    float center_luma = luma(fg.rgb);
-    float radius = 0.75 + 2.75 * u_edge_feather;
-    float sigma_r = 0.08 + 0.08 * u_edge_feather;
-    float inv_two_sigma2 = 1.0 / (2.0 * sigma_r * sigma_r);
+    float final_alpha = 1.0;
+    bool shield_active = (u_privacy_shield > 0 && u_has_mask == 0);
+    if (shield_active) {
+        final_alpha = 0.0;
+    } else if (u_has_mask > 0) {
+        // Joint bilateral guided feathering on synchronously warped mask alpha.
+        float center_luma = luma(fg.rgb);
+        float radius = 0.75 + 2.75 * u_edge_feather;
+        float sigma_r = 0.08 + 0.08 * u_edge_feather;
+        float inv_two_sigma2 = 1.0 / (2.0 * sigma_r * sigma_r);
 
-    float alpha_sum = fg.a * 1.25;
-    float w_sum = 1.25;
+        float alpha_sum = fg.a * 1.25;
+        float w_sum = 1.25;
 
-    const vec2 kOffsets[8] = vec2[8](
-        vec2( 1.0,  0.0), vec2(-1.0,  0.0),
-        vec2( 0.0,  1.0), vec2( 0.0, -1.0),
-        vec2( 0.707,  0.707), vec2(-0.707,  0.707),
-        vec2( 0.707, -0.707), vec2(-0.707, -0.707)
-    );
+        const vec2 kOffsets[8] = vec2[8](
+            vec2( 1.0,  0.0), vec2(-1.0,  0.0),
+            vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+            vec2( 0.707,  0.707), vec2(-0.707,  0.707),
+            vec2( 0.707, -0.707), vec2(-0.707, -0.707)
+        );
 
-    for (int i = 0; i < 8; ++i) {
-        vec2 suv = clamp(v_uv + kOffsets[i] * u_texel_size * radius, vec2(0.0), vec2(1.0));
-        vec4 s = texture(u_pass2_tex, suv);
-        float dl = luma(s.rgb) - center_luma;
-        float w = exp(-(dl * dl) * inv_two_sigma2) * (i < 4 ? 1.0 : 0.75);
-        alpha_sum += s.a * w;
-        w_sum += w;
+        for (int i = 0; i < 8; ++i) {
+            vec2 suv = clamp(v_uv + kOffsets[i] * u_texel_size * radius, vec2(0.0), vec2(1.0));
+            vec4 s = texture(u_pass2_tex, suv);
+            float dl = luma(s.rgb) - center_luma;
+            float w = exp(-(dl * dl) * inv_two_sigma2) * (i < 4 ? 1.0 : 0.75);
+            alpha_sum += s.a * w;
+            w_sum += w;
+        }
+
+        float guided_alpha = clamp(alpha_sum / max(w_sum, 1e-4), 0.0, 1.0);
+        float crisp_alpha = smoothstep(0.14, 0.86, guided_alpha);
+        final_alpha = mix(crisp_alpha, guided_alpha, 0.30 + 0.55 * u_edge_feather);
     }
 
-    float guided_alpha = clamp(alpha_sum / max(w_sum, 1e-4), 0.0, 1.0);
-    float crisp_alpha = smoothstep(0.14, 0.86, guided_alpha);
-    float final_alpha = mix(crisp_alpha, guided_alpha, 0.30 + 0.55 * u_edge_feather);
+    vec3 bg = fg.rgb;
+    if (u_vb_mode == 1) {
+        vec4 blur_premul = texture(u_bg_tex, v_uv);
+        float bw = blur_premul.a;
+        vec3 unpremul = clamp(blur_premul.rgb / max(bw, 0.015), 0.0, 1.0);
+        vec3 blurred = mix(fg.rgb, unpremul, smoothstep(0.005, 0.04, bw));
+        float blur_amt = shield_active ? 1.0 : clamp(u_blur_strength, 0.0, 1.0);
+        bg = mix(fg.rgb, blurred, blur_amt);
+    } else if (u_vb_mode == 2) {
+        vec2 bg_uv = clamp(v_uv * u_bg_uv_scale + u_bg_uv_offset, vec2(0.0), vec2(1.0));
+        bg = texture(u_bg_tex, bg_uv).rgb;
+    }
 
-    vec2 bg_uv = clamp(v_uv * u_bg_uv_scale + u_bg_uv_offset, vec2(0.0), vec2(1.0));
-    vec3 bg = texture(u_bg_tex, bg_uv).rgb;
     vec3 out_rgb = mix(bg, fg.rgb, final_alpha);
     frag_color = vec4(out_rgb, 1.0);
 }
@@ -647,6 +1025,130 @@ void UploadRgbaTexture2D(GLuint& tex,
     cached_rev = view.revision;
 }
 
+void UploadCpuPlaneTexture2D(GLuint& tex,
+                             uint32_t& cached_w,
+                             uint32_t& cached_h,
+                             GLenum& cached_ifmt,
+                             const uint8_t* data,
+                             uint32_t width,
+                             uint32_t height,
+                             uint32_t stride_bytes,
+                             GLenum internal_fmt,
+                             GLenum fmt,
+                             uint32_t bpp,
+                             std::vector<uint8_t>& scratch) noexcept {
+    const bool realloc_storage =
+        (tex == 0 || cached_w != width || cached_h != height || cached_ifmt != internal_fmt);
+    if (!tex) {
+        glGenTextures(1, &tex);
+    }
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (realloc_storage) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    const uint32_t packed_stride = width * bpp;
+    const uint32_t stride = (stride_bytes == 0) ? packed_stride : stride_bytes;
+    const uint8_t* src = data;
+    bool set_row_len = false;
+    if (stride != packed_stride) {
+        if ((stride % bpp) == 0) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(stride / bpp));
+            set_row_len = true;
+        } else {
+            scratch.resize(static_cast<size_t>(packed_stride) * height);
+            for (uint32_t y = 0; y < height; ++y) {
+                std::memcpy(scratch.data() + static_cast<size_t>(y) * packed_stride,
+                            data + static_cast<size_t>(y) * stride,
+                            packed_stride);
+            }
+            src = scratch.data();
+        }
+    }
+    if (realloc_storage) {
+        glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internal_fmt),
+                     static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                     0, fmt, GL_UNSIGNED_BYTE, src);
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
+                        static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                        fmt, GL_UNSIGNED_BYTE, src);
+    }
+    if (set_row_len) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
+    cached_w = width;
+    cached_h = height;
+    cached_ifmt = internal_fmt;
+}
+
+inline uint8_t RgbToYLimited601(int r, int g, int b) noexcept {
+    const int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+    return static_cast<uint8_t>(std::clamp(y, 0, 255));
+}
+
+inline void RgbToUvLimited601(int r, int g, int b, uint8_t& out_u, uint8_t& out_v) noexcept {
+    const int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+    const int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    out_u = static_cast<uint8_t>(std::clamp(u, 0, 255));
+    out_v = static_cast<uint8_t>(std::clamp(v, 0, 255));
+}
+
+void ConvertRgbaToYuvPlanes(const uint8_t* rgba,
+                            uint32_t width,
+                            uint32_t height,
+                            uint8_t* dst_y,
+                            uint32_t dst_y_stride,
+                            uint8_t* dst_u,
+                            uint32_t dst_u_stride,
+                            uint8_t* dst_v,
+                            uint32_t dst_v_stride,
+                            bool nv12_interleaved) noexcept {
+    const uint32_t rgba_stride = width * 4u;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* srow = rgba + size_t{y} * rgba_stride;
+        uint8_t* yrow = dst_y + size_t{y} * dst_y_stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t* p = srow + size_t{x} * 4u;
+            yrow[x] = RgbToYLimited601(p[0], p[1], p[2]);
+        }
+    }
+    const uint32_t cw = (width + 1u) / 2u;
+    const uint32_t ch = (height + 1u) / 2u;
+    for (uint32_t cy = 0; cy < ch; ++cy) {
+        const uint32_t y0 = cy * 2u;
+        const uint32_t y1 = std::min(height - 1u, y0 + 1u);
+        const uint8_t* r0 = rgba + size_t{y0} * rgba_stride;
+        const uint8_t* r1 = rgba + size_t{y1} * rgba_stride;
+        uint8_t* urow = dst_u + size_t{cy} * dst_u_stride;
+        uint8_t* vrow = nv12_interleaved ? nullptr : (dst_v + size_t{cy} * dst_v_stride);
+        for (uint32_t cx = 0; cx < cw; ++cx) {
+            const uint32_t x0 = cx * 2u;
+            const uint32_t x1 = std::min(width - 1u, x0 + 1u);
+            const uint8_t* p00 = r0 + size_t{x0} * 4u;
+            const uint8_t* p10 = r0 + size_t{x1} * 4u;
+            const uint8_t* p01 = r1 + size_t{x0} * 4u;
+            const uint8_t* p11 = r1 + size_t{x1} * 4u;
+            const int r = (int{p00[0]} + int{p10[0]} + int{p01[0]} + int{p11[0]} + 2) >> 2;
+            const int g = (int{p00[1]} + int{p10[1]} + int{p01[1]} + int{p11[1]} + 2) >> 2;
+            const int b = (int{p00[2]} + int{p10[2]} + int{p01[2]} + int{p11[2]} + 2) >> 2;
+            uint8_t u_val = 128u;
+            uint8_t v_val = 128u;
+            RgbToUvLimited601(r, g, b, u_val, v_val);
+            if (nv12_interleaved) {
+                urow[size_t{cx} * 2u + 0u] = u_val;
+                urow[size_t{cx} * 2u + 1u] = v_val;
+            } else {
+                urow[cx] = u_val;
+                vrow[cx] = v_val;
+            }
+        }
+    }
+}
+
 } // namespace
 
 struct Gles3EffectRenderer::Impl {
@@ -654,11 +1156,44 @@ struct Gles3EffectRenderer::Impl {
     GLuint oes_blit_prog = 0;
     GLint oes_blit_tex_loc = -1;
 
+    GLuint cpu_yuv_decode_prog = 0;
+    struct CpuYuvDecodeLocs {
+        GLint plane0 = -1;
+        GLint plane1 = -1;
+        GLint plane2 = -1;
+        GLint yuv_format = -1;
+    } cpu_yuv_locs{};
+
+    GLuint blit_2d_prog = 0;
+    GLuint blit_oes_prog = 0;
+    struct BlitLocs {
+        GLint input_tex = -1;
+        GLint uv_scale = -1;
+        GLint rotation_mode = -1;
+        GLint mirror_h = -1;
+        GLint uv_max = -1;
+    } blit_2d_locs{}, blit_oes_locs{};
+
+    GLuint prepass_2d_prog = 0;
+    GLuint prepass_oes_prog = 0;
+    struct PrepassLocs {
+        GLint input_tex = -1;
+        GLint uv_scale = -1;
+        GLint rotation_mode = -1;
+        GLint mirror_h = -1;
+        GLint texel_size = -1;
+        GLint uv_max = -1;
+        GLint smooth = -1;
+        GLint estimated_noise = -1;
+    } prepass_2d_locs{}, prepass_oes_locs{};
+
     GLuint pass1_2d_prog = 0;
     GLuint pass1_oes_prog = 0;
     struct Pass1Locs {
         GLint input_tex = -1;
         GLint lut_tex = -1;
+        GLint skin_lowfreq_tex = -1;
+        GLint semantic_mask_tex = -1;
         GLint uv_scale = -1;
         GLint rotation_mode = -1;
         GLint mirror_h = -1;
@@ -669,7 +1204,15 @@ struct Gles3EffectRenderer::Impl {
         GLint rosiness = -1;
         GLint sharpen = -1;
         GLint lut_strength = -1;
+        GLint backlight = -1;
+        GLint shadow_cap = -1;
+        GLint teeth_whiten = -1;
+        GLint eye_brighten = -1;
+        GLint conf_fade = -1;
+        GLint estimated_noise = -1;
         GLint has_lut = -1;
+        GLint has_lowfreq = -1;
+        GLint has_semantic_mask = -1;
         GLint protect_count = -1;
         GLint protect_center_invr = -1;
         GLint protect_rot = -1;
@@ -684,6 +1227,12 @@ struct Gles3EffectRenderer::Impl {
         GLint inv_aspect = -1;
         GLint has_mask = -1;
     } pass2_locs{};
+
+    GLuint kawase_down_premul_prog = 0;
+    GLint kawase_down_premul_tex_loc = -1;
+    GLint kawase_down_premul_halfpixel_loc = -1;
+    GLint kawase_down_premul_offset_loc = -1;
+    GLint kawase_down_premul_has_mask_loc = -1;
 
     GLuint kawase_down_prog = 0;
     GLint kawase_down_tex_loc = -1;
@@ -703,7 +1252,10 @@ struct Gles3EffectRenderer::Impl {
         GLint bg_uv_scale = -1;
         GLint bg_uv_offset = -1;
         GLint edge_feather = -1;
+        GLint blur_strength = -1;
         GLint vb_mode = -1;
+        GLint has_mask = -1;
+        GLint privacy_shield = -1;
     } pass3_locs{};
 
     // Geometry buffers
@@ -713,11 +1265,18 @@ struct Gles3EffectRenderer::Impl {
     GLuint mesh_vbo = 0;
     GLuint mesh_ebo = 0;
 
+    // 1x1 zeroed RGBA8 texture to safely bind unused sampler2D units (avoids OES/2D sampler collision)
+    GLuint dummy_2d_tex = 0;
+
     // Bounded intermediate render targets (reused across frames)
     uint32_t target_w = 0;
     uint32_t target_h = 0;
     GLuint oes_blit_tex = 0;
     GLuint oes_blit_fbo = 0;
+    GLuint skin_lowfreq_tex = 0;
+    GLuint skin_lowfreq_fbo = 0;
+    uint32_t skin_lowfreq_w = 0;
+    uint32_t skin_lowfreq_h = 0;
     GLuint pass1_tex = 0;
     GLuint pass1_fbo = 0;
     GLuint pass2_tex = 0;
@@ -737,7 +1296,12 @@ struct Gles3EffectRenderer::Impl {
     uint64_t last_mask_rev = 0;
     std::vector<uint8_t> ema_mask; // Lazily allocated only while segmentation is active
 
-    // Optional Virtual BG and Hald CLUT textures
+    // Optional 256x144 RGBA8 Semantic Face Mask, Virtual BG and Hald CLUT textures
+    GLuint semantic_mask_tex = 0;
+    uint32_t semantic_mask_w = 0;
+    uint32_t semantic_mask_h = 0;
+    uint64_t semantic_mask_rev = 0;
+
     GLuint bg_tex = 0;
     uint32_t bg_w = 0;
     uint32_t bg_h = 0;
@@ -748,13 +1312,66 @@ struct Gles3EffectRenderer::Impl {
     uint32_t lut_h = 0;
     uint64_t lut_rev = 0;
 
+    // Reusable CPU camera upload / decode / offscreen readback resources (lazily allocated)
+    std::array<GLuint, 3> cpu_plane_tex{};
+    std::array<uint32_t, 3> cpu_plane_w{};
+    std::array<uint32_t, 3> cpu_plane_h{};
+    std::array<GLenum, 3> cpu_plane_ifmt{};
+    GLuint cpu_decoded_tex = 0;
+    GLuint cpu_decoded_fbo = 0;
+    uint32_t cpu_decoded_w = 0;
+    uint32_t cpu_decoded_h = 0;
+    GLuint cpu_out_tex = 0;
+    GLuint cpu_out_fbo = 0;
+    uint32_t cpu_out_w = 0;
+    uint32_t cpu_out_h = 0;
+    std::vector<uint8_t> cpu_readback_rgba;
+    std::vector<uint8_t> cpu_out_yuv;
+
+    // Dual-slot aspect-preserving non-blocking PBO async inference downsample ring (lazily allocated)
+    GLuint infer_tex = 0;
+    GLuint infer_fbo = 0;
+    uint32_t infer_fbo_w = 0;
+    uint32_t infer_fbo_h = 0;
+    std::array<GLuint, kAsyncInferSlots> infer_pbos{};
+    std::array<GLsync, kAsyncInferSlots> infer_pbo_fences{nullptr, nullptr};
+    std::array<bool, kAsyncInferSlots> infer_pbo_pending{false, false};
+    std::array<int64_t, kAsyncInferSlots> infer_pbo_timestamp_us{0, 0};
+    std::array<uint32_t, kAsyncInferSlots> infer_pbo_rotation{0, 0};
+    std::array<uint32_t, kAsyncInferSlots> infer_pbo_w{0, 0};
+    std::array<uint32_t, kAsyncInferSlots> infer_pbo_h{0, 0};
+    std::array<size_t, kAsyncInferSlots> infer_pbo_bytes{0, 0};
+    uint32_t infer_write_slot = 0;
+    int64_t last_input_timestamp_us = 0;
+
     std::vector<uint8_t> upload_scratch; // Lazily allocated only for odd-strided CPU uploads
 
     Gles3RendererStats stats{};
 
+    static void QueryBlitLocs(GLuint prog, BlitLocs& l) noexcept {
+        l.input_tex = glGetUniformLocation(prog, "u_input_tex");
+        l.uv_scale = glGetUniformLocation(prog, "u_uv_scale");
+        l.rotation_mode = glGetUniformLocation(prog, "u_rotation_mode");
+        l.mirror_h = glGetUniformLocation(prog, "u_mirror_h");
+        l.uv_max = glGetUniformLocation(prog, "u_uv_max");
+    }
+
+    static void QueryPrepassLocs(GLuint prog, PrepassLocs& l) noexcept {
+        l.input_tex = glGetUniformLocation(prog, "u_input_tex");
+        l.uv_scale = glGetUniformLocation(prog, "u_uv_scale");
+        l.rotation_mode = glGetUniformLocation(prog, "u_rotation_mode");
+        l.mirror_h = glGetUniformLocation(prog, "u_mirror_h");
+        l.texel_size = glGetUniformLocation(prog, "u_texel_size");
+        l.uv_max = glGetUniformLocation(prog, "u_uv_max");
+        l.smooth = glGetUniformLocation(prog, "u_smooth");
+        l.estimated_noise = glGetUniformLocation(prog, "u_estimated_noise");
+    }
+
     static void QueryPass1Locs(GLuint prog, Pass1Locs& l) noexcept {
         l.input_tex = glGetUniformLocation(prog, "u_input_tex");
         l.lut_tex = glGetUniformLocation(prog, "u_lut_tex");
+        l.skin_lowfreq_tex = glGetUniformLocation(prog, "u_skin_lowfreq_tex");
+        l.semantic_mask_tex = glGetUniformLocation(prog, "u_semantic_mask_tex");
         l.uv_scale = glGetUniformLocation(prog, "u_uv_scale");
         l.rotation_mode = glGetUniformLocation(prog, "u_rotation_mode");
         l.mirror_h = glGetUniformLocation(prog, "u_mirror_h");
@@ -765,7 +1382,15 @@ struct Gles3EffectRenderer::Impl {
         l.rosiness = glGetUniformLocation(prog, "u_rosiness");
         l.sharpen = glGetUniformLocation(prog, "u_sharpen");
         l.lut_strength = glGetUniformLocation(prog, "u_lut_strength");
+        l.backlight = glGetUniformLocation(prog, "u_backlight");
+        l.shadow_cap = glGetUniformLocation(prog, "u_shadow_cap");
+        l.teeth_whiten = glGetUniformLocation(prog, "u_teeth_whiten");
+        l.eye_brighten = glGetUniformLocation(prog, "u_eye_brighten");
+        l.conf_fade = glGetUniformLocation(prog, "u_conf_fade");
+        l.estimated_noise = glGetUniformLocation(prog, "u_estimated_noise");
         l.has_lut = glGetUniformLocation(prog, "u_has_lut");
+        l.has_lowfreq = glGetUniformLocation(prog, "u_has_lowfreq");
+        l.has_semantic_mask = glGetUniformLocation(prog, "u_has_semantic_mask");
         l.protect_count = glGetUniformLocation(prog, "u_protect_count");
         l.protect_center_invr = glGetUniformLocation(prog, "u_protect_center_invr");
         l.protect_rot = glGetUniformLocation(prog, "u_protect_rot");
@@ -851,9 +1476,15 @@ struct Gles3EffectRenderer::Impl {
 
     void ReleaseGlObjects() noexcept {
         if (oes_blit_prog) { glDeleteProgram(oes_blit_prog); oes_blit_prog = 0; }
+        if (cpu_yuv_decode_prog) { glDeleteProgram(cpu_yuv_decode_prog); cpu_yuv_decode_prog = 0; }
+        if (blit_2d_prog) { glDeleteProgram(blit_2d_prog); blit_2d_prog = 0; }
+        if (blit_oes_prog) { glDeleteProgram(blit_oes_prog); blit_oes_prog = 0; }
+        if (prepass_2d_prog) { glDeleteProgram(prepass_2d_prog); prepass_2d_prog = 0; }
+        if (prepass_oes_prog) { glDeleteProgram(prepass_oes_prog); prepass_oes_prog = 0; }
         if (pass1_2d_prog) { glDeleteProgram(pass1_2d_prog); pass1_2d_prog = 0; }
         if (pass1_oes_prog) { glDeleteProgram(pass1_oes_prog); pass1_oes_prog = 0; }
         if (pass2_prog) { glDeleteProgram(pass2_prog); pass2_prog = 0; }
+        if (kawase_down_premul_prog) { glDeleteProgram(kawase_down_premul_prog); kawase_down_premul_prog = 0; }
         if (kawase_down_prog) { glDeleteProgram(kawase_down_prog); kawase_down_prog = 0; }
         if (kawase_up_prog) { glDeleteProgram(kawase_up_prog); kawase_up_prog = 0; }
         if (pass3_prog) { glDeleteProgram(pass3_prog); pass3_prog = 0; }
@@ -863,8 +1494,11 @@ struct Gles3EffectRenderer::Impl {
         if (mesh_vao) { glDeleteVertexArrays(1, &mesh_vao); mesh_vao = 0; }
         if (mesh_vbo) { glDeleteBuffers(1, &mesh_vbo); mesh_vbo = 0; }
         if (mesh_ebo) { glDeleteBuffers(1, &mesh_ebo); mesh_ebo = 0; }
+        if (dummy_2d_tex) { glDeleteTextures(1, &dummy_2d_tex); dummy_2d_tex = 0; }
 
         DeleteRenderTarget(oes_blit_tex, oes_blit_fbo);
+        DeleteRenderTarget(skin_lowfreq_tex, skin_lowfreq_fbo);
+        skin_lowfreq_w = skin_lowfreq_h = 0;
         DeleteRenderTarget(pass1_tex, pass1_fbo);
         DeleteRenderTarget(pass2_tex, pass2_fbo);
         DeleteRenderTarget(pass2_pingpong_tex, pass2_pingpong_fbo);
@@ -876,18 +1510,57 @@ struct Gles3EffectRenderer::Impl {
         target_w = 0;
         target_h = 0;
 
+        DeleteRenderTarget(cpu_decoded_tex, cpu_decoded_fbo);
+        cpu_decoded_w = cpu_decoded_h = 0;
+        DeleteRenderTarget(cpu_out_tex, cpu_out_fbo);
+        cpu_out_w = cpu_out_h = 0;
+        for (uint32_t i = 0; i < 3u; ++i) {
+            if (cpu_plane_tex[i]) {
+                glDeleteTextures(1, &cpu_plane_tex[i]);
+                cpu_plane_tex[i] = 0;
+            }
+            cpu_plane_w[i] = 0;
+            cpu_plane_h[i] = 0;
+            cpu_plane_ifmt[i] = 0;
+        }
+
+        DeleteRenderTarget(infer_tex, infer_fbo);
+        infer_fbo_w = 0;
+        infer_fbo_h = 0;
+        for (uint32_t i = 0; i < kAsyncInferSlots; ++i) {
+            if (infer_pbo_fences[i]) {
+                glDeleteSync(infer_pbo_fences[i]);
+                infer_pbo_fences[i] = nullptr;
+            }
+            if (infer_pbos[i]) {
+                glDeleteBuffers(1, &infer_pbos[i]);
+                infer_pbos[i] = 0;
+            }
+            infer_pbo_pending[i] = false;
+            infer_pbo_timestamp_us[i] = 0;
+            infer_pbo_rotation[i] = 0;
+            infer_pbo_w[i] = 0;
+            infer_pbo_h[i] = 0;
+            infer_pbo_bytes[i] = 0;
+        }
+        infer_write_slot = 0;
+
         if (mask_tex) { glDeleteTextures(1, &mask_tex); mask_tex = 0; }
+        if (semantic_mask_tex) { glDeleteTextures(1, &semantic_mask_tex); semantic_mask_tex = 0; }
         if (bg_tex) { glDeleteTextures(1, &bg_tex); bg_tex = 0; }
         if (lut_tex) { glDeleteTextures(1, &lut_tex); lut_tex = 0; }
         mask_w = mask_h = 0;
+        semantic_mask_w = semantic_mask_h = 0;
         bg_w = bg_h = 0;
         lut_w = lut_h = 0;
-        last_mask_rev = bg_rev = lut_rev = 0;
+        last_mask_rev = semantic_mask_rev = bg_rev = lut_rev = 0;
     }
 
     void ReleaseCpuScratch() noexcept {
         std::vector<uint8_t>{}.swap(ema_mask);
         std::vector<uint8_t>{}.swap(upload_scratch);
+        std::vector<uint8_t>{}.swap(cpu_readback_rgba);
+        std::vector<uint8_t>{}.swap(cpu_out_yuv);
     }
 };
 
@@ -1025,10 +1698,19 @@ bool Gles3EffectRenderer::EnsureShaders() {
 
     if (supports_external_essl3_) {
         const std::string fs_oes = BuildPass1FragmentShader300(true);
+        const std::string pre_oes = BuildPrepassLowFreqFragmentShader300(true);
+        const std::string blit_oes = BuildBlitInputFragmentShader300(true);
         impl_->pass1_oes_prog = LinkProgram(kPass1Vs300, fs_oes.c_str());
-        if (impl_->pass1_oes_prog) {
+        impl_->prepass_oes_prog = LinkProgram(kPass1Vs300, pre_oes.c_str());
+        impl_->blit_oes_prog = LinkProgram(kPass1Vs300, blit_oes.c_str());
+        if (impl_->pass1_oes_prog && impl_->prepass_oes_prog && impl_->blit_oes_prog) {
             Impl::QueryPass1Locs(impl_->pass1_oes_prog, impl_->pass1_oes_locs);
+            Impl::QueryPrepassLocs(impl_->prepass_oes_prog, impl_->prepass_oes_locs);
+            Impl::QueryBlitLocs(impl_->blit_oes_prog, impl_->blit_oes_locs);
         } else {
+            if (impl_->pass1_oes_prog) { glDeleteProgram(impl_->pass1_oes_prog); impl_->pass1_oes_prog = 0; }
+            if (impl_->prepass_oes_prog) { glDeleteProgram(impl_->prepass_oes_prog); impl_->prepass_oes_prog = 0; }
+            if (impl_->blit_oes_prog) { glDeleteProgram(impl_->blit_oes_prog); impl_->blit_oes_prog = 0; }
             supports_external_essl3_ = false;
         }
     }
@@ -1039,6 +1721,29 @@ bool Gles3EffectRenderer::EnsureShaders() {
         return false;
     }
     Impl::QueryPass1Locs(impl_->pass1_2d_prog, impl_->pass1_2d_locs);
+
+    const std::string pre_2d = BuildPrepassLowFreqFragmentShader300(false);
+    impl_->prepass_2d_prog = LinkProgram(kPass1Vs300, pre_2d.c_str());
+    if (!impl_->prepass_2d_prog) {
+        return false;
+    }
+    Impl::QueryPrepassLocs(impl_->prepass_2d_prog, impl_->prepass_2d_locs);
+
+    const std::string blit_2d = BuildBlitInputFragmentShader300(false);
+    impl_->blit_2d_prog = LinkProgram(kPass1Vs300, blit_2d.c_str());
+    if (!impl_->blit_2d_prog) {
+        return false;
+    }
+    Impl::QueryBlitLocs(impl_->blit_2d_prog, impl_->blit_2d_locs);
+
+    impl_->cpu_yuv_decode_prog = LinkProgram(kFullscreenQuadVs300, kCpuYuvDecodeFs300);
+    if (!impl_->cpu_yuv_decode_prog) {
+        return false;
+    }
+    impl_->cpu_yuv_locs.plane0 = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_plane0");
+    impl_->cpu_yuv_locs.plane1 = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_plane1");
+    impl_->cpu_yuv_locs.plane2 = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_plane2");
+    impl_->cpu_yuv_locs.yuv_format = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_yuv_format");
 
     if (!supports_external_essl3_) {
         impl_->oes_blit_prog = LinkProgram(kOesBlitVs100, kOesBlitFs100);
@@ -1058,11 +1763,16 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->pass2_locs.inv_aspect = glGetUniformLocation(impl_->pass2_prog, "u_inv_aspect");
     impl_->pass2_locs.has_mask = glGetUniformLocation(impl_->pass2_prog, "u_has_mask");
 
+    impl_->kawase_down_premul_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownBgPremulFs300);
     impl_->kawase_down_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownFs300);
     impl_->kawase_up_prog = LinkProgram(kFullscreenQuadVs300, kKawaseUpFs300);
-    if (!impl_->kawase_down_prog || !impl_->kawase_up_prog) {
+    if (!impl_->kawase_down_premul_prog || !impl_->kawase_down_prog || !impl_->kawase_up_prog) {
         return false;
     }
+    impl_->kawase_down_premul_tex_loc = glGetUniformLocation(impl_->kawase_down_premul_prog, "u_tex");
+    impl_->kawase_down_premul_halfpixel_loc = glGetUniformLocation(impl_->kawase_down_premul_prog, "u_halfpixel");
+    impl_->kawase_down_premul_offset_loc = glGetUniformLocation(impl_->kawase_down_premul_prog, "u_offset");
+    impl_->kawase_down_premul_has_mask_loc = glGetUniformLocation(impl_->kawase_down_premul_prog, "u_has_mask");
     impl_->kawase_down_tex_loc = glGetUniformLocation(impl_->kawase_down_prog, "u_tex");
     impl_->kawase_down_halfpixel_loc = glGetUniformLocation(impl_->kawase_down_prog, "u_halfpixel");
     impl_->kawase_down_offset_loc = glGetUniformLocation(impl_->kawase_down_prog, "u_offset");
@@ -1080,7 +1790,21 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->pass3_locs.bg_uv_scale = glGetUniformLocation(impl_->pass3_prog, "u_bg_uv_scale");
     impl_->pass3_locs.bg_uv_offset = glGetUniformLocation(impl_->pass3_prog, "u_bg_uv_offset");
     impl_->pass3_locs.edge_feather = glGetUniformLocation(impl_->pass3_prog, "u_edge_feather");
+    impl_->pass3_locs.blur_strength = glGetUniformLocation(impl_->pass3_prog, "u_blur_strength");
     impl_->pass3_locs.vb_mode = glGetUniformLocation(impl_->pass3_prog, "u_vb_mode");
+    impl_->pass3_locs.has_mask = glGetUniformLocation(impl_->pass3_prog, "u_has_mask");
+    impl_->pass3_locs.privacy_shield = glGetUniformLocation(impl_->pass3_prog, "u_privacy_shield");
+
+    // 1x1 zeroed dummy 2D texture for unbound optional sampler2D slots
+    static constexpr uint8_t kZeroPixel[4] = {0, 0, 0, 0};
+    glGenTextures(1, &impl_->dummy_2d_tex);
+    glBindTexture(GL_TEXTURE_2D, impl_->dummy_2d_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, kZeroPixel);
 
     // Static fullscreen quad VAO/VBO (NDC xy + UV [0, 1])
     static constexpr float kQuadVerts[] = {
@@ -1127,7 +1851,11 @@ bool Gles3EffectRenderer::EnsureShaders() {
 }
 
 bool Gles3EffectRenderer::EnsurePassTargets(
-    uint32_t width, uint32_t height, bool need_kawase, bool need_pingpong) {
+    uint32_t width,
+    uint32_t height,
+    bool need_kawase,
+    bool need_pingpong,
+    bool need_lowfreq) {
     if (!impl_ || width == 0 || height == 0) {
         return false;
     }
@@ -1136,6 +1864,9 @@ bool Gles3EffectRenderer::EnsurePassTargets(
         CreateRenderTargetTexture(impl_->pass1_tex, impl_->pass1_fbo, width, height);
         CreateRenderTargetTexture(impl_->pass2_tex, impl_->pass2_fbo, width, height);
         DeleteRenderTarget(impl_->oes_blit_tex, impl_->oes_blit_fbo);
+        DeleteRenderTarget(impl_->skin_lowfreq_tex, impl_->skin_lowfreq_fbo);
+        impl_->skin_lowfreq_w = 0;
+        impl_->skin_lowfreq_h = 0;
         DeleteRenderTarget(impl_->pass2_pingpong_tex, impl_->pass2_pingpong_fbo);
         for (uint32_t i = 0; i < kMaxKawaseLevels; ++i) {
             DeleteRenderTarget(impl_->kawase_tex[i], impl_->kawase_fbo[i]);
@@ -1144,6 +1875,14 @@ bool Gles3EffectRenderer::EnsurePassTargets(
         }
         impl_->target_w = width;
         impl_->target_h = height;
+    }
+
+    if (need_lowfreq && impl_->skin_lowfreq_fbo == 0) {
+        const uint32_t lw = std::max(1u, width / 4u);
+        const uint32_t lh = std::max(1u, height / 4u);
+        CreateRenderTargetTexture(impl_->skin_lowfreq_tex, impl_->skin_lowfreq_fbo, lw, lh);
+        impl_->skin_lowfreq_w = lw;
+        impl_->skin_lowfreq_h = lh;
     }
 
     if (need_pingpong && impl_->pass2_pingpong_fbo == 0) {
@@ -1162,6 +1901,111 @@ bool Gles3EffectRenderer::EnsurePassTargets(
         }
     }
     return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+bool Gles3EffectRenderer::UploadCpuFrameToRgbaTexture(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    GLuint& out_tex) {
+    out_tex = 0;
+    if (!impl_ || in_frame.width < 2u || in_frame.height < 2u) {
+        return false;
+    }
+
+    const uint32_t w = in_frame.width;
+    const uint32_t h = in_frame.height;
+    const uint32_t cw = (w + 1u) / 2u;
+    const uint32_t ch = (h + 1u) / 2u;
+
+    if (in_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
+        if (in_frame.plane_count < 1u || !in_frame.planes[0].data ||
+            in_frame.planes[0].stride_bytes < w * 4u) {
+            return false;
+        }
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[0], impl_->cpu_plane_w[0], impl_->cpu_plane_h[0], impl_->cpu_plane_ifmt[0],
+            in_frame.planes[0].data, w, h, in_frame.planes[0].stride_bytes,
+            GL_RGBA8, GL_RGBA, 4u, impl_->upload_scratch);
+        out_tex = impl_->cpu_plane_tex[0];
+        return out_tex != 0;
+    }
+
+    int yuv_fmt = 0;
+    if (in_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
+        if (in_frame.plane_count < 2u ||
+            !in_frame.planes[0].data || !in_frame.planes[1].data ||
+            in_frame.planes[0].stride_bytes < w ||
+            in_frame.planes[1].stride_bytes < cw * 2u) {
+            return false;
+        }
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[0], impl_->cpu_plane_w[0], impl_->cpu_plane_h[0], impl_->cpu_plane_ifmt[0],
+            in_frame.planes[0].data, w, h, in_frame.planes[0].stride_bytes,
+            GL_R8, GL_RED, 1u, impl_->upload_scratch);
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[1], impl_->cpu_plane_w[1], impl_->cpu_plane_h[1], impl_->cpu_plane_ifmt[1],
+            in_frame.planes[1].data, cw, ch, in_frame.planes[1].stride_bytes,
+            GL_RG8, GL_RG, 2u, impl_->upload_scratch);
+        yuv_fmt = 1;
+    } else if (in_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
+        if (in_frame.plane_count < 3u ||
+            !in_frame.planes[0].data || !in_frame.planes[1].data || !in_frame.planes[2].data ||
+            in_frame.planes[0].stride_bytes < w ||
+            in_frame.planes[1].stride_bytes < cw ||
+            in_frame.planes[2].stride_bytes < cw) {
+            return false;
+        }
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[0], impl_->cpu_plane_w[0], impl_->cpu_plane_h[0], impl_->cpu_plane_ifmt[0],
+            in_frame.planes[0].data, w, h, in_frame.planes[0].stride_bytes,
+            GL_R8, GL_RED, 1u, impl_->upload_scratch);
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[1], impl_->cpu_plane_w[1], impl_->cpu_plane_h[1], impl_->cpu_plane_ifmt[1],
+            in_frame.planes[1].data, cw, ch, in_frame.planes[1].stride_bytes,
+            GL_R8, GL_RED, 1u, impl_->upload_scratch);
+        UploadCpuPlaneTexture2D(
+            impl_->cpu_plane_tex[2], impl_->cpu_plane_w[2], impl_->cpu_plane_h[2], impl_->cpu_plane_ifmt[2],
+            in_frame.planes[2].data, cw, ch, in_frame.planes[2].stride_bytes,
+            GL_R8, GL_RED, 1u, impl_->upload_scratch);
+        yuv_fmt = 2;
+    } else {
+        return false;
+    }
+
+    if (impl_->cpu_decoded_fbo == 0 || impl_->cpu_decoded_w != w || impl_->cpu_decoded_h != h) {
+        CreateRenderTargetTexture(impl_->cpu_decoded_tex, impl_->cpu_decoded_fbo, w, h);
+        impl_->cpu_decoded_w = w;
+        impl_->cpu_decoded_h = h;
+    }
+
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, impl_->cpu_decoded_fbo);
+    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+    glUseProgram(impl_->cpu_yuv_decode_prog);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, impl_->cpu_plane_tex[0]);
+    glUniform1i(impl_->cpu_yuv_locs.plane0, 0);
+
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, impl_->cpu_plane_tex[1]);
+    glUniform1i(impl_->cpu_yuv_locs.plane1, 1);
+
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, (yuv_fmt == 2) ? impl_->cpu_plane_tex[2] : impl_->cpu_plane_tex[0]);
+    glUniform1i(impl_->cpu_yuv_locs.plane2, 2);
+
+    glUniform1i(impl_->cpu_yuv_locs.yuv_format, yuv_fmt);
+
+    glBindVertexArray(impl_->quad_vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+
+    out_tex = impl_->cpu_decoded_tex;
+    return out_tex != 0;
 }
 
 bool Gles3EffectRenderer::ProcessNativeFrame(
@@ -1201,6 +2045,7 @@ bool Gles3EffectRenderer::ProcessNativeFrame(
         return false;
     }
 
+    impl_->last_input_timestamp_us = in_frame.timestamp_us;
     const bool ok = ExecutePipelineToFbo(
         imported.texture_id,
         imported.target,
@@ -1236,6 +2081,360 @@ bool Gles3EffectRenderer::ProcessNativeFrame(
         out_diag->used_zero_copy_input = true;
         out_diag->used_zero_copy_output = true;
     }
+    return true;
+}
+
+bool Gles3EffectRenderer::ProcessCpuToNative(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const Gles3RenderParams& params,
+    lk_native_frame_descriptor* out_frame,
+    Gles3RenderDiagnostics* out_diag) {
+    if (!IsValid() || !out_frame || in_frame.width < 2u || in_frame.height < 2u) {
+        return false;
+    }
+    ScopedEglContext ctx_guard(display_, surface_, context_, owns_context_, restore_prev_context_);
+    if (!ctx_guard.valid()) {
+        return false;
+    }
+
+    const uint64_t t_start = NowMicros();
+    SavedGlState saved{};
+    if (!owns_context_) {
+        saved.Save();
+    }
+
+    GLuint src_tex = 0;
+    if (!UploadCpuFrameToRgbaTexture(in_frame, src_tex)) {
+        saved.Restore();
+        return false;
+    }
+
+    const uint32_t norm_rot = (in_frame.rotation_degrees % 360u);
+    const bool swap_wh = params.apply_input_rotation && (norm_rot == 90u || norm_rot == 270u);
+    const uint32_t dst_w = swap_wh ? in_frame.height : in_frame.width;
+    const uint32_t dst_h = swap_wh ? in_frame.width : in_frame.height;
+
+    Gles3OutputRenderTarget target{};
+    if (!bridge_->AcquireOutputTarget(dst_w, dst_h, max_pool_slots_, target)) {
+        ++impl_->stats.pool_exhausted_count;
+        saved.Restore();
+        return false;
+    }
+
+    impl_->last_input_timestamp_us = in_frame.timestamp_us;
+    const bool ok = ExecutePipelineToFbo(
+        src_tex,
+        GL_TEXTURE_2D,
+        in_frame.width,
+        in_frame.height,
+        dst_w,
+        dst_h,
+        1.0f,
+        1.0f,
+        params.apply_input_rotation ? norm_rot : 0u,
+        target.fbo,
+        params,
+        out_diag);
+
+    if (!ok) {
+        bridge_->CancelOutputTarget(target);
+        saved.Restore();
+        return false;
+    }
+
+    lk_native_frame_descriptor src_template{};
+    src_template.struct_size = sizeof(src_template);
+    src_template.frame_kind = static_cast<uint32_t>(bridge_->NativeFrameKind());
+    src_template.path = LK_NATIVE_PATH_ENCODE_INPUT;
+    src_template.width = in_frame.width;
+    src_template.height = in_frame.height;
+    src_template.rotation_degrees = in_frame.rotation_degrees;
+    src_template.color_matrix = 1u;
+    src_template.color_range = 1u;
+    src_template.timestamp_us = in_frame.timestamp_us;
+
+    if (!bridge_->FinalizeOutputTarget(target, src_template, params.apply_input_rotation, out_frame)) {
+        bridge_->CancelOutputTarget(target);
+        saved.Restore();
+        return false;
+    }
+
+    saved.Restore();
+
+    ++impl_->stats.frames_rendered;
+    if (out_diag) {
+        out_diag->total_us = NowMicros() - t_start;
+        out_diag->used_zero_copy_input = false;
+        out_diag->used_zero_copy_output = true;
+    }
+    return true;
+}
+
+bool Gles3EffectRenderer::ProcessCpuFrame(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const Gles3RenderParams& params,
+    cohavora_video_cpu_frame_v1* out_frame,
+    Gles3RenderDiagnostics* out_diag) {
+    if (!IsValid() || !out_frame || in_frame.width < 2u || in_frame.height < 2u) {
+        return false;
+    }
+    ScopedEglContext ctx_guard(display_, surface_, context_, owns_context_, restore_prev_context_);
+    if (!ctx_guard.valid()) {
+        return false;
+    }
+
+    const uint64_t t_start = NowMicros();
+    SavedGlState saved{};
+    if (!owns_context_) {
+        saved.Save();
+    }
+
+    GLuint src_tex = 0;
+    if (!UploadCpuFrameToRgbaTexture(in_frame, src_tex)) {
+        saved.Restore();
+        return false;
+    }
+
+    const uint32_t norm_rot = (in_frame.rotation_degrees % 360u);
+    const bool swap_wh = params.apply_input_rotation && (norm_rot == 90u || norm_rot == 270u);
+    const uint32_t dst_w = swap_wh ? in_frame.height : in_frame.width;
+    const uint32_t dst_h = swap_wh ? in_frame.width : in_frame.height;
+
+    if (impl_->cpu_out_fbo == 0 || impl_->cpu_out_w != dst_w || impl_->cpu_out_h != dst_h) {
+        CreateRenderTargetTexture(impl_->cpu_out_tex, impl_->cpu_out_fbo, dst_w, dst_h);
+        impl_->cpu_out_w = dst_w;
+        impl_->cpu_out_h = dst_h;
+    }
+
+    impl_->last_input_timestamp_us = in_frame.timestamp_us;
+    const bool ok = ExecutePipelineToFbo(
+        src_tex,
+        GL_TEXTURE_2D,
+        in_frame.width,
+        in_frame.height,
+        dst_w,
+        dst_h,
+        1.0f,
+        1.0f,
+        params.apply_input_rotation ? norm_rot : 0u,
+        impl_->cpu_out_fbo,
+        params,
+        out_diag);
+
+    if (!ok) {
+        saved.Restore();
+        return false;
+    }
+
+    const uint32_t rgba_stride = dst_w * 4u;
+    impl_->cpu_readback_rgba.resize(size_t{rgba_stride} * dst_h);
+    glBindFramebuffer(GL_FRAMEBUFFER, impl_->cpu_out_fbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glReadPixels(0, 0,
+                 static_cast<GLsizei>(dst_w),
+                 static_cast<GLsizei>(dst_h),
+                 GL_RGBA, GL_UNSIGNED_BYTE,
+                 impl_->cpu_readback_rgba.data());
+
+    saved.Restore();
+
+    const uint32_t requested_fmt = out_frame->format_cap;
+    out_frame->struct_size = sizeof(cohavora_video_cpu_frame_v1);
+    out_frame->width = dst_w;
+    out_frame->height = dst_h;
+    out_frame->rotation_degrees = params.apply_input_rotation ? 0u : in_frame.rotation_degrees;
+    out_frame->timestamp_us = in_frame.timestamp_us;
+
+    if (requested_fmt == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
+        const uint32_t cw = (dst_w + 1u) / 2u;
+        const uint32_t ch = (dst_h + 1u) / 2u;
+        const uint32_t uv_stride = cw * 2u;
+        const size_t y_bytes = size_t{dst_w} * dst_h;
+        const size_t uv_bytes = size_t{uv_stride} * ch;
+        const bool use_caller =
+            out_frame->planes[0].data != nullptr && out_frame->planes[0].stride_bytes >= dst_w &&
+            out_frame->planes[1].data != nullptr && out_frame->planes[1].stride_bytes >= uv_stride &&
+            (out_frame->planes[0].height_samples == 0 || out_frame->planes[0].height_samples >= dst_h) &&
+            (out_frame->planes[1].height_samples == 0 || out_frame->planes[1].height_samples >= ch);
+        uint8_t* dst_y = nullptr;
+        uint32_t dst_y_stride = dst_w;
+        uint8_t* dst_uv = nullptr;
+        uint32_t dst_uv_stride = uv_stride;
+        if (use_caller) {
+            dst_y = out_frame->planes[0].data;
+            dst_y_stride = out_frame->planes[0].stride_bytes;
+            dst_uv = out_frame->planes[1].data;
+            dst_uv_stride = out_frame->planes[1].stride_bytes;
+        } else {
+            impl_->cpu_out_yuv.resize(y_bytes + uv_bytes);
+            dst_y = impl_->cpu_out_yuv.data();
+            dst_uv = impl_->cpu_out_yuv.data() + y_bytes;
+            out_frame->planes[0] = {dst_y, dst_w, dst_w, dst_h, 0};
+            out_frame->planes[1] = {dst_uv, uv_stride, cw, ch, 0};
+        }
+        ConvertRgbaToYuvPlanes(
+            impl_->cpu_readback_rgba.data(), dst_w, dst_h,
+            dst_y, dst_y_stride, dst_uv, dst_uv_stride, nullptr, 0u, true);
+        out_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12;
+        out_frame->plane_count = 2u;
+    } else if (requested_fmt == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
+        const uint32_t cw = (dst_w + 1u) / 2u;
+        const uint32_t ch = (dst_h + 1u) / 2u;
+        const size_t y_bytes = size_t{dst_w} * dst_h;
+        const size_t uv_bytes = size_t{cw} * ch;
+        const bool use_caller =
+            out_frame->planes[0].data != nullptr && out_frame->planes[0].stride_bytes >= dst_w &&
+            out_frame->planes[1].data != nullptr && out_frame->planes[1].stride_bytes >= cw &&
+            out_frame->planes[2].data != nullptr && out_frame->planes[2].stride_bytes >= cw &&
+            (out_frame->planes[0].height_samples == 0 || out_frame->planes[0].height_samples >= dst_h) &&
+            (out_frame->planes[1].height_samples == 0 || out_frame->planes[1].height_samples >= ch) &&
+            (out_frame->planes[2].height_samples == 0 || out_frame->planes[2].height_samples >= ch);
+        uint8_t* dst_y = nullptr;
+        uint32_t dst_y_stride = dst_w;
+        uint8_t* dst_u = nullptr;
+        uint32_t dst_u_stride = cw;
+        uint8_t* dst_v = nullptr;
+        uint32_t dst_v_stride = cw;
+        if (use_caller) {
+            dst_y = out_frame->planes[0].data;
+            dst_y_stride = out_frame->planes[0].stride_bytes;
+            dst_u = out_frame->planes[1].data;
+            dst_u_stride = out_frame->planes[1].stride_bytes;
+            dst_v = out_frame->planes[2].data;
+            dst_v_stride = out_frame->planes[2].stride_bytes;
+        } else {
+            impl_->cpu_out_yuv.resize(y_bytes + uv_bytes * 2u);
+            dst_y = impl_->cpu_out_yuv.data();
+            dst_u = impl_->cpu_out_yuv.data() + y_bytes;
+            dst_v = impl_->cpu_out_yuv.data() + y_bytes + uv_bytes;
+            out_frame->planes[0] = {dst_y, dst_w, dst_w, dst_h, 0};
+            out_frame->planes[1] = {dst_u, cw, cw, ch, 0};
+            out_frame->planes[2] = {dst_v, cw, cw, ch, 0};
+        }
+        ConvertRgbaToYuvPlanes(
+            impl_->cpu_readback_rgba.data(), dst_w, dst_h,
+            dst_y, dst_y_stride, dst_u, dst_u_stride, dst_v, dst_v_stride, false);
+        out_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_I420;
+        out_frame->plane_count = 3u;
+    } else {
+        // Default fast path: output RGBA8 directly (zero CPU YUV conversion).
+        if (out_frame->planes[0].data != nullptr &&
+            out_frame->planes[0].stride_bytes >= rgba_stride &&
+            (out_frame->planes[0].height_samples == 0 || out_frame->planes[0].height_samples >= dst_h)) {
+            for (uint32_t y = 0; y < dst_h; ++y) {
+                std::memcpy(
+                    out_frame->planes[0].data + size_t{y} * out_frame->planes[0].stride_bytes,
+                    impl_->cpu_readback_rgba.data() + size_t{y} * rgba_stride,
+                    rgba_stride);
+            }
+        } else {
+            out_frame->planes[0] = {
+                impl_->cpu_readback_rgba.data(),
+                rgba_stride,
+                dst_w,
+                dst_h,
+                0,
+            };
+        }
+        out_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA;
+        out_frame->plane_count = 1u;
+    }
+
+    ++impl_->stats.frames_rendered;
+    if (out_diag) {
+        out_diag->total_us = NowMicros() - t_start;
+        out_diag->used_zero_copy_input = false;
+        out_diag->used_zero_copy_output = false;
+    }
+    return true;
+}
+
+bool Gles3EffectRenderer::PollAsyncInferenceCpuFrame(
+    cohavora_video_cpu_frame_v1* out_lowres_frame,
+    std::vector<uint8_t>& out_storage) {
+    if (!IsValid() || !out_lowres_frame) {
+        return false;
+    }
+    const uint32_t first_slot = impl_->infer_write_slot & 1u;
+    const uint32_t second_slot = first_slot ^ 1u;
+    uint32_t read_slot = kAsyncInferSlots;
+    if (impl_->infer_pbo_pending[first_slot]) {
+        read_slot = first_slot;
+    } else if (impl_->infer_pbo_pending[second_slot]) {
+        read_slot = second_slot;
+    } else {
+        return false;
+    }
+
+    ScopedEglContext ctx_guard(display_, surface_, context_, owns_context_, restore_prev_context_);
+    if (!ctx_guard.valid()) {
+        return false;
+    }
+
+    if (impl_->infer_pbos[read_slot] == 0) {
+        impl_->infer_pbo_pending[read_slot] = false;
+        return false;
+    }
+
+    // Non-blocking readiness check: never stall the capture/render thread.
+    if (impl_->infer_pbo_fences[read_slot] != nullptr) {
+        const GLenum wait_rc = glClientWaitSync(
+            impl_->infer_pbo_fences[read_slot], GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (wait_rc == GL_TIMEOUT_EXPIRED) {
+            return false;
+        }
+        glDeleteSync(impl_->infer_pbo_fences[read_slot]);
+        impl_->infer_pbo_fences[read_slot] = nullptr;
+        if (wait_rc == GL_WAIT_FAILED) {
+            impl_->infer_pbo_pending[read_slot] = false;
+            return false;
+        }
+    }
+
+    const uint32_t slot_w = impl_->infer_pbo_w[read_slot];
+    const uint32_t slot_h = impl_->infer_pbo_h[read_slot];
+    const size_t slot_bytes = impl_->infer_pbo_bytes[read_slot];
+    if (slot_w == 0u || slot_h == 0u || slot_bytes == 0u) {
+        impl_->infer_pbo_pending[read_slot] = false;
+        return false;
+    }
+
+    GLint prev_pack_buf = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prev_pack_buf);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, impl_->infer_pbos[read_slot]);
+    const void* mapped = glMapBufferRange(
+        GL_PIXEL_PACK_BUFFER, 0, static_cast<GLsizeiptr>(slot_bytes), GL_MAP_READ_BIT);
+    bool ok = false;
+    if (mapped != nullptr) {
+        out_storage.resize(slot_bytes);
+        std::memcpy(out_storage.data(), mapped, slot_bytes);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        ok = true;
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(prev_pack_buf));
+    impl_->infer_pbo_pending[read_slot] = false;
+
+    if (!ok) {
+        return false;
+    }
+
+    *out_lowres_frame = cohavora_video_cpu_frame_v1{};
+    out_lowres_frame->struct_size = sizeof(cohavora_video_cpu_frame_v1);
+    out_lowres_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA;
+    out_lowres_frame->width = slot_w;
+    out_lowres_frame->height = slot_h;
+    out_lowres_frame->rotation_degrees = impl_->infer_pbo_rotation[read_slot];
+    out_lowres_frame->plane_count = 1u;
+    out_lowres_frame->timestamp_us = impl_->infer_pbo_timestamp_us[read_slot];
+    out_lowres_frame->planes[0] = {
+        out_storage.data(),
+        slot_w * 4u,
+        slot_w,
+        slot_h,
+        0,
+    };
     return true;
 }
 
@@ -1306,15 +2505,28 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     VideoEffectConfig cfg = params.config;
     cfg.ClampAndNormalize();
 
-    const bool seg_active =
+    const bool vb_enabled =
         (cfg.virtual_background.mode == VirtualBackgroundMode::Blur ||
-         cfg.virtual_background.mode == VirtualBackgroundMode::Image) &&
-        params.segmentation_mask.IsValid();
+         cfg.virtual_background.mode == VirtualBackgroundMode::Image);
+    const bool has_mask = vb_enabled && params.segmentation_mask.IsValid();
+    const bool privacy_shield = params.virtual_bg_privacy_shield && !has_mask;
+    const bool pass3_active = has_mask || privacy_shield;
+
+    const bool has_bg_img =
+        pass3_active &&
+        cfg.virtual_background.mode == VirtualBackgroundMode::Image &&
+        params.virtual_bg_image.IsValid();
 
     const bool need_kawase =
-        seg_active &&
-        (cfg.virtual_background.mode == VirtualBackgroundMode::Blur ||
-         (cfg.virtual_background.mode == VirtualBackgroundMode::Image && !params.virtual_bg_image.IsValid()));
+        pass3_active &&
+        (cfg.virtual_background.mode == VirtualBackgroundMode::Blur || !has_bg_img);
+
+    const bool beauty_on = cfg.beauty.enabled;
+    const bool need_lowfreq =
+        beauty_on &&
+        (cfg.beauty.smooth > 1e-4f || cfg.beauty.whiten > 1e-4f ||
+         cfg.beauty.rosiness > 1e-4f || cfg.beauty.backlight > 1e-4f ||
+         cfg.beauty.under_eye > 1e-4f || cfg.beauty.nasolabial > 1e-4f);
 
     const FaceReshapeMeshOutput* mesh = params.reshape_mesh;
     const uint32_t active_faces = (mesh != nullptr) ? std::min(mesh->active_face_count, kMaxReshapeFaces) : 0u;
@@ -1322,7 +2534,7 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
         cfg.reshape.enabled && mesh != nullptr && active_faces > 0 && mesh->has_any_deformation;
     const bool need_pingpong = reshape_active && active_faces == 2 && mesh->faces[1].has_deformation;
 
-    if (!EnsurePassTargets(dst_width, dst_height, need_kawase, need_pingpong)) {
+    if (!EnsurePassTargets(dst_width, dst_height, need_kawase, need_pingpong, need_lowfreq)) {
         return false;
     }
 
@@ -1358,15 +2570,112 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
         pass1_uv_scale_y = 1.0f;
     }
 
-    // Prepare optional LUT & Segmentation Mask & Virtual BG textures
+    int rot_mode = 0;
+    if (rotation_degrees == 90u) rot_mode = 1;
+    else if (rotation_degrees == 180u) rot_mode = 2;
+    else if (rotation_degrees == 270u) rot_mode = 3;
+
+    const float uv_max_x = std::clamp(pass1_uv_scale_x, 0.0f, 1.0f);
+    const float uv_max_y = std::clamp(pass1_uv_scale_y, 0.0f, 1.0f);
+    const bool use_oes_prog = (pass1_src_target == GL_TEXTURE_EXTERNAL_OES);
+    const float clamped_noise = std::clamp(params.estimated_noise, 0.0f, 1.0f);
+    const float clamped_conf_fade = std::clamp(params.tracking_confidence_fade, 0.0f, 1.0f);
+
+    // -------------------------------------------------------------------------
+    // Dual-Slot Aspect-Preserving Non-Blocking PBO Async Inference Downsample Ring
+    // -------------------------------------------------------------------------
+    if (params.request_async_inference_sample) {
+        uint32_t inf_w = kAsyncInferWidth;
+        uint32_t inf_h = kAsyncInferHeight;
+        ComputeAspectPreservingInferenceSize(dst_width, dst_height, kAsyncInferWidth, &inf_w, &inf_h);
+        const size_t req_bytes = size_t{inf_w} * inf_h * 4u;
+        if (impl_->infer_fbo == 0 || impl_->infer_fbo_w != inf_w || impl_->infer_fbo_h != inf_h) {
+            DeleteRenderTarget(impl_->infer_tex, impl_->infer_fbo);
+            CreateRenderTargetTexture(impl_->infer_tex, impl_->infer_fbo, inf_w, inf_h);
+            impl_->infer_fbo_w = (impl_->infer_fbo != 0) ? inf_w : 0u;
+            impl_->infer_fbo_h = (impl_->infer_fbo != 0) ? inf_h : 0u;
+        }
+        if (impl_->infer_pbos[0] == 0) {
+            glGenBuffers(static_cast<GLsizei>(kAsyncInferSlots), impl_->infer_pbos.data());
+            for (uint32_t i = 0; i < kAsyncInferSlots; ++i) {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, impl_->infer_pbos[i]);
+                glBufferData(GL_PIXEL_PACK_BUFFER,
+                             static_cast<GLsizeiptr>(req_bytes),
+                             nullptr,
+                             GL_STREAM_READ);
+                impl_->infer_pbo_bytes[i] = req_bytes;
+                impl_->infer_pbo_w[i] = 0;
+                impl_->infer_pbo_h[i] = 0;
+                impl_->infer_pbo_pending[i] = false;
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        }
+
+        const GLuint blit_prog = use_oes_prog ? impl_->blit_oes_prog : impl_->blit_2d_prog;
+        const auto& blit_loc = use_oes_prog ? impl_->blit_oes_locs : impl_->blit_2d_locs;
+        if (blit_prog != 0 && impl_->infer_fbo != 0) {
+            glBindFramebuffer(GL_FRAMEBUFFER, impl_->infer_fbo);
+            glViewport(0, 0, static_cast<GLsizei>(inf_w), static_cast<GLsizei>(inf_h));
+            glUseProgram(blit_prog);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(pass1_src_target, pass1_src_tex);
+            glUniform1i(blit_loc.input_tex, 0);
+            glUniform2f(blit_loc.uv_scale, pass1_uv_scale_x, pass1_uv_scale_y);
+            glUniform1i(blit_loc.rotation_mode, rot_mode);
+            glUniform1f(blit_loc.mirror_h, params.mirror_horizontal ? 1.0f : 0.0f);
+            glUniform2f(blit_loc.uv_max, uv_max_x, uv_max_y);
+            glBindVertexArray(impl_->quad_vao);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+            const uint32_t slot = impl_->infer_write_slot & 1u;
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, impl_->infer_pbos[slot]);
+            if (impl_->infer_pbo_pending[slot] || impl_->infer_pbo_bytes[slot] != req_bytes) {
+                // Orphan unconsumed oldest PBO or resize on aspect ratio change to avoid stall/overflow.
+                glBufferData(GL_PIXEL_PACK_BUFFER,
+                             static_cast<GLsizeiptr>(req_bytes),
+                             nullptr,
+                             GL_STREAM_READ);
+                impl_->infer_pbo_bytes[slot] = req_bytes;
+            }
+            glReadPixels(0, 0,
+                         static_cast<GLsizei>(inf_w),
+                         static_cast<GLsizei>(inf_h),
+                         GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+            if (impl_->infer_pbo_fences[slot] != nullptr) {
+                glDeleteSync(impl_->infer_pbo_fences[slot]);
+                impl_->infer_pbo_fences[slot] = nullptr;
+            }
+            impl_->infer_pbo_fences[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            impl_->infer_pbo_pending[slot] = true;
+            impl_->infer_pbo_timestamp_us[slot] = impl_->last_input_timestamp_us;
+            impl_->infer_pbo_rotation[slot] = 0u;
+            impl_->infer_pbo_w[slot] = inf_w;
+            impl_->infer_pbo_h[slot] = inf_h;
+            impl_->infer_write_slot = slot ^ 1u;
+        }
+    }
+
+    // Prepare optional LUT, Semantic Face Mask, Segmentation Mask & Virtual BG textures
     const bool has_lut =
-        cfg.beauty.enabled && cfg.beauty.lut_strength > 1e-4f && params.hald_clut_image.IsValid();
+        beauty_on && cfg.beauty.lut_strength > 1e-4f && params.hald_clut_image.IsValid();
     if (has_lut) {
         UploadRgbaTexture2D(
             impl_->lut_tex, impl_->lut_w, impl_->lut_h, impl_->lut_rev,
             params.hald_clut_image, impl_->upload_scratch);
     }
-    if (seg_active) {
+
+    const bool has_semantic_mask = beauty_on && params.semantic_face_mask.IsValid();
+    if (has_semantic_mask) {
+        UploadRgbaTexture2D(
+            impl_->semantic_mask_tex, impl_->semantic_mask_w, impl_->semantic_mask_h,
+            impl_->semantic_mask_rev, params.semantic_face_mask, impl_->upload_scratch);
+    }
+
+    if (has_mask) {
         impl_->UpdateMaskTexture(params.segmentation_mask, params.mask_temporal_alpha);
     } else if (!impl_->ema_mask.empty()) {
         // Reclaim EMA buffer capacity immediately when segmentation turns off.
@@ -1374,10 +2683,6 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
         impl_->last_mask_rev = 0;
     }
 
-    const bool has_bg_img =
-        seg_active &&
-        cfg.virtual_background.mode == VirtualBackgroundMode::Image &&
-        params.virtual_bg_image.IsValid();
     if (has_bg_img) {
         UploadRgbaTexture2D(
             impl_->bg_tex, impl_->bg_w, impl_->bg_h, impl_->bg_rev,
@@ -1385,11 +2690,41 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     }
 
     // -------------------------------------------------------------------------
-    // Pass 1: Skin Beauty (smooth / whiten / rosiness / sharpen + Hald CLUT)
-    //         with FaceProtectionRegions from W1-A2
+    // PrePass (On-Demand): W/4 x H/4 Guided Low-Frequency Skin Texture
     // -------------------------------------------------------------------------
     const uint64_t t_p1_start = NowMicros();
-    const bool use_oes_prog = (pass1_src_target == GL_TEXTURE_EXTERNAL_OES);
+    bool has_lowfreq_tex = false;
+    if (need_lowfreq && impl_->skin_lowfreq_fbo != 0) {
+        const GLuint pre_prog = use_oes_prog ? impl_->prepass_oes_prog : impl_->prepass_2d_prog;
+        const auto& pre_loc = use_oes_prog ? impl_->prepass_oes_locs : impl_->prepass_2d_locs;
+        if (pre_prog != 0) {
+            glBindFramebuffer(GL_FRAMEBUFFER, impl_->skin_lowfreq_fbo);
+            glViewport(0, 0,
+                       static_cast<GLsizei>(impl_->skin_lowfreq_w),
+                       static_cast<GLsizei>(impl_->skin_lowfreq_h));
+            glUseProgram(pre_prog);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(pass1_src_target, pass1_src_tex);
+            glUniform1i(pre_loc.input_tex, 0);
+            glUniform2f(pre_loc.uv_scale, pass1_uv_scale_x, pass1_uv_scale_y);
+            glUniform1i(pre_loc.rotation_mode, rot_mode);
+            glUniform1f(pre_loc.mirror_h, params.mirror_horizontal ? 1.0f : 0.0f);
+            glUniform2f(pre_loc.texel_size,
+                        1.0f / static_cast<float>(src_width),
+                        1.0f / static_cast<float>(src_height));
+            glUniform2f(pre_loc.uv_max, uv_max_x, uv_max_y);
+            glUniform1f(pre_loc.smooth, cfg.beauty.smooth);
+            glUniform1f(pre_loc.estimated_noise, clamped_noise);
+            glBindVertexArray(impl_->quad_vao);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            has_lowfreq_tex = true;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Pass 1: Dual-Frequency Adaptive Skin Beauty + Semantic Mask + Backlight
+    //         + Under-Eye/Nasolabial + Teeth/Eyes + 512x512 Hald CLUT
+    // -------------------------------------------------------------------------
     const GLuint p1_prog = use_oes_prog ? impl_->pass1_oes_prog : impl_->pass1_2d_prog;
     const auto& p1_loc = use_oes_prog ? impl_->pass1_oes_locs : impl_->pass1_2d_locs;
 
@@ -1401,19 +2736,27 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     glBindTexture(pass1_src_target, pass1_src_tex);
     glUniform1i(p1_loc.input_tex, 0);
 
-    if (has_lut && impl_->lut_tex != 0) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, impl_->lut_tex);
-        glUniform1i(p1_loc.lut_tex, 1);
-        glUniform1i(p1_loc.has_lut, 1);
-    } else {
-        glUniform1i(p1_loc.has_lut, 0);
-    }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, (has_lut && impl_->lut_tex != 0) ? impl_->lut_tex : impl_->dummy_2d_tex);
+    glUniform1i(p1_loc.lut_tex, 1);
+    glUniform1i(p1_loc.has_lut, (has_lut && impl_->lut_tex != 0) ? 1 : 0);
 
-    int rot_mode = 0;
-    if (rotation_degrees == 90u) rot_mode = 1;
-    else if (rotation_degrees == 180u) rot_mode = 2;
-    else if (rotation_degrees == 270u) rot_mode = 3;
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D,
+                  (has_lowfreq_tex && impl_->skin_lowfreq_tex != 0)
+                      ? impl_->skin_lowfreq_tex
+                      : impl_->dummy_2d_tex);
+    glUniform1i(p1_loc.skin_lowfreq_tex, 2);
+    glUniform1i(p1_loc.has_lowfreq, (has_lowfreq_tex && impl_->skin_lowfreq_tex != 0) ? 1 : 0);
+
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D,
+                  (has_semantic_mask && impl_->semantic_mask_tex != 0)
+                      ? impl_->semantic_mask_tex
+                      : impl_->dummy_2d_tex);
+    glUniform1i(p1_loc.semantic_mask_tex, 3);
+    glUniform1i(p1_loc.has_semantic_mask,
+                (has_semantic_mask && impl_->semantic_mask_tex != 0) ? 1 : 0);
 
     glUniform2f(p1_loc.uv_scale, pass1_uv_scale_x, pass1_uv_scale_y);
     glUniform1i(p1_loc.rotation_mode, rot_mode);
@@ -1421,27 +2764,37 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     glUniform2f(p1_loc.texel_size,
                 1.0f / static_cast<float>(src_width),
                 1.0f / static_cast<float>(src_height));
-    glUniform2f(p1_loc.uv_max,
-                std::clamp(pass1_uv_scale_x, 0.0f, 1.0f),
-                std::clamp(pass1_uv_scale_y, 0.0f, 1.0f));
+    glUniform2f(p1_loc.uv_max, uv_max_x, uv_max_y);
 
-    const bool beauty_on = cfg.beauty.enabled;
+    const float raw_bl_lift = std::clamp(params.backlight_lift, 0.0f, 1.0f);
+    const float eff_backlight =
+        beauty_on
+            ? (cfg.beauty.backlight *
+               ((raw_bl_lift > 1e-4f) ? raw_bl_lift : (has_semantic_mask ? 0.0f : 0.65f)))
+            : 0.0f;
+    const float shadow_cap = beauty_on ? std::max(cfg.beauty.under_eye, cfg.beauty.nasolabial) : 0.0f;
+
     glUniform1f(p1_loc.smooth, beauty_on ? cfg.beauty.smooth : 0.0f);
     glUniform1f(p1_loc.whiten, beauty_on ? cfg.beauty.whiten : 0.0f);
     glUniform1f(p1_loc.rosiness, beauty_on ? cfg.beauty.rosiness : 0.0f);
     glUniform1f(p1_loc.sharpen, beauty_on ? cfg.beauty.sharpen : 0.0f);
     glUniform1f(p1_loc.lut_strength, (beauty_on && has_lut) ? cfg.beauty.lut_strength : 0.0f);
+    glUniform1f(p1_loc.backlight, eff_backlight);
+    glUniform1f(p1_loc.shadow_cap, shadow_cap);
+    glUniform1f(p1_loc.teeth_whiten, beauty_on ? cfg.beauty.teeth_whiten : 0.0f);
+    glUniform1f(p1_loc.eye_brighten, beauty_on ? cfg.beauty.eye_brighten : 0.0f);
+    glUniform1f(p1_loc.conf_fade, clamped_conf_fade);
+    glUniform1f(p1_loc.estimated_noise, clamped_noise);
 
     std::array<float, kMaxProtectionEllipses * 4> protect_cr{};
     std::array<float, kMaxProtectionEllipses * 2> protect_rot{};
     int protect_count = 0;
     if (mesh != nullptr && active_faces > 0) {
-        auto push_ellipse = [&](const FeatureProtectionEllipse& e) noexcept {
-            if (protect_count >= static_cast<int>(kMaxProtectionEllipses) ||
+        auto write_ellipse = [&](int idx, const FeatureProtectionEllipse& e) noexcept {
+            if (idx >= static_cast<int>(kMaxProtectionEllipses) ||
                 e.radius_x <= 1e-4f || e.radius_y <= 1e-4f) {
                 return;
             }
-            const int idx = protect_count++;
             protect_cr[idx * 4 + 0] = e.center_x;
             protect_cr[idx * 4 + 1] = e.center_y;
             protect_cr[idx * 4 + 2] = 1.0f / e.radius_x;
@@ -1451,13 +2804,15 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
         };
         for (uint32_t f = 0; f < active_faces; ++f) {
             const auto& prot = mesh->faces[f].protection;
-            push_ellipse(prot.left_eye);
-            push_ellipse(prot.right_eye);
-            push_ellipse(prot.left_brow);
-            push_ellipse(prot.right_brow);
-            push_ellipse(prot.mouth);
-            push_ellipse(prot.nostrils);
+            const int b = static_cast<int>(f * 6u);
+            write_ellipse(b + 0, prot.left_eye);
+            write_ellipse(b + 1, prot.right_eye);
+            write_ellipse(b + 2, prot.left_brow);
+            write_ellipse(b + 3, prot.right_brow);
+            write_ellipse(b + 4, prot.mouth);
+            write_ellipse(b + 5, prot.nostrils);
         }
+        protect_count = static_cast<int>(active_faces * 6u);
     }
     glUniform1i(p1_loc.protect_count, protect_count);
     if (protect_count > 0) {
@@ -1477,9 +2832,7 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     GLuint pass2_out_tex = impl_->pass2_tex;
     bool bypassed_pass2 = false;
 
-    if (!reshape_active && !seg_active) {
-        // Fast path: no reshape AND no segmentation needed; skip Pass 2 and Pass 3 composite blur
-        // by blitting Pass 1 directly or using Pass 3 passthrough from pass1_tex.
+    if (!reshape_active && !has_mask) {
         pass2_out_tex = impl_->pass1_tex;
         bypassed_pass2 = true;
     } else {
@@ -1489,14 +2842,10 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
         glUniform1f(impl_->pass2_locs.inv_aspect,
                     static_cast<float>(dst_height) / static_cast<float>(dst_width));
 
-        if (seg_active && impl_->mask_tex != 0) {
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, impl_->mask_tex);
-            glUniform1i(impl_->pass2_locs.mask_tex, 1);
-            glUniform1i(impl_->pass2_locs.has_mask, 1);
-        } else {
-            glUniform1i(impl_->pass2_locs.has_mask, 0);
-        }
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, (has_mask && impl_->mask_tex != 0) ? impl_->mask_tex : impl_->dummy_2d_tex);
+        glUniform1i(impl_->pass2_locs.mask_tex, 1);
+        glUniform1i(impl_->pass2_locs.has_mask, (has_mask && impl_->mask_tex != 0) ? 1 : 0);
 
         if (!reshape_active) {
             // Identity quad warp to attach synchronously sampled mask in RGBA.a for Pass 3
@@ -1526,12 +2875,12 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
                 glBindTexture(GL_TEXTURE_2D, src_rgb_tex);
                 glUniform1i(impl_->pass2_locs.pass1_tex, 0);
 
-                if (mask_mode == 1 && seg_active && impl_->mask_tex != 0) {
+                if (mask_mode == 1 && has_mask && impl_->mask_tex != 0) {
                     glActiveTexture(GL_TEXTURE1);
                     glBindTexture(GL_TEXTURE_2D, impl_->mask_tex);
                     glUniform1i(impl_->pass2_locs.mask_tex, 1);
                     glUniform1i(impl_->pass2_locs.has_mask, 1);
-                } else if (mask_mode == 2 && seg_active) {
+                } else if (mask_mode == 2 && has_mask) {
                     glUniform1i(impl_->pass2_locs.has_mask, 2);
                 } else {
                     glUniform1i(impl_->pass2_locs.has_mask, 0);
@@ -1558,8 +2907,6 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
             draw_face_mesh(mesh->faces[0], impl_->pass1_tex, impl_->pass2_fbo, 1);
             if (active_faces == 2 && mesh->faces[1].has_deformation &&
                 impl_->pass2_pingpong_fbo != 0) {
-                // Sample pass2_tex.a (which already holds Face 0's warped mask) so Face 1 warps both
-                // color and the segmentation mask synchronously without losing Face 0's region.
                 draw_face_mesh(mesh->faces[1], impl_->pass2_tex, impl_->pass2_pingpong_fbo, 2);
                 pass2_out_tex = impl_->pass2_pingpong_tex;
             }
@@ -1568,51 +2915,69 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     const uint64_t t_p2_end = NowMicros();
 
     // -------------------------------------------------------------------------
-    // Pass 3: Dual-Kawase Background Blur + Guided Bilateral Mask Feathering
-    //         & Virtual Background Image Compositing into final_fbo
+    // Pass 3: Foreground-Stripped Premul Dual-Kawase Blur + Guided Bilateral
+    //         Feathering + Virtual BG Compositing & Privacy Shield into final_fbo
     // -------------------------------------------------------------------------
     const uint64_t t_p3_start = t_p2_end;
     GLuint bg_composite_tex = pass2_out_tex;
     int vb_mode_int = 0;
 
-    if (seg_active) {
+    if (pass3_active) {
         if (has_bg_img && impl_->bg_tex != 0) {
             bg_composite_tex = impl_->bg_tex;
             vb_mode_int = 2;
         } else if (need_kawase) {
-            // Dual-Kawase downsample + upsample on pass1_tex (unwarped original background)
-            const float strength = std::clamp(cfg.virtual_background.blur_strength, 0.05f, 1.0f);
-            const uint32_t levels = std::clamp(
-                static_cast<uint32_t>(std::lround(1.0f + strength * 3.0f)),
-                1u,
-                kMaxKawaseLevels);
+            const float strength = privacy_shield
+                ? 1.0f
+                : std::clamp(cfg.virtual_background.blur_strength, 0.05f, 1.0f);
+            const uint32_t levels = privacy_shield
+                ? kMaxKawaseLevels
+                : std::clamp(static_cast<uint32_t>(std::lround(1.0f + strength * 3.0f)),
+                             1u, kMaxKawaseLevels);
             const float offset = 0.75f + 1.75f * strength;
 
             glBindVertexArray(impl_->quad_vao);
-            glUseProgram(impl_->kawase_down_prog);
-            glUniform1f(impl_->kawase_down_offset_loc, offset);
 
-            GLuint src_tex = impl_->pass1_tex;
-            uint32_t src_w = dst_width;
-            uint32_t src_h = dst_height;
-            for (uint32_t i = 0; i < levels; ++i) {
-                glBindFramebuffer(GL_FRAMEBUFFER, impl_->kawase_fbo[i]);
-                glViewport(0, 0,
-                           static_cast<GLsizei>(impl_->kawase_w[i]),
-                           static_cast<GLsizei>(impl_->kawase_h[i]));
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, src_tex);
-                glUniform1i(impl_->kawase_down_tex_loc, 0);
-                glUniform2f(impl_->kawase_down_halfpixel_loc,
-                            0.5f / static_cast<float>(src_w),
-                            0.5f / static_cast<float>(src_h));
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-                src_tex = impl_->kawase_tex[i];
-                src_w = impl_->kawase_w[i];
-                src_h = impl_->kawase_h[i];
-            }
+            // Level 0: foreground-stripped premultiplied downsample (rgb*(1-m), 1-m)
+            glBindFramebuffer(GL_FRAMEBUFFER, impl_->kawase_fbo[0]);
+            glViewport(0, 0,
+                       static_cast<GLsizei>(impl_->kawase_w[0]),
+                       static_cast<GLsizei>(impl_->kawase_h[0]));
+            glUseProgram(impl_->kawase_down_premul_prog);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, pass2_out_tex);
+            glUniform1i(impl_->kawase_down_premul_tex_loc, 0);
+            glUniform2f(impl_->kawase_down_premul_halfpixel_loc,
+                        0.5f / static_cast<float>(dst_width),
+                        0.5f / static_cast<float>(dst_height));
+            glUniform1f(impl_->kawase_down_premul_offset_loc, offset);
+            glUniform1i(impl_->kawase_down_premul_has_mask_loc, has_mask ? 1 : 0);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-            if (levels > 1) {
+            GLuint src_tex = impl_->kawase_tex[0];
+            uint32_t src_w = impl_->kawase_w[0];
+            uint32_t src_h = impl_->kawase_h[0];
+
+            if (levels > 1u) {
+                glUseProgram(impl_->kawase_down_prog);
+                glUniform1f(impl_->kawase_down_offset_loc, offset);
+                for (uint32_t i = 1u; i < levels; ++i) {
+                    glBindFramebuffer(GL_FRAMEBUFFER, impl_->kawase_fbo[i]);
+                    glViewport(0, 0,
+                               static_cast<GLsizei>(impl_->kawase_w[i]),
+                               static_cast<GLsizei>(impl_->kawase_h[i]));
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, src_tex);
+                    glUniform1i(impl_->kawase_down_tex_loc, 0);
+                    glUniform2f(impl_->kawase_down_halfpixel_loc,
+                                0.5f / static_cast<float>(src_w),
+                                0.5f / static_cast<float>(src_h));
+                    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                    src_tex = impl_->kawase_tex[i];
+                    src_w = impl_->kawase_w[i];
+                    src_h = impl_->kawase_h[i];
+                }
+
                 glUseProgram(impl_->kawase_up_prog);
                 glUniform1f(impl_->kawase_up_offset_loc, offset);
                 for (int i = static_cast<int>(levels) - 2; i >= 0; --i) {
@@ -1655,7 +3020,11 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
                 1.0f / static_cast<float>(dst_width),
                 1.0f / static_cast<float>(dst_height));
     glUniform1f(impl_->pass3_locs.edge_feather, cfg.virtual_background.edge_feather);
+    glUniform1f(impl_->pass3_locs.blur_strength,
+                privacy_shield ? 1.0f : cfg.virtual_background.blur_strength);
     glUniform1i(impl_->pass3_locs.vb_mode, vb_mode_int);
+    glUniform1i(impl_->pass3_locs.has_mask, has_mask ? 1 : 0);
+    glUniform1i(impl_->pass3_locs.privacy_shield, privacy_shield ? 1 : 0);
 
     // Aspect-fill (cover) UV transform for custom virtual background image
     float bg_sx = 1.0f;
@@ -1707,6 +3076,10 @@ void Gles3EffectRenderer::ResetTemporalState() noexcept {
         return;
     }
     impl_->last_mask_rev = 0;
+    impl_->semantic_mask_rev = 0;
+    for (uint32_t i = 0; i < kAsyncInferSlots; ++i) {
+        impl_->infer_pbo_pending[i] = false;
+    }
     impl_->ReleaseCpuScratch();
 }
 

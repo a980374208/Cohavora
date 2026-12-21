@@ -61,6 +61,7 @@ struct MsliteApiTable {
     decltype(&::OH_AI_ModelGetOutputs) ModelGetOutputs = nullptr;
 
     // Tensor APIs (@since 9)
+    decltype(&::OH_AI_TensorGetName) TensorGetName = nullptr;
     decltype(&::OH_AI_TensorGetDataType) TensorGetDataType = nullptr;
     decltype(&::OH_AI_TensorGetShape) TensorGetShape = nullptr;
     decltype(&::OH_AI_TensorGetFormat) TensorGetFormat = nullptr;
@@ -153,6 +154,7 @@ struct MsliteSharedRuntime {
         api.ModelGetInputs = Resolve<decltype(&::OH_AI_ModelGetInputs)>(mslite_lib, "OH_AI_ModelGetInputs");
         api.ModelGetOutputs = Resolve<decltype(&::OH_AI_ModelGetOutputs)>(mslite_lib, "OH_AI_ModelGetOutputs");
 
+        api.TensorGetName = Resolve<decltype(&::OH_AI_TensorGetName)>(mslite_lib, "OH_AI_TensorGetName");
         api.TensorGetDataType = Resolve<decltype(&::OH_AI_TensorGetDataType)>(mslite_lib, "OH_AI_TensorGetDataType");
         api.TensorGetShape = Resolve<decltype(&::OH_AI_TensorGetShape)>(mslite_lib, "OH_AI_TensorGetShape");
         api.TensorGetFormat = Resolve<decltype(&::OH_AI_TensorGetFormat)>(mslite_lib, "OH_AI_TensorGetFormat");
@@ -217,6 +219,29 @@ uint64_t NowMicros() noexcept {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+}
+
+void SyncFallbackFaceSlots(const InferenceFrameView& frame, FaceLandmarksResult& out_result) {
+    for (auto& f : out_result.faces) {
+        f.detected = false;
+        f.points.clear();
+    }
+    if (out_result.detected && !out_result.points.empty()) {
+        auto& f0 = out_result.faces[0];
+        f0.detected = true;
+        f0.confidence = out_result.confidence;
+        f0.yaw_deg = out_result.yaw_deg;
+        f0.pitch_deg = out_result.pitch_deg;
+        f0.roll_deg = out_result.roll_deg;
+        f0.face_id = 1;
+        f0.face_bbox = out_result.face_bbox;
+        f0.tracking_roi = detail::ComputeAlignedRoiFromBoxAndRoll(
+            out_result.face_bbox, 0.0f, frame.width, frame.height, 1.45f);
+        f0.points = out_result.points;
+        out_result.face_count = 1u;
+    } else {
+        out_result.face_count = 0u;
+    }
 }
 
 struct MsliteSessionWrapper {
@@ -411,8 +436,16 @@ public:
     InferenceBackendInfo Info() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         InferenceBackendInfo info;
+        const bool has_real_model =
+            runtime_loaded_ &&
+            (seg_session_.model != nullptr ||
+             det_session_.model != nullptr ||
+             landmark_session_.model != nullptr);
         info.backend_kind = runtime_loaded_ ? InferenceBackendKind::MindSporeLite
                                             : InferenceBackendKind::Fallback;
+        info.activation_mode = has_real_model
+            ? InferenceActivationMode::RealModel
+            : InferenceActivationMode::HeuristicFallback;
         if (!runtime_loaded_) {
             info.backend_name = "mslite-fallback-cpu";
         } else if (seg_session_.using_nnrt_npu || landmark_session_.using_nnrt_npu ||
@@ -516,26 +549,30 @@ public:
             detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
                                     seg_session_.input_height, seg_session_.input_layout,
                                     u8_scratch_);
-            if (api.TensorSetUserData && in_bytes == u8_scratch_.size() &&
-                api.TensorSetUserData(in_t, u8_scratch_.data(), u8_scratch_.size()) ==
-                    OH_AI_STATUS_SUCCESS) {
-                input_ready = true;
-            } else if (in_data && in_bytes >= u8_scratch_.size()) {
+            if (in_data && in_bytes >= u8_scratch_.size()) {
                 std::memcpy(in_data, u8_scratch_.data(), u8_scratch_.size());
                 input_ready = true;
+            } else if (api.TensorSetUserData && in_bytes == u8_scratch_.size()) {
+                seg_u8_user_buf_ = u8_scratch_;
+                if (api.TensorSetUserData(in_t, seg_u8_user_buf_.data(), seg_u8_user_buf_.size()) ==
+                    OH_AI_STATUS_SUCCESS) {
+                    input_ready = true;
+                }
             }
         } else {
             detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
                                                 seg_session_.input_height,
                                                 seg_session_.input_layout, true, float_scratch_);
             const size_t bytes = float_scratch_.size() * sizeof(float);
-            if (api.TensorSetUserData && in_bytes == bytes &&
-                api.TensorSetUserData(in_t, float_scratch_.data(), bytes) ==
-                    OH_AI_STATUS_SUCCESS) {
-                input_ready = true;
-            } else if (in_data && in_bytes >= bytes) {
+            if (in_data && in_bytes >= bytes) {
                 std::memcpy(in_data, float_scratch_.data(), bytes);
                 input_ready = true;
+            } else if (api.TensorSetUserData && in_bytes == bytes) {
+                seg_float_user_buf_ = float_scratch_;
+                if (api.TensorSetUserData(in_t, seg_float_user_buf_.data(), bytes) ==
+                    OH_AI_STATUS_SUCCESS) {
+                    input_ready = true;
+                }
             }
         }
 
@@ -603,94 +640,259 @@ public:
 
         if (!runtime_loaded_ || !landmark_session_.model) {
             detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
+            SyncFallbackFaceSlots(frame, out_result);
             out_result.inference_time_us = NowMicros() - t0;
             return true;
         }
 
         const auto& api = MsliteSharedRuntime::Instance().api;
-        const bool run_full = tracker_.ShouldRunFullFrame(frame.frame_index);
-        NormalizedRect roi = tracker_.CurrentRoi(frame.frame_index);
+        const uint32_t max_faces = std::clamp<uint32_t>(options_.max_faces, 1u, 2u);
+        const bool run_full =
+            tracker_.ShouldRunFullFrame(frame.frame_index) || (tracker_.TrackedFaceCount() == 0);
 
-        if (run_full && det_session_.model) {
-            OH_AI_TensorHandleArray d_in = api.ModelGetInputs(det_session_.model);
-            OH_AI_TensorHandleArray d_out = api.ModelGetOutputs(det_session_.model);
-            void* d_ptr = api.TensorGetMutableData(d_in.handle_list[0]);
-            const size_t d_bytes = api.TensorGetDataSize(d_in.handle_list[0]);
-            detail::CropResizeNormalizeRgbFloat(frame, NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f},
-                                                det_session_.input_width,
-                                                det_session_.input_height,
-                                                det_session_.input_layout, false, float_scratch_);
-            if (d_ptr && d_bytes >= float_scratch_.size() * sizeof(float)) {
-                std::memcpy(d_ptr, float_scratch_.data(), float_scratch_.size() * sizeof(float));
-                if (api.ModelPredict(det_session_.model, d_in, &d_out, nullptr, nullptr) ==
-                    OH_AI_STATUS_SUCCESS) {
-                    const OH_AI_TensorHandle dt = d_out.handle_list[0];
-                    const void* d_raw = api.TensorGetData(dt);
-                    if (d_raw && api.TensorGetElementNum(dt) >= 4 &&
-                        api.TensorGetDataType(dt) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32) {
-                        const float* f = static_cast<const float*>(d_raw);
-                        NormalizedRect det_box{f[0], f[1], f[2], f[3]};
-                        if (det_box.IsValid()) {
-                            roi = FaceRoiTracker::ExpandRect(det_box, options_.roi_expand_ratio);
+        std::array<OrientedFaceRoi, 2> target_rois{};
+        uint32_t target_count = 0;
+
+        if (run_full) {
+            if (det_session_.model) {
+                OH_AI_TensorHandleArray d_in = api.ModelGetInputs(det_session_.model);
+                OH_AI_TensorHandleArray d_out = api.ModelGetOutputs(det_session_.model);
+                void* d_ptr = api.TensorGetMutableData(d_in.handle_list[0]);
+                const size_t d_bytes = api.TensorGetDataSize(d_in.handle_list[0]);
+                const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
+                detail::LetterboxTransform det_lb{};
+                const bool use_letterbox =
+                    (det_session_.input_type != OH_AI_DATATYPE_NUMBERTYPE_UINT8) &&
+                    (frame.width != frame.height);
+                bool d_ready = false;
+                if (det_session_.input_type == OH_AI_DATATYPE_NUMBERTYPE_UINT8) {
+                    detail::CropResizeRgbU8(frame, full_roi, det_session_.input_width,
+                                            det_session_.input_height, det_session_.input_layout,
+                                            u8_scratch_);
+                    if (d_ptr && d_bytes >= u8_scratch_.size()) {
+                        std::memcpy(d_ptr, u8_scratch_.data(), u8_scratch_.size());
+                        d_ready = true;
+                    }
+                } else {
+                    if (use_letterbox) {
+                        det_lb = detail::LetterboxResizeNormalizeRgbFloat(
+                            frame, det_session_.input_width, det_session_.input_height,
+                            det_session_.input_layout, false, float_scratch_);
+                    } else {
+                        detail::CropResizeNormalizeRgbFloat(frame, full_roi,
+                                                            det_session_.input_width,
+                                                            det_session_.input_height,
+                                                            det_session_.input_layout, false,
+                                                            float_scratch_);
+                    }
+                    const size_t need = float_scratch_.size() * sizeof(float);
+                    if (d_ptr && d_bytes >= need) {
+                        std::memcpy(d_ptr, float_scratch_.data(), need);
+                        d_ready = true;
+                    }
+                }
+                if (d_ready &&
+                    api.ModelPredict(det_session_.model, d_in, &d_out, nullptr, nullptr) ==
+                        OH_AI_STATUS_SUCCESS &&
+                    d_out.handle_num > 0 && d_out.handle_list) {
+                    std::array<const float*, 2> ptrs{nullptr, nullptr};
+                    std::array<size_t, 2> elems{0, 0};
+                    const size_t inspect_n = std::min<size_t>(d_out.handle_num, 2u);
+                    for (size_t i = 0; i < inspect_n; ++i) {
+                        const OH_AI_TensorHandle dt = d_out.handle_list[i];
+                        const void* raw = api.TensorGetData(dt);
+                        const int64_t cnt = api.TensorGetElementNum(dt);
+                        if (raw && cnt > 0 &&
+                            api.TensorGetDataType(dt) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32) {
+                            ptrs[i] = static_cast<const float*>(raw);
+                            elems[i] = static_cast<size_t>(cnt);
                         }
+                    }
+
+                    const float* reg_ptr = ptrs[0];
+                    size_t reg_elems = elems[0];
+                    const float* score_ptr = ptrs[1];
+                    size_t score_elems = elems[1];
+                    if (ptrs[1] && elems[1] >= 896u * 16u && ptrs[0] && elems[0] >= 896u &&
+                        elems[0] < 896u * 16u) {
+                        reg_ptr = ptrs[1];
+                        reg_elems = elems[1];
+                        score_ptr = ptrs[0];
+                        score_elems = elems[0];
+                    }
+                    const bool decoded_full_896 =
+                        (reg_ptr != nullptr && reg_elems >= 896u * 16u &&
+                         score_ptr != nullptr && score_elems >= 896u);
+
+                    std::array<BlazeFaceDetection, 2> dets{};
+                    uint32_t det_count = 0;
+                    if (reg_ptr && detail::DecodeBlazeFaceShortRange896(
+                                       reg_ptr, reg_elems, score_ptr, score_elems,
+                                       frame.width, frame.height,
+                                       options_.confidence_redetect_threshold, 0.30f,
+                                       dets, det_count)) {
+                        for (uint32_t i = 0; i < det_count && target_count < max_faces; ++i) {
+                            if (use_letterbox && reg_elems >= 896u * 16u &&
+                                !detail::UnletterboxDetection(dets[i], det_lb, frame.width,
+                                                              frame.height)) {
+                                continue;
+                            }
+                            target_rois[target_count++] = dets[i].aligned_roi;
+                        }
+                    }
+                    if (decoded_full_896 && target_count == 0) {
+                        for (auto& f : out_result.faces) {
+                            f.detected = false;
+                            f.points.clear();
+                        }
+                        out_result.face_count = 0;
+                        out_result.SyncPrimaryFromFaces();
+                        out_result.tracking_roi = full_roi;
+                        out_result.ran_full_frame_detection = true;
+                        out_result.used_hardware_ep = det_session_.using_nnrt_npu;
+                        out_result.used_fallback_heuristic = false;
+                        tracker_.Reset();
+                        out_result.inference_time_us = NowMicros() - t0;
+                        return true;
                     }
                 }
             }
+            if (target_count == 0) {
+                target_rois[0] = OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+                target_count = 1;
+            }
+        } else {
+            const uint32_t tracked = std::min<uint32_t>(tracker_.TrackedFaceCount(), max_faces);
+            for (uint32_t k = 0; k < tracked; ++k) {
+                target_rois[target_count++] = tracker_.CurrentOrientedRoi(frame.frame_index, k);
+            }
+            if (target_count == 0) {
+                target_rois[0] = OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+                target_count = 1;
+            }
         }
 
-        OH_AI_TensorHandleArray lm_in = api.ModelGetInputs(landmark_session_.model);
-        OH_AI_TensorHandleArray lm_out = api.ModelGetOutputs(landmark_session_.model);
-        void* lm_ptr = api.TensorGetMutableData(lm_in.handle_list[0]);
-        const size_t lm_bytes = api.TensorGetDataSize(lm_in.handle_list[0]);
-        detail::CropResizeNormalizeRgbFloat(frame, roi, landmark_session_.input_width,
-                                            landmark_session_.input_height,
-                                            landmark_session_.input_layout, true, float_scratch_);
-        if (!lm_ptr || lm_bytes < float_scratch_.size() * sizeof(float)) {
-            detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
-            out_result.inference_time_us = NowMicros() - t0;
-            return true;
+        for (auto& f : out_result.faces) {
+            f.detected = false;
+            f.points.clear();
         }
-        std::memcpy(lm_ptr, float_scratch_.data(), float_scratch_.size() * sizeof(float));
-        if (api.ModelPredict(landmark_session_.model, lm_in, &lm_out, nullptr, nullptr) !=
-            OH_AI_STATUS_SUCCESS) {
-            detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
-            out_result.inference_time_us = NowMicros() - t0;
-            return true;
-        }
+        std::array<OrientedFaceRoi, 2> next_rois{};
+        std::array<float, 2> next_confs{0.0f, 0.0f};
+        uint32_t valid_count = 0;
+        bool any_lm_ran = false;
 
-        const OH_AI_TensorHandle out_t = lm_out.handle_list[0];
-        const void* out_raw = api.TensorGetData(out_t);
-        const int64_t out_elems = api.TensorGetElementNum(out_t);
-        if (out_raw && out_elems >= 6 &&
-            api.TensorGetDataType(out_t) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32) {
-            detail::ParseLandmarkTensor(static_cast<const float*>(out_raw),
-                                        static_cast<size_t>(out_elems), roi, out_result);
-            if (lm_out.handle_num > 1) {
-                const OH_AI_TensorHandle conf_t = lm_out.handle_list[1];
+        for (uint32_t k = 0; k < target_count; ++k) {
+            OH_AI_TensorHandleArray lm_in = api.ModelGetInputs(landmark_session_.model);
+            OH_AI_TensorHandleArray lm_out = api.ModelGetOutputs(landmark_session_.model);
+            void* lm_ptr = api.TensorGetMutableData(lm_in.handle_list[0]);
+            const size_t lm_bytes = api.TensorGetDataSize(lm_in.handle_list[0]);
+            detail::CropRotateNormalizeRgbFloat(
+                frame, target_rois[k], landmark_session_.input_width,
+                landmark_session_.input_height, landmark_session_.input_layout, true,
+                float_scratch_);
+            const size_t need = float_scratch_.size() * sizeof(float);
+            if (!lm_ptr || lm_bytes < need) {
+                continue;
+            }
+            std::memcpy(lm_ptr, float_scratch_.data(), need);
+            if (api.ModelPredict(landmark_session_.model, lm_in, &lm_out, nullptr, nullptr) !=
+                    OH_AI_STATUS_SUCCESS ||
+                lm_out.handle_num == 0 || !lm_out.handle_list) {
+                continue;
+            }
+
+            const float* out_lm = nullptr;
+            size_t out_lm_elems = 0;
+            size_t out_lm_idx = lm_out.handle_num;
+            for (size_t i = 0; i < lm_out.handle_num; ++i) {
+                const OH_AI_TensorHandle ot = lm_out.handle_list[i];
+                const void* raw = api.TensorGetData(ot);
+                const int64_t cnt = api.TensorGetElementNum(ot);
+                if (raw && cnt >= 6 &&
+                    api.TensorGetDataType(ot) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32 &&
+                    static_cast<size_t>(cnt) > out_lm_elems) {
+                    out_lm = static_cast<const float*>(raw);
+                    out_lm_elems = static_cast<size_t>(cnt);
+                    out_lm_idx = i;
+                }
+            }
+            if (!out_lm) {
+                continue;
+            }
+
+            any_lm_ran = true;
+            SingleFaceLandmarks face{};
+            detail::ParseAndUnrotateLandmarksV2(
+                out_lm, out_lm_elems, landmark_session_.input_width,
+                landmark_session_.input_height, target_rois[k],
+                frame.width, frame.height, face);
+
+            size_t preferred_conf_idx = lm_out.handle_num;
+            if (api.TensorGetName) {
+                for (size_t i = 0; i < lm_out.handle_num; ++i) {
+                    if (i == out_lm_idx) continue;
+                    const char* tname = api.TensorGetName(lm_out.handle_list[i]);
+                    if (tname && (std::strcmp(tname, "face_flag") == 0 ||
+                                  std::strcmp(tname, "Identity_1") == 0)) {
+                        preferred_conf_idx = i;
+                        break;
+                    }
+                }
+            }
+            if (preferred_conf_idx == lm_out.handle_num &&
+                lm_out.handle_num >= 3u && out_lm_idx == 0u) {
+                const OH_AI_TensorHandle t1 = lm_out.handle_list[1];
+                const int64_t cnt1 = api.TensorGetElementNum(t1);
+                if (api.TensorGetDataType(t1) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32 &&
+                    cnt1 >= 1 && cnt1 <= 4) {
+                    preferred_conf_idx = 1u;
+                }
+            }
+            for (size_t i = 0; i < lm_out.handle_num; ++i) {
+                if (i == out_lm_idx) continue;
+                if (preferred_conf_idx < lm_out.handle_num && i != preferred_conf_idx) continue;
+                const OH_AI_TensorHandle conf_t = lm_out.handle_list[i];
                 const void* conf_raw = api.TensorGetData(conf_t);
-                if (conf_raw && api.TensorGetElementNum(conf_t) >= 1 &&
+                const int64_t cnt = api.TensorGetElementNum(conf_t);
+                if (conf_raw && cnt >= 1 && cnt <= 4 &&
                     api.TensorGetDataType(conf_t) == OH_AI_DATATYPE_NUMBERTYPE_FLOAT32) {
                     const float raw_conf = *static_cast<const float*>(conf_raw);
                     const float prob =
                         (raw_conf >= 0.0f && raw_conf <= 1.0f)
                             ? raw_conf
                             : (1.0f / (1.0f + std::exp(-std::clamp(raw_conf, -20.0f, 20.0f))));
-                    out_result.confidence = prob;
-                    out_result.detected =
-                        out_result.detected && (prob >= options_.confidence_redetect_threshold);
+                    face.confidence = prob;
+                    face.detected =
+                        face.detected && (prob >= options_.confidence_redetect_threshold);
+                    break;
                 }
             }
-            out_result.tracking_roi = roi;
+
+            face.face_id = static_cast<uint64_t>(k + 1u);
+            if (face.detected && !face.points.empty() && valid_count < 2u) {
+                out_result.faces[valid_count] = std::move(face);
+                next_rois[valid_count] = out_result.faces[valid_count].tracking_roi;
+                next_confs[valid_count] = out_result.faces[valid_count].confidence;
+                ++valid_count;
+            }
+        }
+
+        if (any_lm_ran) {
+            out_result.face_count = valid_count;
+            out_result.SyncPrimaryFromFaces();
+            if (valid_count == 0) {
+                out_result.tracking_roi = target_rois[0].ToAxisAlignedRect();
+            }
             out_result.ran_full_frame_detection = run_full;
             out_result.used_hardware_ep = landmark_session_.using_nnrt_npu;
             out_result.used_fallback_heuristic = false;
-            tracker_.Update(frame.frame_index, run_full, out_result.detected,
-                            out_result.confidence, out_result.face_bbox);
+            tracker_.UpdateMultiFace(frame.frame_index, run_full, next_rois, next_confs, valid_count);
             out_result.inference_time_us = NowMicros() - t0;
             return true;
         }
 
         detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
+        SyncFallbackFaceSlots(frame, out_result);
         out_result.inference_time_us = NowMicros() - t0;
         return true;
     }
@@ -705,6 +907,8 @@ private:
         tracker_.Reset();
         std::vector<float>{}.swap(float_scratch_);
         std::vector<uint8_t>{}.swap(u8_scratch_);
+        std::vector<float>{}.swap(seg_float_user_buf_);
+        std::vector<uint8_t>{}.swap(seg_u8_user_buf_);
     }
 
     mutable std::mutex mutex_;
@@ -717,6 +921,8 @@ private:
     MsliteSessionWrapper landmark_session_;
     std::vector<float> float_scratch_;
     std::vector<uint8_t> u8_scratch_;
+    std::vector<float> seg_float_user_buf_;
+    std::vector<uint8_t> seg_u8_user_buf_;
 };
 
 std::unique_ptr<IInferenceBackend> CreatePlatformInferenceBackend() {

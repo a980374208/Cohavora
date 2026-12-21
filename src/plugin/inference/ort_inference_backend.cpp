@@ -505,6 +505,29 @@ uint64_t NowMicros() noexcept {
         std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 }
 
+void SyncFallbackFaceSlots(const InferenceFrameView& frame, FaceLandmarksResult& out_result) {
+    for (auto& f : out_result.faces) {
+        f.detected = false;
+        f.points.clear();
+    }
+    if (out_result.detected && !out_result.points.empty()) {
+        auto& f0 = out_result.faces[0];
+        f0.detected = true;
+        f0.confidence = out_result.confidence;
+        f0.yaw_deg = out_result.yaw_deg;
+        f0.pitch_deg = out_result.pitch_deg;
+        f0.roll_deg = out_result.roll_deg;
+        f0.face_id = 1;
+        f0.face_bbox = out_result.face_bbox;
+        f0.tracking_roi = detail::ComputeAlignedRoiFromBoxAndRoll(
+            out_result.face_bbox, 0.0f, frame.width, frame.height, 1.45f);
+        f0.points = out_result.points;
+        out_result.face_count = 1u;
+    } else {
+        out_result.face_count = 0u;
+    }
+}
+
 std::filesystem::path ExecutableDir() {
 #if defined(_WIN32)
     std::wstring buf(32768, L'\0');
@@ -1180,8 +1203,16 @@ public:
     InferenceBackendInfo Info() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         InferenceBackendInfo info;
+        const bool has_real_model =
+            runtime_loaded_ &&
+            (seg_session_.session != nullptr ||
+             det_session_.session != nullptr ||
+             landmark_session_.session != nullptr);
         info.backend_kind = runtime_loaded_ ? InferenceBackendKind::Ort
                                             : InferenceBackendKind::Fallback;
+        info.activation_mode = has_real_model
+            ? InferenceActivationMode::RealModel
+            : InferenceActivationMode::HeuristicFallback;
         if (!runtime_loaded_) {
             info.backend_name = "ort-cpu-lite";
         } else if (seg_session_.using_hw_ep || landmark_session_.using_hw_ep ||
@@ -1190,6 +1221,8 @@ public:
                 info.backend_name = seg_session_.ep_name;
             } else if (!landmark_session_.ep_name.empty()) {
                 info.backend_name = landmark_session_.ep_name;
+            } else if (!det_session_.ep_name.empty()) {
+                info.backend_name = det_session_.ep_name;
             } else {
                 info.backend_name = "ort-directml";
             }
@@ -1284,6 +1317,12 @@ public:
             return false;
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        return RunSegmentationLocked(frame, out_result, error_out);
+    }
+
+    bool RunSegmentationLocked(const InferenceFrameView& frame,
+                               SegmentationResult& out_result,
+                               std::string* error_out) {
         const uint64_t t0 = NowMicros();
 
         if (!runtime_loaded_ || !seg_session_.session) {
@@ -1412,142 +1451,318 @@ public:
             return false;
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        return RunFaceLandmarksLocked(frame, out_result, error_out);
+    }
+
+    bool RunFaceLandmarksLocked(const InferenceFrameView& frame,
+                                FaceLandmarksResult& out_result,
+                                std::string* error_out) {
         const uint64_t t0 = NowMicros();
 
         if (!runtime_loaded_ || !landmark_session_.session) {
             detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
+            SyncFallbackFaceSlots(frame, out_result);
             out_result.inference_time_us = NowMicros() - t0;
             return true;
         }
 
-        const bool run_full = tracker_.ShouldRunFullFrame(frame.frame_index);
-        NormalizedRect roi = tracker_.CurrentRoi(frame.frame_index);
+        const uint32_t max_faces = std::clamp<uint32_t>(options_.max_faces, 1u, 2u);
+        const bool run_full =
+            tracker_.ShouldRunFullFrame(frame.frame_index) || (tracker_.TrackedFaceCount() == 0);
         auto& rt = OrtSharedRuntime::Instance();
         const OrtApi* api = rt.api;
 
-        // If a BlazeFace-style detector model is loaded and full-frame detection is due, run it first.
-        if (run_full && det_session_.session) {
-            detail::CropResizeNormalizeRgbFloat(frame, NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f},
-                                                det_session_.input_width,
-                                                det_session_.input_height,
-                                                det_session_.input_layout, false, float_scratch_);
-            OrtValue* det_in = nullptr;
-            if (ConsumeStatus(api,
-                              api->CreateTensorWithDataAsOrtValue(
-                                  cpu_mem_info_, float_scratch_.data(),
-                                  float_scratch_.size() * sizeof(float),
-                                  det_session_.input_dims.data(), det_session_.input_dims.size(),
-                                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &det_in),
-                              nullptr) &&
-                det_in) {
-                const char* in_names[1] = {det_session_.input_name.c_str()};
-                const char* out_names[1] = {det_session_.output_names[0].c_str()};
-                OrtValue* det_out = nullptr;
-                if (ConsumeStatus(api,
-                                  api->Run(det_session_.session, nullptr, in_names, &det_in, 1,
-                                           out_names, 1, &det_out),
-                                  nullptr) &&
-                    det_out) {
-                    OrtTensorTypeAndShapeInfo* dinfo = nullptr;
-                    size_t elems = 0;
-                    void* dptr = nullptr;
-                    if (ConsumeStatus(api, api->GetTensorTypeAndShape(det_out, &dinfo), nullptr) &&
-                        dinfo) {
-                        ConsumeStatus(api, api->GetTensorShapeElementCount(dinfo, &elems), nullptr);
-                        api->ReleaseTensorTypeAndShapeInfo(dinfo);
+        std::array<OrientedFaceRoi, 2> target_rois{};
+        uint32_t target_count = 0;
+
+        if (run_full) {
+            if (det_session_.session) {
+                OrtValue* det_in = nullptr;
+                const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
+                detail::LetterboxTransform det_lb{};
+                const bool use_letterbox = (det_session_.input_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8) &&
+                                           (frame.width != frame.height);
+                if (det_session_.input_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8) {
+                    detail::CropResizeRgbU8(frame, full_roi, det_session_.input_width,
+                                            det_session_.input_height, det_session_.input_layout,
+                                            u8_scratch_);
+                    ConsumeStatus(api,
+                                  api->CreateTensorWithDataAsOrtValue(
+                                      cpu_mem_info_, u8_scratch_.data(), u8_scratch_.size(),
+                                      det_session_.input_dims.data(), det_session_.input_dims.size(),
+                                      ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, &det_in),
+                                  nullptr);
+                } else {
+                    if (use_letterbox) {
+                        det_lb = detail::LetterboxResizeNormalizeRgbFloat(
+                            frame, det_session_.input_width, det_session_.input_height,
+                            det_session_.input_layout, false, float_scratch_);
+                    } else {
+                        detail::CropResizeNormalizeRgbFloat(frame, full_roi, det_session_.input_width,
+                                                            det_session_.input_height,
+                                                            det_session_.input_layout, false,
+                                                            float_scratch_);
                     }
-                    if (elems >= 5 &&
-                        ConsumeStatus(api, api->GetTensorMutableData(det_out, &dptr), nullptr) &&
-                        dptr) {
-                        const float* f = static_cast<const float*>(dptr);
-                        NormalizedRect det_box{f[0], f[1], f[2], f[3]};
-                        if (det_box.IsValid()) {
-                            roi = FaceRoiTracker::ExpandRect(det_box, options_.roi_expand_ratio);
+                    ConsumeStatus(api,
+                                  api->CreateTensorWithDataAsOrtValue(
+                                      cpu_mem_info_, float_scratch_.data(),
+                                      float_scratch_.size() * sizeof(float),
+                                      det_session_.input_dims.data(), det_session_.input_dims.size(),
+                                      ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &det_in),
+                                  nullptr);
+                }
+                if (det_in) {
+                    std::vector<const char*> det_out_names;
+                    det_out_names.reserve(det_session_.output_names.size());
+                    for (const auto& s : det_session_.output_names) {
+                        det_out_names.push_back(s.c_str());
+                    }
+                    std::vector<OrtValue*> det_outs;
+                    const bool det_ran = RunWrappedSession(
+                        rt, det_session_, cpu_mem_info_, det_in, det_out_names.data(),
+                        det_out_names.size(), det_outs, nullptr);
+                    api->ReleaseValue(det_in);
+
+                    bool decoded_full_896 = false;
+                    if (det_ran && !det_outs.empty()) {
+                        std::array<const float*, 2> ptrs{nullptr, nullptr};
+                        std::array<size_t, 2> elems{0, 0};
+                        const size_t inspect_n = std::min<size_t>(det_outs.size(), 2u);
+                        for (size_t i = 0; i < inspect_n; ++i) {
+                            if (!det_outs[i]) continue;
+                            OrtTensorTypeAndShapeInfo* dinfo = nullptr;
+                            ONNXTensorElementDataType dt = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+                            size_t cnt = 0;
+                            if (ConsumeStatus(api, api->GetTensorTypeAndShape(det_outs[i], &dinfo), nullptr) &&
+                                dinfo) {
+                                ConsumeStatus(api, api->GetTensorElementType(dinfo, &dt), nullptr);
+                                ConsumeStatus(api, api->GetTensorShapeElementCount(dinfo, &cnt), nullptr);
+                                api->ReleaseTensorTypeAndShapeInfo(dinfo);
+                            }
+                            void* dptr = nullptr;
+                            if (dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && cnt > 0 &&
+                                ConsumeStatus(api, api->GetTensorMutableData(det_outs[i], &dptr), nullptr) &&
+                                dptr) {
+                                ptrs[i] = static_cast<const float*>(dptr);
+                                elems[i] = cnt;
+                            }
+                        }
+
+                        const float* reg_ptr = ptrs[0];
+                        size_t reg_elems = elems[0];
+                        const float* score_ptr = ptrs[1];
+                        size_t score_elems = elems[1];
+                        if (ptrs[1] && elems[1] >= 896u * 16u && ptrs[0] && elems[0] >= 896u &&
+                            elems[0] < 896u * 16u) {
+                            reg_ptr = ptrs[1];
+                            reg_elems = elems[1];
+                            score_ptr = ptrs[0];
+                            score_elems = elems[0];
+                        }
+                        decoded_full_896 = (reg_ptr != nullptr && reg_elems >= 896u * 16u &&
+                                            score_ptr != nullptr && score_elems >= 896u);
+
+                        std::array<BlazeFaceDetection, 2> dets{};
+                        uint32_t det_count = 0;
+                        if (reg_ptr && detail::DecodeBlazeFaceShortRange896(
+                                           reg_ptr, reg_elems, score_ptr, score_elems,
+                                           frame.width, frame.height,
+                                           options_.confidence_redetect_threshold, 0.30f,
+                                           dets, det_count)) {
+                            for (uint32_t i = 0; i < det_count && target_count < max_faces; ++i) {
+                                if (use_letterbox && reg_elems >= 896u * 16u &&
+                                    !detail::UnletterboxDetection(dets[i], det_lb, frame.width, frame.height)) {
+                                    continue;
+                                }
+                                target_rois[target_count++] = dets[i].aligned_roi;
+                            }
                         }
                     }
-                    api->ReleaseValue(det_out);
+                    for (OrtValue* v : det_outs) {
+                        if (v) api->ReleaseValue(v);
+                    }
+                    if (decoded_full_896 && target_count == 0) {
+                        for (auto& f : out_result.faces) {
+                            f.detected = false;
+                            f.points.clear();
+                        }
+                        out_result.face_count = 0;
+                        out_result.SyncPrimaryFromFaces();
+                        out_result.tracking_roi = NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f};
+                        out_result.ran_full_frame_detection = true;
+                        out_result.used_hardware_ep = det_session_.using_hw_ep;
+                        out_result.used_fallback_heuristic = false;
+                        tracker_.Reset();
+                        out_result.inference_time_us = NowMicros() - t0;
+                        return true;
+                    }
                 }
-                api->ReleaseValue(det_in);
+            }
+            if (target_count == 0) {
+                target_rois[0] = OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+                target_count = 1;
+            }
+        } else {
+            const uint32_t tracked = std::min<uint32_t>(tracker_.TrackedFaceCount(), max_faces);
+            for (uint32_t k = 0; k < tracked; ++k) {
+                target_rois[target_count++] = tracker_.CurrentOrientedRoi(frame.frame_index, k);
+            }
+            if (target_count == 0) {
+                target_rois[0] = OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+                target_count = 1;
             }
         }
 
-        detail::CropResizeNormalizeRgbFloat(frame, roi, landmark_session_.input_width,
-                                            landmark_session_.input_height,
-                                            landmark_session_.input_layout, true, float_scratch_);
-        OrtValue* lm_in = nullptr;
-        if (!ConsumeStatus(api,
-                           api->CreateTensorWithDataAsOrtValue(
-                               cpu_mem_info_, float_scratch_.data(),
-                               float_scratch_.size() * sizeof(float),
-                               landmark_session_.input_dims.data(),
-                               landmark_session_.input_dims.size(),
-                               ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &lm_in),
-                           error_out) ||
-            !lm_in) {
-            detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
-            out_result.inference_time_us = NowMicros() - t0;
-            return true;
-        }
-
-        std::vector<const char*> out_names;
-        out_names.reserve(landmark_session_.output_names.size());
+        std::vector<const char*> lm_out_names;
+        lm_out_names.reserve(landmark_session_.output_names.size());
         for (const auto& s : landmark_session_.output_names) {
-            out_names.push_back(s.c_str());
+            lm_out_names.push_back(s.c_str());
         }
-        std::vector<OrtValue*> lm_outs;
-        const bool ran = RunWrappedSession(
-            rt, landmark_session_, cpu_mem_info_, lm_in, out_names.data(), out_names.size(),
-            lm_outs, error_out);
-        api->ReleaseValue(lm_in);
 
-        bool parsed = false;
-        if (ran && !lm_outs.empty() && lm_outs[0]) {
-            OrtTensorTypeAndShapeInfo* linfo = nullptr;
-            size_t elems = 0;
-            void* lptr = nullptr;
-            if (ConsumeStatus(api, api->GetTensorTypeAndShape(lm_outs[0], &linfo), nullptr) &&
-                linfo) {
-                ConsumeStatus(api, api->GetTensorShapeElementCount(linfo, &elems), nullptr);
-                api->ReleaseTensorTypeAndShapeInfo(linfo);
+        for (auto& f : out_result.faces) {
+            f.detected = false;
+            f.points.clear();
+        }
+        std::array<OrientedFaceRoi, 2> next_rois{};
+        std::array<float, 2> next_confs{0.0f, 0.0f};
+        uint32_t valid_count = 0;
+        bool any_lm_ran = false;
+
+        for (uint32_t k = 0; k < target_count; ++k) {
+            detail::CropRotateNormalizeRgbFloat(
+                frame, target_rois[k], landmark_session_.input_width,
+                landmark_session_.input_height, landmark_session_.input_layout, true,
+                float_scratch_);
+            OrtValue* lm_in = nullptr;
+            if (!ConsumeStatus(api,
+                               api->CreateTensorWithDataAsOrtValue(
+                                   cpu_mem_info_, float_scratch_.data(),
+                                   float_scratch_.size() * sizeof(float),
+                                   landmark_session_.input_dims.data(),
+                                   landmark_session_.input_dims.size(),
+                                   ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &lm_in),
+                               error_out) ||
+                !lm_in) {
+                continue;
             }
-            if (elems >= 6 &&
-                ConsumeStatus(api, api->GetTensorMutableData(lm_outs[0], &lptr), nullptr) &&
-                lptr) {
-                detail::ParseLandmarkTensor(static_cast<const float*>(lptr), elems, roi,
-                                            out_result);
-                if (lm_outs.size() > 1 && lm_outs[1]) {
+
+            std::vector<OrtValue*> lm_outs;
+            const bool ran = RunWrappedSession(
+                rt, landmark_session_, cpu_mem_info_, lm_in, lm_out_names.data(),
+                lm_out_names.size(), lm_outs, error_out);
+            api->ReleaseValue(lm_in);
+
+            if (ran && !lm_outs.empty()) {
+                const float* lm_ptr = nullptr;
+                size_t lm_elems = 0;
+                size_t lm_idx = lm_outs.size();
+                bool has_conf = false;
+                float best_prob = 0.0f;
+
+                for (size_t i = 0; i < lm_outs.size(); ++i) {
+                    if (!lm_outs[i]) continue;
+                    OrtTensorTypeAndShapeInfo* linfo = nullptr;
+                    ONNXTensorElementDataType dt = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+                    size_t elems = 0;
+                    if (ConsumeStatus(api, api->GetTensorTypeAndShape(lm_outs[i], &linfo), nullptr) &&
+                        linfo) {
+                        ConsumeStatus(api, api->GetTensorElementType(linfo, &dt), nullptr);
+                        ConsumeStatus(api, api->GetTensorShapeElementCount(linfo, &elems), nullptr);
+                        api->ReleaseTensorTypeAndShapeInfo(linfo);
+                    }
+                    void* ptr = nullptr;
+                    if (dt != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || elems == 0 ||
+                        !ConsumeStatus(api, api->GetTensorMutableData(lm_outs[i], &ptr), nullptr) ||
+                        !ptr) {
+                        continue;
+                    }
+                    if (elems >= 6u && elems > lm_elems) {
+                        lm_ptr = static_cast<const float*>(ptr);
+                        lm_elems = elems;
+                        lm_idx = i;
+                    }
+                }
+                size_t preferred_conf_idx = lm_outs.size();
+                for (size_t i = 0; i < landmark_session_.output_names.size() && i < lm_outs.size(); ++i) {
+                    if (i == lm_idx) continue;
+                    const auto& name = landmark_session_.output_names[i];
+                    if (name == "face_flag" || name == "Identity_1") {
+                        preferred_conf_idx = i;
+                        break;
+                    }
+                }
+                for (size_t i = 0; i < lm_outs.size(); ++i) {
+                    if (i == lm_idx || !lm_outs[i]) continue;
+                    if (preferred_conf_idx < lm_outs.size() && i != preferred_conf_idx) continue;
+                    OrtTensorTypeAndShapeInfo* cinfo = nullptr;
+                    ONNXTensorElementDataType dt = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+                    size_t elems = 0;
+                    if (ConsumeStatus(api, api->GetTensorTypeAndShape(lm_outs[i], &cinfo), nullptr) &&
+                        cinfo) {
+                        ConsumeStatus(api, api->GetTensorElementType(cinfo, &dt), nullptr);
+                        ConsumeStatus(api, api->GetTensorShapeElementCount(cinfo, &elems), nullptr);
+                        api->ReleaseTensorTypeAndShapeInfo(cinfo);
+                    }
                     void* cptr = nullptr;
-                    if (ConsumeStatus(api, api->GetTensorMutableData(lm_outs[1], &cptr), nullptr) &&
+                    if (dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && elems >= 1u && elems <= 4u &&
+                        ConsumeStatus(api, api->GetTensorMutableData(lm_outs[i], &cptr), nullptr) &&
                         cptr) {
                         const float raw_conf = *static_cast<const float*>(cptr);
                         const float prob =
                             (raw_conf >= 0.0f && raw_conf <= 1.0f)
                                 ? raw_conf
                                 : (1.0f / (1.0f + std::exp(-std::clamp(raw_conf, -20.0f, 20.0f))));
-                        out_result.confidence = prob;
-                        out_result.detected =
-                            out_result.detected && (prob >= options_.confidence_redetect_threshold);
+                        best_prob = prob;
+                        has_conf = true;
+                        if (preferred_conf_idx < lm_outs.size()) break;
                     }
                 }
-                out_result.tracking_roi = roi;
-                out_result.ran_full_frame_detection = run_full;
-                out_result.used_hardware_ep = landmark_session_.using_hw_ep;
-                out_result.used_fallback_heuristic = false;
-                tracker_.Update(frame.frame_index, run_full, out_result.detected,
-                                out_result.confidence, out_result.face_bbox);
-                parsed = true;
+
+                if (lm_ptr && lm_elems >= 6u) {
+                    any_lm_ran = true;
+                    SingleFaceLandmarks face{};
+                    detail::ParseAndUnrotateLandmarksV2(
+                        lm_ptr, lm_elems, landmark_session_.input_width,
+                        landmark_session_.input_height, target_rois[k],
+                        frame.width, frame.height, face);
+                    if (has_conf) {
+                        face.confidence = best_prob;
+                        face.detected =
+                            face.detected && (best_prob >= options_.confidence_redetect_threshold);
+                    }
+                    face.face_id = static_cast<uint64_t>(k + 1u);
+                    if (face.detected && !face.points.empty() && valid_count < 2u) {
+                        out_result.faces[valid_count] = std::move(face);
+                        next_rois[valid_count] = out_result.faces[valid_count].tracking_roi;
+                        next_confs[valid_count] = out_result.faces[valid_count].confidence;
+                        ++valid_count;
+                    }
+                }
+            }
+
+            for (OrtValue* v : lm_outs) {
+                if (v) {
+                    api->ReleaseValue(v);
+                }
             }
         }
 
-        for (OrtValue* v : lm_outs) {
-            if (v) {
-                api->ReleaseValue(v);
+        if (any_lm_ran) {
+            out_result.face_count = valid_count;
+            out_result.SyncPrimaryFromFaces();
+            if (valid_count == 0) {
+                out_result.tracking_roi = target_rois[0].ToAxisAlignedRect();
             }
+            out_result.ran_full_frame_detection = run_full;
+            out_result.used_hardware_ep = landmark_session_.using_hw_ep;
+            out_result.used_fallback_heuristic = false;
+            tracker_.UpdateMultiFace(frame.frame_index, run_full, next_rois, next_confs, valid_count);
+            out_result.inference_time_us = NowMicros() - t0;
+            return true;
         }
 
-        if (!parsed) {
-            detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
-        }
+        detail::RunLightweightFallbackLandmarks(frame, tracker_, out_result);
+        SyncFallbackFaceSlots(frame, out_result);
         out_result.inference_time_us = NowMicros() - t0;
         return true;
     }
@@ -1565,6 +1780,7 @@ public:
                                SegmentationResult& out_result,
                                std::string* error_out) override {
 #if defined(_WIN32)
+        std::lock_guard<std::mutex> lock(mutex_);
         InferenceFrameView view{};
         if (!DownscaleDx11NativeToRgb24(native_frame,
                                         std::max<uint32_t>(16u, options_.seg_input_width),
@@ -1572,7 +1788,7 @@ public:
                                         view, error_out)) {
             return false;
         }
-        return RunSegmentation(view, out_result, error_out);
+        return RunSegmentationLocked(view, out_result, error_out);
 #else
         (void)native_frame;
         (void)out_result;
@@ -1585,13 +1801,24 @@ public:
                                 FaceLandmarksResult& out_result,
                                 std::string* error_out) override {
 #if defined(_WIN32)
+        std::lock_guard<std::mutex> lock(mutex_);
         InferenceFrameView view{};
-        const uint32_t side = std::max<uint32_t>(
-            16u, std::max(options_.landmark_input_size, options_.face_det_input_size));
-        if (!DownscaleDx11NativeToRgb24(native_frame, side, side, view, error_out)) {
+        const uint32_t src_w = std::max<uint32_t>(16u, native_frame.width);
+        const uint32_t src_h = std::max<uint32_t>(16u, native_frame.height);
+        constexpr uint32_t kMaxEdge = 640u;
+        uint32_t dst_w = src_w;
+        uint32_t dst_h = src_h;
+        if (src_w >= src_h && src_w > kMaxEdge) {
+            dst_w = kMaxEdge;
+            dst_h = std::max<uint32_t>(16u, ((src_h * kMaxEdge) / src_w) & ~1u);
+        } else if (src_h > src_w && src_h > kMaxEdge) {
+            dst_h = kMaxEdge;
+            dst_w = std::max<uint32_t>(16u, ((src_w * kMaxEdge) / src_h) & ~1u);
+        }
+        if (!DownscaleDx11NativeToRgb24(native_frame, dst_w, dst_h, view, error_out)) {
             return false;
         }
-        return RunFaceLandmarks(view, out_result, error_out);
+        return RunFaceLandmarksLocked(view, out_result, error_out);
 #else
         (void)native_frame;
         (void)out_result;

@@ -9,9 +9,9 @@
 namespace cohavora::plugin {
 
 struct OneEuroFilterParams {
-    float min_cutoff = 1.2f;   // Minimum cutoff frequency (Hz) at near-zero speed.
-    float beta = 4.0f;         // Speed coefficient (tuned for normalized [0, 1] coords).
-    float d_cutoff = 1.0f;     // Cutoff frequency (Hz) for derivative low-pass filter.
+    float min_cutoff = 2.0f;   // Minimum cutoff frequency (Hz) at near-zero speed.
+    float beta = 22.0f;        // Speed coefficient (tuned for normalized [0, 1] coords).
+    float d_cutoff = 3.0f;     // Cutoff frequency (Hz) for derivative low-pass filter.
     float min_dt_sec = 1e-4f;  // Lower dt guard to prevent division blow-up.
     float max_dt_sec = 0.5f;   // Upper dt guard for frame stalls.
 };
@@ -200,6 +200,49 @@ public:
         // Yaw is in degrees (~[-90, 90]) rather than normalized [0, 1] coords.
         yaw_params.beta = 0.015f;
         yaw_filter_.SetParams(yaw_params);
+        regional_tuning_active_ = false;
+    }
+
+    // Applies anatomical-region adaptive 1-Euro parameters for MediaPipe 468/478 landmarks:
+    // - Eyes, eyelids, lips, and iris (468..477): higher cutoff & beta for crisp blink/speech tracking.
+    // - Jawline / cheek / forehead outer contour: lower min_cutoff for rock-solid contour stability.
+    void ConfigureMediaPipeRegionalParams() noexcept {
+        const OneEuroFilterParams contour_params{0.85f, 3.5f, 1.0f, 1e-4f, 0.5f};
+        const OneEuroFilterParams feature_params{1.80f, 8.5f, 1.2f, 1e-4f, 0.5f};
+        const OneEuroFilterParams default_params{1.20f, 4.5f, 1.0f, 1e-4f, 0.5f};
+        params_ = default_params;
+        for (auto& filter : point_filters_) {
+            filter.SetParams(default_params);
+        }
+        constexpr uint16_t kContourIndices[] = {
+            10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378,
+            400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21,
+            54, 103, 67, 109
+        };
+        for (uint16_t idx : kContourIndices) {
+            if (idx < MaxPoints) {
+                point_filters_[idx].SetParams(contour_params);
+            }
+        }
+        constexpr uint16_t kHighResponseIndices[] = {
+            // Eyes
+            33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246,
+            362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398,
+            // Outer & inner lips
+            61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146,
+            78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95
+        };
+        for (uint16_t idx : kHighResponseIndices) {
+            if (idx < MaxPoints) {
+                point_filters_[idx].SetParams(feature_params);
+            }
+        }
+        for (size_t idx = 468; idx < MaxPoints; ++idx) {
+            point_filters_[idx].SetParams(feature_params);
+        }
+        OneEuroFilterParams yaw_params{1.2f, 0.025f, 1.0f, 1e-4f, 0.5f};
+        yaw_filter_.SetParams(yaw_params);
+        regional_tuning_active_ = true;
     }
 
     void SetSwitchJumpThreshold(float normalized_threshold) noexcept {
@@ -224,6 +267,9 @@ public:
         last_timestamp_us_ = -1;
         last_centroid_x_ = 0.0f;
         last_centroid_y_ = 0.0f;
+        vel_x_ = 0.0f;
+        vel_y_ = 0.0f;
+        last_speed_ = 0.0f;
         has_centroid_ = false;
     }
 
@@ -271,11 +317,41 @@ public:
             last_timestamp_us_ = preserved_ts;
         }
 
+        // Rapid head motion speed-up + damped centroid velocity estimate for short-horizon lead.
+        float effective_dt = dt_sec;
+        if (has_centroid_ && dt_sec > 1e-4f) {
+            const float raw_vx = (cx - last_centroid_x_) / dt_sec;
+            const float raw_vy = (cy - last_centroid_y_) / dt_sec;
+            const float alpha_v = ComputeOneEuroAlpha(6.0f, dt_sec);
+            vel_x_ = alpha_v * raw_vx + (1.0f - alpha_v) * vel_x_;
+            vel_y_ = alpha_v * raw_vy + (1.0f - alpha_v) * vel_y_;
+            last_speed_ = std::hypot(vel_x_, vel_y_);
+            const float centroid_speed = std::hypot(raw_vx, raw_vy);
+            if (centroid_speed > 0.12f) {
+                const float boost = std::clamp(1.0f + (centroid_speed - 0.12f) * 3.5f, 1.0f, 4.5f);
+                effective_dt = std::min(dt_sec * boost, params_.max_dt_sec);
+            }
+        } else {
+            vel_x_ = 0.0f;
+            vel_y_ = 0.0f;
+            last_speed_ = 0.0f;
+        }
+
+        const float lead_w = std::clamp((last_speed_ - 0.08f) / 0.16f, 0.0f, 1.0f);
+        const float lead_sec = std::clamp(dt_sec * 0.60f, 0.0f, 0.025f) * lead_w;
+        const float pred_dx = std::clamp(vel_x_ * lead_sec, -0.025f, 0.025f);
+        const float pred_dy = std::clamp(vel_y_ * lead_sec, -0.025f, 0.025f);
+
         for (size_t i = 0; i < point_count; ++i) {
             const Point2D p = point_filters_[i].Filter(
-                in_xy[2 * i], in_xy[2 * i + 1], dt_sec);
-            out_xy[2 * i] = p.x;
-            out_xy[2 * i + 1] = p.y;
+                in_xy[2 * i], in_xy[2 * i + 1], effective_dt);
+            if (lead_w > 1e-4f) {
+                out_xy[2 * i] = std::clamp(p.x + pred_dx, 0.0f, 1.0f);
+                out_xy[2 * i + 1] = std::clamp(p.y + pred_dy, 0.0f, 1.0f);
+            } else {
+                out_xy[2 * i] = p.x;
+                out_xy[2 * i + 1] = p.y;
+            }
         }
 
         active_point_count_ = point_count;
@@ -314,6 +390,7 @@ public:
 
     size_t ActivePointCount() const noexcept { return active_point_count_; }
     uint64_t ActiveFaceId() const noexcept { return active_face_id_; }
+    float LastCentroidSpeed() const noexcept { return last_speed_; }
 
 private:
     OneEuroFilterParams params_{};
@@ -325,8 +402,12 @@ private:
     int64_t max_gap_us_ = 500000;
     float last_centroid_x_ = 0.0f;
     float last_centroid_y_ = 0.0f;
+    float vel_x_ = 0.0f;
+    float vel_y_ = 0.0f;
+    float last_speed_ = 0.0f;
     float switch_jump_threshold_ = 0.22f;
     bool has_centroid_ = false;
+    bool regional_tuning_active_ = false;
 };
 
 using FaceLandmarkStabilizer = LandmarkOneEuroStabilizer<478>;

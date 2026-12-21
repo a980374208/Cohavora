@@ -36,11 +36,17 @@ struct EffectFrameParams {
     VideoEffectConfig config{};
     const FaceReshapeMeshOutput* reshape_mesh = nullptr;
     EffectSegmentationMaskInput segmentation_mask{};
+    EffectImageInput semantic_face_mask{};
     EffectImageInput background_image{};
     EffectImageInput lut_image{};
     uint32_t color_matrix = 1; // LK_RENDER_MATRIX_BT601(1), BT709(2), BT2020_NCL(3)
     uint32_t color_range = 1;  // LK_RENDER_RANGE_LIMITED(1), FULL(2)
     lk_native_frame_path output_path = LK_NATIVE_PATH_ENCODE_INPUT;
+    float tracking_confidence_fade = 1.0f;
+    float backlight_lift = 0.0f;
+    float estimated_noise = 0.0f;
+    bool virtual_bg_privacy_shield = false;
+    bool request_async_inference_sample = false;
 };
 
 struct EffectRenderDiagnostics {
@@ -58,6 +64,8 @@ struct EffectRenderDiagnostics {
     bool dmabuf_export_supported = false;
     bool using_surfaceless_egl = false;
     bool using_es3 = false;
+    bool using_precompiled_shaders = false;
+    bool using_compute_guided_filter = false;
 };
 
 #endif // COHAVORA_PLUGIN_GPU_EFFECT_TYPES_DEFINED
@@ -96,6 +104,10 @@ public:
         return frame_kind == LK_NATIVE_FRAME_METAL_CVPIXELBUFFER;
     }
 
+    [[nodiscard]] bool SupportsCpuToNative() const noexcept override {
+        return true;
+    }
+
     // Zero-copy GPU->GPU path: consumes LK_NATIVE_FRAME_METAL_CVPIXELBUFFER (CVPixelBufferRef)
     // and outputs pooled NV12 CVPixelBufferRef with MTLSharedEvent ready_sync and release_fn.
     // Zero CPU readback on normal native path.
@@ -119,11 +131,22 @@ public:
         lk_native_frame_descriptor* out_frame,
         std::string* out_error = nullptr);
 
+    bool ProcessCpuToNative(
+        const cohavora_video_cpu_frame_v1& in_frame,
+        const VideoEffectRenderInput& input,
+        lk_native_frame_descriptor* out_frame,
+        std::string* out_error = nullptr) override;
+
     bool ProcessCpuFrame(
         const cohavora_video_cpu_frame_v1& in_frame,
         const VideoEffectRenderInput& input,
         cohavora_video_cpu_frame_v1* out_frame,
         std::string* out_error = nullptr) override;
+
+    // Zero-copy acquisition of a 640x360 IOSurface-backed BGRA CVPixelBuffer from the
+    // dual-slot async inference pool. Caller releases ownership via out_lowres_native->release_fn.
+    bool AcquireAsyncInferenceNativeFrame(
+        lk_native_frame_descriptor* out_lowres_native) override;
 
     // Explicit CPU fallback path (only when downstream sink requires CPU RGBA planes).
     // Readback staging storage is allocated lazily ONLY on first call here.
@@ -135,7 +158,7 @@ public:
 
     void ReleaseFallbackBuffers() noexcept;
     void ReleaseResources() noexcept override;
-    void ResetTemporalState() noexcept;
+    void ResetTemporalState() noexcept override;
 
     // Populates an MTLSharedEvent retirement token for the most recent ProcessNativeFrame input.
     bool GetLastInputRetirementToken(lk_native_sync_token* out_token) const noexcept;

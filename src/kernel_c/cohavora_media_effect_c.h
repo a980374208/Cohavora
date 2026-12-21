@@ -98,6 +98,37 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_detach_source(
     cohavora_kernel_runtime* runtime,
     cohavora_video_source* source);
 
+COHAVORA_KERNEL_C_API cohavora_status cohavora_media_plugin_configure_pack_download(
+    cohavora_kernel_runtime* runtime,
+    const char* pack_id,
+    const char* download_url,
+    const char* dest_chvpack_path);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_media_plugin_trigger_pack_download(
+    cohavora_kernel_runtime* runtime,
+    const char* pack_id);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_set_background_rgba(
+    cohavora_kernel_runtime* runtime,
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride_bytes,
+    const char* source_key);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_set_lut_rgba(
+    cohavora_kernel_runtime* runtime,
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride_bytes);
+
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_get_diagnostics_json(
+    cohavora_kernel_runtime* runtime,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
 COHAVORA_KERNEL_C_API cohavora_status cohavora_audio_denoise_set_mode(
     cohavora_audio_source* source,
     int32_t mode, /* cohavora_audio_ns_mode */

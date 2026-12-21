@@ -8,10 +8,13 @@
 namespace cohavora::plugin {
 
 // Apple (iOS 13+ / macOS 13+) CoreML (ANE -> GPU -> CPU) + Apple Vision Inference Backend.
-// - Uses MLModel with MLComputeUnitsAll when .mlmodelc / .mlmodel assets are provided via .chvpack.
+// - Uses MLModel with MLComputeUnitsAll when .mlmodelc / .mlmodel assets are provided via .chvpack
+//   (MediaPipe V2 BlazeFace 896 + 478-pt roll-aligned FaceLandmarker + SelfieSegmenter).
 // - Falls back to Apple Vision (VNGeneratePersonSegmentationRequest / VNDetectFaceLandmarksRequest)
-//   when compiled CoreML models are not loaded, and to deterministic CPU heuristics if unavailable.
-// - Honors shared FaceRoiTracker (first frame / every 15 frames / <0.55 confidence / +25% ROI).
+//   with ActivationMode::PlatformVision when CoreML models are not loaded, and deterministic CPU
+//   heuristics if unavailable.
+// - Supports zero-copy BGRA and NV12 IOSurface CVPixelBufferRef native inference.
+// - Honors shared FaceRoiTracker (first frame / every 15 frames / <0.55 confidence / multi-face).
 // - Zero external dlopen on iOS (App Store Gap-5 compliant); releases all buffers via swap() on Shutdown.
 class CoreMlInferenceBackend final : public IInferenceBackend {
 public:

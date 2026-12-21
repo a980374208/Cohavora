@@ -2381,6 +2381,29 @@ export interface CohavoraOhosNapiModule {
   videoEffectGetConfigJson(runtime: Object): RawNapiMediaStringResult;
   videoEffectAttachSource(runtime: Object, source: Object): number;
   videoEffectDetachSource(runtime: Object, source: Object): number;
+  mediaPluginConfigurePackDownload(
+    runtime: Object,
+    packId: string,
+    downloadUrl: string,
+    destChvpackPath: string
+  ): number;
+  mediaPluginTriggerPackDownload(runtime: Object, packId?: string): number;
+  videoEffectSetBackgroundRgba(
+    runtime: Object,
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number,
+    sourceKey?: string
+  ): number;
+  videoEffectSetLutRgba(
+    runtime: Object,
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number
+  ): number;
+  videoEffectGetDiagnosticsJson(runtime: Object): RawNapiMediaStringResult;
   audioDenoiseSetMode(
     source: Object,
     mode: number,

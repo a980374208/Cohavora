@@ -567,6 +567,25 @@ reg('tool_default_meeting_owner', '{0}的会议', '{0} Meeting');
 reg('tool_default_quick_meeting', '快速会议', 'Quick Meeting');
 reg('tool_default_meeting', 'Cohavora 会议', 'Cohavora Meeting');
 
+// Video Effects, LUT Presets & AI Diagnostics
+reg('effects_beauty_lut_preset', '滤镜预设', 'Filter Preset');
+reg('effects_beauty_lut_original', '原色', 'Original');
+reg('effects_beauty_lut_natural', '自然', 'Natural');
+reg('effects_beauty_lut_clear', '清透', 'Clear');
+reg('effects_beauty_lut_warm', '暖阳', 'Warm');
+reg('effects_beauty_backlight', '逆光补偿', 'Backlight');
+reg('effects_beauty_under_eye', '眼下淡化', 'Under-Eye');
+reg('effects_beauty_fine_retouch', '细节微美妆', 'Fine Retouch');
+reg('effects_beauty_teeth_whiten', '白牙', 'Teeth Whiten');
+reg('effects_beauty_eye_brighten', '亮眼', 'Eye Brighten');
+reg('effects_beauty_nasolabial', '法令纹淡化', 'Nasolabial');
+reg('effects_settings_lut_natural', '滤镜：自然', 'Filter: Natural');
+reg('effects_settings_lut_clear', '滤镜：清透', 'Filter: Clear');
+reg('effects_settings_lut_warm', '滤镜：暖阳', 'Filter: Warm');
+reg('effects_video_diag_real_model', 'AI 模型已激活', 'AI Model Active');
+reg('effects_video_diag_downloading', '模型包下载中', 'Downloading Pack');
+reg('effects_video_diag_fallback', '轻量回退', 'Lite Fallback');
+
 export class AppStrings {
   private static currentPreference: AppLanguage = AppLanguage.SYSTEM;
   private static systemLocaleHint: string = '';

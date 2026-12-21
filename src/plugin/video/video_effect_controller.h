@@ -37,9 +37,15 @@ struct SkinBeautyConfig {
     float rosiness = 0.0f;     // [0.0, 1.0]
     float sharpen = 0.0f;      // [0.0, 1.0]
     float lut_strength = 0.0f; // [0.0, 1.0]
-    std::string lut_id;        // Optional 2D Hald CLUT asset ID or path
+    std::string lut_id;        // Optional 512x512 Hald CLUT preset ("natural","clear","warm") or custom ID
+    float backlight = 0.0f;    // [0.0, 1.0] Face backlight exposure compensation (P2)
+    float under_eye = 0.0f;    // [0.0, 1.0] Natural under-eye shadow / tear-trough softening (P2)
+    float teeth_whiten = 0.0f; // [0.0, 1.0] Subtle inner-lip teeth de-yellowing (P3)
+    float eye_brighten = 0.0f; // [0.0, 1.0] Subtle sclera / iris clarity boost (P3)
+    float nasolabial = 0.0f;   // [0.0, 1.0] Light nasolabial shadow softening (P3)
 
     bool IsIdentity(float eps = 1e-4f) const noexcept;
+    bool RequiresSpatialFaceLandmarks(float eps = 1e-4f) const noexcept;
     bool operator==(const SkinBeautyConfig&) const noexcept = default;
 };
 
@@ -124,12 +130,20 @@ public:
 
     void SetChangeCallback(ChangeCallback callback);
 
+    void SetE2eeRequired(bool required) noexcept {
+        e2ee_required_.store(required, std::memory_order_release);
+    }
+    [[nodiscard]] bool IsE2eeRequired() const noexcept {
+        return e2ee_required_.load(std::memory_order_acquire);
+    }
+
 private:
     bool ApplyLocked(VideoEffectConfig candidate, ChangeCallback& out_cb, uint64_t& out_rev);
 
     mutable std::mutex mutex_;
     VideoEffectConfig config_{};
     std::atomic<uint64_t> revision_{0};
+    std::atomic<bool> e2ee_required_{false};
     ChangeCallback change_callback_{};
 };
 

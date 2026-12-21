@@ -448,6 +448,17 @@
     <string name="meeting_effects_beauty_rosiness">Rosiness</string>
     <string name="meeting_effects_beauty_sharpen">Sharpen</string>
     <string name="meeting_effects_beauty_lut_strength">LUT Filter</string>
+    <string name="meeting_effects_beauty_lut_preset">Filter Preset</string>
+    <string name="meeting_effects_beauty_lut_original">Original</string>
+    <string name="meeting_effects_beauty_lut_natural">Natural</string>
+    <string name="meeting_effects_beauty_lut_clear">Clear</string>
+    <string name="meeting_effects_beauty_lut_warm">Warm</string>
+    <string name="meeting_effects_beauty_backlight">Backlight</string>
+    <string name="meeting_effects_beauty_under_eye">Under-Eye</string>
+    <string name="meeting_effects_beauty_fine_retouch">Fine Retouch</string>
+    <string name="meeting_effects_beauty_teeth_whiten">Teeth Whiten</string>
+    <string name="meeting_effects_beauty_eye_brighten">Eye Brighten</string>
+    <string name="meeting_effects_beauty_nasolabial">Nasolabial</string>
     <string name="meeting_effects_reset_section">Reset</string>
     <string name="meeting_effects_reshape_title">8-Dim Facial Reshape</string>
     <string name="meeting_effects_reshape_enable_title">Enable Facial Reshape</string>

@@ -45,6 +45,8 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -68,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,10 +81,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cohavora.feature.meeting.R
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraComboBox
@@ -163,7 +168,18 @@ data class VideoEffectsSheetStrings(
     val schemaCardTitle: String,
     val schemaEmptyHint: String,
     val schemaLoadBuiltinBtn: String,
-    val schemaApplyBtn: String
+    val schemaApplyBtn: String,
+    val beautyLutPresetLabel: String? = null,
+    val beautyLutOriginal: String? = null,
+    val beautyLutNatural: String? = null,
+    val beautyLutClear: String? = null,
+    val beautyLutWarm: String? = null,
+    val beautyBacklight: String? = null,
+    val beautyUnderEye: String? = null,
+    val beautyFineRetouchTitle: String? = null,
+    val beautyTeethWhiten: String? = null,
+    val beautyEyeBrighten: String? = null,
+    val beautyNasolabial: String? = null
 ) {
     companion object {
         fun defaults(): VideoEffectsSheetStrings {
@@ -223,7 +239,18 @@ data class VideoEffectsSheetStrings(
                     schemaCardTitle = "动态参数面板",
                     schemaEmptyHint = "点击上方插件或加载内置视频参数 Schema 以编辑声明式属性",
                     schemaLoadBuiltinBtn = "内置视频 Schema",
-                    schemaApplyBtn = "应用参数"
+                    schemaApplyBtn = "应用参数",
+                    beautyLutPresetLabel = "滤镜预设",
+                    beautyLutOriginal = "原色",
+                    beautyLutNatural = "自然",
+                    beautyLutClear = "清透",
+                    beautyLutWarm = "暖阳",
+                    beautyBacklight = "逆光补偿",
+                    beautyUnderEye = "眼下淡化",
+                    beautyFineRetouchTitle = "细节微美妆",
+                    beautyTeethWhiten = "白牙",
+                    beautyEyeBrighten = "亮眼",
+                    beautyNasolabial = "法令纹淡化"
                 )
             } else {
                 VideoEffectsSheetStrings(
@@ -280,7 +307,18 @@ data class VideoEffectsSheetStrings(
                     schemaCardTitle = "Dynamic Schema Controls",
                     schemaEmptyHint = "Select a plugin above or load the built-in video schema to edit dynamic parameters",
                     schemaLoadBuiltinBtn = "Built-in Schema",
-                    schemaApplyBtn = "Apply Params"
+                    schemaApplyBtn = "Apply Params",
+                    beautyLutPresetLabel = "Filter Preset",
+                    beautyLutOriginal = "Original",
+                    beautyLutNatural = "Natural",
+                    beautyLutClear = "Clear",
+                    beautyLutWarm = "Warm",
+                    beautyBacklight = "Backlight",
+                    beautyUnderEye = "Under-Eye",
+                    beautyFineRetouchTitle = "Fine Retouch",
+                    beautyTeethWhiten = "Teeth Whiten",
+                    beautyEyeBrighten = "Eye Brighten",
+                    beautyNasolabial = "Nasolabial"
                 )
             }
         }
@@ -766,6 +804,75 @@ private fun BeautyAndReshapeSection(
             Spacer(Modifier.height(6.dp))
 
             val b = cfg.beauty
+            val lutPresetLabel = strings.beautyLutPresetLabel
+                ?: stringResource(R.string.meeting_effects_beauty_lut_preset)
+            val lutOriginalLabel = strings.beautyLutOriginal
+                ?: stringResource(R.string.meeting_effects_beauty_lut_original)
+            val lutNaturalLabel = strings.beautyLutNatural
+                ?: stringResource(R.string.meeting_effects_beauty_lut_natural)
+            val lutClearLabel = strings.beautyLutClear
+                ?: stringResource(R.string.meeting_effects_beauty_lut_clear)
+            val lutWarmLabel = strings.beautyLutWarm
+                ?: stringResource(R.string.meeting_effects_beauty_lut_warm)
+            val backlightLabel = strings.beautyBacklight
+                ?: stringResource(R.string.meeting_effects_beauty_backlight)
+            val underEyeLabel = strings.beautyUnderEye
+                ?: stringResource(R.string.meeting_effects_beauty_under_eye)
+            val fineRetouchTitle = strings.beautyFineRetouchTitle
+                ?: stringResource(R.string.meeting_effects_beauty_fine_retouch)
+            val teethWhitenLabel = strings.beautyTeethWhiten
+                ?: stringResource(R.string.meeting_effects_beauty_teeth_whiten)
+            val eyeBrightenLabel = strings.beautyEyeBrighten
+                ?: stringResource(R.string.meeting_effects_beauty_eye_brighten)
+            val nasolabialLabel = strings.beautyNasolabial
+                ?: stringResource(R.string.meeting_effects_beauty_nasolabial)
+
+            val lutOptions = remember(lutOriginalLabel, lutNaturalLabel, lutClearLabel, lutWarmLabel) {
+                listOf(
+                    "" to lutOriginalLabel,
+                    "natural" to lutNaturalLabel,
+                    "clear" to lutClearLabel,
+                    "warm" to lutWarmLabel
+                )
+            }
+            val activeLutId = if (lutOptions.any { it.first == b.lutId }) b.lutId else ""
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = lutPresetLabel,
+                    color = p.textSub,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                CohavoraComboBox(
+                    options = lutOptions,
+                    selected = activeLutId,
+                    onSelect = { presetId ->
+                        if (presetId.isNotEmpty()) {
+                            val nextStrength = if (b.lutStrength <= 1e-4f) 0.65f else b.lutStrength
+                            onUpdateConfig(
+                                cfg.copy(
+                                    beauty = b.copy(
+                                        enabled = true,
+                                        lutId = presetId,
+                                        lutStrength = nextStrength
+                                    )
+                                )
+                            )
+                        } else {
+                            onUpdateConfig(
+                                cfg.copy(
+                                    beauty = b.copy(
+                                        lutId = "",
+                                        lutStrength = 0f
+                                    )
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+
             EffectSliderRow(strings.beautySmooth, b.smooth, 0f..1f, b.enabled) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(smooth = it)))
             }
@@ -780,6 +887,57 @@ private fun BeautyAndReshapeSection(
             }
             EffectSliderRow(strings.beautyLutStrength, b.lutStrength, 0f..1f, b.enabled) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(lutStrength = it)))
+            }
+            EffectSliderRow(backlightLabel, b.backlight, 0f..1f, b.enabled) {
+                onUpdateConfig(cfg.copy(beauty = b.copy(backlight = it)))
+            }
+            EffectSliderRow(underEyeLabel, b.underEye, 0f..1f, b.enabled) {
+                onUpdateConfig(cfg.copy(beauty = b.copy(underEye = it)))
+            }
+
+            var fineRetouchExpanded by rememberSaveable {
+                mutableStateOf(
+                    b.teethWhiten > 1e-4f || b.eyeBrighten > 1e-4f || b.nasolabial > 1e-4f
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            HorizontalDivider(color = p.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { fineRetouchExpanded = !fineRetouchExpanded }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = fineRetouchTitle,
+                    color = p.text,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = if (fineRetouchExpanded) {
+                        Icons.Rounded.KeyboardArrowUp
+                    } else {
+                        Icons.Rounded.KeyboardArrowDown
+                    },
+                    contentDescription = fineRetouchTitle,
+                    tint = p.textSub,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (fineRetouchExpanded) {
+                EffectSliderRow(teethWhitenLabel, b.teethWhiten, 0f..1f, b.enabled) {
+                    onUpdateConfig(cfg.copy(beauty = b.copy(teethWhiten = it)))
+                }
+                EffectSliderRow(eyeBrightenLabel, b.eyeBrighten, 0f..1f, b.enabled) {
+                    onUpdateConfig(cfg.copy(beauty = b.copy(eyeBrighten = it)))
+                }
+                EffectSliderRow(nasolabialLabel, b.nasolabial, 0f..1f, b.enabled) {
+                    onUpdateConfig(cfg.copy(beauty = b.copy(nasolabial = it)))
+                }
             }
         }
 

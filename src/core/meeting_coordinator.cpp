@@ -20,6 +20,7 @@
 #include "src/plugin/plugin_host.h"
 #include "src/plugin/plugin_safe_mode.h"
 #include "src/media/video_effect_frame_interceptor.h"
+#include "src/plugin/builtin/builtin_video_effect_assets.h"
 #include "src/plugin/pack/model_pack_manager.h"
 #include "src/plugin/video/video_effect_pipeline.h"
 #include "src/plugin/gpu/desktop_gpu_effect_renderer_adapter.h"
@@ -30,13 +31,16 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDebug>
+#include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMetaMethod>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QThread>
+#include <QtCore/QThreadPool>
 #include <QtCore/QUuid>
 #include <QtCore/qscopeguard.h>
 
@@ -75,6 +79,24 @@ livekit::diagnostic::Outcome DiagnosticOutcome(
     case Source::Timeout: return Target::Timeout;
     case Source::Cancelled: return Target::Cancelled;
     default: return Target::Failure;
+    }
+}
+
+const char *VideoEffectBackendKindToString(cohavora::plugin::InferenceBackendKind kind) noexcept {
+    switch (kind) {
+    case cohavora::plugin::InferenceBackendKind::Ort:
+        return "ort";
+    case cohavora::plugin::InferenceBackendKind::LiteRt:
+        return "litert";
+    case cohavora::plugin::InferenceBackendKind::MindSporeLite:
+        return "mslite";
+    case cohavora::plugin::InferenceBackendKind::CoreMl:
+        return "coreml";
+    case cohavora::plugin::InferenceBackendKind::Fallback:
+        return "fallback";
+    case cohavora::plugin::InferenceBackendKind::Unknown:
+    default:
+        return "unknown";
     }
 }
 
@@ -1795,6 +1817,26 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     qRegisterMetaType<cohavora::poll::PollExportFormat>("cohavora::poll::PollExportFormat");
 
     cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+    const QString modelPacksDir =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/model_packs");
+    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(modelPacksDir.toStdString());
+    if (QDir(modelPacksDir).exists()) {
+        const std::string dirStr = modelPacksDir.toStdString();
+        const QPointer<MeetingCoordinator> weakSelf(this);
+        QThreadPool::globalInstance()->start([weakSelf, dirStr]() {
+            (void)cohavora::plugin::ModelPackManager::Instance().RegisterPackDirectory(dirStr, false);
+            if (weakSelf) {
+                QMetaObject::invokeMethod(
+                    weakSelf,
+                    [weakSelf]() {
+                        if (weakSelf) {
+                            emit weakSelf->mediaPluginCatalogChanged();
+                        }
+                    },
+                    Qt::QueuedConnection);
+            }
+        });
+    }
     _videoEffectController = std::make_shared<cohavora::plugin::VideoEffectController>();
     const auto &initPrefs = _sessionManager.mediaPreferences();
     if (!initPrefs.videoEffectConfigJson.trimmed().isEmpty()) {
@@ -5691,6 +5733,32 @@ QString MeetingCoordinator::videoEffectConfigJson() const {
     return _videoEffectController
         ? QString::fromStdString(_videoEffectController->GetConfigJson())
         : QStringLiteral("{}");
+}
+
+QString MeetingCoordinator::videoEffectDiagnosticsJson() const {
+    Q_ASSERT(QThread::currentThread() == thread());
+    cohavora::plugin::VideoEffectPipelineDiagnostics diag{};
+    if (_videoEffectPipeline) {
+        diag = _videoEffectPipeline->GetDiagnostics();
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("activation_mode"),
+        QString::fromUtf8(cohavora::plugin::InferenceActivationModeToString(diag.activation_mode)));
+    obj.insert(QStringLiteral("backend_kind"),
+        QString::fromUtf8(VideoEffectBackendKindToString(diag.backend_kind)));
+    obj.insert(QStringLiteral("hardware_accelerated"), diag.hardware_accelerated);
+    obj.insert(QStringLiteral("pack_downloading"), diag.pack_downloading);
+    obj.insert(QStringLiteral("real_model_active"), diag.real_model_active);
+    obj.insert(QStringLiteral("frames_processed"), static_cast<qint64>(diag.frames_processed));
+    obj.insert(QStringLiteral("frames_effect_rendered"), static_cast<qint64>(diag.frames_effect_rendered));
+    obj.insert(QStringLiteral("privacy_shield_frames"), static_cast<qint64>(diag.privacy_shield_frames));
+    obj.insert(QStringLiteral("last_inference_us"), static_cast<qint64>(diag.last_inference_us));
+    obj.insert(QStringLiteral("last_render_us"), static_cast<qint64>(diag.last_render_us));
+    obj.insert(QStringLiteral("throttled_to_15fps"), diag.throttled_to_15fps);
+    obj.insert(QStringLiteral("circuit_broken"), diag.circuit_broken);
+    obj.insert(QStringLiteral("backlight_lift"), static_cast<double>(diag.backlight_lift));
+    obj.insert(QStringLiteral("estimated_noise"), static_cast<double>(diag.estimated_noise));
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
 QString MeetingCoordinator::listMediaPluginsJson() const {

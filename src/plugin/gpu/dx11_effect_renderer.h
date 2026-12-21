@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "src/plugin/api/cohavora_video_effect_api.h"
 #include "src/plugin/builtin/face_reshape_mesh_solver.h"
@@ -35,11 +36,17 @@ struct EffectFrameParams {
     VideoEffectConfig config{};
     const FaceReshapeMeshOutput* reshape_mesh = nullptr;
     EffectSegmentationMaskInput segmentation_mask{};
+    EffectImageInput semantic_face_mask{};
     EffectImageInput background_image{};
     EffectImageInput lut_image{};
     uint32_t color_matrix = 1; // LK_RENDER_MATRIX_BT601(1), BT709(2), BT2020_NCL(3)
     uint32_t color_range = 1;  // LK_RENDER_RANGE_LIMITED(1), FULL(2)
     lk_native_frame_path output_path = LK_NATIVE_PATH_ENCODE_INPUT;
+    float tracking_confidence_fade = 1.0f;
+    float backlight_lift = 0.0f;
+    float estimated_noise = 0.0f;
+    bool virtual_bg_privacy_shield = false;
+    bool request_async_inference_sample = false;
 };
 
 struct EffectRenderDiagnostics {
@@ -117,6 +124,12 @@ public:
         const EffectFrameParams& params,
         cohavora_video_cpu_frame_v1* out_frame,
         std::string* out_error = nullptr);
+
+    // Non-blocking poll of the dual-slot 640x360 ping-pong async inference staging ring.
+    // Returns true and fills out_lowres_frame (RGBA8 backed by out_storage) without waiting on GPU.
+    bool PollAsyncInferenceCpuFrame(
+        cohavora_video_cpu_frame_v1* out_lowres_frame,
+        std::vector<uint8_t>& out_storage);
 
     // Releases any lazily allocated CPU staging/fallback buffers via swap().
     void ReleaseFallbackBuffers() noexcept;

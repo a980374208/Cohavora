@@ -1,3 +1,5 @@
+import { fileIo } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import {
   AudioNsBackend,
   AudioNsMode,
@@ -23,6 +25,7 @@ export const KERNEL_STATUS_NOT_FOUND: number = 15;
 
 export const BUILTIN_AUDIO_DENOISE_PLUGIN_ID: string = 'cohavora.builtin.audio_denoise';
 export const BUILTIN_VIDEO_EFFECT_SCHEMA_ID: string = 'builtin.video_effect';
+export const BUILTIN_VISION_EFFECT_PACK_ID: string = 'cohavora.vision.effects.v1';
 
 export const PLUGIN_CAP_AUDIO_EFFECT: number = 1;
 export const PLUGIN_CAP_VIDEO_EFFECT: number = 2;
@@ -64,6 +67,11 @@ export interface SkinBeautyConfigUi {
   sharpen: number;
   lutStrength: number;
   lutId: string;
+  backlight?: number;
+  underEye?: number;
+  teethWhiten?: number;
+  eyeBrighten?: number;
+  nasolabial?: number;
 }
 
 export interface FaceReshapeConfigUi {
@@ -182,6 +190,7 @@ export interface MediaEffectsUiState {
   lastActionStatus: number;
   lastActionMessage: string;
   lastActionError: boolean;
+  videoDiagnosticsJson?: string;
 }
 
 export interface MediaEffectsControllerListener {
@@ -226,7 +235,12 @@ export function createDefaultSkinBeautyConfig(): SkinBeautyConfigUi {
     rosiness: 0.0,
     sharpen: 0.0,
     lutStrength: 0.0,
-    lutId: ''
+    lutId: '',
+    backlight: 0.0,
+    underEye: 0.0,
+    teethWhiten: 0.0,
+    eyeBrighten: 0.0,
+    nasolabial: 0.0
   };
 }
 
@@ -285,7 +299,12 @@ function normalizeVideoFields(cfg: VideoEffectConfigUi, params: Record<string, O
       rosiness: clampRange(cfg.beauty.rosiness, 0.0, 1.0, 0.0),
       sharpen: clampRange(cfg.beauty.sharpen, 0.0, 1.0, 0.0),
       lutStrength: clampRange(cfg.beauty.lutStrength, 0.0, 1.0, 0.0),
-      lutId: cfg.beauty.lutId.trim()
+      lutId: cfg.beauty.lutId.trim(),
+      backlight: clampRange(cfg.beauty.backlight ?? 0.0, 0.0, 1.0, 0.0),
+      underEye: clampRange(cfg.beauty.underEye ?? 0.0, 0.0, 1.0, 0.0),
+      teethWhiten: clampRange(cfg.beauty.teethWhiten ?? 0.0, 0.0, 1.0, 0.0),
+      eyeBrighten: clampRange(cfg.beauty.eyeBrighten ?? 0.0, 0.0, 1.0, 0.0),
+      nasolabial: clampRange(cfg.beauty.nasolabial ?? 0.0, 0.0, 1.0, 0.0)
     },
     reshape: {
       enabled: cfg.reshape.enabled,
@@ -316,7 +335,12 @@ export function isSkinBeautyIdentity(b: SkinBeautyConfigUi): boolean {
     Math.abs(b.whiten) <= 1e-4 &&
     Math.abs(b.rosiness) <= 1e-4 &&
     Math.abs(b.sharpen) <= 1e-4 &&
-    Math.abs(b.lutStrength) <= 1e-4
+    Math.abs(b.lutStrength) <= 1e-4 &&
+    Math.abs(b.backlight ?? 0.0) <= 1e-4 &&
+    Math.abs(b.underEye ?? 0.0) <= 1e-4 &&
+    Math.abs(b.teethWhiten ?? 0.0) <= 1e-4 &&
+    Math.abs(b.eyeBrighten ?? 0.0) <= 1e-4 &&
+    Math.abs(b.nasolabial ?? 0.0) <= 1e-4
   );
 }
 
@@ -362,7 +386,12 @@ export function videoEffectConfigToJson(cfg: VideoEffectConfigUi): string {
     'rosiness': norm.beauty.rosiness,
     'sharpen': norm.beauty.sharpen,
     'lut_strength': norm.beauty.lutStrength,
-    'lut_id': norm.beauty.lutId
+    'lut_id': norm.beauty.lutId,
+    'backlight': norm.beauty.backlight ?? 0.0,
+    'under_eye': norm.beauty.underEye ?? 0.0,
+    'teeth_whiten': norm.beauty.teethWhiten ?? 0.0,
+    'eye_brighten': norm.beauty.eyeBrighten ?? 0.0,
+    'nasolabial': norm.beauty.nasolabial ?? 0.0
   };
   const reshapeObj: Record<string, Object> = {
     'enabled': norm.reshape.enabled,
@@ -475,7 +504,12 @@ function copyVideoEffectConfig(src: VideoEffectConfigUi): VideoEffectConfigUi {
       rosiness: src.beauty.rosiness,
       sharpen: src.beauty.sharpen,
       lutStrength: src.beauty.lutStrength,
-      lutId: src.beauty.lutId
+      lutId: src.beauty.lutId,
+      backlight: src.beauty.backlight ?? 0.0,
+      underEye: src.beauty.underEye ?? 0.0,
+      teethWhiten: src.beauty.teethWhiten ?? 0.0,
+      eyeBrighten: src.beauty.eyeBrighten ?? 0.0,
+      nasolabial: src.beauty.nasolabial ?? 0.0
     },
     reshape: {
       enabled: src.reshape.enabled,
@@ -582,7 +616,8 @@ export function copyMediaEffectsUiState(src: MediaEffectsUiState): MediaEffectsU
     e2eeBlockedPluginId: src.e2eeBlockedPluginId,
     lastActionStatus: src.lastActionStatus,
     lastActionMessage: src.lastActionMessage,
-    lastActionError: src.lastActionError
+    lastActionError: src.lastActionError,
+    videoDiagnosticsJson: src.videoDiagnosticsJson ?? ''
   };
 }
 
@@ -769,7 +804,8 @@ function createInitialMediaEffectsUiState(): MediaEffectsUiState {
     e2eeBlockedPluginId: '',
     lastActionStatus: KERNEL_STATUS_OK,
     lastActionMessage: '',
-    lastActionError: false
+    lastActionError: false,
+    videoDiagnosticsJson: ''
   };
 }
 
@@ -785,6 +821,7 @@ export class MediaEffectsController {
   private boundAudioSourceHandle: number = 0;
   private state: MediaEffectsUiState = createInitialMediaEffectsUiState();
   private listeners: Array<MediaEffectsControllerListener> = [];
+  private bgDecodeGeneration: number = 0;
 
   public addListener(listener: MediaEffectsControllerListener): void {
     if (this.listeners.indexOf(listener) < 0) {
@@ -1070,7 +1107,28 @@ export class MediaEffectsController {
   }
 
   public setVideoEffectConfig(config: VideoEffectConfigUi): boolean {
-    const normalized: VideoEffectConfigUi = normalizeVideoEffectConfig(config);
+    const prevBeauty: SkinBeautyConfigUi = this.state.videoConfig.beauty;
+    const merged: VideoEffectConfigUi = {
+      schemaVersion: config.schemaVersion,
+      virtualBackground: config.virtualBackground,
+      beauty: {
+        enabled: config.beauty.enabled,
+        smooth: config.beauty.smooth,
+        whiten: config.beauty.whiten,
+        rosiness: config.beauty.rosiness,
+        sharpen: config.beauty.sharpen,
+        lutStrength: config.beauty.lutStrength,
+        lutId: config.beauty.lutId,
+        backlight: config.beauty.backlight !== undefined ? config.beauty.backlight : (prevBeauty.backlight ?? 0.0),
+        underEye: config.beauty.underEye !== undefined ? config.beauty.underEye : (prevBeauty.underEye ?? 0.0),
+        teethWhiten: config.beauty.teethWhiten !== undefined ? config.beauty.teethWhiten : (prevBeauty.teethWhiten ?? 0.0),
+        eyeBrighten: config.beauty.eyeBrighten !== undefined ? config.beauty.eyeBrighten : (prevBeauty.eyeBrighten ?? 0.0),
+        nasolabial: config.beauty.nasolabial !== undefined ? config.beauty.nasolabial : (prevBeauty.nasolabial ?? 0.0)
+      },
+      reshape: config.reshape,
+      externalPlugin: config.externalPlugin
+    };
+    const normalized: VideoEffectConfigUi = normalizeVideoEffectConfig(merged);
     if (!this.runtimeBoundFlag) {
       this.state.videoConfig = normalized;
       this.notifyStateChanged();
@@ -1091,21 +1149,135 @@ export class MediaEffectsController {
     }
   }
 
+  public configureVisionPackDownload(
+    packId: string,
+    downloadUrl: string,
+    destChvpackPath: string
+  ): boolean {
+    if (!this.runtimeBoundFlag || destChvpackPath.trim().length === 0) {
+      return false;
+    }
+    try {
+      const cleanPid: string = packId.trim().length > 0 ? packId.trim() : BUILTIN_VISION_EFFECT_PACK_ID;
+      MediaEffectNativeBridge.configurePackDownload(cleanPid, downloadUrl.trim(), destChvpackPath.trim());
+      this.state.lastActionStatus = KERNEL_STATUS_OK;
+      this.state.lastActionError = false;
+      this.notifyStateChanged();
+      return true;
+    } catch (err) {
+      this.recordNativeError(err, 'configurePackDownload failed');
+      this.notifyStateChanged();
+      return false;
+    }
+  }
+
+  public triggerVisionPackDownload(packId: string = BUILTIN_VISION_EFFECT_PACK_ID): boolean {
+    if (!this.runtimeBoundFlag) {
+      return false;
+    }
+    try {
+      const cleanPid: string = packId.trim().length > 0 ? packId.trim() : BUILTIN_VISION_EFFECT_PACK_ID;
+      MediaEffectNativeBridge.triggerPackDownload(cleanPid);
+      this.state.lastActionStatus = KERNEL_STATUS_OK;
+      this.state.lastActionError = false;
+      this.notifyStateChanged();
+      return true;
+    } catch (err) {
+      this.recordNativeError(err, 'triggerPackDownload failed');
+      this.notifyStateChanged();
+      return false;
+    }
+  }
+
+  public setCustomBackgroundRgba(
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number = 0,
+    sourceKey: string = ''
+  ): boolean {
+    if (!this.runtimeBoundFlag) {
+      return false;
+    }
+    try {
+      const effW: number = rgba === null ? 0 : width;
+      const effH: number = rgba === null ? 0 : height;
+      const effStride: number = rgba === null ? 0 : (strideBytes > 0 ? strideBytes : effW * 4);
+      MediaEffectNativeBridge.setVideoEffectBackgroundRgba(rgba, effW, effH, effStride, sourceKey);
+      return true;
+    } catch (err) {
+      CohavoraLogger.warn(ME_LOG_TAG, 'setCustomBackgroundRgba', err as Object);
+      return false;
+    }
+  }
+
+  public setCustomLutRgba(
+    rgba: ArrayBuffer | null,
+    width: number,
+    height: number,
+    strideBytes: number = 0
+  ): boolean {
+    if (!this.runtimeBoundFlag) {
+      return false;
+    }
+    try {
+      const effW: number = rgba === null ? 0 : width;
+      const effH: number = rgba === null ? 0 : height;
+      const effStride: number = rgba === null ? 0 : (strideBytes > 0 ? strideBytes : effW * 4);
+      MediaEffectNativeBridge.setVideoEffectLutRgba(rgba, effW, effH, effStride);
+      return true;
+    } catch (err) {
+      CohavoraLogger.warn(ME_LOG_TAG, 'setCustomLutRgba', err as Object);
+      return false;
+    }
+  }
+
+  public getVideoEffectDiagnosticsJson(): string {
+    if (!this.runtimeBoundFlag) {
+      return '';
+    }
+    try {
+      const json: string = MediaEffectNativeBridge.getVideoEffectDiagnosticsJson();
+      this.state.videoDiagnosticsJson = json;
+      this.notifyStateChanged();
+      return json;
+    } catch (err) {
+      CohavoraLogger.debug(ME_LOG_TAG, 'getVideoEffectDiagnosticsJson', CohavoraLogger.formatSafeError(err as Object));
+      return '';
+    }
+  }
+
   public selectVirtualBackgroundPreset(preset: VirtualBackgroundPresetUi): boolean {
     const next: VideoEffectConfigUi = copyVideoEffectConfig(this.state.videoConfig);
     if (preset.kind === VirtualBackgroundPresetKind.OFF) {
+      this.bgDecodeGeneration += 1;
+      this.setCustomBackgroundRgba(null, 0, 0, 0, '');
       next.virtualBackground.mode = VirtualBackgroundModeUi.OFF;
       return this.setVideoEffectConfig(next);
     }
     if (preset.kind === VirtualBackgroundPresetKind.BLUR) {
+      this.bgDecodeGeneration += 1;
+      this.setCustomBackgroundRgba(null, 0, 0, 0, '');
       next.virtualBackground.mode = VirtualBackgroundModeUi.BLUR;
       return this.setVideoEffectConfig(next);
     }
     if (preset.kind === VirtualBackgroundPresetKind.IMAGE) {
+      const cleanImg: string = preset.imagePath.trim();
+      this.bgDecodeGeneration += 1;
+      const decodeGen: number = this.bgDecodeGeneration;
+      if (cleanImg.length === 0 || cleanImg.startsWith('preset://')) {
+        this.setCustomBackgroundRgba(null, 0, 0, 0, '');
+      }
       next.virtualBackground.mode = VirtualBackgroundModeUi.IMAGE;
-      next.virtualBackground.imagePath = preset.imagePath;
-      return this.setVideoEffectConfig(next);
+      next.virtualBackground.imagePath = cleanImg;
+      const ok: boolean = this.setVideoEffectConfig(next);
+      if (ok && cleanImg.length > 0 && !cleanImg.startsWith('preset://')) {
+        void this.decodeAndUploadCustomBackgroundAsync(cleanImg, decodeGen);
+      }
+      return ok;
     }
+    this.bgDecodeGeneration += 1;
+    this.setCustomBackgroundRgba(null, 0, 0, 0, '');
     const targetPlugin: string = preset.pluginId.trim().length > 0
       ? preset.pluginId.trim()
       : next.externalPlugin.activePluginId;
@@ -1176,6 +1348,7 @@ export class MediaEffectsController {
       this.state.videoConfig.virtualBackground.mode === VirtualBackgroundModeUi.IMAGE &&
       this.state.videoConfig.virtualBackground.imagePath === target.imagePath
     ) {
+      this.setCustomBackgroundRgba(null, 0, 0, 0, '');
       const next: VideoEffectConfigUi = copyVideoEffectConfig(this.state.videoConfig);
       next.virtualBackground.mode = VirtualBackgroundModeUi.OFF;
       next.virtualBackground.imagePath = '';
@@ -1186,6 +1359,7 @@ export class MediaEffectsController {
   }
 
   public resetBeauty(): boolean {
+    this.setCustomLutRgba(null, 0, 0, 0);
     const next: VideoEffectConfigUi = copyVideoEffectConfig(this.state.videoConfig);
     next.beauty = createDefaultSkinBeautyConfig();
     return this.setVideoEffectConfig(next);
@@ -1198,6 +1372,8 @@ export class MediaEffectsController {
   }
 
   public resetAllVideoEffects(): boolean {
+    this.setCustomBackgroundRgba(null, 0, 0, 0, '');
+    this.setCustomLutRgba(null, 0, 0, 0);
     return this.setVideoEffectConfig(createDefaultVideoEffectConfig());
   }
 
@@ -1558,6 +1734,97 @@ export class MediaEffectsController {
     return out;
   }
 
+  private async decodeAndUploadCustomBackgroundAsync(
+    imagePath: string,
+    decodeGen: number
+  ): Promise<void> {
+    const MAX_BG_FILE_BYTES: number = 15 * 1024 * 1024;
+    const MAX_BG_EDGE: number = 1280;
+    let fileHandle: fileIo.File | null = null;
+    let imageSource: image.ImageSource | null = null;
+    let pixelMap: image.PixelMap | null = null;
+    try {
+      fileHandle = fileIo.openSync(imagePath, fileIo.OpenMode.READ_ONLY);
+      const statInfo: fileIo.Stat = fileIo.statSync(fileHandle.fd);
+      if (statInfo.size <= 0 || statInfo.size > MAX_BG_FILE_BYTES) {
+        return;
+      }
+      const rawBuf: ArrayBuffer = new ArrayBuffer(statInfo.size);
+      const readLen: number = fileIo.readSync(fileHandle.fd, rawBuf);
+      if (readLen <= 0) {
+        return;
+      }
+      const sliceBuf: ArrayBuffer = readLen === statInfo.size ? rawBuf : rawBuf.slice(0, readLen);
+      const created: image.ImageSource | undefined = image.createImageSource(sliceBuf);
+      if (created === undefined) {
+        return;
+      }
+      imageSource = created;
+      const srcInfo: image.ImageInfo = imageSource.getImageInfoSync();
+      const srcW: number = srcInfo.size.width;
+      const srcH: number = srcInfo.size.height;
+      if (srcW <= 0 || srcH <= 0) {
+        return;
+      }
+      const decodeOpts: image.DecodingOptions = {
+        editable: false,
+        desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+      };
+      const maxEdge: number = Math.max(srcW, srcH);
+      if (maxEdge > MAX_BG_EDGE) {
+        const scale: number = MAX_BG_EDGE / maxEdge;
+        decodeOpts.desiredSize = {
+          width: Math.max(2, Math.round(srcW * scale)),
+          height: Math.max(2, Math.round(srcH * scale))
+        };
+      }
+      pixelMap = await imageSource.createPixelMap(decodeOpts);
+      const finalInfo: image.ImageInfo = pixelMap.getImageInfoSync();
+      const dstW: number = finalInfo.size.width;
+      const dstH: number = finalInfo.size.height;
+      const stride: number = pixelMap.getBytesNumberPerRow();
+      const totalBytes: number = pixelMap.getPixelBytesNumber();
+      if (dstW <= 0 || dstH <= 0 || stride < dstW * 4 || totalBytes < stride * dstH) {
+        return;
+      }
+      const rgbaBuf: ArrayBuffer = new ArrayBuffer(totalBytes);
+      await pixelMap.readPixelsToBuffer(rgbaBuf);
+      if (
+        this.bgDecodeGeneration !== decodeGen ||
+        !this.runtimeBoundFlag ||
+        this.state.videoConfig.virtualBackground.mode !== VirtualBackgroundModeUi.IMAGE ||
+        this.state.videoConfig.virtualBackground.imagePath !== imagePath
+      ) {
+        return;
+      }
+      this.setCustomBackgroundRgba(rgbaBuf, dstW, dstH, stride, imagePath);
+    } catch (err) {
+      CohavoraLogger.warn(ME_LOG_TAG, 'decodeAndUploadCustomBackgroundAsync', err as Object);
+    } finally {
+      if (pixelMap !== null) {
+        try {
+          await pixelMap.release();
+        } catch (err) {
+          CohavoraLogger.debug(ME_LOG_TAG, 'decodeBg.releasePixelMap', CohavoraLogger.formatSafeError(err as Object));
+        }
+      }
+      if (imageSource !== null) {
+        try {
+          await imageSource.release();
+        } catch (err) {
+          CohavoraLogger.debug(ME_LOG_TAG, 'decodeBg.releaseImageSource', CohavoraLogger.formatSafeError(err as Object));
+        }
+      }
+      if (fileHandle !== null) {
+        try {
+          fileIo.closeSync(fileHandle.fd);
+        } catch (err) {
+          CohavoraLogger.debug(ME_LOG_TAG, 'decodeBg.closeFile', CohavoraLogger.formatSafeError(err as Object));
+        }
+      }
+    }
+  }
+
   private parseVideoEffectConfigJson(raw: string): VideoEffectConfigUi | null {
     if (raw.trim().length === 0) {
       return null;
@@ -1587,7 +1854,12 @@ export class MediaEffectsController {
       rosiness: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'rosiness', 0.0) : 0.0,
       sharpen: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'sharpen', 0.0) : 0.0,
       lutStrength: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'lut_strength', 0.0) : 0.0,
-      lutId: beautyObj !== null ? JsonFieldReader.str(beautyObj, 'lut_id', '') : ''
+      lutId: beautyObj !== null ? JsonFieldReader.str(beautyObj, 'lut_id', '') : '',
+      backlight: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'backlight', 0.0) : 0.0,
+      underEye: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'under_eye', 0.0) : 0.0,
+      teethWhiten: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'teeth_whiten', 0.0) : 0.0,
+      eyeBrighten: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'eye_brighten', 0.0) : 0.0,
+      nasolabial: beautyObj !== null ? JsonFieldReader.num(beautyObj, 'nasolabial', 0.0) : 0.0
     };
 
     const reshape: FaceReshapeConfigUi = {

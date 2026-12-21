@@ -278,6 +278,51 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
     });
     bLayout->addWidget(_beautyEnabledCheck);
 
+    auto *lutPresetRow = new QHBoxLayout();
+    lutPresetRow->setContentsMargins(0, 0, 0, 0);
+    lutPresetRow->setSpacing(8);
+    _lutPresetLabel = new QLabel(_beautyCard);
+    Style::setTypographyRole(*_lutPresetLabel, Style::TypographyRole::Caption);
+    _lutPresetCombo = createAccessibleComboBox(_beautyCard);
+    _lutPresetLabel->setBuddy(_lutPresetCombo);
+    _lutPresetCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Filter Preset"));
+    _lutPresetCombo->addItem(QString(), QString());
+    _lutPresetCombo->addItem(QString(), QStringLiteral("natural"));
+    _lutPresetCombo->addItem(QString(), QStringLiteral("clear"));
+    _lutPresetCombo->addItem(QString(), QStringLiteral("warm"));
+    connect(_lutPresetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (_updatingUi || idx < 0) {
+            return;
+        }
+        const QString presetId = _lutPresetCombo->itemData(idx).toString();
+        _config.beauty.lut_id = presetId.toStdString();
+        if (_lutStrengthRow.slider) {
+            _lutStrengthRow.slider->setEnabled(!presetId.isEmpty());
+        }
+        if (!presetId.isEmpty()) {
+            if (_config.beauty.lut_strength <= 1e-4f) {
+                _config.beauty.lut_strength = 0.65f;
+                QScopedValueRollback<bool> guard(_updatingUi, true);
+                setSliderRowValue(_lutStrengthRow, _config.beauty.lut_strength);
+            }
+            if (!_config.beauty.enabled) {
+                _config.beauty.enabled = true;
+                if (_beautyEnabledCheck) {
+                    QScopedValueRollback<bool> guard(_updatingUi, true);
+                    _beautyEnabledCheck->setChecked(true);
+                }
+            }
+        } else if (_config.beauty.lut_strength > 1e-4f) {
+            _config.beauty.lut_strength = 0.0f;
+            QScopedValueRollback<bool> guard(_updatingUi, true);
+            setSliderRowValue(_lutStrengthRow, 0.0f);
+        }
+        emitConfigUpdated();
+    });
+    lutPresetRow->addWidget(_lutPresetLabel);
+    lutPresetRow->addWidget(_lutPresetCombo, 1);
+    bLayout->addLayout(lutPresetRow);
+
     const auto autoEnableBeautyIfNeeded = [this](float v) {
         if (v > 1e-4f && !_config.beauty.enabled) {
             _config.beauty.enabled = true;
@@ -317,12 +362,60 @@ QWidget *VideoEffectsPanelWidget::buildBeautyReshapePage() {
         autoEnableBeautyIfNeeded(v);
         emitConfigUpdated();
     });
+    _backlightRow = createSliderRow(_beautyCard, QString(), 0.0f, 1.0f, false, [this, autoEnableBeautyIfNeeded](float v) {
+        if (_updatingUi) return;
+        _config.beauty.backlight = v;
+        autoEnableBeautyIfNeeded(v);
+        emitConfigUpdated();
+    });
+    _underEyeRow = createSliderRow(_beautyCard, QString(), 0.0f, 1.0f, false, [this, autoEnableBeautyIfNeeded](float v) {
+        if (_updatingUi) return;
+        _config.beauty.under_eye = v;
+        autoEnableBeautyIfNeeded(v);
+        emitConfigUpdated();
+    });
+
+    _fineRetouchLabel = new QLabel(_beautyCard);
+    Style::setTypographyRole(*_fineRetouchLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_fineRetouchLabel, Style::SemanticState::Muted);
+
+    _teethWhitenRow = createSliderRow(_beautyCard, QString(), 0.0f, 1.0f, false, [this, autoEnableBeautyIfNeeded](float v) {
+        if (_updatingUi) return;
+        _config.beauty.teeth_whiten = v;
+        autoEnableBeautyIfNeeded(v);
+        emitConfigUpdated();
+    });
+    _eyeBrightenRow = createSliderRow(_beautyCard, QString(), 0.0f, 1.0f, false, [this, autoEnableBeautyIfNeeded](float v) {
+        if (_updatingUi) return;
+        _config.beauty.eye_brighten = v;
+        autoEnableBeautyIfNeeded(v);
+        emitConfigUpdated();
+    });
+    _nasolabialRow = createSliderRow(_beautyCard, QString(), 0.0f, 1.0f, false, [this, autoEnableBeautyIfNeeded](float v) {
+        if (_updatingUi) return;
+        _config.beauty.nasolabial = v;
+        autoEnableBeautyIfNeeded(v);
+        emitConfigUpdated();
+    });
+
+    _videoDiagLabel = new QLabel(_beautyCard);
+    Style::setTypographyRole(*_videoDiagLabel, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_videoDiagLabel, Style::SemanticState::Muted);
+    _videoDiagLabel->setWordWrap(true);
+    _videoDiagLabel->hide();
 
     bLayout->addWidget(_smoothRow.slider->parentWidget());
     bLayout->addWidget(_whitenRow.slider->parentWidget());
     bLayout->addWidget(_rosinessRow.slider->parentWidget());
     bLayout->addWidget(_sharpenRow.slider->parentWidget());
     bLayout->addWidget(_lutStrengthRow.slider->parentWidget());
+    bLayout->addWidget(_backlightRow.slider->parentWidget());
+    bLayout->addWidget(_underEyeRow.slider->parentWidget());
+    bLayout->addWidget(_fineRetouchLabel);
+    bLayout->addWidget(_teethWhitenRow.slider->parentWidget());
+    bLayout->addWidget(_eyeBrightenRow.slider->parentWidget());
+    bLayout->addWidget(_nasolabialRow.slider->parentWidget());
+    bLayout->addWidget(_videoDiagLabel);
     layout->addWidget(_beautyCard);
 
     // Card 2: 8-Dim Facial Reshape
@@ -684,6 +777,10 @@ VideoEffectsPanelWidget::SliderRow VideoEffectsPanelWidget::createSliderRow(
     slider->setRange(
         signedRange ? -kSliderScale : static_cast<int>(std::lround(minVal * kSliderScale)),
         static_cast<int>(std::lround(maxVal * kSliderScale)));
+    titleLbl->setBuddy(slider);
+    if (!label.isEmpty()) {
+        slider->setAccessibleName(label);
+    }
     vLayout->addWidget(slider);
 
     SliderRow row{titleLbl, valLbl, slider, minVal, maxVal, signedRange};
@@ -823,6 +920,23 @@ void VideoEffectsPanelWidget::setAudioDiagnosticsSummary(const QString &summary)
     } else {
         _audioDiagLabel->setText(_pendingAudioDiagnostics);
         _audioDiagLabel->show();
+    }
+}
+
+void VideoEffectsPanelWidget::setVideoDiagnosticsSummary(const QString &summary) {
+    _pendingVideoDiagnostics = summary.trimmed();
+    if (!_videoDiagLabel) {
+        return;
+    }
+    if (!isVisible()) {
+        _pendingUiSync = true;
+        return;
+    }
+    if (_pendingVideoDiagnostics.isEmpty()) {
+        _videoDiagLabel->hide();
+    } else {
+        _videoDiagLabel->setText(_pendingVideoDiagnostics);
+        _videoDiagLabel->show();
     }
 }
 
@@ -994,11 +1108,24 @@ void VideoEffectsPanelWidget::syncControlsFromConfig() {
     if (_beautyEnabledCheck) {
         _beautyEnabledCheck->setChecked(_config.beauty.enabled);
     }
+    if (_lutPresetCombo) {
+        const QString lutKey = QString::fromStdString(_config.beauty.lut_id).trimmed().toLower();
+        const int idx = _lutPresetCombo->findData(lutKey);
+        _lutPresetCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (_lutStrengthRow.slider) {
+        _lutStrengthRow.slider->setEnabled(!_config.beauty.lut_id.empty());
+    }
     setSliderRowValue(_smoothRow, _config.beauty.smooth);
     setSliderRowValue(_whitenRow, _config.beauty.whiten);
     setSliderRowValue(_rosinessRow, _config.beauty.rosiness);
     setSliderRowValue(_sharpenRow, _config.beauty.sharpen);
     setSliderRowValue(_lutStrengthRow, _config.beauty.lut_strength);
+    setSliderRowValue(_backlightRow, _config.beauty.backlight);
+    setSliderRowValue(_underEyeRow, _config.beauty.under_eye);
+    setSliderRowValue(_teethWhitenRow, _config.beauty.teeth_whiten);
+    setSliderRowValue(_eyeBrightenRow, _config.beauty.eye_brighten);
+    setSliderRowValue(_nasolabialRow, _config.beauty.nasolabial);
 
     if (_reshapeEnabledCheck) {
         _reshapeEnabledCheck->setChecked(_config.reshape.enabled);
@@ -1251,6 +1378,14 @@ void VideoEffectsPanelWidget::applyToneStyles() {
             _audioDiagLabel->show();
         }
     }
+    if (_videoDiagLabel) {
+        if (_pendingVideoDiagnostics.isEmpty()) {
+            _videoDiagLabel->hide();
+        } else {
+            _videoDiagLabel->setText(_pendingVideoDiagnostics);
+            _videoDiagLabel->show();
+        }
+    }
 }
 
 void VideoEffectsPanelWidget::retranslateUi() {
@@ -1272,12 +1407,16 @@ void VideoEffectsPanelWidget::retranslateUi() {
     if (_removeBgButton) {
         _removeBgButton->setText(QCoreApplication::translate("MeetingUI", "Remove Selected"));
     }
-    if (_blurStrengthRow.titleLabel) {
-        _blurStrengthRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Blur Strength"));
-    }
-    if (_edgeFeatherRow.titleLabel) {
-        _edgeFeatherRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Edge Feather"));
-    }
+    const auto setRowLabel = [](SliderRow &row, const QString &text) {
+        if (row.titleLabel) {
+            row.titleLabel->setText(text);
+        }
+        if (row.slider) {
+            row.slider->setAccessibleName(text);
+        }
+    };
+    setRowLabel(_blurStrengthRow, QCoreApplication::translate("MeetingUI", "Blur Strength"));
+    setRowLabel(_edgeFeatherRow, QCoreApplication::translate("MeetingUI", "Edge Feather"));
     if (_bgHintLabel) {
         _bgHintLabel->setText(QCoreApplication::translate(
             "MeetingUI",
@@ -1293,21 +1432,29 @@ void VideoEffectsPanelWidget::retranslateUi() {
     if (_beautyEnabledCheck) {
         _beautyEnabledCheck->setText(QCoreApplication::translate("MeetingUI", "Enable Skin Beauty"));
     }
-    if (_smoothRow.titleLabel) {
-        _smoothRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Smooth"));
+    if (_lutPresetLabel) {
+        _lutPresetLabel->setText(QCoreApplication::translate("MeetingUI", "Filter Preset"));
     }
-    if (_whitenRow.titleLabel) {
-        _whitenRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Whiten"));
+    if (_lutPresetCombo) {
+        _lutPresetCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Filter Preset"));
+        _lutPresetCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Original"));
+        _lutPresetCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Natural"));
+        _lutPresetCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "Clear", "video filter preset"));
+        _lutPresetCombo->setItemText(3, QCoreApplication::translate("MeetingUI", "Warm"));
     }
-    if (_rosinessRow.titleLabel) {
-        _rosinessRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Rosiness"));
+    setRowLabel(_smoothRow, QCoreApplication::translate("MeetingUI", "Smooth"));
+    setRowLabel(_whitenRow, QCoreApplication::translate("MeetingUI", "Whiten"));
+    setRowLabel(_rosinessRow, QCoreApplication::translate("MeetingUI", "Rosiness"));
+    setRowLabel(_sharpenRow, QCoreApplication::translate("MeetingUI", "Sharpen"));
+    setRowLabel(_lutStrengthRow, QCoreApplication::translate("MeetingUI", "Filter Strength"));
+    setRowLabel(_backlightRow, QCoreApplication::translate("MeetingUI", "Backlight"));
+    setRowLabel(_underEyeRow, QCoreApplication::translate("MeetingUI", "Under-Eye"));
+    if (_fineRetouchLabel) {
+        _fineRetouchLabel->setText(QCoreApplication::translate("MeetingUI", "Fine Retouch"));
     }
-    if (_sharpenRow.titleLabel) {
-        _sharpenRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Sharpen"));
-    }
-    if (_lutStrengthRow.titleLabel) {
-        _lutStrengthRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Filter Strength"));
-    }
+    setRowLabel(_teethWhitenRow, QCoreApplication::translate("MeetingUI", "Teeth Whiten"));
+    setRowLabel(_eyeBrightenRow, QCoreApplication::translate("MeetingUI", "Eye Brighten"));
+    setRowLabel(_nasolabialRow, QCoreApplication::translate("MeetingUI", "Nasolabial"));
 
     if (_reshapeCardTitle) {
         _reshapeCardTitle->setText(QCoreApplication::translate("MeetingUI", "8-Dim Facial Reshape"));
@@ -1322,33 +1469,18 @@ void VideoEffectsPanelWidget::retranslateUi() {
         _maxFacesLabel->setText(QCoreApplication::translate("MeetingUI", "Face Target"));
     }
     if (_maxFacesCombo) {
+        _maxFacesCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Face Target"));
         _maxFacesCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Primary Speaker (1 Face)"));
         _maxFacesCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Up to 2 Faces"));
     }
-    if (_slimFaceRow.titleLabel) {
-        _slimFaceRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Slim Face"));
-    }
-    if (_jawSlimRow.titleLabel) {
-        _jawSlimRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Jaw Slim (V-Face)"));
-    }
-    if (_chinLengthRow.titleLabel) {
-        _chinLengthRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Chin Length"));
-    }
-    if (_eyeEnlargeRow.titleLabel) {
-        _eyeEnlargeRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Eye Enlarge"));
-    }
-    if (_noseSlimRow.titleLabel) {
-        _noseSlimRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Nose Slim"));
-    }
-    if (_mouthWidthRow.titleLabel) {
-        _mouthWidthRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Mouth Width"));
-    }
-    if (_foreheadRow.titleLabel) {
-        _foreheadRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Forehead"));
-    }
-    if (_browLiftRow.titleLabel) {
-        _browLiftRow.titleLabel->setText(QCoreApplication::translate("MeetingUI", "Brow Lift"));
-    }
+    setRowLabel(_slimFaceRow, QCoreApplication::translate("MeetingUI", "Slim Face"));
+    setRowLabel(_jawSlimRow, QCoreApplication::translate("MeetingUI", "Jaw Slim (V-Face)"));
+    setRowLabel(_chinLengthRow, QCoreApplication::translate("MeetingUI", "Chin Length"));
+    setRowLabel(_eyeEnlargeRow, QCoreApplication::translate("MeetingUI", "Eye Enlarge"));
+    setRowLabel(_noseSlimRow, QCoreApplication::translate("MeetingUI", "Nose Slim"));
+    setRowLabel(_mouthWidthRow, QCoreApplication::translate("MeetingUI", "Mouth Width"));
+    setRowLabel(_foreheadRow, QCoreApplication::translate("MeetingUI", "Forehead"));
+    setRowLabel(_browLiftRow, QCoreApplication::translate("MeetingUI", "Brow Lift"));
     if (_resetAllButton) {
         _resetAllButton->setText(QCoreApplication::translate("MeetingUI", "Reset All Video Effects"));
     }
@@ -1360,6 +1492,7 @@ void VideoEffectsPanelWidget::retranslateUi() {
         _audioModeLabel->setText(QCoreApplication::translate("MeetingUI", "Denoise Engine"));
     }
     if (_audioModeCombo) {
+        _audioModeCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Denoise Engine"));
         _audioModeCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Off"));
         _audioModeCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "RNNoise (Built-in Fallback)"));
         _audioModeCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "GTCRN (AI Enhanced)"));

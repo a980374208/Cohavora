@@ -1,4 +1,6 @@
 #include "src/plugin/video/video_effect_controller.h"
+#include "src/plugin/plugin_host.h"
+#include "src/plugin/plugin_safe_mode.h"
 
 #include <nlohmann/json.hpp>
 
@@ -178,7 +180,28 @@ bool SkinBeautyConfig::IsIdentity(float eps) const noexcept {
            std::fabs(whiten) <= eps &&
            std::fabs(rosiness) <= eps &&
            std::fabs(sharpen) <= eps &&
-           std::fabs(lut_strength) <= eps;
+           std::fabs(lut_strength) <= eps &&
+           std::fabs(backlight) <= eps &&
+           std::fabs(under_eye) <= eps &&
+           std::fabs(teeth_whiten) <= eps &&
+           std::fabs(eye_brighten) <= eps &&
+           std::fabs(nasolabial) <= eps;
+}
+
+bool SkinBeautyConfig::RequiresSpatialFaceLandmarks(float eps) const noexcept {
+    if (!enabled) {
+        return false;
+    }
+    // Global color LUT alone does not require face landmark inference.
+    return std::fabs(smooth) > eps ||
+           std::fabs(whiten) > eps ||
+           std::fabs(rosiness) > eps ||
+           std::fabs(sharpen) > eps ||
+           std::fabs(backlight) > eps ||
+           std::fabs(under_eye) > eps ||
+           std::fabs(teeth_whiten) > eps ||
+           std::fabs(eye_brighten) > eps ||
+           std::fabs(nasolabial) > eps;
 }
 
 bool FaceReshapeConfig::IsIdentity(float eps) const noexcept {
@@ -225,6 +248,11 @@ void VideoEffectConfig::ClampAndNormalize() noexcept {
     beauty.sharpen = Clamp01Safe(beauty.sharpen);
     beauty.lut_strength = Clamp01Safe(beauty.lut_strength);
     beauty.lut_id = SanitizeSingleLineString(beauty.lut_id, kMaxLutIdBytes);
+    beauty.backlight = Clamp01Safe(beauty.backlight);
+    beauty.under_eye = Clamp01Safe(beauty.under_eye);
+    beauty.teeth_whiten = Clamp01Safe(beauty.teeth_whiten);
+    beauty.eye_brighten = Clamp01Safe(beauty.eye_brighten);
+    beauty.nasolabial = Clamp01Safe(beauty.nasolabial);
 
     reshape.max_faces = std::clamp(reshape.max_faces, 1u, kMaxReshapeFaces);
     reshape.params.Clamp();
@@ -253,7 +281,7 @@ bool VideoEffectConfig::RequiresPortraitSegmentation() const noexcept {
 }
 
 bool VideoEffectConfig::RequiresFaceLandmarks() const noexcept {
-    return !beauty.IsIdentity() || !reshape.IsIdentity();
+    return beauty.RequiresSpatialFaceLandmarks() || !reshape.IsIdentity();
 }
 
 bool VideoEffectConfig::IsExternalPluginActive() const noexcept {
@@ -393,7 +421,12 @@ bool VideoEffectController::SetConfigJson(std::string_view json_str, std::string
                 !TryReadFloat(b, "rosiness", candidate.beauty.rosiness, out_error) ||
                 !TryReadFloat(b, "sharpen", candidate.beauty.sharpen, out_error) ||
                 !TryReadFloat(b, "lut_strength", candidate.beauty.lut_strength, out_error) ||
-                !TryReadString(b, "lut_id", candidate.beauty.lut_id, out_error)) {
+                !TryReadString(b, "lut_id", candidate.beauty.lut_id, out_error) ||
+                !TryReadFloat(b, "backlight", candidate.beauty.backlight, out_error) ||
+                !TryReadFloat(b, "under_eye", candidate.beauty.under_eye, out_error) ||
+                !TryReadFloat(b, "teeth_whiten", candidate.beauty.teeth_whiten, out_error) ||
+                !TryReadFloat(b, "eye_brighten", candidate.beauty.eye_brighten, out_error) ||
+                !TryReadFloat(b, "nasolabial", candidate.beauty.nasolabial, out_error)) {
                 return false;
             }
             if (!b.contains("enabled") &&
@@ -401,7 +434,12 @@ bool VideoEffectController::SetConfigJson(std::string_view json_str, std::string
                  candidate.beauty.whiten > 1e-4f ||
                  candidate.beauty.rosiness > 1e-4f ||
                  candidate.beauty.sharpen > 1e-4f ||
-                 candidate.beauty.lut_strength > 1e-4f)) {
+                 candidate.beauty.lut_strength > 1e-4f ||
+                 candidate.beauty.backlight > 1e-4f ||
+                 candidate.beauty.under_eye > 1e-4f ||
+                 candidate.beauty.teeth_whiten > 1e-4f ||
+                 candidate.beauty.eye_brighten > 1e-4f ||
+                 candidate.beauty.nasolabial > 1e-4f)) {
                 candidate.beauty.enabled = true;
             }
         }
@@ -485,6 +523,31 @@ bool VideoEffectController::SetConfigJson(std::string_view json_str, std::string
             }
         }
 
+        if (e2ee_required_.load(std::memory_order_acquire) &&
+            candidate.external_plugin.active &&
+            !candidate.external_plugin.active_plugin_id.empty()) {
+            const auto catalog = PluginHost::Instance().ListCatalog();
+            bool is_builtin = false;
+            bool is_signed = false;
+            for (const auto& entry : catalog) {
+                if (entry.plugin_id == candidate.external_plugin.active_plugin_id) {
+                    is_builtin = entry.is_builtin;
+                    is_signed = entry.is_signed_verified;
+                    break;
+                }
+            }
+            if (PluginSafeMode::Instance().CheckAdmission(
+                    candidate.external_plugin.active_plugin_id,
+                    is_builtin,
+                    is_signed,
+                    true) != COHAVORA_PLUGIN_OK) {
+                if (out_error) {
+                    *out_error = "e2ee_blocks_untrusted_external_plugin";
+                }
+                return false;
+            }
+        }
+
         changed = ApplyLocked(std::move(candidate), cb, rev);
         if (changed && cb) {
             snapshot = config_;
@@ -520,6 +583,11 @@ std::string VideoEffectController::GetConfigJson() const {
             {"sharpen", cfg.beauty.sharpen},
             {"lut_strength", cfg.beauty.lut_strength},
             {"lut_id", cfg.beauty.lut_id},
+            {"backlight", cfg.beauty.backlight},
+            {"under_eye", cfg.beauty.under_eye},
+            {"teeth_whiten", cfg.beauty.teeth_whiten},
+            {"eye_brighten", cfg.beauty.eye_brighten},
+            {"nasolabial", cfg.beauty.nasolabial},
         }},
         {"reshape", {
             {"enabled", cfg.reshape.enabled},
@@ -790,10 +858,26 @@ std::string VideoEffectController::ExportPropertiesSchemaJson(
     beauty_props.push_back(json{
         {"key", "lut_id"},
         {"path", "beauty.lut_id"},
-        {"type", "string"},
+        {"type", "enum"},
         {"label_key", "effect.beauty.lut_id"},
         {"default", ""},
+        {"options", json::array({
+            json{{"value", ""}, {"label_key", "effect.beauty.lut.none"}},
+            json{{"value", "natural"}, {"label_key", "effect.beauty.lut.natural"}},
+            json{{"value", "clear"}, {"label_key", "effect.beauty.lut.clear"}},
+            json{{"value", "warm"}, {"label_key", "effect.beauty.lut.warm"}},
+        })},
     });
+    beauty_props.push_back(MakeFloatProp(
+        "backlight", "beauty.backlight", "effect.beauty.backlight", 0.0f, 0.0f, 1.0f, 0.05f));
+    beauty_props.push_back(MakeFloatProp(
+        "under_eye", "beauty.under_eye", "effect.beauty.under_eye", 0.0f, 0.0f, 1.0f, 0.05f));
+    beauty_props.push_back(MakeFloatProp(
+        "teeth_whiten", "beauty.teeth_whiten", "effect.beauty.teeth_whiten", 0.0f, 0.0f, 1.0f, 0.05f));
+    beauty_props.push_back(MakeFloatProp(
+        "eye_brighten", "beauty.eye_brighten", "effect.beauty.eye_brighten", 0.0f, 0.0f, 1.0f, 0.05f));
+    beauty_props.push_back(MakeFloatProp(
+        "nasolabial", "beauty.nasolabial", "effect.beauty.nasolabial", 0.0f, 0.0f, 1.0f, 0.05f));
 
     json reshape_props = json::array();
     reshape_props.push_back(json{

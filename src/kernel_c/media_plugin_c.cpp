@@ -3,11 +3,14 @@
 
 #include "src/media/uplink_noise_suppressor.h"
 #include "src/media/video_effect_frame_interceptor.h"
+#include "src/plugin/builtin/builtin_video_effect_assets.h"
 #include "src/plugin/pack/model_pack_manager.h"
 #include "src/plugin/plugin_host.h"
 #include "src/plugin/plugin_safe_mode.h"
 #include "src/plugin/video/video_effect_controller.h"
 #include "src/plugin/video/video_effect_pipeline.h"
+
+#include <nlohmann/json.hpp>
 
 #if defined(__ANDROID__) || defined(COHAVORA_IS_OHOS)
 #include "src/plugin/gpu/gles3_effect_renderer.h"
@@ -96,11 +99,15 @@ public:
 #if defined(__ANDROID__)
         return frame_kind == LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER;
 #elif defined(COHAVORA_IS_OHOS)
-        return frame_kind == LK_NATIVE_FRAME_OHOS_NATIVE_BUFFER;
+        return frame_kind == LK_NATIVE_FRAME_OHOS_NATIVEBUFFER;
 #else
         (void)frame_kind;
         return false;
 #endif
+    }
+
+    bool SupportsCpuToNative() const noexcept override {
+        return true;
     }
 
     bool EnsureInitialized(std::string* out_error = nullptr) override {
@@ -116,30 +123,7 @@ public:
         if (!EnsureInitializedLocked(out_error)) {
             return false;
         }
-        cohavora::plugin::Gles3RenderParams params;
-        params.config = input.config;
-        params.reshape_mesh = input.reshape_mesh;
-        params.segmentation_mask = {
-            input.segmentation_mask.data,
-            input.segmentation_mask.width,
-            input.segmentation_mask.height,
-            input.segmentation_mask.stride_bytes,
-            input.segmentation_mask.revision,
-        };
-        params.virtual_bg_image = {
-            input.background_image.rgba_data,
-            input.background_image.width,
-            input.background_image.height,
-            input.background_image.stride_bytes,
-            input.background_image.revision,
-        };
-        params.hald_clut_image = {
-            input.lut_image.rgba_data,
-            input.lut_image.width,
-            input.lut_image.height,
-            input.lut_image.stride_bytes,
-            input.lut_image.revision,
-        };
+        const cohavora::plugin::Gles3RenderParams params = BuildParams(input);
         cohavora::plugin::Gles3RenderDiagnostics diag{};
         const bool ok = renderer_->ProcessNativeFrame(in_frame, params, out_frame, &diag);
 #if defined(__ANDROID__)
@@ -160,7 +144,60 @@ public:
             }
         }
 #endif
+        if (!ok && out_error && out_error->empty()) {
+            *out_error = "gles3_native_frame_failed";
+        }
         return ok;
+    }
+
+    bool ProcessCpuToNative(const cohavora_video_cpu_frame_v1& in_frame,
+                            const VideoEffectRenderInput& input,
+                            lk_native_frame_descriptor* out_frame,
+                            std::string* out_error = nullptr) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!EnsureInitializedLocked(out_error)) {
+            return false;
+        }
+        const cohavora::plugin::Gles3RenderParams params = BuildParams(input);
+        cohavora::plugin::Gles3RenderDiagnostics diag{};
+        const bool ok = renderer_->ProcessCpuToNative(in_frame, params, out_frame, &diag);
+        if (!ok && out_error && out_error->empty()) {
+            *out_error = "gles3_cpu_to_native_failed";
+        }
+        return ok;
+    }
+
+    bool ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
+                         const VideoEffectRenderInput& input,
+                         cohavora_video_cpu_frame_v1* out_frame,
+                         std::string* out_error = nullptr) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!EnsureInitializedLocked(out_error)) {
+            return false;
+        }
+        const cohavora::plugin::Gles3RenderParams params = BuildParams(input);
+        cohavora::plugin::Gles3RenderDiagnostics diag{};
+        const bool ok = renderer_->ProcessCpuFrame(in_frame, params, out_frame, &diag);
+        if (!ok && out_error && out_error->empty()) {
+            *out_error = "gles3_cpu_frame_failed";
+        }
+        return ok;
+    }
+
+    bool PollAsyncInferenceCpuFrame(cohavora_video_cpu_frame_v1* out_lowres_frame,
+                                    std::vector<uint8_t>& out_storage) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!renderer_ || !renderer_->IsValid()) {
+            return false;
+        }
+        return renderer_->PollAsyncInferenceCpuFrame(out_lowres_frame, out_storage);
+    }
+
+    void ResetTemporalState() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (renderer_) {
+            renderer_->ResetTemporalState();
+        }
     }
 
     void ReleaseResources() noexcept override {
@@ -173,6 +210,46 @@ public:
     }
 
 private:
+    static cohavora::plugin::Gles3RenderParams BuildParams(const VideoEffectRenderInput& input) noexcept {
+        cohavora::plugin::Gles3RenderParams params;
+        params.config = input.config;
+        params.reshape_mesh = input.reshape_mesh;
+        params.segmentation_mask = {
+            input.segmentation_mask.data,
+            input.segmentation_mask.width,
+            input.segmentation_mask.height,
+            input.segmentation_mask.stride_bytes,
+            input.segmentation_mask.revision,
+        };
+        params.semantic_face_mask = {
+            input.semantic_face_mask.rgba_data,
+            input.semantic_face_mask.width,
+            input.semantic_face_mask.height,
+            input.semantic_face_mask.stride_bytes,
+            input.semantic_face_mask.revision,
+        };
+        params.virtual_bg_image = {
+            input.background_image.rgba_data,
+            input.background_image.width,
+            input.background_image.height,
+            input.background_image.stride_bytes,
+            input.background_image.revision,
+        };
+        params.hald_clut_image = {
+            input.lut_image.rgba_data,
+            input.lut_image.width,
+            input.lut_image.height,
+            input.lut_image.stride_bytes,
+            input.lut_image.revision,
+        };
+        params.tracking_confidence_fade = input.tracking_confidence_fade;
+        params.backlight_lift = input.backlight_lift;
+        params.estimated_noise = input.estimated_noise;
+        params.virtual_bg_privacy_shield = input.virtual_bg_privacy_shield;
+        params.request_async_inference_sample = input.request_async_inference_sample;
+        return params;
+    }
+
     bool EnsureInitializedLocked(std::string* out_error) {
         if (renderer_ && renderer_->IsValid()) {
             return true;
@@ -208,6 +285,10 @@ public:
         return metal_.SupportsNativeFrameKind(frame_kind);
     }
 
+    bool SupportsCpuToNative() const noexcept override {
+        return metal_.SupportsCpuToNative();
+    }
+
     bool EnsureInitialized(std::string* out_error = nullptr) override {
         std::lock_guard<std::mutex> lock(mutex_);
         return EnsureInitializedLocked(out_error);
@@ -222,6 +303,41 @@ public:
             return false;
         }
         return metal_.ProcessNativeFrame(in_frame, input, out_frame, out_error);
+    }
+
+    bool ProcessCpuToNative(const cohavora_video_cpu_frame_v1& in_frame,
+                            const VideoEffectRenderInput& input,
+                            lk_native_frame_descriptor* out_frame,
+                            std::string* out_error = nullptr) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!EnsureInitializedLocked(out_error)) {
+            return false;
+        }
+        return metal_.ProcessCpuToNative(in_frame, input, out_frame, out_error);
+    }
+
+    bool ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
+                         const VideoEffectRenderInput& input,
+                         cohavora_video_cpu_frame_v1* out_frame,
+                         std::string* out_error = nullptr) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!EnsureInitializedLocked(out_error)) {
+            return false;
+        }
+        return metal_.ProcessCpuFrame(in_frame, input, out_frame, out_error);
+    }
+
+    bool AcquireAsyncInferenceNativeFrame(lk_native_frame_descriptor* out_lowres_native) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!metal_.IsInitialized()) {
+            return false;
+        }
+        return metal_.AcquireAsyncInferenceNativeFrame(out_lowres_native);
+    }
+
+    void ResetTemporalState() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        metal_.ResetTemporalState();
     }
 
     void ReleaseResources() noexcept override {
@@ -265,6 +381,26 @@ struct AttachedVideoSourceEntry {
     std::shared_ptr<SharedVideoEffectFrameInterceptor> interceptor;
 };
 
+struct CachedRgbaAsset {
+    std::shared_ptr<const std::vector<uint8_t>> rgba;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride_bytes = 0;
+    std::string source_key;
+
+    [[nodiscard]] bool IsValid() const noexcept {
+        return rgba && !rgba->empty() && width > 0 && height > 0 && stride_bytes >= width * 4u;
+    }
+
+    void Clear() noexcept {
+        rgba.reset();
+        width = 0;
+        height = 0;
+        stride_bytes = 0;
+        source_key.clear();
+    }
+};
+
 struct RuntimeMediaEffectState {
     std::weak_ptr<livekit::KernelRuntime> lease_weak;
     std::shared_ptr<VideoEffectController> controller = std::make_shared<VideoEffectController>();
@@ -272,7 +408,45 @@ struct RuntimeMediaEffectState {
     std::mutex attach_mutex;
     std::unordered_map<const livekit::VideoSource*, AttachedVideoSourceEntry> attached_sources;
     std::vector<std::weak_ptr<livekit::AudioSource>> known_audio_sources;
+    CachedRgbaAsset cached_background_rgba;
+    CachedRgbaAsset cached_lut_rgba;
 };
+
+const char* InferenceBackendKindToString(cohavora::plugin::InferenceBackendKind kind) noexcept {
+    switch (kind) {
+        case cohavora::plugin::InferenceBackendKind::Ort:
+            return "ort";
+        case cohavora::plugin::InferenceBackendKind::LiteRt:
+            return "litert";
+        case cohavora::plugin::InferenceBackendKind::MindSporeLite:
+            return "mslite";
+        case cohavora::plugin::InferenceBackendKind::CoreMl:
+            return "coreml";
+        case cohavora::plugin::InferenceBackendKind::Fallback:
+            return "fallback";
+        case cohavora::plugin::InferenceBackendKind::Unknown:
+        default:
+            return "unknown";
+    }
+}
+
+std::vector<std::shared_ptr<VideoEffectPipeline>> CollectLivePipelinesLocked(
+    RuntimeMediaEffectState& state) {
+    std::vector<std::shared_ptr<VideoEffectPipeline>> out;
+    for (auto it = state.attached_sources.begin(); it != state.attached_sources.end();) {
+        if (it->second.source.expired()) {
+            it = state.attached_sources.erase(it);
+        } else {
+            if (it->second.interceptor) {
+                if (auto pipe = it->second.interceptor->pipeline()) {
+                    out.push_back(std::move(pipe));
+                }
+            }
+            ++it;
+        }
+    }
+    return out;
+}
 
 std::mutex& RuntimeEffectRegistryMutex() {
     static auto* const m = new std::mutex();
@@ -645,7 +819,7 @@ cohavora_status cohavora_video_effect_attach_source(
             pipeline->SetRenderer(renderer);
         }
         auto interceptor = std::make_shared<SharedVideoEffectFrameInterceptor>(
-            std::move(pipeline), std::move(renderer));
+            pipeline, std::move(renderer));
 
         {
             std::lock_guard<std::mutex> lock(state->attach_mutex);
@@ -655,6 +829,21 @@ cohavora_status cohavora_video_effect_attach_source(
                 } else {
                     ++it;
                 }
+            }
+            if (state->cached_background_rgba.IsValid()) {
+                pipeline->SetBackgroundImageRgba(
+                    state->cached_background_rgba.rgba->data(),
+                    state->cached_background_rgba.width,
+                    state->cached_background_rgba.height,
+                    state->cached_background_rgba.stride_bytes,
+                    state->cached_background_rgba.source_key);
+            }
+            if (state->cached_lut_rgba.IsValid()) {
+                pipeline->SetLutImageRgba(
+                    state->cached_lut_rgba.rgba->data(),
+                    state->cached_lut_rgba.width,
+                    state->cached_lut_rgba.height,
+                    state->cached_lut_rgba.stride_bytes);
             }
             state->attached_sources[source->source.get()] =
                 AttachedVideoSourceEntry{source->source, interceptor};
@@ -685,6 +874,240 @@ cohavora_status cohavora_video_effect_detach_source(
         }
         source->source->ClearFrameInterceptor();
         return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_media_plugin_configure_pack_download(
+    cohavora_kernel_runtime* runtime,
+    const char* pack_id,
+    const char* download_url,
+    const char* dest_chvpack_path) {
+    try {
+        if (!runtime || !runtime->lease || KernelIsNullOrEmpty(dest_chvpack_path)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const std::string dest_str(dest_chvpack_path);
+        if (dest_str.find("..") != std::string::npos) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const std::string pid = KernelIsNullOrEmpty(pack_id)
+            ? std::string(cohavora::plugin::kBuiltinVisionEffectPackId)
+            : std::string(pack_id);
+        const std::string url = KernelIsNullOrEmpty(download_url)
+            ? cohavora::plugin::DefaultVisionPackDownloadUrlForCurrentPlatform()
+            : std::string(download_url);
+        if (url.rfind("https://", 0) != 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        cohavora::plugin::ConfigureVisionPackDownload(pid, url, dest_str);
+        cohavora::plugin::EnsureDefaultPackDownloadCallbackRegistered();
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_media_plugin_trigger_pack_download(
+    cohavora_kernel_runtime* runtime,
+    const char* pack_id) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = GetOrCreateRuntimeState(runtime);
+        if (!state) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        const std::string pid = KernelIsNullOrEmpty(pack_id)
+            ? std::string(cohavora::plugin::kBuiltinVisionEffectPackId)
+            : std::string(pack_id);
+        if (pid != cohavora::plugin::kBuiltinVisionEffectPackId) {
+            const auto spec = cohavora::plugin::GetVisionPackDownloadSpec(pid);
+            if (!spec.configured) {
+                return COHAVORA_STATUS_NOT_FOUND;
+            }
+        }
+        cohavora::plugin::EnsureDefaultPackDownloadCallbackRegistered();
+        std::vector<std::shared_ptr<VideoEffectPipeline>> pipelines;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            pipelines = CollectLivePipelinesLocked(*state);
+        }
+        for (const auto& pipe : pipelines) {
+            pipe->TriggerVisionPackDownloadAsync();
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_video_effect_set_background_rgba(
+    cohavora_kernel_runtime* runtime,
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride_bytes,
+    const char* source_key) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = GetOrCreateRuntimeState(runtime);
+        if (!state) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        if (!rgba || width == 0 || height == 0) {
+            std::vector<std::shared_ptr<VideoEffectPipeline>> pipelines;
+            {
+                std::lock_guard<std::mutex> lock(state->attach_mutex);
+                state->cached_background_rgba.Clear();
+                pipelines = CollectLivePipelinesLocked(*state);
+            }
+            for (const auto& pipe : pipelines) {
+                pipe->ClearBackgroundImage();
+            }
+            return COHAVORA_STATUS_OK;
+        }
+        if (width > 8192u || height > 8192u) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t row_bytes = width * 4u;
+        const uint32_t eff_stride = (stride_bytes == 0u) ? row_bytes : stride_bytes;
+        if (eff_stride < row_bytes) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto packed = std::make_shared<std::vector<uint8_t>>(size_t{row_bytes} * height);
+        for (uint32_t y = 0; y < height; ++y) {
+            std::memcpy(
+                packed->data() + size_t{y} * row_bytes,
+                rgba + size_t{y} * eff_stride,
+                row_bytes);
+        }
+        const std::string key = source_key ? std::string(source_key) : std::string{};
+        std::vector<std::shared_ptr<VideoEffectPipeline>> pipelines;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            state->cached_background_rgba.rgba = packed;
+            state->cached_background_rgba.width = width;
+            state->cached_background_rgba.height = height;
+            state->cached_background_rgba.stride_bytes = row_bytes;
+            state->cached_background_rgba.source_key = key;
+            pipelines = CollectLivePipelinesLocked(*state);
+        }
+        for (const auto& pipe : pipelines) {
+            pipe->SetBackgroundImageRgba(packed->data(), width, height, row_bytes, key);
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_video_effect_set_lut_rgba(
+    cohavora_kernel_runtime* runtime,
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride_bytes) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = GetOrCreateRuntimeState(runtime);
+        if (!state) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        if (!rgba || width == 0 || height == 0) {
+            std::vector<std::shared_ptr<VideoEffectPipeline>> pipelines;
+            {
+                std::lock_guard<std::mutex> lock(state->attach_mutex);
+                state->cached_lut_rgba.Clear();
+                pipelines = CollectLivePipelinesLocked(*state);
+            }
+            for (const auto& pipe : pipelines) {
+                pipe->ClearLutImage();
+            }
+            return COHAVORA_STATUS_OK;
+        }
+        if (width > 4096u || height > 4096u) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t row_bytes = width * 4u;
+        const uint32_t eff_stride = (stride_bytes == 0u) ? row_bytes : stride_bytes;
+        if (eff_stride < row_bytes) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto packed = std::make_shared<std::vector<uint8_t>>(size_t{row_bytes} * height);
+        for (uint32_t y = 0; y < height; ++y) {
+            std::memcpy(
+                packed->data() + size_t{y} * row_bytes,
+                rgba + size_t{y} * eff_stride,
+                row_bytes);
+        }
+        std::vector<std::shared_ptr<VideoEffectPipeline>> pipelines;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            state->cached_lut_rgba.rgba = packed;
+            state->cached_lut_rgba.width = width;
+            state->cached_lut_rgba.height = height;
+            state->cached_lut_rgba.stride_bytes = row_bytes;
+            state->cached_lut_rgba.source_key.clear();
+            pipelines = CollectLivePipelinesLocked(*state);
+        }
+        for (const auto& pipe : pipelines) {
+            pipe->SetLutImageRgba(packed->data(), width, height, row_bytes);
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_video_effect_get_diagnostics_json(
+    cohavora_kernel_runtime* runtime,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = GetOrCreateRuntimeState(runtime);
+        if (!state) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        std::shared_ptr<VideoEffectPipeline> active_pipeline;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            auto pipelines = CollectLivePipelinesLocked(*state);
+            if (!pipelines.empty()) {
+                active_pipeline = std::move(pipelines.front());
+            }
+        }
+        cohavora::plugin::VideoEffectPipelineDiagnostics diag{};
+        if (active_pipeline) {
+            diag = active_pipeline->GetDiagnostics();
+        }
+        const nlohmann::json j = {
+            {"activation_mode", cohavora::plugin::InferenceActivationModeToString(diag.activation_mode)},
+            {"backend_kind", InferenceBackendKindToString(diag.backend_kind)},
+            {"hardware_accelerated", diag.hardware_accelerated},
+            {"pack_downloading", diag.pack_downloading},
+            {"real_model_active", diag.real_model_active},
+            {"frames_processed", diag.frames_processed},
+            {"frames_effect_rendered", diag.frames_effect_rendered},
+            {"privacy_shield_frames", diag.privacy_shield_frames},
+            {"last_inference_us", diag.last_inference_us},
+            {"last_render_us", diag.last_render_us},
+            {"throttled_to_15fps", diag.throttled_to_15fps},
+            {"circuit_broken", diag.circuit_broken},
+            {"backlight_lift", diag.backlight_lift},
+            {"estimated_noise", diag.estimated_noise},
+        };
+        return WriteStringBuffer(j.dump(), out_buf, out_cap, out_len);
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;
     }

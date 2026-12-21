@@ -3,6 +3,8 @@
 #include "src/media/camera_source_manager.h"
 #include "src/media/video_effect_frame_interceptor.h"
 #include "src/plugin/plugin_host.h"
+#include "src/plugin/pack/model_pack_manager.h"
+#include "src/plugin/builtin/builtin_video_effect_assets.h"
 #include "src/plugin/video/video_effect_pipeline.h"
 #include "src/plugin/gpu/desktop_gpu_effect_renderer_adapter.h"
 #include "src/render/local_video_render_input.h"
@@ -12,11 +14,14 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEvent>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QImage>
@@ -24,6 +29,7 @@
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QShowEvent>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
@@ -73,6 +79,18 @@ std::shared_ptr<livekit::IVideoFrameInterceptor> createDesktopVideoEffectFrameIn
     }
     if (!controller) {
         return nullptr;
+    }
+    cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+    const QString modelPacksDir =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/model_packs");
+    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(modelPacksDir.toStdString());
+    if (QDir(modelPacksDir).exists() &&
+        !cohavora::plugin::ModelPackManager::Instance().HasVerifiedPack(
+            cohavora::plugin::kBuiltinVisionEffectPackId, false)) {
+        const std::string dirStr = modelPacksDir.toStdString();
+        QThreadPool::globalInstance()->start([dirStr]() {
+            (void)cohavora::plugin::ModelPackManager::Instance().RegisterPackDirectory(dirStr, false);
+        });
     }
     auto pipeline = std::make_shared<cohavora::plugin::VideoEffectPipeline>(std::move(controller));
     auto renderer = std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>();
@@ -452,6 +470,9 @@ VideoEffectsDialog::VideoEffectsDialog(
 
 VideoEffectsDialog::~VideoEffectsDialog() {
     stopPreview();
+    if (_panel) {
+        _panel->bindVideoEffectController(nullptr);
+    }
 }
 
 void VideoEffectsDialog::buildUi() {
@@ -757,6 +778,9 @@ void VideoEffectsDialog::showEvent(QShowEvent *event) {
     AppDialog::showEvent(event);
     if (_previewSurface) {
         _previewSurface->setTimerPaused(false);
+    }
+    if (!event || !event->spontaneous()) {
+        syncPipelinesBackground();
     }
     updateActiveSummaryBadge();
 }

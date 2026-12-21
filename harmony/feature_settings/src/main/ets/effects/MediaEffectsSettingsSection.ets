@@ -47,6 +47,9 @@ export interface SettingsVideoSummaryState {
   reshapeActive: boolean;
   activeExternalPluginId: string;
   e2eeRequired: boolean;
+  lutId?: string;
+  lutStrength?: number;
+  videoDiagnosticsJson?: string;
 }
 
 export interface SettingsPluginCatalogItem {
@@ -117,6 +120,12 @@ export interface MediaEffectsSettingsStrings {
   videoSourceAttachedLabel: string;
   videoSourceDetachedLabel: string;
   importFailedMessage: string;
+  lutNaturalTag?: string;
+  lutClearTag?: string;
+  lutWarmTag?: string;
+  videoDiagRealModel?: string;
+  videoDiagDownloading?: string;
+  videoDiagFallback?: string;
 }
 
 export function defaultMediaEffectsSettingsStrings(
@@ -168,7 +177,13 @@ export function defaultMediaEffectsSettingsStrings(
       videoUnboundLabel: 'Runtime Idle',
       videoSourceAttachedLabel: 'VideoSource Interceptor Attached',
       videoSourceDetachedLabel: 'VideoSource Passthrough',
-      importFailedMessage: 'Failed to copy or open selected .chvpack file'
+      importFailedMessage: 'Failed to copy or open selected .chvpack file',
+      lutNaturalTag: 'Filter: Natural',
+      lutClearTag: 'Filter: Clear',
+      lutWarmTag: 'Filter: Warm',
+      videoDiagRealModel: 'AI Model Active',
+      videoDiagDownloading: 'Downloading Pack',
+      videoDiagFallback: 'Lite Fallback'
     };
   }
   return {
@@ -216,7 +231,13 @@ export function defaultMediaEffectsSettingsStrings(
     videoUnboundLabel: 'Runtime 未绑定',
     videoSourceAttachedLabel: 'VideoSource 特效已挂载',
     videoSourceDetachedLabel: 'VideoSource 直通态',
-    importFailedMessage: '读取或复制所选 .chvpack 文件失败'
+    importFailedMessage: '读取或复制所选 .chvpack 文件失败',
+    lutNaturalTag: '滤镜：自然',
+    lutClearTag: '滤镜：清透',
+    lutWarmTag: '滤镜：暖阳',
+    videoDiagRealModel: 'AI 模型已激活',
+    videoDiagDownloading: '模型包下载中',
+    videoDiagFallback: '轻量回退'
   };
 }
 
@@ -236,8 +257,31 @@ export function createDefaultVideoSummaryState(): SettingsVideoSummaryState {
     beautyActive: false,
     reshapeActive: false,
     activeExternalPluginId: '',
-    e2eeRequired: false
+    e2eeRequired: false,
+    lutId: '',
+    lutStrength: 0.0,
+    videoDiagnosticsJson: ''
   };
+}
+
+function extractVideoDiagActivationMode(rawJson: string): string {
+  const trimmed: string = rawJson.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  try {
+    const parsed: Object | null = JSON.parse(trimmed) as Object | null;
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rec: Record<string, Object> = parsed as Record<string, Object>;
+      const val: Object | undefined = rec['activation_mode'];
+      if (typeof val === 'string') {
+        return val;
+      }
+    }
+  } catch (_) {
+    // Ignore invalid diagnostics JSON.
+  }
+  return '';
 }
 
 export function createPlaceholderDenoiseOption(): DenoiseModeOptionItem {
@@ -592,6 +636,48 @@ export struct MediaEffectsSettingsSection {
     }
   }
 
+  private resolveLutBadgeText(): string {
+    if (!this.videoSummary.beautyActive || (this.videoSummary.lutStrength ?? 0.0) <= 1e-4) {
+      return '';
+    }
+    const lid: string = (this.videoSummary.lutId ?? '').trim();
+    if (lid === 'natural') {
+      return this.strings.lutNaturalTag ?? AppStrings.get('effects_settings_lut_natural');
+    }
+    if (lid === 'clear') {
+      return this.strings.lutClearTag ?? AppStrings.get('effects_settings_lut_clear');
+    }
+    if (lid === 'warm') {
+      return this.strings.lutWarmTag ?? AppStrings.get('effects_settings_lut_warm');
+    }
+    return '';
+  }
+
+  private resolveVideoDiagBadgeText(): string {
+    const mode: string = extractVideoDiagActivationMode(this.videoSummary.videoDiagnosticsJson ?? '');
+    if (mode === 'real_model' || mode === 'platform_vision') {
+      return this.strings.videoDiagRealModel ?? AppStrings.get('effects_video_diag_real_model');
+    }
+    if (mode === 'pack_downloading') {
+      return this.strings.videoDiagDownloading ?? AppStrings.get('effects_video_diag_downloading');
+    }
+    if (mode === 'heuristic_fallback') {
+      return this.strings.videoDiagFallback ?? AppStrings.get('effects_video_diag_fallback');
+    }
+    return '';
+  }
+
+  private resolveVideoDiagBadgeTone(): StatusBadgeTone {
+    const mode: string = extractVideoDiagActivationMode(this.videoSummary.videoDiagnosticsJson ?? '');
+    if (mode === 'real_model' || mode === 'platform_vision') {
+      return StatusBadgeTone.SUCCESS;
+    }
+    if (mode === 'pack_downloading') {
+      return StatusBadgeTone.WARNING;
+    }
+    return StatusBadgeTone.ACCENT;
+  }
+
   @Builder
   private renderDiagMetricRow(label: string, valueText: string) {
     Row({ space: 8 }) {
@@ -848,7 +934,13 @@ export struct MediaEffectsSettingsSection {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().text)
             .width('100%')
-          Row({ space: 6 }) {
+          Flex({
+            direction: FlexDirection.Row,
+            wrap: FlexWrap.Wrap,
+            justifyContent: FlexAlign.Start,
+            alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
+          }) {
             StatusBadgePillV2({
               themeMode: this.themeMode,
               text: this.videoSummary.runtimeBound
@@ -863,6 +955,20 @@ export struct MediaEffectsSettingsSection {
                 : this.strings.videoSourceDetachedLabel,
               tone: this.videoSummary.videoSourceAttached ? StatusBadgeTone.ACCENT : StatusBadgeTone.NEUTRAL
             })
+            if (this.resolveLutBadgeText().length > 0) {
+              StatusBadgePillV2({
+                themeMode: this.themeMode,
+                text: this.resolveLutBadgeText(),
+                tone: StatusBadgeTone.ACCENT
+              })
+            }
+            if (this.resolveVideoDiagBadgeText().length > 0) {
+              StatusBadgePillV2({
+                themeMode: this.themeMode,
+                text: this.resolveVideoDiagBadgeText(),
+                tone: this.resolveVideoDiagBadgeTone()
+              })
+            }
           }
           .width('100%')
 

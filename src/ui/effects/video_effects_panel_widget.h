@@ -79,6 +79,7 @@ public:
     void setAudioDenoiseMode(AudioDenoiseUiMode mode, const QString &pluginId = {});
     AudioDenoiseUiMode audioDenoiseMode() const { return _audioMode; }
     void setAudioDiagnosticsSummary(const QString &summary);
+    void setVideoDiagnosticsSummary(const QString &summary);
     void setImportInProgress(bool inProgress);
     bool isImportInProgress() const noexcept { return _importInProgress; }
 
@@ -181,6 +182,7 @@ private:
     QString _audioPluginId;
     QString _selectedSchemaPluginId;
     QString _pendingAudioDiagnostics;
+    QString _pendingVideoDiagnostics;
     QString _lastCatalogJson;
     bool _lastCatalogSafeMode = false;
     QStringList _lastCatalogQuarantinedIds;
@@ -215,11 +217,20 @@ private:
     QFrame *_beautyCard = nullptr;
     QLabel *_beautyCardTitle = nullptr;
     QCheckBox *_beautyEnabledCheck = nullptr;
+    QLabel *_lutPresetLabel = nullptr;
+    QComboBox *_lutPresetCombo = nullptr;
     SliderRow _smoothRow{};
     SliderRow _whitenRow{};
     SliderRow _rosinessRow{};
     SliderRow _sharpenRow{};
     SliderRow _lutStrengthRow{};
+    SliderRow _backlightRow{};
+    SliderRow _underEyeRow{};
+    QLabel *_fineRetouchLabel = nullptr;
+    SliderRow _teethWhitenRow{};
+    SliderRow _eyeBrightenRow{};
+    SliderRow _nasolabialRow{};
+    QLabel *_videoDiagLabel = nullptr;
     QPushButton *_resetBeautyButton = nullptr;
 
     QFrame *_reshapeCard = nullptr;

@@ -30,7 +30,11 @@
 #include <QtGui/QPainter>
 #include <QtCore/QDir>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QThreadPool>
 #include <QtCore/QSettings>
+#include "src/plugin/plugin_host.h"
+#include "src/plugin/pack/model_pack_manager.h"
+#include "src/plugin/builtin/builtin_video_effect_assets.h"
 #include <QtCore/QCryptographicHash>
 #include <QtPlugin>
 #include "crl/crl.h"
@@ -463,6 +467,19 @@ int RunMeetingApp(int argc, char *argv[]) {
 		return 2;
 	}
 	MeetingUI::DiagnosticQtBridge diagnosticQtBridge(diagnostics);
+	cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
+	{
+		const QString modelPacksDir =
+			QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+			+ QStringLiteral("/model_packs");
+		cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(modelPacksDir.toStdString());
+		if (QDir(modelPacksDir).exists()) {
+			const std::string dirStr = modelPacksDir.toStdString();
+			QThreadPool::globalInstance()->start([dirStr]() {
+				(void)cohavora::plugin::ModelPackManager::Instance().RegisterPackDirectory(dirStr, false);
+			});
+		}
+	}
 	const auto diagnosticRoot = debugStorage.enabled
 		? cohavora::platform::QStringFromPath(debugStorage.diagnostics) : QDir(
 		QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))

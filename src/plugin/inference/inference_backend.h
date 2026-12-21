@@ -29,6 +29,27 @@ enum class InferenceBackendKind : uint32_t {
     Fallback = 5,
 };
 
+enum class InferenceActivationMode : uint32_t {
+    Inactive = 0,
+    PackDownloading = 1,
+    RealModel = 2,
+    PlatformVision = 3,
+    HeuristicFallback = 4,
+    Faulted = 5,
+};
+
+inline const char* InferenceActivationModeToString(InferenceActivationMode mode) noexcept {
+    switch (mode) {
+        case InferenceActivationMode::Inactive: return "inactive";
+        case InferenceActivationMode::PackDownloading: return "pack_downloading";
+        case InferenceActivationMode::RealModel: return "real_model";
+        case InferenceActivationMode::PlatformVision: return "platform_vision";
+        case InferenceActivationMode::HeuristicFallback: return "heuristic_fallback";
+        case InferenceActivationMode::Faulted: return "faulted";
+    }
+    return "inactive";
+}
+
 enum class InferencePixelFormat : uint32_t {
     Rgb24 = 0,
     Rgba32 = 1,
@@ -69,8 +90,9 @@ struct InferenceSessionOptions {
     uint32_t seg_input_width = 256;
     uint32_t seg_input_height = 144;
     uint32_t face_det_input_size = 128;
-    uint32_t landmark_input_size = 192;
+    uint32_t landmark_input_size = 256; // MediaPipe FaceLandmarker V2 default (256x256, 478 pts); adapts to 192 if model requires
     uint32_t max_threads = 2;
+    uint32_t max_faces = 2;
     InferenceDevicePreference device_preference = InferenceDevicePreference::Auto;
     bool allow_fp16 = true;
     bool enable_roi_tracking = true;
@@ -146,6 +168,72 @@ struct SegmentationResult {
     }
 };
 
+struct OrientedFaceRoi {
+    float cx = 0.5f;
+    float cy = 0.5f;
+    float width = 1.0f;   // Normalized square-equivalent width in image coords
+    float height = 1.0f;  // Normalized square-equivalent height in image coords
+    float roll_rad = 0.0f;
+    bool valid = false;
+
+    [[nodiscard]] NormalizedRect ToAxisAlignedRect() const noexcept {
+        if (!valid || width <= 1e-4f || height <= 1e-4f) {
+            return NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f};
+        }
+        return NormalizedRect{
+            std::clamp(cx - 0.5f * width, 0.0f, 1.0f),
+            std::clamp(cy - 0.5f * height, 0.0f, 1.0f),
+            std::clamp(cx + 0.5f * width, 0.0f, 1.0f),
+            std::clamp(cy + 0.5f * height, 0.0f, 1.0f),
+        };
+    }
+
+    static OrientedFaceRoi FromRect(const NormalizedRect& r, float roll = 0.0f) noexcept {
+        OrientedFaceRoi out;
+        if (!r.IsValid()) {
+            return out;
+        }
+        out.cx = 0.5f * (r.x_min + r.x_max);
+        out.cy = 0.5f * (r.y_min + r.y_max);
+        out.width = r.Width();
+        out.height = r.Height();
+        out.roll_rad = std::isfinite(roll) ? roll : 0.0f;
+        out.valid = true;
+        return out;
+    }
+};
+
+struct BlazeFaceDetection {
+    NormalizedRect bbox{};
+    std::array<InferencePoint2f, 6> keypoints{}; // right_eye, left_eye, nose, mouth, right_ear, left_ear
+    float score = 0.0f;
+    float roll_rad = 0.0f;
+    OrientedFaceRoi aligned_roi{};
+};
+
+struct SingleFaceLandmarks {
+    bool detected = false;
+    float confidence = 0.0f;
+    float yaw_deg = 0.0f;
+    float pitch_deg = 0.0f;
+    float roll_deg = 0.0f;
+    uint64_t face_id = 0;
+    NormalizedRect face_bbox{};
+    OrientedFaceRoi tracking_roi{};
+    std::vector<InferencePoint2f> points;
+
+    void ReleaseStorage() noexcept {
+        detected = false;
+        confidence = 0.0f;
+        yaw_deg = 0.0f;
+        pitch_deg = 0.0f;
+        roll_deg = 0.0f;
+        face_id = 0;
+        tracking_roi = {};
+        std::vector<InferencePoint2f>{}.swap(points);
+    }
+};
+
 struct FaceLandmarksResult {
     bool detected = false;
     float confidence = 0.0f;
@@ -155,10 +243,30 @@ struct FaceLandmarksResult {
     NormalizedRect face_bbox;
     NormalizedRect tracking_roi;
     std::vector<InferencePoint2f> points;
+    std::array<SingleFaceLandmarks, 2> faces{};
+    uint32_t face_count = 0;
     uint64_t inference_time_us = 0;
     bool ran_full_frame_detection = false;
     bool used_hardware_ep = false;
     bool used_fallback_heuristic = false;
+
+    void SyncPrimaryFromFaces() noexcept {
+        if (face_count > 0 && faces[0].detected && !faces[0].points.empty()) {
+            detected = true;
+            confidence = faces[0].confidence;
+            yaw_deg = faces[0].yaw_deg;
+            pitch_deg = faces[0].pitch_deg;
+            roll_deg = faces[0].roll_deg;
+            face_bbox = faces[0].face_bbox;
+            tracking_roi = faces[0].tracking_roi.ToAxisAlignedRect();
+            points = faces[0].points;
+        } else {
+            detected = false;
+            confidence = 0.0f;
+            face_count = 0;
+            points.clear();
+        }
+    }
 
     void ReleaseStorage() noexcept {
         detected = false;
@@ -166,12 +274,17 @@ struct FaceLandmarksResult {
         yaw_deg = 0.0f;
         pitch_deg = 0.0f;
         roll_deg = 0.0f;
+        face_count = 0;
         std::vector<InferencePoint2f>{}.swap(points);
+        for (auto& f : faces) {
+            f.ReleaseStorage();
+        }
     }
 };
 
 struct InferenceBackendInfo {
     InferenceBackendKind backend_kind = InferenceBackendKind::Unknown;
+    InferenceActivationMode activation_mode = InferenceActivationMode::Inactive;
     std::string backend_name;
     std::string runtime_version;
     bool runtime_library_loaded = false;
@@ -296,6 +409,48 @@ public:
         return rect.IsValid() ? rect : NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f};
     }
 
+    [[nodiscard]] OrientedFaceRoi CurrentOrientedRoi(uint64_t frame_index, uint32_t slot = 0) const noexcept {
+        if (ShouldRunFullFrame(frame_index) || slot >= tracked_count_ || !tracked_rois_[slot].valid) {
+            return OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+        }
+        return tracked_rois_[slot];
+    }
+
+    [[nodiscard]] uint32_t TrackedFaceCount() const noexcept {
+        return has_state_ ? tracked_count_ : 0u;
+    }
+
+    void UpdateMultiFace(uint64_t frame_index,
+                         bool ran_full_frame,
+                         const std::array<OrientedFaceRoi, 2>& rois,
+                         const std::array<float, 2>& confidences,
+                         uint32_t count) noexcept {
+        if (count == 0) {
+            Reset();
+            return;
+        }
+        uint32_t valid_n = 0;
+        float min_conf = 1.0f;
+        for (uint32_t i = 0; i < std::min<uint32_t>(count, 2u); ++i) {
+            if (rois[i].valid && confidences[i] >= confidence_threshold_) {
+                tracked_rois_[valid_n] = rois[i];
+                min_conf = std::min(min_conf, confidences[i]);
+                ++valid_n;
+            }
+        }
+        if (valid_n == 0) {
+            Reset();
+            return;
+        }
+        tracked_count_ = valid_n;
+        has_state_ = true;
+        if (ran_full_frame) {
+            last_full_detect_frame_ = frame_index;
+        }
+        last_confidence_ = min_conf;
+        last_bbox_ = ClampRect(tracked_rois_[0].ToAxisAlignedRect());
+    }
+
 private:
     uint32_t full_detect_interval_ = 15;
     float confidence_threshold_ = 0.55f;
@@ -305,6 +460,8 @@ private:
     uint64_t last_full_detect_frame_ = 0;
     float last_confidence_ = 0.0f;
     NormalizedRect last_bbox_;
+    std::array<OrientedFaceRoi, 2> tracked_rois_{};
+    uint32_t tracked_count_ = 0;
 };
 
 class IInferenceBackend {
@@ -418,27 +575,48 @@ inline void CropResizeNormalizeRgbFloat(const InferenceFrameView& frame,
                                         std::vector<float>& out_tensor) {
     const size_t plane = size_t{dst_width} * dst_height;
     out_tensor.resize(plane * 3);
+    if (frame.width == 0 || frame.height == 0 || dst_width == 0 || dst_height == 0) {
+        std::fill(out_tensor.begin(), out_tensor.end(), zero_to_one ? 0.0f : -1.0f);
+        return;
+    }
     const NormalizedRect r = FaceRoiTracker::ClampRect(roi);
     const float roi_w = std::max(1e-4f, r.Width());
     const float roi_h = std::max(1e-4f, r.Height());
     const float scale = zero_to_one ? (1.0f / 255.0f) : (1.0f / 127.5f);
     const float bias = zero_to_one ? 0.0f : -1.0f;
+    const float fw = static_cast<float>(frame.width);
+    const float fh = static_cast<float>(frame.height);
+    const uint32_t max_x = frame.width > 0 ? frame.width - 1u : 0u;
+    const uint32_t max_y = frame.height > 0 ? frame.height - 1u : 0u;
 
     for (uint32_t dy = 0; dy < dst_height; ++dy) {
         const float v = r.y_min + ((static_cast<float>(dy) + 0.5f) / static_cast<float>(dst_height)) * roi_h;
-        const uint32_t sy = std::min(
-            frame.height - 1,
-            static_cast<uint32_t>(std::clamp(v, 0.0f, 0.99999f) * static_cast<float>(frame.height)));
+        const float fy = std::clamp(v * fh - 0.5f, 0.0f, static_cast<float>(max_y));
+        const uint32_t sy0 = static_cast<uint32_t>(fy);
+        const uint32_t sy1 = std::min(sy0 + 1u, max_y);
+        const float wy = fy - static_cast<float>(sy0);
         for (uint32_t dx = 0; dx < dst_width; ++dx) {
             const float u = r.x_min + ((static_cast<float>(dx) + 0.5f) / static_cast<float>(dst_width)) * roi_w;
-            const uint32_t sx = std::min(
-                frame.width - 1,
-                static_cast<uint32_t>(std::clamp(u, 0.0f, 0.99999f) * static_cast<float>(frame.width)));
-            uint8_t cr = 0, cg = 0, cb = 0;
-            SampleRgbAt(frame, sx, sy, cr, cg, cb);
-            const float fr = static_cast<float>(cr) * scale + bias;
-            const float fg = static_cast<float>(cg) * scale + bias;
-            const float fb = static_cast<float>(cb) * scale + bias;
+            const float fx = std::clamp(u * fw - 0.5f, 0.0f, static_cast<float>(max_x));
+            const uint32_t sx0 = static_cast<uint32_t>(fx);
+            const uint32_t sx1 = std::min(sx0 + 1u, max_x);
+            const float wx = fx - static_cast<float>(sx0);
+            uint8_t r00 = 0, g00 = 0, b00 = 0, r10 = 0, g10 = 0, b10 = 0;
+            uint8_t r01 = 0, g01 = 0, b01 = 0, r11 = 0, g11 = 0, b11 = 0;
+            SampleRgbAt(frame, sx0, sy0, r00, g00, b00);
+            SampleRgbAt(frame, sx1, sy0, r10, g10, b10);
+            SampleRgbAt(frame, sx0, sy1, r01, g01, b01);
+            SampleRgbAt(frame, sx1, sy1, r11, g11, b11);
+            const float w00 = (1.0f - wx) * (1.0f - wy);
+            const float w10 = wx * (1.0f - wy);
+            const float w01 = (1.0f - wx) * wy;
+            const float w11 = wx * wy;
+            const float cr = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+            const float cg = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+            const float cb = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+            const float fr = cr * scale + bias;
+            const float fg = cg * scale + bias;
+            const float fb = cb * scale + bias;
             const size_t idx = size_t{dy} * dst_width + dx;
             if (layout == TensorLayout::NHWC) {
                 out_tensor[idx * 3 + 0] = fr;
@@ -451,6 +629,87 @@ inline void CropResizeNormalizeRgbFloat(const InferenceFrameView& frame,
             }
         }
     }
+}
+
+struct LetterboxTransform {
+    float pad_x = 0.0f; // normalized padding on each horizontal side in [0, 0.5)
+    float pad_y = 0.0f; // normalized padding on each vertical side in [0, 0.5)
+    float scale_x = 1.0f; // fraction of square width occupied by image
+    float scale_y = 1.0f; // fraction of square height occupied by image
+};
+
+inline LetterboxTransform LetterboxResizeNormalizeRgbFloat(
+    const InferenceFrameView& frame,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    TensorLayout layout,
+    bool zero_to_one,
+    std::vector<float>& out_tensor) {
+    LetterboxTransform xform{};
+    const size_t plane = size_t{dst_width} * dst_height;
+    out_tensor.assign(plane * 3, zero_to_one ? 0.0f : -1.0f);
+    if (frame.width == 0 || frame.height == 0 || dst_width == 0 || dst_height == 0) {
+        return xform;
+    }
+    const float src_aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
+    const float dst_aspect = static_cast<float>(dst_width) / static_cast<float>(dst_height);
+    if (src_aspect > dst_aspect) {
+        xform.scale_x = 1.0f;
+        xform.scale_y = dst_aspect / src_aspect;
+        xform.pad_y = 0.5f * (1.0f - xform.scale_y);
+    } else if (src_aspect < dst_aspect) {
+        xform.scale_y = 1.0f;
+        xform.scale_x = src_aspect / dst_aspect;
+        xform.pad_x = 0.5f * (1.0f - xform.scale_x);
+    }
+    const float scale = zero_to_one ? (1.0f / 255.0f) : (1.0f / 127.5f);
+    const float bias = zero_to_one ? 0.0f : -1.0f;
+    const float fw = static_cast<float>(frame.width);
+    const float fh = static_cast<float>(frame.height);
+    const uint32_t max_x = frame.width - 1u;
+    const uint32_t max_y = frame.height - 1u;
+    for (uint32_t dy = 0; dy < dst_height; ++dy) {
+        const float tv = (static_cast<float>(dy) + 0.5f) / static_cast<float>(dst_height);
+        const float nv = (tv - xform.pad_y) / std::max(1e-5f, xform.scale_y);
+        if (nv < 0.0f || nv > 1.0f) continue;
+        const float fy = std::clamp(nv * fh - 0.5f, 0.0f, static_cast<float>(max_y));
+        const uint32_t sy0 = static_cast<uint32_t>(fy);
+        const uint32_t sy1 = std::min(sy0 + 1u, max_y);
+        const float wy = fy - static_cast<float>(sy0);
+        for (uint32_t dx = 0; dx < dst_width; ++dx) {
+            const float tu = (static_cast<float>(dx) + 0.5f) / static_cast<float>(dst_width);
+            const float nu = (tu - xform.pad_x) / std::max(1e-5f, xform.scale_x);
+            if (nu < 0.0f || nu > 1.0f) continue;
+            const float fx = std::clamp(nu * fw - 0.5f, 0.0f, static_cast<float>(max_x));
+            const uint32_t sx0 = static_cast<uint32_t>(fx);
+            const uint32_t sx1 = std::min(sx0 + 1u, max_x);
+            const float wx = fx - static_cast<float>(sx0);
+            uint8_t r00 = 0, g00 = 0, b00 = 0, r10 = 0, g10 = 0, b10 = 0;
+            uint8_t r01 = 0, g01 = 0, b01 = 0, r11 = 0, g11 = 0, b11 = 0;
+            SampleRgbAt(frame, sx0, sy0, r00, g00, b00);
+            SampleRgbAt(frame, sx1, sy0, r10, g10, b10);
+            SampleRgbAt(frame, sx0, sy1, r01, g01, b01);
+            SampleRgbAt(frame, sx1, sy1, r11, g11, b11);
+            const float w00 = (1.0f - wx) * (1.0f - wy);
+            const float w10 = wx * (1.0f - wy);
+            const float w01 = (1.0f - wx) * wy;
+            const float w11 = wx * wy;
+            const float fr = (r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) * scale + bias;
+            const float fg = (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) * scale + bias;
+            const float fb = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) * scale + bias;
+            const size_t idx = size_t{dy} * dst_width + dx;
+            if (layout == TensorLayout::NHWC) {
+                out_tensor[idx * 3 + 0] = fr;
+                out_tensor[idx * 3 + 1] = fg;
+                out_tensor[idx * 3 + 2] = fb;
+            } else {
+                out_tensor[idx] = fr;
+                out_tensor[plane + idx] = fg;
+                out_tensor[plane * 2 + idx] = fb;
+            }
+        }
+    }
+    return xform;
 }
 
 inline void CropResizeRgbU8(const InferenceFrameView& frame,
@@ -678,15 +937,19 @@ inline void RunLightweightFallbackLandmarks(const InferenceFrameView& frame,
 
     constexpr uint32_t kGridW = 48;
     constexpr uint32_t kGridH = 48;
+    const float roi_w = std::max(1e-4f, roi.Width());
+    const float roi_h = std::max(1e-4f, roi.Height());
+
+    struct SkinSample {
+        float nx = 0.0f;
+        float ny = 0.0f;
+        float w = 0.0f;
+    };
+    std::array<SkinSample, kGridW * kGridH> samples{};
+    size_t sample_count = 0;
     float sum_x = 0.0f;
     float sum_y = 0.0f;
     float weight_sum = 0.0f;
-    float min_x = 1.0f;
-    float min_y = 1.0f;
-    float max_x = 0.0f;
-    float max_y = 0.0f;
-    const float roi_w = std::max(1e-4f, roi.Width());
-    const float roi_h = std::max(1e-4f, roi.Height());
 
     for (uint32_t gy = 0; gy < kGridH; ++gy) {
         const float ny = roi.y_min + ((static_cast<float>(gy) + 0.5f) / kGridH) * roi_h;
@@ -701,13 +964,13 @@ inline void RunLightweightFallbackLandmarks(const InferenceFrameView& frame,
             const float cb = 128.0f - 0.168736f * r - 0.331264f * g + 0.5f * b;
             const float cr = 128.0f + 0.5f * r - 0.418688f * g - 0.081312f * b;
             if (cb >= 77.0f && cb <= 127.0f && cr >= 133.0f && cr <= 173.0f) {
-                sum_x += nx;
-                sum_y += ny;
-                weight_sum += 1.0f;
-                min_x = std::min(min_x, nx);
-                min_y = std::min(min_y, ny);
-                max_x = std::max(max_x, nx);
-                max_y = std::max(max_y, ny);
+                const float dx_c = nx - 0.5f;
+                const float dy_c = ny - 0.45f;
+                const float w = 1.0f / (1.0f + 2.5f * (dx_c * dx_c + dy_c * dy_c));
+                samples[sample_count++] = SkinSample{nx, ny, w};
+                sum_x += nx * w;
+                sum_y += ny * w;
+                weight_sum += w;
             }
         }
     }
@@ -715,18 +978,70 @@ inline void RunLightweightFallbackLandmarks(const InferenceFrameView& frame,
     NormalizedRect bbox{0.34f, 0.20f, 0.66f, 0.72f};
     float confidence = 0.60f;
     bool detected = true;
-    if (weight_sum >= 24.0f) {
-        const float cx = sum_x / weight_sum;
-        const float cy = sum_y / weight_sum;
-        const float bw = std::clamp(max_x - min_x, 0.18f, 0.60f);
-        const float bh = std::clamp(max_y - min_y, 0.24f, 0.72f);
+    if (sample_count >= 24u && weight_sum > 1e-4f) {
+        const float cx0 = sum_x / weight_sum;
+        const float cy0 = sum_y / weight_sum;
+        float var_x0 = 0.0f;
+        float var_y0 = 0.0f;
+        for (size_t i = 0; i < sample_count; ++i) {
+            const float dx = samples[i].nx - cx0;
+            const float dy = samples[i].ny - cy0;
+            var_x0 += samples[i].w * dx * dx;
+            var_y0 += samples[i].w * dy * dy;
+        }
+        const float sx0 = std::sqrt(var_x0 / weight_sum);
+        const float sy0 = std::sqrt(var_y0 / weight_sum);
+        const float keep_x = std::max(0.10f, 1.8f * sx0);
+        const float keep_y = std::max(0.12f, 1.8f * sy0);
+
+        float rsum_x = 0.0f;
+        float rsum_y = 0.0f;
+        float rw_sum = 0.0f;
+        size_t kept_count = 0;
+        for (size_t i = 0; i < sample_count; ++i) {
+            if (std::fabs(samples[i].nx - cx0) <= keep_x &&
+                std::fabs(samples[i].ny - cy0) <= keep_y) {
+                rsum_x += samples[i].nx * samples[i].w;
+                rsum_y += samples[i].ny * samples[i].w;
+                rw_sum += samples[i].w;
+                ++kept_count;
+            }
+        }
+        float cx = cx0;
+        float cy = cy0;
+        float sx = sx0;
+        float sy = sy0;
+        if (kept_count >= 16u && rw_sum > 1e-4f) {
+            cx = rsum_x / rw_sum;
+            cy = rsum_y / rw_sum;
+            float rvar_x = 0.0f;
+            float rvar_y = 0.0f;
+            for (size_t i = 0; i < sample_count; ++i) {
+                if (std::fabs(samples[i].nx - cx0) <= keep_x &&
+                    std::fabs(samples[i].ny - cy0) <= keep_y) {
+                    const float dx = samples[i].nx - cx;
+                    const float dy = samples[i].ny - cy;
+                    rvar_x += samples[i].w * dx * dx;
+                    rvar_y += samples[i].w * dy * dy;
+                }
+            }
+            sx = std::sqrt(rvar_x / rw_sum);
+            sy = std::sqrt(rvar_y / rw_sum);
+        }
+
+        const float aspect = (frame.height > 0)
+            ? (static_cast<float>(frame.width) / static_cast<float>(frame.height))
+            : (16.0f / 9.0f);
+        float bh = std::clamp(3.5f * sy, 0.20f, 0.68f);
+        float bw = std::clamp(3.3f * sx, 0.16f, 0.58f);
+        bw = std::min(bw, std::max(0.16f, bh * 1.15f / std::max(0.5f, aspect)));
         bbox = FaceRoiTracker::ClampRect(NormalizedRect{
             cx - 0.5f * bw,
             cy - 0.5f * bh,
             cx + 0.5f * bw,
             cy + 0.5f * bh,
         });
-        confidence = std::clamp(0.58f + (weight_sum / static_cast<float>(kGridW * kGridH)) * 0.40f,
+        confidence = std::clamp(0.58f + (static_cast<float>(sample_count) / static_cast<float>(kGridW * kGridH)) * 0.40f,
                                 0.58f, 0.96f);
     } else {
         // Synthetic / non-skin frames still receive a deterministic centered face box if luma varies,
@@ -740,27 +1055,84 @@ inline void RunLightweightFallbackLandmarks(const InferenceFrameView& frame,
     const float bw = bbox.Width();
     const float bh = bbox.Height();
 
-    // Populate canonical 468-slot layout with key facial anchors (eyes, nose, mouth, jaw contour)
-    // so downstream FaceMesh consumers see consistent normalized coordinates.
+    // Populate canonical 468-slot layout with anatomically ordered FaceOval36, eye/brow/lip loops,
+    // and key anchors so both FaceReshapeMeshSolver and FaceSemanticMaskGenerator stay coherent in
+    // heuristic fallback mode (before signed .chvpack models finish downloading).
     out_result.points.resize(468);
+    constexpr float kFallbackTwoPi = 6.28318530718f;
+    constexpr float kFallbackHalfPi = 1.57079632679f;
     for (size_t i = 0; i < out_result.points.size(); ++i) {
-        const float angle = (static_cast<float>(i) / 468.0f) * 6.2831853f;
-        const float radius = 0.38f + 0.08f * std::sin(static_cast<float>(i) * 0.17f);
+        const float angle = (static_cast<float>(i) / 468.0f) * kFallbackTwoPi;
         out_result.points[i] = InferencePoint2f{
-            std::clamp(cx + std::cos(angle) * bw * radius, 0.0f, 1.0f),
-            std::clamp(cy + std::sin(angle) * bh * radius, 0.0f, 1.0f),
+            std::clamp(cx + std::cos(angle) * bw * 0.25f, 0.0f, 1.0f),
+            std::clamp(cy + std::sin(angle) * bh * 0.25f, 0.0f, 1.0f),
             0.0f,
         };
     }
-    // Canonical MediaPipe FaceMesh anchor indices: nose tip (1), chin (152), forehead (10),
-    // left eye center (468-style / 159 & 386), mouth corners (61, 291).
-    out_result.points[1] = InferencePoint2f{cx, cy + 0.04f * bh, 0.0f};
-    out_result.points[10] = InferencePoint2f{cx, std::clamp(bbox.y_min + 0.08f * bh, 0.0f, 1.0f), 0.0f};
-    out_result.points[152] = InferencePoint2f{cx, std::clamp(bbox.y_max - 0.04f * bh, 0.0f, 1.0f), 0.0f};
-    out_result.points[159] = InferencePoint2f{cx - 0.18f * bw, cy - 0.14f * bh, 0.0f};
-    out_result.points[386] = InferencePoint2f{cx + 0.18f * bw, cy - 0.14f * bh, 0.0f};
-    out_result.points[61] = InferencePoint2f{cx - 0.16f * bw, cy + 0.22f * bh, 0.0f};
-    out_result.points[291] = InferencePoint2f{cx + 0.16f * bw, cy + 0.22f * bh, 0.0f};
+    auto set_pt = [&](uint16_t idx, float dx, float dy) {
+        out_result.points[idx] = InferencePoint2f{
+            std::clamp(cx + dx * bw, 0.0f, 1.0f),
+            std::clamp(cy + dy * bh, 0.0f, 1.0f),
+            0.0f,
+        };
+    };
+    static constexpr std::array<uint16_t, 36> kFallbackOval36 = {
+        10,  338, 297, 332, 284, 251, 389, 356, 454,
+        323, 361, 288, 397, 365, 379, 378, 400, 377,
+        152, 148, 176, 149, 150, 136, 172, 58,  132,
+        93,  234, 127, 162, 21,  54,  103, 67,  109
+    };
+    for (size_t k = 0; k < kFallbackOval36.size(); ++k) {
+        const float angle = (static_cast<float>(k) / static_cast<float>(kFallbackOval36.size())) * kFallbackTwoPi - kFallbackHalfPi;
+        set_pt(kFallbackOval36[k], std::cos(angle) * 0.50f, std::sin(angle) * 0.50f);
+    }
+    static constexpr std::array<uint16_t, 16> kFallbackLeftEye16 = {
+        33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246
+    };
+    static constexpr std::array<uint16_t, 16> kFallbackRightEye16 = {
+        362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398
+    };
+    for (size_t k = 0; k < 16u; ++k) {
+        const float angle = (static_cast<float>(k) / 16.0f) * kFallbackTwoPi + 3.14159265f;
+        set_pt(kFallbackLeftEye16[k], -0.18f + std::cos(angle) * 0.065f, -0.14f + std::sin(angle) * 0.028f);
+        set_pt(kFallbackRightEye16[k], 0.18f + std::cos(angle) * 0.065f, -0.14f + std::sin(angle) * 0.028f);
+    }
+    static constexpr std::array<uint16_t, 10> kFallbackLeftBrow10 = {
+        70, 63, 105, 66, 107, 55, 65, 52, 53, 46
+    };
+    static constexpr std::array<uint16_t, 10> kFallbackRightBrow10 = {
+        300, 293, 334, 296, 336, 285, 295, 282, 283, 276
+    };
+    for (size_t k = 0; k < 10u; ++k) {
+        const float angle = (static_cast<float>(k) / 10.0f) * kFallbackTwoPi + 3.14159265f;
+        set_pt(kFallbackLeftBrow10[k], -0.18f + std::cos(angle) * 0.085f, -0.24f + std::sin(angle) * 0.020f);
+        set_pt(kFallbackRightBrow10[k], 0.18f + std::cos(angle) * 0.085f, -0.24f + std::sin(angle) * 0.020f);
+    }
+    static constexpr std::array<uint16_t, 20> kFallbackOuterLip20 = {
+        61, 185, 40, 39, 37, 0, 267, 269, 270, 409,
+        291, 375, 321, 405, 314, 17, 84, 181, 91, 146
+    };
+    static constexpr std::array<uint16_t, 20> kFallbackInnerLip20 = {
+        78, 191, 80, 81, 82, 13, 312, 311, 310, 415,
+        308, 324, 318, 402, 317, 14, 87, 178, 88, 95
+    };
+    for (size_t k = 0; k < 20u; ++k) {
+        const float angle = (static_cast<float>(k) / 20.0f) * kFallbackTwoPi + 3.14159265f;
+        set_pt(kFallbackOuterLip20[k], std::cos(angle) * 0.14f, 0.24f + std::sin(angle) * 0.038f);
+        set_pt(kFallbackInnerLip20[k], std::cos(angle) * 0.10f, 0.24f + std::sin(angle) * 0.008f);
+    }
+    set_pt(1, 0.0f, 0.04f);
+    set_pt(2, 0.0f, 0.08f);
+    set_pt(49, -0.07f, 0.08f);
+    set_pt(98, -0.085f, 0.065f);
+    set_pt(129, -0.095f, 0.055f);
+    set_pt(279, 0.07f, 0.08f);
+    set_pt(327, 0.085f, 0.065f);
+    set_pt(358, 0.095f, 0.055f);
+    set_pt(50, -0.22f, 0.08f);
+    set_pt(205, -0.18f, 0.14f);
+    set_pt(280, 0.22f, 0.08f);
+    set_pt(425, 0.18f, 0.14f);
 
     out_result.detected = detected;
     out_result.confidence = confidence;
@@ -776,53 +1148,446 @@ inline void RunLightweightFallbackLandmarks(const InferenceFrameView& frame,
     tracker.Update(frame.frame_index, full_frame, detected, confidence, bbox);
 }
 
-inline void ParseLandmarkTensor(const float* raw,
-                                size_t count,
-                                const NormalizedRect& roi,
-                                FaceLandmarksResult& out_result) {
-    if (!raw || count < 6) {
-        out_result.detected = false;
-        out_result.confidence = 0.0f;
-        out_result.points.clear();
+inline OrientedFaceRoi ComputeAlignedRoiFromBoxAndRoll(
+    const NormalizedRect& bbox,
+    float roll_rad,
+    uint32_t frame_w,
+    uint32_t frame_h,
+    float scale_factor = 1.45f) noexcept {
+    OrientedFaceRoi roi;
+    if (!bbox.IsValid() || frame_w == 0 || frame_h == 0) {
+        return roi;
+    }
+    const float fw = static_cast<float>(frame_w);
+    const float fh = static_cast<float>(frame_h);
+    const float box_w_px = bbox.Width() * fw;
+    const float box_h_px = bbox.Height() * fh;
+    const float side_px = std::max(box_w_px, box_h_px) * std::clamp(scale_factor, 1.0f, 2.2f);
+    roi.cx = 0.5f * (bbox.x_min + bbox.x_max);
+    roi.cy = 0.5f * (bbox.y_min + bbox.y_max);
+    roi.width = std::clamp(side_px / fw, 0.05f, 1.5f);
+    roi.height = std::clamp(side_px / fh, 0.05f, 1.5f);
+    roi.roll_rad = std::isfinite(roll_rad) ? std::clamp(roll_rad, -1.2f, 1.2f) : 0.0f;
+    roi.valid = true;
+    return roi;
+}
+
+inline bool UnletterboxDetection(BlazeFaceDetection& det,
+                                 const LetterboxTransform& xf,
+                                 uint32_t frame_w,
+                                 uint32_t frame_h) noexcept {
+    const float sx = std::max(1e-5f, xf.scale_x);
+    const float sy = std::max(1e-5f, xf.scale_y);
+    const float ux0 = std::clamp((det.bbox.x_min - xf.pad_x) / sx, 0.0f, 1.0f);
+    const float uy0 = std::clamp((det.bbox.y_min - xf.pad_y) / sy, 0.0f, 1.0f);
+    const float ux1 = std::clamp((det.bbox.x_max - xf.pad_x) / sx, 0.0f, 1.0f);
+    const float uy1 = std::clamp((det.bbox.y_max - xf.pad_y) / sy, 0.0f, 1.0f);
+    if ((ux1 - ux0) < 0.01f || (uy1 - uy0) < 0.01f) {
+        return false;
+    }
+    det.bbox = FaceRoiTracker::ClampRect(NormalizedRect{ux0, uy0, ux1, uy1});
+    for (int k = 0; k < 6; ++k) {
+        det.keypoints[k].x = std::clamp((det.keypoints[k].x - xf.pad_x) / sx, 0.0f, 1.0f);
+        det.keypoints[k].y = std::clamp((det.keypoints[k].y - xf.pad_y) / sy, 0.0f, 1.0f);
+    }
+    const float fw = static_cast<float>(std::max<uint32_t>(1u, frame_w));
+    const float fh = static_cast<float>(std::max<uint32_t>(1u, frame_h));
+    const float edx = (det.keypoints[1].x - det.keypoints[0].x) * fw;
+    const float edy = (det.keypoints[1].y - det.keypoints[0].y) * fh;
+    det.roll_rad = (std::hypot(edx, edy) > 4.0f) ? std::atan2(edy, edx) : 0.0f;
+    det.aligned_roi = ComputeAlignedRoiFromBoxAndRoll(det.bbox, det.roll_rad, frame_w, frame_h, 1.50f);
+    return det.aligned_roi.valid;
+}
+
+inline OrientedFaceRoi ComputeAlignedRoiFromLandmarks(
+    const std::vector<InferencePoint2f>& points,
+    uint32_t frame_w,
+    uint32_t frame_h,
+    float scale_factor = 1.45f) noexcept {
+    if (points.empty() || frame_w == 0 || frame_h == 0) {
+        return OrientedFaceRoi{};
+    }
+    const NormalizedRect bbox = FaceRoiTracker::ComputeBboxFromLandmarks(points);
+    float roll_rad = 0.0f;
+    if (points.size() >= 468u) {
+        const float dx = (points[263].x - points[33].x) * static_cast<float>(frame_w);
+        const float dy = (points[263].y - points[33].y) * static_cast<float>(frame_h);
+        if (std::hypot(dx, dy) > 4.0f) {
+            roll_rad = std::atan2(dy, dx);
+        }
+    }
+    return ComputeAlignedRoiFromBoxAndRoll(bbox, roll_rad, frame_w, frame_h, scale_factor);
+}
+
+// Bilinear Roll-aligned affine ROI crop & normalization for FaceLandmarker V2 (256x256) or V1 (192x192).
+// Maps destination square [0, dst_width) x [0, dst_height) centered at roi.(cx, cy) rotated by roi.roll_rad.
+inline void CropRotateNormalizeRgbFloat(const InferenceFrameView& frame,
+                                        const OrientedFaceRoi& roi,
+                                        uint32_t dst_width,
+                                        uint32_t dst_height,
+                                        TensorLayout layout,
+                                        bool zero_to_one,
+                                        std::vector<float>& out_tensor) {
+    if (!roi.valid) {
+        CropResizeNormalizeRgbFloat(
+            frame,
+            NormalizedRect{0.0f, 0.0f, 1.0f, 1.0f},
+            dst_width, dst_height, layout, zero_to_one, out_tensor);
         return;
     }
-    const size_t num_pts = (count >= 468 * 3) ? 468 : ((count >= 106 * 2) ? 106 : (count / 3));
-    const size_t stride = (count >= num_pts * 3) ? 3 : 2;
-    out_result.points.resize(num_pts);
+    const size_t plane = size_t{dst_width} * dst_height;
+    out_tensor.resize(plane * 3u);
+    const float fw = static_cast<float>(frame.width);
+    const float fh = static_cast<float>(frame.height);
+    const float roi_w_px = std::max(4.0f, roi.width * fw);
+    const float roi_h_px = std::max(4.0f, roi.height * fh);
+    const float cx_px = roi.cx * fw;
+    const float cy_px = roi.cy * fh;
+    const float cos_r = std::cos(roi.roll_rad);
+    const float sin_r = std::sin(roi.roll_rad);
+    const float scale = zero_to_one ? (1.0f / 255.0f) : (1.0f / 127.5f);
+    const float bias = zero_to_one ? 0.0f : -1.0f;
 
-    // Detect if coordinates are in [0, 1] or pixel space (e.g. 0..192)
+    for (uint32_t dy = 0; dy < dst_height; ++dy) {
+        const float ly = (((static_cast<float>(dy) + 0.5f) / static_cast<float>(dst_height)) - 0.5f) * roi_h_px;
+        for (uint32_t dx = 0; dx < dst_width; ++dx) {
+            const float lx = (((static_cast<float>(dx) + 0.5f) / static_cast<float>(dst_width)) - 0.5f) * roi_w_px;
+            const float sx_f = cx_px + lx * cos_r - ly * sin_r;
+            const float sy_f = cy_px + lx * sin_r + ly * cos_r;
+            float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+            if (sx_f >= 0.0f && sy_f >= 0.0f && sx_f <= fw - 1.0f && sy_f <= fh - 1.0f) {
+                const uint32_t x0 = static_cast<uint32_t>(sx_f);
+                const uint32_t y0 = static_cast<uint32_t>(sy_f);
+                const uint32_t x1 = std::min(frame.width - 1u, x0 + 1u);
+                const uint32_t y1 = std::min(frame.height - 1u, y0 + 1u);
+                const float tx = sx_f - static_cast<float>(x0);
+                const float ty = sy_f - static_cast<float>(y0);
+                uint8_t r00 = 0, g00 = 0, b00 = 0, r10 = 0, g10 = 0, b10 = 0;
+                uint8_t r01 = 0, g01 = 0, b01 = 0, r11 = 0, g11 = 0, b11 = 0;
+                SampleRgbAt(frame, x0, y0, r00, g00, b00);
+                SampleRgbAt(frame, x1, y0, r10, g10, b10);
+                SampleRgbAt(frame, x0, y1, r01, g01, b01);
+                SampleRgbAt(frame, x1, y1, r11, g11, b11);
+                const float w00 = (1.0f - tx) * (1.0f - ty);
+                const float w10 = tx * (1.0f - ty);
+                const float w01 = (1.0f - tx) * ty;
+                const float w11 = tx * ty;
+                fr = (r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) * scale + bias;
+                fg = (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) * scale + bias;
+                fb = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) * scale + bias;
+            } else {
+                const uint32_t cx_i = static_cast<uint32_t>(std::clamp(sx_f, 0.0f, fw - 1.0f));
+                const uint32_t cy_i = static_cast<uint32_t>(std::clamp(sy_f, 0.0f, fh - 1.0f));
+                uint8_t cr = 0, cg = 0, cb = 0;
+                SampleRgbAt(frame, cx_i, cy_i, cr, cg, cb);
+                fr = static_cast<float>(cr) * scale + bias;
+                fg = static_cast<float>(cg) * scale + bias;
+                fb = static_cast<float>(cb) * scale + bias;
+            }
+            const size_t idx = size_t{dy} * dst_width + dx;
+            if (layout == TensorLayout::NHWC) {
+                out_tensor[idx * 3u + 0u] = fr;
+                out_tensor[idx * 3u + 1u] = fg;
+                out_tensor[idx * 3u + 2u] = fb;
+            } else {
+                out_tensor[idx] = fr;
+                out_tensor[plane + idx] = fg;
+                out_tensor[plane * 2u + idx] = fb;
+            }
+        }
+    }
+}
+
+// Zero-heap official MediaPipe BlazeFace short-range (128x128, 896 SSD anchors) decoder + Weighted NMS.
+// Also accepts simplified 4/5-float [x_min, y_min, x_max, y_max (, score)] test outputs cleanly.
+inline bool DecodeBlazeFaceShortRange896(
+    const float* regressors,
+    size_t reg_elems,
+    const float* scores,
+    size_t score_elems,
+    uint32_t frame_w,
+    uint32_t frame_h,
+    float score_thresh,
+    float nms_iou_thresh,
+    std::array<BlazeFaceDetection, 2>& out_dets,
+    uint32_t& out_count) noexcept {
+    out_count = 0;
+    if (!regressors || reg_elems < 4) {
+        return false;
+    }
+
+    // Legacy simplified single-box output compatibility (used in lightweight test fixtures).
+    if (reg_elems < 896u * 16u) {
+        NormalizedRect box{regressors[0], regressors[1], regressors[2], regressors[3]};
+        float score = (reg_elems >= 5) ? regressors[4] : 0.90f;
+        if (scores && score_elems >= 1) {
+            score = scores[0];
+        }
+        if (score < 0.0f || score > 1.0f) {
+            score = 1.0f / (1.0f + std::exp(-std::clamp(score, -20.0f, 20.0f)));
+        }
+        if (!box.IsValid() || score < score_thresh) {
+            return false;
+        }
+        BlazeFaceDetection d{};
+        d.bbox = FaceRoiTracker::ClampRect(box);
+        d.score = score;
+        d.roll_rad = 0.0f;
+        d.aligned_roi = ComputeAlignedRoiFromBoxAndRoll(d.bbox, 0.0f, frame_w, frame_h, 1.35f);
+        out_dets[0] = d;
+        out_count = 1;
+        return true;
+    }
+
+    if (!scores || score_elems < 896u) {
+        return false;
+    }
+
+    struct RawCand {
+        float x_min, y_min, x_max, y_max;
+        float kp_x[6];
+        float kp_y[6];
+        float score;
+    };
+    constexpr size_t kMaxCands = 32;
+    std::array<RawCand, kMaxCands> cands{};
+    size_t cand_count = 0;
+
+    auto decode_anchor = [&](size_t a_idx, float ax, float ay) noexcept {
+        const float raw_s = scores[a_idx];
+        const float prob = 1.0f / (1.0f + std::exp(-std::clamp(raw_s, -20.0f, 20.0f)));
+        if (prob < score_thresh) {
+            return;
+        }
+        const float* r = regressors + a_idx * 16u;
+        const float cx = ax + r[0] / 128.0f;
+        const float cy = ay + r[1] / 128.0f;
+        const float bw = r[2] / 128.0f;
+        const float bh = r[3] / 128.0f;
+        if (bw <= 0.01f || bh <= 0.01f) {
+            return;
+        }
+        RawCand c{};
+        c.x_min = std::clamp(cx - 0.5f * bw, 0.0f, 1.0f);
+        c.y_min = std::clamp(cy - 0.5f * bh, 0.0f, 1.0f);
+        c.x_max = std::clamp(cx + 0.5f * bw, 0.0f, 1.0f);
+        c.y_max = std::clamp(cy + 0.5f * bh, 0.0f, 1.0f);
+        if (c.x_max <= c.x_min || c.y_max <= c.y_min) {
+            return;
+        }
+        for (int k = 0; k < 6; ++k) {
+            c.kp_x[k] = std::clamp(ax + r[4 + k * 2] / 128.0f, 0.0f, 1.0f);
+            c.kp_y[k] = std::clamp(ay + r[4 + k * 2 + 1] / 128.0f, 0.0f, 1.0f);
+        }
+        c.score = prob;
+        if (cand_count < kMaxCands) {
+            cands[cand_count++] = c;
+        } else {
+            size_t min_i = 0;
+            for (size_t i = 1; i < kMaxCands; ++i) {
+                if (cands[i].score < cands[min_i].score) min_i = i;
+            }
+            if (c.score > cands[min_i].score) {
+                cands[min_i] = c;
+            }
+        }
+    };
+
+    // Official BlazeFace short-range 896 anchors:
+    // Layer 0: stride 8 (16x16 grid), 2 anchors/cell = 512 anchors
+    // Layer 1: stride 16 (8x8 grid), 6 anchors/cell = 384 anchors
+    size_t idx = 0;
+    for (uint32_t y = 0; y < 16u; ++y) {
+        const float ay = (static_cast<float>(y) + 0.5f) / 16.0f;
+        for (uint32_t x = 0; x < 16u; ++x) {
+            const float ax = (static_cast<float>(x) + 0.5f) / 16.0f;
+            decode_anchor(idx++, ax, ay);
+            decode_anchor(idx++, ax, ay);
+        }
+    }
+    for (uint32_t y = 0; y < 8u; ++y) {
+        const float ay = (static_cast<float>(y) + 0.5f) / 8.0f;
+        for (uint32_t x = 0; x < 8u; ++x) {
+            const float ax = (static_cast<float>(x) + 0.5f) / 8.0f;
+            for (int a = 0; a < 6; ++a) {
+                decode_anchor(idx++, ax, ay);
+            }
+        }
+    }
+
+    if (cand_count == 0) {
+        return false;
+    }
+
+    // Sort descending by score.
+    std::sort(cands.begin(), cands.begin() + static_cast<ptrdiff_t>(cand_count),
+              [](const RawCand& a, const RawCand& b) { return a.score > b.score; });
+
+    auto compute_iou = [](const RawCand& a, const RawCand& b) noexcept -> float {
+        const float ix0 = std::max(a.x_min, b.x_min);
+        const float iy0 = std::max(a.y_min, b.y_min);
+        const float ix1 = std::min(a.x_max, b.x_max);
+        const float iy1 = std::min(a.y_max, b.y_max);
+        const float iw = std::max(0.0f, ix1 - ix0);
+        const float ih = std::max(0.0f, iy1 - iy0);
+        const float inter = iw * ih;
+        const float area_a = std::max(0.0f, a.x_max - a.x_min) * std::max(0.0f, a.y_max - a.y_min);
+        const float area_b = std::max(0.0f, b.x_max - b.x_min) * std::max(0.0f, b.y_max - b.y_min);
+        return inter / std::max(1e-6f, area_a + area_b - inter);
+    };
+
+    // Weighted NMS outputting up to 2 top faces.
+    std::array<bool, kMaxCands> suppressed{};
+    for (size_t i = 0; i < cand_count && out_count < 2u; ++i) {
+        if (suppressed[i]) continue;
+        float w_sum = cands[i].score;
+        float x0 = cands[i].x_min * w_sum;
+        float y0 = cands[i].y_min * w_sum;
+        float x1 = cands[i].x_max * w_sum;
+        float y1 = cands[i].y_max * w_sum;
+        std::array<float, 6> kx{};
+        std::array<float, 6> ky{};
+        for (int k = 0; k < 6; ++k) {
+            kx[k] = cands[i].kp_x[k] * w_sum;
+            ky[k] = cands[i].kp_y[k] * w_sum;
+        }
+        suppressed[i] = true;
+        for (size_t j = i + 1; j < cand_count; ++j) {
+            if (suppressed[j]) continue;
+            if (compute_iou(cands[i], cands[j]) >= nms_iou_thresh) {
+                const float wj = cands[j].score;
+                w_sum += wj;
+                x0 += cands[j].x_min * wj;
+                y0 += cands[j].y_min * wj;
+                x1 += cands[j].x_max * wj;
+                y1 += cands[j].y_max * wj;
+                for (int k = 0; k < 6; ++k) {
+                    kx[k] += cands[j].kp_x[k] * wj;
+                    ky[k] += cands[j].kp_y[k] * wj;
+                }
+                suppressed[j] = true;
+            }
+        }
+        const float inv_w = 1.0f / std::max(1e-6f, w_sum);
+        BlazeFaceDetection det{};
+        det.bbox = FaceRoiTracker::ClampRect(NormalizedRect{x0 * inv_w, y0 * inv_w, x1 * inv_w, y1 * inv_w});
+        det.score = cands[i].score;
+        for (int k = 0; k < 6; ++k) {
+            det.keypoints[k] = InferencePoint2f{kx[k] * inv_w, ky[k] * inv_w, 0.0f};
+        }
+        // MediaPipe BlazeFace keypoints: 0 = right eye (viewer's left), 1 = left eye (viewer's right).
+        const float fw = static_cast<float>(std::max<uint32_t>(1u, frame_w));
+        const float fh = static_cast<float>(std::max<uint32_t>(1u, frame_h));
+        const float edx = (det.keypoints[1].x - det.keypoints[0].x) * fw;
+        const float edy = (det.keypoints[1].y - det.keypoints[0].y) * fh;
+        if (std::hypot(edx, edy) > 4.0f) {
+            det.roll_rad = std::atan2(edy, edx);
+        }
+        det.aligned_roi = ComputeAlignedRoiFromBoxAndRoll(det.bbox, det.roll_rad, frame_w, frame_h, 1.50f);
+        out_dets[out_count++] = det;
+    }
+    return out_count > 0;
+}
+
+// Parses MediaPipe FaceLandmarker V2 (478x3 @ 256x256), V1 (468x3 @ 192x192), or 106-pt outputs
+// and applies the exact inverse Roll affine transform back into full-frame [0, 1] coordinates.
+inline void ParseAndUnrotateLandmarksV2(const float* raw,
+                                        size_t count,
+                                        uint32_t model_input_w,
+                                        uint32_t model_input_h,
+                                        const OrientedFaceRoi& roi,
+                                        uint32_t frame_w,
+                                        uint32_t frame_h,
+                                        SingleFaceLandmarks& out_face) {
+    if (!raw || count < 6) {
+        out_face.detected = false;
+        out_face.confidence = 0.0f;
+        out_face.points.clear();
+        return;
+    }
+    size_t num_pts = 0;
+    size_t stride = 3;
+    if (count >= 478u * 3u) {
+        num_pts = 478u;
+        stride = 3u;
+    } else if (count >= 468u * 3u) {
+        num_pts = 468u;
+        stride = 3u;
+    } else if (count >= 106u * 3u) {
+        num_pts = 106u;
+        stride = 3u;
+    } else if (count >= 106u * 2u) {
+        num_pts = 106u;
+        stride = 2u;
+    } else {
+        num_pts = count / 3u;
+        stride = 3u;
+    }
+    out_face.points.resize(num_pts);
+
     float max_abs = 0.0f;
-    for (size_t i = 0; i < std::min<size_t>(num_pts, 32); ++i) {
+    for (size_t i = 0; i < std::min<size_t>(num_pts, 64u); ++i) {
         max_abs = std::max(max_abs, std::max(std::abs(raw[i * stride]), std::abs(raw[i * stride + 1])));
     }
-    const float coord_scale = (max_abs > 2.0f) ? (1.0f / 192.0f) : 1.0f;
-    const float roi_w = std::max(1e-4f, roi.Width());
-    const float roi_h = std::max(1e-4f, roi.Height());
+    const float inv_w = (max_abs > 2.0f) ? (1.0f / static_cast<float>(std::max<uint32_t>(1u, model_input_w))) : 1.0f;
+    const float inv_h = (max_abs > 2.0f) ? (1.0f / static_cast<float>(std::max<uint32_t>(1u, model_input_h))) : 1.0f;
+
+    const float fw = static_cast<float>(std::max<uint32_t>(1u, frame_w));
+    const float fh = static_cast<float>(std::max<uint32_t>(1u, frame_h));
+    const OrientedFaceRoi r = roi.valid ? roi : OrientedFaceRoi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+    const float roi_w_px = std::max(1.0f, r.width * fw);
+    const float roi_h_px = std::max(1.0f, r.height * fh);
+    const float cx_px = r.cx * fw;
+    const float cy_px = r.cy * fh;
+    const float cos_r = std::cos(r.roll_rad);
+    const float sin_r = std::sin(r.roll_rad);
 
     for (size_t i = 0; i < num_pts; ++i) {
-        const float lx = std::clamp(raw[i * stride + 0] * coord_scale, 0.0f, 1.0f);
-        const float ly = std::clamp(raw[i * stride + 1] * coord_scale, 0.0f, 1.0f);
-        const float lz = (stride >= 3) ? raw[i * stride + 2] * coord_scale : 0.0f;
-        out_result.points[i] = InferencePoint2f{
-            std::clamp(roi.x_min + lx * roi_w, 0.0f, 1.0f),
-            std::clamp(roi.y_min + ly * roi_h, 0.0f, 1.0f),
-            lz,
+        const float u = raw[i * stride + 0u] * inv_w;
+        const float v = raw[i * stride + 1u] * inv_h;
+        const float z = (stride >= 3u) ? (raw[i * stride + 2u] * inv_w) : 0.0f;
+        const float lx = (u - 0.5f) * roi_w_px;
+        const float ly = (v - 0.5f) * roi_h_px;
+        const float fx = (cx_px + lx * cos_r - ly * sin_r) / fw;
+        const float fy = (cy_px + lx * sin_r + ly * cos_r) / fh;
+        out_face.points[i] = InferencePoint2f{
+            std::clamp(fx, 0.0f, 1.0f),
+            std::clamp(fy, 0.0f, 1.0f),
+            z,
         };
     }
 
-    out_result.face_bbox = FaceRoiTracker::ComputeBboxFromLandmarks(out_result.points);
-    out_result.detected = out_result.face_bbox.IsValid();
-    out_result.confidence = out_result.detected ? 0.90f : 0.0f;
+    out_face.face_bbox = FaceRoiTracker::ComputeBboxFromLandmarks(out_face.points);
+    out_face.detected = out_face.face_bbox.IsValid();
+    out_face.confidence = out_face.detected ? 0.90f : 0.0f;
+    out_face.roll_deg = r.roll_rad * (180.0f / 3.14159265358979323846f);
+    out_face.tracking_roi = ComputeAlignedRoiFromLandmarks(out_face.points, frame_w, frame_h, 1.45f);
 
-    // Approximate yaw from eye-midpoint vs nose tip horizontal asymmetry if FaceMesh-like indices exist.
-    if (num_pts >= 468) {
-        const float eye_mid_x = 0.5f * (out_result.points[159].x + out_result.points[386].x);
-        const float eye_span = std::max(1e-4f, std::abs(out_result.points[386].x - out_result.points[159].x));
-        const float nose_x = out_result.points[1].x;
-        out_result.yaw_deg = std::clamp(((nose_x - eye_mid_x) / eye_span) * 65.0f, -85.0f, 85.0f);
+    if (num_pts >= 468u) {
+        const float eye_mid_x = 0.5f * (out_face.points[159].x + out_face.points[386].x);
+        const float eye_span = std::max(1e-4f, std::abs(out_face.points[386].x - out_face.points[159].x));
+        const float nose_x = out_face.points[1].x;
+        out_face.yaw_deg = std::clamp(((nose_x - eye_mid_x) / eye_span) * 65.0f, -85.0f, 85.0f);
     } else {
-        out_result.yaw_deg = 0.0f;
+        out_face.yaw_deg = 0.0f;
     }
+}
+
+inline void ParseLandmarkTensor(const float* raw,
+                                size_t count,
+                                const NormalizedRect& roi,
+                                FaceLandmarksResult& out_result,
+                                uint32_t model_input_w = 256,
+                                uint32_t model_input_h = 256,
+                                uint32_t frame_w = 640,
+                                uint32_t frame_h = 360) {
+    SingleFaceLandmarks face{};
+    ParseAndUnrotateLandmarksV2(
+        raw, count, model_input_w, model_input_h,
+        OrientedFaceRoi::FromRect(roi, 0.0f), frame_w, frame_h, face);
+    out_result.faces[0] = std::move(face);
+    out_result.face_count = out_result.faces[0].detected ? 1u : 0u;
+    out_result.SyncPrimaryFromFaces();
 }
 
 } // namespace detail

@@ -58,11 +58,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cohavora.feature.settings.R
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
 import com.cohavora.core.designsystem.CohavoraOutlineButton
@@ -80,6 +82,7 @@ import com.cohavora.core.model.ResolvedAppLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 
 data class MediaEffectsSettingsStrings(
@@ -128,7 +131,13 @@ data class MediaEffectsSettingsStrings(
     val videoBgPlugin: String,
     val beautyActiveTag: String,
     val reshapeActiveTag: String,
-    val openVideoEffectsBtn: String
+    val openVideoEffectsBtn: String,
+    val lutNaturalTag: String? = null,
+    val lutClearTag: String? = null,
+    val lutWarmTag: String? = null,
+    val videoDiagAiRealModel: String? = null,
+    val videoDiagAiDownloading: String? = null,
+    val videoDiagAiFallback: String? = null
 ) {
     companion object {
         fun defaults(): MediaEffectsSettingsStrings {
@@ -180,7 +189,13 @@ data class MediaEffectsSettingsStrings(
                     videoBgPlugin = "插件背景",
                     beautyActiveTag = "美颜开启",
                     reshapeActiveTag = "五官微调开启",
-                    openVideoEffectsBtn = "美颜"
+                    openVideoEffectsBtn = "美颜",
+                    lutNaturalTag = "滤镜：自然",
+                    lutClearTag = "滤镜：清透",
+                    lutWarmTag = "滤镜：暖阳",
+                    videoDiagAiRealModel = "AI 模型已激活",
+                    videoDiagAiDownloading = "模型包下载中",
+                    videoDiagAiFallback = "轻量回退"
                 )
             } else {
                 MediaEffectsSettingsStrings(
@@ -229,7 +244,13 @@ data class MediaEffectsSettingsStrings(
                     videoBgPlugin = "BG Plugin",
                     beautyActiveTag = "Beauty On",
                     reshapeActiveTag = "Reshape On",
-                    openVideoEffectsBtn = "Beauty"
+                    openVideoEffectsBtn = "Beauty",
+                    lutNaturalTag = "Filter: Natural",
+                    lutClearTag = "Filter: Clear",
+                    lutWarmTag = "Filter: Warm",
+                    videoDiagAiRealModel = "AI Model Active",
+                    videoDiagAiDownloading = "Downloading Pack",
+                    videoDiagAiFallback = "Lite Fallback"
                 )
             }
         }
@@ -772,9 +793,52 @@ fun MediaDiagnosticsSummaryCard(
             )
             if (!vcfg.beauty.isIdentity) {
                 StatusBadgePill(text = strings.beautyActiveTag, tone = BadgeTone.Success)
+                if (vcfg.beauty.lutStrength > 1e-4f) {
+                    val lutBadge = when (vcfg.beauty.lutId) {
+                        "natural" -> strings.lutNaturalTag
+                            ?: stringResource(R.string.settings_media_effects_lut_natural)
+                        "clear" -> strings.lutClearTag
+                            ?: stringResource(R.string.settings_media_effects_lut_clear)
+                        "warm" -> strings.lutWarmTag
+                            ?: stringResource(R.string.settings_media_effects_lut_warm)
+                        else -> null
+                    }
+                    if (!lutBadge.isNullOrBlank()) {
+                        StatusBadgePill(text = lutBadge, tone = BadgeTone.Accent)
+                    }
+                }
             }
             if (!vcfg.reshape.isIdentity) {
                 StatusBadgePill(text = strings.reshapeActiveTag, tone = BadgeTone.Success)
+            }
+            val activationMode = remember(effectsState.videoDiagnosticsJson) {
+                effectsState.videoDiagnosticsJson
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { raw -> runCatching { JSONObject(raw).optString("activation_mode", "") }.getOrNull() }
+                    .orEmpty()
+            }
+            when (activationMode) {
+                "real_model", "platform_vision" -> {
+                    StatusBadgePill(
+                        text = strings.videoDiagAiRealModel
+                            ?: stringResource(R.string.settings_media_effects_video_diag_real_model),
+                        tone = BadgeTone.Success
+                    )
+                }
+                "pack_downloading" -> {
+                    StatusBadgePill(
+                        text = strings.videoDiagAiDownloading
+                            ?: stringResource(R.string.settings_media_effects_video_diag_downloading),
+                        tone = BadgeTone.Warning
+                    )
+                }
+                "heuristic_fallback" -> {
+                    StatusBadgePill(
+                        text = strings.videoDiagAiFallback
+                            ?: stringResource(R.string.settings_media_effects_video_diag_fallback),
+                        tone = BadgeTone.Accent
+                    )
+                }
             }
         }
 

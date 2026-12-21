@@ -77,12 +77,14 @@ struct Pass1Uniforms {
     float4 yuv_row1;
     float4 yuv_row2;
     float4 yuv_offset;
-    float4 beauty_params;
-    float4 lut_params;
-    float4 frame_size;
-    uint4  meta_counts;
-    float4 ellipses[12];
-    float4 ellipse_trig[12];
+    float4 beauty_params;     // x=smooth, y=whiten, z=rosiness, w=sharpen
+    float4 lut_params;        // x=lut_strength, y=lut_grid_size, z=has_lut, w=input_format (0=RGBA/BGRA,1=NV12,2=I420)
+    float4 frame_size;        // x=width, y=height, z=1/width, w=1/height
+    uint4  meta_counts;       // x=active_faces (0..2), y=beauty_enabled, z=has_semantic_mask, w=has_lowfreq
+    float4 extra_beauty;      // x=eff_backlight, y=shadow_cap, z=teeth_whiten, w=eye_brighten
+    float4 adaptive_params;   // x=tracking_confidence_fade, y=estimated_noise, z=0, w=0
+    float4 ellipses[12];      // xy=center, zw=radius
+    float4 ellipse_trig[12];  // x=cos(a), y=sin(a), z=inv_rx, w=inv_ry
 };
 
 static inline float3 decode_input_rgb(
@@ -114,6 +116,55 @@ static inline float3 decode_input_rgb(
     return saturate(rgb);
 }
 
+fragment float4 ps_decode_input_bgra(
+    VSQuadOut in [[stage_in]],
+    constant Pass1Uniforms& u [[buffer(0)]],
+    texture2d<float> plane0 [[texture(0)]],
+    texture2d<float> plane1 [[texture(1)]],
+    texture2d<float> plane2 [[texture(2)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float3 rgb = decode_input_rgb(in.uv, u, plane0, plane1, plane2, linear_clamp);
+    return float4(rgb, 1.0f);
+}
+
+constant float2 kPrepassOffsets[8] = {
+    float2( 1.0f,  0.0f), float2(-1.0f,  0.0f),
+    float2( 0.0f,  1.0f), float2( 0.0f, -1.0f),
+    float2( 1.0f,  1.0f), float2(-1.0f,  1.0f),
+    float2( 1.0f, -1.0f), float2(-1.0f, -1.0f)
+};
+
+fragment float4 ps_prepass_skin_lowfreq(
+    VSQuadOut in [[stage_in]],
+    constant Pass1Uniforms& u [[buffer(0)]],
+    texture2d<float> plane0 [[texture(0)]],
+    texture2d<float> plane1 [[texture(1)]],
+    texture2d<float> plane2 [[texture(2)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float3 center = decode_input_rgb(uv, u, plane0, plane1, plane2, linear_clamp);
+    float smooth_amt = saturate(u.beauty_params.x);
+    float noise_amt = saturate(u.adaptive_params.y);
+    float sigma_r = 0.08f + 0.06f * smooth_amt + 0.06f * noise_amt;
+    float inv_two_sigma2 = 1.0f / max(0.004f, 2.0f * sigma_r * sigma_r);
+    float2 px = u.frame_size.zw;
+    float2 s1 = px * 2.5f;
+    float2 s2 = px * 4.5f;
+
+    float3 sum = center * 1.5f;
+    float wsum = 1.5f;
+    for (int i = 0; i < 8; ++i) {
+        float2 off = (i < 4) ? (kPrepassOffsets[i] * s1) : (kPrepassOffsets[i] * s2);
+        float3 s = decode_input_rgb(clamp(uv + off, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+        float3 d = s - center;
+        float spatial = (i < 4) ? 1.0f : 0.75f;
+        float w = spatial * exp(-dot(d, d) * inv_two_sigma2);
+        sum += s * w;
+        wsum += w;
+    }
+    return float4(saturate(sum / max(wsum, 1e-4f)), 1.0f);
+}
+
 static inline float compute_feature_protection(float2 uv, constant Pass1Uniforms& u) {
     uint face_count = min(u.meta_counts.x, 2u);
     float max_prot = 0.0f;
@@ -136,14 +187,33 @@ static inline float compute_feature_protection(float2 uv, constant Pass1Uniforms
     return max_prot;
 }
 
-static inline float compute_skin_probability(float3 rgb) {
+static inline float compute_mouth_region(float2 uv, constant Pass1Uniforms& u) {
+    uint face_count = min(u.meta_counts.x, 2u);
+    float max_m = 0.0f;
+    for (uint f = 0u; f < face_count; ++f) {
+        uint idx = f * 6u + 4u;
+        float4 ell  = u.ellipses[idx];
+        float4 trig = u.ellipse_trig[idx];
+        if (trig.z <= 0.0f || trig.w <= 0.0f) {
+            continue;
+        }
+        float2 d = uv - ell.xy;
+        float lx =  d.x * trig.x + d.y * trig.y;
+        float ly = -d.x * trig.y + d.y * trig.x;
+        float q  = sqrt((lx * trig.z) * (lx * trig.z) + (ly * trig.w) * (ly * trig.w));
+        max_m = max(max_m, 1.0f - smoothstep(0.95f, 1.85f, q));
+    }
+    return max_m;
+}
+
+static inline float compute_skin_core(float3 rgb) {
     float cb = 0.5f - 0.168736f * rgb.r - 0.331264f * rgb.g + 0.5f * rgb.b;
     float cr = 0.5f + 0.5f * rgb.r - 0.418688f * rgb.g - 0.081312f * rgb.b;
     float w_cb = smoothstep(70.0f / 255.0f, 82.0f / 255.0f, cb) *
                  (1.0f - smoothstep(125.0f / 255.0f, 136.0f / 255.0f, cb));
     float w_cr = smoothstep(128.0f / 255.0f, 138.0f / 255.0f, cr) *
-                 (1.0f - smoothstep(170.0f / 255.0f, 182.0f / 255.0f, cr));
-    return saturate(0.25f + 0.75f * (w_cb * w_cr));
+                 (1.0f - smoothstep(182.0f / 255.0f, 198.0f / 255.0f, cr));
+    return saturate(w_cb * w_cr);
 }
 
 static inline float3 sample_2d_lut(
@@ -190,6 +260,8 @@ fragment float4 ps_pass1_beauty(
     texture2d<float> plane1 [[texture(1)]],
     texture2d<float> plane2 [[texture(2)]],
     texture2d<float> lut_tex [[texture(3)]],
+    texture2d<float> skin_lowfreq_tex [[texture(4)]],
+    texture2d<float> semantic_mask_tex [[texture(5)]],
     sampler linear_clamp [[sampler(0)]]) {
     float2 uv = in.uv;
     float3 orig = decode_input_rgb(uv, u, plane0, plane1, plane2, linear_clamp);
@@ -199,77 +271,228 @@ fragment float4 ps_pass1_beauty(
     float whiten_amt = beauty_on ? u.beauty_params.y : 0.0f;
     float rosy_amt   = beauty_on ? u.beauty_params.z : 0.0f;
     float sharp_amt  = beauty_on ? u.beauty_params.w : 0.0f;
-    float lut_amt    = beauty_on ? u.lut_params.x    : 0.0f;
+    float lut_amt    = (beauty_on && u.lut_params.z > 0.5f) ? u.lut_params.x : 0.0f;
+    float bl_amt     = beauty_on ? u.extra_beauty.x : 0.0f;
+    float shadow_cap = beauty_on ? u.extra_beauty.y : 0.0f;
+    float teeth_amt  = beauty_on ? u.extra_beauty.z : 0.0f;
+    float eye_amt    = beauty_on ? u.extra_beauty.w : 0.0f;
 
     if (smooth_amt <= 1e-4f && whiten_amt <= 1e-4f && rosy_amt <= 1e-4f &&
-        sharp_amt <= 1e-4f && lut_amt <= 1e-4f) {
+        sharp_amt <= 1e-4f && lut_amt <= 1e-4f && bl_amt <= 1e-4f &&
+        shadow_cap <= 1e-4f && teeth_amt <= 1e-4f && eye_amt <= 1e-4f) {
         return float4(orig, 1.0f);
     }
 
     float feat_prot = compute_feature_protection(uv, u);
-    float skin_prob = compute_skin_probability(orig);
-    float skin_mask = skin_prob * (1.0f - 0.90f * feat_prot);
+    float mouth_region = compute_mouth_region(uv, u);
+    float conf_fade = saturate(u.adaptive_params.x);
+    float noise_amt = saturate(u.adaptive_params.y);
+    bool has_sem = (u.meta_counts.z != 0u);
+    bool has_lowfreq = (u.meta_counts.w != 0u);
+    float4 sem = has_sem ? semantic_mask_tex.sample(linear_clamp, uv, level(0)) : float4(0.0f);
+    float3 low_freq = has_lowfreq ? skin_lowfreq_tex.sample(linear_clamp, uv, level(0)).rgb : orig;
+
+    float3 mask_rgb = has_lowfreq ? low_freq : orig;
+    float mask_luma = dot(mask_rgb, float3(0.299f, 0.587f, 0.114f));
+    float skin_core = compute_skin_core(mask_rgb);
+    float skin_prob = has_sem
+        ? saturate(skin_core + 0.15f * smoothstep(0.08f, 0.25f, mask_luma))
+        : skin_core;
+    // Joint semantic skin mask: FaceOval * skin_prob * (1 - protect) * conf_fade
+    float face_oval = has_sem ? sem.r : 1.0f;
+    float skin_mask = saturate(face_oval * skin_prob * (1.0f - feat_prot) * conf_fade);
+    float lip_score = (mask_rgb.r - mask_rgb.g) - 1.3f * max(0.0f, mask_rgb.g - mask_rgb.b);
+    float lip_guard = 1.0f - 0.85f * mouth_region * smoothstep(0.145f, 0.225f, lip_score);
+    float orig_luma = dot(orig, float3(0.299f, 0.587f, 0.114f));
+    float orig_cb = 0.5f - 0.168736f * orig.r - 0.331264f * orig.g + 0.5f * orig.b;
+    float orig_cr = 0.5f + 0.5f * orig.r - 0.418688f * orig.g - 0.081312f * orig.b;
+    float dark_achrom = (1.0f - smoothstep(0.18f, 0.36f, orig_luma)) *
+                        (1.0f - smoothstep(0.08f, 0.15f, orig_cr - orig_cb));
+    float near_black = 1.0f - smoothstep(0.10f, 0.21f, orig_luma);
+    float dark_hair_guard = max(dark_achrom, near_black);
+    float tone_skin_mask = has_sem
+        ? saturate(face_oval * (0.08f + 0.92f * skin_prob) * lip_guard * (1.0f - 0.78f * dark_hair_guard) * conf_fade)
+        : saturate(skin_prob * lip_guard * (1.0f - 0.78f * dark_hair_guard));
 
     float3 result = orig;
+    float3 blur4 = orig;
     float2 px = u.frame_size.zw;
 
-    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f) {
-        constant float2 kOffsets[8] = {
-            float2(-1.5f, -1.5f), float2(0.0f, -2.0f), float2(1.5f, -1.5f),
-            float2(-2.0f,  0.0f),                      float2(2.0f,  0.0f),
-            float2(-1.5f,  1.5f), float2(0.0f,  2.0f), float2(1.5f,  1.5f)
-        };
-        float3 sum_bilat = orig;
-        float w_sum = 1.0f;
-        float3 sum_blur4 = float3(0.0f);
-        float inv_sigma2 = 1.0f / max(0.004f, 0.018f + 0.045f * smooth_amt);
+    // 1. Noise-adaptive dual-frequency skin smoothing + local detail basis
+    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f || eye_amt > 1e-4f) {
+        float2 step1 = px * (1.15f + 1.85f * smooth_amt);
+        float2 step2 = step1 * 1.75f;
+        float3 s0 = decode_input_rgb(clamp(uv + float2(step1.x, 0.0f), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+        float3 s1 = decode_input_rgb(clamp(uv - float2(step1.x, 0.0f), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+        float3 s2 = decode_input_rgb(clamp(uv + float2(0.0f, step1.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+        float3 s3 = decode_input_rgb(clamp(uv - float2(0.0f, step1.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+        blur4 = 0.25f * (s0 + s1 + s2 + s3);
 
-        for (int i = 0; i < 8; ++i) {
-            float3 s = decode_input_rgb(
-                clamp(uv + kOffsets[i] * px * (1.0f + smooth_amt), 0.0f, 1.0f),
-                u, plane0, plane1, plane2, linear_clamp);
-            float3 d = s - orig;
-            float dist2 = dot(d, d);
-            float w = exp(-dist2 * inv_sigma2);
-            sum_bilat += s * w;
-            w_sum += w;
-            if ((i & 1) != 0) {
-                sum_blur4 += s;
-            }
-        }
-        float3 bilat = sum_bilat / w_sum;
-        result = mix(orig, bilat, smooth_amt * skin_mask);
+        if (smooth_amt > 1e-4f) {
+            float3 s4 = decode_input_rgb(clamp(uv + float2( step2.x,  step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 s5 = decode_input_rgb(clamp(uv + float2(-step2.x,  step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 s6 = decode_input_rgb(clamp(uv + float2( step2.x, -step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 s7 = decode_input_rgb(clamp(uv + float2(-step2.x, -step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
 
-        if (sharp_amt > 1e-4f) {
-            float3 blur4 = sum_blur4 * 0.25f;
-            float3 detail = orig - blur4;
-            float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot);
-            result = saturate(result + detail * detail_gain);
+            float sigma_r = 0.045f + 0.11f * smooth_amt + 0.075f * noise_amt;
+            float inv_two_sigma2 = 1.0f / max(0.003f, 2.0f * sigma_r * sigma_r);
+            float3 sum_bilat = orig;
+            float w_sum = 1.0f;
+            float3 d;
+            float w;
+
+            d = s0 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s0 * w; w_sum += w;
+            d = s1 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s1 * w; w_sum += w;
+            d = s2 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s2 * w; w_sum += w;
+            d = s3 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s3 * w; w_sum += w;
+            d = s4 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s4 * w; w_sum += w;
+            d = s5 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s5 * w; w_sum += w;
+            d = s6 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s6 * w; w_sum += w;
+            d = s7 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s7 * w; w_sum += w;
+
+            float3 bilat = sum_bilat / max(w_sum, 1e-4f);
+            float3 lf_ref = has_lowfreq ? low_freq : bilat;
+            float3 lf_diff = lf_ref - bilat;
+            float lf_edge_w = exp(-dot(lf_diff, lf_diff) * (inv_two_sigma2 * 1.4f));
+            float3 guided_base = mix(bilat, lf_ref, lf_edge_w * (0.45f + 0.35f * smooth_amt));
+
+            float micro_y = dot(orig - bilat, float3(0.299f, 0.587f, 0.114f));
+            float tex_clamp = mix(0.045f, 0.015f, noise_amt);
+            float clean_tex = clamp(micro_y, -tex_clamp, tex_clamp);
+            float tex_keep = mix(0.32f, 0.06f, noise_amt) * (1.0f - 0.45f * smooth_amt);
+
+            float3 smoothed = saturate(guided_base + float3(clean_tex * tex_keep));
+            result = mix(result, smoothed, clamp(smooth_amt * skin_mask, 0.0f, 0.94f));
         }
     }
 
+    // 2. Soft-Knee face backlight exposure compensation (excludes dark pupils, no black floor haze)
+    if (bl_amt > 1e-4f) {
+        float bl_w = saturate(bl_amt * tone_skin_mask);
+        if (bl_w > 1e-4f) {
+            float y = dot(result, float3(0.299f, 0.587f, 0.114f));
+            float dark_guard = smoothstep(0.06f, 0.18f, y);
+            float knee = (1.0f - y) * (1.0f - y) / (1.0f + 1.5f * y);
+            float target_y = clamp(y + bl_w * dark_guard * 0.52f * knee, 0.0f, 0.98f);
+            float max_gain = mix(2.15f, 1.55f, noise_amt);
+            float gain = clamp(target_y / max(y, 0.025f), 1.0f, max_gain);
+            float lift_blend = saturate((gain - 1.0f) * 3.0f);
+            float3 lifted = result * gain;
+            float3 soft_out = lifted / (float3(1.0f) + max(lifted - float3(0.88f), float3(0.0f)) * 0.65f);
+            float3 final_lift = mix(lifted, soft_out, lift_blend);
+            result = saturate(mix(result, final_lift, saturate(bl_w * dark_guard * 1.35f)));
+        }
+    }
+
+    // 3. Under-eye tear-trough / nasolabial unidirectional dark-region low-frequency compensation
+    if (has_sem && shadow_cap > 1e-4f) {
+        float shadow_w = min(sem.g, shadow_cap) * conf_fade * (1.0f - 0.75f * feat_prot);
+        if (shadow_w > 1e-4f) {
+            float3 ref_skin = has_lowfreq ? low_freq : result;
+            float cur_y = dot(result, float3(0.299f, 0.587f, 0.114f));
+            float ref_y = dot(ref_skin, float3(0.299f, 0.587f, 0.114f));
+            float deficit = max(0.0f, ref_y - cur_y);
+            float fill_w = clamp(shadow_w * (0.45f + 2.4f * deficit), 0.0f, 0.78f);
+            float3 target_col = mix(result, max(result, ref_skin), fill_w);
+            float dark_w = smoothstep(0.05f, 0.18f, cur_y) * smoothstep(0.04f, 0.60f, 1.0f - cur_y);
+            target_col += float3(0.058f, 0.048f, 0.035f) *
+                          (shadow_w * dark_w * (0.55f + 1.8f * deficit));
+            result = saturate(max(result, target_col));
+        }
+    }
+
+    // 4. Whitening (tone-mapped luminance lift anchored at blacks & highlights)
     if (whiten_amt > 1e-4f) {
-        float w_weight = whiten_amt * skin_mask;
-        float3 lifted = result + w_weight * 0.16f * (1.0f - result) * (0.45f + 0.55f * result);
+        float w_eff = saturate(whiten_amt) / (1.0f + 0.15f * saturate(whiten_amt));
+        float cur_y = dot(result, float3(0.299f, 0.587f, 0.114f));
+        float dark_anchor = smoothstep(0.06f, 0.20f, cur_y);
+        float hi_guard = 1.0f - smoothstep(0.68f, 0.90f, cur_y);
+        float w_weight = w_eff * tone_skin_mask * dark_anchor * hi_guard;
+        float luma_lift = w_weight * 0.190f * (1.0f - cur_y) * (0.38f + 0.62f * cur_y);
+        float3 chroma_lift = w_weight * 0.048f * (1.0f - result) * (0.35f + 0.65f * result);
+        float3 gain_dir = (result / max(cur_y, 0.08f)) * 0.60f + 0.40f;
+        float3 lifted = result + luma_lift * gain_dir + chroma_lift;
         result = saturate(lifted);
     }
 
+    // 5. Rosiness (subtle warm cheek/skin blush)
     if (rosy_amt > 1e-4f) {
-        float r_weight = rosy_amt * skin_mask;
-        result.r = saturate(result.r + r_weight * 0.075f * (1.0f - result.r * 0.5f));
-        result.g = saturate(result.g - r_weight * 0.012f);
-        result.b = saturate(result.b - r_weight * 0.024f);
+        float r_weight = rosy_amt * tone_skin_mask;
+        result.r = saturate(result.r + r_weight * 0.112f * (1.0f - result.r * 0.5f));
+        result.g = saturate(result.g - r_weight * 0.014f);
+        result.b = saturate(result.b - r_weight * 0.026f);
+        float lip_sel = saturate((1.0f - lip_guard) / 0.85f);
+        float face_gate = has_sem ? saturate(max(sem.r, feat_prot) * conf_fade) : 1.0f;
+        float lip_y = dot(result, float3(0.299f, 0.587f, 0.114f));
+        float lip_v = rosy_amt * lip_sel * face_gate * smoothstep(0.14f, 0.32f, lip_y);
+        result.r = saturate(result.r + lip_v * 0.055f * (1.0f - result.r * 0.5f));
+        result.g = saturate(result.g + lip_v * 0.004f);
+        result.b = saturate(result.b - lip_v * 0.024f);
     }
 
+    // 6. Noise-attenuated detail sharpen (portrait/feature masked)
+    if (sharp_amt > 1e-4f) {
+        float raw_detail_y = dot(orig - blur4, float3(0.299f, 0.587f, 0.114f));
+        float sharp_noise = saturate((noise_amt - 0.22f) / 0.55f) * (1.0f - feat_prot);
+        float sharp_clamp = mix(0.16f, 0.022f, sharp_noise);
+        float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
+        float sharp_mask = has_sem
+            ? saturate(max(sem.r * 0.55f, feat_prot) * conf_fade)
+            : saturate(max(skin_prob * 0.45f, feat_prot));
+        float noise_atten = 1.0f - 0.65f * noise_amt * (1.0f - feat_prot);
+        float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot) * sharp_mask * noise_atten;
+        result = saturate(result + float3(detail_y * detail_gain));
+    }
+
+    // 7. 2D Hald/Strip LUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth; strict passthrough when has_lut < 0.5)
     if (lut_amt > 1e-4f) {
-        float3 graded = result;
-        if (u.lut_params.z > 0.5f) {
-            graded = sample_2d_lut(result, u.lut_params.y, lut_tex, linear_clamp);
-        } else {
-            graded = result * result * (3.0f - 2.0f * result);
-            graded = mix(result, graded, 0.35f);
+        float3 graded = sample_2d_lut(result, u.lut_params.y, lut_tex, linear_clamp);
+        float lut_w = has_sem
+            ? lut_amt * mix(0.30f, 1.0f, saturate(max(sem.r, feat_prot) * conf_fade))
+            : lut_amt;
+        lut_w *= (0.30f + 0.70f * lip_guard);
+        result = mix(result, graded, lut_w);
+    }
+
+    // 8. Conservative teeth de-yellowing (post-LUT; excludes dark-red tongue, gums & dark cavity)
+    if (has_sem && teeth_amt > 1e-4f) {
+        float raw_teeth = min(sem.b, teeth_amt) * conf_fade;
+        if (raw_teeth > 1e-4f) {
+            float ty = dot(result, float3(0.299f, 0.587f, 0.114f));
+            float cmax = max(result.r, max(result.g, result.b));
+            float cmin = min(result.r, min(result.g, result.b));
+            float sat = (cmax > 1e-4f) ? ((cmax - cmin) / cmax) : 0.0f;
+            float w_luma = smoothstep(0.26f, 0.45f, ty);
+            float w_not_red = 1.0f - smoothstep(0.06f, 0.16f, result.r - result.g);
+            float w_sat = 1.0f - smoothstep(0.32f, 0.55f, sat);
+            float teeth_w = raw_teeth * w_luma * w_not_red * w_sat;
+            if (teeth_w > 1e-4f) {
+                float3 deyellow = mix(result, float3(ty), clamp(teeth_w * 0.66f, 0.0f, 0.72f));
+                deyellow.b = min(1.0f, deyellow.b + teeth_w * 0.055f * (1.0f - deyellow.b));
+                deyellow += float3(teeth_w * 0.125f * (1.0f - ty));
+                result = saturate(deyellow);
+            }
         }
-        result = mix(result, graded, lut_amt);
+    }
+
+    // 9. Subtle eye brightening (post-LUT; sclera clean-up + iris clarity + catchlight)
+    if (has_sem && eye_amt > 1e-4f) {
+        float eye_w = min(sem.a, eye_amt) * conf_fade;
+        if (eye_w > 1e-4f) {
+            float ey = dot(result, float3(0.299f, 0.587f, 0.114f));
+            float cmax = max(result.r, max(result.g, result.b));
+            float cmin = min(result.r, min(result.g, result.b));
+            float sat = (cmax > 1e-4f) ? ((cmax - cmin) / cmax) : 0.0f;
+            float sclera_w = smoothstep(0.35f, 0.65f, ey) * (1.0f - smoothstep(0.22f, 0.45f, sat));
+            float3 eye_col = result + float3(eye_w * sclera_w * 0.12f * (1.0f - ey));
+            eye_col = mix(eye_col, float3(dot(eye_col, float3(0.299f, 0.587f, 0.114f))), eye_w * sclera_w * 0.28f);
+            float iris_w = smoothstep(0.08f, 0.25f, ey) * (1.0f - 0.5f * sclera_w);
+            float3 eye_detail = orig - blur4;
+            eye_col += eye_detail * (eye_w * iris_w * 0.72f * (1.0f - 0.5f * noise_amt));
+            float catchlight = smoothstep(0.60f, 0.90f, ey);
+            eye_col += float3(eye_w * catchlight * 0.11f);
+            result = saturate(eye_col);
+        }
     }
 
     return float4(saturate(result), 1.0f);
@@ -354,6 +577,40 @@ fragment float ps_mask_temporal_ema(
     float diff = abs(cur - prev);
     float alpha = clamp(0.28f + 2.4f * diff, 0.28f, 0.96f);
     return mix(prev, cur, alpha);
+}
+
+constant float2 kKawasePremulTaps[5] = {
+    float2( 0.0f,  0.0f),
+    float2(-1.0f, -1.0f),
+    float2( 1.0f, -1.0f),
+    float2(-1.0f,  1.0f),
+    float2( 1.0f,  1.0f)
+};
+constant float kKawasePremulWeights[5] = { 4.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+
+// Foreground-stripped premultiplied Kawase first downsample: (rgb*(1-m), 1-m)
+fragment float4 ps_kawase_down_bg_premul(
+    VSQuadOut in [[stage_in]],
+    constant KawaseUniforms& u [[buffer(0)]],
+    texture2d<float> src_color [[texture(0)]],
+    texture2d<float> src_mask  [[texture(1)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float2 hp = u.k_params.xy * u.k_params.z;
+    bool has_mask = (u.k_params.w > 0.5f);
+    float3 sum_rgb = float3(0.0f);
+    float sum_w = 0.0f;
+    for (int i = 0; i < 5; ++i) {
+        float2 suv = clamp(uv + kKawasePremulTaps[i] * hp, 0.0f, 1.0f);
+        float3 c = src_color.sample(linear_clamp, suv, level(0)).rgb;
+        float bg_w = has_mask
+            ? saturate(1.0f - src_mask.sample(linear_clamp, suv, level(0)).r)
+            : 1.0f;
+        float w = kKawasePremulWeights[i] * bg_w;
+        sum_rgb += c * w;
+        sum_w += w;
+    }
+    return float4(sum_rgb * 0.125f, sum_w * 0.125f);
 }
 
 fragment float4 ps_kawase_down(
@@ -449,17 +706,27 @@ fragment float4 ps_pass3_composite(
         return float4(fg, 1.0f);
     }
 
-    float alpha = guided_bilateral_mask(uv, fg, u, p3_fg, p3_mask, linear_clamp);
+    bool shield_active = (u.flags.y > 0.5f && u.bg_params.w < 0.5f);
+    float alpha = shield_active
+        ? 0.0f
+        : guided_bilateral_mask(uv, fg, u, p3_fg, p3_mask, linear_clamp);
     float3 bg = fg;
     if (mode == 1) {
-        float3 blurred = p3_blur.sample(linear_clamp, uv, level(0)).rgb;
-        bg = mix(fg, blurred, saturate(u.bg_params.y));
+        float4 blur_premul = p3_blur.sample(linear_clamp, uv, level(0));
+        float bw = blur_premul.a;
+        float3 unpremul = saturate(blur_premul.rgb / max(bw, 0.015f));
+        float3 blurred = mix(fg, unpremul, smoothstep(0.005f, 0.04f, bw));
+        float blur_amt = shield_active ? 1.0f : saturate(u.bg_params.y);
+        bg = mix(fg, blurred, blur_amt);
     } else if (mode == 2) {
         if (u.flags.x > 0.5f) {
             float2 bg_uv = uv * u.bg_uv_xform.xy + u.bg_uv_xform.zw;
             bg = p3_bg_image.sample(linear_clamp, clamp(bg_uv, 0.0f, 1.0f), level(0)).rgb;
         } else {
-            bg = p3_blur.sample(linear_clamp, uv, level(0)).rgb;
+            float4 blur_premul = p3_blur.sample(linear_clamp, uv, level(0));
+            float bw = blur_premul.a;
+            float3 unpremul = saturate(blur_premul.rgb / max(bw, 0.015f));
+            bg = mix(fg, unpremul, smoothstep(0.005f, 0.04f, bw));
         }
     }
     return float4(mix(bg, fg, alpha), 1.0f);
@@ -527,6 +794,10 @@ fragment float2 ps_rgba_to_nv12_uv(
 }
 )MSL";
 
+constexpr uint32_t kAsyncInferWidth = 640;
+constexpr uint32_t kAsyncInferHeight = 360;
+constexpr uint32_t kAsyncInferPoolSlots = 2;
+
 struct alignas(16) Pass1Uniforms {
     float yuv_row0[4]{};
     float yuv_row1[4]{};
@@ -536,9 +807,12 @@ struct alignas(16) Pass1Uniforms {
     float lut_params[4]{};
     float frame_size[4]{};
     uint32_t meta_counts[4]{};
+    float extra_beauty[4]{};
+    float adaptive_params[4]{};
     float ellipses[12][4]{};
     float ellipse_trig[12][4]{};
 };
+static_assert(sizeof(Pass1Uniforms) == 544, "Pass1Uniforms layout must match MSL");
 
 struct alignas(16) Pass2Uniforms {
     float eye_warps[4][4]{};
@@ -748,6 +1022,51 @@ struct OutputPoolSlot {
 
 std::atomic<uint64_t> g_next_allocation_id{1};
 
+// Thread-safe lifetime-decoupled mailbox holding the latest completed 640x360 BGRA CVPixelBuffer
+// produced by the dual-slot IOSurface async inference pool.
+struct AsyncInferInbox {
+    std::mutex mutex;
+    bool shutdown = false;
+    uint64_t generation = 0;
+    CVPixelBufferRef ready_pb = nullptr;
+    int64_t ready_timestamp_us = 0;
+    uint32_t ready_rotation_degrees = 0;
+    uint64_t ready_allocation_id = 0;
+
+    ~AsyncInferInbox() {
+        if (ready_pb) {
+            CVPixelBufferRelease(ready_pb);
+            ready_pb = nullptr;
+        }
+    }
+};
+
+struct OwnedCvPixelBuffer {
+    CVPixelBufferRef pb = nullptr;
+    explicit OwnedCvPixelBuffer(CVPixelBufferRef p) noexcept : pb(p) {}
+    ~OwnedCvPixelBuffer() {
+        if (pb) {
+            CVPixelBufferRelease(pb);
+            pb = nullptr;
+        }
+    }
+    CVPixelBufferRef ReleaseOwnership() noexcept {
+        CVPixelBufferRef out = pb;
+        pb = nullptr;
+        return out;
+    }
+    OwnedCvPixelBuffer(const OwnedCvPixelBuffer&) = delete;
+    OwnedCvPixelBuffer& operator=(const OwnedCvPixelBuffer&) = delete;
+};
+
+void ReleaseAsyncInferPixelBufferCallback(
+    void* owner,
+    const lk_native_sync_token* /*retirement_sync*/) noexcept {
+    if (owner) {
+        CFRelease(owner);
+    }
+}
+
 void FillYuvMatrix(uint32_t color_matrix, uint32_t color_range, Pass1Uniforms& u) noexcept {
     const uint32_t matrix = (color_matrix == 0) ? 1u : color_matrix;
     const bool full_range = (color_range == 2u);
@@ -837,6 +1156,14 @@ EffectFrameParams ConvertRenderInputToFrameParams(const VideoEffectRenderInput& 
         in.segmentation_mask.stride_bytes,
         in.segmentation_mask.revision,
     };
+    p.semantic_face_mask = {
+        in.semantic_face_mask.rgba_data,
+        in.semantic_face_mask.width,
+        in.semantic_face_mask.height,
+        in.semantic_face_mask.stride_bytes,
+        in.semantic_face_mask.revision,
+        0u,
+    };
     p.background_image = {
         in.background_image.rgba_data,
         in.background_image.width,
@@ -856,6 +1183,11 @@ EffectFrameParams ConvertRenderInputToFrameParams(const VideoEffectRenderInput& 
     p.color_matrix = 1u;
     p.color_range = 1u;
     p.output_path = LK_NATIVE_PATH_ENCODE_INPUT;
+    p.tracking_confidence_fade = in.tracking_confidence_fade;
+    p.backlight_lift = in.backlight_lift;
+    p.estimated_noise = in.estimated_noise;
+    p.virtual_bg_privacy_shield = in.virtual_bg_privacy_shield;
+    p.request_async_inference_sample = in.request_async_inference_sample;
     return p;
 }
 
@@ -871,10 +1203,13 @@ struct MetalEffectRenderer::Impl {
     id<MTLSamplerState> linear_clamp = nil;
     CVMetalTextureCacheRef texture_cache = nullptr;
 
+    id<MTLRenderPipelineState> pso_decode_input_bgra = nil;
+    id<MTLRenderPipelineState> pso_prepass_skin_lowfreq = nil;
     id<MTLRenderPipelineState> pso_pass1 = nil;
     id<MTLRenderPipelineState> pso_pass2_color_only = nil;
     id<MTLRenderPipelineState> pso_pass2_mrt = nil;
     id<MTLRenderPipelineState> pso_mask_ema = nil;
+    id<MTLRenderPipelineState> pso_kawase_down_bg_premul = nil;
     id<MTLRenderPipelineState> pso_kawase_down = nil;
     id<MTLRenderPipelineState> pso_kawase_up = nil;
     id<MTLRenderPipelineState> pso_pass3_composite = nil;
@@ -883,8 +1218,11 @@ struct MetalEffectRenderer::Impl {
 
     id<MTLBuffer> mesh_vb = nil;
     id<MTLBuffer> mesh_ib = nil;
+    id<MTLTexture> dummy_rgba_tex = nil;
+    id<MTLTexture> dummy_r8_tex = nil;
 
     // GPU-only render targets (MTLStorageModePrivate)
+    RenderTarget2D rt_skin_lowfreq{};
     RenderTarget2D rt_pass1{};
     RenderTarget2D rt_pass2_color{};
     RenderTarget2D rt_pass2_mask{};
@@ -903,9 +1241,15 @@ struct MetalEffectRenderer::Impl {
 
     // CPU-uploaded dynamic textures (MTLStorageModeShared)
     DynamicTexture2D tex_lut{};
+    DynamicTexture2D tex_semantic_mask{};
     DynamicTexture2D tex_seg_raw{};
     DynamicTexture2D tex_bg_image{};
-    DynamicTexture2D cpu_upload_planes[3]{};
+    DynamicTexture2D cpu_upload_planes[kMaxPoolSlots][3]{};
+    uint32_t cpu_upload_ring_cursor = 0;
+
+    // Dual-slot 640x360 IOSurface-backed BGRA CVPixelBufferPool for zero-copy async inference
+    CVPixelBufferPoolRef async_infer_pool = nullptr;
+    std::shared_ptr<AsyncInferInbox> async_infer_inbox;
 
     // Bounded 4-slot CVPixelBufferPool
     CVPixelBufferPoolRef output_pool = nullptr;
@@ -976,6 +1320,45 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
 
+            // 1x1 zeroed dummy textures so unbound optional fragment texture slots stay valid.
+            {
+                static constexpr uint8_t kZeroRgba[4] = {0, 0, 0, 0};
+                MTLTextureDescriptor* d_rgba =
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                       width:1
+                                                                      height:1
+                                                                   mipmapped:NO];
+                d_rgba.usage = MTLTextureUsageShaderRead;
+                d_rgba.storageMode = MTLStorageModeShared;
+                dummy_rgba_tex = [device newTextureWithDescriptor:d_rgba];
+                if (dummy_rgba_tex != nil) {
+                    [dummy_rgba_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                                      mipmapLevel:0
+                                        withBytes:kZeroRgba
+                                      bytesPerRow:4];
+                }
+
+                MTLTextureDescriptor* d_r8 =
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                       width:1
+                                                                      height:1
+                                                                   mipmapped:NO];
+                d_r8.usage = MTLTextureUsageShaderRead;
+                d_r8.storageMode = MTLStorageModeShared;
+                dummy_r8_tex = [device newTextureWithDescriptor:d_r8];
+                if (dummy_r8_tex != nil) {
+                    [dummy_r8_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                                    mipmapLevel:0
+                                      withBytes:kZeroRgba
+                                    bytesPerRow:1];
+                }
+                if (dummy_rgba_tex == nil || dummy_r8_tex == nil) {
+                    if (out_error) *out_error = "Failed to allocate Metal dummy textures";
+                    ShutdownLocked();
+                    return false;
+                }
+            }
+
             // Static 264-triangle facial reshape mesh vertex/index buffers
             mesh_vb = [device newBufferWithLength:kReshapeMeshVertexCount * sizeof(ReshapeMeshVertex)
                                           options:MTLResourceStorageModeShared];
@@ -989,6 +1372,7 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
 
+            async_infer_inbox = std::make_shared<AsyncInferInbox>();
             input_retire_event = [device newSharedEvent];
             for (auto& s : output_slots) {
                 s.ready_event = [device newSharedEvent];
@@ -1023,10 +1407,13 @@ struct MetalEffectRenderer::Impl {
 
         id<MTLFunction> vs_quad = [lib newFunctionWithName:@"vs_fullscreen"];
         id<MTLFunction> vs_mesh = [lib newFunctionWithName:@"vs_mesh_warp"];
+        id<MTLFunction> fs_decode_bgra = [lib newFunctionWithName:@"ps_decode_input_bgra"];
+        id<MTLFunction> fs_prepass_lf = [lib newFunctionWithName:@"ps_prepass_skin_lowfreq"];
         id<MTLFunction> fs_p1 = [lib newFunctionWithName:@"ps_pass1_beauty"];
         id<MTLFunction> fs_p2_color = [lib newFunctionWithName:@"ps_pass2_reshape_color_only"];
         id<MTLFunction> fs_p2_mrt = [lib newFunctionWithName:@"ps_pass2_reshape_mrt"];
         id<MTLFunction> fs_ema = [lib newFunctionWithName:@"ps_mask_temporal_ema"];
+        id<MTLFunction> fs_kdown_premul = [lib newFunctionWithName:@"ps_kawase_down_bg_premul"];
         id<MTLFunction> fs_kdown = [lib newFunctionWithName:@"ps_kawase_down"];
         id<MTLFunction> fs_kup = [lib newFunctionWithName:@"ps_kawase_up"];
         id<MTLFunction> fs_p3 = [lib newFunctionWithName:@"ps_pass3_composite"];
@@ -1071,10 +1458,13 @@ struct MetalEffectRenderer::Impl {
         mesh_vdesc.layouts[0].stride = sizeof(ReshapeMeshVertex);
         mesh_vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
 
+        pso_decode_input_bgra = make_pso(vs_quad, fs_decode_bgra, nil, MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid);
+        pso_prepass_skin_lowfreq = make_pso(vs_quad, fs_prepass_lf, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass1 = make_pso(vs_quad, fs_p1, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass2_color_only = make_pso(vs_mesh, fs_p2_color, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass2_mrt = make_pso(vs_mesh, fs_p2_mrt, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR8Unorm);
         pso_mask_ema = make_pso(vs_quad, fs_ema, nil, MTLPixelFormatR8Unorm, MTLPixelFormatInvalid);
+        pso_kawase_down_bg_premul = make_pso(vs_quad, fs_kdown_premul, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_kawase_down = make_pso(vs_quad, fs_kdown, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_kawase_up = make_pso(vs_quad, fs_kup, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass3_composite = make_pso(vs_quad, fs_p3, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
@@ -1084,24 +1474,45 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(mesh_vdesc);
         COHAVORA_MTL_RELEASE(vs_quad);
         COHAVORA_MTL_RELEASE(vs_mesh);
+        COHAVORA_MTL_RELEASE(fs_decode_bgra);
+        COHAVORA_MTL_RELEASE(fs_prepass_lf);
         COHAVORA_MTL_RELEASE(fs_p1);
         COHAVORA_MTL_RELEASE(fs_p2_color);
         COHAVORA_MTL_RELEASE(fs_p2_mrt);
         COHAVORA_MTL_RELEASE(fs_ema);
+        COHAVORA_MTL_RELEASE(fs_kdown_premul);
         COHAVORA_MTL_RELEASE(fs_kdown);
         COHAVORA_MTL_RELEASE(fs_kup);
         COHAVORA_MTL_RELEASE(fs_p3);
         COHAVORA_MTL_RELEASE(fs_nv12_y);
         COHAVORA_MTL_RELEASE(fs_nv12_uv);
 
-        return pso_pass1 && pso_pass2_color_only && pso_pass2_mrt &&
-               pso_mask_ema && pso_kawase_down && pso_kawase_up &&
+        return pso_decode_input_bgra && pso_prepass_skin_lowfreq &&
+               pso_pass1 && pso_pass2_color_only && pso_pass2_mrt &&
+               pso_mask_ema && pso_kawase_down_bg_premul &&
+               pso_kawase_down && pso_kawase_up &&
                pso_pass3_composite && pso_nv12_y && pso_nv12_uv;
     }
 
     void ShutdownLocked() noexcept {
         initialized = false;
         diag.initialized = false;
+
+        if (async_infer_inbox) {
+            std::lock_guard<std::mutex> lk(async_infer_inbox->mutex);
+            async_infer_inbox->shutdown = true;
+            ++async_infer_inbox->generation;
+            if (async_infer_inbox->ready_pb) {
+                CVPixelBufferRelease(async_infer_inbox->ready_pb);
+                async_infer_inbox->ready_pb = nullptr;
+            }
+        }
+        async_infer_inbox.reset();
+        if (async_infer_pool) {
+            CVPixelBufferPoolFlush(async_infer_pool, kCVPixelBufferPoolFlushExcessBuffers);
+            CVPixelBufferPoolRelease(async_infer_pool);
+            async_infer_pool = nullptr;
+        }
 
         if (output_pool) {
             CVPixelBufferPoolFlush(output_pool, kCVPixelBufferPoolFlushExcessBuffers);
@@ -1117,6 +1528,7 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(input_retire_event);
         input_retire_seq = 0;
 
+        rt_skin_lowfreq.Reset();
         rt_pass1.Reset();
         rt_pass2_color.Reset();
         rt_pass2_mask.Reset();
@@ -1134,23 +1546,32 @@ struct MetalEffectRenderer::Impl {
         rt_pass3_rgba.Reset();
 
         tex_lut.Reset();
+        tex_semantic_mask.Reset();
         tex_seg_raw.Reset();
         tex_bg_image.Reset();
-        for (auto& t : cpu_upload_planes) {
-            t.Reset();
+        for (auto& ring_slot : cpu_upload_planes) {
+            for (auto& t : ring_slot) {
+                t.Reset();
+            }
         }
+        cpu_upload_ring_cursor = 0;
 
         COHAVORA_MTL_RELEASE(staging_readback_tex);
         staging_readback_w = 0;
         staging_readback_h = 0;
         std::vector<uint8_t>{}.swap(fallback_cpu_buf);
 
+        COHAVORA_MTL_RELEASE(dummy_rgba_tex);
+        COHAVORA_MTL_RELEASE(dummy_r8_tex);
         COHAVORA_MTL_RELEASE(mesh_vb);
         COHAVORA_MTL_RELEASE(mesh_ib);
+        COHAVORA_MTL_RELEASE(pso_decode_input_bgra);
+        COHAVORA_MTL_RELEASE(pso_prepass_skin_lowfreq);
         COHAVORA_MTL_RELEASE(pso_pass1);
         COHAVORA_MTL_RELEASE(pso_pass2_color_only);
         COHAVORA_MTL_RELEASE(pso_pass2_mrt);
         COHAVORA_MTL_RELEASE(pso_mask_ema);
+        COHAVORA_MTL_RELEASE(pso_kawase_down_bg_premul);
         COHAVORA_MTL_RELEASE(pso_kawase_down);
         COHAVORA_MTL_RELEASE(pso_kawase_up);
         COHAVORA_MTL_RELEASE(pso_pass3_composite);
@@ -1291,9 +1712,11 @@ struct MetalEffectRenderer::Impl {
         OSType pixel_format,
         id<MTLCommandBuffer> cmd,
         OutputPoolSlot*& out_slot,
-        CVPixelBufferRef& out_pb) noexcept {
+        CVPixelBufferRef& out_pb,
+        CVPixelBufferRef& out_deferred_release_pb) noexcept {
         out_slot = nullptr;
         out_pb = nullptr;
+        out_deferred_release_pb = nullptr;
         if (!EnsureOutputPoolLocked(w, h, pixel_format)) {
             return false;
         }
@@ -1315,15 +1738,10 @@ struct MetalEffectRenderer::Impl {
                 }
                 s.lease_state->discard_buffer = false;
             }
-            if (s.lease_state->pending_release_pb != nullptr) {
-                for (auto& r : s.lease_state->readers) {
-                    if (r.event != nil && r.event.signaledValue < r.value) {
-                        [cmd encodeWaitForEvent:r.event value:r.value];
-                    }
-                    r.Reset();
+            for (auto& r : s.lease_state->readers) {
+                if (r.event != nil && r.event.signaledValue < r.value) {
+                    [cmd encodeWaitForEvent:r.event value:r.value];
                 }
-                CVPixelBufferRelease(s.lease_state->pending_release_pb);
-                s.lease_state->pending_release_pb = nullptr;
             }
             s.lease_state->in_use = true;
             candidate = &s;
@@ -1351,6 +1769,17 @@ struct MetalEffectRenderer::Impl {
             return false;
         }
 
+        {
+            std::lock_guard<std::mutex> lock(candidate->lease_state->mutex);
+            for (auto& r : candidate->lease_state->readers) {
+                r.Reset();
+            }
+            // Defer CVPixelBufferRelease to [cmd addCompletedHandler:] so the prior IOSurface
+            // is only returned to output_pool AFTER GPU wait-for-events and work complete.
+            out_deferred_release_pb = candidate->lease_state->pending_release_pb;
+            candidate->lease_state->pending_release_pb = nullptr;
+        }
+
         candidate->allocation_id = g_next_allocation_id.fetch_add(1u, std::memory_order_relaxed);
         out_slot = candidate;
         out_pb = pb;
@@ -1366,6 +1795,132 @@ struct MetalEffectRenderer::Impl {
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
 
+    bool EnsureAsyncInferPoolLocked() noexcept {
+        if (async_infer_pool != nullptr) {
+            return true;
+        }
+        NSDictionary* pool_attrs = @{
+            (__bridge NSString*)kCVPixelBufferPoolMinimumBufferCountKey : @(kAsyncInferPoolSlots),
+        };
+        NSDictionary* pb_attrs = @{
+            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+            (__bridge NSString*)kCVPixelBufferWidthKey : @(kAsyncInferWidth),
+            (__bridge NSString*)kCVPixelBufferHeightKey : @(kAsyncInferHeight),
+            (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
+            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+        };
+        CVReturn rc = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            (__bridge CFDictionaryRef)pool_attrs,
+            (__bridge CFDictionaryRef)pb_attrs,
+            &async_infer_pool);
+        if (rc != kCVReturnSuccess || !async_infer_pool) {
+            async_infer_pool = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    void EncodeAsyncInferenceSampleLocked(
+        id<MTLCommandBuffer> cmd,
+        id<MTLTexture> in_tex0,
+        id<MTLTexture> in_tex1,
+        id<MTLTexture> in_tex2,
+        const Pass1Uniforms& u1,
+        int64_t timestamp_us,
+        uint32_t rotation_degrees) noexcept {
+        if (pso_decode_input_bgra == nil || !EnsureAsyncInferPoolLocked() || !async_infer_inbox) {
+            return;
+        }
+        NSDictionary* aux = @{
+            (__bridge NSString*)kCVPixelBufferPoolAllocationThresholdKey : @(kAsyncInferPoolSlots),
+        };
+        CVPixelBufferRef infer_pb = nullptr;
+        CVReturn rc = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault,
+            async_infer_pool,
+            (__bridge CFDictionaryRef)aux,
+            &infer_pb);
+        if (rc == kCVReturnWouldExceedAllocationThreshold) {
+            // Reclaim any unconsumed older ready sample so a slot returns to the 2-slot pool.
+            {
+                std::lock_guard<std::mutex> lk(async_infer_inbox->mutex);
+                if (async_infer_inbox->ready_pb) {
+                    CVPixelBufferRelease(async_infer_inbox->ready_pb);
+                    async_infer_inbox->ready_pb = nullptr;
+                }
+            }
+            rc = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                kCFAllocatorDefault,
+                async_infer_pool,
+                (__bridge CFDictionaryRef)aux,
+                &infer_pb);
+        }
+        if (rc != kCVReturnSuccess || !infer_pb) {
+            return;
+        }
+
+        CVMetalTextureRef cv_infer_tex = nullptr;
+        CVReturn tex_rc = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            texture_cache,
+            infer_pb,
+            nil,
+            MTLPixelFormatBGRA8Unorm,
+            kAsyncInferWidth,
+            kAsyncInferHeight,
+            0,
+            &cv_infer_tex);
+        id<MTLTexture> mtl_infer_tex = cv_infer_tex ? CVMetalTextureGetTexture(cv_infer_tex) : nil;
+        if (tex_rc != kCVReturnSuccess || mtl_infer_tex == nil) {
+            if (cv_infer_tex) CFRelease(cv_infer_tex);
+            CVPixelBufferRelease(infer_pb);
+            return;
+        }
+
+        MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = mtl_infer_tex;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+        [enc setViewport:(MTLViewport){0.0, 0.0, double(kAsyncInferWidth), double(kAsyncInferHeight), 0.0, 1.0}];
+        [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
+        [enc setFragmentTexture:(in_tex0 != nil ? in_tex0 : dummy_rgba_tex) atIndex:0];
+        [enc setFragmentTexture:(in_tex1 != nil ? in_tex1 : dummy_rgba_tex) atIndex:1];
+        [enc setFragmentTexture:(in_tex2 != nil ? in_tex2 : dummy_rgba_tex) atIndex:2];
+        EncodeFullscreenDraw(enc, pso_decode_input_bgra, linear_clamp);
+        [enc endEncoding];
+
+        CFRelease(cv_infer_tex);
+
+        uint64_t expected_gen = 0;
+        {
+            std::lock_guard<std::mutex> lk(async_infer_inbox->mutex);
+            expected_gen = async_infer_inbox->generation;
+        }
+        const uint64_t alloc_id = g_next_allocation_id.fetch_add(1u, std::memory_order_relaxed);
+        std::shared_ptr<AsyncInferInbox> inbox = async_infer_inbox;
+        auto owned_pb = std::make_shared<OwnedCvPixelBuffer>(infer_pb);
+
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            const bool completed = (cb.status == MTLCommandBufferStatusCompleted);
+            std::lock_guard<std::mutex> lk(inbox->mutex);
+            if (completed && !inbox->shutdown && inbox->generation == expected_gen) {
+                CVPixelBufferRef ready = owned_pb->ReleaseOwnership();
+                if (ready) {
+                    if (inbox->ready_pb) {
+                        CVPixelBufferRelease(inbox->ready_pb);
+                    }
+                    inbox->ready_pb = ready;
+                    inbox->ready_timestamp_us = timestamp_us;
+                    inbox->ready_rotation_degrees = rotation_degrees;
+                    inbox->ready_allocation_id = alloc_id;
+                }
+            }
+        }];
+    }
+
     bool ExecuteThreePassPipeline(
         id<MTLCommandBuffer> cmd,
         id<MTLTexture> in_tex0,
@@ -1374,6 +1929,8 @@ struct MetalEffectRenderer::Impl {
         uint32_t input_format,
         uint32_t width,
         uint32_t height,
+        int64_t timestamp_us,
+        uint32_t rotation_degrees,
         const EffectFrameParams& params,
         RenderTarget2D*& out_final_rt,
         std::string* out_error) noexcept {
@@ -1384,9 +1941,14 @@ struct MetalEffectRenderer::Impl {
             return false;
         }
 
+        const auto& beauty = params.config.beauty;
+        const bool beauty_on = beauty.enabled;
+
         bool has_lut = false;
         uint32_t lut_grid = 64u;
-        if (params.lut_image.rgba_data &&
+        if (beauty_on &&
+            beauty.lut_strength > 1e-4f &&
+            params.lut_image.rgba_data &&
             params.lut_image.width > 0 &&
             params.lut_image.height > 0 &&
             params.lut_image.stride_bytes >= params.lut_image.width * 4u) {
@@ -1403,43 +1965,120 @@ struct MetalEffectRenderer::Impl {
             }
         }
 
+        bool has_semantic_mask = false;
+        if (beauty_on &&
+            params.semantic_face_mask.rgba_data &&
+            params.semantic_face_mask.width > 0 &&
+            params.semantic_face_mask.height > 0 &&
+            params.semantic_face_mask.stride_bytes >= params.semantic_face_mask.width * 4u) {
+            if (EnsureAndUploadDynamicTexture(
+                    tex_semantic_mask,
+                    params.semantic_face_mask.rgba_data,
+                    params.semantic_face_mask.width,
+                    params.semantic_face_mask.height,
+                    params.semantic_face_mask.stride_bytes,
+                    params.semantic_face_mask.revision,
+                    MTLPixelFormatRGBA8Unorm)) {
+                has_semantic_mask = true;
+            }
+        }
+
+        const float clamped_smooth = std::clamp(beauty.smooth, 0.0f, 1.0f);
+        const float clamped_under_eye = std::clamp(beauty.under_eye, 0.0f, 1.0f);
+        const float clamped_nasolabial = std::clamp(beauty.nasolabial, 0.0f, 1.0f);
+        const float clamped_backlight = std::clamp(beauty.backlight, 0.0f, 1.0f);
+        const float raw_bl_lift = std::clamp(params.backlight_lift, 0.0f, 1.0f);
+        const float eff_backlight =
+            beauty_on
+                ? (clamped_backlight *
+                   ((raw_bl_lift > 1e-4f) ? raw_bl_lift : (has_semantic_mask ? 0.0f : 0.65f)))
+                : 0.0f;
+
+        const bool need_lowfreq =
+            beauty_on &&
+            (clamped_smooth > 1e-4f || beauty.whiten > 1e-4f || beauty.rosiness > 1e-4f ||
+             clamped_backlight > 1e-4f || clamped_under_eye > 1e-4f || clamped_nasolabial > 1e-4f);
+
+        Pass1Uniforms u1{};
+        FillYuvMatrix(params.color_matrix, params.color_range, u1);
+        u1.beauty_params[0] = clamped_smooth;
+        u1.beauty_params[1] = std::clamp(beauty.whiten, 0.0f, 1.0f);
+        u1.beauty_params[2] = std::clamp(beauty.rosiness, 0.0f, 1.0f);
+        u1.beauty_params[3] = std::clamp(beauty.sharpen, 0.0f, 1.0f);
+        u1.lut_params[0] = std::clamp(beauty.lut_strength, 0.0f, 1.0f);
+        u1.lut_params[1] = static_cast<float>(lut_grid);
+        u1.lut_params[2] = has_lut ? 1.0f : 0.0f;
+        u1.lut_params[3] = static_cast<float>(input_format);
+        u1.frame_size[0] = static_cast<float>(width);
+        u1.frame_size[1] = static_cast<float>(height);
+        u1.frame_size[2] = 1.0f / static_cast<float>(width);
+        u1.frame_size[3] = 1.0f / static_cast<float>(height);
+        u1.extra_beauty[0] = eff_backlight;
+        u1.extra_beauty[1] = beauty_on ? std::max(clamped_under_eye, clamped_nasolabial) : 0.0f;
+        u1.extra_beauty[2] = beauty_on ? std::clamp(beauty.teeth_whiten, 0.0f, 1.0f) : 0.0f;
+        u1.extra_beauty[3] = beauty_on ? std::clamp(beauty.eye_brighten, 0.0f, 1.0f) : 0.0f;
+        u1.adaptive_params[0] = std::clamp(params.tracking_confidence_fade, 0.0f, 1.0f);
+        u1.adaptive_params[1] = std::clamp(params.estimated_noise, 0.0f, 1.0f);
+
+        uint32_t active_faces = 0;
+        if (params.reshape_mesh) {
+            active_faces = std::min(params.reshape_mesh->active_face_count, kMaxReshapeFaces);
+            for (uint32_t f = 0; f < active_faces; ++f) {
+                const auto& prot = params.reshape_mesh->faces[f].protection;
+                const uint32_t b = f * 6u;
+                WriteEllipse(prot.left_eye, u1.ellipses[b + 0], u1.ellipse_trig[b + 0]);
+                WriteEllipse(prot.right_eye, u1.ellipses[b + 1], u1.ellipse_trig[b + 1]);
+                WriteEllipse(prot.left_brow, u1.ellipses[b + 2], u1.ellipse_trig[b + 2]);
+                WriteEllipse(prot.right_brow, u1.ellipses[b + 3], u1.ellipse_trig[b + 3]);
+                WriteEllipse(prot.mouth, u1.ellipses[b + 4], u1.ellipse_trig[b + 4]);
+                WriteEllipse(prot.nostrils, u1.ellipses[b + 5], u1.ellipse_trig[b + 5]);
+            }
+        }
+        u1.meta_counts[0] = active_faces;
+        u1.meta_counts[1] = beauty_on ? 1u : 0u;
+        u1.meta_counts[2] = has_semantic_mask ? 1u : 0u;
+        u1.meta_counts[3] = 0u;
+
         // ---------------------------------------------------------------------
-        // Pass 1: YUV/BGRA/RGBA Decode + Skin Beauty + Feature Protection + LUT
+        // Optional Dual-Slot 640x360 IOSurface Zero-Copy Async Inference Sample
+        // Encoded on the same MTLCommandBuffer from raw unmodified input planes.
+        // ---------------------------------------------------------------------
+        if (params.request_async_inference_sample) {
+            EncodeAsyncInferenceSampleLocked(
+                cmd, in_tex0, in_tex1, in_tex2, u1, timestamp_us, rotation_degrees);
+        }
+
+        // ---------------------------------------------------------------------
+        // PrePass (On-Demand): W/4 x H/4 Guided Low-Frequency Skin Texture
+        // ---------------------------------------------------------------------
+        bool has_lowfreq = false;
+        if (need_lowfreq) {
+            const uint32_t lw = std::max(1u, width / 4u);
+            const uint32_t lh = std::max(1u, height / 4u);
+            if (EnsureRenderTarget(rt_skin_lowfreq, lw, lh, MTLPixelFormatRGBA8Unorm)) {
+                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                rpd.colorAttachments[0].texture = rt_skin_lowfreq.texture;
+                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setViewport:(MTLViewport){0.0, 0.0, double(lw), double(lh), 0.0, 1.0}];
+                [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
+                [enc setFragmentTexture:(in_tex0 != nil ? in_tex0 : dummy_rgba_tex) atIndex:0];
+                [enc setFragmentTexture:(in_tex1 != nil ? in_tex1 : dummy_rgba_tex) atIndex:1];
+                [enc setFragmentTexture:(in_tex2 != nil ? in_tex2 : dummy_rgba_tex) atIndex:2];
+                EncodeFullscreenDraw(enc, pso_prepass_skin_lowfreq, linear_clamp);
+                [enc endEncoding];
+                has_lowfreq = true;
+            }
+        }
+        u1.meta_counts[3] = has_lowfreq ? 1u : 0u;
+
+        // ---------------------------------------------------------------------
+        // Pass 1: YUV/BGRA/RGBA Decode + Dual-Freq Adaptive Skin Beauty
+        //         + Semantic Mask + Backlight + Micro-Beauty + Strict 2D LUT
         // ---------------------------------------------------------------------
         {
-            Pass1Uniforms u1{};
-            FillYuvMatrix(params.color_matrix, params.color_range, u1);
-            const auto& beauty = params.config.beauty;
-            u1.beauty_params[0] = std::clamp(beauty.smooth, 0.0f, 1.0f);
-            u1.beauty_params[1] = std::clamp(beauty.whiten, 0.0f, 1.0f);
-            u1.beauty_params[2] = std::clamp(beauty.rosiness, 0.0f, 1.0f);
-            u1.beauty_params[3] = std::clamp(beauty.sharpen, 0.0f, 1.0f);
-            u1.lut_params[0] = std::clamp(beauty.lut_strength, 0.0f, 1.0f);
-            u1.lut_params[1] = static_cast<float>(lut_grid);
-            u1.lut_params[2] = has_lut ? 1.0f : 0.0f;
-            u1.lut_params[3] = static_cast<float>(input_format);
-            u1.frame_size[0] = static_cast<float>(width);
-            u1.frame_size[1] = static_cast<float>(height);
-            u1.frame_size[2] = 1.0f / static_cast<float>(width);
-            u1.frame_size[3] = 1.0f / static_cast<float>(height);
-
-            uint32_t active_faces = 0;
-            if (params.reshape_mesh) {
-                active_faces = std::min(params.reshape_mesh->active_face_count, kMaxReshapeFaces);
-                for (uint32_t f = 0; f < active_faces; ++f) {
-                    const auto& prot = params.reshape_mesh->faces[f].protection;
-                    const uint32_t b = f * 6u;
-                    WriteEllipse(prot.left_eye, u1.ellipses[b + 0], u1.ellipse_trig[b + 0]);
-                    WriteEllipse(prot.right_eye, u1.ellipses[b + 1], u1.ellipse_trig[b + 1]);
-                    WriteEllipse(prot.left_brow, u1.ellipses[b + 2], u1.ellipse_trig[b + 2]);
-                    WriteEllipse(prot.right_brow, u1.ellipses[b + 3], u1.ellipse_trig[b + 3]);
-                    WriteEllipse(prot.mouth, u1.ellipses[b + 4], u1.ellipse_trig[b + 4]);
-                    WriteEllipse(prot.nostrils, u1.ellipses[b + 5], u1.ellipse_trig[b + 5]);
-                }
-            }
-            u1.meta_counts[0] = active_faces;
-            u1.meta_counts[1] = beauty.enabled ? 1u : 0u;
-
             MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
             rpd.colorAttachments[0].texture = rt_pass1.texture;
             rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -1448,10 +2087,12 @@ struct MetalEffectRenderer::Impl {
             id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
             [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
             [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
-            [enc setFragmentTexture:in_tex0 atIndex:0];
-            [enc setFragmentTexture:in_tex1 atIndex:1];
-            [enc setFragmentTexture:in_tex2 atIndex:2];
-            [enc setFragmentTexture:(has_lut ? tex_lut.texture : nil) atIndex:3];
+            [enc setFragmentTexture:(in_tex0 != nil ? in_tex0 : dummy_rgba_tex) atIndex:0];
+            [enc setFragmentTexture:(in_tex1 != nil ? in_tex1 : dummy_rgba_tex) atIndex:1];
+            [enc setFragmentTexture:(in_tex2 != nil ? in_tex2 : dummy_rgba_tex) atIndex:2];
+            [enc setFragmentTexture:(has_lut ? tex_lut.texture : dummy_rgba_tex) atIndex:3];
+            [enc setFragmentTexture:(has_lowfreq ? rt_skin_lowfreq.texture : dummy_rgba_tex) atIndex:4];
+            [enc setFragmentTexture:(has_semantic_mask ? tex_semantic_mask.texture : dummy_rgba_tex) atIndex:5];
             EncodeFullscreenDraw(enc, pso_pass1, linear_clamp);
             [enc endEncoding];
         }
@@ -1506,7 +2147,7 @@ struct MetalEffectRenderer::Impl {
                 [enc setViewport:(MTLViewport){0.0, 0.0, double(mw), double(mh), 0.0, 1.0}];
                 [enc setFragmentBytes:&ku length:sizeof(ku) atIndex:0];
                 [enc setFragmentTexture:tex_seg_raw.texture atIndex:0];
-                [enc setFragmentTexture:(prev_valid ? rt_mask_ema[prev_idx].texture : nil) atIndex:1];
+                [enc setFragmentTexture:(prev_valid ? rt_mask_ema[prev_idx].texture : dummy_r8_tex) atIndex:1];
                 EncodeFullscreenDraw(enc, pso_mask_ema, linear_clamp);
                 [enc endEncoding];
 
@@ -1560,11 +2201,6 @@ struct MetalEffectRenderer::Impl {
                 u2.frame_info[0] = static_cast<float>(height) / static_cast<float>(width);
                 u2.frame_info[1] = has_mask ? 1.0f : 0.0f;
 
-                std::memcpy(
-                    [mesh_vb contents],
-                    face.vertices.data(),
-                    kReshapeMeshVertexCount * sizeof(ReshapeMeshVertex));
-
                 MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
                 rpd.colorAttachments[0].texture = rt_pass2_color.texture;
                 rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -1578,7 +2214,10 @@ struct MetalEffectRenderer::Impl {
                 id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
                 [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
                 [enc setRenderPipelineState:(has_mask ? pso_pass2_mrt : pso_pass2_color_only)];
-                [enc setVertexBuffer:mesh_vb offset:0 atIndex:0];
+                // 145 * 16 = 2320 bytes <= 4096-byte setVertexBytes limit: immune to 2-face / multi-frame overwrite.
+                [enc setVertexBytes:face.vertices.data()
+                             length:kReshapeMeshVertexCount * sizeof(ReshapeMeshVertex)
+                            atIndex:0];
                 [enc setFragmentBytes:&u2 length:sizeof(u2) atIndex:0];
                 [enc setFragmentTexture:src_color atIndex:0];
                 if (has_mask) {
@@ -1648,10 +2287,14 @@ struct MetalEffectRenderer::Impl {
         }
 
         // ---------------------------------------------------------------------
-        // Pass 3: Dual-Kawase Blur Pyramid + Guided Bilateral Mask + Compositing
+        // Pass 3: Foreground-Stripped Dual-Kawase Blur + Guided Bilateral Mask
+        //         + Virtual Background Compositing & Fail-Closed Privacy Shield
         // ---------------------------------------------------------------------
         const auto bg_mode = params.config.virtual_background.mode;
-        if (bg_mode != VirtualBackgroundMode::Blur && bg_mode != VirtualBackgroundMode::Image) {
+        const bool vb_enabled =
+            (bg_mode == VirtualBackgroundMode::Blur || bg_mode == VirtualBackgroundMode::Image);
+        const bool privacy_shield = params.virtual_bg_privacy_shield && !has_mask;
+        if (!vb_enabled && !privacy_shield) {
             out_final_rt = post_pass2_color;
             return true;
         }
@@ -1674,7 +2317,11 @@ struct MetalEffectRenderer::Impl {
             }
         }
 
-        const bool need_kawase = (bg_mode == VirtualBackgroundMode::Blur) || !has_bg_image;
+        const VirtualBackgroundMode eff_bg_mode =
+            (bg_mode == VirtualBackgroundMode::Image && has_bg_image)
+                ? VirtualBackgroundMode::Image
+                : VirtualBackgroundMode::Blur;
+        const bool need_kawase = (eff_bg_mode == VirtualBackgroundMode::Blur) || !has_bg_image;
         if (need_kawase) {
             const uint32_t w2 = std::max(1u, width / 2u);
             const uint32_t h2 = std::max(1u, height / 2u);
@@ -1692,8 +2339,31 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
 
-            const float blur_scale =
-                0.75f + 1.50f * std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+            const float blur_strength_eff =
+                privacy_shield ? 1.0f : std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+            const float blur_scale = 0.75f + 1.50f * blur_strength_eff;
+
+            // Level 0: Foreground-stripped premultiplied downsample (rgb*(1-m), 1-m)
+            {
+                KawaseUniforms ku{};
+                ku.k_params[0] = 1.0f / static_cast<float>(rt_kawase_down1.width);
+                ku.k_params[1] = 1.0f / static_cast<float>(rt_kawase_down1.height);
+                ku.k_params[2] = blur_scale;
+                ku.k_params[3] = (has_mask && post_pass2_mask != nullptr) ? 1.0f : 0.0f;
+
+                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                rpd.colorAttachments[0].texture = rt_kawase_down1.texture;
+                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                [enc setViewport:(MTLViewport){0.0, 0.0, double(rt_kawase_down1.width), double(rt_kawase_down1.height), 0.0, 1.0}];
+                [enc setFragmentBytes:&ku length:sizeof(ku) atIndex:0];
+                [enc setFragmentTexture:post_pass2_color->texture atIndex:0];
+                [enc setFragmentTexture:((has_mask && post_pass2_mask) ? post_pass2_mask->texture : dummy_r8_tex) atIndex:1];
+                EncodeFullscreenDraw(enc, pso_kawase_down_bg_premul, linear_clamp);
+                [enc endEncoding];
+            }
 
             auto run_kawase = [&](id<MTLRenderPipelineState> pso,
                                   id<MTLTexture> src_tex,
@@ -1716,7 +2386,6 @@ struct MetalEffectRenderer::Impl {
                 [enc endEncoding];
             };
 
-            run_kawase(pso_kawase_down, post_pass2_color->texture, rt_kawase_down1);
             run_kawase(pso_kawase_down, rt_kawase_down1.texture, rt_kawase_down2);
             run_kawase(pso_kawase_down, rt_kawase_down2.texture, rt_kawase_down3);
             run_kawase(pso_kawase_up, rt_kawase_down3.texture, rt_kawase_up2);
@@ -1729,8 +2398,9 @@ struct MetalEffectRenderer::Impl {
         }
 
         Pass3Uniforms u3{};
-        u3.bg_params[0] = static_cast<float>(static_cast<int32_t>(bg_mode));
-        u3.bg_params[1] = std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
+        u3.bg_params[0] = static_cast<float>(static_cast<int32_t>(eff_bg_mode));
+        u3.bg_params[1] =
+            privacy_shield ? 1.0f : std::clamp(params.config.virtual_background.blur_strength, 0.0f, 1.0f);
         u3.bg_params[2] = std::clamp(params.config.virtual_background.edge_feather, 0.0f, 1.0f);
         u3.bg_params[3] = has_mask ? 1.0f : 0.0f;
         u3.tex_info[0] = static_cast<float>(width);
@@ -1755,6 +2425,7 @@ struct MetalEffectRenderer::Impl {
             }
         }
         u3.flags[0] = has_bg_image ? 1.0f : 0.0f;
+        u3.flags[1] = privacy_shield ? 1.0f : 0.0f;
 
         MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
         rpd.colorAttachments[0].texture = rt_pass3_rgba.texture;
@@ -1765,9 +2436,9 @@ struct MetalEffectRenderer::Impl {
         [enc setViewport:(MTLViewport){0.0, 0.0, double(width), double(height), 0.0, 1.0}];
         [enc setFragmentBytes:&u3 length:sizeof(u3) atIndex:0];
         [enc setFragmentTexture:post_pass2_color->texture atIndex:0];
-        [enc setFragmentTexture:(has_mask && post_pass2_mask ? post_pass2_mask->texture : nil) atIndex:1];
-        [enc setFragmentTexture:(need_kawase ? rt_kawase_up1.texture : nil) atIndex:2];
-        [enc setFragmentTexture:(has_bg_image ? tex_bg_image.texture : nil) atIndex:3];
+        [enc setFragmentTexture:((has_mask && post_pass2_mask) ? post_pass2_mask->texture : dummy_r8_tex) atIndex:1];
+        [enc setFragmentTexture:(need_kawase ? rt_kawase_up1.texture : dummy_rgba_tex) atIndex:2];
+        [enc setFragmentTexture:(has_bg_image ? tex_bg_image.texture : dummy_rgba_tex) atIndex:3];
         EncodeFullscreenDraw(enc, pso_pass3_composite, linear_clamp);
         [enc endEncoding];
 
@@ -1797,7 +2468,9 @@ struct MetalEffectRenderer::Impl {
 
         OutputPoolSlot* slot = nullptr;
         CVPixelBufferRef out_pb = nullptr;
-        if (!AcquireOutputSlotAndPixelBuffer(out_w, out_h, pb_fmt, cmd, slot, out_pb)) {
+        CVPixelBufferRef deferred_release_pb = nullptr;
+        if (!AcquireOutputSlotAndPixelBuffer(
+                out_w, out_h, pb_fmt, cmd, slot, out_pb, deferred_release_pb)) {
             if (out_error) *out_error = "Metal CVPixelBuffer pool exhausted (all 4 slots retained)";
             return false;
         }
@@ -1818,6 +2491,12 @@ struct MetalEffectRenderer::Impl {
             if (cv_uv_tex) CFRelease(cv_uv_tex);
             CVPixelBufferRelease(out_pb);
             std::lock_guard<std::mutex> lock(slot->lease_state->mutex);
+            if (deferred_release_pb) {
+                if (slot->lease_state->pending_release_pb) {
+                    CVPixelBufferRelease(slot->lease_state->pending_release_pb);
+                }
+                slot->lease_state->pending_release_pb = deferred_release_pb;
+            }
             slot->lease_state->in_use = false;
             if (out_error) *out_error = "Failed to bind CVPixelBuffer NV12 planes to Metal textures";
             return false;
@@ -1861,6 +2540,14 @@ struct MetalEffectRenderer::Impl {
         if (input_retire_event != nil) {
             const uint64_t retire_seq = ++input_retire_seq;
             [cmd encodeSignalEvent:input_retire_event value:retire_seq];
+        }
+
+        if (deferred_release_pb != nullptr) {
+            CVPixelBufferRef pb_to_drop = deferred_release_pb;
+            deferred_release_pb = nullptr;
+            [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+                CVPixelBufferRelease(pb_to_drop);
+            }];
         }
 
         [cmd commit];
@@ -1913,6 +2600,7 @@ struct MetalEffectRenderer::Impl {
             if (out_error) *out_error = "Invalid CPU frame dimensions";
             return false;
         }
+        auto& upload_planes = cpu_upload_planes[cpu_upload_ring_cursor++ % kMaxPoolSlots];
         const uint32_t cap = in_frame.format_cap;
         if (cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
             if (in_frame.plane_count < 1 || !in_frame.planes[0].data ||
@@ -1921,7 +2609,7 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
             if (!EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[0],
+                    upload_planes[0],
                     in_frame.planes[0].data,
                     in_frame.width,
                     in_frame.height,
@@ -1930,7 +2618,7 @@ struct MetalEffectRenderer::Impl {
                     MTLPixelFormatRGBA8Unorm)) {
                 return false;
             }
-            out_t0 = cpu_upload_planes[0].texture;
+            out_t0 = upload_planes[0].texture;
             out_fmt_code = 0u;
             return true;
         }
@@ -1945,7 +2633,7 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
             if (!EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[0],
+                    upload_planes[0],
                     in_frame.planes[0].data,
                     in_frame.width,
                     in_frame.height,
@@ -1953,7 +2641,7 @@ struct MetalEffectRenderer::Impl {
                     0,
                     MTLPixelFormatR8Unorm) ||
                 !EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[1],
+                    upload_planes[1],
                     in_frame.planes[1].data,
                     cw,
                     ch,
@@ -1962,8 +2650,8 @@ struct MetalEffectRenderer::Impl {
                     MTLPixelFormatRG8Unorm)) {
                 return false;
             }
-            out_t0 = cpu_upload_planes[0].texture;
-            out_t1 = cpu_upload_planes[1].texture;
+            out_t0 = upload_planes[0].texture;
+            out_t1 = upload_planes[1].texture;
             out_fmt_code = 1u;
             return true;
         }
@@ -1979,7 +2667,7 @@ struct MetalEffectRenderer::Impl {
                 return false;
             }
             if (!EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[0],
+                    upload_planes[0],
                     in_frame.planes[0].data,
                     in_frame.width,
                     in_frame.height,
@@ -1987,7 +2675,7 @@ struct MetalEffectRenderer::Impl {
                     0,
                     MTLPixelFormatR8Unorm) ||
                 !EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[1],
+                    upload_planes[1],
                     in_frame.planes[1].data,
                     cw,
                     ch,
@@ -1995,7 +2683,7 @@ struct MetalEffectRenderer::Impl {
                     0,
                     MTLPixelFormatR8Unorm) ||
                 !EnsureAndUploadDynamicTexture(
-                    cpu_upload_planes[2],
+                    upload_planes[2],
                     in_frame.planes[2].data,
                     cw,
                     ch,
@@ -2004,9 +2692,9 @@ struct MetalEffectRenderer::Impl {
                     MTLPixelFormatR8Unorm)) {
                 return false;
             }
-            out_t0 = cpu_upload_planes[0].texture;
-            out_t1 = cpu_upload_planes[1].texture;
-            out_t2 = cpu_upload_planes[2].texture;
+            out_t0 = upload_planes[0].texture;
+            out_t1 = upload_planes[1].texture;
+            out_t2 = upload_planes[2].texture;
             out_fmt_code = 2u;
             return true;
         }
@@ -2062,6 +2750,70 @@ void MetalEffectRenderer::ResetTemporalState() noexcept {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->mask_ema_valid = false;
     impl_->mask_ema_index = 0;
+    impl_->tex_semantic_mask.revision = 0;
+    if (impl_->async_infer_inbox) {
+        std::lock_guard<std::mutex> lk(impl_->async_infer_inbox->mutex);
+        ++impl_->async_infer_inbox->generation;
+        if (impl_->async_infer_inbox->ready_pb) {
+            CVPixelBufferRelease(impl_->async_infer_inbox->ready_pb);
+            impl_->async_infer_inbox->ready_pb = nullptr;
+        }
+    }
+}
+
+bool MetalEffectRenderer::AcquireAsyncInferenceNativeFrame(
+    lk_native_frame_descriptor* out_lowres_native) {
+    if (!out_lowres_native || !impl_) {
+        return false;
+    }
+    std::shared_ptr<AsyncInferInbox> inbox;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        inbox = impl_->async_infer_inbox;
+    }
+    if (!inbox) {
+        return false;
+    }
+
+    CVPixelBufferRef pb = nullptr;
+    int64_t ts_us = 0;
+    uint32_t rot_deg = 0;
+    uint64_t alloc_id = 0;
+    {
+        std::lock_guard<std::mutex> lk(inbox->mutex);
+        if (!inbox->ready_pb) {
+            return false;
+        }
+        // CFRetain for caller ownership, then drop the inbox's reference.
+        pb = inbox->ready_pb;
+        CFRetain(pb);
+        CVPixelBufferRelease(inbox->ready_pb);
+        inbox->ready_pb = nullptr;
+        ts_us = inbox->ready_timestamp_us;
+        rot_deg = inbox->ready_rotation_degrees;
+        alloc_id = inbox->ready_allocation_id;
+    }
+
+    lk_native_frame_descriptor desc{};
+    desc.struct_size = sizeof(desc);
+    desc.frame_kind = LK_NATIVE_FRAME_METAL_CVPIXELBUFFER;
+    desc.path = LK_NATIVE_PATH_LOCAL_PREVIEW;
+    desc.width = static_cast<uint32_t>(CVPixelBufferGetWidth(pb));
+    desc.height = static_cast<uint32_t>(CVPixelBufferGetHeight(pb));
+    desc.rotation_degrees = rot_deg;
+    desc.color_matrix = 1u;
+    desc.color_range = 2u; // Full-range 32BGRA
+    desc.timestamp_us = ts_us;
+    desc.allocation_id = alloc_id;
+    desc.native_handle = reinterpret_cast<uintptr_t>(pb);
+    desc.ready_sync.struct_size = sizeof(desc.ready_sync);
+    desc.ready_sync.sync_kind = LK_NATIVE_SYNC_NONE;
+    desc.ready_sync.fd = -1;
+    desc.release_fn = &ReleaseAsyncInferPixelBufferCallback;
+    desc.release_owner = pb;
+
+    *out_lowres_native = desc;
+    return true;
 }
 
 bool MetalEffectRenderer::GetLastInputRetirementToken(lk_native_sync_token* out_token) const noexcept {
@@ -2195,7 +2947,8 @@ bool MetalEffectRenderer::ProcessNativeFrame(
 
         RenderTarget2D* final_rgba = nullptr;
         const bool pipe_ok = impl_->ExecuteThreePassPipeline(
-            cmd, tex0, tex1, nil, input_fmt_code, width, height, eff_params, final_rgba, out_error);
+            cmd, tex0, tex1, nil, input_fmt_code, width, height,
+            in_frame.timestamp_us, in_frame.rotation_degrees, eff_params, final_rgba, out_error);
         if (cv_in0) CFRelease(cv_in0);
         if (cv_in1) CFRelease(cv_in1);
         if (!pipe_ok || !final_rgba) {
@@ -2223,6 +2976,15 @@ bool MetalEffectRenderer::ProcessNativeFrame(
         impl_->diag.last_error_code = 0;
         return true;
     }
+}
+
+bool MetalEffectRenderer::ProcessCpuToNative(
+    const cohavora_video_cpu_frame_v1& in_frame,
+    const VideoEffectRenderInput& input,
+    lk_native_frame_descriptor* out_frame,
+    std::string* out_error) {
+    return ProcessCpuToNative(
+        in_frame, ConvertRenderInputToFrameParams(input), out_frame, out_error);
 }
 
 bool MetalEffectRenderer::ProcessCpuToNative(
@@ -2259,7 +3021,9 @@ bool MetalEffectRenderer::ProcessCpuToNative(
         RenderTarget2D* final_rgba = nullptr;
         if (!impl_->ExecuteThreePassPipeline(
                 cmd, t0_tex, t1_tex, t2_tex, fmt_code,
-                in_frame.width, in_frame.height, params, final_rgba, out_error) ||
+                in_frame.width, in_frame.height,
+                in_frame.timestamp_us, in_frame.rotation_degrees,
+                params, final_rgba, out_error) ||
             !final_rgba) {
             return false;
         }
@@ -2330,7 +3094,9 @@ bool MetalEffectRenderer::ProcessCpuToCpuFallback(
         RenderTarget2D* final_rgba = nullptr;
         if (!impl_->ExecuteThreePassPipeline(
                 cmd, t0_tex, t1_tex, t2_tex, fmt_code,
-                in_frame.width, in_frame.height, params, final_rgba, out_error) ||
+                in_frame.width, in_frame.height,
+                in_frame.timestamp_us, in_frame.rotation_degrees,
+                params, final_rgba, out_error) ||
             !final_rgba) {
             return false;
         }

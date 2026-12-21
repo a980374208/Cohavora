@@ -691,6 +691,12 @@
     <string name="settings_media_effects_beauty_active">美颜开启</string>
     <string name="settings_media_effects_reshape_active">五官微调开启</string>
     <string name="settings_media_effects_open_video_btn">美颜</string>
+    <string name="settings_media_effects_lut_natural">滤镜：自然</string>
+    <string name="settings_media_effects_lut_clear">滤镜：清透</string>
+    <string name="settings_media_effects_lut_warm">滤镜：暖阳</string>
+    <string name="settings_media_effects_video_diag_real_model">AI 模型已激活</string>
+    <string name="settings_media_effects_video_diag_downloading">模型包下载中</string>
+    <string name="settings_media_effects_video_diag_fallback">轻量回退</string>
     <string name="settings_combo_custom">自定义</string>
     <string name="settings_fx_title">背景特效</string>
     <string name="settings_fx_simple">简约</string>

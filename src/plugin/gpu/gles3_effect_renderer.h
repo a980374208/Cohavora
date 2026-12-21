@@ -7,8 +7,10 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "render/api/render_native_frame_contract.h"
+#include "src/plugin/api/cohavora_video_effect_api.h"
 #include "src/plugin/builtin/face_reshape_mesh_solver.h"
 #include "src/plugin/video/video_effect_controller.h"
 
@@ -47,11 +49,17 @@ struct Gles3RenderParams {
     VideoEffectConfig config{};
     const FaceReshapeMeshOutput* reshape_mesh = nullptr;
     Gles3SegmentationMaskView segmentation_mask{};
+    Gles3RgbaImageView semantic_face_mask{};
     Gles3RgbaImageView virtual_bg_image{};
     Gles3RgbaImageView hald_clut_image{}; // Optional 512x512 2D Hald CLUT (64x64x64 cube)
     bool apply_input_rotation = false;
     bool mirror_horizontal = false;
     float mask_temporal_alpha = 0.68f; // [0.0, 1.0]; 1.0 disables temporal EMA
+    float tracking_confidence_fade = 1.0f;
+    float backlight_lift = 0.0f;
+    float estimated_noise = 0.0f;
+    bool virtual_bg_privacy_shield = false;
+    bool request_async_inference_sample = false;
 };
 
 struct Gles3RendererOptions {
@@ -175,6 +183,24 @@ public:
                             lk_native_frame_descriptor* out_frame,
                             Gles3RenderDiagnostics* out_diag = nullptr);
 
+    // Uploads a CPU camera frame (I420 / NV12 / RGBA) to reusable GLES3 textures,
+    // executes the full GPU effect pipeline, and reads back into a reusable CPU buffer.
+    bool ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
+                         const Gles3RenderParams& params,
+                         cohavora_video_cpu_frame_v1* out_frame,
+                         Gles3RenderDiagnostics* out_diag = nullptr);
+
+    // Uploads a CPU camera frame (I420 / NV12 / RGBA) to reusable GLES3 textures,
+    // executes the full GPU effect pipeline, and outputs a bounded-pool zero-copy native buffer.
+    bool ProcessCpuToNative(const cohavora_video_cpu_frame_v1& in_frame,
+                            const Gles3RenderParams& params,
+                            lk_native_frame_descriptor* out_frame,
+                            Gles3RenderDiagnostics* out_diag = nullptr);
+
+    // Non-blocking poll of the dual-slot 640x360 PBO async inference downsample ring.
+    bool PollAsyncInferenceCpuFrame(cohavora_video_cpu_frame_v1* out_lowres_frame,
+                                    std::vector<uint8_t>& out_storage);
+
     // Executes the 3-pass pipeline from a GL texture (GL_TEXTURE_2D or GL_TEXTURE_EXTERNAL_OES)
     // into the currently bound framebuffer (e.g., for preview or test targets).
     bool ProcessTextureToCurrentFbo(GLuint input_tex,
@@ -201,7 +227,13 @@ private:
 
     bool Initialize(const Gles3RendererOptions& options);
     bool EnsureShaders();
-    bool EnsurePassTargets(uint32_t width, uint32_t height, bool need_kawase, bool need_pingpong);
+    bool EnsurePassTargets(uint32_t width,
+                           uint32_t height,
+                           bool need_kawase,
+                           bool need_pingpong,
+                           bool need_lowfreq);
+    bool UploadCpuFrameToRgbaTexture(const cohavora_video_cpu_frame_v1& in_frame,
+                                     GLuint& out_tex);
     bool ExecutePipelineToFbo(GLuint input_tex,
                               GLenum input_target,
                               uint32_t src_width,

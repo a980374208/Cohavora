@@ -439,6 +439,11 @@ void ModelPackManager::SetPackDownloadCallback(PackDownloadFn download_fn) {
     download_fn_ = std::move(download_fn);
 }
 
+bool ModelPackManager::HasPackDownloadCallback() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<bool>(download_fn_);
+}
+
 cohavora_plugin_result ModelPackManager::EnsurePackAvailable(
     const std::string& pack_id,
     const std::string& download_url,

@@ -14,7 +14,7 @@ using cohavora::jni::JStringToUtf8;
 using cohavora::jni::SafeNewStringUtf;
 
 cohavora_kernel_runtime* UnwrapRuntime(jlong handle) noexcept {
-    auto* wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(handle));
+    auto* wrapper = cohavora::jni::UnwrapCheckedRuntime(handle);
     return wrapper ? wrapper->runtime : nullptr;
 }
 
@@ -225,6 +225,140 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_detachVideoEffectSource(
         auto* src = UnwrapVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_video_effect_detach_source(rt, src));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_configurePackDownload(
+        JNIEnv* env, jclass, jlong runtime_handle, jstring pack_id,
+        jstring download_url, jstring dest_chvpack_path) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt || !dest_chvpack_path) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const std::string pid = pack_id ? JStringToUtf8(env, pack_id) : std::string{};
+        const std::string url = download_url ? JStringToUtf8(env, download_url) : std::string{};
+        const std::string dest = JStringToUtf8(env, dest_chvpack_path);
+        return static_cast<jint>(cohavora_media_plugin_configure_pack_download(
+            rt,
+            pid.empty() ? nullptr : pid.c_str(),
+            url.empty() ? nullptr : url.c_str(),
+            dest.c_str()));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_triggerPackDownload(
+        JNIEnv* env, jclass, jlong runtime_handle, jstring pack_id) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const std::string pid = pack_id ? JStringToUtf8(env, pack_id) : std::string{};
+        return static_cast<jint>(cohavora_media_plugin_trigger_pack_download(
+            rt, pid.empty() ? nullptr : pid.c_str()));
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectBackgroundRgba(
+        JNIEnv* env, jclass, jlong runtime_handle, jbyteArray rgba,
+        jint width, jint height, jint stride_bytes, jstring source_key) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        if (!rgba || width == 0 || height == 0) {
+            return static_cast<jint>(cohavora_video_effect_set_background_rgba(
+                rt, nullptr, 0, 0, 0, nullptr));
+        }
+        if (width < 0 || height < 0 || stride_bytes < 0 || width > 8192 || height > 8192) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t w = static_cast<uint32_t>(width);
+        const uint32_t h = static_cast<uint32_t>(height);
+        const uint32_t row_bytes = w * 4u;
+        const uint32_t eff_stride = stride_bytes == 0 ? row_bytes : static_cast<uint32_t>(stride_bytes);
+        if (eff_stride < row_bytes || eff_stride > 8192u * 16u) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const jsize arr_len = env->GetArrayLength(rgba);
+        const size_t required_bytes =
+            static_cast<size_t>(eff_stride) * static_cast<size_t>(h - 1u) + static_cast<size_t>(row_bytes);
+        if (arr_len < 0 || static_cast<size_t>(arr_len) < required_bytes) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const std::string key = source_key ? JStringToUtf8(env, source_key) : std::string{};
+        jbyte* raw = env->GetByteArrayElements(rgba, nullptr);
+        if (!raw) {
+            ClearPendingJavaException(env);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        const cohavora_status st = cohavora_video_effect_set_background_rgba(
+            rt,
+            reinterpret_cast<const uint8_t*>(raw),
+            w,
+            h,
+            eff_stride,
+            key.empty() ? nullptr : key.c_str());
+        env->ReleaseByteArrayElements(rgba, raw, JNI_ABORT);
+        return static_cast<jint>(st);
+    });
+}
+
+JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectLutRgba(
+        JNIEnv* env, jclass, jlong runtime_handle, jbyteArray rgba,
+        jint width, jint height, jint stride_bytes) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        if (!rgba || width == 0 || height == 0) {
+            return static_cast<jint>(cohavora_video_effect_set_lut_rgba(
+                rt, nullptr, 0, 0, 0));
+        }
+        if (width < 0 || height < 0 || stride_bytes < 0 || width > 4096 || height > 4096) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const uint32_t w = static_cast<uint32_t>(width);
+        const uint32_t h = static_cast<uint32_t>(height);
+        const uint32_t row_bytes = w * 4u;
+        const uint32_t eff_stride = stride_bytes == 0 ? row_bytes : static_cast<uint32_t>(stride_bytes);
+        if (eff_stride < row_bytes || eff_stride > 4096u * 16u) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        const jsize arr_len = env->GetArrayLength(rgba);
+        const size_t required_bytes =
+            static_cast<size_t>(eff_stride) * static_cast<size_t>(h - 1u) + static_cast<size_t>(row_bytes);
+        if (arr_len < 0 || static_cast<size_t>(arr_len) < required_bytes) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        jbyte* raw = env->GetByteArrayElements(rgba, nullptr);
+        if (!raw) {
+            ClearPendingJavaException(env);
+            return COHAVORA_STATUS_INTERNAL_ERROR;
+        }
+        const cohavora_status st = cohavora_video_effect_set_lut_rgba(
+            rt,
+            reinterpret_cast<const uint8_t*>(raw),
+            w,
+            h,
+            eff_stride);
+        env->ReleaseByteArrayElements(rgba, raw, JNI_ABORT);
+        return static_cast<jint>(st);
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_getVideoEffectDiagnosticsJson(
+        JNIEnv* env, jclass, jlong runtime_handle) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt) return nullptr;
+        std::string out;
+        if (!FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
+                return cohavora_video_effect_get_diagnostics_json(rt, buf, cap, out_len);
+            }, out)) {
+            return nullptr;
+        }
+        return SafeNewStringUtf(env, out);
     });
 }
 

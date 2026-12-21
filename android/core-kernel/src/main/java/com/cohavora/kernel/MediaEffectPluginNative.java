@@ -100,6 +100,26 @@ public final class MediaEffectPluginNative {
     public static native String getVideoEffectConfigJson(long runtimeHandle);
     public static native int attachVideoEffectSource(long runtimeHandle, long videoSourceHandle);
     public static native int detachVideoEffectSource(long runtimeHandle, long videoSourceHandle);
+    public static native int configurePackDownload(
+        long runtimeHandle,
+        String packId,
+        String downloadUrl,
+        String destChvpackPath);
+    public static native int triggerPackDownload(long runtimeHandle, String packId);
+    public static native int setVideoEffectBackgroundRgba(
+        long runtimeHandle,
+        byte[] rgba,
+        int width,
+        int height,
+        int strideBytes,
+        String sourceKey);
+    public static native int setVideoEffectLutRgba(
+        long runtimeHandle,
+        byte[] rgba,
+        int width,
+        int height,
+        int strideBytes);
+    public static native String getVideoEffectDiagnosticsJson(long runtimeHandle);
 
     public static native int setAudioDenoiseMode(
         long audioSourceHandle,

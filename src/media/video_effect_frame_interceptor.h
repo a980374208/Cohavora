@@ -46,7 +46,7 @@ public:
                         livekit::VideoCaptureOptions& out_options) override {
         if (!pipeline_) return false;
         auto lease = pipeline_->TryAcquireFrameLease();
-        if (!lease || !pipeline_->ShouldProcess()) {
+        if (!lease || (!pipeline_->ShouldProcess() && !pipeline_->IsPrivacyShieldRequired())) {
             return false;
         }
         if (in_frame.width() <= 0 || in_frame.height() <= 0) {
@@ -93,7 +93,8 @@ public:
             }
         }
 
-        if (attempted_native && !pipeline_->options().enable_cpu_fallback) {
+        if (attempted_native && !pipeline_->options().enable_cpu_fallback &&
+            !pipeline_->IsPrivacyShieldRequired()) {
             return false;
         }
 
@@ -142,6 +143,32 @@ public:
             cpu_in.planes[0] = {reinterpret_cast<uint8_t*>(planes[0].data_ptr), planes[0].stride, w, h, 0};
         } else {
             return false;
+        }
+
+        if (!in_frame.hasNativeBuffer() && pipeline_->CanProcessCpuToNative()) {
+            const bool has_native_factory =
+                static_cast<bool>(livekit::GetNativeVideoBufferFactory(LK_NATIVE_FRAME_DX11_SHARED_NV12)) ||
+                static_cast<bool>(livekit::GetNativeVideoBufferFactory(LK_NATIVE_FRAME_METAL_CVPIXELBUFFER)) ||
+                static_cast<bool>(livekit::GetNativeVideoBufferFactory(LK_NATIVE_FRAME_LINUX_DMABUF)) ||
+                static_cast<bool>(livekit::GetNativeVideoBufferFactory(LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER)) ||
+                static_cast<bool>(livekit::GetNativeVideoBufferFactory(LK_NATIVE_FRAME_OHOS_NATIVEBUFFER));
+            if (has_native_factory) {
+                lk_native_frame_descriptor out_desc{};
+                out_desc.struct_size = sizeof(out_desc);
+                if (pipeline_->ProcessCpuToNativeFrame(cpu_in, out_desc)) {
+                    if (auto factory = livekit::GetNativeVideoBufferFactory(out_desc.frame_kind)) {
+                        if (auto out_buf = factory(out_desc)) {
+                            out_frame = livekit::VideoFrame(
+                                std::move(out_buf), livekit::VideoBufferType::NV12);
+                            out_options = in_options;
+                            return true;
+                        }
+                    }
+                    if (out_desc.release_fn) {
+                        out_desc.release_fn(out_desc.release_owner, nullptr);
+                    }
+                }
+            }
         }
 
         cohavora_video_cpu_frame_v1 cpu_out{};

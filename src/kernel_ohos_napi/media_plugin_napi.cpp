@@ -236,6 +236,165 @@ napi_value NapiVideoEffectDetachSource(napi_env env, napi_callback_info info) {
     return MakeInt32(env, cohavora_video_effect_detach_source(rt, v_box->source));
 }
 
+napi_value NapiMediaPluginConfigurePackDownload(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 4) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    auto* rt = ExtractKernelRuntime(env, argv[0]);
+    std::string pack_id;
+    std::string download_url;
+    std::string dest_path;
+    if (!rt || !GetOptionalUtf8(env, argv[1], &pack_id) ||
+        !GetOptionalUtf8(env, argv[2], &download_url) ||
+        !GetUtf8(env, argv[3], &dest_path)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_media_plugin_configure_pack_download(
+        rt,
+        pack_id.empty() ? nullptr : pack_id.c_str(),
+        download_url.empty() ? nullptr : download_url.c_str(),
+        dest_path.c_str()));
+}
+
+napi_value NapiMediaPluginTriggerPackDownload(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 1) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    auto* rt = ExtractKernelRuntime(env, argv[0]);
+    if (!rt) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    std::string pack_id;
+    if (argc >= 2 && !GetOptionalUtf8(env, argv[1], &pack_id)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_media_plugin_trigger_pack_download(
+        rt, pack_id.empty() ? nullptr : pack_id.c_str()));
+}
+
+napi_value NapiVideoEffectSetBackgroundRgba(napi_env env, napi_callback_info info) {
+    size_t argc = 6;
+    napi_value argv[6]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 5) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    auto* rt = ExtractKernelRuntime(env, argv[0]);
+    if (!rt) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride_bytes = 0;
+    if (!GetUint32(env, argv[2], &width) ||
+        !GetUint32(env, argv[3], &height) ||
+        !GetUint32(env, argv[4], &stride_bytes)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    if (IsNullOrUndefined(env, argv[1]) || width == 0u || height == 0u) {
+        return MakeInt32(env, cohavora_video_effect_set_background_rgba(
+            rt, nullptr, 0, 0, 0, nullptr));
+    }
+    if (width > 8192u || height > 8192u) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const uint8_t* ptr = nullptr;
+    size_t byte_len = 0;
+    if (!BorrowByteSpan(env, argv[1], &ptr, &byte_len) || !ptr) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const uint32_t row_bytes = width * 4u;
+    const uint32_t eff_stride = stride_bytes == 0u ? row_bytes : stride_bytes;
+    if (eff_stride < row_bytes || eff_stride > 8192u * 16u) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const size_t required_bytes =
+        static_cast<size_t>(eff_stride) * static_cast<size_t>(height - 1u) + static_cast<size_t>(row_bytes);
+    if (byte_len < required_bytes) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    std::string source_key;
+    if (argc >= 6 && !GetOptionalUtf8(env, argv[5], &source_key)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_video_effect_set_background_rgba(
+        rt,
+        ptr,
+        width,
+        height,
+        eff_stride,
+        source_key.empty() ? nullptr : source_key.c_str()));
+}
+
+napi_value NapiVideoEffectSetLutRgba(napi_env env, napi_callback_info info) {
+    size_t argc = 5;
+    napi_value argv[5]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 5) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    auto* rt = ExtractKernelRuntime(env, argv[0]);
+    if (!rt) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride_bytes = 0;
+    if (!GetUint32(env, argv[2], &width) ||
+        !GetUint32(env, argv[3], &height) ||
+        !GetUint32(env, argv[4], &stride_bytes)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    if (IsNullOrUndefined(env, argv[1]) || width == 0u || height == 0u) {
+        return MakeInt32(env, cohavora_video_effect_set_lut_rgba(
+            rt, nullptr, 0, 0, 0));
+    }
+    if (width > 4096u || height > 4096u) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const uint8_t* ptr = nullptr;
+    size_t byte_len = 0;
+    if (!BorrowByteSpan(env, argv[1], &ptr, &byte_len) || !ptr) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const uint32_t row_bytes = width * 4u;
+    const uint32_t eff_stride = stride_bytes == 0u ? row_bytes : stride_bytes;
+    if (eff_stride < row_bytes || eff_stride > 4096u * 16u) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const size_t required_bytes =
+        static_cast<size_t>(eff_stride) * static_cast<size_t>(height - 1u) + static_cast<size_t>(row_bytes);
+    if (byte_len < required_bytes) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_video_effect_set_lut_rgba(
+        rt, ptr, width, height, eff_stride));
+}
+
+napi_value NapiVideoEffectGetDiagnosticsJson(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 1) {
+        return MakeStringResult(env, COHAVORA_STATUS_INVALID_ARGUMENT, {});
+    }
+    auto* rt = ExtractKernelRuntime(env, argv[0]);
+    if (!rt) {
+        return MakeStringResult(env, COHAVORA_STATUS_INVALID_ARGUMENT, {});
+    }
+    std::string out;
+    const cohavora_status st = FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
+        return cohavora_video_effect_get_diagnostics_json(rt, buf, cap, out_len);
+    }, out);
+    return MakeStringResult(env, st, out);
+}
+
 napi_value NapiAudioDenoiseSetMode(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value argv[4]{};
@@ -333,6 +492,11 @@ void RegisterMediaPluginNapiMethods(std::vector<napi_property_descriptor>& out) 
     out.push_back(MakeMethod("videoEffectGetConfigJson", &NapiVideoEffectGetConfigJson));
     out.push_back(MakeMethod("videoEffectAttachSource", &NapiVideoEffectAttachSource));
     out.push_back(MakeMethod("videoEffectDetachSource", &NapiVideoEffectDetachSource));
+    out.push_back(MakeMethod("mediaPluginConfigurePackDownload", &NapiMediaPluginConfigurePackDownload));
+    out.push_back(MakeMethod("mediaPluginTriggerPackDownload", &NapiMediaPluginTriggerPackDownload));
+    out.push_back(MakeMethod("videoEffectSetBackgroundRgba", &NapiVideoEffectSetBackgroundRgba));
+    out.push_back(MakeMethod("videoEffectSetLutRgba", &NapiVideoEffectSetLutRgba));
+    out.push_back(MakeMethod("videoEffectGetDiagnosticsJson", &NapiVideoEffectGetDiagnosticsJson));
     out.push_back(MakeMethod("audioDenoiseSetMode", &NapiAudioDenoiseSetMode));
     out.push_back(MakeMethod("audioDenoiseGet3aDirective", &NapiAudioDenoiseGet3aDirective));
     out.push_back(MakeMethod("audioSourceGetDiagnostics", &NapiAudioSourceGetDiagnostics));
