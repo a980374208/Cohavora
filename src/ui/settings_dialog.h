@@ -323,6 +323,7 @@ private:
 	QCheckBox *_screenShareE2ee = nullptr;
 	QCheckBox *_meetingDetailsE2ee = nullptr;
 	QCheckBox *_allE2ee = nullptr;
+	QCheckBox *_persistEncryptedHistory = nullptr;
 	QLineEdit *_e2eeKey = nullptr;
 	QPushButton *_e2eeSaveKey = nullptr;
 	QPushButton *_e2eeClearKey = nullptr;

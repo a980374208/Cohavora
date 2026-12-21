@@ -524,8 +524,9 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeShutdown(
     jclass /*cls*/,
     jlong runtime_handle) {
     JniBoundaryVoid(env, [&] {
-        auto* wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
+        auto* wrapper = UnwrapCheckedRuntime(runtime_handle);
         if (!wrapper) return;
+        wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
         cohavora_kernel_shutdown(wrapper->runtime);
         delete wrapper;
     });
@@ -538,7 +539,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeCreateRoom(
     jlong runtime_handle,
     jobject listener) {
     return JniBoundary<jlong>(env, 0, [&]() -> jlong {
-        auto* runtime_wrapper = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(runtime_handle));
+        auto* runtime_wrapper = UnwrapCheckedRuntime(runtime_handle);
         if (!runtime_wrapper || !runtime_wrapper->runtime) return 0;
 
         std::unique_ptr<RoomListenerContext> listener_ctx;
@@ -609,7 +610,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConnectAsync(
     jboolean signaling_only,
     jobject completion) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -668,7 +669,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDisconnectAsync(
     jlong room_handle,
     jobject completion) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -713,10 +714,11 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDestroyRoom(
     jclass /*cls*/,
     jlong room_handle) {
     JniBoundaryVoid(env, [&] {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         if (!wrapper) return;
         cohavora_room* raw_room = wrapper->room.exchange(nullptr, std::memory_order_acq_rel);
         if (!raw_room) return;
+        wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
 
         cohavora_room_destroy_with_completion(raw_room, [](void* context) {
             ScopedJniEnv attached;
@@ -784,7 +786,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeConfigureWhiteboard(
     jint tick_ms,
     jobject wb_listener) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -894,7 +896,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSubmitWhiteboardStroke(
     jdouble width,
     jdoubleArray points_xy) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room || !points_xy) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -955,7 +957,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSubmitWhiteboardCommand(
     jstring text,
     jdoubleArray points_xy) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -1014,7 +1016,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSetWhiteboardLocked(
     jlong room_handle,
     jboolean locked) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_room_whiteboard_set_locked(raw_room, locked ? 1 : 0));
@@ -1028,7 +1030,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeSetWhiteboardWritersOpen(
     jlong room_handle,
     jboolean open) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_room_whiteboard_set_writers_open(raw_room, open ? 1 : 0));
@@ -1041,7 +1043,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeWhiteboardPolicyFlags(
     jclass /*cls*/,
     jlong room_handle) {
     return JniBoundary<jint>(env, -1, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return -1;
         uint8_t locked = 0;
@@ -1059,7 +1061,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeRetireWhiteboard(
     jclass /*cls*/,
     jlong room_handle) {
     JniBoundaryVoid(env, [&] {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room) return;
         std::lock_guard cfg_lock(wrapper->wb_config_mutex);
@@ -1084,7 +1086,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeFillDirectTelemetryV4(
     jlong room_handle,
     jobject direct_buf) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INVALID_ARGUMENT, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room || !direct_buf) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -1107,7 +1109,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeFillDirectAudioLevelsV4(
     jlong room_handle,
     jobject direct_buf) {
     return JniBoundary<jint>(env, -1, [&]() -> jint {
-        auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+        auto* wrapper = UnwrapCheckedRoom(room_handle);
         cohavora_room* raw_room = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
         if (!raw_room || !direct_buf) {
             return -1;

@@ -208,12 +208,26 @@ bool MeetingTranscriptStore::hasArchive(
 }
 
 MeetingTranscriptArchive MeetingTranscriptStore::loadArchive(
-    const QString &accountScope, const QString &meetingId, bool *writable) const {
+    const QString &accountScope,
+    const QString &meetingId,
+    bool *writable,
+    bool *wasPlaintextOut) const {
     MeetingTranscriptArchive result;
     if (writable) *writable = false;
+    if (wasPlaintextOut) *wasPlaintextOut = false;
     if (meetingId.trimmed().isEmpty()) return result;
-    const auto source = readHistoryObject(archiveFilePath(accountScope, meetingId),
-        kTranscriptStorageSchemaVersion, QStringLiteral("entries"), kMaxArchiveFileBytes, true);
+    const QString safeScope = meetingArchiveSegment(accountScope, QStringLiteral("anonymous"));
+    const QString safeMeeting = meetingArchiveSegment(meetingId, QStringLiteral("meeting"));
+    const auto source = readHistoryObject(
+        archiveFilePath(accountScope, meetingId),
+        kTranscriptStorageSchemaVersion,
+        QStringLiteral("entries"),
+        kMaxArchiveFileBytes,
+        true,
+        QStringLiteral("meeting_transcripts"),
+        safeScope,
+        safeMeeting,
+        wasPlaintextOut);
     if (!source) return result;
     if (writable) *writable = true;
     if (source->isEmpty()) return result;
@@ -295,7 +309,11 @@ bool MeetingTranscriptStore::saveArchive(
         root.insert(QStringLiteral("minutes"), serializeMinutes(archive.minutes));
     }
 
-    return saveBoundedMeetingArchive(path, root, QStringLiteral("entries"), kMaxArchiveFileBytes);
+    const QString safeScope = meetingArchiveSegment(accountScope, QStringLiteral("anonymous"));
+    const QString safeMeeting = meetingArchiveSegment(meetingId, QStringLiteral("meeting"));
+    return saveBoundedMeetingArchive(
+        path, root, QStringLiteral("entries"), kMaxArchiveFileBytes,
+        QStringLiteral("meeting_transcripts"), safeScope, safeMeeting);
 }
 
 bool MeetingTranscriptStore::saveMinutes(

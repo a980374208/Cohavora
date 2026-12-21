@@ -145,7 +145,7 @@ export class AiModelCapabilitiesResolver {
 
   public static isAllowedSpeechEndpointUri(
     uri: string,
-    allowCleartextHttp: boolean = false
+    _allowCleartextHttp: boolean = false
   ): boolean {
     const parsed: ParsedEndpointUrlParts | null = AiModelCapabilitiesResolver.parseEndpointUrlParts(uri);
     if (parsed === null || parsed.hasUserInfo || parsed.hasFragment) {
@@ -157,10 +157,7 @@ export class AiModelCapabilitiesResolver {
       return false;
     }
     const isLoopback: boolean = AiModelCapabilitiesResolver.isLoopbackHost(parsed.host);
-    if (parsed.scheme === 'ws' && !isLoopback) {
-      return false;
-    }
-    if (parsed.scheme === 'http' && !isLoopback && !allowCleartextHttp) {
+    if ((parsed.scheme === 'ws' || parsed.scheme === 'http') && !isLoopback) {
       return false;
     }
     if (isHttp && parsed.hasQuery) {

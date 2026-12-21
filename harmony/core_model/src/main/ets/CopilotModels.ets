@@ -249,7 +249,8 @@ export function cloneAiAgentProfile(src: AiAgentProfile): AiAgentProfile {
     connectTimeoutMs: src.connectTimeoutMs,
     idleTimeoutMs: src.idleTimeoutMs,
     supportsVision: src.supportsVision,
-    supportsReasoning: src.supportsReasoning
+    supportsReasoning: src.supportsReasoning,
+    enableSemanticFollowups: src.enableSemanticFollowups
   };
 }
 
@@ -498,4 +499,5 @@ export interface SavedMeetingMinutesItem {
   markdown: string;
   source: 'native_c_extractor' | 'llm_enhanced';
   minutesSource?: MeetingMinutesSource;
+  e2eeRequired?: boolean;
 }

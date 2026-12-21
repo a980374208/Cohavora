@@ -34,6 +34,11 @@ object AiModelCapabilitiesResolver {
         "content-length",
         "transfer-encoding",
         "connection",
+        "proxy-authorization",
+        "upgrade",
+        "te",
+        "trailer",
+        "keep-alive",
     )
 
     private val RFC7230_TOKEN_SYMBOLS = setOf(
@@ -102,6 +107,8 @@ object AiModelCapabilitiesResolver {
         "password",
         "sig",
         "signature",
+        "x-goog-api-key",
+        "x-api-key",
     )
 
     internal fun toHttpEquivalentUriString(rawUrl: String): String {
@@ -163,7 +170,10 @@ object AiModelCapabilitiesResolver {
         val trimmed = name.trim()
         if (trimmed.length !in 1..MAX_CUSTOM_HEADER_NAME_LEN) return false
         if (!trimmed.all(::isRfc7230TokenChar)) return false
-        return trimmed.lowercase() !in FORBIDDEN_CUSTOM_HEADER_NAMES
+        val lower = trimmed.lowercase()
+        if (lower in FORBIDDEN_CUSTOM_HEADER_NAMES) return false
+        if (lower.startsWith("proxy-") || lower.startsWith("sec-")) return false
+        return true
     }
 
     fun isValidCustomHeaderValue(value: String): Boolean {

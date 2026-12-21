@@ -66,6 +66,7 @@ struct MeetingRecord {
     qint64 scheduledTimeSeconds = 0;
     qint64 meetingDurationSeconds = 0;
     QString timeZone;
+    bool hasPassword = false;
     std::optional<bool> e2eeRequired;
     MeetingSettings settings;
     MeetingRepeatRule repeatRule;

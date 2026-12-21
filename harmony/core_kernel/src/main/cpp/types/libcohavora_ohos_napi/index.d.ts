@@ -2293,6 +2293,17 @@ export interface CohavoraOhosNapiModule {
   moderationDecodeStreamOperateLocal(payload: ArrayBuffer | Uint8Array, localUserId: string): string;
   moderationEncodeHandJson(raised: boolean): string;
   moderationDecodeHandJson(rawJson: string): number;
+  moderationParseRoomAuthorityJson(rawMetadataJson: string): string;
+  moderationAuthorizeAction(
+    originIsServer: boolean,
+    senderIdentity: string,
+    claimedOperatorId: string,
+    targetIdentity: string,
+    effectiveHostId: string,
+    coHostIds: Array<string>,
+    actionKind: number
+  ): boolean;
+  moderationDecodeNotifyJson(payload: ArrayBuffer | Uint8Array, localUserId: string): string;
   transcriptAggregatorCreate(maxEntries: number): Object;
   transcriptAggregatorDestroy(handle: Object): void;
   transcriptAggregatorClear(handle: Object): void;

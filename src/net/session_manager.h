@@ -135,6 +135,7 @@ struct MeetingSecurityPreferences {
     bool screenShareE2ee = false;
     bool meetingDetailsE2ee = false;
     bool allMeetingsE2ee = false;
+    bool persistEncryptedMeetingHistory = false;
 
     bool operator==(const MeetingSecurityPreferences &) const = default;
 };
