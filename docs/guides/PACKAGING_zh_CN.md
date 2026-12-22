@@ -12,7 +12,9 @@ Windows 打包前先完成 [Windows 桌面构建](BUILD_zh_CN.md#windows-桌面�
 cpack --config out/build/windows-x64-release/CPackConfig.cmake -C Release -G ZIP
 ```
 
-输出位于 `out/build/windows-x64-release/packages/`，文件名为 `Cohavora-<版本>-Windows-x64.zip`。包内运行文件的相对布局如下，解压和分发时须完整保留：
+输出位于 `out/build/windows-x64-release/packages/`，文件名为 `Cohavora-<版本>-Windows-x64.zip`。默认配置 `COHAVORA_BUILTIN_RENDER_BACKENDS=ON` 下，DX11 与 OpenGL 渲染后端已静态链入 `Cohavora.exe`，因此默认 ZIP 仅含 `Cohavora.exe`（无 `renderers/` 目录）。
+
+仅在显式使用 `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF` 构建时，CPack 才会附带独立覆写模块，解压和分发时须完整保留以下相对布局：
 
 ```text
 Cohavora.exe
@@ -70,7 +72,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 `$q` 和 `$f` 是 Inno Setup 签名命令占位符：`$q` 表示引号，`$f` 已包含待签文件路径的引号。上面使用单引号格式字符串，避免 PowerShell 提前展开占位符；云签名工具同样通过 `/Scohavora=` 传入命令并以 `$f` 接收文件路径。证书位于本机计算机证书库时按工具配置增加 `/sm`。签名失败不自动重试，避免重复凭据提示或远程签名请求。
 
-直接编译 ISS 且未覆盖参数时，默认读取 `../Cohavora-test/build-debug/src/app/Release/`，输出至 `out/installer/Cohavora-<版本>-x64-Setup.exe`；使用标准 Release 预设时须像上例一样显式传入 `AppBuildDir`。版本来自 `Cohavora.exe` 的版本资源，与构建该 EXE 时的 CMake `PROJECT_VERSION` 一致，无需在安装脚本中另行维护。缺少 EXE、任一渲染 DLL、版本资源或中文语言文件时，编译会明确报错。
+直接编译 ISS 且未覆盖参数时，默认读取 `../Cohavora-test/build-debug/src/app/Release/`，输出至 `out/installer/Cohavora-<版本>-x64-Setup.exe`；使用标准 Release 预设时须像上例一样显式传入 `AppBuildDir`。版本来自 `Cohavora.exe` 的版本资源，与构建该 EXE 时的 CMake `PROJECT_VERSION` 一致，无需在安装脚本中另行维护。缺少 EXE、版本资源、中文语言文件（或启用 `ExternalRenderers` 时缺少任一渲染 DLL），编译会明确报错。
 
 ISCC 签署最终安装包、卸载程序及其需要的临时副本；打包前已构建的应用 EXE 和 renderer DLL 不会因此自动获得签名。卸载程序签名缓存保存在输出目录；更换证书或签名策略时使用新的输出目录。签名打包不要传入 ISCC 的禁用签名参数。使用受信任证书及时间戳后，用下列 Microsoft SignTool 命令验证最终安装包，所有非零退出码（含警告）均需处理；本机自签名且未加时间戳的包默认不会通过这项公众信任检查：
 
@@ -80,19 +82,20 @@ $Installer = 'out/installer/Cohavora-<版本>-x64-Setup.exe'
 if ($LASTEXITCODE -ne 0) { throw '安装包 Authenticode 验证失败或存在警告' }
 ```
 
-确认安装包的签名状态后，再使用 `packaging/updates/update_manifest.py create` 对最终安装包计算大小、SHA-256 并生成 Ed25519 签名的 `latest.json`；生成清单后不得再次签名或修改安装包。参考 [Inno Setup 签名工具配置](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)、[Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) 和 [New-SelfSignedCertificate](https://learn.microsoft.com/en-us/powershell/module/pki/new-selfsignedcertificate)。
+确认安装包的签名状态后，再使用 `packaging/updates/update_manifest.py create` 对最终安装包计算大小、SHA-256 并生成 Ed25519 签名的 `latest.json`；生成清单后不得再次签名或修改安装包。Windows 更新检查默认强制 HTTPS（`COHAVORA_UPDATE_ALLOW_HTTP_ORIGIN=OFF`），并在启动安装器前强制执行 `WinVerifyTrust` Authenticode 验签（支持 `COHAVORA_UPDATE_TRUSTED_SIGNER_SHA256S`／`COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES` 证书固定与可选清单 `expires_at` 新鲜度字段）。参考 [Inno Setup 签名工具配置](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)、[Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) 和 [New-SelfSignedCertificate](https://learn.microsoft.com/en-us/powershell/module/pki/new-selfsignedcertificate)。
 
-标准包使用上述三个运行文件、应用图标和项目 `LICENSE`。需要随包交付 HEVC 解码时，给 `build-installer.ps1` 增加 `-IncludeHevc`。脚本先按锁定清单校验 `media-codecs` 下的运行库及许可证，再交给 Inno Setup。升级为标准包时，安装器会移除此前打包的 HEVC 运行库。正式发布使用 `-Production`，同时传入发行渠道指定的证书指纹和时间戳 URL。
+标准包默认仅包含 `Cohavora.exe`、应用图标（`cohavora.ico`）和项目 [LICENSE](../../LICENSE)（DX11／OpenGL 渲染器已默认静态链入，升级时会自动清理旧版遗留的 `renderers/*.dll`）。仅当构建显式开启 `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF` 时，给 `build-installer.ps1` 传入 `-ExternalRenderers`（或向 `ISCC.exe` 传 `/DExternalRenderers=1`）。需要随包交付 HEVC 解码时，给 `build-installer.ps1` 增加 `-IncludeHevc`：脚本先按 [h265-runtime-profile.json](../../build/prepare/h265-runtime-profile.json) 校验最小化 LGPLv2.1 运行库与许可证（`avcodec-61.dll`、`avutil-59.dll`、`licenses/ffmpeg/COPYING.LGPLv2.1`），再交给 Inno Setup；升级时无论是否包含 HEVC 都会清理历史 GPL／x264／swresample／zlib 遗留文件。正式发布使用 `-Production`，同时传入发行渠道指定的证书指纹和时间戳 URL。
 
 支持以下预处理参数。默认路径相对于脚本位置，不依赖命令执行目录；覆盖路径时请使用绝对路径，并将整个 `/D名称=值` 参数放在双引号内，以支持路径中的空格。
 
 | 参数 | 默认值／用途 |
 | --- | --- |
-| `AppBuildDir` | 直接编译 ISS 时默认为 `../Cohavora-test/build-debug/src/app/Release/`；可覆盖为包含 EXE 和 `renderers/` 的运行目录，或干净的 CMake install 暂存目录 |
+| `AppBuildDir` | 直接编译 ISS 时默认为 `../Cohavora-test/build-debug/src/app/Release/`；可覆盖为包含 `Cohavora.exe`（启用 `ExternalRenderers` 时还需含 `renderers/`）的运行目录，或干净的 CMake install 暂存目录 |
 | `OutputDir` | 仓库下的 `out/installer/` |
 | `ChineseMessagesFile` | Inno Setup 安装目录下的 `Languages/ChineseSimplified.isl` |
-| `PackageCompression` | `lzma2/max`，兼顾体积与编译资源占用；本地快速验证可用 `lzma2/fast` |
-| `IncludeHevc` | 默认省略。使用打包脚本的 `-IncludeHevc` 校验并打入 HEVC 运行库与许可证 |
+| `PackageCompression` | `lzma2/ultra64`（配 `LZMADictionarySize=65536` 与 `SolidCompression=yes`）；本地快速验证可传 `-Compression lzma2/fast` 或 `/DPackageCompression=lzma2/fast` |
+| `ExternalRenderers` | 默认省略（静态内建渲染后端）；`-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF` 构建需向脚本传 `-ExternalRenderers` 或向 ISCC 传 `/DExternalRenderers=1` |
+| `IncludeHevc` | 默认省略。使用打包脚本的 `-IncludeHevc` 校验并打入最小化 LGPLv2.1 HEVC 运行库与许可证（`avcodec-61.dll` + `avutil-59.dll` + `COPYING.LGPLv2.1`） |
 
 例如对已经构建好的 Release 产物使用一个新的暂存目录打包（省略 `--prefix` 时会安装到预设默认的 `out/install/windows-x64-release`）：
 
@@ -111,8 +114,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 ---
 
-## Ubuntu、Android 安装包与升级清单
+## Ubuntu、Android、HarmonyOS 安装包与升级清单
 
-- **Ubuntu 安装包（DEB / tar.gz / 调试符号包）**：在完成 `ubuntu-x64`（传 `--build-dir out/build/ubuntu-x64`）或兼容预设 `ubuntu-product` 构建后，使用 [packaging/linux/package.py](../../packaging/linux/package.py) 校验源码与许可证材料并调用 CPack 生成包文件，详见 [Ubuntu 打包说明](../../packaging/linux/README.md)。
-- **Android 安装包（APK / AAB）**：在 `android/` 工程中使用 `:app:assembleDebug`（开发调试）、`:app:assembleLocalRelease`（本地混淆与缩减验证）、`:app:assembleRelease`／`:app:bundleRelease`（正式生产签名）或 `:app:assembleDirectRelease`（启用直分发更新通道的生产签名 APK），签名校验参数见 [Android 安装包说明](../../packaging/README.android-release.md)。
-- **多端签名更新清单与符号归档**：Windows（`update_manifest.py`）、Linux（`linux_update_manifest.py`）和 Android（`android_update_manifest.py`）分别使用独立的 Ed25519 签名清单与公钥信任配置，详细协议与离线签名步骤见 [升级发行工具说明](../../packaging/updates/README.md)；桌面构建产物的调试符号归档工具见 [符号归档说明](../../packaging/README.symbols.md)。
+- **Ubuntu 安装包（DEB / `.tar.xz` / 调试符号包 / VAAPI 伴随归档）**：在完成 `ubuntu-x64`（传 `--build-dir out/build/ubuntu-x64`）或兼容预设 `ubuntu-product` 构建后，使用 [packaging/linux/package.py](../../packaging/linux/package.py) 校验源码与许可证材料并调用 CPack 生成包文件。`--generator all` 默认产出 `DEB`（默认 `zstd` 压缩）与 `TXZ`（`.tar.xz`；仍可用 `--generator TGZ` 选择 `.tar.gz`），并生成 LGPLv2.1 VAAPI 源码与重链伴随归档（`cohavora-vaapi-source-relink-<版本>.tar.xz` 及 `.sha256`，除非开启 `COHAVORA_LINUX_EMBED_VAAPI_SOURCE=ON`），详见 [Ubuntu 打包说明](../../packaging/linux/README.md)。
+- **Android 安装包（APK / AAB / 可选插件 APK）**：在 `android/` 工程中使用 `:app:assembleDebug`（开发调试）、`:app:assembleLocalRelease`（本地混淆与缩减验证）、`:app:assembleRelease`／`:app:bundleRelease`（正式生产签名；AAB 可传 `-PcohavoraBundlePackaging=true` 关闭 legacy `jniLibs` 打包）或 `:app:assembleDirectRelease`（启用直分发更新通道的生产签名 APK），并可按需构建配套插件 APK（`:plugin-ai-litert`、含 `v68`／`v69`／`v73`／`v75`／`v79` HTP flavor 的 `:plugin-ai-qnn` 与 `:plugin-asr`）；签名校验参数见 [Android 安装包说明](../../packaging/README.android-release.md)。
+- **HarmonyOS NEXT 安装包（签名 Release HAP 与校验）**：先构建 `kernel-ohos-arm64-release`（`OHOS_STL=c++_static`、`COHAVORA_ENABLE_AUTOMATION_WS=OFF`），再执行 `python harmony/scripts/stage_native_libs.py --build-type release --arch arm64-v8a` 暂存原生库，通过 Hvigor 构建签名 Release HAP（要求签名环境变量与 64 位十六进制 `COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX`，`harmony/entry/build-profile.json5` 会剥离调试符号并排除 `x86_64`），最后用 [harmony/scripts/verify_ohos_release.py](../../harmony/scripts/verify_ohos_release.py) 完成签名、证书与更新公钥校验。
+- **多端签名更新清单与符号归档**：Windows（`update_manifest.py`，`schema 1`）、Linux（`linux_update_manifest.py`，`schema 2`）、Android（`android_update_manifest.py`，`schema 3`）和 HarmonyOS（[ohos_update_manifest.py](../../packaging/updates/ohos_update_manifest.py)，`schema 3` 及有界 HAP Central Directory 校验）分别使用独立的 Ed25519 签名清单与公钥信任配置，并均支持可选 `expires_at` 防重放新鲜度字段；详细协议与离线签名步骤见 [升级发行工具说明](../../packaging/updates/README.md)，桌面构建产物的调试符号归档工具见 [符号归档说明](../../packaging/README.symbols.md)。

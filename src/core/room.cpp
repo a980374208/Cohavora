@@ -598,7 +598,7 @@ void Room::Log(const std::string& cat, const std::string& tag, const std::string
     if (!admission) return;
     LogHandler h;
     {
-        std::lock_guard lock(room_mutex_);
+        std::lock_guard lock(log_handler_mutex_);
         h = log_handler_;
     }
     if (h) {
@@ -712,6 +712,9 @@ void Room::Retire() {
         byte_handlers.swap(byte_stream_handlers_);
         local_data_track_schemas_.clear();
         remote_data_track_schemas_.clear();
+    }
+    {
+        std::lock_guard log_lock(log_handler_mutex_);
         log = std::move(log_handler_);
     }
     retire_lock.unlock(); // Application-owned callback destructors run unlocked.
@@ -2632,6 +2635,7 @@ void Room::Disconnect(RoomDisconnectReason reason) {
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
     cohavora::platform::TrimProcessHeap();
+    WebRTCManager::Instance().TrimThreadHeaps();
 }
 
 asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
@@ -2810,6 +2814,7 @@ asio::awaitable<void> Room::DisconnectAsync(RoomDisconnectReason reason) {
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
     cohavora::platform::TrimProcessHeap();
+    WebRTCManager::Instance().TrimThreadHeaps();
 }
 
 void Room::BeginServerDisconnect(
@@ -2994,6 +2999,7 @@ asio::awaitable<void> Room::FinalizeServerDisconnectAsync(
     DeliverLifecycleListenerEvent(std::move(delivery));
     disconnect_operation.Finish(telemetry::OperationOutcome::Success);
     cohavora::platform::TrimProcessHeap();
+    WebRTCManager::Instance().TrimThreadHeaps();
 }
 
 
@@ -4360,6 +4366,7 @@ void Room::UpdateParticipants(
     std::vector<std::string> removed_video_telemetry_keys;
     std::vector<std::string> removed_audio_telemetry_keys;
     std::vector<std::shared_ptr<Track>> removed_tracks;
+    std::vector<OutputBinding> mute_output_bindings;
 
     {
         std::lock_guard lock(room_mutex_);
@@ -4672,8 +4679,11 @@ void Room::UpdateParticipants(
                         // source is projected to the same track read by render.
                         if (pub->track()) pub->track()->set_source(TrackSourceFromProto(t_info.source()));
                         // Detect mute / video toggle state changes
-                        if (pub->track() && pub->track()->muted() != t_info.muted()) {
-                            pub->track()->set_muted(t_info.muted());
+                        if (const auto track = pub->track(); track && track->muted() != t_info.muted()) {
+                            track->muted_.store(t_info.muted(), std::memory_order_relaxed);
+                            if (auto native = track->rtc_track()) {
+                                mute_output_bindings.push_back({track, std::move(native)});
+                            }
                             changed_mute_events.push_back({remote, pub, t_info.muted()});
                             if (emit_events) {
                                 EnqueueParticipantEventLocked(MakeTrackEventLocked(
@@ -4882,6 +4892,9 @@ void Room::UpdateParticipants(
         }
     }
     RemoveRemoteMediaTrackReferences(removed_tracks);
+    for (const auto& binding : mute_output_bindings) {
+        ApplyRemoteOutput(binding, false);
+    }
 
     for (const auto& [publication, serial] : encryption_rejected_bindings)
         DetachRemotePublicationMedia(publication.get(), true, serial);
@@ -5057,6 +5070,7 @@ void Room::UpdateTrackMute(
     std::shared_ptr<Participant> target_participant;
     std::shared_ptr<TrackPublication> target_pub;
     std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
+    std::optional<OutputBinding> mute_output_binding;
 
     {
         std::lock_guard lock(room_mutex_);
@@ -5082,7 +5096,10 @@ void Room::UpdateTrackMute(
         }
         if (target_participant && target_pub) {
             if (const auto track = target_pub->track()) {
-                track->set_muted(mute.muted());
+                track->muted_.store(mute.muted(), std::memory_order_relaxed);
+                if (auto native = track->rtc_track()) {
+                    mute_output_binding = OutputBinding{track, std::move(native)};
+                }
             }
             EnqueueParticipantEventLocked(MakeTrackEventLocked(
                 ParticipantEventKind::TrackMuted,
@@ -5094,6 +5111,10 @@ void Room::UpdateTrackMute(
                 target_participant,
                 target_participant.get() == local_participant_.get()));
         }
+    }
+
+    if (mute_output_binding) {
+        ApplyRemoteOutput(*mute_output_binding, false);
     }
 
     if (target_participant && target_pub) {

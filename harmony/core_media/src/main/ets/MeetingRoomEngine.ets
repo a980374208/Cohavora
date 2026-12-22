@@ -171,6 +171,7 @@ export type MeetingStateListener = (state: MeetingUiState, moderationNotice?: st
 export type WhiteboardSceneListener = (scene: WhiteboardScene) => void;
 export type QosUpdateListener = (qos: QosMetricsSnapshot) => void;
 export type AudioLevelListener = (identity: string, audioLevel: number, isSpeaking: boolean) => void;
+export type ViewportSyncListener = (page: number, pageSize: number, layoutMode: string) => void;
 export type MeetingDisconnectNoticeListener = (reasonCode: string, message: string) => void;
 
 export interface DeviceMediaBudgetConfig {
@@ -298,11 +299,13 @@ export class MeetingRoomEngine {
   private viewportLayoutMode: number = 1;
   private viewportPage: number = 0;
   private viewportMaxTiles: number = 4;
+  private lastAppliedViewportPlanKey: string = '';
   private viewportPageSize: number = 4;
   private viewportWidth: number = 1280;
   private viewportHeight: number = 720;
   private viewportStageWidthVp: number = 360;
   private viewportStageHeightVp: number = 640;
+  private viewportStageMeasured: boolean = false;
   private viewportDevicePixelRatio: number = 2.0;
   private viewportRemoteVideoEnabled: boolean = true;
   private viewportWindowVisible: boolean = true;
@@ -319,6 +322,9 @@ export class MeetingRoomEngine {
   private participantIncarnationCounter: number = 1;
   private participantIncarnations: Map<string, NativeParticipantIdentityKey> = new Map<string, NativeParticipantIdentityKey>();
   private participantSids: Map<string, string> = new Map<string, string>();
+  private burstSyncTimerId: number = -1;
+  private burstSyncNeedsHostRefresh: boolean = false;
+  private burstSyncNeedsPlan: boolean = false;
 
   private settings: UserSettings = createDefaultUserSettings();
   private resolvedChatApiKey: string = '';
@@ -332,6 +338,7 @@ export class MeetingRoomEngine {
   private whiteboardListeners: Array<WhiteboardSceneListener> = [];
   private qosListeners: Array<QosUpdateListener> = [];
   private audioLevelListeners: Array<AudioLevelListener> = [];
+  private viewportSyncListener: ViewportSyncListener | null = null;
   private chatVersion: number = 0;
   private cachedChatSnapshotVersion: number = -1;
   private cachedChatSnapshot: Array<ChatMessage> = [];
@@ -1276,6 +1283,18 @@ export class MeetingRoomEngine {
     }
   }
 
+  public setViewportSyncListener(listener: ViewportSyncListener | null): void {
+    this.viewportSyncListener = listener;
+  }
+
+  public requestViewportSync(page: number, pageSize: number, layoutMode: string): boolean {
+    if (this.viewportSyncListener === null) {
+      return false;
+    }
+    this.viewportSyncListener(page, pageSize, layoutMode);
+    return true;
+  }
+
   private cleanupCancelledJoinControllers(): void {
     if (this.roomHandle <= 0 && this.state.meetingId.length === 0) {
       this.audioRouteController.stop();
@@ -1552,6 +1571,7 @@ export class MeetingRoomEngine {
       this.lastRecordingPath = preStopPath;
     }
     this.viewportVisibleIdentities = [];
+    this.viewportStageMeasured = false;
     this.stopQosPolling();
     this.stopOutboundPump();
     this.stopMicLevelPolling();
@@ -1598,6 +1618,7 @@ export class MeetingRoomEngine {
       this.chatTransferSession = null;
     }
 
+    this.clearBurstRoomSync();
     if (this.whiteboardHandle > 0) {
       const wb: number = this.whiteboardHandle;
       this.whiteboardHandle = 0;
@@ -1616,6 +1637,7 @@ export class MeetingRoomEngine {
     if (this.roomHandle > 0) {
       const r: number = this.roomHandle;
       this.roomHandle = 0;
+      this.lastAppliedViewportPlanKey = '';
       try {
         KernelNativeBridge.roomE2eeZeroSharedKey(r);
       } catch (zErr) {
@@ -2081,6 +2103,7 @@ export class MeetingRoomEngine {
     }
     try {
       KernelNativeBridge.roomSetViewportMediaPlan(this.roomHandle, plan);
+      this.lastAppliedViewportPlanKey = `${this.roomHandle}|${JSON.stringify(plan)}`;
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'setViewportMediaPlan', err as Object);
     }
@@ -2097,6 +2120,12 @@ export class MeetingRoomEngine {
     try {
       const disp: display.Display = display.getDefaultDisplaySync();
       const density: number = Math.max(1, disp.densityPixels);
+      const dispWVp: number = Math.max(160, Math.round(disp.width / density));
+      const dispHVp: number = Math.max(90, Math.round(disp.height / density));
+      if (!this.viewportStageMeasured) {
+        this.viewportStageWidthVp = dispWVp;
+        this.viewportStageHeightVp = dispHVp;
+      }
       const shortSideVp: number = Math.min(disp.width, disp.height) / density;
       this.viewportDevicePixelRatio = Math.max(1.0, Math.min(4.0, density));
       if (shortSideVp >= 600) {
@@ -2140,6 +2169,12 @@ export class MeetingRoomEngine {
       }
       if (options.stageHeightVp !== undefined && options.stageHeightVp > 0) {
         this.viewportStageHeightVp = Math.max(90, Math.round(options.stageHeightVp));
+      }
+      if (
+        options.stageWidthVp !== undefined && options.stageWidthVp > 0 &&
+        options.stageHeightVp !== undefined && options.stageHeightVp > 0
+      ) {
+        this.viewportStageMeasured = true;
       }
       if (options.devicePixelRatio !== undefined && Number.isFinite(options.devicePixelRatio)) {
         this.viewportDevicePixelRatio = Math.max(1.0, Math.min(4.0, options.devicePixelRatio));
@@ -2253,8 +2288,16 @@ export class MeetingRoomEngine {
     return JSON.stringify(out);
   }
 
-  private applyCurrentViewportMediaPlan(): void {
-    this.setViewportMediaPlan(this.getViewportMediaPlanSnapshot());
+  private applyCurrentViewportMediaPlan(force: boolean = false): void {
+    if (this.roomHandle <= 0 || !this.state.connected) {
+      return;
+    }
+    const plan: NativeViewportMediaPlan = this.getViewportMediaPlanSnapshot();
+    const planKey: string = `${this.roomHandle}|${JSON.stringify(plan)}`;
+    if (!force && planKey === this.lastAppliedViewportPlanKey) {
+      return;
+    }
+    this.setViewportMediaPlan(plan);
   }
 
   public sendChatMessage(
@@ -3617,7 +3660,7 @@ export class MeetingRoomEngine {
             } catch (_miRecErr) {
             }
           }
-          this.applyCurrentViewportMediaPlan();
+          this.applyCurrentViewportMediaPlan(true);
           this.recorder.rebindRoom(this.roomHandle);
           if (!recovered && this.frameTraceMode !== FrameTraceModeUi.OFF && this.roomHandle > 0) {
             try {
@@ -3780,6 +3823,7 @@ export class MeetingRoomEngine {
         } else if (connState === KernelConnectionState.FAILED || connState === KernelConnectionState.DISCONNECTED) {
           this.state.connected = false;
           this.state.reconnecting = false;
+          this.clearBurstRoomSync();
           this.invalidateQosSamples();
           const classified: MeetingDisconnectReason = MeetingDisconnectNotice.classify(reason, message);
           const notice: string = MeetingDisconnectNotice.format(classified, message);
@@ -3830,9 +3874,7 @@ export class MeetingRoomEngine {
         } else if (eventType === 1) {
           this.removeRemoteParticipant(participantIdentity);
         }
-        this.refreshHostAndSidFromNativeRoom();
-        this.applyCurrentViewportMediaPlan();
-        this.notifyState();
+        this.scheduleBurstRoomSync(gen, true, true);
       },
 
       onTrackEvent: (
@@ -3844,9 +3886,9 @@ export class MeetingRoomEngine {
         muted: boolean
       ): void => {
         if (gen !== this.currentRoomGeneration) return;
-        this.applyRemoteTrackEvent(eventType, participantIdentity, trackSid, source, kind, muted);
-        this.applyCurrentViewportMediaPlan();
-        this.notifyState();
+        if (this.applyRemoteTrackEvent(eventType, participantIdentity, trackSid, source, kind, muted)) {
+          this.scheduleBurstRoomSync(gen, false, true);
+        }
       },
 
       onActiveSpeakers: (identities: Array<string>): void => {
@@ -3862,7 +3904,7 @@ export class MeetingRoomEngine {
           }
         }
         if (changed) {
-          this.notifyState();
+          this.scheduleBurstRoomSync(gen, false, false);
         }
       },
 
@@ -4104,7 +4146,7 @@ export class MeetingRoomEngine {
           }
         }
         if (changed) {
-          this.notifyState();
+          this.scheduleBurstRoomSync(gen, false, false);
         }
       },
 
@@ -5173,37 +5215,62 @@ export class MeetingRoomEngine {
     source: number,
     kind: number,
     muted: boolean
-  ): void {
+  ): boolean {
     const active: boolean = eventType === 0 && !muted;
+    let changed: boolean = false;
     for (let i: number = 0; i < this.state.participants.length; i++) {
       const p: ParticipantUiState = this.state.participants[i];
       if (p.identity !== identity) {
         continue;
       }
       if (kind === KernelTrackKind.AUDIO && source !== KernelTrackSource.SCREEN_SHARE_AUDIO) {
-        p.micMuted = !active;
+        const nextMuted: boolean = !active;
+        if (p.micMuted !== nextMuted) {
+          p.micMuted = nextMuted;
+          changed = true;
+        }
       } else if (kind === KernelTrackKind.VIDEO && source === KernelTrackSource.SCREEN_SHARE) {
-        if (eventType !== 0 && p.screenShareTrackSid !== trackSid) return;
-        p.screenShareEnabled = eventType === 0;
-        p.screenShareTrackSid = eventType === 0 ? trackSid : '';
+        if (eventType !== 0 && p.screenShareTrackSid !== trackSid) return false;
+        const nextShareEnabled: boolean = eventType === 0;
+        const nextShareSid: string = eventType === 0 ? trackSid : '';
+        if (p.screenShareEnabled !== nextShareEnabled) {
+          p.screenShareEnabled = nextShareEnabled;
+          changed = true;
+        }
+        if (p.screenShareTrackSid !== nextShareSid) {
+          p.screenShareTrackSid = nextShareSid;
+          changed = true;
+        }
         if (eventType === 0) {
-          this.state.activeShareParticipantId = identity;
-          this.state.activeShareTrackSid = trackSid;
-          this.annotationBus.setActiveShareScope(identity, trackSid);
-          this.syncRemoteControlShareTarget();
+          if (this.state.activeShareParticipantId !== identity || this.state.activeShareTrackSid !== trackSid) {
+            this.state.activeShareParticipantId = identity;
+            this.state.activeShareTrackSid = trackSid;
+            this.annotationBus.setActiveShareScope(identity, trackSid);
+            this.syncRemoteControlShareTarget();
+            changed = true;
+          }
         } else if (this.state.activeShareParticipantId === identity && this.state.activeShareTrackSid === trackSid) {
           this.state.activeShareParticipantId = '';
           this.state.activeShareTrackSid = '';
           this.annotationBus.setActiveShareScope('', '');
           this.syncRemoteControlShareTarget();
+          changed = true;
         }
       } else if (kind === KernelTrackKind.VIDEO) {
-        if (eventType !== 0 && p.cameraTrackSid !== trackSid) return;
-        p.cameraEnabled = active;
-        p.cameraTrackSid = eventType === 0 ? trackSid : '';
+        if (eventType !== 0 && p.cameraTrackSid !== trackSid) return false;
+        const nextCamSid: string = eventType === 0 ? trackSid : '';
+        if (p.cameraEnabled !== active) {
+          p.cameraEnabled = active;
+          changed = true;
+        }
+        if (p.cameraTrackSid !== nextCamSid) {
+          p.cameraTrackSid = nextCamSid;
+          changed = true;
+        }
       }
       break;
     }
+    return changed;
   }
 
   private updateLocalParticipantFlags(): void {
@@ -5361,6 +5428,44 @@ export class MeetingRoomEngine {
     for (let i: number = 0; i < this.qosListeners.length; i++) {
       this.qosListeners[i](sample);
     }
+  }
+
+  private clearBurstRoomSync(): void {
+    if (this.burstSyncTimerId >= 0) {
+      clearTimeout(this.burstSyncTimerId);
+      this.burstSyncTimerId = -1;
+    }
+    this.burstSyncNeedsHostRefresh = false;
+    this.burstSyncNeedsPlan = false;
+  }
+
+  private scheduleBurstRoomSync(gen: number, refreshHost: boolean, applyPlan: boolean): void {
+    if (refreshHost) {
+      this.burstSyncNeedsHostRefresh = true;
+    }
+    if (applyPlan) {
+      this.burstSyncNeedsPlan = true;
+    }
+    if (this.burstSyncTimerId >= 0) {
+      return;
+    }
+    this.burstSyncTimerId = setTimeout(() => {
+      this.burstSyncTimerId = -1;
+      const doHost: boolean = this.burstSyncNeedsHostRefresh;
+      const doPlan: boolean = this.burstSyncNeedsPlan;
+      this.burstSyncNeedsHostRefresh = false;
+      this.burstSyncNeedsPlan = false;
+      if (gen !== this.currentRoomGeneration || this.roomHandle <= 0) {
+        return;
+      }
+      if (doHost) {
+        this.refreshHostAndSidFromNativeRoom();
+      }
+      if (doPlan) {
+        this.applyCurrentViewportMediaPlan();
+      }
+      this.notifyState();
+    }, 100);
   }
 
   private notifyState(notice: string = ''): void {

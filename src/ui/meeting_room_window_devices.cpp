@@ -510,9 +510,6 @@ void MeetingRoomWindow::requestLocalCamera(bool enabled) {
 		return;
 	}
 	if (enabled && !_cameraManager) {
-		if (_effectsDialog) {
-			_effectsDialog->stopPreview();
-		}
 		_pendingVideoEnabled = true;
 		beginMediaPreparation(false, true);
 		return;

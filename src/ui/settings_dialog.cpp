@@ -639,7 +639,6 @@ SettingsDialog::SettingsDialog(
 		});
 	connect(this, &QDialog::finished, this, [this] {
 		if (_effectsDialog) {
-			_effectsDialog->stopPreview();
 			_effectsDialog->close();
 			_effectsDialog->deleteLater();
 		}
@@ -680,7 +679,6 @@ SettingsDialog::SettingsDialog(
 SettingsDialog::~SettingsDialog() {
 	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
 	if (_effectsDialog) {
-		_effectsDialog->stopPreview();
 		_effectsDialog->close();
 		delete _effectsDialog.data();
 	}
@@ -698,7 +696,6 @@ SettingsDialog::~SettingsDialog() {
 
 void SettingsDialog::done(int result) {
 	if (_effectsDialog) {
-		_effectsDialog->stopPreview();
 		_effectsDialog->close();
 		_effectsDialog->deleteLater();
 	}
@@ -4612,23 +4609,12 @@ void SettingsDialog::openVideoEffectsDialog() {
 		}
 	}
 
-	const auto attachBestPreview = [this](VideoEffectsDialog *dlg) {
+	const auto syncEffectsPipeline = [this](VideoEffectsDialog *dlg) {
 		if (!dlg) {
 			return;
 		}
 		if (_cameraPreview) {
 			dlg->setExternalPipeline(_cameraPreview->videoEffectPipeline());
-		}
-		dlg->setMirrored(!_mirrorEnabled || _mirrorEnabled->isChecked());
-		if (_cameraPreview && _cameraPreview->isCapturing()) {
-			dlg->attachExternalVideoSource(_cameraPreview->videoSource());
-		} else {
-			const auto fmt = selectedVideoFormat();
-			dlg->startStandaloneCameraPreview(
-				selectedCameraDeviceId(),
-				fmt.width > 0 ? fmt.width : 1280,
-				fmt.height > 0 ? fmt.height : 720,
-				fmt.fps > 0 ? fmt.fps : 30);
 		}
 	};
 
@@ -4637,7 +4623,7 @@ void SettingsDialog::openVideoEffectsDialog() {
 		if (_effectsDialog->panel()) {
 			_effectsDialog->panel()->syncCatalogFromPluginHost();
 		}
-		attachBestPreview(_effectsDialog);
+		syncEffectsPipeline(_effectsDialog);
 		_effectsDialog->show();
 		_effectsDialog->raise();
 		_effectsDialog->activateWindow();
@@ -4758,7 +4744,7 @@ void SettingsDialog::openVideoEffectsDialog() {
 		}
 	});
 
-	attachBestPreview(dlg);
+	syncEffectsPipeline(dlg);
 	dlg->show();
 	dlg->raise();
 	dlg->activateWindow();

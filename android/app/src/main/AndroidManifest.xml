@@ -22,6 +22,9 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <package android:name="com.cohavora.android.plugin.ai.litert${cohavoraPluginSuffix}" />
+        <package android:name="com.cohavora.android.plugin.ai.qnn${cohavoraPluginSuffix}" />
+        <package android:name="com.cohavora.android.plugin.asr${cohavoraPluginSuffix}" />
     </queries>
 
     <application

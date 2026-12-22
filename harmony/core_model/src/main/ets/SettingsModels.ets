@@ -119,6 +119,7 @@ export interface UserSettings {
   trustUserCa: boolean;
   visualEffectMode: string;
   panelOpacityDelta: number;
+  backgroundIdlePowerSave: boolean;
   appearanceMode: AppearanceMode;
   appLanguage: AppLanguage;
   defaultMicOn: boolean;
@@ -179,6 +180,7 @@ export function createDefaultUserSettings(): UserSettings {
     trustUserCa: false,
     visualEffectMode: 'nebula',
     panelOpacityDelta: 0,
+    backgroundIdlePowerSave: true,
     appearanceMode: AppearanceMode.TEAL,
     appLanguage: AppLanguage.SYSTEM,
     defaultMicOn: true,
@@ -247,6 +249,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     trustUserCa: src.trustUserCa,
     visualEffectMode: src.visualEffectMode,
     panelOpacityDelta: clampPanelOpacityDelta(src.panelOpacityDelta),
+    backgroundIdlePowerSave: src.backgroundIdlePowerSave,
     appearanceMode: src.appearanceMode,
     appLanguage: src.appLanguage,
     defaultMicOn: src.defaultMicOn,

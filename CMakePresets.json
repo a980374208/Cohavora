@@ -232,6 +232,16 @@
       }
     },
     {
+      "name": "kernel-android-arm64-release",
+      "displayName": "Android arm64-v8a - Release Pure Kernel + C ABI + JNI",
+      "inherits": "kernel-android-arm64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
+      }
+    },
+    {
       "name": "kernel-macos-arm64-relwithdebinfo",
       "displayName": "macOS arm64 - Pure Kernel + C ABI",
       "condition": {
@@ -251,6 +261,16 @@
         "COHAVORA_BUILD_MEETING_APP": "OFF",
         "COHAVORA_BUILD_SAMPLES": "OFF",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "kernel-macos-arm64-release",
+      "displayName": "macOS arm64 - Release Pure Kernel + C ABI",
+      "inherits": "kernel-macos-arm64-relwithdebinfo",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -275,6 +295,16 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_SYSTEM_NAME": "iOS",
         "CMAKE_OSX_SYSROOT": "iphoneos"
+      }
+    },
+    {
+      "name": "kernel-ios-arm64-release",
+      "displayName": "iOS arm64 device - Release Kernel and Objective-C++ host",
+      "inherits": "kernel-ios-arm64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -320,6 +350,18 @@
         "COHAVORA_BUILD_MEETING_APP": "OFF",
         "COHAVORA_BUILD_SAMPLES": "OFF",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "kernel-ohos-arm64-release",
+      "displayName": "HarmonyOS NEXT arm64 - Release Pure Kernel + Dual C ABI (Static STL)",
+      "inherits": "kernel-ohos-arm64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "arm64-ohos-static-stl",
+        "OHOS_STL": "c++_static",
+        "COHAVORA_ENABLE_AUTOMATION_WS": "OFF"
       }
     },
     {
@@ -526,6 +568,17 @@
       ]
     },
     {
+      "name": "kernel-android-arm64-release",
+      "inherits": "build-base",
+      "configurePreset": "kernel-android-arm64-release",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_business_c",
+        "cohavora_kernel_c",
+        "cohavora_kernel_jni"
+      ]
+    },
+    {
       "name": "kernel-macos-arm64-relwithdebinfo",
       "inherits": "build-base",
       "condition": {
@@ -541,9 +594,40 @@
       ]
     },
     {
+      "name": "kernel-macos-arm64-release",
+      "inherits": "build-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "configurePreset": "kernel-macos-arm64-release",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_business_c",
+        "cohavora_kernel_c"
+      ]
+    },
+    {
       "name": "kernel-ios-arm64",
       "inherits": "build-base",
       "configurePreset": "kernel-ios-arm64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_business_c",
+        "cohavora_kernel_c",
+        "cohavora_ios_host"
+      ]
+    },
+    {
+      "name": "kernel-ios-arm64-release",
+      "inherits": "build-base",
+      "configurePreset": "kernel-ios-arm64-release",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -576,6 +660,17 @@
       "name": "kernel-ohos-arm64",
       "inherits": "build-base",
       "configurePreset": "kernel-ohos-arm64",
+      "targets": [
+        "cohavora_kernel_rtc",
+        "cohavora_business_c",
+        "cohavora_kernel_c",
+        "cohavora_ohos_napi"
+      ]
+    },
+    {
+      "name": "kernel-ohos-arm64-release",
+      "inherits": "build-base",
+      "configurePreset": "kernel-ohos-arm64-release",
       "targets": [
         "cohavora_kernel_rtc",
         "cohavora_business_c",

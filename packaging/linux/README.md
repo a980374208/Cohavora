@@ -1,7 +1,7 @@
 # Ubuntu packages
 
-The initial package profile targets Ubuntu 24.04 amd64 with GNOME Wayland.
-DEB is the installed application; tar.gz contains the same `/usr` layout and
+The initial package profile targets Ubuntu 22.04+ / 24.04 amd64 (with GNOME Wayland / X11). Baseline release builds produced on Ubuntu 22.04 (`glibc 2.35`) run on both Ubuntu 22.04 and Ubuntu 24.04+.
+DEB is the installed application; `tar.xz` (`TXZ`, default alongside DEB; `tar.gz` remains selectable via `--generator TGZ`) contains the same `/usr` layout and
 can be unpacked and started with `./usr/bin/cohavora`. Keep the whole tree
 together. The launcher locates its payload relative to itself.
 
@@ -22,9 +22,7 @@ metadata files identify the inputs; they are not a source distribution or a
 release signature. A published GPL build also needs its corresponding sources
 and reproducible dependency/patch materials.
 
-CPack produces local packages in `out/build/ubuntu-product/packages`. The DEB
-records dependencies derived from the installed ELF files, plus PipeWire and
-the desktop portal. It also produces a separate debug information package.
+CPack produces local packages in `out/build/ubuntu-product/packages`. With `--generator all`, `package.py` emits `DEB` (`zstd`-compressed by default) and `TXZ` (`.tar.xz`; `TGZ` remains available via `--generator TGZ`), plus a separate debug information package. For Linux VAAPI builds, `COHAVORA_LINUX_EMBED_VAAPI_SOURCE` defaults to `OFF`, so `package.py` writes the LGPLv2.1 VAAPI companion source/relink archive (`cohavora-vaapi-source-relink-<version>.tar.xz` + `.sha256`) alongside the binary packages instead of embedding it inside the DEB/TXZ. The DEB records dependencies derived from the installed ELF files, plus PipeWire and the desktop portal.
 Linux VAAPI packages preserve the reviewed SDK runtime byte for byte. A narrow
 objcopy guard still extracts its available symbols while leaving its SDK hash
 unchanged; application and renderer debug splitting use the normal objcopy path.
@@ -34,8 +32,7 @@ desktop user. Remove it with `sudo apt remove cohavora`. User settings and
 keyring records require their own explicit removal and are not deleted by a
 package removal script.
 
-The application payload is in `/usr/lib/cohavora`, with its renderer modules in
-`renderers/`; the launcher and desktop integration are in `/usr/bin` and
+The application payload is in `/usr/lib/cohavora` (with standalone renderer modules in `renderers/` only when configured with `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF`; by default `COHAVORA_BUILTIN_RENDER_BACKENDS=ON` statically links them into the application); the launcher and desktop integration are in `/usr/bin` and
 `/usr/share`. Static Qt does not make this a fully static executable. Runtime
 desktop, GL, font, media and C++ libraries come from Ubuntu, and the installed
 ELF files must not retain a development sysroot RPATH. Do not ship glibc,

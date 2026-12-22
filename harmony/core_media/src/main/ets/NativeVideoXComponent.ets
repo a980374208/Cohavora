@@ -123,6 +123,7 @@ export struct NativeVideoXComponent {
   private activeCallbackBindingKey: string = '';
   private disposed: boolean = false;
   private rebindScheduled: boolean = false;
+  private frameSizeCallbackRegistered: boolean = false;
 
   private xcController: NativeXComponentController = new NativeXComponentController(
     (surfaceId: string) => {
@@ -142,6 +143,23 @@ export struct NativeVideoXComponent {
         CohavoraLogger.warn(LOG_TAG, 'attachSurface', err as Object);
       }
       this.surfaceReady = true;
+      if (!this.frameSizeCallbackRegistered) {
+        KernelNativeBridge.setXComponentFrameSizeCallback(
+          this.resolvedComponentId,
+          (w: number, h: number): void => {
+            const activeKey: string = this.activeCallbackBindingKey;
+            if (this.disposed || !this.surfaceReady || activeKey.length === 0) {
+              return;
+            }
+            if (w > 0 && h > 0 && !this.firstFrameNotified) {
+              this.firstFrameNotified = true;
+              this.onFirstFrameRendered?.(activeKey);
+            }
+            this.onFrameSizeChanged?.(w, h);
+          }
+        );
+        this.frameSizeCallbackRegistered = true;
+      }
       this.rebindScheduled = false;
       this.bindCurrentTrack(true);
     },
@@ -158,6 +176,14 @@ export struct NativeVideoXComponent {
     (_surfaceId: string) => {
       this.surfaceReady = false;
       this.unbindSurface(this.resolvedComponentId);
+      if (this.frameSizeCallbackRegistered) {
+        try {
+          KernelNativeBridge.setXComponentFrameSizeCallback(this.resolvedComponentId, null);
+        } catch (err) {
+          CohavoraLogger.debug(LOG_TAG, 'clearFrameSizeCallback.destroyed', CohavoraLogger.formatSafeError(err as Object));
+        }
+        this.frameSizeCallbackRegistered = false;
+      }
       try {
         KernelNativeBridge.detachXComponentSurface(this.resolvedComponentId);
       } catch (err) {
@@ -206,6 +232,14 @@ export struct NativeVideoXComponent {
     this.rebindScheduled = false;
     this.surfaceReady = false;
     this.unbindSurface(this.resolvedComponentId);
+    if (this.frameSizeCallbackRegistered) {
+      try {
+        KernelNativeBridge.setXComponentFrameSizeCallback(this.resolvedComponentId, null);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'clearFrameSizeCallback.disappear', CohavoraLogger.formatSafeError(err as Object));
+      }
+      this.frameSizeCallbackRegistered = false;
+    }
     try {
       KernelNativeBridge.detachXComponentSurface(this.resolvedComponentId);
     } catch (err) {
@@ -245,20 +279,6 @@ export struct NativeVideoXComponent {
         this.mirrorHorizontal,
         true
       );
-      const capturedKey: string = bindingKey;
-      KernelNativeBridge.setXComponentFrameSizeCallback(
-        this.resolvedComponentId,
-        (w: number, h: number): void => {
-          if (!this.surfaceReady || capturedKey !== this.activeCallbackBindingKey) {
-            return;
-          }
-          if (w > 0 && h > 0 && !this.firstFrameNotified) {
-            this.firstFrameNotified = true;
-            this.onFirstFrameRendered?.(capturedKey);
-          }
-          this.onFrameSizeChanged?.(w, h);
-        }
-      );
       KernelNativeBridge.bindXComponentSurface(
         this.roomHandle,
         this.resolvedComponentId,
@@ -294,11 +314,6 @@ export struct NativeVideoXComponent {
     const targetRoom: number = this.boundRoomHandle;
     this.boundRoomHandle = 0;
     this.boundSurfaceActive = false;
-    try {
-      KernelNativeBridge.setXComponentFrameSizeCallback(componentId, null);
-    } catch (err) {
-      CohavoraLogger.debug(LOG_TAG, 'clearFrameSizeCallback', CohavoraLogger.formatSafeError(err as Object));
-    }
     try {
       KernelNativeBridge.unbindXComponentSurface(targetRoom, componentId);
     } catch (err) {

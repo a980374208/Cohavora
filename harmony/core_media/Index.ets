@@ -212,6 +212,7 @@ export {
   WhiteboardSceneListener,
   QosUpdateListener,
   AudioLevelListener,
+  ViewportSyncListener,
   DeviceMediaBudgetConfig,
   ViewportPlanUpdateOptions,
   MeetingDisconnectNoticeListener,

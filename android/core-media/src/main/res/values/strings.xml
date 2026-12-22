@@ -432,6 +432,8 @@
     <string name="media_assistant_pref_video_codec">Video codec preference</string>
     <string name="media_assistant_pref_share_quality">Screen share quality</string>
     <string name="media_assistant_pref_theme">Appearance theme</string>
+    <string name="media_assistant_pref_visual_effect">Background effects</string>
+    <string name="media_assistant_pref_panel_opacity">Panel opacity</string>
     <string name="media_assistant_pref_audio_route">Audio output route</string>
     <string name="media_assistant_preview_update_prefs">Update client settings\n%s</string>
     <string name="media_assistant_join_pref_mic">Default join microphone</string>

@@ -3,6 +3,7 @@
 
 #pragma once
 #include "module_video_canvas.h"
+#include <QtCore/QPointer>
 
 class QWindow;
 namespace livekit::render {
@@ -49,6 +50,8 @@ private:
     struct Scene;
     struct Worker;
     QWindow* windowSurface() const;
+    bool ensureSurface();
+    void onSurfaceDestroyed(Surface* surface);
     void syncSurfaceGeometry();
     void startWorker();
     void pollWorker();
@@ -58,7 +61,7 @@ private:
     void setBeforePresentHook(std::function<void()>);
     static bool workersIdleForInspection();
     bool scenePresentedForInspection() const;
-    Surface* surface_ = nullptr;
+    QPointer<Surface> surface_;
     QTimer* watchdog_ = nullptr;
     std::shared_ptr<Worker> worker_;
     std::map<std::string, Resource> videos_, overlays_;

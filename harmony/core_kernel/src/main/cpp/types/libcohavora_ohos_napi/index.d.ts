@@ -1382,6 +1382,10 @@ export interface CohavoraOhosNapiModule {
     config: RawNapiRemoteMediaPlanConfig,
     callbacks: RawNapiRemoteMediaCallbacks | null
   ): number;
+  roomUpdateRemoteMediaPlanBudget(
+    room: Object,
+    config: RawNapiRemoteMediaPlanConfig
+  ): number;
   roomSubmitViewportIntent(room: Object, intent: RawNapiViewportIntent): number;
   roomGetRemoteMediaPlanStatus(room: Object): Object;
   roomSetAudioOutputMuted(room: Object, muted: boolean): number;
@@ -1542,6 +1546,7 @@ export interface CohavoraOhosNapiModule {
   setCustomThemeZip(id: number, bytes: Uint8Array | ArrayBuffer): RawNapiThemeValidationResult;
   setCustomThemeShareCode(id: number, code: string): RawNapiThemeValidationResult;
   clearCustomTheme(id: number): void;
+  setVisualEffectIdlePowerSave(enabled: boolean): void;
   resolveEffectiveTone(userTone: number, tonePolicy: number, bgRgb: number, meanLuma?: number): number;
   detachXComponentSurface(componentId: string): void;
   xcomponentSubmitVideoFrame(xcomponentId: string, frame: Object): boolean;

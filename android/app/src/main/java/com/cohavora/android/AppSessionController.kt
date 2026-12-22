@@ -21,6 +21,7 @@ import com.cohavora.core.model.AppSettingsState
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.AppearanceMode
+import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.ApiError
@@ -45,7 +46,9 @@ import com.cohavora.core.model.LiveKitAuthCredentials
 import com.cohavora.core.model.MeetingAssistantUi
 import com.cohavora.core.model.MeetingDisconnectNoticeFormatter
 import com.cohavora.core.model.MeetingEndedNotice
+import com.cohavora.core.model.MeetingLayoutMode
 import com.cohavora.core.model.MeetingScheduleItem
+import com.cohavora.core.model.MeetingViewportCommand
 import com.cohavora.core.model.OpenMeetingErrorFormatter
 import com.cohavora.core.model.OrgDepartmentUi
 import com.cohavora.core.model.PresenceStatus
@@ -234,6 +237,26 @@ class AppSessionController(
     private val sessionFallbackSpeechKeys = HashMap<String, String>()
     private val mutablePendingWirelessShareNonce = MutableStateFlow(0L)
     val pendingWirelessShareNonce: StateFlow<Long> = mutablePendingWirelessShareNonce.asStateFlow()
+    private val viewportCommandSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val mutableViewportCommand = MutableStateFlow<MeetingViewportCommand?>(null)
+    val viewportCommand: StateFlow<MeetingViewportCommand?> = mutableViewportCommand.asStateFlow()
+
+    fun dispatchMeetingViewportCommand(
+        layoutMode: MeetingLayoutMode? = null,
+        page: Int? = null,
+        clearPinned: Boolean = false
+    ) {
+        mutableViewportCommand.value = MeetingViewportCommand(
+            sequence = viewportCommandSeq.incrementAndGet(),
+            layoutMode = layoutMode,
+            page = page,
+            clearPinned = clearPinned
+        )
+    }
+
+    fun clearMeetingViewportCommand() {
+        mutableViewportCommand.value = null
+    }
 
     fun consumePendingWirelessShare() {
         mutablePendingWirelessShareNonce.value = 0L
@@ -1667,6 +1690,8 @@ class AppSessionController(
                 if (args.has("e2ee_default")) next = next.copy(e2eeDefault = args.optBoolean("e2ee_default"))
                 if (args.has("cam_mirror")) next = next.copy(camMirror = args.optBoolean("cam_mirror"))
                 if (args.has("appearance_mode")) next = next.copy(appearanceMode = AppearanceMode.fromKey(args.optString("appearance_mode")))
+                if (args.has("visual_effect_mode")) next = next.copy(visualEffectMode = VisualEffectMode.fromKey(args.optString("visual_effect_mode")))
+                if (args.has("panel_opacity_percent")) next = next.copy(panelOpacityDelta = AppSettingsState.panelOpacityDeltaFromPercent(args.optInt("panel_opacity_percent")))
                 if (args.has("codec_preference")) {
                     VideoCodecPreference.entries.firstOrNull { it.name == args.optString("codec_preference") }?.let {
                         next = next.copy(codecPreference = it)
@@ -2502,6 +2527,7 @@ class AppSessionController(
     }
 
     fun leaveActiveMeeting() {
+        clearMeetingViewportCommand()
         cancelPendingJoin?.let { cancel ->
             cancelPendingJoin = null
             mutableUiState.update { it.copy(actionBusy = false) }
