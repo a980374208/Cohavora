@@ -4,15 +4,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Qt, the CRT and the application dependencies are linked statically. Render
-# backends are loaded relative to the executable and must keep this layout.
+# backends are statically linked by default; external override modules are
+# installed only when COHAVORA_BUILTIN_RENDER_BACKENDS is OFF.
 install(TARGETS cohavora_app RUNTIME DESTINATION .)
-foreach(backend IN ITEMS dx11 opengl)
-    if(TARGET cohavora_render_${backend})
-        install(TARGETS cohavora_render_${backend}
-            RUNTIME DESTINATION renderers
-            LIBRARY DESTINATION renderers)
-    endif()
-endforeach()
+if(NOT COHAVORA_BUILTIN_RENDER_BACKENDS)
+    foreach(backend IN ITEMS dx11 opengl)
+        if(TARGET cohavora_render_${backend})
+            install(TARGETS cohavora_render_${backend}
+                RUNTIME DESTINATION renderers
+                LIBRARY DESTINATION renderers)
+        endif()
+    endforeach()
+endif()
 
 set(CPACK_PACKAGE_NAME "Cohavora")
 set(CPACK_PACKAGE_VENDOR "Cohavora")

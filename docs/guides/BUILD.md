@@ -101,6 +101,7 @@ ctest --preset windows-x64
 ```
 
 - **ABI & CRT consistency**: `windows-x64` / `windows-x64-debug` retain application debug symbols while Qt and the default WebRTC SDK use the Release ABI with static `/MT` CRT. Never mix `/MD` or mismatched ABIs. Use `RelWithDebInfo` for performance and telemetry profiling.
+- **Render backends & hardening**: `COHAVORA_BUILTIN_RENDER_BACKENDS=ON` is enabled by default (statically links DX11 and OpenGL render backends into `Cohavora.exe` while preserving the C ABI boundary; set `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF` only when standalone `renderers/*.dll` override modules are needed for tests/samples). Binary hardening (`COHAVORA_ENABLE_BINARY_HARDENING=ON`: CFG/CET/ASLR/NX) and Release LTO are enabled by default.
 - Put machine-local overrides in an untracked `CMakeUserPresets.json` inheriting from the shared presets.
 
 | Need | Preset | Notes & Targets |
@@ -177,7 +178,9 @@ sudo apt-get install --no-install-recommends \
   libsecret-1-dev
 ```
 
-Full UI requires a **static QtWayland SDK** (`Qt5WaylandClient`, Wayland QPA, `xdg-shell`, window decorations, EGL client integration) built from Qt `v5.15.18-lts-lgpl` commit `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b` matching the project Qt patches and ABI (for AT-SPI accessibility testing, enable `accessibility-atspi-bridge` in QtBase as well). **The prebuilt Ubuntu Qt package fetched by `prepare.py` does not currently include QtWayland**, so pass your static QtWayland SDK via `QT_ROOT`:
+Full UI supports two static Qt SDK paths (selected automatically by `cmake/CohavoraQtDependencies.cmake` based on `QT_ROOT`):
+- **Pinned static Qt 5.15.18 + QtWayland (default)**: requires a static QtWayland SDK (`Qt5WaylandClient`, Wayland QPA, `xdg-shell`, window decorations, EGL client integration) built from Qt `v5.15.18-lts-lgpl` commit `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b` matching the project Qt patches and ABI (for AT-SPI accessibility testing, enable `accessibility-atspi-bridge` in QtBase as well). **The prebuilt Ubuntu Qt package fetched by `prepare.py` does not currently include QtWayland**, so pass your static QtWayland SDK via `QT_ROOT`.
+- **Optional static Qt 6.11.0**: when `QT_ROOT` provides `lib/cmake/Qt6/Qt6Config.cmake`, CMake switches to Qt 6.11.0 with conditional `Qt6WaylandClient` compilation (loaded when present).
 
 #### Option 1: Using `build/configure.sh` with Custom `QT_ROOT`
 
@@ -204,12 +207,12 @@ cmake --build --preset ubuntu-x64
 ./out/build/ubuntu-x64/src/app/Cohavora
 ```
 
-> When switching Qt SDKs on an existing build directory, pass `-U 'Qt5*_DIR' -DQT_ROOT="$QT_ROOT"`. [build/isolate_linux_jpeg.py](../../build/isolate_linux_jpeg.py) isolates internal Chromium JPEG symbol tables in the build directory without touching `deps/`.
+> When switching Qt SDKs on an existing build directory, pass `-U 'Qt5*_DIR' -U 'Qt6*_DIR' -DQT_ROOT="$QT_ROOT"`. [build/isolate_linux_jpeg.py](../../build/isolate_linux_jpeg.py) isolates internal Chromium JPEG symbol tables in the build directory without touching `deps/`.
 
 Key Linux full-UI platform boundaries:
-- **Wayland Screen / Window Share**: Uses ScreenCast Portal + PipeWire 1.0+ (raw X11 capture is not wired yet); see [src/media/linux/README.md](../../src/media/linux/README.md).
+- **Wayland Screen / Window Share**: Uses ScreenCast Portal + PipeWire 1.0+ with static-frame throttling (`SPA_META_VideoDamage`; raw X11 capture is not wired yet); see [src/media/linux/README.md](../../src/media/linux/README.md).
 - **System Audio Share**: PulseAudio playback monitor (`pipewire-pulse` compatible) on an independent `ScreenShareAudio` track (up to 32 mixed streams, self-process audio excluded). Enable explicitly for Release ABI with `-DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON` (kept `OFF` by default due to an upstream PulseAudio re-init reconnect limitation).
-- **Linux Hardware Video Encoding**: v5 SDK includes NVENC/CUDA, QSV/VAAPI DRM, and isolated `libcohavora_vaapi_runtime.so.1`; `COHAVORA_LINUX_HW_ENCODERS` defaults to `OFF`. See [WEBRTC-LINUX.md](../../build/prepare/WEBRTC-LINUX.md).
+- **Linux Hardware Video Encoding**: v5 SDK includes NVENC/CUDA, QSV/VAAPI DRM, and isolated `libcohavora_vaapi_runtime.so.1`; `COHAVORA_LINUX_HW_ENCODERS` defaults to `OFF`. See [build/prepare/README.md](../../build/prepare/README.md).
 - **Remote Control & Security**: Native Wayland supports initiating remote control (`Set1/E0` mapping); controlled-side input injection, shared annotation, local audio loopback test, and Linux E2EE Required remain disabled.
 - **Credential Storage**: Uses Secret Service (GNOME Keyring) with no plaintext fallback. Ubuntu 24.04 `gnome-keyring 46.1-2ubuntu0.2` has a known upstream crash when canceling an unlock prompt; leave "Remember login" unchecked in dev preview (see [packaging/linux/README.md](../../packaging/linux/README.md)).
 
@@ -235,21 +238,27 @@ Run `.\build\configure.bat --help` or `./build/configure.sh --help` for the comp
 
 Android (`arm64-v8a`, `minSdk 24`, `compileSdk / targetSdk 35`, 16 KB page alignment) runs `Shared C++ Core -> src/kernel_jni/ -> Kotlin/Compose UI` with zero Kotlin fallback state machines (enforced by Gradle `verifyNoKotlinKernelFallbacks`).
 
-1. **Prerequisites**: Install JDK 17+, Android SDK 35, Android NDK (`ANDROID_NDK_HOME`), vcpkg `arm64-android` dependencies (`asio`, `openssl`, `protobuf`, `spdlog`, `zlib`, `nlohmann-json`), host `protoc`, and fetch the Android `arm64-v8a` WebRTC SDK ([webrtc-android-arm64-package.json](../../build/prepare/webrtc-android-arm64-package.json)):
+1. **Prerequisites**: Install JDK 17+, Android SDK 35, Android NDK (`ANDROID_NDK_HOME`), vcpkg `arm64-android` dependencies per [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) (`asio`, `flatbuffers`, `libwebp`, `nlohmann-json`, `openssl`, `pffft`, `protobuf`, `spdlog`, `yyjson`, `zlib`), host `protoc`, and fetch the Android `arm64-v8a` WebRTC SDK ([webrtc-android-arm64-package.json](../../build/prepare/webrtc-android-arm64-package.json)):
    ```powershell
    python build/prepare/prepare.py --android-webrtc-only
    ```
 2. **Cross-compile `libcohavora_kernel_jni.so`**:
    ```powershell
+   # Development (RelWithDebInfo)
    cmake --preset kernel-android-arm64 `
      -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
    cmake --build --preset kernel-android-arm64
+
+   # Release (disables COHAVORA_ENABLE_AUTOMATION_WS)
+   cmake --preset kernel-android-arm64-release `
+     -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
+   cmake --build --preset kernel-android-arm64-release
    ```
 3. **Build Android App**:
    ```powershell
    .\android\gradlew.bat -p android :app:assembleDebug --parallel --max-workers=$env:NUMBER_OF_PROCESSORS
    ```
-   `:core-kernel:stageKernel` automatically picks up `out/build/kernel-android-arm64/libcohavora_kernel_jni.so` (override with `-PcohavoraJni=<path>`). See [samples/android_kernel_host/README.md](../../samples/android_kernel_host/README.md) for the minimal host sample.
+   `:core-kernel:stageDebugKernel` prefers `out/build/kernel-android-arm64/libcohavora_kernel_jni.so`, and `:core-kernel:stageReleaseKernel` prefers `out/build/kernel-android-arm64-release/libcohavora_kernel_jni.so` (each falls back to the other if absent; override either with `-PcohavoraJni=<path>`). Optional companion plugin APKs live under `:plugin-ai-litert`, `:plugin-ai-qnn` (`v68` / `v69` / `v73` / `v75` / `v79` HTP flavors), and `:plugin-asr` (Vosk). `AutomationWsHost` is compiled into `debug` and `localRelease` only (`release` and `directRelease` use `automationWsStub`). See [samples/android_kernel_host/README.md](../../samples/android_kernel_host/README.md) for the minimal host sample.
 
 ---
 
@@ -257,34 +266,46 @@ Android (`arm64-v8a`, `minSdk 24`, `compileSdk / targetSdk 35`, 16 KB page align
 
 The HarmonyOS NEXT client (`harmony/`, `compatibleSdkVersion` / `targetSdkVersion` `6.0.0(20)`) uses `Shared C++ Core -> Dual C11 ABI -> libcohavora_ohos_napi.so -> ArkTS/ArkUI` with `OHAudio`, `AVCodec`, and `OH_NativeBuffer` zero-copy video pipelines.
 
-1. **Fetch HarmonyOS WebRTC SDKs** (`arm64-v8a` device / `x86_64` simulator) after setting `OHOS_SDK_NATIVE` and preparing vcpkg `arm64-ohos` / `x64-ohos` dependencies:
+1. **Fetch HarmonyOS WebRTC SDKs** (`arm64-v8a` device / `x86_64` simulator) after setting `OHOS_SDK_NATIVE` and preparing vcpkg `arm64-ohos` (`RelWithDebInfo`), `arm64-ohos-static-stl` (`Release`), or `x64-ohos` dependencies:
    ```powershell
    python build/prepare/prepare.py --ohos-webrtc-only
    ```
 2. **Cross-compile C++ Kernel + `cohavora_ohos_napi`**:
    ```powershell
+   # arm64-v8a Dev (RelWithDebInfo, OHOS_STL=c++_shared)
    cmake --preset kernel-ohos-arm64 -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
    cmake --build --preset kernel-ohos-arm64
+
+   # arm64-v8a Release (OHOS_STL=c++_static, arm64-ohos-static-stl, COHAVORA_ENABLE_AUTOMATION_WS=OFF)
+   cmake --preset kernel-ohos-arm64-release -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
+   cmake --build --preset kernel-ohos-arm64-release
+
    # Or x86_64 simulator:
    # cmake --preset kernel-ohos-x86_64 -DCOHAVORA_HOST_PROTOC="E:/path/to/host/protoc.exe"
    # cmake --build --preset kernel-ohos-x86_64
    ```
-3. Open `harmony/` in DevEco Studio (or build via `hvigorw`) to package the multi-module HarmonyOS application. See [WEBRTC-OHOS.md](../../build/prepare/WEBRTC-OHOS.md) for the full native hook and ABI contract.
+3. **Stage native libraries into `harmony/core_kernel/libs/`** using [harmony/scripts/stage_native_libs.py](../../harmony/scripts/stage_native_libs.py) (default `--build-type relwithdebinfo`; pass `--build-type release --arch arm64-v8a` for Release, which detects static C++ STL and skips `libc++_shared.so`):
+   ```powershell
+   python harmony/scripts/stage_native_libs.py --build-type relwithdebinfo
+   # For Release:
+   # python harmony/scripts/stage_native_libs.py --build-type release --arch arm64-v8a
+   ```
+4. Open `harmony/` in DevEco Studio (or build via `hvigorw`) to package the multi-module HarmonyOS application. Per [harmony/hvigorfile.ts](../../harmony/hvigorfile.ts), Release builds require signing env vars (`COHAVORA_OHOS_STORE_FILE`, `COHAVORA_OHOS_STORE_PASSWORD`, `COHAVORA_OHOS_KEY_ALIAS`, `COHAVORA_OHOS_KEY_PASSWORD`, `COHAVORA_OHOS_PROFILE`, `COHAVORA_OHOS_CERTPATH`) and a valid 64-hex `COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX` (`COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1` bypasses this only for local obfuscation verification); local debug signing reads untracked `harmony/.sign/sign-config.json5` when present. See [WEBRTC-OHOS.md](../../build/prepare/WEBRTC-OHOS.md) for the full native hook and ABI contract.
 
 ---
 
 ## Cross-Platform Pure C++ Kernel & Apple (macOS / iOS)
 
-With `-DCOHAVORA_BUILD_KERNEL_ONLY=ON`, Cohavora builds the pure C++20 core (`cohavora_kernel_rtc`) and dual C11 ABI static libraries (`cohavora_business_c`, `cohavora_kernel_c`) without Qt or `tdesktop`:
+With `-DCOHAVORA_BUILD_KERNEL_ONLY=ON`, Cohavora builds the pure C++20 core (`cohavora_kernel_rtc`) and dual C11 ABI static libraries (`cohavora_kernel_c` v4, `cohavora_business_c` v1) without Qt or `tdesktop`, and automatically disables CLI samples (`COHAVORA_BUILD_SAMPLES=OFF`). Dev kernel presets provide matching `workflow` presets; Release kernel presets (`kernel-*-release`) provide `configure` and `build` presets (`cmake --preset <name>` followed by `cmake --build --preset <name>`):
 
 | Target Platform | Preset | Built Targets |
 | --- | --- | --- |
 | Windows x64 | `kernel-win64-relwithdebinfo` | `cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c` |
 | Linux x64 | `kernel-linux-x64-relwithdebinfo` | `cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c` |
-| Android arm64-v8a | `kernel-android-arm64` | Above + `cohavora_kernel_jni` |
-| HarmonyOS NEXT arm64 / x86_64 | `kernel-ohos-arm64` / `kernel-ohos-x86_64` | Above + `cohavora_ohos_napi` |
-| macOS arm64 (macOS 13+) — *Skeleton only* | `kernel-macos-arm64-relwithdebinfo` | `cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c` |
-| iOS arm64 / Simulator (iOS 13+) — *Skeleton only* | `kernel-ios-arm64` / `kernel-ios-arm64-simulator` | Above + `cohavora_ios_host` |
+| Android arm64-v8a | `kernel-android-arm64` / `kernel-android-arm64-release` | Above + `cohavora_kernel_jni` |
+| HarmonyOS NEXT arm64 / x86_64 | `kernel-ohos-arm64` / `kernel-ohos-arm64-release` / `kernel-ohos-x86_64` | Above + `cohavora_ohos_napi` |
+| macOS arm64 (macOS 13+) — *Skeleton only* | `kernel-macos-arm64-relwithdebinfo` / `kernel-macos-arm64-release` | `cohavora_kernel_rtc`, `cohavora_business_c`, `cohavora_kernel_c` |
+| iOS arm64 / Simulator (iOS 13+) — *Skeleton only* | `kernel-ios-arm64` / `kernel-ios-arm64-release` / `kernel-ios-arm64-simulator` | Above + `cohavora_ios_host` |
 
 > **Apple Platform Status (Skeleton Only / Not Yet Adapted)**: `macOS` and `iOS (arm64)` currently provide only the pure C++ kernel presets, dual C11 ABI / Swift modulemaps (`CohavoraKernelC`, `CohavoraBusinessC`), VideoToolbox / `CVPixelBuffer` + `MTLSharedEvent` contract hooks, and the Objective-C++ iOS host skeleton ([samples/ios_kernel_host/README.md](../../samples/ios_kernel_host/README.md)). Full desktop/mobile UI apps and real-device Apple client adaptations are **not yet implemented**. On a macOS host with Xcode, you would also need `arm64-osx` / `arm64-ios` / `arm64-ios-simulator` vcpkg dependencies, host `protoc`, and Apple WebRTC SDKs with the `cohavora_bssl` symbol prefix; see [WEBRTC-MACOS.md](../../build/prepare/WEBRTC-MACOS.md).
 
@@ -314,21 +335,23 @@ Pass `--url` / `--token` or `LIVEKIT_URL` / `LIVEKIT_TOKEN`. `simple_room` requi
 | Path | Responsibility |
 | --- | --- |
 | `src/app/` | Desktop app entry points (`windows` / `linux`), CLI option parsing, automation host bridge |
-| `src/kernel/`, `src/kernel_c/`, `src/business_c/` | Pure C++20 runtime and dual C11 ABI static libraries (with Swift `module.modulemap`) |
+| `src/kernel/`, `src/kernel_c/`, `src/business_c/` | Pure C++20 runtime and dual C11 ABI static libraries (`cohavora_kernel_c` v4 + `cohavora_media_effect_c`, `cohavora_business_c` v1, with Swift `module.modulemap`) |
 | `src/kernel_jni/` | Shared JNI bridge for Android client and host JVM unit tests (`cohavora_kernel_jni`) |
+| `src/kernel_ohos_napi/` | HarmonyOS NEXT NAPI bridge exposing the dual C11 ABIs, effects, and XComponent renderer (`cohavora_ohos_napi`) |
 | `src/core/` | Room, participants, tracks, `MeetingCoordinator`, contacts/calendar/1v1 call orchestration, local WAV recorder |
 | `src/core/whiteboard/`, `src/core/remote_control/` | Collaborative whiteboard model/protocol/controller, remote control & shared annotation state machines |
 | `src/agent/` | AI Copilot coordinator, meeting tool registry, streaming ASR adapters, real-time translator, meeting minutes |
 | `src/net/` | Business HTTP APIs, SSE event stream, login session, secure credential store (DPAPI / Secret Service) |
 | `src/signal/` | LiveKit WebSocket signaling, region selection, reconnect state machine |
 | `src/rtc/`, `src/media/`, `src/plugin/` | WebRTC media pipeline, audio filters, hardware encoding / HEVC decode, platform capture, A/V effects plugins |
-| `src/render/` | Bounded latest-frame router, zero-copy frame contracts, decoupled render modules (`DX11`, `OpenGL`) |
-| `src/platform/`, `src/update/` | Hardware probing, desktop shell/lock-screen/notification adapters, Ed25519 update manifest verifier |
+| `src/render/` | Bounded latest-frame router, zero-copy frame contracts, and DX11 / OpenGL render backends (statically linked by default via `COHAVORA_BUILTIN_RENDER_BACKENDS=ON`, keeping the C ABI boundary) |
+| `src/visual_effects/`, `web/theme_designer/` | Cross-platform dynamic glass theme engine (QRhi/QSB & GLSL shaders, `.cohatheme` package codec) and standalone offline WebGL 1/2 theme studio with optional Emscripten WASM validator |
+| `src/platform/`, `src/update/` | Hardware probing, desktop shell/lock-screen/notification adapters, unified Ed25519 update manifest verification, Windows `WinVerifyTrust` Authenticode checks, and HarmonyOS bounded HAP verification |
 | `src/ui/`, `src/ui/tdesktop/` | Qt desktop UI (MVD lists/trees, theming, i18n, whiteboard, video canvas, telemetry charts) & UI toolkit submodule |
 | `src/e2ee/`, `src/rpc/`, `src/automation/` | E2EE key/frame state, RPC schemas, loopback-only automation WebSocket server |
 | `src/telemetry/` | Metrics, crash evidence / minidumps, stability ledger, log redaction, diagnostic bundle export |
-| `android/` | Kotlin + Jetpack Compose multi-module Android project (`:app`, 6 `:core-*`, 8 `:feature-*` modules) |
-| `harmony/` | ArkTS / ArkUI multi-module HarmonyOS NEXT project + `cohavora_ohos_napi` bridge |
+| `android/` | Kotlin + Jetpack Compose multi-module Android project (`:app`, 6 `:core-*`, 7 `:feature-*`, and 3 optional `:plugin-*` modules: `:plugin-ai-litert`, `:plugin-ai-qnn`, `:plugin-asr`) |
+| `harmony/` | ArkTS / ArkUI multi-module HarmonyOS NEXT project (`entry`, 6 `core_*`, and 8 `feature_*` modules) plus `harmony/scripts/` (`stage_native_libs.py`, `verify_ohos_gates.py`, `verify_ohos_release.py`) |
 | `protos/` | LiveKit signaling, metrics, and Cohavora business Protobuf schemas |
 | `samples/` | CLI samples, Android/iOS kernel host skeletons, Android UI prototypes |
 | `cmake/`, `build/`, `packaging/` | CMake modules, `configure.py`, vcpkg manifest, pinned dependency scripts, multi-platform packaging & update tools |
@@ -338,8 +361,8 @@ Pass `--url` / `--token` or `LIVEKIT_URL` / `LIVEKIT_TOKEN`. `simple_room` requi
 ## FAQ
 
 - **Cannot find Visual Studio 18 2026 generator?** Ensure VS 2026 and a compatible CMake (3.28 minimum for presets, 4.3+ recommended) are installed; use a clean build directory when switching generators/architectures.
-- **Cannot find Asio, Protobuf, spdlog, yyjson, or FlatBuffers?** Verify `$env:VCPKG_ROOT` points to a bootstrapped vcpkg directory before first CMake configure so [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) installs cleanly.
-- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt SDKs (Qt 6.11.0 on Windows, Qt 5.15.18 on Ubuntu); standard dynamic system Qt installations cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
+- **Cannot find Asio, Protobuf, spdlog, yyjson, FlatBuffers, PFFFT, or mimalloc?** Verify `$env:VCPKG_ROOT` points to a bootstrapped vcpkg directory before first CMake configure so [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) installs cleanly.
+- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt SDKs (Qt 6.11.0 on Windows, and pinned Qt 5.15.18 or optional static Qt 6.11.0 on Ubuntu); standard dynamic system Qt installations cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
 - **Download failures — can I use local archives?** Yes: `python build/prepare/prepare.py --qt-archive "<path>" --webrtc-archive "<path>"`. File sizes and SHA-256 digests must match [libraries-archive.json](../../build/prepare/libraries-archive.json), [webrtc-package.json](../../build/prepare/webrtc-package.json), or [linux-packages.json](../../build/prepare/linux-packages.json).
 - **Can I configure offline?** Run `python build/configure.py --offline` once submodules, `deps/`, and vcpkg binary caches are already populated (cannot be combined with `--prepare-deps`).
 - **UI launches, but cannot join a meeting?** Confirm whether you are using direct LiveKit (`wss://...` + valid room JWT) or Cohavora business server mode (requires valid HTTPS server URL, or `--debug` for local `http://`).

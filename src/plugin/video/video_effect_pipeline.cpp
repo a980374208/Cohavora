@@ -1285,6 +1285,14 @@ void VideoEffectPipeline::SetRenderer(std::shared_ptr<IVideoEffectRenderer> rend
     renderer_warmed_up_.store(false, std::memory_order_release);
 }
 
+void VideoEffectPipeline::SetRuntimeSearchDir(std::string search_dir) {
+    std::lock_guard<std::mutex> lock(backend_mutex_);
+    if (options_.runtime_search_dir != search_dir) {
+        options_.runtime_search_dir = std::move(search_dir);
+        runtime_dir_generation_.fetch_add(1, std::memory_order_release);
+    }
+}
+
 void VideoEffectPipeline::SetInferenceBackend(std::unique_ptr<IInferenceBackend> backend) {
     std::shared_ptr<ActiveBackendHolder> old_holder;
     {
@@ -1945,9 +1953,11 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
             const bool has_verified_pack =
                 ModelPackManager::Instance().HasVerifiedPack(kBuiltinVisionEffectPackId, require_sig);
             const uint64_t ready_gen = pack_ready_generation_.load(std::memory_order_acquire);
+            const uint64_t runtime_dir_gen = runtime_dir_generation_.load(std::memory_order_acquire);
             const bool need_init_or_reload =
                 !active_backend_holder_->initialized ||
                 (ready_gen != loaded_pack_generation_) ||
+                (runtime_dir_gen != loaded_runtime_dir_generation_) ||
                 (has_verified_pack && !active_backend_holder_->loaded_from_pack);
 
             if (need_init_or_reload) {
@@ -1970,8 +1980,10 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
                     std::max<uint32_t>(16u, options_.inference_height), 144u);
                 opts.max_faces = kMaxReshapeFaces;
                 opts.optimized_model_cache_dir = options_.optimized_model_cache_dir;
+                opts.runtime_search_dir = options_.runtime_search_dir;
                 std::string err;
                 const bool ok_init = active_backend_holder_->backend->Initialize(opts, assets, &err);
+                loaded_runtime_dir_generation_ = runtime_dir_gen;
                 active_backend_holder_->initialized = ok_init;
                 if (!ok_init) {
                     auto& mgr = ModelPackManager::Instance();

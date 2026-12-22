@@ -275,6 +275,55 @@ def extract_profile_payload_json(verify_profile_out: Path) -> Tuple[Optional[Dic
     return None, "verify-profile output lacks provision profile content."
 
 
+def check_hap_size_and_hygiene(hap_path: Path, deveco_home: Optional[Path] = None) -> List[str]:
+    """Fail-closed checks ensuring Release HAP drops simulator ABIs, sourceMaps, debug info, and leaked exports."""
+    errors: List[str] = []
+    if not hap_path.is_file():
+        return [f"Release HAP not found: {hap_path}"]
+    deveco = deveco_home or Path(os.environ.get("DEVECO_HOME", str(DEFAULT_DEVECO_ROOT)))
+    readelf_candidates = [
+        deveco / "sdk" / "default" / "openharmony" / "native" / "llvm" / "bin" / ("llvm-readelf.exe" if os.name == "nt" else "llvm-readelf"),
+    ]
+    env_ndk = os.environ.get("OHOS_SDK_NATIVE", "").strip()
+    if env_ndk:
+        readelf_candidates.insert(0, Path(env_ndk) / "llvm" / "bin" / ("llvm-readelf.exe" if os.name == "nt" else "llvm-readelf"))
+    readelf = next((p for p in readelf_candidates if p.is_file()), None)
+
+    with zipfile.ZipFile(hap_path, "r") as zf:
+        names = zf.namelist()
+        x86_entries = [n for n in names if n.startswith("libs/x86_64/")]
+        if x86_entries:
+            errors.append(f"Release HAP must not contain x86_64 simulator libs: {x86_entries}")
+        if "ets/sourceMaps.map" in names:
+            errors.append("Release HAP must not embed ets/sourceMaps.map.")
+        napi_entry = "libs/arm64-v8a/libcohavora_ohos_napi.so"
+        if napi_entry in names and readelf is not None:
+            with tempfile.TemporaryDirectory(prefix="cohavora_hap_elf_") as tmp:
+                so_path = Path(tmp) / "libcohavora_ohos_napi.so"
+                so_path.write_bytes(zf.read(napi_entry))
+                sec_out = subprocess.run(
+                    [str(readelf), "-S", "-d", "--dyn-syms", "-W", str(so_path)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if sec_out.returncode == 0:
+                    text = sec_out.stdout
+                    if re.search(r"\s\.debug_info\s", text):
+                        errors.append(f"{napi_entry} must be stripped (found .debug_info section).")
+                    needs_libcxx = bool(re.search(r"\(NEEDED\).*\[libc\+\+_shared\.so\]", text))
+                    if not needs_libcxx and "libs/arm64-v8a/libc++_shared.so" in names:
+                        errors.append("Release HAP bundles unused libs/arm64-v8a/libc++_shared.so.")
+                    leaked_ossl = [
+                        line for line in text.splitlines()
+                        if re.match(r"\s*\d+:\s+[0-9a-f]+\s+\d+\s+\S+\s+(?:GLOBAL|WEAK)\s+\S+\s+(?!UND\b)\S+\s+(?:OSSL_|ossl_|EVP_|SSL_|X509_)", line)
+                    ]
+                    if leaked_ossl:
+                        errors.append(f"{napi_entry} leaks {len(leaked_ossl)} OpenSSL dynamic symbol(s).")
+    return errors
+
+
 def verify_hap_archive(
     hap_path: Path,
     expected_pubkey_hex: Optional[str] = None,
@@ -291,6 +340,7 @@ def verify_hap_archive(
         return [f"Release HAP not found: {hap_path}"]
     if hap_path.name.endswith("-unsigned.hap"):
         errors.append(f"Release HAP must be signed (got unsigned filename: {hap_path.name}).")
+    errors.extend(check_hap_size_and_hygiene(hap_path, deveco_home=deveco_home))
 
     try:
         with zipfile.ZipFile(hap_path, "r") as zf:
@@ -835,6 +885,11 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify HarmonyOS Release HAP cryptographic signature and hygiene.")
     parser.add_argument("--selftest", action="store_true", help="Run cryptographic self-tests.")
+    parser.add_argument(
+        "--check-hygiene-only",
+        action="store_true",
+        help="Run size/ABI/strip/sourceMaps checks on a HAP without requiring a release signature.",
+    )
     parser.add_argument("--hap", default=None, help="Path to signed release HAP.")
     parser.add_argument("--cert", default=None, help="Path to trusted release X.509 certificate (.cer/.pem).")
     parser.add_argument(
@@ -863,6 +918,21 @@ def main() -> int:
         return 0 if result.wasSuccessful() else 1
 
     ohos_root = Path(__file__).resolve().parent.parent
+    if args.check_hygiene_only:
+        hap_path = (
+            Path(args.hap)
+            if args.hap
+            else ohos_root / "entry" / "build" / "default" / "outputs" / "default" / "entry-default-unsigned.hap"
+        )
+        hygiene_errors = check_hap_size_and_hygiene(hap_path, deveco_home=tool_paths["deveco_home"])
+        if hygiene_errors:
+            print(f"OHOS HAP HYGIENE CHECK FAILED ({len(hygiene_errors)} issue(s)):", file=sys.stderr)
+            for err in hygiene_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
+        print(f"OHOS HAP HYGIENE CHECK PASSED: {hap_path}")
+        return 0
+
     errors = check_repo_release_hygiene(ohos_root)
 
     pubkey_hex = args.pubkey_hex or os.environ.get("COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX", "")

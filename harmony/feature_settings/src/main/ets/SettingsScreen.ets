@@ -4439,6 +4439,20 @@ export struct SettingsScreen {
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
+
+            Divider().color(this.palette().border)
+
+            CohavoraSwitchRow({
+              title: this.t('fx_idle_power_save_title'),
+              subtitle: this.t('fx_idle_power_save_sub'),
+              isOn: this.settings.backgroundIdlePowerSave,
+              switchTag: 'cohavora_settings_fx_idle_power_save_switch',
+              onToggle: (v: boolean) => {
+                this.patchSettings((d: UserSettings) => {
+                  d.backgroundIdlePowerSave = v;
+                });
+              }
+            })
           }
           .width('100%')
         }

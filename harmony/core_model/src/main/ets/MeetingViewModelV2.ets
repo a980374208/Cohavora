@@ -112,6 +112,13 @@ export class MeetingRoomStoreV2 {
     }
   }
 
+  public clear(): void {
+    this.tileById.clear();
+    this.participants = [];
+    this.roomHandle = 0;
+    this.connected = false;
+  }
+
   public syncFromEngineState(next: MeetingUiState, roomHandle: number): void {
     const applyBatch = (): void => {
       if (this.roomHandle !== roomHandle) this.roomHandle = roomHandle;

@@ -267,6 +267,7 @@ struct LiteRtSharedRuntime {
     std::mutex mutex;
     bool attempted = false;
     bool loaded = false;
+    std::string last_search_dirs;
     void* core_lib = nullptr;
     void* gpu_lib = nullptr;
     void* qnn_lib = nullptr;
@@ -469,43 +470,157 @@ struct LiteRtSharedRuntime {
         return handle ? reinterpret_cast<Fn>(::dlsym(handle, name)) : nullptr;
     }
 
+    static std::vector<std::filesystem::path> ParseSearchDirs(const std::string& raw) {
+        std::vector<std::filesystem::path> dirs;
+        size_t start = 0;
+        while (start <= raw.size()) {
+            const size_t sep = raw.find(':', start);
+            const size_t end = (sep == std::string::npos) ? raw.size() : sep;
+            if (end > start) {
+                std::error_code ec;
+                const auto dir = std::filesystem::weakly_canonical(
+                    std::filesystem::path(raw.substr(start, end - start)), ec);
+                if (!ec && std::filesystem::is_directory(dir, ec)) {
+                    dirs.push_back(dir);
+                }
+            }
+            if (sep == std::string::npos) {
+                break;
+            }
+            start = sep + 1;
+        }
+        return dirs;
+    }
+
+    static bool IsRegularAbsoluteFile(const std::filesystem::path& path) {
+        struct stat st{};
+        return path.is_absolute() && ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+    }
+
+    void ProbeGpuDelegateLocked(const std::vector<std::filesystem::path>& dirs) {
+        if (api.GpuDelegateCreate && api.GpuDelegateDelete) {
+            return;
+        }
+        constexpr const char* kGpuNames[] = {
+            "libtensorflowlite_gpu_delegate.so",
+            "libtensorflowlite_gpu_jni.so",
+        };
+        for (const auto& dir : dirs) {
+            for (const char* soname : kGpuNames) {
+                const auto gpu_path = dir / soname;
+                if (!IsRegularAbsoluteFile(gpu_path)) {
+                    continue;
+                }
+                gpu_lib = ::dlopen(gpu_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (gpu_lib) {
+                    break;
+                }
+            }
+            if (gpu_lib) {
+                break;
+            }
+        }
+        if (!gpu_lib) {
+            for (const char* soname : kGpuNames) {
+                gpu_lib = ::dlopen(soname, RTLD_NOW | RTLD_LOCAL);
+                if (gpu_lib) {
+                    break;
+                }
+            }
+        }
+        if (gpu_lib) {
+            api.GpuDelegateCreate =
+                Resolve<TfLiteDelegate* (*)(const void*)>(gpu_lib, "TfLiteGpuDelegateV2Create");
+            api.GpuDelegateDelete =
+                Resolve<void (*)(TfLiteDelegate*)>(gpu_lib, "TfLiteGpuDelegateV2Delete");
+        }
+    }
+
+    bool ProbeQnnDelegateLocked(const std::vector<std::filesystem::path>& dirs) {
+        if (qnn_lib) {
+            return false;
+        }
+        std::filesystem::path matched_dir;
+        for (const auto& dir : dirs) {
+            const auto qnn_path = dir / "libQnnTFLiteDelegate.so";
+            if (!IsRegularAbsoluteFile(qnn_path)) {
+                continue;
+            }
+            qnn_lib = ::dlopen(qnn_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (qnn_lib) {
+                matched_dir = dir;
+                break;
+            }
+        }
+        if (!qnn_lib) {
+            qnn_lib = ::dlopen("libQnnTFLiteDelegate.so", RTLD_NOW | RTLD_LOCAL);
+        }
+        if (!qnn_lib) {
+            return false;
+        }
+        api.QnnDelegateOptionsDefault =
+            Resolve<TfLiteQnnDelegateOptions (*)(void)>(qnn_lib, "TfLiteQnnDelegateOptionsDefault");
+        api.QnnDelegateCreate =
+            Resolve<TfLiteDelegate* (*)(const TfLiteQnnDelegateOptions*)>(
+                qnn_lib, "TfLiteQnnDelegateCreate");
+        api.QnnDelegateDelete =
+            Resolve<void (*)(TfLiteDelegate*)>(qnn_lib, "TfLiteQnnDelegateDelete");
+        if (api.QnnDelegateCreate) {
+            Dl_info dli{};
+            if (::dladdr(reinterpret_cast<const void*>(api.QnnDelegateCreate), &dli) != 0 &&
+                dli.dli_fname != nullptr) {
+                const std::filesystem::path lib_path(dli.dli_fname);
+                if (lib_path.is_absolute() && lib_path.has_parent_path()) {
+                    qnn_native_lib_dir = lib_path.parent_path().string();
+                }
+            }
+        }
+        if (qnn_native_lib_dir.empty() && !matched_dir.empty()) {
+            qnn_native_lib_dir = matched_dir.string();
+        }
+        return api.QnnDelegateCreate && api.QnnDelegateDelete;
+    }
+
     bool EnsureLoaded(const std::string& search_dir) {
         std::lock_guard<std::mutex> lock(mutex);
+        const bool new_dirs = !search_dir.empty() && search_dir != last_search_dirs;
         if (loaded) {
+            if (new_dirs && (!qnn_lib || !(api.GpuDelegateCreate && api.GpuDelegateDelete))) {
+                const auto dirs = ParseSearchDirs(search_dir);
+                ProbeGpuDelegateLocked(dirs);
+                ProbeQnnDelegateLocked(dirs);
+                last_search_dirs = search_dir;
+            }
             return true;
         }
-        if (attempted && search_dir.empty()) {
+        if (attempted && (search_dir.empty() || search_dir == last_search_dirs)) {
             return false;
         }
         attempted = true;
+        last_search_dirs = search_dir;
 
-        std::vector<std::filesystem::path> candidates;
-        if (!search_dir.empty()) {
-            std::error_code ec;
-            const auto dir = std::filesystem::weakly_canonical(std::filesystem::path(search_dir), ec);
-            if (!ec && std::filesystem::is_directory(dir, ec)) {
-                candidates.push_back(dir / "libtensorflowlite_c.so");
-                candidates.push_back(dir / "liblitert_c.so");
-                candidates.push_back(dir / "libtensorflowlite_jni.so");
+        const auto dirs = ParseSearchDirs(search_dir);
+        constexpr const char* kDefaultNames[] = {
+            "libtensorflowlite_c.so",
+            "liblitert_c.so",
+            "libtensorflowlite_jni.so",
+        };
+        for (const auto& dir : dirs) {
+            for (const char* lib_name : kDefaultNames) {
+                const auto candidate = dir / lib_name;
+                if (!IsRegularAbsoluteFile(candidate)) {
+                    continue;
+                }
+                core_lib = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (core_lib) {
+                    break;
+                }
             }
-        }
-        for (const auto& candidate : candidates) {
-            struct stat st{};
-            if (!candidate.is_absolute() || ::stat(candidate.c_str(), &st) != 0 ||
-                !S_ISREG(st.st_mode)) {
-                continue;
-            }
-            core_lib = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
             if (core_lib) {
                 break;
             }
         }
         if (!core_lib) {
-            constexpr const char* kDefaultNames[] = {
-                "libtensorflowlite_c.so",
-                "liblitert_c.so",
-                "libtensorflowlite_jni.so",
-            };
             for (const char* lib_name : kDefaultNames) {
                 core_lib = ::dlopen(lib_name, RTLD_NOW | RTLD_LOCAL);
                 if (core_lib) {
@@ -568,70 +683,15 @@ struct LiteRtSharedRuntime {
             return false;
         }
 
-        // Probe GPU delegate inside core_lib or companion libtensorflowlite_gpu_delegate.so.
+        // Probe GPU delegate inside core_lib or companion runtime search dirs.
         api.GpuDelegateCreate =
             Resolve<TfLiteDelegate* (*)(const void*)>(core_lib, "TfLiteGpuDelegateV2Create");
         api.GpuDelegateDelete =
             Resolve<void (*)(TfLiteDelegate*)>(core_lib, "TfLiteGpuDelegateV2Delete");
-        if (!api.GpuDelegateCreate || !api.GpuDelegateDelete) {
-            if (!search_dir.empty()) {
-                const auto gpu_path = std::filesystem::path(search_dir) / "libtensorflowlite_gpu_delegate.so";
-                struct stat st{};
-                if (gpu_path.is_absolute() && ::stat(gpu_path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
-                    gpu_lib = ::dlopen(gpu_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-                }
-            }
-            if (!gpu_lib) {
-                gpu_lib = ::dlopen("libtensorflowlite_gpu_delegate.so", RTLD_NOW | RTLD_LOCAL);
-            }
-            if (!gpu_lib) {
-                gpu_lib = ::dlopen("libtensorflowlite_gpu_jni.so", RTLD_NOW | RTLD_LOCAL);
-            }
-            if (gpu_lib) {
-                api.GpuDelegateCreate =
-                    Resolve<TfLiteDelegate* (*)(const void*)>(gpu_lib, "TfLiteGpuDelegateV2Create");
-                api.GpuDelegateDelete =
-                    Resolve<void (*)(TfLiteDelegate*)>(gpu_lib, "TfLiteGpuDelegateV2Delete");
-            }
-        }
+        ProbeGpuDelegateLocked(dirs);
 
-        // Probe Qualcomm QNN delegate (libQnnTFLiteDelegate.so) when bundled.
-        if (!search_dir.empty()) {
-            const auto qnn_path = std::filesystem::path(search_dir) / "libQnnTFLiteDelegate.so";
-            struct stat st{};
-            if (qnn_path.is_absolute() && ::stat(qnn_path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
-                qnn_lib = ::dlopen(qnn_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-            }
-        }
-        if (!qnn_lib) {
-            qnn_lib = ::dlopen("libQnnTFLiteDelegate.so", RTLD_NOW | RTLD_LOCAL);
-        }
-        if (qnn_lib) {
-            api.QnnDelegateOptionsDefault =
-                Resolve<TfLiteQnnDelegateOptions (*)(void)>(qnn_lib, "TfLiteQnnDelegateOptionsDefault");
-            api.QnnDelegateCreate =
-                Resolve<TfLiteDelegate* (*)(const TfLiteQnnDelegateOptions*)>(
-                    qnn_lib, "TfLiteQnnDelegateCreate");
-            api.QnnDelegateDelete =
-                Resolve<void (*)(TfLiteDelegate*)>(qnn_lib, "TfLiteQnnDelegateDelete");
-            if (api.QnnDelegateCreate) {
-                Dl_info dli{};
-                if (::dladdr(reinterpret_cast<const void*>(api.QnnDelegateCreate), &dli) != 0 &&
-                    dli.dli_fname != nullptr) {
-                    const std::filesystem::path lib_path(dli.dli_fname);
-                    if (lib_path.is_absolute() && lib_path.has_parent_path()) {
-                        qnn_native_lib_dir = lib_path.parent_path().string();
-                    }
-                }
-            }
-            if (qnn_native_lib_dir.empty() && !search_dir.empty()) {
-                std::error_code ec;
-                const auto dir = std::filesystem::weakly_canonical(std::filesystem::path(search_dir), ec);
-                if (!ec && std::filesystem::is_directory(dir, ec)) {
-                    qnn_native_lib_dir = dir.string();
-                }
-            }
-        }
+        // Probe Qualcomm QNN delegate (libQnnTFLiteDelegate.so) when bundled or provided by plugin.
+        ProbeQnnDelegateLocked(dirs);
 
         api.NnapiDelegateCreate =
             Resolve<TfLiteDelegate* (*)(const void*)>(core_lib, "TfLiteNnapiDelegateCreate");
@@ -709,6 +769,16 @@ struct LiteRtSharedRuntime {
             (api.XnnpackDelegateCreate && api.XnnpackDelegateDelete) ? 1 : 0);
         loaded = true;
         return true;
+    }
+
+    TfLiteApiTable GetApiSnapshot() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return api;
+    }
+
+    std::string GetQnnNativeLibDir() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return qnn_native_lib_dir;
     }
 
     std::string qnn_native_lib_dir;
@@ -821,7 +891,7 @@ bool BuildLiteRtSession(const TfLiteApiTable& api,
     }
 
     const int32_t threads = static_cast<int32_t>(std::clamp<uint32_t>(opts.max_threads, 1, 4));
-    const std::string& qnn_dir = LiteRtSharedRuntime::Instance().qnn_native_lib_dir;
+    const std::string qnn_dir = LiteRtSharedRuntime::Instance().GetQnnNativeLibDir();
     auto resolve_qnn_backend_lib = [&](const char* soname) -> std::string {
         if (qnn_dir.empty()) {
             return {};
@@ -1062,19 +1132,20 @@ public:
             return true;
         }
         runtime_version_ = rt.version_string;
+        const TfLiteApiTable api_snap = rt.GetApiSnapshot();
 
         if (assets.segmentation_model.IsValid()) {
-            BuildLiteRtSession(rt.api, assets.segmentation_model, options_,
+            BuildLiteRtSession(api_snap, assets.segmentation_model, options_,
                                options_.seg_input_width, options_.seg_input_height,
                                seg_session_);
         }
         if (assets.face_detector_model.IsValid()) {
-            BuildLiteRtSession(rt.api, assets.face_detector_model, options_,
+            BuildLiteRtSession(api_snap, assets.face_detector_model, options_,
                                options_.face_det_input_size, options_.face_det_input_size,
                                det_session_);
         }
         if (assets.face_landmark_model.IsValid()) {
-            BuildLiteRtSession(rt.api, assets.face_landmark_model, options_,
+            BuildLiteRtSession(api_snap, assets.face_landmark_model, options_,
                                options_.landmark_input_size, options_.landmark_input_size,
                                landmark_session_);
         }

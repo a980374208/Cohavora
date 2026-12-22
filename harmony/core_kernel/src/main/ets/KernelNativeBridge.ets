@@ -123,6 +123,9 @@ class RoomStateRecord {
     (ok: boolean, trackSid: string, detail: string) => void
   > = new Map<number, (ok: boolean, trackSid: string, detail: string) => void>();
   public remoteMediaPlanConfigured: boolean = false;
+  public configuredVideoBudget: number = 0;
+  public configuredDefaultGridPageSize: number = 0;
+  public configuredSidebarLimit: number = 0;
   public viewportRevision: number = 0;
   public readonly remoteTrackSources: Map<string, number> = new Map<string, number>();
   public lastSharedKey: ArrayBuffer = new ArrayBuffer(0);
@@ -659,6 +662,9 @@ export class KernelNativeBridge {
       );
       if (cfgRc === 0) {
         rec.remoteMediaPlanConfigured = true;
+        rec.configuredVideoBudget = videoBudget;
+        rec.configuredDefaultGridPageSize = defaultPageSize;
+        rec.configuredSidebarLimit = sidebarLimit;
         rec.viewportRevision += 1;
         mod.roomSubmitViewportIntent(roomExt, {
           viewRevision: rec.viewportRevision,
@@ -1175,20 +1181,52 @@ export class KernelNativeBridge {
       plan.pageSize ?? plan.maxVisibleVideoTiles,
       4
     );
+    const stageW: number = Math.max(160, Math.round(plan.stageWidth ?? plan.preferredMaxWidth));
+    const stageH: number = Math.max(90, Math.round(plan.stageHeight ?? plan.preferredMaxHeight));
+    const isTabletStage: boolean = Math.min(stageW, stageH) >= 600;
+    const baseBudget: number = isTabletStage ? 9 : 4;
+    const targetVideoBudget: number = Math.min(49, Math.max(baseBudget, resolvedPageSize));
+    const targetDefaultGridPageSize: number = isTabletStage ? 9 : 4;
+    const targetSidebarLimit: number = isTabletStage ? 4 : 3;
     if (rec !== undefined && !rec.remoteMediaPlanConfigured) {
-      const fallbackBudget: number = resolvedPageSize >= 9 ? 9 : 4;
       const cfgRc: number = mod.roomConfigureRemoteMediaPlan(
         roomExt,
         {
-          videoBudget: fallbackBudget,
-          defaultGridPageSize: fallbackBudget,
-          sidebarLimit: fallbackBudget >= 9 ? 4 : 3,
+          videoBudget: targetVideoBudget,
+          defaultGridPageSize: targetDefaultGridPageSize,
+          sidebarLimit: targetSidebarLimit,
           coalesceWindowMs: 15
         },
         null
       );
       if (cfgRc === 0) {
         rec.remoteMediaPlanConfigured = true;
+        rec.configuredVideoBudget = targetVideoBudget;
+        rec.configuredDefaultGridPageSize = targetDefaultGridPageSize;
+        rec.configuredSidebarLimit = targetSidebarLimit;
+      }
+    } else if (
+      rec !== undefined &&
+      rec.remoteMediaPlanConfigured &&
+      (
+        rec.configuredVideoBudget !== targetVideoBudget ||
+        rec.configuredDefaultGridPageSize !== targetDefaultGridPageSize ||
+        rec.configuredSidebarLimit !== targetSidebarLimit
+      )
+    ) {
+      const budgetRc: number = mod.roomUpdateRemoteMediaPlanBudget(
+        roomExt,
+        {
+          videoBudget: targetVideoBudget,
+          defaultGridPageSize: targetDefaultGridPageSize,
+          sidebarLimit: targetSidebarLimit,
+          coalesceWindowMs: 15
+        }
+      );
+      if (budgetRc === 0) {
+        rec.configuredVideoBudget = targetVideoBudget;
+        rec.configuredDefaultGridPageSize = targetDefaultGridPageSize;
+        rec.configuredSidebarLimit = targetSidebarLimit;
       }
     }
     const nextRev: number = rec !== undefined ? (++rec.viewportRevision) : 1;
@@ -1199,8 +1237,6 @@ export class KernelNativeBridge {
       ? plan.remoteVideoEnabled
       : (plan.maxVisibleVideoTiles > 0);
     const windowVis: boolean = plan.windowVisible !== undefined ? plan.windowVisible : true;
-    const stageW: number = Math.max(160, Math.round(plan.stageWidth ?? plan.preferredMaxWidth));
-    const stageH: number = Math.max(90, Math.round(plan.stageHeight ?? plan.preferredMaxHeight));
     const pinnedLocal: number = plan.pinnedLocalTarget ?? KernelLocalVideoTarget.NONE;
     const intent: RawNapiViewportIntent = {
       viewRevision: nextRev,
@@ -2509,6 +2545,12 @@ export class KernelNativeBridge {
 
   public static clearCustomTheme(id: number): void {
     KernelNativeBridge.requireNativeModule('clearCustomTheme').clearCustomTheme(id);
+  }
+
+  public static setVisualEffectIdlePowerSave(enabled: boolean): void {
+    KernelNativeBridge
+      .requireNativeModule('setVisualEffectIdlePowerSave')
+      .setVisualEffectIdlePowerSave(enabled);
   }
 
   public static resolveEffectiveTone(

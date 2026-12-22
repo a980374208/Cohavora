@@ -163,6 +163,13 @@ interface KernelRoomApi {
         coalesceWindowMs: Int
     ): Int = -1
 
+    fun updateRemoteMediaPlanBudget(
+        roomHandle: Long,
+        videoBudget: Int,
+        defaultGridPageSize: Int,
+        sidebarLimit: Int
+    ): Int = 0
+
     fun setRemoteAudioPcmEnabled(roomHandle: Long, enabled: Boolean): Int = 0
 
     fun submitViewportIntent(
@@ -508,6 +515,18 @@ object NativeKernelRoomApi : KernelRoomApi {
         defaultGridPageSize,
         sidebarLimit,
         coalesceWindowMs
+    )
+
+    override fun updateRemoteMediaPlanBudget(
+        roomHandle: Long,
+        videoBudget: Int,
+        defaultGridPageSize: Int,
+        sidebarLimit: Int
+    ): Int = KernelV1.updateRemoteMediaPlanBudget(
+        roomHandle,
+        videoBudget,
+        defaultGridPageSize,
+        sidebarLimit
     )
 
     override fun submitViewportIntent(
@@ -1397,8 +1416,16 @@ class MeetingRoomEngine internal constructor(
     private var lastCatalogRevision: Long = 0L
     private var reconnectPreviousNativeGeneration: Long = 0L
     private var viewportViewRevision: Long = 0L
+    private data class MediaPlanBudgetConfig(
+        val videoBudget: Int,
+        val defaultGridPageSize: Int,
+        val sidebarLimit: Int
+    )
+
     private var lastUiViewportIntent: ViewportIntentUi = ViewportIntentUi()
     private var lastSubmittedKernelPayload: KernelViewportPayload? = null
+    private var lastConfiguredMediaBudget: MediaPlanBudgetConfig? = null
+    private var hasMeasuredUiViewport: Boolean = false
     private var appWindowVisible: Boolean = true
     private var remoteControlForeground = true
     private var remoteControlWindowFocused = true
@@ -1630,17 +1657,23 @@ class MeetingRoomEngine internal constructor(
             val supportsMediaPlan = (kernelCaps and KernelV1.CAP_VIEWPORT_MEDIA_PLAN) != 0L
             val supportsChatAttachments = (kernelCaps and KernelV1.CAP_CHAT_ATTACHMENTS) != 0L
             val initialShortestDp = resolveInitialFormFactorShortestDp()
+            val initialBudget = MediaPlanBudgetConfig(
+                videoBudget = MeetingStageSelector.resolveVideoBudget(initialShortestDp),
+                defaultGridPageSize = MeetingStageSelector.resolveGridPageSize(initialShortestDp),
+                sidebarLimit = MeetingStageSelector.resolveSidebarLimit(initialShortestDp)
+            )
             remoteMediaPlanEnabled = if (supportsMediaPlan) {
                 api.configureRemoteMediaPlan(
                     roomHandle,
-                    MeetingStageSelector.resolveVideoBudget(initialShortestDp),
-                    MeetingStageSelector.resolveGridPageSize(initialShortestDp),
-                    MeetingStageSelector.resolveSidebarLimit(initialShortestDp),
+                    initialBudget.videoBudget,
+                    initialBudget.defaultGridPageSize,
+                    initialBudget.sidebarLimit,
                     15
                 ) == 0
             } else {
                 false
             }
+            lastConfiguredMediaBudget = if (remoteMediaPlanEnabled) initialBudget else null
             lastCatalogGeneration = 0L
             lastCatalogRevision = 0L
             reconnectPreviousNativeGeneration = 0L
@@ -4300,6 +4333,9 @@ class MeetingRoomEngine internal constructor(
     }
 
     fun updateViewportIntent(intent: ViewportIntentUi) = post {
+        if (intent.stageWidthDp > 0 && intent.stageHeightDp > 0) {
+            hasMeasuredUiViewport = true
+        }
         lastUiViewportIntent = intent
         if (remoteMediaPlanEnabled && roomHandle != 0L) {
             submitEffectiveViewportIntentLocked(force = false)
@@ -4316,6 +4352,10 @@ class MeetingRoomEngine internal constructor(
     }
 
     private fun resolveInitialFormFactorShortestDp(): Int {
+        if (hasMeasuredUiViewport) {
+            val stageShortest = minOf(lastUiViewportIntent.stageWidthDp, lastUiViewportIntent.stageHeightDp)
+            if (stageShortest > 0) return stageShortest
+        }
         val cfgDp = appContextForScreen?.resources?.configuration?.smallestScreenWidthDp ?: 0
         if (cfgDp > 0) return cfgDp
         val stageShortest = minOf(lastUiViewportIntent.stageWidthDp, lastUiViewportIntent.stageHeightDp)
@@ -4380,12 +4420,29 @@ class MeetingRoomEngine internal constructor(
             rawDetachedId != null &&
             rawDetachedSid != null
 
+        val effectivePageSize = intent.pageSize.coerceIn(1, 16)
+        val stageShortestDp = minOf(intent.stageWidthDp, intent.stageHeightDp)
+        val desiredBudget = when {
+            hasMeasuredUiViewport && stageShortestDp > 0 -> MediaPlanBudgetConfig(
+                videoBudget = maxOf(
+                    MeetingStageSelector.resolveVideoBudget(stageShortestDp),
+                    effectivePageSize
+                ).coerceAtMost(49),
+                defaultGridPageSize = MeetingStageSelector.resolveGridPageSize(stageShortestDp),
+                sidebarLimit = MeetingStageSelector.resolveSidebarLimit(stageShortestDp)
+            )
+            lastConfiguredMediaBudget != null && effectivePageSize > lastConfiguredMediaBudget!!.videoBudget ->
+                lastConfiguredMediaBudget!!.copy(videoBudget = effectivePageSize.coerceAtMost(49))
+            else -> null
+        }
+        val budgetChanged = desiredBudget != null && desiredBudget != lastConfiguredMediaBudget
+
         val payload = KernelViewportPayload(
             layoutMode = kernelMode,
             speakerLayout = KernelV1.SPEAKER_LAYOUT_RIGHT,
             stageContent = effectiveStageContent,
             page = intent.page.coerceAtLeast(0),
-            pageSize = intent.pageSize.coerceIn(1, 16),
+            pageSize = effectivePageSize,
             stageWidth = stageW,
             stageHeight = stageH,
             devicePixelRatio = dpr,
@@ -4408,8 +4465,33 @@ class MeetingRoomEngine internal constructor(
             detachedShareIdentity = if (allowDetachedShare) rawDetachedId else null,
             detachedShareSid = if (allowDetachedShare) rawDetachedSid else null
         )
-        if (!force && payload == lastSubmittedKernelPayload) {
+        if (!force && !budgetChanged && payload == lastSubmittedKernelPayload) {
             return
+        }
+
+        if (budgetChanged && desiredBudget != null) {
+            val budgetRc = runCatchingLogged(E2E_LOG_TAG, "update_remote_media_plan_budget") {
+                api.updateRemoteMediaPlanBudget(
+                    roomHandle = room,
+                    videoBudget = desiredBudget.videoBudget,
+                    defaultGridPageSize = desiredBudget.defaultGridPageSize,
+                    sidebarLimit = desiredBudget.sidebarLimit
+                )
+            }.getOrDefault(-1)
+            if (budgetRc == 0) {
+                lastConfiguredMediaBudget = desiredBudget
+                CohavoraLog.i(
+                    E2E_LOG_TAG,
+                    "Room",
+                    "media plan budget updated video=${desiredBudget.videoBudget} defaultPageSize=${desiredBudget.defaultGridPageSize} sidebar=${desiredBudget.sidebarLimit}"
+                )
+            } else {
+                CohavoraLog.warn(
+                    E2E_LOG_TAG,
+                    "Room",
+                    "media plan budget update failed rc=$budgetRc video=${desiredBudget.videoBudget}"
+                )
+            }
         }
 
         val nextRev = ++viewportViewRevision
@@ -6302,6 +6384,7 @@ class MeetingRoomEngine internal constructor(
             devicePixelRatio = preservedDpr
         )
         lastSubmittedKernelPayload = null
+        lastConfiguredMediaBudget = null
         routeShowsVideo = true
         mutableUiState.update {
             it.copy(
@@ -7102,10 +7185,13 @@ class MeetingRoomEngine internal constructor(
             val effectPacksDir = appContextForScreen
                 ?.let { File(it.filesDir, "effect_packs").apply { mkdirs() } }
             if (!mediaEffectsController.state.value.runtimeBound) {
+                val inferenceDirs = appContextForScreen
+                    ?.let(NativePluginLocator::resolveInferenceRuntimeDirs)
                 mediaEffectsController.bindRuntime(
                     runtimeHandle = runtimeHandle,
                     e2eeRequired = e2eeRequired,
-                    packDirPath = modelPacksDir?.absolutePath ?: effectPacksDir?.absolutePath
+                    packDirPath = modelPacksDir?.absolutePath ?: effectPacksDir?.absolutePath,
+                    inferenceRuntimeDirs = inferenceDirs
                 )
                 if (modelPacksDir != null) {
                     mediaEffectsController.configureVisionPackDownload(

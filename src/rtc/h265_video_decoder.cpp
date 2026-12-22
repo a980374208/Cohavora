@@ -2,10 +2,19 @@
 #include "rtc/webrtc_manager.h"
 #include "retained_vp8_decoder.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#include <strings.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#else
+#error "h265_video_decoder.cpp supports Windows and Linux only"
+#endif
 
 // This TU must see the independently packaged FFmpeg 61/59 headers first.
 // Every FFmpeg call is dynamically bound, so WebRTC's static FFmpeg cannot
@@ -71,14 +80,36 @@ AVPixelFormat SelectSoftware420(AVCodecContext*, const AVPixelFormat* formats) {
     return AV_PIX_FMT_NONE;
 }
 
+bool EqualsIgnoreCase(const char* a, const char* b) {
+#ifdef _WIN32
+    return _stricmp(a, b) == 0;
+#else
+    return strcasecmp(a, b) == 0;
+#endif
+}
+
+uint64_t CurrentThreadIdValue() {
+#ifdef _WIN32
+    return static_cast<uint64_t>(GetCurrentThreadId());
+#else
+    return static_cast<uint64_t>(::syscall(SYS_gettid));
+#endif
+}
+
 class FfmpegApi {
 public:
     ~FfmpegApi() {
+#ifdef _WIN32
         if (codec_module_) FreeLibrary(codec_module_);
         if (util_module_) FreeLibrary(util_module_);
+#else
+        if (codec_module_) dlclose(codec_module_);
+        if (util_module_) dlclose(util_module_);
+#endif
     }
 
     bool Load(std::string* error) {
+#ifdef _WIN32
         std::wstring executable(32768, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, executable.data(),
                                                static_cast<DWORD>(executable.size()));
@@ -106,6 +137,29 @@ public:
             *error = "HEVC runtime module resolved outside its packaged directory";
             return false;
         }
+#else
+        std::error_code ec;
+        const auto executable = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (ec || executable.empty()) {
+            *error = "Cannot resolve /proc/self/exe for the HEVC runtime";
+            return false;
+        }
+        const auto directory = executable.parent_path() / "media-codecs";
+        const auto util_path = directory / "libavutil.so.59";
+        const auto codec_path = directory / "libavcodec.so.61";
+        util_module_ = dlopen(util_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!util_module_) {
+            const char* detail = dlerror();
+            *error = "Cannot load packaged libavutil.so.59 (" + std::string(detail ? detail : "dlopen failed") + ")";
+            return false;
+        }
+        codec_module_ = dlopen(codec_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!codec_module_) {
+            const char* detail = dlerror();
+            *error = "Cannot load packaged libavcodec.so.61 (" + std::string(detail ? detail : "dlopen failed") + ")";
+            return false;
+        }
+#endif
 #define BIND_CODEC(name) if (!Bind(codec_module_, #name, &name, error)) return false
 #define BIND_UTIL(name) if (!Bind(util_module_, #name, &name, error)) return false
         BIND_CODEC(avcodec_version);
@@ -130,6 +184,13 @@ public:
         BIND_UTIL(av_strerror);
 #undef BIND_CODEC
 #undef BIND_UTIL
+#ifndef _WIN32
+        if (!MatchesSymbolPath(reinterpret_cast<void*>(avutil_version), util_path) ||
+            !MatchesSymbolPath(reinterpret_cast<void*>(avcodec_version), codec_path)) {
+            *error = "HEVC runtime module resolved outside its packaged directory";
+            return false;
+        }
+#endif
         if (avcodec_version() != LIBAVCODEC_VERSION_INT ||
             avutil_version() != LIBAVUTIL_VERSION_INT) {
             *error = "Packaged FFmpeg versions do not match the compiled HEVC SDK";
@@ -169,14 +230,17 @@ public:
 #undef DECLARE_API
 
 private:
+#ifdef _WIN32
+    using ModuleHandle = HMODULE;
+
     template<typename Function>
-    static bool Bind(HMODULE module, const char* name, Function* target, std::string* error) {
+    static bool Bind(ModuleHandle module, const char* name, Function* target, std::string* error) {
         *target = reinterpret_cast<Function>(GetProcAddress(module, name));
         if (!*target) *error = "Missing packaged FFmpeg export: " + std::string(name);
         return *target != nullptr;
     }
 
-    static bool MatchesPath(HMODULE module, const std::filesystem::path& expected) {
+    static bool MatchesPath(ModuleHandle module, const std::filesystem::path& expected) {
         std::wstring actual(32768, L'\0');
         const DWORD length = GetModuleFileNameW(module, actual.data(), static_cast<DWORD>(actual.size()));
         if (!length || length >= actual.size()) return false;
@@ -184,9 +248,31 @@ private:
         std::error_code error;
         return std::filesystem::equivalent(std::filesystem::path(actual), expected, error) && !error;
     }
+#else
+    using ModuleHandle = void*;
 
-    HMODULE codec_module_ = nullptr;
-    HMODULE util_module_ = nullptr;
+    template<typename Function>
+    static bool Bind(ModuleHandle module, const char* name, Function* target, std::string* error) {
+        dlerror();
+        void* symbol = dlsym(module, name);
+        if (!symbol) {
+            *error = "Missing packaged FFmpeg export: " + std::string(name);
+            return false;
+        }
+        *target = reinterpret_cast<Function>(symbol);
+        return true;
+    }
+
+    static bool MatchesSymbolPath(void* symbol, const std::filesystem::path& expected) {
+        Dl_info info{};
+        if (!dladdr(symbol, &info) || !info.dli_fname) return false;
+        std::error_code error;
+        return std::filesystem::equivalent(std::filesystem::path(info.dli_fname), expected, error) && !error;
+    }
+#endif
+
+    ModuleHandle codec_module_ = nullptr;
+    ModuleHandle util_module_ = nullptr;
 };
 
 void SetContextLimits(AVCodecContext* context, int cores) {
@@ -245,13 +331,13 @@ const Runtime& DecoderRuntime() {
 }
 
 bool SupportedFormat(const webrtc::SdpVideoFormat& format) {
-    if (_stricmp(format.name.c_str(), "H265") != 0) return false;
+    if (!EqualsIgnoreCase(format.name.c_str(), "H265")) return false;
     const auto profile = webrtc::ParseSdpForH265ProfileTierLevel(format.parameters);
     if (!profile || profile->profile != webrtc::H265Profile::kProfileMain ||
         profile->tier != webrtc::H265Tier::kTier0 ||
         profile->level > webrtc::H265Level::kLevel5_1) return false;
     const auto mode = format.parameters.find("tx-mode");
-    if (mode != format.parameters.end() && _stricmp(mode->second.c_str(), "SRST") != 0) return false;
+    if (mode != format.parameters.end() && !EqualsIgnoreCase(mode->second.c_str(), "SRST")) return false;
     const auto don = format.parameters.find("sprop-max-don-diff");
     if (don != format.parameters.end() && don->second != "0") return false;
     for (const char* parameter : {"sprop-depack-buf-nalus", "sprop-depack-buf-bytes"}) {
@@ -408,8 +494,8 @@ private:
     };
 
     bool OnSequence() {
-        const DWORD current = GetCurrentThreadId();
-        DWORD expected = 0;
+        const uint64_t current = CurrentThreadIdValue();
+        uint64_t expected = 0;
         if (owner_.compare_exchange_strong(expected, current, std::memory_order_acq_rel) || expected == current)
             return true;
         RTC_LOG(LS_ERROR) << "HEVC decoder called outside its owner sequence";
@@ -605,7 +691,7 @@ private:
     AVPacket* packet_ = nullptr;
     AVFrame* frame_ = nullptr;
     webrtc::DecodedImageCallback* callback_ = nullptr;
-    std::atomic<DWORD> owner_{0};
+    std::atomic<uint64_t> owner_{0};
     std::map<int64_t, Metadata> pending_;
     int64_t next_pts_ = 1;
     int decoded_width_ = 0, decoded_height_ = 0;

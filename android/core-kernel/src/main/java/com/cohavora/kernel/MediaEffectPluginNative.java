@@ -96,6 +96,7 @@ public final class MediaEffectPluginNative {
         long runtimeHandle,
         boolean e2eeRequired);
 
+    public static native int setInferenceRuntimeDirs(long runtimeHandle, String searchDirs);
     public static native int setVideoEffectConfigJson(long runtimeHandle, String configJson);
     public static native String getVideoEffectConfigJson(long runtimeHandle);
     public static native int attachVideoEffectSource(long runtimeHandle, long videoSourceHandle);

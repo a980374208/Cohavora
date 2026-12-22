@@ -261,6 +261,13 @@ data class ViewportIntentUi(
     val detachedShareTrackKey: String? = null
 )
 
+data class MeetingViewportCommand(
+    val sequence: Long = 0L,
+    val layoutMode: MeetingLayoutMode? = null,
+    val page: Int? = null,
+    val clearPinned: Boolean = false
+)
+
 data class RemoteMediaPlanStatusUi(
     val enabled: Boolean = false,
     val roomGeneration: Long = 0L,

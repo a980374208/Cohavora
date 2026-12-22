@@ -73,6 +73,8 @@ addSetStr('fx_custom_invalid_prefix', '主题校验失败：', 'Invalid theme: '
 addSetStr('fx_panel_opacity_label', '面板不透明度', 'Panel Opacity');
 addSetStr('fx_panel_opacity_simple_hint', '简约模式下固定为不透明背景；切换动态背景特效后生效', 'Fixed to opaque surfaces in Simple mode; takes effect with dynamic effects');
 addSetStr('fx_panel_opacity_search_sub', '调节卡片、顶栏、输入框与底栏的半透明玻璃通透度（40%–100%）', 'Adjust translucency of glass cards, headers, inputs, and navigation bar (40%–100%)');
+addSetStr('fx_idle_power_save_title', '背景静置节能', 'Background idle power saving');
+addSetStr('fx_idle_power_save_sub', '静置时暂停背景渲染以省电，触摸或切页时刷新；关闭后持续流畅播放', 'Pause background rendering while idle to save battery; disable for continuous motion');
 addSetStr('language_section', '界面语言', 'App Language');
 addSetStr('language_system', '跟随系统', 'Follow System');
 addSetStr('language_system_sub', '根据系统区域自动选择简体中文或 English', 'Automatically follow system locale');

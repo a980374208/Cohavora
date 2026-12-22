@@ -13,6 +13,8 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'ConfigureIde')][switch]$ConfigureIdeSignToolOnly,
     [Parameter(ParameterSetName = 'Build')][switch]$Production,
     [Parameter(ParameterSetName = 'Build')][switch]$IncludeHevc,
+    [Parameter(ParameterSetName = 'Build')][switch]$ExternalRenderers,
+    [Parameter(ParameterSetName = 'Build')][string]$Compression,
     [Parameter(ParameterSetName = 'Build')][string]$ChineseMessagesFile,
     [string]$CertificateThumbprint,
     [string]$TimestampUrl,
@@ -30,7 +32,11 @@ if ($Production -and ([string]::IsNullOrWhiteSpace($CertificateThumbprint) -or
 if (-not $ConfigureIdeSignToolOnly) {
     $AppBuildDir = (Resolve-Path -LiteralPath $AppBuildDir).Path
     $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
-    foreach ($relative in @('Cohavora.exe', 'renderers\cohavora-render-dx11.dll', 'renderers\cohavora-render-opengl.dll')) {
+    $RequiredFiles = @('Cohavora.exe')
+    if ($ExternalRenderers) {
+        $RequiredFiles += @('renderers\cohavora-render-dx11.dll', 'renderers\cohavora-render-opengl.dll')
+    }
+    foreach ($relative in $RequiredFiles) {
         if (-not (Test-Path -LiteralPath (Join-Path $AppBuildDir $relative) -PathType Leaf)) {
             throw "Missing packaging input: $relative"
         }
@@ -151,6 +157,10 @@ if ($ConfigureIdeSignToolOnly) {
 }
 $IsccArguments = @("/Scohavora=$SignCommand", "/DAppBuildDir=$AppBuildDir", "/DOutputDir=$OutputDir")
 if ($IncludeHevc) { $IsccArguments += '/DIncludeHevc=1' }
+if ($ExternalRenderers) { $IsccArguments += '/DExternalRenderers=1' }
+if (-not [string]::IsNullOrWhiteSpace($Compression)) {
+    $IsccArguments += "/DPackageCompression=$Compression"
+}
 if ($ChineseMessagesFile) {
     $IsccArguments += "/DChineseMessagesFile=$((Resolve-Path -LiteralPath $ChineseMessagesFile).Path)"
 }

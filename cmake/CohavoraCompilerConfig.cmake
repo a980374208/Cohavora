@@ -10,6 +10,9 @@ option(COHAVORA_PGO_USE "Build using collected Profile-Guided Optimization profi
 set(COHAVORA_PGO_PROFILE_DIR "" CACHE PATH "Directory storing PGO profile data")
 option(COHAVORA_ENABLE_MIMALLOC "Enable static mimalloc global allocator and teardown trimming" ON)
 option(COHAVORA_ENABLE_BINARY_HARDENING "Enable stack protection, ASLR, DEP/NX, CFG/CET, FORTIFY_SOURCE, and RELRO binary hardening" ON)
+option(COHAVORA_LINUX_PACK_RELR
+    "Enable Linux DT_RELR relative relocation packing (requires glibc >= 2.36; OFF keeps Ubuntu 22.04 glibc 2.35 compatibility)"
+    OFF)
 
 if(COHAVORA_PGO_GENERATE AND COHAVORA_PGO_USE)
     message(FATAL_ERROR "COHAVORA_PGO_GENERATE and COHAVORA_PGO_USE cannot be enabled simultaneously.")
@@ -69,6 +72,8 @@ else()
         add_compile_options(-UANDROID)
     endif()
     add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-fvisibility=hidden>"
+        "$<$<COMPILE_LANGUAGE:CXX>:-fvisibility-inlines-hidden>"
         "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo,Release>>:-ffunction-sections;-fdata-sections>"
     )
     if(COHAVORA_ENABLE_BINARY_HARDENING)
@@ -82,6 +87,9 @@ else()
         endif()
     endif()
     if(COHAVORA_ENABLE_LTO)
+        # Keep minimal line-table DWARF (-g1) and a unique Build ID in unstripped
+        # Release artifacts for symbol archiving; packaging strips them from ship binaries.
+        add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-g1>")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-flto=thin>")
             add_link_options("$<$<CONFIG:Release>:-flto=thin>")
@@ -92,7 +100,35 @@ else()
         if(APPLE)
             add_link_options("$<$<CONFIG:Release>:-Wl,-dead_strip>")
         else()
-            add_link_options("$<$<CONFIG:Release>:-Wl,--gc-sections>")
+            add_link_options(
+                "$<$<CONFIG:Release>:-Wl,--gc-sections>"
+                "$<$<CONFIG:Release>:-Wl,--build-id=sha1>"
+            )
+            if(ANDROID)
+                add_link_options("$<$<CONFIG:Release>:-Wl,--icf=safe>")
+            elseif(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+                # OHOS NDK crtn.o carries SHT_LLVM_ADDRSIG with sh_link=0, which fails under the
+                # toolchain's -Wl,--fatal-warnings when --icf=safe is enabled.
+            elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                include(CheckLinkerFlag)
+                check_linker_flag(CXX "-Wl,--icf=safe" COHAVORA_LINKER_HAS_ICF_SAFE)
+                if(COHAVORA_LINKER_HAS_ICF_SAFE)
+                    add_link_options("$<$<CONFIG:Release>:-Wl,--icf=safe>")
+                endif()
+                if(COHAVORA_LINUX_PACK_RELR)
+                    # Ubuntu 22.04's binutils 2.38 accepts -z pack-relative-relocs
+                    # and emits GLIBC_ABI_DT_RELR, which glibc 2.35 rejects at load time.
+                    check_linker_flag(CXX "-Wl,-z,pack-relative-relocs" COHAVORA_LINKER_HAS_PACK_RELATIVE_RELOCS)
+                    if(COHAVORA_LINKER_HAS_PACK_RELATIVE_RELOCS)
+                        add_link_options("$<$<CONFIG:Release>:-Wl,-z,pack-relative-relocs>")
+                    else()
+                        check_linker_flag(CXX "-Wl,--pack-dyn-relocs=relr" COHAVORA_LINKER_HAS_PACK_DYN_RELOCS_RELR)
+                        if(COHAVORA_LINKER_HAS_PACK_DYN_RELOCS_RELR)
+                            add_link_options("$<$<CONFIG:Release>:-Wl,--pack-dyn-relocs=relr>")
+                        endif()
+                    endif()
+                endif()
+            endif()
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
                 add_link_options("$<$<AND:$<CONFIG:Release>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,SHARED_LIBRARY>>:-Wl,-Bsymbolic-functions>")
             endif()

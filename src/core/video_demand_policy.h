@@ -31,6 +31,9 @@ public:
         VideoDemandPolicyConfig config = {});
 
     bool UpdateCatalog(const PublicationCatalogSnapshot& snapshot);
+    bool UpdateBudget(uint32_t video_budget,
+                      uint32_t default_grid_page_size,
+                      uint32_t sidebar_limit);
     bool UpdateViewport(const ViewportIntent& intent, TimePoint now);
     bool UpdateSpeakers(const std::vector<ActiveSpeakerInfo>& speakers,
                         TimePoint now);

@@ -2373,6 +2373,19 @@ ENTRY(jint, configureRemoteMediaPlan)(JNIEnv *e, jclass, jlong h, jint video_bud
         return cohavora_room_configure_remote_media_plan(r, &cfg, &cbs);
     });
 }
+ENTRY(jint, updateRemoteMediaPlanBudget)(JNIEnv *e, jclass, jlong h, jint video_budget,
+                                         jint default_grid_page_size, jint sidebar_limit) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (video_budget <= 0 || default_grid_page_size <= 0 || sidebar_limit <= 0) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        return cohavora_room_update_remote_media_plan_budget(
+            room(h),
+            static_cast<uint32_t>(video_budget),
+            static_cast<uint32_t>(default_grid_page_size),
+            static_cast<uint32_t>(sidebar_limit));
+    });
+}
 ENTRY(jint, submitViewportIntent)(
     JNIEnv *e, jclass, jlong h, jlong view_revision, jint layout_mode, jint speaker_layout,
     jint stage_content, jint page, jint page_size, jint stage_width, jint stage_height,

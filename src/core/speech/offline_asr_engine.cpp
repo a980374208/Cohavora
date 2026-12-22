@@ -38,6 +38,13 @@ namespace cohavora::speech {
 namespace {
 
 struct SystemVoskState {
+    std::mutex mutex;
+    bool vosk_loaded = false;
+    bool sherpa_loaded = false;
+    bool attempted = false;
+    uint64_t search_dir_version = 1;
+    uint64_t last_attempted_version = 0;
+    std::string runtime_search_dir;
     VoskApiTable table;
     SherpaOnnxApiTable sherpa_table;
     bool sherpa_present = false;
@@ -260,19 +267,76 @@ Fn LoadProc(void* lib, const char* name) {
 }
 #endif
 
-SystemVoskState& GetSystemVoskState() {
+SystemVoskState& GlobalSystemVoskState() {
     static SystemVoskState state;
-    static std::once_flag once;
-    std::call_once(once, []() {
+    return state;
+}
+
+#if !defined(_WIN32)
+std::vector<std::string> SplitRuntimeSearchDirs(const std::string& raw) {
+    std::vector<std::string> dirs;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t sep = raw.find(':', start);
+        const size_t end = (sep == std::string::npos) ? raw.size() : sep;
+        if (end > start) {
+            dirs.push_back(raw.substr(start, end - start));
+        }
+        if (sep == std::string::npos) {
+            break;
+        }
+        start = sep + 1;
+    }
+    return dirs;
+}
+
+void* LoadPosixAsrLib(const std::string& search_dir, const char* lib_name) {
+    for (const auto& dir_str : SplitRuntimeSearchDirs(search_dir)) {
+        std::error_code ec;
+        const auto dir = std::filesystem::weakly_canonical(std::filesystem::path(dir_str), ec);
+        if (ec || !std::filesystem::is_directory(dir, ec)) {
+            continue;
+        }
+        const auto candidate = dir / lib_name;
+        if (!candidate.is_absolute() || !std::filesystem::is_regular_file(candidate, ec) || ec) {
+            continue;
+        }
+        if (void* handle = dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+            return handle;
+        }
+    }
+    return dlopen(lib_name, RTLD_NOW | RTLD_LOCAL);
+}
+#endif
+
+struct SystemVoskSnapshot {
+    VoskApiTable table;
+    SherpaOnnxApiTable sherpa_table;
+    bool sherpa_present = false;
+};
+
+SystemVoskSnapshot GetSystemVoskSnapshot() {
+    auto& state = GlobalSystemVoskState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.vosk_loaded && state.sherpa_loaded) {
+        return SystemVoskSnapshot{state.table, state.sherpa_table, state.sherpa_present};
+    }
+    if (state.attempted && state.last_attempted_version == state.search_dir_version) {
+        return SystemVoskSnapshot{state.table, state.sherpa_table, state.sherpa_present};
+    }
+    state.attempted = true;
+    state.last_attempted_version = state.search_dir_version;
+
+    if (!state.vosk_loaded) {
 #if defined(_WIN32)
         state.lib_handle = LoadSafeDllWin(L"libvosk.dll");
         if (!state.lib_handle) {
             state.lib_handle = LoadSafeDllWin(L"vosk.dll");
         }
 #elif defined(__APPLE__)
-        state.lib_handle = dlopen("libvosk.dylib", RTLD_NOW | RTLD_LOCAL);
+        state.lib_handle = LoadPosixAsrLib(state.runtime_search_dir, "libvosk.dylib");
 #else
-        state.lib_handle = dlopen("libvosk.so", RTLD_NOW | RTLD_LOCAL);
+        state.lib_handle = LoadPosixAsrLib(state.runtime_search_dir, "libvosk.so");
 #endif
         if (state.lib_handle) {
             state.table.model_new =
@@ -302,14 +366,18 @@ SystemVoskState& GetSystemVoskState() {
                 dlclose(state.lib_handle);
 #endif
                 state.lib_handle = nullptr;
+            } else {
+                state.vosk_loaded = true;
             }
         }
+    }
+    if (!state.sherpa_loaded) {
 #if defined(_WIN32)
         state.sherpa_handle = LoadSafeDllWin(L"sherpa-onnx-c-api.dll");
 #elif defined(__APPLE__)
-        state.sherpa_handle = dlopen("libsherpa-onnx-c-api.dylib", RTLD_NOW | RTLD_LOCAL);
+        state.sherpa_handle = LoadPosixAsrLib(state.runtime_search_dir, "libsherpa-onnx-c-api.dylib");
 #else
-        state.sherpa_handle = dlopen("libsherpa-onnx-c-api.so", RTLD_NOW | RTLD_LOCAL);
+        state.sherpa_handle = LoadPosixAsrLib(state.runtime_search_dir, "libsherpa-onnx-c-api.so");
 #endif
         if (state.sherpa_handle) {
             g_raw_sherpa_create_recognizer =
@@ -351,10 +419,12 @@ SystemVoskState& GetSystemVoskState() {
                 dlclose(state.sherpa_handle);
 #endif
                 state.sherpa_handle = nullptr;
+            } else {
+                state.sherpa_loaded = true;
             }
         }
-    });
-    return state;
+    }
+    return SystemVoskSnapshot{state.table, state.sherpa_table, state.sherpa_present};
 }
 
 std::mutex& TestOverrideMutex() {
@@ -473,6 +543,15 @@ struct DecoderSlot {
 
 } // namespace
 
+void SetOfflineAsrRuntimeSearchDir(const std::string& search_dir) {
+    auto& state = GlobalSystemVoskState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.runtime_search_dir != search_dir) {
+        state.runtime_search_dir = search_dir;
+        ++state.search_dir_version;
+    }
+}
+
 OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends() {
     OfflineAsrBackendInfo info;
     {
@@ -485,38 +564,38 @@ OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends() {
             return info;
         }
     }
-    auto& state = GetSystemVoskState();
-    info.vosk_available = state.table.IsComplete();
-    info.sherpa_present = state.sherpa_present;
+    const auto snap = GetSystemVoskSnapshot();
+    info.vosk_available = snap.table.IsComplete();
+    info.sherpa_present = snap.sherpa_present;
     return info;
 }
 
-const VoskApiTable& GetSystemVoskApi() {
-    return GetSystemVoskState().table;
+VoskApiTable GetSystemVoskApi() {
+    return GetSystemVoskSnapshot().table;
 }
 
-const SherpaOnnxApiTable& GetSystemSherpaApi() {
-    return GetSystemVoskState().sherpa_table;
+SherpaOnnxApiTable GetSystemSherpaApi() {
+    return GetSystemVoskSnapshot().sherpa_table;
 }
 
-const VoskApiTable& GetActiveVoskApi() {
+VoskApiTable GetActiveVoskApi() {
     {
         std::lock_guard<std::mutex> lock(TestOverrideMutex());
         if (TestOverrideSlot() != nullptr) {
             return *TestOverrideSlot();
         }
     }
-    return GetSystemVoskState().table;
+    return GetSystemVoskSnapshot().table;
 }
 
-const SherpaOnnxApiTable& GetActiveSherpaApi() {
+SherpaOnnxApiTable GetActiveSherpaApi() {
     {
         std::lock_guard<std::mutex> lock(TestOverrideMutex());
         if (TestSherpaOverrideSlot() != nullptr) {
             return *TestSherpaOverrideSlot();
         }
     }
-    return GetSystemVoskState().sherpa_table;
+    return GetSystemVoskSnapshot().sherpa_table;
 }
 
 ScopedTestVoskApiOverride::ScopedTestVoskApiOverride(const VoskApiTable* table) {

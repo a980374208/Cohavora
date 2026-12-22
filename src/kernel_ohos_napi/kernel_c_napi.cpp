@@ -3,9 +3,11 @@
 #include "business_c/cohavora_business_c.h"
 #include "kernel_c/cohavora_kernel_c.h"
 #include "kernel_c/invite_key_room.h"
+#include "platform/memory_trim.h"
 #include "rtc/ohos/ohos_avcodec_video_decoder.h"
 #include "rtc/ohos/ohos_avcodec_video_encoder.h"
 #include "rtc/ohos/ohos_log.h"
+#include "rtc/ohos/ohos_render_probe.h"
 #include "rtc/ohos/ohos_tls_bridge.h"
 #include "rtc/ohos/ohos_xcomponent_renderer.h"
 
@@ -22,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -164,11 +167,81 @@ int32_t HostTlsVerifyCallback(const char* hostname,
 // -------------------------------------------------------------------------
 // Room Wrapper + Callback Dispatchers
 // -------------------------------------------------------------------------
+struct CompletionContext;
+
+struct PendingCompletionRegistry {
+    std::mutex mutex;
+    std::unordered_set<CompletionContext*> active;
+};
+
 struct CompletionContext {
     napi_threadsafe_function tsfn = nullptr;
     bool is_track_publish = false;
     bool is_data_track = false;
+    std::shared_ptr<PendingCompletionRegistry> registry;
 };
+
+void RegisterPendingCompletion(const std::shared_ptr<PendingCompletionRegistry>& registry,
+                               CompletionContext* ctx) {
+    if (!registry || !ctx) return;
+    {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        registry->active.insert(ctx);
+        ctx->registry = registry;
+    }
+    livekit::ohos::render_probe::pending_completions.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool ClaimPendingCompletion(CompletionContext* ctx) {
+    if (!ctx) return false;
+    if (!ctx->registry) return true;
+    auto registry = ctx->registry;
+    bool erased = false;
+    {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        erased = registry->active.erase(ctx) > 0;
+        if (erased) {
+            ctx->registry.reset();
+        }
+    }
+    if (erased) {
+        livekit::ohos::render_probe::pending_completions.fetch_sub(1, std::memory_order_relaxed);
+    }
+    return erased;
+}
+
+void DrainPendingCompletions(const std::shared_ptr<PendingCompletionRegistry>& registry) {
+    if (!registry) return;
+    std::vector<CompletionContext*> leftover;
+    {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        leftover.reserve(registry->active.size());
+        for (CompletionContext* ctx : registry->active) {
+            if (ctx) {
+                ctx->registry.reset();
+                leftover.push_back(ctx);
+            }
+        }
+        registry->active.clear();
+    }
+    if (!leftover.empty()) {
+        livekit::ohos::render_probe::pending_completions.fetch_sub(
+            static_cast<int64_t>(leftover.size()), std::memory_order_relaxed);
+    }
+    for (CompletionContext* ctx : leftover) {
+        ReleaseTsfn(ctx->tsfn);
+        delete ctx;
+    }
+}
+
+void DrainPendingCompletionsCallback(void* context) {
+    std::unique_ptr<std::shared_ptr<PendingCompletionRegistry>> holder(
+        static_cast<std::shared_ptr<PendingCompletionRegistry>*>(context));
+    if (holder && *holder) {
+        DrainPendingCompletions(*holder);
+    }
+    cohavora::platform::TrimProcessHeap();
+}
 
 struct CompletionPayload {
     int32_t status = 0;
@@ -217,7 +290,7 @@ void CallCompletionJs(napi_env env, napi_value js_cb, void* ctx, void* data) {
 
 void OnCompletionStatic(cohavora_status status, const char* safe_detail, void* user_data) {
     auto* ctx = static_cast<CompletionContext*>(user_data);
-    if (!ctx) return;
+    if (!ClaimPendingCompletion(ctx)) return;
     auto payload = std::make_unique<CompletionPayload>();
     payload->status = status;
     payload->detail = safe_detail ? safe_detail : "";
@@ -237,7 +310,7 @@ void OnTrackPublishStatic(cohavora_status status,
         track_sid ? track_sid : "",
         safe_detail ? safe_detail : "");
     auto* ctx = static_cast<CompletionContext*>(user_data);
-    if (!ctx) return;
+    if (!ClaimPendingCompletion(ctx)) return;
     auto payload = std::make_unique<CompletionPayload>();
     payload->status = status;
     payload->sid = track_sid ? track_sid : "";
@@ -253,7 +326,7 @@ void OnDataTrackPublishStatic(cohavora_status status,
                               const char* safe_detail,
                               void* user_data) {
     auto* ctx = static_cast<CompletionContext*>(user_data);
-    if (!ctx) {
+    if (!ClaimPendingCompletion(ctx)) {
         if (track) cohavora_data_track_destroy(track);
         return;
     }
@@ -773,6 +846,9 @@ struct RoomBox {
     std::mutex dt_streams_mutex;
     std::vector<std::weak_ptr<RemoteDataTrackStreamBox>> data_track_streams;
 
+    std::shared_ptr<PendingCompletionRegistry> pending_completions =
+        std::make_shared<PendingCompletionRegistry>();
+
     ~RoomBox() {
         Destroy();
     }
@@ -842,8 +918,16 @@ void RoomBox::Destroy() {
     if (room) {
         livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindAllForRoom(room);
         CleanupDanmakuPollForRoom(room);
-        cohavora_room_destroy(room);
+        auto* drain_holder = new (std::nothrow) std::shared_ptr<PendingCompletionRegistry>(pending_completions);
+        if (drain_holder) {
+            cohavora_room_destroy_with_completion(room, &DrainPendingCompletionsCallback, drain_holder);
+        } else {
+            cohavora_room_destroy(room);
+            DrainPendingCompletions(pending_completions);
+        }
         room = nullptr;
+    } else {
+        DrainPendingCompletions(pending_completions);
     }
     {
         std::lock_guard<std::mutex> lock(cb_mutex);
@@ -883,6 +967,7 @@ void RoomBox::Destroy() {
     for (auto& stream_box : active_dt_streams) {
         stream_box->Destroy();
     }
+    cohavora::platform::TrimProcessHeap();
 }
 
 // Helper to acquire a member TSFN safely and release after dispatch.
@@ -1933,7 +2018,8 @@ napi_value NapiRoomConnectAsync(napi_env env, napi_callback_info info) {
     napi_value argv[3]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 3) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     if (!room || IsNullOrUndefined(env, argv[1])) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
 
     const std::string url = GetPropString(env, argv[1], "url");
@@ -2036,8 +2122,9 @@ napi_value NapiRoomConnectAsync(napi_env env, napi_callback_info info) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
 
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_connect_async(room, &opts, &OnCompletionStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -2049,7 +2136,8 @@ napi_value NapiRoomDisconnectAsync(napi_env env, napi_callback_info info) {
     napi_value argv[2]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     if (!room) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
 
     auto* ctx = new (std::nothrow) CompletionContext{};
@@ -2058,8 +2146,9 @@ napi_value NapiRoomDisconnectAsync(napi_env env, napi_callback_info info) {
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_disconnect_async(room, &OnCompletionStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3241,7 +3330,8 @@ napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info)
     napi_value argv[4]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 4) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     auto v_box = ExtractVideoSourceBox(env, argv[1]);
     if (!room || !v_box) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
 
@@ -3269,6 +3359,7 @@ napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info)
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
     {
         std::lock_guard<std::mutex> lock(v_box->mutex);
@@ -3280,7 +3371,7 @@ napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info)
     COHAVORA_OHOS_LOGI(
         "NapiRoomPublishVideoTrackAsync: name=%{public}s src=%{public}d codec=%{public}s simulcast=%{public}d st=%{public}d",
         track_name.c_str(), opts.source, video_codec.c_str(), opts.simulcast, static_cast<int>(st));
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3292,7 +3383,8 @@ napi_value NapiRoomPublishAudioTrackAsync(napi_env env, napi_callback_info info)
     napi_value argv[4]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 4) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     auto* src = ExtractAudioSourceFromNapiArg(env, argv[1]);
     if (!room || !src) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
 
@@ -3318,12 +3410,13 @@ napi_value NapiRoomPublishAudioTrackAsync(napi_env env, napi_callback_info info)
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_publish_audio_track_async(
         room, src, &opts, &OnTrackPublishStatic, ctx);
     COHAVORA_OHOS_LOGI(
         "NapiRoomPublishAudioTrackAsync: name=%{public}s src=%{public}d st=%{public}d",
         track_name.c_str(), opts.source, static_cast<int>(st));
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3335,7 +3428,8 @@ napi_value NapiRoomUnpublishTrackAsync(napi_env env, napi_callback_info info) {
     napi_value argv[3]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 3) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     std::string track_sid;
     if (!room || !GetUtf8(env, argv[1], &track_sid)) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
 
@@ -3345,9 +3439,10 @@ napi_value NapiRoomUnpublishTrackAsync(napi_env env, napi_callback_info info) {
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_unpublish_track_async(
         room, track_sid.c_str(), &OnCompletionStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3359,7 +3454,8 @@ napi_value NapiRoomSetLocalTrackMutedAsync(napi_env env, napi_callback_info info
     napi_value argv[4]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 4) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     std::string sid;
     bool muted = false;
     if (!room || !GetUtf8(env, argv[1], &sid) || !GetBool(env, argv[2], &muted)) {
@@ -3371,9 +3467,10 @@ napi_value NapiRoomSetLocalTrackMutedAsync(napi_env env, napi_callback_info info
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_set_local_track_muted_async(
         room, sid.c_str(), muted ? 1 : 0, &OnCompletionStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3385,7 +3482,8 @@ napi_value NapiRoomSetLocalAudioMutedAsync(napi_env env, napi_callback_info info
     napi_value argv[4]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 4) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     auto* src = ExtractAudioSourceFromNapiArg(env, argv[1]);
     bool muted = false;
     if (!room || !src || !GetBool(env, argv[2], &muted)) {
@@ -3397,9 +3495,10 @@ napi_value NapiRoomSetLocalAudioMutedAsync(napi_env env, napi_callback_info info
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_set_local_audio_muted_async(
         room, src, muted ? 1 : 0, &OnCompletionStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3411,7 +3510,8 @@ napi_value NapiRoomSetLocalVideoMutedAsync(napi_env env, napi_callback_info info
     napi_value argv[4]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 4) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     auto v_box = ExtractVideoSourceBox(env, argv[1]);
     bool muted = false;
     if (!room || !v_box || !GetBool(env, argv[2], &muted)) {
@@ -3423,6 +3523,7 @@ napi_value NapiRoomSetLocalVideoMutedAsync(napi_env env, napi_callback_info info
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
     {
         std::lock_guard<std::mutex> lock(v_box->mutex);
@@ -3431,7 +3532,7 @@ napi_value NapiRoomSetLocalVideoMutedAsync(napi_env env, napi_callback_info info
                 room, v_box->source, muted ? 1 : 0, &OnCompletionStatic, ctx);
         }
     }
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -3508,6 +3609,22 @@ napi_value NapiRoomConfigureRemoteMediaPlan(napi_env env, napi_callback_info inf
         }
     }
     return MakeInt32(env, cohavora_room_configure_remote_media_plan(box->room, &cfg, &cb));
+}
+
+napi_value NapiRoomUpdateRemoteMediaPlanBudget(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    if (!room || IsNullOrUndefined(env, argv[1])) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    const uint32_t video_budget = GetPropUint32(env, argv[1], "videoBudget", 0);
+    const uint32_t default_grid_page_size = GetPropUint32(env, argv[1], "defaultGridPageSize", 0);
+    const uint32_t sidebar_limit = GetPropUint32(env, argv[1], "sidebarLimit", 0);
+    return MakeInt32(env, cohavora_room_update_remote_media_plan_budget(
+        room, video_budget, default_grid_page_size, sidebar_limit));
 }
 
 napi_value NapiRoomSubmitViewportIntent(napi_env env, napi_callback_info info) {
@@ -3783,7 +3900,8 @@ napi_value NapiRoomPublishDataTrackAsync(napi_env env, napi_callback_info info) 
     napi_value argv[3]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 3) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
-    cohavora_room* room = GetRoom(env, argv[0]);
+    RoomBox* box = GetRoomBox(env, argv[0]);
+    cohavora_room* room = box ? box->room : nullptr;
     std::string name;
     if (!room || !GetUtf8(env, argv[1], &name)) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
@@ -3798,9 +3916,10 @@ napi_value NapiRoomPublishDataTrackAsync(napi_env env, napi_callback_info info) 
         delete ctx;
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    RegisterPendingCompletion(box->pending_completions, ctx);
     const cohavora_status st = cohavora_room_publish_data_track_async(
         room, &opts, &OnDataTrackPublishStatic, ctx);
-    if (st != COHAVORA_STATUS_OK) {
+    if (st != COHAVORA_STATUS_OK && ClaimPendingCompletion(ctx)) {
         ReleaseTsfn(ctx->tsfn);
         delete ctx;
     }
@@ -4908,6 +5027,7 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("roomIsAudioOutputMuted", &NapiRoomIsAudioOutputMuted));
 
     out.push_back(MakeMethod("roomConfigureRemoteMediaPlan", &NapiRoomConfigureRemoteMediaPlan));
+    out.push_back(MakeMethod("roomUpdateRemoteMediaPlanBudget", &NapiRoomUpdateRemoteMediaPlanBudget));
     out.push_back(MakeMethod("roomSubmitViewportIntent", &NapiRoomSubmitViewportIntent));
     out.push_back(MakeMethod("roomGetRemoteMediaPlanStatus", &NapiRoomGetRemoteMediaPlanStatus));
 

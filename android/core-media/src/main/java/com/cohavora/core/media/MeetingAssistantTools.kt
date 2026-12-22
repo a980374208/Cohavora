@@ -194,6 +194,8 @@ internal object MeetingAssistantTools {
                     field("all_meetings_e2ee", "boolean")
                     field("quick_meetings_e2ee", "boolean")
                     field("theme", "string", choices = listOf("dark", "obsidian", "teal", "light", "business_light"))
+                    field("visual_effect_mode", "string", choices = listOf("off", "nebula", "tide", "aurora", "orbit", "bokeh", "contours"))
+                    field("panel_opacity_percent", "integer")
                     field("audio_route", "string", choices = listOf("speaker", "bluetooth", "earpiece", "system"))
                     field("keep_screen_on", "boolean")
                     field("prefer_front_camera", "boolean")
@@ -415,7 +417,7 @@ internal object MeetingAssistantTools {
                 )
             }
             Tool.Moderation -> prepareModeration(args, state, host, context)
-            Tool.UpdatePreferences -> prepareUpdatePreferences(args)
+            Tool.UpdatePreferences -> prepareUpdatePreferences(args, context)
             Tool.ControlAppUpdate -> prepareControlAppUpdate(args, state, context, inMeeting)
             Tool.JoinOrStartMeeting -> prepareJoinOrStartMeeting(args, state, context, inMeeting)
             Tool.ScheduleMeeting -> prepareScheduleMeeting(args, context, isUpdate = false)
@@ -590,12 +592,13 @@ internal object MeetingAssistantTools {
         }
     }
 
-    private fun prepareUpdatePreferences(args: JSONObject): Action {
+    private fun prepareUpdatePreferences(args: JSONObject, context: MeetingAssistantReadContext): Action {
         onlyKeys(
             args,
             "enable_microphone_on_join", "enable_camera_on_join", "mirror_mode",
             "camera_video_codec", "screen_share_resolution", "screen_share_fps",
-            "all_meetings_e2ee", "quick_meetings_e2ee", "theme", "audio_route",
+            "all_meetings_e2ee", "quick_meetings_e2ee", "theme", "visual_effect_mode",
+            "panel_opacity_percent", "audio_route",
             "keep_screen_on", "prefer_front_camera", "share_privacy_shield",
             "copilot_auto_captions", "copilot_translate", "copilot_auto_minutes",
         )
@@ -603,6 +606,17 @@ internal object MeetingAssistantTools {
         val lines = ArrayList<String>()
         fun stateWord(enabled: Boolean): String =
             AppStrings.get(if (enabled) S.media_assistant_state_on else S.media_assistant_state_off)
+        fun lookupDetailLabel(probe: JSONObject, fieldKey: String, fallback: String): String {
+            val rawDetails = runCatching {
+                com.cohavora.kernel.ProtocolNative.buildClientPreferencesUiDetails(
+                    com.cohavora.kernel.ProtocolNative.UI_PLATFORM_ANDROID,
+                    probe.toString(),
+                    context.uiGroundingLabelsJson.ifBlank { "{}" },
+                )
+            }.getOrNull() ?: return fallback
+            val entry = runCatching { JSONObject(rawDetails).optJSONObject(fieldKey) }.getOrNull() ?: return fallback
+            return entry.optString("currentLabel").trim().ifEmpty { fallback }
+        }
 
         fun boolPref(key: String, labelRes: com.cohavora.core.model.AppStringRef) {
             if (!args.has(key) || args.isNull(key)) return
@@ -646,7 +660,8 @@ internal object MeetingAssistantTools {
                 else -> error("unsupported codec")
             }
             norm.put("codec_preference", mapped)
-            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_video_codec), raw))
+            val codecLabel = lookupDetailLabel(JSONObject().put("videoCodec", mapped), "videoCodec", raw)
+            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_video_codec), codecLabel))
         }
         if (args.has("screen_share_resolution") || args.has("screen_share_fps")) {
             val res = (args.opt("screen_share_resolution") as? String)?.trim()?.lowercase(Locale.ROOT)
@@ -670,7 +685,22 @@ internal object MeetingAssistantTools {
                 else -> error("unsupported theme")
             }
             norm.put("appearance_mode", mapped)
-            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_theme), raw))
+            val themeLabel = lookupDetailLabel(JSONObject().put("appearance", mapped), "appearance", raw)
+            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_theme), themeLabel))
+        }
+        if (args.has("visual_effect_mode") && !args.isNull("visual_effect_mode")) {
+            val raw = (args.opt("visual_effect_mode") as? String ?: error("invalid visual_effect_mode")).trim().lowercase(Locale.ROOT)
+            val normFx = if (raw == "simple") "off" else raw
+            require(normFx in setOf("off", "nebula", "tide", "aurora", "orbit", "bokeh", "contours")) { "unsupported visual_effect_mode" }
+            norm.put("visual_effect_mode", normFx)
+            val fxLabel = lookupDetailLabel(JSONObject().put("visualEffectMode", normFx), "visualEffectMode", normFx)
+            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_visual_effect), fxLabel))
+        }
+        if (args.has("panel_opacity_percent") && !args.isNull("panel_opacity_percent")) {
+            val pct = intArg(args, "panel_opacity_percent")
+            require(pct in 40..100) { "panel_opacity_percent must be in 40..100" }
+            norm.put("panel_opacity_percent", pct)
+            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_panel_opacity), "$pct%"))
         }
         if (args.has("audio_route") && !args.isNull("audio_route")) {
             val raw = (args.opt("audio_route") as? String ?: error("invalid audio_route")).trim().lowercase(Locale.ROOT)
@@ -682,7 +712,8 @@ internal object MeetingAssistantTools {
                 else -> error("unsupported audio_route")
             }
             norm.put("audio_route", mapped)
-            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_audio_route), raw))
+            val routeLabel = lookupDetailLabel(JSONObject().put("audioRoute", mapped), "audioRoute", raw)
+            lines.add(AppStrings.get(S.media_assistant_pref_change, AppStrings.get(S.media_assistant_pref_audio_route), routeLabel))
         }
         require(lines.isNotEmpty())
         return Action(
@@ -1371,7 +1402,10 @@ internal object MeetingAssistantTools {
                 }
             }
             Tool.Preferences -> context.preferences.let {
-                val raw = JSONObject().put("appearance", it.appearanceMode.key).put("audioRoute", it.audioRoute.name)
+                val raw = JSONObject().put("appearance", it.appearanceMode.key)
+                    .put("visualEffectMode", it.visualEffectMode.key)
+                    .put("panelOpacityPercent", AppSettingsState.panelOpacityPercentFromDelta(it.panelOpacityDelta))
+                    .put("audioRoute", it.audioRoute.name)
                     .put("videoCodec", it.codecPreference.name).put("keepScreenOn", it.keepScreenOn)
                     .put("sharePrivacyShield", it.sharePrivacyShield).put("shareQualityMode", it.shareQualityMode.name)
                     .put("e2eeDefault", it.e2eeDefault).put("autoMicOnJoin", it.autoMicOnJoin)

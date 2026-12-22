@@ -151,6 +151,7 @@ struct VideoEffectPipelineOptions {
     bool enable_cpu_fallback = true;
     bool enable_on_demand_pack_download = true;
     std::string optimized_model_cache_dir;
+    std::string runtime_search_dir;
 };
 
 // Computes even-aligned aspect-preserving dimensions capped by max_long_edge so
@@ -224,6 +225,7 @@ public:
 
     void SetRenderer(std::shared_ptr<IVideoEffectRenderer> renderer);
     void SetInferenceBackend(std::unique_ptr<IInferenceBackend> backend);
+    void SetRuntimeSearchDir(std::string search_dir);
     void SetE2eeRequired(bool required) noexcept;
     [[nodiscard]] bool IsE2eeRequired() const noexcept {
         return e2ee_required_.load(std::memory_order_acquire);
@@ -416,6 +418,8 @@ private:
     std::atomic<bool> pack_download_cancel_{false};
     std::atomic<uint64_t> pack_ready_generation_{0};
     uint64_t loaded_pack_generation_ = 0;
+    std::atomic<uint64_t> runtime_dir_generation_{0};
+    uint64_t loaded_runtime_dir_generation_ = 0;
     std::chrono::steady_clock::time_point last_pack_download_attempt_{};
     bool has_pack_download_attempt_ = false;
     std::thread pack_download_thread_;

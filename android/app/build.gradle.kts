@@ -41,6 +41,10 @@ fun buildStringLiteral(value: String?) =
     "\"" + value.orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
         .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t") + "\""
 
+val bundlePackaging = providers.gradleProperty("cohavoraBundlePackaging")
+    .map { it.equals("true", ignoreCase = true) || it == "1" }
+    .getOrElse(false)
+
 android {
     namespace = "com.cohavora.android"
     compileSdk = 35
@@ -52,6 +56,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         manifestPlaceholders["cohavoraAppLabel"] = "Cohavora"
+        manifestPlaceholders["cohavoraPluginSuffix"] = ""
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "UPDATE_PRIMARY_URL", "\"\"")
         buildConfigField("String", "UPDATE_FALLBACK_URL", "\"\"")
@@ -64,6 +69,10 @@ android {
         buildConfigField("String", "FCM_SENDER_ID", buildStringLiteral(fcmSenderId))
     }
 
+    androidResources {
+        localeFilters += listOf("en", "zh", "zh-rCN")
+    }
+
     sourceSets {
         getByName("main") {
             if (hasMiPushSdk) {
@@ -71,6 +80,18 @@ android {
             } else {
                 java.srcDir("src/mipushStub/java")
             }
+        }
+        getByName("debug") {
+            java.srcDir("src/automationWsEnabled/java")
+        }
+        getByName("release") {
+            java.srcDir("src/automationWsStub/java")
+        }
+        create("localRelease") {
+            java.srcDir("src/automationWsEnabled/java")
+        }
+        create("directRelease") {
+            java.srcDir("src/automationWsStub/java")
         }
     }
 
@@ -99,6 +120,7 @@ android {
             applicationIdSuffix = ".local"
             versionNameSuffix = "-local"
             manifestPlaceholders["cohavoraAppLabel"] = "Cohavora Local"
+            manifestPlaceholders["cohavoraPluginSuffix"] = ".local"
             signingConfig = signingConfigs.getByName("debug")
         }
         create("directRelease") {
@@ -116,7 +138,19 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = !bundlePackaging
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/*.version",
+                "kotlin/**/*.kotlin_builtins",
+                "/*.properties",
+                "/*.proto",
+                "kotlin-tooling-metadata.json"
+            )
         }
     }
 

@@ -848,8 +848,9 @@ QString formatSchedulingClockPrompt(
 			"If the user does not explicitly specify camera/microphone join restrictions for a new scheduled meeting, omit disable_camera_on_join / disable_microphone_on_join so the meeting defaults to the user's current client media preferences."));
 	}
 	if (includeJoinPreferencesRule) {
-		const QString audioPrefPath = QStringLiteral("%1 -> %2 -> '%3'")
+		const QString audioPrefPath = QStringLiteral("%1 -> %2 / %3 -> '%4'")
 			.arg(QCoreApplication::translate("MeetingUI", "Settings"),
+				QCoreApplication::translate("MeetingUI", "General"),
 				QCoreApplication::translate("MeetingUI", "Audio"),
 				QCoreApplication::translate("MeetingUI", "Enable microphone on joining"));
 		lines.push_back(QStringLiteral(

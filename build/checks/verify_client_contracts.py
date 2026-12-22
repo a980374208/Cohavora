@@ -21,7 +21,6 @@ ANDROID_LINKAGE_RE = re.compile(r"\b(LinkageError|UnsatisfiedLinkError)\b")
 ANDROID_JAVA_THROW_UNSATISFIED_RE = re.compile(r"\bthrow\s+new\s+UnsatisfiedLinkError\s*\(")
 ANDROID_LINKAGE_ALLOWLIST: Dict[str, int] = {
     "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt": 1,
-    "core-media/src/main/java/com/cohavora/core/media/OfflineMeetingSpeech.kt": 1,
     "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt": 2,
     "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt": 1,
 }

@@ -310,6 +310,9 @@ internal class AutomationWsHost(
                             }
                         }
                     }
+                    val openFdCount = runCatching {
+                        java.io.File("/proc/self/fd").list()?.count { it.isNotEmpty() && it.all(Char::isDigit) }
+                    }.getOrNull()
                     completeOnce(
                         true,
                         STATUS_OK,
@@ -321,6 +324,7 @@ internal class AutomationWsHost(
                             .put("startupOutcome", room.startupOutcome.name)
                             .put("startupCommitted", room.startupCommitted)
                             .put("operationalReady", room.operationalReady)
+                            .put("openFdCount", openFdCount ?: JSONObject.NULL)
                             .put("androidRenderer", resources)
                     )
                 }
@@ -731,6 +735,8 @@ internal class AutomationWsHost(
                     }
                     val micOn = if (req.has("micOn")) req.optBoolean("micOn") else null
                     val camOn = if (req.has("camOn")) req.optBoolean("camOn") else null
+                    lastViewportIntent = ViewportIntentUi()
+                    app.sessionController.clearMeetingViewportCommand()
 
                     val admission = kotlinx.coroutines.CompletableDeferred<Pair<Boolean, String>>()
                     app.sessionController.executeJoinMeeting(
@@ -763,6 +769,8 @@ internal class AutomationWsHost(
                 }
 
                 "LeaveMeeting" -> {
+                    lastViewportIntent = ViewportIntentUi()
+                    app.sessionController.clearMeetingViewportCommand()
                     app.sessionController.leaveActiveMeeting()
                     app.sessionController.navigateOutOfMeeting()
                     completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("endedForAll", false))
@@ -774,6 +782,8 @@ internal class AutomationWsHost(
                         completeOnce(false, STATUS_INVALID_STATE, "Only the host can end the meeting for everyone.")
                         return
                     }
+                    lastViewportIntent = ViewportIntentUi()
+                    app.sessionController.clearMeetingViewportCommand()
                     var finished = false
                     app.sessionController.endActiveMeetingForAll {
                         app.sessionController.navigateOutOfMeeting()
@@ -851,7 +861,11 @@ internal class AutomationWsHost(
                     }
                     val pageSize = req.optInt("pageSize", lastViewportIntent.pageSize).coerceIn(1, 49)
                     lastViewportIntent = lastViewportIntent.copy(layoutMode = mode, page = 0, pageSize = pageSize)
-                    app.sessionController.updateMeetingViewportIntent(lastViewportIntent)
+                    app.sessionController.dispatchMeetingViewportCommand(
+                        layoutMode = mode,
+                        page = 0,
+                        clearPinned = true
+                    )
                     completeOnce(
                         true,
                         STATUS_OK,
@@ -869,7 +883,7 @@ internal class AutomationWsHost(
                         return
                     }
                     lastViewportIntent = lastViewportIntent.copy(page = page)
-                    app.sessionController.updateMeetingViewportIntent(lastViewportIntent)
+                    app.sessionController.dispatchMeetingViewportCommand(page = page)
                     completeOnce(true, STATUS_OK, data = JSONObject().put("ok", true).put("page", page))
                 }
 

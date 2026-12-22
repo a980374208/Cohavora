@@ -2399,6 +2399,7 @@ private fun CohavoraNavRoot(
                 val mediaEffectsState by meetingEngine.mediaEffectsState.collectWithLifecycle()
                 val aiAssistantApiKey by sessionController.aiAssistantApiKey.collectWithLifecycle()
                 val shareFloatingDockState by app.shareFloatingDockState.collectWithLifecycle()
+                val viewportCommand by sessionController.viewportCommand.collectWithLifecycle()
                 val exitMeetingRoute: () -> Unit = {
                     val target = if (sessionState.isAuthenticated) Routes.Home else Routes.Login
                     val popped = navController.popBackStack(target, inclusive = false)
@@ -2901,6 +2902,7 @@ private fun CohavoraNavRoot(
                     onRemoteControlRightClick = meetingEngine::sendRemoteControlRightClick,
                     onRemoteControlScroll = meetingEngine::sendRemoteControlScroll,
                     onRecoverEncryptionKey = sessionController::recoverInMeetingEncryptionKey,
+                    viewportCommand = viewportCommand,
                     onViewportIntentChanged = sessionController::updateMeetingViewportIntent,
                     onVideoStageRectChanged = { rect ->
                         if (pipStageRect != rect) {

@@ -442,6 +442,7 @@ public:
 
     bool Initialize();
     void Deinitialize();
+    void TrimThreadHeaps();
 
     webrtc::Thread* network_thread() const { return network_thread_.get(); }
     webrtc::Thread* worker_thread() const { return worker_thread_.get(); }

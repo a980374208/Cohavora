@@ -42,6 +42,7 @@ import {
   createDefaultAiAgentProfile,
   createDefaultAiSpeechProfile,
   normalizeVideoCodecPreference,
+  panelOpacityDeltaFromPercent,
   parseCallTypeWire,
   resolveSpeechProfileForRuntime
 } from 'core_model';
@@ -1788,6 +1789,17 @@ export class CopilotSessionCoordinator {
         } else if (rawTheme === 'light' || rawTheme === 'business_light') {
           next.appearanceMode = AppearanceMode.BUSINESS_LIGHT;
         }
+      }
+      if (args['visual_effect_mode'] !== undefined) {
+        const rawFx: string = JsonFieldReader.str(args, 'visual_effect_mode').toLowerCase();
+        const normFx: string = rawFx === 'simple' ? 'off' : rawFx;
+        if (['off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours'].indexOf(normFx) >= 0) {
+          next.visualEffectMode = normFx;
+        }
+      }
+      if (args['panel_opacity_percent'] !== undefined) {
+        const pct: number = Math.round(JsonFieldReader.num(args, 'panel_opacity_percent', 72));
+        next.panelOpacityDelta = panelOpacityDeltaFromPercent(pct);
       }
       if (args['audio_route'] !== undefined) {
         const rawRoute: string = JsonFieldReader.str(args, 'audio_route').toLowerCase();

@@ -13,6 +13,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 
 SOURCE_PATHS = [
@@ -139,12 +140,49 @@ def linked_input_identity(build):
     return sorted(inputs.values(), key=lambda entry: entry["path"])
 
 
+def parse_cmake_cache(build):
+    cache = {}
+    for line in (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.startswith(("#", "//")) and "=" in line and ":" in line.split("=", 1)[0]:
+            key, value = line.split("=", 1)
+            cache[key.split(":", 1)[0]] = value
+    return cache
+
+
+def create_vaapi_companion_archive(build, output):
+    delivery_path = build / "packaging/linux/vaapi-delivery.json"
+    if not delivery_path.is_file():
+        return None
+    delivery = json.loads(delivery_path.read_text(encoding="utf-8"))
+    if delivery.get("source_delivery_mode") != "companion_archive":
+        return None
+    cache = parse_cmake_cache(build)
+    webrtc_root_raw = cache.get("WEBRTC_ROOT", "")
+    if not webrtc_root_raw:
+        raise RuntimeError("VAAPI companion archive requested but WEBRTC_ROOT is unset in CMakeCache.txt")
+    webrtc_root = Path(webrtc_root_raw).resolve()
+    archive_name = delivery.get("companion_archive", "")
+    if not archive_name or "/" in archive_name or "\\" in archive_name or ".." in archive_name:
+        raise RuntimeError(f"Unsafe VAAPI companion archive name: {archive_name}")
+    required_dirs = ["source/vaapi", "relink/vaapi", "licenses/vaapi", "metadata"]
+    for rel in required_dirs:
+        if not (webrtc_root / rel).is_dir():
+            raise RuntimeError(f"Missing VAAPI companion material directory: {webrtc_root / rel}")
+    archive_path = output / archive_name
+    with tarfile.open(archive_path, "w:xz") as tf:
+        for rel in required_dirs:
+            tf.add(webrtc_root / rel, arcname=rel)
+    archive_sha = digest(archive_path)
+    (output / (archive_name + ".sha256")).write_text(f"{archive_sha}  {archive_name}\n", encoding="utf-8")
+    return {"archive": archive_name, "sha256": archive_sha, "bytes": archive_path.stat().st_size}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--qt-source-root", action="append", type=Path, default=[])
     parser.add_argument("--parallel", type=int, default=os.cpu_count() or 8)
-    parser.add_argument("--generator", choices=["DEB", "TGZ", "all"], default="all")
+    parser.add_argument("--generator", choices=["DEB", "TXZ", "TGZ", "all"], default="all")
     parser.add_argument("--output-directory", type=Path,
                         help="New, empty directory for review candidates; preserves existing packages")
     parser.add_argument("--verify-inputs", action="store_true", help=argparse.SUPPRESS)
@@ -184,7 +222,10 @@ def main():
                   "link_inputs": linked_input_identity(build),
                   "binary_scope": "Before install RPATH removal and package debug splitting; inspect final package separately"}
     (metadata / "source-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
-    for generator in (["DEB", "TGZ"] if args.generator == "all" else [args.generator]):
+    vaapi_companion = create_vaapi_companion_archive(build, output)
+    if vaapi_companion is not None:
+        print("Created LGPL VAAPI companion archive:", vaapi_companion["archive"], f"({vaapi_companion['bytes']} bytes)")
+    for generator in (["DEB", "TXZ"] if args.generator == "all" else [args.generator]):
         run(["cpack", "--config", str(build / "CPackConfig.cmake"), "-G", generator,
              "-D", "CPACK_PACKAGE_DIRECTORY=" + str(output)], cwd=build)
     if source_identity(root) != after:

@@ -48,24 +48,27 @@ bool ContainsCaseInsensitive(const std::wstring& hay, const std::wstring& needle
     return it != hay.end();
 }
 
-Microsoft::WRL::ComPtr<IMFMediaSource> OpenCameraMediaSource(
+struct OpenedCameraSource {
+    Microsoft::WRL::ComPtr<IMFMediaSource> source;
+    Microsoft::WRL::ComPtr<IMFActivate> activate;
+
+    void Close() noexcept {
+        if (source) {
+            (void)source->Shutdown();
+            source.Reset();
+        }
+        if (activate) {
+            (void)activate->ShutdownObject();
+            activate.Reset();
+        }
+    }
+};
+
+UINT32 FindMatchingCameraIndex(
+    IMFActivate** devices,
+    UINT32 count,
     const std::string& requested_path,
-    std::string* out_resolved_path) {
-    Microsoft::WRL::ComPtr<IMFAttributes> enum_attrs;
-    if (FAILED(MFCreateAttributes(&enum_attrs, 1)) || !enum_attrs) return {};
-    if (FAILED(enum_attrs->SetGUID(
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))) {
-        return {};
-    }
-
-    IMFActivate** devices = nullptr;
-    UINT32 count = 0;
-    if (FAILED(MFEnumDeviceSources(enum_attrs.Get(), &devices, &count)) || !devices || count == 0) {
-        if (devices) CoTaskMemFree(devices);
-        return {};
-    }
-
+    bool* out_matched) {
     const std::wstring wanted_w = Utf8ToWide(requested_path);
     UINT32 chosen_idx = 0;
     bool matched = requested_path.empty();
@@ -95,8 +98,67 @@ Microsoft::WRL::ComPtr<IMFMediaSource> OpenCameraMediaSource(
             }
         }
     }
+    if (out_matched) *out_matched = matched;
+    return chosen_idx;
+}
 
-    Microsoft::WRL::ComPtr<IMFMediaSource> source;
+bool EnumerateCameraDevices(IMFActivate*** out_devices, UINT32* out_count) {
+    if (!out_devices || !out_count) return false;
+    *out_devices = nullptr;
+    *out_count = 0;
+    Microsoft::WRL::ComPtr<IMFAttributes> enum_attrs;
+    if (FAILED(MFCreateAttributes(&enum_attrs, 1)) || !enum_attrs) return false;
+    if (FAILED(enum_attrs->SetGUID(
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))) {
+        return false;
+    }
+    IMFActivate** devices = nullptr;
+    UINT32 count = 0;
+    if (FAILED(MFEnumDeviceSources(enum_attrs.Get(), &devices, &count)) || !devices || count == 0) {
+        if (devices) CoTaskMemFree(devices);
+        return false;
+    }
+    *out_devices = devices;
+    *out_count = count;
+    return true;
+}
+
+bool ResolveCameraDevicePath(
+    const std::string& requested_path,
+    std::string* out_resolved_path) {
+    IMFActivate** devices = nullptr;
+    UINT32 count = 0;
+    if (!EnumerateCameraDevices(&devices, &count)) return false;
+
+    bool matched = false;
+    const UINT32 chosen_idx = FindMatchingCameraIndex(devices, count, requested_path, &matched);
+    if (matched && devices[chosen_idx] && out_resolved_path) {
+        LPWSTR sym = nullptr;
+        UINT32 sym_len = 0;
+        if (SUCCEEDED(devices[chosen_idx]->GetAllocatedString(
+                MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &sym, &sym_len)) && sym) {
+            *out_resolved_path = WideToUtf8(sym);
+            CoTaskMemFree(sym);
+        }
+    }
+    for (UINT32 i = 0; i < count; ++i) {
+        if (devices[i]) devices[i]->Release();
+    }
+    CoTaskMemFree(devices);
+    return matched;
+}
+
+OpenedCameraSource OpenCameraMediaSource(
+    const std::string& requested_path,
+    std::string* out_resolved_path) {
+    IMFActivate** devices = nullptr;
+    UINT32 count = 0;
+    if (!EnumerateCameraDevices(&devices, &count)) return {};
+
+    bool matched = false;
+    const UINT32 chosen_idx = FindMatchingCameraIndex(devices, count, requested_path, &matched);
+    OpenedCameraSource opened;
     if (matched && devices[chosen_idx]) {
         if (out_resolved_path) {
             LPWSTR sym = nullptr;
@@ -107,14 +169,18 @@ Microsoft::WRL::ComPtr<IMFMediaSource> OpenCameraMediaSource(
                 CoTaskMemFree(sym);
             }
         }
-        (void)devices[chosen_idx]->ActivateObject(IID_PPV_ARGS(&source));
+        opened.activate = devices[chosen_idx];
+        if (FAILED(opened.activate->ActivateObject(IID_PPV_ARGS(&opened.source))) || !opened.source) {
+            opened.source.Reset();
+            opened.activate.Reset();
+        }
     }
 
     for (UINT32 i = 0; i < count; ++i) {
         if (devices[i]) devices[i]->Release();
     }
     CoTaskMemFree(devices);
-    return source;
+    return opened;
 }
 
 bool ConfigureReaderNv12(
@@ -238,14 +304,10 @@ bool MfDxgiCameraCapturer::Start() {
     }
 
     std::string resolved;
-    auto probe_src = OpenCameraMediaSource(cfg.device_path, &resolved);
-    if (probe_src) {
-        (void)probe_src->Shutdown();
-        probe_src.Reset();
-    }
+    const bool found = ResolveCameraDevicePath(cfg.device_path, &resolved);
     (void)MFShutdown();
     if (co_init_here) CoUninitialize();
-    if (resolved.empty() && !cfg.device_path.empty()) {
+    if (!found && !cfg.device_path.empty()) {
         return false;
     }
 
@@ -315,7 +377,7 @@ void MfDxgiCameraCapturer::CaptureLoop() {
     std::shared_ptr<win::SharedD3d11DeviceEntry> shared_dev;
     std::shared_ptr<D3d11Nv12TexturePool> texture_pool;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgi_manager;
-    Microsoft::WRL::ComPtr<IMFMediaSource> source;
+    OpenedCameraSource opened_source;
     Microsoft::WRL::ComPtr<IMFSourceReader> reader;
 
     if (mf_init && sink) {
@@ -335,8 +397,8 @@ void MfDxgiCameraCapturer::CaptureLoop() {
         }
 
         std::string resolved;
-        source = OpenCameraMediaSource(cfg.device_path, &resolved);
-        if (source) {
+        opened_source = OpenCameraMediaSource(cfg.device_path, &resolved);
+        if (opened_source.source) {
             Microsoft::WRL::ComPtr<IMFAttributes> reader_attrs;
             if (SUCCEEDED(MFCreateAttributes(&reader_attrs, 3)) && reader_attrs) {
                 if (dxgi_manager) {
@@ -344,7 +406,7 @@ void MfDxgiCameraCapturer::CaptureLoop() {
                 }
                 (void)reader_attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
                 (void)reader_attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
-                (void)MFCreateSourceReaderFromMediaSource(source.Get(), reader_attrs.Get(), &reader);
+                (void)MFCreateSourceReaderFromMediaSource(opened_source.source.Get(), reader_attrs.Get(), &reader);
             }
         }
     }
@@ -465,10 +527,7 @@ void MfDxgiCameraCapturer::CaptureLoop() {
     }
 
     reader.Reset();
-    if (source) {
-        (void)source->Shutdown();
-        source.Reset();
-    }
+    opened_source.Close();
     if (texture_pool) {
         texture_pool->Clear();
         texture_pool.reset();

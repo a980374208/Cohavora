@@ -62,7 +62,7 @@ import {
   NativeXComponentMetrics
 } from 'core_kernel';
 import {
-  AvatarCircleV2,
+  AvatarCircle,
   COHAVORA_BOTTOM_INSET_VP_KEY,
   COHAVORA_THEME_MODE_KEY,
   COHAVORA_TOP_INSET_VP_KEY,
@@ -263,27 +263,32 @@ struct MeetingDockButton {
   }
 }
 
-@ComponentV2
-struct MeetingAudioMeterBadgeV2 {
-  @Param tile: ParticipantTileVm = new ParticipantTileVm();
+@Component
+struct MeetingAudioMeterBadge {
+  @Prop displayName: string = '';
+  @Prop isLocal: boolean = false;
+  @Prop micMuted: boolean = true;
+  @Prop isSpeaking: boolean = false;
+  @Prop audioLevel: number = 0;
 
   build() {
     Row({ space: 6 }) {
       Circle()
         .width(7)
         .height(7)
-        .fill(this.tile.micMuted ? '#FFEF4444' : (this.tile.isSpeaking ? '#FF2DD4BF' : '#FF94A3B8'))
-      if (!this.tile.micMuted && this.tile.audioLevel > 0.04) {
-        Row()
-          .width(Math.min(24, Math.max(4, Math.round(this.tile.audioLevel * 24))))
-          .height(3)
-          .borderRadius(2)
-          .backgroundColor('#FF2DD4BF')
-      }
+        .fill(this.micMuted ? '#FFEF4444' : (this.isSpeaking ? '#FF2DD4BF' : '#FF94A3B8'))
+      Row()
+        .width(!this.micMuted && this.audioLevel > 0.04
+          ? Math.min(24, Math.max(4, Math.round(this.audioLevel * 24)))
+          : 4)
+        .height(3)
+        .borderRadius(2)
+        .backgroundColor('#FF2DD4BF')
+        .visibility(!this.micMuted && this.audioLevel > 0.04 ? Visibility.Visible : Visibility.None)
       Text(
-        this.tile.isLocal
-          ? `${this.tile.displayName} (${MeetingStrings.youBadge()})`
-          : this.tile.displayName
+        this.isLocal
+          ? `${this.displayName} (${MeetingStrings.youBadge()})`
+          : this.displayName
       )
         .fontSize(11)
         .fontWeight(FontWeight.Medium)
@@ -298,22 +303,29 @@ struct MeetingAudioMeterBadgeV2 {
   }
 }
 
-@ComponentV2
-struct MeetingVideoTileV2 {
-  @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
-  @Param tile: ParticipantTileVm | null = null;
-  @Param tileIdentity: string = '';
-  @Param tileCameraTrackSid: string = '';
-  @Param tileCameraEnabled: boolean = false;
-  @Param roomHandle: number = 0;
-  @Param voiceOnlyMode: boolean = false;
-  @Param mirrorLocalCamera: boolean = true;
-  @Param surfaceActive: boolean = true;
-  @Param isPinned: boolean = false;
-  @Param isSecure: boolean = false;
-  @Event onDoubleTapTile: (identity: string) => void = (_id: string) => {};
+@Component
+struct MeetingVideoTile {
+  @Prop slotKey: string = 'cohavora_tile';
+  @Prop @Watch('onTileBindingChanged') hasTile: boolean = false;
+  @Prop @Watch('onTileBindingChanged') tileIdentity: string = '';
+  @Prop tileDisplayName: string = '';
+  @Prop tileFaceUrl: string = '';
+  @Prop @Watch('onTileBindingChanged') tileCameraTrackSid: string = '';
+  @Prop @Watch('onTileBindingChanged') tileCameraEnabled: boolean = false;
+  @Prop tileIsLocal: boolean = false;
+  @Prop tileMicMuted: boolean = true;
+  @Prop tileIsSpeaking: boolean = false;
+  @Prop tileAudioLevel: number = 0;
+  @Prop tileHandRaised: boolean = false;
+  @Prop @Watch('onTileBindingChanged') roomHandle: number = 0;
+  @Prop @Watch('onTileBindingChanged') voiceOnlyMode: boolean = false;
+  @Prop mirrorLocalCamera: boolean = true;
+  @Prop @Watch('onTileBindingChanged') surfaceActive: boolean = true;
+  @Prop isPinned: boolean = false;
+  @Prop isSecure: boolean = false;
+  onDoubleTapTile: (identity: string) => void = (_id: string) => {};
 
-  @Local firstFrameReady: boolean = false;
+  @State firstFrameReady: boolean = false;
   private lastTileBindingSig: string = '';
 
   aboutToAppear(): void {
@@ -321,13 +333,9 @@ struct MeetingVideoTileV2 {
   }
 
   private computeTileBindingSig(): string {
-    const id: string = this.tile !== null ? this.tile.identity : this.tileIdentity;
-    const sid: string = this.tile !== null ? this.tile.cameraTrackSid : this.tileCameraTrackSid;
-    const cam: boolean = this.tile !== null ? this.tile.cameraEnabled : this.tileCameraEnabled;
-    return `${this.roomHandle}|${id}|${sid}|${cam ? 1 : 0}|${this.voiceOnlyMode ? 1 : 0}|${this.surfaceActive ? 1 : 0}`;
+    return `${this.roomHandle}|${this.tileIdentity}|${this.tileCameraTrackSid}|${this.tileCameraEnabled ? 1 : 0}|${this.voiceOnlyMode ? 1 : 0}|${this.surfaceActive ? 1 : 0}`;
   }
 
-  @Monitor('tile', 'tileIdentity', 'tileCameraTrackSid', 'tileCameraEnabled', 'roomHandle', 'voiceOnlyMode', 'surfaceActive')
   onTileBindingChanged(): void {
     const sig: string = this.computeTileBindingSig();
     if (sig !== this.lastTileBindingSig) {
@@ -337,130 +345,128 @@ struct MeetingVideoTileV2 {
   }
 
   private shouldShowLiveVideo(): boolean {
-    return this.tile !== null && !this.voiceOnlyMode && this.tile.cameraEnabled && this.roomHandle > 0;
+    return this.hasTile && !this.voiceOnlyMode && this.tileCameraEnabled && this.roomHandle > 0;
+  }
+
+  private shouldBindVideoSurface(): boolean {
+    return this.shouldShowLiveVideo() && this.surfaceActive;
   }
 
   private shouldHideAvatarOverlay(): boolean {
-    return this.shouldShowLiveVideo() && this.surfaceActive && this.firstFrameReady;
+    return this.shouldBindVideoSurface() && this.firstFrameReady;
   }
 
   build() {
-    if (this.tile === null) {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      NativeVideoXComponent({
+        roomHandle: this.shouldBindVideoSurface() ? this.roomHandle : 0,
+        participantIdentity: this.shouldBindVideoSurface() ? this.tileIdentity : '',
+        trackSid: this.shouldBindVideoSurface() ? this.tileCameraTrackSid : '',
+        trackSource: KernelTrackSource.CAMERA,
+        isLocalCamera: this.shouldBindVideoSurface() ? this.tileIsLocal : false,
+        surfaceComponentId: this.slotKey,
+        mirrorHorizontal: this.tileIsLocal && this.mirrorLocalCamera,
+        isSecure: this.isSecure,
+        placeholderColor: '#FF131B28',
+        onFirstFrameRendered: (bindingKey: string): void => {
+          if (
+            this.hasTile &&
+            this.shouldShowLiveVideo() &&
+            this.surfaceActive &&
+            bindingKey.indexOf(`|${this.roomHandle}|${this.tileIdentity}|${this.tileCameraTrackSid}|`) >= 0
+          ) {
+            this.firstFrameReady = true;
+          }
+        }
+      })
+      .width('100%')
+      .height('100%')
+      .visibility(this.shouldBindVideoSurface() ? Visibility.Visible : Visibility.Hidden)
+
       Column()
         .width('100%')
         .height('100%')
-        .borderRadius(16)
         .backgroundColor('#FF111824')
-    } else {
-      Stack({ alignContent: Alignment.BottomStart }) {
-        if (this.shouldShowLiveVideo()) {
-          if (this.surfaceActive) {
-            NativeVideoXComponent({
-              roomHandle: this.roomHandle,
-              participantIdentity: this.tile.identity,
-              trackSid: this.tile.cameraTrackSid,
-              trackSource: KernelTrackSource.CAMERA,
-              isLocalCamera: this.tile.isLocal,
-              surfaceComponentId: `cohavora_tile_${this.tile.identity}`,
-              mirrorHorizontal: this.tile.isLocal && this.mirrorLocalCamera,
-              isSecure: this.isSecure,
-              placeholderColor: '#FF131B28',
-              onFirstFrameRendered: (bindingKey: string): void => {
-                if (
-                  this.tile !== null &&
-                  this.shouldShowLiveVideo() &&
-                  this.surfaceActive &&
-                  bindingKey.indexOf(`|${this.roomHandle}|${this.tile.identity}|${this.tile.cameraTrackSid}|`) >= 0
-                ) {
-                  this.firstFrameReady = true;
-                }
-              }
-            })
-            .width('100%')
-            .height('100%')
-          } else {
-            Column()
-              .width('100%')
-              .height('100%')
-              .backgroundColor('#FF131B28')
-          }
-        }
+        .visibility(!this.hasTile ? Visibility.Visible : Visibility.None)
 
-        Column({ space: 8 }) {
-          AvatarCircleV2({
-            themeMode: this.themeMode,
-            displayName: this.tile.displayName,
-            imageUrl: this.tile.faceUrl,
-            sizeVp: 54,
-            highlighted: this.tile.isSpeaking
-          })
-          if (this.voiceOnlyMode) {
-            Text(this.tile.isSpeaking ? 'Speaking' : '')
-              .fontSize(11)
-              .fontColor('#FF2DD4BF')
-          }
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor('#FF141D2B')
-        .opacity(this.shouldHideAvatarOverlay() ? 0.0 : 1.0)
-        .animation({ duration: 150, curve: Curve.EaseOut })
-        .hitTestBehavior(HitTestMode.None)
-
-        if (this.isPinned) {
-          Text(MeetingStrings.pinBadge())
-            .fontSize(10)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FF0B111A')
-            .backgroundColor('#FF2DD4BF')
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .borderRadius(999)
-            .position({ x: 8, y: 8 })
-        }
-
-        if (this.tile.handRaised) {
-          Row() {
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.hand_raised_fingers_spread'))
-                .fontSize(12)
-                .fontColor(['#FF0B111A'])
-                .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-                .accessibilityLevel('no')
-              Text(MeetingStrings.handRaisedBadge())
-                .fontSize(10)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FF0B111A')
-            }
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-            .borderRadius(999)
-            .backgroundColor('#FFF59E0B')
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.End)
-          .padding({ top: 8, right: 8 })
-          .position({ x: 0, y: 0 })
-          .hitTestBehavior(HitTestMode.None)
-        }
-
-        MeetingAudioMeterBadgeV2({ tile: this.tile })
+      Column({ space: 8 }) {
+        AvatarCircle({
+          displayName: this.tileDisplayName,
+          imageUrl: this.tileFaceUrl,
+          sizeVp: 54,
+          highlighted: this.tileIsSpeaking
+        })
+        Text(this.tileIsSpeaking ? 'Speaking' : '')
+          .fontSize(11)
+          .fontColor('#FF2DD4BF')
+          .visibility(this.voiceOnlyMode ? Visibility.Visible : Visibility.None)
       }
       .width('100%')
       .height('100%')
-      .borderRadius(16)
-      .clip(true)
-      .border({
-        width: this.isPinned ? 2 : (this.tile.isSpeaking ? 2 : 1),
-        color: this.isPinned ? '#FFF59E0B' : (this.tile.isSpeaking ? '#FF2DD4BF' : '#24FFFFFF')
-      })
-      .gesture(
-        TapGesture({ count: 2 }).onAction(() => {
-          if (this.tile !== null) {
-            this.onDoubleTapTile(this.tile.identity);
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor('#FF141D2B')
+      .visibility(this.hasTile && !this.shouldHideAvatarOverlay() ? Visibility.Visible : Visibility.None)
+      .hitTestBehavior(HitTestMode.None)
+
+      if (this.hasTile && this.isPinned) {
+        Text(MeetingStrings.pinBadge())
+          .fontSize(10)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FF0B111A')
+          .backgroundColor('#FF2DD4BF')
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(999)
+          .position({ x: 8, y: 8 })
+      }
+
+      if (this.hasTile && this.tileHandRaised) {
+        Row() {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.hand_raised_fingers_spread'))
+              .fontSize(12)
+              .fontColor(['#FF0B111A'])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+              .accessibilityLevel('no')
+            Text(MeetingStrings.handRaisedBadge())
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FF0B111A')
           }
-        })
-      )
+          .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+          .borderRadius(999)
+          .backgroundColor('#FFF59E0B')
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .padding({ top: 8, right: 8 })
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      MeetingAudioMeterBadge({
+        displayName: this.tileDisplayName,
+        isLocal: this.tileIsLocal,
+        micMuted: this.tileMicMuted,
+        isSpeaking: this.tileIsSpeaking,
+        audioLevel: this.tileAudioLevel
+      })
+        .visibility(this.hasTile ? Visibility.Visible : Visibility.None)
     }
+    .width('100%')
+    .height('100%')
+    .borderRadius(16)
+    .clip(true)
+    .border({
+      width: !this.hasTile ? 0 : (this.isPinned ? 2 : (this.tileIsSpeaking ? 2 : 1)),
+      color: this.isPinned ? '#FFF59E0B' : (this.tileIsSpeaking ? '#FF2DD4BF' : '#24FFFFFF')
+    })
+    .gesture(
+      TapGesture({ count: 2 }).onAction(() => {
+        if (this.hasTile) {
+          this.onDoubleTapTile(this.tileIdentity);
+        }
+      })
+    )
   }
 }
 
@@ -699,30 +705,6 @@ interface GridPageItem {
   slots: Array<ParticipantUiState>;
 }
 
-function sameGridPageItem(a: GridPageItem, b: GridPageItem): boolean {
-  if (a.key !== b.key || a.pageIndex !== b.pageIndex || a.totalPages !== b.totalPages) {
-    return false;
-  }
-  if (a.slots.length !== b.slots.length) {
-    return false;
-  }
-  for (let i = 0; i < a.slots.length; i++) {
-    const sa = a.slots[i];
-    const sb = b.slots[i];
-    if (
-      sa.identity !== sb.identity ||
-      sa.displayName !== sb.displayName ||
-      sa.cameraEnabled !== sb.cameraEnabled ||
-      sa.micMuted !== sb.micMuted ||
-      sa.isSpeaking !== sb.isSpeaking ||
-      sa.cameraTrackSid !== sb.cameraTrackSid
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 interface ChatRecipientOption {
   identity: string;
   label: string;
@@ -832,6 +814,8 @@ export struct MeetingScreen {
   @Prop viewportPageSyncPageSize: number = 0;
   @Prop viewportPageSyncLayoutMode: string = '';
   @Prop @Watch('onViewportPageSyncChanged') viewportPageSyncNonce: number = 0;
+  @Prop @Watch('onSessionActiveChanged') sessionActive: boolean = true;
+  @Prop @Watch('onStageVisibleChanged') stageVisible: boolean = true;
 
   onLeaveCompleted: (endAllForRoom: boolean) => void = (_endAll: boolean) => {};
   onAskCopilot: (prompt: string) => void = (_p: string) => {};
@@ -1002,8 +986,11 @@ export struct MeetingScreen {
 
   private readonly storeV2: MeetingRoomStoreV2 = new MeetingRoomStoreV2();
   private v2CompatStoreRef: MeetingRoomStoreV2 | null = null;
-  private gridPagesDataSource: CohavoraLazyDataSource<GridPageItem> =
-    new CohavoraLazyDataSource<GridPageItem>();
+  private gridPages: Array<GridPageItem> = [];
+  @State private visibleGridSlots: Array<ParticipantUiState | null> = [
+    null, null, null, null, null, null, null, null, null
+  ];
+  @State private visibleGridMode: string = 'grid1';
   private chatRecipientDataSource: CohavoraLazyDataSource<ChatRecipientOption> =
     new CohavoraLazyDataSource<ChatRecipientOption>();
 
@@ -1056,13 +1043,16 @@ export struct MeetingScreen {
   private remoteControlPanOffset: number = 0;
   private lastHandledViewportPageSyncNonce: number = 0;
   private pendingSyncGridPage: number = -1;
+  private cachedDisplayDensity: number = 0;
+  private syncedViewportPageSize: number = 0;
+  private latestParticipants: Array<ParticipantUiState> = [];
+  private lastMeetingScalarSig: string = '';
   private localMinutesCancelHandle: StreamCancelHandle | null = null;
   private localMinutesCanceled: boolean = false;
   private minutesSheetVoiceCanceled: boolean = false;
+  private sessionBound: boolean = false;
 
   aboutToAppear(): void {
-    this.showPager();
-    this.activeCaptionDisplayMode = this.userSettings.captionDisplayMode;
     try {
       const disp: display.Display = display.getDefaultDisplaySync();
       const density: number = Math.max(1, disp.densityPixels);
@@ -1078,6 +1068,82 @@ export struct MeetingScreen {
     } else {
       this.v2CompatStoreRef = this.storeV2;
     }
+    if (this.sessionActive) {
+      this.activateSession();
+    }
+  }
+
+  onSessionActiveChanged(): void {
+    if (this.sessionActive) {
+      this.activateSession();
+    } else {
+      this.deactivateSession();
+    }
+  }
+
+  onStageVisibleChanged(): void {
+    if (!this.stageVisible) {
+      if (this.pagerTimer >= 0) {
+        clearTimeout(this.pagerTimer);
+        this.pagerTimer = -1;
+      }
+      this.proximityBlackout = false;
+    } else if (this.sessionActive) {
+      this.showPager();
+      this.pushViewportPlan();
+    }
+  }
+
+  private activateSession(): void {
+    if (this.sessionBound || !this.sessionActive) {
+      return;
+    }
+    this.sessionBound = true;
+    this.videoLayout = MeetingVideoLayout.SPEAKER_FOCUS;
+    this.userPickedLayout = false;
+    this.gridPageIndex = 0;
+    this.gridPageCount = 1;
+    this.pendingSyncGridPage = -1;
+    this.currentPagerIndex = 0;
+    this.pipSwappedLocalFirst = false;
+    this.sheetVisible = false;
+    this.activeSheet = MeetingActiveSheet.NONE;
+    this.toastBannerText = '';
+    this.handToastAction = false;
+    this.lastShownErrorBanner = '';
+    this.showInlineWhiteboard = false;
+    this.remoteShareVisible = false;
+    this.annotationOverlayActive = false;
+    this.proximityBlackout = false;
+    this.voiceOnlyMode = false;
+    this.pipCollapsed = false;
+    this.jumpingPage = false;
+    this.pageInput = '';
+    this.meetingElapsedText = '00:00';
+    this.lastGridSignature = '';
+    this.lastRecipientSignature = '';
+    this.syncedViewportPageSize = 0;
+    this.latestParticipants = [];
+    this.lastMeetingScalarSig = '';
+    this.gridPages = [];
+    this.visibleGridSlots = [null, null, null, null, null, null, null, null, null];
+    this.visibleGridMode = 'grid1';
+    this.knownParticipantNames.clear();
+    this.remoteHands.clear();
+    this.trackedHandRoom = 0;
+    this.unreadChatCount = 0;
+    this.lastChatOrder = 0;
+    this.chatRoomGeneration = -1;
+    this.generatedMinutes = null;
+    this.localMinutesErrorText = '';
+    this.danmakuRenderItems = [];
+    this.pollCards = [];
+    this.qosHistorySnapshot = [];
+    this.qosHistoryCount = 0;
+    this.qosLatest = createEmptyQosSnapshot();
+
+    this.showPager();
+    this.activeCaptionDisplayMode = this.userSettings.captionDisplayMode;
     this.shareOptions = copyShareProtectionOptions(this.initialShareOptions);
     this.landscapeLocked = this.landscapeShareRequested;
     if (this.meetingEngine !== null) {
@@ -1105,7 +1171,9 @@ export struct MeetingScreen {
       this.meetingEngine.addQosListener(qListener);
 
       const aListener: AudioLevelListener = (identity: string, level: number, isSpeaking: boolean) => {
-        this.storeV2.updateParticipantAudioLevel(identity, level, isSpeaking);
+        if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.PARTICIPANTS) {
+          this.storeV2.updateParticipantAudioLevel(identity, level, isSpeaking);
+        }
       };
       this.audioLevelListener = aListener;
       this.meetingEngine.addAudioLevelListener(aListener);
@@ -1157,16 +1225,21 @@ export struct MeetingScreen {
       };
       this.mediaEffectsListener = fxListener;
       fxCtrl.addListener(fxListener);
+      this.meetingEngine.setViewportSyncListener(
+        (page: number, pageSize: number, layoutMode: string): void => {
+          this.applyDirectViewportSync(page, pageSize, layoutMode);
+        }
+      );
     }
     this.startMeetingElapsedTicker();
     this.startGravityMonitor();
     this.startProximityMonitor();
-    if (this.reopenCopilotNonce > 0) {
+    if (this.reopenCopilotNonce > 0 && this.reopenCopilotNonce !== this.lastHandledReopenCopilotNonce) {
       this.lastHandledReopenCopilotNonce = this.reopenCopilotNonce;
       this.minutesSheetTab = 'copilot';
       this.openSheet(MeetingActiveSheet.MINUTES);
     }
-    if (this.viewportPageSyncNonce > 0) {
+    if (this.viewportPageSyncNonce > 0 && this.viewportPageSyncNonce !== this.lastHandledViewportPageSyncNonce) {
       this.applyViewportPageSync();
     }
   }
@@ -1176,6 +1249,9 @@ export struct MeetingScreen {
   }
 
   private applyViewportPageSync(): void {
+    if (!this.sessionActive) {
+      return;
+    }
     if (
       this.viewportPageSyncNonce <= 0 ||
       this.viewportPageSyncNonce === this.lastHandledViewportPageSyncNonce
@@ -1183,7 +1259,19 @@ export struct MeetingScreen {
       return;
     }
     this.lastHandledViewportPageSyncNonce = this.viewportPageSyncNonce;
-    const modeRaw: string = this.viewportPageSyncLayoutMode.trim().toLowerCase();
+    this.applyDirectViewportSync(
+      this.viewportPageSyncPage,
+      this.viewportPageSyncPageSize,
+      this.viewportPageSyncLayoutMode
+    );
+  }
+
+  private applyDirectViewportSync(page: number, pageSize: number, layoutMode: string): void {
+    if (!this.sessionActive) {
+      return;
+    }
+    this.syncedViewportPageSize = pageSize > 0 ? Math.max(1, Math.min(49, pageSize)) : 0;
+    const modeRaw: string = layoutMode.trim().toLowerCase();
     if (modeRaw === 'grid') {
       this.videoLayout = MeetingVideoLayout.GRID_2X2;
       this.userPickedLayout = true;
@@ -1194,16 +1282,26 @@ export struct MeetingScreen {
       this.videoLayout = MeetingVideoLayout.IMMERSIVE_PIP;
       this.userPickedLayout = true;
     }
-    this.currentPagerIndex = this.hasActiveShareStage() ? 1 : 0;
-    this.pendingSyncGridPage = this.viewportPageSyncPage;
-    this.syncGridPages(this.meetingState.participants);
+    const nextPager: number = this.hasActiveShareStage() ? 1 : 0;
+    if (this.currentPagerIndex !== nextPager) {
+      this.currentPagerIndex = nextPager;
+    }
+    const safePage: number = Math.max(0, page);
+    this.pendingSyncGridPage = safePage;
+    const participants: Array<ParticipantUiState> = this.latestParticipants.length > 0
+      ? this.latestParticipants
+      : this.meetingState.participants;
+    this.syncGridPages(participants);
     const maxPage: number = Math.max(0, this.gridPageCount - 1);
-    if (this.viewportPageSyncPage <= maxPage) {
-      this.gridPageIndex = Math.max(0, this.viewportPageSyncPage);
+    if (safePage <= maxPage) {
+      if (this.gridPageIndex !== safePage) {
+        this.gridPageIndex = safePage;
+      }
       this.pendingSyncGridPage = -1;
-    } else {
+    } else if (this.gridPageIndex !== maxPage) {
       this.gridPageIndex = maxPage;
     }
+    this.refreshVisibleGridSlots();
     this.pushViewportPlan();
   }
 
@@ -1222,7 +1320,11 @@ export struct MeetingScreen {
   onCopilotMessagesPropChanged(): void {
   }
 
-  aboutToDisappear(): void {
+  private deactivateSession(): void {
+    if (!this.sessionBound) {
+      return;
+    }
+    this.sessionBound = false;
     if (this.pagerTimer >= 0) clearTimeout(this.pagerTimer);
     this.pagerTimer = -1;
     this.remoteShareVisible = false;
@@ -1285,6 +1387,7 @@ export struct MeetingScreen {
       if (this.mediaEffectsListener !== null) {
         this.meetingEngine.getMediaEffectsController().removeListener(this.mediaEffectsListener);
       }
+      this.meetingEngine.setViewportSyncListener(null);
     }
     this.stateListener = null;
     this.qosListener = null;
@@ -1293,6 +1396,33 @@ export struct MeetingScreen {
     this.danmakuPollListener = null;
     this.mediaEffectsListener = null;
     this.latestMediaEffectsState = null;
+    this.sheetVisible = false;
+    this.activeSheet = MeetingActiveSheet.NONE;
+    this.showInlineWhiteboard = false;
+    this.proximityBlackout = false;
+    this.roomHandle = 0;
+    this.meetingState = createInitialMeetingUiState();
+    this.pipSpeaker = null;
+    this.transcriptSegments = [];
+    this.danmakuRenderItems = [];
+    this.pollCards = [];
+    this.qosHistorySnapshot = [];
+    this.qosHistoryCount = 0;
+    this.gridPages = [];
+    this.visibleGridSlots = [null, null, null, null, null, null, null, null, null];
+    this.chatRecipientDataSource.removeRange(0, this.chatRecipientDataSource.totalCount());
+    this.storeV2.clear();
+    this.knownParticipantNames.clear();
+    this.remoteHands.clear();
+    this.lastGridSignature = '';
+    this.lastRecipientSignature = '';
+    this.syncedViewportPageSize = 0;
+    this.latestParticipants = [];
+    this.lastMeetingScalarSig = '';
+  }
+
+  aboutToDisappear(): void {
+    this.deactivateSession();
     this.v2CompatStoreRef = null;
   }
 
@@ -1595,9 +1725,23 @@ export struct MeetingScreen {
     ctrl.updateExternalPluginParamsJson(targetPlugin, JSON.stringify(root));
   }
 
+  private samePipSpeaker(a: ParticipantUiState | null, b: ParticipantUiState | null): boolean {
+    if (a === b) {
+      return true;
+    }
+    if (a === null || b === null) {
+      return false;
+    }
+    return a.identity === b.identity &&
+      a.cameraTrackSid === b.cameraTrackSid &&
+      a.cameraEnabled === b.cameraEnabled &&
+      a.micMuted === b.micMuted &&
+      a.displayName === b.displayName;
+  }
+
   private applyEngineState(next: MeetingUiState): void {
     const prevShareId: string = this.meetingState.activeShareParticipantId;
-    this.meetingState = next;
+    this.latestParticipants = next.participants;
     this.tryAutoLaunchShare();
     let pollNamesChanged: boolean = false;
     if (prevShareId.trim().length === 0 && next.activeShareParticipantId.trim().length > 0) {
@@ -1618,6 +1762,7 @@ export struct MeetingScreen {
       this.knownParticipantNames.clear();
       this.lastGridSignature = '';
       this.lastRecipientSignature = '';
+      this.lastMeetingScalarSig = '';
     }
     if (next.connected) {
       const raised: Set<string> = new Set<string>();
@@ -1641,6 +1786,22 @@ export struct MeetingScreen {
       if (newlyRaised.length > 0 && !this.shareOptions.privacyMode) {
         this.showTempToast(MeetingStrings.remoteHandRaised(newlyRaised[0], newlyRaised.length), 4500, true);
       }
+    }
+    const nextScalarSig: string =
+      `${next.connected ? 1 : 0}|${next.reconnecting ? 1 : 0}|${next.reconnectAttempt}|` +
+      `${next.meetingId}|${next.meetingNumber}|${next.title}|` +
+      `${next.localIdentity}|${next.localRole}|${next.hostIdentity}|` +
+      `${next.micEnabled ? 1 : 0}|${next.cameraEnabled ? 1 : 0}|${next.speakerEnabled ? 1 : 0}|${next.handRaised ? 1 : 0}|` +
+      `${next.screenShareEnabled ? 1 : 0}|${next.screenSharePaused ? 1 : 0}|${next.screenShareCapturedContentVisible ? 1 : 0}|` +
+      `${next.activeShareParticipantId}|${next.activeShareTrackSid}|${next.pinnedParticipantId}|${next.spotlightParticipantId}|` +
+      `${next.e2eeEnabled ? 1 : 0}|${next.e2eeStatusText}|${next.e2eeRecoveryNeeded ? 1 : 0}|${next.errorBanner}|` +
+      `${next.participants.length}|${next.chatMessages.length}|` +
+      `${next.recordingStatus.phase}|${next.recordingStatus.durationMs}|` +
+      `${next.captionSettings.enabled ? 1 : 0}|${next.captionSettings.targetLanguage}|${next.captionSettings.translationEnabled ? 1 : 0}|` +
+      `${this.remoteHands.size}`;
+    if (nextScalarSig !== this.lastMeetingScalarSig || this.sheetVisible || !this.isGridPageActive()) {
+      this.lastMeetingScalarSig = nextScalarSig;
+      this.meetingState = next;
     }
     if (next.screenShareEnabled) {
       if (this.shareStartedAtMs <= 0) {
@@ -1681,15 +1842,22 @@ export struct MeetingScreen {
     if (pollNamesChanged && this.pollCards.length > 0 && this.meetingEngine !== null) {
       this.syncPollSnapshot(this.meetingEngine.getDanmakuPollController().getPollSnapshot());
     }
-    this.storeV2.syncFromEngineState(next, this.roomHandle);
-    this.pipSpeaker = resolvePipSpeaker(
+    if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.PARTICIPANTS) {
+      this.storeV2.syncFromEngineState(next, this.roomHandle);
+    }
+    const nextPipSpeaker: ParticipantUiState | null = resolvePipSpeaker(
       next.participants,
       next.localIdentity,
       next.pinnedParticipantId,
       next.activeShareParticipantId
     );
+    if (!this.samePipSpeaker(this.pipSpeaker, nextPipSpeaker)) {
+      this.pipSpeaker = nextPipSpeaker;
+    }
     this.syncGridPages(next.participants);
-    this.syncChatRecipients(next.participants);
+    if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.CHAT) {
+      this.syncChatRecipients(next.participants);
+    }
     this.pushViewportPlan();
     this.syncPipSurfaceBinding(next);
     if (this.meetingEngine !== null) {
@@ -1939,18 +2107,132 @@ export struct MeetingScreen {
     if (index === this.gridPageIndex) return;
     this.pendingSyncGridPage = -1;
     this.gridPageIndex = index;
+    this.refreshVisibleGridSlots();
     this.pushViewportPlan();
   }
 
   private currentMemberPage(): GridPageItem | null {
-    return this.gridPageIndex < this.gridPagesDataSource.totalCount()
-      ? this.gridPagesDataSource.getData(this.gridPageIndex) : null;
+    return this.gridPageIndex >= 0 && this.gridPageIndex < this.gridPages.length
+      ? this.gridPages[this.gridPageIndex]
+      : null;
+  }
+
+  private sameVisibleGridSlot(a: ParticipantUiState | null, b: ParticipantUiState | null): boolean {
+    if (a === b) {
+      return true;
+    }
+    if (a === null || b === null) {
+      return false;
+    }
+    return a.identity === b.identity &&
+      a.displayName === b.displayName &&
+      a.faceUrl === b.faceUrl &&
+      a.cameraTrackSid === b.cameraTrackSid &&
+      a.cameraEnabled === b.cameraEnabled &&
+      a.isLocal === b.isLocal &&
+      a.micMuted === b.micMuted &&
+      a.isSpeaking === b.isSpeaking &&
+      a.audioLevel === b.audioLevel &&
+      a.handRaised === b.handRaised;
+  }
+
+  private refreshVisibleGridSlots(): void {
+    const slots: Array<ParticipantUiState | null> = [
+      null, null, null, null, null, null, null, null, null
+    ];
+    const page: GridPageItem | null = this.currentMemberPage();
+    let mode: string = 'grid1';
+    if (page !== null && page.slots.length > 0) {
+      if (this.videoLayout === MeetingVideoLayout.GRID_2X2) {
+        if (page.slots.length > 4) {
+          mode = 'grid3';
+          for (let i: number = 0; i < 9 && i < page.slots.length; i++) {
+            slots[i] = page.slots[i];
+          }
+        } else if (page.slots.length > 2) {
+          mode = 'grid2';
+          slots[0] = page.slots[0];
+          slots[1] = page.slots[1];
+          slots[3] = page.slots[2];
+          slots[4] = page.slots.length > 3 ? page.slots[3] : null;
+        } else if (page.slots.length === 2) {
+          mode = 'grid2_1row';
+          slots[0] = page.slots[0];
+          slots[1] = page.slots[1];
+        } else {
+          mode = 'grid1';
+          slots[0] = page.slots[0];
+        }
+      } else {
+        slots[0] = this.pagePrimary(page);
+        if (this.videoLayout === MeetingVideoLayout.SPEAKER_FOCUS && page.slots.length > 1) {
+          mode = 'speaker4';
+          const strip: Array<ParticipantUiState> = this.pageStrip(page);
+          if (strip.length > 0) slots[3] = strip[0];
+          if (strip.length > 1) slots[4] = strip[1];
+          if (strip.length > 2) slots[5] = strip[2];
+        } else {
+          mode = 'speaker1';
+        }
+      }
+    }
+    let slotsChanged: boolean = false;
+    for (let i: number = 0; i < 9; i++) {
+      if (!this.sameVisibleGridSlot(slots[i], this.visibleGridSlots[i])) {
+        slotsChanged = true;
+        break;
+      }
+    }
+    if (slotsChanged) {
+      this.visibleGridSlots = slots;
+    }
+    if (mode !== this.visibleGridMode) {
+      this.visibleGridMode = mode;
+    }
+  }
+
+  private isGridSlotVisible(idx: number): boolean {
+    if (idx === 0) return true;
+    if (idx === 1) {
+      return this.visibleGridMode === 'grid3' ||
+        this.visibleGridMode === 'grid2' ||
+        this.visibleGridMode === 'grid2_1row';
+    }
+    if (idx === 2) return this.visibleGridMode === 'grid3';
+    if (idx === 3) {
+      return this.visibleGridMode === 'grid3' ||
+        this.visibleGridMode === 'grid2' ||
+        (this.visibleGridMode === 'speaker4' && this.visibleGridSlots[3] !== null);
+    }
+    if (idx === 4) {
+      return this.visibleGridMode === 'grid3' ||
+        this.visibleGridMode === 'grid2' ||
+        (this.visibleGridMode === 'speaker4' && this.visibleGridSlots[4] !== null);
+    }
+    if (idx === 5) {
+      return this.visibleGridMode === 'grid3' ||
+        (this.visibleGridMode === 'speaker4' && this.visibleGridSlots[5] !== null);
+    }
+    return this.visibleGridMode === 'grid3';
+  }
+
+  private isGridRowVisible(row: number): boolean {
+    if (row === 0) return true;
+    if (row === 1) {
+      return this.visibleGridMode === 'grid3' ||
+        this.visibleGridMode === 'grid2' ||
+        this.visibleGridMode === 'speaker4';
+    }
+    return this.visibleGridMode === 'grid3';
   }
 
   private resolveGridPageSize(): number {
     if (this.videoLayout !== MeetingVideoLayout.GRID_2X2) return 4;
-    if (this.viewportPageSyncPageSize > 0) {
-      return Math.max(1, Math.min(49, this.viewportPageSyncPageSize));
+    const synced: number = this.syncedViewportPageSize > 0
+      ? this.syncedViewportPageSize
+      : this.viewportPageSyncPageSize;
+    if (synced > 0) {
+      return Math.max(1, Math.min(49, synced));
     }
     return this.isTabletStage ? 9 : 4;
   }
@@ -1962,12 +2244,20 @@ export struct MeetingScreen {
       this.meetingState.activeShareParticipantId !== this.meetingState.localIdentity &&
       this.meetingState.activeShareTrackSid.length > 0;
     const capacity: number = detached ? Math.min(pageSize, (this.isTabletStage ? 9 : 4) - 1) : pageSize;
-    let gridSig: string = `${this.videoLayout}:${capacity}:${this.pendingSyncGridPage}`;
+    let gridSig: string = `${this.videoLayout}:${capacity}`;
     for (let i = 0; i < participants.length; i++) {
       const p: ParticipantUiState = participants[i];
-      gridSig += `|${p.identity}:${p.isLocal}:${p.displayName}:${p.faceUrl}:${p.role}:${p.cameraEnabled ? 1 : 0}:${p.micMuted ? 1 : 0}:${p.isSpeaking ? 1 : 0}:${p.screenShareEnabled ? 1 : 0}:${p.handRaised ? 1 : 0}:${p.quality}:${p.cameraTrackSid}`;
+      gridSig += `|${p.identity}:${p.isLocal}:${p.displayName}:${p.faceUrl}:${p.role}:${p.cameraEnabled ? 1 : 0}:${p.micMuted ? 1 : 0}:${p.isSpeaking ? 1 : 0}:${p.screenShareEnabled ? 1 : 0}:${p.handRaised ? 1 : 0}:${p.cameraTrackSid}`;
     }
     if (gridSig === this.lastGridSignature && this.gridPageCount > 0) {
+      if (this.pendingSyncGridPage >= 0 && this.pendingSyncGridPage < this.gridPageCount) {
+        const nextIdx: number = this.pendingSyncGridPage;
+        this.pendingSyncGridPage = -1;
+        if (this.gridPageIndex !== nextIdx) {
+          this.gridPageIndex = nextIdx;
+          this.refreshVisibleGridSlots();
+        }
+      }
       return;
     }
     this.lastGridSignature = gridSig;
@@ -2002,12 +2292,8 @@ export struct MeetingScreen {
     } else if (this.gridPageIndex >= pageCount) {
       this.gridPageIndex = Math.max(0, pageCount - 1);
     }
-    this.gridPagesDataSource.updateItems(
-      pages,
-      (it: GridPageItem) => it.key,
-      sameGridPageItem,
-      (it: GridPageItem) => it.key
-    );
+    this.gridPages = pages;
+    this.refreshVisibleGridSlots();
   }
 
   private syncChatRecipients(participants: Array<ParticipantUiState>): void {
@@ -2184,7 +2470,7 @@ export struct MeetingScreen {
     }
   }
 
-  private applyQosSnapshot(snap: QosMetricsSnapshot): void {
+  private syncQosDrawerState(snap: QosMetricsSnapshot): void {
     this.qosLatest = snap;
     if (this.meetingEngine !== null) {
       this.qosHistorySnapshot = this.meetingEngine.getQosHistory().slice(0);
@@ -2192,15 +2478,29 @@ export struct MeetingScreen {
       this.diagnosticsCrashCount = this.meetingEngine.getRecentCrashRecords().length;
     }
     this.qosUiRev += 1;
+  }
+
+  private applyQosSnapshot(snap: QosMetricsSnapshot): void {
+    const drawerOpen: boolean = this.sheetVisible && this.activeSheet === MeetingActiveSheet.QOS_DRAWER;
+    if (drawerOpen) {
+      this.syncQosDrawerState(snap);
+    } else if (qosTierColor(snap) !== qosTierColor(this.qosLatest)) {
+      this.qosLatest = snap;
+    }
     if (snap.timestampMs <= 0) {
-      this.qosText = '';
+      if (this.qosText.length > 0) {
+        this.qosText = '';
+      }
       return;
     }
     const rttDisplay: string = snap.rttMs >= 0 ? `${Math.round(snap.rttMs)}ms` : '—';
     const lossDisplay: string = snap.packetLossPct >= 0 ? `${snap.packetLossPct.toFixed(1)}%` : '—';
     const bw: number = Math.max(snap.outboundBitrateKbps, snap.inboundBitrateKbps);
     const bitrate: string = bw >= 0 ? `${Math.round(bw)}kbps` : '—';
-    this.qosText = `${rttDisplay} · ${lossDisplay} · ${bitrate}`;
+    const nextText: string = `${rttDisplay} · ${lossDisplay} · ${bitrate}`;
+    if (this.userSettings.showNetworkHud && nextText !== this.qosText) {
+      this.qosText = nextText;
+    }
   }
 
   private raisedHandCount(): number {
@@ -2231,12 +2531,14 @@ export struct MeetingScreen {
     if (this.meetingEngine === null || this.roomHandle <= 0) {
       return;
     }
-    let density: number = 2;
-    try {
-      density = Math.max(1, display.getDefaultDisplaySync().densityPixels);
-    } catch (_dErr) {
-      density = 2;
+    if (this.cachedDisplayDensity <= 0) {
+      try {
+        this.cachedDisplayDensity = Math.max(1, display.getDefaultDisplaySync().densityPixels);
+      } catch (_dErr) {
+        this.cachedDisplayDensity = 2;
+      }
     }
+    const density: number = this.cachedDisplayDensity;
     const clampedDpr: number = Math.min(4.0, Math.max(1.0, density));
     const quantizedDpr: number = Math.round(clampedDpr * 4.0) / 4.0;
     const stageW: number = Math.max(160, this.quantize32Vp(this.stageWidthVp));
@@ -2255,7 +2557,9 @@ export struct MeetingScreen {
     const visible: Array<string> = [];
     const page = this.currentMemberPage();
     const memberStage = this.isGridPageActive();
-    const layoutInt: number = memberStage ? 0 : 2;
+    const layoutInt: number = memberStage
+      ? (layout === MeetingVideoLayout.SPEAKER_FOCUS ? 1 : (layout === MeetingVideoLayout.IMMERSIVE_PIP ? 2 : 0))
+      : 2;
     const maxTiles: number = this.voiceOnlyMode ? 0 : (memberStage ? gridPageSize : 2);
     const effectivePage: number = memberStage && page !== null ? page.demandPage : 0;
     if (!this.voiceOnlyMode && memberStage && page !== null) {
@@ -2274,6 +2578,9 @@ export struct MeetingScreen {
       : (layout === MeetingVideoLayout.GRID_2X2 && visible.length > 2 ? 0.6 : 1.0);
     const reqW: number = Math.min(baseW, Math.max(320, Math.round((baseW * scaleFactor * Math.min(3, density)) / 2)));
     const reqH: number = Math.min(baseH, Math.max(240, Math.round((baseH * scaleFactor * Math.min(3, density)) / 2)));
+    const participants: Array<ParticipantUiState> = this.latestParticipants.length > 0
+      ? this.latestParticipants
+      : this.meetingState.participants;
     const opts: ViewportPlanUpdateOptions = {
       stageWidthVp: stageW,
       stageHeightVp: stageH,
@@ -2282,7 +2589,7 @@ export struct MeetingScreen {
       windowVisible: true,
       pageSize: gridPageSize,
       localParticipantPresent: memberStage
-        ? this.meetingState.participants.some((p: ParticipantUiState) => p.isLocal)
+        ? participants.some((p: ParticipantUiState) => p.isLocal)
         : this.meetingState.cameraEnabled,
       localScreenSharePresent: !memberStage && this.meetingState.screenShareEnabled,
       shareParticipantIdentity: isSharePageActive ? remoteShareId : '',
@@ -3362,24 +3669,34 @@ export struct MeetingScreen {
     } else {
       Stack({ alignContent: Alignment.Top }) {
         Column({ space: 10 }) {
-          MeetingVideoTileV2({
-            themeMode: this.themeMode,
-            tile: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.storeV2.findTile(this.resolvePrimarySpotlightParticipant()!.identity)
-              : null,
+          MeetingVideoTile({
+            slotKey: 'cohavora_spotlight_slot',
+            hasTile: this.resolvePrimarySpotlightParticipant() !== null,
             tileIdentity: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.identity
-              : '',
+              ? this.resolvePrimarySpotlightParticipant()!.identity : '',
+            tileDisplayName: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.displayName : '',
+            tileFaceUrl: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.faceUrl : '',
             tileCameraTrackSid: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid
-              : '',
+              ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid : '',
             tileCameraEnabled: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled
-              : false,
+              ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled : false,
+            tileIsLocal: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.isLocal : false,
+            tileMicMuted: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.micMuted : true,
+            tileIsSpeaking: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.isSpeaking : false,
+            tileAudioLevel: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.audioLevel : 0,
+            tileHandRaised: this.resolvePrimarySpotlightParticipant() !== null
+              ? this.resolvePrimarySpotlightParticipant()!.handRaised : false,
             roomHandle: this.roomHandle,
             voiceOnlyMode: this.voiceOnlyMode,
             mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
-            surfaceActive: this.isShareStagePageActive(),
+            surfaceActive: this.sessionActive && this.isShareStagePageActive(),
+            isPinned: false,
             isSecure: this.meetingState.e2eeEnabled
           })
           .layoutWeight(1)
@@ -3403,109 +3720,6 @@ export struct MeetingScreen {
   }
 
   @Builder
-  private renderGridSlot(slot: ParticipantUiState | null, activePage: boolean) {
-    MeetingVideoTileV2({
-      themeMode: this.themeMode,
-      tile: slot !== null ? this.storeV2.findTile(slot.identity) : null,
-      tileIdentity: slot !== null ? slot.identity : '',
-      tileCameraTrackSid: slot !== null ? slot.cameraTrackSid : '',
-      tileCameraEnabled: slot !== null ? slot.cameraEnabled : false,
-      roomHandle: this.roomHandle,
-      voiceOnlyMode: this.voiceOnlyMode,
-      mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
-      surfaceActive: activePage,
-      isPinned: slot !== null && slot.identity === this.meetingState.pinnedParticipantId,
-      isSecure: this.meetingState.e2eeEnabled,
-      onDoubleTapTile: (id: string) => {
-        this.meetingEngine?.pinParticipant(id);
-      }
-    })
-    .layoutWeight(1)
-    .height('100%')
-  }
-
-  @Builder
-  private renderFourUpGridCard(page: GridPageItem, activePage: boolean) {
-    Column({ space: 8 }) {
-      if (page.slots.length > 4) {
-        Row({ space: 6 }) {
-          this.renderGridSlot(page.slots.length > 0 ? page.slots[0] : null, activePage)
-          this.renderGridSlot(page.slots.length > 1 ? page.slots[1] : null, activePage)
-          this.renderGridSlot(page.slots.length > 2 ? page.slots[2] : null, activePage)
-        }
-        .width('100%')
-        .layoutWeight(1)
-
-        Row({ space: 6 }) {
-          this.renderGridSlot(page.slots.length > 3 ? page.slots[3] : null, activePage)
-          this.renderGridSlot(page.slots.length > 4 ? page.slots[4] : null, activePage)
-          this.renderGridSlot(page.slots.length > 5 ? page.slots[5] : null, activePage)
-        }
-        .width('100%')
-        .layoutWeight(1)
-
-        Row({ space: 6 }) {
-          this.renderGridSlot(page.slots.length > 6 ? page.slots[6] : null, activePage)
-          this.renderGridSlot(page.slots.length > 7 ? page.slots[7] : null, activePage)
-          this.renderGridSlot(page.slots.length > 8 ? page.slots[8] : null, activePage)
-        }
-        .width('100%')
-        .layoutWeight(1)
-      } else {
-        Row({ space: 8 }) {
-          this.renderGridSlot(page.slots.length > 0 ? page.slots[0] : null, activePage)
-          if (page.slots.length > 1) {
-            this.renderGridSlot(page.slots[1], activePage)
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
-
-        if (page.slots.length > 2) {
-          Row({ space: 8 }) {
-            this.renderGridSlot(page.slots[2], activePage)
-            this.renderGridSlot(page.slots.length > 3 ? page.slots[3] : null, activePage)
-          }
-          .width('100%')
-          .layoutWeight(1)
-        }
-      }
-    }
-    .width('100%')
-    .height('100%')
-  }
-
-  @Builder
-  private renderMemberPage(page: GridPageItem, activePage: boolean) {
-    if (this.videoLayout === MeetingVideoLayout.GRID_2X2) {
-      this.renderFourUpGridCard(page, activePage)
-    } else {
-      Column({ space: 8 }) {
-        Row() {
-          this.renderGridSlot(this.pagePrimary(page), activePage)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        if (this.videoLayout === MeetingVideoLayout.SPEAKER_FOCUS && page.slots.length > 1) {
-          Row({ space: 6 }) {
-            this.renderGridSlot(this.pageStrip(page)[0], activePage)
-            if (page.slots.length > 2) {
-              this.renderGridSlot(this.pageStrip(page)[1], activePage)
-            }
-            if (page.slots.length > 3) {
-              this.renderGridSlot(this.pageStrip(page)[2], activePage)
-            }
-          }
-          .width('100%')
-          .height(112)
-        }
-      }
-      .width('100%')
-      .height('100%')
-    }
-  }
-
-  @Builder
   private pageArrow(forward: boolean) {
     Button(forward ? '>' : '<')
       .width(32)
@@ -3523,23 +3737,260 @@ export struct MeetingScreen {
   @Builder
   private renderVideoGridPage() {
     Stack({ alignContent: Alignment.TopEnd }) {
-      Swiper() {
-        LazyForEach(
-          this.gridPagesDataSource,
-          (page: GridPageItem) => {
-            this.renderMemberPage(page, this.isGridPageActive() && page.pageIndex === this.gridPageIndex)
-          },
-          (page: GridPageItem) => page.key
-        )
+      Column({ space: this.visibleGridMode === 'grid3' ? 6 : 8 }) {
+        Row({ space: this.visibleGridMode === 'grid3' ? 6 : 8 }) {
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_0',
+            hasTile: this.visibleGridSlots[0] !== null,
+            tileIdentity: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[0] !== null ? this.visibleGridSlots[0]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(0),
+            isPinned: this.visibleGridSlots[0] !== null && this.visibleGridSlots[0]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(0) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_1',
+            hasTile: this.visibleGridSlots[1] !== null,
+            tileIdentity: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[1] !== null ? this.visibleGridSlots[1]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(1),
+            isPinned: this.visibleGridSlots[1] !== null && this.visibleGridSlots[1]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(1) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_2',
+            hasTile: this.visibleGridSlots[2] !== null,
+            tileIdentity: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[2] !== null ? this.visibleGridSlots[2]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(2),
+            isPinned: this.visibleGridSlots[2] !== null && this.visibleGridSlots[2]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(2) ? Visibility.Visible : Visibility.None)
+        }
+        .width('100%')
+        .layoutWeight(1)
+
+        Row({ space: 6 }) {
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_3',
+            hasTile: this.visibleGridSlots[3] !== null,
+            tileIdentity: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[3] !== null ? this.visibleGridSlots[3]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(3),
+            isPinned: this.visibleGridSlots[3] !== null && this.visibleGridSlots[3]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(3) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_4',
+            hasTile: this.visibleGridSlots[4] !== null,
+            tileIdentity: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[4] !== null ? this.visibleGridSlots[4]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(4),
+            isPinned: this.visibleGridSlots[4] !== null && this.visibleGridSlots[4]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(4) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_5',
+            hasTile: this.visibleGridSlots[5] !== null,
+            tileIdentity: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[5] !== null ? this.visibleGridSlots[5]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(5),
+            isPinned: this.visibleGridSlots[5] !== null && this.visibleGridSlots[5]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(5) ? Visibility.Visible : Visibility.None)
+        }
+        .width('100%')
+        .layoutWeight(this.visibleGridMode === 'speaker4' ? 0 : 1)
+        .height(this.visibleGridMode === 'speaker4' ? 112 : undefined)
+        .visibility(this.isGridRowVisible(1) ? Visibility.Visible : Visibility.None)
+
+        Row({ space: 6 }) {
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_6',
+            hasTile: this.visibleGridSlots[6] !== null,
+            tileIdentity: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[6] !== null ? this.visibleGridSlots[6]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(6),
+            isPinned: this.visibleGridSlots[6] !== null && this.visibleGridSlots[6]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(6) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_7',
+            hasTile: this.visibleGridSlots[7] !== null,
+            tileIdentity: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[7] !== null ? this.visibleGridSlots[7]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(7),
+            isPinned: this.visibleGridSlots[7] !== null && this.visibleGridSlots[7]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(7) ? Visibility.Visible : Visibility.None)
+
+          MeetingVideoTile({
+            slotKey: 'cohavora_grid_slot_8',
+            hasTile: this.visibleGridSlots[8] !== null,
+            tileIdentity: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.identity : '',
+            tileDisplayName: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.displayName : '',
+            tileFaceUrl: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.faceUrl : '',
+            tileCameraTrackSid: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.cameraTrackSid : '',
+            tileCameraEnabled: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.cameraEnabled : false,
+            tileIsLocal: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.isLocal : false,
+            tileMicMuted: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.micMuted : true,
+            tileIsSpeaking: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.isSpeaking : false,
+            tileAudioLevel: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.audioLevel : 0,
+            tileHandRaised: this.visibleGridSlots[8] !== null ? this.visibleGridSlots[8]!.handRaised : false,
+            roomHandle: this.roomHandle,
+            voiceOnlyMode: this.voiceOnlyMode,
+            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+            surfaceActive: this.sessionActive && this.isGridPageActive() && this.isGridSlotVisible(8),
+            isPinned: this.visibleGridSlots[8] !== null && this.visibleGridSlots[8]!.identity === this.meetingState.pinnedParticipantId,
+            isSecure: this.meetingState.e2eeEnabled,
+            onDoubleTapTile: (id: string) => { this.meetingEngine?.pinParticipant(id); }
+          })
+          .layoutWeight(1)
+          .height('100%')
+          .visibility(this.isGridSlotVisible(8) ? Visibility.Visible : Visibility.None)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .visibility(this.isGridRowVisible(2) ? Visibility.Visible : Visibility.None)
       }
-      .index(this.gridPageIndex)
-      .loop(false)
-      .indicator(false)
-      .onChange((idx: number) => {
-        if (idx !== this.gridPageIndex) this.selectPage(idx);
-      })
       .width('100%')
       .height('100%')
+      .gesture(
+        PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
+          .onActionEnd((event: GestureEvent) => {
+            if (this.gridPageCount <= 1) return;
+            if (event.offsetX <= -48 && this.gridPageIndex + 1 < this.gridPageCount) {
+              this.selectPage(this.gridPageIndex + 1);
+            } else if (event.offsetX >= 48 && this.gridPageIndex > 0) {
+              this.selectPage(this.gridPageIndex - 1);
+            }
+          })
+      )
 
       if (this.gridPageCount > 1 && (this.pagerVisible || this.jumpingPage)) {
         Row({ space: 6 }) {
@@ -5751,6 +6202,10 @@ export struct MeetingScreen {
 
   private openSheet(kind: MeetingActiveSheet): void {
     this.resolvePendingSheetDismiss();
+    if (this.meetingEngine !== null) {
+      this.meetingState = this.meetingEngine.getState();
+      this.lastMeetingScalarSig = '';
+    }
     if (this.activeSheet === MeetingActiveSheet.MINUTES && kind !== MeetingActiveSheet.MINUTES) {
       this.handleMinutesSheetClosed();
     }
@@ -5762,6 +6217,17 @@ export struct MeetingScreen {
     if (kind === MeetingActiveSheet.MORE) {
       this.syncAudioRoutes();
       this.refreshMoreRendererMetrics();
+    }
+    if (kind === MeetingActiveSheet.PARTICIPANTS) {
+      this.storeV2.syncFromEngineState(this.meetingState, this.roomHandle);
+    }
+    if (kind === MeetingActiveSheet.CHAT) {
+      this.syncChatRecipients(
+        this.latestParticipants.length > 0 ? this.latestParticipants : this.meetingState.participants
+      );
+    }
+    if (kind === MeetingActiveSheet.QOS_DRAWER && this.meetingEngine !== null) {
+      this.syncQosDrawerState(this.meetingEngine.getLatestQos());
     }
     this.activeSheet = kind;
     this.sheetVisible = true;
@@ -6237,21 +6703,20 @@ export struct MeetingScreen {
                 .layoutWeight(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-              if (this.userSettings.showNetworkHud && this.meetingState.connected && !this.meetingState.reconnecting) {
-                Text(this.qosText.length > 0 ? this.qosText : 'QoS')
-                  .id('cohavora_meeting_qos_pill')
-                  .fontSize(9)
-                  .fontColor(this.qosHudColor())
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: '76%' })
-                  .onClick(() => {
-                    if (this.meetingEngine !== null) {
-                      this.applyQosSnapshot(this.meetingEngine.getLatestQos());
-                    }
-                    this.openSheet(MeetingActiveSheet.QOS_DRAWER);
-                  })
-              }
+              Text(this.qosText.length > 0 ? this.qosText : 'QoS')
+                .id('cohavora_meeting_qos_pill')
+                .fontSize(9)
+                .fontColor(this.qosHudColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '76%' })
+                .visibility(this.userSettings.showNetworkHud && this.meetingState.connected && !this.meetingState.reconnecting ? Visibility.Visible : Visibility.None)
+                .onClick(() => {
+                  if (this.meetingEngine !== null) {
+                    this.applyQosSnapshot(this.meetingEngine.getLatestQos());
+                  }
+                  this.openSheet(MeetingActiveSheet.QOS_DRAWER);
+                })
             }
             .width('100%')
           }
@@ -6348,7 +6813,11 @@ export struct MeetingScreen {
           .onAreaChange((_oldArea: Area, newArea: Area) => {
             const w: number = Number(newArea.width);
             const h: number = Number(newArea.height);
+            const wasTablet: boolean = this.isTabletStage;
             if (this.syncStageMetrics(w, h)) {
+              if (wasTablet !== this.isTabletStage && this.pendingSyncGridPage < 0) {
+                this.gridPageIndex = 0;
+              }
               this.syncGridPages(this.meetingState.participants);
               this.pushViewportPlan();
             }
@@ -6415,27 +6884,29 @@ export struct MeetingScreen {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          DanmakuStageOverlay({
-            items: this.danmakuRenderItems,
-            localVisible: this.danmakuPolicy.localVisible,
-            safeTopInsetVp: 12,
-            onViewportChanged: (
-              widthVp: number,
-              heightVp: number,
-              trackCount: number,
-              safeTopInsetVp: number
-            ) => {
-              this.meetingEngine?.getDanmakuPollController().updateViewport(
-                widthVp,
-                heightVp,
-                trackCount,
-                safeTopInsetVp
-              );
-            },
-            onItemsExpired: () => {
-              this.meetingEngine?.getDanmakuPollController().pruneExpiredItems();
-            }
-          })
+          if (this.danmakuPolicy.localVisible && this.danmakuRenderItems.length > 0) {
+            DanmakuStageOverlay({
+              items: this.danmakuRenderItems,
+              localVisible: this.danmakuPolicy.localVisible,
+              safeTopInsetVp: 12,
+              onViewportChanged: (
+                widthVp: number,
+                heightVp: number,
+                trackCount: number,
+                safeTopInsetVp: number
+              ) => {
+                this.meetingEngine?.getDanmakuPollController().updateViewport(
+                  widthVp,
+                  heightVp,
+                  trackCount,
+                  safeTopInsetVp
+                );
+              },
+              onItemsExpired: () => {
+                this.meetingEngine?.getDanmakuPollController().pruneExpiredItems();
+              }
+            })
+          }
 
           if (this.captionBarVisible && this.meetingState.captionSettings.enabled && this.transcriptSegments.length > 0) {
             Column({ space: 6 }) {
@@ -6710,6 +7181,7 @@ export struct MeetingScreen {
           this.handleMinutesSheetClosed();
         }
         if (this.activeSheet === MeetingActiveSheet.POLLS) this.clearPollDetail();
+        if (this.activeSheet === MeetingActiveSheet.PARTICIPANTS) this.storeV2.clear();
         this.sheetVisible = false;
         this.activeSheet = MeetingActiveSheet.NONE;
         this.stopShareTicker();

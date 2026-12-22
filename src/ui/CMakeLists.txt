@@ -56,7 +56,7 @@ if(MSVC)
 endif()
 
 if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
-    qt5_add_resources(cohavora_ui_theme_resources app_theme.qrc)
+    cohavora_qt_add_resources(cohavora_ui_theme_resources app_theme.qrc)
     add_library(cohavora_ui_theme OBJECT
         app_theme.cpp app_theme.h
         frameless_dialog_frame.h
@@ -65,13 +65,23 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
         ${cohavora_ui_theme_resources})
     target_include_directories(cohavora_ui_theme PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
     target_link_libraries(cohavora_ui_theme PUBLIC cohavora_share_overlay_platform)
-    target_link_libraries(cohavora_ui_theme PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets ${COHAVORA_QT_NS}::DBus)
-    qt5_import_plugins(cohavora_ui_theme
-        EXCLUDE_BY_TYPE egldeviceintegrations
-        EXCLUDE_BY_TYPE iconengines
-        EXCLUDE_BY_TYPE imageformats
-        EXCLUDE_BY_TYPE platforms
-        EXCLUDE_BY_TYPE xcbglintegrations)
+    target_link_libraries(cohavora_ui_theme PRIVATE
+        ${COHAVORA_QT_NS}::Core ${COHAVORA_QT_NS}::Gui ${COHAVORA_QT_NS}::Widgets ${COHAVORA_QT_NS}::DBus)
+    if(COHAVORA_QT_NS STREQUAL "Qt6")
+        qt_import_plugins(cohavora_ui_theme
+            EXCLUDE_BY_TYPE egldeviceintegrations
+            EXCLUDE_BY_TYPE iconengines
+            EXCLUDE_BY_TYPE imageformats
+            EXCLUDE_BY_TYPE platforms
+            EXCLUDE_BY_TYPE xcbglintegrations)
+    else()
+        qt5_import_plugins(cohavora_ui_theme
+            EXCLUDE_BY_TYPE egldeviceintegrations
+            EXCLUDE_BY_TYPE iconengines
+            EXCLUDE_BY_TYPE imageformats
+            EXCLUDE_BY_TYPE platforms
+            EXCLUDE_BY_TYPE xcbglintegrations)
+    endif()
     return()
 endif()
 

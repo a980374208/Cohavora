@@ -16,8 +16,10 @@ reg('grounding_home_recent_history', '最近会议与纪要', 'Recent History & 
 reg('grounding_contacts_directory_results', '全员目录搜索结果', 'Directory Search Results');
 reg('grounding_harmony_encoder_auto', '自动优选', 'Auto');
 reg('grounding_harmony_encoder_software', '仅软件编码', 'Software');
-reg('grounding_harmony_encoder_ohos_avcodec', '仅硬件编码 (ohos_avcodec)', 'Hardware (ohos_avcodec)');
-reg('grounding_audio_route_bluetooth', '蓝牙耳机', 'Bluetooth');
+reg('grounding_harmony_encoder_ohos_avcodec', '仅硬件编码', 'Hardware Only');
+reg('grounding_about_evidence', '最近异常与诊断留证', 'Recent Diagnostic Evidence');
+reg('grounding_audio_route_tile', '播放：<route>', 'Audio: <route>');
+reg('grounding_audio_route_bluetooth', '蓝牙音频', 'Bluetooth');
 reg('grounding_share_quality_smooth', '流畅优先 (1080p 30fps)', 'Smooth (1080p 30fps)');
 
 // App & Tabs
@@ -509,7 +511,11 @@ reg('tool_pref_camera_mirror', '本地摄像头镜像', 'Camera mirror');
 reg('tool_pref_video_codec', '视频编码格式与策略', 'Video codec');
 reg('tool_pref_share_quality', '屏幕共享画质', 'Screen share quality');
 reg('tool_pref_theme', '界面主题', 'Theme');
+reg('tool_pref_visual_effect', '背景特效', 'Background effects');
+reg('tool_pref_panel_opacity', '面板不透明度', 'Panel Opacity');
 reg('tool_pref_audio_route', '音频输出设备', 'Audio route');
+reg('tool_err_unsupported_visual_effect', '不支持的背景特效模式', 'Unsupported background effect mode');
+reg('tool_err_invalid_panel_opacity', '面板不透明度需为 40 到 100 之间的整数', 'Panel opacity must be an integer between 40 and 100');
 reg('tool_preview_update_prefs_header', '更新客户端偏好设置：', 'Update client preferences:');
 
 reg('tool_preview_mic_line', '麦克风：{0}', 'Microphone: {0}');

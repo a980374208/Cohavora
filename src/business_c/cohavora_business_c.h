@@ -1713,6 +1713,8 @@ typedef void (*cohavora_offline_asr_caption_fn)(
     const cohavora_offline_asr_caption* caption,
     void* user_data);
 
+COHAVORA_BUSINESS_C_API void cohavora_offline_asr_set_runtime_search_dir(
+    const char* dir);
 COHAVORA_BUSINESS_C_API uint8_t cohavora_offline_asr_is_backend_available(void);
 COHAVORA_BUSINESS_C_API uint8_t cohavora_offline_asr_is_sherpa_available(void);
 COHAVORA_BUSINESS_C_API cohavora_offline_asr* cohavora_offline_asr_create(

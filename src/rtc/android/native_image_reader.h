@@ -2,6 +2,7 @@
 
 #include "render/api/render_native_frame_contract.h"
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 
@@ -79,5 +80,17 @@ private:
     explicit NativeImageReader(std::shared_ptr<State> state) noexcept;
     std::shared_ptr<State> state_;
 };
+
+intptr_t CreateCameraNativeSessionFromVideoSourceHandle(
+    intptr_t video_source_handle, int width, int height);
+ANativeWindow* GetCameraNativeSessionInputWindow(intptr_t session_handle);
+void SetCameraNativeSessionPreviewWindow(intptr_t session_handle, ANativeWindow* window);
+void SetCameraNativeSessionTransform(
+    intptr_t session_handle,
+    int sensor_orientation_deg,
+    int expected_frame_rotation_deg,
+    bool front_camera);
+void DestroyCameraNativeSession(intptr_t session_handle);
+int GetCameraNativeSessionHeldCount(intptr_t session_handle);
 
 } // namespace livekit::android

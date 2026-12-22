@@ -491,16 +491,15 @@ export struct AvatarCircle {
       .height(this.sizeVp)
       .borderRadius(this.sizeVp * 0.5)
 
-      if (this.resolvedDotColor().length > 0) {
-        Circle({
-          width: Math.max(10, Math.round(this.sizeVp * 0.27)),
-          height: Math.max(10, Math.round(this.sizeVp * 0.27))
-        })
-          .fill(this.resolvedDotColor())
-          .stroke(paletteForMode(this.themeMode).surface)
-          .strokeWidth(1.5)
-          .accessibilityLevel('no')
-      }
+      Circle({
+        width: Math.max(10, Math.round(this.sizeVp * 0.27)),
+        height: Math.max(10, Math.round(this.sizeVp * 0.27))
+      })
+        .fill(this.resolvedDotColor().length > 0 ? this.resolvedDotColor() : '#00000000')
+        .stroke(paletteForMode(this.themeMode).surface)
+        .strokeWidth(1.5)
+        .visibility(this.resolvedDotColor().length > 0 ? Visibility.Visible : Visibility.None)
+        .accessibilityLevel('no')
     }
     .width(this.sizeVp)
     .height(this.sizeVp)

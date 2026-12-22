@@ -410,6 +410,7 @@ struct RuntimeMediaEffectState {
     std::vector<std::weak_ptr<livekit::AudioSource>> known_audio_sources;
     CachedRgbaAsset cached_background_rgba;
     CachedRgbaAsset cached_lut_rgba;
+    std::string inference_runtime_dirs;
 };
 
 const char* InferenceBackendKindToString(cohavora::plugin::InferenceBackendKind kind) noexcept {
@@ -796,6 +797,33 @@ cohavora_status cohavora_video_effect_get_config_json(
     }
 }
 
+cohavora_status cohavora_video_effect_set_inference_runtime_dirs(
+    cohavora_kernel_runtime* runtime,
+    const char* search_dirs) {
+    try {
+        if (!runtime || !runtime->lease) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = GetOrCreateRuntimeState(runtime);
+        if (!state) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        const std::string dirs = search_dirs ? std::string(search_dirs) : std::string{};
+        std::vector<std::shared_ptr<VideoEffectPipeline>> live;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            state->inference_runtime_dirs = dirs;
+            live = CollectLivePipelinesLocked(*state);
+        }
+        for (const auto& pipe : live) {
+            pipe->SetRuntimeSearchDir(dirs);
+        }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 cohavora_status cohavora_video_effect_attach_source(
     cohavora_kernel_runtime* runtime,
     cohavora_video_source* source) {
@@ -813,6 +841,10 @@ cohavora_status cohavora_video_effect_attach_source(
             source->source->IsE2eeRequired();
         VideoEffectPipelineOptions pipe_opts;
         pipe_opts.e2ee_required = effective_e2ee;
+        {
+            std::lock_guard<std::mutex> lock(state->attach_mutex);
+            pipe_opts.runtime_search_dir = state->inference_runtime_dirs;
+        }
         auto pipeline = std::make_shared<VideoEffectPipeline>(state->controller, pipe_opts);
         auto renderer = CreatePlatformVideoEffectRenderer();
         if (renderer) {

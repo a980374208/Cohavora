@@ -18,6 +18,7 @@
 #include "telemetry/received_decode_diagnostic.h"
 #include "telemetry/live_resources.h"
 #include "core/executor_lifetime.h"
+#include "platform/memory_trim.h"
 #include "audio_playout_device_selection.h"
 #include "audio_playout_transport.h"
 #include "media/audio_apm.h"
@@ -4745,6 +4746,15 @@ void WebRTCManager::Deinitialize() {
     std::lock_guard<std::mutex> lock(mutex_);
     legacy_owner_ = false;
     if (runtime_leases_ == 0) DeinitializeLocked();
+}
+
+void WebRTCManager::TrimThreadHeaps() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_) return;
+    auto trim_task = []() { cohavora::platform::TrimProcessHeap(); };
+    if (worker_thread_) worker_thread_->PostTask(trim_task);
+    if (network_thread_) network_thread_->PostTask(trim_task);
+    if (signaling_thread_) signaling_thread_->PostTask(trim_task);
 }
 
 void WebRTCManager::DeinitializeLocked() {

@@ -50,6 +50,15 @@ const ENTRY_SPECS: Array<SearchEntrySpec> = [
     keywords: ['opacity', 'panel opacity', 'transparency', 'translucent', 'glass', 'card', '透明度', '不透明度', '面板不透明度', '控件透明度', '空间透明度', '半透明', '毛玻璃', '背景特效']
   },
   {
+    id: 'fx_idle_power_save',
+    titleKey: 'fx_idle_power_save_title',
+    subtitleKey: 'fx_idle_power_save_sub',
+    page: SettingsPage.General,
+    subTabIndex: 0,
+    highlightItemId: 'fx_idle_power_save',
+    keywords: ['power', 'battery', 'idle', 'fps', 'motion', 'background', '节能', '省电', '静置', '背景静置节能', '持续播放', '流畅', '背景特效']
+  },
+  {
     id: 'app_language',
     titleKey: 'language_section',
     subtitleKey: 'language_system_sub',

@@ -432,6 +432,8 @@
     <string name="media_assistant_pref_video_codec">视频编码偏好</string>
     <string name="media_assistant_pref_share_quality">屏幕共享画质</string>
     <string name="media_assistant_pref_theme">界面主题</string>
+    <string name="media_assistant_pref_visual_effect">背景特效</string>
+    <string name="media_assistant_pref_panel_opacity">面板不透明度</string>
     <string name="media_assistant_pref_audio_route">音频输出路由</string>
     <string name="media_assistant_preview_update_prefs">更新客户端设置\n%s</string>
     <string name="media_assistant_join_pref_mic">入会默认麦克风</string>

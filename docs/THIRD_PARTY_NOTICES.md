@@ -36,8 +36,7 @@ Included conditionally depending on the target platform or explicit CMake option
 | --- | --- | --- |
 | x265 | Optional static HEVC encoder in codec SDKs (disabled in default published Windows / Ubuntu v5 packages) / 可选编解码 SDK 随附的静态 HEVC 编码库（当前默认发布的 Windows / Ubuntu v5 包均已关闭内置 GPL `x265`） | [x265](https://bitbucket.org/multicoreware/x265_git) |
 | Intel oneVPL | QSV hardware video encoding interface linked in Windows WebRTC v5 ([webrtc-package.json](../build/prepare/webrtc-package.json) / [webrtc-codecs-profile.json](../build/prepare/webrtc-codecs-profile.json)) / Windows WebRTC v5 包链接的 QSV 硬件视频编码接口 | [oneVPL](https://github.com/intel/libvpl) |
-| FFmpeg | Optional standalone Windows HEVC decode runtime ([h265-runtime-profile.json](../build/prepare/h265-runtime-profile.json)) and isolated Linux VAAPI runtime / Windows 可选独立 HEVC 解码运行时及 Linux 隔离 VAAPI 运行时 | [FFmpeg](https://ffmpeg.org/) |
-| x264 | Codec dependency bundled with the optional Windows HEVC runtime archive / 随 Windows 可选 HEVC 运行时归档分发的编解码依赖库 | [x264](https://code.videolan.org/videolan/x264) |
+| FFmpeg | Minimal LGPLv2.1 optional standalone Windows/Linux HEVC decode runtime (`avcodec-61.dll` + `avutil-59.dll` / `libavcodec.so.61` + `libavutil.so.59`, [h265-runtime-profile.json](../build/prepare/h265-runtime-profile.json), [h265-runtime-linux-profile.json](../build/prepare/h265-runtime-linux-profile.json)) and isolated Linux VAAPI runtime / 最小化 LGPLv2.1 Windows/Linux 可选独立 HEVC 解码运行时及 Linux 隔离 VAAPI 运行时 | [FFmpeg](https://ffmpeg.org/) |
 | SoX Resampler (`libsoxr`) | Optional high-quality audio resampling backend enabled via `-DCOHAVORA_ENABLE_LIBSOXR=ON` (defaults to WebRTC `SincResampler`) / 启用 `-DCOHAVORA_ENABLE_LIBSOXR=ON` 时可选链接的高质量音频重采样后端 | [libsoxr](https://sourceforge.net/projects/soxr/) |
 | ONNX Runtime | Optional dynamically loaded C ABI inference runtime for desktop video effects (not bundled by default) / 桌面端视频特效可选动态加载的 C ABI 推理运行时（默认不随包内置） | [ONNX Runtime](https://github.com/microsoft/onnxruntime) |
 | Sherpa-ONNX / Vosk | Optional dynamically loaded C ABI runtimes for local offline speech recognition (not bundled by default) / 本地离线语音识别可选动态加载的 C ABI 运行时（默认不随包内置） | [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [Vosk](https://github.com/alphacep/vosk-api) |
@@ -51,7 +50,7 @@ Included conditionally depending on the target platform or explicit CMake option
 
 | Project / 项目 | Usage in Cohavora / 在 Cohavora 中的用途 | Upstream / 上游地址 |
 | --- | --- | --- |
-| Qt 6.11.0 (Windows) / Qt 5.15.18 (Linux) | Windows, widgets, QRhi/QSB shaders (Windows), OpenGL, networking, SVG, translations, and platform integration (Linux `ubuntu-product` also uses static [QtWayland](https://code.qt.io/cgit/qt/qtwayland.git/)) / 窗口、控件、QRhi/QSB 着色器（Windows）、OpenGL、网络、SVG、翻译与平台集成 | [Qt](https://code.qt.io/cgit/qt/qt5.git) |
+| Qt 6.11.0 (Windows / Linux) | Windows, widgets, QRhi/QSB shaders, OpenGL, networking, SVG, translations, and platform integration (Linux `ubuntu-product` also uses static [QtWayland](https://code.qt.io/cgit/qt/qtwayland.git/)) / 窗口、控件、QRhi/QSB 着色器、OpenGL、网络、SVG、翻译与平台集成 | [Qt](https://code.qt.io/cgit/qt/qt5.git) |
 | Desktop App Toolkit `lib_crl` | UI thread and async queue dispatching primitives / UI 线程与异步队列调度基础组件 | [lib_crl](https://github.com/desktop-app/lib_crl) |
 | Desktop App Toolkit `lib_rpl` | Reactive streams and event handling / 响应式数据流与事件处理 | [lib_rpl](https://github.com/desktop-app/lib_rpl) |
 | Desktop App Toolkit `lib_base` | Desktop utilities and platform integration helpers / 桌面基础工具与平台辅助封装 | [lib_base](https://github.com/desktop-app/lib_base) |
@@ -82,6 +81,6 @@ Pinned static Qt builds also link [FreeType](https://freetype.org/), [HarfBuzz](
 
 ## Distribution Notice / 分发许可说明
 
-Cohavora's own source code is licensed under the **[MIT License](../LICENSE)**. Qt, WebRTC, and other third-party dependencies carry their own open-source licenses (including LGPL/GPL/Apache/BSD terms where applicable). Binary distributions containing static Qt, Desktop App Toolkit, or optional codec runtimes (such as `x265`, `x264`, or GPL-configured FFmpeg) must comply with the corresponding third-party license and source-disclosure obligations.
+Cohavora's own source code is licensed under the **[MIT License](../LICENSE)**. Qt, WebRTC, and other third-party dependencies carry their own open-source licenses (including LGPL/GPL/Apache/BSD terms where applicable). Binary distributions containing static Qt, Desktop App Toolkit, or optional codec runtimes (such as `x265`, LGPLv2.1 minimal FFmpeg, or GPL-configured FFmpeg) must comply with the corresponding third-party license and source-disclosure obligations.
 
-本仓库自有源码采用 **[MIT 许可证](../LICENSE)**。Qt、WebRTC 及其他第三方组件遵循各自开源许可证；编译或分发包含静态 Qt、Desktop App Toolkit 或可选／平台编解码组件（如 `x265`、`x264`、GPL 配置的 FFmpeg）的二进制产物时，须同时满足对应第三方许可证的分发与源码披露要求。
+本仓库自有源码采用 **[MIT 许可证](../LICENSE)**。Qt、WebRTC 及其他第三方组件遵循各自开源许可证；编译或分发包含静态 Qt、Desktop App Toolkit 或可选／平台编解码组件（如 `x265`、最小化 LGPLv2.1 FFmpeg 或 GPL 配置的 FFmpeg）的二进制产物时，须同时满足对应第三方许可证的分发与源码披露要求。

@@ -1069,6 +1069,11 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_configure_remote_media_plan(
     cohavora_room* room,
     const cohavora_remote_media_plan_config* config,
     const cohavora_remote_media_callbacks* callbacks);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_update_remote_media_plan_budget(
+    cohavora_room* room,
+    uint32_t video_budget,
+    uint32_t default_grid_page_size,
+    uint32_t sidebar_limit);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_submit_viewport_intent(
     cohavora_room* room,
     const cohavora_viewport_intent* intent);

@@ -232,6 +232,7 @@ private:
             }
         };
         if (frame.hasNativeBuffer()) {
+#if !defined(__x86_64__)
             auto extractor = livekit::GetNativeVideoFrameExtractor();
             if (extractor && frame.videoFrameBuffer()) {
                 auto rtc_frame = webrtc::VideoFrame::Builder()
@@ -256,6 +257,7 @@ private:
                     }
                 }
             }
+#endif
             if (frame.videoFrameBuffer()) {
                 if (auto i420 = frame.videoFrameBuffer()->ToI420()) {
                     const int w = i420->width();
@@ -1148,8 +1150,7 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
                     static_cast<int>(st), static_cast<unsigned long long>(en + 1ULL));
             }
         }
-        if ((st == COHAVORA_STATUS_INVALID_ARGUMENT || st == COHAVORA_STATUS_UNSUPPORTED) &&
-            desc.release_fn) {
+        if (st != COHAVORA_STATUS_OK && desc.release_fn) {
             desc.release_fn(desc.release_owner, nullptr);
         }
     };

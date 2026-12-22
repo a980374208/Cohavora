@@ -5,6 +5,16 @@
 #include "src/rtc/android/media_resource_probe.h"
 #include <malloc.h>
 #endif
+#if defined(__ANDROID__) || defined(__OHOS__)
+#include <dirent.h>
+#endif
+#if defined(__OHOS__)
+#include "src/rtc/ohos/ohos_render_probe.h"
+#include <malloc.h>
+#include <cctype>
+#include <cstring>
+#include <map>
+#endif
 
 #include <asio.hpp>
 
@@ -35,6 +45,262 @@ unsigned long CurrentProcessId() noexcept {
     return static_cast<unsigned long>(::getpid());
 #endif
 }
+
+#if defined(__ANDROID__) || defined(__OHOS__)
+int CountSelfOpenFds() noexcept {
+    DIR* dir = ::opendir("/proc/self/fd");
+    if (!dir) {
+        return -1;
+    }
+    int count = 0;
+    while (struct dirent* entry = ::readdir(dir)) {
+        const char* name = entry->d_name;
+        if (!name || name[0] == '\0') continue;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
+            continue;
+        }
+        bool all_digits = true;
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (*p < '0' || *p > '9') {
+                all_digits = false;
+                break;
+            }
+        }
+        if (all_digits) {
+            ++count;
+        }
+    }
+    ::closedir(dir);
+    return count > 0 ? (count - 1) : 0;
+}
+
+#if defined(__OHOS__)
+const char* ClassifyFdTarget(std::string_view target) noexcept {
+    if (target.find("dmabuf") != std::string_view::npos || target.find("dma_buf") != std::string_view::npos) return "dmabuf";
+    if (target.find("sync_file") != std::string_view::npos || target.find("sw_sync") != std::string_view::npos) return "sync_file";
+    if (target.find("eventfd") != std::string_view::npos) return "eventfd";
+    if (target.find("ashmem") != std::string_view::npos) return "ashmem";
+    if (target.find("memfd") != std::string_view::npos) return "memfd";
+    if (target.find("eventpoll") != std::string_view::npos) return "epoll";
+    if (target.find("timerfd") != std::string_view::npos) return "timerfd";
+    if (target.find("socket:") != std::string_view::npos) return "socket";
+    if (target.find("pipe:") != std::string_view::npos) return "pipe";
+    if (target.find("binder") != std::string_view::npos) return "binder";
+    if (target.rfind("/dev/", 0) == 0) return "dev_other";
+    if (target.rfind("anon_inode:", 0) == 0) return "anon_inode_other";
+    if (!target.empty() && target.front() == '/') return "file";
+    return "other";
+}
+
+std::string SanitizeDiagLabel(std::string_view raw, bool allow_brackets) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), 64u));
+    for (char ch : raw) {
+        if (out.size() >= 64u) break;
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (std::isalnum(uc) || ch == '/' || ch == '_' || ch == '.' || ch == '-' || ch == ':' ||
+            (allow_brackets && (ch == '[' || ch == ']'))) {
+            out.push_back(ch);
+        } else if (ch == ' ' || ch == '\t') {
+            out.push_back('_');
+        }
+    }
+    return out.empty() ? std::string("other") : out;
+}
+
+void CollectSelfFdDetails(nlohmann::json& out_categories, nlohmann::json& out_dev_nodes) {
+    out_categories = nlohmann::json::object();
+    out_dev_nodes = nlohmann::json::object();
+    DIR* dir = ::opendir("/proc/self/fd");
+    if (!dir) return;
+    std::map<std::string_view, int> counts;
+    std::map<std::string, int> dev_counts;
+    char link_path[64]{};
+    char target[256]{};
+    while (struct dirent* entry = ::readdir(dir)) {
+        const char* name = entry->d_name;
+        if (!name || name[0] == '\0') continue;
+        bool all_digits = true;
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (*p < '0' || *p > '9') {
+                all_digits = false;
+                break;
+            }
+        }
+        if (!all_digits) continue;
+        const int n = std::snprintf(link_path, sizeof(link_path), "/proc/self/fd/%s", name);
+        if (n <= 0 || n >= static_cast<int>(sizeof(link_path))) continue;
+        const ssize_t len = ::readlink(link_path, target, sizeof(target) - 1);
+        if (len <= 0) {
+            counts["unreadable"] += 1;
+            continue;
+        }
+        target[len] = '\0';
+        const std::string_view target_sv(target, static_cast<size_t>(len));
+        counts[ClassifyFdTarget(target_sv)] += 1;
+        if (target_sv.rfind("/dev/", 0) == 0 && target_sv.size() > 5) {
+            dev_counts[SanitizeDiagLabel(target_sv.substr(5), false)] += 1;
+        }
+    }
+    ::closedir(dir);
+    for (const auto& [k, v] : counts) {
+        out_categories[std::string(k)] = v;
+    }
+    for (const auto& [k, v] : dev_counts) {
+        out_dev_nodes[k] = v;
+    }
+}
+
+std::string LowerAscii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    return out;
+}
+
+std::string ExtractSmapsPathname(const std::string& header) {
+    // Format: start-end perms offset dev inode [pathname...]
+    int fields = 0;
+    size_t pos = 0;
+    const size_t n = header.size();
+    while (pos < n && fields < 5) {
+        while (pos < n && (header[pos] == ' ' || header[pos] == '\t')) ++pos;
+        while (pos < n && header[pos] != ' ' && header[pos] != '\t') ++pos;
+        ++fields;
+    }
+    while (pos < n && (header[pos] == ' ' || header[pos] == '\t')) ++pos;
+    return pos >= n ? std::string() : header.substr(pos);
+}
+
+const char* ClassifySmapsVma(const std::string& raw_path) noexcept {
+    if (raw_path.empty()) return "anon_unnamed";
+    const std::string path = LowerAscii(raw_path);
+    if (path.find("jemalloc") != std::string::npos) return "jemalloc";
+    if (path.find("libc_malloc") != std::string::npos) return "libc_malloc";
+    if (path.find("scudo") != std::string::npos) return "scudo";
+    if (path == "[heap]") return "heap";
+    if (path.find("dgles") != std::string::npos || path.find("libegl") != std::string::npos ||
+        path.find("libgles") != std::string::npos || path.find("mesa") != std::string::npos ||
+        path.find("swiftshader") != std::string::npos) {
+        return "dgles_gl";
+    }
+    if (path.find("libcohavora") != std::string::npos) return "cohavora_so";
+    if (path.rfind("[stack", 0) == 0 || path.find("[anon:stack") != std::string::npos) return "stack";
+    if (path.rfind("[anon:", 0) == 0) return "anon_named_other";
+    return "other_mapped";
+}
+
+void CollectSelfSmapsDetails(nlohmann::json& out_buckets,
+                             nlohmann::json& out_anon_names,
+                             nlohmann::json& out_brk_diag) {
+    out_buckets = nlohmann::json::object();
+    out_anon_names = nlohmann::json::object();
+    out_brk_diag = nlohmann::json::object();
+    std::ifstream smaps("/proc/self/smaps");
+    if (!smaps.is_open()) return;
+    std::map<std::string_view, unsigned long long> buckets;
+    std::map<std::string, unsigned long long> anon_names;
+    const char* cur_bucket = "anon_unnamed";
+    std::string cur_label = "<unnamed>";
+    bool track_label = true;
+    bool in_brk = false;
+    bool in_meta = false;
+    unsigned long long brk_vma_count = 0;
+    unsigned long long brk_size_kb = 0;
+    unsigned long long brk_rss_kb = 0;
+    unsigned long long brk_private_dirty_kb = 0;
+    unsigned long long brk_private_clean_kb = 0;
+    unsigned long long brk_lazy_free_kb = 0;
+    unsigned long long meta_private_dirty_kb = 0;
+    std::string line;
+    while (std::getline(smaps, line)) {
+        if (!line.empty() && std::isxdigit(static_cast<unsigned char>(line[0]))) {
+            const size_t dash = line.find('-');
+            const size_t space = line.find(' ');
+            const size_t colon = line.find(':');
+            if (dash != std::string::npos && space != std::string::npos &&
+                dash < space && (colon == std::string::npos || colon > space)) {
+                const std::string raw_path = ExtractSmapsPathname(line);
+                cur_bucket = ClassifySmapsVma(raw_path);
+                in_brk = (raw_path == "[anon:native_heap:brk]");
+                in_meta = (raw_path == "[anon:native_heap:meta]");
+                if (in_brk) {
+                    ++brk_vma_count;
+                }
+                if (raw_path.empty()) {
+                    cur_label = "<unnamed>";
+                    track_label = true;
+                } else if (raw_path.rfind("[anon:", 0) == 0 ||
+                           raw_path.rfind("[heap", 0) == 0 ||
+                           raw_path.rfind("[stack", 0) == 0 ||
+                           raw_path.rfind("/dev/", 0) == 0) {
+                    cur_label = SanitizeDiagLabel(raw_path, true);
+                    track_label = true;
+                } else {
+                    track_label = false;
+                }
+                continue;
+            }
+        }
+        unsigned long long kb = 0;
+        if (line.compare(0, 5, "Size:") == 0) {
+            if (in_brk && std::sscanf(line.c_str(), "Size: %llu kB", &kb) == 1) {
+                brk_size_kb += kb;
+            }
+        } else if (line.compare(0, 4, "Rss:") == 0) {
+            if (in_brk && std::sscanf(line.c_str(), "Rss: %llu kB", &kb) == 1) {
+                brk_rss_kb += kb;
+            }
+        } else if (line.compare(0, 14, "Private_Clean:") == 0) {
+            if (in_brk && std::sscanf(line.c_str(), "Private_Clean: %llu kB", &kb) == 1) {
+                brk_private_clean_kb += kb;
+            }
+        } else if (line.compare(0, 9, "LazyFree:") == 0) {
+            if (in_brk && std::sscanf(line.c_str(), "LazyFree: %llu kB", &kb) == 1) {
+                brk_lazy_free_kb += kb;
+            }
+        } else if (line.compare(0, 14, "Private_Dirty:") == 0) {
+            if (std::sscanf(line.c_str(), "Private_Dirty: %llu kB", &kb) == 1 && kb > 0) {
+                buckets[cur_bucket] += kb;
+                if (track_label) {
+                    anon_names[cur_label] += kb;
+                }
+                if (in_brk) {
+                    brk_private_dirty_kb += kb;
+                } else if (in_meta) {
+                    meta_private_dirty_kb += kb;
+                }
+            }
+        }
+    }
+    out_brk_diag = {
+        {"vmaCount", brk_vma_count},
+        {"sizeKb", brk_size_kb},
+        {"rssKb", brk_rss_kb},
+        {"privateDirtyKb", brk_private_dirty_kb},
+        {"privateCleanKb", brk_private_clean_kb},
+        {"lazyFreeKb", brk_lazy_free_kb},
+        {"metaPrivateDirtyKb", meta_private_dirty_kb}
+    };
+    for (const auto& [k, v] : buckets) {
+        if (v > 0) out_buckets[std::string(k)] = v;
+    }
+    std::vector<std::pair<std::string, unsigned long long>> sorted_names;
+    sorted_names.reserve(anon_names.size());
+    for (const auto& [k, v] : anon_names) {
+        if (v >= 32ULL) {
+            sorted_names.emplace_back(k, v);
+        }
+    }
+    std::sort(sorted_names.begin(), sorted_names.end(),
+              [](const auto& a, const auto& b) { return a.second > b.second; });
+    const size_t limit = std::min<size_t>(sorted_names.size(), 24u);
+    for (size_t i = 0; i < limit; ++i) {
+        out_anon_names[sorted_names[i].first] = sorted_names[i].second;
+    }
+}
+#endif
+#endif
 
 bool WriteReadyFileAtomically(
     const std::string& path_utf8,
@@ -717,7 +983,42 @@ private:
                         {"mappedBytes", heap.hblkhd}
                     };
 #endif
+#if defined(__OHOS__)
+                    nlohmann::json fd_categories;
+                    nlohmann::json dev_nodes;
+                    CollectSelfFdDetails(fd_categories, dev_nodes);
+                    nlohmann::json smaps_buckets;
+                    nlohmann::json anon_names_kb;
+                    nlohmann::json brk_diag;
+                    CollectSelfSmapsDetails(smaps_buckets, anon_names_kb, brk_diag);
+                    const auto heap = mallinfo2();
+                    outcome.data["ohosNative"] = {
+                        {"allocatedBytes", heap.uordblks},
+                        {"freeBytes", heap.fordblks},
+                        {"mappedBytes", heap.hblkhd},
+                        {"arenaBytes", heap.arena},
+                        {"eglInits", livekit::ohos::render_probe::egl_inits.load(std::memory_order_relaxed)},
+                        {"eglCleanups", livekit::ohos::render_probe::egl_cleanups.load(std::memory_order_relaxed)},
+                        {"eglActive", livekit::ohos::render_probe::egl_active.load(std::memory_order_relaxed)},
+                        {"registeredSlots", livekit::ohos::render_probe::registered_slots.load(std::memory_order_relaxed)},
+                        {"trackedSlots", livekit::ohos::render_probe::tracked_slots.load(std::memory_order_relaxed)},
+                        {"pendingCompletions", livekit::ohos::render_probe::pending_completions.load(std::memory_order_relaxed)},
+                        {"fdCategories", std::move(fd_categories)},
+                        {"devNodes", std::move(dev_nodes)},
+                        {"smapsPrivateDirtyKb", std::move(smaps_buckets)},
+                        {"anonNamesKb", std::move(anon_names_kb)},
+                        {"brkDiag", std::move(brk_diag)}
+                    };
+#endif
 #if defined(__ANDROID__) || defined(__OHOS__)
+                    if (!outcome.data.contains("openFdCount") ||
+                        !outcome.data["openFdCount"].is_number_integer() ||
+                        outcome.data["openFdCount"].get<int>() <= 0) {
+                        const int fds = CountSelfOpenFds();
+                        if (fds > 0) {
+                            outcome.data["openFdCount"] = fds;
+                        }
+                    }
                     // The device shell may not read another process's /proc entries.
                     using Clock = std::chrono::steady_clock;
                     static const auto epoch = Clock::now().time_since_epoch().count();

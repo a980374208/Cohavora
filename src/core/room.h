@@ -544,9 +544,13 @@ public:
 
     using LogHandler = std::function<void(const std::string& cat, const std::string& tag, const std::string& msg)>;
     void SetLogHandler(LogHandler handler) {
-        std::lock_guard lock(room_mutex_);
-        if (retired() && handler) return;
-        log_handler_ = std::move(handler);
+        LogHandler previous;
+        {
+            std::lock_guard lock(log_handler_mutex_);
+            if (retired() && handler) return;
+            previous = std::move(log_handler_);
+            log_handler_ = std::move(handler);
+        }
     }
     void Log(const std::string& cat, const std::string& tag, const std::string& msg);
 
@@ -623,6 +627,7 @@ private:
     std::shared_ptr<StreamDeliveryInstrumentation> stream_delivery_instrumentation_;
     void BindLocalUnpublishHandler();
 
+    mutable std::mutex log_handler_mutex_;
     LogHandler log_handler_;
     enum class LifecycleListenerEventKind {
         Connected,

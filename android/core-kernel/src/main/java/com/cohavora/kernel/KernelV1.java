@@ -484,6 +484,11 @@ public final class KernelV1 {
         int defaultGridPageSize,
         int sidebarLimit,
         int coalesceWindowMs);
+    public static native int updateRemoteMediaPlanBudget(
+        long room,
+        int videoBudget,
+        int defaultGridPageSize,
+        int sidebarLimit);
     public static native int submitViewportIntent(
         long room,
         long viewRevision,

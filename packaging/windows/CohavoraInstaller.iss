@@ -18,18 +18,20 @@
   #define ChineseMessagesFile CompilerPath + "Languages\ChineseSimplified.isl"
 #endif
 #ifndef PackageCompression
-  #define PackageCompression "lzma2/max"
+  #define PackageCompression "lzma2/ultra64"
 #endif
 
 #define AppExe AddBackslash(AppBuildDir) + MyAppExeName
 #if !FileExists(AppExe)
   #error "Cohavora.exe is missing. Build the Release preset or pass /DAppBuildDir=<absolute runtime directory>."
 #endif
-#if !FileExists(AddBackslash(AppBuildDir) + "renderers\cohavora-render-dx11.dll")
-  #error "Missing renderers\cohavora-render-dx11.dll. Build the cohavora_app target including its renderer dependencies."
-#endif
-#if !FileExists(AddBackslash(AppBuildDir) + "renderers\cohavora-render-opengl.dll")
-  #error "Missing renderers\cohavora-render-opengl.dll. Build the cohavora_app target including its renderer dependencies."
+#ifdef ExternalRenderers
+  #if !FileExists(AddBackslash(AppBuildDir) + "renderers\cohavora-render-dx11.dll")
+    #error "Missing renderers\cohavora-render-dx11.dll. Build the cohavora_app target including its renderer dependencies."
+  #endif
+  #if !FileExists(AddBackslash(AppBuildDir) + "renderers\cohavora-render-opengl.dll")
+    #error "Missing renderers\cohavora-render-opengl.dll. Build the cohavora_app target including its renderer dependencies."
+  #endif
 #endif
 #if !FileExists(ChineseMessagesFile)
   #error "ChineseSimplified.isl is missing. Install the matching Inno Setup language file or pass /DChineseMessagesFile=<absolute .isl path>."
@@ -59,6 +61,9 @@ OutputBaseFilename=Cohavora-{#MyAppVersion}-x64-Setup
 SetupIconFile={#RepoRoot}src\ui\icons\cohavora.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression={#PackageCompression}
+#if PackageCompression == "lzma2/ultra64"
+LZMADictionarySize=65536
+#endif
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -99,26 +104,26 @@ Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:Add
 ; Match cmake/CohavoraPackaging.cmake: Qt, CRT and other dependencies are static.
 ; Explicit files prevent stale DLLs, PDBs and other build outputs being shipped.
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef ExternalRenderers
 Source: "{#AppBuildDir}\renderers\cohavora-render-dx11.dll"; DestDir: "{app}\renderers"; Flags: ignoreversion
 Source: "{#AppBuildDir}\renderers\cohavora-render-opengl.dll"; DestDir: "{app}\renderers"; Flags: ignoreversion
+#endif
 Source: "{#RepoRoot}src\ui\icons\cohavora.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef IncludeHevc
 Source: "{#AppBuildDir}\media-codecs\avcodec-61.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
 Source: "{#AppBuildDir}\media-codecs\avutil-59.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\swresample-5.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\libx264-164.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\zlib.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\COPYING.GPLv2"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\MAINTAINERS"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\licenses\x264\AUTHORS"; DestDir: "{app}\media-codecs\licenses\x264"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\licenses\x264\COPYING"; DestDir: "{app}\media-codecs\licenses\x264"; Flags: ignoreversion
-Source: "{#AppBuildDir}\media-codecs\licenses\zlib\README"; DestDir: "{app}\media-codecs\licenses\zlib"; Flags: ignoreversion
-#else
+Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\COPYING.LGPLv2.1"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
+#endif
+
 [InstallDelete]
-; Retire the previously packaged decoder when upgrading to the standard package.
-Type: files; Name: "{app}\media-codecs\avcodec-61.dll"
-Type: files; Name: "{app}\media-codecs\avutil-59.dll"
+#ifndef ExternalRenderers
+; Remove legacy standalone renderer DLLs when upgrading to statically linked backends.
+Type: files; Name: "{app}\renderers\cohavora-render-dx11.dll"
+Type: files; Name: "{app}\renderers\cohavora-render-opengl.dll"
+Type: dirifempty; Name: "{app}\renderers"
+#endif
+; Retire legacy OBS GPL/x264/swresample/zlib extras unconditionally on upgrade.
 Type: files; Name: "{app}\media-codecs\swresample-5.dll"
 Type: files; Name: "{app}\media-codecs\libx264-164.dll"
 Type: files; Name: "{app}\media-codecs\zlib.dll"
@@ -127,9 +132,14 @@ Type: files; Name: "{app}\media-codecs\licenses\ffmpeg\MAINTAINERS"
 Type: files; Name: "{app}\media-codecs\licenses\x264\AUTHORS"
 Type: files; Name: "{app}\media-codecs\licenses\x264\COPYING"
 Type: files; Name: "{app}\media-codecs\licenses\zlib\README"
-Type: dirifempty; Name: "{app}\media-codecs\licenses\ffmpeg"
 Type: dirifempty; Name: "{app}\media-codecs\licenses\x264"
 Type: dirifempty; Name: "{app}\media-codecs\licenses\zlib"
+#ifndef IncludeHevc
+; Retire the previously packaged decoder when upgrading to the standard package.
+Type: files; Name: "{app}\media-codecs\avcodec-61.dll"
+Type: files; Name: "{app}\media-codecs\avutil-59.dll"
+Type: files; Name: "{app}\media-codecs\licenses\ffmpeg\COPYING.LGPLv2.1"
+Type: dirifempty; Name: "{app}\media-codecs\licenses\ffmpeg"
 Type: dirifempty; Name: "{app}\media-codecs\licenses"
 Type: dirifempty; Name: "{app}\media-codecs"
 #endif
@@ -224,10 +234,15 @@ begin
       Exit;
     end;
     try
+      #ifdef ExternalRenderers
       SetArrayLength(Files, 3);
       Files[0] := ExpandConstant('{app}\{#MyAppExeName}');
       Files[1] := ExpandConstant('{app}\renderers\cohavora-render-dx11.dll');
       Files[2] := ExpandConstant('{app}\renderers\cohavora-render-opengl.dll');
+      #else
+      SetArrayLength(Files, 1);
+      Files[0] := ExpandConstant('{app}\{#MyAppExeName}');
+      #endif
       Code := RmRegisterResources(SessionHandle, GetArrayLength(Files), Files, 0, 0, 0, 0);
       if Code <> RmSuccess then begin
         Log(Format('RmRegisterResources failed: %d', [Code]));

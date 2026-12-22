@@ -16,9 +16,9 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   const labels: Record<string, string> = {};
 
   // Shared base labels
-  putLabel(labels, 'copilot.mode.agent', AppStrings.get('copilot_agent_mode_badge'));
-  putLabel(labels, 'copilot.mode.ask', AppStrings.get('copilot_ask_mode_badge'));
-  putLabel(labels, 'copilot.e2ee_authorize', AppStrings.get('copilot_e2ee_authorize_btn'));
+  putLabel(labels, 'copilot.mode.agent', AppStrings.get('copilot_mode_agent'));
+  putLabel(labels, 'copilot.mode.ask', AppStrings.get('copilot_mode_ask'));
+  putLabel(labels, 'copilot.e2ee_authorize', AppStrings.get('copilot_e2ee_auth_btn'));
   putLabel(labels, 'copilot.e2ee_revoke', AppStrings.get('copilot_e2ee_revoke_btn'));
   putLabel(labels, 'copilot.voice_input', AppStrings.get('copilot_voice_mic_tooltip'));
   putLabel(labels, 'Enabled', HomeStrings.tr('detail_e2ee_on'));
@@ -33,6 +33,7 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   // Home lobby
   putLabel(labels, 'home.edit_profile', HomeStrings.tr('profile_edit_title'));
   putLabel(labels, 'home.ai_copilot', HomeStrings.tr('copilot_btn'));
+  putLabel(labels, 'home.assistant_card', HomeStrings.tr('assistant_card_title'));
   putLabel(labels, 'home.refresh', HomeStrings.tr('refresh_btn'));
   putLabel(labels, 'home.signed_in_devices', HomeStrings.tr('sessions_sheet_title'));
   putLabel(labels, 'home.quick_meeting', HomeStrings.tr('quick_meeting'));
@@ -91,6 +92,17 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   putLabel(labels, 'theme.obsidian', SettingsStrings.tr('appearance_obsidian'));
   putLabel(labels, 'theme.teal', SettingsStrings.tr('appearance_teal'));
   putLabel(labels, 'theme.business_light', SettingsStrings.tr('appearance_light'));
+  putLabel(labels, 'settings.bg_effects', SettingsStrings.tr('fx_title'));
+  putLabel(labels, 'settings.panel_opacity', SettingsStrings.tr('fx_panel_opacity_label'));
+  putLabel(labels, 'settings.bg_idle_power_save', SettingsStrings.tr('fx_idle_power_save_title'));
+  putLabel(labels, 'fx.simple', SettingsStrings.tr('fx_off'));
+  putLabel(labels, 'fx.nebula', SettingsStrings.tr('fx_nebula'));
+  putLabel(labels, 'fx.tide', SettingsStrings.tr('fx_tide'));
+  putLabel(labels, 'fx.aurora', SettingsStrings.tr('fx_aurora'));
+  putLabel(labels, 'fx.orbit', SettingsStrings.tr('fx_orbit'));
+  putLabel(labels, 'fx.bokeh', SettingsStrings.tr('fx_bokeh'));
+  putLabel(labels, 'fx.contours', SettingsStrings.tr('fx_contours'));
+  putLabel(labels, 'fx.custom', SettingsStrings.tr('fx_custom'));
   putLabel(labels, 'settings.language', SettingsStrings.tr('language_section'));
   putLabel(labels, 'Follow System', SettingsStrings.tr('language_system'));
   putLabel(labels, 'Simplified Chinese', SettingsStrings.tr('language_zh'));
@@ -112,12 +124,13 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   putLabel(labels, 'settings.beauty', SettingsStrings.tr('camera_beauty_btn'));
   putLabel(labels, 'settings.audio_route', SettingsStrings.tr('audio_route_section'));
   putLabel(labels, 'audio_route.system', AppStrings.get('media_route_system_default'));
-  putLabel(labels, 'audio_route.speaker', MeetingStrings.speaker());
+  putLabel(labels, 'audio_route.speaker', AppStrings.get('media_route_speaker'));
   putLabel(labels, 'audio_route.earpiece', AppStrings.get('media_route_earpiece'));
-  putLabel(labels, 'audio_route.bluetooth', AppStrings.get('grounding_audio_route_bluetooth'));
+  putLabel(labels, 'audio_route.bluetooth', AppStrings.get('media_route_bluetooth'));
   putLabel(labels, 'audio_route.wired', AppStrings.get('media_route_wired'));
   putLabel(labels, 'audio_route.nearlink', AppStrings.get('media_route_nearlink'));
   putLabel(labels, 'audio_route.usb', AppStrings.get('media_route_usb'));
+  putLabel(labels, 'settings.ai_denoise', SettingsStrings.tr('fx_section_title'));
   putLabel(labels, 'settings.wav_recorder', SettingsStrings.tr('recorder_section'));
   putLabel(labels, 'settings.share_audio', SettingsStrings.tr('share_audio_title'));
   putLabel(labels, 'settings.share_privacy_shield', SettingsStrings.tr('share_privacy_title'));
@@ -139,8 +152,10 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   putLabel(labels, 'settings.ai.allow_account', SettingsStrings.tr('ai_allow_account_tools_title'));
   putLabel(labels, 'settings.about.updates', SettingsStrings.tr('about_version_section'));
   putLabel(labels, 'settings.about.kernel', SettingsStrings.tr('kernel_section'));
+  putLabel(labels, 'settings.about.evidence', AppStrings.get('grounding_about_evidence'));
 
   // In-meeting controls
+  putLabel(labels, 'meeting.telemetry', MeetingStrings.qosDrawerTitle());
   putLabel(labels, 'meeting.layout_grid', MeetingStrings.layoutLabel('grid'));
   putLabel(labels, 'meeting.layout_speaker', MeetingStrings.layoutLabel('speaker'));
   putLabel(labels, 'meeting.layout_pip', MeetingStrings.layoutLabel('pip'));
@@ -156,20 +171,25 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   putLabel(labels, 'meeting.more_sheet', MeetingStrings.moreSheetTitle());
   putLabel(labels, 'meeting.raise_hand', MeetingStrings.raiseHandTile(false));
   putLabel(labels, 'meeting.captions', MeetingStrings.moreCaptionsTile(false));
+  putLabel(labels, 'meeting.participants', MeetingStrings.participantsTitle());
   putLabel(labels, 'meeting.ai_copilot_minutes', MeetingStrings.moreCopilotTile());
   putLabel(labels, 'meeting.board', MeetingStrings.whiteboard());
   putLabel(labels, 'meeting.local_recording', MeetingStrings.moreRecordingTile(false, ''));
+  putLabel(labels, 'meeting.audio_route_tile', AppStrings.get('grounding_audio_route_tile'));
   putLabel(labels, 'meeting.av_statistics', MeetingStrings.moreTelemetryTile());
   putLabel(labels, 'meeting.share_protection', MeetingStrings.moreShareProtectionTile(false));
   putLabel(labels, 'meeting.voice_mode', MeetingStrings.moreVoiceModeTile(false));
   putLabel(labels, 'meeting.pip', MeetingStrings.morePipTile());
   putLabel(labels, 'meeting.flip_camera', MeetingStrings.moreSwitchCameraTile());
-  putLabel(labels, 'meeting.danmaku', AppStrings.get('a11y_meeting_danmaku'));
-  putLabel(labels, 'meeting.polls', AppStrings.get('a11y_meeting_polls'));
-  putLabel(labels, 'meeting.effects', AppStrings.get('a11y_meeting_effects'));
+  putLabel(labels, 'meeting.danmaku_send', MeetingStrings.moreDanmakuTile());
+  putLabel(labels, 'meeting.danmaku', MeetingStrings.moreDanmakuToggleTile(false));
+  putLabel(labels, 'meeting.polls', MeetingStrings.morePollsTile());
+  putLabel(labels, 'meeting.effects', MeetingStrings.moreVideoEffectsTile());
   putLabel(labels, 'meeting.sip_dialpad', MeetingStrings.moreDtmfTile());
   putLabel(labels, 'meeting.recover_key', MeetingStrings.moreE2eeRecoverTile());
   putLabel(labels, 'meeting.settings', MeetingStrings.moreSettingsTile());
+  putLabel(labels, 'copilot.tab_copilot', MeetingStrings.tabAiCopilot());
+  putLabel(labels, 'copilot.tab_minutes', MeetingStrings.tabCaptionsMinutes());
 
   return JSON.stringify(labels);
 }

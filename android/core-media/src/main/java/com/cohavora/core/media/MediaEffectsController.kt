@@ -617,7 +617,8 @@ class MediaEffectsController(
     fun bindRuntime(
         runtimeHandle: Long,
         e2eeRequired: Boolean = false,
-        packDirPath: String? = null
+        packDirPath: String? = null,
+        inferenceRuntimeDirs: String? = null
     ): Boolean {
         if (runtimeHandle == 0L) return false
         bindGen.incrementAndGet()
@@ -625,6 +626,9 @@ class MediaEffectsController(
             boundRuntimeHandle = runtimeHandle
         }
         ensurePackDownloadHandlerRegistered()
+        if (!inferenceRuntimeDirs.isNullOrBlank()) {
+            MediaEffectPluginNative.setInferenceRuntimeDirs(runtimeHandle, inferenceRuntimeDirs)
+        }
         MediaEffectPluginNative.setE2eeRequired(runtimeHandle, e2eeRequired)
         _state.update {
             it.copy(

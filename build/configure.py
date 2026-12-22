@@ -157,7 +157,9 @@ def main():
     parser.add_argument("-A", "--architecture", type=str, help="Generator architecture specifier (e.g., x64)")
     parser.add_argument("--webrtc-root", type=str, help="Custom path to WebRTC root")
     parser.add_argument("--qt-root", type=str,
-                        help="Linux Qt 5.15.18 installation prefix")
+                        help="Linux Qt 6.11.0 (or legacy Qt 5.15.18) installation prefix")
+    parser.add_argument("--h265-runtime-root", type=str,
+                        help="Custom path to pinned H.265 runtime package")
     parser.add_argument("--tdesktop-libs", type=str,
                         help="Windows TDesktop Libraries/win64 directory")
     parser.add_argument("--deps-dir", type=str,
@@ -184,6 +186,9 @@ def main():
         "--webrtc-archive", type=str,
         help="Pinned platform WebRTC archive passed to dependency preparation")
     parser.add_argument(
+        "--h265-runtime-archive", type=str,
+        help="Pinned platform H.265 runtime ZIP passed to dependency preparation")
+    parser.add_argument(
         "--no-repair", "--norepair", dest="no_repair", action="store_true",
         help="Preserve existing mismatched dependencies and fail instead of replacing them")
 
@@ -196,7 +201,8 @@ def main():
             "--tdesktop-dir was removed because the project always uses the "
             "in-tree TDesktop sources.")
     preparation_inputs = (
-        args.qt_archive, args.libraries_src, args.webrtc_archive, args.no_repair)
+        args.qt_archive, args.libraries_src, args.webrtc_archive,
+        args.h265_runtime_archive, args.no_repair)
     if any(preparation_inputs) and not args.prepare_deps:
         configuration_error(
             "Dependency archive/source and --no-repair options require --prepare-deps.")
@@ -229,6 +235,9 @@ def main():
     webrtc_archive = (
         Path(args.webrtc_archive).expanduser().resolve()
         if args.webrtc_archive else None)
+    h265_runtime_archive = (
+        Path(args.h265_runtime_archive).expanduser().resolve()
+        if args.h265_runtime_archive else None)
     if qt_archive and not qt_archive.is_file():
         configuration_error(f"Qt archive does not exist: {qt_archive}")
     if libraries_source and not libraries_source.is_dir():
@@ -237,6 +246,9 @@ def main():
     if webrtc_archive and not webrtc_archive.is_file():
         configuration_error(
             f"WebRTC package does not exist: {webrtc_archive}")
+    if h265_runtime_archive and not h265_runtime_archive.is_file():
+        configuration_error(
+            f"H.265 runtime package does not exist: {h265_runtime_archive}")
 
     cache_path = build_dir / "CMakeCache.txt"
     cached_definitions = {} if args.vcpkg_only else read_cmake_cache(cache_path)
@@ -451,6 +463,8 @@ def main():
                 prep_cmd.extend(["--libraries-src", str(libraries_source)])
         if webrtc_archive:
             prep_cmd.extend(["--webrtc-archive", str(webrtc_archive)])
+        if h265_runtime_archive:
+            prep_cmd.extend(["--h265-runtime-archive", str(h265_runtime_archive)])
         if args.no_repair:
             prep_cmd.append("--no-repair")
         print("\n[INFO] Preparing project-local dependencies:")
@@ -519,6 +533,8 @@ def main():
             cmd.append(f"-DCOHAVORA_WEBRTC_PACKAGE_PROFILE={webrtc_profile}")
     if args.tdesktop_libs:
         cmd.append(f"-DTDESKTOP_LIBS_DIR={tdesktop_libs_dir}")
+    if args.h265_runtime_root:
+        cmd.append(f"-DCOHAVORA_H265_RUNTIME_ROOT={resolve_input_path(args.h265_runtime_root, project_root)}")
 
     # Append any remaining raw CMake arguments
     cmd.extend(extra_cmake_args)

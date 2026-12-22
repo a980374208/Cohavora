@@ -67,7 +67,31 @@ bool EnsureMfStarted() noexcept {
     return started;
 }
 
-Microsoft::WRL::ComPtr<IMFTransform> ActivateHardwareMft(const GUID& input_subtype) {
+struct ActivatedHardwareMft {
+    Microsoft::WRL::ComPtr<IMFTransform> mft;
+    Microsoft::WRL::ComPtr<IMFActivate> activate;
+};
+
+void ShutdownHardwareMft(
+    Microsoft::WRL::ComPtr<IMFTransform>& mft,
+    Microsoft::WRL::ComPtr<IMFActivate>& activate) noexcept {
+    if (mft) {
+        (void)mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        (void)mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        (void)mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+        Microsoft::WRL::ComPtr<IMFShutdown> shutdown;
+        if (SUCCEEDED(mft.As(&shutdown)) && shutdown) {
+            (void)shutdown->Shutdown();
+        }
+        mft.Reset();
+    }
+    if (activate) {
+        (void)activate->ShutdownObject();
+        activate.Reset();
+    }
+}
+
+ActivatedHardwareMft ActivateHardwareMft(const GUID& input_subtype) {
     if (!EnsureMfStarted()) return {};
     MFT_REGISTER_TYPE_INFO in_info{MFMediaType_Video, input_subtype};
     MFT_REGISTER_TYPE_INFO out_info{MFMediaType_Video, MFVideoFormat_NV12};
@@ -85,12 +109,13 @@ Microsoft::WRL::ComPtr<IMFTransform> ActivateHardwareMft(const GUID& input_subty
         return {};
     }
 
-    Microsoft::WRL::ComPtr<IMFTransform> mft;
+    ActivatedHardwareMft result;
     for (UINT32 i = 0; i < count; ++i) {
-        if (!mft && activates[i]) {
+        if (!result.mft && activates[i]) {
             Microsoft::WRL::ComPtr<IMFTransform> candidate;
             if (SUCCEEDED(activates[i]->ActivateObject(IID_PPV_ARGS(&candidate))) && candidate) {
-                mft = std::move(candidate);
+                result.mft = std::move(candidate);
+                result.activate = activates[i];
             }
         }
         if (activates[i]) {
@@ -98,7 +123,7 @@ Microsoft::WRL::ComPtr<IMFTransform> ActivateHardwareMft(const GUID& input_subty
         }
     }
     CoTaskMemFree(activates);
-    return mft;
+    return result;
 }
 
 class D3d11VaVideoDecoder final : public webrtc::VideoDecoder {
@@ -130,8 +155,11 @@ public:
             return false;
         }
 
-        mft_ = ActivateHardwareMft(input_subtype_);
+        auto activated = ActivateHardwareMft(input_subtype_);
+        mft_ = std::move(activated.mft);
+        mft_activate_ = std::move(activated.activate);
         if (!mft_) {
+            ShutdownHardwareMft(mft_, mft_activate_);
             return false;
         }
 
@@ -527,11 +555,7 @@ private:
         crop_x_ = 0;
         crop_y_ = 0;
         ClearPendingMetaLocked();
-        if (mft_) {
-            (void)mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            (void)mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            mft_.Reset();
-        }
+        ShutdownHardwareMft(mft_, mft_activate_);
         if (texture_pool_) {
             texture_pool_->Clear();
             texture_pool_.reset();
@@ -547,6 +571,7 @@ private:
     std::shared_ptr<SharedD3d11DeviceEntry> shared_dev_;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgi_manager_;
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
+    Microsoft::WRL::ComPtr<IMFActivate> mft_activate_;
     std::shared_ptr<D3d11Nv12TexturePool> texture_pool_;
     std::array<PendingFrameMeta, kMaxPendingMeta> pending_meta_{};
     std::size_t pending_meta_count_ = 0;
@@ -567,7 +592,10 @@ bool IsD3d11VaHardwareDecoderAvailable(const webrtc::SdpVideoFormat& format) noe
     if (!shared || !shared->device) return false;
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_dev;
     if (FAILED(shared->device.As(&video_dev)) || !video_dev) return false;
-    return ActivateHardwareMft(subtype) != nullptr;
+    auto activated = ActivateHardwareMft(subtype);
+    const bool ok = activated.mft != nullptr;
+    ShutdownHardwareMft(activated.mft, activated.activate);
+    return ok;
 }
 
 std::unique_ptr<webrtc::VideoDecoder> CreateD3d11VaHardwareDecoder(

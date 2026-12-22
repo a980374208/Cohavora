@@ -61,6 +61,7 @@ public:
     uint64_t completed_on_cpu() const noexcept { return completed_on_cpu_; }
     uint64_t hw_frames_drawn() const noexcept { return hw_frames_drawn_; }
     uint64_t cpu_frames_drawn() const noexcept { return cpu_frames_drawn_; }
+    bool is_emulator_dgles() const noexcept { return is_emulator_dgles_; }
 
 private:
     explicit OhosNativeFramePainter(EGLDisplay display) : display_(display) {}
@@ -86,10 +87,20 @@ private:
     void DestroyEglImageEntry(EglImageCacheEntry& entry);
     void ClearEglImageCache();
 
+    struct CpuTextureBucket {
+        GLuint tex = 0;
+        int w = 0;
+        int h = 0;
+        GLenum internal_fmt = 0;
+        uint64_t last_used_seq = 0;
+    };
+
     static constexpr size_t kMaxEglImageCache = 8;
+    static constexpr size_t kMaxCpuTexBuckets = 4;
 
     EGLDisplay display_ = EGL_NO_DISPLAY;
     bool is_gles3_ = false;
+    bool is_emulator_dgles_ = false;
 
     GLuint oes_program_ = 0;
     GLuint oes_texture_ = 0;
@@ -121,10 +132,8 @@ private:
     GLint rgba_tex_uniform_ = -1;
     GLint rgba_swap_rb_uniform_ = -1;
 
-    GLuint cpu_textures_[3]{0, 0, 0};
-    int cpu_tex_w_[3]{0, 0, 0};
-    int cpu_tex_h_[3]{0, 0, 0};
-    GLenum cpu_tex_fmt_[3]{0, 0, 0};
+    CpuTextureBucket cpu_tex_buckets_[3][kMaxCpuTexBuckets]{};
+    uint64_t cpu_tex_use_seq_ = 0;
 
     // Lazily allocated ONLY when source stride != packed row bytes (GLES2 fallback).
     std::vector<uint8_t> unpack_scratch_;

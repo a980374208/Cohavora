@@ -24,6 +24,10 @@ class SessionManager;
 struct AgentHostSettingsBridge {
 	std::function<QString()> getTheme;
 	std::function<bool(const QString &themeId)> setTheme;
+	std::function<QString()> getVisualEffectMode;
+	std::function<bool(const QString &modeId)> setVisualEffectMode;
+	std::function<int()> getPanelOpacityPercent;
+	std::function<bool(int percent)> setPanelOpacityPercent;
 	std::function<QString()> getLanguage;
 	std::function<bool(const QString &langId)> setLanguage;
 	std::function<QJsonObject()> getAppUpdateStatus;

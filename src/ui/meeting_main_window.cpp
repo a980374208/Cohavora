@@ -8,6 +8,7 @@
 #include "src/ui/active_sessions_dialog.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_translation.h"
+#include "src/ui/visual_mode.h"
 #include "src/update/update_service.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/meeting_log_console.h"
@@ -43,6 +44,7 @@
 #include <QtCore/QLocale>
 #include <QtCore/QOperatingSystemVersion>
 #include <QtCore/QPointer>
+#include <QtCore/QSettings>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantAnimation>
@@ -1037,6 +1039,32 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	};
 	hostBridge.setTheme = [](const QString &themeId) {
 		AppTheme::setTheme(AppTheme::themeFromId(themeId));
+		return true;
+	};
+	hostBridge.getVisualEffectMode = []() {
+		return AppTheme::visualModeId(AppTheme::visualMode());
+	};
+	hostBridge.setVisualEffectMode = [](const QString &modeId) {
+		const QString norm = modeId.trimmed().toLower();
+		if (norm == QStringLiteral("custom")) {
+			return false;
+		}
+		AppTheme::setVisualMode(AppTheme::visualModeFromId(norm));
+		return true;
+	};
+	hostBridge.getPanelOpacityPercent = []() {
+		return std::clamp(72 + Style::previewGlassOpacityDelta(), 40, 100);
+	};
+	hostBridge.setPanelOpacityPercent = [](int percent) {
+		const int clamped = std::clamp(percent, 40, 100);
+		const int delta = clamped - 72;
+		Style::setPreviewGlassOpacityDelta(delta);
+		QSettings settings;
+		const QString key = QStringLiteral("ui/panelOpacityDelta");
+		if (!settings.contains(key) || settings.value(key).toInt() != delta) {
+			settings.setValue(key, delta);
+		}
+		AppTheme::notifyGlassOpacityChanged();
 		return true;
 	};
 	hostBridge.getLanguage = []() {

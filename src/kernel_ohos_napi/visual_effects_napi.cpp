@@ -245,6 +245,17 @@ napi_value ClearCustomTheme(napi_env env, napi_callback_info info) {
   fx::clearCustomPackage(id);
   return MakeUndefined(env);
 }
+
+napi_value SetVisualEffectIdlePowerSave(napi_env env, napi_callback_info info) {
+  napi_value arg{};
+  size_t count = 1;
+  bool enabled = true;
+  if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) == napi_ok &&
+      count >= 1 && GetBool(env, arg, &enabled)) {
+    fx::setMobileIdlePowerSave(enabled);
+  }
+  return MakeUndefined(env);
+}
 } // namespace
 void RegisterVisualEffects(std::vector<napi_property_descriptor> &out) {
   out.push_back(MakeMethod("attachVisualEffect", &AttachEffect));
@@ -257,6 +268,7 @@ void RegisterVisualEffects(std::vector<napi_property_descriptor> &out) {
   out.push_back(MakeMethod("setCustomThemeZip", &SetCustomThemeZip));
   out.push_back(MakeMethod("setCustomThemeShareCode", &SetCustomThemeShareCode));
   out.push_back(MakeMethod("clearCustomTheme", &ClearCustomTheme));
+  out.push_back(MakeMethod("setVisualEffectIdlePowerSave", &SetVisualEffectIdlePowerSave));
   out.push_back(MakeMethod("resolveEffectiveTone", &ResolveEffectiveTone));
 }
 } // namespace cohavora::ohos_napi

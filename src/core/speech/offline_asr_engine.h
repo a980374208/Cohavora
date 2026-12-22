@@ -95,14 +95,17 @@ struct OfflineAsrOptions {
 
 using OfflineAsrCaptionCallback = std::function<void(const OfflineAsrCaption&)>;
 
-// Probes process-wide dynamic Vosk / Sherpa-ONNX C API libraries (cached once).
+// Probes process-wide dynamic Vosk / Sherpa-ONNX C API libraries.
+// Sets an optional extra search directory (':' separated on POSIX, ';' on Windows)
+// used when probing unloaded backends on subsequent calls.
+void SetOfflineAsrRuntimeSearchDir(const std::string& search_dir);
 OfflineAsrBackendInfo ProbeSystemOfflineAsrBackends();
-const VoskApiTable& GetSystemVoskApi();
-const SherpaOnnxApiTable& GetSystemSherpaApi();
+VoskApiTable GetSystemVoskApi();
+SherpaOnnxApiTable GetSystemSherpaApi();
 
-// Returns the active Vosk / Sherpa-ONNX API table (test override if active, otherwise system).
-const VoskApiTable& GetActiveVoskApi();
-const SherpaOnnxApiTable& GetActiveSherpaApi();
+// Returns a snapshot of the active Vosk / Sherpa-ONNX API table (test override if active, otherwise system).
+VoskApiTable GetActiveVoskApi();
+SherpaOnnxApiTable GetActiveSherpaApi();
 
 // RAII override for unit tests to inject a deterministic in-memory VoskApiTable
 // without loading an external dynamic library.

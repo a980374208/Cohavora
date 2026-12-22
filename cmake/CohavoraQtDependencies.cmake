@@ -74,6 +74,7 @@ if(UNIX)
         set(qt_package_dir "${qt_QT_ROOT}/lib/cmake/${COHAVORA_QT_NS}")
         set(qt_components Core Gui Widgets Svg Network DBus)
         if(COHAVORA_QT_NS STREQUAL "Qt6")
+            set(QT_NO_PRIVATE_MODULE_WARNING ON)
             list(APPEND qt_components CorePrivate GuiPrivate WidgetsPrivate OpenGL OpenGLWidgets)
         endif()
         find_package(${COHAVORA_QT_NS} ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
@@ -83,8 +84,12 @@ if(UNIX)
 
         if(COHAVORA_LINUX_PRODUCT_UI)
             if(EXISTS "${qt_QT_ROOT}/lib/cmake/${COHAVORA_QT_NS}WaylandClient/${COHAVORA_QT_NS}WaylandClientConfig.cmake")
+                set(qt_wayland_components WaylandClient)
+                if(COHAVORA_QT_NS STREQUAL "Qt6" AND EXISTS "${qt_QT_ROOT}/lib/cmake/Qt6WaylandClientPrivate/Qt6WaylandClientPrivateConfig.cmake")
+                    list(APPEND qt_wayland_components WaylandClientPrivate)
+                endif()
                 find_package(${COHAVORA_QT_NS} ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
-                    COMPONENTS WaylandClient PATHS "${qt_package_dir}" NO_DEFAULT_PATH)
+                    COMPONENTS ${qt_wayland_components} PATHS "${qt_package_dir}" NO_DEFAULT_PATH)
             elseif(COHAVORA_QT_NS STREQUAL "Qt5")
                 message(FATAL_ERROR "ubuntu-product requires the matching static Qt 5.15.18 QtWayland SDK; set QT_ROOT to that installation. The basic ubuntu preset remains available with the original SDK.")
             endif()
@@ -100,11 +105,15 @@ if(UNIX)
 
         add_library(cohavora_qt_gui_runtime INTERFACE)
         add_library(cohavora::qt_gui_runtime ALIAS cohavora_qt_gui_runtime)
-        target_link_libraries(cohavora_qt_gui_runtime INTERFACE ${COHAVORA_QT_NS}::Gui)
+        target_link_libraries(cohavora_qt_gui_runtime INTERFACE
+            ${COHAVORA_QT_NS}::Gui
+            $<$<STREQUAL:${COHAVORA_QT_NS},Qt6>:Qt6::OpenGL>)
 
         add_library(cohavora_qt_widgets_runtime INTERFACE)
         add_library(cohavora::qt_widgets_runtime ALIAS cohavora_qt_widgets_runtime)
-        target_link_libraries(cohavora_qt_widgets_runtime INTERFACE ${COHAVORA_QT_NS}::Widgets)
+        target_link_libraries(cohavora_qt_widgets_runtime INTERFACE
+            ${COHAVORA_QT_NS}::Widgets
+            $<$<STREQUAL:${COHAVORA_QT_NS},Qt6>:Qt6::OpenGLWidgets>)
 
         add_library(cohavora_qt_svg_runtime INTERFACE)
         add_library(cohavora::qt_svg_runtime ALIAS cohavora_qt_svg_runtime)

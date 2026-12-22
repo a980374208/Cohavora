@@ -1,14 +1,9 @@
 package com.cohavora.core.media
 
 import android.content.Context
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
+import com.cohavora.kernel.OfflineAsrNative
 import java.io.File
 import java.io.InterruptedIOException
-import java.util.UUID
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class OfflineMeetingSpeech(
@@ -20,97 +15,81 @@ internal class OfflineMeetingSpeech(
     data class Caption(val speaker: String, val track: String, val id: String,
                        val text: String, val language: String, val final: Boolean)
 
-    private data class Frame(val speaker: String, val track: String, val pcm: ShortArray,
-                             val rate: Int, val channels: Int)
-    private class Decoder(val recognizer: Recognizer, val rate: Int) {
-        var segment = UUID.randomUUID().toString()
-        var previous = ""
-        var partialAt = 0L
-    }
-
     private val closed = AtomicBoolean()
-    private val frames = ArrayBlockingQueue<Frame>(48)
+    private val handleLock = Any()
+    @Volatile
+    private var nativeHandle: Long = 0L
     private val worker = Thread(::run, "cohavora-offline-asr")
 
     fun start() = worker.start()
 
     fun offer(speaker: String, track: String, pcm: ShortArray, rate: Int, channels: Int) {
-        if (!closed.get() && pcm.size in 1..8192 && channels in 1..2 && rate in 8000..48000 &&
-            frames.remainingCapacity() > 0) {
-            frames.offer(Frame(speaker, track, pcm.copyOf(), rate, channels))
+        if (closed.get() || pcm.size !in 1..8192 || channels !in 1..2 || rate !in 8000..48000) {
+            return
+        }
+        synchronized(handleLock) {
+            val h = nativeHandle
+            if (!closed.get() && h != 0L) {
+                OfflineAsrNative.nativeOfferPcm(h, speaker, track, pcm, rate, channels)
+            }
         }
     }
 
     override fun close() {
         closed.set(true)
         worker.interrupt()
-        frames.clear()
+        val toDestroy: Long
+        synchronized(handleLock) {
+            toDestroy = nativeHandle
+            nativeHandle = 0L
+        }
+        if (toDestroy != 0L) {
+            OfflineAsrNative.nativeStop(toDestroy)
+            OfflineAsrNative.nativeDestroy(toDestroy)
+        }
     }
 
     private fun run() {
         try {
+            val runtimeDirs = NativePluginLocator.resolveAsrRuntimeDirs(context)
+            OfflineAsrNative.nativeSetRuntimeSearchDir(runtimeDirs)
+            if (!OfflineAsrNative.nativeIsBackendAvailable()) {
+                if (!closed.get()) onFailure()
+                return
+            }
             val (path, language) = provision()
             if (closed.get()) return
-            Model(path.absolutePath).use { model ->
-                if (closed.get()) return
-                val decoders = LinkedHashMap<Pair<String, String>, Decoder>(8, 0.75f, true)
-                try {
-                    onReady()
-                    while (!closed.get()) {
-                        val frame = frames.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                        val key = frame.speaker to frame.track
-                        var decoder = decoders[key]
-                        if (decoder != null && decoder.rate != frame.rate) {
-                            decoders.remove(key)?.recognizer?.close()
-                            decoder = null
-                        }
-                        if (decoder == null) {
-                            if (decoders.size == 8) {
-                                val entry = decoders.entries.iterator()
-                                entry.next().value.recognizer.close()
-                                entry.remove()
-                            }
-                            decoder = Decoder(Recognizer(model, frame.rate.coerceAtLeast(16000).toFloat()), frame.rate)
-                            decoders[key] = decoder
-                        }
-                        decode(frame, decoder, language)
-                    }
-                } finally {
-                    decoders.values.forEach { it.recognizer.close() }
+            val listener = OfflineAsrNative.CaptionListener { speaker, track, segmentId, text, lang, isFinal ->
+                if (!closed.get() && text.isNotBlank()) {
+                    onCaption(Caption(speaker, track, segmentId, text, lang, isFinal))
                 }
             }
+            val created = OfflineAsrNative.nativeCreate(
+                path.absolutePath,
+                language,
+                350L,
+                listener,
+            )
+            if (created == 0L) {
+                if (!closed.get()) onFailure()
+                return
+            }
+            var installed = false
+            synchronized(handleLock) {
+                if (!closed.get()) {
+                    nativeHandle = created
+                    installed = true
+                }
+            }
+            if (!installed) {
+                OfflineAsrNative.nativeStop(created)
+                OfflineAsrNative.nativeDestroy(created)
+                return
+            }
+            onReady()
         } catch (_: Exception) {
             if (!closed.get()) onFailure()
-        } catch (_: LinkageError) {
-            if (!closed.get()) onFailure()
-        } finally {
-            close()
         }
-    }
-
-    private fun decode(frame: Frame, decoder: Decoder, language: String) {
-        val mono = if (frame.channels == 1) frame.pcm else ShortArray(frame.pcm.size / 2) {
-            ((frame.pcm[2 * it].toInt() + frame.pcm[2 * it + 1]) / 2).toShort()
-        }
-        if (mono.isEmpty()) return
-        val pcm = if (frame.rate >= 16000) mono else ShortArray(mono.size * 16000 / frame.rate) { index ->
-            val position = index * frame.rate
-            val left = position / 16000
-            val fraction = position % 16000
-            val right = (left + 1).coerceAtMost(mono.lastIndex)
-            ((mono[left] * (16000 - fraction) + mono[right] * fraction) / 16000).toShort()
-        }
-        val final = decoder.recognizer.acceptWaveForm(pcm, pcm.size)
-        val now = System.nanoTime()
-        if (!final && now - decoder.partialAt < 350_000_000L) return
-        decoder.partialAt = now
-        val json = if (final) decoder.recognizer.result else decoder.recognizer.partialResult
-        val text = JSONObject(json).optString(if (final) "text" else "partial").trim().take(1024)
-        if (!closed.get() && text.isNotEmpty() && (final || text != decoder.previous)) {
-            onCaption(Caption(frame.speaker, frame.track, decoder.segment, text, language, final))
-        }
-        decoder.previous = if (final) "" else text
-        if (final) decoder.segment = UUID.randomUUID().toString()
     }
 
     private fun provision(): Pair<File, String> {
@@ -150,8 +129,12 @@ internal class OfflineMeetingSpeech(
         private const val ASSETS = "meeting-asr"
         private val provisionLock = Any()
 
-        fun available(context: Context): Boolean =
-            runCatching { assetText(context, "id").isNotBlank() }.getOrDefault(false)
+        fun available(context: Context): Boolean {
+            val hasAssets = runCatching { assetText(context, "id").isNotBlank() }.getOrDefault(false)
+            if (!hasAssets) return false
+            OfflineAsrNative.nativeSetRuntimeSearchDir(NativePluginLocator.resolveAsrRuntimeDirs(context))
+            return OfflineAsrNative.nativeIsBackendAvailable()
+        }
 
         private fun assetText(context: Context, name: String): String =
             context.assets.open("$ASSETS/$name").bufferedReader().use { it.readLine().orEmpty().trim() }

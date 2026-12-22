@@ -334,11 +334,12 @@ std::vector<MeetingToolSpec> BuildCatalog() {
         }));
 
     add("list_contact_requests",
-        "List pending incoming contact requests",
+        "List incoming or outgoing contact requests",
         false, true, false, ToolAvailability::Always, ToolScope::AccountContacts,
         MakeSchema(json{
-            {"status", MakeProp("string", "Filter request status: 'all', 'pending', or 'accepted'.")},
-            {"direction", MakeProp("string", "Filter direction: 'all' or 'incoming'.")}
+            {"status", MakeProp("string", "Filter request status: 'all', 'pending', 'accepted', or 'rejected'.")},
+            {"direction", MakeProp("string", "Filter direction: 'all', 'incoming', or 'outgoing'.")},
+            {"refresh", MakeProp("boolean", "Refresh requests from server if possible.")}
         }));
 
     add("get_my_profile",
@@ -413,6 +414,7 @@ std::vector<MeetingToolSpec> BuildCatalog() {
             {"screen_share_resolution", MakeProp("string", "Screen share resolution preset.")},
             {"screen_share_fps", MakeProp("integer", "Screen share fps (15, 20, 30).")},
             {"show_active_speaker", MakeProp("boolean", "Highlight active speaker.")},
+            {"show_danmaku", MakeProp("boolean", "Show floating room danmaku overlays.")},
             {"participant_name_display", MakeProp("string", "Participant name display ('auto', 'always', 'on_hover').")},
             {"stay_in_meeting_when_locked", MakeProp("boolean", "Stay in meeting when screen locked.")},
             {"quit_on_main_window_close", MakeProp("boolean", "Quit on main window close.")},
@@ -427,9 +429,11 @@ std::vector<MeetingToolSpec> BuildCatalog() {
             {"meeting_details_e2ee", MakeProp("boolean", "Enable E2EE for scheduled meeting details.")},
             {"all_meetings_e2ee", MakeProp("boolean", "Require E2EE for all meetings.")},
             {"clear_e2ee_key", MakeProp("boolean", "Clear in-memory E2EE key.")},
-            {"theme", MakeProp("string", "UI theme ('system', 'light', 'dark', 'obsidian', 'teal', 'business_light').")},
+            {"theme", MakeProp("string", "UI theme (Desktop: 'system', 'light', 'dark', 'teal'; Mobile: 'obsidian', 'teal', 'business_light', 'dark', 'light').")},
+            {"visual_effect_mode", MakeProp("string", "Background effect mode ('off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours').")},
+            {"panel_opacity_percent", MakeProp("integer", "Glass panel opacity percent (40-100).")},
             {"language", MakeProp("string", "UI language ('system', 'zh_CN', 'en_US').")},
-            {"audio_route", MakeProp("string", "Audio output route ('speaker', 'bluetooth', 'earpiece', 'system').")},
+            {"audio_route", MakeProp("string", "Audio output route ('speaker', 'bluetooth', 'earpiece', 'system', 'wired_headset', 'nearlink', 'usb_audio').")},
             {"keep_screen_on", MakeProp("boolean", "Keep screen awake during meetings.")},
             {"prefer_front_camera", MakeProp("boolean", "Prefer front camera on mobile.")},
             {"share_privacy_shield", MakeProp("boolean", "Enable privacy shield during mobile screen sharing.")},
@@ -569,7 +573,8 @@ const std::vector<const char*>& MobilePrefKeys() {
     static const std::vector<const char*> kMobileKeys{
         "enable_microphone_on_join", "enable_camera_on_join", "mirror_mode",
         "camera_video_codec", "screen_share_resolution", "screen_share_fps",
-        "all_meetings_e2ee", "quick_meetings_e2ee", "theme", "audio_route",
+        "all_meetings_e2ee", "quick_meetings_e2ee", "theme", "visual_effect_mode",
+        "panel_opacity_percent", "audio_route",
         "keep_screen_on", "prefer_front_camera", "share_privacy_shield",
         "copilot_auto_captions", "copilot_translate", "copilot_auto_minutes",
     };
@@ -820,23 +825,25 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
     }
 
     if (id == "list_contact_requests") {
-        if (!OnlyKeys(args, {"status", "direction"}, err)) return false;
-        bool has_st = false, has_dir = false;
+        if (!OnlyKeys(args, {"status", "direction", "refresh"}, err)) return false;
+        bool has_st = false, has_dir = false, has_ref = false, ref = false;
         std::string st, dir;
         if (!ReadOptionalText(args, "status", 32, has_st, st, err)) return false;
         if (!ReadOptionalText(args, "direction", 32, has_dir, dir, err)) return false;
+        if (!ReadOptionalBool(args, "refresh", has_ref, ref, err)) return false;
         st = st.empty() ? "all" : ToLowerAscii(st);
         dir = dir.empty() ? "all" : ToLowerAscii(dir);
-        if (st != "all" && st != "pending" && st != "accepted") {
-            if (err) *err = "Parameter 'status' must be all, pending, or accepted.";
+        if (st != "all" && st != "pending" && st != "accepted" && st != "rejected") {
+            if (err) *err = "Parameter 'status' must be all, pending, accepted, or rejected.";
             return false;
         }
-        if (dir != "all" && dir != "incoming") {
-            if (err) *err = "Parameter 'direction' must be all or incoming.";
+        if (dir != "all" && dir != "incoming" && dir != "outgoing") {
+            if (err) *err = "Parameter 'direction' must be all, incoming, or outgoing.";
             return false;
         }
         norm["status"] = st;
         norm["direction"] = dir;
+        if (has_ref) norm["refresh"] = ref;
         return true;
     }
 
@@ -1000,12 +1007,13 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
             "video_encoder_preference", "camera_video_codec", "screen_share_video_codec",
             "video_capture_width", "video_capture_height", "video_capture_fps",
             "screen_share_resolution", "screen_share_fps", "show_active_speaker",
-            "participant_name_display", "stay_in_meeting_when_locked",
+            "show_danmaku", "participant_name_display", "stay_in_meeting_when_locked",
             "quit_on_main_window_close", "screen_share_presentation_mode",
             "screen_share_exclude_self_windows", "screen_share_show_region_border",
             "screen_share_auto_collapse_toolbar", "screen_share_show_floating_video",
             "screen_share_floating_video_mode", "quick_meetings_e2ee", "screen_share_e2ee",
             "meeting_details_e2ee", "all_meetings_e2ee", "clear_e2ee_key", "theme",
+            "visual_effect_mode", "panel_opacity_percent",
             "language", "audio_route", "keep_screen_on", "prefer_front_camera",
             "share_privacy_shield", "copilot_auto_captions", "copilot_translate",
             "copilot_auto_minutes", "camera_device_id", "microphone_device_id",
@@ -1018,7 +1026,7 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
         for (const char* bkey : {
                  "enable_microphone_on_join", "enable_camera_on_join", "enable_speaker_on_join",
                  "echo_cancellation", "noise_suppression", "auto_gain_control",
-                 "push_to_talk_when_muted", "show_active_speaker", "stay_in_meeting_when_locked",
+                 "push_to_talk_when_muted", "show_active_speaker", "show_danmaku", "stay_in_meeting_when_locked",
                  "quit_on_main_window_close", "screen_share_exclude_self_windows",
                  "screen_share_show_region_border", "screen_share_auto_collapse_toolbar",
                  "screen_share_show_floating_video", "quick_meetings_e2ee", "screen_share_e2ee",
@@ -1047,12 +1055,36 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
             bool has = false;
             if (!ReadOptionalText(args, "theme", 32, has, raw, err)) return false;
             raw = ToLowerAscii(raw);
-            if (raw != "dark" && raw != "obsidian" && raw != "teal" &&
-                raw != "light" && raw != "business_light" && raw != "system") {
+            const bool valid = (filter.platform == ToolPlatformProfile::Mobile)
+                ? (raw == "dark" || raw == "obsidian" || raw == "teal" ||
+                   raw == "light" || raw == "business_light")
+                : (raw == "system" || raw == "light" || raw == "dark" || raw == "teal");
+            if (!valid) {
                 if (err) *err = "Unsupported theme.";
                 return false;
             }
             norm["theme"] = raw;
+        }
+        if (HasNonNull(args, "visual_effect_mode")) {
+            std::string raw;
+            bool has = false;
+            if (!ReadOptionalText(args, "visual_effect_mode", 32, has, raw, err)) return false;
+            raw = ToLowerAscii(raw);
+            if (raw == "simple") raw = "off";
+            if (raw != "off" && raw != "nebula" && raw != "tide" && raw != "aurora" &&
+                raw != "orbit" && raw != "bokeh" && raw != "contours") {
+                if (err) *err = "Unsupported visual_effect_mode.";
+                return false;
+            }
+            norm["visual_effect_mode"] = raw;
+        }
+        if (HasNonNull(args, "panel_opacity_percent")) {
+            auto pct = ParseExactInt64(args.at("panel_opacity_percent"));
+            if (!pct.has_value() || *pct < 40 || *pct > 100) {
+                if (err) *err = "Parameter 'panel_opacity_percent' must be an integer in 40..100.";
+                return false;
+            }
+            norm["panel_opacity_percent"] = *pct;
         }
         if (HasNonNull(args, "audio_route")) {
             std::string raw;
@@ -1060,7 +1092,9 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
             if (!ReadOptionalText(args, "audio_route", 32, has, raw, err)) return false;
             raw = ToLowerAscii(raw);
             if (raw != "speaker" && raw != "bluetooth" && raw != "bluetooth_sco" &&
-                raw != "earpiece" && raw != "system" && raw != "system_default") {
+                raw != "earpiece" && raw != "system" && raw != "system_default" &&
+                raw != "wired" && raw != "wired_headset" && raw != "nearlink" &&
+                raw != "usb" && raw != "usb_audio") {
                 if (err) *err = "Unsupported audio_route.";
                 return false;
             }
@@ -1629,7 +1663,7 @@ bool IsToolAvailable(const MeetingToolSpec& spec,
         return fail("host_required", "Host permission is required.");
     }
     if (spec.requires_account && !filter.account_directory_allowed) {
-        return fail("account_required", "Signed-in OpenMeeting account is required.");
+        return fail("account_required", "Signed-in Cohavora account is required.");
     }
     if (spec.scope == ToolScope::ClientGlobal && !filter.client_prefs_allowed) {
         return fail("client_prefs_disabled", "Client preference tools are disabled.");

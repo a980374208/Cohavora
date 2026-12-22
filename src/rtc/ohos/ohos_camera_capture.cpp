@@ -4,6 +4,7 @@
 #include "ohos_log.h"
 #include "ohos_native_image_reader.h"
 #include "ohos_xcomponent_renderer.h"
+#include "platform/memory_trim.h"
 #include "render/native_video_frame_contract.h"
 
 #include <info/application_target_sdk_version.h>
@@ -560,12 +561,6 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
 
     void TeardownPipelineLocked() {
         running_.store(false, std::memory_order_release);
-        {
-            std::lock_guard<std::mutex> flock(frame_mutex_);
-            if (reader_) {
-                reader_->Retire();
-            }
-        }
 
         if (session_) {
             if (system_pressure_cb_registered_.exchange(false, std::memory_order_acq_rel)) {
@@ -578,23 +573,35 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
             }
             UnregisterImplRef(session_);
             OH_CaptureSession_UnregisterCallback(session_, &SessionCallbacks());
-            OH_CaptureSession_Stop(session_);
-            OH_CaptureSession_Release(session_);
-            session_ = nullptr;
+            (void)OH_CaptureSession_Stop(session_);
+            if (OH_CaptureSession_BeginConfig(session_) == CAMERA_OK) {
+                if (preview_output_) {
+                    (void)OH_CaptureSession_RemovePreviewOutput(session_, preview_output_);
+                }
+                if (camera_input_) {
+                    (void)OH_CaptureSession_RemoveInput(session_, camera_input_);
+                }
+                (void)OH_CaptureSession_CommitConfig(session_);
+            }
         }
         has_official_rotation_.store(false, std::memory_order_release);
         if (preview_output_) {
             UnregisterImplRef(preview_output_);
             OH_PreviewOutput_UnregisterCallback(preview_output_, &PreviewCallbacks());
-            OH_PreviewOutput_Release(preview_output_);
+            (void)OH_PreviewOutput_Stop(preview_output_);
+            (void)OH_PreviewOutput_Release(preview_output_);
             preview_output_ = nullptr;
         }
         if (camera_input_) {
             UnregisterImplRef(camera_input_);
             OH_CameraInput_UnregisterCallback(camera_input_, &InputCallbacks());
-            OH_CameraInput_Close(camera_input_);
-            OH_CameraInput_Release(camera_input_);
+            // SDK contract: call either OH_CameraInput_Close OR OH_CameraInput_Release, not both.
+            (void)OH_CameraInput_Release(camera_input_);
             camera_input_ = nullptr;
+        }
+        if (session_) {
+            (void)OH_CaptureSession_Release(session_);
+            session_ = nullptr;
         }
         if (camera_manager_) {
             OH_Camera_DeleteCameraManager(camera_manager_);
@@ -602,8 +609,20 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
         }
         {
             std::lock_guard<std::mutex> flock(frame_mutex_);
-            reader_.reset();
+            if (reader_) {
+                reader_->Retire();
+                const auto rstats = reader_->stats();
+                if (rstats.held > 0) {
+                    COHAVORA_OHOS_LOGW(
+                        "OhosCameraCapture teardown residual reader held=%{public}u acq=%{public}llu rel=%{public}llu",
+                        static_cast<unsigned>(rstats.held),
+                        static_cast<unsigned long long>(rstats.acquired),
+                        static_cast<unsigned long long>(rstats.released));
+                }
+                reader_.reset();
+            }
         }
+        cohavora::platform::TrimProcessHeap();
     }
 
     bool StopCapture() {

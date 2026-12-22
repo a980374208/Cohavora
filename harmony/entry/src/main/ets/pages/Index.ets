@@ -111,6 +111,7 @@ struct Index {
   @State settingsEffectsE2eeRequired: boolean = false;
   @State settingsEffectsE2eeBlockedId: string = '';
   @State settingsEffectsStatusMessage: string = '';
+  @State private meetingHostMounted: boolean = false;
 
   private mainTabsController: TabsController = new TabsController();
   private tabTransitionSeq: number = 0;
@@ -465,6 +466,11 @@ struct Index {
           duration: 2500
         });
       }
+      if (snap.session !== null && snap.inMeeting) {
+        this.meetingHostMounted = true;
+      } else if (snap.session === null) {
+        this.meetingHostMounted = false;
+      }
       this.snapshot = snap;
       if (!snap.inMeeting && snap.activeTab === 'meeting') {
         ctrl.selectTab('home');
@@ -610,6 +616,14 @@ struct Index {
       return false;
     }
     return true;
+  }
+
+  private isShowingMeetingLayer(snap: SessionUiSnapshot): boolean {
+    return snap.activeRoute === AppSecondaryRoute.NONE && snap.activeTab === 'meeting' && snap.inMeeting;
+  }
+
+  private isShowingLobbyLayer(snap: SessionUiSnapshot): boolean {
+    return snap.activeRoute === AppSecondaryRoute.NONE && !(snap.activeTab === 'meeting' && snap.inMeeting);
   }
 
   private resolveDisplayName(snap: SessionUiSnapshot): string {
@@ -1316,7 +1330,7 @@ struct Index {
       }) {
         TabContent() {
           HomeScreen({
-            isTabActive: this.effectiveActiveTab(this.snapshot) === 'home',
+            isTabActive: this.isShowingLobbyLayer(this.snapshot) && this.effectiveActiveTab(this.snapshot) === 'home',
             displayName: this.resolveDisplayName(this.snapshot),
             accountLabel: this.resolveAccountEmail(this.snapshot),
             profileEmail: this.snapshot.profile !== null ? this.snapshot.profile.email : '',
@@ -1386,7 +1400,7 @@ struct Index {
 
         TabContent() {
           ContactsScreen({
-            isTabActive: this.effectiveActiveTab(this.snapshot) === 'contacts',
+            isTabActive: this.isShowingLobbyLayer(this.snapshot) && this.effectiveActiveTab(this.snapshot) === 'contacts',
             directory: this.snapshot.directory,
             presence: this.snapshot.presence,
             orgTreeModel: this.controller.orgTreeModel,
@@ -1409,7 +1423,7 @@ struct Index {
         TabContent() {
           Column() {
             SettingsScreen({
-              isTabActive: this.effectiveActiveTab(this.snapshot) === 'settings',
+              isTabActive: this.isShowingLobbyLayer(this.snapshot) && this.effectiveActiveTab(this.snapshot) === 'settings',
               settings: this.snapshot.settings,
               displayName: this.resolveDisplayName(this.snapshot),
               accountEmail: this.resolveAccountEmail(this.snapshot),
@@ -1500,6 +1514,138 @@ struct Index {
               .animation({ curve: curves.springMotion(0.32, 0.88) })
           )
         } else {
+          // Layer 1: Persistent Lobby kept mounted across meetings via Visibility.None
+          if (this.isExpandedLayout) {
+            Row({ space: 0 }) {
+              CohavoraNavigationRail({
+                activeTabId: this.effectiveActiveTab(this.snapshot),
+                inMeeting: this.snapshot.inMeeting,
+                homeLabel: EntryStrings.tabHome(),
+                contactsLabel: EntryStrings.tabContacts(),
+                meetingLabel: EntryStrings.tabMeeting(),
+                settingsLabel: EntryStrings.tabSettings(),
+                contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
+                onSelectTab: this.handleSelectNavTab
+              })
+                .visibility(this.shouldShowNavBar(this.snapshot) ? Visibility.Visible : Visibility.None)
+                .hitTestBehavior(this.shouldShowNavBar(this.snapshot) ? HitTestMode.Default : HitTestMode.None)
+              Column() {
+                this.renderMainTabs(0)
+              }
+              .layoutWeight(1)
+              .height('100%')
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.isShowingLobbyLayer(this.snapshot) ? Visibility.Visible : Visibility.None)
+            .hitTestBehavior(this.isShowingLobbyLayer(this.snapshot) ? HitTestMode.Default : HitTestMode.None)
+          } else {
+            Column() {
+              this.renderMainTabs(88)
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.isShowingLobbyLayer(this.snapshot) ? Visibility.Visible : Visibility.None)
+            .hitTestBehavior(this.isShowingLobbyLayer(this.snapshot) ? HitTestMode.Default : HitTestMode.None)
+          }
+
+          // Layer 2: Persistent compact FloatingGlassNavBar
+          if (!this.isExpandedLayout) {
+            FloatingGlassNavBar({
+              activeTabId: this.effectiveActiveTab(this.snapshot),
+              inMeeting: this.snapshot.inMeeting,
+              homeLabel: EntryStrings.tabHome(),
+              contactsLabel: EntryStrings.tabContacts(),
+              meetingLabel: EntryStrings.tabMeeting(),
+              settingsLabel: EntryStrings.tabSettings(),
+              contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
+              onSelectTab: this.handleSelectNavTab
+            })
+              .visibility(this.shouldShowNavBar(this.snapshot) ? Visibility.Visible : Visibility.None)
+              .hitTestBehavior(this.shouldShowNavBar(this.snapshot) ? HitTestMode.Default : HitTestMode.None)
+          }
+
+          // Layer 3: Persistent MeetingScreen mounted after first join and reused across meetings
+          if (this.meetingHostMounted) {
+            MeetingScreen({
+              meetingEngine: this.controller.getMeetingEngine(),
+              userSettings: this.snapshot.settings,
+              initialShareOptions: this.snapshot.shareOptions,
+              landscapeShareRequested: this.snapshot.landscapeShareRequested,
+              canHostEndAll: this.isCurrentRoomHost(this.snapshot),
+              copilotMessages: this.snapshot.copilotMessages,
+              copilotBusy: this.snapshot.copilotBusy,
+              copilotConversationState: this.snapshot.copilotConversationState,
+              copilotEndpointConfigured: this.snapshot.copilotEndpointConfigured,
+              copilotProfileSummary: this.snapshot.copilotProfileSummary,
+              copilotPendingImages: this.snapshot.copilotPendingImages,
+              voiceInputState: this.snapshot.voiceInputState,
+              minutesGenerating: this.snapshot.minutesGenerating,
+              minutesErrorText: this.snapshot.minutesErrorText,
+              minutesSourceLabel: this.snapshot.minutesSourceLabel,
+              copilotSlashCommands: this.controller.getCopilotSlashCommands('', true),
+              copilotQuickPromptHints: this.controller.getCopilotQuickPromptHints(true),
+              reopenCopilotNonce: this.snapshot.reopenMeetingCopilotNonce,
+              pipComponentController: this.controller.getPipComponentController(),
+              pipSurfaceId: PIP_SURFACE_COMPONENT_ID,
+              pipActive: this.snapshot.pipActive,
+              viewportPageSyncPage: this.snapshot.viewportPageSyncPage,
+              viewportPageSyncPageSize: this.snapshot.viewportPageSyncPageSize,
+              viewportPageSyncLayoutMode: this.snapshot.viewportPageSyncLayoutMode,
+              viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce,
+              sessionActive: this.snapshot.inMeeting,
+              stageVisible: this.isShowingMeetingLayer(this.snapshot),
+              onSendCopilotPrompt: this.handleSendCopilotPrompt,
+              onSendCopilotFollowup: this.handleSendCopilotFollowup,
+              onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
+              onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
+              onCreateCopilotSession: this.handleCreateCopilotSession,
+              onSwitchCopilotSession: this.handleSwitchCopilotSession,
+              onRenameCopilotSession: this.handleRenameCopilotSession,
+              onDeleteCopilotSession: this.handleDeleteCopilotSession,
+              onExportCopilotMarkdown: this.handleExportCopilotMarkdown,
+              onRetryCopilotLastTurn: this.handleRetryCopilotLastTurn,
+              onRegenerateCopilotMessage: this.handleRegenerateCopilotMessage,
+              onEditAndResendCopilotMessage: this.handleEditAndResendCopilotMessage,
+              onToggleCopilotChip: this.handleToggleCopilotChip,
+              onCopilotSlashCommand: this.handleCopilotSlashCommand,
+              onOpenAiSettings: this.handleOpenMeetingAiSettings,
+              onCancelAiMinutes: this.handleCancelAiMinutes,
+              onPickCopilotImages: this.handlePickCopilotImages,
+              onRemovePendingCopilotImage: this.handleRemovePendingCopilotImage,
+              onToggleCopilotVoiceInput: this.handleToggleMeetingVoiceInput,
+              onCancelCopilotVoiceInput: this.handleCancelCopilotVoiceInput,
+              onClearCopilotVoiceInputError: this.handleClearCopilotVoiceInputError,
+              onSwitchShareSource: this.handleSwitchShareSource,
+              onChangeCaptionDisplayMode: this.handleChangeCaptionDisplayMode,
+              onAskCopilot: this.handleAskCopilot,
+              onCancelCopilot: this.handleCancelCopilot,
+              onConfirmCopilotAction: this.handleConfirmCopilotAction,
+              onRejectCopilotAction: this.handleRejectCopilotAction,
+              onClearCopilot: this.handleClearCopilot,
+              onSaveGeneratedMinutes: this.handleSaveGeneratedMinutes,
+              onLeaveCompleted: this.handleLeaveCompleted,
+              shareAutoLaunchNonce: this.snapshot.shareAutoLaunchNonce,
+              onConsumeWirelessShare: (nonce: number): void => { this.controller?.consumeWirelessShareLaunch(nonce); },
+              onStartScreenShare: (opts: ShareProtectionOptions) => this.controller?.startLocalScreenShare(opts),
+              onOpenWhiteboardScreen: this.handleOpenWhiteboardRoute,
+              onOpenSubWindowAnnotation: this.handleOpenSubWindowAnnotation,
+              onShareOptionsChanged: this.handleUpdateShareOptionsInMeeting,
+              onPrivacyShieldActiveChanged: this.handlePrivacyShieldActiveChanged,
+              onToggleShareOrientation: this.handleToggleShareOrientation,
+              onLandscapeLockChanged: this.handleSetLandscapeLocked,
+              onRequestManualPip: this.handleRequestManualPip,
+              onOpenMeetingSettings: this.handleOpenMeetingSettings,
+              onRemoveParticipantRest: this.handleRemoveParticipantRest,
+              onTransferHostRest: this.handleTransferHostRest
+            })
+              .width('100%')
+              .height('100%')
+              .visibility(this.isShowingMeetingLayer(this.snapshot) ? Visibility.Visible : Visibility.None)
+              .hitTestBehavior(this.isShowingMeetingLayer(this.snapshot) ? HitTestMode.Default : HitTestMode.None)
+          }
+
+          // Layer 4: Conditional secondary routes rendered above Lobby / Meeting layers
           if (this.snapshot.activeRoute === AppSecondaryRoute.WHITEBOARD) {
             WhiteboardScreen({
               roomHandle: this.controller.getMeetingEngine().getRoomHandle(),
@@ -1546,140 +1692,6 @@ struct Index {
                   .animation({ duration: 160, curve: Curve.FastOutSlowIn })
               )
             )
-          } else if (this.snapshot.activeTab === 'meeting' && this.snapshot.inMeeting) {
-            MeetingScreen({
-              meetingEngine: this.controller.getMeetingEngine(),
-              userSettings: this.snapshot.settings,
-              initialShareOptions: this.snapshot.shareOptions,
-              landscapeShareRequested: this.snapshot.landscapeShareRequested,
-              canHostEndAll: this.isCurrentRoomHost(this.snapshot),
-              copilotMessages: this.snapshot.copilotMessages,
-              copilotBusy: this.snapshot.copilotBusy,
-              copilotConversationState: this.snapshot.copilotConversationState,
-              copilotEndpointConfigured: this.snapshot.copilotEndpointConfigured,
-              copilotProfileSummary: this.snapshot.copilotProfileSummary,
-              copilotPendingImages: this.snapshot.copilotPendingImages,
-              voiceInputState: this.snapshot.voiceInputState,
-              minutesGenerating: this.snapshot.minutesGenerating,
-              minutesErrorText: this.snapshot.minutesErrorText,
-              minutesSourceLabel: this.snapshot.minutesSourceLabel,
-              copilotSlashCommands: this.controller.getCopilotSlashCommands('', true),
-              copilotQuickPromptHints: this.controller.getCopilotQuickPromptHints(true),
-              reopenCopilotNonce: this.snapshot.reopenMeetingCopilotNonce,
-              pipComponentController: this.controller.getPipComponentController(),
-              pipSurfaceId: PIP_SURFACE_COMPONENT_ID,
-              pipActive: this.snapshot.pipActive,
-              viewportPageSyncPage: this.snapshot.viewportPageSyncPage,
-              viewportPageSyncPageSize: this.snapshot.viewportPageSyncPageSize,
-              viewportPageSyncLayoutMode: this.snapshot.viewportPageSyncLayoutMode,
-              viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce,
-              onSendCopilotPrompt: this.handleSendCopilotPrompt,
-            onSendCopilotFollowup: this.handleSendCopilotFollowup,
-              onChangeCopilotChatMode: this.handleChangeCopilotChatMode,
-              onToggleCopilotE2eeAuth: this.handleToggleCopilotE2eeAuth,
-              onCreateCopilotSession: this.handleCreateCopilotSession,
-              onSwitchCopilotSession: this.handleSwitchCopilotSession,
-              onRenameCopilotSession: this.handleRenameCopilotSession,
-              onDeleteCopilotSession: this.handleDeleteCopilotSession,
-              onExportCopilotMarkdown: this.handleExportCopilotMarkdown,
-              onRetryCopilotLastTurn: this.handleRetryCopilotLastTurn,
-              onRegenerateCopilotMessage: this.handleRegenerateCopilotMessage,
-              onEditAndResendCopilotMessage: this.handleEditAndResendCopilotMessage,
-              onToggleCopilotChip: this.handleToggleCopilotChip,
-              onCopilotSlashCommand: this.handleCopilotSlashCommand,
-              onOpenAiSettings: this.handleOpenMeetingAiSettings,
-              onCancelAiMinutes: this.handleCancelAiMinutes,
-              onPickCopilotImages: this.handlePickCopilotImages,
-              onRemovePendingCopilotImage: this.handleRemovePendingCopilotImage,
-              onToggleCopilotVoiceInput: this.handleToggleMeetingVoiceInput,
-              onCancelCopilotVoiceInput: this.handleCancelCopilotVoiceInput,
-              onClearCopilotVoiceInputError: this.handleClearCopilotVoiceInputError,
-              onSwitchShareSource: this.handleSwitchShareSource,
-              onChangeCaptionDisplayMode: this.handleChangeCaptionDisplayMode,
-              onAskCopilot: this.handleAskCopilot,
-              onCancelCopilot: this.handleCancelCopilot,
-              onConfirmCopilotAction: this.handleConfirmCopilotAction,
-              onRejectCopilotAction: this.handleRejectCopilotAction,
-              onClearCopilot: this.handleClearCopilot,
-              onSaveGeneratedMinutes: this.handleSaveGeneratedMinutes,
-              onLeaveCompleted: this.handleLeaveCompleted,
-              shareAutoLaunchNonce: this.snapshot.shareAutoLaunchNonce,
-              onConsumeWirelessShare: (nonce: number): void => { this.controller?.consumeWirelessShareLaunch(nonce); },
-              onStartScreenShare: (opts: ShareProtectionOptions) => this.controller?.startLocalScreenShare(opts),
-              onOpenWhiteboardScreen: this.handleOpenWhiteboardRoute,
-              onOpenSubWindowAnnotation: this.handleOpenSubWindowAnnotation,
-              onShareOptionsChanged: this.handleUpdateShareOptionsInMeeting,
-              onPrivacyShieldActiveChanged: this.handlePrivacyShieldActiveChanged,
-              onToggleShareOrientation: this.handleToggleShareOrientation,
-              onLandscapeLockChanged: this.handleSetLandscapeLocked,
-              onRequestManualPip: this.handleRequestManualPip,
-              onOpenMeetingSettings: this.handleOpenMeetingSettings,
-              onRemoveParticipantRest: this.handleRemoveParticipantRest,
-              onTransferHostRest: this.handleTransferHostRest
-            })
-            .width('100%')
-            .height('100%')
-            .transition(
-              TransitionEffect.asymmetric(
-                TransitionEffect.OPACITY
-                  .combine(TransitionEffect.translate({ y: 24 }))
-                  .animation({ duration: 200, curve: Curve.FastOutSlowIn }),
-                TransitionEffect.OPACITY
-                  .combine(TransitionEffect.translate({ y: 16 }))
-                  .animation({ duration: 160, curve: Curve.FastOutSlowIn })
-              )
-            )
-          } else if (this.isExpandedLayout) {
-            Row({ space: 0 }) {
-              if (this.shouldShowNavBar(this.snapshot)) {
-                CohavoraNavigationRail({
-                  activeTabId: this.effectiveActiveTab(this.snapshot),
-                  inMeeting: this.snapshot.inMeeting,
-                  homeLabel: EntryStrings.tabHome(),
-                  contactsLabel: EntryStrings.tabContacts(),
-                  meetingLabel: EntryStrings.tabMeeting(),
-                  settingsLabel: EntryStrings.tabSettings(),
-                  contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
-                  onSelectTab: this.handleSelectNavTab
-                })
-              }
-              Column() {
-                this.renderMainTabs(0)
-              }
-              .layoutWeight(1)
-              .height('100%')
-            }
-            .width('100%')
-            .height('100%')
-            .transition(
-              TransitionEffect.OPACITY
-                .combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
-                .animation({ curve: curves.springMotion(0.32, 0.88) })
-            )
-          } else {
-            Column() {
-              this.renderMainTabs(88)
-            }
-            .width('100%')
-            .height('100%')
-            .transition(
-              TransitionEffect.OPACITY
-                .combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
-                .animation({ curve: curves.springMotion(0.32, 0.88) })
-            )
-          }
-
-          if (!this.isExpandedLayout && this.shouldShowNavBar(this.snapshot)) {
-            FloatingGlassNavBar({
-              activeTabId: this.effectiveActiveTab(this.snapshot),
-              inMeeting: this.snapshot.inMeeting,
-              homeLabel: EntryStrings.tabHome(),
-              contactsLabel: EntryStrings.tabContacts(),
-              meetingLabel: EntryStrings.tabMeeting(),
-              settingsLabel: EntryStrings.tabSettings(),
-              contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
-              onSelectTab: this.handleSelectNavTab
-            })
           }
         }
 

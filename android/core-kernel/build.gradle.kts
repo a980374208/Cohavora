@@ -5,14 +5,32 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val kernelLibrary = providers.gradleProperty("cohavoraJni")
-    .orElse(layout.projectDirectory.file("../../out/build/kernel-android-arm64/libcohavora_kernel_jni.so").asFile.absolutePath)
-val kernelOutput = layout.buildDirectory.dir("kernelJni")
-val stageKernel by tasks.registering(Sync::class) {
-    val input = file(kernelLibrary.get())
+val explicitKernelLibrary = providers.gradleProperty("cohavoraJni").orNull
+val debugKernelCandidate = layout.projectDirectory.file("../../out/build/kernel-android-arm64/libcohavora_kernel_jni.so").asFile
+val releaseKernelCandidate = layout.projectDirectory.file("../../out/build/kernel-android-arm64-release/libcohavora_kernel_jni.so").asFile
+
+fun resolveKernelLibrary(preferRelease: Boolean): File {
+    explicitKernelLibrary?.let { return file(it) }
+    val primary = if (preferRelease) releaseKernelCandidate else debugKernelCandidate
+    val fallback = if (preferRelease) debugKernelCandidate else releaseKernelCandidate
+    return if (primary.isFile) primary else fallback
+}
+
+val debugKernelOutput = layout.buildDirectory.dir("kernelJniDebug")
+val releaseKernelOutput = layout.buildDirectory.dir("kernelJniRelease")
+
+val stageDebugKernel by tasks.registering(Sync::class) {
+    val input = resolveKernelLibrary(preferRelease = false)
     from(input) { rename { "libcohavora_kernel_jni.so" } }
-    into(kernelOutput.map { it.dir("arm64-v8a") })
+    into(debugKernelOutput.map { it.dir("arm64-v8a") })
     doFirst { require(input.isFile) { "Build cohavora_kernel_jni or pass -PcohavoraJni=<path>." } }
+}
+
+val stageReleaseKernel by tasks.registering(Sync::class) {
+    val input = resolveKernelLibrary(preferRelease = true)
+    from(input) { rename { "libcohavora_kernel_jni.so" } }
+    into(releaseKernelOutput.map { it.dir("arm64-v8a") })
+    doFirst { require(input.isFile) { "Build cohavora_kernel_jni (release) or pass -PcohavoraJni=<path>." } }
 }
 
 android {
@@ -31,7 +49,10 @@ android {
         consumerProguardFiles("consumer-rules.pro")
     }
 
-    sourceSets.getByName("main").jniLibs.srcDir(kernelOutput)
+    sourceSets {
+        getByName("debug").jniLibs.srcDir(debugKernelOutput)
+        getByName("release").jniLibs.srcDir(releaseKernelOutput)
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -39,6 +60,9 @@ android {
     kotlinOptions.jvmTarget = "17"
 }
 
-tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(stageKernel)
+tasks.matching { it.name == "preDebugBuild" }.configureEach {
+    dependsOn(stageDebugKernel)
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(stageReleaseKernel)
 }

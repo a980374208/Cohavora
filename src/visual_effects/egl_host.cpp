@@ -195,11 +195,12 @@ class Host {
   std::shared_ptr<const ThemePackage> globalCustomPkg;
   bool mobileIdlePowerSave = true;
   bool running = false;
+  bool stopping = false;
   uint32_t next = 1;
   uint64_t revision = 0;
   void run() {
     std::unique_lock lock(mutex);
-    while (!inputs.empty()) {
+    while (!stopping && !inputs.empty()) {
       lock.unlock();
       render();
       lock.lock();
@@ -211,7 +212,11 @@ class Host {
     const auto start = Clock::now();
     const bool usable = device.open();
     std::unique_lock lock(mutex);
+#if defined(__OHOS__)
+    while (!stopping && (usable || !inputs.empty())) {
+#else
     while (!inputs.empty()) {
+#endif
       const auto observed = revision;
       for (auto it = device.targets.begin(); it != device.targets.end();) {
         if (inputs.contains(it->first)) {
@@ -223,6 +228,15 @@ class Host {
         it = device.targets.erase(it);
         lock.lock();
       }
+#if defined(__OHOS__)
+      if (inputs.empty()) {
+        if (stopping || !usable)
+          break;
+        if (observed == revision)
+          changed.wait(lock);
+        continue;
+      }
+#endif
       const bool busy = std::any_of(inputs.begin(), inputs.end(), [](auto &kv) {
         return kv.second.state == State::Processing;
       });
@@ -314,6 +328,7 @@ public:
   ~Host() {
     {
       std::lock_guard lock(mutex);
+      stopping = true;
       inputs.clear();
       ++revision;
       changed.notify_one();
@@ -323,7 +338,7 @@ public:
   }
   int add(Window window, int scene) {
     std::lock_guard lock(mutex);
-    if (!window || scene < 0 || scene > int(Scene::RoomPerimeter) ||
+    if (stopping || !window || scene < 0 || scene > int(Scene::RoomPerimeter) ||
         inputs.size() >= 12 || next > 0x7fffffff)
       return 0;
     const int id = int(next++);

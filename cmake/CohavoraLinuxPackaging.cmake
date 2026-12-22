@@ -8,6 +8,10 @@ set(cohavora_linux_payload "lib/cohavora")
 install(TARGETS cohavora_app RUNTIME DESTINATION "${cohavora_linux_payload}")
 set_target_properties(cohavora_app PROPERTIES
     INSTALL_RPATH "" INSTALL_RPATH_USE_LINK_PATH FALSE)
+option(COHAVORA_LINUX_EMBED_VAAPI_SOURCE
+    "Embed LGPL VAAPI source and relink kit inside binary DEB/TXZ packages (default OFF; ship companion archive)"
+    OFF)
+
 if(COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
     set_property(TARGET cohavora_app PROPERTY INSTALL_RPATH "$ORIGIN")
     install(FILES "${COHAVORA_WEBRTC_LINUX_VAAPI_RUNTIME}"
@@ -15,7 +19,12 @@ if(COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
     # Keep the delivered source/relink layout identical to the SDK: relink.py
     # resolves its corresponding source relative to this document root.
     set(cohavora_vaapi_documents "share/doc/cohavora/third-party/webrtc-vaapi")
-    foreach(material source/vaapi relink/vaapi licenses/vaapi)
+    if(COHAVORA_LINUX_EMBED_VAAPI_SOURCE)
+        set(cohavora_vaapi_materials source/vaapi relink/vaapi licenses/vaapi)
+    else()
+        set(cohavora_vaapi_materials licenses/vaapi)
+    endif()
+    foreach(material IN LISTS cohavora_vaapi_materials)
         if(NOT IS_DIRECTORY "${WEBRTC_ROOT}/${material}")
             message(FATAL_ERROR "Linux VAAPI package lacks corresponding material: ${material}")
         endif()
@@ -33,10 +42,18 @@ if(COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
     file(SHA256 "${WEBRTC_ROOT}/metadata/package.json" cohavora_vaapi_profile_sha256)
     get_filename_component(cohavora_vaapi_runtime_name
         "${COHAVORA_WEBRTC_LINUX_VAAPI_RUNTIME}" NAME)
+    set(cohavora_vaapi_companion_archive "cohavora-vaapi-source-relink-${PROJECT_VERSION}.tar.xz")
+    if(COHAVORA_LINUX_EMBED_VAAPI_SOURCE)
+        set(cohavora_vaapi_source_mode "embedded")
+        set(cohavora_vaapi_readme_text "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Its corresponding FFmpeg archive, exact patch and runtime sources are in source/vaapi/.\n\nLicenses are in licenses/vaapi/. Rebuild/relink instructions and the linkable objects are in relink/vaapi/README.md and relink/vaapi/relink.py. Keep this directory layout when copying those materials. Rebuilding does not validate GPU encoding or resource retirement.\n")
+    else()
+        set(cohavora_vaapi_source_mode "companion_archive")
+        set(cohavora_vaapi_readme_text "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Licenses are in licenses/vaapi/.\n\nPer LGPLv2.1 section 6, the corresponding FFmpeg source archive, exact patches, rebuild/relink instructions, and linkable objects (source/vaapi/ and relink/vaapi/) are distributed alongside this release as the companion archive '${cohavora_vaapi_companion_archive}' (verified by '${cohavora_vaapi_companion_archive}.sha256'). Extract that archive at the release document root to restore source/vaapi/ and relink/vaapi/ with the identical layout.\n")
+    endif()
     file(WRITE "${CMAKE_BINARY_DIR}/packaging/linux/vaapi-delivery.json"
-        "{\n  \"schema\": 1,\n  \"sdk_profile_sha256\": \"${cohavora_vaapi_profile_sha256}\",\n  \"runtime_file\": \"${cohavora_vaapi_runtime_name}\",\n  \"hardware_validation\": \"NOT_RUN\"\n}\n")
+        "{\n  \"schema\": 1,\n  \"sdk_profile_sha256\": \"${cohavora_vaapi_profile_sha256}\",\n  \"runtime_file\": \"${cohavora_vaapi_runtime_name}\",\n  \"source_delivery_mode\": \"${cohavora_vaapi_source_mode}\",\n  \"companion_archive\": \"${cohavora_vaapi_companion_archive}\",\n  \"hardware_validation\": \"NOT_RUN\"\n}\n")
     file(WRITE "${CMAKE_BINARY_DIR}/packaging/linux/vaapi-README.md"
-        "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Its corresponding FFmpeg archive, exact patch and runtime sources are in source/vaapi/.\n\nLicenses are in licenses/vaapi/. Rebuild/relink instructions and the linkable objects are in relink/vaapi/README.md and relink/vaapi/relink.py. Keep this directory layout when copying those materials. Rebuilding does not validate GPU encoding or resource retirement.\n")
+        "${cohavora_vaapi_readme_text}")
     install(FILES "${CMAKE_BINARY_DIR}/packaging/linux/vaapi-delivery.json"
         DESTINATION "${cohavora_vaapi_documents}" RENAME delivery.json)
     install(FILES "${CMAKE_BINARY_DIR}/packaging/linux/vaapi-README.md"
@@ -93,6 +110,20 @@ set(cohavora_linux_package_audio false)
 if(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED)
     set(cohavora_linux_package_audio true)
 endif()
+set(cohavora_ubuntu_version_id "22.04")
+if(EXISTS "/etc/os-release")
+    file(STRINGS "/etc/os-release" cohavora_os_release_version_line
+        REGEX "^VERSION_ID=")
+    if(cohavora_os_release_version_line)
+        list(GET cohavora_os_release_version_line 0 cohavora_os_release_version_line)
+        string(REGEX REPLACE "^VERSION_ID=\"?([^\"]+)\"?$" "\\1"
+            cohavora_detected_version_id "${cohavora_os_release_version_line}")
+        if(cohavora_detected_version_id)
+            set(cohavora_ubuntu_version_id "${cohavora_detected_version_id}")
+        endif()
+    endif()
+endif()
+set(cohavora_linux_package_platform "ubuntu-${cohavora_ubuntu_version_id}-amd64")
 # A packaging correction can advance the Debian revision without inventing a
 # new application version. Keep payload metadata and the DEB control aligned.
 set(CPACK_DEBIAN_PACKAGE_RELEASE "1" CACHE STRING "Cohavora Debian package revision")
@@ -109,10 +140,11 @@ set(CPACK_PACKAGE_VENDOR "Cohavora")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Cohavora desktop meeting client")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_DIRECTORY "${CMAKE_BINARY_DIR}/packages")
-set(CPACK_SYSTEM_NAME "Ubuntu24.04-amd64")
+set(CPACK_SYSTEM_NAME "Ubuntu${cohavora_ubuntu_version_id}-amd64")
 set(CPACK_PACKAGE_FILE_NAME "Cohavora-${PROJECT_VERSION}-${CPACK_SYSTEM_NAME}")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
-set(CPACK_GENERATOR "DEB;TGZ")
+set(CPACK_GENERATOR "DEB;TXZ")
+set(CPACK_DEBIAN_COMPRESSION_TYPE "zstd" CACHE STRING "Debian package compression type (zstd or xz)")
 set(CPACK_DEBIAN_PACKAGE_NAME "cohavora")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Cohavora contributors")
@@ -122,7 +154,7 @@ set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 # PipeWire is loaded by SONAME rather than linked. A Secret Service daemon is
 # optional: credentials stay in memory when no supported keyring is available.
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libpipewire-0.3-0t64 (>= 1.0), xdg-desktop-portal")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libpipewire-0.3-0t64 (>= 1.0) | libpipewire-0.3-0 (>= 0.3.48), xdg-desktop-portal")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "xdg-desktop-portal-gnome, gnome-keyring")
 set(CPACK_DEBIAN_DEBUGINFO_PACKAGE ON)
 if(COHAVORA_WEBRTC_HAS_LINUX_VAAPI)

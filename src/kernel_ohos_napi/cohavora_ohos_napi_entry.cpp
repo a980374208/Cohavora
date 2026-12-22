@@ -1,6 +1,7 @@
 #include "napi_common.h"
 
 #include "kernel_c/cohavora_kernel_c.h"
+#include "platform/memory_trim.h"
 #include "rtc/ohos/audio_device_ohos.h"
 #include "rtc/ohos/ohos_avcodec_video_encoder.h"
 #include "rtc/ohos/ohos_log.h"
@@ -9,7 +10,12 @@
 #include "rtc/ohos/ohos_xcomponent_renderer.h"
 
 #include <ace/xcomponent/native_interface_xcomponent.h>
+#include <malloc.h>
 #include <napi/native_api.h>
+
+#if defined(COHAVORA_OHOS_HAS_PRIVATE_MIMALLOC)
+#include <mimalloc.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -23,6 +29,18 @@ std::once_flag g_platform_hooks_once;
 
 void EnsureOhosPlatformHooksRegistered() {
     std::call_once(g_platform_hooks_once, []() {
+        cohavora::platform::InitializeAllocatorRuntime();
+#if defined(COHAVORA_OHOS_HAS_PRIVATE_MIMALLOC)
+        mi_option_set(mi_option_allow_thp, 0);
+        mi_option_set(mi_option_purge_delay, 100);
+        (void)mi_version();
+        cohavora::platform::ProcessHeapTrimHook().store(
+            +[]() noexcept {
+                mi_collect(true);
+                (void)mallopt(M_FLUSH_THREAD_CACHE, 0);
+            },
+            std::memory_order_release);
+#endif
         livekit::ohos::RegisterOhosAudioDeviceHooks();
         livekit::ohos::RegisterOhosVideoCodecHooks();
         livekit::ohos::RegisterOhosNativeVideoFrameHooks();
@@ -76,7 +94,9 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
     props.reserve(260);
     cohavora::ohos_napi::RegisterKernelCNapiMethods(props);
     cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
     cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);
+#endif
     cohavora::ohos_napi::RegisterXComponentRenderNapiMethods(props);
     cohavora::ohos_napi::RegisterVisualEffects(props);
     cohavora::ohos_napi::RegisterOfflineAsrNapiMethods(props);
@@ -130,6 +150,50 @@ int __wrap_clock_gettime(clockid_t clk_id, struct timespec* tp) {
     }
     return rc;
 }
+
+#if defined(COHAVORA_OHOS_HAS_PRIVATE_MIMALLOC)
+
+void __real_free(void* p);
+void* __real_realloc(void* p, size_t size);
+
+void* __wrap_malloc(size_t size) {
+    return mi_malloc(size);
+}
+
+void* __wrap_calloc(size_t count, size_t size) {
+    return mi_calloc(count, size);
+}
+
+void* __wrap_realloc(void* p, size_t size) {
+    if (p == nullptr) {
+        return mi_malloc(size);
+    }
+    if (mi_is_in_heap_region(p)) {
+        return mi_realloc(p, size);
+    }
+    return __real_realloc(p, size);
+}
+
+void __wrap_free(void* p) {
+    if (p == nullptr) {
+        return;
+    }
+    if (mi_is_in_heap_region(p)) {
+        mi_free(p);
+        return;
+    }
+    __real_free(p);
+}
+
+int __wrap_posix_memalign(void** memptr, size_t alignment, size_t size) {
+    return mi_posix_memalign(memptr, alignment, size);
+}
+
+char* __wrap_strdup(const char* s) {
+    return mi_strdup(s);
+}
+
+#endif
 
 } // extern "C"
 

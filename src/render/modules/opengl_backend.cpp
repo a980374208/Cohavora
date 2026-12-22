@@ -373,7 +373,11 @@ lk_render_result LK_RENDER_CALL Query(lk_render_device* d,uint32_t id,uint32_t v
     return LK_RENDER_OK;
 }
 }
+#if defined(LK_RENDER_BUILTIN_BUILD)
+extern "C" lk_render_result LK_RENDER_CALL lk_render_opengl_get_api(uint32_t version,uint32_t size,lk_render_api* out) {
+#else
 extern "C" LK_RENDER_EXPORT lk_render_result LK_RENDER_CALL lk_render_get_api(uint32_t version,uint32_t size,lk_render_api* out) {
+#endif
     if(version!=LK_RENDER_ABI_V1) return LK_RENDER_ABI_MISMATCH;
     if(!out||size<sizeof(*out)) return LK_RENDER_INVALID_ARGUMENT;
     *out={LK_RENDER_ABI_V1,sizeof(*out),Describe,Create,Destroy,Resize,UploadFrame,UploadOverlay,Remove,Render,Query};

@@ -25,6 +25,7 @@ add_library(cohavora_kernel_jni SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_plugin_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/offline_asr_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/orchestration_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/protocol_bridge_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/remote_control_jni.cpp
@@ -43,7 +44,15 @@ target_include_directories(cohavora_kernel_jni PRIVATE
 )
 if(ANDROID)
     target_sources(cohavora_kernel_jni PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/kernel_jni/camera2_capturer_jni.cpp
+        ${PROJECT_SOURCE_DIR}/src/kernel_jni/surface_renderer_jni.cpp
         ${PROJECT_SOURCE_DIR}/src/visual_effects/egl_host.cpp)
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/kernel_jni/camera2_capturer_jni.cpp
+        PROPERTIES COMPILE_DEFINITIONS __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__)
+    set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/src/kernel_jni/surface_renderer_jni.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-exceptions;-fno-rtti")
     find_library(COHAVORA_ANDROID_Z_LIB z REQUIRED)
     target_link_libraries(cohavora_kernel_jni PRIVATE
         "${COHAVORA_ANDROID_LIB}"
@@ -88,8 +97,14 @@ set_target_properties(cohavora_kernel_jni PROPERTIES
 
 if(ANDROID)
     find_library(COHAVORA_ANDROID_LOG_LIB log REQUIRED)
+    set(_cohavora_jni_version_script "${PROJECT_SOURCE_DIR}/cmake/exports/cohavora_kernel_jni.map")
     target_link_libraries(cohavora_kernel_jni PRIVATE "${COHAVORA_ANDROID_LOG_LIB}")
-    target_link_options(cohavora_kernel_jni PRIVATE "-Wl,-z,max-page-size=16384")
+    target_link_options(cohavora_kernel_jni PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,--exclude-libs,ALL"
+        "-Wl,--version-script=${_cohavora_jni_version_script}"
+        "$<$<CONFIG:Release>:-Wl,--pack-dyn-relocs=android>")
+    set_property(TARGET cohavora_kernel_jni APPEND PROPERTY LINK_DEPENDS "${_cohavora_jni_version_script}")
 elseif(WIN32)
     target_compile_options(cohavora_kernel_jni PRIVATE /utf-8)
     target_compile_definitions(cohavora_kernel_jni PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

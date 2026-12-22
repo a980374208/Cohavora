@@ -140,26 +140,27 @@ namespace {
 
 #if defined(__linux__) && defined(__GLIBC__)
 void SchedulePostRoomAllocatorTrim() {
-	static std::atomic<bool> s_trimPending{false};
+	static std::atomic<uint64_t> s_trimGeneration{0};
 	if (QCoreApplication::closingDown() || !qApp) {
 		return;
 	}
-	bool expected = false;
-	if (!s_trimPending.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-		return;
-	}
-	QTimer::singleShot(1500, qApp, []() {
-		s_trimPending.store(false, std::memory_order_release);
-		if (QCoreApplication::closingDown()) {
-			return;
-		}
-		for (QWidget *w : QApplication::topLevelWidgets()) {
-			if (qobject_cast<MeetingRoomWindow *>(w)) {
+	const uint64_t gen = s_trimGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+	const auto schedulePass = [gen](int delayMs) {
+		QTimer::singleShot(delayMs, qApp, [gen]() {
+			if (QCoreApplication::closingDown() ||
+				s_trimGeneration.load(std::memory_order_acquire) != gen) {
 				return;
 			}
-		}
-		::malloc_trim(0);
-	});
+			for (QWidget *w : QApplication::topLevelWidgets()) {
+				if (qobject_cast<MeetingRoomWindow *>(w)) {
+					return;
+				}
+			}
+			::malloc_trim(0);
+		});
+	};
+	schedulePass(1500);
+	schedulePass(4500);
 }
 #endif
 
@@ -9317,28 +9318,6 @@ void MeetingRoomWindow::syncEffectsDialogPreviewSource() {
 	if (_coordinator) {
 		_effectsDialog->setExternalPipeline(_coordinator->videoEffectPipeline());
 	}
-	const auto &prefs = _cameraSessionManager
-		? _cameraSessionManager->mediaPreferences()
-		: OpenMeeting::SessionManager::instance().mediaPreferences();
-	_effectsDialog->setMirrored(prefs.mirrorMode != OpenMeeting::VideoMirrorMode::Off);
-
-	const bool liveMeetingCameraOn = _config.videoEnabled && _localVideoSource &&
-		((_cameraManager && _cameraManager->IsRunning()) || !_usingRealCamera);
-	if (liveMeetingCameraOn) {
-		_effectsDialog->attachExternalVideoSource(_localVideoSource);
-	} else {
-		const QString preferredCam = !_currentCameraPath.trimmed().isEmpty()
-			? _currentCameraPath
-			: prefs.cameraDeviceId;
-		_effectsDialog->startStandaloneCameraPreview(
-			preferredCam,
-			prefs.videoCaptureWidth > 0 ? prefs.videoCaptureWidth : 1280,
-			prefs.videoCaptureHeight > 0 ? prefs.videoCaptureHeight : 720,
-			prefs.videoCaptureFps > 0 ? prefs.videoCaptureFps : 30,
-			QCoreApplication::translate(
-				"MeetingUI",
-				"Camera is off in meeting — local preview only"));
-	}
 }
 
 void MeetingRoomWindow::showVideoEffectsDialog() {
@@ -9505,7 +9484,6 @@ void MeetingRoomWindow::retireVideoEffectsDialog(bool immediateDelete) {
 	QPointer<VideoEffectsDialog> dlg = _effectsDialog;
 	_effectsDialog.clear();
 	dlg->disconnect(this);
-	dlg->stopPreview();
 	dlg->hide();
 	if (immediateDelete) {
 		delete dlg.data();

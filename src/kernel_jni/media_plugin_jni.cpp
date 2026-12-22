@@ -643,6 +643,18 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_getVideoEffectDiagnosticsJson(
 }
 
 JNIEXPORT jint JNICALL
+Java_com_cohavora_kernel_MediaEffectPluginNative_setInferenceRuntimeDirs(
+        JNIEnv* env, jclass, jlong runtime_handle, jstring search_dirs) {
+    return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto* rt = UnwrapRuntime(runtime_handle);
+        if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const std::string dirs = search_dirs ? JStringToUtf8(env, search_dirs) : std::string{};
+        return static_cast<jint>(cohavora_video_effect_set_inference_runtime_dirs(
+            rt, dirs.c_str()));
+    });
+}
+
+JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_setAudioDenoiseMode(
         JNIEnv* env, jclass, jlong audio_source_handle, jint mode,
         jstring plugin_id, jstring options_json) {

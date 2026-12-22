@@ -37,6 +37,7 @@ public:
     std::unique_ptr<BackendDevice> Create(const lk_render_create_info&, lk_render_result& result);
 private:
     friend class BackendDevice;
+    static std::shared_ptr<BackendModule> LoadBuiltin(uint32_t expectedBackend, ModuleLoadError& error);
     BackendModule() = default;
     void* library_ = nullptr;
     lk_render_api api_{};

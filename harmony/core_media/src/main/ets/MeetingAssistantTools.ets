@@ -18,7 +18,8 @@ import {
   ScheduledMeetingItem,
   TranscriptSegment,
   UserProfile,
-  UserSettings
+  UserSettings,
+  panelOpacityPercentFromDelta
 } from 'core_model';
 import { JsonFieldReader, SafeLogRedactor } from 'core_network';
 
@@ -488,6 +489,8 @@ export class MeetingAssistantTools {
         const devices = executor.getMediaDeviceSummary();
         const rec: Record<string, Object> = {};
         rec['appearanceMode'] = s.appearanceMode;
+        rec['visualEffectMode'] = s.visualEffectMode;
+        rec['panelOpacityPercent'] = panelOpacityPercentFromDelta(s.panelOpacityDelta);
         rec['appLanguage'] = s.appLanguage;
         rec['videoEncoderMode'] = s.videoEncoderMode;
         rec['videoCodecPreference'] = s.videoCodecPreference;
@@ -1442,6 +1445,8 @@ export class MeetingAssistantTools {
       'all_meetings_e2ee',
       'quick_meetings_e2ee',
       'theme',
+      'visual_effect_mode',
+      'panel_opacity_percent',
       'audio_route',
       'keep_screen_on',
       'prefer_front_camera',
@@ -1453,6 +1458,29 @@ export class MeetingAssistantTools {
     const cur: UserSettings = executor.getSettings();
     const norm: Record<string, Object> = {};
     const lines: Array<string> = [];
+    const labelsJson: string = executor.getUiGroundingLabelsJson !== undefined
+      ? executor.getUiGroundingLabelsJson()
+      : '{}';
+    const lookupDetailLabel = (probe: Record<string, Object>, fieldKey: string, fallback: string): string => {
+      try {
+        const rawDetails: string = BusinessNativeBridge.buildClientPreferencesUiDetails(
+          BusinessNativeBridge.UI_PLATFORM_HARMONYOS,
+          JSON.stringify(probe),
+          labelsJson
+        );
+        const parsed = JSON.parse(rawDetails) as Record<string, Record<string, Object>>;
+        const entry = parsed[fieldKey];
+        if (entry && typeof entry['currentLabel'] === 'string') {
+          const lbl: string = String(entry['currentLabel']).trim();
+          if (lbl.length > 0) {
+            return lbl;
+          }
+        }
+      } catch (_err) {
+        // Fallback to raw label if bridge is unavailable in offline test harness.
+      }
+      return fallback;
+    };
 
     const addBoolDiff = (
       argKey: string,
@@ -1552,11 +1580,13 @@ export class MeetingAssistantTools {
         throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_video_codec'));
       }
       norm['camera_video_codec'] = rawCodec;
+      const curCodecProbe: Record<string, Object> = { 'videoCodecPreference': cur.videoCodecPreference };
+      const nextCodecProbe: Record<string, Object> = { 'videoCodecPreference': rawCodec };
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
           AppStrings.get('tool_pref_video_codec'),
-          `${cur.videoCodecPreference} (mode=${cur.videoEncoderMode})`,
-          rawCodec
+          lookupDetailLabel(curCodecProbe, 'videoCodecPreference', String(cur.videoCodecPreference)),
+          lookupDetailLabel(nextCodecProbe, 'videoCodecPreference', rawCodec)
         )
       );
     }
@@ -1598,11 +1628,46 @@ export class MeetingAssistantTools {
         throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_theme'));
       }
       norm['theme'] = rawTheme;
+      const curThemeProbe: Record<string, Object> = { 'appearanceMode': cur.appearanceMode };
+      const nextThemeProbe: Record<string, Object> = { 'appearanceMode': rawTheme };
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
           AppStrings.get('tool_pref_theme'),
-          String(cur.appearanceMode),
-          rawTheme
+          lookupDetailLabel(curThemeProbe, 'appearanceMode', String(cur.appearanceMode)),
+          lookupDetailLabel(nextThemeProbe, 'appearanceMode', rawTheme)
+        )
+      );
+    }
+
+    if (MeetingAssistantTools.hasArg(args, 'visual_effect_mode')) {
+      const rawFxInput: string = MeetingAssistantTools.requireTextArg(args, 'visual_effect_mode', 24, false).toLowerCase();
+      const normFx: string = rawFxInput === 'simple' ? 'off' : rawFxInput;
+      if (['off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours'].indexOf(normFx) < 0) {
+        throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_visual_effect'));
+      }
+      norm['visual_effect_mode'] = normFx;
+      const curFxProbe: Record<string, Object> = { 'visualEffectMode': cur.visualEffectMode };
+      const nextFxProbe: Record<string, Object> = { 'visualEffectMode': normFx };
+      lines.push(
+        MeetingAssistantTools.formatPrefDiff(
+          AppStrings.get('tool_pref_visual_effect'),
+          lookupDetailLabel(curFxProbe, 'visualEffectMode', String(cur.visualEffectMode)),
+          lookupDetailLabel(nextFxProbe, 'visualEffectMode', normFx)
+        )
+      );
+    }
+
+    if (MeetingAssistantTools.hasArg(args, 'panel_opacity_percent')) {
+      const pct: number = MeetingAssistantTools.requireExactIntArg(args, 'panel_opacity_percent');
+      if (pct < 40 || pct > 100) {
+        throw new AssistantPolicyError(AppStrings.get('tool_err_invalid_panel_opacity'));
+      }
+      norm['panel_opacity_percent'] = pct;
+      lines.push(
+        MeetingAssistantTools.formatPrefDiff(
+          AppStrings.get('tool_pref_panel_opacity'),
+          `${panelOpacityPercentFromDelta(cur.panelOpacityDelta)}%`,
+          `${pct}%`
         )
       );
     }
@@ -1616,11 +1681,14 @@ export class MeetingAssistantTools {
         throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_audio_route'));
       }
       norm['audio_route'] = rawRoute;
+      const curRouteRaw: string = executor.getMediaDeviceSummary().audioRoute;
+      const curRouteProbe: Record<string, Object> = { 'audioRoute': curRouteRaw };
+      const nextRouteProbe: Record<string, Object> = { 'audioRoute': rawRoute };
       lines.push(
         MeetingAssistantTools.formatPrefDiff(
           AppStrings.get('tool_pref_audio_route'),
-          executor.getMediaDeviceSummary().audioRoute,
-          rawRoute
+          lookupDetailLabel(curRouteProbe, 'audioRoute', curRouteRaw),
+          lookupDetailLabel(nextRouteProbe, 'audioRoute', rawRoute)
         )
       );
     }
@@ -3014,6 +3082,8 @@ export class MeetingAssistantTools {
       addField('all_meetings_e2ee', 'boolean');
       addField('quick_meetings_e2ee', 'boolean');
       addField('theme', 'string', false, ['dark', 'obsidian', 'teal', 'light', 'business_light']);
+      addField('visual_effect_mode', 'string', false, ['off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours']);
+      addField('panel_opacity_percent', 'integer');
       addField('audio_route', 'string', false, ['speaker', 'bluetooth', 'earpiece', 'system', 'wired_headset', 'nearlink', 'usb_audio']);
       addField('keep_screen_on', 'boolean');
       addField('prefer_front_camera', 'boolean');

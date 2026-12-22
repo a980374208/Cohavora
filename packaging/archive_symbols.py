@@ -68,8 +68,10 @@ def android_manifest(args, work, directory):
     libraries = []
     with ZipFile(apk) as package:
         map_details = verify_mapping(package, mapping)
-        for name, source in (("libcohavora_kernel_jni.so", args.kernel),
-                             ("libcohavora_surface_renderer.so", args.renderer)):
+        entries = [("libcohavora_kernel_jni.so", args.kernel)]
+        if args.renderer is not None:
+            entries.append(("libcohavora_surface_renderer.so", args.renderer))
+        for name, source in entries:
             entry = f"lib/arm64-v8a/{name}"
             if package.namelist().count(entry) != 1:
                 raise ValueError(f"Expected one APK entry for {entry}")
@@ -121,8 +123,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="platform", required=True)
     android = subparsers.add_parser("android")
-    for name in ("apk", "mapping", "kernel", "renderer"):
+    for name in ("apk", "mapping", "kernel"):
         android.add_argument(f"--{name}", type=Path, required=True)
+    android.add_argument("--renderer", type=Path)
     windows = subparsers.add_parser("windows")
     windows.add_argument("--module", metavar=("PE", "PDB"), type=Path, nargs=2, action="append", required=True)
     for platform in (android, windows):

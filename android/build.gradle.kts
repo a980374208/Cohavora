@@ -84,7 +84,6 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
     doLast {
         val linkageAllowlist = mapOf(
             "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt" to 1,
-            "core-media/src/main/java/com/cohavora/core/media/OfflineMeetingSpeech.kt" to 1,
             "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt" to 2,
             "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt" to 1
         )

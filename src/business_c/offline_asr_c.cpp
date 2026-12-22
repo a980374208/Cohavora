@@ -13,6 +13,12 @@ struct cohavora_offline_asr {
     std::unique_ptr<cohavora::speech::OfflineAsrEngine> engine;
 };
 
+void cohavora_offline_asr_set_runtime_search_dir(const char* dir) {
+    GuardVoid([&]() {
+        cohavora::speech::SetOfflineAsrRuntimeSearchDir(SafeString(dir));
+    });
+}
+
 uint8_t cohavora_offline_asr_is_backend_available(void) {
     return GuardValue<uint8_t>(0u, []() -> uint8_t {
         return (cohavora::speech::GetActiveSherpaApi().IsComplete() ||

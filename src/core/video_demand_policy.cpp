@@ -202,6 +202,42 @@ bool VideoDemandPolicy::UpdateCatalog(
     return true;
 }
 
+bool VideoDemandPolicy::UpdateBudget(uint32_t video_budget,
+                                     uint32_t default_grid_page_size,
+                                     uint32_t sidebar_limit) {
+    if (!accepting_) return false;
+    const uint32_t next_video_budget =
+        std::min(video_budget, kMaximumRemoteVideoTracks);
+    const uint32_t next_default_page_size = NormalizePageSize(
+        default_grid_page_size, config_.default_grid_page_size);
+    const uint32_t next_sidebar_limit =
+        std::min(sidebar_limit, kMaximumRemoteVideoTracks);
+    if (next_video_budget == config_.video_budget &&
+        next_default_page_size == config_.default_grid_page_size &&
+        next_sidebar_limit == config_.sidebar_limit) {
+        return false;
+    }
+    const bool grid_budget_changed =
+        next_video_budget != config_.video_budget ||
+        next_default_page_size != config_.default_grid_page_size;
+    const bool sidebar_changed =
+        next_video_budget != config_.video_budget ||
+        next_sidebar_limit != config_.sidebar_limit;
+    config_.video_budget = next_video_budget;
+    config_.default_grid_page_size = next_default_page_size;
+    config_.sidebar_limit = next_sidebar_limit;
+    if (!has_viewport_) {
+        viewport_.page_size = config_.default_grid_page_size;
+    }
+    if (grid_budget_changed) {
+        grid_page_.ResetAnchor();
+    }
+    if (sidebar_changed) {
+        sidebar_page_.ResetAnchor();
+    }
+    return true;
+}
+
 bool VideoDemandPolicy::UpdateViewport(const ViewportIntent& intent,
                                        TimePoint now) {
     (void)now;
@@ -367,7 +403,15 @@ VideoDemandPolicy::NextReconcileAt(TimePoint now) const {
         current_focus_origin_ == FocusOrigin::Pinned ||
         current_focus_origin_ == FocusOrigin::SelectedShare ||
         current_focus_origin_ == FocusOrigin::AutoShare;
-    if (stable && current_focus_ && *stable != *current_focus_ &&
+    const bool active_focused_plan =
+        (plan_.mode == VideoLayoutMode::Speaker ||
+         plan_.mode == VideoLayoutMode::PictureInPicture) &&
+        plan_.reason != VideoDemandReason::Hidden &&
+        plan_.reason != VideoDemandReason::Whiteboard &&
+        plan_.focused.has_value() &&
+        current_focus_.has_value() &&
+        *plan_.focused == *current_focus_;
+    if (active_focused_plan && stable && *stable != *current_focus_ &&
         ResolveIntentSeat(current_focus_) && !override_focus && focus_since_) {
         consider(*focus_since_ + config_.focus_minimum_residence);
     }
@@ -445,8 +489,11 @@ std::vector<VideoDemandPolicy::SeatCandidate> VideoDemandPolicy::OrderedSeats() 
         return std::tie(left->key.identity, left->key.sid, left->key.incarnation) <
             std::tie(right->key.identity, right->key.sid, right->key.incarnation);
     });
+    result.reserve(participants.size());
+    std::vector<const RemotePublicationInfo*> publications;
+    publications.reserve(4);
     for (const auto* participant : participants) {
-        std::vector<const RemotePublicationInfo*> publications;
+        publications.clear();
         for (const auto& publication : participant->publications) {
             if (publication.kind == TrackKind::Video &&
                 publication.key.participant.native_room_generation ==
@@ -474,6 +521,7 @@ std::vector<VideoDemandPolicy::SeatCandidate> VideoDemandPolicy::OrderedSeats() 
 std::vector<TrackKey> VideoDemandPolicy::SelectedAudio() const {
     std::vector<TrackKey> result;
     if (!catalog_) return result;
+    result.reserve(catalog_->participants.size());
     for (const auto& participant : catalog_->participants) {
         for (const auto& publication : participant.publications) {
             if (publication.kind == TrackKind::Audio &&
@@ -489,12 +537,14 @@ std::vector<TrackKey> VideoDemandPolicy::SelectedAudio() const {
 }
 
 std::optional<TrackKey> VideoDemandPolicy::ResolveSpeakerCamera() const {
+    if (!catalog_ || speakers_.empty()) return std::nullopt;
+    const auto ordered = OrderedVideo();
     for (const auto& speaker : speakers_) {
-        if (speaker.is_local || !speaker.speaking || !catalog_ ||
+        if (speaker.is_local || !speaker.speaking ||
             speaker.key.native_room_generation != catalog_->native_room_generation) {
             continue;
         }
-        for (const auto& publication : OrderedVideo()) {
+        for (const auto& publication : ordered) {
             if (publication->key.participant == speaker.key &&
                 publication->source == TrackSource::Camera &&
                 IsDemandable(*publication)) {

@@ -80,6 +80,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_media_plugin_set_e2ee_required(
     cohavora_kernel_runtime* runtime,
     uint8_t e2ee_required);
 
+COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_set_inference_runtime_dirs(
+    cohavora_kernel_runtime* runtime,
+    const char* search_dirs);
+
 COHAVORA_KERNEL_C_API cohavora_status cohavora_video_effect_set_config_json(
     cohavora_kernel_runtime* runtime,
     const char* config_json);

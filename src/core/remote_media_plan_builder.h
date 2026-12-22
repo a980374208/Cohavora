@@ -23,9 +23,12 @@ inline RemoteMediaPlan BuildRemoteMediaPlan(
         result.recovery_epoch = recovery->recovery_epoch;
         result.recovery_token = recovery->recovery_token;
     }
+    size_t total_known_publications = 0;
     for (const auto& participant : catalog.participants) {
-        result.known_publications.reserve(
-            result.known_publications.size() + participant.publications.size());
+        total_known_publications += participant.publications.size();
+    }
+    result.known_publications.reserve(total_known_publications);
+    for (const auto& participant : catalog.participants) {
         for (const auto& publication : participant.publications) {
             result.known_publications.push_back(publication.key);
         }

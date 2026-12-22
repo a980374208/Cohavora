@@ -11,6 +11,14 @@
 #endif
 
 namespace livekit::render {
+#if defined(COHAVORA_HAS_BUILTIN_RENDER_BACKENDS)
+extern "C" {
+#if defined(_WIN32)
+lk_render_result LK_RENDER_CALL lk_render_dx11_get_api(uint32_t, uint32_t, lk_render_api*);
+#endif
+lk_render_result LK_RENDER_CALL lk_render_opengl_get_api(uint32_t, uint32_t, lk_render_api*);
+}
+#endif
 namespace {
 struct ModuleIdentity {
     uint64_t volume = 0;
@@ -96,9 +104,85 @@ std::filesystem::path BackendModule::PathForBackend(const std::filesystem::path&
     return backend == LK_RENDER_BACKEND_OPENGL ? directory / "renderers" / "libcohavora-render-opengl.so" : std::filesystem::path{};
 #endif
 }
+
+std::shared_ptr<BackendModule> BackendModule::LoadBuiltin(uint32_t backend, ModuleLoadError& error) {
+#if defined(COHAVORA_HAS_BUILTIN_RENDER_BACKENDS)
+    lk_render_get_api_fn entry = nullptr;
+    uint64_t builtinId = 0;
+#if defined(_WIN32)
+    if (backend == LK_RENDER_BACKEND_DX11) {
+        entry = &lk_render_dx11_get_api;
+        builtinId = 1;
+    } else
+#endif
+    if (backend == LK_RENDER_BACKEND_OPENGL) {
+        entry = &lk_render_opengl_get_api;
+        builtinId = 2;
+    }
+    if (!entry) {
+        error = ModuleLoadError::OpenFailed;
+        return {};
+    }
+    auto& selection = Selected();
+    std::lock_guard lock(selection.mutex);
+    const ModuleIdentity requestedIdentity{0x434F4841u, builtinId};
+    const std::filesystem::path builtinPath =
+        backend == LK_RENDER_BACKEND_DX11 ? "builtin://cohavora-render-dx11" : "builtin://cohavora-render-opengl";
+    if (selection.backend) {
+        if (selection.backend != backend) {
+            error = ModuleLoadError::SelectionLocked;
+            return {};
+        }
+        if (auto current = selection.module.lock()) {
+            if (selection.identity == requestedIdentity) {
+                error = ModuleLoadError::None;
+                return current;
+            }
+            error = ModuleLoadError::SelectionLocked;
+            return {};
+        }
+        if (selection.identity != requestedIdentity) {
+            error = ModuleLoadError::SelectionLocked;
+            return {};
+        }
+    }
+    std::unique_ptr<BackendModule> candidate(new BackendModule);
+    error = ModuleLoadError::InvalidAbi;
+    if (entry(LK_RENDER_ABI_V1, sizeof(candidate->api_), &candidate->api_) != LK_RENDER_OK || !ValidApi(candidate->api_)) return {};
+    error = ModuleLoadError::InvalidCapabilities;
+    auto& info = candidate->info_;
+    if (candidate->api_.describe(sizeof(info), &info) != LK_RENDER_OK || info.struct_size != sizeof(info) ||
+        info.pointer_size != sizeof(void*) || info.backend_kind != backend ||
+        info.surface_kind != (backend == LK_RENDER_BACKEND_DX11 ? LK_RENDER_SURFACE_WIN32 : LK_RENDER_SURFACE_HOST_GL)) return {};
+    constexpr auto required = LK_RENDER_FORMAT_BIT(LK_RENDER_I420) | LK_RENDER_FORMAT_BIT(LK_RENDER_NV12) |
+        LK_RENDER_FORMAT_BIT(LK_RENDER_RGBA8);
+    if ((info.video_formats & required) != required || !(info.overlay_formats & LK_RENDER_FORMAT_BIT(LK_RENDER_RGBA8))) return {};
+    auto result = std::shared_ptr<BackendModule>(std::move(candidate));
+    selection.path = builtinPath;
+    selection.identity = requestedIdentity;
+    selection.backend = backend;
+    selection.module = result;
+    error = ModuleLoadError::None;
+    return result;
+#else
+    (void)backend;
+    error = ModuleLoadError::OpenFailed;
+    return {};
+#endif
+}
+
 std::shared_ptr<BackendModule> BackendModule::LoadFromDirectory(
         const std::filesystem::path& directory, uint32_t backend, ModuleLoadError& error) {
-    return Load(PathForBackend(directory, backend), backend, error);
+    const auto candidatePath = PathForBackend(directory, backend);
+#if defined(COHAVORA_HAS_BUILTIN_RENDER_BACKENDS)
+    if (!candidatePath.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(candidatePath, ec) || ec) {
+            return LoadBuiltin(backend, error);
+        }
+    }
+#endif
+    return Load(candidatePath, backend, error);
 }
 std::shared_ptr<BackendModule> BackendModule::Load(const std::filesystem::path& path,
         uint32_t backend, ModuleLoadError& error) {

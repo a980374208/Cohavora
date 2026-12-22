@@ -696,7 +696,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(COHAVORA_LINUX_PRODUCT_UI AND TARGET cohavora_desktop_media)
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(COHAVORA_SCREENCAST REQUIRED IMPORTED_TARGET
-            gio-unix-2.0 "libpipewire-0.3>=1.0" libspa-0.2)
+            gio-unix-2.0 "libpipewire-0.3>=0.3.48" libspa-0.2)
         pkg_check_modules(COHAVORA_PULSE REQUIRED IMPORTED_TARGET libpulse)
         target_link_libraries(cohavora_desktop_media PRIVATE PkgConfig::COHAVORA_SCREENCAST)
         target_link_libraries(cohavora_desktop_media PRIVATE PkgConfig::COHAVORA_PULSE)
@@ -924,7 +924,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(NOT DEFINED QT_ROOT OR QT_ROOT STREQUAL "")
         set(QT_ROOT "${cohavora_linux_qt_default}" CACHE PATH
-            "Linux Qt 5.15.18 static installation root" FORCE)
+            "Linux Qt 6.11.0 (or legacy Qt 5.15.18) static installation root" FORCE)
     endif()
     unset(cohavora_linux_qt_default)
     if(NOT EXISTS "${QT_ROOT}/lib/cmake/Qt5/Qt5Config.cmake"

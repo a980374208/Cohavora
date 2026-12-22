@@ -17,13 +17,24 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
         COHAVORA_VERSION="${PROJECT_VERSION}")
     set_target_properties(cohavora_app PROPERTIES
         AUTOMOC ON OUTPUT_NAME "Cohavora")
-    qt5_import_plugins(cohavora_app
-        INCLUDE_BY_TYPE platforms
-            Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin
-        INCLUDE_BY_TYPE imageformats
-            Qt5::QGifPlugin Qt5::QICOPlugin
-            Qt5::QWebpPlugin Qt5::QSvgPlugin
-        INCLUDE_BY_TYPE iconengines Qt5::QSvgIconPlugin)
+    if(COHAVORA_QT_NS STREQUAL "Qt6")
+        qt_import_plugins(cohavora_app
+            INCLUDE_BY_TYPE platforms
+                Qt6::QXcbIntegrationPlugin Qt6::QOffscreenIntegrationPlugin
+            INCLUDE_BY_TYPE imageformats
+                Qt6::QJpegPlugin Qt6::QGifPlugin Qt6::QICOPlugin
+                Qt6::QWebpPlugin Qt6::QSvgPlugin
+            INCLUDE_BY_TYPE iconengines Qt6::QSvgIconPlugin
+            INCLUDE_BY_TYPE tls Qt6::QTlsBackendOpenSSLPlugin)
+    else()
+        qt5_import_plugins(cohavora_app
+            INCLUDE_BY_TYPE platforms
+                Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin
+            INCLUDE_BY_TYPE imageformats
+                Qt5::QGifPlugin Qt5::QICOPlugin
+                Qt5::QWebpPlugin Qt5::QSvgPlugin
+            INCLUDE_BY_TYPE iconengines Qt5::QSvgIconPlugin)
+    endif()
     return()
 endif()
 
@@ -187,6 +198,17 @@ if(WIN32)
     endforeach()
     source_group("Resources" FILES ${cohavora_resource_files})
 endif()
+option(COHAVORA_PRUNE_QT_PLUGINS
+    "Exclude unused static Qt6 imageformats/TLS plugins on Windows"
+    ON)
+if(WIN32 AND COHAVORA_QT_NS STREQUAL "Qt6" AND COHAVORA_PRUNE_QT_PLUGINS)
+    qt_import_plugins(cohavora_app
+        EXCLUDE_BY_TYPE imageformats
+        INCLUDE Qt6::QJpegPlugin Qt6::QGifPlugin Qt6::QICOPlugin Qt6::QSvgPlugin Qt6::QWebpPlugin
+        EXCLUDE_BY_TYPE tls
+        INCLUDE Qt6::QSchannelBackendPlugin)
+endif()
+
 if(WIN32)
 target_compile_definitions(cohavora_app PRIVATE
     WIN32
@@ -198,7 +220,19 @@ target_compile_definitions(cohavora_app PRIVATE
     ASIO_STANDALONE
     WEBRTC_WIN)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    if(COHAVORA_QT_NS STREQUAL "Qt5")
+    if(COHAVORA_QT_NS STREQUAL "Qt6")
+        if(TARGET Qt6::WaylandClient)
+            target_link_libraries(cohavora_app PRIVATE Qt6::WaylandClient)
+        endif()
+        qt_import_plugins(cohavora_app
+            INCLUDE_BY_TYPE platforms Qt6::QWaylandIntegrationPlugin Qt6::QXcbIntegrationPlugin Qt6::QOffscreenIntegrationPlugin
+            INCLUDE_BY_TYPE wayland-shell-integration Qt6::QWaylandXdgShellIntegrationPlugin
+            INCLUDE_BY_TYPE wayland-decoration-client Qt6::QWaylandBradientDecorationPlugin
+            INCLUDE_BY_TYPE wayland-graphics-integration-client Qt6::QWaylandEglClientBufferPlugin
+            INCLUDE_BY_TYPE imageformats Qt6::QJpegPlugin Qt6::QGifPlugin Qt6::QICOPlugin Qt6::QWebpPlugin Qt6::QSvgPlugin
+            INCLUDE_BY_TYPE iconengines Qt6::QSvgIconPlugin
+            INCLUDE_BY_TYPE tls Qt6::QTlsBackendOpenSSLPlugin)
+    elseif(COHAVORA_QT_NS STREQUAL "Qt5")
         target_link_libraries(cohavora_app PRIVATE Qt5::WaylandClient)
         qt5_import_plugins(cohavora_app
             INCLUDE_BY_TYPE platforms Qt5::QWaylandIntegrationPlugin Qt5::QXcbIntegrationPlugin Qt5::QOffscreenIntegrationPlugin

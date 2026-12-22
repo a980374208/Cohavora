@@ -59,6 +59,10 @@ export default class CohavoraAbilityStage extends AbilityStage {
         settings.visualEffectMode === 'custom' && !restoredCustom ? 'nebula' : settings.visualEffectMode;
       CohavoraTheme.setVisualEffectMode(effectiveEffect);
       CohavoraTheme.setPanelOpacityDelta(settings.panelOpacityDelta);
+      try {
+        KernelNativeBridge.setVisualEffectIdlePowerSave(settings.backgroundIdlePowerSave);
+      } catch (_fxErr) {
+      }
       CohavoraTheme.setAppearanceMode(settings.appearanceMode);
       AppStrings.setLanguagePreference(settings.appLanguage, systemLang);
       AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());

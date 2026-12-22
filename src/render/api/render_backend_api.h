@@ -18,7 +18,7 @@
 #if defined(_WIN32)
 #define LK_RENDER_CALL __cdecl
 #define LK_RENDER_GL_CALL __stdcall
-#if defined(LK_RENDER_MODULE_BUILD)
+#if defined(LK_RENDER_MODULE_BUILD) && !defined(LK_RENDER_BUILTIN_BUILD)
 #define LK_RENDER_EXPORT __declspec(dllexport)
 #else
 #define LK_RENDER_EXPORT

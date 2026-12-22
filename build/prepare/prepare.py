@@ -42,6 +42,7 @@ deps_dir = root_dir / "deps"
 cache_keys_dir = root_dir / ".cache_keys"
 
 WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-package.json"
+H265_RUNTIME_PACKAGE_METADATA_PATH = script_dir / "h265-runtime-package.json"
 ANDROID_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-android-arm64-package.json"
 OHOS_ARM64_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-ohos-arm64-package.json"
 OHOS_X86_64_WEBRTC_PACKAGE_METADATA_PATH = script_dir / "webrtc-ohos-x86_64-package.json"
@@ -246,6 +247,72 @@ def load_libraries_archive_metadata(path: Path):
 _validated_libraries_archives = set()
 
 
+def load_h265_runtime_metadata(path: Path):
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exception:
+        raise ValueError(
+            f"Unable to read H.265 runtime metadata {path}: {exception}"
+        ) from exception
+    required_keys = {
+        "schema_version",
+        "package_id",
+        "archive",
+        "url",
+        "size",
+        "sha256",
+        "archive_prefix",
+        "file_count",
+        "profile",
+        "profile_sha256",
+    }
+    missing = sorted(required_keys - metadata.keys())
+    if missing:
+        raise ValueError(
+            f"H.265 runtime metadata is missing: {', '.join(missing)}")
+    if metadata["schema_version"] != 1:
+        raise ValueError("Unsupported H.265 runtime metadata schema")
+    if (not isinstance(metadata["archive"], str)
+            or Path(metadata["archive"]).name != metadata["archive"]
+            or not metadata["archive"].endswith(".zip")):
+        raise ValueError("H.265 runtime metadata has an invalid archive name")
+    parsed_url = urllib.parse.urlparse(metadata["url"])
+    if (parsed_url.scheme != "https"
+            or parsed_url.netloc != "github.com"
+            or not parsed_url.path.endswith("/" + metadata["archive"])):
+        raise ValueError("H.265 runtime metadata has an invalid download URL")
+    for field in ("sha256", "profile_sha256"):
+        if (not isinstance(metadata[field], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", metadata[field])):
+            raise ValueError(f"H.265 runtime metadata has an invalid {field}")
+    if not isinstance(metadata["size"], int) or metadata["size"] <= 0:
+        raise ValueError("H.265 runtime metadata has an invalid size")
+    if not isinstance(metadata["file_count"], int) or metadata["file_count"] <= 0:
+        raise ValueError("H.265 runtime metadata has an invalid file count")
+    if metadata["archive_prefix"] != "h265-runtime":
+        raise ValueError("H.265 runtime metadata has an invalid archive prefix")
+    profile_path = path.parent / metadata["profile"]
+    if (not isinstance(metadata["profile"], str)
+            or Path(metadata["profile"]).name != metadata["profile"]
+            or not profile_path.is_file()):
+        raise ValueError(f"H.265 runtime profile is missing: {profile_path}")
+    actual_profile_sha = hashlib.sha256(
+        profile_path.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest()
+    if actual_profile_sha != metadata["profile_sha256"]:
+        raise ValueError(
+            f"H.265 runtime profile SHA-256 mismatch: {profile_path}")
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    if profile.get("package_id") != metadata["package_id"]:
+        raise ValueError("H.265 runtime package/profile package_id mismatch")
+    metadata["_profile_path"] = str(profile_path)
+    metadata["_profile"] = profile
+    return metadata
+
+
+_validated_h265_runtime_archives = set()
+
+
 def _bind_webrtc_metadata(metadata):
     global WEBRTC_PACKAGE_METADATA, WEBRTC_PACKAGE_ARCHIVE, WEBRTC_PACKAGE_URL
     global WEBRTC_PACKAGE_SHA256, WEBRTC_PACKAGE_SIZE, WEBRTC_PACKAGE_CACHE_ID
@@ -272,6 +339,15 @@ def initialize_metadata():
     LIBRARIES_ARCHIVE_SHA256 = LIBRARIES_ARCHIVE_METADATA["sha256"]
     LIBRARIES_ARCHIVE_SIZE = LIBRARIES_ARCHIVE_METADATA["size"]
     QT_RELEASE_CACHE_ID = f"v4:qt-6.11.0:{LIBRARIES_ARCHIVE_NAME}:{LIBRARIES_ARCHIVE_SHA256}"
+
+
+def initialize_h265_runtime_metadata():
+    global H265_RUNTIME_METADATA, H265_RUNTIME_CACHE_ID
+    H265_RUNTIME_METADATA = load_h265_runtime_metadata(H265_RUNTIME_PACKAGE_METADATA_PATH)
+    H265_RUNTIME_CACHE_ID = (
+        f"v1:{H265_RUNTIME_METADATA['package_id']}:"
+        f"{H265_RUNTIME_METADATA['sha256']}:{H265_RUNTIME_METADATA['profile_sha256']}"
+    )
 
 
 def compute_string_hash(value: str) -> str:
@@ -998,6 +1074,149 @@ def prepare_libraries(qt_archive_path: Path = None, libraries_source: Path = Non
     return target_dir
 
 
+def validate_h265_runtime_archive(path: Path):
+    info = path.stat()
+    meta = H265_RUNTIME_METADATA
+    identity = (str(path.resolve()), *file_identity(path),
+                meta["sha256"], meta["profile_sha256"])
+    if identity in _validated_h265_runtime_archives:
+        return
+    if info.st_size != meta["size"]:
+        raise ValueError(
+            f"H.265 runtime archive size mismatch for {path}: expected "
+            f"{meta['size']}, got {info.st_size}")
+    validate_zip(path, meta["sha256"])
+    archive_files = normalized_zip_files(path)
+    if len(archive_files) != meta["file_count"]:
+        raise ValueError(
+            f"H.265 runtime archive file count mismatch for {path}: expected "
+            f"{meta['file_count']}, got {len(archive_files)}")
+    prefix = meta["archive_prefix"].lower() + "/"
+    required = {prefix + "metadata/package.json"}
+    required.update(prefix + rel.lower() for rel in meta["_profile"]["files"])
+    missing = sorted(required - archive_files)
+    if missing:
+        raise ValueError(
+            "H.265 runtime archive is missing required files:\n  - "
+            + "\n  - ".join(missing[:20]))
+    _validated_h265_runtime_archives.add(identity)
+
+
+def h265_runtime_install_is_valid(target_dir: Path, verify_full=None,
+                                  cache_receipt=True) -> bool:
+    if target_dir.is_symlink() or not target_dir.is_dir():
+        return False
+    profile = H265_RUNTIME_METADATA["_profile"]
+    pkg_path = target_dir / "metadata/package.json"
+    if not pkg_path.is_file() or pkg_path.is_symlink():
+        return False
+    try:
+        pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    for field in ("schema_version", "package_id", "avcodec_major", "avutil_major"):
+        if pkg.get(field) != profile.get(field):
+            return False
+    profile_files = profile["files"]
+    if pkg.get("files") != profile_files:
+        return False
+    expected_set = set(profile_files) | {"metadata/package.json"}
+    actual_set = set()
+    for directory, dirs, names in os.walk(target_dir, followlinks=False):
+        parent = Path(directory)
+        if any((parent / d).is_symlink() for d in dirs):
+            return False
+        for name in names:
+            p = parent / name
+            if p.is_symlink() or not p.is_file():
+                return False
+            actual_set.add(p.relative_to(target_dir).as_posix())
+    if actual_set != expected_set:
+        return False
+    ordered_files = tuple(sorted(profile_files))
+    binding_meta = {
+        "package_id": H265_RUNTIME_METADATA["package_id"],
+        "profile_sha256": H265_RUNTIME_METADATA["profile_sha256"],
+    }
+    full = VERIFY_FULL if verify_full is None else verify_full
+    if not full and cache_receipt:
+        try:
+            cache_file = cache_keys_dir / "verified" / (compute_string_hash(
+                json.dumps([str(target_dir.resolve()), ordered_files], sort_keys=True)) + ".json")
+            snapshots = {rel: file_identity(target_dir / rel) for rel in ordered_files}
+            receipt = json.loads(cache_file.read_text(encoding="utf-8"))
+            if (receipt.get("binding") == compute_string_hash(json.dumps({
+                    "schema_version": 1, "root": str(target_dir.resolve()),
+                    "files": ordered_files, "metadata": binding_meta}, sort_keys=True))
+                    and receipt.get("stats") == snapshots):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    for rel in ordered_files:
+        if compute_file_hash(target_dir / rel) != profile_files[rel]:
+            return False
+    if cache_receipt:
+        digest = compute_string_hash(json.dumps(profile_files, sort_keys=True))
+        seed_fingerprint_receipt(target_dir, ordered_files, binding_meta, digest)
+    return True
+
+
+def prepare_h265_runtime(package_archive_path: Path = None,
+                         target_deps_dir: Path = None,
+                         no_repair: bool = False):
+    active_deps_dir = target_deps_dir or deps_dir
+    state_dir = state_dir_for(active_deps_dir)
+    target_dir = active_deps_dir / "h265-runtime"
+    stage_name = "h265-runtime"
+    expected_key = compute_string_hash(H265_RUNTIME_CACHE_ID)
+    meta = H265_RUNTIME_METADATA
+    with stage_lock(stage_name, lock_dir=state_dir):
+        if h265_runtime_install_is_valid(target_dir):
+            if check_cache_key(stage_name, expected_key, state_dir) != "Good":
+                write_cache_key(stage_name, expected_key, state_dir)
+            print("[STAGE: h265-runtime] OK (local cache; use --verify-full for full hashing)")
+            return target_dir
+        if target_dir.exists() or target_dir.is_symlink():
+            if no_repair:
+                raise ValueError(
+                    f"Existing {target_dir} does not match the pinned H.265 runtime. "
+                    "The existing tree was preserved. Move it aside manually before "
+                    "preparing dependencies.")
+            print(f"[REPAIR] Replacing mismatched H.265 runtime in {target_dir}...")
+        if package_archive_path:
+            validate_h265_runtime_archive(package_archive_path)
+            archive_path = package_archive_path
+        else:
+            archive_path = download_archive(
+                meta["archive"], meta["url"], meta["size"], meta["sha256"],
+                validate_h265_runtime_archive)
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".h265-stage-", dir=target_dir.parent) as temp_dir:
+            temp_root = Path(temp_dir)
+            extracted = temp_root / "extracted"
+            candidate = temp_root / "candidate"
+            print(f"[EXTRACT] Extracting {archive_path.name} into staging...")
+            safe_extract_zip(archive_path, extracted)
+            payload = extracted / meta["archive_prefix"]
+            if not (payload / "metadata/package.json").is_file():
+                raise ValueError(f"H.265 runtime archive missing payload root: {payload}")
+            payload.rename(candidate)
+            if not h265_runtime_install_is_valid(candidate, verify_full=True, cache_receipt=False):
+                raise ValueError("Staged H.265 runtime failed profile SHA-256 verification")
+            atomic_replace_directory(candidate, target_dir)
+            ordered_files = tuple(sorted(meta["_profile"]["files"]))
+            binding_meta = {
+                "package_id": meta["package_id"],
+                "profile_sha256": meta["profile_sha256"],
+            }
+            seed_fingerprint_receipt(
+                target_dir, ordered_files, binding_meta,
+                compute_string_hash(json.dumps(meta["_profile"]["files"], sort_keys=True)))
+        write_cache_key(stage_name, expected_key, state_dir)
+    print(f" -> Minimal LGPL H.265 runtime deployed and verified in {target_dir}")
+    return target_dir
+
+
 def main():
     import argparse
 
@@ -1022,6 +1241,21 @@ def main():
         "--webrtc-only",
         action="store_true",
         help="Prepare only the host WebRTC SDK without downloading Qt/Libraries",
+    )
+    parser.add_argument(
+        "--h265-runtime-archive",
+        type=str,
+        help="Path to the pinned LGPL H.265 runtime archive",
+    )
+    parser.add_argument(
+        "--h265-runtime-only",
+        action="store_true",
+        help="Prepare only the pinned LGPL H.265 runtime into deps/h265-runtime",
+    )
+    parser.add_argument(
+        "--skip-h265-runtime",
+        action="store_true",
+        help="Skip preparing the pinned LGPL H.265 runtime",
     )
     parser.add_argument(
         "--android-webrtc",
@@ -1087,8 +1321,16 @@ def main():
         or args.ohos_arm64_webrtc_only
         or args.ohos_x86_64_webrtc_only
     )
-    if not mobile_only:
+    if args.h265_runtime_only and (
+            args.webrtc_only or args.skip_h265_runtime or args.qt_archive
+            or args.libraries_src or args.webrtc_archive or mobile_only):
+        parser.error("--h265-runtime-only cannot be combined with other target selectors")
+    if args.h265_runtime_only:
+        initialize_h265_runtime_metadata()
+    elif not mobile_only:
         initialize_metadata()
+        if not args.webrtc_only and not args.skip_h265_runtime:
+            initialize_h265_runtime_metadata()
     cache_keys_dir.mkdir(parents=True, exist_ok=True)
 
     target_deps_dir = args.deps_dir.expanduser()
@@ -1119,6 +1361,11 @@ def main():
         if args.webrtc_archive
         else None
     )
+    h265_runtime_archive = (
+        Path(args.h265_runtime_archive).expanduser().resolve()
+        if args.h265_runtime_archive
+        else None
+    )
     android_webrtc_archive = (
         Path(args.android_webrtc_archive).expanduser().resolve()
         if args.android_webrtc_archive
@@ -1140,6 +1387,8 @@ def main():
         error(f"Libraries source directory does not exist: {libraries_source}")
     if webrtc_archive and not webrtc_archive.is_file():
         error(f"WebRTC package does not exist: {webrtc_archive}")
+    if h265_runtime_archive and not h265_runtime_archive.is_file():
+        error(f"H.265 runtime package does not exist: {h265_runtime_archive}")
     if android_webrtc_archive and not android_webrtc_archive.is_file():
         error(f"Android WebRTC package does not exist: {android_webrtc_archive}")
     if ohos_arm64_webrtc_archive and not ohos_arm64_webrtc_archive.is_file():
@@ -1148,7 +1397,9 @@ def main():
         error(f"HarmonyOS x86_64 WebRTC package does not exist: {ohos_x86_64_webrtc_archive}")
 
     target_deps_dir.mkdir(parents=True, exist_ok=True)
-    if mobile_only:
+    if args.h265_runtime_only:
+        prepare_h265_runtime(h265_runtime_archive, target_deps_dir, args.no_repair)
+    elif mobile_only:
         if args.android_webrtc_only or args.android_webrtc:
             prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
         if args.ohos_webrtc_only or args.ohos_arm64_webrtc_only or args.ohos_webrtc:
@@ -1162,8 +1413,12 @@ def main():
             prepare_webrtc(webrtc_archive, target_deps_dir, args.no_repair)
         else:
             preflight_inputs(qt_archive, libraries_source, webrtc_archive)
+            if h265_runtime_archive and not args.skip_h265_runtime:
+                validate_h265_runtime_archive(h265_runtime_archive)
             prepare_webrtc(webrtc_archive, target_deps_dir, args.no_repair)
             prepare_libraries(qt_archive, libraries_source, target_deps_dir, args.no_repair)
+            if not args.skip_h265_runtime:
+                prepare_h265_runtime(h265_runtime_archive, target_deps_dir, args.no_repair)
         if args.android_webrtc or android_webrtc_archive:
             prepare_android_webrtc(android_webrtc_archive, target_deps_dir, args.no_repair)
         if args.ohos_webrtc or ohos_arm64_webrtc_archive:

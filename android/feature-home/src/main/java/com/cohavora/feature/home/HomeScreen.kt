@@ -774,11 +774,12 @@ fun HomeScreen(
             ) {
                 when (sheet) {
                     HomeSheet.Join -> {
-                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
-                            Box(Modifier.padding(vertical = 14.dp)) {
-                                Text(tr(S.home_join_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                            }
-                        }
+                        Text(
+                            tr(S.home_join_sheet_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = p.text
+                        )
                         OutlinedTextField(
                             value = joinCode,
                             onValueChange = {
@@ -1067,11 +1068,12 @@ fun HomeScreen(
 
                     HomeSheet.Schedule -> {
                         val isEditing = editingMeetingId != null
-                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
-                            Box(Modifier.padding(vertical = 14.dp)) {
-                                Text(if (isEditing) tr(S.home_edit_schedule_title) else tr(S.home_schedule_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                            }
-                        }
+                        Text(
+                            if (isEditing) tr(S.home_edit_schedule_title) else tr(S.home_schedule_sheet_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = p.text
+                        )
                         OutlinedTextField(
                             value = scheduleTitle,
                             onValueChange = { scheduleTitle = it },
@@ -1275,51 +1277,49 @@ fun HomeScreen(
                             val repeatOpt = MeetingRepeatOption.fromWire(detail.repeatType)
                             val confirmingCancel = cancelConfirmMeetingId == detail.id
 
-                            EffectBox(EffectScene.Panel, renderBackground = activeMeetingId == null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StatusBadgePill(
-                                            text = when (detail.status) {
-                                                ScheduleStatus.Live -> tr(S.home_meeting_status_live)
-                                                ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
-                                                ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
-                                                ScheduleStatus.Unknown -> tr(S.home_meeting_status_unsupported)
-                                                ScheduleStatus.Completed -> tr(S.home_meeting_status_completed)
-                                            },
-                                            tone = when (detail.status) {
-                                                ScheduleStatus.Live -> BadgeTone.Success
-                                                ScheduleStatus.Upcoming -> BadgeTone.Accent
-                                                ScheduleStatus.Scheduled -> BadgeTone.Warning
-                                                ScheduleStatus.Unknown -> BadgeTone.Warning
-                                                ScheduleStatus.Completed -> BadgeTone.Warning
-                                            }
-                                        )
-                                        if (detail.e2eeState == E2eePolicyState.ENABLED) {
-                                            StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusBadgePill(
+                                        text = when (detail.status) {
+                                            ScheduleStatus.Live -> tr(S.home_meeting_status_live)
+                                            ScheduleStatus.Upcoming -> tr(S.home_meeting_status_upcoming)
+                                            ScheduleStatus.Scheduled -> tr(S.home_meeting_status_scheduled)
+                                            ScheduleStatus.Unknown -> tr(S.home_meeting_status_unsupported)
+                                            ScheduleStatus.Completed -> tr(S.home_meeting_status_completed)
+                                        },
+                                        tone = when (detail.status) {
+                                            ScheduleStatus.Live -> BadgeTone.Success
+                                            ScheduleStatus.Upcoming -> BadgeTone.Accent
+                                            ScheduleStatus.Scheduled -> BadgeTone.Warning
+                                            ScheduleStatus.Unknown -> BadgeTone.Warning
+                                            ScheduleStatus.Completed -> BadgeTone.Warning
                                         }
-                                        if (repeatOpt != MeetingRepeatOption.None) {
-                                            StatusBadgePill(repeatOpt.label, BadgeTone.Accent, Icons.Rounded.Repeat)
-                                        }
+                                    )
+                                    if (detail.e2eeState == E2eePolicyState.ENABLED) {
+                                        StatusBadgePill("E2EE", BadgeTone.Accent, Icons.Rounded.Lock)
                                     }
-                                    TextButton(onClick = {
-                                        val shareText = AppStrings.get(
-                                            S.home_invite_share_template,
-                                            detail.title,
-                                            detail.meetingCode,
-                                            detail.timeRange
-                                        )
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("CohavoraInvite", shareText))
-                                        showLocalToast(AppStrings.get(S.home_copied_invite_toast))
-                                    }) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(tr(S.home_copy_invite_btn), fontSize = 12.sp)
+                                    if (repeatOpt != MeetingRepeatOption.None) {
+                                        StatusBadgePill(repeatOpt.label, BadgeTone.Accent, Icons.Rounded.Repeat)
                                     }
+                                }
+                                TextButton(onClick = {
+                                    val shareText = AppStrings.get(
+                                        S.home_invite_share_template,
+                                        detail.title,
+                                        detail.meetingCode,
+                                        detail.timeRange
+                                    )
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("CohavoraInvite", shareText))
+                                    showLocalToast(AppStrings.get(S.home_copied_invite_toast))
+                                }) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(tr(S.home_copy_invite_btn), fontSize = 12.sp)
                                 }
                             }
 
@@ -1433,11 +1433,12 @@ fun HomeScreen(
                     }
 
                     HomeSheet.ProfileEdit -> {
-                        EffectBox(EffectScene.Panel, Modifier.fillMaxWidth(), renderBackground = activeMeetingId == null) {
-                            Box(Modifier.padding(vertical = 14.dp)) {
-                                Text(tr(S.home_edit_profile_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                            }
-                        }
+                        Text(
+                            tr(S.home_edit_profile_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = p.text
+                        )
                         OutlinedTextField(
                             value = profileNick,
                             onValueChange = { profileNick = it },
@@ -1593,19 +1594,17 @@ fun HomeScreen(
                         )
                     }
                     HomeSheet.ActiveSessions -> {
-                        EffectBox(EffectScene.Panel, renderBackground = activeMeetingId == null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(tr(S.home_sessions_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                                    Text(tr(S.home_sessions_sheet_subtitle), fontSize = 12.sp, color = p.textSub)
-                                }
-                                TextButton(onClick = onRefreshActiveSessions, enabled = !activeSessionsLoading) {
-                                    Text(tr(S.home_sessions_refresh))
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr(S.home_sessions_sheet_title), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
+                                Text(tr(S.home_sessions_sheet_subtitle), fontSize = 12.sp, color = p.textSub)
+                            }
+                            TextButton(onClick = onRefreshActiveSessions, enabled = !activeSessionsLoading) {
+                                Text(tr(S.home_sessions_refresh))
                             }
                         }
                         if (activeSessionsLoading && activeSessions.isEmpty()) {

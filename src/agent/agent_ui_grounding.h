@@ -12,6 +12,8 @@ namespace OpenMeeting {
 
 [[nodiscard]] QString localizedBooleanSettingLabel(bool enabled);
 [[nodiscard]] QString localizedThemeLabel(const QString &themeId);
+[[nodiscard]] QString localizedVisualEffectModeLabel(const QString &modeId);
+[[nodiscard]] QString localizedNoiseSuppressionModeLabel(const QString &modeId);
 [[nodiscard]] QString localizedLanguageLabel(const QString &langId);
 [[nodiscard]] QString localizedParticipantNameDisplayLabel(const QString &mode);
 [[nodiscard]] QString localizedMirrorModeLabel(const QString &mode);

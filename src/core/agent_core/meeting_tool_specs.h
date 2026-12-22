@@ -60,7 +60,7 @@ struct ToolCallValidationResult {
     std::string error_message;
 };
 
-// Returns all 35 built-in meeting assistant tools across Desktop/Android/HarmonyOS.
+// Returns all 33 built-in meeting assistant tools across Desktop/Android/HarmonyOS.
 const std::vector<MeetingToolSpec>& AllMeetingToolSpecs();
 
 const MeetingToolSpec* FindMeetingToolSpec(std::string_view tool_id);

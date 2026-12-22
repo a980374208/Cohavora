@@ -567,6 +567,7 @@ export class AppSettingsStore {
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
       visualEffectMode: resolvedEffect,
       panelOpacityDelta: clampPanelOpacityDelta(Number(this.prefs.getSync('panelOpacityDelta', d.panelOpacityDelta))),
+      backgroundIdlePowerSave: Boolean(this.prefs.getSync('backgroundIdlePowerSave', d.backgroundIdlePowerSave)),
       appearanceMode: appearanceModeFromStorage(rawAppearance),
       appLanguage: AppLocale.appLanguageFromStorage(rawLang),
       defaultMicOn: Boolean(this.prefs.getSync('defaultMicOn', d.defaultMicOn)),
@@ -947,6 +948,7 @@ export class AppSettingsStore {
     prefsDirty = this.putBoolIfChanged('trustUserCa', reconciled.trustUserCa) || prefsDirty;
     prefsDirty = this.putStringIfChanged('visualEffectMode', reconciled.visualEffectMode) || prefsDirty;
     prefsDirty = this.putNumberIfChanged('panelOpacityDelta', clampPanelOpacityDelta(reconciled.panelOpacityDelta)) || prefsDirty;
+    prefsDirty = this.putBoolIfChanged('backgroundIdlePowerSave', reconciled.backgroundIdlePowerSave) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appearanceMode', reconciled.appearanceMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('appLanguage', reconciled.appLanguage) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('defaultMicOn', reconciled.defaultMicOn) || prefsDirty;
@@ -1040,6 +1042,7 @@ export class AppSettingsStore {
     snap['trustUserCa'] = s.trustUserCa;
     snap['visualEffectMode'] = s.visualEffectMode;
     snap['panelOpacityDelta'] = clampPanelOpacityDelta(s.panelOpacityDelta);
+    snap['backgroundIdlePowerSave'] = s.backgroundIdlePowerSave;
     snap['appearanceMode'] = s.appearanceMode;
     snap['appLanguage'] = s.appLanguage;
     snap['defaultMicOn'] = s.defaultMicOn;

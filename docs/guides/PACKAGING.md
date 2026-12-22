@@ -12,7 +12,9 @@ Complete the Windows Release build described in [BUILD.md](BUILD.md#windows-desk
 cpack --config out/build/windows-x64-release/CPackConfig.cmake -C Release -G ZIP
 ```
 
-Output is written to `out/build/windows-x64-release/packages/` as `Cohavora-<version>-Windows-x64.zip`. Preserve the relative runtime layout inside the archive when extracting or distributing:
+Output is written to `out/build/windows-x64-release/packages/` as `Cohavora-<version>-Windows-x64.zip`. With the default `COHAVORA_BUILTIN_RENDER_BACKENDS=ON`, DX11 and OpenGL render backends are statically linked into `Cohavora.exe`, so the default ZIP ships `Cohavora.exe` directly with no `renderers/` directory.
+
+If you explicitly configured with `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF`, CPack also bundles the standalone override modules and you must preserve the relative layout when extracting or distributing:
 
 ```text
 Cohavora.exe
@@ -73,27 +75,29 @@ $Installer = 'out/installer/Cohavora-<version>-x64-Setup.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Installer Authenticode verification failed' }
 ```
 
-After verifying the installer signature, generate the Ed25519-signed `latest.json` with `packaging/updates/update_manifest.py create`. **Do not re-sign or modify the installer after generating `latest.json`.**
+After verifying the installer signature, generate the Ed25519-signed `latest.json` with `packaging/updates/update_manifest.py create`. **Do not re-sign or modify the installer after generating `latest.json`.** Windows update checks default to HTTPS (`COHAVORA_UPDATE_ALLOW_HTTP_ORIGIN=OFF`) and enforce `WinVerifyTrust` Authenticode verification before launching the installer (supporting optional `COHAVORA_UPDATE_TRUSTED_SIGNER_SHA256S` / `COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES` certificate pinning and optional manifest `expires_at` freshness).
 
 ### Preprocessor Parameters & Behavior
 
-- Standard packages bundle `Cohavora.exe`, `renderers/*.dll`, application icons, and [LICENSE](../../LICENSE). Pass `-IncludeHevc` to `build-installer.ps1` to verify and bundle the optional HEVC decoder runtime and its licenses.
+- Standard packages bundle `Cohavora.exe`, application icon (`cohavora.ico`), and [LICENSE](../../LICENSE) (DX11/OpenGL renderers are statically linked by default, and upgrades automatically remove legacy `renderers/*.dll`). Pass `-ExternalRenderers` to `build-installer.ps1` (or `/DExternalRenderers=1` to `ISCC.exe`) only when packaging a build configured with `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF`. Pass `-IncludeHevc` to `build-installer.ps1` to verify against [h265-runtime-profile.json](../../build/prepare/h265-runtime-profile.json) and bundle the minimal LGPLv2.1 HEVC decoder runtime (`avcodec-61.dll`, `avutil-59.dll`, `licenses/ffmpeg/COPYING.LGPLv2.1`); legacy GPL/x264/swresample/zlib extras are retired unconditionally on upgrade.
 - `AppBuildDir` defaults to `../Cohavora-test/build-debug/src/app/Release/` when compiling the `.iss` directly; override it to point at `out/build/windows-x64-release/src/app/Release` or a clean `cmake --install` staging directory.
 - Installer behavior: supports Simplified Chinese & English, desktop shortcuts, optional auto-launch, per-machine (`/ALLUSERS`) or per-user (`/CURRENTUSER`) installation, in-place upgrades via fixed `AppId`, and silent installation (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="<path>"`). User data/credentials are preserved on uninstall.
 - NSIS via CPack (`-G NSIS`) remains an independent legacy entry with separate uninstall metadata; do not mix upgrades between Inno Setup and NSIS.
 
 | Parameter | Default / Purpose |
 | --- | --- |
-| `AppBuildDir` | Runtime directory containing `Cohavora.exe` and `renderers/`, or a clean `cmake --install` staging tree |
+| `AppBuildDir` | Runtime directory containing `Cohavora.exe` (plus `renderers/` only when `ExternalRenderers` is enabled), or a clean `cmake --install` staging tree |
 | `OutputDir` | `out/installer/` under the repository root |
 | `ChineseMessagesFile` | `Languages/ChineseSimplified.isl` in the Inno Setup installation directory |
-| `PackageCompression` | `lzma2/max` (use `lzma2/fast` for rapid local iteration) |
-| `IncludeHevc` | Omitted by default; verified and enabled via `-IncludeHevc` on `build-installer.ps1` |
+| `PackageCompression` | `lzma2/ultra64` (with `LZMADictionarySize=65536` and `SolidCompression=yes`; pass `-Compression lzma2/fast` or `/DPackageCompression=lzma2/fast` for rapid local iteration) |
+| `ExternalRenderers` | Omitted by default (static builtin renderers); pass `-ExternalRenderers` to `build-installer.ps1` or `/DExternalRenderers=1` for `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF` builds |
+| `IncludeHevc` | Omitted by default; verified and enabled via `-IncludeHevc` on `build-installer.ps1` (minimal LGPLv2.1 `avcodec-61.dll` + `avutil-59.dll` + `COPYING.LGPLv2.1`) |
 
 ---
 
-## Ubuntu, Android & Update Manifests
+## Ubuntu, Android, HarmonyOS & Update Manifests
 
-- **Ubuntu Packages (`DEB` / `.tar.gz` / debug symbols)**: After building `ubuntu-x64` (`--build-dir out/build/ubuntu-x64`) or `ubuntu-product`, run [packaging/linux/package.py](../../packaging/linux/package.py) to validate source/license materials and package via CPack. See [Ubuntu Packaging Guide](../../packaging/linux/README.md).
-- **Android Packages (`APK` / `AAB`)**: Build in `android/` via `:app:assembleDebug` (debug), `:app:assembleLocalRelease` (local R8/ProGuard verification), `:app:assembleRelease` / `:app:bundleRelease` (production signed), or `:app:assembleDirectRelease` (production APK with direct-distribution updater). See [Android Release Guide](../../packaging/README.android-release.md).
-- **Multi-Platform Signed Update Manifests & Symbols**: Windows (`update_manifest.py`), Linux (`linux_update_manifest.py`), and Android (`android_update_manifest.py`) each use independent Ed25519 manifests and public-key trust settings; see [Update Tools Guide](../../packaging/updates/README.md) and [Symbol Archiving Guide](../../packaging/README.symbols.md).
+- **Ubuntu Packages (`DEB` / `.tar.xz` / debug symbols / VAAPI companion archive)**: After building `ubuntu-x64` (`--build-dir out/build/ubuntu-x64`) or `ubuntu-product`, run [packaging/linux/package.py](../../packaging/linux/package.py) to validate source/license materials and package via CPack. `--generator all` defaults to `DEB` (`zstd` compression) + `TXZ` (`.tar.xz`; `TGZ` remains selectable via `--generator TGZ`) and emits the LGPLv2.1 VAAPI companion source/relink archive (`cohavora-vaapi-source-relink-<version>.tar.xz` + `.sha256`) unless `COHAVORA_LINUX_EMBED_VAAPI_SOURCE=ON`. See [Ubuntu Packaging Guide](../../packaging/linux/README.md).
+- **Android Packages (`APK` / `AAB` / Optional Plugin APKs)**: Build in `android/` via `:app:assembleDebug` (debug), `:app:assembleLocalRelease` (local R8/ProGuard verification), `:app:assembleRelease` / `:app:bundleRelease` (production signed; pass `-PcohavoraBundlePackaging=true` for AAB non-legacy `jniLibs` packaging), or `:app:assembleDirectRelease` (production APK with direct-distribution updater), plus optional companion plugin APKs (`:plugin-ai-litert`, `:plugin-ai-qnn` with `v68` / `v69` / `v73` / `v75` / `v79` HTP flavors, and `:plugin-asr`). See [Android Release Guide](../../packaging/README.android-release.md).
+- **HarmonyOS NEXT Packages (Signed Release HAP & Verification)**: Build `kernel-ohos-arm64-release` (`OHOS_STL=c++_static`, `COHAVORA_ENABLE_AUTOMATION_WS=OFF`), stage native libs via `python harmony/scripts/stage_native_libs.py --build-type release --arch arm64-v8a`, build the signed Release HAP via Hvigor (requires signing env vars + 64-hex `COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX`; `harmony/entry/build-profile.json5` strips debug symbols and excludes `x86_64`), and verify with [harmony/scripts/verify_ohos_release.py](../../harmony/scripts/verify_ohos_release.py).
+- **Multi-Platform Signed Update Manifests & Symbols**: Windows (`update_manifest.py`, `schema 1`), Linux (`linux_update_manifest.py`, `schema 2`), Android (`android_update_manifest.py`, `schema 3`), and HarmonyOS ([ohos_update_manifest.py](../../packaging/updates/ohos_update_manifest.py), `schema 3` + bounded HAP Central-Directory verification) each use independent Ed25519 manifests and public-key trust settings, all supporting optional `expires_at` anti-replay freshness. See [Update Tools Guide](../../packaging/updates/README.md) and [Symbol Archiving Guide](../../packaging/README.symbols.md).

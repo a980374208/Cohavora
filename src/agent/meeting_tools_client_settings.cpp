@@ -241,6 +241,12 @@ QJsonObject serializeClientPreferences(
 		if (hostSettings->getTheme) {
 			payload.insert(QStringLiteral("theme"), hostSettings->getTheme());
 		}
+		if (hostSettings->getVisualEffectMode) {
+			payload.insert(QStringLiteral("visualEffectMode"), hostSettings->getVisualEffectMode());
+		}
+		if (hostSettings->getPanelOpacityPercent) {
+			payload.insert(QStringLiteral("panelOpacityPercent"), hostSettings->getPanelOpacityPercent());
+		}
 		if (hostSettings->getLanguage) {
 			payload.insert(QStringLiteral("language"), hostSettings->getLanguage());
 		}
@@ -535,9 +541,15 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 		props.insert(QStringLiteral("theme"), makeProp(
 			QStringLiteral("string"),
 			QStringLiteral("Application UI theme (Settings > General > Theme): pass 'system' (System), 'light' (Light), 'dark' (Dark), or 'teal' (Teal).")));
+		props.insert(QStringLiteral("visual_effect_mode"), makeProp(
+			QStringLiteral("string"),
+			QStringLiteral("Background effect mode (Settings > General > Appearance & Language > Background effects): 'off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', or 'contours'.")));
+		props.insert(QStringLiteral("panel_opacity_percent"), makeProp(
+			QStringLiteral("integer"),
+			QStringLiteral("Glass panel opacity percent (Settings > General > Appearance & Language > Panel Opacity): integer 40 to 100.")));
 		props.insert(QStringLiteral("language"), makeProp(
 			QStringLiteral("string"),
-			QStringLiteral("Application UI language (Settings > General > Language, takes effect on next launch): pass 'system' (Follow system), 'zh_CN' (Simplified Chinese), or 'en_US' (English).")));
+			QStringLiteral("Application UI language (Settings > General > Language, applies immediately and is saved for the next launch): pass 'system' (Follow system), 'zh_CN' (Simplified Chinese), or 'en_US' (English).")));
 		props.insert(QStringLiteral("camera_device_id"), makeProp(
 			QStringLiteral("string"),
 			QStringLiteral("Preferred camera device ID (from list_media_devices, or empty string for default).")));
@@ -626,7 +638,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 					QCoreApplication::translate("MeetingUI", "Quit when the main window is closed"),
 					curMedia ? std::optional<bool>(curMedia->quitOnMainWindowClose) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("screen_share_exclude_self_windows"),
-					QCoreApplication::translate("MeetingUI", "Hide floating toolbars and panels from shared view"),
+					QCoreApplication::translate("MeetingUI", "Exclude Cohavora windows from shared screen"),
 					curMedia ? std::optional<bool>(curMedia->screenShareExcludeSelfWindows) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("screen_share_show_region_border"),
 					QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
@@ -833,6 +845,38 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 				lines.push_back(QStringLiteral("%1 -> %2")
 					.arg(QCoreApplication::translate("MeetingUI", "Theme"),
 						formatPreferenceDisplayWithParam(localizedThemeLabel(*themeOpt), *themeOpt)));
+			}
+
+			if (args.contains(QStringLiteral("visual_effect_mode"))) {
+				const QString raw = args.value(QStringLiteral("visual_effect_mode")).toString().trimmed().toLower();
+				QString norm = (raw == QStringLiteral("simple")) ? QStringLiteral("off") : raw;
+				static const QStringList kValidFx = {
+					QStringLiteral("off"), QStringLiteral("nebula"), QStringLiteral("tide"),
+					QStringLiteral("aurora"), QStringLiteral("orbit"), QStringLiteral("bokeh"),
+					QStringLiteral("contours"),
+				};
+				if (!kValidFx.contains(norm)) {
+					outError = QStringLiteral("Invalid visual_effect_mode '%1'. Use off, nebula, tide, aurora, orbit, bokeh, or contours.").arg(raw);
+					return false;
+				}
+				out.normalizedArgs.insert(QStringLiteral("visual_effect_mode"), norm);
+				lines.push_back(QStringLiteral("%1 -> %2")
+					.arg(QCoreApplication::translate("MeetingUI", "Background effects"),
+						formatPreferenceDisplayWithParam(localizedVisualEffectModeLabel(norm), norm)));
+			}
+
+			if (args.contains(QStringLiteral("panel_opacity_percent"))) {
+				const QJsonValue v = args.value(QStringLiteral("panel_opacity_percent"));
+				const double d = v.toDouble(-1.0);
+				if (!v.isDouble() || !std::isfinite(d) || std::floor(d) != d || d < 40.0 || d > 100.0) {
+					outError = QStringLiteral("panel_opacity_percent must be an integer between 40 and 100.");
+					return false;
+				}
+				const int pct = static_cast<int>(d);
+				out.normalizedArgs.insert(QStringLiteral("panel_opacity_percent"), pct);
+				lines.push_back(QStringLiteral("%1 -> %2%")
+					.arg(QCoreApplication::translate("MeetingUI", "Panel Opacity"))
+					.arg(pct));
 			}
 
 			if (args.contains(QStringLiteral("language"))) {
@@ -1047,7 +1091,6 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			applySecBool(QStringLiteral("screen_share_e2ee"), sec.screenShareE2ee);
 			applySecBool(QStringLiteral("meeting_details_e2ee"), sec.meetingDetailsE2ee);
 			applySecBool(QStringLiteral("all_meetings_e2ee"), sec.allMeetingsE2ee);
-			applySecBool(QStringLiteral("persist_encrypted_meeting_history"), sec.persistEncryptedMeetingHistory);
 			if (secChanged) {
 				ctx.sessionManager->setMeetingSecurityPreferences(sec);
 			}
@@ -1058,6 +1101,16 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			}
 			if (args.contains(QStringLiteral("theme")) && ctx.hostSettings && ctx.hostSettings->setTheme) {
 				if (ctx.hostSettings->setTheme(args.value(QStringLiteral("theme")).toString())) {
+					otherChanged = true;
+				}
+			}
+			if (args.contains(QStringLiteral("visual_effect_mode")) && ctx.hostSettings && ctx.hostSettings->setVisualEffectMode) {
+				if (ctx.hostSettings->setVisualEffectMode(args.value(QStringLiteral("visual_effect_mode")).toString())) {
+					otherChanged = true;
+				}
+			}
+			if (args.contains(QStringLiteral("panel_opacity_percent")) && ctx.hostSettings && ctx.hostSettings->setPanelOpacityPercent) {
+				if (ctx.hostSettings->setPanelOpacityPercent(args.value(QStringLiteral("panel_opacity_percent")).toInt())) {
 					otherChanged = true;
 				}
 			}
@@ -1182,10 +1235,11 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 					return false;
 				}
 				const auto mode = livekit::ParseNoiseSuppressionMode(raw.toStdString());
-				out.normalizedArgs.insert(QStringLiteral("noise_suppression_mode"),
-					QString::fromLatin1(livekit::ToString(mode)));
+				const QString modeId = QString::fromLatin1(livekit::ToString(mode));
+				out.normalizedArgs.insert(QStringLiteral("noise_suppression_mode"), modeId);
 				lines.push_back(QCoreApplication::translate("MeetingUI", "Audio denoise mode -> %1")
-					.arg(QString::fromLatin1(livekit::ToString(mode))));
+					.arg(formatPreferenceDisplayWithParam(
+						localizedNoiseSuppressionModeLabel(modeId), modeId)));
 			}
 			if (args.contains(QStringLiteral("audio_denoise_plugin_id"))) {
 				const QString pid = args.value(QStringLiteral("audio_denoise_plugin_id")).toString().trimmed();

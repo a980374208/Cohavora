@@ -4,7 +4,7 @@ import android.view.Surface
 import java.nio.ByteBuffer
 
 /**
- * Native GLES2 rendering bridge (corresponding to libcohavora_surface_renderer.so).
+ * Native GLES2 rendering bridge (statically merged into libcohavora_kernel_jni.so).
  * Encapsulates EGL context management, AHardwareBuffer -> EGLImageKHR zero-copy rendering, and I420 GPU shader rendering.
  */
 object NativeSurfaceRendererBridge {
@@ -28,7 +28,7 @@ object NativeSurfaceRendererBridge {
     const val SYNC_POSIX_FD: Int = 3
 
     val isAvailable: Boolean = runCatching {
-        System.loadLibrary("cohavora_surface_renderer")
+        System.loadLibrary("cohavora_kernel_jni")
         true
     }.getOrDefault(false)
 

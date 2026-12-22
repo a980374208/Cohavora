@@ -256,6 +256,7 @@ import com.cohavora.core.model.RemoteControlPhase
 import com.cohavora.core.model.RoomAgentTranslationConfig
 import com.cohavora.core.model.RoomConnectionBannerState
 import com.cohavora.core.model.MeetingSpeechMode
+import com.cohavora.core.model.MeetingViewportCommand
 import com.cohavora.core.model.SystemNetworkHint
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.ShareQualityMode
@@ -480,6 +481,7 @@ fun MeetingScreen(
     onRemoteControlRightClick: (nx: Float, ny: Float) -> Unit = { _, _ -> },
     onRemoteControlScroll: (nx: Float, ny: Float, delta: Int) -> Unit = { _, _, _ -> },
     onRecoverEncryptionKey: (keyMaterial: String, onFinished: (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    viewportCommand: MeetingViewportCommand? = null,
     onViewportIntentChanged: (ViewportIntentUi) -> Unit = {},
     onVideoStageRectChanged: (android.graphics.Rect) -> Unit = {},
     danmakuState: DanmakuUiState = DanmakuUiState(),
@@ -989,6 +991,42 @@ fun MeetingScreen(
         gridPageCount = gridPages.size
     )
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerPageCount })
+    var appliedViewportCommandSeq by remember(roomState.meetingId) { mutableLongStateOf(0L) }
+    LaunchedEffect(viewportCommand, pagerPageCount, hasRemoteShare) {
+        val cmd = viewportCommand ?: return@LaunchedEffect
+        if (cmd.sequence <= appliedViewportCommandSeq) return@LaunchedEffect
+        val requestedLayout = cmd.layoutMode
+        if (requestedLayout != null && requestedLayout != layoutMode) {
+            layoutMode = requestedLayout
+        }
+        if (cmd.clearPinned) {
+            pinnedParticipantId = null
+            previousPrimaryId = null
+        }
+        val requestedPage = cmd.page
+        if (requestedPage != null) {
+            val rawTarget = requestedPage + if (hasRemoteShare) 1 else 0
+            if (rawTarget < pagerPageCount || requestedPage == 0 || pagerPageCount > 1) {
+                val targetPage = rawTarget.coerceIn(0, (pagerPageCount - 1).coerceAtLeast(0))
+                if (pagerState.currentPage != targetPage) {
+                    pagerState.scrollToPage(targetPage)
+                }
+                appliedViewportCommandSeq = cmd.sequence
+            }
+        } else {
+            appliedViewportCommandSeq = cmd.sequence
+        }
+    }
+
+    var prevGridPageSize by remember { mutableIntStateOf(gridPageSize) }
+    LaunchedEffect(gridPageSize) {
+        if (gridPageSize != prevGridPageSize) {
+            prevGridPageSize = gridPageSize
+            if (!hasRemoteShare || pagerState.currentPage > 0) {
+                pagerState.scrollToPage(if (hasRemoteShare) 1 else 0)
+            }
+        }
+    }
 
     LaunchedEffect(pagerPageCount) {
         if (pagerState.currentPage >= pagerPageCount) {

@@ -1,10 +1,15 @@
 #include "pipewire_capture.h"
 
 #include <pipewire/pipewire.h>
+#include <pipewire/version.h>
 #include <libyuv.h>
 #include <spa/buffer/meta.h>
+#include <spa/param/param.h>
+#if __has_include(<spa/param/buffers.h>)
 #include <spa/param/buffers.h>
+#endif
 #include <spa/param/video/format-utils.h>
+#include <spa/pod/iter.h>
 #include <spa/utils/result.h>
 
 #include <algorithm>
@@ -99,6 +104,25 @@ private:
 };
 
 
+#if PW_CHECK_VERSION(1, 0, 0)
+constexpr std::uint32_t kMetaVideoTransform = SPA_META_VideoTransform;
+constexpr std::uint32_t kMetaTransformationFlipped270 = SPA_META_TRANSFORMATION_Flipped270;
+using MetaVideoTransform = spa_meta_videotransform;
+static_assert(kMetaVideoTransform == 8);
+static_assert(kMetaTransformationFlipped270 == 7);
+static_assert(sizeof(MetaVideoTransform) == sizeof(std::uint32_t));
+#else
+// Ubuntu 22.04 ships PipeWire 0.3.48 whose SPA headers predate
+// SPA_META_VideoTransform. Keep the stable SPA 0.2 wire ABI values so a
+// single 22.04-built binary still handles buffer transforms on 24.04+.
+constexpr std::uint32_t kMetaVideoTransform = SPA_META_Busy + 1;
+static_assert(kMetaVideoTransform == 8);
+constexpr std::uint32_t kMetaTransformationFlipped270 = 7;
+struct MetaVideoTransform {
+    std::uint32_t transform;
+};
+#endif
+
 bool CpuFormat(std::uint32_t format) {
     return format == SPA_VIDEO_FORMAT_BGRA || format == SPA_VIDEO_FORMAT_BGRx ||
         format == SPA_VIDEO_FORMAT_RGBA || format == SPA_VIDEO_FORMAT_RGBx;
@@ -106,10 +130,15 @@ bool CpuFormat(std::uint32_t format) {
 }
 
 bool SupportedCpuFormat(const spa_video_info_raw &info) {
+#if PW_CHECK_VERSION(1, 0, 0)
+    const bool has_modifier_flag = (info.flags & SPA_VIDEO_FLAG_MODIFIER) != 0;
+#else
+    const bool has_modifier_flag = false;
+#endif
     return CpuFormat(info.format) && info.size.width >= 2 && info.size.height >= 2 &&
         info.size.width <= 16384 && info.size.height <= 16384 &&
         std::uint64_t(info.size.width) * info.size.height <= kMaximumPixels &&
-        !(info.flags & SPA_VIDEO_FLAG_MODIFIER) && info.modifier == 0;
+        !has_modifier_flag && info.modifier == 0;
 }
 
 std::unique_ptr<CpuFrame> CopyCpuBuffer(const spa_buffer &buffer, const spa_video_info_raw &format) {
@@ -141,9 +170,9 @@ std::unique_ptr<CpuFrame> CopyCpuBuffer(const spa_buffer &buffer, const spa_vide
             cropped_width > width - x || cropped_height > height - y) return {};
     }
     std::uint32_t transform = 0;
-    if (const auto *meta = static_cast<const spa_meta_videotransform*>(
-            spa_buffer_find_meta_data(&buffer, SPA_META_VideoTransform, sizeof(spa_meta_videotransform)))) {
-        if (meta->transform > SPA_META_TRANSFORMATION_Flipped270) return {};
+    if (const auto *meta = static_cast<const MetaVideoTransform*>(
+            spa_buffer_find_meta_data(&buffer, kMetaVideoTransform, sizeof(MetaVideoTransform)))) {
+        if (meta->transform > kMetaTransformationFlipped270) return {};
         transform = meta->transform;
     }
     auto frame = std::make_unique<CpuFrame>();
@@ -182,7 +211,7 @@ VideoFrame ConvertCpuFrame(const CpuFrame &pixels) {
     if (pixels.width < 2 || pixels.height < 2 || pixels.width > 16384 || pixels.height > 16384 ||
         std::uint64_t(pixels.width) * pixels.height > kMaximumPixels ||
         pixels.pixels.size() != std::size_t(pixels.width) * pixels.height * 4 ||
-        pixels.transform > SPA_META_TRANSFORMATION_Flipped270)
+        pixels.transform > kMetaTransformationFlipped270)
         throw std::runtime_error("capture_pixels_invalid");
     auto input = VideoFrame::create(pixels.width, pixels.height, VideoBufferType::I420);
     auto planes = input.planeInfos();
@@ -352,7 +381,9 @@ public:
         format_valid_ = false;
         ready_.store(false);
         spa_video_info_raw info{};
-        if (spa_format_video_raw_parse(param, &info) < 0 || !SupportedCpuFormat(info)) {
+        const bool has_modifier_prop =
+            spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+        if (has_modifier_prop || spa_format_video_raw_parse(param, &info) < 0 || !SupportedCpuFormat(info)) {
             failure_.store(PipeWireFailure::Format);
             ready_.store(false);
             return;
@@ -381,8 +412,8 @@ public:
                 SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_region)))),
             static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
                 SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
-                SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoTransform),
-                SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_videotransform)))),
+                SPA_PARAM_META_type, SPA_POD_Id(kMetaVideoTransform),
+                SPA_PARAM_META_size, SPA_POD_Int(sizeof(MetaVideoTransform)))),
             static_cast<spa_pod*>(spa_pod_builder_add_object(&builder,
                 SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
                 SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoDamage),

@@ -78,6 +78,9 @@ struct GlVideoCanvas::Scene {
 struct GlVideoCanvas::Worker {
     std::mutex mutex;
     std::condition_variable wake;
+    std::condition_variable state_cv;
+    bool in_surface_op = false; // guarded by mutex
+    bool exited = false;        // guarded by mutex
     // Complete snapshots, not deltas: replacement cannot lose removals/uploads.
     // At most one pending and one executing scene; no lock encloses driver work.
     std::shared_ptr<Scene> pending;
@@ -103,13 +106,49 @@ struct GlVideoCanvas::Worker {
         return reinterpret_cast<lk_render_gl_proc>(static_cast<QOpenGLContext*>(user)->getProcAddress(name));
     }
     void run(QWindow* surface, QSurfaceFormat format, std::shared_ptr<BackendModule> module) {
+        struct ExitGuard {
+            Worker* self;
+            ~ExitGuard() {
+                std::lock_guard<std::mutex> lock(self->mutex);
+                self->in_surface_op = false;
+                self->exited = true;
+                self->state_cv.notify_all();
+            }
+        } exit_guard{this};
+        struct SurfaceOpGuard {
+            Worker* self;
+            bool active = false;
+            void enter() {
+                std::lock_guard<std::mutex> lock(self->mutex);
+                self->in_surface_op = true;
+                active = true;
+            }
+            void leave() {
+                if (!active) return;
+                std::lock_guard<std::mutex> lock(self->mutex);
+                self->in_surface_op = false;
+                active = false;
+                self->state_cv.notify_all();
+            }
+            ~SurfaceOpGuard() { leave(); }
+        };
+
         // The native surface exists before this thread starts. Only GL surface
         // operations run here; all QWidget/QWindow mutations stay on the UI.
         QOpenGLContext context;
         context.setFormat(format);
         activity->busySince.store(Now());
         if (!context.create()) { failed("context-create-failed"); return; }
-        if (!context.makeCurrent(surface)) { failed("make-current-failed"); return; }
+        {
+            SurfaceOpGuard init_op{this};
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stop.load()) return;
+                in_surface_op = true;
+                init_op.active = true;
+            }
+            if (!context.makeCurrent(surface)) { failed("make-current-failed"); return; }
+        }
         static std::atomic<uint64_t> generation{1};
         const auto contextGeneration = generation.fetch_add(1);
         auto* gl = context.extraFunctions();
@@ -181,7 +220,16 @@ struct GlVideoCanvas::Worker {
             activity->busySince.store(Now());
             // Poll even with a static video; never present an unexposed window.
             if (!healthy()) break;
-            if (!scene || !exposed.load()) { activity->busySince.store(0); continue; }
+            SurfaceOpGuard frame_op{this};
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stop.load() || !scene || !exposed.load()) {
+                    activity->busySince.store(0);
+                    continue;
+                }
+                in_surface_op = true;
+                frame_op.active = true;
+            }
             if (!context.makeCurrent(surface)) { lost = true; failed("make-current-failed"); break; }
             if (!healthy()) break;
             auto target = scene->target;
@@ -314,7 +362,11 @@ struct GlVideoCanvas::Worker {
         uploaded.clear();
         if (device) device->Reset(lost ? LK_RENDER_DESTROY_ABANDON_GL : LK_RENDER_DESTROY_RELEASE);
         device.reset();
-        context.doneCurrent();
+        {
+            SurfaceOpGuard done_op{this};
+            done_op.enter();
+            context.doneCurrent();
+        }
         activity->busySince.store(0);
     }
 };
@@ -335,15 +387,29 @@ public:
         format.setOption(QSurfaceFormat::ResetNotification);
         format.setRedBufferSize(8); format.setGreenBufferSize(8); format.setBlueBufferSize(8); format.setAlphaBufferSize(8);
         format.setDepthBufferSize(0); format.setStencilBufferSize(0); format.setSamples(0);
+        if (host_->wayland_surface_) format.setSwapInterval(0);
         setFormat(format);
         if (host_->wayland_surface_) observeGeometry();
     }
-    void retire() {
+    ~Surface() override {
+        for (const auto& widget : geometry_observers_) {
+            if (widget) widget->removeEventFilter(this);
+        }
+        geometry_observers_.clear();
+        if (auto* host = host_.data()) {
+            host_ = nullptr;
+            host->onSurfaceDestroyed(this);
+        }
+    }
+    void detachHost() {
         for (const auto& widget : geometry_observers_) {
             if (widget) widget->removeEventFilter(this);
         }
         geometry_observers_.clear();
         host_ = nullptr;
+    }
+    void retire() {
+        detachHost();
         hide(); setParent(nullptr); QObject::setParent(nullptr);
     }
 protected:
@@ -364,10 +430,19 @@ protected:
         return false;
     }
     void exposeEvent(QExposeEvent*) override { if (host_) host_->requestRender(); }
-    void resizeEvent(QResizeEvent*) override { if (host_) QTimer::singleShot(0, host_, [host = host_] { host->requestRender(); }); }
+    void resizeEvent(QResizeEvent*) override {
+        if (auto* host = host_.data()) {
+            QTimer::singleShot(0, host, [host = QPointer<GlVideoCanvas>(host)] {
+                if (host) host->requestRender();
+            });
+        }
+    }
     bool event(QEvent* e) override {
-        if (ForwardVideoSurfaceInput(host_, e)) {
-            setCursor(host_->cursor()); return true;
+        if (auto* host = host_.data()) {
+            if (ForwardVideoSurfaceInput(host, e)) {
+                setCursor(host->cursor());
+                return true;
+            }
         }
         return QWindow::event(e);
     }
@@ -377,12 +452,12 @@ private:
             if (widget) widget->removeEventFilter(this);
         }
         geometry_observers_.clear();
-        for (auto* widget = static_cast<QWidget*>(host_); widget; widget = widget->parentWidget()) {
+        for (auto* widget = static_cast<QWidget*>(host_.data()); widget; widget = widget->parentWidget()) {
             widget->installEventFilter(this);
             geometry_observers_.emplace_back(widget);
         }
     }
-    GlVideoCanvas* host_;
+    QPointer<GlVideoCanvas> host_;
     std::vector<QPointer<QWidget>> geometry_observers_;
 };
 
@@ -399,10 +474,46 @@ GlVideoCanvas::GlVideoCanvas(std::shared_ptr<BackendModule> module, QWidget* par
     connect(watchdog_, &QTimer::timeout, this, &GlVideoCanvas::pollWorker);
     connect(this, &VideoCanvas::rendererUnavailable, this, [this] { failed_ = true; releaseRenderer(); });
 }
-QWindow* GlVideoCanvas::windowSurface() const { return surface_; }
+QWindow* GlVideoCanvas::windowSurface() const { return surface_.data(); }
+bool GlVideoCanvas::ensureSurface() {
+    if (failed_) return false;
+    if (!surface_) {
+        if (worker_) {
+            fail(RenderGpuFailure::SurfaceLost);
+            return false;
+        }
+        surface_ = new Surface(this);
+    }
+    return surface_ != nullptr;
+}
+void GlVideoCanvas::onSurfaceDestroyed(Surface* surface) {
+    if (surface_ != surface) return;
+    surface_ = nullptr;
+    if (failed_) return;
+    if (worker_) {
+        fail(RenderGpuFailure::SurfaceLost);
+        return;
+    }
+    if (isVisible()) {
+        QTimer::singleShot(0, this, [self = QPointer<GlVideoCanvas>(this)] {
+            if (!self || self->failed_ || self->worker_ || !self->isVisible()) return;
+            if (!self->ensureSurface()) return;
+            if (self->wayland_surface_) self->window()->winId();
+            else self->winId();
+            self->syncSurfaceGeometry();
+            if (self->failed_ || !self->surface_) return;
+            if (!self->surface_->isVisible()) self->surface_->show();
+            self->requestRender();
+        });
+    }
+}
 void GlVideoCanvas::syncSurfaceGeometry() {
-    if (failed_ || !surface_) return;
+    if (failed_) return;
+    if (!surface_ && !isVisible()) return;
+    const bool recreated = !surface_;
+    if (!ensureSurface()) return;
     auto* root = window();
+    if (!root) return;
     auto* parent = wayland_surface_ ? root->windowHandle() : windowHandle();
     if (!parent) return;
     if (surface_->parent() != parent) {
@@ -413,10 +524,21 @@ void GlVideoCanvas::syncSurfaceGeometry() {
     }
     surface_->setGeometry(wayland_surface_
         ? QRect(mapTo(root, QPoint()), size()) : rect());
+    if (recreated && isVisible() && !surface_->isVisible()) {
+        surface_->show();
+    }
 }
-GlVideoCanvas::~GlVideoCanvas() { stopRendering(); releaseRenderer(); delete surface_; }
+GlVideoCanvas::~GlVideoCanvas() {
+    stopRendering();
+    QPointer<Surface> ownedSurface = worker_ ? QPointer<Surface>{} : surface_;
+    releaseRenderer();
+    if (ownedSurface) {
+        ownedSurface->retire();
+        delete ownedSurface.data();
+    }
+}
 void GlVideoCanvas::startWorker() {
-    if (worker_ || failed_ || !surface_->isExposed()) return;
+    if (worker_ || failed_ || !surface_ || !surface_->isExposed()) return;
     // Qt 5's Windows EGL plugin inherits the base capability's constant false
     // (qwindowsopenglcontext.h), unlike WGL's override. Our bundled ANGLE path
     // uses one unshared context created/used/destroyed on ONE render owner; it
@@ -446,7 +568,8 @@ void GlVideoCanvas::startWorker() {
     worker_ = std::make_shared<Worker>();
     auto state = worker_;
     TrackWorkerActivity(state->activity);
-    auto* surface = surface_;
+    auto* surface = surface_.data();
+    QPointer<Surface> surfaceGuard(surface);
     auto* thread = QThread::create([state, surface, format = surface->format(), module = module_] {
         try { state->run(surface, format, module); }
         catch (...) {
@@ -460,10 +583,13 @@ void GlVideoCanvas::startWorker() {
     activeWorkers.fetch_add(1);
     // No completion callback references a canvas. GUI cleanup runs only after
     // both retirement and owner exit; a stuck owner pins its surface/module.
-    connect(thread, &QThread::finished, qApp, [thread, surface, state] {
+    connect(thread, &QThread::finished, qApp, [thread, surfaceGuard, state] {
         state->finished = true;
         activeWorkers.fetch_sub(1);
-        if (state->stop.load()) surface->deleteLater();
+        if (state->stop.load() && surfaceGuard) {
+            surfaceGuard->retire();
+            surfaceGuard->deleteLater();
+        }
         thread->deleteLater();
     });
     thread->start();
@@ -471,7 +597,7 @@ void GlVideoCanvas::startWorker() {
 }
 void GlVideoCanvas::showEvent(QShowEvent* e) {
     QWidget::showEvent(e);
-    if (failed_ || !surface_) return;
+    if (!ensureSurface()) return;
     if (wayland_surface_) window()->winId();
     else winId(); // Create the raster host handle on UI before parenting the GL child.
     syncSurfaceGeometry();
@@ -480,8 +606,14 @@ void GlVideoCanvas::showEvent(QShowEvent* e) {
 }
 void GlVideoCanvas::hideEvent(QHideEvent* e) {
     QWidget::hideEvent(e);
+    if (worker_) worker_->exposed.store(false, std::memory_order_release);
+    if (wayland_surface_ && worker_) {
+        std::unique_lock<std::mutex> lock(worker_->mutex);
+        worker_->state_cv.wait_for(
+            lock, std::chrono::milliseconds(100),
+            [&] { return !worker_->in_surface_op || worker_->exited; });
+    }
     if (surface_) surface_->hide();
-    if (worker_) worker_->exposed.store(false);
 }
 void GlVideoCanvas::resizeEvent(QResizeEvent* e) {
     QWidget::resizeEvent(e);
@@ -492,7 +624,7 @@ void GlVideoCanvas::requestRender() {
     if (failed_ || !surface_) return;
     startWorker();
     if (worker_) {
-        const bool exposed = isVisible() && surface_->isExposed();
+        const bool exposed = isVisible() && surface_ && surface_->isExposed();
         const bool previously_exposed = worker_->exposed.exchange(exposed);
         if (exposed && !previously_exposed && !initialized_) {
             // A hidden surface deliberately cannot present. Start a fresh
@@ -561,6 +693,7 @@ void GlVideoCanvas::releaseRenderer() {
     watchdog_->stop();
     if (worker_) {
         worker_->activity->retired.store(true, std::memory_order_release);
+        worker_->exposed.store(false, std::memory_order_release);
         worker_->stop.store(true);
         std::shared_ptr<Scene> dropped_pending;
         std::vector<std::shared_ptr<Scene>> dropped_recycled;
@@ -570,12 +703,30 @@ void GlVideoCanvas::releaseRenderer() {
             dropped_recycled = std::exchange(worker_->recycled, {});
         }
         worker_->wake.notify_one();
+        bool worker_exited = true;
+        if (wayland_surface_) {
+            std::unique_lock<std::mutex> lock(worker_->mutex);
+            worker_exited = worker_->state_cv.wait_for(
+                lock, std::chrono::milliseconds(250),
+                [&] { return worker_->exited; });
+        }
         // Detach from the widget's native parent before it can be destroyed.
-        // No Qt window container retains a second owning pointer to this child.
-        surface_->retire();
-        if (worker_->finished) surface_->deleteLater();
-        surface_ = nullptr;
+        // On Wayland, if the worker has not exited yet, only detach from host now
+        // and let QThread::finished call retire() + deleteLater() after doneCurrent().
+        if (surface_) {
+            if (wayland_surface_ && !worker_exited) {
+                surface_->detachHost();
+            } else {
+                surface_->retire();
+                if (worker_->finished) surface_->deleteLater();
+            }
+            surface_ = nullptr;
+        }
         worker_.reset();
+    } else if (surface_) {
+        surface_->retire();
+        surface_->deleteLater();
+        surface_ = nullptr;
     }
     clearBackend();
     module_.reset();
@@ -607,7 +758,7 @@ VideoFrameGeometry GlVideoCanvas::frameGeometry(const std::string& key) const {
     return it->second.frame->geometry;
 }
 bool GlVideoCanvas::beginFrame(QSize& pixels) {
-    if (failed_ || !worker_) return false;
+    if (failed_ || !worker_ || !surface_) return false;
     const auto dpr = surface_->devicePixelRatio();
     pixels = QSize(qRound(surface_->width()*dpr), qRound(surface_->height()*dpr));
     if (!scene_pool_.empty()) {

@@ -1,22 +1,41 @@
 {
   "schema_version": 1,
   "qt": {
-    "archive": "cohavora-libraries-ubuntu2404-x64-qt-5.15.18-20261110.zip",
-    "url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-5.15.18-20260925/cohavora-libraries-ubuntu2404-x64-qt-5.15.18-20261110.zip",
-    "size": 1041161646,
-    "sha256": "d5aad7fba9aab052b489635fe9274716e3aa1303c912b97bf82c50a2dfae0396",
+    "archive": "cohavora-libraries-ubuntu2204-x64-qt-6.11.0-20261222.zip",
+    "url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-6.11.0-20261220/cohavora-libraries-ubuntu2204-x64-qt-6.11.0-20261222.zip",
+    "size": 99611546,
+    "sha256": "2c7ac49fb72713f0a44ece95f2d75253c85c6893bb2ed1b6db6fb05f3a98f646",
     "archive_prefix": "Libraries/linux64",
-    "file_count": 4150,
+    "file_count": 5181,
     "required_files": {
-      "bin/qmake": "238d21ca78f004d93397b60a6c93dd37eadc27270ebc1c064d0e7c8bc6824cc0",
-      "lib/cmake/Qt5/Qt5Config.cmake": "ee4bb67d5824ff880ec2f2aa2ce09b3c4860ac0339a4cad6ffd7df87aa1d5dc0",
-      "lib/libQt5Core.a": "9b513afed1dfd1364f24a7a62338d6d7bef86f9cb140711c2e5ac8d87e32e3ef",
-      "lib/libQt5Gui.a": "c12cb2ef1a4b89558a263d1a9a63bec472e77cd0ba57c37e05842b04f0278e4c",
-      "lib/libQt5Widgets.a": "cae4cbd15aec77ea09df45605711590c27b07bd73c64aaa5d4e7aa70918d9068",
-      "lib/libQt5Network.a": "d12ca95e3529c2f8eeae6a3cdc3394192e613b2c3ca13e32bcdef62120e0d121",
-      "lib/libQt5Svg.a": "7719f019bf78b3f775140281d7a17332204e31b3ce1bac774267df1eab9a1b59",
-      "plugins/platforms/libqxcb.a": "7d5f791b434e42509044e2e33baf2a27e4729e652efb8ec898836355a860e195",
-      "licenses/README.md": "ffb1c87e4a2ae8ea95573f2679f78ddabbe3c32561d995ba30f84b31bb395223"
+      "bin/qmake": "79c1df00e6ac53cd065da90f4fc872cd86e46280b9c787db9919873297fba219",
+      "bin/qsb": "e3b20e08e752eba0910b0733ec8a914fffe92867991871d78d8ce1a70735504c",
+      "bin/lupdate": "64010cc43771ffacd745f1176c986ef86bb777da9531872757c057d6e6af675c",
+      "bin/lrelease": "93901a5d9f6888ac0f922f428b87f1d79c26075661f9a8f4008330dcf8d70c49",
+      "lib/cmake/Qt6/Qt6Config.cmake": "934282dfda5068d98967db740905731ce0bd2b76c53d7da7f00bab6b06e61e8b",
+      "lib/cmake/Qt6WaylandClient/Qt6WaylandClientConfig.cmake": "377ff6a74ad01cacc270ca72b5c6dcd26b978b1b089e7834a90f62d6816aa11a",
+      "lib/cmake/Qt6WaylandClientPrivate/Qt6WaylandClientPrivateConfig.cmake": "59078f05cc041bafc04aa103cdd6d07b7377b4279c44e59daa9b5b0115acb5fe",
+      "lib/libQt6Core.a": "325a300aff799ad2ab4965a2daa5bd44a981934336b510e0a5e934947658393a",
+      "lib/libQt6Gui.a": "331a683bb34cca3c73490dee8b68caf0aa8f86a732b31757eea7a826b3a21b7b",
+      "lib/libQt6Widgets.a": "97b6a83644a4ad1f2d7b8800258227a24ffa7c5058eb166bf5443c18998b1ce6",
+      "lib/libQt6Network.a": "640e5b735151f99c4f746fc9e962fb8e575f81b9cb63e7648ee17be818dadc52",
+      "lib/libQt6Svg.a": "ed4bcdeb0117869557c611bc65dd02ebc1a774396c5398d59c272f35e605df30",
+      "lib/libQt6OpenGL.a": "1a579159718c92186c57f3897f7cad910c0f1fff80555708c2b30cc3e64f9355",
+      "lib/libQt6OpenGLWidgets.a": "620660b39ae494f271e9fb19b84235c07df269594f01e998b38973de9c3e5e1a",
+      "lib/libQt6WaylandClient.a": "5c762c1807a578b77283244d284bac744aeff7684d5e9c2a82f7e6430deb6263",
+      "plugins/platforms/libqxcb.a": "c63173b8e681fa12191b911a7135827514fa29b4e7770a6bdbc8035657efd9ff",
+      "plugins/platforms/libqwayland.a": "8e5b008412f1f2e34d58676c8af918653a0d2326e09210b7e85f8d7f5cb2722b",
+      "plugins/platforms/libqoffscreen.a": "4ae892bde144b698dfeb41c95b69d40d81617a161f9a05b4b0dfb2ebe687ef83",
+      "plugins/wayland-shell-integration/libxdg-shell.a": "b31b3d35a9a8c78e1fb1b5cd9aa0c0f2e2dad3e8897ad8c546a8a38f994c6eed",
+      "plugins/wayland-decoration-client/libbradient.a": "15a7d2b12db1a63dca613cde6fd7c683b0c2aadcd85995b732538d7b8a13e42c",
+      "plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.a": "015026a90151a02dd60c3e38d78229de28ae29070b2135feeec9ca52ab39bf39",
+      "plugins/imageformats/libqwebp.a": "27611a5fb9d63eb5dfadd59a896a6f6349315b98d4987265262de32641c3214e",
+      "plugins/imageformats/libqsvg.a": "ae071067cff3e17e2e1131e16548e3568d289f0855de88e9d16b51780636e69e",
+      "plugins/imageformats/libqjpeg.a": "384d8237a61cd91e26f391da7d9b75cc9fccf8a618fc560be27e83684476313a",
+      "plugins/iconengines/libqsvgicon.a": "75bfdbcfa4d1c2955aa323f94be8b58cdf6482a36670c3a3c3b9220edac9f49e",
+      "plugins/tls/libqopensslbackend.a": "f7ec7f6175a9abd16c1ba29180484e9041eef1a5c23beeff6f6f9970dfdf65cb",
+      "translations/qtbase_zh_CN.qm": "0481a9b92a6f0578400e960a7d5ee70217a6a450eaf7f98b7d32b8dbd0d58616",
+      "licenses/README.md": "332b16ea66e607b0f7586346b5cb561a1695d58633e49dbb9431b1ece210b38d"
     }
   },
   "webrtc": {
@@ -38,6 +57,24 @@
       "prefix/Debug/boringssl_prefix_symbols.h": "7cc32c840d4b110fd5fec4b5a59d8fc70a5119d313209a3f1c15ba453d0fa342",
       "metadata/package.json": "6f87bd01ae31a0a29cd4638f32440a9481e8534520b22a3baae7086954999788",
       "metadata/checksums.sha256": "826b1880e84df270a7812356d8d309e8b2a3b00fd7dc62a323f5ea36c2679a33"
+    }
+  },
+  "h265_runtime": {
+    "archive": "cohavora-h265-runtime-linux-x64-ffmpeg-7.1.1-lgpl-v1.zip",
+    "url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-linux-x64-ffmpeg-7.1.1-lgpl-v1.zip",
+    "size": 1154190,
+    "sha256": "d55abd5b568764d274a0b443e422d49acbc3f72e20c46c06db56660a0f6a84bb",
+    "archive_prefix": "h265-runtime",
+    "file_count": 124,
+    "profile": "h265-runtime-linux-profile.json",
+    "profile_sha256": "684fc9e5c6e7f7c82560dbe9302533abc49a14227602423cfeaea3898bc45fea",
+    "required_files": {
+      "lib/libavcodec.so.61": "71bf6d6d3f4493d97f8196eb03fae05d57472c233862329a5eee35c8a74b2ae2",
+      "lib/libavutil.so.59": "ed3b149d37e8f282fca3087ba2d1d713c0f46c7807cbf6ec71cdaca17d7d2b8b",
+      "include/libavcodec/avcodec.h": "d6dbc9694974237888592f71020092c4594511e762d609b0076a90e9696ad1b1",
+      "include/libavutil/version.h": "d9889f49a84933fee0a83f36f59d2fce87e16f9b66c4c7bfce56a2da59fecc40",
+      "licenses/ffmpeg/COPYING.LGPLv2.1": "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe",
+      "metadata/package.json": "684fc9e5c6e7f7c82560dbe9302533abc49a14227602423cfeaea3898bc45fea"
     }
   }
 }

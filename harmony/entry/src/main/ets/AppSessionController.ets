@@ -7,6 +7,7 @@ import { JSON, util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
+import BuildProfile from 'BuildProfile';
 import {
   APP_LANGUAGE_STORAGE_KEY,
   ActiveSessionInfo,
@@ -1612,6 +1613,11 @@ export class AppSessionController
   private applySettingsSideEffects(next: UserSettings): void {
     CohavoraTheme.setVisualEffectMode(next.visualEffectMode);
     CohavoraTheme.setPanelOpacityDelta(next.panelOpacityDelta);
+    try {
+      KernelNativeBridge.setVisualEffectIdlePowerSave(next.backgroundIdlePowerSave);
+    } catch (fxErr) {
+      CohavoraLogger.warn(LOG_TAG, 'setVisualEffectIdlePowerSave', fxErr as Object);
+    }
     CohavoraTheme.setAppearanceMode(next.appearanceMode);
     let systemLang: string = '';
     try {
@@ -1845,7 +1851,7 @@ export class AppSessionController
         });
       }
     }
-    if (cmd.automationPort > 0 && cmd.automationSecret.length > 0) {
+    if (BuildProfile.DEBUG && cmd.automationPort > 0 && cmd.automationSecret.length > 0) {
       this.startAutomationWs(cmd.automationPort, cmd.automationSecret, cmd.automationReadyFile);
     }
     if (cmd.autoLoginAccount.length > 0 && cmd.autoLoginPassword.length > 0 && this.snapshot.session === null) {
@@ -4924,6 +4930,9 @@ export class AppSessionController
   // --- AutomationWS Loopback Host ---
 
   public startAutomationWs(port: number, secret: string, readyFilePath: string = ''): boolean {
+    if (!BuildProfile.DEBUG) {
+      return false;
+    }
     const safeReadyPath: string = AutomationWsHost.sanitizeReadyFilePath(readyFilePath, this.context);
     return this.automationHost.start(port, secret, {
       executeCommand: async (method: string, paramsJson: string): Promise<string> => {
@@ -4944,6 +4953,7 @@ export class AppSessionController
     res['visualEffectMode'] = s.visualEffectMode;
     res['panelOpacityDelta'] = clampPanelOpacityDelta(s.panelOpacityDelta);
     res['panelOpacityPercent'] = panelOpacityPercentFromDelta(s.panelOpacityDelta);
+    res['backgroundIdlePowerSave'] = s.backgroundIdlePowerSave;
     res['customThemeLoaded'] = CohavoraTheme.hasCustomThemeLoaded();
     res['customThemeName'] = CohavoraTheme.getCustomThemeName();
     res['appLanguage'] = s.appLanguage;
@@ -5202,6 +5212,13 @@ export class AppSessionController
       } else if (args['panelOpacityDelta'] !== undefined) {
         const delta: number = JsonFieldReader.num(args, 'panelOpacityDelta', next.panelOpacityDelta);
         next.panelOpacityDelta = clampPanelOpacityDelta(delta);
+      }
+      if (args['backgroundIdlePowerSave'] !== undefined) {
+        next.backgroundIdlePowerSave = JsonFieldReader.bool(
+          args,
+          'backgroundIdlePowerSave',
+          next.backgroundIdlePowerSave
+        );
       }
       await this.handleUpdateSettings(next);
       return JSON.stringify(this.buildPreferencesJson());
@@ -5575,21 +5592,29 @@ export class AppSessionController
       else if (modeRaw === 'pip') modeInt = 2;
       this.viewportPageSize = Math.max(1, Math.min(49, JsonFieldReader.num(args, 'pageSize', this.viewportPageSize)));
       this.viewportPageIndex = 0;
-      this.meetingEngine.updateViewportPlan(
+      const handledByUi: boolean = this.meetingEngine.requestViewportSync(
+        this.viewportPageIndex,
         this.viewportPageSize,
-        1280,
-        720,
-        this.meetingEngine.getState().pinnedParticipantId,
-        [],
-        modeInt,
-        this.viewportPageIndex
+        this.viewportLayoutModeName
       );
-      this.patchSnapshot({
-        viewportPageSyncPage: this.viewportPageIndex,
-        viewportPageSyncPageSize: this.viewportPageSize,
-        viewportPageSyncLayoutMode: this.viewportLayoutModeName,
-        viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
-      });
+      if (!handledByUi) {
+        this.meetingEngine.updateViewportPlan(
+          this.viewportPageSize,
+          1280,
+          720,
+          this.meetingEngine.getState().pinnedParticipantId,
+          [],
+          modeInt,
+          this.viewportPageIndex,
+          { pageSize: this.viewportPageSize }
+        );
+        this.patchSnapshot({
+          viewportPageSyncPage: this.viewportPageIndex,
+          viewportPageSyncPageSize: this.viewportPageSize,
+          viewportPageSyncLayoutMode: this.viewportLayoutModeName,
+          viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
+        });
+      }
       out['ok'] = true;
       out['mode'] = this.viewportLayoutModeName;
       out['pageSize'] = this.viewportPageSize;
@@ -5603,21 +5628,29 @@ export class AppSessionController
       let modeInt: number = 0;
       if (this.viewportLayoutModeName === 'speaker') modeInt = 1;
       else if (this.viewportLayoutModeName === 'pip') modeInt = 2;
-      this.meetingEngine.updateViewportPlan(
+      const handledByUi: boolean = this.meetingEngine.requestViewportSync(
+        this.viewportPageIndex,
         this.viewportPageSize,
-        1280,
-        720,
-        this.meetingEngine.getState().pinnedParticipantId,
-        [],
-        modeInt,
-        this.viewportPageIndex
+        this.viewportLayoutModeName
       );
-      this.patchSnapshot({
-        viewportPageSyncPage: this.viewportPageIndex,
-        viewportPageSyncPageSize: this.viewportPageSize,
-        viewportPageSyncLayoutMode: this.viewportLayoutModeName,
-        viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
-      });
+      if (!handledByUi) {
+        this.meetingEngine.updateViewportPlan(
+          this.viewportPageSize,
+          1280,
+          720,
+          this.meetingEngine.getState().pinnedParticipantId,
+          [],
+          modeInt,
+          this.viewportPageIndex,
+          { pageSize: this.viewportPageSize }
+        );
+        this.patchSnapshot({
+          viewportPageSyncPage: this.viewportPageIndex,
+          viewportPageSyncPageSize: this.viewportPageSize,
+          viewportPageSyncLayoutMode: this.viewportLayoutModeName,
+          viewportPageSyncNonce: this.snapshot.viewportPageSyncNonce + 1
+        });
+      }
       out['ok'] = true;
       out['page'] = this.viewportPageIndex;
       return JSON.stringify(out);

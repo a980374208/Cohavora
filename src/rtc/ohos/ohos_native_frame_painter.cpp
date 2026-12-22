@@ -241,9 +241,16 @@ std::unique_ptr<OhosNativeFramePainter> OhosNativeFramePainter::Create(EGLDispla
     const char* egl_exts = eglQueryString(display, EGL_EXTENSIONS);
     const char* gl_ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const char* gl_renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-    const bool is_emulator_dgles = ContainsAsciiCaseInsensitive(gl_renderer, "DGLES") ||
-                                   ContainsAsciiCaseInsensitive(gl_renderer, "SwiftShader") ||
-                                   ContainsAsciiCaseInsensitive(gl_renderer, "Emulator");
+    const bool is_emulator_dgles =
+#if defined(__x86_64__)
+        true ||
+#endif
+        ContainsAsciiCaseInsensitive(gl_renderer, "DGLES") ||
+        ContainsAsciiCaseInsensitive(gl_renderer, "SwiftShader") ||
+        ContainsAsciiCaseInsensitive(gl_renderer, "Emulator") ||
+        ContainsAsciiCaseInsensitive(gl_ver, "Core Profile") ||
+        ContainsAsciiCaseInsensitive(gl_ver, "Compatibility Profile");
+    out->is_emulator_dgles_ = is_emulator_dgles;
     const bool has_native_fence = !is_emulator_dgles &&
                                   HasEglExtension(egl_exts, "EGL_KHR_fence_sync") &&
                                   HasEglExtension(egl_exts, "EGL_ANDROID_native_fence_sync");
@@ -260,10 +267,12 @@ std::unique_ptr<OhosNativeFramePainter> OhosNativeFramePainter::Create(EGLDispla
 
     out->is_gles3_ = (gl_ver != nullptr && std::strstr(gl_ver, "OpenGL ES 3.") != nullptr);
     COHAVORA_OHOS_LOGI(
-        "OhosNativeFramePainter GL: renderer=%{public}s, version=%{public}s, native_fence=%{public}d",
+        "OhosNativeFramePainter GL: renderer=%{public}s, version=%{public}s, native_fence=%{public}d, native_client_buf_ohos=%{public}d, emulator_dgles=%{public}d",
         gl_renderer ? gl_renderer : "",
         gl_ver ? gl_ver : "",
-        has_native_fence ? 1 : 0);
+        has_native_fence ? 1 : 0,
+        out->native_client_buffer_ohos_ != nullptr ? 1 : 0,
+        is_emulator_dgles ? 1 : 0);
 
     out->oes_program_ = LinkProgram(kCommonVertexShader, kOesFragmentShader);
     if (out->oes_program_) {
@@ -286,9 +295,11 @@ OhosNativeFramePainter::~OhosNativeFramePainter() {
     if (nv12_program_) glDeleteProgram(nv12_program_);
     if (rgba_program_) glDeleteProgram(rgba_program_);
     for (int i = 0; i < 3; ++i) {
-        if (cpu_textures_[i]) {
-            glDeleteTextures(1, &cpu_textures_[i]);
-            cpu_textures_[i] = 0;
+        for (size_t b = 0; b < kMaxCpuTexBuckets; ++b) {
+            if (cpu_tex_buckets_[i][b].tex) {
+                glDeleteTextures(1, &cpu_tex_buckets_[i][b].tex);
+                cpu_tex_buckets_[i][b] = {};
+            }
         }
     }
 }
@@ -375,23 +386,50 @@ bool OhosNativeFramePainter::EnsureRgbaProgram() {
 
 void OhosNativeFramePainter::EnsureCpuTextureStorage(
     int tex_index, int w, int h, GLenum internal_fmt, GLenum fmt) {
-    if (cpu_textures_[tex_index] == 0) {
-        glGenTextures(1, &cpu_textures_[tex_index]);
+    if (tex_index < 0 || tex_index >= 3) return;
+    auto& buckets = cpu_tex_buckets_[tex_index];
+    CpuTextureBucket* chosen = nullptr;
+    for (size_t b = 0; b < kMaxCpuTexBuckets; ++b) {
+        if (buckets[b].tex != 0 &&
+            buckets[b].w == w &&
+            buckets[b].h == h &&
+            buckets[b].internal_fmt == internal_fmt) {
+            chosen = &buckets[b];
+            chosen->last_used_seq = ++cpu_tex_use_seq_;
+            glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + tex_index));
+            glBindTexture(GL_TEXTURE_2D, chosen->tex);
+            return;
+        }
+    }
+    for (size_t b = 0; b < kMaxCpuTexBuckets; ++b) {
+        if (buckets[b].tex == 0) {
+            chosen = &buckets[b];
+            break;
+        }
+    }
+    if (!chosen) {
+        chosen = &buckets[0];
+        for (size_t b = 1; b < kMaxCpuTexBuckets; ++b) {
+            if (buckets[b].last_used_seq < chosen->last_used_seq) {
+                chosen = &buckets[b];
+            }
+        }
+    }
+    if (chosen->tex == 0) {
+        glGenTextures(1, &chosen->tex);
     }
     glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + tex_index));
-    glBindTexture(GL_TEXTURE_2D, cpu_textures_[tex_index]);
-    if (cpu_tex_w_[tex_index] != w || cpu_tex_h_[tex_index] != h ||
-        cpu_tex_fmt_[tex_index] != internal_fmt) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internal_fmt),
-                     w, h, 0, fmt, GL_UNSIGNED_BYTE, nullptr);
-        cpu_tex_w_[tex_index] = w;
-        cpu_tex_h_[tex_index] = h;
-        cpu_tex_fmt_[tex_index] = internal_fmt;
-    }
+    glBindTexture(GL_TEXTURE_2D, chosen->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internal_fmt),
+                 w, h, 0, fmt, GL_UNSIGNED_BYTE, nullptr);
+    chosen->w = w;
+    chosen->h = h;
+    chosen->internal_fmt = internal_fmt;
+    chosen->last_used_seq = ++cpu_tex_use_seq_;
 }
 
 bool OhosNativeFramePainter::UploadPlane2D(

@@ -1334,7 +1334,7 @@ OhosDecoderCatalog ProbeOhosDecoderCatalog() {
 std::vector<webrtc::SdpVideoFormat> OhosHardwareDecoderFormats() {
     std::vector<webrtc::SdpVideoFormat> formats;
     const auto& p = CachedDecoderProbe();
-    if (p.h264_hw || p.h264_sw) {
+    if (p.h264_hw || p.h264_builtin_sw || p.h264_sw) {
         static constexpr const char* kProfiles[] = {
             "42e01f", "42001f", "4d001f", "640c1f", "64001f"
         };
@@ -1371,11 +1371,11 @@ std::unique_ptr<webrtc::VideoDecoder> CreateOhosHardwareVideoDecoder(
                   webrtc::kVideoCodecH264, p.h264_hw_name, true, p.h264_hw_pix_fmt)
             : nullptr;
         std::unique_ptr<webrtc::VideoDecoder> sw;
-        if (p.h264_sw) {
+        if (p.h264_builtin_sw) {
+            sw = webrtc::H264Decoder::Create();
+        } else if (p.h264_sw) {
             sw = std::make_unique<OhosAvCodecVideoDecoder>(
                 webrtc::kVideoCodecH264, p.h264_sw_name, false, p.h264_sw_pix_fmt);
-        } else if (p.h264_builtin_sw) {
-            sw = webrtc::H264Decoder::Create();
         }
         if (hw && sw) {
             return webrtc::CreateVideoDecoderSoftwareFallbackWrapper(

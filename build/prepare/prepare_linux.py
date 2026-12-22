@@ -1,4 +1,4 @@
-"""Install the pinned Ubuntu Qt and WebRTC release archives into ./deps."""
+"""Install the pinned Ubuntu Qt, WebRTC, and H.265 runtime archives into ./deps."""
 
 import argparse
 import hashlib
@@ -142,11 +142,13 @@ def load_metadata():
     metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     if metadata.get("schema_version") != 1:
         raise PrepareError("Unsupported Ubuntu package metadata schema")
-    for kind in ("qt", "webrtc"):
+    for kind in ("qt", "webrtc", "h265_runtime"):
+        if kind == "h265_runtime" and kind not in metadata:
+            continue
         package = metadata[kind]
         archive = package["archive"]
-        if (Path(archive).name != archive
-                or not archive.endswith(".zip" if kind == "qt" else ".tar.gz")):
+        expected_ext = ".tar.gz" if kind == "webrtc" else ".zip"
+        if Path(archive).name != archive or not archive.endswith(expected_ext):
             raise PrepareError(f"Invalid {kind} archive name")
         url = urllib.parse.urlparse(package["url"])
         if (url.scheme != "https" or url.netloc != "github.com"
@@ -166,6 +168,20 @@ def load_metadata():
             safe_parts(relative)
             if not re.fullmatch(r"[0-9a-f]{64}", digest):
                 raise PrepareError(f"Invalid {kind} required-file SHA-256")
+        if kind == "h265_runtime":
+            profile_name = package.get("profile")
+            profile_sha = package.get("profile_sha256")
+            if (not isinstance(profile_name, str)
+                    or Path(profile_name).name != profile_name
+                    or not isinstance(profile_sha, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", profile_sha)):
+                raise PrepareError("Invalid h265_runtime profile reference")
+            profile_path = METADATA_PATH.parent / profile_name
+            if not profile_path.is_file():
+                raise PrepareError(f"Missing h265_runtime profile: {profile_path}")
+            if hashlib.sha256(
+                    profile_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != profile_sha:
+                raise PrepareError(f"h265_runtime profile SHA-256 mismatch: {profile_path}")
     return metadata
 
 
@@ -363,6 +379,25 @@ def verify_webrtc_manifest(root, files, hashes=None):
             raise PrepareError(f"WebRTC file checksum mismatch: {relative}")
 
 
+def verify_h265_runtime_profile(root, package, files, hashes=None):
+    profile_path = METADATA_PATH.parent / package["profile"]
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    pkg_manifest = json.loads((root / "metadata/package.json").read_text(encoding="utf-8"))
+    for field in ("schema_version", "package_id", "avcodec_major", "avutil_major"):
+        if pkg_manifest.get(field) != profile.get(field):
+            raise PrepareError(f"h265_runtime package/profile {field} mismatch")
+    expected_files = profile["files"]
+    if pkg_manifest.get("files") != expected_files:
+        raise PrepareError("h265_runtime metadata file map disagrees with profile")
+    if set(expected_files) != files - {"metadata/package.json"}:
+        raise PrepareError("h265_runtime profile does not cover the installed package")
+    for relative, expected_sha in expected_files.items():
+        safe_parts(relative)
+        actual = hashes.digest(relative) if hashes else sha256_file(root / relative)
+        if actual != expected_sha:
+            raise PrepareError(f"h265_runtime file checksum mismatch: {relative}")
+
+
 def validate_install(root, package, kind, cache_dir=None, verify_full=False):
     if not root.is_dir() or root.is_symlink():
         raise PrepareError(f"Expected a regular dependency directory: {root}")
@@ -377,6 +412,8 @@ def validate_install(root, package, kind, cache_dir=None, verify_full=False):
             raise PrepareError(f"{kind} required file mismatch: {path}")
     if kind == "webrtc":
         verify_webrtc_manifest(root, files, hashes)
+    elif kind == "h265_runtime":
+        verify_h265_runtime_profile(root, package, files, hashes)
     hashes.save(cache_dir)
     return hashes
 
@@ -400,7 +437,8 @@ def dependency_lock(deps_dir, kind):
 
 def find_qt_source(path):
     for candidate in (path, path / "Libraries/linux64", path / "linux64"):
-        if (candidate / "lib/cmake/Qt5/Qt5Config.cmake").is_file():
+        if ((candidate / "lib/cmake/Qt6/Qt6Config.cmake").is_file()
+                or (candidate / "lib/cmake/Qt5/Qt5Config.cmake").is_file()):
             return candidate
     raise PrepareError(f"No Linux Qt installation found under {path}")
 
@@ -434,8 +472,12 @@ def atomic_replace_path(staged_dir, target):
 
 def prepare_one(deps_dir, kind, package, archive_override=None, source=None,
                 verify_full=False, no_repair=False):
-    target = (deps_dir / "Libraries/linux64" if kind == "qt"
-              else deps_dir / "webrtc")
+    target_map = {
+        "qt": deps_dir / "Libraries/linux64",
+        "webrtc": deps_dir / "webrtc",
+        "h265_runtime": deps_dir / "h265-runtime",
+    }
+    target = target_map[kind]
     cache_dir = deps_dir / ".prepare-cache"
     with dependency_lock(deps_dir, kind):
         if target.exists() or target.is_symlink():
@@ -467,7 +509,7 @@ def prepare_one(deps_dir, kind, package, archive_override=None, source=None,
             candidate.mkdir()
             if source:
                 shutil.copytree(source_root, candidate, dirs_exist_ok=True)
-            elif kind == "qt":
+            elif kind in ("qt", "h265_runtime"):
                 extract_zip(archive_path, package, candidate)
             else:
                 extract_tar(archive_path, package, candidate)
@@ -480,7 +522,7 @@ def prepare_one(deps_dir, kind, package, archive_override=None, source=None,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Prepare pinned Ubuntu Qt and WebRTC SDKs in ./deps")
+        description="Prepare pinned Ubuntu Qt, WebRTC, and H.265 runtime SDKs in ./deps")
     qt_input = parser.add_mutually_exclusive_group()
     qt_input.add_argument("--qt-archive", type=Path,
                           help="Local copy of the pinned Ubuntu Qt ZIP")
@@ -490,6 +532,12 @@ def main():
                         help="Local copy of the pinned Ubuntu WebRTC tar.gz")
     parser.add_argument("--webrtc-only", action="store_true",
                         help="Prepare only the pinned Ubuntu WebRTC SDK without downloading Qt/Libraries")
+    parser.add_argument("--h265-runtime-archive", type=Path,
+                        help="Local copy of the pinned Ubuntu LGPL H.265 runtime ZIP")
+    parser.add_argument("--h265-runtime-only", action="store_true",
+                        help="Prepare only the pinned Ubuntu LGPL H.265 runtime into deps/h265-runtime")
+    parser.add_argument("--skip-h265-runtime", action="store_true",
+                        help="Skip preparing the pinned Ubuntu LGPL H.265 runtime")
     parser.add_argument("--deps-dir", type=Path, default=PROJECT_ROOT / "deps",
                         help="Dependency installation directory (default: ./deps)")
     parser.add_argument("--verify-full", action="store_true",
@@ -497,8 +545,11 @@ def main():
     parser.add_argument("--no-repair", "--norepair", dest="no_repair", action="store_true",
                         help="Preserve an existing mismatched dependency tree and fail instead of replacing it")
     args = parser.parse_args()
-    if args.webrtc_only and (args.qt_archive or args.libraries_src):
-        parser.error("--webrtc-only cannot be combined with --qt-archive or --libraries-src")
+    if args.webrtc_only and (args.qt_archive or args.libraries_src or args.h265_runtime_only):
+        parser.error("--webrtc-only cannot be combined with Qt or --h265-runtime-only options")
+    if args.h265_runtime_only and (
+            args.qt_archive or args.libraries_src or args.webrtc_archive or args.skip_h265_runtime):
+        parser.error("--h265-runtime-only cannot be combined with other target selectors")
     try:
         packages = load_metadata()
         deps_dir = args.deps_dir.expanduser()
@@ -509,11 +560,26 @@ def main():
         qt_archive = args.qt_archive.expanduser().resolve() if args.qt_archive else None
         webrtc_archive = (args.webrtc_archive.expanduser().resolve()
                           if args.webrtc_archive else None)
+        h265_archive = (args.h265_runtime_archive.expanduser().resolve()
+                        if args.h265_runtime_archive else None)
         qt_source = args.libraries_src.expanduser().resolve() if args.libraries_src else None
+        has_h265 = "h265_runtime" in packages
+        if args.h265_runtime_only:
+            if not has_h265:
+                raise PrepareError("linux-packages.json has no h265_runtime entry")
+            if h265_archive:
+                validate_archive(h265_archive, packages["h265_runtime"])
+            print(f"[INFO] Ubuntu dependency directory: {deps_dir}")
+            prepare_one(deps_dir, "h265_runtime", packages["h265_runtime"], h265_archive,
+                        verify_full=args.verify_full, no_repair=args.no_repair)
+            print("[SUCCESS] Ubuntu H.265 runtime is ready")
+            return
         if not args.webrtc_only and qt_archive:
             validate_archive(qt_archive, packages["qt"])
         if webrtc_archive:
             validate_archive(webrtc_archive, packages["webrtc"])
+        if not args.webrtc_only and has_h265 and not args.skip_h265_runtime and h265_archive:
+            validate_archive(h265_archive, packages["h265_runtime"])
         if not args.webrtc_only and qt_source:
             validate_install(find_qt_source(qt_source), packages["qt"], "qt",
                              deps_dir / ".prepare-cache", args.verify_full)
@@ -523,8 +589,15 @@ def main():
                         args.verify_full, args.no_repair)
         prepare_one(deps_dir, "webrtc", packages["webrtc"], webrtc_archive,
                     verify_full=args.verify_full, no_repair=args.no_repair)
-        print("[SUCCESS] Ubuntu WebRTC is ready" if args.webrtc_only
-              else "[SUCCESS] Ubuntu Qt and WebRTC are ready")
+        if not args.webrtc_only and has_h265 and not args.skip_h265_runtime:
+            prepare_one(deps_dir, "h265_runtime", packages["h265_runtime"], h265_archive,
+                        verify_full=args.verify_full, no_repair=args.no_repair)
+        if args.webrtc_only:
+            print("[SUCCESS] Ubuntu WebRTC is ready")
+        elif has_h265 and not args.skip_h265_runtime:
+            print("[SUCCESS] Ubuntu Qt, WebRTC, and H.265 runtime are ready")
+        else:
+            print("[SUCCESS] Ubuntu Qt and WebRTC are ready")
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile,
             tarfile.TarError, urllib.error.URLError, PrepareError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

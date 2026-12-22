@@ -1807,68 +1807,48 @@ private:
 } // namespace
 } // namespace livekit::android
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeCreateSession(
-    JNIEnv*, jclass, jlong video_source_handle, jint width, jint height) {
-    auto* c_source = reinterpret_cast<livekit::android::CompatCohavoraVideoSource*>(
-        static_cast<intptr_t>(video_source_handle));
+namespace livekit::android {
+
+intptr_t CreateCameraNativeSessionFromVideoSourceHandle(
+    intptr_t video_source_handle, int width, int height) {
+    auto* c_source = reinterpret_cast<CompatCohavoraVideoSource*>(video_source_handle);
     if (!c_source || !c_source->source || width <= 0 || height <= 0) {
         return 0;
     }
-    auto session = livekit::android::CameraNativeSession::Create(
-        c_source->source, static_cast<int>(width), static_cast<int>(height));
-    return reinterpret_cast<jlong>(session.release());
+    auto session = CameraNativeSession::Create(c_source->source, width, height);
+    return reinterpret_cast<intptr_t>(session.release());
 }
 
-extern "C" JNIEXPORT jobject JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeGetInputSurface(
-    JNIEnv* env, jclass, jlong session_handle) {
-    auto* session = reinterpret_cast<livekit::android::CameraNativeSession*>(
-        static_cast<intptr_t>(session_handle));
-    if (!session || !env) return nullptr;
-    ANativeWindow* win = session->InputWindow();
-    if (!win) return nullptr;
-    if (__builtin_available(android 26, *)) {
-        return ANativeWindow_toSurface(env, win);
-    }
-    return nullptr;
+ANativeWindow* GetCameraNativeSessionInputWindow(intptr_t session_handle) {
+    auto* session = reinterpret_cast<CameraNativeSession*>(session_handle);
+    return session ? session->InputWindow() : nullptr;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeSetPreviewSurface(
-    JNIEnv* env, jclass, jlong session_handle, jobject surface) {
-    auto* session = reinterpret_cast<livekit::android::CameraNativeSession*>(
-        static_cast<intptr_t>(session_handle));
-    if (!session || !env) return;
-    ANativeWindow* win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
-    session->SetPreviewSurface(win);
+void SetCameraNativeSessionPreviewWindow(intptr_t session_handle, ANativeWindow* window) {
+    auto* session = reinterpret_cast<CameraNativeSession*>(session_handle);
+    if (!session) return;
+    session->SetPreviewSurface(window);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeSetFrameTransform(
-    JNIEnv*, jclass, jlong session_handle,
-    jint sensor_orientation_deg, jint expected_frame_rotation_deg, jboolean front_camera) {
-    auto* session = reinterpret_cast<livekit::android::CameraNativeSession*>(
-        static_cast<intptr_t>(session_handle));
+void SetCameraNativeSessionTransform(
+    intptr_t session_handle,
+    int sensor_orientation_deg,
+    int expected_frame_rotation_deg,
+    bool front_camera) {
+    auto* session = reinterpret_cast<CameraNativeSession*>(session_handle);
     if (!session) return;
     session->SetTransform(
-        static_cast<int>(sensor_orientation_deg),
-        static_cast<int>(expected_frame_rotation_deg),
-        front_camera == JNI_TRUE);
+        sensor_orientation_deg, expected_frame_rotation_deg, front_camera);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeDestroySession(
-    JNIEnv*, jclass, jlong session_handle) {
-    auto* session = reinterpret_cast<livekit::android::CameraNativeSession*>(
-        static_cast<intptr_t>(session_handle));
+void DestroyCameraNativeSession(intptr_t session_handle) {
+    auto* session = reinterpret_cast<CameraNativeSession*>(session_handle);
     delete session;
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_cohavora_core_media_Camera2VideoCapturer_nativeGetReaderHeldCount(
-    JNIEnv*, jclass, jlong session_handle) {
-    auto* session = reinterpret_cast<livekit::android::CameraNativeSession*>(
-        static_cast<intptr_t>(session_handle));
-    return session ? static_cast<jint>(session->HeldCount()) : 0;
+int GetCameraNativeSessionHeldCount(intptr_t session_handle) {
+    auto* session = reinterpret_cast<CameraNativeSession*>(session_handle);
+    return session ? session->HeldCount() : 0;
 }
+
+} // namespace livekit::android

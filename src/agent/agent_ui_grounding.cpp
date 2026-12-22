@@ -53,16 +53,21 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		"Match down (save bandwidth)", "Nearest resolution",
 		"Auto (prefer hardware)", "Software",
 		"Auto (prefer hardware H.264)",
+		"Auto (prefer hardware H.264 / VP9)",
 		"Auto (up to 2K)", "720p", "1080p", "1440p (2K)", "2160p (4K)", "Native (up to 4K)",
 		"Smart (Minimize on Shared Monitor)", "Always Minimize & Float Controls", "Keep Main Window",
 		"Thumbnail Strip", "Active Speaker Only", "Hidden",
 		"Settings", "General", "Video", "Audio", "Security", "Copilot", "About",
 		"Theme", "Language", "Participant names in meetings",
+		"Appearance & Language", "Background effects", "Panel Opacity",
+		"Enable dynamic background effects in meetings",
+		"Simple", "Nebula", "Tide", "Aurora", "Orbit", "Bokeh", "Contours", "Custom",
 		"Enable camera on joining", "Enable microphone on joining", "Use computer audio when joining",
 		"Quit when the main window is closed", "Show the active speaker",
+		"Show live captions", "Continuously collect WebRTC stats every second",
 		"Stay in the meeting when the screen is locked",
 		"Screen Sharing Display", "Display Mode",
-		"Hide floating toolbars and panels from shared view",
+		"Exclude Cohavora windows from shared screen",
 		"Show colored border around shared screen or window",
 		"Auto-collapse floating toolbar when idle",
 		"Show floating video window while main window is minimized",
@@ -70,23 +75,39 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		"Publishing codec", "Video encoder", "Camera codec", "Screen share codec",
 		"Screen share resolution", "Screen share frame rate",
 		"Receive quality & Mirror", "Simulcast resolution matching", "Mirror Video",
-		"Camera", "HD Camera Quality",
+		"Camera", "Camera & Preview", "HD Camera Quality",
 		"Hold Space to temporarily unmute",
 		"Noise Reduction and Audio Enhancement",
+		"Noise Suppression Mode",
+		"Standard (WebRTC APM High)",
+		"AI Enhanced (Plugin first, WebRTC VeryHigh fallback)",
 		"Echo cancellation (AEC)", "Noise suppression (ANS)", "Automatic gain control (AGC)",
 		"End-to-end encryption (E2EE)",
 		"Encrypt quick meetings", "Encrypt screen sharing",
 		"Encrypt meetings joined from meeting details", "Encrypt all meetings",
-		"Display Name", "Temperature", "Max Context Messages",
+		"Save encrypted meeting history locally",
+		"Models & Chat", "Display Name", "Temperature", "Max Context Messages",
+		"In-Meeting", "Show Danmaku", "Hide Danmaku",
 	};
 	for (const char *key : kPreferenceUiKeys) {
 		putUi(key);
 	}
+	putPrefixed("fx.simple", uiTr("Simple"));
+	putPrefixed("fx.nebula", uiTr("Nebula"));
+	putPrefixed("fx.tide", uiTr("Tide"));
+	putPrefixed("fx.aurora", uiTr("Aurora"));
+	putPrefixed("fx.orbit", uiTr("Orbit"));
+	putPrefixed("fx.bokeh", uiTr("Bokeh"));
+	putPrefixed("fx.contours", uiTr("Contours"));
+	putPrefixed("fx.custom", uiTr("Custom"));
 
 	if (includeNavigationLabels) {
 		static constexpr const char *const kNavigationUiKeys[] = {
-			"Personal Profile...", "Switch Account / Sign In", "Sign Out",
-			"Meetings", "Contacts", "Schedule Meeting", "Share Screen", "All Meetings",
+			"Personal Profile...", "Signed-in Devices...", "Telemetry reports on this device",
+			"Switch Account / Sign In", "Sign Out",
+			"Meetings", "Contacts", "Schedule Meeting", "Share Screen", "All Meetings", "Meeting Details",
+			"Return to Meeting", "Manage Devices", "Meeting Password", "Recurrence",
+			"Chat History", "Transcript & Minutes", "Live Transcript", "Structured Minutes",
 			"AI Copilot", "Account menu", "Start Instant Meeting", "Join",
 			"Invitees", "Select Contacts...", "End-to-end encryption (E2EE) for this meeting",
 			"Default Join Preferences", "Upcoming Meetings", "Refresh", "Join Presets", "More Settings",
@@ -101,16 +122,22 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"☆ Star", "Assign to Group", "Block Contact", "Unblock Contact", "Remove from Contacts",
 			"Search", "More actions", "Requests", "Add External Contact", "Send Request",
 			"Contact Requests", "Accept", "Decline", "Lead", "Own dept only",
-			"Join Meeting", "Meeting ID", "Encryption / Security Settings", "Advanced LiveKit Connection",
+			"Join Meeting", "Meeting ID", "Meeting Password (Optional)",
+			"Require end-to-end encryption for this session",
+			"Encryption / Security Settings", "Advanced LiveKit Connection",
 			"Model Name", "Reasoning Effort", "Refresh Available Models", "Configure Endpoint & API Key...",
 			"New Chat", "Clear Conversation", "Export Conversation (.md)", "Copilot Settings...",
 			"+ New Chat", "Rename...", "Delete", "Export .md",
 			"New chat", "Open Copilot settings", "Expand panel width", "Restore default panel width",
-			"Conversation History", "Attach image...", "Dictation",
+			"Conversation History", "Attach image...", "Dictation", "Allow",
 			"Interactive (Agent tools)", "Ask (Read-only Q&A)",
 			"Manual permissions (confirm actions)", "Confirm all tools (strict)",
+			"Allow schedule & contacts reading in this chat",
 			"Search settings...", "Preferences", "Advanced & Integrations",
-			"Appearance & Language", "Meeting Display & Window", "Camera & Preview",
+			"Import Theme...", "Share Code...", "Local Wallpaper...", "Clear Custom",
+			"Meeting Display & Window", "Beauty", "Beauty & Video Effects",
+			"Beauty & Video Effects...", "Background", "Beauty & Reshape", "Audio & Plugins",
+			"Advanced Settings", "AI Audio Denoise",
 			"Input & Output Devices", "Speaker", "Test Speaker",
 		};
 		for (const char *key : kNavigationUiKeys) {
@@ -128,13 +155,23 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Speech Model", "Auto-Send Pause", "VAD Threshold", "VAD Silence Split",
 			"Target Language", "Translation Profile", "Translation Model Override",
 			"Translation Prompt", "Max Concurrent Streaming Connections", "Idle Stream Release",
-			"Connection Profile", "Model & Reasoning", "Prompt & Runtime Options",
 			"Speech Recognition & Dictation (ASR / STT)", "Live Translation & Room Agent",
-			"Check for Updates", "Diagnostic Logs...",
-			"Meeting telemetry", "Reports", "Console", "Simulate", "Simulate Scenario",
+			"Speech & Dictation (ASR)", "Live Translation & Agent",
+			"Connection & Model", "Advanced Runtime & Privacy", "Custom Headers",
+			"Speech Source", "Recognition Language", "Recognition Prompt",
+			"Enable local meeting transcription/translation on join",
+			"Working Mode", "Caption Style",
+			"Reuse existing room Agent captions instead of running local API",
+			"Include my own microphone speech in local translation",
+			"Translate captions to target language (uses Copilot model)",
+			"Check for Updates", "Download Update", "Start Installer", "Cancel", "Diagnostic Logs...",
+			"Meeting Telemetry · Live", "Full Metrics, Export & History...", "Reports",
+			"Hands raised", "Agent Offline", "Local Translating", "Agent Online",
+			"Console", "Simulate", "Simulate Scenario",
 			"Mute", "Unmute", "Enable Speaker", "Start Video", "Stop Video",
 			"Stop Sharing", "Select a Source to Share", "Screen", "Window",
-			"Share quality",
+			"Share quality", "Share system audio", "Pause", "Resume", "Stop Control",
+			"New Share", "End Share", "Send Danmaku", "Polls",
 		};
 		for (const char *key : kMoreNavigationUiKeys) {
 			putUi(key);
@@ -143,10 +180,13 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Annotate", "Shared audio", "Invite", "Copy Meeting ID Invitation",
 			"Invite Contacts...", "More", "Raise Hand", "Lower Hand",
 			"Keypad (DTMF)...", "Local Recording", "Participants", "Chat",
+			"Send to:", "Everyone", "Recall", "Search", "Export",
 			"Whiteboard", "End Meeting", "Leave Only", "End for Everyone", "Leave Meeting",
 			"Mute Participant", "Request Unmute", "Turn Off Participant Video", "Request Camera On",
 			"Transfer Host", "Remove from Meeting",
 			"Mute Myself", "Enable Microphone", "Turn Off Camera", "Turn On Camera",
+			"Draw", "Desktop mode", "Draw on shared screen", "Undo my annotation", "Clear my annotations",
+			"Undo", "Redo", "Apply text",
 		};
 		for (const char *key : kRoomActionKeys) {
 			putUi(key);
@@ -163,7 +203,6 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		putPrefixed("room:Upper L", roomTr("Upper L"));
 		putPrefixed("room:Lower L", roomTr("Lower L"));
 		putPrefixed("room:Floating list", roomTr("Floating list"));
-		putPrefixed("room:Open in separate window", roomTr("Open in separate window"));
 		putPrefixed("room:%1 per screen", roomTr("%1 per screen"));
 		putPrefixed("room:Layout", roomTr("Layout"));
 		putPrefixed("room:Gallery", roomTr("Gallery"));
@@ -178,6 +217,9 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		putPrefixed("wb:Pen", wbTr("Pen"));
 		putPrefixed("wb:Highlighter", wbTr("Highlighter"));
 		putPrefixed("wb:Line", wbTr("Line"));
+		putPrefixed("wb:Rectangle", wbTr("Rectangle"));
+		putPrefixed("wb:Ellipse", wbTr("Ellipse"));
+		putPrefixed("wb:Arrow", wbTr("Arrow"));
 		putPrefixed("wb:Text", wbTr("Text"));
 		putPrefixed("wb:Eraser", wbTr("Eraser"));
 		putPrefixed("wb:Laser", wbTr("Laser"));
@@ -226,6 +268,14 @@ QString localizedBooleanSettingLabel(bool enabled) {
 
 QString localizedThemeLabel(const QString &themeId) {
 	return lookupPreferenceChoice("theme", themeId);
+}
+
+QString localizedVisualEffectModeLabel(const QString &modeId) {
+	return lookupPreferenceChoice("visualEffectMode", modeId);
+}
+
+QString localizedNoiseSuppressionModeLabel(const QString &modeId) {
+	return lookupPreferenceChoice("audioNoiseSuppressionMode", modeId);
 }
 
 QString localizedLanguageLabel(const QString &langId) {

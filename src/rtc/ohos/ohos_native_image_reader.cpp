@@ -395,6 +395,9 @@ webrtc::scoped_refptr<webrtc::I420BufferInterface> ConvertNativeBufferToI420(
 
 struct OhosNativeImageReader::State {
     ~State() {
+        if (window) {
+            (void)OH_NativeWindow_CleanCache(window);
+        }
         if (image) {
             if (!listener_unset.exchange(true, std::memory_order_acq_rel)) {
                 OH_NativeImage_UnsetOnFrameAvailableListener(image);
@@ -476,7 +479,12 @@ void OhosNativeImageReader::Frame::Release(SyncFd retirement) noexcept {
     if (nw_buf) {
         const int fence_to_return = fenced ? retirement.take() : ready_.take();
         if (state_ && state_->image) {
-            OH_NativeImage_ReleaseNativeWindowBuffer(state_->image, nw_buf, fence_to_return);
+            const int32_t rc = OH_NativeImage_ReleaseNativeWindowBuffer(state_->image, nw_buf, fence_to_return);
+            if (rc != 0) {
+                COHAVORA_OHOS_LOGW(
+                    "OH_NativeImage_ReleaseNativeWindowBuffer failed rc=%{public}d fence_fd=%{public}d",
+                    rc, fence_to_return);
+            }
         } else if (OH_NativeFence_IsValid(fence_to_return)) {
             OH_NativeFence_Close(fence_to_return);
         }
@@ -809,10 +817,35 @@ void OhosNativeImageReader::Retire() noexcept {
     }
     state_->frame_cv.notify_all();
     if (delivery_.joinable()) delivery_.join();
-    if (APIAVAILABLE(23, 0, 0)) {
+    {
         std::lock_guard<std::mutex> lock(state_->mutex);
         if (state_->image) {
-            OH_NativeImage_Release(state_->image);
+            for (int drained = 0; drained < 32; ++drained) {
+                OHNativeWindowBuffer* raw_nw = nullptr;
+                int ready_fd = -1;
+                if (OH_NativeImage_AcquireNativeWindowBuffer(state_->image, &raw_nw, &ready_fd) != 0 || !raw_nw) {
+                    break;
+                }
+                OH_NativeWindow_NativeObjectReference(raw_nw);
+                const int32_t rc = OH_NativeImage_ReleaseNativeWindowBuffer(state_->image, raw_nw, ready_fd);
+                if (rc != 0) {
+                    COHAVORA_OHOS_LOGW(
+                        "OhosNativeImageReader::Retire drain release failed rc=%{public}d ready_fd=%{public}d",
+                        rc, ready_fd);
+                    if (OH_NativeFence_IsValid(ready_fd)) {
+                        OH_NativeFence_Close(ready_fd);
+                    }
+                }
+                OH_NativeWindow_NativeObjectUnreference(raw_nw);
+            }
+        }
+        if (state_->window) {
+            (void)OH_NativeWindow_CleanCache(state_->window);
+        }
+        if (APIAVAILABLE(23, 0, 0)) {
+            if (state_->image) {
+                OH_NativeImage_Release(state_->image);
+            }
         }
     }
 }

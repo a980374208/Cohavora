@@ -1997,6 +1997,22 @@ public:
         });
     }
 
+    void UpdateBudget(uint32_t video_budget,
+                      uint32_t default_grid_page_size,
+                      uint32_t sidebar_limit) {
+        if (retired()) return;
+        auto self = shared_from_this();
+        asio::post(strand_, [self, video_budget, default_grid_page_size, sidebar_limit] {
+            if (!self->accepting_ || self->retired()) return;
+            const auto now = livekit::VideoDemandPolicy::Clock::now();
+            if (self->policy_.UpdateBudget(
+                    video_budget, default_grid_page_size, sidebar_limit)) {
+                self->SyncPendingCatalogOnStrand(now);
+                self->ApplyPlanIfReadyOnStrand(now);
+            }
+        });
+    }
+
     void RequestRecovery(livekit::RemoteMediaRecoveryRequest request) {
         if (retired()) return;
         auto self = shared_from_this();
@@ -2131,7 +2147,7 @@ private:
         std::error_code ignored;
         reconcile_timer_.cancel(ignored);
         const auto next = policy_.NextReconcileAt(now);
-        if (!next || !accepting_ || retired()) return;
+        if (!next || !accepting_ || retired() || *next <= now) return;
         reconcile_timer_.expires_at(*next);
         std::weak_ptr<RemoteMediaPlanController> weak_self = shared_from_this();
         reconcile_timer_.async_wait([weak_self](const std::error_code& error) {
@@ -3915,6 +3931,42 @@ cohavora_status cohavora_room_configure_remote_media_plan(
                     }
                 });
         }
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_room_update_remote_media_plan_budget(
+    cohavora_room* room,
+    uint32_t video_budget,
+    uint32_t default_grid_page_size,
+    uint32_t sidebar_limit) {
+    try {
+        if (!room || !room->state || video_budget == 0u ||
+            default_grid_page_size == 0u || sidebar_limit == 0u) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        auto state = room->state;
+        {
+            std::lock_guard lock(state->state_mutex);
+            if (state->destroyed || state->disconnect_in_flight ||
+                !state->native_room || state->native_room->retired()) {
+                return COHAVORA_STATUS_INVALID_STATE;
+            }
+        }
+        std::shared_ptr<RemoteMediaPlanController> controller;
+        {
+            std::lock_guard lock(state->media_plan_mutex);
+            controller = state->media_plan_controller;
+        }
+        if (!controller || controller->retired()) {
+            return COHAVORA_STATUS_INVALID_STATE;
+        }
+        controller->UpdateBudget(
+            std::min<uint32_t>(video_budget, livekit::kMaximumRemoteVideoTracks),
+            default_grid_page_size,
+            std::min<uint32_t>(sidebar_limit, livekit::kMaximumRemoteVideoTracks));
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;

@@ -26,10 +26,22 @@ if(MSVC)
     target_compile_options(cohavora_qt_video_render PRIVATE /utf-8)
 endif()
 
-# Render backends are deployed beside consumers and never linked into the UI.
-# No Qt/WebRTC runtime or C++ exports cross the module boundary.
+option(COHAVORA_BUILTIN_RENDER_BACKENDS
+    "Statically link DX11/OpenGL render backends into cohavora_app to avoid duplicate CRT copies"
+    ON)
+
+# Render backends keep the C ABI boundary whether statically linked into the
+# executable or built as standalone override modules for tests and samples.
+if(COHAVORA_BUILTIN_RENDER_BACKENDS)
+    set(_cohavora_render_lib_type STATIC)
+    set(_cohavora_render_mode_def LK_RENDER_MODULE_BUILD LK_RENDER_BUILTIN_BUILD)
+else()
+    set(_cohavora_render_lib_type MODULE)
+    set(_cohavora_render_mode_def LK_RENDER_MODULE_BUILD)
+endif()
+
 if(WIN32)
-    add_library(cohavora_render_dx11 MODULE
+    add_library(cohavora_render_dx11 ${_cohavora_render_lib_type}
         modules/dx11_backend.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/dx11/dx11_renderer.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/dx11/dx11_shader_bytecode.h)
@@ -38,25 +50,33 @@ if(WIN32)
     target_include_directories(cohavora_render_dx11 PRIVATE
         ${PROJECT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src)
-    target_compile_definitions(cohavora_render_dx11 PRIVATE LK_RENDER_MODULE_BUILD)
+    target_compile_definitions(cohavora_render_dx11 PRIVATE ${_cohavora_render_mode_def})
     target_link_libraries(cohavora_render_dx11 PRIVATE d3d11 dxgi)
     if(MSVC)
         target_compile_options(cohavora_render_dx11 PRIVATE /utf-8)
     endif()
 endif()
 
-add_library(cohavora_render_opengl MODULE modules/opengl_backend.cpp)
+add_library(cohavora_render_opengl ${_cohavora_render_lib_type} modules/opengl_backend.cpp)
 set_target_properties(cohavora_render_opengl PROPERTIES AUTOMOC OFF
     OUTPUT_NAME "cohavora-render-opengl" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
-if(APPLE)
+if(APPLE AND NOT COHAVORA_BUILTIN_RENDER_BACKENDS)
     set_target_properties(cohavora_render_opengl PROPERTIES SUFFIX ".dylib")
 endif()
 target_include_directories(cohavora_render_opengl PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/src)
-target_compile_definitions(cohavora_render_opengl PRIVATE LK_RENDER_MODULE_BUILD)
+target_compile_definitions(cohavora_render_opengl PRIVATE ${_cohavora_render_mode_def})
 if(MSVC)
     target_compile_options(cohavora_render_opengl PRIVATE /utf-8)
+endif()
+
+if(COHAVORA_BUILTIN_RENDER_BACKENDS)
+    target_compile_definitions(cohavora_qt_video_render PUBLIC COHAVORA_HAS_BUILTIN_RENDER_BACKENDS=1)
+    if(WIN32)
+        target_link_libraries(cohavora_qt_video_render PRIVATE cohavora_render_dx11)
+    endif()
+    target_link_libraries(cohavora_qt_video_render PRIVATE cohavora_render_opengl)
 endif()
 
 function(livekit_deploy_renderer target)
@@ -64,6 +84,9 @@ function(livekit_deploy_renderer target)
     if(NOT renderer_GROUP OR NOT renderer_DESTINATION)
         message(FATAL_ERROR
             "livekit_deploy_renderer(${target}) requires GROUP and DESTINATION")
+    endif()
+    if(COHAVORA_BUILTIN_RENDER_BACKENDS)
+        return()
     endif()
 
     string(MAKE_C_IDENTIFIER "${renderer_GROUP}" renderer_group_id)
