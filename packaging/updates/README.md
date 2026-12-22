@@ -2,7 +2,7 @@
 
 Windows 客户端优先读取阿里云 ECS 静态 Web 清单 `http://123.56.225.164/downloads/latest.json`，失败时读取 GitHub Releases 备用清单。安装包也按签名清单中的地址顺序尝试。此目录只生成、验证本地发行文件，不操作服务器、不上传文件、不发布 GitHub Release。
 
-当前软件版本为 `0.0.1`。客户端仅在清单版本高于当前版本时提供升级，不降级；同为 `0.0.1` 时不会提示更新。以下 `0.0.2` 仅用于演示下一版本的发行命令；下一次发行应先同步产品版本，再填写新版本的发行配置。
+当前软件版本为 `1.0.0`。客户端仅在清单版本高于当前版本时提供升级，不降级；同为 `1.0.0` 时不会提示更新。以下 `1.0.1` 仅用于演示下一版本的发行命令；下一次发行应先同步产品版本，再填写新版本的发行配置。
 
 ## 发行配置
 
@@ -10,10 +10,10 @@ Windows 客户端优先读取阿里云 ECS 静态 Web 清单 `http://123.56.225.
 
 ```json
 {
-  "latest_version": "0.0.2",
+  "latest_version": "1.0.1",
   "force_update": false,
-  "download_url": "http://123.56.225.164/downloads/Cohavora-0.0.2-x64-Setup.exe",
-  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v0.0.2/Cohavora-0.0.2-x64-Setup.exe",
+  "download_url": "http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe",
+  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe",
   "release_notes": "本次更新说明"
 }
 ```
@@ -70,7 +70,7 @@ HTTP 无法保护传输，客户端依靠固定可信公钥验证清单，再检
 从仓库根目录执行。安装器必须已经完成打包和 Authenticode 签名，具体见 [ISS 签名打包入口](../../docs/guides/PACKAGING_zh_CN.md#inno-setup-安装包)。当前先使用本机自签名证书，它不会自动获得 Windows 公众信任；未来换用受信任证书时，还应通过 `signtool verify /pa /all /tw`。这里的 Ed25519 私钥只签升级清单，不能作为 Windows 代码签名证书。必须先完成安装器签名，再计算大小和 SHA-256、生成清单；清单生成后重新签名或更改安装器字节会使验证失败。安装器大小上限为 2 GiB。
 
 ```powershell
-$Installer = 'out/installer/Cohavora-0.0.2-x64-Setup.exe'
+$Installer = 'out/installer/Cohavora-1.0.1-x64-Setup.exe'
 $Config = 'out/installer/release-config.json'
 $Manifest = 'out/installer/latest.json'
 python packaging/updates/update_manifest.py --openssl $OpenSsl create `
@@ -87,9 +87,9 @@ if ($LASTEXITCODE -ne 0) { throw '发行验证失败' }
 
 ```powershell
 python packaging/updates/update_manifest.py --openssl $OpenSsl create `
-    --private-key $PrivateKey --installer $Installer --version '0.0.2' `
-    --url 'http://123.56.225.164/downloads/Cohavora-0.0.2-x64-Setup.exe' `
-    --url 'https://github.com/a980374208/Cohavora/releases/download/v0.0.2/Cohavora-0.0.2-x64-Setup.exe' `
+    --private-key $PrivateKey --installer $Installer --version '1.0.1' `
+    --url 'http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe' `
+    --url 'https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe' `
     --notes '本次更新的纯文本说明' --output $Manifest
 ```
 
@@ -112,7 +112,7 @@ CLI 模式还支持 `--notes-file <UTF-8纯文本路径>` 和 `--published-at <U
   "schema": 1,
   "product": "Cohavora",
   "channel": "stable",
-  "version": "0.0.2",
+  "version": "1.0.1",
   "force_update": false,
   "published_at": "2026-10-12T00:00:00Z",
   "notes": "本次更新说明",
@@ -120,8 +120,8 @@ CLI 模式还支持 `--notes-file <UTF-8纯文本路径>` 和 `--published-at <U
     "size": 123,
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "urls": [
-      "http://123.56.225.164/downloads/Cohavora-0.0.2-x64-Setup.exe",
-      "https://github.com/a980374208/Cohavora/releases/download/v0.0.2/Cohavora-0.0.2-x64-Setup.exe"
+      "http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe",
+      "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe"
     ]
   }
 }
@@ -141,7 +141,7 @@ COHAVORA_LINUX_UPDATE_FALLBACK_URL
 COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX
 ```
 
-Linux 使用独立 `schema: 2`，外层仍为上述原始 payload 字节的 Ed25519 签名信封。根字段必须恰好为 `schema, product, channel, version, notes, force_update, published_at, linux-amd64-deb`。应用版本严格为 `X.Y.Z`，包版本严格为同一应用版本加 `-` 和无前导零的正整数 Debian revision，即 `X.Y.Z-[1-9][0-9]*`；例如 `0.0.2-1`、`0.0.2-2` 均合法，`-0`、`-01` 或不同应用版本均被拒绝。revision 对应打包配置 `CPACK_DEBIAN_PACKAGE_RELEASE`。`linux-amd64-deb` 必须恰好包含以下字段：
+Linux 使用独立 `schema: 2`，外层仍为上述原始 payload 字节的 Ed25519 签名信封。根字段必须恰好为 `schema, product, channel, version, notes, force_update, published_at, linux-amd64-deb`。应用版本严格为 `X.Y.Z`，包版本严格为同一应用版本加 `-` 和无前导零的正整数 Debian revision，即 `X.Y.Z-[1-9][0-9]*`；例如 `1.0.1-1`、`1.0.1-2` 均合法，`-0`、`-01` 或不同应用版本均被拒绝。revision 对应打包配置 `CPACK_DEBIAN_PACKAGE_RELEASE`。`linux-amd64-deb` 必须恰好包含以下字段：
 
 ```json
 {
@@ -151,10 +151,10 @@ Linux 使用独立 `schema: 2`，外层仍为上述原始 payload 字节的 Ed25
   "distribution": "ubuntu",
   "distribution_version": "24.04",
   "package": "cohavora",
-  "package_version": "0.0.2-1",
+  "package_version": "1.0.1-1",
   "size": 123,
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "urls": ["https://updates.example.invalid/cohavora_0.0.2-1_amd64.deb"]
+  "urls": ["https://updates.example.invalid/cohavora_1.0.1-1_amd64.deb"]
 }
 ```
 
@@ -162,8 +162,8 @@ Linux 使用独立 `schema: 2`，外层仍为上述原始 payload 字节的 Ed25
 
 ```bash
 python3 packaging/updates/linux_update_manifest.py create \
-  --private-key "$LinuxPrivateKey" --deb "$Deb" --version 0.0.2 \
-  --url https://updates.example.invalid/cohavora_0.0.2-1_amd64.deb \
+  --private-key "$LinuxPrivateKey" --deb "$Deb" --version 1.0.1 \
+  --url https://updates.example.invalid/cohavora_1.0.1-1_amd64.deb \
   --output "$LinuxManifest"
 python3 packaging/updates/linux_update_manifest.py verify \
   --manifest "$LinuxManifest" --public-key-hex "$LinuxPublicKeyHex" --deb "$Deb"

@@ -1,7 +1,7 @@
 {
-  "latest_version": "0.0.1",
+  "latest_version": "1.0.0",
   "force_update": false,
-  "download_url": "http://123.56.225.164/downloads/Cohavora-0.0.1-x64-Setup.exe",
-  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v0.0.1/Cohavora-0.0.1-x64-Setup.exe",
+  "download_url": "http://123.56.225.164/downloads/Cohavora-1.0.0-x64-Setup.exe",
+  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v1.0.0/Cohavora-1.0.0-x64-Setup.exe",
   "release_notes": "本次更新说明"
 }

@@ -114,7 +114,7 @@ if((NOT DEFINED CMAKE_TOOLCHAIN_FILE OR CMAKE_TOOLCHAIN_FILE STREQUAL "")
     unset(cohavora_vcpkg_root)
 endif()
 
-project(Cohavora VERSION 0.0.1
+project(Cohavora VERSION 1.0.0
     DESCRIPTION "Cohavora - Open-source Audio and Video Meeting Client"
     LANGUAGES C CXX)
 set(COHAVORA_DISPLAY_NAME "Cohavora · 开源音视频会议客户端")
