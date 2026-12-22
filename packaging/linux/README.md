@@ -64,7 +64,7 @@ or its development library directory into the application payload.
 For packaging changes, configure a positive integer Debian revision, for example
 `cmake --preset ubuntu-product -DCPACK_DEBIAN_PACKAGE_RELEASE=2`, preserving the
 same SDK/toolchain inputs used by the existing build. This produces version
-`0.0.1-2` when the application version is `0.0.1`; it does not claim a new
+`1.0.0-2` when the application version is `1.0.0`; it does not claim a new
 application version. The default revision is `1`. Both DEB control metadata
 and the packaged `build-info.json` use the configured revision.
 
