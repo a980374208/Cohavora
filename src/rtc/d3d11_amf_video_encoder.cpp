@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "media/d3d11_nv12_frame_buffer.h"
+#include "platform/win/shared_d3d11_device_manager.h"
 #include "api/array_view.h"
 #include "api/sequence_checker.h"
 #include "api/video/encoded_image.h"
@@ -1847,27 +1848,48 @@ public:
                 return status;
             };
             ComPtr<ID3D11Device> reusable_device;
+            std::shared_ptr<win::SharedD3d11DeviceEntry> borrowed_shared;
             if (!has_external_luid) {
                 if (rate_change_device && desc.AdapterLuid.LowPart == rate_change_luid.LowPart &&
                     desc.AdapterLuid.HighPart == rate_change_luid.HighPart) {
                     reusable_device = rate_change_device;
+                    if (!preflight_scope_) {
+                        auto candidate = win::SharedD3d11DeviceManager::Instance().AcquireForAdapter(
+                            desc.AdapterLuid);
+                        if (candidate && candidate->device.Get() == rate_change_device.Get()) {
+                            borrowed_shared = std::move(candidate);
+                        }
+                    }
                 } else if (preflight_scope_) {
                     reusable_device = preflight_scope_->Borrow(desc.AdapterLuid);
+                } else {
+                    borrowed_shared = win::SharedD3d11DeviceManager::Instance().AcquireForAdapter(
+                        desc.AdapterLuid);
+                    if (borrowed_shared && borrowed_shared->device) {
+                        reusable_device = borrowed_shared->device;
+                    }
                 }
             }
             last_status = initialize(has_external_luid ? external_device_.Get() : reusable_device.Get());
             if (last_status != Status::kOk && reusable_device) {
+                if (borrowed_shared && borrowed_shared->device &&
+                    FAILED(borrowed_shared->device->GetDeviceRemovedReason())) {
+                    win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                        borrowed_shared->adapter_luid, borrowed_shared->generation);
+                }
                 const std::string operation_error = error_;
                 CloseInternal(/*clear_external_device=*/!preserve_external_device);
                 if (retirement_failed_) {
                     return Fail(Status::kError, operation_error + "; " + close_error_);
                 }
+                borrowed_shared.reset();
                 reusable_device.Reset();
                 rate_change_device.Reset();
                 capability_ = DescribeAdapter(index, desc, codec_);
                 last_status = initialize(nullptr);
             }
             if (last_status == Status::kOk) {
+                shared_device_entry_ = std::move(borrowed_shared);
                 if (preflight_scope_) preflight_scope_->Remember(desc.AdapterLuid, session_.device());
                 initialized_ = true;
                 need_idr_ = true;
@@ -2044,6 +2066,10 @@ public:
                 return Fail(Status::kUnsupported,
                             "OpenSharedResource failed on AMF D3D11 device");
             }
+            std::unique_lock<std::mutex> ctx_lock;
+            if (shared_device_entry_ && shared_device_entry_->context_mutex) {
+                ctx_lock = std::unique_lock<std::mutex>(*shared_device_entry_->context_mutex);
+            }
             session_.device_context()->CopySubresourceRegion(
                 slot->dx11_texture.Get(), 0, 0, 0, 0,
                 opened_tex.Get(), 0, &src_box);
@@ -2147,6 +2173,7 @@ public:
         }
         std::string failure;
         const Status result = session_.Close(&failure, false);
+        shared_device_entry_.reset();
         const bool inputs_retired = InputsRetired();
         if (!inputs_retired) {
             if (!failure.empty()) failure += "; ";
@@ -2788,7 +2815,15 @@ private:
         error_ = std::move(reason);
         return status;
     }
+    void ReportSharedDeviceRemovedIfNeeded() {
+        if (shared_device_entry_ && shared_device_entry_->device &&
+            FAILED(shared_device_entry_->device->GetDeviceRemovedReason())) {
+            win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                shared_device_entry_->adapter_luid, shared_device_entry_->generation);
+        }
+    }
     Status Abort(Status status, std::string reason) {
+        ReportSharedDeviceRemovedIfNeeded();
         Close();
         if (last_close_status_ != Status::kOk && !close_error_.empty()) {
             reason += "; cleanup: " + close_error_;
@@ -2806,6 +2841,7 @@ private:
         std::make_unique<std::array<InputSlot, kInputSlots>>();
     std::array<SharedTextureCacheEntry, 8> shared_cache_{};
     std::size_t shared_cache_write_index_ = 0;
+    std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry_;
     ComPtr<ID3D11Device> external_device_;
     std::shared_ptr<std::mutex> external_device_context_mutex_;
     const ID3D11Device* external_device_rejected_ = nullptr;

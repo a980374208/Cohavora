@@ -120,6 +120,7 @@
 #endif
 
 #ifdef Q_OS_LINUX
+#include "src/platform/memory_trim.h"
 #include "src/ui/linux_window_frame.h"
 #endif
 
@@ -155,6 +156,11 @@ void SchedulePostRoomAllocatorTrim() {
 				if (qobject_cast<MeetingRoomWindow *>(w)) {
 					return;
 				}
+			}
+			// The executable installs a separate allocator hook for mimalloc.
+			// TrimProcessHeap's no-hook fallback already trims glibc.
+			if (const auto hook = cohavora::platform::ProcessHeapTrimHook().load(std::memory_order_acquire)) {
+				hook();
 			}
 			::malloc_trim(0);
 		});
@@ -4465,18 +4471,27 @@ void MeetingRoomWindow::updateFloatingListLayout(VideoTileWidget* pinnedTile) {
         }
     }
 
+    const auto stripViewport = _floatingListWindow->viewport();
+    const int stripPagerH = _acceptedVideoPlan.page_count > 1
+        ? std::clamp(stripViewport.paging_bar_height, 0, std::max(0, stripViewport.rect.height))
+        : 0;
+    const QRect stripStageRect(0, 0, std::max(0, stripViewport.rect.width),
+        std::max(0, stripViewport.rect.height - stripPagerH));
+
     std::set<QString> nextKeys;
     std::vector<FloatingMemberSlot> memberSlots;
     memberSlots.reserve(items.size());
     for (const auto& item : items) {
         auto* tile = item.tile;
         if (!tile || item.rect.isEmpty()) continue;
+        const QRect clipped = item.rect.intersected(stripStageRect);
+        if (clipped.isEmpty()) continue;
         nextKeys.insert(tile->renderKey());
         if (_videoCanvas) _videoCanvas->removeUser(tile->renderKey().toStdString());
         tile->setPinned(tile == pinnedTile);
         tile->setPipMode(true);
         tile->resize(item.rect.size());
-        tile->setLayoutClip(QRect(QPoint(0, 0), item.rect.size()));
+        tile->setLayoutClip(clipped.translated(-item.rect.topLeft()));
         tile->setHardwareCanvasMode(stripGpu);
         tile->setExternalCpuSurfaceState(
             !stripGpu, stripViewing, _floatingListWindow->isMinimized(), item.rect.size());

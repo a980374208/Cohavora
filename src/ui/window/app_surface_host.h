@@ -5,6 +5,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QRect>
+#include <functional>
 #include <memory>
 
 class QTimer;
@@ -53,6 +54,8 @@ public:
 
   void syncLayout();
   void retire();
+  bool isFirstFrameSettled() const;
+  void observeFirstFrameSettled(QObject *context, std::function<void()> callback);
 
 signals:
   void themePackageDropped(const QString &filePath);

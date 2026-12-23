@@ -157,8 +157,24 @@ protected:
 		}
 
 		if (msg->message == WM_ERASEBKGND) {
+			if (!firstPainted_ && msg->wParam) {
+				HDC hdc = reinterpret_cast<HDC>(msg->wParam);
+				RECT client{};
+				if (::GetClientRect(handle, &client)) {
+					const QColor bg = AppTheme::color(AppTheme::ColorRole::Window);
+					if (HBRUSH brush = ::CreateSolidBrush(RGB(bg.red(), bg.green(), bg.blue()))) {
+						::FillRect(hdc, &client, brush);
+						::DeleteObject(brush);
+					}
+				}
+			}
 			*result = 1;
 			return true;
+		}
+
+		if (msg->message == WM_PAINT) {
+			firstPainted_ = true;
+			return false;
 		}
 
 		if (msg->message == WM_NCACTIVATE) {
@@ -257,6 +273,9 @@ private:
 		applyDwmAttributesToHandle(handle);
 
 		if (styleChanged || lastFramedHwnd_ != handle) {
+			if (lastFramedHwnd_ != handle) {
+				firstPainted_ = false;
+			}
 			lastFramedHwnd_ = handle;
 			::SetWindowPos(
 				handle,
@@ -337,6 +356,7 @@ private:
 	HWND hwnd_ = nullptr;
 	HWND lastFramedHwnd_ = nullptr;
 	bool installedNativeFilter_ = false;
+	bool firstPainted_ = false;
 };
 
 class WinNativeDialogDecoration final : public QObject {

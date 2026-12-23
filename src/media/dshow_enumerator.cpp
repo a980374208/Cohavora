@@ -5,6 +5,7 @@
 #include <dvdmedia.h>
 #include <wrl/client.h>
 #include <sstream>
+#include <atomic>
 #include <spdlog/spdlog.h>
 
 using Microsoft::WRL::ComPtr;
@@ -162,6 +163,7 @@ std::vector<DShowDeviceInfo> DShowEnumerator::EnumerateVideoDevices() {
             ComPtr<IBaseFilter> filter;
             if (SUCCEEDED(moniker->BindToObject(nullptr, nullptr, IID_PPV_ARGS(&filter))) && filter) {
                 info.capabilities = QueryFilterCapabilities(filter.Get());
+                PinLoadedKswdmcapModule();
             }
 
             devices.push_back(info);
@@ -212,6 +214,17 @@ std::string DShowEnumerator::DumpDeviceInfo(const DShowDeviceInfo& info) {
             << MediaConverters::PixelFormatToString(c.format) << ")\n";
     }
     return oss.str();
+}
+
+void DShowEnumerator::PinLoadedKswdmcapModule() {
+    static std::atomic<bool> pinned{false};
+    if (pinned.load(std::memory_order_acquire)) {
+        return;
+    }
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"kswdmcap.ax", &module) && module) {
+        pinned.store(true, std::memory_order_release);
+    }
 }
 
 } // namespace livekit

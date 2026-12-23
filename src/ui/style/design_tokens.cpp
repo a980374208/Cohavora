@@ -20,10 +20,9 @@ Cohavora::Effects::GlassOverrides g_customGlassOverrides{};
 QFont makePixelFont(int pixelSize, QFont::Weight weight) {
   QFont font;
 #if defined(Q_OS_WIN)
+  // Keep a single installed family on Windows; Qt 6.11 DirectWrite eagerly
+  // populates system font fallbacks for multi-family lists or "sans-serif".
   font.setFamily(QStringLiteral("Microsoft YaHei"));
-  font.setFamilies({QStringLiteral("Microsoft YaHei"),
-                    QStringLiteral("Segoe UI"),
-                    QStringLiteral("sans-serif")});
 #else
   font.setFamily(QStringLiteral("Noto Sans CJK SC"));
   font.setFamilies({QStringLiteral("Noto Sans CJK SC"),

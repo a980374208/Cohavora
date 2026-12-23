@@ -636,6 +636,10 @@ JoinMeetingDialog::~JoinMeetingDialog() {
 }
 
 void JoinMeetingDialog::showEvent(QShowEvent *e) {
+	if (!_initialFitDone && (!e || !e->spontaneous())) {
+		_initialFitDone = true;
+		fitFormToScreen();
+	}
 	MeetingUI::Window::AppDialog::showEvent(e);
 	scheduleFormFit();
 }

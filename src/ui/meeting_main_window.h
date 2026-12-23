@@ -173,6 +173,7 @@ private:
 	bool _isCancelled = false;
 	bool _isManualConnection = false;
 	bool _formFitPending = false;
+	bool _initialFitDone = false;
 	std::optional<OpenMeeting::MeetingSettings> _meetingSettings;
 	OpenMeeting::SessionManager *_session = nullptr;
 

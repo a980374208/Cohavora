@@ -100,6 +100,18 @@ if(COHAVORA_QT_NS STREQUAL "Qt6")
     find_program(COHAVORA_QSB_EXECUTABLE NAMES qsb PATHS "${QT_PATH}/bin" NO_DEFAULT_PATH REQUIRED)
     set(cohavora_qsb_src_dir "${LIVEKIT_PROJECT_SOURCE_DIR}/src/visual_effects/qsb")
     set(cohavora_qsb_bin_dir "${CMAKE_CURRENT_BINARY_DIR}/qsb_shaders")
+    set(cohavora_qsb_command "${COHAVORA_QSB_EXECUTABLE}")
+    set(cohavora_qsb_tools "${COHAVORA_QSB_EXECUTABLE}")
+    if(WIN32 AND COHAVORA_FXC_EXECUTABLE)
+        # Bake DXBC so QRhi does not compile HLSL on the GUI thread at first paint.
+        # Use a separate output path to invalidate existing source-only packs.
+        set(cohavora_qsb_bin_dir "${CMAKE_CURRENT_BINARY_DIR}/qsb_shaders_dxbc")
+        get_filename_component(cohavora_fxc_dir "${COHAVORA_FXC_EXECUTABLE}" DIRECTORY)
+        set(cohavora_qsb_command "${CMAKE_COMMAND}" -E env
+            --modify "PATH=path_list_prepend:${cohavora_fxc_dir}" --
+            "${COHAVORA_QSB_EXECUTABLE}" --fxc)
+        list(APPEND cohavora_qsb_tools "${COHAVORA_FXC_EXECUTABLE}")
+    endif()
     set(cohavora_qsb_files
         effect_core.vert
         effect_core.frag
@@ -115,8 +127,8 @@ if(COHAVORA_QT_NS STREQUAL "Qt6")
         add_custom_command(
             OUTPUT "${qsb_out}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${cohavora_qsb_bin_dir}"
-            COMMAND "${COHAVORA_QSB_EXECUTABLE}" --glsl "100es,120,150" --hlsl 50 --msl 12 -o "${qsb_out}" "${qsb_in}"
-            DEPENDS "${qsb_in}" "${COHAVORA_QSB_EXECUTABLE}"
+            COMMAND ${cohavora_qsb_command} --glsl "100es,120,150" --hlsl 50 --msl 12 -o "${qsb_out}" "${qsb_in}"
+            DEPENDS "${qsb_in}" ${cohavora_qsb_tools}
             COMMENT "Compiling QRhi shader ${qsb_name} via qsb"
             VERBATIM)
         list(APPEND cohavora_qsb_outputs "${qsb_out}")

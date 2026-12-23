@@ -876,6 +876,7 @@ export struct MeetingScreen {
   @State annotationDrawMode: boolean = true;
   @State showInlineWhiteboard: boolean = false;
   @State currentPagerIndex: number = 0;
+  @State private remoteShareSurfaceMounted: boolean = false;
   @State private remoteControlPhase: RemoteControlPhase = RemoteControlPhase.IDLE;
   @State private remoteControlRole: RemoteControlRole = RemoteControlRole.NONE;
   @State private remoteControlNotice: string = '';
@@ -1282,7 +1283,7 @@ export struct MeetingScreen {
       this.videoLayout = MeetingVideoLayout.IMMERSIVE_PIP;
       this.userPickedLayout = true;
     }
-    const nextPager: number = this.hasActiveShareStage() ? 1 : 0;
+    const nextPager: number = 0;
     if (this.currentPagerIndex !== nextPager) {
       this.currentPagerIndex = nextPager;
     }
@@ -1740,12 +1741,22 @@ export struct MeetingScreen {
   }
 
   private applyEngineState(next: MeetingUiState): void {
-    const prevShareId: string = this.meetingState.activeShareParticipantId;
+    const prevHasShare: boolean = this.meetingState.screenShareEnabled ||
+      this.meetingState.activeShareParticipantId.trim().length > 0;
+    const nextHasShare: boolean = next.screenShareEnabled ||
+      next.activeShareParticipantId.trim().length > 0;
     this.latestParticipants = next.participants;
     this.tryAutoLaunchShare();
     let pollNamesChanged: boolean = false;
-    if (prevShareId.trim().length === 0 && next.activeShareParticipantId.trim().length > 0) {
+    if (!prevHasShare && nextHasShare) {
+      if (next.activeShareParticipantId.trim().length > 0) {
+        this.remoteShareSurfaceMounted = true;
+      }
+      this.currentPagerIndex = 1;
+    } else if (prevHasShare && !nextHasShare && this.currentPagerIndex === 1) {
       this.currentPagerIndex = 0;
+    } else if (next.activeShareParticipantId.trim().length > 0 && !this.remoteShareSurfaceMounted) {
+      this.remoteShareSurfaceMounted = true;
     }
     if (this.meetingEngine !== null) {
       this.roomHandle = this.meetingEngine.getRoomHandle();
@@ -2845,15 +2856,11 @@ export struct MeetingScreen {
   }
 
   private isShareStagePageActive(): boolean {
-    return this.hasActiveShareStage()
-      ? this.currentPagerIndex === 0
-      : this.currentPagerIndex === 1;
+    return this.currentPagerIndex === 1;
   }
 
   private isGridPageActive(): boolean {
-    return this.hasActiveShareStage()
-      ? this.currentPagerIndex === 1
-      : this.currentPagerIndex === 0;
+    return this.currentPagerIndex === 0;
   }
 
   private resolvePrimarySpotlightParticipant(
@@ -3421,15 +3428,29 @@ export struct MeetingScreen {
     return `${trans}${ellipsis}`;
   }
 
+  private isRemoteShareActive(): boolean {
+    return !this.meetingState.screenShareEnabled &&
+      this.meetingState.activeShareParticipantId.trim().length > 0;
+  }
+
+  private shouldBindRemoteShareSurface(): boolean {
+    return this.sessionActive && this.isRemoteShareActive() && this.isShareStagePageActive();
+  }
+
   @Builder
   private renderRemoteShareVideo() {
-    if (this.isShareStagePageActive()) {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#FF0B111A')
+
       NativeVideoXComponent({
-        roomHandle: this.roomHandle,
-        participantIdentity: this.meetingState.activeShareParticipantId,
-        trackSid: this.meetingState.activeShareTrackSid,
+        roomHandle: this.shouldBindRemoteShareSurface() ? this.roomHandle : 0,
+        participantIdentity: this.shouldBindRemoteShareSurface() ? this.meetingState.activeShareParticipantId : '',
+        trackSid: this.shouldBindRemoteShareSurface() ? this.meetingState.activeShareTrackSid : '',
         trackSource: KernelTrackSource.SCREEN_SHARE,
-        surfaceComponentId: `cohavora_meeting_remote_share_${this.meetingState.activeShareParticipantId}`,
+        surfaceComponentId: 'cohavora_meeting_remote_share',
         mirrorHorizontal: false,
         isSecure: this.meetingState.e2eeEnabled,
         placeholderColor: '#FF0B111A',
@@ -3442,12 +3463,10 @@ export struct MeetingScreen {
       })
       .width('100%')
       .height('100%')
-    } else {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#FF0B111A')
+      .visibility(this.shouldBindRemoteShareSurface() ? Visibility.Visible : Visibility.Hidden)
     }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -3481,242 +3500,252 @@ export struct MeetingScreen {
 
   @Builder
   private renderShareOrSpotlightPage() {
-    if (this.meetingState.screenShareEnabled) {
-      Column({ space: 14 }) {
-        Text(MeetingStrings.localSharingStageTitle())
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFFFF')
-
-        Text(AppLocale.formatDurationMs(this.shareElapsedMs))
-          .fontSize(14)
-          .fontColor('#FF2DD4BF')
-
-        if (this.sharePaused || this.meetingState.screenSharePaused) {
-          StatusBadgePill({
-            text: MeetingStrings.localSharePaused(),
-            tone: StatusBadgeTone.WARNING,
-            pillTag: CohavoraTestTags.MEETING_SHARE_PAUSED_BANNER
-          })
-        } else if (!this.meetingState.screenShareCapturedContentVisible) {
-          Row({ space: 8 }) {
-            Circle({ width: 8, height: 8 })
-              .fill('#FFF59E0B')
-            Text(MeetingStrings.shareContentHiddenBanner())
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFDE68A')
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .id(CohavoraTestTags.MEETING_SHARE_HIDDEN_BANNER)
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .borderRadius(12)
-          .backgroundColor('#33F59E0B')
-          .border({ width: 1, color: '#88F59E0B' })
-          .constraintSize({ maxWidth: '88%' })
-          .onClick(() => {
-            this.openActiveShareSheet();
-          })
-        }
-
-        Row({ space: 10 }) {
-          Button(MeetingStrings.share())
-            .height(40)
-            .fontSize(13)
-            .fontColor('#FFFFFFFF')
-            .backgroundColor('#28FFFFFF')
-            .borderRadius(14)
-            .onClick(() => {
-              this.openActiveShareSheet();
-            })
-
-          Button(MeetingStrings.annotateBtn())
-            .height(40)
-            .fontSize(13)
-            .fontColor('#FF0B111A')
-            .backgroundColor('#FF2DD4BF')
-            .borderRadius(14)
-            .onClick(() => {
-              this.onOpenSubWindowAnnotation();
-            })
-        }
-      }
-      .id(CohavoraTestTags.MEETING_LOCAL_SHARE_STAGE)
-      .width('100%')
-      .height('100%')
-      .justifyContent(FlexAlign.Center)
-      .borderRadius(18)
-      .backgroundColor('#FF111927')
-      .border({ width: 1, color: '#262DD4BF' })
-    } else if (this.meetingState.activeShareParticipantId.trim().length > 0) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        ZoomableShareViewportContainer({
-          zoomEnabled: !this.annotationOverlayActive && !this.remoteControlOwnsInput(),
-          overlayPassThrough: true,
-          stageTag: CohavoraTestTags.MEETING_SHARE_VIEWPORT,
-          contentWidth: this.remoteShareFrameWidth,
-          contentHeight: this.remoteShareFrameHeight,
-          onTransformChanged: (t: ViewportTransformState) => {
-            this.remoteShareTransform = t;
-            if (Math.round(t.scale * 10) !== Math.round(this.shareZoomScale * 10)) {
-              this.shareZoomScale = t.scale;
+    Stack() {
+      if (this.remoteShareSurfaceMounted) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          ZoomableShareViewportContainer({
+            zoomEnabled: this.isRemoteShareActive() && !this.annotationOverlayActive && !this.remoteControlOwnsInput(),
+            overlayPassThrough: true,
+            stageTag: CohavoraTestTags.MEETING_SHARE_VIEWPORT,
+            contentWidth: this.remoteShareFrameWidth,
+            contentHeight: this.remoteShareFrameHeight,
+            onTransformChanged: (t: ViewportTransformState) => {
+              this.remoteShareTransform = t;
+              if (Math.round(t.scale * 10) !== Math.round(this.shareZoomScale * 10)) {
+                this.shareZoomScale = t.scale;
+              }
+            },
+            content: () => {
+              this.renderRemoteShareVideo();
+            },
+            overlayContent: () => {
             }
-          },
-          content: () => {
-            this.renderRemoteShareVideo();
-          },
-          overlayContent: () => {
+          })
+          .width('100%')
+          .height('100%')
+
+          if (this.isRemoteShareActive() && this.remoteControlOwnsInput()) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor('transparent')
+              .onClick((event: ClickEvent) => { this.sendShareControl(event.x, event.y); })
+              .gesture(PanGesture({ fingers: 1 })
+                .onActionStart((event: GestureEvent) => { this.remoteControlPanOffset = event.offsetY; })
+                .onActionUpdate((event: GestureEvent) => {
+                  const delta: number = Math.round((event.offsetY - this.remoteControlPanOffset) * 4);
+                  if (delta !== 0 && event.fingerList.length > 0) {
+                    this.remoteControlPanOffset = event.offsetY;
+                    const finger = event.fingerList[0];
+                    this.sendShareControl(finger.localX, finger.localY, delta);
+                  }
+                }))
           }
+
+          if (this.isRemoteShareActive()) {
+            this.renderRemoteShareAnnotation(!this.annotationOverlayActive);
+
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+              StatusBadgePill({
+                text: MeetingStrings.remoteShareTitle(this.findParticipantName(this.meetingState.activeShareParticipantId)),
+                tone: StatusBadgeTone.ACCENT,
+                pillTag: CohavoraTestTags.MEETING_REMOTE_SHARE_BANNER
+              })
+              .margin({ right: 6, bottom: 6 })
+
+              StatusBadgePill({
+                text: `${this.shareZoomScale.toFixed(1)}x`,
+                tone: StatusBadgeTone.NEUTRAL,
+                pillTag: CohavoraTestTags.MEETING_SHARE_ZOOM_BADGE
+              })
+              .margin({ right: 6, bottom: 6 })
+
+              Button(MeetingStrings.rotateBtn())
+                .id(CohavoraTestTags.MEETING_ROTATE_BTN)
+                .height(28)
+                .fontSize(11)
+                .fontColor('#FFFFFFFF')
+                .backgroundColor('#AA111824')
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => {
+                  this.onToggleShareOrientation();
+                })
+
+              Button(MeetingStrings.annotateBtn())
+                .height(28)
+                .fontSize(11)
+                .fontColor('#FFFFFFFF')
+                .backgroundColor('#AA111824')
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => {
+                  this.annotationOverlayActive = !this.annotationOverlayActive;
+                })
+
+              Button(this.remoteControlBusy() ? ShareStrings.releaseRemoteControl() : ShareStrings.requestRemoteControl())
+                .height(28)
+                .fontSize(11)
+                .fontColor('#FFFFFFFF')
+                .backgroundColor(this.remoteControlOwnsInput() ? '#FF0F766E' : '#AA111824')
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => {
+                  if (this.remoteControlBusy()) {
+                    this.meetingEngine?.releaseRemoteControl();
+                  } else {
+                    this.annotationOverlayActive = false;
+                    this.meetingEngine?.requestRemoteControl();
+                  }
+                })
+              if (this.remoteControlNotice.length > 0) {
+                StatusBadgePill({ text: this.remoteControlNotice, tone: StatusBadgeTone.NEUTRAL })
+              }
+            }
+            .width('100%')
+            .padding(10)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+        }
+        .onSizeChange((_oldSize: SizeOptions, size: SizeOptions) => {
+          this.remoteShareViewportWidth = Number(size.width);
+          this.remoteShareViewportHeight = Number(size.height);
+        })
+        .onVisibleAreaChange([0, 0.5], (visible: boolean, ratio: number) => {
+          this.remoteShareVisible = visible && ratio >= 0.5;
+          this.syncRemoteControlViewport();
         })
         .width('100%')
         .height('100%')
+        .borderRadius(18)
+        .clip(true)
+        .backgroundColor('#FF090E16')
+        .visibility(this.isRemoteShareActive() ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(this.isRemoteShareActive() ? HitTestMode.Default : HitTestMode.None)
+      }
 
-        if (this.remoteControlOwnsInput()) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('transparent')
-            .onClick((event: ClickEvent) => { this.sendShareControl(event.x, event.y); })
-            .gesture(PanGesture({ fingers: 1 })
-              .onActionStart((event: GestureEvent) => { this.remoteControlPanOffset = event.offsetY; })
-              .onActionUpdate((event: GestureEvent) => {
-                const delta: number = Math.round((event.offsetY - this.remoteControlPanOffset) * 4);
-                if (delta !== 0 && event.fingerList.length > 0) {
-                  this.remoteControlPanOffset = event.offsetY;
-                  const finger = event.fingerList[0];
-                  this.sendShareControl(finger.localX, finger.localY, delta);
-                }
-              }))
-        }
-
-        this.renderRemoteShareAnnotation(!this.annotationOverlayActive);
-
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          StatusBadgePill({
-            text: MeetingStrings.remoteShareTitle(this.findParticipantName(this.meetingState.activeShareParticipantId)),
-            tone: StatusBadgeTone.ACCENT,
-            pillTag: CohavoraTestTags.MEETING_REMOTE_SHARE_BANNER
-          })
-          .margin({ right: 6, bottom: 6 })
-
-          StatusBadgePill({
-            text: `${this.shareZoomScale.toFixed(1)}x`,
-            tone: StatusBadgeTone.NEUTRAL,
-            pillTag: CohavoraTestTags.MEETING_SHARE_ZOOM_BADGE
-          })
-          .margin({ right: 6, bottom: 6 })
-
-          Button(MeetingStrings.rotateBtn())
-            .id(CohavoraTestTags.MEETING_ROTATE_BTN)
-            .height(28)
-            .fontSize(11)
+      if (this.meetingState.screenShareEnabled) {
+        Column({ space: 14 }) {
+          Text(MeetingStrings.localSharingStageTitle())
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFFFF')
-            .backgroundColor('#AA111824')
-            .borderRadius(999)
-            .margin({ right: 6, bottom: 6 })
-            .onClick(() => {
-              this.onToggleShareOrientation();
-            })
 
-          Button(MeetingStrings.annotateBtn())
-            .height(28)
-            .fontSize(11)
-            .fontColor('#FFFFFFFF')
-            .backgroundColor('#AA111824')
-            .borderRadius(999)
-            .margin({ right: 6, bottom: 6 })
-            .onClick(() => {
-              this.annotationOverlayActive = !this.annotationOverlayActive;
-            })
+          Text(AppLocale.formatDurationMs(this.shareElapsedMs))
+            .fontSize(14)
+            .fontColor('#FF2DD4BF')
 
-          Button(this.remoteControlBusy() ? ShareStrings.releaseRemoteControl() : ShareStrings.requestRemoteControl())
-            .height(28)
-            .fontSize(11)
-            .fontColor('#FFFFFFFF')
-            .backgroundColor(this.remoteControlOwnsInput() ? '#FF0F766E' : '#AA111824')
-            .borderRadius(999)
-            .margin({ right: 6, bottom: 6 })
-            .onClick(() => {
-              if (this.remoteControlBusy()) {
-                this.meetingEngine?.releaseRemoteControl();
-              } else {
-                this.annotationOverlayActive = false;
-                this.meetingEngine?.requestRemoteControl();
-              }
+          if (this.sharePaused || this.meetingState.screenSharePaused) {
+            StatusBadgePill({
+              text: MeetingStrings.localSharePaused(),
+              tone: StatusBadgeTone.WARNING,
+              pillTag: CohavoraTestTags.MEETING_SHARE_PAUSED_BANNER
             })
-          if (this.remoteControlNotice.length > 0) {
-            StatusBadgePill({ text: this.remoteControlNotice, tone: StatusBadgeTone.NEUTRAL })
+          } else if (!this.meetingState.screenShareCapturedContentVisible) {
+            Row({ space: 8 }) {
+              Circle({ width: 8, height: 8 })
+                .fill('#FFF59E0B')
+              Text(MeetingStrings.shareContentHiddenBanner())
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFDE68A')
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .id(CohavoraTestTags.MEETING_SHARE_HIDDEN_BANNER)
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(12)
+            .backgroundColor('#33F59E0B')
+            .border({ width: 1, color: '#88F59E0B' })
+            .constraintSize({ maxWidth: '88%' })
+            .onClick(() => {
+              this.openActiveShareSheet();
+            })
+          }
+
+          Row({ space: 10 }) {
+            Button(MeetingStrings.share())
+              .height(40)
+              .fontSize(13)
+              .fontColor('#FFFFFFFF')
+              .backgroundColor('#28FFFFFF')
+              .borderRadius(14)
+              .onClick(() => {
+                this.openActiveShareSheet();
+              })
+
+            Button(MeetingStrings.annotateBtn())
+              .height(40)
+              .fontSize(13)
+              .fontColor('#FF0B111A')
+              .backgroundColor('#FF2DD4BF')
+              .borderRadius(14)
+              .onClick(() => {
+                this.onOpenSubWindowAnnotation();
+              })
           }
         }
-        .width('100%')
-        .padding(10)
-        .hitTestBehavior(HitTestMode.Transparent)
-      }
-      .onSizeChange((_oldSize: SizeOptions, size: SizeOptions) => {
-        this.remoteShareViewportWidth = Number(size.width);
-        this.remoteShareViewportHeight = Number(size.height);
-      })
-      .onVisibleAreaChange([0, 0.5], (visible: boolean, ratio: number) => {
-        this.remoteShareVisible = visible && ratio >= 0.5;
-        this.syncRemoteControlViewport();
-      })
-      .width('100%')
-      .height('100%')
-      .borderRadius(18)
-      .clip(true)
-      .backgroundColor('#FF090E16')
-    } else {
-      Stack({ alignContent: Alignment.Top }) {
-        Column({ space: 10 }) {
-          MeetingVideoTile({
-            slotKey: 'cohavora_spotlight_slot',
-            hasTile: this.resolvePrimarySpotlightParticipant() !== null,
-            tileIdentity: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.identity : '',
-            tileDisplayName: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.displayName : '',
-            tileFaceUrl: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.faceUrl : '',
-            tileCameraTrackSid: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid : '',
-            tileCameraEnabled: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled : false,
-            tileIsLocal: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.isLocal : false,
-            tileMicMuted: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.micMuted : true,
-            tileIsSpeaking: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.isSpeaking : false,
-            tileAudioLevel: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.audioLevel : 0,
-            tileHandRaised: this.resolvePrimarySpotlightParticipant() !== null
-              ? this.resolvePrimarySpotlightParticipant()!.handRaised : false,
-            roomHandle: this.roomHandle,
-            voiceOnlyMode: this.voiceOnlyMode,
-            mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
-            surfaceActive: this.sessionActive && this.isShareStagePageActive(),
-            isPinned: false,
-            isSecure: this.meetingState.e2eeEnabled
-          })
-          .layoutWeight(1)
-          .width('100%')
-        }
+        .id(CohavoraTestTags.MEETING_LOCAL_SHARE_STAGE)
         .width('100%')
         .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(18)
+        .backgroundColor('#FF111927')
+        .border({ width: 1, color: '#262DD4BF' })
+      } else if (!this.isRemoteShareActive() && this.isShareStagePageActive()) {
+        Stack({ alignContent: Alignment.Top }) {
+          Column({ space: 10 }) {
+            MeetingVideoTile({
+              slotKey: 'cohavora_spotlight_slot',
+              hasTile: this.resolvePrimarySpotlightParticipant() !== null,
+              tileIdentity: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.identity : '',
+              tileDisplayName: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.displayName : '',
+              tileFaceUrl: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.faceUrl : '',
+              tileCameraTrackSid: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.cameraTrackSid : '',
+              tileCameraEnabled: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.cameraEnabled : false,
+              tileIsLocal: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.isLocal : false,
+              tileMicMuted: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.micMuted : true,
+              tileIsSpeaking: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.isSpeaking : false,
+              tileAudioLevel: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.audioLevel : 0,
+              tileHandRaised: this.resolvePrimarySpotlightParticipant() !== null
+                ? this.resolvePrimarySpotlightParticipant()!.handRaised : false,
+              roomHandle: this.roomHandle,
+              voiceOnlyMode: this.voiceOnlyMode,
+              mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+              surfaceActive: this.sessionActive && this.isShareStagePageActive(),
+              isPinned: false,
+              isSecure: this.meetingState.e2eeEnabled
+            })
+            .layoutWeight(1)
+            .width('100%')
+          }
+          .width('100%')
+          .height('100%')
 
-        if (this.voiceOnlyMode) {
-          StatusBadgePill({
-            text: MeetingStrings.voiceModeBanner(),
-            tone: StatusBadgeTone.ACCENT
-          })
-          .margin({ top: 12 })
+          if (this.voiceOnlyMode) {
+            StatusBadgePill({
+              text: MeetingStrings.voiceModeBanner(),
+              tone: StatusBadgeTone.ACCENT
+            })
+            .margin({ top: 12 })
+          }
         }
+        .id(CohavoraTestTags.MEETING_STAGE)
+        .width('100%')
+        .height('100%')
       }
-      .id(CohavoraTestTags.MEETING_STAGE)
-      .width('100%')
-      .height('100%')
     }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -6757,7 +6786,7 @@ export struct MeetingScreen {
                 if (this.meetingState.screenShareEnabled) {
                   this.openActiveShareSheet();
                 } else {
-                  this.currentPagerIndex = 0;
+                  this.currentPagerIndex = 1;
                 }
               })
           }
@@ -6790,13 +6819,8 @@ export struct MeetingScreen {
         // Multi-page Stage Pager
         Stack({ alignContent: Alignment.TopEnd }) {
           Swiper() {
-            if (this.hasActiveShareStage()) {
-              this.renderShareOrSpotlightPage()
-              this.renderVideoGridPage()
-            } else {
-              this.renderVideoGridPage()
-              this.renderShareOrSpotlightPage()
-            }
+            this.renderVideoGridPage()
+            this.renderShareOrSpotlightPage()
           }
           .id(CohavoraTestTags.MEETING_STAGE_PAGER)
           .index(this.currentPagerIndex)
@@ -6840,7 +6864,7 @@ export struct MeetingScreen {
                 this.pipCollapsed = !this.pipCollapsed;
               },
               onFocusSpeaker: (_id: string) => {
-                this.currentPagerIndex = 1;
+                this.currentPagerIndex = 0;
               }
             })
             .width('100%')

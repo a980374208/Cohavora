@@ -66,7 +66,8 @@ inline uint32_t SpeakerThumbnailCapacity(SpeakerLayout layout,
 }
 
 // Metrics and placement for the detached SpeakerLayout::Floating member window.
-// Only whole 16:9 cards are placed per page; overflow uses the window's pager.
+// Count a full-size 16:9 card as soon as its first pixel enters the strip;
+// callers clip the remainder to the viewport, and a gap alone adds no seat.
 inline SpeakerStripMetrics CalculateFloatingStripMetrics(LogicalViewport strip_stage) {
     if (strip_stage.width < 96 || strip_stage.height < 64) return {};
     constexpr int margin = 8;
@@ -81,8 +82,9 @@ inline SpeakerStripMetrics CalculateFloatingStripMetrics(LogicalViewport strip_s
         width = static_cast<int>(int64_t(height) * 16 / 9);
     }
     if (width <= 0 || height <= 0) return {};
-    const uint32_t rows = static_cast<uint32_t>(
-        std::max<int64_t>(1, (int64_t(inner_height) + gap) / (height + gap)));
+    const int available = strip_stage.height - margin;
+    const uint32_t rows = available <= 0 ? 0u
+        : static_cast<uint32_t>(1 + (int64_t(available) - 1) / (height + gap));
     return {width, height, 1u, rows};
 }
 

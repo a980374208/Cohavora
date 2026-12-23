@@ -304,6 +304,21 @@ void AppSurfaceHost::retire() {
   }
 }
 
+bool AppSurfaceHost::isFirstFrameSettled() const {
+  return layer_ ? isEffectFirstFrameSettled(layer_) : true;
+}
+
+void AppSurfaceHost::observeFirstFrameSettled(QObject *context,
+                                              std::function<void()> callback) {
+  if (!callback)
+    return;
+  if (!layer_) {
+    callback();
+    return;
+  }
+  observeEffectFirstFrame(layer_, context, std::move(callback));
+}
+
 bool AppSurfaceHost::eventFilter(QObject *watched, QEvent *event) {
   if (watched != host_ || !host_ || !event)
     return QObject::eventFilter(watched, event);

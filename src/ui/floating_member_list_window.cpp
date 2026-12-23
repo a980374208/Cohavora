@@ -111,7 +111,12 @@ protected:
         if (!_owner || _owner->_gpu) return;
         for (const auto& slot : _owner->_slots) {
             if (slot.rect.isEmpty() || !slot.cpuPainter) continue;
+            const QRect clip = slot.rect.intersected(rect());
+            if (clip.isEmpty()) continue;
+            painter.save();
+            painter.setClipRect(clip, Qt::IntersectClip);
             slot.cpuPainter(painter, slot.rect, _hoveredKey == slot.renderKey);
+            painter.restore();
         }
     }
 
@@ -191,11 +196,12 @@ protected:
 
 private:
     QString hitTest(const QPoint& pos, bool pinOnly) const {
-        if (!_owner) return {};
+        if (!_owner || !rect().contains(pos)) return {};
         for (auto it = _owner->_slots.rbegin(); it != _owner->_slots.rend(); ++it) {
-            if (!it->rect.contains(pos)) continue;
+            const QRect clip = it->rect.intersected(rect());
+            if (!clip.contains(pos)) continue;
             if (pinOnly) {
-                const QRect pin = it->pinRect.translated(it->rect.topLeft());
+                const QRect pin = it->pinRect.translated(it->rect.topLeft()).intersected(clip);
                 return pin.contains(pos) ? it->renderKey : QString();
             }
             return it->renderKey;
@@ -217,7 +223,7 @@ private:
                     if (slot.renderKey == next && slot.toolTipProvider) {
                         const QString tip = slot.toolTipProvider();
                         if (!tip.isEmpty()) {
-                            QToolTip::showText(mapToGlobal(pos), tip, this, slot.rect);
+                            QToolTip::showText(mapToGlobal(pos), tip, this, slot.rect.intersected(rect()));
                         }
                         break;
                     }
@@ -446,11 +452,14 @@ void FloatingMemberListWindow::setSlots(std::vector<FloatingMemberSlot> memberSl
     }
 
     if (_gpu && _canvas) {
+        const QRect viewportRect = _viewport ? _viewport->rect() : QRect();
         std::set<std::string> nextKeys;
         std::vector<livekit::render::VideoTileRect> tiles;
         tiles.reserve(_slots.size());
         for (const auto& slot : _slots) {
             if (slot.renderKey.isEmpty() || slot.rect.isEmpty()) continue;
+            const QRect clip = slot.rect.intersected(viewportRect);
+            if (clip.isEmpty()) continue;
             const std::string key = slot.renderKey.toStdString();
             nextKeys.insert(key);
             tiles.push_back({
@@ -463,7 +472,7 @@ void FloatingMemberListWindow::setSlots(std::vector<FloatingMemberSlot> memberSl
                 slot.audioLevel,
                 slot.hasVideo,
                 livekit::render::VideoClipRect{
-                    slot.rect.x(), slot.rect.y(), slot.rect.width(), slot.rect.height()}
+                    clip.x(), clip.y(), clip.width(), clip.height()}
             });
             _canvas->setTileDecoration(
                 key, slot.decorationPainter, slot.pinRect, slot.toolTipProvider);
@@ -979,9 +988,13 @@ bool FloatingMemberListWindow::isTitleDragArea(const QPoint& windowPos) const {
 
 QPoint FloatingMemberListWindow::menuAnchorGlobalPos(const QString& renderKey) const {
     if (!_viewport) return QCursor::pos();
+    const QRect bounds = _viewport->rect();
     for (const auto& slot : _slots) {
         if (slot.renderKey == renderKey) {
-            return _viewport->mapToGlobal(slot.rect.topLeft() + slot.pinRect.bottomLeft());
+            const QRect clip = slot.rect.intersected(bounds);
+            const QRect pin = slot.pinRect.translated(slot.rect.topLeft()).intersected(clip);
+            if (!pin.isEmpty()) return _viewport->mapToGlobal(pin.bottomLeft());
+            if (!clip.isEmpty()) return _viewport->mapToGlobal(clip.topRight());
         }
     }
     return QCursor::pos();

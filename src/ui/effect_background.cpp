@@ -27,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -325,6 +326,8 @@ public:
     connect(this, &QRhiWidget::frameSubmitted, this, [this] { onFrameSwapped(); });
     connect(this, &QRhiWidget::renderFailed, this, [this] {
       ready = false;
+      renderFailedFlag = true;
+      notifyParentSettled();
       QTimer::singleShot(0, this, [this] {
         if (!ready)
           hide();
@@ -392,6 +395,8 @@ public:
     ready = renderer.initialize(rhi());
     if (!ready) {
       qWarning("Visual effect QRhi unavailable");
+      renderFailedFlag = true;
+      notifyParentSettled();
       QTimer::singleShot(0, this, [this] { hide(); });
       return;
     }
@@ -400,6 +405,7 @@ public:
     }
     customPackageDirty = (customPackage != nullptr && !customPackageBlocked);
     owner->wake();
+    update();
   }
   void render(QRhiCommandBuffer *cb) override {
     if (!ready)
@@ -483,8 +489,11 @@ public:
       }
     }
 
+    const bool wasFirstFrame = !firstFrameDrawn;
     firstFrameDrawn = true;
     lastPaintCostMs = float(paintTimer.nsecsElapsed()) / 1000000.f;
+    if (wasFirstFrame)
+      notifyParentSettled();
   }
   void wake() {
     next = 0;
@@ -527,7 +536,13 @@ public:
   qint64 animationMs = 0;
   double homeDeadline = 0;
   float lastPaintCostMs = 0.f;
-  bool ready = false, throttled = false, firstFrameDrawn = false;
+  void notifyParentSettled() {
+    if (onFirstFrameSettled)
+      onFirstFrameSettled();
+  }
+  std::function<void()> onFirstFrameSettled;
+  bool ready = false, throttled = false, firstFrameDrawn = false,
+       renderFailedFlag = false;
 
 private:
   RhiRenderer renderer;
@@ -559,8 +574,11 @@ public:
   void showEvent(QShowEvent *e) override {
     QOpenGLWidget::showEvent(e);
     QTimer::singleShot(0, this, [this] {
-      if (isVisible() && !size().isEmpty() && !isValid())
+      if (isVisible() && !size().isEmpty() && !isValid()) {
+        renderFailedFlag = true;
+        notifyParentSettled();
         hide();
+      }
     });
   }
   void cleanup() {
@@ -637,6 +655,8 @@ public:
     if (!ready) {
       qWarning("Visual effect unavailable, stage=%d", int(renderer.stage));
       owner->caches.remove(ctx->shareGroup());
+      renderFailedFlag = true;
+      notifyParentSettled();
       QTimer::singleShot(0, this, [this] { hide(); });
       return;
     }
@@ -650,6 +670,7 @@ public:
         ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this] { cleanup(); },
         Qt::DirectConnection);
     owner->wake();
+    update();
   }
   void paintGL() override {
     if (!ready)
@@ -750,8 +771,11 @@ public:
 
     if (vao)
       gl->glBindVertexArray(0);
+    const bool wasFirstFrame = !firstFrameDrawn;
     firstFrameDrawn = true;
     lastPaintCostMs = float(paintTimer.nsecsElapsed()) / 1000000.f;
+    if (wasFirstFrame)
+      notifyParentSettled();
   }
   void wake() {
     next = 0;
@@ -794,7 +818,13 @@ public:
   qint64 animationMs = 0;
   double homeDeadline = 0;
   float lastPaintCostMs = 0.f;
-  bool ready = false, throttled = false, firstFrameDrawn = false;
+  void notifyParentSettled() {
+    if (onFirstFrameSettled)
+      onFirstFrameSettled();
+  }
+  std::function<void()> onFirstFrameSettled;
+  bool ready = false, throttled = false, firstFrameDrawn = false,
+       renderFailedFlag = false;
 
 private:
   Renderer renderer;
@@ -932,7 +962,59 @@ public:
     });
     fit();
   }
-  ~Background() override { retire(); }
+  ~Background() override {
+    firstFrameListeners_.clear();
+    retire();
+  }
+
+  bool isFirstFrameSettled() const {
+    if (AppTheme::visualMode() == Mode::Simple ||
+        !AppTheme::animationsEnabled() || mediaFrozen_ ||
+        window()->testAttribute(Qt::WA_DontShowOnScreen)) {
+      return true;
+    }
+    return surface_ && (surface_->firstFrameDrawn || surface_->renderFailedFlag);
+  }
+
+  void observeFirstFrame(QObject *context, std::function<void()> callback) {
+    if (!callback)
+      return;
+    if (isFirstFrameSettled()) {
+      callback();
+      return;
+    }
+    std::erase_if(firstFrameListeners_, [](const auto &listener) {
+      return listener.context.isNull();
+    });
+    firstFrameListeners_.push_back(
+        FirstFrameListener{QPointer<QObject>(context), std::move(callback)});
+  }
+
+  void scheduleNotifyFirstFrameSettled() {
+    if (firstFrameListeners_.empty() || notifyScheduled_)
+      return;
+    notifyScheduled_ = true;
+    QPointer<Background> self(this);
+    QTimer::singleShot(0, this, [self] {
+      if (!self)
+        return;
+      self->notifyScheduled_ = false;
+      // A queued notification may outlive the surface that posted it.
+      if (self->isFirstFrameSettled())
+        self->flushFirstFrameListeners();
+    });
+  }
+
+  void flushFirstFrameListeners() {
+    if (firstFrameListeners_.empty())
+      return;
+    auto listeners = std::move(firstFrameListeners_);
+    firstFrameListeners_.clear();
+    for (auto &listener : listeners) {
+      if (listener.context && listener.callback)
+        listener.callback();
+    }
+  }
 
   QPointer<QBoxLayout> titleRow;
   int gapIndex = -1;
@@ -1061,6 +1143,7 @@ public:
     mediaFrozen_ = frozen;
     if (mediaFrozen_) {
       retireSurfaceOnly();
+      scheduleNotifyFirstFrameSettled();
     } else if (isVisible()) {
       refresh();
     }
@@ -1230,10 +1313,14 @@ protected:
         AppTheme::visualMode() == Mode::Simple ||
         !AppTheme::animationsEnabled()) {
       retire();
+      if (isFirstFrameSettled()) {
+        scheduleNotifyFirstFrameSettled();
+      }
       return;
     }
     if (mediaFrozen_) {
       retireSurfaceOnly();
+      scheduleNotifyFirstFrameSettled();
       return;
     }
     if (!surface_ && !creatingSurface_) {
@@ -1248,9 +1335,17 @@ protected:
         created->cleanup();
         created->hide();
         created->deleteLater();
+        if (isFirstFrameSettled()) {
+          scheduleNotifyFirstFrameSettled();
+        }
         return;
       }
       surface_ = created;
+      QPointer<Background> self(this);
+      surface_->onFirstFrameSettled = [self] {
+        if (self)
+          self->scheduleNotifyFirstFrameSettled();
+      };
       surface_->titleRow = titleRow;
       surface_->gapIndex = gapIndex;
       surface_->corners = corners_;
@@ -1279,6 +1374,7 @@ protected:
     if (surface_) {
       auto *retired = surface_;
       surface_ = nullptr;
+      retired->onFirstFrameSettled = {};
       retired->cleanup();
       retired->hide();
       retired->deleteLater();
@@ -1377,6 +1473,12 @@ private:
   bool creatingSurface_ = false;
   bool customPackageBlocked_ = false;
   bool posterDecodedAttempted_ = false;
+  struct FirstFrameListener {
+    QPointer<QObject> context;
+    std::function<void()> callback;
+  };
+  bool notifyScheduled_ = false;
+  std::vector<FirstFrameListener> firstFrameListeners_;
   std::shared_ptr<const ThemePackage> customPackage_;
   QImage posterImage_;
 };
@@ -1575,4 +1677,21 @@ void adjustEffectGlobalMediaStreamLoad(int deltaActiveStreams) {
 }
 
 int effectGlobalMediaStreamLoad() { return g_activeMediaStreamLoad; }
+
+bool isEffectFirstFrameSettled(const QWidget *host) {
+  if (const auto *bg = findBackground(host))
+    return bg->isFirstFrameSettled();
+  return true;
+}
+
+void observeEffectFirstFrame(QWidget *host, QObject *context,
+                             std::function<void()> callback) {
+  if (!callback)
+    return;
+  if (auto *bg = findBackground(host)) {
+    bg->observeFirstFrame(context, std::move(callback));
+    return;
+  }
+  callback();
+}
 } // namespace MeetingUI

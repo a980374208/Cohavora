@@ -1743,6 +1743,7 @@ void RenderSlot::RunWorker() {
     }
 
     destroy_gl_surface_and_context();
+    eglReleaseThread();
     ForceClearOnEngineExit();
     {
         std::lock_guard<std::mutex> lock(mutex_);

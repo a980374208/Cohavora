@@ -1,4 +1,6 @@
 #include "media/mf_camera_capture_win.h"
+#include "camera_device_path_win.h"
+#include "media/dshow_enumerator.h"
 
 #include "media/d3d11_nv12_frame_buffer.h"
 #include "platform/win/shared_d3d11_device_manager.h"
@@ -26,8 +28,9 @@ std::wstring Utf8ToWide(const std::string& utf8) {
     if (utf8.empty()) return {};
     const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
     if (needed <= 1) return {};
-    std::wstring out(static_cast<size_t>(needed - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), needed - 1);
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), needed);
+    out.pop_back();
     return out;
 }
 
@@ -35,8 +38,9 @@ std::string WideToUtf8(const wchar_t* wstr) {
     if (!wstr || !*wstr) return {};
     const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
     if (needed <= 1) return {};
-    std::string out(static_cast<size_t>(needed - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed - 1, nullptr, nullptr);
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed, nullptr, nullptr);
+    out.pop_back();
     return out;
 }
 
@@ -70,6 +74,7 @@ UINT32 FindMatchingCameraIndex(
     const std::string& requested_path,
     bool* out_matched) {
     const std::wstring wanted_w = Utf8ToWide(requested_path);
+    const bool exact = !win::CameraInterfacePath(requested_path).empty();
     UINT32 chosen_idx = 0;
     bool matched = requested_path.empty();
     for (UINT32 i = 0; i < count && !matched; ++i) {
@@ -78,14 +83,15 @@ UINT32 FindMatchingCameraIndex(
         UINT32 sym_len = 0;
         if (SUCCEEDED(devices[i]->GetAllocatedString(
                 MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &sym, &sym_len)) && sym) {
-            if (ContainsCaseInsensitive(std::wstring(sym), wanted_w) ||
-                ContainsCaseInsensitive(wanted_w, std::wstring(sym))) {
+            if (exact ? win::SameCameraInterface(requested_path, WideToUtf8(sym))
+                      : ContainsCaseInsensitive(std::wstring(sym), wanted_w) ||
+                            ContainsCaseInsensitive(wanted_w, std::wstring(sym))) {
                 chosen_idx = i;
                 matched = true;
             }
             CoTaskMemFree(sym);
         }
-        if (!matched) {
+        if (!matched && !exact) {
             LPWSTR friendly = nullptr;
             UINT32 flen = 0;
             if (SUCCEEDED(devices[i]->GetAllocatedString(
@@ -202,7 +208,8 @@ bool ConfigureReaderNv12(
         Microsoft::WRL::ComPtr<IMFMediaType> type;
         const HRESULT hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, idx, &type);
         if (hr == MF_E_NO_MORE_TYPES) break;
-        if (FAILED(hr) || !type) continue;
+        if (FAILED(hr)) return false;
+        if (!type) continue;
 
         UINT32 w = 0, h = 0;
         if (FAILED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h)) || w == 0 || h == 0) {
@@ -256,7 +263,8 @@ bool ConfigureReaderNv12(
 
 } // namespace
 
-MfDxgiCameraCapturer::MfDxgiCameraCapturer() = default;
+MfDxgiCameraCapturer::MfDxgiCameraCapturer()
+    : fallback_factory_([] { return std::make_shared<DShowCameraCapturer>(); }) {}
 
 MfDxgiCameraCapturer::~MfDxgiCameraCapturer() {
     Stop();
@@ -312,13 +320,11 @@ bool MfDxgiCameraCapturer::Start() {
     }
 
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (!resolved.empty()) {
-        active_device_path_ = resolved;
-    }
+    active_device_path_ = resolved.empty() ? cfg.device_path : resolved;
     stop_requested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     try {
-        worker_ = std::thread(&MfDxgiCameraCapturer::CaptureLoop, this);
+        worker_ = std::thread(&MfDxgiCameraCapturer::CaptureLoop, this, std::move(resolved));
     } catch (...) {
         running_.store(false, std::memory_order_release);
         return false;
@@ -348,6 +354,9 @@ void MfDxgiCameraCapturer::StopLocked() {
             worker_ = std::move(worker_to_join);
         }
     }
+    if (auto fallback = std::move(fallback_)) {
+        fallback->Stop();
+    }
     running_.store(false, std::memory_order_release);
 }
 
@@ -361,7 +370,7 @@ std::string MfDxgiCameraCapturer::GetDevicePath() const {
     return active_device_path_.empty() ? config_.device_path : active_device_path_;
 }
 
-void MfDxgiCameraCapturer::CaptureLoop() {
+void MfDxgiCameraCapturer::CaptureLoop(std::string resolved_path) {
     const HRESULT hr_co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool co_init = SUCCEEDED(hr_co);
     const bool mf_init = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
@@ -397,7 +406,9 @@ void MfDxgiCameraCapturer::CaptureLoop() {
         }
 
         std::string resolved;
-        opened_source = OpenCameraMediaSource(cfg.device_path, &resolved);
+        const bool pinned = !win::CameraInterfacePath(resolved_path).empty();
+        opened_source = OpenCameraMediaSource(pinned ? resolved_path : cfg.device_path, &resolved);
+        if (!pinned) resolved_path = std::move(resolved);
         if (opened_source.source) {
             Microsoft::WRL::ComPtr<IMFAttributes> reader_attrs;
             if (SUCCEEDED(MFCreateAttributes(&reader_attrs, 3)) && reader_attrs) {
@@ -407,6 +418,7 @@ void MfDxgiCameraCapturer::CaptureLoop() {
                 (void)reader_attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
                 (void)reader_attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
                 (void)MFCreateSourceReaderFromMediaSource(opened_source.source.Get(), reader_attrs.Get(), &reader);
+                DShowEnumerator::PinLoadedKswdmcapModule();
             }
         }
     }
@@ -414,9 +426,6 @@ void MfDxgiCameraCapturer::CaptureLoop() {
     int frame_w = 0;
     int frame_h = 0;
     const bool ready = reader && ConfigureReaderNv12(reader.Get(), cfg, &frame_w, &frame_h);
-    if (!ready) {
-        running_.store(false, std::memory_order_release);
-    }
 
     while (ready && !stop_requested_.load(std::memory_order_acquire)) {
         DWORD stream_idx = 0;
@@ -534,9 +543,29 @@ void MfDxgiCameraCapturer::CaptureLoop() {
     }
     dxgi_manager.Reset();
     shared_dev.reset();
-    running_.store(false, std::memory_order_release);
     if (mf_init) (void)MFShutdown();
     if (co_init) CoUninitialize();
+
+    // Start() only schedules this worker. If opening the device, creating the
+    // reader or negotiating NV12 failed, release MF before trying the same
+    // request on DirectShow. Never switch backends after capture has begun.
+    if (!ready && sink && !win::CameraInterfacePath(resolved_path).empty() &&
+        !stop_requested_.load(std::memory_order_acquire)) {
+        try {
+            cfg.device_path = std::move(resolved_path);
+            auto fallback = fallback_factory_();
+            if (fallback && fallback->Init(cfg, sink) &&
+                !stop_requested_.load(std::memory_order_acquire) && fallback->Start()) {
+                fallback_ = std::move(fallback);
+                return;
+            }
+            if (fallback) fallback->Stop();
+        } catch (...) {
+            // A graph owner can fail to start its thread. Do not let an
+            // exception escape the capture worker.
+        }
+    }
+    running_.store(false, std::memory_order_release);
 }
 
 } // namespace livekit

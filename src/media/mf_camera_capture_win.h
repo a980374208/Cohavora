@@ -30,7 +30,8 @@ public:
     std::string GetDevicePath() const override;
 
 private:
-    void CaptureLoop();
+    friend class MfCameraInspectionAccess;
+    void CaptureLoop(std::string resolved_path);
     void StopLocked();
 
     // Lock order: lifecycle_mutex_ -> state_mutex_.
@@ -42,6 +43,10 @@ private:
     std::string active_device_path_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
+    // The worker owns the fallback until StopLocked joins it. Never hold
+    // state_mutex_ across a DirectShow graph operation.
+    CapturerFactory fallback_factory_;
+    std::shared_ptr<ICameraCapturer> fallback_;
     std::thread worker_;
 };
 

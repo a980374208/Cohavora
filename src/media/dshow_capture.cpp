@@ -1,4 +1,5 @@
 #include "dshow_capture.h"
+#include "camera_device_path_win.h"
 #include "dshow_graph_owner.h"
 #include "dshow_enumerator.h"
 #include "media_converters.h"
@@ -323,7 +324,10 @@ bool DShowVideoCapture::BuildFilterGraph() {
                 }
             }
 
-            if (config_.device_path.empty() || cur_path == config_.device_path || cur_name == config_.device_path) {
+            const bool matches = !win::CameraInterfacePath(config_.device_path).empty()
+                ? win::SameCameraInterface(cur_path, config_.device_path)
+                : config_.device_path.empty() || cur_path == config_.device_path || cur_name == config_.device_path;
+            if (matches) {
                 hr = moniker->BindToObject(nullptr, nullptr, IID_PPV_ARGS(&source_filter_));
                 moniker.Reset();
                 break;
@@ -358,6 +362,8 @@ bool DShowVideoCapture::BuildFilterGraph() {
 
     const auto source_format = stream_config ? ConfigureCaptureFormat(stream_config.Get())
                                             : DShowPixelFormat::Unknown;
+
+    DShowEnumerator::PinLoadedKswdmcapModule();
 
     // Create the SampleGrabber Filter
     hr = CoCreateInstance(CLSID_SampleGrabber_Local, nullptr, CLSCTX_INPROC_SERVER,

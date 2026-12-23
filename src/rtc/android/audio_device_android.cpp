@@ -195,10 +195,12 @@ public:
     int32_t StartRecording() override {
         std::lock_guard<std::mutex> lock(stream_mutex_);
         if (!recording_initialized_ || !stream_) return -1;
-        if (recording_.load(std::memory_order_acquire)) return 0;
-        staging_count_ = 0;
         {
             std::lock_guard<std::mutex> reopen_lock(reopen_mutex_);
+            if (recording_.load(std::memory_order_acquire)) return 0;
+            // A disconnected stream belongs to the recovery worker until it retires.
+            if (reopen_in_flight_.load(std::memory_order_acquire)) return -1;
+            staging_count_ = 0;
             allow_reopen_ = true;
             reopen_stop_.store(false, std::memory_order_release);
             ++reopen_generation_;
@@ -400,8 +402,15 @@ private:
         }
     }
 
-    void ScheduleAsyncReopen() {
+    void ScheduleAsyncReopen(std::optional<aaudio_result_t> error = std::nullopt) {
         std::lock_guard<std::mutex> lock(reopen_mutex_);
+        if (error) {
+            // Serialize the inactive transition and recovery claim with external Start.
+            recording_.store(false, std::memory_order_release);
+            if (*error != kAAudioErrorDisconnected || !desired_recording_.load(std::memory_order_acquire)) {
+                return;
+            }
+        }
         if (!allow_reopen_ || reopen_stop_.load(std::memory_order_acquire)) {
             return;
         }
@@ -469,12 +478,30 @@ private:
                         break;
                     }
                     if (api_.stream_request_start(stream_) == kAAudioOk) {
-                        break;
+                        // Publish completion under the scheduler lock. A disconnect
+                        // during start either consumes another attempt here or
+                        // schedules a fresh worker after this one retires.
+                        std::lock_guard<std::mutex> done_lock(reopen_mutex_);
+                        if (recording_.load(std::memory_order_acquire)) {
+                            reopen_in_flight_.store(false, std::memory_order_release);
+                            return;
+                        }
                     }
                     recording_.store(false, std::memory_order_release);
+                    api_.stream_close(stream_);
+                    stream_ = nullptr;
+                }
+                if (attempt == 2) {
+                    // Exhaustion must allow the next Init to open a fresh stream.
+                    recording_initialized_.store(false, std::memory_order_release);
+                    std::lock_guard<std::mutex> failed_lock(reopen_mutex_);
+                    allow_reopen_ = false;
+                    desired_recording_.store(false, std::memory_order_release);
+                    reopen_in_flight_.store(false, std::memory_order_release);
+                    return;
                 }
             }
-            // Clear reopen_in_flight_ under reopen_mutex_ as the final touch of `this`.
+            // Cancelled by Stop; Stop owns final stream cleanup.
             std::lock_guard<std::mutex> done_lock(reopen_mutex_);
             reopen_in_flight_.store(false, std::memory_order_release);
         });
@@ -483,10 +510,7 @@ private:
     static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t error) {
         auto* self = static_cast<AAudioInputDevice*>(user_data);
         if (!self) return;
-        self->recording_.store(false, std::memory_order_release);
-        if (error == kAAudioErrorDisconnected && self->desired_recording_.load(std::memory_order_acquire)) {
-            self->ScheduleAsyncReopen();
-        }
+        self->ScheduleAsyncReopen(error);
     }
 
     const AAudioApiTable& api_;
@@ -496,7 +520,7 @@ private:
     int32_t actual_channels_ = 1;
     size_t frames_per_10ms_ = 480;
     bool initialized_ = false;
-    bool recording_initialized_ = false;
+    std::atomic<bool> recording_initialized_{false};
     std::atomic<bool> hw_aec_enabled_{true};
     std::atomic<bool> hw_ns_enabled_{true};
     std::atomic<bool> desired_recording_{false};
@@ -565,11 +589,13 @@ public:
     int32_t StartPlayout() override {
         std::lock_guard<std::mutex> lock(stream_mutex_);
         if (!playout_initialized_ || !stream_) return -1;
-        if (playing_.load(std::memory_order_acquire)) return 0;
-        fifo_read_ = 0;
-        fifo_write_ = 0;
         {
             std::lock_guard<std::mutex> reopen_lock(reopen_mutex_);
+            if (playing_.load(std::memory_order_acquire)) return 0;
+            // A disconnected stream belongs to the recovery worker until it retires.
+            if (reopen_in_flight_.load(std::memory_order_acquire)) return -1;
+            fifo_read_ = 0;
+            fifo_write_ = 0;
             allow_reopen_ = true;
             reopen_stop_.store(false, std::memory_order_release);
             ++reopen_generation_;
@@ -779,8 +805,15 @@ private:
         }
     }
 
-    void ScheduleAsyncReopen() {
+    void ScheduleAsyncReopen(std::optional<aaudio_result_t> error = std::nullopt) {
         std::lock_guard<std::mutex> lock(reopen_mutex_);
+        if (error) {
+            // Serialize the inactive transition and recovery claim with external Start.
+            playing_.store(false, std::memory_order_release);
+            if (*error != kAAudioErrorDisconnected || !desired_playing_.load(std::memory_order_acquire)) {
+                return;
+            }
+        }
         if (!allow_reopen_ || reopen_stop_.load(std::memory_order_acquire)) {
             return;
         }
@@ -849,12 +882,30 @@ private:
                         break;
                     }
                     if (api_.stream_request_start(stream_) == kAAudioOk) {
-                        break;
+                        // Publish completion under the scheduler lock. A disconnect
+                        // during start either consumes another attempt here or
+                        // schedules a fresh worker after this one retires.
+                        std::lock_guard<std::mutex> done_lock(reopen_mutex_);
+                        if (playing_.load(std::memory_order_acquire)) {
+                            reopen_in_flight_.store(false, std::memory_order_release);
+                            return;
+                        }
                     }
                     playing_.store(false, std::memory_order_release);
+                    api_.stream_close(stream_);
+                    stream_ = nullptr;
+                }
+                if (attempt == 2) {
+                    // Exhaustion must allow the next Init to open a fresh stream.
+                    playout_initialized_.store(false, std::memory_order_release);
+                    std::lock_guard<std::mutex> failed_lock(reopen_mutex_);
+                    allow_reopen_ = false;
+                    desired_playing_.store(false, std::memory_order_release);
+                    reopen_in_flight_.store(false, std::memory_order_release);
+                    return;
                 }
             }
-            // Clear reopen_in_flight_ under reopen_mutex_ as the final touch of `this`.
+            // Cancelled by Stop; Stop owns final stream cleanup.
             std::lock_guard<std::mutex> done_lock(reopen_mutex_);
             reopen_in_flight_.store(false, std::memory_order_release);
         });
@@ -863,10 +914,7 @@ private:
     static void OnErrorCallback(AAudioStreamOpaque*, void* user_data, aaudio_result_t error) {
         auto* self = static_cast<AAudioOutputDevice*>(user_data);
         if (!self) return;
-        self->playing_.store(false, std::memory_order_release);
-        if (error == kAAudioErrorDisconnected && self->desired_playing_.load(std::memory_order_acquire)) {
-            self->ScheduleAsyncReopen();
-        }
+        self->ScheduleAsyncReopen(error);
     }
 
     const AAudioApiTable& api_;
@@ -876,7 +924,7 @@ private:
     int32_t actual_channels_ = 1;
     size_t frames_per_10ms_ = 480;
     bool initialized_ = false;
-    bool playout_initialized_ = false;
+    std::atomic<bool> playout_initialized_{false};
     std::atomic<bool> desired_playing_{false};
     std::atomic<bool> playing_{false};
     std::mutex stream_mutex_;

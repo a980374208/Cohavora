@@ -20,6 +20,12 @@ public:
 
     // Format device info and capability table for display
     static std::string DumpDeviceInfo(const DShowDeviceInfo& info);
+
+    // Pin kswdmcap.ax once already loaded in the process. Windows' kswdmcap.ax
+    // invokes WPP_INIT_TRACING across all 18 COM class templates in DllInitClasses
+    // while overwriting a single RegHandle, leaking 17 EtwRegistration handles on
+    // every COM idle unload/reload cycle.
+    static void PinLoadedKswdmcapModule();
 };
 
 } // namespace livekit

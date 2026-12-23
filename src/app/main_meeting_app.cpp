@@ -79,8 +79,11 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <future>
+#include <mutex>
 #include "src/platform/qt_path.h"
 #include <memory>
+#include <QtCore/QMetaObject>
 
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
@@ -352,30 +355,58 @@ int RunMeetingApp(int argc, char *argv[]) {
 		return 2;
 	}
 	auto diagnostics = std::make_shared<livekit::diagnostic::DiagnosticPipeline>();
-	const auto buildId = livekit::telemetry::CurrentExecutableBuildId();
+	struct AsyncBuildIdState final {
+		std::mutex mutex;
+		bool ready = false;
+		bool active = false;
+		std::string buildId;
+		QCoreApplication *app = nullptr;
+		std::function<void()> onReady;
+	};
+	auto buildIdState = std::make_shared<AsyncBuildIdState>();
+	struct BuildIdFutureGuard final {
+		std::future<void> future;
+		~BuildIdFutureGuard() {
+			if (future.valid()) future.wait();
+		}
+	} buildIdGuard{std::async(std::launch::async, [buildIdState] {
+		std::string computed = livekit::telemetry::CurrentExecutableBuildId();
+		QCoreApplication *target = nullptr;
+		std::function<void()> callback;
+		{
+			std::lock_guard<std::mutex> lock(buildIdState->mutex);
+			buildIdState->buildId = std::move(computed);
+			buildIdState->ready = true;
+			if (buildIdState->active && buildIdState->app && buildIdState->onReady) {
+				target = buildIdState->app;
+				callback = std::move(buildIdState->onReady);
+			}
+		}
+		if (target && callback) {
+			QMetaObject::invokeMethod(target, [buildIdState, callback = std::move(callback)]() mutable {
+				{
+					std::lock_guard<std::mutex> lock(buildIdState->mutex);
+					if (!buildIdState->active) return;
+				}
+				callback();
+			}, Qt::QueuedConnection);
+		}
+	})};
 	const auto crashRoot = debugStorage.enabled ? debugStorage.crashEvidence
 		: livekit::telemetry::CrashEvidenceProvider::DefaultRoot();
 	const auto crashEnabled =
 		livekit::telemetry::CrashEvidenceProvider::CollectionEnabled(crashRoot);
 	auto crashScan = livekit::telemetry::CrashEvidenceProvider::Scan(
 		crashRoot, crashEnabled);
-	auto crashProvider = livekit::telemetry::CrashEvidenceProvider::Install(
-		crashRoot, std::string(diagnostics->run_id()), buildId, crashEnabled);
-	crashScan.recovery.provider_configured = crashProvider->installed();
+	std::unique_ptr<livekit::telemetry::CrashEvidenceProvider> crashProvider;
 	std::shared_ptr<livekit::telemetry::StabilityLedger> stabilityLedger;
 	std::shared_ptr<livekit::telemetry::ScopedProcessRun> processRun;
 	if (!crashRoot.empty()) {
 		stabilityLedger = std::make_shared<livekit::telemetry::StabilityLedger>(
 			crashRoot.parent_path() / L"telemetry" / L"stability-ledger-v1.json");
-		processRun = std::make_shared<livekit::telemetry::ScopedProcessRun>(
-			stabilityLedger, crashScan.recovery,
-			std::string(diagnostics->run_id()), buildId);
-		livekit::telemetry::InstallStabilityLedger(stabilityLedger);
 	}
 	DiagnosticCloseGuard diagnosticClose{diagnostics};
 	livekit::diagnostic::InstallBusinessPipeline(diagnostics);
-	diagnostics->TryEmit(livekit::diagnostic::Event::Started(
-		buildId, livekit::telemetry::CurrentExecutablePdbIdentity()));
 	if (!livekit::diagnostic::InstallSafeSpdlogAdapter(diagnostics)) {
 		ShowStartupFailureNotice(
 			!IsAutomatedOrHeadlessLaunch(debugStorage.enabled),
@@ -498,20 +529,62 @@ int RunMeetingApp(int argc, char *argv[]) {
 	diagnostics->SetRetentionEnabled(
 		diagnosticSettings.status() == QSettings::NoError && requestedLogRetention);
 	diagnostics->StartWriter(cohavora::platform::PathFromQString(diagnosticRoot));
-	if (!processRun) {
+	if (!stabilityLedger) {
 		const auto stabilityPath = QDir(
 			QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
 			.filePath(QStringLiteral("telemetry/stability-ledger-v1.json"));
 		stabilityLedger = std::make_shared<livekit::telemetry::StabilityLedger>(
 			cohavora::platform::PathFromQString(stabilityPath));
+	}
+	bool telemetryIdentityFinalized = false;
+	const auto finalizeTelemetryIdentity = [&](bool waitIfPending) {
+		if (telemetryIdentityFinalized) return;
+		if (waitIfPending && buildIdGuard.future.valid()) {
+			buildIdGuard.future.wait();
+		}
+		std::string buildId;
+		{
+			std::lock_guard<std::mutex> lock(buildIdState->mutex);
+			if (!buildIdState->ready) return;
+			buildId = buildIdState->buildId;
+			buildIdState->onReady = nullptr;
+		}
+		telemetryIdentityFinalized = true;
+		crashProvider = livekit::telemetry::CrashEvidenceProvider::Install(
+			crashRoot, std::string(diagnostics->run_id()), buildId, crashEnabled);
+		crashScan.recovery.provider_configured = crashProvider->installed();
 		processRun = std::make_shared<livekit::telemetry::ScopedProcessRun>(
 			stabilityLedger, std::move(crashScan.recovery),
 			std::string(diagnostics->run_id()), buildId);
 		livekit::telemetry::InstallStabilityLedger(stabilityLedger);
+		if (!processRun->started()) {
+			qWarning() << "The local stability ledger is unavailable.";
+		}
+		diagnostics->TryEmit(livekit::diagnostic::Event::Started(
+			buildId, livekit::telemetry::CurrentExecutablePdbIdentity()));
+	};
+	struct BuildIdDispatchDisarm final {
+		std::shared_ptr<AsyncBuildIdState> state;
+		std::future<void> &future;
+		~BuildIdDispatchDisarm() {
+			{
+				std::lock_guard<std::mutex> lock(state->mutex);
+				state->active = false;
+				state->app = nullptr;
+				state->onReady = nullptr;
+			}
+			if (future.valid()) future.wait();
+		}
+	} buildIdDisarm{buildIdState, buildIdGuard.future};
+	{
+		std::lock_guard<std::mutex> lock(buildIdState->mutex);
+		if (!buildIdState->ready) {
+			buildIdState->active = true;
+			buildIdState->app = &app;
+			buildIdState->onReady = [&] { finalizeTelemetryIdentity(false); };
+		}
 	}
-	if (!processRun->started()) {
-		qWarning() << "The local stability ledger is unavailable.";
-	}
+	finalizeTelemetryIdentity(false);
 	const auto telemetryRoot = debugStorage.enabled
 		? cohavora::platform::QStringFromPath(debugStorage.telemetryReports) : QDir(
 		QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
@@ -605,15 +678,24 @@ int RunMeetingApp(int argc, char *argv[]) {
 		? cohavora::platform::QStringFromPath(debugStorage.emojiCache) : QString());
 	Ui::Integration::Set(&integration);
 
-	// Initialize Telegram Desktop lib_ui styles and Emoji lookup system
-	style::StartManager(100);
-	Ui::Emoji::Init();
+	// Defer Telegram Desktop lib_ui styles and Emoji initialization until the
+	// authenticated main window opens so login startup avoids resolving unused fonts.
+	bool desktopUiInitialized = false;
+	const auto ensureDesktopUiInitialized = [&] {
+		if (desktopUiInitialized) return;
+		desktopUiInitialized = true;
+		style::StartManager(100);
+		Ui::Emoji::Init();
+	};
 	struct DesktopUiLifecycleGuard {
+		bool &initialized;
 		~DesktopUiLifecycleGuard() {
-			Ui::Emoji::Clear();
-			style::StopManager();
+			if (initialized) {
+				Ui::Emoji::Clear();
+				style::StopManager();
+			}
 		}
-	} uiLifecycleGuard;
+	} uiLifecycleGuard{desktopUiInitialized};
 	MeetingUI::AppTheme::install(app);
 
 	// Initialize session and user authentication
@@ -628,6 +710,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 			[&shutdownService] { return shutdownService.pending(); },
 			IsHeadlessPlatformName(QGuiApplication::platformName()));
 		QString wsError;
+		finalizeTelemetryIdentity(true);
 		if (!automationBridge->Start(automationWs, &wsError)) {
 			automationWs.clearSecret();
 			qCritical() << "Failed to start automation WS server:" << wsError;
@@ -684,6 +767,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 			}
 #endif
 			startupStopped = true;
+			finalizeTelemetryIdentity(true);
 			dismissStartupLoading();
 			if (startupLogin) startupLogin->reject();
 			shutdownService.CloseHeapMaintenanceAdmission();
@@ -806,6 +890,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 				std::make_shared<const std::string>(fingerprint),
 				std::memory_order_release);
 		}
+		ensureDesktopUiInitialized();
 		mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
 		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
@@ -861,9 +946,11 @@ int RunMeetingApp(int argc, char *argv[]) {
 		if (IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
 			startupLogin->open();
 		} else {
-			MeetingUI::AppTheme::prepareWindowFadeIn(*startupLogin);
+			const bool fadePrepared = MeetingUI::AppTheme::prepareWindowFadeIn(*startupLogin);
 			startupLogin->open();
-			MeetingUI::AppTheme::startWindowFadeIn(*startupLogin, 140);
+			if (fadePrepared) {
+				MeetingUI::AppTheme::startWindowFadeInWhenReady(*startupLogin, 140);
+			}
 		}
 	};
 	QTimer::singleShot(0, &app, [&] {

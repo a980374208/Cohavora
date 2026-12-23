@@ -106,8 +106,15 @@ public:
         format.setAlphaBufferSize(8);
         setFormat(format);
         connect(this, &QWindow::screenChanged, this, [this] {
-            if (!image_.isNull()) updateImage(radius_, active_);
+            if (!image_.isNull()) {
+                updateImage(radius_, active_);
+                requestUpdate();
+            }
         });
+    }
+
+    ~ShadowWindow() override {
+        QObject::disconnect(screensChangedConn_);
     }
 
     void updateImage(int radius, bool active) {
@@ -138,11 +145,22 @@ public:
         wl_region_destroy(empty);
         // Each subsurface receives output enter/leave independently. Queue
         // behind Qt's own scale update rather than trusting the body screen.
-        connect(native->waylandSurface(), &QtWaylandClient::QWaylandSurface::screensChanged,
+        QObject::disconnect(screensChangedConn_);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        screensChangedConn_ = connect(native->waylandSurface(), &QtWaylandClient::QWaylandSurface::screensChanged,
             this, [this] {
                 if (!image_.isNull()) updateImage(radius_, active_);
                 requestUpdate();
             }, Qt::QueuedConnection);
+#else
+        // Qt 6.11 does not export QWaylandSurface::staticMetaObject/screensChanged.
+        // Fall back to the parent QWindow's screenChanged (this window also observes its own).
+        screensChangedConn_ = connect(&body, &QWindow::screenChanged,
+            this, [this] {
+                if (!image_.isNull()) updateImage(radius_, active_);
+                requestUpdate();
+            }, Qt::QueuedConnection);
+#endif
         // Subsurface position/stacking is applied with the parent commit.
         parent->commit();
         configured_ = true;
@@ -157,10 +175,15 @@ protected:
     bool event(QEvent *event) override {
         // QtWayland unmaps by resetting its wl_surface while retaining the
         // QPlatformWindow. Reapply stacking/input after every subsequent show.
-        if (event->type() == QEvent::Hide) configured_ = false;
-        if (event->type() == QEvent::PlatformSurface &&
-            static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+        if (event->type() == QEvent::Hide) {
+            QObject::disconnect(screensChangedConn_);
             configured_ = false;
+        }
+        if (event->type() == QEvent::PlatformSurface &&
+            static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+            QObject::disconnect(screensChangedConn_);
+            configured_ = false;
+        }
         if (event->type() == QEvent::UpdateRequest) { render(); return true; }
         return QWindow::event(event);
     }
@@ -182,6 +205,7 @@ private:
     }
 
     bool configured_ = false;
+    QMetaObject::Connection screensChangedConn_;
     QBackingStore store_;
     QImage image_;
     QSize imageSize_;
@@ -312,6 +336,7 @@ protected:
             if (event->type() == QEvent::PlatformSurface &&
                 static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
                 delete shadow_.data();
+                shadowFailedBody_.clear();
                 configuredSize_ = {};
             } else if (event->type() == QEvent::Expose || event->type() == QEvent::PlatformSurface ||
                        event->type() == QEvent::ScreenChangeInternal) {
@@ -339,6 +364,7 @@ protected:
                 break;
             case QEvent::Hide:
                 if (shadow_) shadow_->hide();
+                shadowFailedBody_.clear();
                 restoreCursor();
                 break;
             default:
@@ -352,6 +378,7 @@ protected:
         case QEvent::ChildAdded:
         case QEvent::ChildPolished:
         case QEvent::ZOrderChange:
+            if (raisingOverlay_) break;
             // A new/raised control can cover a corner; merge these changes and
             // do not recursively raise from inside its ZOrderChange delivery.
             scheduleSync();
@@ -383,12 +410,37 @@ private:
         const bool rounded = normalWindow() && options_.radius > 0;
         const bool changed = rounded != rounded_;
         rounded_ = rounded;
-        overlay_->setGeometry(window_->rect());
-        overlay_->setShadow(inset_ > 0, options_.radius, window_->isActiveWindow());
+        const bool active = window_->isActiveWindow();
+        const QRect targetGeo = window_->rect();
+        const bool geoChanged = overlay_->geometry() != targetGeo;
+        if (geoChanged) overlay_->setGeometry(targetGeo);
+        const quint64 prevShadowRev = overlay_->revision();
+        overlay_->setShadow(inset_ > 0, options_.radius, active);
         overlay_->setRadius(rounded ? options_.radius : 0);
-        overlay_->setVisible((rounded || inset_) && window_->isVisible());
-        if (rounded || inset_) overlay_->raise();
-        overlay_->update();
+        const bool wantVisible = (rounded || inset_) && window_->isVisible();
+        const bool visChanged = overlay_->isVisible() != wantVisible;
+        if (visChanged) overlay_->setVisible(wantVisible);
+        if (rounded || inset_) {
+            QWidget *topChildWidget = nullptr;
+            const auto &children = window_->children();
+            for (int i = children.size() - 1; i >= 0; --i) {
+                auto *childWidget = qobject_cast<QWidget *>(children.at(i));
+                if (childWidget && !childWidget->isWindow()) {
+                    topChildWidget = childWidget;
+                    break;
+                }
+            }
+            if (topChildWidget != overlay_) {
+                raisingOverlay_ = true;
+                overlay_->raise();
+                raisingOverlay_ = false;
+            }
+        }
+        const bool activeChanged = active != overlayActive_;
+        overlayActive_ = active;
+        if (geoChanged || visChanged || changed || activeChanged || overlay_->revision() != prevShadowRev) {
+            overlay_->update();
+        }
         syncShadow();
         if (changed) {
             // Redraw the underlying corner children too when restoring alpha
@@ -434,11 +486,16 @@ private:
         auto *body = window_->windowHandle();
         if (nativeParent_ != body) {
             delete shadow_.data();
+            shadowFailedBody_.clear();
             configuredSize_ = {};
             nativeParent_ = body;
         }
         const bool wayland = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
         if (!wayland) return;
+#if !COHAVORA_HAS_QT_WAYLAND
+        if (shadow_) shadow_->hide();
+        return;
+#endif
         clientDecorationFallback_ = false;
         if (clientDecorationOnly_) {
             // An ordinary QDialog can still have a Qt-drawn title bar on
@@ -456,23 +513,32 @@ private:
         const bool visible = normalWindow() && window_->isVisible() &&
             !window_->isMinimized() && body && body->handle() && body->isExposed();
         if (!visible) { if (shadow_) shadow_->hide(); return; }
+        if (shadowFailedBody_ == body) {
+            if (shadow_) shadow_->hide();
+            return;
+        }
         if (!shadow_) shadow_ = new ShadowWindow(*body);
         const auto frame = clientDecorationOnly_ ? body->frameMargins() : QMargins();
         // QtWayland adds the parent's decoration margins to a child position.
         // Include the existing title/border in the shadow, keeping the actual
         // wl_subsurface offset at (-margin, -margin) around the full surface.
-        shadow_->setGeometry(QRect(-QPoint(kShadowMargin + frame.left(), kShadowMargin + frame.top()),
+        const QRect targetRect(-QPoint(kShadowMargin + frame.left(), kShadowMargin + frame.top()),
             window_->size() + QSize(kShadowMargin*2 + frame.left() + frame.right(),
-                kShadowMargin*2 + frame.top() + frame.bottom())));
-        shadow_->create();
+                kShadowMargin*2 + frame.top() + frame.bottom()));
+        if (shadow_->geometry() != targetRect) shadow_->setGeometry(targetRect);
+        if (!shadow_->handle()) shadow_->create();
         // Qt creates the wl_subsurface role on show, not QWindow::create.
         // There is no attached buffer yet, so configure input/stacking before
         // the first raster paint can map the shadow.
-        shadow_->show();
+        if (!shadow_->isVisible()) shadow_->show();
         const bool configured = shadow_->configureWayland(*body);
         shadow_->setNativeConfigured(configured);
+        if (!configured) {
+            shadowFailedBody_ = body;
+            shadow_->hide();
+            return;
+        }
         shadow_->updateImage(options_.radius, window_->isActiveWindow());
-        shadow_->setVisible(configured);
     }
 
     void scheduleSync() {
@@ -570,6 +636,7 @@ private:
     QPointer<CornerOverlay> overlay_;
     QPointer<QWindow> nativeParent_;
     QPointer<ShadowWindow> shadow_;
+    QPointer<QWindow> shadowFailedBody_;
     QSize configuredSize_;
     qreal configuredDpr_ = 0;
     int inset_ = 0;
@@ -585,6 +652,8 @@ private:
     bool cursorWasExplicit_ = false;
     bool syncPending_ = false;
     bool rounded_ = false;
+    bool raisingOverlay_ = false;
+    bool overlayActive_ = false;
 };
 
 } // namespace
