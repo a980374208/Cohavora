@@ -115,6 +115,7 @@ private:
     QLabel *_errorLabel = nullptr;
     QLineEdit *_endpointErrorInput = nullptr;
     bool _formFitPending = false;
+    bool _initialFitDone = false;
 
     // Window dragging
     QPoint _dragPosition;

@@ -3,6 +3,7 @@
 
 #include "src/ui/visual_mode.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/effect_background.h"
 #include "src/ui/frameless_dialog_frame.h"
 
 #include <QtCore/QEasingCurve>
@@ -1077,7 +1078,7 @@ public:
 		currentMode = visualModeFromId(mode);
 		inMeetingVisualEffectsEnabledState =
 			QSettings().value(QString::fromLatin1(kInMeetingVisualEffectsSetting), true).toBool();
-		loadPersistedCustomThemeLocked();
+		loadPersistedCustomThemeSettingsLocked();
 		const auto saved = QSettings().value(QString::fromLatin1(kThemeSetting), QStringLiteral("system")).toString();
 		selected = themeFromId(saved);
 		if (saved != themeId(selected)) QSettings().setValue(QString::fromLatin1(kThemeSetting), themeId(selected));
@@ -1297,12 +1298,18 @@ public:
 		notifyObservers();
 	}
 	void notifyObserversPublic() { notifyObservers(); }
-	std::shared_ptr<const Cohavora::Effects::ThemePackage> activeCustomPackage() const {
+	std::shared_ptr<const Cohavora::Effects::ThemePackage> activeCustomPackage() {
+		if (currentMode != VisualMode::Custom) return nullptr;
+		ensurePersistedCustomThemeLoaded();
 		return currentMode == VisualMode::Custom ? savedCustomPackage_ : nullptr;
 	}
-	bool hasSavedCustomPackage() const { return savedCustomPackage_ != nullptr; }
+	bool hasSavedCustomPackage() {
+		ensurePersistedCustomThemeLoaded();
+		return savedCustomPackage_ != nullptr;
+	}
 	QString customThemePath() const { return customThemePath_; }
-	QString customThemeDisplayName() const {
+	QString customThemeDisplayName() {
+		ensurePersistedCustomThemeLoaded();
 		if (savedCustomPackage_ && !savedCustomPackage_->name.empty()) {
 			return QString::fromUtf8(savedCustomPackage_->name.c_str(),
 									 int(savedCustomPackage_->name.size()));
@@ -1318,6 +1325,7 @@ public:
 							 const QString &storedShareCode) {
 		beginCustomThemeRequest();
 		savedCustomPackage_ = std::move(pkg);
+		customPackageLoaded_ = true;
 		hasCachedCustomLuma_ = false;
 		customThemePath_ = storedPath;
 		customThemeShareCode_ = storedShareCode;
@@ -1336,6 +1344,7 @@ public:
 	void clearSavedCustomTheme() {
 		beginCustomThemeRequest();
 		savedCustomPackage_.reset();
+		customPackageLoaded_ = true;
 		hasCachedCustomLuma_ = false;
 		customThemePath_.clear();
 		customThemeShareCode_.clear();
@@ -1349,11 +1358,24 @@ public:
 		apply(true, true);
 	}
 
-	void loadPersistedCustomThemeLocked() {
+	void loadPersistedCustomThemeSettingsLocked() {
 #if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
 		QSettings settings;
 		customThemePath_ = settings.value(QString::fromLatin1(kCustomThemePathSetting)).toString().trimmed();
 		customThemeShareCode_ = settings.value(QString::fromLatin1(kCustomThemeShareSetting)).toString().trimmed();
+		savedCustomPackage_.reset();
+		customPackageLoaded_ = false;
+		if (currentMode == VisualMode::Custom) {
+			ensurePersistedCustomThemeLoaded();
+		}
+#endif
+	}
+
+	void ensurePersistedCustomThemeLoaded() {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+		if (customPackageLoaded_) return;
+		customPackageLoaded_ = true;
+		QSettings settings;
 		const QString pending = settings.value(QString::fromLatin1(kPendingCustomThemeSetting)).toString().trimmed();
 		std::shared_ptr<Cohavora::Effects::ThemePackage> loaded;
 
@@ -1469,6 +1491,7 @@ private:
 	std::vector<Observer> observers_;
 	quint64 observerId_ = 0;
 	std::shared_ptr<const Cohavora::Effects::ThemePackage> savedCustomPackage_;
+	bool customPackageLoaded_ = false;
 	std::array<uint8_t, 32> cachedCustomLumaSha_{};
 	float cachedCustomMeanLuma_ = -1.f;
 	float cachedCustomVariance_ = 0.f;
@@ -1601,7 +1624,10 @@ void setVisualMode(VisualMode mode) {
 	beginCustomThemeRequest();
 	if (!runtime || mode == currentMode) return;
 	currentMode = mode;
-	const QString modeId = visualModeId(mode);
+	if (currentMode == VisualMode::Custom) {
+		runtime->ensurePersistedCustomThemeLoaded();
+	}
+	const QString modeId = visualModeId(currentMode);
 	QSettings settings;
 	if (settings.value(QString::fromLatin1(kVisualModeSetting)).toString() != modeId) {
 		settings.setValue(QString::fromLatin1(kVisualModeSetting), modeId);
@@ -2103,6 +2129,48 @@ void centerOnScreen(QWidget &window) {
 
 namespace {
 
+// Each show owns one wait. Invalidate it synchronously, even if deleteLater()
+// and an already queued first-frame notification run in the next event loop.
+class PendingWindowFade final : public QObject {
+public:
+	explicit PendingWindowFade(QWidget &window) : QObject(&window) {
+		setObjectName(name());
+		window.installEventFilter(this);
+	}
+
+	static void cancel(QWidget &window) {
+		if (auto *wait = dynamic_cast<PendingWindowFade *>(
+				window.findChild<QObject *>(name(), Qt::FindDirectChildrenOnly))) {
+			wait->finish();
+		}
+	}
+
+	bool finish() {
+		if (!active_) {
+			return false;
+		}
+		active_ = false;
+		parent()->removeEventFilter(this);
+		setObjectName(QString());
+		deleteLater();
+		return true;
+	}
+
+private:
+	static QString name() { return QStringLiteral("cohavoraPendingWindowFade"); }
+
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		if (event->type() == QEvent::Hide && finish()) {
+			static_cast<QWidget *>(watched)->setWindowOpacity(1.0);
+		}
+		return false;
+	}
+
+	bool active_ = true;
+};
+
+const auto kFadeAnimName = QStringLiteral("cohavoraWindowFadeAnim");
+
 bool supportsWindowFadeIn() {
 	if (!animationsEnabled()) {
 		return false;
@@ -2140,7 +2208,15 @@ bool animationsEnabled() {
 }
 
 bool prepareWindowFadeIn(QWidget &window) {
+	PendingWindowFade::cancel(window);
+	if (auto *anim = window.findChild<QVariantAnimation *>(
+			kFadeAnimName, Qt::FindDirectChildrenOnly)) {
+		anim->stop();
+	}
 	if (!supportsWindowFadeIn()) {
+		if (window.windowOpacity() < 1.0) {
+			window.setWindowOpacity(1.0);
+		}
 		return false;
 	}
 	window.setWindowOpacity(0.0);
@@ -2148,9 +2224,10 @@ bool prepareWindowFadeIn(QWidget &window) {
 }
 
 void startWindowFadeIn(QWidget &window, int durationMs) {
-	static constexpr auto kFadeAnimName = "cohavoraWindowFadeAnim";
-	if (auto *existing = window.findChild<QVariantAnimation *>(QString::fromLatin1(kFadeAnimName))) {
-		existing->stop();
+	PendingWindowFade::cancel(window);
+	auto *anim = window.findChild<QVariantAnimation *>(kFadeAnimName, Qt::FindDirectChildrenOnly);
+	if (anim) {
+		anim->stop();
 	}
 	if (!supportsWindowFadeIn() || durationMs <= 0) {
 		if (window.windowOpacity() < 1.0) {
@@ -2158,10 +2235,9 @@ void startWindowFadeIn(QWidget &window, int durationMs) {
 		}
 		return;
 	}
-	auto *anim = window.findChild<QVariantAnimation *>(QString::fromLatin1(kFadeAnimName));
 	if (!anim) {
 		anim = new QVariantAnimation(&window);
-		anim->setObjectName(QString::fromLatin1(kFadeAnimName));
+		anim->setObjectName(kFadeAnimName);
 		anim->setEasingCurve(QEasingCurve::OutCubic);
 		QPointer<QWidget> weakWindow(&window);
 		QObject::connect(anim, &QVariantAnimation::valueChanged, anim, [weakWindow, anim](const QVariant &value) {
@@ -2187,10 +2263,48 @@ void startWindowFadeIn(QWidget &window, int durationMs) {
 	anim->start();
 }
 
-void showWithFade(QWidget &window, int durationMs) {
-	prepareWindowFadeIn(window);
-	window.show();
+void startWindowFadeInWhenReady(QWidget &window, int durationMs, int maxWaitMs) {
+#if defined(COHAVORA_HAS_COHAVORA_STYLE) && COHAVORA_HAS_COHAVORA_STYLE
+	PendingWindowFade::cancel(window);
+	if (!supportsWindowFadeIn() || durationMs <= 0) {
+		startWindowFadeIn(window, durationMs);
+		return;
+	}
+	QWidget *effectLayer = window.findChild<QWidget *>(
+		QStringLiteral("cohavoraEffectBackground"),
+		Qt::FindDirectChildrenOnly);
+	if (!effectLayer || !effectLayer->isVisible() || isEffectFirstFrameSettled(effectLayer)) {
+		startWindowFadeIn(window, durationMs);
+		return;
+	}
+	auto *wait = new PendingWindowFade(window);
+	const QPointer<QWidget> weakWindow(&window);
+	auto reveal = [weakWindow, wait, durationMs]() {
+		if (!weakWindow || !wait->finish()) {
+			return;
+		}
+		if (weakWindow->isVisible()) {
+			startWindowFadeIn(*weakWindow, durationMs);
+		} else if (weakWindow->windowOpacity() < 1.0) {
+			weakWindow->setWindowOpacity(1.0);
+		}
+	};
+	// Cap startup wait so software rendering or driver stalls never leave
+	// a window invisible.
+	QTimer::singleShot(std::max(0, maxWaitMs), wait, reveal);
+	observeEffectFirstFrame(effectLayer, wait, reveal);
+#else
+	Q_UNUSED(maxWaitMs);
 	startWindowFadeIn(window, durationMs);
+#endif
+}
+
+void showWithFade(QWidget &window, int durationMs) {
+	const bool fadePrepared = prepareWindowFadeIn(window);
+	window.show();
+	if (fadePrepared) {
+		startWindowFadeInWhenReady(window, durationMs);
+	}
 }
 
 } // namespace MeetingUI::AppTheme

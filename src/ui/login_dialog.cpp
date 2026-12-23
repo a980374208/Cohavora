@@ -1049,7 +1049,7 @@ void LoginDialog::syncServerSummary() {
         const QString baseText = host.isEmpty()
             ? QCoreApplication::translate("MeetingUI", "Server Settings")
             : QCoreApplication::translate("MeetingUI", "Server: %1").arg(host);
-        _advancedToggleBtn->setText(baseText + (expanded ? QStringLiteral(" ▴") : QStringLiteral(" ▾")));
+        _advancedToggleBtn->setText(baseText + (expanded ? QStringLiteral(" ▲") : QStringLiteral(" ▼")));
         _advancedToggleBtn->setProperty("expanded", expanded);
         repolishLoginWidget(_advancedToggleBtn);
     }
@@ -1200,6 +1200,10 @@ void LoginDialog::toggleAdvancedSettings() {
 }
 
 void LoginDialog::showEvent(QShowEvent *e) {
+    if (!_initialFitDone && (!e || !e->spontaneous())) {
+        _initialFitDone = true;
+        fitFormToScreen();
+    }
     Window::AppDialog::showEvent(e);
     scheduleFormFit();
 }
@@ -1221,7 +1225,7 @@ void LoginDialog::fitFormToScreen() {
     auto *content = scroll->widget();
     auto *card = findChild<QWidget *>(QStringLiteral("loginCard"));
     if (!card || !content->layout() || !card->layout()) return;
-    auto *targetScreen = screen();
+    auto *targetScreen = screen() ? screen() : QGuiApplication::primaryScreen();
     const auto available = targetScreen
         ? targetScreen->availableGeometry().adjusted(16, 32, -16, -32)
         : QRect(pos(), QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));

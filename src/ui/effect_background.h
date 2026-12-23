@@ -5,6 +5,7 @@
 #include "src/visual_effects/effect.h"
 #include "src/visual_effects/theme_package.h"
 #include <QtCore/QRect>
+#include <functional>
 #include <memory>
 
 class QWidget;
@@ -51,4 +52,7 @@ void setEffectPointerReactionScale(QWidget *host, float scale);
 float effectPointerReactionScale(const QWidget *host);
 void adjustEffectGlobalMediaStreamLoad(int deltaActiveStreams);
 int effectGlobalMediaStreamLoad();
+bool isEffectFirstFrameSettled(const QWidget *host);
+void observeEffectFirstFrame(QWidget *host, QObject *context,
+                             std::function<void()> callback);
 } // namespace MeetingUI
