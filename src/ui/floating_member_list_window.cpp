@@ -347,7 +347,11 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
     _emptyLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     _emptyLabel->hide();
 
-    _pager = new MeetingVideoPager(this);
+    const bool floatingPager = MeetingUI::Platform::SupportsInteractiveFloatingOverlay();
+    _pager = new MeetingVideoPager(this, floatingPager);
+    if (floatingPager) {
+        _pager->bindOverlayTarget(_viewport, this);
+    }
     _pager->hide();
     _pager->pageRequested = [this](uint32_t page) {
         emit pageRequested(page);
@@ -411,6 +415,7 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 }
 
 FloatingMemberListWindow::~FloatingMemberListWindow() {
+	if (_pager) _pager->retire();
 	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
     savePreferences();
     if (_nativeFilter && qApp) qApp->removeNativeEventFilter(this);
@@ -426,7 +431,7 @@ livekit::FloatingStripViewport FloatingMemberListWindow::viewport() const {
         ? 0
         : std::max(0, sourceHeight - contentTop - kOuterMarginBottom);
     result.rect = {0, 0, contentW, contentH};
-    result.paging_bar_height = kPagerBarHeight;
+    result.paging_bar_height = (_pager && _pager->isFloatingOverlay()) ? 0 : kPagerBarHeight;
     result.device_pixel_ratio = devicePixelRatioF();
     result.visible = isVisible();
     result.minimized = isMinimized();
@@ -511,8 +516,14 @@ void FloatingMemberListWindow::setPage(uint32_t page, uint32_t pageCount) {
     const bool visibilityChanged = (_pageCount > 1) != (normalizedCount > 1);
     _page = normalizedPage;
     _pageCount = normalizedCount;
-    if (_pager) _pager->setPage(_page, _pageCount);
-    if (visibilityChanged) {
+    if (_pager) {
+        _pager->setPage(_page, _pageCount);
+        if (_pager->isFloatingOverlay()) {
+            _pager->setOverlayActive(viewing() && _pageCount > 1);
+            _pager->syncOverlayGeometry();
+        }
+    }
+    if (visibilityChanged && (!_pager || !_pager->isFloatingOverlay())) {
         updateContentGeometry();
     }
 }
@@ -601,6 +612,7 @@ void FloatingMemberListWindow::setExcludeFromCapture(bool exclude) {
     if (internalWinId() != 0 || isVisible()) {
         MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), _excludeFromCapture);
     }
+    if (_pager) _pager->setExcludeFromCapture(_excludeFromCapture);
 }
 
 void FloatingMemberListWindow::setAlwaysOnTop(bool enabled) {
@@ -786,6 +798,9 @@ void FloatingMemberListWindow::moveEvent(QMoveEvent* event) {
     if (isVisible() && !isMinimized() && !_shareSessionMode) {
         _normalGeometry = QRect(pos(), QSize(width(), _expandedHeight));
     }
+    if (_pager && _pager->isFloatingOverlay()) {
+        _pager->syncOverlayGeometry();
+    }
 }
 
 void FloatingMemberListWindow::showEvent(QShowEvent* event) {
@@ -793,10 +808,14 @@ void FloatingMemberListWindow::showEvent(QShowEvent* event) {
     setupNativeWindow();
     applyTopMostFlag();
     MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), _excludeFromCapture);
+    if (_pager) _pager->setExcludeFromCapture(_excludeFromCapture);
     if (!_screenConnected && windowHandle()) {
         _screenConnected = true;
         connect(windowHandle(), &QWindow::screenChanged, this, [this] {
             layoutCanvas();
+            if (_pager && _pager->isFloatingOverlay()) {
+                _pager->syncOverlayGeometry();
+            }
             emit viewportChanged();
         });
     }
@@ -806,6 +825,7 @@ void FloatingMemberListWindow::showEvent(QShowEvent* event) {
 }
 
 void FloatingMemberListWindow::hideEvent(QHideEvent* event) {
+    if (_pager) _pager->setOverlayActive(false);
     clearFrames();
     QWidget::hideEvent(event);
     emit viewportChanged();
@@ -816,6 +836,10 @@ void FloatingMemberListWindow::changeEvent(QEvent* event) {
     if (event->type() == QEvent::WindowStateChange) {
         if (!viewing()) clearFrames();
         layoutCanvas();
+        if (_pager && _pager->isFloatingOverlay()) {
+            _pager->setOverlayActive(viewing() && _pageCount > 1);
+            _pager->syncOverlayGeometry();
+        }
         emit viewportChanged();
     }
 }
@@ -885,6 +909,7 @@ void FloatingMemberListWindow::updateContentGeometry() {
     _titleBar->setGeometry(kOuterMarginX, kOuterMarginTop, contentW, kTitleBarHeight);
     if (_collapsed) {
         _viewport->hide();
+        _pager->setOverlayActive(false);
         _pager->hide();
         if (_canvas) _canvas->hide();
         return;
@@ -893,7 +918,8 @@ void FloatingMemberListWindow::updateContentGeometry() {
     const int contentTop = kOuterMarginTop + kTitleBarHeight;
     const int totalContentH = std::max(0, height() - contentTop - kOuterMarginBottom);
     const bool showPager = _pageCount > 1;
-    const int pagerH = showPager ? std::min(kPagerBarHeight, totalContentH) : 0;
+    const bool floatingPager = _pager->isFloatingOverlay();
+    const int pagerH = (showPager && !floatingPager) ? std::min(kPagerBarHeight, totalContentH) : 0;
     const int viewportH = std::max(0, totalContentH - pagerH);
 
     _viewport->setGeometry(kOuterMarginX, contentTop, contentW, viewportH);
@@ -903,8 +929,13 @@ void FloatingMemberListWindow::updateContentGeometry() {
         _emptyLabel->setGeometry(pad, 0, std::max(1, contentW - 2 * pad), viewportH);
         _emptyLabel->setVisible(_slots.empty() && !_emptyHint.isEmpty());
     }
-    _pager->setGeometry(kOuterMarginX, contentTop + viewportH, contentW, pagerH);
-    _pager->setVisible(showPager && pagerH > 0);
+    if (floatingPager) {
+        _pager->setOverlayActive(viewing() && showPager);
+        _pager->syncOverlayGeometry();
+    } else {
+        _pager->setGeometry(kOuterMarginX, contentTop + viewportH, contentW, pagerH);
+        _pager->setVisible(showPager && pagerH > 0);
+    }
     layoutCanvas();
 }
 
@@ -913,6 +944,9 @@ void FloatingMemberListWindow::layoutCanvas() {
     _canvas->setGeometry(_viewport->rect());
     _canvas->show();
     _canvas->raise();
+    if (_pager && _pager->isFloatingOverlay() && _pager->isVisible()) {
+        _pager->syncOverlayZOrder();
+    }
 }
 
 void FloatingMemberListWindow::applyTopMostFlag() {
@@ -930,6 +964,9 @@ void FloatingMemberListWindow::applyTopMostFlag() {
         if (wasVisible) show();
     }
 #endif
+    if (_pager && _pager->isFloatingOverlay()) {
+        _pager->syncOverlayZOrder();
+    }
 }
 
 void FloatingMemberListWindow::refreshTheme() {

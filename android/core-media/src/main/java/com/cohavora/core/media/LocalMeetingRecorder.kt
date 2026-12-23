@@ -322,7 +322,6 @@ class LocalMeetingRecorder private constructor(
         stop()
         synchronized(stateLock) {
             recordingsDir.mkdirs()
-            pruneOldRecordings(recordingsDir, keepCount = maxOf(0, maxRetainedFiles - 1))
 
             val safeCode = SafeLogRedactor.redactText(
                 meetingCode.substringBefore('?').substringBefore('#')
@@ -345,6 +344,12 @@ class LocalMeetingRecorder private constructor(
                 active.set(false)
                 throw ex
             }
+
+            pruneOldRecordings(
+                recordingsDir,
+                keepCount = maxOf(0, maxRetainedFiles - 1),
+                excludeFile = targetFile
+            )
 
             currentFile = targetFile
             paused = false
@@ -420,8 +425,13 @@ class LocalMeetingRecorder private constructor(
         stop()
     }
 
-    private fun pruneOldRecordings(dir: File, keepCount: Int) {
-        val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".wav", ignoreCase = true) }
+    private fun pruneOldRecordings(dir: File, keepCount: Int, excludeFile: File? = null) {
+        val excludedName = excludeFile?.name
+        val existing = dir.listFiles { f ->
+            f.isFile &&
+                f.name.endsWith(".wav", ignoreCase = true) &&
+                (excludedName == null || f.name != excludedName)
+        }
             ?.sortedByDescending { it.lastModified() }
             ?: return
         if (existing.size > keepCount) {

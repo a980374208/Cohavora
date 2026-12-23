@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "business_c_common.h"
+#include "offline_asr_internal.h"
 
 #include "src/core/speech/offline_asr_engine.h"
 
@@ -15,6 +16,12 @@ using namespace cohavora::business_c;
 struct cohavora_offline_asr {
     std::unique_ptr<cohavora::speech::OfflineAsrEngine> engine;
 };
+
+bool cohavora::business_c::WaitForOfflineAsrReady(cohavora_offline_asr* asr) noexcept {
+    return GuardValue<bool>(false, [asr] {
+        return asr && asr->engine && asr->engine->WaitUntilReady();
+    });
+}
 
 void cohavora_offline_asr_set_runtime_search_dir(const char* dir) {
     GuardVoid([&]() {

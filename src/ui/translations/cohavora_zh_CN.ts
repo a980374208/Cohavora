@@ -11281,6 +11281,10 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
         <translation>共享已结束。</translation>
     </message>
     <message>
+        <source>Floating list</source>
+        <translation>悬浮列表</translation>
+    </message>
+    <message>
         <source>Always on top</source>
         <translation>置顶显示</translation>
     </message>
