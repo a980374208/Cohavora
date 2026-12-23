@@ -2242,10 +2242,7 @@ export struct MeetingScreen {
     const synced: number = this.syncedViewportPageSize > 0
       ? this.syncedViewportPageSize
       : this.viewportPageSyncPageSize;
-    if (synced > 0) {
-      return Math.max(1, Math.min(49, synced));
-    }
-    return this.isTabletStage ? 9 : 4;
+    return KernelNativeBridge.normalizeGridPageSize(synced, this.isTabletStage ? 9 : 4);
   }
 
   private syncGridPages(participants: Array<ParticipantUiState>): void {
@@ -2254,7 +2251,11 @@ export struct MeetingScreen {
       this.meetingState.activeShareParticipantId.length > 0 &&
       this.meetingState.activeShareParticipantId !== this.meetingState.localIdentity &&
       this.meetingState.activeShareTrackSid.length > 0;
-    const capacity: number = detached ? Math.min(pageSize, (this.isTabletStage ? 9 : 4) - 1) : pageSize;
+    // Match the quantized viewport submitted below. BuildGrid reserves one video
+    // from the negotiated budget, which can exceed the device's default grid size.
+    const budget: number = KernelNativeBridge.viewportVideoBudget(
+      pageSize, this.quantize32Vp(this.stageWidthVp), this.quantize32Vp(this.stageHeightVp));
+    const capacity: number = detached ? Math.min(pageSize, budget - 1) : pageSize;
     let gridSig: string = `${this.videoLayout}:${capacity}`;
     for (let i = 0; i < participants.length; i++) {
       const p: ParticipantUiState = participants[i];

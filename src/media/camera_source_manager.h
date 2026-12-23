@@ -190,6 +190,7 @@ private:
 
     CameraSwitchState switch_state_{CameraSwitchState::Idle};
     std::atomic<uint64_t> switch_generation_{0};
+    uint64_t active_source_generation_{0}; // guarded by state_mutex_
     CameraStartStageTimingsUs last_start_timings_us_;
 
     // Default-empty seams are installed only by the dedicated deterministic

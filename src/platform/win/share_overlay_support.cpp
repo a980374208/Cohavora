@@ -1,5 +1,7 @@
 #include "src/platform/share_overlay_support.h"
 
+#include <QtGui/QGuiApplication>
+
 #include <windows.h>
 #include <dwmapi.h>
 
@@ -378,6 +380,93 @@ void SetWindowTopMostNoRecreate(WId window, bool topMost) {
         topMost ? HWND_TOPMOST : HWND_NOTOPMOST,
         0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+bool SupportsInteractiveFloatingOverlay() {
+    const QString platform = QGuiApplication::platformName().toLower();
+    return !platform.contains(QStringLiteral("offscreen")) &&
+        !platform.contains(QStringLiteral("minimal"));
+}
+
+void ApplyOwnedInteractiveOverlayWindow(WId overlayWindow, WId ownerWindow) {
+    const auto hwnd = reinterpret_cast<HWND>(overlayWindow);
+    const auto owner = reinterpret_cast<HWND>(ownerWindow);
+    if (!hwnd || !IsWindow(hwnd)) return;
+
+    const bool hasOwner = owner && owner != hwnd && IsWindow(owner);
+    if (hasOwner) {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
+
+    auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    exStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    exStyle &= ~static_cast<LONG_PTR>(WS_EX_APPWINDOW);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+
+    const bool ownerTopMost = hasOwner &&
+        (GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool overlayTopMost = (exStyle & WS_EX_TOPMOST) != 0;
+    if (ownerTopMost) {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    } else {
+        if (overlayTopMost) {
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+}
+
+void RaiseOwnedInteractiveOverlayAboveOwner(WId overlayWindow, WId ownerWindow) {
+    const auto hwnd = reinterpret_cast<HWND>(overlayWindow);
+    const auto owner = reinterpret_cast<HWND>(ownerWindow);
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return;
+
+    const bool hasOwner = owner && owner != hwnd && IsWindow(owner);
+    if (hasOwner) {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
+
+    const bool ownerTopMost = hasOwner &&
+        (GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool overlayTopMost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (ownerTopMost) {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        if (overlayTopMost) {
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+void DetachOwnedInteractiveOverlayOwner(WId overlayWindow) {
+    const auto hwnd = reinterpret_cast<HWND>(overlayWindow);
+    if (!hwnd || !IsWindow(hwnd)) return;
+    SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
 }
 
 TrackedWindowBounds QueryTrackedWindowBounds(intptr_t nativeWindowId) {

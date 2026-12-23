@@ -47,6 +47,9 @@
 #include "src/ui/app_translation.h"
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/meeting_room_window.h"
+#ifdef Q_OS_LINUX
+#include "src/ui/render/gl_video_canvas.h"
+#endif
 #include "src/ui/meeting_log_console.h"
 #include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/login_dialog.h"
@@ -788,6 +791,9 @@ int RunMeetingApp(int argc, char *argv[]) {
 			for (const auto& room : rooms) {
 				if (room) {
 					room->close();
+#ifdef Q_OS_LINUX
+					if (livekit::render::GlVideoCanvas::deferWaylandWindowDeletion(room.data())) continue;
+#endif
 					delete room.data();
 				}
 			}
@@ -795,9 +801,9 @@ int RunMeetingApp(int argc, char *argv[]) {
 			MeetingUI::MeetingRoomWindow::closeStandaloneNotices();
 			MeetingUI::MeetingLogConsoleWindow::DestroyInstance();
 #ifdef Q_OS_LINUX
-            // Both completions run on Qt. Secret Service drains on its own
-            // owner/reaper, never on the serial native media cleanup queue.
-            auto remaining = std::make_shared<int>(2);
+            // All completions run on Qt. Wayland render owners must finish
+            // before QApplication can destroy the retained native windows.
+            auto remaining = std::make_shared<int>(3);
             auto sawRetainedFailure = std::make_shared<bool>(false);
             auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
                 if (retainedFailure) *sawRetainedFailure = true;
@@ -809,6 +815,7 @@ int RunMeetingApp(int argc, char *argv[]) {
                 }
             };
             session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
+            livekit::render::GlVideoCanvas::drainWaylandOwners(completeStep);
 #else
             auto completeStep = [finished = std::move(finished)](bool retainedFailure) mutable {
                 if (retainedFailure) {

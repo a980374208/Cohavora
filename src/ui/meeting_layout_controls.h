@@ -14,8 +14,12 @@ class QCheckBox;
 class QHideEvent;
 class QLabel;
 class QLineEdit;
+class QPaintEvent;
 class QScrollArea;
+class QTimer;
 class QToolButton;
+class QVariantAnimation;
+class QWindow;
 
 namespace MeetingUI {
 
@@ -86,19 +90,70 @@ private:
 
 class MeetingVideoPager final : public QWidget {
 public:
-    explicit MeetingVideoPager(QWidget *parent = nullptr);
+    explicit MeetingVideoPager(QWidget *parent = nullptr, bool floatingOverlay = false);
+    ~MeetingVideoPager() override;
+
+    bool isFloatingOverlay() const { return floatingOverlay_; }
+    void bindOverlayTarget(QWidget *anchorWidget, QWidget *ownerWindow = nullptr);
+    void setOverlayActive(bool active);
+    void setBottomOffset(int bottomOffsetPx);
+    void setExcludeFromCapture(bool exclude);
+    void syncOverlayGeometry();
+    void syncOverlayZOrder();
+    void peek(int durationMs = 2000);
+    void retire();
+
     void setPage(uint32_t page, uint32_t count);
     std::function<void(uint32_t)> pageRequested;
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
     void hideEvent(QHideEvent *event) override;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEnterEvent *event) override;
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+#else
+    void enterEvent(QEvent *event) override;
+    bool nativeEvent(const QByteArray &eventType, void *message, long *result) override;
+#endif
+    void leaveEvent(QEvent *event) override;
 
 private:
     void showJumpPopup();
     void submitJump();
+    void observeTarget();
+    void unobserveTarget();
+    void ensureScreenConnected();
+    bool isPointInHotZone(const QPoint &globalPos) const;
+    bool isPointInPager(const QPoint &globalPos) const;
+    bool isPointInJumpPopup(const QPoint &globalPos) const;
+    bool hasPagerFocus() const;
+    bool isJumpPopupVisible() const;
+    bool shouldStayVisible(const QPoint &globalPos) const;
+    void reveal(bool fromPeek, int peekDurationMs = 0);
+    void scheduleHide(int delayMs = 650);
+    void startFade(double targetOpacity, int durationMs);
+    void applyPlatformWindowStyle();
+    void applyCaptureExclusion();
 
+    bool floatingOverlay_ = false;
+    bool overlayActive_ = false;
+    bool appFilterInstalled_ = false;
+    bool retired_ = false;
+    bool excludeFromCapture_ = false;
+    bool peekActive_ = false;
+    bool hasInitializedPage_ = false;
+    int bottomOffsetPx_ = 12;
+    double targetOpacity_ = 0.0;
     uint32_t page_ = 0;
     uint32_t count_ = 1;
+    QPointer<QWidget> anchorWidget_;
+    QPointer<QWidget> ownerWindow_;
+    QPointer<QWindow> connectedScreenWindow_;
+    std::vector<QPointer<QWidget>> observedAncestors_;
+    QTimer *hideTimer_ = nullptr;
+    QVariantAnimation *fadeAnim_ = nullptr;
     QToolButton *previous_ = nullptr;
     QToolButton *indicator_ = nullptr;
     QToolButton *next_ = nullptr;

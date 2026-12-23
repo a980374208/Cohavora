@@ -265,11 +265,12 @@ export struct NativeVideoXComponent {
       return;
     }
     const bindingKey: string = this.buildBindingKey();
-    if (!force && this.boundSurfaceActive && bindingKey === this.lastAppliedBindingKey) {
+    if (!force && this.boundSurfaceActive && bindingKey === this.lastAppliedBindingKey &&
+      this.activeCallbackBindingKey === bindingKey) {
       return;
     }
     this.firstFrameNotified = false;
-    this.activeCallbackBindingKey = bindingKey;
+    this.activeCallbackBindingKey = '';
     try {
       KernelNativeBridge.setXComponentRenderOptions(
         this.resolvedComponentId,
@@ -287,6 +288,7 @@ export struct NativeVideoXComponent {
       this.boundRoomHandle = this.roomHandle;
       this.boundSurfaceActive = true;
       this.lastAppliedBindingKey = bindingKey;
+      this.activeCallbackBindingKey = bindingKey;
       activeBoundSurfaceIds.add(this.resolvedComponentId);
       if (this.onMetricsSampled !== undefined) {
         const metrics: NativeXComponentMetrics =

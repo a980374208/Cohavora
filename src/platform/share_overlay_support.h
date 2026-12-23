@@ -31,6 +31,14 @@ bool SetWindowExcludeFromCapture(WId window, bool exclude);
 void ApplyFloatingOverlayWindowStyle(WId window, bool noActivate, bool topMost);
 void SetWindowTopMostNoRecreate(WId window, bool topMost);
 
+// Interactive floating tool-window overlay support (e.g., compact video pager
+// pill above native DX11/OpenGL subsurfaces). Returns false on platforms that
+// cannot position client-side tool windows (such as Wayland or headless).
+bool SupportsInteractiveFloatingOverlay();
+void ApplyOwnedInteractiveOverlayWindow(WId overlayWindow, WId ownerWindow);
+void RaiseOwnedInteractiveOverlayAboveOwner(WId overlayWindow, WId ownerWindow);
+void DetachOwnedInteractiveOverlayOwner(WId overlayWindow);
+
 struct TrackedWindowBounds {
     bool operator==(const TrackedWindowBounds &) const = default;
     bool valid = false;

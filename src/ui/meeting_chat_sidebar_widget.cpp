@@ -360,7 +360,7 @@ SendConfirmDialog::SendConfirmDialog(const QStringList &filePaths, QWidget *pare
 
 void SendConfirmDialog::setupUi(const QStringList &filePaths) {
     auto *layout = contentLayout();
-    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setContentsMargins(20, 16, 20, 12);
     layout->setSpacing(12);
 
     auto *titleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "📤 Send these files to the meeting chat?"), contentWidget());
@@ -550,7 +550,7 @@ void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const Q
     dlg->setDialogTitle(title.isEmpty() ? QCoreApplication::translate("MeetingUI", "Image Preview") : title);
 
     auto *layout = dlg->contentLayout();
-    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setContentsMargins(20, 16, 20, 12);
     layout->setSpacing(12);
 
     auto *scroll = new QScrollArea(dlg->contentWidget());

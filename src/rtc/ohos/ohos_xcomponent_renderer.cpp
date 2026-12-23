@@ -25,6 +25,7 @@
 #include <ctime>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -416,8 +417,7 @@ public:
             owns_native_window_ = (owned_window != nullptr);
             surface_ready_ = (owned_window != nullptr);
             clean_cache_pending_ = false;
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             width_ = 0;
             height_ = 0;
             stats_.surface_ready = surface_ready_;
@@ -462,9 +462,7 @@ public:
             binding_.participant_identity = std::move(participant_identity);
             binding_.track_sid = std::move(track_sid);
             binding_.is_local_camera = is_local_camera;
-            ++binding_generation_;
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             if (binding_changed) {
                 dead_frame = std::exchange(pending_frame_, nullptr);
                 dead_native = std::move(pending_native_frame_);
@@ -489,12 +487,10 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             binding_ = TrackBinding{};
-            ++binding_generation_;
             dead_frame = std::exchange(pending_frame_, nullptr);
             dead_native = std::move(pending_native_frame_);
             pending_cpu_.reset();
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             release_scratch_requested_ = true;
             need_wake = (worker_started_ && !worker_exited_ && !worker_stopping_);
         }
@@ -521,12 +517,10 @@ public:
             }
             matched = true;
             binding_ = TrackBinding{};
-            ++binding_generation_;
             dead_frame = std::exchange(pending_frame_, nullptr);
             dead_native = std::move(pending_native_frame_);
             pending_cpu_.reset();
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             release_scratch_requested_ = true;
             need_wake = (worker_started_ && !worker_exited_ && !worker_stopping_);
         }
@@ -554,8 +548,7 @@ public:
     void SetFrameSizeCallback(XComponentFrameSizeCallback cb) {
         std::lock_guard<std::mutex> lock(mutex_);
         frame_size_cb_ = std::move(cb);
-        last_notified_w_ = 0;
-        last_notified_h_ = 0;
+        ResetFrameNotificationsLocked();
     }
 
     bool MatchesRoom(const cohavora_room* room) const {
@@ -563,8 +556,9 @@ public:
         return room != nullptr && binding_.room == room;
     }
 
-    bool MatchesLocalCamera() const {
+    bool MatchesLocalCamera(uint64_t& generation) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        generation = binding_generation_;
         return binding_.is_local_camera ||
                binding_.participant_identity == "__local_camera__" ||
                binding_.track_sid == "local_camera";
@@ -572,7 +566,8 @@ public:
 
     bool MatchesTrack(const cohavora_room* room,
                       const std::string& participant_identity,
-                      const std::string& track_sid) const {
+                      const std::string& track_sid,
+                      uint64_t& generation) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (binding_.is_local_camera ||
             binding_.participant_identity == "__local_camera__" ||
@@ -587,6 +582,7 @@ public:
         if (!binding_.track_sid.empty() && binding_.track_sid != track_sid) {
             return false;
         }
+        generation = binding_generation_;
         return true;
     }
 
@@ -604,7 +600,7 @@ public:
         }
     }
 
-    bool SubmitFrame(cohavora_video_frame* frame) {
+    bool SubmitFrame(cohavora_video_frame* frame, std::optional<uint64_t> expected_generation = std::nullopt) {
         if (!frame) return false;
         auto ops = SnapshotOps();
         if (!ops.retain || !ops.release_with_sync || !ops.get_view) return false;
@@ -617,7 +613,8 @@ public:
         bool active_surface = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_;
+            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_ &&
+                             (!expected_generation || *expected_generation == binding_generation_);
             if (!active_surface) {
                 dropped = retained;
             } else {
@@ -641,14 +638,16 @@ public:
     }
 
     bool SubmitNativeReaderFrame(std::shared_ptr<OhosNativeImageReader::Frame> frame,
-                                 uint32_t rotation_degrees) {
+                                 uint32_t rotation_degrees,
+                                 std::optional<uint64_t> expected_generation = std::nullopt) {
         if (!frame) return false;
         cohavora_video_frame* dropped = nullptr;
         std::shared_ptr<OhosNativeImageReader::Frame> dropped_native;
         bool active_surface = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_;
+            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_ &&
+                             (!expected_generation || *expected_generation == binding_generation_);
             if (active_surface) {
                 dropped = std::exchange(pending_frame_, nullptr);
                 dropped_native = std::exchange(pending_native_frame_, std::move(frame));
@@ -668,7 +667,8 @@ public:
         return active_surface;
     }
 
-    bool SubmitFrameView(const cohavora_video_frame_view& view) {
+    bool SubmitFrameView(const cohavora_video_frame_view& view,
+                         std::optional<uint64_t> expected_generation = std::nullopt) {
         if (view.width == 0 || view.height == 0) return false;
         std::shared_ptr<OwnedCpuSnapshot> snap;
         if (view.pixel_format == COHAVORA_PIXEL_FORMAT_NATIVE && view.has_native_descriptor == 1) {
@@ -697,7 +697,8 @@ public:
         bool active_surface = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_;
+            active_surface = surface_ready_ && window_ != nullptr && !surface_destroy_pending_ &&
+                             (!expected_generation || *expected_generation == binding_generation_);
             if (active_surface) {
                 dropped = std::exchange(pending_frame_, nullptr);
                 dropped_native = std::move(pending_native_frame_);
@@ -810,8 +811,7 @@ public:
             stats_.surface_ready = false;
             surface_create_pending_ = false;
             clean_cache_pending_ = false;
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             dead_frame = std::exchange(pending_frame_, nullptr);
             dead_native = std::move(pending_native_frame_);
             pending_cpu_.reset();
@@ -947,8 +947,7 @@ private:
             owns_native_window_ = false;
             surface_ready_ = (window != nullptr);
             clean_cache_pending_ = false;
-            last_notified_w_ = 0;
-            last_notified_h_ = 0;
+            ResetFrameNotificationsLocked();
             width_ = static_cast<int32_t>(w);
             height_ = static_cast<int32_t>(h);
             stats_.surface_ready = surface_ready_;
@@ -1169,6 +1168,13 @@ private:
     bool mirror_horizontal_ = false;
     bool fit_contain_ = true;
 
+    void ResetFrameNotificationsLocked() {
+        ++binding_generation_;
+        frame_size_binding_.reset();
+        last_notified_w_ = 0;
+        last_notified_h_ = 0;
+    }
+
     TrackBinding binding_{};
     uint64_t binding_generation_ = 0;
     cohavora_video_frame* pending_frame_ = nullptr;
@@ -1176,6 +1182,7 @@ private:
     uint32_t pending_native_rot_ = 0;
     std::shared_ptr<OwnedCpuSnapshot> pending_cpu_;
     XComponentFrameSizeCallback frame_size_cb_;
+    std::shared_ptr<XComponentFrameSizeBinding> frame_size_binding_;
     int32_t last_notified_w_ = 0;
     int32_t last_notified_h_ = 0;
     bool logged_draw_fail_ = false;
@@ -1696,13 +1703,14 @@ void RenderSlot::RunWorker() {
             const int32_t eff_w = swapped ? f_h : f_w;
             const int32_t eff_h = swapped ? f_w : f_h;
             XComponentFrameSizeCallback size_cb;
+            std::weak_ptr<XComponentFrameSizeBinding> size_binding;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (clear_scratch) {
                     release_scratch_requested_ = false;
                 }
                 gl_busy_ = false;
-                if (drawn) {
+                if (drawn && captured_gen == binding_generation_) {
                     ++stats_.frames_rendered;
                     if (is_hw) ++stats_.hw_frames;
                     else ++stats_.cpu_frames;
@@ -1714,8 +1722,12 @@ void RenderSlot::RunWorker() {
                     stats_.last_frame_width = eff_w > 0 ? eff_w : f_w;
                     stats_.last_frame_height = eff_h > 0 ? eff_h : f_h;
                     stats_.last_render_duration_us = elapsed_us;
-                    if (eff_w > 0 && eff_h > 0 &&
+                    if (frame_size_cb_ && eff_w > 0 && eff_h > 0 &&
                         (eff_w != last_notified_w_ || eff_h != last_notified_h_)) {
+                        if (!frame_size_binding_) {
+                            frame_size_binding_ = std::make_shared<XComponentFrameSizeBinding>();
+                        }
+                        size_binding = frame_size_binding_;
                         last_notified_w_ = eff_w;
                         last_notified_h_ = eff_h;
                         size_cb = frame_size_cb_;
@@ -1724,7 +1736,7 @@ void RenderSlot::RunWorker() {
             }
             destroy_cv_.notify_all();
             if (size_cb && eff_w > 0 && eff_h > 0) {
-                size_cb(eff_w, eff_h);
+                size_cb(eff_w, eff_h, std::move(size_binding));
             }
         } else {
             if (frame) {
@@ -1965,18 +1977,19 @@ size_t OhosXComponentRendererRegistry::DispatchLocalCameraFrame(
     std::shared_ptr<OhosNativeImageReader::Frame> frame,
     uint32_t rotation_degrees) {
     if (!frame) return 0;
-    std::vector<std::shared_ptr<RenderSlot>> matching;
+    std::vector<std::pair<std::shared_ptr<RenderSlot>, uint64_t>> matching;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         for (const auto& [_, slot] : impl_->slots) {
-            if (slot && slot->MatchesLocalCamera()) {
-                matching.push_back(slot);
+            uint64_t generation = 0;
+            if (slot && slot->MatchesLocalCamera(generation)) {
+                matching.emplace_back(slot, generation);
             }
         }
     }
     size_t consumed = 0;
-    for (const auto& slot : matching) {
-        if (slot->SubmitNativeReaderFrame(frame, rotation_degrees)) {
+    for (const auto& [slot, generation] : matching) {
+        if (slot->SubmitNativeReaderFrame(frame, rotation_degrees, generation)) {
             ++consumed;
         }
     }
@@ -1985,18 +1998,19 @@ size_t OhosXComponentRendererRegistry::DispatchLocalCameraFrame(
 
 size_t OhosXComponentRendererRegistry::DispatchLocalCameraCpuView(
     const cohavora_video_frame_view& view) {
-    std::vector<std::shared_ptr<RenderSlot>> matching;
+    std::vector<std::pair<std::shared_ptr<RenderSlot>, uint64_t>> matching;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         for (const auto& [_, slot] : impl_->slots) {
-            if (slot && slot->MatchesLocalCamera()) {
-                matching.push_back(slot);
+            uint64_t generation = 0;
+            if (slot && slot->MatchesLocalCamera(generation)) {
+                matching.emplace_back(slot, generation);
             }
         }
     }
     size_t consumed = 0;
-    for (const auto& slot : matching) {
-        if (slot->SubmitFrameView(view)) {
+    for (const auto& [slot, generation] : matching) {
+        if (slot->SubmitFrameView(view, generation)) {
             ++consumed;
         }
     }
@@ -2066,18 +2080,19 @@ size_t OhosXComponentRendererRegistry::DispatchRoomFrame(
     const std::string& track_sid,
     cohavora_video_frame* frame) {
     if (!room || !frame) return 0;
-    std::vector<std::shared_ptr<RenderSlot>> matching;
+    std::vector<std::pair<std::shared_ptr<RenderSlot>, uint64_t>> matching;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         for (const auto& [_, slot] : impl_->slots) {
-            if (slot && slot->MatchesTrack(room, participant_identity, track_sid)) {
-                matching.push_back(slot);
+            uint64_t generation = 0;
+            if (slot && slot->MatchesTrack(room, participant_identity, track_sid, generation)) {
+                matching.emplace_back(slot, generation);
             }
         }
     }
     size_t consumed = 0;
-    for (const auto& slot : matching) {
-        if (slot->SubmitFrame(frame)) {
+    for (const auto& [slot, generation] : matching) {
+        if (slot->SubmitFrame(frame, generation)) {
             ++consumed;
         }
     }

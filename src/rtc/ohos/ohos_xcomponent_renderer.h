@@ -41,7 +41,10 @@ struct CohavoraVideoFrameOps {
                                            const cohavora_frame_presentation_v1* report) = nullptr;
 };
 
-using XComponentFrameSizeCallback = std::function<void(int32_t width, int32_t height)>;
+// Only the render slot owns this token. Queued callbacks must not prolong a binding.
+struct XComponentFrameSizeBinding {};
+using XComponentFrameSizeCallback = std::function<void(
+    int32_t width, int32_t height, std::weak_ptr<XComponentFrameSizeBinding> binding)>;
 
 // Manages OH_NativeXComponent surface lifecycles, a shared EGL/GLES render thread,
 // and direct binding to native cohavora_video_frame streams (zero NAPI pixel copies).

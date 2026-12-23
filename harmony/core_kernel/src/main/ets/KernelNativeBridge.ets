@@ -611,7 +611,7 @@ export class KernelNativeBridge {
     KernelNativeBridge.assertStatus('roomSetRemoteAudioPcmEnabled', rc);
   }
 
-  private static normalizeGridPageSize(raw: number | undefined, fallback: number = 4): number {
+  public static normalizeGridPageSize(raw: number | undefined, fallback: number = 4): number {
     if (raw === undefined || !Number.isFinite(raw) || raw <= 0) {
       return fallback;
     }
@@ -1170,6 +1170,11 @@ export class KernelNativeBridge {
     }
   }
 
+  public static viewportVideoBudget(pageSize: number, stageWidth: number, stageHeight: number): number {
+    const baseBudget: number = Math.min(stageWidth, stageHeight) >= 600 ? 9 : 4;
+    return Math.min(49, Math.max(baseBudget, pageSize));
+  }
+
   public static roomSetViewportMediaPlan(
     roomHandle: number,
     plan: NativeViewportMediaPlan
@@ -1184,8 +1189,7 @@ export class KernelNativeBridge {
     const stageW: number = Math.max(160, Math.round(plan.stageWidth ?? plan.preferredMaxWidth));
     const stageH: number = Math.max(90, Math.round(plan.stageHeight ?? plan.preferredMaxHeight));
     const isTabletStage: boolean = Math.min(stageW, stageH) >= 600;
-    const baseBudget: number = isTabletStage ? 9 : 4;
-    const targetVideoBudget: number = Math.min(49, Math.max(baseBudget, resolvedPageSize));
+    const targetVideoBudget: number = KernelNativeBridge.viewportVideoBudget(resolvedPageSize, stageW, stageH);
     const targetDefaultGridPageSize: number = isTabletStage ? 9 : 4;
     const targetSidebarLimit: number = isTabletStage ? 4 : 3;
     if (rec !== undefined && !rec.remoteMediaPlanConfigured) {

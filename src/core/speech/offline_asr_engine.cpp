@@ -3,6 +3,8 @@
 #include "src/core/json/fast_json.h"
 #include "src/rtc/audio_pcm_simd.h"
 
+#include <openssl/rand.h>
+
 #if !defined(COHAVORA_HAS_YYJSON)
 #include <nlohmann/json.hpp>
 #endif
@@ -666,8 +668,21 @@ bool OfflineAsrEngine::Start() {
         joining_) {
         return false;
     }
-    started_.store(true, std::memory_order_release);
     try {
+        // Captions can outlive this engine, including on remote transcript consumers.
+        // Keep the prefix stable for partial/final pairs but unique across restarts.
+        std::array<unsigned char, 16> nonce{};
+        if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1) {
+            return false;
+        }
+        constexpr char hex[] = "0123456789abcdef";
+        segment_prefix_ = "asr_";
+        for (const auto byte : nonce) {
+            segment_prefix_ += hex[byte >> 4];
+            segment_prefix_ += hex[byte & 0x0f];
+        }
+        segment_prefix_ += '_';
+        started_.store(true, std::memory_order_release);
         if (use_sherpa) {
             worker_ = std::thread(&OfflineAsrEngine::RunSherpaWorker, this, sherpa_api);
         } else {
@@ -678,6 +693,28 @@ bool OfflineAsrEngine::Start() {
         return false;
     }
     return true;
+}
+
+bool OfflineAsrEngine::WaitUntilReady() {
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    if (!started_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    queue_cv_.wait(lock, [this] {
+        return model_ready_ || stopped_.load(std::memory_order_acquire);
+    });
+    return model_ready_ && !stopped_.load(std::memory_order_acquire);
+}
+
+void OfflineAsrEngine::ReportModelLoad(bool success) {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        model_ready_ = success;
+        if (!success) {
+            stopped_.store(true, std::memory_order_release);
+        }
+    }
+    queue_cv_.notify_all();
 }
 
 bool OfflineAsrEngine::OfferFrame(std::string speaker,
@@ -768,8 +805,7 @@ void OfflineAsrEngine::Stop() {
 }
 
 std::string OfflineAsrEngine::NextSegmentId() {
-    const uint64_t seq = segment_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-    return "asr_" + std::to_string(seq);
+    return segment_prefix_ + std::to_string(++segment_seq_);
 }
 
 void OfflineAsrEngine::EmitCaption(const std::string& speaker,
@@ -803,10 +839,14 @@ void OfflineAsrEngine::EmitCaption(const std::string& speaker,
 
 void OfflineAsrEngine::RunWorker(VoskApiTable api) {
     ThreadUtilityQosGuard qos_guard;
-    if (!api.IsComplete()) {
+    void* model = nullptr;
+    try {
+        model = api.model_new(options_.model_path.c_str());
+    } catch (...) {
+        ReportModelLoad(false);
         return;
     }
-    void* model = api.model_new(options_.model_path.c_str());
+    ReportModelLoad(model != nullptr);
     if (!model) {
         return;
     }
@@ -977,10 +1017,14 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
 
 void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
     ThreadUtilityQosGuard qos_guard;
-    if (!api.IsComplete()) {
+    void* recognizer = nullptr;
+    try {
+        recognizer = api.create_recognizer(options_.model_path.c_str(), options_.language.c_str());
+    } catch (...) {
+        ReportModelLoad(false);
         return;
     }
-    void* recognizer = api.create_recognizer(options_.model_path.c_str(), options_.language.c_str());
+    ReportModelLoad(recognizer != nullptr);
     if (!recognizer) {
         return;
     }

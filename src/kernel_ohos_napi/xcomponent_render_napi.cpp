@@ -434,11 +434,12 @@ struct FrameSizeTsfnBox {
 struct FrameSizePayload {
     int32_t width = 0;
     int32_t height = 0;
+    std::weak_ptr<livekit::ohos::XComponentFrameSizeBinding> binding;
 };
 
 void CallFrameSizeJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<FrameSizePayload> p(static_cast<FrameSizePayload*>(data));
-    if (!env || !js_cb || !p) return;
+    if (!env || !js_cb || !p || p->binding.expired()) return;
     napi_value argv[2] = {MakeInt32(env, p->width), MakeInt32(env, p->height)};
     napi_value ret = nullptr;
     if (napi_call_function(env, MakeUndefined(env), js_cb, 2, argv, &ret) != napi_ok) {
@@ -598,7 +599,8 @@ napi_value NapiXComponentSetFrameSizeCallback(napi_env env, napi_callback_info i
     }
     livekit::ohos::OhosXComponentRendererRegistry::Instance().SetFrameSizeCallback(
         xcomponent_id,
-        [box](int32_t width, int32_t height) {
+        [box](int32_t width, int32_t height,
+              std::weak_ptr<livekit::ohos::XComponentFrameSizeBinding> binding) {
             if (!box || !box->active.load(std::memory_order_acquire)) return;
             napi_threadsafe_function tsfn = nullptr;
             {
@@ -612,6 +614,7 @@ napi_value NapiXComponentSetFrameSizeCallback(napi_env env, napi_callback_info i
                 auto payload = std::make_unique<FrameSizePayload>();
                 payload->width = width;
                 payload->height = height;
+                payload->binding = std::move(binding);
                 DispatchTsfn(tsfn, std::move(payload));
                 napi_release_threadsafe_function(tsfn, napi_tsfn_release);
             }

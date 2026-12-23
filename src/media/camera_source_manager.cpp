@@ -350,6 +350,7 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
         old_active = std::move(active_capturer_);
         old_probe = std::move(probing_capturer_);
         generation = ++switch_generation_;
+        active_source_generation_ = 0;
         initial_capture_ = attempt;
         current_config_ = config;
         active_device_path_ = config.device_path;
@@ -454,6 +455,7 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
                    (!first_frame_timeout_ms || attempt->first_frame)) {
             active_capturer_ = attempt->capturer;
             active_initial_capture_ = attempt;
+            active_source_generation_ = generation;
             initial_capture_.reset();
             first_frame = std::move(attempt->first_frame);
             first_frame_options = attempt->first_frame_options;
@@ -530,6 +532,7 @@ void CameraSourceManager::Stop() {
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         switch_generation_++;
+        active_source_generation_ = 0;
         switch_state_ = CameraSwitchState::Idle;
         act = std::move(active_capturer_);
         prb = std::move(probing_capturer_);
@@ -761,7 +764,7 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
                             std::shared_ptr<VideoSource> out;
                             {
                                 std::lock_guard<std::mutex> lock(self->state_mutex_);
-                                if (self->switch_generation_.load() == gen &&
+                                if (self->active_source_generation_ == gen &&
                                     self->active_capturer_ == new_probe) {
                                     out = self->output_source_;
                                 }
@@ -879,6 +882,7 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
                     std::lock_guard<std::mutex> lock(state_mutex_);
                     if (active_capturer_ == active_to_resume) {
                         active_capturer_.reset();
+                        active_source_generation_ = 0;
                         if (active_initial_capture_ == active_to_resume_initial) {
                             active_initial_capture_.reset();
                         }
@@ -944,6 +948,7 @@ void CameraSourceManager::HandleProbeFrameReceived(uint64_t generation,
         old_initial = std::move(active_initial_capture_);
         if (old_initial) old_initial->cancelled = true;
         active_capturer_ = std::move(probe_capturer);
+        active_source_generation_ = generation;
         probing_capturer_.reset();
         active_device_path_ = target_config.device_path;
         current_config_ = target_config;
@@ -1021,6 +1026,7 @@ void CameraSourceManager::HandleProbeTimeout(uint64_t generation,
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 if (active_capturer_ == active_to_resume) {
                     active_capturer_.reset();
+                    active_source_generation_ = 0;
                     if (active_initial_capture_ == active_to_resume_initial) {
                         active_initial_capture_.reset();
                     }

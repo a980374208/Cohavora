@@ -17,6 +17,9 @@ public:
     QString failureReason() const { return failure_reason_; }
     QString driverDescription() const { return driver_description_; }
     uint64_t presentedFrames() const { return presented_; }
+    // GUI thread only. Keep Wayland roots alive until all native owners exit.
+    static bool deferWaylandWindowDeletion(QWidget* root);
+    static void drainWaylandOwners(std::function<void(bool)> complete);
 signals:
     void framePresented();
 protected:

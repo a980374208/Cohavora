@@ -166,15 +166,20 @@ def create_vaapi_companion_archive(build, output):
         raise RuntimeError(f"Unsafe VAAPI companion archive name: {archive_name}")
     required_dirs = ["source/vaapi", "relink/vaapi", "licenses/vaapi", "metadata"]
     for rel in required_dirs:
-        if not (webrtc_root / rel).is_dir():
+        if not (webrtc_root / rel).is_dir() or not any(
+                p.is_file() for p in (webrtc_root / rel).rglob("*")):
             raise RuntimeError(f"Missing VAAPI companion material directory: {webrtc_root / rel}")
+    sdk_sha = digest(webrtc_root / "metadata/package.json")
+    if sdk_sha != delivery["sdk_profile_sha256"]:
+        raise RuntimeError("VAAPI SDK changed since configuration")
     archive_path = output / archive_name
     with tarfile.open(archive_path, "w:xz") as tf:
         for rel in required_dirs:
             tf.add(webrtc_root / rel, arcname=rel)
     archive_sha = digest(archive_path)
     (output / (archive_name + ".sha256")).write_text(f"{archive_sha}  {archive_name}\n", encoding="utf-8")
-    return {"archive": archive_name, "sha256": archive_sha, "bytes": archive_path.stat().st_size}
+    return {"archive": archive_name, "sha256": archive_sha, "bytes": archive_path.stat().st_size,
+            "sdk_profile_sha256": sdk_sha}
 
 
 def main():
@@ -221,10 +226,11 @@ def main():
                   "cmake_cache_sha256": digest(build / "CMakeCache.txt"),
                   "link_inputs": linked_input_identity(build),
                   "binary_scope": "Before install RPATH removal and package debug splitting; inspect final package separately"}
-    (metadata / "source-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     vaapi_companion = create_vaapi_companion_archive(build, output)
     if vaapi_companion is not None:
+        provenance["vaapi_companion"] = vaapi_companion
         print("Created LGPL VAAPI companion archive:", vaapi_companion["archive"], f"({vaapi_companion['bytes']} bytes)")
+    (metadata / "source-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for generator in (["DEB", "TXZ"] if args.generator == "all" else [args.generator]):
         run(["cpack", "--config", str(build / "CPackConfig.cmake"), "-G", generator,
              "-D", "CPACK_PACKAGE_DIRECTORY=" + str(output)], cwd=build)

@@ -1,4 +1,5 @@
 #include "jni_room.h"
+#include "src/business_c/offline_asr_internal.h"
 
 #include <cstdint>
 #include <mutex>
@@ -132,7 +133,10 @@ Java_com_cohavora_kernel_OfflineAsrNative_nativeCreate(
         opts.model_path = model.c_str();
         opts.language = lang.empty() ? nullptr : lang.c_str();
         sess->handle = cohavora_offline_asr_create(&opts, &OnOfflineAsrCaption, sess);
-        if (!sess->handle) {
+        // OfflineMeetingSpeech calls us on its provisioning thread. Do not publish a
+        // usable handle or announce readiness until the decoder actually loaded.
+        if (!cohavora::business_c::WaitForOfflineAsrReady(sess->handle)) {
+            cohavora_offline_asr_destroy(sess->handle);
             env->DeleteGlobalRef(global_ref);
             delete sess;
             return 0;

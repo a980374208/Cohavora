@@ -146,6 +146,8 @@ public:
     OfflineAsrEngine& operator=(const OfflineAsrEngine&) = delete;
 
     bool Start();
+    // For background callers that need the actual model load result after Start().
+    bool WaitUntilReady();
     bool OfferFrame(std::string speaker,
                     std::string track,
                     const int16_t* samples,
@@ -164,6 +166,7 @@ private:
     };
 
     std::string NextSegmentId();
+    void ReportModelLoad(bool success);
     void EmitCaption(const std::string& speaker,
                      const std::string& track,
                      const std::string& segment_id,
@@ -178,6 +181,7 @@ private:
     OfflineAsrCaptionCallback on_caption_;
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
+    bool model_ready_ = false; // Protected by queue_mutex_.
     std::deque<PcmFrame> queue_;
     std::mutex stop_mutex_;
     std::condition_variable stop_cv_;
@@ -186,7 +190,8 @@ private:
     std::thread worker_;
     std::atomic<bool> started_{false};
     std::atomic<bool> stopped_{false};
-    std::atomic<uint64_t> segment_seq_{0};
+    std::string segment_prefix_;
+    uint64_t segment_seq_ = 0; // Only the selected decoder worker issues segment IDs.
 };
 
 } // namespace cohavora::speech

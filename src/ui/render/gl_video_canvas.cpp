@@ -11,6 +11,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QThread>
 #include <QtCore/QDebug>
+#include <QtWidgets/QApplication>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -47,6 +48,62 @@ std::mutex workerActivityMutex;
 std::vector<std::weak_ptr<OwnerActivity>> workerActivities;
 constexpr int64_t kPresentTimeoutMs = 2000, kStartupTimeoutMs = 5000;
 constexpr size_t kMaxResources = 128;
+// A Wayland child surface cannot be reparented while EGL is using it. Retain
+// the entire Qt window tree, including its native parent, until the last
+// render thread finishes. All of this bookkeeping lives on the GUI thread.
+bool drainingWayland = false;
+class WaylandRootGuard final : public QObject {
+public:
+    static WaylandRootGuard* find(QWidget* root) {
+        for (auto* child : root->children()) {
+            if (auto* guard = dynamic_cast<WaylandRootGuard*>(child)) return guard;
+        }
+        return nullptr;
+    }
+    static WaylandRootGuard* acquire(QWidget* root) {
+        auto* guard = find(root);
+        if (!guard) guard = new WaylandRootGuard(root);
+        ++guard->owners_;
+        return guard;
+    }
+    bool deferDeletion() {
+        if (!owners_) return false;
+        if (!deletePending_) {
+            deletePending_ = true;
+            if (auto* canvas = qobject_cast<GlVideoCanvas*>(root_)) canvas->shutdownRenderer();
+            for (auto* canvas : root_->findChildren<GlVideoCanvas*>()) {
+                canvas->shutdownRenderer();
+            }
+        }
+        return true;
+    }
+    void release() {
+        if (--owners_ || !deletePending_) return;
+        // A filtered DeferredDelete may leave Qt's deleteLater flag set.
+        // Resume the deletion on a fresh GUI turn, outside any nested dialog.
+        scheduleDeletion(0);
+    }
+private:
+    explicit WaylandRootGuard(QWidget* root) : QObject(root), root_(root) {
+        root->installEventFilter(this);
+    }
+    bool eventFilter(QObject*, QEvent* event) override {
+        return event->type() == QEvent::DeferredDelete && deferDeletion();
+    }
+    void scheduleDeletion(int delay) {
+        QTimer::singleShot(delay, qApp, [guard = QPointer<WaylandRootGuard>(this)] {
+            if (!guard || guard->owners_) return;
+            if (guard->thread()->loopLevel() > 1) {
+                guard->scheduleDeletion(10);
+                return;
+            }
+            delete guard->root_;
+        });
+    }
+    QWidget* const root_;
+    unsigned owners_ = 0;
+    bool deletePending_ = false;
+};
 void TrackWorkerActivity(const std::shared_ptr<OwnerActivity>& activity) {
     std::lock_guard lock(workerActivityMutex);
     workerActivities.emplace_back(activity);
@@ -76,11 +133,11 @@ struct GlVideoCanvas::Scene {
     std::vector<lk_render_draw_command> commands;
 };
 struct GlVideoCanvas::Worker {
+    explicit Worker(bool useWayland) : wayland(useWayland) {}
+    const bool wayland;
     std::mutex mutex;
     std::condition_variable wake;
-    std::condition_variable state_cv;
     bool in_surface_op = false; // guarded by mutex
-    bool exited = false;        // guarded by mutex
     // Complete snapshots, not deltas: replacement cannot lose removals/uploads.
     // At most one pending and one executing scene; no lock encloses driver work.
     std::shared_ptr<Scene> pending;
@@ -106,15 +163,6 @@ struct GlVideoCanvas::Worker {
         return reinterpret_cast<lk_render_gl_proc>(static_cast<QOpenGLContext*>(user)->getProcAddress(name));
     }
     void run(QWindow* surface, QSurfaceFormat format, std::shared_ptr<BackendModule> module) {
-        struct ExitGuard {
-            Worker* self;
-            ~ExitGuard() {
-                std::lock_guard<std::mutex> lock(self->mutex);
-                self->in_surface_op = false;
-                self->exited = true;
-                self->state_cv.notify_all();
-            }
-        } exit_guard{this};
         struct SurfaceOpGuard {
             Worker* self;
             bool active = false;
@@ -128,7 +176,6 @@ struct GlVideoCanvas::Worker {
                 std::lock_guard<std::mutex> lock(self->mutex);
                 self->in_surface_op = false;
                 active = false;
-                self->state_cv.notify_all();
             }
             ~SurfaceOpGuard() { leave(); }
         };
@@ -142,7 +189,12 @@ struct GlVideoCanvas::Worker {
         {
             SurfaceOpGuard init_op{this};
             {
-                std::lock_guard<std::mutex> lock(mutex);
+                std::unique_lock<std::mutex> lock(mutex);
+                if (wayland && !exposed.load()) {
+                    activity->busySince.store(0);
+                    wake.wait(lock, [&] { return stop.load() || exposed.load(); });
+                    activity->busySince.store(Now());
+                }
                 if (stop.load()) return;
                 in_surface_op = true;
                 init_op.active = true;
@@ -475,6 +527,34 @@ GlVideoCanvas::GlVideoCanvas(std::shared_ptr<BackendModule> module, QWidget* par
     connect(this, &VideoCanvas::rendererUnavailable, this, [this] { failed_ = true; releaseRenderer(); });
 }
 QWindow* GlVideoCanvas::windowSurface() const { return surface_.data(); }
+bool GlVideoCanvas::deferWaylandWindowDeletion(QWidget* root) {
+    auto* guard = root ? WaylandRootGuard::find(root) : nullptr;
+    return guard && guard->deferDeletion();
+}
+void GlVideoCanvas::drainWaylandOwners(std::function<void(bool)> complete) {
+    if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        complete(false);
+        return;
+    }
+    drainingWayland = true;
+    for (auto* widget : QApplication::allWidgets()) {
+        if (auto* canvas = qobject_cast<GlVideoCanvas*>(widget)) canvas->shutdownRenderer();
+    }
+    if (!activeWorkers.load()) {
+        complete(false);
+        return;
+    }
+    auto* timer = new QTimer(qApp);
+    connect(timer, &QTimer::timeout, timer, [timer, deadline = Now() + kStartupTimeoutMs,
+            complete = std::move(complete)] {
+        const bool retained = activeWorkers.load() != 0;
+        if (retained && Now() < deadline) return;
+        timer->stop();
+        timer->deleteLater();
+        complete(retained);
+    });
+    timer->start(20);
+}
 bool GlVideoCanvas::ensureSurface() {
     if (failed_) return false;
     if (!surface_) {
@@ -539,6 +619,7 @@ GlVideoCanvas::~GlVideoCanvas() {
 }
 void GlVideoCanvas::startWorker() {
     if (worker_ || failed_ || !surface_ || !surface_->isExposed()) return;
+    if (wayland_surface_ && drainingWayland) return;
     // Qt 5's Windows EGL plugin inherits the base capability's constant false
     // (qwindowsopenglcontext.h), unlike WGL's override. Our bundled ANGLE path
     // uses one unshared context created/used/destroyed on ONE render owner; it
@@ -565,7 +646,7 @@ void GlVideoCanvas::startWorker() {
     }
     waiting_for_worker_slot_ = false;
     surface_->create();
-    worker_ = std::make_shared<Worker>();
+    worker_ = std::make_shared<Worker>(wayland_surface_);
     auto state = worker_;
     TrackWorkerActivity(state->activity);
     auto* surface = surface_.data();
@@ -581,15 +662,18 @@ void GlVideoCanvas::startWorker() {
 #endif
     });
     activeWorkers.fetch_add(1);
+    const QPointer<WaylandRootGuard> rootGuard = wayland_surface_
+        ? WaylandRootGuard::acquire(window()) : nullptr;
     // No completion callback references a canvas. GUI cleanup runs only after
     // both retirement and owner exit; a stuck owner pins its surface/module.
-    connect(thread, &QThread::finished, qApp, [thread, surfaceGuard, state] {
+    connect(thread, &QThread::finished, qApp, [thread, surfaceGuard, state, rootGuard] {
         state->finished = true;
         activeWorkers.fetch_sub(1);
         if (state->stop.load() && surfaceGuard) {
             surfaceGuard->retire();
             surfaceGuard->deleteLater();
         }
+        if (rootGuard) rootGuard->release();
         thread->deleteLater();
     });
     thread->start();
@@ -608,10 +692,8 @@ void GlVideoCanvas::hideEvent(QHideEvent* e) {
     QWidget::hideEvent(e);
     if (worker_) worker_->exposed.store(false, std::memory_order_release);
     if (wayland_surface_ && worker_) {
-        std::unique_lock<std::mutex> lock(worker_->mutex);
-        worker_->state_cv.wait_for(
-            lock, std::chrono::milliseconds(100),
-            [&] { return !worker_->in_surface_op || worker_->exited; });
+        std::lock_guard<std::mutex> lock(worker_->mutex);
+        if (worker_->in_surface_op) return; // pollWorker retries without blocking the GUI.
     }
     if (surface_) surface_->hide();
 }
@@ -626,6 +708,10 @@ void GlVideoCanvas::requestRender() {
     if (worker_) {
         const bool exposed = isVisible() && surface_ && surface_->isExposed();
         const bool previously_exposed = worker_->exposed.exchange(exposed);
+        if (wayland_surface_ && exposed && !previously_exposed) {
+            std::lock_guard<std::mutex> lock(worker_->mutex);
+            worker_->wake.notify_one();
+        }
         if (exposed && !previously_exposed && !initialized_) {
             // A hidden surface deliberately cannot present. Start a fresh
             // first-frame deadline when it becomes presentable again.
@@ -643,12 +729,18 @@ void GlVideoCanvas::pollWorker() {
     QString failure;
     lk_render_result failureResult = LK_RENDER_OK;
     uint32_t moduleVersion = 0;
+    bool canHide = false;
     {
         std::lock_guard<std::mutex> lock(worker_->mutex);
         failure = worker_->failure;
         failureResult = worker_->failureResult;
         driver_description_ = worker_->driver;
         moduleVersion = worker_->moduleVersion;
+        canHide = wayland_surface_ && !worker_->in_surface_op;
+    }
+    if (canHide && !isVisible() && surface_ && surface_->isVisible()) {
+        surface_->hide();
+        return;
     }
     const auto busy = worker_->activity->busySince.load(std::memory_order_acquire);
     const auto frames = worker_->presented.load(std::memory_order_acquire);
@@ -703,18 +795,10 @@ void GlVideoCanvas::releaseRenderer() {
             dropped_recycled = std::exchange(worker_->recycled, {});
         }
         worker_->wake.notify_one();
-        bool worker_exited = true;
-        if (wayland_surface_) {
-            std::unique_lock<std::mutex> lock(worker_->mutex);
-            worker_exited = worker_->state_cv.wait_for(
-                lock, std::chrono::milliseconds(250),
-                [&] { return worker_->exited; });
-        }
-        // Detach from the widget's native parent before it can be destroyed.
-        // On Wayland, if the worker has not exited yet, only detach from host now
-        // and let QThread::finished call retire() + deleteLater() after doneCurrent().
+        // WaylandRootGuard holds the native parent through QThread::finished.
+        // Do not hide, reparent or delete a surface under an in-flight EGL call.
         if (surface_) {
-            if (wayland_surface_ && !worker_exited) {
+            if (wayland_surface_ && !worker_->finished) {
                 surface_->detachHost();
             } else {
                 surface_->retire();

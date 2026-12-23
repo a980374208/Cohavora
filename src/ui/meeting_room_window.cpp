@@ -730,6 +730,9 @@ MeetingRoomWindow::~MeetingRoomWindow() {
 		_agentCoordinator->attachMeeting(nullptr);
 	}
     _remoteControlUi.reset();
+	if (_videoPagingControls) {
+		_videoPagingControls->retire();
+	}
 	if (_danmakuOverlay) {
 		_danmakuOverlay->retire(true);
 		_danmakuOverlay.clear();
@@ -764,7 +767,7 @@ void MeetingRoomWindow::hideEvent(QHideEvent *e) {
 	_recoveryBannerHiding = false;
 	if (_recoveryBannerAnim) _recoveryBannerAnim->stop();
 	if (_layoutPopup) _layoutPopup->hide();
-	if (_videoPagingControls) _videoPagingControls->hide();
+	if (_videoPagingControls) _videoPagingControls->setOverlayActive(false);
 	if (_danmakuOverlay) _danmakuOverlay->syncGeometry();
 	retirePerimeterSurfaceHosts();
 	scheduleViewportIntent(true);
@@ -775,6 +778,9 @@ void MeetingRoomWindow::hideEvent(QHideEvent *e) {
 void MeetingRoomWindow::moveEvent(QMoveEvent *e) {
 	Ui::RpWidget::moveEvent(e);
 	syncPerimeterSurfaceOrigins();
+	if (_videoPagingControls && _videoPagingControls->isFloatingOverlay()) {
+		_videoPagingControls->syncOverlayGeometry();
+	}
 }
 
 void MeetingRoomWindow::changeEvent(QEvent *e) {
@@ -803,6 +809,11 @@ void MeetingRoomWindow::changeEvent(QEvent *e) {
 }
 
 void MeetingRoomWindow::closeEvent(QCloseEvent *e) {
+	if (e && e->spontaneous() && requiresLeaveConfirmationOnClose()) {
+		e->ignore();
+		handleEndMeetingClicked();
+		return;
+	}
 	dismissDepartureNotice();
 	retirePerimeterSurfaceHosts();
 	if (!_closeRequested) {
@@ -1221,7 +1232,7 @@ void MeetingRoomWindow::initLayout() {
 		if (isMaximized()) showNormal();
 		else showMaximized();
 	}, lifetime());
-	_topBar->closeClicked() | rpl::on_next([this] { close(); }, lifetime());
+	_topBar->closeClicked() | rpl::on_next([this] { handleEndMeetingClicked(); }, lifetime());
 	_topBar->viewModeChanged() | rpl::on_next([this](VideoViewMode m) {
 		_viewMode = m;
 		_videoPage = 0;
@@ -3434,7 +3445,11 @@ void MeetingRoomWindow::syncVideoCanvasLayout(const std::vector<VideoTileWidget*
 	_videoCanvas->raise();
 	if (_remoteControlUi) _remoteControlUi->raiseEntry();
 	if (_videoPagingControls && _videoPagingControls->isVisible()) {
-		_videoPagingControls->raise();
+		if (_videoPagingControls->isFloatingOverlay()) {
+			_videoPagingControls->syncOverlayZOrder();
+		} else {
+			_videoPagingControls->raise();
+		}
 	}
 	if (_inviteHintBanner) _inviteHintBanner->hide();
 	if (_recoveryBanner && _recoveryBanner->isVisible()) {
@@ -3588,8 +3603,11 @@ void MeetingRoomWindow::setupRemoteControl() {
 
 void MeetingRoomWindow::setupVideoPagingControls() {
 	if (_videoPagingControls || !_stageContainer) return;
-	// A sibling row reserves real space below the native video stage.
-	_videoPagingControls = new MeetingVideoPager(this);
+	const bool floatingPager = MeetingUI::Platform::SupportsInteractiveFloatingOverlay();
+	_videoPagingControls = new MeetingVideoPager(this, floatingPager);
+	if (floatingPager) {
+		_videoPagingControls->bindOverlayTarget(_stageContainer, this);
+	}
 	_videoPagingControls->hide();
 	_videoPagingControls->pageRequested = [this](uint32_t page) {
 		if (page >= _acceptedVideoPlan.page_count) return;
@@ -3793,7 +3811,8 @@ void MeetingRoomWindow::updateStageGeometry() {
 	const int contentHeight = std::max(0, contentsRect().bottom() + 1 - stageTop - _bottomBar->height());
 	const bool pagingOnStage = _videoPagingControls && _logicalWindowVisible && !isMinimized()
 		&& !_whiteboardVisible && !isFloatingStripModeActive() && _acceptedVideoPlan.page_count > 1;
-	const int pagerHeight = pagingOnStage ? std::min(kVideoPagerHeight, contentHeight) : 0;
+	const bool floatingPager = _videoPagingControls && _videoPagingControls->isFloatingOverlay();
+	const int pagerHeight = (pagingOnStage && !floatingPager) ? std::min(kVideoPagerHeight, contentHeight) : 0;
 	const bool captions = _liveCaptionBanner && !_liveCaptionFullText.isEmpty()
 		&& _logicalWindowVisible && !isMinimized() && !_whiteboardVisible;
 	const bool twoLines = captions && !_liveCaptionSecondaryText.isEmpty();
@@ -3823,9 +3842,14 @@ void MeetingRoomWindow::updateStageGeometry() {
 		}
 	}
 	if (_videoPagingControls) {
-		_videoPagingControls->setGeometry(contentsRect().x(), stageTop + contentHeight - pagerHeight,
-			_stageContainer->width(), pagerHeight);
-		_videoPagingControls->setVisible(pagingOnStage);
+		if (floatingPager) {
+			_videoPagingControls->setOverlayActive(pagingOnStage);
+			_videoPagingControls->syncOverlayGeometry();
+		} else {
+			_videoPagingControls->setGeometry(contentsRect().x(), stageTop + contentHeight - pagerHeight,
+				_stageContainer->width(), pagerHeight);
+			_videoPagingControls->setVisible(pagingOnStage);
+		}
 	}
 	positionStageOverlays();
 }
@@ -3867,7 +3891,8 @@ void MeetingRoomWindow::submitViewportIntent() {
 		: livekit::StageContent::Video;
 	intent.stage_rect = {0, 0, _stageContainer->width(),
 		std::max(0, height() - _stageContainer->y() - _bottomBar->height())};
-	intent.paging_bar_height = kVideoPagerHeight;
+	intent.paging_bar_height =
+		(_videoPagingControls && _videoPagingControls->isFloatingOverlay()) ? 0 : kVideoPagerHeight;
 	intent.device_pixel_ratio = devicePixelRatioF();
     intent.remote_video_enabled = _receiveRemoteVideo;
 	intent.window_visible = _logicalWindowVisible;
@@ -4656,7 +4681,7 @@ void MeetingRoomWindow::updateVideoLayout() {
 		if (_localScreenTile) _localScreenTile->hide();
 		if (_videoCanvas) _videoCanvas->hide();
 		if (_inviteHintBanner) _inviteHintBanner->hide();
-		if (_videoPagingControls) _videoPagingControls->hide();
+		if (_videoPagingControls) _videoPagingControls->setOverlayActive(false);
 		if (_whiteboardVisible && _whiteboardPanel) {
 			_whiteboardPanel->setGeometry(_stageContainer->rect());
 			_whiteboardPanel->show();
@@ -5192,7 +5217,7 @@ void MeetingRoomWindow::handleScreenShareSources(
 	dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Select a Source to Share"));
 
 	auto *layout = dialog->contentLayout();
-	layout->setContentsMargins(0, 4, 0, 4);
+	layout->setContentsMargins(20, 16, 20, 12);
 	layout->setSpacing(10);
 
 	auto *sourceLabel = new QLabel(QCoreApplication::translate("MeetingUI", "Select a screen or window (video only):"), dialog->contentWidget());
@@ -5406,10 +5431,10 @@ void MeetingRoomWindow::handleScreenShareSources(
 	applyPickerTheme();
 	AppTheme::observeChanges(*dialog, applyPickerTheme);
 
-	const int preferredH = shareAudio ? (audioOutput ? 560 : 510) : 440;
+	const int preferredH = shareAudio ? (audioOutput ? 584 : 534) : 464;
 	dialog->resize(520, preferredH);
 	dialog->setMaximumWidth(560);
-	dialog->setMinimumSize(480, shareAudio ? (audioOutput ? 490 : 450) : 390);
+	dialog->setMinimumSize(480, shareAudio ? (audioOutput ? 510 : 470) : 410);
 
 	connect(acceptBtn, &QPushButton::clicked, dialog, &QDialog::accept);
 	connect(cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
@@ -5491,7 +5516,7 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
     const bool supportsOutputSelection = _coordinator->systemAudioSupportsOutputSelection();
     auto *dialog = new MeetingUI::Window::AppDialog(shareOverlayDialogParent(), [supportsOutputSelection] {
         MeetingUI::Window::AppDialogOptions opts;
-        opts.preferredSize = QSize(520, supportsOutputSelection ? 330 : 220);
+        opts.preferredSize = QSize(520, supportsOutputSelection ? 350 : 240);
         opts.resizable = true;
         return opts;
     }());
@@ -5500,7 +5525,7 @@ void MeetingRoomWindow::openScreenShareAudioPicker(uint64_t run, uint64_t audioE
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Share system audio"));
     auto *layout = dialog->contentLayout();
-    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setContentsMargins(20, 16, 20, 12);
     layout->setSpacing(10);
     QComboBox *output = nullptr;
     QLabel *status = nullptr;
@@ -6073,7 +6098,7 @@ void MeetingRoomWindow::openScreenShareQualityDialog() {
         ? static_cast<QWidget*>(_sharedWindow.get()) : shareOverlayDialogParent();
     auto* dialog = new MeetingUI::Window::AppDialog(owner, [] {
         MeetingUI::Window::AppDialogOptions opts;
-        opts.preferredSize = QSize(420, 260);
+        opts.preferredSize = QSize(440, 280);
         opts.resizable = false;
         return opts;
     }());
@@ -6082,7 +6107,7 @@ void MeetingRoomWindow::openScreenShareQualityDialog() {
     dialog->setObjectName(QStringLiteral("screenShareQualityDialog"));
     dialog->setDialogTitle(QCoreApplication::translate("MeetingUI", "Screen share quality"));
     auto* layout = dialog->contentLayout();
-    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setContentsMargins(20, 16, 20, 12);
     layout->setSpacing(10);
     layout->addWidget(new QLabel(QCoreApplication::translate("MeetingUI", "Resolution (keeps aspect ratio; smaller sources are not enlarged)"), dialog->contentWidget()));
     auto* resolution = createElidedAccessibleComboBox(dialog->contentWidget());
@@ -6188,6 +6213,9 @@ void MeetingRoomWindow::syncMainWindowCaptureExclusion() {
     if (_pollStandaloneWindow && _pollStandaloneWindow->testAttribute(Qt::WA_WState_Created)) {
         MeetingUI::Platform::SetWindowExcludeFromCapture(_pollStandaloneWindow->winId(), shouldExclude);
     }
+    if (_videoPagingControls) {
+        _videoPagingControls->setExcludeFromCapture(shouldExclude);
+    }
 }
 
 void MeetingRoomWindow::syncScreenShareControls() {
@@ -6195,6 +6223,7 @@ void MeetingRoomWindow::syncScreenShareControls() {
         _sharePresentationController->shouldExcludeSelfWindows();
     if (_bottomBar) _bottomBar->setDeviceMenuCaptureExclusion(excludeMenus);
     if (_danmakuOverlay) _danmakuOverlay->setExcludeFromCapture(excludeMenus);
+    if (_videoPagingControls) _videoPagingControls->setExcludeFromCapture(excludeMenus);
     const bool detached = _screenShareActive && _sharedWindow &&
         _detachedShareIntent && _detachedShareIntent->local;
     const bool paused = _screenShareActive && _coordinator &&
@@ -7562,8 +7591,23 @@ void MeetingRoomWindow::beginLeaveTimingObservation() {
 	});
 }
 
+bool MeetingRoomWindow::requiresLeaveConfirmationOnClose() const {
+	if (_preparingMedia || _closeRequested || _closingForSessionInvalidation ||
+		_departureNotice ||
+		OpenMeeting::SessionManager::instance().isSessionInvalidating()) {
+		return false;
+	}
+	if (!_coordinator) {
+		return false;
+	}
+	const auto state = _coordinator->state();
+	return state != OpenMeeting::MeetingState::Idle &&
+		state != OpenMeeting::MeetingState::Leaving &&
+		state != OpenMeeting::MeetingState::Failed;
+}
+
 void MeetingRoomWindow::handleEndMeetingClicked() {
-	if (_preparingMedia) { close(); return; }
+	if (!requiresLeaveConfirmationOnClose()) { close(); return; }
 	if (auto *existing = findChild<QMessageBox *>(QStringLiteral("meetingLeaveConfirmation"))) {
 		existing->raise();
 		existing->activateWindow();
@@ -7976,7 +8020,9 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
     retireSharedScreenWindow();
     _floatingStripRenderKeys.clear();
     _floatingSurfaceId = 0;
-    if (_floatingListWindow) {
+    if (_floatingListWindow && QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        retireFloatingListWindow();
+    } else if (_floatingListWindow) {
         disconnect(_floatingListWindow.get(), nullptr, this, nullptr);
         _floatingListWindow.reset();
     }
@@ -9711,6 +9757,13 @@ void MeetingRoomWindow::positionStageOverlays() {
 	}
 	if (_danmakuOverlay) {
 		_danmakuOverlay->syncGeometry();
+	}
+	if (_videoPagingControls && _videoPagingControls->isFloatingOverlay()) {
+		const int extraBottom = (_danmakuComposer && _danmakuComposerVisible)
+			? (_danmakuComposer->height() + 20)
+			: 12;
+		_videoPagingControls->setBottomOffset(extraBottom);
+		_videoPagingControls->syncOverlayGeometry();
 	}
 }
 

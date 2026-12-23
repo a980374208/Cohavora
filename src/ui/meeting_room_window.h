@@ -182,6 +182,7 @@ public:
 	void onMeetingDetailUpdated(const OpenMeeting::MeetingDetail &detail);
 	void onHostRoleChanged(const QString &newHostId, const QString &operatorName);
 	void handleEndMeetingClicked();
+	[[nodiscard]] bool requiresLeaveConfirmationOnClose() const;
 	void beginLeaveTimingObservation();
 	void toggleLocalAudioMute();
 	void openChatSidebar();

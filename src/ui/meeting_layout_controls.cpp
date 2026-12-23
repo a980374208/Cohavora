@@ -1,23 +1,32 @@
 #include "src/ui/meeting_layout_controls.h"
 
+#include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QEasingCurve>
 #include <QtCore/QEvent>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantAnimation>
+#include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QHideEvent>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QKeySequence>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QRegularExpressionValidator>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -29,6 +38,11 @@
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QVBoxLayout>
 #include <algorithm>
+#include <cmath>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
 
 namespace MeetingUI {
 namespace {
@@ -591,31 +605,104 @@ void MeetingLayoutPopup::hideEvent(QHideEvent *event) {
     QWidget::hideEvent(event);
 }
 
-MeetingVideoPager::MeetingVideoPager(QWidget *parent) : QWidget(parent) {
+namespace {
+
+void paintPagerCapsule(QWidget &widget) {
+    QPainter painter(&widget);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const auto gp = Style::resolveGlassPalette();
+    const bool isDark = AppTheme::effectiveTheme() == AppTheme::Theme::Dark;
+    QColor fill = AppTheme::color(AppTheme::ColorRole::Surface);
+    fill.setAlpha(isDark ? 228 : 242);
+    const QRectF bounds = QRectF(widget.rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const qreal radius = std::max(0.0, bounds.height() * 0.5);
+    Style::Primitives::drawGlassSurface(
+        painter, bounds, radius, fill, gp.border, gp.highlightInner);
+}
+
+class PagerCapsuleWidget final : public QWidget {
+public:
+    explicit PagerCapsuleWidget(QWidget *parent) : QWidget(parent) {
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        AppTheme::observeChanges(*this, [this] { update(); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override { paintPagerCapsule(*this); }
+};
+
+bool isDescendantOf(const QWidget *widget, const QWidget *ancestor) {
+    if (!widget || !ancestor) return false;
+    for (const QWidget *cur = widget; cur; cur = cur->parentWidget()) {
+        if (cur == ancestor) return true;
+        if (cur->isWindow()) break;
+    }
+    return false;
+}
+
+} // namespace
+
+MeetingVideoPager::MeetingVideoPager(QWidget *parent, bool floatingOverlay)
+    : QWidget(
+          parent,
+          floatingOverlay
+              ? (Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus)
+              : Qt::Widget),
+      floatingOverlay_(floatingOverlay) {
     setObjectName(QStringLiteral("videoPagingControls"));
     setAccessibleName(layoutText("Video pages"));
-    Style::setSurfaceRole(*this, Style::SurfaceRole::Toolbar);
-    auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 2, 0, 2);
-    layout->setSpacing(4);
-    layout->addStretch();
-    previous_ = textButton(this, QString::fromUtf8("‹"), "previousVideoPage");
+    setMouseTracking(true);
+
+    QWidget *capsuleParent = this;
+    QHBoxLayout *capsuleLayout = nullptr;
+    if (floatingOverlay_) {
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        capsuleLayout = new QHBoxLayout(this);
+        capsuleLayout->setContentsMargins(6, 4, 6, 4);
+        capsuleLayout->setSpacing(4);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    } else {
+        // Inline fallback (Wayland / headless): transparent row hosting a centered pill.
+        auto *rowLayout = new QHBoxLayout(this);
+        rowLayout->setContentsMargins(0, 2, 0, 2);
+        rowLayout->setSpacing(0);
+        rowLayout->addStretch();
+        auto *capsule = new PagerCapsuleWidget(this);
+        capsule->setObjectName(QStringLiteral("videoPagingCapsule"));
+        capsuleLayout = new QHBoxLayout(capsule);
+        capsuleLayout->setContentsMargins(6, 2, 6, 2);
+        capsuleLayout->setSpacing(4);
+        rowLayout->addWidget(capsule);
+        rowLayout->addStretch();
+        capsuleParent = capsule;
+    }
+
+    previous_ = textButton(capsuleParent, QString::fromUtf8("‹"), "previousVideoPage");
     Style::setControlRole(*previous_, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*previous_, Style::SizeVariant::Compact);
     previous_->setAccessibleName(layoutText("Previous video page"));
     previous_->setToolTip(previous_->accessibleName());
-    previous_->setFixedSize(28, 28);
-    indicator_ = textButton(this, QStringLiteral("1 / 1"), "videoPageIndicator");
-    indicator_->setMinimumSize(64, 28);
+    previous_->setFixedSize(26, 26);
+
+    indicator_ = textButton(capsuleParent, QStringLiteral("1 / 1"), "videoPageIndicator");
+    Style::setControlRole(*indicator_, Style::ControlRole::Ghost);
+    Style::setSizeVariant(*indicator_, Style::SizeVariant::Compact);
+    indicator_->setMinimumSize(56, 26);
     indicator_->setToolTip(layoutText("Jump to page"));
-    next_ = textButton(this, QString::fromUtf8("›"), "nextVideoPage");
+
+    next_ = textButton(capsuleParent, QString::fromUtf8("›"), "nextVideoPage");
     Style::setControlRole(*next_, Style::ControlRole::IconButton);
+    Style::setSizeVariant(*next_, Style::SizeVariant::Compact);
     next_->setAccessibleName(layoutText("Next video page"));
     next_->setToolTip(next_->accessibleName());
-    next_->setFixedSize(28, 28);
-    layout->addWidget(previous_);
-    layout->addWidget(indicator_);
-    layout->addWidget(next_);
-    layout->addStretch();
+    next_->setFixedSize(26, 26);
+
+    capsuleLayout->addWidget(previous_);
+    capsuleLayout->addWidget(indicator_);
+    capsuleLayout->addWidget(next_);
+
     connect(previous_, &QToolButton::clicked, this, [this] {
         if (page_ && pageRequested) pageRequested(page_ - 1);
     });
@@ -623,12 +710,530 @@ MeetingVideoPager::MeetingVideoPager(QWidget *parent) : QWidget(parent) {
         if (page_ < count_ - 1 && pageRequested) pageRequested(page_ + 1);
     });
     connect(indicator_, &QToolButton::clicked, this, &MeetingVideoPager::showJumpPopup);
+
+    if (floatingOverlay_) {
+        // This tool window intentionally never activates. The owning window
+        // handles these keys even after the floating controls have faded out.
+        const auto describeKey = [](QToolButton *button, const QString &sequence) {
+            const auto shortcut = QKeySequence::fromString(sequence).toString(QKeySequence::NativeText);
+            button->setAccessibleDescription(shortcut);
+            button->setToolTip(button->toolTip() + QStringLiteral(" (") + shortcut + QLatin1Char(')'));
+        };
+        describeKey(previous_, QStringLiteral("Alt+PgUp"));
+        describeKey(next_, QStringLiteral("Alt+PgDown"));
+        describeKey(indicator_, QStringLiteral("Ctrl+G"));
+        hideTimer_ = new QTimer(this);
+        hideTimer_->setSingleShot(true);
+        connect(hideTimer_, &QTimer::timeout, this, [this] {
+            peekActive_ = false;
+            if (!overlayActive_ || retired_) {
+                if (fadeAnim_) fadeAnim_->stop();
+                QWidget::hide();
+                return;
+            }
+            if (shouldStayVisible(QCursor::pos())) {
+                return;
+            }
+            startFade(0.0, 200);
+        });
+
+        fadeAnim_ = new QVariantAnimation(this);
+        fadeAnim_->setEasingCurve(QEasingCurve::OutCubic);
+        connect(fadeAnim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+            setWindowOpacity(std::clamp(v.toDouble(), 0.0, 1.0));
+        });
+        connect(fadeAnim_, &QVariantAnimation::finished, this, [this] {
+            if (targetOpacity_ <= 0.001) {
+                QWidget::hide();
+            }
+        });
+
+        AppTheme::observeChanges(*this, [this] { update(); });
+        adjustSize();
+    }
+
     setPage(0, 1);
 }
 
+MeetingVideoPager::~MeetingVideoPager() {
+    retire();
+}
+
+void MeetingVideoPager::bindOverlayTarget(QWidget *anchorWidget, QWidget *ownerWindow) {
+    if (!floatingOverlay_ || retired_) return;
+    unobserveTarget();
+    anchorWidget_ = anchorWidget;
+    ownerWindow_ = ownerWindow ? ownerWindow : (anchorWidget ? anchorWidget->window() : nullptr);
+    if (overlayActive_) {
+        observeTarget();
+        syncOverlayGeometry();
+    }
+}
+
+void MeetingVideoPager::setOverlayActive(bool active) {
+    if (!floatingOverlay_) {
+        setVisible(active);
+        return;
+    }
+    if (retired_) return;
+    if (overlayActive_ == active) {
+        if (active) syncOverlayGeometry();
+        return;
+    }
+    overlayActive_ = active;
+    if (overlayActive_) {
+        observeTarget();
+        syncOverlayGeometry();
+        if (count_ > 1) {
+            peek(2000);
+        }
+    } else {
+        peekActive_ = false;
+        if (hideTimer_) hideTimer_->stop();
+        if (fadeAnim_) fadeAnim_->stop();
+        targetOpacity_ = 0.0;
+        unobserveTarget();
+        if (jumpPopup_) jumpPopup_->hide();
+        QWidget::hide();
+    }
+}
+
+void MeetingVideoPager::setBottomOffset(int bottomOffsetPx) {
+    const int clamped = std::max(0, bottomOffsetPx);
+    if (bottomOffsetPx_ == clamped) return;
+    bottomOffsetPx_ = clamped;
+    if (floatingOverlay_ && overlayActive_) {
+        syncOverlayGeometry();
+    }
+}
+
+void MeetingVideoPager::setExcludeFromCapture(bool exclude) {
+    if (excludeFromCapture_ == exclude) return;
+    excludeFromCapture_ = exclude;
+    applyCaptureExclusion();
+}
+
+void MeetingVideoPager::applyCaptureExclusion() {
+    if (!floatingOverlay_) return;
+    if (internalWinId()) {
+        MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), excludeFromCapture_);
+    }
+    if (jumpPopup_ && jumpPopup_->internalWinId()) {
+        MeetingUI::Platform::SetWindowExcludeFromCapture(jumpPopup_->winId(), excludeFromCapture_);
+    }
+}
+
+void MeetingVideoPager::applyPlatformWindowStyle() {
+    if (!floatingOverlay_ || !internalWinId()) return;
+    const WId ownerId = (ownerWindow_ && ownerWindow_->internalWinId())
+        ? ownerWindow_->winId()
+        : 0;
+    MeetingUI::Platform::ApplyOwnedInteractiveOverlayWindow(winId(), ownerId);
+    if (excludeFromCapture_) {
+        MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), true);
+    }
+}
+
+void MeetingVideoPager::syncOverlayGeometry() {
+    if (!floatingOverlay_ || retired_) return;
+    if (!overlayActive_ || !anchorWidget_ || !anchorWidget_->isVisible() ||
+        anchorWidget_->width() <= 0 || anchorWidget_->height() <= 0) {
+        if (isVisible()) {
+            peekActive_ = false;
+            if (hideTimer_) hideTimer_->stop();
+            if (fadeAnim_) fadeAnim_->stop();
+            targetOpacity_ = 0.0;
+            if (jumpPopup_) jumpPopup_->hide();
+            QWidget::hide();
+        }
+        return;
+    }
+    if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) {
+        if (isVisible()) {
+            peekActive_ = false;
+            if (hideTimer_) hideTimer_->stop();
+            if (fadeAnim_) fadeAnim_->stop();
+            targetOpacity_ = 0.0;
+            if (jumpPopup_) jumpPopup_->hide();
+            QWidget::hide();
+        }
+        return;
+    }
+
+    ensureScreenConnected();
+
+    const QSize hint = sizeHint();
+    const int pillW = std::max(1, hint.width());
+    const int pillH = std::max(1, hint.height());
+    const QPoint anchorTopLeft = anchorWidget_->mapToGlobal(QPoint(0, 0));
+    int x = anchorTopLeft.x() + (anchorWidget_->width() - pillW) / 2;
+    int y = anchorTopLeft.y() + anchorWidget_->height() - pillH - bottomOffsetPx_;
+
+    const QPoint anchorCenter(
+        anchorTopLeft.x() + anchorWidget_->width() / 2,
+        anchorTopLeft.y() + anchorWidget_->height() / 2);
+    QScreen *targetScreen = QGuiApplication::screenAt(anchorCenter);
+    if (!targetScreen && ownerWindow_) targetScreen = ownerWindow_->screen();
+    if (!targetScreen) targetScreen = QGuiApplication::primaryScreen();
+    if (targetScreen) {
+        const QRect avail = targetScreen->availableGeometry();
+        x = std::clamp(x, avail.left(), std::max(avail.left(), avail.right() - pillW + 1));
+        y = std::clamp(y, avail.top(), std::max(avail.top(), avail.bottom() - pillH + 1));
+    }
+
+    const QRect targetRect(x, y, pillW, pillH);
+    if (geometry() != targetRect) {
+        setGeometry(targetRect);
+        if (jumpPopup_ && jumpPopup_->isVisible() && indicator_) {
+            placePopup(*jumpPopup_, indicator_, true);
+        }
+    }
+    if (isVisible()) {
+        syncOverlayZOrder();
+    }
+}
+
+void MeetingVideoPager::syncOverlayZOrder() {
+    if (!floatingOverlay_ || retired_ || !isVisible() || !internalWinId()) return;
+    const WId ownerId = (ownerWindow_ && ownerWindow_->internalWinId())
+        ? ownerWindow_->winId()
+        : 0;
+    MeetingUI::Platform::RaiseOwnedInteractiveOverlayAboveOwner(winId(), ownerId);
+}
+
+void MeetingVideoPager::peek(int durationMs) {
+    if (!floatingOverlay_ || retired_ || !overlayActive_ || count_ <= 1) return;
+    if (shouldStayVisible(QCursor::pos())) {
+        peekActive_ = false;
+        if (hideTimer_) hideTimer_->stop();
+        startFade(1.0, 150);
+        return;
+    }
+    reveal(true, durationMs);
+}
+
+void MeetingVideoPager::retire() {
+    if (retired_) return;
+    retired_ = true;
+    overlayActive_ = false;
+    peekActive_ = false;
+    targetOpacity_ = 0.0;
+    if (hideTimer_) hideTimer_->stop();
+    if (fadeAnim_) fadeAnim_->stop();
+    unobserveTarget();
+    if (jumpPopup_) jumpPopup_->hide();
+    if (floatingOverlay_) {
+        QWidget::hide();
+        if (internalWinId()) {
+            MeetingUI::Platform::DetachOwnedInteractiveOverlayOwner(winId());
+        }
+        MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
+    }
+}
+
+void MeetingVideoPager::observeTarget() {
+    if (!floatingOverlay_ || retired_) return;
+    if (!appFilterInstalled_ && qApp) {
+        qApp->installEventFilter(this);
+        appFilterInstalled_ = true;
+    }
+    for (const auto &ptr : observedAncestors_) {
+        if (ptr) ptr->removeEventFilter(this);
+    }
+    observedAncestors_.clear();
+    if (anchorWidget_) {
+        anchorWidget_->installEventFilter(this);
+        observedAncestors_.emplace_back(anchorWidget_);
+        for (QWidget *w = anchorWidget_->parentWidget(); w && w != ownerWindow_; w = w->parentWidget()) {
+            w->installEventFilter(this);
+            observedAncestors_.emplace_back(w);
+        }
+    }
+    if (ownerWindow_ && ownerWindow_ != anchorWidget_) {
+        ownerWindow_->installEventFilter(this);
+        observedAncestors_.emplace_back(ownerWindow_);
+    }
+    ensureScreenConnected();
+}
+
+void MeetingVideoPager::unobserveTarget() {
+    if (appFilterInstalled_ && qApp) {
+        qApp->removeEventFilter(this);
+        appFilterInstalled_ = false;
+    }
+    for (const auto &ptr : observedAncestors_) {
+        if (ptr) ptr->removeEventFilter(this);
+    }
+    observedAncestors_.clear();
+}
+
+void MeetingVideoPager::ensureScreenConnected() {
+    if (!ownerWindow_) return;
+    QWindow *win = ownerWindow_->windowHandle();
+    if (!win || connectedScreenWindow_ == win) return;
+    connectedScreenWindow_ = win;
+    connect(win, &QWindow::screenChanged, this, [this] {
+        if (floatingOverlay_ && overlayActive_ && !retired_) {
+            syncOverlayGeometry();
+        }
+    });
+}
+
+bool MeetingVideoPager::isPointInHotZone(const QPoint &globalPos) const {
+    if (!anchorWidget_ || !anchorWidget_->isVisible()) return false;
+    if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) return false;
+    const QRect r = anchorWidget_->rect();
+    if (r.isEmpty()) return false;
+    const QPoint local = anchorWidget_->mapFromGlobal(globalPos);
+    if (!r.contains(local)) return false;
+    const int hotHeight = std::clamp(r.height() / 3, 48, 72);
+    return local.y() >= r.height() - hotHeight;
+}
+
+bool MeetingVideoPager::isPointInPager(const QPoint &globalPos) const {
+    return isVisible() && rect().contains(mapFromGlobal(globalPos));
+}
+
+bool MeetingVideoPager::isPointInJumpPopup(const QPoint &globalPos) const {
+    return jumpPopup_ && jumpPopup_->isVisible() &&
+        jumpPopup_->rect().contains(jumpPopup_->mapFromGlobal(globalPos));
+}
+
+bool MeetingVideoPager::hasPagerFocus() const {
+    return (previous_ && previous_->hasFocus()) ||
+        (indicator_ && indicator_->hasFocus()) ||
+        (next_ && next_->hasFocus());
+}
+
+bool MeetingVideoPager::isJumpPopupVisible() const {
+    return jumpPopup_ && jumpPopup_->isVisible();
+}
+
+bool MeetingVideoPager::shouldStayVisible(const QPoint &globalPos) const {
+    return isJumpPopupVisible() || hasPagerFocus() ||
+        isPointInPager(globalPos) || isPointInHotZone(globalPos);
+}
+
+void MeetingVideoPager::reveal(bool fromPeek, int peekDurationMs) {
+    if (!floatingOverlay_ || retired_ || !overlayActive_ || count_ <= 1) return;
+    if (fromPeek) {
+        peekActive_ = true;
+        if (hideTimer_ && peekDurationMs > 0) {
+            hideTimer_->start(peekDurationMs);
+        }
+    } else {
+        peekActive_ = false;
+        if (hideTimer_) hideTimer_->stop();
+    }
+    startFade(1.0, 150);
+}
+
+void MeetingVideoPager::scheduleHide(int delayMs) {
+    if (!floatingOverlay_ || retired_ || !overlayActive_ || peekActive_) return;
+    if (shouldStayVisible(QCursor::pos())) return;
+    if (isVisible() && hideTimer_) {
+        hideTimer_->start(delayMs);
+    }
+}
+
+void MeetingVideoPager::startFade(double targetOpacity, int durationMs) {
+    if (!floatingOverlay_ || retired_) return;
+    targetOpacity = std::clamp(targetOpacity, 0.0, 1.0);
+    if (targetOpacity > 0.001) {
+        syncOverlayGeometry();
+        if (!overlayActive_ || !anchorWidget_ || !anchorWidget_->isVisible()) return;
+        if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) return;
+        if (!isVisible()) {
+            setWindowOpacity(AppTheme::animationsEnabled() ? 0.0 : targetOpacity);
+            QWidget::show();
+            applyPlatformWindowStyle();
+            syncOverlayZOrder();
+        }
+    } else if (!isVisible()) {
+        targetOpacity_ = 0.0;
+        if (fadeAnim_) fadeAnim_->stop();
+        return;
+    }
+
+    if (std::abs(targetOpacity_ - targetOpacity) < 0.001 &&
+        fadeAnim_ && fadeAnim_->state() == QAbstractAnimation::Running) {
+        return;
+    }
+    targetOpacity_ = targetOpacity;
+    if (!AppTheme::animationsEnabled() || !fadeAnim_ || durationMs <= 0) {
+        if (fadeAnim_) fadeAnim_->stop();
+        if (targetOpacity <= 0.001) {
+            QWidget::hide();
+        } else {
+            setWindowOpacity(targetOpacity);
+        }
+        return;
+    }
+
+    const double startOpacity = std::clamp(windowOpacity(), 0.0, 1.0);
+    if (std::abs(startOpacity - targetOpacity) < 0.001) {
+        if (targetOpacity <= 0.001) QWidget::hide();
+        return;
+    }
+    fadeAnim_->stop();
+    fadeAnim_->setDuration(durationMs);
+    fadeAnim_->setEasingCurve(
+        targetOpacity > startOpacity ? QEasingCurve::OutCubic : QEasingCurve::InOutCubic);
+    fadeAnim_->setStartValue(startOpacity);
+    fadeAnim_->setEndValue(targetOpacity);
+    fadeAnim_->start();
+}
+
+bool MeetingVideoPager::eventFilter(QObject *watched, QEvent *event) {
+    if (!floatingOverlay_ || retired_ || !event) {
+        return QWidget::eventFilter(watched, event);
+    }
+
+    if (watched == jumpPopup_ && event->type() == QEvent::Hide) {
+        scheduleHide(650);
+        return false;
+    }
+
+    const auto type = event->type();
+    if ((type == QEvent::ShortcutOverride || type == QEvent::KeyPress) &&
+        overlayActive_ && count_ > 1 &&
+        ownerWindow_ && anchorWidget_ && anchorWidget_->isVisible() &&
+        !ownerWindow_->isMinimized() && !QApplication::activePopupWidget() &&
+        isDescendantOf(qobject_cast<QWidget *>(watched), ownerWindow_)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        QToolButton *button = nullptr;
+        if (key->modifiers() == Qt::AltModifier) {
+            if (key->key() == Qt::Key_PageUp) button = previous_;
+            if (key->key() == Qt::Key_PageDown) button = next_;
+        } else if (key->modifiers() == Qt::ControlModifier && key->key() == Qt::Key_G) {
+            // Avoid Windows Alt mnemonic/menu handling when opening the popup.
+            button = indicator_;
+        }
+        if (button) {
+            event->accept();
+            if (type == QEvent::KeyPress && !key->isAutoRepeat()) {
+                peek();
+                button->click();
+            }
+            return true;
+        }
+    }
+    if (overlayActive_ &&
+        (type == QEvent::MouseMove || type == QEvent::Leave ||
+         type == QEvent::FocusIn || type == QEvent::FocusOut)) {
+        if (type == QEvent::MouseMove) {
+            const auto *w = qobject_cast<QWidget *>(watched);
+            if (w && (w == this || isDescendantOf(w, anchorWidget_) ||
+                      isDescendantOf(w, this) || isDescendantOf(w, jumpPopup_))) {
+                const auto *mouse = static_cast<QMouseEvent *>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                const QPoint globalPos = mouse->globalPosition().toPoint();
+#else
+                const QPoint globalPos = mouse->globalPos();
+#endif
+                if (isPointInHotZone(globalPos) || isPointInPager(globalPos) || isPointInJumpPopup(globalPos)) {
+                    reveal(false);
+                } else {
+                    scheduleHide(650);
+                }
+            }
+        } else if (type == QEvent::Leave) {
+            const auto *w = qobject_cast<QWidget *>(watched);
+            if (w && (w == anchorWidget_ || w == this || w == jumpPopup_ || isDescendantOf(w, anchorWidget_))) {
+                scheduleHide(650);
+            }
+        } else if (type == QEvent::FocusIn) {
+            if (hasPagerFocus()) {
+                reveal(false);
+            }
+        } else if (type == QEvent::FocusOut) {
+            QTimer::singleShot(0, this, [this] {
+                if (overlayActive_ && !retired_) scheduleHide(650);
+            });
+        }
+        return false;
+    }
+
+    if (type == QEvent::Move || type == QEvent::Resize || type == QEvent::Show ||
+        type == QEvent::Hide || type == QEvent::WindowStateChange ||
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        type == QEvent::DevicePixelRatioChange ||
+#endif
+        type == QEvent::ScreenChangeInternal) {
+        if (std::any_of(observedAncestors_.begin(), observedAncestors_.end(),
+                        [watched](const auto &ptr) { return ptr.data() == watched; })) {
+            syncOverlayGeometry();
+        }
+    }
+    return false;
+}
+
+void MeetingVideoPager::paintEvent(QPaintEvent *event) {
+    if (floatingOverlay_) {
+        paintPagerCapsule(*this);
+        return;
+    }
+    QWidget::paintEvent(event);
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+void MeetingVideoPager::enterEvent(QEnterEvent *event) {
+    QWidget::enterEvent(event);
+    if (floatingOverlay_ && overlayActive_ && !retired_) {
+        reveal(false);
+    }
+}
+
+bool MeetingVideoPager::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
+#if defined(Q_OS_WIN)
+    if (floatingOverlay_ && message) {
+        const auto *msg = static_cast<const MSG *>(message);
+        if (msg->message == WM_MOUSEACTIVATE) {
+            if (result) *result = MA_NOACTIVATE;
+            return true;
+        }
+        // Never intercept WM_DESTROY / WM_NCDESTROY so UIA cleanup runs normally.
+    }
+#endif
+    return QWidget::nativeEvent(eventType, message, result);
+}
+#else
+void MeetingVideoPager::enterEvent(QEvent *event) {
+    QWidget::enterEvent(event);
+    if (floatingOverlay_ && overlayActive_ && !retired_) {
+        reveal(false);
+    }
+}
+
+bool MeetingVideoPager::nativeEvent(const QByteArray &eventType, void *message, long *result) {
+#if defined(Q_OS_WIN)
+    if (floatingOverlay_ && message) {
+        const auto *msg = static_cast<const MSG *>(message);
+        if (msg->message == WM_MOUSEACTIVATE) {
+            if (result) *result = MA_NOACTIVATE;
+            return true;
+        }
+    }
+#endif
+    return QWidget::nativeEvent(eventType, message, result);
+}
+#endif
+
+void MeetingVideoPager::leaveEvent(QEvent *event) {
+    QWidget::leaveEvent(event);
+    if (floatingOverlay_ && overlayActive_ && !retired_) {
+        scheduleHide(650);
+    }
+}
+
 void MeetingVideoPager::setPage(uint32_t page, uint32_t count) {
-    count_ = std::max(1u, count);
-    page_ = std::min(page, count_ - 1);
+    const uint32_t nextCount = std::max(1u, count);
+    const uint32_t nextPage = std::min(page, nextCount - 1);
+    const bool pageChanged = hasInitializedPage_ && nextPage != page_;
+    const bool becameMultiPage = count_ <= 1 && nextCount > 1;
+    hasInitializedPage_ = true;
+    count_ = nextCount;
+    page_ = nextPage;
     previous_->setEnabled(page_ > 0);
     next_->setEnabled(page_ < count_ - 1);
     indicator_->setText(QStringLiteral("%1 / %2").arg(page_ + 1).arg(count_));
@@ -637,6 +1242,15 @@ void MeetingVideoPager::setPage(uint32_t page, uint32_t count) {
     // Membership/layout updates refresh only the range, never the draft.
     if (jumpRange_) jumpRange_->setText(layoutText("Page 1 to %1").arg(count_));
     if (count_ == 1 && jumpPopup_) jumpPopup_->hide();
+    if (floatingOverlay_) {
+        adjustSize();
+        if (overlayActive_) {
+            syncOverlayGeometry();
+            if (becameMultiPage || pageChanged) {
+                peek(2000);
+            }
+        }
+    }
 }
 
 void MeetingVideoPager::showJumpPopup() {
@@ -645,6 +1259,7 @@ void MeetingVideoPager::showJumpPopup() {
         jumpPopup_ = new SurfacePopup(this);
         jumpPopup_->setObjectName(QStringLiteral("videoPageJumpPopup"));
         jumpPopup_->setAccessibleName(layoutText("Jump to page"));
+        jumpPopup_->installEventFilter(this);
         auto *root = new QVBoxLayout(jumpPopup_);
         root->setContentsMargins(14, 12, 14, 12);
         root->setSpacing(8);
@@ -688,6 +1303,9 @@ void MeetingVideoPager::showJumpPopup() {
     placePopup(*jumpPopup_, indicator_, true);
     jumpPopup_->show();
     jumpPopup_->raise();
+    if (floatingOverlay_ && excludeFromCapture_ && jumpPopup_->internalWinId()) {
+        MeetingUI::Platform::SetWindowExcludeFromCapture(jumpPopup_->winId(), true);
+    }
     jumpInput_->setFocus(Qt::PopupFocusReason);
     jumpInput_->selectAll();
 }
@@ -705,7 +1323,7 @@ void MeetingVideoPager::submitJump() {
         return;
     }
     jumpPopup_->hide();
-    indicator_->setFocus(Qt::PopupFocusReason);
+    if (!floatingOverlay_) indicator_->setFocus(Qt::PopupFocusReason);
     if (pageRequested) pageRequested(static_cast<uint32_t>(requested - 1));
 }
 
