@@ -6525,6 +6525,10 @@ Password: %6</source>
         <translation>导出对话 (.md)</translation>
     </message>
     <message>
+        <source>Conversation title</source>
+        <translation>对话标题</translation>
+    </message>
+    <message>
         <source>Rename Conversation</source>
         <translation>重命名对话</translation>
     </message>
@@ -6611,6 +6615,18 @@ Password: %6</source>
     <message>
         <source>Switch saved conversations</source>
         <translation>切换已保存的对话</translation>
+    </message>
+    <message>
+        <source>Delete Conversation</source>
+        <translation>删除对话</translation>
+    </message>
+    <message>
+        <source>Delete conversation “%1”? This cannot be undone.</source>
+        <translation>确定删除对话“%1”吗？此操作无法撤销。</translation>
+    </message>
+    <message>
+        <source>Copilot service configuration changed.</source>
+        <translation>Copilot 服务配置已变更。</translation>
     </message>
     <message>
         <source>Conversations</source>
@@ -9397,6 +9413,7 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Action proposal: %1</source><translation>操作建议：%1</translation></message>
     <message><source>Fill input with suggestion: %1</source><translation>填入输入框建议：%1</translation></message>
     <message><source>Follow-up suggestion: %1</source><translation>推荐追问：%1</translation></message>
+    <message><source>Allow Copilot to read account schedule and contacts data in this conversation.</source><translation>允许 Copilot 在本次对话中读取账号日程与联系人数据。</translation></message>
     <message><source>Confirm &amp; continue</source><translation>确认并继续</translation></message>
     <message><source>Yes, please proceed with the action.</source><translation>是的，请继续执行该操作。</translation></message>
     <message><source>Modify details</source><translation>修改细节</translation></message>

@@ -952,7 +952,7 @@ void CopilotSidebarWidget::buildUi() {
 	_backSessionsBtn->setFixedSize(24, 24);
 	_backSessionsBtn->setCursor(Qt::PointingHandCursor);
 	_backSessionsBtn->setAutoDefault(false);
-	connect(_backSessionsBtn, &QPushButton::clicked, this, &CopilotSidebarWidget::onHistoryViewToggled);
+	connect(_backSessionsBtn, &QPushButton::toggled, this, &CopilotSidebarWidget::setHistoryViewVisible);
 	sessionLayout->addWidget(_backSessionsBtn);
 
 	_sessionTitleLabel = new QLabel(QCoreApplication::translate("MeetingUI", "AI Copilot"), sessionHeader);
@@ -1268,6 +1268,7 @@ void CopilotSidebarWidget::buildUi() {
 
 	_historyList = new QListView(_historyPage);
 	_historyList->setObjectName(QStringLiteral("CopilotHistoryList"));
+	_historyList->setAccessibleName(historyTitle->text());
 	Style::setSurfaceRole(*_historyList, Style::SurfaceRole::ContentTransparent);
 	_historyList->setAutoFillBackground(false);
 	_historyList->setFrameShape(QFrame::NoFrame);
@@ -1283,8 +1284,8 @@ void CopilotSidebarWidget::buildUi() {
 	_historyModel = new CopilotHistoryListModel(_historyList);
 	_historyList->setModel(_historyModel);
 	_historyList->setItemDelegate(new CopilotHistoryItemDelegate(_historyList));
-	connect(_historyList, &QListView::clicked, this, [this](const QModelIndex &index) {
-		if (!_coordinator || !index.isValid()) {
+	const auto openSession = [this](const QModelIndex &index) {
+		if (!_historyVisible || !_coordinator || !index.isValid()) {
 			return;
 		}
 		const QString sid = index.data(kHistorySessionIdRole).toString();
@@ -1293,7 +1294,11 @@ void CopilotSidebarWidget::buildUi() {
 			_coordinator->switchSession(sid);
 			setHistoryViewVisible(false);
 		}
-	});
+	};
+	connect(_historyList, &QListView::clicked, this, openSession);
+	connect(_historyList, &QListView::activated, this, openSession);
+	connect(_historyList->selectionModel(), &QItemSelectionModel::selectionChanged,
+		this, &CopilotSidebarWidget::updateHistoryActions);
 	historyLayout->addWidget(_historyList, 1);
 
 	auto *historyActions = new QHBoxLayout();
@@ -2296,8 +2301,10 @@ void CopilotSidebarWidget::rebuildHistoryList() {
 			: QStringLiteral("%1\n%2").arg(titleText, subtitleText);
 		entries.push_back({s.sessionId, displayText, titleText, subtitleText});
 	}
+	const auto selectedId = selectedHistorySessionId();
 	_historyModel->setEntries(std::move(entries));
-	const int activeRow = _historyModel->rowOfSessionId(activeId);
+	int activeRow = _historyModel->rowOfSessionId(selectedId);
+	if (activeRow < 0) activeRow = _historyModel->rowOfSessionId(activeId);
 	if (activeRow >= 0) {
 		const QModelIndex activeIdx = _historyModel->index(activeRow, 0);
 		if (auto *sm = _historyList->selectionModel()) {
@@ -2309,15 +2316,29 @@ void CopilotSidebarWidget::rebuildHistoryList() {
 		_historyList->clearSelection();
 		_historyList->setCurrentIndex(QModelIndex());
 	}
-	if (_historyRenameBtn) {
-		_historyRenameBtn->setEnabled(!activeId.isEmpty());
-	}
-	if (_historyDeleteBtn) {
-		_historyDeleteBtn->setEnabled(!activeId.isEmpty() && (sessions.size() > 1 || !_coordinator->messages().isEmpty()));
-	}
-	if (_historyExportBtn) {
-		_historyExportBtn->setEnabled(!_coordinator->messages().isEmpty());
-	}
+	updateHistoryActions();
+}
+
+QString CopilotSidebarWidget::selectedHistorySessionId() const {
+	if (!_historyList) return {};
+	const auto *sm = _historyList->selectionModel();
+	if (!sm) return {};
+	const auto rows = sm->selectedRows();
+	return rows.size() == 1 ? rows.front().data(kHistorySessionIdRole).toString() : QString();
+}
+
+void CopilotSidebarWidget::updateHistoryActions() {
+	if (!_coordinator || !_historyRenameBtn || !_historyDeleteBtn || !_historyExportBtn) return;
+	const auto id = selectedHistorySessionId();
+	const auto sessions = _coordinator->sessionSummaries();
+	const auto it = std::find_if(sessions.cbegin(), sessions.cend(), [&id](const auto &session) {
+		return session.sessionId == id;
+	});
+	const bool valid = !id.isEmpty() && it != sessions.cend();
+	const bool hasMessages = valid && it->messageCount > 0;
+	_historyRenameBtn->setEnabled(valid);
+	_historyDeleteBtn->setEnabled(valid && (sessions.size() > 1 || hasMessages));
+	_historyExportBtn->setEnabled(hasMessages);
 }
 
 void CopilotSidebarWidget::appendPendingActionUi(const AgentPendingToolAction &action) {
@@ -2838,11 +2859,12 @@ void CopilotSidebarWidget::onMoreMenuClicked() {
 	QAction *clearAct = menu->addAction(
 		Theme::icon(Theme::Icon::Trash, Theme::ColorRole::TextSecondary),
 		QCoreApplication::translate("MeetingUI", "Clear Conversation"));
-	clearAct->setEnabled(hasCoord && (hasMessages || _coordinator->isStreaming()));
+	clearAct->setVisible(!_historyVisible);
+	clearAct->setEnabled(!_historyVisible && hasCoord && (hasMessages || _coordinator->isStreaming()));
 	connect(clearAct, &QAction::triggered, this, &CopilotSidebarWidget::onClearClicked);
 
 	QAction *exportAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Export Conversation (.md)"));
-	exportAct->setEnabled(hasCoord && hasMessages);
+	exportAct->setEnabled(hasCoord && (_historyVisible ? (_historyExportBtn && _historyExportBtn->isEnabled()) : hasMessages));
 	connect(exportAct, &QAction::triggered, this, &CopilotSidebarWidget::onExportConversationClicked);
 
 	menu->addSeparator();
@@ -3337,6 +3359,7 @@ void CopilotSidebarWidget::setHistoryViewVisible(bool visible) {
 		return;
 	}
 	_historyVisible = visible;
+	if (!visible && _historyList) _historyList->clearSelection();
 	if (_historyVisible) {
 		hideCompletionPopup();
 		rebuildHistoryList();
@@ -3345,6 +3368,7 @@ void CopilotSidebarWidget::setHistoryViewVisible(bool visible) {
 		_bodyStack->setCurrentIndex(_historyVisible ? 1 : 0);
 	}
 	if (_backSessionsBtn) {
+		const QSignalBlocker blocker(_backSessionsBtn);
 		_backSessionsBtn->setChecked(_historyVisible);
 		_backSessionsBtn->setProperty("active", _historyVisible);
 		if (auto *st = _backSessionsBtn->style()) {
@@ -3353,13 +3377,20 @@ void CopilotSidebarWidget::setHistoryViewVisible(bool visible) {
 		}
 	}
 	updateSessionTitleText();
+	if (_historyVisible) {
+		if (_historyList) _historyList->setFocus(Qt::OtherFocusReason);
+	} else if (_inputEdit && _inputEdit->isEnabled()) {
+		_inputEdit->setFocus(Qt::OtherFocusReason);
+	} else if (_backSessionsBtn) {
+		_backSessionsBtn->setFocus(Qt::OtherFocusReason);
+	}
 }
 
 void CopilotSidebarWidget::onRenameActiveSession() {
 	if (!_coordinator) {
 		return;
 	}
-	const QString activeId = _coordinator->activeSessionId();
+	const QString activeId = selectedHistorySessionId();
 	if (activeId.isEmpty()) {
 		return;
 	}
@@ -3384,6 +3415,7 @@ void CopilotSidebarWidget::onRenameActiveSession() {
 	dlg->setDialogTitle(QCoreApplication::translate("MeetingUI", "Rename Conversation"));
 
 	auto *edit = new QLineEdit(activeTitle, dlg->contentWidget());
+	edit->setAccessibleName(QCoreApplication::translate("MeetingUI", "Conversation title"));
 	edit->selectAll();
 	dlg->contentLayout()->addWidget(edit);
 
@@ -3412,6 +3444,7 @@ void CopilotSidebarWidget::onRenameActiveSession() {
 			dlgGuard->deleteLater();
 		}
 	});
+	edit->setFocus(Qt::OtherFocusReason);
 	dlg->open();
 }
 
@@ -3419,12 +3452,35 @@ void CopilotSidebarWidget::onDeleteActiveSession() {
 	if (!_coordinator) {
 		return;
 	}
-	const QString activeId = _coordinator->activeSessionId();
+	const QString activeId = selectedHistorySessionId();
 	if (activeId.isEmpty()) {
 		return;
 	}
-	cancelEditingMessage();
-	_coordinator->deleteSession(activeId);
+	const auto *sm = _historyList ? _historyList->selectionModel() : nullptr;
+	const auto rows = sm ? sm->selectedRows() : QModelIndexList{};
+	if (rows.size() != 1) {
+		return;
+	}
+	const auto title = rows.front().data(kHistoryTitleRole).toString();
+	auto *box = new QMessageBox(QMessageBox::Question,
+		QCoreApplication::translate("MeetingUI", "Delete Conversation"),
+		QCoreApplication::translate("MeetingUI", "Delete conversation “%1”? This cannot be undone.").arg(title),
+		QMessageBox::Yes | QMessageBox::Cancel, this);
+	box->setObjectName(QStringLiteral("CopilotDeleteConversationConfirm"));
+	box->setTextFormat(Qt::PlainText);
+	box->setDefaultButton(QMessageBox::Cancel);
+	box->setEscapeButton(QMessageBox::Cancel);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowModality(Qt::WindowModal);
+	Theme::setTone(*box, resolvedCurrentTone(this));
+	// Narrator announces the dialog name and focused button, but may skip static labels.
+	box->setAccessibleName(box->text());
+	connect(box, &QMessageBox::finished, this, [this, activeId](int result) {
+		if (result != QMessageBox::Yes || !_coordinator || selectedHistorySessionId() != activeId) return;
+		if (_coordinator->activeSessionId() == activeId) cancelEditingMessage();
+		_coordinator->deleteSession(activeId);
+	});
+	box->open();
 }
 
 void CopilotSidebarWidget::updateChoiceCombosTheme() {
@@ -3812,10 +3868,10 @@ void CopilotSidebarWidget::onNewChatClicked() {
 }
 
 void CopilotSidebarWidget::onExportConversationClicked() {
-	if (!_coordinator || _coordinator->messages().isEmpty()) {
-		return;
-	}
-	const QString markdown = _coordinator->exportSessionMarkdown();
+	if (!_coordinator) return;
+	const auto id = _historyVisible ? selectedHistorySessionId() : _coordinator->activeSessionId();
+	if (id.isEmpty()) return;
+	const QString markdown = _coordinator->exportSessionMarkdown(id);
 	if (markdown.trimmed().isEmpty()) {
 		return;
 	}
@@ -4002,6 +4058,9 @@ void CopilotSidebarWidget::retranslateUi() {
 	if (_scrollToBottomBtn) {
 		_scrollToBottomBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Jump to latest message"));
 		_scrollToBottomBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Jump to bottom"));
+	}
+	if (_historyList) {
+		_historyList->setAccessibleName(QCoreApplication::translate("MeetingUI", "Conversations"));
 	}
 	if (_historyNewBtn) {
 		_historyNewBtn->setText(QCoreApplication::translate("MeetingUI", "+ New Chat"));

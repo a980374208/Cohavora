@@ -207,7 +207,7 @@ public:
 
 	[[nodiscard]] const QVector<AgentPendingToolAction> &pendingActions() const { return _pendingActions; }
 	[[nodiscard]] const MeetingToolRegistry &toolRegistry() const { return _toolRegistry; }
-	[[nodiscard]] bool isStreaming() const { return _activeHandle != nullptr; }
+	[[nodiscard]] bool isStreaming() const { return _activeHandle != nullptr || _catalogPrefetch.has_value(); }
 	[[nodiscard]] bool isProbing() const { return _probeHandle != nullptr; }
 	[[nodiscard]] bool isSpeechProbing() const {
 		return _speechProbePending || _speechProbeHandle != nullptr || _speechProbeStreamSession != nullptr;
@@ -279,10 +279,25 @@ signals:
 	void pendingActionUpdated(const OpenMeeting::AgentPendingToolAction &action);
 
 private:
+	struct CatalogPrefetchWait {
+		QMetaObject::Connection connection;
+		QString assistantMessageId;
+		QMetaObject::Connection historyConnection;
+	};
+
+	struct ChatBinding {
+		QString key;
+		uint64_t revision = 0;
+		QSet<QByteArray> reads;
+		QSet<QByteArray> writes;
+	};
+	uint64_t _chatRevision = 0;
+	void invalidateChatBinding();
+
 	struct PendingToolRoundState {
 		uint64_t turnNonce = 0;
 		SessionGenerationToken token;
-		QString apiKey;
+		ChatBinding binding;
 		int toolRound = 0;
 		bool hasReadOnlyResults = false;
 		bool hadFailureOrRejection = false;
@@ -295,7 +310,7 @@ private:
 		void reset() {
 			turnNonce = 0;
 			token = SessionGenerationToken{};
-			apiKey.clear();
+			binding = {};
 			toolRound = 0;
 			hasReadOnlyResults = false;
 			hadFailureOrRejection = false;
@@ -325,8 +340,13 @@ private:
 		int maxContextMessages,
 		int toolRound,
 		QVector<bool> *outFollowedByFailedTurn = nullptr) const;
-	void dispatchChatRequest(const SessionGenerationToken &token, const QString &apiKey, int toolRound);
-	void handleCompletedToolCalls(const SessionGenerationToken &token, const QString &apiKey, int toolRound, const QVector<AgentToolCall> &toolCalls);
+	void dispatchChatRequest(const SessionGenerationToken &token, ChatBinding binding, int toolRound);
+	void handleCompletedToolCalls(
+		const SessionGenerationToken &token,
+		ChatBinding binding,
+		int toolRound,
+		const QVector<AgentToolCall> &toolCalls,
+		bool allowCatalogPrefetch = true);
 	void resolvePendingActionInRound(
 		const QString &actionId,
 		bool approved,
@@ -406,6 +426,7 @@ private:
 	QVector<QMetaObject::Connection> _meetingConnections;
 	QPointer<MeetingCatalogController> _catalog;
 	QVector<QMetaObject::Connection> _catalogConnections;
+	std::optional<CatalogPrefetchWait> _catalogPrefetch;
 	QPointer<ContactCatalogController> _contacts;
 	QPointer<PresenceWatchController> _presence;
 	QPointer<CallInviteController> _callInvite;

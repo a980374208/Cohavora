@@ -89,7 +89,7 @@ private:
 	friend class ::ParticipantWindowInspectionAccess;
 	friend class TopBarChromeCanvas;
 	enum class HoverBtn {
-		None, Quality, Agent, Layout, Console, Simulate, Min, Max, Close
+		None, Quality, Layout, Console, Simulate, Min, Max, Close
 	};
 
 	HoverBtn _hoverBtn = HoverBtn::None;
@@ -125,6 +125,7 @@ private:
 	QPushButton *_raisedHandsButton = nullptr;
 	int _raisedHandCount = 0;
 	QRect _qualityRect;
+	QPushButton *_agentButton = nullptr;
 	QPushButton *_uiaTelemetry = nullptr;
 	QRect _consoleRect;
 	QPushButton *_uiaConsole = nullptr;

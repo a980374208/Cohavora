@@ -299,7 +299,7 @@ std::vector<MeetingToolSpec> BuildCatalog() {
 
     // 11-17: Account catalog & contacts read-only tools
     add("list_scheduled_meetings",
-        "List cached scheduled and ongoing meetings",
+        "List cached scheduled and ongoing meetings (call only when the user explicitly asks about meetings or schedule; never call for current clock time or date)",
         false, true, false, ToolAvailability::Always, ToolScope::AccountCatalog,
         MakeSchema(json{{"limit", MakeProp("integer", "Maximum meetings to return (1-50, default 20).")}}));
 

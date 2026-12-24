@@ -134,6 +134,17 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 	_uiaConsole->setAccessibleName(QCoreApplication::translate("MeetingUI", "Console"));
 	connect(_uiaConsole, &QPushButton::clicked, this, [this] { _consoleStream.fire({}); });
 #endif
+	_agentButton = new TopBarUiaProxyButton(this);
+	_agentButton->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+	_agentButton->setObjectName(QStringLiteral("meetingAgentMenuButton"));
+	_agentButton->setAutoDefault(false);
+	_agentButton->setFocusPolicy(Qt::StrongFocus);
+	_agentButton->setCursor(Qt::PointingHandCursor);
+	_agentButton->installEventFilter(this);
+	connect(_agentButton, &QPushButton::clicked, this, [this] {
+		_agentButton->setFocus(Qt::OtherFocusReason);
+		emit agentMenuRequested(_agentButton->mapToGlobal(QPoint(0, _agentButton->height() + 3)));
+	});
 	_layoutButton = new MeetingLayoutButton(this);
 	connect(_layoutButton, &QToolButton::clicked, this, &RoomTopBarWidget::layoutMenuRequested);
 	_videoPageButton = new QToolButton(this);
@@ -306,6 +317,20 @@ void RoomTopBarWidget::setVideoPageState(bool visible, uint32_t page, uint32_t c
 }
 
 bool RoomTopBarWidget::eventFilter(QObject *watched, QEvent *event) {
+	if (watched == _agentButton && event) {
+		if (event->type() == QEvent::KeyPress) {
+			const auto *key = static_cast<QKeyEvent *>(event);
+			if (key->modifiers() == Qt::NoModifier &&
+				(key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Down)) {
+				if (!key->isAutoRepeat()) _agentButton->click();
+				return true;
+			}
+		}
+		if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut
+			|| event->type() == QEvent::Enter || event->type() == QEvent::Leave) {
+			if (_chromeCanvas) _chromeCanvas->update();
+		}
+	}
 	if (watched == _videoPageButton && event && event->type() == QEvent::KeyPress) {
 		const auto *key = static_cast<QKeyEvent *>(event);
 		if (key->modifiers() == Qt::NoModifier) {
@@ -421,7 +446,20 @@ void RoomTopBarWidget::setMaximized(bool maximized) {
 
 bool RoomTopBarWidget::eventHook(QEvent *event) {
 	const auto handled = Ui::RpWidget::eventHook(event);
-	if (event->type() == QEvent::LayoutRequest && _layoutButton) {
+	if (event->type() == QEvent::LanguageChange) {
+		if (_raisedHandCount > 0 && _raisedHandsButton) {
+			_raisedHandsButton->setText(QCoreApplication::translate("MeetingUI", "Hands raised: %1").arg(_raisedHandCount));
+		}
+		if (_uiaTelemetry) {
+			_uiaTelemetry->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting telemetry"));
+		}
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+		if (_uiaConsole) {
+			_uiaConsole->setAccessibleName(QCoreApplication::translate("MeetingUI", "Console"));
+		}
+#endif
+	}
+	if ((event->type() == QEvent::LayoutRequest || event->type() == QEvent::LanguageChange) && _layoutButton) {
 		QResizeEvent resize(size(), size());
 		resizeEvent(&resize);
 		updateGeometry();
@@ -524,8 +562,8 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	const int pillLeft = 14;
 	const int topRight = twoRows ? (_minRect.left() - 12) : (rightX - 8);
 	const int handsWidth = _raisedHandCount > 0 ? _raisedHandsButton->sizeHint().width() : 0;
-	const int handsReserve = handsWidth > 0 && topRight - pillLeft >= handsWidth + 126 ? handsWidth + 8 : 0;
-	const int maxPillW = std::max(110, topRight - handsReserve - pillLeft - 8);
+	const int handsReserve = handsWidth > 0 && topRight - pillLeft >= handsWidth + 156 ? handsWidth + 8 : 0;
+	const int maxPillW = std::max(110, topRight - handsReserve - pillLeft - 36);
 
 	QFont idFont(QStringLiteral("Microsoft YaHei"));
 	idFont.setPixelSize(12);
@@ -539,7 +577,8 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	if (!_meetingId.isEmpty()) {
 		const QString copiedText = QCoreApplication::translate("MeetingUI", "Copied");
 		const int textW = std::max(idFm.horizontalAdvance(_meetingId), idFm.horizontalAdvance(copiedText));
-		idBlockW = std::min(textW + 24, std::max(60, maxPillW - qualityW - timeW - shieldW - 18));
+		const int available = maxPillW - qualityW - timeW - shieldW - 22;
+		if (available >= 36) idBlockW = std::min(textW + 24, available);
 	}
 	const int pillW = std::min(maxPillW, 10 + qualityW + (idBlockW > 0 ? idBlockW + 4 : 0) + timeW + shieldW + 8);
 	_infoPillRect = QRect(pillLeft, pillY, pillW, 30);
@@ -559,7 +598,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	const int availForAgent = agentRightLimit - agentLeft;
 	const QString agentText = agentBadgeText();
 	const int idealAgentW = 10 + 7 + 6 + metrics.horizontalAdvance(agentText) + 10;
-	if (availForAgent >= 68) {
+	if (availForAgent >= 26) {
 		const int agentW = std::min(availForAgent, idealAgentW);
 		_agentPillRect = QRect(agentLeft, (rowHeight - 26) / 2, agentW, 26);
 	} else {
@@ -567,6 +606,12 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	}
 
 	// Center active speaker pill (drawn only when someone is speaking and space permits)
+	_agentButton->setAccessibleName(agentText);
+	_agentButton->setAccessibleDescription(agentTooltipText());
+	_agentButton->setToolTip(agentTooltipText());
+	_agentButton->setGeometry(_agentPillRect);
+	_agentButton->setVisible(!_agentPillRect.isEmpty());
+
 	int leftContentRight = _agentPillRect.isEmpty() ? _infoPillRect.right() : _agentPillRect.right();
 	if (handsReserve > 0) {
 		_raisedHandsButton->setGeometry(leftContentRight + 8, (rowHeight - 26) / 2, handsWidth, 26);
@@ -744,7 +789,7 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 		const ColorRole accentRole = !pillActive
 			? ColorRole::TextMuted
 			: (activeSpeechState ? ColorRole::Accent : ColorRole::Success);
-		const bool hovered = (_hoverBtn == HoverBtn::Agent);
+		const bool hovered = _agentButton->underMouse() || _agentButton->hasFocus();
 		const QColor pillBg = pillActive
 			? themeColor(accentRole, hovered ? (effectActive ? 42 : 36) : (effectActive ? 26 : 22))
 			: (effectActive
@@ -762,6 +807,12 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 			p.drawRoundedRect(_agentPillRect, 13, 13);
 		}
 
+		if (_agentButton->hasFocus()) {
+			p.setPen(QPen(themeColor(ColorRole::Accent), 2.0));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(_agentPillRect.adjusted(1, 1, -1, -1), 12, 12);
+		}
+
 		// Status indicator dot
 		p.setPen(Qt::NoPen);
 		p.setBrush(themeColor(accentRole));
@@ -777,7 +828,7 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 		const QRect textRect = _agentPillRect.adjusted(23, 0, -9, 0);
 		const QString elided = QFontMetrics(agentFont).elidedText(
 			agentBadgeText(), Qt::ElideRight, std::max(10, textRect.width()));
-		p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+		if (textRect.width() >= 12) p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
 		p.restore();
 	}
 
@@ -934,7 +985,6 @@ void RoomTopBarWidget::mouseMoveEvent(QMouseEvent *e) {
 	else if (_maxRect.contains(pos)) next = HoverBtn::Max;
 	else if (_minRect.contains(pos)) next = HoverBtn::Min;
 	else if (_qualityRect.contains(pos)) next = HoverBtn::Quality;
-	else if (!_agentPillRect.isEmpty() && _agentPillRect.contains(pos)) next = HoverBtn::Agent;
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 	else if (_simulateRect.contains(pos)) next = HoverBtn::Simulate;
 	else if (_consoleRect.contains(pos)) next = HoverBtn::Console;
@@ -947,9 +997,6 @@ void RoomTopBarWidget::mouseMoveEvent(QMouseEvent *e) {
 	} else if (next == HoverBtn::Quality) {
 		setCursor(Qt::PointingHandCursor);
 		setToolTip(buildQualityTooltipText());
-	} else if (next == HoverBtn::Agent) {
-		setCursor(Qt::PointingHandCursor);
-		setToolTip(agentTooltipText());
 	} else if (next != HoverBtn::None) {
 		setCursor(Qt::PointingHandCursor);
 		setToolTip(QString());
@@ -994,8 +1041,6 @@ void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
 		}
 		if (_qualityRect.contains(e->pos())) {
 			emit telemetryDetailsRequested();
-		} else if (!_agentPillRect.isEmpty() && _agentPillRect.contains(e->pos())) {
-			emit agentMenuRequested(mapToGlobal(QPoint(_agentPillRect.left(), _agentPillRect.bottom() + 4)));
 		} else if (_minRect.contains(e->pos())) {
 			_minStream.fire({});
 		} else if (_maxRect.contains(e->pos())) {

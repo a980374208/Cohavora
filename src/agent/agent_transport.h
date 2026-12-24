@@ -47,6 +47,9 @@ struct AgentChatRequest {
 	bool stream = true;
 	bool enableFollowupExtraction = false;
 	QString responseLanguage;
+	bool includeLocalTimeContext = false;
+	bool finalAnswerOnly = false;
+	bool toolBudgetExhausted = false;
 };
 
 struct AgentStreamDelta {

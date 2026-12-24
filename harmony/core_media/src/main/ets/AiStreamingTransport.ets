@@ -717,7 +717,8 @@ export class AiStreamingTransport {
     toolsJson: Array<Record<string, Object>> | null,
     onDelta: (delta: StreamDelta) => void,
     onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void,
-    enableFollowupExtraction: boolean = false
+    enableFollowupExtraction: boolean = false,
+    disableToolCalls: boolean = false
   ): StreamCancelHandle {
     return AiStreamingTransport.executeInternal(
       profile,
@@ -728,7 +729,8 @@ export class AiStreamingTransport {
       true,
       onDelta,
       onComplete,
-      enableFollowupExtraction
+      enableFollowupExtraction,
+      disableToolCalls
     );
   }
 
@@ -1013,7 +1015,8 @@ export class AiStreamingTransport {
     stream: boolean,
     onDelta: (delta: StreamDelta) => void,
     onComplete: (msg: StreamCompletedMessage | null, errorMessage: string) => void,
-    enableFollowupExtraction: boolean = false
+    enableFollowupExtraction: boolean = false,
+    disableToolCalls: boolean = false
   ): StreamCancelHandle {
     const cleanModel: string = profile.model.trim();
     const rawKey: string = apiKey.trim();
@@ -1038,7 +1041,8 @@ export class AiStreamingTransport {
         systemPrompt.trim(),
         turns,
         toolsJson,
-        stream
+        stream,
+        disableToolCalls
       );
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : 'Failed to build AI request.';
@@ -1611,7 +1615,8 @@ export class AiStreamingTransport {
     systemPrompt: string,
     turns: Array<TurnPayload>,
     toolsJson: Array<Record<string, Object>> | null,
-    stream: boolean
+    stream: boolean,
+    disableToolCalls: boolean = false
   ): Record<string, Object> {
     if (profile.protocol === AiProtocolDialect.OPENAI_RESPONSES_SSE) {
       return AiStreamingTransport.buildOpenAiResponsesPayload(
@@ -1630,7 +1635,8 @@ export class AiStreamingTransport {
         systemPrompt,
         turns,
         toolsJson,
-        stream
+        stream,
+        disableToolCalls
       );
     }
     if (profile.protocol === AiProtocolDialect.GEMINI_SSE) {
@@ -1873,7 +1879,8 @@ export class AiStreamingTransport {
     systemPrompt: string,
     turns: Array<TurnPayload>,
     toolsJson: Array<Record<string, Object>> | null,
-    stream: boolean
+    stream: boolean,
+    disableToolCalls: boolean = false
   ): Record<string, Object> {
     const body: Record<string, Object> = {};
     body['model'] = model;
@@ -2060,7 +2067,7 @@ export class AiStreamingTransport {
       if (anthropicTools.length > 0) {
         body['tools'] = anthropicTools;
         const tcChoice: Record<string, Object> = {};
-        tcChoice['type'] = 'auto';
+        tcChoice['type'] = disableToolCalls ? 'none' : 'auto';
         body['tool_choice'] = tcChoice;
       }
     }

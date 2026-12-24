@@ -142,7 +142,7 @@ QString buildMinutesSystemPrompt() {
         "    {\"task\": \"clear action description\", \"owner\": \"person name or empty\", \"deadline\": \"time if stated or empty\"}\n"
         "  ]\n"
         "}\n"
-        "Do not invent speakers, facts, or deadlines not supported by the transcript.");
+        "For each key point, decision and task, prefix the text with the exact [HH:mm:ss] of its supporting transcript line when available. Omit unsupported timestamps. Do not invent speakers, facts, or deadlines not supported by the transcript.");
 }
 
 } // namespace
@@ -369,6 +369,8 @@ MeetingMinutesDocument MeetingMinutesService::buildExtractiveMinutes(
 
     std::vector<cohavora::minutes::Line> lines;
     lines.reserve(entries.size());
+    std::vector<qint64> sourceTimes;
+    sourceTimes.reserve(entries.size());
     for (const auto &entry : entries) {
         const QString text = preferredSegmentText(entry);
         if (text.isEmpty()) {
@@ -378,19 +380,25 @@ MeetingMinutesDocument MeetingMinutesService::buildExtractiveMinutes(
         if (speaker.isEmpty()) {
             speaker = entry.speakerIdentity.trimmed();
         }
+        sourceTimes.push_back(entry.timestampMs);
         lines.push_back({speaker.toStdString(), text.toStdString(), entry.isFinal, true});
     }
     const auto selected = cohavora::minutes::Extract(lines);
+    const auto sourcePrefix = [&](std::size_t index) {
+        const auto ms = sourceTimes[index];
+        return ms > 0 ? QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("[HH:mm:ss] "))
+                      : QString{};
+    };
     const auto formatted = [&](std::size_t index) {
         const auto& line = lines[index];
         const auto text = QString::fromStdString(line.text);
-        return line.speaker.empty() ? text : QStringLiteral("%1: %2").arg(QString::fromStdString(line.speaker), text);
+        return sourcePrefix(index) + (line.speaker.empty() ? text : QStringLiteral("%1: %2").arg(QString::fromStdString(line.speaker), text));
     };
     for (const auto index : selected.highlights) doc.keyPoints.push_back(formatted(index));
     for (const auto index : selected.decisions) doc.decisions.push_back(formatted(index));
     for (const auto index : selected.tasks) {
         const auto& line = lines[index];
-        doc.actionItems.push_back({QString::fromStdString(line.text), QString::fromStdString(line.speaker), {}, false});
+        doc.actionItems.push_back({sourcePrefix(index) + QString::fromStdString(line.text), QString::fromStdString(line.speaker), {}, false});
     }
 
     int durationMins = 0;

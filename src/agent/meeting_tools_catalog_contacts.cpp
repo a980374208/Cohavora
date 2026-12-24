@@ -692,7 +692,7 @@ void MeetingToolRegistry::registerCatalogTools() {
 			QStringLiteral("Maximum number of meetings to return (1-50, default 20).")));
 		t.definition = {
 			QStringLiteral("list_scheduled_meetings"),
-			QStringLiteral("List the user's scheduled, in-progress, or completed meetings from the schedule catalog."),
+			QStringLiteral("List the user's scheduled, in-progress, or completed meetings from the schedule catalog. Call ONLY when the user explicitly asks about their meetings or schedule; never call to check the current clock time or date."),
 			makeObjectSchema(listSchedProps),
 			AgentToolRisk::ReadOnly,
 			AgentToolScope::AccountCatalog,
@@ -707,10 +707,24 @@ void MeetingToolRegistry::registerCatalogTools() {
 
 			const auto &upcoming = ctx.catalog->upcomingState();
 			const auto &history = ctx.catalog->historyState();
-			if (upcoming.state == MeetingCatalogLoadState::Error && !upcoming.hasSnapshot) {
+			if (!upcoming.hasSnapshot) {
+				if (upcoming.state != MeetingCatalogLoadState::Error) {
+					return makeErrorResult(name, QStringLiteral("Scheduled meetings are not loaded yet. Try again."));
+				}
 				return makeErrorResult(name, upcoming.error.message.isEmpty()
 					? QStringLiteral("Failed to load scheduled meetings.")
 					: upcoming.error.message);
+			}
+
+			if (includeHistory && !history.hasSnapshot) {
+				if (history.state == MeetingCatalogLoadState::Error) {
+					return makeErrorResult(name, history.error.message.isEmpty()
+						? QStringLiteral("Failed to load meeting history.")
+						: history.error.message);
+				}
+				return makeErrorResult(name, history.refreshing
+					? QStringLiteral("Meeting history is loading. Try again.")
+					: QStringLiteral("Meeting history is not loaded yet. Try again."));
 			}
 
 			QJsonArray items;
