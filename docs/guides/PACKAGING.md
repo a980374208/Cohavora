@@ -86,7 +86,7 @@ After verifying the installer signature, generate the Ed25519-signed `latest.jso
 
 ### SignPath Cloud Signing (Pre-Signed Uninstaller)
 
-For official Windows code signing via **SignPath.io / SignPath Foundation** (no local private key), the repository provides a two-pass external pre-signing workflow so `Cohavora.exe`, the portable ZIP, the installed uninstaller (`unins000.exe`), and `Cohavora-<version>-x64-Setup.exe` are all Authenticode-signed without re-signing third-party LGPL FFmpeg DLLs (`avcodec-61.dll` / `avutil-59.dll`). See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md).
+For official Windows code signing via **SignPath.io / SignPath Foundation** (no local private key), the repository provides a two-pass external pre-signing workflow so `Cohavora.exe`, the installed uninstaller (`unins000.exe`), and `Cohavora-<version>-x64-Setup.exe` are all Authenticode-signed without re-signing third-party LGPL FFmpeg DLLs (`avcodec-61.dll` / `avutil-59.dll`). See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md).
 
 1. **SignPath & GitHub Setup**:
    - Under the `cohavora` project's **Artifact Configurations**, create:
@@ -96,7 +96,7 @@ For official Windows code signing via **SignPath.io / SignPath Foundation** (no 
 2. **Two-Pass Workflow**:
    - [windows-release-signpath.yml](../../.github/workflows/windows-release-signpath.yml) runs on GitHub-hosted `windows-2025` runners and invokes [signpath-installer.ps1](../../packaging/windows/signpath-installer.ps1):
      - **Pass 1 (`PreparePayload`)**: runs `ISCC.exe -ni /DExternalSign=1 /DSignedUninstallerDir=<dir>` to emit the unsigned `uninst-*.e32`/`.e64` stub, stages it as `uninstaller.exe` (matching SignPath `<pe-file>` extension rules), and submits it with `Cohavora.exe` to `windows-payload`.
-     - **Pass 2 (`BuildInstaller`)**: verifies the signed payload, restores the signed `uninstaller.exe` back to its original stub filename in `SignedUninstallerDir`, builds the signed portable ZIP, runs Pass 2 `ISCC.exe` to embed the pre-signed uninstaller, and submits the resulting Setup EXE to `windows-installer`.
+     - **Pass 2 (`BuildInstaller`)**: verifies the signed payload, restores the signed `uninstaller.exe` back to its original stub filename in `SignedUninstallerDir`, runs Pass 2 `ISCC.exe` to embed the pre-signed uninstaller, and submits the resulting Setup EXE to `windows-installer`.
      - **Final Verification (`VerifyFinal`)**: for `release-signing`, enforces `signtool verify /pa /all /tw` and publisher CN verification, then writes `SHA256SUMS-windows-x64.txt`.
 3. **Update Manifests & Publisher Pinning**:
    - Release workflow runs configure `-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES="SignPath Foundation"` (preferring publisher CN pinning over a single leaf SHA-256 so certificate rotation does not break upgrades).

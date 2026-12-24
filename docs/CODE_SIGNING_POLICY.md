@@ -12,7 +12,7 @@ This policy describes how official Windows release binaries for **Cohavora** (`h
 
 Only official artifacts built from the public GitHub repository are signed:
 
-- `Cohavora.exe` — the native Windows x64 desktop application executable (included in both the portable ZIP archive and the installer).
+- `Cohavora.exe` — the native Windows x64 desktop application executable (packaged inside the Windows installer).
 - Pre-signed Inno Setup uninstaller stub (`uninst-*.e32` / `.e64`, staged as `uninstaller.exe` during signing and restored into `SignedUninstallerDir` before installer compilation), ensuring the installed `unins000.exe` carries a valid Authenticode signature.
 - Optional standalone renderer modules (`renderers/cohavora-render-dx11.dll`, `renderers/cohavora-render-opengl.dll`) when built with `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF`.
 - `Cohavora-<version>-x64-Setup.exe` — the final Inno Setup installer wrapping the already-signed payload and pre-signed uninstaller stub.
