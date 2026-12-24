@@ -1,0 +1,650 @@
+name: HarmonyOS NEXT Release (arm64-v8a)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: HarmonyOS build and signing mode
+        required: true
+        default: unsigned-release
+        type: choice
+        options:
+          - unsigned-release
+          - release
+          - debug
+      use_ccache:
+        description: Enable ccache C/C++ compiler cache across CI runs
+        required: false
+        default: true
+        type: boolean
+      publish_draft_release:
+        description: Create or update a GitHub Draft Release (release mode only)
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: Optional tag name for manual Draft Release creation (e.g. v1.0.0)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: Validate inputs, private SDK storage, and signing configuration
+        id: config
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUILD_MODE: ${{ inputs.build_mode }}
+          INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
+          INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          SDK_GH_REPO: ${{ vars.COHAVORA_OHOS_SDK_GH_REPO }}
+          SDK_GH_TAG: ${{ vars.COHAVORA_OHOS_SDK_GH_TAG }}
+          SDK_GH_ASSET: ${{ vars.COHAVORA_OHOS_SDK_GH_ASSET }}
+          SDK_GH_TOKEN: ${{ secrets.COHAVORA_OHOS_SDK_GH_TOKEN }}
+          CLI_URL: ${{ secrets.COHAVORA_OHOS_CLI_URL }}
+          CLI_SHA256: ${{ vars.COHAVORA_OHOS_CLI_SHA256 }}
+          SECRET_STORE_B64: ${{ secrets.COHAVORA_OHOS_STORE_FILE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.COHAVORA_OHOS_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.COHAVORA_OHOS_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.COHAVORA_OHOS_KEY_PASSWORD }}
+          SECRET_PROFILE_B64: ${{ secrets.COHAVORA_OHOS_PROFILE_BASE64 }}
+          SECRET_CERT_B64: ${{ secrets.COHAVORA_OHOS_CERTPATH_BASE64 }}
+          VAR_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            build_mode="release"
+            use_ccache="true"
+            publish_draft="true"
+            release_tag="$REF_NAME"
+          else
+            build_mode="${INPUT_BUILD_MODE:-unsigned-release}"
+            use_ccache="${INPUT_USE_CCACHE:-true}"
+            publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
+            release_tag="${INPUT_RELEASE_TAG:-}"
+          fi
+
+          case "$build_mode" in
+            debug)
+              kernel_preset="kernel-ohos-arm64"
+              vcpkg_triplet="arm64-ohos"
+              stage_build_type="relwithdebinfo"
+              hvigor_build_mode="debug"
+              ;;
+            unsigned-release|release)
+              kernel_preset="kernel-ohos-arm64-release"
+              vcpkg_triplet="arm64-ohos-static-stl"
+              stage_build_type="release"
+              hvigor_build_mode="release"
+              ;;
+            *)
+              echo "::error::Unsupported build_mode: $build_mode" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ "$publish_draft" = "true" ]; then
+            if [ "$build_mode" != "release" ]; then
+              echo "::error::publish_draft_release=true is only allowed for release mode." >&2
+              exit 1
+            fi
+            if [ -z "${release_tag// /}" ]; then
+              echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
+              exit 1
+            fi
+          fi
+
+          has_gh_mode="false"
+          if [ -n "${SDK_GH_REPO// /}" ] && [ -n "${SDK_GH_TAG// /}" ] && [ -n "${SDK_GH_ASSET// /}" ] && [ -n "${SDK_GH_TOKEN// /}" ]; then
+            has_gh_mode="true"
+          fi
+          has_url_mode="false"
+          if [ -n "${CLI_URL// /}" ]; then
+            has_url_mode="true"
+          fi
+
+          if [ "$has_gh_mode" != "true" ] && [ "$has_url_mode" != "true" ]; then
+            echo "::error::Missing HarmonyOS Command Line Tools private storage configuration. Configure EITHER Mode 1 (Vars: COHAVORA_OHOS_SDK_GH_REPO, COHAVORA_OHOS_SDK_GH_TAG, COHAVORA_OHOS_SDK_GH_ASSET + Secret: COHAVORA_OHOS_SDK_GH_TOKEN) OR Mode 2 (Secret: COHAVORA_OHOS_CLI_URL, optional Secret: COHAVORA_OHOS_CLI_AUTH_HEADER)." >&2
+            exit 1
+          fi
+
+          cli_sha256_norm=""
+          if [ -n "${CLI_SHA256// /}" ]; then
+            cli_sha256_norm="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$cli_sha256_norm" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::COHAVORA_OHOS_CLI_SHA256 must be a 64-character hex SHA-256 digest." >&2
+              exit 1
+            fi
+            sdk_cache_key="${cli_sha256_norm:0:16}"
+          else
+            sdk_cache_key="$(printf '%s|%s|%s|%s' "$SDK_GH_REPO" "$SDK_GH_TAG" "$SDK_GH_ASSET" "$CLI_URL" | sha256sum | cut -c1-16)"
+          fi
+
+          if [ "$build_mode" = "release" ]; then
+            for secret_name in \
+              SECRET_STORE_B64 \
+              SECRET_STORE_PASSWORD \
+              SECRET_KEY_ALIAS \
+              SECRET_KEY_PASSWORD \
+              SECRET_PROFILE_B64 \
+              SECRET_CERT_B64; do
+              if [ -z "${!secret_name}" ]; then
+                echo "::error::Missing required HarmonyOS release signing secret ($secret_name)." >&2
+                exit 1
+              fi
+            done
+            pubkey_norm="$(printf '%s' "$VAR_UPDATE_PUBLIC_KEY_HEX" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$pubkey_norm" =~ ^[0-9a-f]{64}$ ]] || [[ "$pubkey_norm" =~ ^0{64}$ ]]; then
+              echo "::error::COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX must be 64 non-zero hex characters." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "build_mode=$build_mode"
+            echo "kernel_preset=$kernel_preset"
+            echo "vcpkg_triplet=$vcpkg_triplet"
+            echo "stage_build_type=$stage_build_type"
+            echo "hvigor_build_mode=$hvigor_build_mode"
+            echo "use_ccache=$use_ccache"
+            echo "artifact_name=cohavora-ohos-arm64-$build_mode"
+            echo "sdk_cache_key=$sdk_cache_key"
+            echo "publish_draft_release=$publish_draft"
+            echo "release_tag=$release_tag"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
+            echo "OHOS_CLI_CACHE_DIR=${RUNNER_TEMP}/ohos-cli"
+            echo "OHOS_FINAL_DIR=out/harmony-release/final"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install native build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1 || ! command -v ccache >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build nasm ccache unzip xz-utils
+          fi
+
+      - name: Run HarmonyOS ArkTS static verification gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B harmony/scripts/verify_ohos_gates.py
+
+      - name: Cache HarmonyOS Command Line Tools (private storage)
+        id: cache-ohos-cli
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ohos-cli
+          key: ohos-cli-linux-x64-${{ steps.config.outputs.sdk_cache_key }}
+
+      - name: Fetch and initialize HarmonyOS Command Line Tools from private storage
+        shell: bash
+        env:
+          SDK_GH_REPO: ${{ vars.COHAVORA_OHOS_SDK_GH_REPO }}
+          SDK_GH_TAG: ${{ vars.COHAVORA_OHOS_SDK_GH_TAG }}
+          SDK_GH_ASSET: ${{ vars.COHAVORA_OHOS_SDK_GH_ASSET }}
+          SDK_GH_TOKEN: ${{ secrets.COHAVORA_OHOS_SDK_GH_TOKEN }}
+          CLI_URL: ${{ secrets.COHAVORA_OHOS_CLI_URL }}
+          CLI_AUTH_HEADER: ${{ secrets.COHAVORA_OHOS_CLI_AUTH_HEADER }}
+          CLI_SHA256: ${{ vars.COHAVORA_OHOS_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OHOS_CLI_CACHE_DIR"
+          existing_toolchain="$(find "$OHOS_CLI_CACHE_DIR" -type f -path '*/native/build/cmake/ohos.toolchain.cmake' 2>/dev/null | sort | head -n 1 || true)"
+          if [ -z "$existing_toolchain" ]; then
+            dl_dir="${RUNNER_TEMP}/ohos-cli-download"
+            rm -rf "$dl_dir" "$OHOS_CLI_CACHE_DIR"
+            mkdir -p "$dl_dir" "$OHOS_CLI_CACHE_DIR"
+
+            if [ -n "${SDK_GH_REPO// /}" ] && [ -n "${SDK_GH_TAG// /}" ] && [ -n "${SDK_GH_ASSET// /}" ] && [ -n "${SDK_GH_TOKEN// /}" ]; then
+              echo "Downloading HarmonyOS Command Line Tools from private GitHub Release ($SDK_GH_REPO @ $SDK_GH_TAG)..."
+              GH_TOKEN="$SDK_GH_TOKEN" gh release download "$SDK_GH_TAG" \
+                --repo "$SDK_GH_REPO" \
+                --pattern "$SDK_GH_ASSET" \
+                --dir "$dl_dir"
+              archive_path="$(find "$dl_dir" -maxdepth 1 -type f | sort | head -n 1 || true)"
+            else
+              echo "Downloading HarmonyOS Command Line Tools from private HTTPS/OSS storage..."
+              archive_name="command-line-tools-linux.archive"
+              url_no_query="${CLI_URL%%\?*}"
+              case "$url_no_query" in
+                *.tar.xz) archive_name="command-line-tools-linux.tar.xz" ;;
+                *.tar.gz) archive_name="command-line-tools-linux.tar.gz" ;;
+                *.tgz) archive_name="command-line-tools-linux.tgz" ;;
+                *.zip) archive_name="command-line-tools-linux.zip" ;;
+              esac
+              archive_path="$dl_dir/$archive_name"
+              curl_args=(-fL --retry 3 --retry-delay 5 -o "$archive_path")
+              if [ -n "${CLI_AUTH_HEADER:-}" ]; then
+                curl_args+=(-H "$CLI_AUTH_HEADER")
+              fi
+              curl "${curl_args[@]}" "$CLI_URL"
+            fi
+
+            if [ -z "$archive_path" ] || [ ! -f "$archive_path" ]; then
+              echo "::error::Failed to download HarmonyOS Command Line Tools archive from private storage." >&2
+              exit 1
+            fi
+
+            if [ -n "${CLI_SHA256// /}" ]; then
+              expected_sha="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+              echo "$expected_sha  $archive_path" | sha256sum -c -
+            fi
+
+            case "$archive_path" in
+              *.zip)
+                unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
+                ;;
+              *.tar.gz|*.tgz)
+                tar -xzf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+                ;;
+              *.tar.xz)
+                tar -xJf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+                ;;
+              *)
+                if unzip -tq "$archive_path" >/dev/null 2>&1; then
+                  unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
+                else
+                  tar -xf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+                fi
+                ;;
+            esac
+            rm -rf "$dl_dir"
+          fi
+
+          find "$OHOS_CLI_CACHE_DIR" \( -path '*/bin/*' -o -name 'hvigorw' -o -name 'ohpm' -o -name 'node' \) -type f -exec chmod +x {} + 2>/dev/null || true
+
+          toolchain_file="$(find "$OHOS_CLI_CACHE_DIR" -type f -path '*/native/build/cmake/ohos.toolchain.cmake' 2>/dev/null | sort | head -n 1 || true)"
+          if [ -z "$toolchain_file" ] || [ ! -f "$toolchain_file" ]; then
+            echo "::error::Could not locate native/build/cmake/ohos.toolchain.cmake under $OHOS_CLI_CACHE_DIR." >&2
+            exit 1
+          fi
+          ohos_sdk_native="$(dirname "$(dirname "$(dirname "$toolchain_file")")")"
+          native_parent="$(dirname "$ohos_sdk_native")"
+          if [ "$(basename "$native_parent")" = "openharmony" ]; then
+            default_dir="$(dirname "$native_parent")"
+            if [ "$(basename "$default_dir")" = "default" ]; then
+              sdk_home="$(dirname "$default_dir")"
+            else
+              sdk_home="$default_dir"
+            fi
+          else
+            sdk_home="$native_parent"
+          fi
+          deveco_home="$(dirname "$sdk_home")"
+
+          hvigorw_bin="$(find "$OHOS_CLI_CACHE_DIR" -type f -name 'hvigorw' 2>/dev/null | sort | head -n 1 || true)"
+          ohpm_bin="$(find "$OHOS_CLI_CACHE_DIR" -type f -name 'ohpm' 2>/dev/null | sort | head -n 1 || true)"
+          hap_sign_tool="$(find "$OHOS_CLI_CACHE_DIR" -type f -name 'hap-sign-tool.jar' 2>/dev/null | sort | head -n 1 || true)"
+          node_bin="$(find "$OHOS_CLI_CACHE_DIR" -type f -path '*/node/bin/node' 2>/dev/null | sort | head -n 1 || true)"
+
+          if [ -z "$hvigorw_bin" ] || [ ! -x "$hvigorw_bin" ]; then
+            echo "::error::Could not locate executable hvigorw under $OHOS_CLI_CACHE_DIR." >&2
+            exit 1
+          fi
+          if [ -z "$ohpm_bin" ] || [ ! -x "$ohpm_bin" ]; then
+            echo "::error::Could not locate executable ohpm under $OHOS_CLI_CACHE_DIR." >&2
+            exit 1
+          fi
+
+          cli_bin_dir="$(dirname "$hvigorw_bin")"
+          echo "$cli_bin_dir" >> "$GITHUB_PATH"
+          if [ -n "$node_bin" ]; then
+            echo "$(dirname "$node_bin")" >> "$GITHUB_PATH"
+          fi
+          if [ "$(dirname "$ohpm_bin")" != "$cli_bin_dir" ]; then
+            echo "$(dirname "$ohpm_bin")" >> "$GITHUB_PATH"
+          fi
+
+          echo "DEVECO_HOME=$deveco_home"
+          echo "DEVECO_SDK_HOME=$sdk_home"
+          echo "OHOS_SDK_NATIVE=$ohos_sdk_native"
+          echo "HVIGORW_BIN=$hvigorw_bin"
+          echo "OHPM_BIN=$ohpm_bin"
+          if [ -n "$hap_sign_tool" ]; then
+            echo "COHAVORA_OHOS_HAP_SIGN_TOOL=$hap_sign_tool"
+          fi
+
+          {
+            echo "DEVECO_HOME=$deveco_home"
+            echo "DEVECO_SDK_HOME=$sdk_home"
+            echo "OHOS_SDK_HOME=$sdk_home"
+            echo "OHOS_SDK_NATIVE=$ohos_sdk_native"
+            echo "OHOS_NDK_HOME=$ohos_sdk_native"
+            echo "HVIGORW_BIN=$hvigorw_bin"
+            echo "OHPM_BIN=$ohpm_bin"
+          } >> "$GITHUB_ENV"
+          if [ -n "$hap_sign_tool" ]; then
+            echo "COHAVORA_OHOS_HAP_SIGN_TOOL=$hap_sign_tool" >> "$GITHUB_ENV"
+          fi
+
+      - name: Locate vcpkg and ensure pinned baseline is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$(python3 -B -c "import json; print(json.load(open('build/vcpkg/vcpkg.json', encoding='utf-8'))['builtin-baseline'])")"
+          vcpkg_root=""
+          for candidate in "${VCPKG_ROOT:-}" "${VCPKG_INSTALLATION_ROOT:-}" "/usr/local/share/vcpkg"; do
+            if [ -n "$candidate" ] && [ -f "$candidate/scripts/buildsystems/vcpkg.cmake" ] && [ -d "$candidate/.git" ]; then
+              vcpkg_root="$candidate"
+              break
+            fi
+          done
+          if [ -n "$vcpkg_root" ]; then
+            echo "Using pre-installed git-backed vcpkg: $vcpkg_root"
+            if ! git -C "$vcpkg_root" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+              git -C "$vcpkg_root" fetch --depth=1 origin "$baseline" || git -C "$vcpkg_root" fetch origin
+            fi
+          else
+            echo "Pre-installed vcpkg checkout lacks .git; cloning blobless microsoft/vcpkg checkout..."
+            vcpkg_root="${RUNNER_TEMP}/vcpkg"
+            if [ ! -d "$vcpkg_root/.git" ]; then
+              rm -rf "$vcpkg_root"
+              git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$vcpkg_root"
+            fi
+            git -C "$vcpkg_root" checkout --force "$baseline"
+          fi
+          if [ ! -x "$vcpkg_root/vcpkg" ]; then
+            "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          echo "VCPKG_ROOT=$vcpkg_root" >> "$GITHUB_ENV"
+
+      - name: Restore vcpkg binary cache and pinned HarmonyOS WebRTC archive
+        id: restore-deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-bincache
+            deps/.archives
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+          restore-keys: |
+            ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-
+
+      - name: Prepare pinned HarmonyOS arm64 WebRTC SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B build/prepare/prepare.py --ohos-arm64-webrtc-only
+          test -f deps/webrtc-ohos-arm64/lib/Release/libwebrtc.a
+
+      - name: Install vcpkg HarmonyOS dependencies and locate version-matched host protoc
+        shell: bash
+        env:
+          KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
+          VCPKG_TRIPLET: ${{ steps.config.outputs.vcpkg_triplet }}
+        run: |
+          set -euo pipefail
+          install_root="$PWD/out/build/${KERNEL_PRESET}/vcpkg_installed"
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet="$VCPKG_TRIPLET" \
+            --host-triplet=x64-linux \
+            --overlay-triplets="$PWD/build/vcpkg/triplets" \
+            --x-manifest-root="$PWD/build/vcpkg" \
+            --x-install-root="$install_root"
+
+          host_protoc="$install_root/x64-linux/tools/protobuf/protoc"
+          if [ ! -x "$host_protoc" ]; then
+            host_protoc="$(find "$install_root/x64-linux/tools/protobuf" -maxdepth 1 -type f -name 'protoc*' -executable 2>/dev/null | sort | head -n 1 || true)"
+          fi
+          if [ -z "$host_protoc" ] || [ ! -x "$host_protoc" ]; then
+            echo "::error::Could not locate host protoc under $install_root/x64-linux/tools/protobuf" >&2
+            exit 1
+          fi
+          "$host_protoc" --version
+          echo "COHAVORA_HOST_PROTOC=$host_protoc" >> "$GITHUB_ENV"
+
+      - name: Save vcpkg binary cache and HarmonyOS WebRTC archive
+        if: steps.restore-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-bincache
+            deps/.archives
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+
+      - name: Restore ccache
+        if: steps.config.outputs.use_ccache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-
+            ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-
+
+      - name: Configure, build, and stage HarmonyOS C++ NAPI kernel
+        id: ohos-napi-build
+        shell: bash
+        env:
+          KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
+          STAGE_BUILD_TYPE: ${{ steps.config.outputs.stage_build_type }}
+          USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          cmake_args=(
+            --preset "$KERNEL_PRESET"
+            "-DVCPKG_OVERLAY_TRIPLETS=$PWD/build/vcpkg/triplets"
+            "-DCOHAVORA_HOST_PROTOC=$COHAVORA_HOST_PROTOC"
+          )
+          if [ "$USE_CCACHE" = "true" ]; then
+            export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+            export CCACHE_NOHASHDIR=true
+            export CCACHE_COMPRESS=true
+            export CCACHE_COMPRESSLEVEL=6
+            export CCACHE_MAXSIZE=1G
+            export CCACHE_COMPILERCHECK=content
+            export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime
+            cmake_args+=(
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            )
+            ccache -z
+          fi
+          cmake "${cmake_args[@]}"
+          cmake --build --preset "$KERNEL_PRESET" --parallel
+          if [ "$USE_CCACHE" = "true" ]; then
+            ccache -s
+          fi
+          napi_so="out/build/${KERNEL_PRESET}/libcohavora_ohos_napi.so"
+          test -f "$napi_so"
+          ls -lh "$napi_so"
+          python3 -B harmony/scripts/stage_native_libs.py \
+            --build-type "$STAGE_BUILD_TYPE" \
+            --arch arm64-v8a \
+            --clean-unselected \
+            --ndk-root "$OHOS_SDK_NATIVE"
+
+      - name: Save ccache
+        if: always() && steps.config.outputs.use_ccache == 'true' && steps.ohos-napi-build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Decode HarmonyOS release signing material
+        if: steps.config.outputs.build_mode == 'release'
+        shell: bash
+        env:
+          COHAVORA_OHOS_STORE_FILE_BASE64: ${{ secrets.COHAVORA_OHOS_STORE_FILE_BASE64 }}
+          COHAVORA_OHOS_PROFILE_BASE64: ${{ secrets.COHAVORA_OHOS_PROFILE_BASE64 }}
+          COHAVORA_OHOS_CERTPATH_BASE64: ${{ secrets.COHAVORA_OHOS_CERTPATH_BASE64 }}
+        run: |
+          set -euo pipefail
+          signing_dir="${RUNNER_TEMP}/ohos-signing"
+          rm -rf "$signing_dir"
+          mkdir -p "$signing_dir"
+          chmod 700 "$signing_dir"
+          store_file="$signing_dir/release.p12"
+          profile_file="$signing_dir/release.p7b"
+          cert_file="$signing_dir/release.cer"
+          printf '%s' "$COHAVORA_OHOS_STORE_FILE_BASE64" | base64 --decode > "$store_file"
+          printf '%s' "$COHAVORA_OHOS_PROFILE_BASE64" | base64 --decode > "$profile_file"
+          printf '%s' "$COHAVORA_OHOS_CERTPATH_BASE64" | base64 --decode > "$cert_file"
+          chmod 600 "$store_file" "$profile_file" "$cert_file"
+          {
+            echo "COHAVORA_OHOS_STORE_FILE=$store_file"
+            echo "COHAVORA_OHOS_PROFILE=$profile_file"
+            echo "COHAVORA_OHOS_CERTPATH=$cert_file"
+          } >> "$GITHUB_ENV"
+
+      - name: Build HarmonyOS HAP via ohpm and hvigorw
+        shell: bash
+        env:
+          BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+          HVIGOR_BUILD_MODE: ${{ steps.config.outputs.hvigor_build_mode }}
+          COHAVORA_OHOS_STORE_PASSWORD: ${{ secrets.COHAVORA_OHOS_STORE_PASSWORD }}
+          COHAVORA_OHOS_KEY_ALIAS: ${{ secrets.COHAVORA_OHOS_KEY_ALIAS }}
+          COHAVORA_OHOS_KEY_PASSWORD: ${{ secrets.COHAVORA_OHOS_KEY_PASSWORD }}
+          COHAVORA_OHOS_SIGN_ALG: ${{ vars.COHAVORA_OHOS_SIGN_ALG }}
+          COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
+        run: |
+          set -euo pipefail
+          cd harmony
+          "$OHPM_BIN" install --all
+          if [ "$BUILD_MODE" = "unsigned-release" ]; then
+            export COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1
+          fi
+          "$HVIGORW_BIN" assembleHap --mode module -p module=entry@default -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
+
+      - name: Stage HAP, run release/hygiene verification, and generate SHA-256 sums
+        shell: bash
+        env:
+          BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+          COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
+          COHAVORA_OHOS_EXPECTED_CERT_SHA256: ${{ vars.COHAVORA_OHOS_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          rm -rf "$OHOS_FINAL_DIR"
+          mkdir -p "$OHOS_FINAL_DIR"
+
+          app_version="$(python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("harmony/AppScope/app.json5").read_text(encoding="utf-8")
+          match = re.search(r'"versionName"\s*:\s*"([^"]+)"', text)
+          if not match:
+              raise SystemExit("Could not find versionName in harmony/AppScope/app.json5")
+          print(match.group(1))
+          PY
+          )"
+
+          out_dir="harmony/entry/build/default/outputs/default"
+          case "$BUILD_MODE" in
+            release)
+              src="$out_dir/entry-default-signed.hap"
+              dst="$OHOS_FINAL_DIR/Cohavora-${app_version}-ohos-arm64-release.hap"
+              cp "$src" "$dst"
+              verify_args=(
+                -B harmony/scripts/verify_ohos_release.py
+                --hap "$dst"
+                --cert "$COHAVORA_OHOS_CERTPATH"
+                --pubkey-hex "$COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX"
+                --deveco-home "$DEVECO_HOME"
+              )
+              if [ -n "${COHAVORA_OHOS_EXPECTED_CERT_SHA256// /}" ]; then
+                verify_args+=(--expected-cert-sha256 "$COHAVORA_OHOS_EXPECTED_CERT_SHA256")
+              fi
+              if [ -n "${COHAVORA_OHOS_HAP_SIGN_TOOL:-}" ]; then
+                verify_args+=(--hap-sign-tool "$COHAVORA_OHOS_HAP_SIGN_TOOL")
+              fi
+              python3 "${verify_args[@]}"
+              ;;
+            unsigned-release)
+              src="$out_dir/entry-default-unsigned.hap"
+              dst="$OHOS_FINAL_DIR/Cohavora-${app_version}-ohos-arm64-unsigned.hap"
+              cp "$src" "$dst"
+              python3 -B harmony/scripts/verify_ohos_release.py \
+                --check-hygiene-only \
+                --hap "$dst" \
+                --deveco-home "$DEVECO_HOME"
+              ;;
+            debug)
+              if [ -f "$out_dir/entry-default-unsigned.hap" ]; then
+                src="$out_dir/entry-default-unsigned.hap"
+              else
+                src="$out_dir/entry-default-signed.hap"
+              fi
+              dst="$OHOS_FINAL_DIR/Cohavora-${app_version}-ohos-arm64-debug.hap"
+              cp "$src" "$dst"
+              ;;
+          esac
+
+          (
+            cd "$OHOS_FINAL_DIR"
+            shopt -s nullglob
+            files=(*.hap)
+            sha256sum "${files[@]}" > SHA256SUMS-ohos-arm64.txt
+            cat SHA256SUMS-ohos-arm64.txt
+          )
+
+      - name: Clean up decoded HarmonyOS signing material
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/ohos-signing"
+
+      - name: Upload HarmonyOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.config.outputs.artifact_name }}
+          path: out/harmony-release/final/*
+          if-no-files-found: error
+
+      - name: Create or update GitHub Draft Release
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$OHOS_FINAL_DIR"/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No HarmonyOS artifacts found to attach to the draft release." >&2
+            exit 1
+          fi
+          notes="$(cat <<'EOF'
+          Signed HarmonyOS NEXT arm64-v8a HAP artifacts built via GitHub Actions.
+
+          **Before publishing this draft release**: download the signed HAP and run `packaging/updates/ohos_update_manifest.py` offline with the Ed25519 release private key and verify the manifest without modifying the HAP bytes.
+          EOF
+          )"
+          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
+            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
+              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          fi
