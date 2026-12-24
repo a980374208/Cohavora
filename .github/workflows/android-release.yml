@@ -16,6 +16,11 @@ on:
           - release
           - direct-release
           - debug
+      use_ccache:
+        description: Enable ccache C/C++ compiler cache across CI runs
+        required: false
+        default: true
+        type: boolean
       publish_draft_release:
         description: Create or update a GitHub Draft Release (release/direct-release only)
         required: false
@@ -48,6 +53,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_BUILD_MODE: ${{ inputs.build_mode }}
+          INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           SECRET_KEYSTORE_B64: ${{ secrets.COHAVORA_ANDROID_KEYSTORE_BASE64 }}
@@ -61,10 +67,12 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
             build_mode="release"
+            use_ccache="true"
             publish_draft="true"
             release_tag="$REF_NAME"
           else
             build_mode="${INPUT_BUILD_MODE:-local-release}"
+            use_ccache="${INPUT_USE_CCACHE:-true}"
             publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
             release_tag="${INPUT_RELEASE_TAG:-}"
           fi
@@ -127,6 +135,7 @@ jobs:
             echo "build_mode=$build_mode"
             echo "kernel_preset=$kernel_preset"
             echo "artifact_name=cohavora-android-arm64-$build_mode"
+            echo "use_ccache=$use_ccache"
             echo "publish_draft_release=$publish_draft"
             echo "release_tag=$release_tag"
           } >> "$GITHUB_OUTPUT"
@@ -134,6 +143,7 @@ jobs:
           {
             echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
             echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
             echo "ANDROID_FINAL_DIR=out/android-release/final"
           } >> "$GITHUB_ENV"
 
@@ -154,9 +164,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1; then
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1 || ! command -v ccache >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ninja-build nasm
+            sudo apt-get install -y --no-install-recommends ninja-build nasm ccache
           fi
 
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -329,18 +339,59 @@ jobs:
             deps/.archives
           key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
 
+      - name: Restore ccache
+        if: steps.config.outputs.use_ccache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-
+            android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-ccache-${{ steps.config.outputs.kernel_preset }}-
+
       - name: Configure and build C++ Android JNI kernel
+        id: android-jni-build
         shell: bash
         env:
           KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
+          USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
         run: |
           set -euo pipefail
-          cmake --preset "$KERNEL_PRESET" -DCOHAVORA_HOST_PROTOC="$COHAVORA_HOST_PROTOC"
+          mkdir -p "$CCACHE_DIR"
+          cmake_args=(
+            --preset "$KERNEL_PRESET"
+            "-DCOHAVORA_HOST_PROTOC=$COHAVORA_HOST_PROTOC"
+          )
+          if [ "$USE_CCACHE" = "true" ]; then
+            export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+            export CCACHE_NOHASHDIR=true
+            export CCACHE_COMPRESS=true
+            export CCACHE_COMPRESSLEVEL=6
+            export CCACHE_MAXSIZE=1G
+            export CCACHE_COMPILERCHECK=content
+            export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime
+            cmake_args+=(
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            )
+            ccache -z
+          fi
+          cmake "${cmake_args[@]}"
           cmake --build --preset "$KERNEL_PRESET" --parallel
+          if [ "$USE_CCACHE" = "true" ]; then
+            ccache -s
+          fi
           jni_so="out/build/${KERNEL_PRESET}/libcohavora_kernel_jni.so"
           test -f "$jni_so"
           ls -lh "$jni_so"
           readelf -l "$jni_so" | grep -E 'LOAD|Align' || true
+
+      - name: Save ccache
+        if: always() && steps.config.outputs.use_ccache == 'true' && steps.android-jni-build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Decode Android production keystore
         if: steps.config.outputs.build_mode == 'release' || steps.config.outputs.build_mode == 'direct-release'

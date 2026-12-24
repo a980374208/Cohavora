@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      use_ccache:
+        description: Enable ccache C/C++ compiler cache for manual builds (skipped on official release tag pushes)
+        required: false
+        default: true
+        type: boolean
       wait_timeout_seconds:
         description: Seconds to wait for each SignPath signing request completion
         required: false
@@ -75,12 +80,14 @@ jobs:
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run_self_signed }}
+          INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
           SIGNPATH_API_TOKEN_VALUE: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORG_ID_VALUE: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
           $isTagPush = ($env:EVENT_NAME -eq 'push')
           $dryRun = (-not $isTagPush) -and ($env:INPUT_DRY_RUN -eq 'true')
+          $useCcache = if ($isTagPush) { 'false' } else { $env:INPUT_USE_CCACHE }
           $policy = if ($isTagPush) { 'release-signing' } else { $env:INPUT_POLICY }
           if ($policy -notin @('test-signing', 'release-signing')) {
             throw "Unsupported signing policy: $policy"
@@ -118,11 +125,14 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "artifact_name=$artifactName"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "include_hevc=$includeHevc"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "external_renderers=$externalRenderers"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "use_ccache=$useCcache"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "wait_timeout_seconds=$waitTimeout"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "publish_draft_release=$publishDraft"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "release_tag=$releaseTag"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "PYTHONPYCACHEPREFIX=$(Join-Path $env:RUNNER_TEMP 'pycache')"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=$(Join-Path $env:RUNNER_TEMP 'vcpkg-bincache')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'ccache')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_TOOL_DIR=$(Join-Path $env:RUNNER_TEMP 'ccache-4.14.4')"
 
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
@@ -295,6 +305,54 @@ jobs:
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "INNO_ISCC=$isccPath"
 
+      - name: Cache ccache 4.14.4 x64
+        if: steps.config.outputs.use_ccache == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\ccache-4.14.4
+          key: ccache-4.14.4-win64-e3084bd36603
+
+      - name: Install pinned ccache 4.14.4 x64
+        if: steps.config.outputs.use_ccache == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ccacheExe = Join-Path $env:CCACHE_TOOL_DIR 'ccache.exe'
+          if (-not (Test-Path -LiteralPath $ccacheExe -PathType Leaf)) {
+            $zipUrl = 'https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip'
+            $expectedSha256 = 'e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e'
+            $zipPath = Join-Path $env:RUNNER_TEMP 'ccache-4.14.4-windows-x86_64.zip'
+            $extractDir = Join-Path $env:RUNNER_TEMP 'ccache-extract'
+            Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
+            $actualSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+              throw "ccache 4.14.4 SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+            }
+            if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+            if (Test-Path -LiteralPath $env:CCACHE_TOOL_DIR) { Remove-Item -LiteralPath $env:CCACHE_TOOL_DIR -Recurse -Force }
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+            [void](New-Item -ItemType Directory -Path $env:CCACHE_TOOL_DIR -Force)
+            Move-Item -Path (Join-Path $extractDir 'ccache-4.14.4-windows-x86_64\*') -Destination $env:CCACHE_TOOL_DIR -Force
+            Remove-Item -LiteralPath $extractDir -Recurse -Force
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          if (-not (Test-Path -LiteralPath $ccacheExe -PathType Leaf)) {
+            throw "ccache.exe not found at $ccacheExe"
+          }
+          & $ccacheExe --version
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $env:CCACHE_TOOL_DIR
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_EXE=$ccacheExe"
+
+      - name: Restore ccache
+        if: steps.config.outputs.use_ccache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: win-x64-ccache-msvc-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            win-x64-ccache-msvc-${{ github.sha }}-
+            win-x64-ccache-msvc-
+
       - name: Locate Windows SDK signtool.exe
         shell: pwsh
         run: |
@@ -308,10 +366,12 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "WINDOWS_SIGNTOOL=$signtool"
 
       - name: Configure and build Release (windows-clion-release)
+        id: win-build
         shell: pwsh
         env:
           TRUSTED_PUBLISHER: ${{ steps.config.outputs.trusted_publisher_name }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
         run: |
           $ErrorActionPreference = 'Stop'
           $configureArgs = @('--preset', 'windows-clion-release')
@@ -321,6 +381,20 @@ jobs:
           if ($env:EXTERNAL_RENDERERS -eq 'true') {
             $configureArgs += '-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF'
           }
+          if ($env:USE_CCACHE -eq 'true') {
+            [void](New-Item -ItemType Directory -Path $env:CCACHE_DIR -Force)
+            $env:CCACHE_BASEDIR = $env:GITHUB_WORKSPACE
+            $env:CCACHE_NOHASHDIR = 'true'
+            $env:CCACHE_COMPRESS = 'true'
+            $env:CCACHE_COMPRESSLEVEL = '6'
+            $env:CCACHE_MAXSIZE = '1.5G'
+            $env:CCACHE_COMPILERCHECK = 'content'
+            $env:CCACHE_SLOPPINESS = 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
+            $ccacheCmake = $env:CCACHE_EXE -replace '\\', '/'
+            $configureArgs += "-DCMAKE_C_COMPILER_LAUNCHER=$ccacheCmake"
+            $configureArgs += "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccacheCmake"
+            & $env:CCACHE_EXE -z
+          }
           & cmake @configureArgs
           if ($LASTEXITCODE -ne 0) {
             throw 'CMake configure failed.'
@@ -329,8 +403,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'CMake Release build failed.'
           }
+          if ($env:USE_CCACHE -eq 'true') {
+            & $env:CCACHE_EXE -s
+          }
           $appBuildDir = (Resolve-Path 'out/build/windows-clion-release/src/app/Release').Path
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "APP_BUILD_DIR=$appBuildDir"
+
+      - name: Save ccache
+        if: always() && steps.config.outputs.use_ccache == 'true' && steps.win-build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: win-x64-ccache-msvc-${{ github.sha }}-${{ github.run_id }}
 
       - name: Stage 1 - Prepare payload and pre-signed uninstaller stub
         id: stage1-prepare

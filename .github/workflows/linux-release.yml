@@ -21,6 +21,11 @@ on:
         required: false
         default: '1'
         type: string
+      use_ccache:
+        description: Enable ccache C/C++ compiler cache across CI runs
+        required: false
+        default: true
+        type: boolean
       publish_draft_release:
         description: Create or update a GitHub Draft Release with Linux artifacts
         required: false
@@ -55,6 +60,7 @@ jobs:
           INPUT_INCLUDE_HEVC: ${{ inputs.include_hevc }}
           INPUT_EXTERNAL_RENDERERS: ${{ inputs.external_renderers }}
           INPUT_DEBIAN_REVISION: ${{ inputs.debian_revision }}
+          INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
@@ -63,12 +69,14 @@ jobs:
             include_hevc="false"
             external_renderers="false"
             debian_revision="1"
+            use_ccache="true"
             publish_draft="true"
             release_tag="$REF_NAME"
           else
             include_hevc="${INPUT_INCLUDE_HEVC:-false}"
             external_renderers="${INPUT_EXTERNAL_RENDERERS:-false}"
             debian_revision="${INPUT_DEBIAN_REVISION:-1}"
+            use_ccache="${INPUT_USE_CCACHE:-true}"
             publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
             release_tag="${INPUT_RELEASE_TAG:-}"
           fi
@@ -86,6 +94,7 @@ jobs:
             echo "include_hevc=$include_hevc"
             echo "external_renderers=$external_renderers"
             echo "debian_revision=$debian_revision"
+            echo "use_ccache=$use_ccache"
             echo "publish_draft_release=$publish_draft"
             echo "release_tag=$release_tag"
             echo "artifact_name=cohavora-linux-ubuntu2204-x64"
@@ -94,6 +103,7 @@ jobs:
           {
             echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
             echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
             echo "CMAKE_CACHE_DIR=${RUNNER_TEMP}/cmake-3.31.6"
             echo "LINUX_FINAL_DIR=out/linux-release/final"
           } >> "$GITHUB_ENV"
@@ -117,6 +127,16 @@ jobs:
           key: linux-ubuntu2204-x64-deps-cmake3316-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/linux-packages.json', 'build/prepare/h265-runtime-linux-profile.json') }}
           restore-keys: |
             linux-ubuntu2204-x64-deps-cmake3316-
+
+      - name: Restore ccache
+        if: steps.config.outputs.use_ccache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: linux-ubuntu2204-x64-ccache-gcc12-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            linux-ubuntu2204-x64-ccache-gcc12-${{ github.sha }}-
+            linux-ubuntu2204-x64-ccache-gcc12-
 
       - name: Install pinned Kitware CMake 3.31.6 Linux x86_64
         shell: bash
@@ -164,14 +184,16 @@ jobs:
           test -f deps/webrtc/metadata/package.json
 
       - name: Build Release and package DEB / TXZ inside Ubuntu 22.04 baseline container
+        id: linux-build
         shell: bash
         env:
           INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
           DEBIAN_REVISION: ${{ steps.config.outputs.debian_revision }}
+          USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
         run: |
           set -euo pipefail
-          mkdir -p out
+          mkdir -p out "$CCACHE_DIR"
           rm -rf "$LINUX_FINAL_DIR"
           container_script="${RUNNER_TEMP}/linux-build-in-container.sh"
           cat <<'EOF' > "$container_script"
@@ -179,14 +201,15 @@ jobs:
             chown -R "$HOST_UID:$HOST_GID" \
               "$PWD/out" \
               "$VCPKG_DEFAULT_BINARY_CACHE" \
-              "$VCPKG_ROOT" 2>/dev/null || true
+              "$VCPKG_ROOT" \
+              "$CCACHE_DIR" 2>/dev/null || true
           }
           trap cleanup EXIT
 
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential gcc-12 g++-12 git python3 perl ninja-build pkg-config \
+            build-essential gcc-12 g++-12 git python3 perl ninja-build pkg-config ccache \
             ca-certificates curl zip unzip tar zstd xz-utils file dpkg-dev binutils \
             autoconf automake libtool nasm \
             libssl-dev libfreetype-dev libfontconfig-dev libgl1-mesa-dev libegl1-mesa-dev \
@@ -223,6 +246,20 @@ jobs:
           if [ "$EXTERNAL_RENDERERS" = "true" ]; then
             configure_args+=(-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF)
           fi
+          if [ "$USE_CCACHE" = "true" ]; then
+            export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+            export CCACHE_NOHASHDIR=true
+            export CCACHE_COMPRESS=true
+            export CCACHE_COMPRESSLEVEL=6
+            export CCACHE_MAXSIZE=1.5G
+            export CCACHE_COMPILERCHECK=content
+            export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime
+            configure_args+=(
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            )
+            ccache -z
+          fi
 
           cmake "${configure_args[@]}"
           python3 -B packaging/linux/package.py \
@@ -230,6 +267,9 @@ jobs:
             --generator all \
             --output-directory "$LINUX_FINAL_DIR" \
             --parallel "$(nproc)"
+          if [ "$USE_CCACHE" = "true" ]; then
+            ccache -s
+          fi
 
           python3 -B - <<'PY'
           import re
@@ -286,8 +326,18 @@ jobs:
             -e EXTERNAL_RENDERERS \
             -e DEBIAN_REVISION \
             -e LINUX_FINAL_DIR \
+            -e USE_CCACHE \
+            -e CCACHE_DIR \
+            -e GITHUB_WORKSPACE \
             ubuntu:22.04 bash -euo pipefail "$container_script"
           rm -f "$container_script"
+
+      - name: Save ccache
+        if: always() && steps.config.outputs.use_ccache == 'true' && steps.linux-build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: linux-ubuntu2204-x64-ccache-gcc12-${{ github.sha }}-${{ github.run_id }}
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
