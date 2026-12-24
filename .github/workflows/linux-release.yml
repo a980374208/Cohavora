@@ -273,6 +273,8 @@ jobs:
             ccache -s
           fi
 
+          rm -rf "$LINUX_FINAL_DIR/_CPack_Packages"
+
           python3 -B - <<'PY'
           import re
           import subprocess
