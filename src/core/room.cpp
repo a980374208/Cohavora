@@ -6126,7 +6126,6 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
         remote_channels = remote_data_channels_;
         local = local_participant_;
         for (const auto& [key, intent] : subscription_intents_) {
-            if (snapshot) snapshot->revisions[key] = intent.revision;
             const auto participant = remote_participants_.find(key.participant_sid);
             const bool live_pub = participant != remote_participants_.end() && participant->second &&
                 participant->second->identity() == key.participant_identity &&
@@ -6136,6 +6135,7 @@ proto::SyncState Room::BuildSyncState(SubscriptionSyncSnapshot* snapshot) const 
                 disabled_track_sids.push_back(key.track_sid);
             }
             if (intent.subscribed == auto_subscribe) continue;
+            if (snapshot) snapshot->revisions[key] = intent.revision;
             subscription_exceptions[key.participant_sid].push_back(key.track_sid);
         }
         for (const auto& [publisher_sid, last_seq] : reliable_rx_states_) {
@@ -6627,6 +6627,21 @@ asio::awaitable<void> Room::AttemptReconnect(
                 }
                 co_await RestartIceConnections(restart_res.reconnect_response, media_budget);
 
+                webrtc::scoped_refptr<webrtc::PeerConnectionInterface> reconcile_pc;
+                {
+                    std::lock_guard lock(room_mutex_);
+                    if (IsSignalGenerationCurrentLocked(reconnect_generation) &&
+                        installed_session_generation_ == reconnect_generation &&
+                        connection_state_ == ConnectionState::Reconnecting &&
+                        !reconnect_disabled_) {
+                        const bool single_pc =
+                            signal_client_ && signal_client_->is_single_pc_mode_active();
+                        reconcile_pc = single_pc ? publisher_pc_ : subscriber_pc_;
+                    }
+                }
+                const auto active_remote_tracks =
+                    SnapshotActiveRemoteTracks(reconcile_pc);
+
                 LifecycleListenerDelivery reconnected_delivery;
                 {
                     std::lock_guard lock(room_mutex_);
@@ -6643,6 +6658,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                     reconnect_attempts_ = 0;
                     reconnect_active_ = false;
                     FinishSubscriptionRecoveryLocked(subscription_snapshot, signal);
+                    ReconcileUnsubscribedActiveRemoteTracksLocked(active_remote_tracks);
                     EnqueueRosterLocked();
                     ScheduleSubscriptionDrainLocked();
                     OnFrameTraceSessionConnectedLocked(reconnect_generation);

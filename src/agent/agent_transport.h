@@ -49,6 +49,7 @@ struct AgentChatRequest {
 	QVector<AgentToolDefinition> tools;
 	bool stream = true;
 	bool enableFollowupExtraction = false;
+	QString responseLanguage;
 };
 
 struct AgentStreamDelta {
