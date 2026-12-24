@@ -970,6 +970,19 @@ def preflight_inputs(
         validate_webrtc_archive(webrtc_archive_path)
 
 
+_QT_OBJECT_LIBRARY_DIRS = {"objects-release", "objects-debug"}
+_LIBRARIES_ALWAYS_IGNORE = shutil.ignore_patterns(".git*", "*.tlog", "*.pch")
+_LIBRARIES_OBJ_IGNORE = shutil.ignore_patterns("*.obj")
+
+
+def libraries_ignore_names(directory, names):
+    ignored = set(_LIBRARIES_ALWAYS_IGNORE(directory, names))
+    if not any(part.lower() in _QT_OBJECT_LIBRARY_DIRS
+               for part in Path(directory).parts):
+        ignored.update(_LIBRARIES_OBJ_IGNORE(directory, names))
+    return ignored
+
+
 def prepare_libraries(qt_archive_path: Path = None, libraries_source: Path = None,
                       target_deps_dir: Path = None, no_repair: bool = False):
     stage_name = "libraries"
@@ -1046,7 +1059,7 @@ def prepare_libraries(qt_archive_path: Path = None, libraries_source: Path = Non
                 source_root = find_libraries_root(extracted)
                 # Only our temporary extraction may be moved. External sources stay intact.
                 source_root.rename(candidate)
-                ignore = shutil.ignore_patterns(".git*", "*.obj", "*.tlog", "*.pch")
+                ignore = libraries_ignore_names
                 for directory, dirs, files in os.walk(candidate, topdown=True):
                     ignored = ignore(directory, dirs + files)
                     for name in ignored:
@@ -1057,8 +1070,7 @@ def prepare_libraries(qt_archive_path: Path = None, libraries_source: Path = Non
                         else:
                             path.unlink()
             else:
-                ignore = shutil.ignore_patterns(".git*", "*.obj", "*.tlog", "*.pch")
-                shutil.copytree(source_root, candidate, ignore=ignore)
+                shutil.copytree(source_root, candidate, ignore=libraries_ignore_names)
             ensure_zlib_alias(candidate)
             candidate_fingerprint = required_files_fingerprint(
                 candidate, LIBRARIES_REQUIRED_FILES, LIBRARIES_ARCHIVE_METADATA,

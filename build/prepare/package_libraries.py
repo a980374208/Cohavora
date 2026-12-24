@@ -39,6 +39,7 @@ ARCHIVE_PREFIX = PurePosixPath("Libraries/win64")
 FIXED_TIMESTAMP = (2026, 12, 20, 0, 0, 0)
 INCLUDED_TOP_DIRS = ("Qt-6.11.0", "zlib", "mozjpeg")
 IGNORED_SUFFIXES = {".obj", ".pch", ".tlog"}
+QT_OBJECT_LIBRARY_DIRS = {"objects-release", "objects-debug"}
 
 
 def file_sha256(path: Path) -> str:
@@ -75,7 +76,11 @@ def should_package(path: Path, source_root: Path,
         return False
     if any(part.lower().startswith(".git") for part in relative.parts):
         return False
-    return path.suffix.lower() not in IGNORED_SUFFIXES
+    suffix = path.suffix.lower()
+    if suffix == ".obj" and any(
+            part.lower() in QT_OBJECT_LIBRARY_DIRS for part in relative.parts[:-1]):
+        return True
+    return suffix not in IGNORED_SUFFIXES
 
 
 def source_files(source_root: Path, allowed_top_dirs=INCLUDED_TOP_DIRS):
