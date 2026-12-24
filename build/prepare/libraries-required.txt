@@ -33,5 +33,14 @@ Qt-6.11.0/bin/lupdate.exe
 Qt-6.11.0/bin/lrelease.exe
 Qt-6.11.0/translations/qtbase_zh_CN.qm
 Qt-6.11.0/lib/cmake/Qt6/Qt6Config.cmake
+Qt-6.11.0/lib/objects-Release/Gui_resources_1/.qt/rcc/qrc_qpdf_init.cpp.obj
+Qt-6.11.0/lib/objects-Release/Gui_resources_2/.qt/rcc/qrc_gui_shaders_init.cpp.obj
+Qt-6.11.0/lib/objects-Release/Widgets_resources_1/.qt/rcc/qrc_qstyle_init.cpp.obj
+Qt-6.11.0/plugins/platforms/objects-Release/QWindowsIntegrationPlugin_init/QWindowsIntegrationPlugin_init.cpp.obj
+Qt-6.11.0/plugins/styles/objects-Release/QModernWindowsStylePlugin_init/QModernWindowsStylePlugin_init.cpp.obj
+Qt-6.11.0/plugins/iconengines/objects-Release/QSvgIconPlugin_init/QSvgIconPlugin_init.cpp.obj
+Qt-6.11.0/plugins/imageformats/objects-Release/QSvgPlugin_init/QSvgPlugin_init.cpp.obj
+Qt-6.11.0/plugins/tls/objects-Release/QSchannelBackendPlugin_init/QSchannelBackendPlugin_init.cpp.obj
+Qt-6.11.0/plugins/tls/objects-Release/QTlsBackendOpenSSLPlugin_init/QTlsBackendOpenSSLPlugin_init.cpp.obj
 zlib/Release/zlibstatic.lib
 mozjpeg/release/jpeg-static.lib

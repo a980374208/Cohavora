@@ -3,8 +3,8 @@
 本文与以下正式依赖归档配套，Release 发布时应作为同级资产上传至 Tag `dependencies-qt-6.11.0-20261220`（旧 Tag `dependencies-qt-5.15.18-20260925` 需继续保留，供 Ubuntu Linux Qt 5.15.18 与历史提交构建使用）：
 
 - 归档：`cohavora-libraries-win64-qt-6.11.0-20261220.zip`
-- 大小：`172,610,042` 字节
-- SHA-256：`6e8ecd24858f1b6bcabff8775cc931405b4a1d0a152b8454124fb4642fa0f480`
+- 大小：`172,661,496` 字节
+- SHA-256：`c8839d7eca3423fd1b4cbc5cb37b3dd97502bbf16e97081d28a43e0811182ab6`
 - 归档根目录：`Libraries/win64`
 
 本文用于定位上游源码、重建归档中的库，以及在修改源码后生成新的正式归档。归档是可直接使用的构建输入，不是所有上游仓库的完整历史副本。
@@ -209,7 +209,7 @@ python -B build\prepare\package_libraries.py
 python -B build\prepare\package_libraries.py --metadata-only
 ```
 
-5. 使用新 Tag `dependencies-qt-6.11.0-20261220` 发布归档与同级重编指南，不要覆盖或删除旧 Tag `dependencies-qt-5.15.18-20260925`。
+5. 使用 Tag `dependencies-qt-6.11.0-20261220` 发布归档与同级重编指南，不要覆盖或删除旧 Tag `dependencies-qt-5.15.18-20260925`。
 6. 在干净环境验证依赖准备与满核 Release 构建：
 
 ```bat
@@ -231,8 +231,8 @@ $archive = 'cohavora-libraries-win64-qt-6.11.0-20261220.zip'
 预期输出：
 
 ```text
-172610042
-6e8ecd24858f1b6bcabff8775cc931405b4a1d0a152b8454124fb4642fa0f480
+172661496
+c8839d7eca3423fd1b4cbc5cb37b3dd97502bbf16e97081d28a43e0811182ab6
 ```
 
 如版本、编译参数、编译器或任一文件发生变化，应生成新的归档和校验元数据，而不是继续沿用旧哈希。
