@@ -207,7 +207,8 @@ jobs:
           else
             nm_cmd="nm"
           fi
-          if ! "$nm_cmd" --defined-only "$builtins_lib" 2>/dev/null | grep -q '__arm_tpidr2_save'; then
+          nm_out="$("$nm_cmd" --defined-only "$builtins_lib" 2>/dev/null)"
+          if [[ "$nm_out" != *'__arm_tpidr2_save'* ]]; then
             echo "::error::NDK $ndk_version ($builtins_lib) does not define __arm_tpidr2_save required by WebRTC libyuv SME." >&2
             exit 1
           fi
