@@ -173,21 +173,8 @@ jobs:
           set -euo pipefail
           mkdir -p out
           rm -rf "$LINUX_FINAL_DIR"
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
-            -v "$RUNNER_TEMP:$RUNNER_TEMP" \
-            -w "$GITHUB_WORKSPACE" \
-            -e HOST_UID="$(id -u)" \
-            -e HOST_GID="$(id -g)" \
-            -e VCPKG_ROOT \
-            -e VCPKG_DEFAULT_BINARY_CACHE \
-            -e CMAKE_CACHE_DIR \
-            -e PYTHONPYCACHEPREFIX \
-            -e INCLUDE_HEVC \
-            -e EXTERNAL_RENDERERS \
-            -e DEBIAN_REVISION \
-            -e LINUX_FINAL_DIR \
-            ubuntu:22.04 bash -euo pipefail -s <<'EOF'
+          container_script="${RUNNER_TEMP}/linux-build-in-container.sh"
+          cat <<'EOF' > "$container_script"
           cleanup() {
             chown -R "$HOST_UID:$HOST_GID" \
               "$PWD/out" \
@@ -267,10 +254,11 @@ jobs:
               sys.exit(f"GLIBCXX baseline exceeded: {max_glibcxx} > 3.4.30")
           PY
 
+          shopt -s nullglob
           deb_files=("$LINUX_FINAL_DIR"/*.deb)
           txz_files=("$LINUX_FINAL_DIR"/Cohavora-*.tar.xz)
-          test -f "${deb_files[0]}"
-          test -f "${txz_files[0]}"
+          test "${#deb_files[@]}" -gt 0
+          test "${#txz_files[@]}" -gt 0
           dpkg-deb --info "${deb_files[0]}"
 
           (
@@ -283,6 +271,23 @@ jobs:
             cat SHA256SUMS-linux-x64.txt
           )
           EOF
+          chmod +x "$container_script"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e VCPKG_ROOT \
+            -e VCPKG_DEFAULT_BINARY_CACHE \
+            -e CMAKE_CACHE_DIR \
+            -e PYTHONPYCACHEPREFIX \
+            -e INCLUDE_HEVC \
+            -e EXTERNAL_RENDERERS \
+            -e DEBIAN_REVISION \
+            -e LINUX_FINAL_DIR \
+            ubuntu:22.04 bash -euo pipefail "$container_script"
+          rm -f "$container_script"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
