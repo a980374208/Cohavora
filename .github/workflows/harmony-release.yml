@@ -192,9 +192,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1 || ! command -v ccache >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1 || ! command -v ccache >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1 || ! dpkg -s libgl1 >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ninja-build nasm ccache unzip xz-utils
+            sudo apt-get install -y --no-install-recommends ninja-build nasm ccache unzip xz-utils libgl1
           fi
 
       - name: Run HarmonyOS ArkTS static verification gates
@@ -423,6 +423,7 @@ jobs:
           key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
           restore-keys: |
             ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-
+            ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-
 
       - name: Prepare pinned HarmonyOS arm64 WebRTC SDK
         shell: bash
