@@ -98,6 +98,7 @@ jobs:
             echo "publish_draft_release=$publish_draft"
             echo "release_tag=$release_tag"
             echo "artifact_name=cohavora-linux-ubuntu2204-x64"
+            echo "artifact_dbgsym_name=cohavora-linux-ubuntu2204-x64-dbgsym"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -106,6 +107,7 @@ jobs:
             echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
             echo "CMAKE_CACHE_DIR=${RUNNER_TEMP}/cmake-3.31.6"
             echo "LINUX_FINAL_DIR=out/linux-release/final"
+            echo "LINUX_DBGSYM_DIR=out/linux-release/dbgsym"
           } >> "$GITHUB_ENV"
 
       - name: Checkout repository and desktop UI submodules
@@ -194,7 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out "$CCACHE_DIR"
-          rm -rf "$LINUX_FINAL_DIR"
+          rm -rf "$LINUX_FINAL_DIR" "$LINUX_DBGSYM_DIR"
           container_script="${RUNNER_TEMP}/linux-build-in-container.sh"
           cat <<'EOF' > "$container_script"
           cleanup() {
@@ -301,15 +303,38 @@ jobs:
           test "${#txz_files[@]}" -gt 0
           dpkg-deb --info "${deb_files[0]}"
 
+          shopt -s nullglob
+          ddeb_files=("$LINUX_FINAL_DIR"/*.ddeb)
+          if [ "${#ddeb_files[@]}" -gt 0 ]; then
+            mkdir -p "$LINUX_DBGSYM_DIR"
+            mv "${ddeb_files[@]}" "$LINUX_DBGSYM_DIR/"
+          fi
+
           (
             cd "$LINUX_FINAL_DIR"
             shopt -s nullglob
-            files=(*.deb *.ddeb *.tar.xz)
+            files=(*.deb *.tar.xz)
             IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
             unset IFS
             sha256sum "${sorted[@]}" > SHA256SUMS-linux-x64.txt
+            ls -lh
             cat SHA256SUMS-linux-x64.txt
           )
+
+          if [ -d "$LINUX_DBGSYM_DIR" ]; then
+            (
+              cd "$LINUX_DBGSYM_DIR"
+              shopt -s nullglob
+              files=(*.ddeb)
+              if [ "${#files[@]}" -gt 0 ]; then
+                IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
+                unset IFS
+                sha256sum "${sorted[@]}" > SHA256SUMS-linux-x64-dbgsym.txt
+                ls -lh
+                cat SHA256SUMS-linux-x64-dbgsym.txt
+              fi
+            )
+          fi
           EOF
           chmod +x "$container_script"
           docker run --rm \
@@ -326,6 +351,7 @@ jobs:
             -e EXTERNAL_RENDERERS \
             -e DEBIAN_REVISION \
             -e LINUX_FINAL_DIR \
+            -e LINUX_DBGSYM_DIR \
             -e USE_CCACHE \
             -e CCACHE_DIR \
             -e GITHUB_WORKSPACE \
@@ -345,6 +371,13 @@ jobs:
           name: ${{ steps.config.outputs.artifact_name }}
           path: out/linux-release/final/*
           if-no-files-found: error
+
+      - name: Upload Linux debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.config.outputs.artifact_dbgsym_name }}
+          path: out/linux-release/dbgsym/*
+          if-no-files-found: ignore
 
       - name: Create or update GitHub Draft Release
         if: steps.config.outputs.publish_draft_release == 'true'
