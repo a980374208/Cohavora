@@ -161,31 +161,69 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -LiteralPath 'build/vcpkg/vcpkg.json' -Raw | ConvertFrom-Json
+          $baseline = [string]$manifest.'builtin-baseline'
           $candidates = @($env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
           $vcpkgRoot = $null
           foreach ($candidate in $candidates) {
-            if (Test-Path -LiteralPath (Join-Path $candidate 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf) {
+            if ((Test-Path -LiteralPath (Join-Path $candidate 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $candidate '.git'))) {
               $vcpkgRoot = $candidate
               break
             }
           }
-          if (-not $vcpkgRoot) {
-            throw 'Could not locate a pre-installed vcpkg checkout on the runner.'
-          }
-          $manifest = Get-Content -LiteralPath 'build/vcpkg/vcpkg.json' -Raw | ConvertFrom-Json
-          $baseline = [string]$manifest.'builtin-baseline'
-          if ($baseline) {
-            & git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "Fetching pinned vcpkg baseline $baseline ..."
-              & git -C $vcpkgRoot fetch --depth=1 origin $baseline
+          if ($vcpkgRoot) {
+            Write-Host "Using pre-installed git-backed vcpkg: $vcpkgRoot"
+            if ($baseline) {
+              & git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
               if ($LASTEXITCODE -ne 0) {
-                & git -C $vcpkgRoot fetch origin
+                Write-Host "Fetching pinned vcpkg baseline $baseline ..."
+                & git -C $vcpkgRoot fetch --depth=1 origin $baseline
                 if ($LASTEXITCODE -ne 0) {
-                  throw "Failed to fetch vcpkg baseline commit $baseline."
+                  & git -C $vcpkgRoot fetch origin
+                  if ($LASTEXITCODE -ne 0) {
+                    throw "Failed to fetch vcpkg baseline commit $baseline."
+                  }
                 }
               }
             }
+          } else {
+            Write-Host 'Pre-installed vcpkg checkout lacks .git; cloning blobless microsoft/vcpkg checkout...'
+            $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
+            if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot '.git'))) {
+              if (Test-Path -LiteralPath $vcpkgRoot) {
+                Remove-Item -LiteralPath $vcpkgRoot -Recurse -Force
+              }
+              & git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git $vcpkgRoot
+              if ($LASTEXITCODE -ne 0) {
+                throw 'Failed to clone microsoft/vcpkg.'
+              }
+            }
+            if ($baseline) {
+              & git -C $vcpkgRoot checkout --force $baseline
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to checkout pinned vcpkg baseline $baseline."
+              }
+            } else {
+              & git -C $vcpkgRoot checkout --force HEAD
+              if ($LASTEXITCODE -ne 0) {
+                throw 'Failed to checkout vcpkg HEAD.'
+              }
+            }
+          }
+          $bootstrapBat = Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat'
+          $vcpkgExe = Join-Path $vcpkgRoot 'vcpkg.exe'
+          if (-not (Test-Path -LiteralPath $vcpkgExe -PathType Leaf)) {
+            & $bootstrapBat -disableMetrics
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Failed to bootstrap vcpkg.'
+            }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf)) {
+            throw "Missing vcpkg.cmake toolchain under $vcpkgRoot"
+          }
+          if (-not (Test-Path -LiteralPath $vcpkgExe -PathType Leaf)) {
+            throw "Missing vcpkg.exe under $vcpkgRoot"
           }
           [void](New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
