@@ -3614,6 +3614,21 @@ void MeetingRoomWindow::setupVideoPagingControls() {
 		_videoPage = page;
 		scheduleViewportIntent(true);
 	};
+	if (_topBar) {
+		connect(_topBar, &RoomTopBarWidget::videoPageJumpRequested, this, [this](QWidget *anchor) {
+			if (!_videoPagingControls || _acceptedVideoPlan.page_count <= 1) return;
+			_videoPagingControls->peek();
+			_videoPagingControls->openJumpPopup(anchor);
+		});
+		connect(_topBar, &RoomTopBarWidget::videoPageStepRequested, this, [this](int delta) {
+			if (_acceptedVideoPlan.page_count <= 1) return;
+			const int64_t next = static_cast<int64_t>(_videoPage) + delta;
+			if (next < 0 || next >= static_cast<int64_t>(_acceptedVideoPlan.page_count)) return;
+			_videoPage = static_cast<uint32_t>(next);
+			if (_videoPagingControls) _videoPagingControls->peek();
+			scheduleViewportIntent(true);
+		});
+	}
 	_layoutPopup = new MeetingLayoutPopup(this);
 	_topBar->setLayoutSelection(_viewMode, _speakerLayout);
 	_layoutPopup->layoutSelected = [this](livekit::VideoLayoutMode mode, livekit::SpeakerLayout layout) {
@@ -3850,6 +3865,12 @@ void MeetingRoomWindow::updateStageGeometry() {
 				_stageContainer->width(), pagerHeight);
 			_videoPagingControls->setVisible(pagingOnStage);
 		}
+	}
+	if (_topBar) {
+		_topBar->setVideoPageState(
+			floatingPager && pagingOnStage,
+			_acceptedVideoPlan.page,
+			std::max<uint32_t>(1u, _acceptedVideoPlan.page_count));
 	}
 	positionStageOverlays();
 }

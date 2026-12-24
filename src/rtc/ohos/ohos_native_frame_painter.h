@@ -150,8 +150,6 @@ private:
     FnGetSyncAttribKhr get_sync_attrib_ = nullptr;
     using FnEglImageTargetTex2D = void(GL_APIENTRYP)(GLenum, GLeglImageOES);
     FnEglImageTargetTex2D image_target_tex2d_ = nullptr;
-    using FnGetNativeClientBufferOhos = EGLClientBuffer(EGLAPIENTRYP)(const struct OH_NativeBuffer*);
-    FnGetNativeClientBufferOhos native_client_buffer_ohos_ = nullptr;
 
     uint64_t completed_on_cpu_ = 0;
     uint64_t hw_frames_drawn_ = 0;

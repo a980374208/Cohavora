@@ -23,6 +23,7 @@ public final class OfflineAsrNative {
         String language,
         long partialThrottleMs,
         CaptionListener listener);
+    public static native boolean nativeWaitUntilReady(long handle);
     public static native boolean nativeOfferPcm(
         long handle,
         String speaker,

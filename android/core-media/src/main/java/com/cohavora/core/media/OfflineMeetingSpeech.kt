@@ -15,37 +15,91 @@ internal class OfflineMeetingSpeech(
     data class Caption(val speaker: String, val track: String, val id: String,
                        val text: String, val language: String, val final: Boolean)
 
+    private data class PendingPcm(
+        val speaker: String,
+        val track: String,
+        val pcm: ShortArray,
+        val rate: Int,
+        val channels: Int,
+    )
+
     private val closed = AtomicBoolean()
     private val handleLock = Any()
-    @Volatile
+    private val prebuffer = ArrayDeque<PendingPcm>()
     private var nativeHandle: Long = 0L
+    private var activeNativeCalls: Int = 0
+    private var destroyPending: Boolean = false
     private val worker = Thread(::run, "cohavora-offline-asr")
 
     fun start() = worker.start()
+
+    private fun releaseNativeCall(handle: Long) {
+        val toDestroy: Long
+        synchronized(handleLock) {
+            if (activeNativeCalls > 0) {
+                activeNativeCalls -= 1
+            }
+            if (activeNativeCalls == 0 && destroyPending && nativeHandle == handle) {
+                nativeHandle = 0L
+                toDestroy = handle
+            } else {
+                toDestroy = 0L
+            }
+        }
+        if (toDestroy != 0L) {
+            OfflineAsrNative.nativeDestroy(toDestroy)
+        }
+    }
 
     fun offer(speaker: String, track: String, pcm: ShortArray, rate: Int, channels: Int) {
         if (closed.get() || pcm.size !in 1..8192 || channels !in 1..2 || rate !in 8000..48000) {
             return
         }
+        val targetHandle: Long
         synchronized(handleLock) {
+            if (closed.get() || destroyPending) return
             val h = nativeHandle
-            if (!closed.get() && h != 0L) {
-                OfflineAsrNative.nativeOfferPcm(h, speaker, track, pcm, rate, channels)
+            if (h != 0L) {
+                activeNativeCalls += 1
+                targetHandle = h
+            } else {
+                // Keep a bounded copy until nativeCreate publishes the handle so
+                // cold-start opening words are not dropped during asset unpacking.
+                while (prebuffer.size >= MAX_PREBUFFER_FRAMES) {
+                    prebuffer.removeFirst()
+                }
+                prebuffer.addLast(PendingPcm(speaker, track, pcm.copyOf(), rate, channels))
+                return
             }
+        }
+        try {
+            OfflineAsrNative.nativeOfferPcm(targetHandle, speaker, track, pcm, rate, channels)
+        } finally {
+            releaseNativeCall(targetHandle)
         }
     }
 
     override fun close() {
         closed.set(true)
         worker.interrupt()
-        val toDestroy: Long
+        val toStop: Long
         synchronized(handleLock) {
-            toDestroy = nativeHandle
-            nativeHandle = 0L
+            prebuffer.clear()
+            destroyPending = true
+            val h = nativeHandle
+            if (h != 0L) {
+                activeNativeCalls += 1
+                toStop = h
+            } else {
+                toStop = 0L
+            }
         }
-        if (toDestroy != 0L) {
-            OfflineAsrNative.nativeStop(toDestroy)
-            OfflineAsrNative.nativeDestroy(toDestroy)
+        if (toStop != 0L) {
+            try {
+                OfflineAsrNative.nativeStop(toStop)
+            } finally {
+                releaseNativeCall(toStop)
+            }
         }
     }
 
@@ -74,11 +128,18 @@ internal class OfflineMeetingSpeech(
                 if (!closed.get()) onFailure()
                 return
             }
+            val buffered: List<PendingPcm>
             var installed = false
             synchronized(handleLock) {
-                if (!closed.get()) {
+                if (!closed.get() && !destroyPending) {
                     nativeHandle = created
+                    activeNativeCalls += 1
+                    buffered = prebuffer.toList()
+                    prebuffer.clear()
                     installed = true
+                } else {
+                    prebuffer.clear()
+                    buffered = emptyList()
                 }
             }
             if (!installed) {
@@ -86,7 +147,26 @@ internal class OfflineMeetingSpeech(
                 OfflineAsrNative.nativeDestroy(created)
                 return
             }
-            onReady()
+            try {
+                for (item in buffered) {
+                    if (closed.get()) break
+                    OfflineAsrNative.nativeOfferPcm(
+                        created, item.speaker, item.track, item.pcm, item.rate, item.channels
+                    )
+                }
+                val ready = OfflineAsrNative.nativeWaitUntilReady(created)
+                if (!ready) {
+                    synchronized(handleLock) {
+                        destroyPending = true
+                    }
+                    OfflineAsrNative.nativeStop(created)
+                    if (!closed.get()) onFailure()
+                    return
+                }
+                if (!closed.get()) onReady()
+            } finally {
+                releaseNativeCall(created)
+            }
         } catch (_: Exception) {
             if (!closed.get()) onFailure()
         }
@@ -127,6 +207,7 @@ internal class OfflineMeetingSpeech(
 
     companion object {
         private const val ASSETS = "meeting-asr"
+        private const val MAX_PREBUFFER_FRAMES = 48
         private val provisionLock = Any()
 
         fun available(context: Context): Boolean {

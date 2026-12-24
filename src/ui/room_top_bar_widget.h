@@ -39,6 +39,7 @@ public:
 	void setTelemetrySummary(const OpenMeeting::TopBarTelemetrySummary &summary);
 	void setTelemetrySnapshot(const QVariantMap &snapshot);
 	void setLayoutSelection(VideoViewMode mode, livekit::SpeakerLayout speakerLayout);
+	void setVideoPageState(bool visible, uint32_t page, uint32_t count);
 	void setEncrypted(bool encrypted);
 	void setAgentStatus(
 		bool online,
@@ -49,6 +50,7 @@ public:
 		bool localAgentRoleActive = false);
 	void setMaximized(bool maximized);
 	QToolButton *layoutButton() const { return _layoutButton; }
+	QToolButton *videoPageButton() const { return _videoPageButton; }
 
 	rpl::producer<VideoViewMode> viewModeChanged() const { return _viewModeStream.events(); }
 	rpl::producer<> consoleClicked() const { return _consoleStream.events(); }
@@ -63,6 +65,8 @@ signals:
 	void telemetryDetailsRequested();
 	void raisedHandsRequested();
 	void layoutMenuRequested();
+	void videoPageJumpRequested(QWidget *anchor);
+	void videoPageStepRequested(int delta);
 	void agentMenuRequested(const QPoint &globalPos);
 	// Native child HWNDs (such as ModuleVideoCanvas) may prevent the top-level
 	// WM_NCHITTEST path from reaching this QWidget. Blank title-bar presses
@@ -70,6 +74,7 @@ signals:
 	void windowDragRequested();
 
 protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
 	bool eventHook(QEvent *event) override;
 	void showEvent(QShowEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
@@ -110,6 +115,11 @@ private:
 
 	QRect _layoutRect;
 	QToolButton *_layoutButton = nullptr;
+	QRect _videoPageRect;
+	QToolButton *_videoPageButton = nullptr;
+	bool _videoPageVisible = false;
+	uint32_t _videoPageIndex = 0;
+	uint32_t _videoPageCount = 1;
 	QRect _infoPillRect;
 	QRect _agentPillRect;
 	QPushButton *_raisedHandsButton = nullptr;

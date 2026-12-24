@@ -1074,6 +1074,9 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	hostBridge.getLanguage = []() {
 		return AppTranslation::languageId(AppTranslation::selectedLanguage());
 	};
+	hostBridge.getEffectiveLanguage = []() {
+		return AppTranslation::languageId(AppTranslation::effectiveLanguage());
+	};
 	hostBridge.setLanguage = [](const QString &langId) {
 		AppTranslation::setLanguage(AppTranslation::languageFromId(langId));
 		return true;

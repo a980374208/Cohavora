@@ -323,6 +323,23 @@ void CameraSourceManager::RetireInitialCapture(
     }
 }
 
+template <typename ActivePredicate>
+void CameraSourceManager::PublishFrameSerialized(ActivePredicate&& is_active_locked,
+                                                 const VideoFrame& frame,
+                                                 const VideoCaptureOptions& options) {
+    std::lock_guard<std::mutex> publish_lock(publish_mutex_);
+    std::shared_ptr<VideoSource> out;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (is_active_locked()) {
+            out = output_source_;
+        }
+    }
+    if (out) {
+        out->captureFrame(frame, options);
+    }
+}
+
 CameraStartResult CameraSourceManager::StartInitialCapture(
         const CameraCaptureConfig& config,
         std::optional<int> first_frame_timeout_ms) {
@@ -371,19 +388,20 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
         const auto self = weak_self.lock();
         const auto current = weak_attempt.lock();
         if (!self || !current) return;
-        std::shared_ptr<VideoSource> out;
+        bool should_publish = false;
         bool first_frame_received = false;
         {
             std::lock_guard lock(self->state_mutex_);
             if (current->cancelled) return;
             if (self->active_initial_capture_ == current &&
-                self->active_capturer_ == current->capturer) {
+                self->active_capturer_ == current->capturer &&
+                self->active_source_generation_ == generation) {
                 // The worker must finish delivering the cached first frame
                 // before a newer driver callback can reach the output. Drop
                 // callbacks in this short commit window without waiting on it.
                 if (current->first_frame_delivery_pending) return;
                 // The active camera remains valid while a replacement probes.
-                out = self->output_source_;
+                should_publish = true;
             } else if (self->initial_capture_ == current &&
                        self->switch_generation_.load() == generation) {
                 if (!current->first_frame) {
@@ -394,7 +412,18 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
             }
         }
         if (first_frame_received) current->ready.notify_all();
-        if (out) out->captureFrame(frame, options);
+        if (should_publish) {
+            self->PublishFrameSerialized(
+                [&] {
+                    return !current->cancelled &&
+                        self->active_initial_capture_ == current &&
+                        self->active_capturer_ == current->capturer &&
+                        self->active_source_generation_ == generation &&
+                        !current->first_frame_delivery_pending;
+                },
+                frame,
+                options);
+        }
     };
 
     bool graph_started = false;
@@ -471,15 +500,15 @@ CameraStartResult CameraSourceManager::StartInitialCapture(
     if (!success) RetireInitialCapture(attempt);
     if (success && first_frame) {
         const auto deliverBegin = Clock::now();
-        std::shared_ptr<VideoSource> out;
-        {
-            std::lock_guard lock(state_mutex_);
-            if (!attempt->cancelled && active_initial_capture_ == attempt &&
-                active_capturer_ == attempt->capturer) {
-                out = output_source_;
-            }
-        }
-        if (out) out->captureFrame(*first_frame, first_frame_options);
+        PublishFrameSerialized(
+            [&] {
+                return !attempt->cancelled &&
+                    active_initial_capture_ == attempt &&
+                    active_capturer_ == attempt->capturer &&
+                    active_source_generation_ == generation;
+            },
+            *first_frame,
+            first_frame_options);
         {
             std::lock_guard lock(state_mutex_);
             attempt->first_frame_delivery_pending = false;
@@ -761,17 +790,13 @@ void CameraSourceManager::ReconfigureAsync(const CameraCaptureConfig& target_con
                     if (!new_probe) return;
                     if (first_frame_handled->exchange(true)) {
                         if (auto self = weak_self.lock()) {
-                            std::shared_ptr<VideoSource> out;
-                            {
-                                std::lock_guard<std::mutex> lock(self->state_mutex_);
-                                if (self->active_source_generation_ == gen &&
-                                    self->active_capturer_ == new_probe) {
-                                    out = self->output_source_;
-                                }
-                            }
-                            if (out) {
-                                out->captureFrame(frame, options);
-                            }
+                            self->PublishFrameSerialized(
+                                [&] {
+                                    return self->active_source_generation_ == gen &&
+                                        self->active_capturer_ == new_probe;
+                                },
+                                frame,
+                                options);
                         }
                         return;
                     }
@@ -934,7 +959,7 @@ void CameraSourceManager::HandleProbeFrameReceived(uint64_t generation,
                                                    std::shared_ptr<DeviceSwitchSpan> switch_span) {
     std::shared_ptr<ICameraCapturer> old_active;
     std::shared_ptr<InitialCaptureAttempt> old_initial;
-    std::shared_ptr<VideoSource> out_src;
+    const std::shared_ptr<ICameraCapturer> committed_capturer = probe_capturer;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         if (switch_generation_.load() != generation || switch_state_ != CameraSwitchState::Probing) {
@@ -953,14 +978,16 @@ void CameraSourceManager::HandleProbeFrameReceived(uint64_t generation,
         active_device_path_ = target_config.device_path;
         current_config_ = target_config;
         switch_state_ = CameraSwitchState::Committed;
-
-        out_src = output_source_;
     }
 
     // Deliver the first frame to live streaming and preview
-    if (out_src) {
-        out_src->captureFrame(frame, options);
-    }
+    PublishFrameSerialized(
+        [&] {
+            return active_source_generation_ == generation &&
+                active_capturer_ == committed_capturer;
+        },
+        frame,
+        options);
 
     // Asynchronously and safely release the old device
     if (old_active) {

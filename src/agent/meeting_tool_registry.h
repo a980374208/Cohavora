@@ -29,6 +29,7 @@ struct AgentHostSettingsBridge {
 	std::function<int()> getPanelOpacityPercent;
 	std::function<bool(int percent)> setPanelOpacityPercent;
 	std::function<QString()> getLanguage;
+	std::function<QString()> getEffectiveLanguage;
 	std::function<bool(const QString &langId)> setLanguage;
 	std::function<QJsonObject()> getAppUpdateStatus;
 	std::function<QJsonObject(const QString &action)> performAppUpdateAction;

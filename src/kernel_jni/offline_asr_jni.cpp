@@ -1,6 +1,7 @@
 #include "jni_room.h"
 #include "src/business_c/offline_asr_internal.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -12,6 +13,9 @@ using namespace cohavora::jni;
 
 struct OfflineAsrJniSession {
     std::mutex mutex;
+    std::condition_variable cv;
+    int in_flight = 0;
+    bool closing = false;
     cohavora_offline_asr* handle = nullptr;
     jobject callback_ref = nullptr;
     jmethodID on_caption_mid = nullptr;
@@ -133,15 +137,43 @@ Java_com_cohavora_kernel_OfflineAsrNative_nativeCreate(
         opts.model_path = model.c_str();
         opts.language = lang.empty() ? nullptr : lang.c_str();
         sess->handle = cohavora_offline_asr_create(&opts, &OnOfflineAsrCaption, sess);
-        // OfflineMeetingSpeech calls us on its provisioning thread. Do not publish a
-        // usable handle or announce readiness until the decoder actually loaded.
-        if (!cohavora::business_c::WaitForOfflineAsrReady(sess->handle)) {
-            cohavora_offline_asr_destroy(sess->handle);
+        if (!sess->handle) {
             env->DeleteGlobalRef(global_ref);
             delete sess;
             return 0;
         }
+        // Return the handle immediately so incoming PCM enters the bounded native
+        // queue while the model loads; OfflineMeetingSpeech calls nativeWaitUntilReady
+        // before announcing onReady.
         return static_cast<jlong>(reinterpret_cast<uintptr_t>(sess));
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_OfflineAsrNative_nativeWaitUntilReady(
+        JNIEnv* env, jclass, jlong handle) {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+        auto* sess = FromAsrHandle(handle);
+        if (!sess) {
+            return JNI_FALSE;
+        }
+        cohavora_offline_asr* raw = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (sess->closing || !sess->handle) {
+                return JNI_FALSE;
+            }
+            raw = sess->handle;
+            ++sess->in_flight;
+        }
+        const bool ready = cohavora::business_c::WaitForOfflineAsrReady(raw);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (--sess->in_flight == 0) {
+                sess->cv.notify_all();
+            }
+        }
+        return ready ? JNI_TRUE : JNI_FALSE;
     });
 }
 
@@ -172,18 +204,29 @@ Java_com_cohavora_kernel_OfflineAsrNative_nativeOfferPcm(
         }
         const std::string spk = speaker ? JStringToUtf8(env, speaker) : std::string{};
         const std::string trk = track ? JStringToUtf8(env, track) : std::string{};
-        std::lock_guard<std::mutex> lock(sess->mutex);
-        if (!sess->handle) {
-            return JNI_FALSE;
+        cohavora_offline_asr* raw = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (sess->closing || !sess->handle) {
+                return JNI_FALSE;
+            }
+            raw = sess->handle;
+            ++sess->in_flight;
         }
         const uint8_t ok = cohavora_offline_asr_offer_pcm(
-            sess->handle,
+            raw,
             spk.c_str(),
             trk.c_str(),
             samples.data(),
             samples.size(),
             static_cast<int32_t>(sample_rate),
             static_cast<int32_t>(channels));
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (--sess->in_flight == 0) {
+                sess->cv.notify_all();
+            }
+        }
         return ok != 0 ? JNI_TRUE : JNI_FALSE;
     });
 }
@@ -196,10 +239,18 @@ Java_com_cohavora_kernel_OfflineAsrNative_nativeStop(
             cohavora_offline_asr* raw = nullptr;
             {
                 std::lock_guard<std::mutex> lock(sess->mutex);
+                sess->closing = true;
                 raw = sess->handle;
+                if (raw) {
+                    ++sess->in_flight;
+                }
             }
             if (raw) {
                 cohavora_offline_asr_stop(raw);
+                std::lock_guard<std::mutex> lock(sess->mutex);
+                if (--sess->in_flight == 0) {
+                    sess->cv.notify_all();
+                }
             }
         }
     });
@@ -215,7 +266,16 @@ Java_com_cohavora_kernel_OfflineAsrNative_nativeDestroy(
         }
         cohavora_offline_asr* raw = nullptr;
         {
-            std::lock_guard<std::mutex> lock(sess->mutex);
+            std::unique_lock<std::mutex> lock(sess->mutex);
+            sess->closing = true;
+            raw = sess->handle;
+            if (raw) {
+                // Wake any blocked nativeWaitUntilReady before waiting for in-flight calls.
+                lock.unlock();
+                cohavora_offline_asr_stop(raw);
+                lock.lock();
+            }
+            sess->cv.wait(lock, [sess] { return sess->in_flight == 0; });
             raw = sess->handle;
             sess->handle = nullptr;
         }

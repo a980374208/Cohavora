@@ -953,8 +953,18 @@ private:
             return;
         }
         auto guard = std::make_shared<CompletionGuard>(std::move(complete));
+        const bool is_diagnostics = (request_type == "GetProcessDiagnostics");
+        const bool include_ohos_memory_details =
+            is_diagnostics &&
+            request_data.is_object() &&
+            ((request_data.contains("includeMemoryDetails") &&
+              request_data["includeMemoryDetails"].is_boolean() &&
+              request_data["includeMemoryDetails"].get<bool>()) ||
+             (request_data.contains("includeSmaps") &&
+              request_data["includeSmaps"].is_boolean() &&
+              request_data["includeSmaps"].get<bool>()));
         try {
-            owner_.handler_(request_type, request_data, [guard, diagnostics = request_type == "GetProcessDiagnostics"](RequestOutcome outcome) {
+            owner_.handler_(request_type, request_data, [guard, diagnostics = is_diagnostics, include_ohos_memory_details](RequestOutcome outcome) {
 #if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
                 if (diagnostics && outcome.ok && outcome.data.is_object()) {
                     using namespace livekit::telemetry;
@@ -984,15 +994,8 @@ private:
                     };
 #endif
 #if defined(__OHOS__)
-                    nlohmann::json fd_categories;
-                    nlohmann::json dev_nodes;
-                    CollectSelfFdDetails(fd_categories, dev_nodes);
-                    nlohmann::json smaps_buckets;
-                    nlohmann::json anon_names_kb;
-                    nlohmann::json brk_diag;
-                    CollectSelfSmapsDetails(smaps_buckets, anon_names_kb, brk_diag);
                     const auto heap = mallinfo2();
-                    outcome.data["ohosNative"] = {
+                    nlohmann::json ohos_native{
                         {"allocatedBytes", heap.uordblks},
                         {"freeBytes", heap.fordblks},
                         {"mappedBytes", heap.hblkhd},
@@ -1002,13 +1005,23 @@ private:
                         {"eglActive", livekit::ohos::render_probe::egl_active.load(std::memory_order_relaxed)},
                         {"registeredSlots", livekit::ohos::render_probe::registered_slots.load(std::memory_order_relaxed)},
                         {"trackedSlots", livekit::ohos::render_probe::tracked_slots.load(std::memory_order_relaxed)},
-                        {"pendingCompletions", livekit::ohos::render_probe::pending_completions.load(std::memory_order_relaxed)},
-                        {"fdCategories", std::move(fd_categories)},
-                        {"devNodes", std::move(dev_nodes)},
-                        {"smapsPrivateDirtyKb", std::move(smaps_buckets)},
-                        {"anonNamesKb", std::move(anon_names_kb)},
-                        {"brkDiag", std::move(brk_diag)}
+                        {"pendingCompletions", livekit::ohos::render_probe::pending_completions.load(std::memory_order_relaxed)}
                     };
+                    if (include_ohos_memory_details) {
+                        nlohmann::json fd_categories;
+                        nlohmann::json dev_nodes;
+                        CollectSelfFdDetails(fd_categories, dev_nodes);
+                        nlohmann::json smaps_buckets;
+                        nlohmann::json anon_names_kb;
+                        nlohmann::json brk_diag;
+                        CollectSelfSmapsDetails(smaps_buckets, anon_names_kb, brk_diag);
+                        ohos_native["fdCategories"] = std::move(fd_categories);
+                        ohos_native["devNodes"] = std::move(dev_nodes);
+                        ohos_native["smapsPrivateDirtyKb"] = std::move(smaps_buckets);
+                        ohos_native["anonNamesKb"] = std::move(anon_names_kb);
+                        ohos_native["brkDiag"] = std::move(brk_diag);
+                    }
+                    outcome.data["ohosNative"] = std::move(ohos_native);
 #endif
 #if defined(__ANDROID__) || defined(__OHOS__)
                     if (!outcome.data.contains("openFdCount") ||

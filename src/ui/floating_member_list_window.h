@@ -126,6 +126,7 @@ private:
     QWidget* _titleBar = nullptr;
     QLabel* _iconLabel = nullptr;
     QLabel* _titleLabel = nullptr;
+    QToolButton* _pageAccessButton = nullptr;
     QToolButton* _onTopButton = nullptr;
     QToolButton* _modeToggleButton = nullptr;
     QToolButton* _collapseButton = nullptr;

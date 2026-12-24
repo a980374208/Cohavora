@@ -104,6 +104,8 @@ public:
     void retire();
 
     void setPage(uint32_t page, uint32_t count);
+    void openJumpPopup(QWidget *anchor = nullptr);
+    static QString pageShortcutDescription();
     std::function<void(uint32_t)> pageRequested;
 
 protected:
@@ -150,6 +152,7 @@ private:
     uint32_t count_ = 1;
     QPointer<QWidget> anchorWidget_;
     QPointer<QWidget> ownerWindow_;
+    QPointer<QWidget> jumpReturnFocus_;
     QPointer<QWindow> connectedScreenWindow_;
     std::vector<QPointer<QWidget>> observedAncestors_;
     QTimer *hideTimer_ = nullptr;

@@ -257,8 +257,6 @@ public:
             pool_->slots[i].pool = pool_.get();
             pool_->slots[i].slot_index = i;
         }
-        native_client_buffer_ohos_ =
-            LoadEglProc<FnGetNativeClientBufferOhos>("eglGetNativeClientBufferOHOS");
         create_image_ = LoadEglProc<PFNEGLCREATEIMAGEKHRPROC>("eglCreateImageKHR");
         destroy_image_ = LoadEglProc<PFNEGLDESTROYIMAGEKHRPROC>("eglDestroyImageKHR");
         image_target_tex2d_ =
@@ -324,25 +322,17 @@ public:
         }
 
         if (!cache_hit) {
-            OHNativeWindowBuffer* nw_buf = nullptr;
-            EGLClientBuffer client = nullptr;
-            if (native_client_buffer_ohos_) {
-                client = native_client_buffer_ohos_(nb);
-            }
-            if (!client) {
-                nw_buf = OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
-                client = reinterpret_cast<EGLClientBuffer>(nw_buf);
-            }
-            if (!client) {
+            OHNativeWindowBuffer* nw_buf =
+                OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
+            if (!nw_buf) {
                 return false;
             }
+            auto client = reinterpret_cast<EGLClientBuffer>(nw_buf);
 
             const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
             image = create_image_(display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_OHOS, client, attrs);
             if (image == EGL_NO_IMAGE_KHR) {
-                if (nw_buf) {
-                    OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
-                }
+                OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
                 return false;
             }
 
@@ -766,27 +756,19 @@ private:
             }
         }
 
-        OHNativeWindowBuffer* nw_buf = nullptr;
-        EGLClientBuffer client = nullptr;
-        if (native_client_buffer_ohos_) {
-            client = native_client_buffer_ohos_(nb);
-        }
-        if (!client) {
-            nw_buf = OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
-            client = reinterpret_cast<EGLClientBuffer>(nw_buf);
-        }
-        if (!client) {
+        OHNativeWindowBuffer* nw_buf =
+            OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
+        if (!nw_buf) {
             OH_NativeBuffer_Unreference(nb);
             return false;
         }
+        auto client = reinterpret_cast<EGLClientBuffer>(nw_buf);
 
         const EGLint img_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
         EGLImageKHR image = create_image_(
             display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_OHOS, client, img_attrs);
         if (image == EGL_NO_IMAGE_KHR) {
-            if (nw_buf) {
-                OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
-            }
+            OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
             OH_NativeBuffer_Unreference(nb);
             return false;
         }
@@ -856,8 +838,6 @@ private:
     std::atomic<uint64_t> next_alloc_id_{1};
     std::atomic<uint64_t> cpu_fence_fallbacks_{0};
 
-    using FnGetNativeClientBufferOhos = EGLClientBuffer(EGLAPIENTRYP)(const struct OH_NativeBuffer*);
-    FnGetNativeClientBufferOhos native_client_buffer_ohos_ = nullptr;
     PFNEGLCREATEIMAGEKHRPROC create_image_ = nullptr;
     PFNEGLDESTROYIMAGEKHRPROC destroy_image_ = nullptr;
     PFNEGLCREATESYNCKHRPROC create_sync_ = nullptr;

@@ -235,8 +235,6 @@ std::unique_ptr<OhosNativeFramePainter> OhosNativeFramePainter::Create(EGLDispla
     out->create_image_ = LoadEglProc<PFNEGLCREATEIMAGEKHRPROC>("eglCreateImageKHR");
     out->destroy_image_ = LoadEglProc<PFNEGLDESTROYIMAGEKHRPROC>("eglDestroyImageKHR");
     out->image_target_tex2d_ = LoadEglProc<FnEglImageTargetTex2D>("glEGLImageTargetTexture2DOES");
-    out->native_client_buffer_ohos_ =
-        LoadEglProc<FnGetNativeClientBufferOhos>("eglGetNativeClientBufferOHOS");
 
     const char* egl_exts = eglQueryString(display, EGL_EXTENSIONS);
     const char* gl_ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
@@ -267,11 +265,10 @@ std::unique_ptr<OhosNativeFramePainter> OhosNativeFramePainter::Create(EGLDispla
 
     out->is_gles3_ = (gl_ver != nullptr && std::strstr(gl_ver, "OpenGL ES 3.") != nullptr);
     COHAVORA_OHOS_LOGI(
-        "OhosNativeFramePainter GL: renderer=%{public}s, version=%{public}s, native_fence=%{public}d, native_client_buf_ohos=%{public}d, emulator_dgles=%{public}d",
+        "OhosNativeFramePainter GL: renderer=%{public}s, version=%{public}s, native_fence=%{public}d, emulator_dgles=%{public}d",
         gl_renderer ? gl_renderer : "",
         gl_ver ? gl_ver : "",
         has_native_fence ? 1 : 0,
-        out->native_client_buffer_ohos_ != nullptr ? 1 : 0,
         is_emulator_dgles ? 1 : 0);
 
     out->oes_program_ = LinkProgram(kCommonVertexShader, kOesFragmentShader);
@@ -613,22 +610,15 @@ bool OhosNativeFramePainter::DrawNativeDescriptor(
     }
 
     if (!cache_hit) {
-        OHNativeWindowBuffer* nw_buf = nullptr;
-        EGLClientBuffer client_buf = nullptr;
-        if (native_client_buffer_ohos_) {
-            client_buf = native_client_buffer_ohos_(nb);
-        }
-        if (!client_buf) {
-            nw_buf = OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
-            client_buf = reinterpret_cast<EGLClientBuffer>(nw_buf);
-        }
-        if (!client_buf) return false;
+        OHNativeWindowBuffer* nw_buf = OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(nb);
+        if (!nw_buf) return false;
+        auto client_buf = reinterpret_cast<EGLClientBuffer>(nw_buf);
 
         const EGLint image_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
         image = create_image_(
             display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_OHOS, client_buf, image_attrs);
         if (image == EGL_NO_IMAGE_KHR) {
-            if (nw_buf) OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
+            OH_NativeWindow_DestroyNativeWindowBuffer(nw_buf);
             return false;
         }
 

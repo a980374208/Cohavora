@@ -2448,7 +2448,25 @@ export class MeetingAssistantSession {
     } else {
       blocks.push(
         'You are Cohavora Copilot, a secure cross-platform AI meeting assistant. ' +
-        'Use read tools first to inspect context accurately. Reply concisely in the user language.'
+        'Use read tools first to inspect context accurately. Reply concisely and accurately.'
+      );
+    }
+    const langCode: 'zh' | 'en' = AppStrings.currentLanguageCode();
+    if (langCode === 'zh') {
+      blocks.push(
+        '[Response Language]\n' +
+        'Current application language setting: Simplified Chinese (zh_CN).\n' +
+        'Always reply in Simplified Chinese, and write any <cohavora_followups> button labels and prompts in Simplified Chinese, ' +
+        'regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — ' +
+        'unless the user explicitly asks you to reply or translate into another language.'
+      );
+    } else {
+      blocks.push(
+        '[Response Language]\n' +
+        'Current application language setting: English (en_US).\n' +
+        'Always reply in English, and write any <cohavora_followups> button labels and prompts in English, ' +
+        'regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — ' +
+        'unless the user explicitly asks you to reply or translate into another language.'
       );
     }
 
@@ -2512,7 +2530,9 @@ export class MeetingAssistantSession {
           'State-changing tools DO NOT execute immediately: calling a write tool pauses execution and displays an interactive Confirm / Cancel button card to the user. ' +
           'When the user asks to schedule, start, join, update, or cancel a meeting, call a contact, or update preferences and the core target/time is clear, ' +
           'fill sensible defaults for omitted optional fields (such as default meeting title and 60-minute duration) and CALL the write tool immediately so the Confirm / Cancel card appears. ' +
-          'Do NOT ask the user to confirm in plain text without calling the tool.'
+          'Do NOT ask the user to confirm in plain text without calling the tool. ' +
+          'Only if the request cannot be executed as stated (for example, a requested start time is in the past or the target is ambiguous), ' +
+          'briefly explain why, propose concrete alternatives, and emit each concrete choice as a clickable option in <cohavora_followups>.'
         );
       }
       blocks.push(this.buildLocalTimeAndToolRulesPrompt());

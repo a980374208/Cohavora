@@ -5590,7 +5590,7 @@ export class AppSessionController
       let modeInt: number = 0;
       if (modeRaw === 'speaker') modeInt = 1;
       else if (modeRaw === 'pip') modeInt = 2;
-      this.viewportPageSize = Math.max(1, Math.min(49, JsonFieldReader.num(args, 'pageSize', this.viewportPageSize)));
+      this.viewportPageSize = Math.max(1, Math.min(9, JsonFieldReader.num(args, 'pageSize', this.viewportPageSize)));
       this.viewportPageIndex = 0;
       const handledByUi: boolean = this.meetingEngine.requestViewportSync(
         this.viewportPageIndex,

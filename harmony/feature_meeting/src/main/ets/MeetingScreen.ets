@@ -877,6 +877,8 @@ export struct MeetingScreen {
   @State showInlineWhiteboard: boolean = false;
   @State currentPagerIndex: number = 0;
   @State private remoteShareSurfaceMounted: boolean = false;
+  @State private remoteShareFirstFrameReady: boolean = false;
+  @State private remoteShareTrackKey: string = '';
   @State private remoteControlPhase: RemoteControlPhase = RemoteControlPhase.IDLE;
   @State private remoteControlRole: RemoteControlRole = RemoteControlRole.NONE;
   @State private remoteControlNotice: string = '';
@@ -1114,6 +1116,7 @@ export struct MeetingScreen {
     this.lastShownErrorBanner = '';
     this.showInlineWhiteboard = false;
     this.remoteShareVisible = false;
+    this.resetRemoteSharePresentation('');
     this.annotationOverlayActive = false;
     this.proximityBlackout = false;
     this.voiceOnlyMode = false;
@@ -1271,7 +1274,7 @@ export struct MeetingScreen {
     if (!this.sessionActive) {
       return;
     }
-    this.syncedViewportPageSize = pageSize > 0 ? Math.max(1, Math.min(49, pageSize)) : 0;
+    this.syncedViewportPageSize = pageSize > 0 ? Math.max(1, Math.min(9, pageSize)) : 0;
     const modeRaw: string = layoutMode.trim().toLowerCase();
     if (modeRaw === 'grid') {
       this.videoLayout = MeetingVideoLayout.GRID_2X2;
@@ -1329,6 +1332,7 @@ export struct MeetingScreen {
     if (this.pagerTimer >= 0) clearTimeout(this.pagerTimer);
     this.pagerTimer = -1;
     this.remoteShareVisible = false;
+    this.resetRemoteSharePresentation('');
     this.meetingEngine?.setRemoteControlViewVisible(false);
     this.meetingEngine?.setWhiteboardViewportActive(false);
     if (this.sheetVisible && this.activeSheet === MeetingActiveSheet.MINUTES) {
@@ -1766,6 +1770,7 @@ export struct MeetingScreen {
       this.remoteControlRole = rc.role;
       this.remoteControlNotice = this.meetingEngine.getRemoteControlStatusNotice();
     }
+    this.resetRemoteSharePresentation(this.computeRemoteShareTrackKey(next, this.roomHandle));
     this.syncRemoteControlViewport();
     if (this.trackedHandRoom !== this.roomHandle || !next.connected) {
       this.trackedHandRoom = this.roomHandle;
@@ -2242,7 +2247,7 @@ export struct MeetingScreen {
     const synced: number = this.syncedViewportPageSize > 0
       ? this.syncedViewportPageSize
       : this.viewportPageSyncPageSize;
-    return KernelNativeBridge.normalizeGridPageSize(synced, this.isTabletStage ? 9 : 4);
+    return Math.min(9, KernelNativeBridge.normalizeGridPageSize(synced, this.isTabletStage ? 9 : 4));
   }
 
   private syncGridPages(participants: Array<ParticipantUiState>): void {
@@ -3434,6 +3439,31 @@ export struct MeetingScreen {
       this.meetingState.activeShareParticipantId.trim().length > 0;
   }
 
+  private computeRemoteShareTrackKey(
+    state: MeetingUiState = this.meetingState,
+    roomHandle: number = this.roomHandle
+  ): string {
+    const pid: string = state.activeShareParticipantId.trim();
+    if (state.screenShareEnabled || pid.length === 0 || roomHandle <= 0) {
+      return '';
+    }
+    return `${roomHandle}|${pid}|${state.activeShareTrackSid.trim()}`;
+  }
+
+  private resetRemoteSharePresentation(nextKey: string): void {
+    if (nextKey !== this.remoteShareTrackKey) {
+      this.remoteShareTrackKey = nextKey;
+      this.remoteShareFirstFrameReady = false;
+      this.remoteShareFrameWidth = 0;
+      this.remoteShareFrameHeight = 0;
+      this.shareZoomScale = 1.0;
+      this.remoteShareTransform = { scale: 1, offsetX: 0, offsetY: 0 };
+      this.annotationOverlayActive = false;
+    } else if (!this.shouldBindRemoteShareSurface()) {
+      this.remoteShareFirstFrameReady = false;
+    }
+  }
+
   private shouldBindRemoteShareSurface(): boolean {
     return this.sessionActive && this.isRemoteShareActive() && this.isShareStagePageActive();
   }
@@ -3455,6 +3485,16 @@ export struct MeetingScreen {
         mirrorHorizontal: false,
         isSecure: this.meetingState.e2eeEnabled,
         placeholderColor: '#FF0B111A',
+        onFirstFrameRendered: (bindingKey: string): void => {
+          const expectedKey: string = this.computeRemoteShareTrackKey(this.meetingState, this.roomHandle);
+          if (
+            this.shouldBindRemoteShareSurface() &&
+            expectedKey.length > 0 &&
+            bindingKey.indexOf(`|${expectedKey}|`) >= 0
+          ) {
+            this.remoteShareFirstFrameReady = true;
+          }
+        },
         onFrameSizeChanged: (w: number, h: number): void => {
           if (w > 0 && h > 0 && (this.remoteShareFrameWidth !== w || this.remoteShareFrameHeight !== h)) {
             this.remoteShareFrameWidth = w;
@@ -3465,6 +3505,17 @@ export struct MeetingScreen {
       .width('100%')
       .height('100%')
       .visibility(this.shouldBindRemoteShareSurface() ? Visibility.Visible : Visibility.Hidden)
+
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#FF0B111A')
+        .hitTestBehavior(HitTestMode.None)
+        .visibility(
+          this.shouldBindRemoteShareSurface() && !this.remoteShareFirstFrameReady
+            ? Visibility.Visible
+            : Visibility.None
+        )
     }
     .width('100%')
     .height('100%')
@@ -3510,6 +3561,7 @@ export struct MeetingScreen {
             stageTag: CohavoraTestTags.MEETING_SHARE_VIEWPORT,
             contentWidth: this.remoteShareFrameWidth,
             contentHeight: this.remoteShareFrameHeight,
+            resetKey: this.remoteShareTrackKey,
             onTransformChanged: (t: ViewportTransformState) => {
               this.remoteShareTransform = t;
               if (Math.round(t.scale * 10) !== Math.round(this.shareZoomScale * 10)) {

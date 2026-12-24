@@ -472,6 +472,10 @@ IntentToolMapping ResolveToolMappingForIntent(std::string_view intent,
     } else if (m.tool_id.empty()) {
         if (in == "schedule_new_meeting" || in == "book_meeting" || in == "schedule_meeting") {
             m.tool_id = "schedule_meeting";
+        } else if (in == "start_instant_meeting" || in == "start_quick_meeting" ||
+                   in == "start_meeting" || in == "join_meeting" ||
+                   in == "join_or_start_meeting") {
+            m.tool_id = "join_or_start_meeting";
         } else if (in == "update_scheduled_meeting" || in == "reschedule_meeting") {
             m.tool_id = "update_scheduled_meeting";
         } else if (in == "cancel_scheduled_meeting") {
@@ -578,7 +582,8 @@ bool LooksLikeMutatingIntent(std::string_view intent) noexcept {
         "schedule_", "book_", "create_meeting", "cancel_", "delete_", "remove_",
         "kick_", "mute_", "unmute_", "lock_", "unlock_", "update_", "change_",
         "set_", "end_meeting", "leave_meeting", "send_chat", "start_recording",
-        "stop_recording", "toggle_", "adjust_client_", "adjust_join_"
+        "stop_recording", "start_instant", "start_quick", "start_meeting",
+        "join_meeting", "call_contact", "toggle_", "adjust_client_", "adjust_join_"
     });
 }
 
@@ -733,6 +738,119 @@ FollowupGenerationStamp ParseStamp(const json& obj) {
     if (ReadInt64(obj, {"meetingGen", "meeting_generation"}, v) && v >= 0) s.meeting_generation = static_cast<uint64_t>(v);
     if (ReadInt64(obj, {"authGen", "auth_generation"}, v) && v >= 0) s.auth_generation = static_cast<uint64_t>(v);
     return s;
+}
+
+bool IsConfirmationExcludedText(std::string_view text, std::string_view lower) {
+    if (ContainsAny(text, {"\"", "\xE2\x80\x9C", "\xE2\x80\x9D", "\xE3\x80\x8C", "\xE3\x80\x8D", "`"})) {
+        return true;
+    }
+    return ContainsAny(lower, {
+        "\xE5\xA6\x82\xE6\x9E\x9C\xE4\xBD\xA0\xE6\x83\xB3", // 如果你想
+        "\xE5\xA6\x82\xE6\x9E\x9C\xE7\x94\xA8\xE6\x88\xB7", // 如果用户
+        "\xE7\xB3\xBB\xE7\xBB\x9F\xE9\x80\x9A\xE5\xB8\xB8", // 系统通常
+        "\xE9\x80\x9A\xE5\xB8\xB8\xE4\xBC\x9A\xE8\xAF\xA2\xE9\x97\xAE", // 通常会询问
+        "\xE4\xB8\x80\xE8\x88\xAC\xE4\xBC\x9A\xE6\x8F\x90\xE7\xA4\xBA", // 一般会提示
+        "\xE4\xBE\x8B\xE5\xA6\x82", // 例如
+        "\xE6\xAF\x94\xE5\xA6\x82", // 比如
+        "for example", "usually asks", "typically asks", "if you want to"
+    });
+}
+
+bool HasTrailingQuestionPunctuation(std::string_view text) {
+    std::string check_end(text);
+    while (!check_end.empty() && (check_end.back() == '*' || check_end.back() == '_' || check_end.back() == ' ')) {
+        check_end.pop_back();
+    }
+    return (!check_end.empty() && check_end.back() == '?') ||
+           (check_end.size() >= 3 && check_end.compare(check_end.size() - 3, 3, "\xEF\xBC\x9F") == 0); // ？
+}
+
+bool IsNumberedOrBulletedListItem(std::string_view line) {
+    if (line.size() >= 3 &&
+        ((line[0] == '-' || line[0] == '*') && (line[1] == ' ' || line[1] == '\t'))) {
+        return true;
+    }
+    if (line.size() >= 4 && line.compare(0, 3, "\xE2\x80\xA2") == 0 && line[3] == ' ') { // •
+        return true;
+    }
+    size_t i = 0;
+    while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])) != 0) {
+        ++i;
+    }
+    if (i > 0 && i < line.size() && (line[i] == '.' || line[i] == ')')) {
+        return true;
+    }
+    return false;
+}
+
+bool LooksLikeTrailingOptionListConfirmation(std::string_view trimmed) {
+    std::vector<std::string> lines;
+    lines.reserve(5);
+    size_t pos = trimmed.size();
+    while (pos > 0 && lines.size() < 5) {
+        const size_t nl = trimmed.rfind('\n', pos - 1);
+        const size_t line_start = (nl == std::string_view::npos) ? 0 : nl + 1;
+        const std::string line = TrimWhitespace(trimmed.substr(line_start, pos - line_start));
+        if (!line.empty()) {
+            lines.push_back(line);
+        }
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        pos = nl;
+    }
+    if (lines.size() < 2) {
+        return false;
+    }
+    std::reverse(lines.begin(), lines.end());
+
+    // Keep only a short trailing block starting from the intro line before the trailing options.
+    size_t start_idx = lines.size();
+    size_t list_count = 0;
+    for (size_t i = lines.size(); i > 0; --i) {
+        if (IsNumberedOrBulletedListItem(lines[i - 1])) {
+            ++list_count;
+            start_idx = i - 1;
+        } else if (list_count > 0) {
+            start_idx = i - 1;
+            break;
+        } else {
+            break;
+        }
+    }
+    if (list_count < 2) {
+        return false;
+    }
+    if (!HasTrailingQuestionPunctuation(lines.back())) {
+        return false;
+    }
+    std::string combined;
+    for (size_t i = start_idx; i < lines.size(); ++i) {
+        if (!combined.empty()) {
+            combined.push_back('\n');
+        }
+        combined.append(lines[i]);
+    }
+    if (CountUtf8Codepoints(combined) > 240u) {
+        return false;
+    }
+    const std::string lower = ToLowerAscii(combined);
+    if (IsConfirmationExcludedText(combined, lower)) {
+        return false;
+    }
+    return ContainsAny(lower, {
+        "\xE6\x82\xA8\xE6\x98\xAF\xE5\x90\xA6\xE6\x83\xB3", // 您是否想
+        "\xE6\x98\xAF\xE5\x90\xA6\xE6\x83\xB3", // 是否想
+        "\xE6\x82\xA8\xE5\xB8\x8C\xE6\x9C\x9B", // 您希望
+        "\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91", // 需要我
+        "\xE8\xA6\x81\xE6\x88\x91", // 要我
+        "\xE8\xAF\xB7\xE9\x97\xAE", // 请问
+        "\xE8\xAF\xB7\xE9\x80\x89\xE6\x8B\xA9", // 请选择
+        "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4", // 请确认
+        "which option", "which would you prefer", "which one would you like",
+        "would you like", "do you want me to", "shall i", "should i",
+        "please choose", "please select", "please confirm"
+    });
 }
 
 } // namespace
@@ -951,7 +1069,7 @@ bool LooksLikeDirectConfirmationQuestion(std::string_view assistant_content) {
 
     std::string final_para = TrimWhitespace(sv);
     if (final_para.empty() || CountUtf8Codepoints(final_para) > 180u) {
-        return false;
+        return LooksLikeTrailingOptionListConfirmation(trimmed);
     }
 
     // Strip trailing markdown bold/italic wrappers (* or _) to check sentence punctuation.
@@ -967,59 +1085,123 @@ bool LooksLikeDirectConfirmationQuestion(std::string_view assistant_content) {
         (check_end.size() >= 3 && (check_end.compare(check_end.size() - 3, 3, "\xE3\x80\x82") == 0 || // 。
                                    check_end.compare(check_end.size() - 3, 3, "\xEF\xBC\x81") == 0)); // ！
     if (!ends_with_q && !ends_with_stmt) {
-        return false;
+        return LooksLikeTrailingOptionListConfirmation(trimmed);
     }
 
     // Exclude quoted examples or explanatory tutorials.
-    if (ContainsAny(final_para, {"\"", "\xE2\x80\x9C", "\xE2\x80\x9D", "\xE3\x80\x8C", "\xE3\x80\x8D", "`"})) {
-        return false;
-    }
     const std::string lower = ToLowerAscii(final_para);
-    if (ContainsAny(lower, {
-            "\xE5\xA6\x82\xE6\x9E\x9C\xE4\xBD\xA0\xE6\x83\xB3", // 如果你想
-            "\xE5\xA6\x82\xE6\x9E\x9C\xE7\x94\xA8\xE6\x88\xB7", // 如果用户
-            "\xE7\xB3\xBB\xE7\xBB\x9F\xE9\x80\x9A\xE5\xB8\xB8", // 系统通常
-            "\xE9\x80\x9A\xE5\xB8\xB8\xE4\xBC\x9A\xE8\xAF\xA2\xE9\x97\xAE", // 通常会询问
-            "\xE4\xB8\x80\xE8\x88\xAC\xE4\xBC\x9A\xE6\x8F\x90\xE7\xA4\xBA", // 一般会提示
-            "\xE4\xBE\x8B\xE5\xA6\x82", // 例如
-            "\xE6\xAF\x94\xE5\xA6\x82", // 比如
-            "for example", "usually asks", "typically asks", "if you want to"
-        })) {
+    if (IsConfirmationExcludedText(final_para, lower)) {
         return false;
     }
 
     if (ends_with_q) {
-        return ContainsAny(lower, {
-            "\xE6\x98\xAF\xE5\x90\xA6\xE7\xA1\xAE\xE8\xAE\xA4", // 是否确认
-            "\xE7\xA1\xAE\xE8\xAE\xA4\xE6\x89\xA7\xE8\xA1\x8C", // 确认执行
-            "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x88\x9B\xE5\xBB\xBA", // 确认创建
-            "\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBF\xAE\xE6\x94\xB9", // 确认修改
-            "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x8F\x96\xE6\xB6\x88", // 确认取消
-            "\xE7\xA1\xAE\xE8\xAE\xA4\xE9\xA2\x84\xE7\xBA\xA6", // 确认预约
-            "\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91\xE7\xAB\x8B\xE5\x8D\xB3", // 需要我立即
-            "\xE8\xA6\x81\xE6\x88\x91\xE7\x8E\xB0\xE5\x9C\xA8", // 要我现在
-            "\xE8\xA6\x81\xE6\x88\x91\xE7\x9B\xB4\xE6\x8E\xA5", // 要我直接
-            "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请确认以上
-            "\xE6\x98\xAF\xE5\x90\xA6\xE7\xBB\xA7\xE7\xBB\xAD\xE6\x89\xA7\xE8\xA1\x8C", // 是否继续执行
-            "shall i proceed", "shall i schedule", "shall i create",
-            "shall i update", "shall i cancel", "shall i go ahead",
-            "would you like me to proceed", "should i go ahead", "confirm these details"
-        });
+        if (ContainsAny(lower, {
+                "\xE6\x98\xAF\xE5\x90\xA6\xE7\xA1\xAE\xE8\xAE\xA4", // 是否确认
+                "\xE7\xA1\xAE\xE8\xAE\xA4\xE6\x89\xA7\xE8\xA1\x8C", // 确认执行
+                "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x88\x9B\xE5\xBB\xBA", // 确认创建
+                "\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBF\xAE\xE6\x94\xB9", // 确认修改
+                "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x8F\x96\xE6\xB6\x88", // 确认取消
+                "\xE7\xA1\xAE\xE8\xAE\xA4\xE9\xA2\x84\xE7\xBA\xA6", // 确认预约
+                "\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91\xE7\xAB\x8B\xE5\x8D\xB3", // 需要我立即
+                "\xE8\xA6\x81\xE6\x88\x91\xE7\x8E\xB0\xE5\x9C\xA8", // 要我现在
+                "\xE8\xA6\x81\xE6\x88\x91\xE7\x9B\xB4\xE6\x8E\xA5", // 要我直接
+                "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请确认以上
+                "\xE6\x98\xAF\xE5\x90\xA6\xE7\xBB\xA7\xE7\xBB\xAD\xE6\x89\xA7\xE8\xA1\x8C", // 是否继续执行
+                "\xE6\x98\xAF\xE5\x90\xA6\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91", // 是否需要我
+                "\xE6\x98\xAF\xE5\x90\xA6\xE8\xA6\x81\xE6\x88\x91", // 是否要我
+                "\xE9\x9C\x80\xE8\xA6\x81\xE4\xB8\xBA\xE6\x82\xA8", // 需要为您
+                "\xE9\x9C\x80\xE8\xA6\x81\xE4\xB8\xBA\xE4\xBD\xA0", // 需要为你
+                "\xE8\xA6\x81\xE4\xB8\xBA\xE6\x82\xA8", // 要为您
+                "\xE8\xA6\x81\xE4\xB8\xBA\xE4\xBD\xA0", // 要为你
+                "\xE8\xA6\x81\xE6\x88\x91\xE5\xB8\xAE\xE6\x82\xA8", // 要我帮您
+                "\xE8\xA6\x81\xE6\x88\x91\xE5\xB8\xAE\xE4\xBD\xA0", // 要我帮你
+                "\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91\xE5\xB8\xAE\xE6\x82\xA8", // 需要我帮您
+                "\xE9\x9C\x80\xE8\xA6\x81\xE6\x88\x91\xE5\xB8\xAE\xE4\xBD\xA0", // 需要我帮你
+                "\xE6\x82\xA8\xE6\x98\xAF\xE5\x90\xA6\xE6\x83\xB3", // 您是否想
+                "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4", // 请确认
+                "\xE8\xAF\xB7\xE6\x82\xA8\xE7\xA1\xAE\xE8\xAE\xA4", // 请您确认
+                "\xE6\x98\xAF\xE5\x90\xA6\xE7\xBB\xA7\xE7\xBB\xAD", // 是否继续
+                "\xE6\x98\xAF\xE5\x90\xA6\xE5\xAE\x89\xE6\x8E\x92", // 是否安排
+                "\xE6\x98\xAF\xE5\x90\xA6\xE9\xA2\x84\xE7\xBA\xA6", // 是否预约
+                "\xE6\x98\xAF\xE5\x90\xA6\xE5\x88\x9B\xE5\xBB\xBA", // 是否创建
+                "\xE6\x98\xAF\xE5\x90\xA6\xE5\x8F\x91\xE8\xB5\xB7", // 是否发起
+                "\xE6\x98\xAF\xE5\x90\xA6\xE7\xAB\x8B\xE5\x8D\xB3", // 是否立即
+                "shall i proceed", "shall i schedule", "shall i create", "shall i start",
+                "shall i update", "shall i cancel", "shall i go ahead",
+                "would you like me to", "would you like to", "do you want me to",
+                "should i proceed", "should i schedule", "should i create",
+                "should i start", "should i update", "should i cancel", "should i go ahead",
+                "confirm these details", "please confirm", "which option",
+                "which would you prefer", "which one would you like", "confirm to proceed"
+            })) {
+            return true;
+        }
+        return LooksLikeTrailingOptionListConfirmation(trimmed);
     }
 
     // Direct imperative confirmation sentences ending in '.' / '。' / '!' / '！'
-    return ContainsAny(lower, {
-        "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请确认以上
-        "\xE8\xAF\xB7\xE6\x82\xA8\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请您确认以上
-        "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x90\x8E\xE6\x88\x91\xE7\xAB\x8B\xE5\x8D\xB3", // 确认后我立即
-        "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x90\x8E\xE6\x88\x91\xE5\xB0\x86", // 确认后我将
-        "\xE7\xA1\xAE\xE8\xAE\xA4\xE6\x97\xA0\xE8\xAF\xAF\xE5\x90\x8E\xE6\x88\x91", // 确认无误后我
-        "please confirm the above",
-        "please confirm these details",
-        "confirm the above details so i can",
-        "confirm these details so i can",
-        "once you confirm, i will"
+    if (ContainsAny(lower, {
+            "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请确认以上
+            "\xE8\xAF\xB7\xE6\x82\xA8\xE7\xA1\xAE\xE8\xAE\xA4\xE4\xBB\xA5\xE4\xB8\x8A", // 请您确认以上
+            "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x90\x8E\xE6\x88\x91\xE7\xAB\x8B\xE5\x8D\xB3", // 确认后我立即
+            "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x90\x8E\xE6\x88\x91\xE5\xB0\x86", // 确认后我将
+            "\xE7\xA1\xAE\xE8\xAE\xA4\xE6\x97\xA0\xE8\xAF\xAF\xE5\x90\x8E\xE6\x88\x91", // 确认无误后我
+            "please confirm the above",
+            "please confirm these details",
+            "confirm the above details so i can",
+            "confirm these details so i can",
+            "once you confirm, i will"
+        })) {
+        return true;
+    }
+
+    const bool zh_confirm_cue = ContainsAny(lower, {
+        "\xE8\xAF\xB7\xE7\xA1\xAE\xE8\xAE\xA4", // 请确认
+        "\xE8\xAF\xB7\xE6\x82\xA8\xE7\xA1\xAE\xE8\xAE\xA4", // 请您确认
+        "\xE8\xAF\xB7\xE5\x9B\x9E\xE5\xA4\x8D\xE7\xA1\xAE\xE8\xAE\xA4", // 请回复确认
+        "\xE7\xA1\xAE\xE8\xAE\xA4\xE5\x90\x8E\xE8\xAF\xB7", // 确认后请
+        "\xE8\xAF\xB7\xE9\x80\x89\xE6\x8B\xA9", // 请选择
+        "\xE8\xAF\xB7\xE5\x91\x8A\xE7\x9F\xA5", // 请告知
+        "\xE8\xAF\xB7\xE5\x91\x8A\xE8\xAF\x89\xE6\x88\x91" // 请告诉我
     });
+    const bool zh_action_cue = ContainsAny(lower, {
+        "\xE6\x88\x91\xE5\xB0\x86", // 我将
+        "\xE6\x88\x91\xE4\xBC\x9A", // 我会
+        "\xE6\x88\x91\xE7\xAB\x8B\xE5\x8D\xB3", // 我立即
+        "\xE6\x88\x91\xE9\xA9\xAC\xE4\xB8\x8A", // 我马上
+        "\xE4\xB8\xBA\xE6\x82\xA8", // 为您
+        "\xE4\xB8\xBA\xE4\xBD\xA0", // 为你
+        "\xE5\xB8\xAE\xE6\x82\xA8", // 帮您
+        "\xE5\xB8\xAE\xE4\xBD\xA0", // 帮你
+        "\xE6\x84\x8F\xE6\x84\xBF", // 意愿
+        "\xE6\x84\x8F\xE5\x90\x91", // 意向
+        "\xE6\x96\xB9\xE6\xA1\x88", // 方案
+        "\xE9\x80\x89\xE9\xA1\xB9", // 选项
+        "\xE9\x80\x89\xE6\x8B\xA9", // 选择
+        "\xE7\xBB\xA7\xE7\xBB\xAD", // 继续
+        "\xE6\x89\xA7\xE8\xA1\x8C", // 执行
+        "\xE5\xAE\x89\xE6\x8E\x92", // 安排
+        "\xE9\xA2\x84\xE7\xBA\xA6", // 预约
+        "\xE5\x88\x9B\xE5\xBB\xBA", // 创建
+        "\xE4\xBF\xAE\xE6\x94\xB9", // 修改
+        "\xE5\x8F\x96\xE6\xB6\x88", // 取消
+        "\xE5\x8F\x91\xE8\xB5\xB7", // 发起
+        "\xE5\xA4\x84\xE7\x90\x86" // 处理
+    });
+    if (zh_confirm_cue && zh_action_cue) {
+        return true;
+    }
+
+    const bool en_confirm_cue = ContainsAny(lower, {
+        "please confirm", "once you confirm", "once confirmed",
+        "let me know", "please choose", "please select"
+    });
+    const bool en_action_cue = ContainsAny(lower, {
+        "i will", "i'll", "i can", "proceed", "schedule", "create",
+        "start", "update", "cancel", "handle", "process", "go ahead",
+        "preference", "option", "choice", "above", "details"
+    });
+    return en_confirm_cue && en_action_cue;
 }
 
 bool IsClosingUtterance(std::string_view user_prompt) {
@@ -1301,8 +1483,17 @@ std::vector<FollowupDescriptor> FollowupEngine::Evaluate(const FollowupEvaluateR
         return {};
     }
 
-    // Respect explicit empty array {"suggestions":[]} returned by model -> 0 suggestions (unless tool failed).
-    if (req.model_parse.status == FollowupParseStatus::ExplicitEmpty && !had_failure) {
+    // Detect direct plain-text confirmation questions BEFORE respecting ExplicitEmpty,
+    // so confirmation buttons are never dropped when the model emits {"suggestions":[]}.
+    const bool is_direct_confirmation =
+        filter.writes_enabled &&
+        !req.has_pending_confirmation &&
+        LooksLikeDirectConfirmationQuestion(req.assistant_content);
+
+    // Respect explicit empty array {"suggestions":[]} returned by model -> 0 suggestions
+    // (unless tool failed or assistant asked a direct confirmation question).
+    if (req.model_parse.status == FollowupParseStatus::ExplicitEmpty &&
+        !had_failure && !is_direct_confirmation) {
         commitTurnToMemory({});
         return {};
     }
@@ -1336,10 +1527,93 @@ std::vector<FollowupDescriptor> FollowupEngine::Evaluate(const FollowupEvaluateR
         pool.push_back({std::move(d), tier, seq++});
     };
 
-    // Special high-priority pair: direct plain-text confirmation question in Agent mode.
-    if (filter.writes_enabled &&
-        !req.has_pending_confirmation &&
-        LooksLikeDirectConfirmationQuestion(req.assistant_content)) {
+    // Special high-priority confirmation controls in Agent mode.
+    if (is_direct_confirmation) {
+        std::vector<FollowupDescriptor> confirm_items;
+        if (req.model_parse.status == FollowupParseStatus::ValidList) {
+            for (const auto& mc : req.model_parse.candidates) {
+                if (confirm_items.size() >= kMaxOutputSuggestions) {
+                    break;
+                }
+                FollowupDescriptor d;
+                d.canonical_intent = mc.intent.empty() ? NormalizePromptForMatch(mc.label) : mc.intent;
+                d.target_key = mc.context_source.empty() ? "" : ("source:" + mc.context_source);
+                d.category = ParseCategory(mc.category);
+                d.submit_mode = ParseSubmitMode(mc.submit_mode);
+                d.effect = FollowupEffect::Read;
+                d.origin = FollowupOrigin::ModelSemantic;
+                d.label = mc.label;
+                d.prompt = mc.prompt;
+                d.target_tool_id = mc.target_tool;
+                d.context_source = mc.context_source;
+                d.stamp = req.stamp;
+                if (!CheckPermissionsAndSetEffect(d, filter)) {
+                    continue;
+                }
+                const std::string norm_p = NormalizePromptForMatch(d.prompt);
+                if (!norm_p.empty() && (norm_p == norm_user_prompt || MatchesRecentUserPrompt(norm_p))) {
+                    continue;
+                }
+                bool dup = false;
+                for (const auto& ex : confirm_items) {
+                    if (!d.canonical_intent.empty() && ex.canonical_intent == d.canonical_intent) {
+                        dup = true;
+                        break;
+                    }
+                    if (!d.label.empty() && !ex.label.empty() &&
+                        BigramDiceSimilarity(d.label, ex.label) >= 0.72 &&
+                        BigramDiceSimilarity(d.prompt, ex.prompt) >= 0.72) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
+                    continue;
+                }
+                confirm_items.push_back(std::move(d));
+            }
+        }
+
+        if (!confirm_items.empty()) {
+            size_t primary_idx = 0;
+            for (size_t i = 0; i < confirm_items.size(); ++i) {
+                if (confirm_items[i].submit_mode != FollowupSubmitMode::Prefill) {
+                    primary_idx = i;
+                    break;
+                }
+            }
+            confirm_items[primary_idx].primary = true;
+            if (confirm_items[primary_idx].submit_mode == FollowupSubmitMode::Send) {
+                confirm_items[primary_idx].submit_mode = FollowupSubmitMode::ContinueTurn;
+                confirm_items[primary_idx].effect = FollowupEffect::ConfirmContinue;
+            }
+            bool has_prefill = false;
+            for (const auto& item : confirm_items) {
+                if (item.submit_mode == FollowupSubmitMode::Prefill) {
+                    has_prefill = true;
+                    break;
+                }
+            }
+            if (!has_prefill && confirm_items.size() < kMaxOutputSuggestions) {
+                FollowupDescriptor modify_item;
+                modify_item.canonical_intent = "modify_action_details";
+                modify_item.target_key = "turn:" + std::to_string(req.stamp.turn_generation);
+                modify_item.category = FollowupCategory::Transform;
+                modify_item.submit_mode = FollowupSubmitMode::Prefill;
+                modify_item.effect = FollowupEffect::Read;
+                modify_item.origin = FollowupOrigin::RuleTemplate;
+                modify_item.primary = false;
+                modify_item.template_id = "tpl_continue_modify_details";
+                modify_item.stamp = req.stamp;
+                confirm_items.push_back(std::move(modify_item));
+            }
+            for (auto& item : confirm_items) {
+                item.id = "fu_" + std::to_string(++item_seq_);
+            }
+            commitTurnToMemory(confirm_items);
+            return confirm_items;
+        }
+
         std::vector<FollowupDescriptor> confirm_pair;
         FollowupDescriptor c1;
         c1.id = "fu_" + std::to_string(++item_seq_);

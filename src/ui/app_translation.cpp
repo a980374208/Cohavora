@@ -16,6 +16,7 @@ constexpr auto kLanguageSetting = "ui/language";
 struct TranslatorRegistry {
 	QList<QPointer<QTranslator>> translators;
 	QString translationDirectory;
+	QLocale activeLocale;
 	bool installed = false;
 };
 
@@ -36,6 +37,7 @@ void applyLocale(QCoreApplication &application, const QLocale &locale,
 	state.translators.clear();
 
 	QLocale::setDefault(locale);
+	state.activeLocale = locale;
 	const auto directory = translationDirectory.isEmpty()
 		? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("translations"))
 		: translationDirectory;
@@ -80,6 +82,18 @@ Language languageFromId(const QString &id) {
 
 Language selectedLanguage() {
 	return languageFromId(QSettings().value(QString::fromLatin1(kLanguageSetting)).toString());
+}
+
+Language effectiveLanguage(const QLocale &systemLocale) {
+	const auto &state = registry();
+	if (state.installed) {
+		return state.activeLocale.language() == QLocale::Chinese
+			? Language::Chinese
+			: Language::English;
+	}
+	return localeForLanguage(selectedLanguage(), systemLocale).language() == QLocale::Chinese
+		? Language::Chinese
+		: Language::English;
 }
 
 void setLanguage(Language language) {

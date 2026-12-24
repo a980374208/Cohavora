@@ -15,6 +15,7 @@
 #include <QtCore/QDebug>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QLocale>
 #include <QtCore/QUuid>
 
 #include <algorithm>
@@ -59,6 +60,44 @@ QString defaultSystemPrompt() {
 	return QStringLiteral(
 		"You are Cohavora Copilot, a concise and helpful meeting assistant. "
 		"Answer accurately, stay structured, and do not invent meeting details you were not given.");
+}
+
+QString normalizeConcreteResponseLanguage(const QString &raw) {
+	const QString clean = raw.trimmed().toLower();
+	if (clean.startsWith(QStringLiteral("zh"))) {
+		return QStringLiteral("zh_CN");
+	}
+	if (clean.startsWith(QStringLiteral("en"))) {
+		return QStringLiteral("en_US");
+	}
+	return {};
+}
+
+QString resolveEffectiveResponseLanguage(const AgentHostSettingsBridge &hostSettings) {
+	if (hostSettings.getEffectiveLanguage) {
+		const QString lang = normalizeConcreteResponseLanguage(hostSettings.getEffectiveLanguage());
+		if (!lang.isEmpty()) {
+			return lang;
+		}
+	}
+	if (hostSettings.getLanguage) {
+		const QString lang = normalizeConcreteResponseLanguage(hostSettings.getLanguage());
+		if (!lang.isEmpty()) {
+			return lang;
+		}
+	}
+	if (auto *app = QCoreApplication::instance();
+		app && app->property("meetingUiTranslationInstalled").toBool()) {
+		return QLocale().language() == QLocale::Chinese
+			? QStringLiteral("zh_CN")
+			: QStringLiteral("en_US");
+	}
+	const QLocale systemLocale = QLocale::system();
+	const QStringList uiLanguages = systemLocale.uiLanguages();
+	const QLocale uiLocale = uiLanguages.isEmpty() ? systemLocale : QLocale(uiLanguages.front());
+	return uiLocale.language() == QLocale::Chinese
+		? QStringLiteral("zh_CN")
+		: QStringLiteral("en_US");
 }
 
 QString profileSettingsPrefix(const QString &profileId) {
@@ -3199,6 +3238,7 @@ void AgentCoordinator::dispatchChatRequest(
 	req.mode = _chatMode;
 	req.stream = (_profile.protocol != AgentProtocolDialect::CustomWebhookJson);
 	req.enableFollowupExtraction = true;
+	req.responseLanguage = resolveEffectiveResponseLanguage(_hostSettings);
 
 	const int maxMsgs = qBound(2, _profile.maxContextMessages, 64);
 	QVector<bool> msgFollowedByFailedTurn;

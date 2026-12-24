@@ -160,6 +160,11 @@ private:
     using TimeoutScheduler = std::function<void(int timeout_ms, ScheduledTask task)>;
     using CleanupScheduler = std::function<void(ScheduledTask task)>;
 
+    template <typename ActivePredicate>
+    void PublishFrameSerialized(ActivePredicate&& is_active_locked,
+                                const VideoFrame& frame,
+                                const VideoCaptureOptions& options);
+
     void HandleProbeFrameReceived(uint64_t generation,
                                   std::shared_ptr<ICameraCapturer> probe_capturer,
                                   const CameraCaptureConfig& target_config,
@@ -178,6 +183,10 @@ private:
     void ScheduleCleanup(ScheduledTask task);
 
     mutable std::mutex state_mutex_;
+    // Lock order: publish_mutex_ -> state_mutex_. Never acquire publish_mutex_
+    // while holding state_mutex_ so downstream sinks/interceptors cannot deadlock
+    // on manager state queries.
+    std::mutex publish_mutex_;
     std::shared_ptr<VideoSource> output_source_;
     CapturerFactory factory_;
 

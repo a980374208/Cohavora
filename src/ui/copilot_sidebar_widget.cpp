@@ -1838,11 +1838,15 @@ void CopilotSidebarWidget::bindCoordinator() {
 	_coordinatorConnections.push_back(connect(_coordinator, &AgentCoordinator::historyStorageChanged,
 		this, &CopilotSidebarWidget::syncHeaderAndState));
 	_coordinatorConnections.push_back(connect(_coordinator, &AgentCoordinator::streamingStateChanged, this, [this](bool streaming) {
+		const bool follow = !streaming && isNearBottom();
 		if (_chatCanvas) {
 			_chatCanvas->setActionsEnabled(!streaming);
 		}
 		syncActionButton();
 		syncHeaderAndState();
+		if (follow) {
+			scrollToBottomIfFollowing(true);
+		}
 	}));
 	_coordinatorConnections.push_back(connect(_coordinator, &AgentCoordinator::requestFailed, this,
 		[this](const QString &safeError) {

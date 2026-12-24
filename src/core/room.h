@@ -965,6 +965,14 @@ private:
         uint64_t logical_session = 0;
         std::map<SubscriptionIntentKey, uint64_t> revisions;
     };
+    struct ActiveRemoteTrackRef {
+        std::string stream_id;
+        std::string track_id;
+    };
+    static std::vector<ActiveRemoteTrackRef> SnapshotActiveRemoteTracks(
+        const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc);
+    void ReconcileUnsubscribedActiveRemoteTracksLocked(
+        const std::vector<ActiveRemoteTrackRef>& active_tracks);
     SubscriptionIntentKey MakeSubscriptionIntentKeyLocked(
         const std::string& participant_sid,
         const std::string& participant_identity,

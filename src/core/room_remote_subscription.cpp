@@ -2963,6 +2963,61 @@ std::vector<NegotiatedRemoteTrack> SnapshotNegotiatedRemoteTracks(
 
 } // namespace
 
+std::vector<Room::ActiveRemoteTrackRef> Room::SnapshotActiveRemoteTracks(
+    const webrtc::scoped_refptr<webrtc::PeerConnectionInterface>& pc) {
+    std::vector<ActiveRemoteTrackRef> result;
+    if (!pc) return result;
+    auto* signaling_thread = WebRTCManager::Instance().signaling_thread();
+    if (!signaling_thread) return result;
+    signaling_thread->BlockingCall([&] {
+        const auto* remote = pc->current_remote_description();
+        if (!remote) remote = pc->remote_description();
+        const auto* description = remote ? remote->description() : nullptr;
+        if (!description) return;
+        for (const auto& transceiver : pc->GetTransceivers()) {
+            if (!transceiver || !transceiver->receiver() || !transceiver->mid()) continue;
+            const auto* content = description->GetContentByName(*transceiver->mid());
+            if (!content || content->rejected || !content->media_description()) continue;
+            const auto direction = content->media_description()->direction();
+            if (direction != webrtc::RtpTransceiverDirection::kSendOnly &&
+                direction != webrtc::RtpTransceiverDirection::kSendRecv) {
+                continue;
+            }
+            const auto& streams = content->media_description()->streams();
+            if (streams.size() != 1 || streams.front().first_stream_id().empty()) continue;
+            auto track = transceiver->receiver()->track();
+            result.push_back({streams.front().first_stream_id(),
+                              track ? track->id() : std::string{}});
+        }
+    });
+    return result;
+}
+
+void Room::ReconcileUnsubscribedActiveRemoteTracksLocked(
+    const std::vector<ActiveRemoteTrackRef>& active_tracks) {
+    for (const auto& ref : active_tracks) {
+        auto [participant_sid, track_sid] = UnpackStreamId(ref.stream_id);
+        if (participant_sid.empty()) continue;
+        if (track_sid.empty()) track_sid = ref.track_id;
+        if (track_sid.empty()) continue;
+        const auto p_it = remote_participants_.find(participant_sid);
+        if (p_it == remote_participants_.end() || !p_it->second) continue;
+        if (!p_it->second->get_publication(track_sid)) continue;
+        const auto key = MakeSubscriptionIntentKeyLocked(
+            participant_sid, p_it->second->identity(), track_sid);
+        const auto* existing = FindSubscriptionIntentLocked(key);
+        const bool desired = existing ? existing->subscribed : session_auto_subscribe_;
+        if (!desired) {
+            auto& intent = EnsureSubscriptionIntentLocked(key);
+            intent.subscribed = false;
+            intent.sent_subscribed = true;
+            intent.subscription_dirty = true;
+            intent.revision = next_subscription_revision_++;
+            QueueSubscriptionUpdateLocked(key);
+        }
+    }
+}
+
 void Room::ReconcileRemoteReceivers(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc,
     uint64_t generation) {

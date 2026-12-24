@@ -15,6 +15,7 @@ export struct ZoomableShareViewportContainer {
   @Prop stageTag: string = '';
   @Prop contentWidth: number = 0;
   @Prop contentHeight: number = 0;
+  @Prop @Watch('onResetKeyChanged') resetKey: string = '';
   onTransformChanged?: (state: ViewportTransformState) => void;
 
   @State scaleValue: number = 1.0;
@@ -25,6 +26,18 @@ export struct ZoomableShareViewportContainer {
   private baseScale: number = 1.0;
   private baseOffsetX: number = 0;
   private baseOffsetY: number = 0;
+  private lastResetKey: string = '';
+
+  aboutToAppear(): void {
+    this.lastResetKey = this.resetKey;
+  }
+
+  onResetKeyChanged(): void {
+    if (this.resetKey !== this.lastResetKey) {
+      this.lastResetKey = this.resetKey;
+      this.resetZoom();
+    }
+  }
 
   private applyState(next: ViewportTransformState): void {
     this.scaleValue = next.scale;
@@ -36,6 +49,9 @@ export struct ZoomableShareViewportContainer {
   }
 
   public resetZoom(): void {
+    this.baseScale = 1.0;
+    this.baseOffsetX = 0;
+    this.baseOffsetY = 0;
     const reset: ViewportTransformState = { scale: 1.0, offsetX: 0, offsetY: 0 };
     this.applyState(reset);
   }

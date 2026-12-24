@@ -470,6 +470,7 @@ public:
                 stats_.last_frame_width = 0;
                 stats_.last_frame_height = 0;
                 release_scratch_requested_ = true;
+                clear_surface_requested_ = true;
                 need_wake = (worker_started_ && !worker_exited_ && !worker_stopping_);
             }
         }
@@ -492,6 +493,7 @@ public:
             pending_cpu_.reset();
             ResetFrameNotificationsLocked();
             release_scratch_requested_ = true;
+            clear_surface_requested_ = true;
             need_wake = (worker_started_ && !worker_exited_ && !worker_stopping_);
         }
         if (engine_) {
@@ -522,6 +524,7 @@ public:
             pending_cpu_.reset();
             ResetFrameNotificationsLocked();
             release_scratch_requested_ = true;
+            clear_surface_requested_ = true;
             need_wake = (worker_started_ && !worker_exited_ && !worker_stopping_);
         }
         if (engine_) {
@@ -535,7 +538,7 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             destroy_cv_.wait(lock, [this] {
-                return (!gl_busy_ && !release_scratch_requested_) ||
+                return (!gl_busy_ && !release_scratch_requested_ && !clear_surface_requested_) ||
                        !worker_started_ || worker_exited_ || worker_stopping_;
             });
         }
@@ -1122,7 +1125,7 @@ private:
 
     bool HasPendingWorkLocked() const {
         if (surface_destroy_pending_ || clean_cache_pending_ || !retired_windows_.empty() ||
-            release_scratch_requested_) {
+            release_scratch_requested_ || clear_surface_requested_) {
             return true;
         }
         if (surface_create_pending_ && surface_ready_ && window_ != nullptr &&
@@ -1163,6 +1166,7 @@ private:
     bool gl_busy_ = false;
     bool redraw_requested_ = false;
     bool release_scratch_requested_ = false;
+    bool clear_surface_requested_ = false;
     int32_t width_ = 0;
     int32_t height_ = 0;
     bool mirror_horizontal_ = false;
@@ -1449,6 +1453,7 @@ void RenderSlot::RunWorker() {
         bool mirror = false;
         bool fit = true;
         bool clear_scratch = false;
+        bool clear_surface = false;
         bool can_render = false;
         const cohavora_room* bound_room = nullptr;
         std::string bound_track_sid;
@@ -1463,10 +1468,11 @@ void RenderSlot::RunWorker() {
             cpu_snap = std::exchange(pending_cpu_, nullptr);
             redraw_requested_ = false;
 
-            can_render = !surface_destroy_pending_ &&
-                         surface_ready_ &&
-                         egl_surface_ != EGL_NO_SURFACE &&
-                         egl_surface != EGL_NO_SURFACE &&
+            const bool surface_usable = !surface_destroy_pending_ &&
+                                        surface_ready_ &&
+                                        egl_surface_ != EGL_NO_SURFACE &&
+                                        egl_surface != EGL_NO_SURFACE;
+            can_render = surface_usable &&
                          painter != nullptr &&
                          (frame != nullptr || native_frame != nullptr || cpu_snap != nullptr);
             if (can_render) {
@@ -1477,9 +1483,17 @@ void RenderSlot::RunWorker() {
                 bound_room = binding_.room;
                 bound_track_sid = binding_.track_sid;
                 captured_gen = binding_generation_;
+                clear_surface_requested_ = false;
                 gl_busy_ = true;
             } else {
                 release_scratch_requested_ = false;
+                if (clear_surface_requested_) {
+                    clear_surface_requested_ = false;
+                    if (surface_usable) {
+                        clear_surface = true;
+                        gl_busy_ = true;
+                    }
+                }
             }
         }
 
@@ -1488,9 +1502,31 @@ void RenderSlot::RunWorker() {
                 painter->ReleaseScratchBuffers();
                 (void)mallopt(M_FLUSH_THREAD_CACHE, 0);
             }
-            if (!can_render) {
+            if (!can_render && !clear_surface) {
                 destroy_cv_.notify_all();
             }
+        }
+
+        if (clear_surface) {
+            if (!context_bound) {
+                if (display != EGL_NO_DISPLAY && egl_surface != EGL_NO_SURFACE &&
+                    context != EGL_NO_CONTEXT &&
+                    eglMakeCurrent(display, egl_surface, egl_surface, context) == EGL_TRUE) {
+                    context_bound = true;
+                }
+            }
+            if (context_bound) {
+                glDisable(GL_SCISSOR_TEST);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                eglSwapBuffers(display, egl_surface);
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                gl_busy_ = false;
+            }
+            destroy_cv_.notify_all();
         }
 
         if (can_render) {

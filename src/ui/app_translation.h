@@ -12,6 +12,9 @@ enum class Language { System, Chinese, English };
 QString languageId(Language language);
 Language languageFromId(const QString &id);
 Language selectedLanguage();
+// Returns the resolved concrete UI language (Language::Chinese or Language::English),
+// respecting active installed translators (including --language CLI override) and Language::System.
+Language effectiveLanguage(const QLocale &systemLocale = QLocale::system());
 // Save the preference and immediately switch the active translators when installed.
 void setLanguage(Language language);
 void applyLanguage(QCoreApplication &application, Language language);

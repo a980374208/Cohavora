@@ -1090,6 +1090,17 @@ bool MeetingVideoPager::eventFilter(QObject *watched, QEvent *event) {
     }
 
     if (watched == jumpPopup_ && event->type() == QEvent::Hide) {
+        if (auto *returnFocus = jumpReturnFocus_.data()) {
+            jumpReturnFocus_.clear();
+            if (returnFocus->isVisible() && returnFocus->isEnabled() &&
+                returnFocus->focusPolicy() != Qt::NoFocus) {
+                QTimer::singleShot(0, returnFocus, [returnFocus] {
+                    if (returnFocus->isVisible() && returnFocus->isEnabled()) {
+                        returnFocus->setFocus(Qt::PopupFocusReason);
+                    }
+                });
+            }
+        }
         scheduleHide(650);
         return false;
     }
@@ -1253,8 +1264,21 @@ void MeetingVideoPager::setPage(uint32_t page, uint32_t count) {
     }
 }
 
-void MeetingVideoPager::showJumpPopup() {
+QString MeetingVideoPager::pageShortcutDescription() {
+    const auto prev = QKeySequence::fromString(QStringLiteral("Alt+PgUp")).toString(QKeySequence::NativeText);
+    const auto next = QKeySequence::fromString(QStringLiteral("Alt+PgDown")).toString(QKeySequence::NativeText);
+    const auto jump = QKeySequence::fromString(QStringLiteral("Ctrl+G")).toString(QKeySequence::NativeText);
+    return layoutText("Shortcuts: %1 previous, %2 next, %3 jump").arg(prev, next, jump);
+}
+
+void MeetingVideoPager::openJumpPopup(QWidget *anchor) {
     if (count_ <= 1) return;
+    const bool externalAnchor = anchor && anchor != indicator_;
+    if (externalAnchor) {
+        jumpReturnFocus_ = anchor;
+    } else {
+        jumpReturnFocus_.clear();
+    }
     if (!jumpPopup_) {
         jumpPopup_ = new SurfacePopup(this);
         jumpPopup_->setObjectName(QStringLiteral("videoPageJumpPopup"));
@@ -1295,12 +1319,19 @@ void MeetingVideoPager::showJumpPopup() {
         connect(submit, &QToolButton::clicked, this, &MeetingVideoPager::submitJump);
         connect(jumpInput_, &QLineEdit::textEdited, this, [this] { jumpError_->hide(); });
     }
-    if (jumpPopup_->isVisible()) { jumpPopup_->hide(); return; }
+    if (jumpPopup_->isVisible()) {
+        jumpPopup_->hide();
+        return;
+    }
     jumpInput_->setText(QString::number(page_ + 1));
     jumpRange_->setText(layoutText("Page 1 to %1").arg(count_));
     jumpError_->hide();
     jumpPopup_->adjustSize();
-    placePopup(*jumpPopup_, indicator_, true);
+    if (externalAnchor) {
+        placePopup(*jumpPopup_, anchor, false);
+    } else {
+        placePopup(*jumpPopup_, indicator_, true);
+    }
     jumpPopup_->show();
     jumpPopup_->raise();
     if (floatingOverlay_ && excludeFromCapture_ && jumpPopup_->internalWinId()) {
@@ -1308,6 +1339,10 @@ void MeetingVideoPager::showJumpPopup() {
     }
     jumpInput_->setFocus(Qt::PopupFocusReason);
     jumpInput_->selectAll();
+}
+
+void MeetingVideoPager::showJumpPopup() {
+    openJumpPopup(nullptr);
 }
 
 void MeetingVideoPager::submitJump() {
@@ -1318,12 +1353,18 @@ void MeetingVideoPager::submitJump() {
         jumpError_->setText(layoutText("Enter a page from 1 to %1.").arg(count_));
         jumpError_->show();
         jumpPopup_->adjustSize();
-        placePopup(*jumpPopup_, indicator_, true);
+        placePopup(*jumpPopup_, jumpReturnFocus_ ? jumpReturnFocus_.data() : indicator_, !jumpReturnFocus_);
         jumpInput_->setFocus();
         return;
     }
+    auto *returnFocus = jumpReturnFocus_.data();
+    jumpReturnFocus_.clear();
     jumpPopup_->hide();
-    if (!floatingOverlay_) indicator_->setFocus(Qt::PopupFocusReason);
+    if (returnFocus && returnFocus->isVisible() && returnFocus->isEnabled()) {
+        returnFocus->setFocus(Qt::PopupFocusReason);
+    } else if (!floatingOverlay_) {
+        indicator_->setFocus(Qt::PopupFocusReason);
+    }
     if (pageRequested) pageRequested(static_cast<uint32_t>(requested - 1));
 }
 

@@ -11,6 +11,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
 #include <QtGui/QClipboard>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -135,6 +136,18 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 #endif
 	_layoutButton = new MeetingLayoutButton(this);
 	connect(_layoutButton, &QToolButton::clicked, this, &RoomTopBarWidget::layoutMenuRequested);
+	_videoPageButton = new QToolButton(this);
+	_videoPageButton->setObjectName(QStringLiteral("meetingVideoPageButton"));
+	Style::setControlRole(*_videoPageButton, Style::ControlRole::Ghost);
+	Style::setSizeVariant(*_videoPageButton, Style::SizeVariant::Compact);
+	_videoPageButton->setFocusPolicy(Qt::StrongFocus);
+	_videoPageButton->setCursor(Qt::PointingHandCursor);
+	_videoPageButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	_videoPageButton->installEventFilter(this);
+	_videoPageButton->hide();
+	connect(_videoPageButton, &QToolButton::clicked, this, [this] {
+		emit videoPageJumpRequested(_videoPageButton);
+	});
 	_raisedHandsButton = new QPushButton(this);
 	_raisedHandsButton->setObjectName(QStringLiteral("meetingRaisedHands"));
 	Style::setControlRole(*_raisedHandsButton, Style::ControlRole::Secondary);
@@ -254,6 +267,61 @@ void RoomTopBarWidget::setLayoutSelection(VideoViewMode mode, livekit::SpeakerLa
 		speakerLayout);
 }
 
+void RoomTopBarWidget::setVideoPageState(bool visible, uint32_t page, uint32_t count) {
+	const uint32_t nextCount = std::max<uint32_t>(1u, count);
+	const uint32_t nextPage = std::min(page, nextCount - 1u);
+	const bool nextVisible = visible && nextCount > 1u;
+	if (_videoPageVisible == nextVisible &&
+		(!nextVisible || (_videoPageIndex == nextPage && _videoPageCount == nextCount))) {
+		return;
+	}
+	const bool visibilityChanged = (_videoPageVisible != nextVisible);
+	_videoPageVisible = nextVisible;
+	_videoPageIndex = nextPage;
+	_videoPageCount = nextCount;
+	if (_videoPageButton) {
+		if (nextVisible) {
+			const QString label = QStringLiteral("%1 / %2").arg(nextPage + 1u).arg(nextCount);
+			const QString shortcuts = MeetingVideoPager::pageShortcutDescription();
+			_videoPageButton->setText(label);
+			_videoPageButton->setAccessibleName(
+				QCoreApplication::translate("MeetingUI", "Video page %1 of %2. Jump to page.")
+					.arg(nextPage + 1u)
+					.arg(nextCount));
+			_videoPageButton->setAccessibleDescription(
+				shortcuts + QLatin1Char(' ') +
+				QCoreApplication::translate("MeetingUI", "Left or PageUp previous page, Right or PageDown next page."));
+			_videoPageButton->setToolTip(_videoPageButton->accessibleName() + QLatin1Char('\n') + shortcuts);
+		}
+		_videoPageButton->setVisible(nextVisible);
+	}
+	if (visibilityChanged) {
+		if (auto *parent = parentWidget()) {
+			QCoreApplication::postEvent(parent, new QResizeEvent(parent->size(), parent->size()));
+		}
+	}
+	QResizeEvent ev(size(), size());
+	resizeEvent(&ev);
+	update();
+}
+
+bool RoomTopBarWidget::eventFilter(QObject *watched, QEvent *event) {
+	if (watched == _videoPageButton && event && event->type() == QEvent::KeyPress) {
+		const auto *key = static_cast<QKeyEvent *>(event);
+		if (key->modifiers() == Qt::NoModifier) {
+			if (key->key() == Qt::Key_Left || key->key() == Qt::Key_PageUp) {
+				if (_videoPageIndex > 0) emit videoPageStepRequested(-1);
+				return true;
+			}
+			if (key->key() == Qt::Key_Right || key->key() == Qt::Key_PageDown) {
+				if (_videoPageIndex + 1u < _videoPageCount) emit videoPageStepRequested(1);
+				return true;
+			}
+		}
+	}
+	return Ui::RpWidget::eventFilter(watched, event);
+}
+
 void RoomTopBarWidget::setEncrypted(bool encrypted) {
 	if (_encrypted != encrypted) {
 		_encrypted = encrypted;
@@ -369,7 +437,10 @@ int RoomTopBarWidget::heightForWidth(int width) const {
 	f.setPixelSize(12);
 	const QFontMetrics metrics(f);
 	_layoutButton->ensurePolished();
-	const int toolsWidth = _layoutButton->sizeHint().width()
+	const int pageBtnWidth = (_videoPageVisible && _videoPageButton)
+		? (_videoPageButton->sizeHint().width() + 6)
+		: 0;
+	const int toolsWidth = _layoutButton->sizeHint().width() + pageBtnWidth
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 		+ metrics.horizontalAdvance(QCoreApplication::translate("MeetingUI", "Console")) + 22
 		+ metrics.horizontalAdvance(QCoreApplication::translate("MeetingUI", "Simulate")) + 22
@@ -430,6 +501,23 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 		layoutSize.height());
 	_layoutButton->setGeometry(_layoutRect);
 	rightX -= layoutW + 8;
+
+	if (_videoPageVisible && _videoPageButton) {
+		const QSize pageHint = _videoPageButton->sizeHint();
+		const int pageW = std::max(54, pageHint.width());
+		const int pageH = std::max(26, std::min(layoutSize.height(), pageHint.height()));
+		_videoPageRect = QRect(
+			rightX - pageW,
+			(twoRows ? rowHeight : 0) + (rowHeight - pageH) / 2,
+			pageW,
+			pageH);
+		_videoPageButton->setGeometry(_videoPageRect);
+		_videoPageButton->show();
+		rightX -= pageW + 8;
+	} else {
+		_videoPageRect = QRect();
+		if (_videoPageButton) _videoPageButton->hide();
+	}
 
 	// Left unified meeting info pill: [ Signal Quality | Meeting ID + Copy | Duration | E2EE Shield ]
 	const int pillY = (rowHeight - 30) / 2;
@@ -886,6 +974,7 @@ bool RoomTopBarWidget::isWindowDragArea(const QPoint &position) const {
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 		!_simulateRect.contains(position) &&
 #endif
+		!_videoPageRect.contains(position) &&
 		!_layoutRect.contains(position);
 }
 

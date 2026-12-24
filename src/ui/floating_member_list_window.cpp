@@ -294,6 +294,22 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
         return btn;
     };
 
+    _pageAccessButton = new QToolButton(_titleBar);
+    _pageAccessButton->setObjectName(QStringLiteral("floatingMemberListPageButton"));
+    Style::setControlRole(*_pageAccessButton, Style::ControlRole::Ghost);
+    Style::setSizeVariant(*_pageAccessButton, Style::SizeVariant::Compact);
+    _pageAccessButton->setFocusPolicy(Qt::StrongFocus);
+    _pageAccessButton->setCursor(Qt::PointingHandCursor);
+    _pageAccessButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    _pageAccessButton->installEventFilter(this);
+    _pageAccessButton->hide();
+    connect(_pageAccessButton, &QToolButton::clicked, this, [this] {
+        if (!_pager || _pageCount <= 1) return;
+        _pager->peek();
+        _pager->openJumpPopup(_pageAccessButton);
+    });
+    bar->addWidget(_pageAccessButton);
+
     _onTopButton = makeHeaderButton("floatingMemberListOnTop");
     _onTopButton->setCheckable(true);
     if (_persistPreferences) {
@@ -520,6 +536,7 @@ void FloatingMemberListWindow::setPage(uint32_t page, uint32_t pageCount) {
             _pager->syncOverlayGeometry();
         }
     }
+    updateChromeText();
     if (visibilityChanged && (!_pager || !_pager->isFloatingOverlay())) {
         updateContentGeometry();
     }
@@ -735,6 +752,19 @@ void FloatingMemberListWindow::ensureOnScreen() {
 }
 
 bool FloatingMemberListWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == _pageAccessButton && event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->modifiers() == Qt::NoModifier) {
+            if (key->key() == Qt::Key_Left || key->key() == Qt::Key_PageUp) {
+                if (_page > 0) emit pageRequested(_page - 1);
+                return true;
+            }
+            if (key->key() == Qt::Key_Right || key->key() == Qt::Key_PageDown) {
+                if (_page + 1 < _pageCount) emit pageRequested(_page + 1);
+                return true;
+            }
+        }
+    }
     if (watched == _titleBar && event->type() == QEvent::MouseButtonPress) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
         if (mouse->button() == Qt::LeftButton && isTitleDragArea(_titleBar->mapTo(this, mouse->pos()))) {
@@ -869,6 +899,29 @@ void FloatingMemberListWindow::updateChromeText() {
         _titleLabel->setToolTip(fullTitle);
         const int available = std::max(40, _titleLabel->width());
         _titleLabel->setText(_titleLabel->fontMetrics().elidedText(fullTitle, Qt::ElideRight, available));
+    }
+    if (_pageAccessButton) {
+        const bool showPageButton = _pager && _pager->isFloatingOverlay() && viewing() && _pageCount > 1;
+        if (showPageButton) {
+            const QString label = QStringLiteral("%1/%2").arg(_page + 1).arg(_pageCount);
+            const QString shortcuts = MeetingVideoPager::pageShortcutDescription();
+            const QString a11yName = roomText("Video page %1 of %2. Jump to page.")
+                .arg(_page + 1)
+                .arg(_pageCount);
+            if (_pageAccessButton->text() != label) {
+                _pageAccessButton->setText(label);
+            }
+            if (_pageAccessButton->accessibleName() != a11yName) {
+                _pageAccessButton->setAccessibleName(a11yName);
+                _pageAccessButton->setAccessibleDescription(
+                    shortcuts + QLatin1Char(' ') +
+                    roomText("Left or PageUp previous page, Right or PageDown next page."));
+                _pageAccessButton->setToolTip(a11yName + QLatin1Char('\n') + shortcuts);
+            }
+        }
+        if (_pageAccessButton->isVisible() != showPageButton) {
+            _pageAccessButton->setVisible(showPageButton);
+        }
     }
     if (_onTopButton) {
         const QString tip = _onTop

@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -791,15 +792,14 @@ void OnRpcResponseStatic(cohavora_status status,
 struct RoomBox {
     // Changed only on the JS thread. A queued stats request keeps native callback userdata alive.
     unsigned references = 1;
-    void ReleaseReference() {
-        if (--references == 0) delete this;
-    }
+    void ReleaseReference();
     void Retire() {
         destroyed.store(true, std::memory_order_release);
         ReleaseReference();
     }
     cohavora_room* room = nullptr;
     std::atomic<bool> destroyed{false};
+    bool js_resources_released = false;
 
     std::mutex cb_mutex;
     // Room connection callbacks
@@ -850,7 +850,8 @@ struct RoomBox {
         std::make_shared<PendingCompletionRegistry>();
 
     ~RoomBox() {
-        Destroy();
+        DestroyJsResources();
+        FinalizeNativeTeardown();
     }
 
     void ReleaseRoomCallbacks() {
@@ -893,8 +894,59 @@ struct RoomBox {
         ReleaseTsfn(on_e2ee_state);
     }
 
-    void Destroy();
+    void DestroyJsResources();
+    void FinalizeNativeTeardown();
 };
+
+class RoomTeardownWorker {
+public:
+    static RoomTeardownWorker& Instance() {
+        static auto* instance = new RoomTeardownWorker();
+        return *instance;
+    }
+
+    void Enqueue(std::unique_ptr<RoomBox> box) {
+        if (!box) return;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            queue_.push_back(std::move(box));
+            if (!started_) {
+                started_ = true;
+                std::thread([this]() { Run(); }).detach();
+            }
+        }
+        cv_.notify_one();
+    }
+
+private:
+    void Run() {
+        for (;;) {
+            std::unique_ptr<RoomBox> box;
+            {
+                std::unique_lock<std::mutex> lock(mu_);
+                cv_.wait(lock, [this]() { return !queue_.empty(); });
+                box = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            if (box) {
+                box->FinalizeNativeTeardown();
+                box.reset();
+            }
+        }
+    }
+
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<std::unique_ptr<RoomBox>> queue_;
+    bool started_ = false;
+};
+
+void RoomBox::ReleaseReference() {
+    if (--references == 0) {
+        DestroyJsResources();
+        RoomTeardownWorker::Instance().Enqueue(std::unique_ptr<RoomBox>(this));
+    }
+}
 
 struct RpcMethodSlot {
     uint64_t id = 0;
@@ -913,21 +965,13 @@ std::mutex g_rpc_slots_mutex;
 std::atomic<uint64_t> g_next_rpc_slot_id{1};
 std::unordered_map<uint64_t, std::shared_ptr<RpcMethodSlot>> g_rpc_slots;
 
-void RoomBox::Destroy() {
+void RoomBox::DestroyJsResources() {
     destroyed.store(true, std::memory_order_release);
+    if (js_resources_released) return;
+    js_resources_released = true;
     if (room) {
         livekit::ohos::OhosXComponentRendererRegistry::Instance().UnbindAllForRoom(room);
         CleanupDanmakuPollForRoom(room);
-        auto* drain_holder = new (std::nothrow) std::shared_ptr<PendingCompletionRegistry>(pending_completions);
-        if (drain_holder) {
-            cohavora_room_destroy_with_completion(room, &DrainPendingCompletionsCallback, drain_holder);
-        } else {
-            cohavora_room_destroy(room);
-            DrainPendingCompletions(pending_completions);
-        }
-        room = nullptr;
-    } else {
-        DrainPendingCompletions(pending_completions);
     }
     {
         std::lock_guard<std::mutex> lock(cb_mutex);
@@ -967,6 +1011,25 @@ void RoomBox::Destroy() {
     for (auto& stream_box : active_dt_streams) {
         stream_box->Destroy();
     }
+}
+
+void RoomBox::FinalizeNativeTeardown() {
+    cohavora_room* target_room = room;
+    if (target_room) {
+        auto* drain_holder = new (std::nothrow) std::shared_ptr<PendingCompletionRegistry>(pending_completions);
+        if (drain_holder) {
+            cohavora_room_destroy_with_completion(target_room, &DrainPendingCompletionsCallback, drain_holder);
+        } else {
+            cohavora_room_destroy(target_room);
+            DrainPendingCompletions(pending_completions);
+        }
+        // Clear only after TeardownRoomState finishes CloseAndDrain() and tears down
+        // media_subs so in-flight OnRemoteVideoFrame callbacks never race on room.
+        room = nullptr;
+    } else if (pending_completions) {
+        DrainPendingCompletions(pending_completions);
+    }
+    pending_completions.reset();
     cohavora::platform::TrimProcessHeap();
 }
 

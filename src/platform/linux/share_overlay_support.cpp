@@ -4,6 +4,9 @@
 
 #if defined(__linux__)
 #include <dlfcn.h>
+#if QT_VERSION < QT_VERSION_CHECK(6, 2, 0)
+#include <qpa/qplatformnativeinterface.h>
+#endif
 #endif
 
 namespace MeetingUI::Platform {
@@ -13,29 +16,23 @@ namespace {
 struct X11TransientApi final {
     using DisplayPtr = void *;
     using X11Window = unsigned long;
-    using XOpenDisplayFn = DisplayPtr (*)(const char *);
-    using XCloseDisplayFn = int (*)(DisplayPtr);
     using XFlushFn = int (*)(DisplayPtr);
     using XSetTransientForHintFn = int (*)(DisplayPtr, X11Window, X11Window);
 
     void *x11 = nullptr;
-    XOpenDisplayFn openDisplay = nullptr;
-    XCloseDisplayFn closeDisplay = nullptr;
     XFlushFn flush = nullptr;
     XSetTransientForHintFn setTransientForHint = nullptr;
 
     X11TransientApi() {
         x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
         if (!x11) return;
-        openDisplay = reinterpret_cast<XOpenDisplayFn>(dlsym(x11, "XOpenDisplay"));
-        closeDisplay = reinterpret_cast<XCloseDisplayFn>(dlsym(x11, "XCloseDisplay"));
         flush = reinterpret_cast<XFlushFn>(dlsym(x11, "XFlush"));
         setTransientForHint = reinterpret_cast<XSetTransientForHintFn>(
             dlsym(x11, "XSetTransientForHint"));
     }
 
     bool ready() const noexcept {
-        return openDisplay && closeDisplay && flush && setTransientForHint;
+        return flush && setTransientForHint;
     }
 };
 
@@ -44,23 +41,19 @@ const X11TransientApi &GetX11TransientApi() {
     return api;
 }
 
-struct ThreadX11Display final {
-    X11TransientApi::DisplayPtr display = nullptr;
-    X11TransientApi::XCloseDisplayFn closeFn = nullptr;
-    ~ThreadX11Display() {
-        if (display && closeFn) {
-            closeFn(display);
-        }
-    }
-};
-
-X11TransientApi::DisplayPtr AcquireThreadX11Display(const X11TransientApi &api) {
-    thread_local ThreadX11Display cached;
-    if (!cached.display && api.ready()) {
-        cached.display = api.openDisplay(nullptr);
-        cached.closeFn = api.closeDisplay;
-    }
-    return cached.display;
+X11TransientApi::DisplayPtr ResolveQtX11Display() {
+    if (!qApp) return nullptr;
+#if defined(QT_FEATURE_xcb) && QT_CONFIG(xcb)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+    const auto *native = qApp->nativeInterface<QNativeInterface::QX11Application>();
+    return native ? static_cast<X11TransientApi::DisplayPtr>(native->display()) : nullptr;
+#else
+    auto *native = QGuiApplication::platformNativeInterface();
+    return native ? native->nativeResourceForIntegration(QByteArrayLiteral("display")) : nullptr;
+#endif
+#else
+    return nullptr;
+#endif
 }
 
 void SetX11TransientOwner(WId overlayWindow, WId ownerWindow) {
@@ -68,7 +61,9 @@ void SetX11TransientOwner(WId overlayWindow, WId ownerWindow) {
     if (!SupportsInteractiveFloatingOverlay()) return;
     const auto &api = GetX11TransientApi();
     if (!api.ready()) return;
-    if (auto *display = AcquireThreadX11Display(api)) {
+    // Reuse Qt's own X11 Display connection (never close it) so -display and
+    // $DISPLAY mismatches cannot target the wrong X server or race requests.
+    if (auto *display = ResolveQtX11Display()) {
         api.setTransientForHint(
             display,
             static_cast<X11TransientApi::X11Window>(overlayWindow),
