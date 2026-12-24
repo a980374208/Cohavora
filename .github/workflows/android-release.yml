@@ -1,0 +1,458 @@
+name: Android Release (arm64-v8a)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: Android build and signing mode
+        required: true
+        default: local-release
+        type: choice
+        options:
+          - local-release
+          - release
+          - direct-release
+          - debug
+      publish_draft_release:
+        description: Create or update a GitHub Draft Release (release/direct-release only)
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: Optional tag name for manual Draft Release creation (e.g. v1.0.0)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: Validate inputs and signing configuration
+        id: config
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUILD_MODE: ${{ inputs.build_mode }}
+          INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          SECRET_KEYSTORE_B64: ${{ secrets.COHAVORA_ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.COHAVORA_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.COHAVORA_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.COHAVORA_KEY_PASSWORD }}
+          SECRET_SIGNER_SHA256: ${{ secrets.COHAVORA_SIGNER_SHA256 }}
+          VAR_UPDATE_PRIMARY_URL: ${{ vars.COHAVORA_ANDROID_UPDATE_PRIMARY_URL }}
+          VAR_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            build_mode="release"
+            publish_draft="true"
+            release_tag="$REF_NAME"
+          else
+            build_mode="${INPUT_BUILD_MODE:-local-release}"
+            publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
+            release_tag="${INPUT_RELEASE_TAG:-}"
+          fi
+
+          case "$build_mode" in
+            debug)
+              kernel_preset="kernel-android-arm64"
+              ;;
+            local-release|release|direct-release)
+              kernel_preset="kernel-android-arm64-release"
+              ;;
+            *)
+              echo "::error::Unsupported build_mode: $build_mode" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ "$publish_draft" = "true" ]; then
+            if [ "$build_mode" = "local-release" ] || [ "$build_mode" = "debug" ]; then
+              echo "::error::publish_draft_release=true is only allowed for release or direct-release." >&2
+              exit 1
+            fi
+            if [ -z "${release_tag// /}" ]; then
+              echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$build_mode" = "release" ] || [ "$build_mode" = "direct-release" ]; then
+            for secret_name in \
+              SECRET_KEYSTORE_B64 \
+              SECRET_STORE_PASSWORD \
+              SECRET_KEY_ALIAS \
+              SECRET_KEY_PASSWORD \
+              SECRET_SIGNER_SHA256; do
+              if [ -z "${!secret_name}" ]; then
+                echo "::error::Missing required Android signing secret for $build_mode ($secret_name)." >&2
+                exit 1
+              fi
+            done
+            normalized_signer="$(printf '%s' "$SECRET_SIGNER_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$normalized_signer" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::COHAVORA_SIGNER_SHA256 must be a 64-character hex SHA-256 fingerprint." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$build_mode" = "direct-release" ]; then
+            if [ -z "${VAR_UPDATE_PRIMARY_URL// /}" ]; then
+              echo "::error::Missing repository variable: COHAVORA_ANDROID_UPDATE_PRIMARY_URL" >&2
+              exit 1
+            fi
+            if [[ ! "$VAR_UPDATE_PUBLIC_KEY_HEX" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX must be a 64-character hex Ed25519 public key." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "build_mode=$build_mode"
+            echo "kernel_preset=$kernel_preset"
+            echo "artifact_name=cohavora-android-arm64-$build_mode"
+            echo "publish_draft_release=$publish_draft"
+            echo "release_tag=$release_tag"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "ANDROID_FINAL_DIR=out/android-release/final"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Locate Android SDK, Build-Tools 35, NDK, and native build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v nasm >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build nasm
+          fi
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$sdk_root" ]; then
+            echo "::error::Android SDK root not found at '$sdk_root'." >&2
+            exit 1
+          fi
+
+          ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$ndk_root" ] || [ ! -d "$ndk_root" ]; then
+            ndk_root="$(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$ndk_root" ] || [ ! -f "$ndk_root/build/cmake/android.toolchain.cmake" ] || [ ! -f "$ndk_root/source.properties" ]; then
+            echo "::error::Android NDK not found or incomplete at '$ndk_root'." >&2
+            exit 1
+          fi
+
+          sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ ! -d "$sdk_root/platforms/android-35" ]; then
+            test -n "$sdkmanager_bin"
+            yes | "$sdkmanager_bin" --licenses >/dev/null || true
+            "$sdkmanager_bin" "platforms;android-35"
+          fi
+
+          apksigner_bin="$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner -path '*/35.*/*' 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$apksigner_bin" ]; then
+            test -n "$sdkmanager_bin"
+            yes | "$sdkmanager_bin" --licenses >/dev/null || true
+            "$sdkmanager_bin" "build-tools;35.0.0"
+            apksigner_bin="$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name apksigner -path '*/35.*/*' 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$apksigner_bin" ] || [ ! -x "$apksigner_bin" ]; then
+            echo "::error::Could not locate Android Build-Tools 35 apksigner under '$sdk_root/build-tools'." >&2
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$sdk_root"
+          echo "ANDROID_NDK_HOME=$ndk_root"
+          echo "APKSIGNER_BIN=$apksigner_bin"
+          {
+            echo "ANDROID_HOME=$sdk_root"
+            echo "ANDROID_SDK_ROOT=$sdk_root"
+            echo "ANDROID_NDK_HOME=$ndk_root"
+            echo "ANDROID_NDK_ROOT=$ndk_root"
+            echo "APKSIGNER_BIN=$apksigner_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Locate vcpkg and ensure pinned baseline is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$(python3 -B -c "import json; print(json.load(open('build/vcpkg/vcpkg.json', encoding='utf-8'))['builtin-baseline'])")"
+          vcpkg_root=""
+          for candidate in "${VCPKG_ROOT:-}" "${VCPKG_INSTALLATION_ROOT:-}" "/usr/local/share/vcpkg"; do
+            if [ -n "$candidate" ] && [ -f "$candidate/scripts/buildsystems/vcpkg.cmake" ] && [ -d "$candidate/.git" ]; then
+              vcpkg_root="$candidate"
+              break
+            fi
+          done
+          if [ -n "$vcpkg_root" ]; then
+            echo "Using pre-installed git-backed vcpkg: $vcpkg_root"
+            if ! git -C "$vcpkg_root" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+              git -C "$vcpkg_root" fetch --depth=1 origin "$baseline" || git -C "$vcpkg_root" fetch origin
+            fi
+          else
+            echo "Pre-installed vcpkg checkout lacks .git; cloning blobless microsoft/vcpkg checkout..."
+            vcpkg_root="${RUNNER_TEMP}/vcpkg"
+            if [ ! -d "$vcpkg_root/.git" ]; then
+              rm -rf "$vcpkg_root"
+              git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$vcpkg_root"
+            fi
+            git -C "$vcpkg_root" checkout --force "$baseline"
+          fi
+          if [ ! -x "$vcpkg_root/vcpkg" ]; then
+            "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          echo "VCPKG_ROOT=$vcpkg_root" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg binary cache and pinned Android WebRTC archive
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-bincache
+            deps/.archives
+          key: android-arm64-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
+          restore-keys: |
+            android-arm64-deps-
+
+      - name: Prepare pinned Android arm64 WebRTC SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B build/prepare/prepare.py --android-webrtc-only
+          test -f deps/webrtc-android-arm64/lib/Release/libwebrtc.a
+
+      - name: Install vcpkg arm64-android dependencies and locate version-matched host protoc
+        shell: bash
+        env:
+          KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
+        run: |
+          set -euo pipefail
+          install_root="$PWD/out/build/${KERNEL_PRESET}/vcpkg_installed"
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet=arm64-android \
+            --host-triplet=x64-linux \
+            --x-manifest-root="$PWD/build/vcpkg" \
+            --x-install-root="$install_root"
+
+          host_protoc="$install_root/x64-linux/tools/protobuf/protoc"
+          if [ ! -x "$host_protoc" ]; then
+            host_protoc="$(find "$install_root/x64-linux/tools/protobuf" -maxdepth 1 -type f -name 'protoc*' -executable 2>/dev/null | sort | head -n 1 || true)"
+          fi
+          if [ -z "$host_protoc" ] || [ ! -x "$host_protoc" ]; then
+            echo "::error::Could not locate host protoc under $install_root/x64-linux/tools/protobuf" >&2
+            exit 1
+          fi
+          "$host_protoc" --version
+          echo "COHAVORA_HOST_PROTOC=$host_protoc" >> "$GITHUB_ENV"
+
+      - name: Configure and build C++ Android JNI kernel
+        shell: bash
+        env:
+          KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
+        run: |
+          set -euo pipefail
+          cmake --preset "$KERNEL_PRESET" -DCOHAVORA_HOST_PROTOC="$COHAVORA_HOST_PROTOC"
+          cmake --build --preset "$KERNEL_PRESET" --parallel
+          jni_so="out/build/${KERNEL_PRESET}/libcohavora_kernel_jni.so"
+          test -f "$jni_so"
+          ls -lh "$jni_so"
+          readelf -l "$jni_so" | grep -E 'LOAD|Align' || true
+
+      - name: Decode Android production keystore
+        if: steps.config.outputs.build_mode == 'release' || steps.config.outputs.build_mode == 'direct-release'
+        shell: bash
+        env:
+          COHAVORA_ANDROID_KEYSTORE_BASE64: ${{ secrets.COHAVORA_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          signing_dir="${RUNNER_TEMP}/android-signing"
+          rm -rf "$signing_dir"
+          mkdir -p "$signing_dir"
+          chmod 700 "$signing_dir"
+          keystore_path="$signing_dir/release.keystore"
+          printf '%s' "$COHAVORA_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "COHAVORA_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
+
+      - name: Run Android verification gates and Gradle packaging
+        shell: bash
+        env:
+          BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+          COHAVORA_KEYSTORE_PASSWORD: ${{ secrets.COHAVORA_KEYSTORE_PASSWORD }}
+          COHAVORA_KEY_ALIAS: ${{ secrets.COHAVORA_KEY_ALIAS }}
+          COHAVORA_KEY_PASSWORD: ${{ secrets.COHAVORA_KEY_PASSWORD }}
+          COHAVORA_SIGNER_SHA256: ${{ secrets.COHAVORA_SIGNER_SHA256 }}
+          COHAVORA_ANDROID_UPDATE_PRIMARY_URL: ${{ vars.COHAVORA_ANDROID_UPDATE_PRIMARY_URL }}
+          COHAVORA_ANDROID_UPDATE_FALLBACK_URL: ${{ vars.COHAVORA_ANDROID_UPDATE_FALLBACK_URL }}
+          COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_ANDROID_UPDATE_PUBLIC_KEY_HEX }}
+          COHAVORA_MIPUSH_APP_ID: ${{ secrets.COHAVORA_MIPUSH_APP_ID }}
+          COHAVORA_MIPUSH_APP_KEY: ${{ secrets.COHAVORA_MIPUSH_APP_KEY }}
+          COHAVORA_FCM_APP_ID: ${{ secrets.COHAVORA_FCM_APP_ID }}
+          COHAVORA_FCM_API_KEY: ${{ secrets.COHAVORA_FCM_API_KEY }}
+          COHAVORA_FCM_PROJECT_ID: ${{ secrets.COHAVORA_FCM_PROJECT_ID }}
+          COHAVORA_FCM_SENDER_ID: ${{ secrets.COHAVORA_FCM_SENDER_ID }}
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources --no-daemon
+
+          case "$BUILD_MODE" in
+            debug)
+              ./android/gradlew -p android :app:assembleDebug --no-daemon
+              ;;
+            local-release)
+              ./android/gradlew -p android :app:assembleLocalRelease --no-daemon
+              ;;
+            release)
+              ./android/gradlew -p android :app:assembleRelease --no-daemon
+              ./android/gradlew -p android :app:bundleRelease -PcohavoraBundlePackaging=true --no-daemon
+              ;;
+            direct-release)
+              ./android/gradlew -p android :app:assembleDirectRelease --no-daemon
+              ;;
+          esac
+
+      - name: Stage artifacts, verify signatures, and generate SHA-256 sums
+        shell: bash
+        env:
+          BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+          EXPECTED_SIGNER_SHA256: ${{ secrets.COHAVORA_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          rm -rf "$ANDROID_FINAL_DIR"
+          mkdir -p "$ANDROID_FINAL_DIR"
+
+          app_version="$(python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
+          match = re.search(r'versionName\s*=\s*"([^"]+)"', text)
+          if not match:
+              raise SystemExit("Could not find versionName in android/app/build.gradle.kts")
+          print(match.group(1))
+          PY
+          )"
+
+          case "$BUILD_MODE" in
+            debug)
+              cp "android/app/build/outputs/apk/debug/app-debug.apk" \
+                "$ANDROID_FINAL_DIR/Cohavora-${app_version}-android-arm64-debug.apk"
+              ;;
+            local-release)
+              cp "android/app/build/outputs/apk/localRelease/app-localRelease.apk" \
+                "$ANDROID_FINAL_DIR/Cohavora-${app_version}-android-arm64-localRelease.apk"
+              ;;
+            release)
+              cp "android/app/build/outputs/apk/release/app-release.apk" \
+                "$ANDROID_FINAL_DIR/Cohavora-${app_version}-android-arm64-release.apk"
+              cp "android/app/build/outputs/bundle/release/app-release.aab" \
+                "$ANDROID_FINAL_DIR/Cohavora-${app_version}-android-arm64-release.aab"
+              ;;
+            direct-release)
+              cp "android/app/build/outputs/apk/directRelease/app-directRelease.apk" \
+                "$ANDROID_FINAL_DIR/Cohavora-${app_version}-android-arm64-directRelease.apk"
+              ;;
+          esac
+
+          expected_hex="$(printf '%s' "${EXPECTED_SIGNER_SHA256:-}" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          shopt -s nullglob
+          for apk in "$ANDROID_FINAL_DIR"/*.apk; do
+            cert_out="$("$APKSIGNER_BIN" verify --print-certs "$apk")"
+            printf '%s\n' "$cert_out"
+            if [ "$BUILD_MODE" = "release" ] || [ "$BUILD_MODE" = "direct-release" ]; then
+              actual_hex="$(printf '%s\n' "$cert_out" | sed -n 's/^Signer #1 certificate SHA-256 digest: *\([0-9a-fA-F]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+              if [ -z "$actual_hex" ] || [ "$actual_hex" != "$expected_hex" ]; then
+                echo "::error::APK signer SHA-256 mismatch for $apk: expected '$expected_hex', got '$actual_hex'." >&2
+                exit 1
+              fi
+            fi
+          done
+
+          for aab in "$ANDROID_FINAL_DIR"/*.aab; do
+            jarsigner -verify -strict "$aab"
+            cert_out="$(keytool -printcert -jarfile "$aab")"
+            printf '%s\n' "$cert_out"
+            actual_hex="$(printf '%s\n' "$cert_out" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*\([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$actual_hex" ] || [ "$actual_hex" != "$expected_hex" ]; then
+              echo "::error::AAB signer SHA-256 mismatch for $aab: expected '$expected_hex', got '$actual_hex'." >&2
+              exit 1
+            fi
+          done
+
+          (
+            cd "$ANDROID_FINAL_DIR"
+            files=(*.apk *.aab)
+            IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
+            unset IFS
+            sha256sum "${sorted[@]}" > SHA256SUMS-android-arm64.txt
+            cat SHA256SUMS-android-arm64.txt
+          )
+
+      - name: Clean up decoded Android keystore
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/android-signing"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.config.outputs.artifact_name }}
+          path: out/android-release/final/*
+          if-no-files-found: error
+
+      - name: Create or update GitHub Draft Release
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$ANDROID_FINAL_DIR"/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No Android artifacts found to attach to the draft release." >&2
+            exit 1
+          fi
+          notes="$(cat <<EOF
+          Signed Android arm64-v8a artifacts (mode: \`$BUILD_MODE\`) built via GitHub Actions.
+
+          **Before publishing this draft release**: if distributing direct-update APKs, run \`packaging/updates/android_update_manifest.py\` offline with the Ed25519 release private key and verify the manifest without modifying the APK bytes.
+          EOF
+          )"
+          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
+            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
+              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          fi

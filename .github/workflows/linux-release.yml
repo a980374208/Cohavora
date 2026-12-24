@@ -1,0 +1,317 @@
+name: Linux Release (Ubuntu x64)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      include_hevc:
+        description: Bundle optional pinned LGPLv2.1 HEVC decoder runtime (-DCOHAVORA_LINUX_INCLUDE_HEVC=ON)
+        required: false
+        default: false
+        type: boolean
+      external_renderers:
+        description: Build standalone renderer .so modules (-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF)
+        required: false
+        default: false
+        type: boolean
+      debian_revision:
+        description: Positive integer Debian package revision (-DCPACK_DEBIAN_PACKAGE_RELEASE)
+        required: false
+        default: '1'
+        type: string
+      publish_draft_release:
+        description: Create or update a GitHub Draft Release with Linux artifacts
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: Optional tag name for manual Draft Release creation (e.g. v1.0.0)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - name: Validate inputs and configure environment
+        id: config
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_INCLUDE_HEVC: ${{ inputs.include_hevc }}
+          INPUT_EXTERNAL_RENDERERS: ${{ inputs.external_renderers }}
+          INPUT_DEBIAN_REVISION: ${{ inputs.debian_revision }}
+          INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            include_hevc="false"
+            external_renderers="false"
+            debian_revision="1"
+            publish_draft="true"
+            release_tag="$REF_NAME"
+          else
+            include_hevc="${INPUT_INCLUDE_HEVC:-false}"
+            external_renderers="${INPUT_EXTERNAL_RENDERERS:-false}"
+            debian_revision="${INPUT_DEBIAN_REVISION:-1}"
+            publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
+            release_tag="${INPUT_RELEASE_TAG:-}"
+          fi
+
+          if [[ ! "$debian_revision" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::debian_revision must be a positive integer, got '$debian_revision'." >&2
+            exit 1
+          fi
+          if [ "$publish_draft" = "true" ] && [ -z "${release_tag// /}" ]; then
+            echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
+            exit 1
+          fi
+
+          {
+            echo "include_hevc=$include_hevc"
+            echo "external_renderers=$external_renderers"
+            echo "debian_revision=$debian_revision"
+            echo "publish_draft_release=$publish_draft"
+            echo "release_tag=$release_tag"
+            echo "artifact_name=cohavora-linux-ubuntu2204-x64"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-bincache"
+            echo "CMAKE_CACHE_DIR=${RUNNER_TEMP}/cmake-3.31.6"
+            echo "LINUX_FINAL_DIR=out/linux-release/final"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository and desktop UI submodules
+        uses: actions/checkout@v4
+
+      - name: Initialize public src/ui/tdesktop submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive -- src/ui/tdesktop
+
+      - name: Cache vcpkg binary cache, dependency archives, and Kitware CMake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-bincache
+            deps/.archives
+            ${{ runner.temp }}/cmake-3.31.6
+          key: linux-ubuntu2204-x64-deps-cmake3316-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/linux-packages.json', 'build/prepare/h265-runtime-linux-profile.json') }}
+          restore-keys: |
+            linux-ubuntu2204-x64-deps-cmake3316-
+
+      - name: Install pinned Kitware CMake 3.31.6 Linux x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x "$CMAKE_CACHE_DIR/bin/cmake" ]; then
+            tarball="${RUNNER_TEMP}/cmake-3.31.6-linux-x86_64.tar.gz"
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "$tarball" \
+              "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz"
+            echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  $tarball" | sha256sum -c -
+            rm -rf "$CMAKE_CACHE_DIR"
+            mkdir -p "$CMAKE_CACHE_DIR"
+            tar -xzf "$tarball" -C "$CMAKE_CACHE_DIR" --strip-components=1
+            rm -f "$tarball"
+          fi
+          "$CMAKE_CACHE_DIR/bin/cmake" --version
+
+      - name: Prepare pinned vcpkg checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$(python3 -B -c "import json; print(json.load(open('build/vcpkg/vcpkg.json', encoding='utf-8'))['builtin-baseline'])")"
+          vcpkg_root="${RUNNER_TEMP}/vcpkg"
+          if [ ! -d "$vcpkg_root/.git" ]; then
+            rm -rf "$vcpkg_root"
+            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$vcpkg_root"
+          fi
+          git -C "$vcpkg_root" checkout --force "$baseline"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          echo "VCPKG_ROOT=$vcpkg_root" >> "$GITHUB_ENV"
+
+      - name: Prepare pinned Ubuntu dependencies
+        shell: bash
+        env:
+          INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
+        run: |
+          set -euo pipefail
+          args=(-B build/prepare/prepare.py)
+          if [ "$INCLUDE_HEVC" != "true" ]; then
+            args+=(--skip-h265-runtime)
+          fi
+          python3 "${args[@]}"
+          test -f deps/Libraries/linux64/lib/cmake/Qt6/Qt6Config.cmake
+          test -f deps/webrtc/metadata/package.json
+
+      - name: Build Release and package DEB / TXZ inside Ubuntu 22.04 baseline container
+        shell: bash
+        env:
+          INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
+          EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          DEBIAN_REVISION: ${{ steps.config.outputs.debian_revision }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          rm -rf "$LINUX_FINAL_DIR"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e VCPKG_ROOT \
+            -e VCPKG_DEFAULT_BINARY_CACHE \
+            -e CMAKE_CACHE_DIR \
+            -e PYTHONPYCACHEPREFIX \
+            -e INCLUDE_HEVC \
+            -e EXTERNAL_RENDERERS \
+            -e DEBIAN_REVISION \
+            -e LINUX_FINAL_DIR \
+            ubuntu:22.04 bash -euo pipefail -s <<'EOF'
+          cleanup() {
+            chown -R "$HOST_UID:$HOST_GID" \
+              "$PWD/out" \
+              "$VCPKG_DEFAULT_BINARY_CACHE" \
+              "$VCPKG_ROOT" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential gcc-12 g++-12 git python3 perl ninja-build pkg-config \
+            ca-certificates curl zip unzip tar zstd xz-utils file dpkg-dev binutils \
+            autoconf automake libtool nasm \
+            libssl-dev libfreetype-dev libfontconfig-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxext-dev \
+            libxrender-dev libxi-dev libsm-dev libice-dev libxcb1-dev libxcb-cursor-dev \
+            libxcb-glx0-dev libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev \
+            libxcb-randr0-dev libxcb-render-util0-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-xinerama0-dev \
+            libxcb-xinput-dev libxcb-xkb-dev libxcb-util-dev libatspi2.0-dev \
+            libjpeg-turbo8-dev libwebp-dev zlib1g-dev libglib2.0-dev libglib2.0-dev-bin \
+            libpcre2-dev libmount-dev libblkid-dev libselinux1-dev libsepol-dev \
+            libxtst-dev libgbm-dev libdrm-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libpulse-dev libsecret-1-dev
+
+          update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100 \
+            --slave /usr/bin/g++ g++ /usr/bin/g++-12 \
+            --slave /usr/bin/gcov gcov /usr/bin/gcov-12
+          export CC=gcc-12 CXX=g++-12 PATH="$CMAKE_CACHE_DIR/bin:$PATH"
+          git config --global --add safe.directory '*'
+
+          if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
+            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+
+          configure_args=(
+            --preset ubuntu-x64-release
+            "-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=$PWD/deps/webrtc/metadata/package.json"
+            "-DCPACK_DEBIAN_PACKAGE_RELEASE=$DEBIAN_REVISION"
+          )
+          if [ "$INCLUDE_HEVC" = "true" ]; then
+            configure_args+=(-DCOHAVORA_LINUX_INCLUDE_HEVC=ON)
+          fi
+          if [ "$EXTERNAL_RENDERERS" = "true" ]; then
+            configure_args+=(-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF)
+          fi
+
+          cmake "${configure_args[@]}"
+          python3 -B packaging/linux/package.py \
+            --build-dir out/build/ubuntu-x64-release \
+            --generator all \
+            --output-directory "$LINUX_FINAL_DIR" \
+            --parallel "$(nproc)"
+
+          python3 -B - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          def parse_ver(raw):
+              return tuple(int(part) for part in raw.split("."))
+
+          out = subprocess.check_output(
+              ["readelf", "--version-info", "out/build/ubuntu-x64-release/src/app/Cohavora"],
+              text=True,
+          )
+          glibc_vers = sorted(set(re.findall(r"\bGLIBC_([0-9]+(?:\.[0-9]+)+)\b", out)), key=parse_ver)
+          glibcxx_vers = sorted(set(re.findall(r"\bGLIBCXX_([0-9]+(?:\.[0-9]+)+)\b", out)), key=parse_ver)
+          max_glibc = glibc_vers[-1] if glibc_vers else "0"
+          max_glibcxx = glibcxx_vers[-1] if glibcxx_vers else "0"
+          print(f"ELF baseline check: max GLIBC={max_glibc}, max GLIBCXX={max_glibcxx}")
+          if parse_ver(max_glibc) > (2, 35):
+              sys.exit(f"GLIBC baseline exceeded: {max_glibc} > 2.35")
+          if parse_ver(max_glibcxx) > (3, 4, 30):
+              sys.exit(f"GLIBCXX baseline exceeded: {max_glibcxx} > 3.4.30")
+          PY
+
+          deb_files=("$LINUX_FINAL_DIR"/*.deb)
+          txz_files=("$LINUX_FINAL_DIR"/Cohavora-*.tar.xz)
+          test -f "${deb_files[0]}"
+          test -f "${txz_files[0]}"
+          dpkg-deb --info "${deb_files[0]}"
+
+          (
+            cd "$LINUX_FINAL_DIR"
+            shopt -s nullglob
+            files=(*.deb *.ddeb *.tar.xz)
+            IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
+            unset IFS
+            sha256sum "${sorted[@]}" > SHA256SUMS-linux-x64.txt
+            cat SHA256SUMS-linux-x64.txt
+          )
+          EOF
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.config.outputs.artifact_name }}
+          path: out/linux-release/final/*
+          if-no-files-found: error
+
+      - name: Create or update GitHub Draft Release
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$LINUX_FINAL_DIR"/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No Linux artifacts found to attach to the draft release." >&2
+            exit 1
+          fi
+          notes="$(cat <<'EOF'
+          Linux Ubuntu 22.04+ / 24.04 amd64 artifacts (`.deb`, `.tar.xz`, debug info, and companion LGPL VAAPI source/relink archive when applicable) built inside the Ubuntu 22.04 baseline container (`GLIBC <= 2.35`, `GLIBCXX <= 3.4.30`).
+
+          **Before publishing this draft release**: download the final packages and run `packaging/updates/linux_update_manifest.py` offline with the Ed25519 release private key if publishing signed update metadata.
+          EOF
+          )"
+          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
+            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
+              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          fi
