@@ -59,8 +59,6 @@ jobs:
     permissions:
       contents: write
     env:
-      PYTHONPYCACHEPREFIX: ${{ runner.temp }}\pycache
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-bincache
       SIGNPATH_WORK_DIR: out/signpath/work
       SIGNPATH_FINAL_DIR: out/signpath/final
     steps:
@@ -123,6 +121,8 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "wait_timeout_seconds=$waitTimeout"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "publish_draft_release=$publishDraft"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "release_tag=$releaseTag"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PYTHONPYCACHEPREFIX=$(Join-Path $env:RUNNER_TEMP 'pycache')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=$(Join-Path $env:RUNNER_TEMP 'vcpkg-bincache')"
 
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
