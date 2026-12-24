@@ -141,7 +141,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -149,7 +149,8 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Locate Android SDK, Build-Tools 35, NDK, and native build tools
+      - name: Locate Android SDK, Build-Tools 35, NDK 28, and native build tools
+        id: android-env
         shell: bash
         run: |
           set -euo pipefail
@@ -164,16 +165,53 @@ jobs:
             exit 1
           fi
 
-          ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+
+          preferred_ndk="28.2.13676358"
+          ndk_root=""
+          if [ -d "$sdk_root/ndk/$preferred_ndk" ]; then
+            ndk_root="$sdk_root/ndk/$preferred_ndk"
+          else
+            ndk_root="$(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d -name '28.*' 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
           if [ -z "$ndk_root" ] || [ ! -d "$ndk_root" ]; then
-            ndk_root="$(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -z "$sdkmanager_bin" ]; then
+              echo "::error::Android NDK 28+ not found under '$sdk_root/ndk' and sdkmanager is unavailable." >&2
+              exit 1
+            fi
+            echo "Installing Android NDK $preferred_ndk (required for ARM SME __arm_tpidr2_save runtime)..."
+            yes | "$sdkmanager_bin" --licenses >/dev/null || true
+            "$sdkmanager_bin" "ndk;$preferred_ndk"
+            ndk_root="$sdk_root/ndk/$preferred_ndk"
           fi
           if [ -z "$ndk_root" ] || [ ! -f "$ndk_root/build/cmake/android.toolchain.cmake" ] || [ ! -f "$ndk_root/source.properties" ]; then
-            echo "::error::Android NDK not found or incomplete at '$ndk_root'." >&2
+            echo "::error::Android NDK 28 not found or incomplete at '$ndk_root'." >&2
             exit 1
           fi
 
-          sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          ndk_version="$(sed -n 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*//p' "$ndk_root/source.properties" | tr -d '\r' | head -n 1)"
+          if [ -z "$ndk_version" ]; then
+            echo "::error::Could not determine Pkg.Revision from '$ndk_root/source.properties'." >&2
+            exit 1
+          fi
+
+          llvm_bin="$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          llvm_nm_bin="$llvm_bin/llvm-nm"
+          builtins_lib="$(find "$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/lib/clang" -type f -path '*/lib/linux/libclang_rt.builtins-aarch64-android.a' 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$builtins_lib" ] || [ ! -f "$builtins_lib" ]; then
+            echo "::error::Missing libclang_rt.builtins-aarch64-android.a under '$ndk_root'." >&2
+            exit 1
+          fi
+          if [ -x "$llvm_nm_bin" ]; then
+            nm_cmd="$llvm_nm_bin"
+          else
+            nm_cmd="nm"
+          fi
+          if ! "$nm_cmd" --defined-only "$builtins_lib" 2>/dev/null | grep -q '__arm_tpidr2_save'; then
+            echo "::error::NDK $ndk_version ($builtins_lib) does not define __arm_tpidr2_save required by WebRTC libyuv SME." >&2
+            exit 1
+          fi
+
           if [ ! -d "$sdk_root/platforms/android-35" ]; then
             test -n "$sdkmanager_bin"
             yes | "$sdkmanager_bin" --licenses >/dev/null || true
@@ -194,12 +232,16 @@ jobs:
 
           echo "ANDROID_HOME=$sdk_root"
           echo "ANDROID_NDK_HOME=$ndk_root"
+          echo "ANDROID_NDK_VERSION=$ndk_version"
+          echo "Verified __arm_tpidr2_save in $builtins_lib"
           echo "APKSIGNER_BIN=$apksigner_bin"
+          echo "ndk_version=$ndk_version" >> "$GITHUB_OUTPUT"
           {
             echo "ANDROID_HOME=$sdk_root"
             echo "ANDROID_SDK_ROOT=$sdk_root"
             echo "ANDROID_NDK_HOME=$ndk_root"
             echo "ANDROID_NDK_ROOT=$ndk_root"
+            echo "ANDROID_NDK_VERSION=$ndk_version"
             echo "APKSIGNER_BIN=$apksigner_bin"
           } >> "$GITHUB_ENV"
 
@@ -235,15 +277,16 @@ jobs:
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           echo "VCPKG_ROOT=$vcpkg_root" >> "$GITHUB_ENV"
 
-      - name: Cache vcpkg binary cache and pinned Android WebRTC archive
-        uses: actions/cache@v4
+      - name: Restore vcpkg binary cache and pinned Android WebRTC archive
+        id: restore-deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
             deps/.archives
-          key: android-arm64-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
           restore-keys: |
-            android-arm64-deps-
+            android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-
 
       - name: Prepare pinned Android arm64 WebRTC SDK
         shell: bash
@@ -275,6 +318,15 @@ jobs:
           fi
           "$host_protoc" --version
           echo "COHAVORA_HOST_PROTOC=$host_protoc" >> "$GITHUB_ENV"
+
+      - name: Save vcpkg binary cache and Android WebRTC archive
+        if: steps.restore-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-bincache
+            deps/.archives
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
 
       - name: Configure and build C++ Android JNI kernel
         shell: bash
