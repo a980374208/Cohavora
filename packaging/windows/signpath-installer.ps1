@@ -12,9 +12,10 @@ Actions:
                   Cohavora.exe (and optional renderers/*.dll). Third-party
                   LGPL HEVC DLLs are never staged for re-signing.
   BuildInstaller  Verifies signed payload binaries, restores the signed
-                  uninstaller stub into SignedUninstallerDir, builds the
-                  signed portable ZIP, and runs Pass 2 ISCC to produce the
-                  unsigned final Setup EXE embedding the signed uninstaller.
+                  uninstaller stub into SignedUninstallerDir, optionally
+                  builds a signed portable ZIP (when -IncludePortableZip is
+                  set), and runs Pass 2 ISCC to produce the unsigned final
+                  Setup EXE embedding the signed uninstaller.
   VerifyFinal     Verifies the signed final Setup EXE, copies it to
                   FinalOutputDir, and writes SHA256SUMS-windows-x64.txt.
 #>
@@ -34,6 +35,7 @@ param(
     [string]$FinalOutputDir,
     [switch]$IncludeHevc,
     [switch]$ExternalRenderers,
+    [switch]$IncludePortableZip,
     [string]$Compression,
     [string]$ChineseMessagesFile,
     [switch]$RequirePublicTrust,
@@ -401,7 +403,9 @@ if ($Action -eq 'BuildInstaller') {
     Require-NonEmptyParam 'Iscc' $Iscc
     Require-NonEmptyParam 'AppBuildDir' $AppBuildDir
     Require-NonEmptyParam 'SignedPayloadDir' $SignedPayloadDir
-    Require-NonEmptyParam 'OutputDir' $OutputDir
+    if ($IncludePortableZip) {
+        Require-NonEmptyParam 'OutputDir' $OutputDir
+    }
     if ($RequirePublicTrust) {
         Require-NonEmptyParam 'SignTool' $SignTool
         $SignTool = (Resolve-Path -LiteralPath $SignTool).Path
@@ -409,7 +413,9 @@ if ($Action -eq 'BuildInstaller') {
 
     $Iscc = (Resolve-Path -LiteralPath $Iscc).Path
     $AppBuildDir = (Resolve-Path -LiteralPath $AppBuildDir).Path
-    $OutputDir = Resolve-FullPath $OutputDir
+    if ($IncludePortableZip) {
+        $OutputDir = Resolve-FullPath $OutputDir
+    }
 
     $state = Get-ValidatedState $WorkDir
     if ([bool]$state.external_renderers -ne [bool]$ExternalRenderers) {
@@ -469,18 +475,21 @@ if ($Action -eq 'BuildInstaller') {
         Assert-HevcRuntime -SourceAppDir $AppBuildDir -CopyTargetDir $SignedAppStageDir
     }
 
-    [void](New-Item -ItemType Directory -Path $OutputDir -Force)
-    $portableZip = Join-Path $OutputDir "Cohavora-$($state.app_version)-Windows-x64.zip"
-    if (Test-Path -LiteralPath $portableZip) {
-        Remove-Item -LiteralPath $portableZip -Force
+    $portableZip = $null
+    if ($IncludePortableZip) {
+        [void](New-Item -ItemType Directory -Path $OutputDir -Force)
+        $portableZip = Join-Path $OutputDir "Cohavora-$($state.app_version)-Windows-x64.zip"
+        if (Test-Path -LiteralPath $portableZip) {
+            Remove-Item -LiteralPath $portableZip -Force
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $SignedAppStageDir,
+            $portableZip,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+        )
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::CreateFromDirectory(
-        $SignedAppStageDir,
-        $portableZip,
-        [System.IO.Compression.CompressionLevel]::Optimal,
-        $false
-    )
 
     Reset-Directory $InstallerUnsignedDir
     $isccArgs = New-CommonIsccArgs `
