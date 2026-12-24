@@ -83,6 +83,8 @@ private:
 	void bindCoordinator();
 	void rebuildMessages();
 	void rebuildHistoryList();
+	QString selectedHistorySessionId() const;
+	void updateHistoryActions();
 	void syncHeaderAndState();
 	void syncActionButton();
 	void syncThemeVisuals();

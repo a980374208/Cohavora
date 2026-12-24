@@ -210,6 +210,7 @@ object AiStreamingTransport {
         systemPrompt: String,
         turns: List<TurnPayload>,
         toolsJson: JSONArray?,
+        disableToolCalls: Boolean = false,
     ): Request = buildChatRequest(
         profile = profile,
         apiKey = apiKey,
@@ -217,6 +218,7 @@ object AiStreamingTransport {
         turns = turns,
         toolsJson = toolsJson,
         stream = true,
+        disableToolCalls = disableToolCalls,
     )
 
     internal fun buildChatRequest(
@@ -226,6 +228,7 @@ object AiStreamingTransport {
         turns: List<TurnPayload>,
         toolsJson: JSONArray?,
         stream: Boolean,
+        disableToolCalls: Boolean = false,
     ): Request {
         val cleanModel = profile.model.trim()
         require(cleanModel.length in 1..MAX_MODEL_LEN) { "Model name is required." }
@@ -240,7 +243,7 @@ object AiStreamingTransport {
             AiProtocolDialect.OpenAiResponsesSse ->
                 buildOpenAiResponsesPayload(profile, cleanModel, cleanSystem, turns, toolsJson, stream)
             AiProtocolDialect.AnthropicMessagesSse ->
-                buildAnthropicMessagesPayload(profile, cleanModel, cleanSystem, turns, toolsJson, stream)
+                buildAnthropicMessagesPayload(profile, cleanModel, cleanSystem, turns, toolsJson, stream, disableToolCalls)
             AiProtocolDialect.GeminiSse ->
                 buildGeminiPayload(profile, cleanModel, cleanSystem, turns, toolsJson)
         }
@@ -1378,6 +1381,7 @@ object AiStreamingTransport {
         turns: List<TurnPayload>,
         toolsJson: JSONArray?,
         stream: Boolean,
+        disableToolCalls: Boolean = false,
     ): JSONObject {
         val body = JSONObject()
             .put("model", model)
@@ -1521,7 +1525,7 @@ object AiStreamingTransport {
             }
             if (anthropicTools.length() > 0) {
                 body.put("tools", anthropicTools)
-                body.put("tool_choice", JSONObject().put("type", "auto"))
+                body.put("tool_choice", JSONObject().put("type", if (disableToolCalls) "none" else "auto"))
             }
         }
         return body

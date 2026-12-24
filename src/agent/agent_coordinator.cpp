@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/agent/agent_coordinator.h"
+#include "assistant_prompt.h"
 
 #include "src/core/local_archive_cipher.h"
 
@@ -642,6 +643,10 @@ AgentCoordinator::~AgentCoordinator() {
 	_deltaFlushTimer.stop();
 	_persistTimer.stop();
 	_activeToolRound.reset();
+	if (_catalogPrefetch) {
+		disconnect(_catalogPrefetch->historyConnection);
+		disconnect(_catalogPrefetch->connection);
+	}
 	if (_activeHandle) {
 		_activeHandle->disconnect(this);
 		_activeHandle->cancel();
@@ -839,6 +844,9 @@ void AgentCoordinator::setProfile(const AgentProfile &profile) {
 		(previousName != next.name) ||
 		(previousCount != _profiles.size());
 	_profile = next;
+	if (connectionChanged) {
+		invalidateChatBinding();
+	}
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
@@ -944,6 +952,7 @@ QString AgentCoordinator::createProfile(const QString &displayName, const AgentP
 	_profiles.push_back(created);
 	const bool previousPersist = _profile.persistChatHistory;
 	_profile = created;
+	invalidateChatBinding();
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
@@ -989,6 +998,7 @@ bool AgentCoordinator::switchProfile(const QString &profileId) {
 	const AgentProfile next = normalizeProfileValues(*targetOpt, targetOpt->id);
 	const bool previousPersist = _profile.persistChatHistory;
 	_profile = next;
+	invalidateChatBinding();
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
@@ -1045,6 +1055,7 @@ bool AgentCoordinator::deleteProfile(const QString &profileId) {
 	if (deletingActive) {
 		const bool previousPersist = _profile.persistChatHistory;
 		_profile = normalizeProfileValues(_profiles.front(), _profiles.front().id);
+		invalidateChatBinding();
 		historyPolicyChanged(previousPersist);
 		_sendMeetingContext = _profile.sendMeetingContextByDefault;
 		if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
@@ -1166,6 +1177,7 @@ AgentSecretStore::Status AgentCoordinator::saveApiKey(const QString &apiKey) {
 		cancelSpeechProbe();
 	}
 	_lastSecretStatus = _secretStore.saveApiKey(_profile.id, apiKey, _profile.keyStorage);
+	invalidateChatBinding();
 	emit profileChanged();
 	return _lastSecretStatus;
 }
@@ -1178,6 +1190,7 @@ AgentSecretStore::Status AgentCoordinator::clearApiKey() {
 		cancelSpeechProbe();
 	}
 	_lastSecretStatus = _secretStore.clearApiKey(_profile.id);
+	invalidateChatBinding();
 	emit profileChanged();
 	return _lastSecretStatus;
 }
@@ -1198,6 +1211,10 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 	if (_catalog == catalog) {
 		return;
 	}
+	if (_catalogPrefetch) {
+		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+			QStringLiteral("Meeting catalog changed."));
+	}
 	for (const auto &conn : _catalogConnections) {
 		disconnect(conn);
 	}
@@ -1212,6 +1229,10 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 			this, [this] {
 				_catalog.clear();
 				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::CatalogWrite));
+				if (_catalogPrefetch) {
+					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+						QStringLiteral("Meeting catalog is unavailable."));
+				}
 			}));
 	}
 }
@@ -1264,7 +1285,7 @@ void AgentCoordinator::attachMeeting(MeetingCoordinator *coordinator) {
 	}
 	_meetingConnections.clear();
 
-	if (_activeHandle && _activeRequestToken.coordinatorSession != 0) {
+	if (isStreaming() && _activeRequestToken.coordinatorSession != 0) {
 		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 			QStringLiteral("Meeting context changed."));
 	}
@@ -1384,6 +1405,10 @@ void AgentCoordinator::authorizeAccountDataForCurrentSession(bool authorized) {
 	if (!authorized || !_sessionManager.isLoggedIn() || _activeSessionId.isEmpty() ||
 		!evaluateAgentEndpoint(_profile.baseUrl).allowed) {
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
+		return;
+	}
+	// A parallel approval must not invalidate a catalog read under the same grant.
+	if (isAccountDataAuthorized()) {
 		return;
 	}
 	++_accountDataAuthNonce;
@@ -2825,7 +2850,7 @@ void AgentCoordinator::sendUserMessage(
 		return;
 	}
 
-	if (_activeHandle) {
+	if (isStreaming()) {
 		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 			QStringLiteral("Replaced by a newer request."));
 	}
@@ -2833,6 +2858,7 @@ void AgentCoordinator::sendUserMessage(
 	_activeToolRound.reset();
 	invalidateFollowups(false, false, false);
 
+	const auto revision = _chatRevision;
 	const auto secret = _secretStore.loadApiKey(_profile.id, _profile.keyStorage);
 	if (secret.status == AgentSecretStore::Status::Corrupted) {
 		const QString err = QStringLiteral("Saved API key could not be decrypted. Please re-enter it in Settings > Copilot.");
@@ -2870,7 +2896,7 @@ void AgentCoordinator::sendUserMessage(
 	emit messageAdded(_messages.last());
 
 	const SessionGenerationToken token = currentGenerationToken();
-	dispatchChatRequest(token, secret.apiKey, 0);
+	dispatchChatRequest(token, ChatBinding{secret.apiKey, revision, {}, {}}, 0);
 }
 
 bool AgentCoordinator::validateAndRecordFollowupClick(const AgentFollowupSuggestion &suggestion) {
@@ -2915,7 +2941,7 @@ bool AgentCoordinator::sendFollowupMessage(const AgentFollowupSuggestion &sugges
 }
 
 bool AgentCoordinator::canRetryLastTurn() const {
-	if (_activeHandle || !isConfigured() || _messages.isEmpty()) {
+	if (isStreaming() || !isConfigured() || _messages.isEmpty()) {
 		return false;
 	}
 	int lastUserIdx = -1;
@@ -2940,7 +2966,7 @@ bool AgentCoordinator::restartFromUserIndex(
 		int userIndex,
 		const QString *editedText,
 		const QVector<AgentContextChip> *editedChips) {
-	if (_activeHandle || !isConfigured() ||
+	if (isStreaming() || !isConfigured() ||
 		userIndex < 0 || userIndex >= _messages.size() ||
 		_messages[userIndex].role != AgentChatMessage::Role::User) {
 		return false;
@@ -2968,6 +2994,7 @@ bool AgentCoordinator::restartFromUserIndex(
 		return false;
 	}
 
+	const auto revision = _chatRevision;
 	const auto secret = _secretStore.loadApiKey(_profile.id, _profile.keyStorage);
 	if (secret.status == AgentSecretStore::Status::Corrupted) {
 		emit requestFailed(QStringLiteral("Saved API key could not be decrypted. Please re-enter it in Settings > Copilot."));
@@ -3002,7 +3029,7 @@ bool AgentCoordinator::restartFromUserIndex(
 
 	syncActiveSessionSnapshot(true);
 	schedulePersistSessions();
-	dispatchChatRequest(currentGenerationToken(), secret.apiKey, 0);
+	dispatchChatRequest(currentGenerationToken(), ChatBinding{secret.apiKey, revision, {}, {}}, 0);
 	return true;
 }
 
@@ -3021,7 +3048,7 @@ bool AgentCoordinator::retryLastTurn() {
 }
 
 bool AgentCoordinator::regenerateFromAssistantMessage(const QString &assistantMessageId) {
-	if (_activeHandle || !isConfigured()) {
+	if (isStreaming() || !isConfigured()) {
 		return false;
 	}
 	const int assistantIdx = indexOfMessage(assistantMessageId);
@@ -3227,21 +3254,37 @@ AgentToolViewContext AgentCoordinator::buildToolViewContext() const {
 	return ctx;
 }
 
+void AgentCoordinator::invalidateChatBinding() {
+	++_chatRevision;
+	_activeToolRound.reset();
+	const auto reason = QCoreApplication::translate("MeetingUI", "Copilot service configuration changed.");
+	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled, reason);
+	expireAllPendingActions(reason);
+}
+
+static QByteArray toolSignature(const QString &name, const QJsonObject &args) {
+	return name.toUtf8() + '\0' + QJsonDocument(args).toJson(QJsonDocument::Compact);
+}
+
 void AgentCoordinator::dispatchChatRequest(
 		const SessionGenerationToken &token,
-		const QString &apiKey,
+		ChatBinding binding,
 		int toolRound) {
+	if (binding.revision != _chatRevision) {
+		return;
+	}
 	if (!isGenerationCurrent(token)) {
 		return;
 	}
 
 	AgentChatRequest req;
 	req.profile = _profile;
-	req.apiKey = apiKey;
+	req.apiKey = binding.key;
 	req.mode = _chatMode;
 	req.stream = (_profile.protocol != AgentProtocolDialect::CustomWebhookJson);
 	req.enableFollowupExtraction = true;
 	req.responseLanguage = resolveEffectiveResponseLanguage(_hostSettings);
+	req.includeLocalTimeContext = true;
 
 	const int maxMsgs = qBound(2, _profile.maxContextMessages, 64);
 	QVector<bool> msgFollowedByFailedTurn;
@@ -3255,6 +3298,12 @@ void AgentCoordinator::dispatchChatRequest(
 			break;
 		}
 	}
+	const bool simplePrompt = lastUserIndex >= 0 && req.messages[lastUserIndex].images.isEmpty() &&
+		req.messages[lastUserIndex].contextChips.isEmpty() &&
+		assistantLocalOnlyPrompt(req.messages[lastUserIndex].content);
+	const bool allowToolCalls = !simplePrompt && toolRound < kMaxToolRounds;
+	req.finalAnswerOnly = !allowToolCalls;
+	req.toolBudgetExhausted = !simplePrompt && toolRound >= kMaxToolRounds;
 	if (lastUserIndex >= 0 && !req.messages[lastUserIndex].contextChips.isEmpty()) {
 		req.explicitContextPrompt = buildExplicitContextBlock(req.messages[lastUserIndex].contextChips);
 	}
@@ -3310,10 +3359,21 @@ void AgentCoordinator::dispatchChatRequest(
 	}
 
 	const AgentToolViewContext viewCtx = buildToolViewContext();
-	if (_sendMeetingContext && viewCtx.canShareMeetingData) {
+	if (!simplePrompt && _sendMeetingContext && viewCtx.canShareMeetingData) {
 		req.meetingContext = viewCtx.meetingOverview;
 	}
-	if ((viewCtx.canShareMeetingData || viewCtx.canUseCatalogTools ||
+	const bool hasTypedToolHistory = std::any_of(
+		req.messages.cbegin(),
+		req.messages.cend(),
+		[](const AgentChatMessage &m) {
+			return m.role == AgentChatMessage::Role::Tool ||
+				(m.role == AgentChatMessage::Role::Assistant && !m.toolCalls.isEmpty());
+		});
+	// Claude requires tool definitions whenever messages contain tool_use/tool_result blocks;
+	// omit them on fresh simple prompts and disable new calls via tool_choice: none when retained.
+	const bool needsToolDefinitions = allowToolCalls ||
+		(_profile.protocol == AgentProtocolDialect::AnthropicMessagesSse && hasTypedToolHistory);
+	if (needsToolDefinitions && (viewCtx.canShareMeetingData || viewCtx.canUseCatalogTools ||
 			viewCtx.canUseContactTools || viewCtx.canUseClientPrefTools) &&
 		(_profile.protocol == AgentProtocolDialect::OpenAiChatCompletionsSse ||
 		 _profile.protocol == AgentProtocolDialect::OpenAiResponsesSse ||
@@ -3339,6 +3399,9 @@ void AgentCoordinator::dispatchChatRequest(
 	resetStreamingBuffers();
 	emit messageAdded(_messages.last());
 
+	if (binding.revision != _chatRevision) {
+		return;
+	}
 	const uint64_t nonce = ++_requestNonce;
 	_activeRequestToken = token;
 
@@ -3346,7 +3409,7 @@ void AgentCoordinator::dispatchChatRequest(
 	emit streamingStateChanged(true);
 
 	connect(_activeHandle, &AgentRequestHandle::deltaReceived, this,
-		[this, nonce, token](const AgentStreamDelta &delta) {
+		[this, nonce, token, allowToolCalls](const AgentStreamDelta &delta) {
 			if (nonce != _requestNonce || !isGenerationCurrent(token)) {
 				return;
 			}
@@ -3390,7 +3453,7 @@ void AgentCoordinator::dispatchChatRequest(
 					_pendingModelFollowups.status = st;
 				}
 			}
-			if (!delta.toolCalls.isEmpty()) {
+			if (allowToolCalls && !delta.toolCalls.isEmpty()) {
 				for (const auto &tc : delta.toolCalls) {
 					_pendingToolCalls.push_back(tc);
 				}
@@ -3403,16 +3466,16 @@ void AgentCoordinator::dispatchChatRequest(
 		});
 
 	connect(_activeHandle, &AgentRequestHandle::finished, this,
-		[this, nonce, token, apiKey, toolRound](bool success, const QString &safeError) {
+		[this, nonce, token, binding, toolRound](bool success, const QString &safeError) {
+			if (nonce != _requestNonce || binding.revision != _chatRevision) {
+				return;
+			}
 			const auto handle = _activeHandle;
 			_activeHandle.clear();
 			if (handle) {
 				handle->deleteLater();
 			}
 
-			if (nonce != _requestNonce) {
-				return;
-			}
 			if (!_streamFollowupFilteredByTransport && _profile.enableSemanticFollowups) {
 				std::string tailClean;
 				cohavora::agent_core::FollowupParseResult parsed;
@@ -3479,8 +3542,11 @@ void AgentCoordinator::dispatchChatRequest(
 			syncActiveSessionSnapshot(true);
 			schedulePersistSessions();
 
+			if (nonce != _requestNonce || binding.revision != _chatRevision) {
+				return;
+			}
 			if (success && !completedCalls.isEmpty()) {
-				handleCompletedToolCalls(token, apiKey, toolRound, completedCalls);
+				handleCompletedToolCalls(token, binding, toolRound, completedCalls);
 				return;
 			}
 
@@ -3491,57 +3557,30 @@ void AgentCoordinator::dispatchChatRequest(
 		});
 }
 
+static bool waitingOnSchedule(const MeetingCatalogController &catalog, bool history) {
+	return (!catalog.upcomingState().hasSnapshot && catalog.upcomingState().refreshing) ||
+		(history && !catalog.historyState().hasSnapshot && catalog.historyState().refreshing);
+}
+
+static void refreshMissingSchedule(QPointer<MeetingCatalogController> catalog, bool history) {
+	if (catalog && !catalog->upcomingState().hasSnapshot && !catalog->upcomingState().refreshing) {
+		catalog->refreshUpcoming();
+	}
+	if (catalog && history && !catalog->historyState().hasSnapshot && !catalog->historyState().refreshing) {
+		catalog->refreshHistory();
+	}
+}
+
 void AgentCoordinator::handleCompletedToolCalls(
 		const SessionGenerationToken &token,
-		const QString &apiKey,
+		ChatBinding binding,
 		int toolRound,
-		const QVector<AgentToolCall> &toolCalls) {
-	if (!isGenerationCurrent(token)) {
+		const QVector<AgentToolCall> &toolCalls,
+		bool allowCatalogPrefetch) {
+	if (binding.revision != _chatRevision || !isGenerationCurrent(token)) {
 		emit streamingStateChanged(false);
 		return;
 	}
-
-	const bool canAutoPreFetchCatalog =
-		(_permissionMode != AgentPermissionMode::ConfirmAll) && isAccountDataAuthorized();
-	if (canAutoPreFetchCatalog && _catalog && !_catalog->upcomingState().hasSnapshot) {
-		const bool needsUpcomingSnapshot = std::any_of(
-			toolCalls.cbegin(),
-			toolCalls.cend(),
-			[](const AgentToolCall &tc) {
-				return tc.name == QStringLiteral("list_scheduled_meetings");
-			});
-		if (needsUpcomingSnapshot) {
-			_catalog->refreshUpcoming();
-			if (_catalog->upcomingState().refreshing) {
-				const uint64_t waitNonce = _requestNonce;
-				const uint64_t authNonce = _accountDataAuthNonce;
-				auto conn = std::make_shared<QMetaObject::Connection>();
-				*conn = connect(_catalog, &MeetingCatalogController::upcomingChanged, this,
-					[this, conn, waitNonce, authNonce, token, apiKey, toolRound, toolCalls]() {
-						if (_catalog && _catalog->upcomingState().refreshing) {
-							return;
-						}
-						disconnect(*conn);
-						if (waitNonce != _requestNonce || !isGenerationCurrent(token)) {
-							emit streamingStateChanged(false);
-							return;
-						}
-						if (authNonce != _accountDataAuthNonce || !isAccountDataAuthorized() ||
-							_permissionMode == AgentPermissionMode::ConfirmAll) {
-							handleCompletedToolCalls(token, apiKey, toolRound, toolCalls);
-							return;
-						}
-						handleCompletedToolCalls(token, apiKey, toolRound, toolCalls);
-					});
-				return;
-			}
-		}
-	}
-
-	bool executedReadOnly = false;
-	bool queuedConfirmation = false;
-	QSet<QString> roundActionIds;
-	const AgentToolViewContext viewCtx = buildToolViewContext();
 
 	QString hostAssistantId;
 	for (int i = _messages.size() - 1; i >= 0; --i) {
@@ -3553,11 +3592,71 @@ void AgentCoordinator::handleCompletedToolCalls(
 			break;
 		}
 	}
+
+	const bool canAutoPrefetchCatalog = allowCatalogPrefetch &&
+		(_permissionMode != AgentPermissionMode::ConfirmAll) && isAccountDataAuthorized();
+	if (canAutoPrefetchCatalog && _catalog) {
+		bool needsSchedule = false;
+		bool history = false;
+		for (const auto &call : toolCalls) {
+			QJsonObject args;
+			QString error;
+			if (call.name == QStringLiteral("list_scheduled_meetings") &&
+				MeetingToolRegistry::parseToolArguments(call.argumentsJson, args, error) &&
+				!binding.reads.contains(toolSignature(call.name, args))) {
+				needsSchedule = true;
+				history |= args.value(QStringLiteral("include_history")).toBool();
+			}
+		}
+		if (needsSchedule && (!_catalog->upcomingState().hasSnapshot ||
+				(history && !_catalog->historyState().hasSnapshot))) {
+			const uint64_t waitNonce = _requestNonce;
+			const QPointer<MeetingCatalogController> catalog = _catalog;
+			refreshMissingSchedule(catalog, history);
+			if (waitNonce != _requestNonce || binding.revision != _chatRevision || !isGenerationCurrent(token)) {
+				return;
+			}
+			if (!catalog || catalog != _catalog) {
+				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
+				return;
+			}
+			const auto resume = [this, catalog, waitNonce, token, binding, toolRound, toolCalls, history] {
+				if (waitNonce != _requestNonce || !_catalogPrefetch ||
+					!catalog || waitingOnSchedule(*catalog, history)) {
+					return;
+				}
+				if (!isGenerationCurrent(token)) {
+					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+						QStringLiteral("Session changed before completion."));
+					return;
+				}
+				disconnect(_catalogPrefetch->historyConnection);
+				disconnect(_catalogPrefetch->connection);
+				_catalogPrefetch.reset();
+				// The tool reports an error if the refresh failed or was invalidated.
+				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
+			};
+			_catalogPrefetch = CatalogPrefetchWait{
+				connect(catalog, &MeetingCatalogController::upcomingChanged, this, resume),
+				hostAssistantId,
+				connect(catalog, &MeetingCatalogController::historyChanged, this, resume),
+			};
+			resume();
+			return;
+		}
+	}
+
+	bool executedReadOnly = false;
+	bool queuedConfirmation = false;
+	QSet<QString> roundActionIds;
+	QSet<QByteArray> roundSeen;
+	const AgentToolViewContext viewCtx = buildToolViewContext();
+
 	QVector<AgentResponsePart> toolParts;
 	toolParts.reserve(toolCalls.size());
 
 	for (const auto &rawCall : toolCalls) {
-		if (!isGenerationCurrent(token)) {
+		if (binding.revision != _chatRevision || !isGenerationCurrent(token)) {
 			emit streamingStateChanged(false);
 			return;
 		}
@@ -3595,7 +3694,17 @@ void AgentCoordinator::handleCompletedToolCalls(
 
 		QJsonObject args;
 		QString argErr;
-		if (!MeetingToolRegistry::parseToolArguments(rawCall.argumentsJson, args, argErr)) {
+		QByteArray signature;
+		if (MeetingToolRegistry::parseToolArguments(rawCall.argumentsJson, args, argErr)) {
+			signature = toolSignature(rawCall.name, args);
+			const auto &calls = def->risk == AgentToolRisk::ReadOnly ? binding.reads : binding.writes;
+			if (calls.contains(signature) || roundSeen.contains(signature)) {
+				argErr = QStringLiteral("Duplicate tool call blocked. Use the previous result.");
+			}
+		} else if (argErr.isEmpty()) {
+			argErr = QStringLiteral("Invalid tool arguments.");
+		}
+		if (!argErr.isEmpty()) {
 			QJsonObject errObj;
 			errObj.insert(QStringLiteral("ok"), false);
 			errObj.insert(QStringLiteral("error"), argErr);
@@ -3622,11 +3731,15 @@ void AgentCoordinator::handleCompletedToolCalls(
 			continue;
 		}
 
+		roundSeen.insert(signature);
 		const bool requiresCrossDomainAuth = isCrossDomainAccountScope(def->scope) && !isAccountDataAuthorized();
 		if (def->risk == AgentToolRisk::ReadOnly &&
 			_permissionMode != AgentPermissionMode::ConfirmAll &&
 			!requiresCrossDomainAuth) {
 			const AgentToolResult res = _toolRegistry.executeReadOnly(rawCall.name, args, viewCtx);
+			if (res.success) {
+				binding.reads.insert(signature);
+			}
 			toolMsg.content = res.content;
 			_messages.push_back(toolMsg);
 			_followupEngine.RecordToolResult(
@@ -3758,11 +3871,14 @@ void AgentCoordinator::handleCompletedToolCalls(
 	syncActiveSessionSnapshot(true);
 	schedulePersistSessions();
 
+	if (binding.revision != _chatRevision) {
+		return;
+	}
 	if (queuedConfirmation) {
 		_activeToolRound.reset();
 		_activeToolRound.turnNonce = _conversationNonce;
 		_activeToolRound.token = token;
-		_activeToolRound.apiKey = apiKey;
+		_activeToolRound.binding = binding;
 		_activeToolRound.toolRound = toolRound;
 		_activeToolRound.hasReadOnlyResults = executedReadOnly;
 		_activeToolRound.pendingActionIds = std::move(roundActionIds);
@@ -3771,7 +3887,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 	}
 
 	if (executedReadOnly && toolRound < kMaxToolRounds && isGenerationCurrent(token)) {
-		dispatchChatRequest(token, apiKey, toolRound + 1);
+		dispatchChatRequest(token, binding, toolRound + 1);
 		return;
 	}
 
@@ -3837,6 +3953,17 @@ void AgentCoordinator::resolvePendingActionInRound(
 			_activeToolRound.hadFailureOrRejection = true;
 			_activeToolRound.allApprovedHaveLocalSummary = false;
 		} else {
+			const int idx = indexOfPendingAction(actionId);
+			if (idx >= 0) {
+				const auto def = _toolRegistry.findTool(_pendingActions[idx].toolName);
+				const QByteArray sig = toolSignature(_pendingActions[idx].toolName, _pendingActions[idx].arguments);
+				if (def && def->risk == AgentToolRisk::ReadOnly) {
+					_activeToolRound.binding.reads.insert(sig);
+				} else if (def) {
+					_activeToolRound.binding.writes.insert(sig);
+					_activeToolRound.binding.reads.clear();
+				}
+			}
 			if (localSummaryMessage.isEmpty()) {
 				_activeToolRound.allApprovedHaveLocalSummary = false;
 			} else {
@@ -3847,6 +3974,14 @@ void AgentCoordinator::resolvePendingActionInRound(
 			}
 		}
 	} else {
+		const int idx = indexOfPendingAction(actionId);
+		if (idx >= 0) {
+			const auto def = _toolRegistry.findTool(_pendingActions[idx].toolName);
+			if (def && def->risk != AgentToolRisk::ReadOnly) {
+				_activeToolRound.binding.writes.insert(
+					toolSignature(_pendingActions[idx].toolName, _pendingActions[idx].arguments));
+			}
+		}
 		_activeToolRound.hadFailureOrRejection = true;
 	}
 
@@ -3865,10 +4000,10 @@ void AgentCoordinator::resolvePendingActionInRound(
 
 	if (shouldContinueLlm) {
 		const SessionGenerationToken token = _activeToolRound.token;
-		const QString apiKey = _activeToolRound.apiKey;
+		const ChatBinding binding = _activeToolRound.binding;
 		const int nextRound = _activeToolRound.toolRound + 1;
 		_activeToolRound.reset();
-		dispatchChatRequest(token, apiKey, nextRound);
+		dispatchChatRequest(token, binding, nextRound);
 		return;
 	}
 
@@ -3957,15 +4092,17 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 		if (grantSessionAuth) {
 			authorizeAccountDataForCurrentSession(true);
 		}
-		if (toolNameCopy == QStringLiteral("list_scheduled_meetings") &&
-			_catalog && !_catalog->upcomingState().hasSnapshot) {
-			_catalog->refreshUpcoming();
-			if (_catalog && _catalog->upcomingState().refreshing) {
+		if (toolNameCopy == QStringLiteral("list_scheduled_meetings") && _catalog) {
+			const bool history = argsCopy.value(QStringLiteral("include_history")).toBool();
+			refreshMissingSchedule(_catalog, history);
+			if (_catalog && waitingOnSchedule(*_catalog, history)) {
 				const int curIdx = indexOfPendingAction(actionIdCopy);
 				if (curIdx < 0 || _pendingActions[curIdx].status != AgentPendingActionStatus::Approved) {
 					return false;
 				}
 				const uint64_t expectedAuthNonce = _accountDataAuthNonce;
+				const uint64_t expectedRevision = _chatRevision;
+				const QPointer<MeetingCatalogController> expectedCatalog(_catalog);
 				_pendingActions[curIdx].resultMessage = QCoreApplication::translate(
 					"MeetingUI", "Loading scheduled meetings...");
 				const auto pres = MeetingToolRegistry::describeToolInvocation(toolNameCopy, argsCopy, true);
@@ -3977,18 +4114,22 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 				emit pendingActionUpdated(_pendingActions[curIdx]);
 
 				const QPointer<AgentCoordinator> self(this);
-				auto conn = std::make_shared<QMetaObject::Connection>();
-				*conn = connect(_catalog, &MeetingCatalogController::upcomingChanged, this,
-					[self, conn, actionIdCopy, toolNameCopy, argsCopy, expectedToken, expectedConversationNonce, expectedAuthNonce, grantSessionAuth]() {
+				auto connections = std::make_shared<QVector<QMetaObject::Connection>>();
+				const auto resume = [self, connections, history, actionIdCopy, toolNameCopy, argsCopy,
+						expectedToken, expectedConversationNonce, expectedAuthNonce, expectedRevision,
+						expectedCatalog, grantSessionAuth]() {
 						if (!self) {
-							disconnect(*conn);
 							return;
 						}
-						if (self->_catalog && self->_catalog->upcomingState().refreshing) {
+						const bool catalogStillValid = expectedCatalog && self->_catalog == expectedCatalog;
+						if (catalogStillValid && waitingOnSchedule(*expectedCatalog, history)) {
 							return;
 						}
-						disconnect(*conn);
+						for (const auto &connection : *connections) {
+							disconnect(connection);
+						}
 						if (self->_conversationNonce != expectedConversationNonce ||
+							self->_chatRevision != expectedRevision ||
 							!self->isGenerationCurrent(expectedToken)) {
 							return;
 						}
@@ -4000,6 +4141,16 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 							(self->_accountDataAuthNonce != expectedAuthNonce || !self->isAccountDataAuthorized())) {
 							return;
 						}
+						if (!catalogStillValid) {
+							ToolExecutionOutcome cancelledOutcome;
+							cancelledOutcome.toolResult.toolName = toolNameCopy;
+							cancelledOutcome.toolResult.success = false;
+							cancelledOutcome.toolResult.errorMessage = QStringLiteral("Meeting catalog changed.");
+							cancelledOutcome.toolResult.content = QStringLiteral("{\"ok\":false,\"error\":\"Meeting catalog changed.\"}");
+							cancelledOutcome.uiStatusMessage = cancelledOutcome.toolResult.errorMessage;
+							self->finalizeActionOutcome(actionIdCopy, cancelledOutcome);
+							return;
+						}
 						ToolExecutionOutcome asyncOutcome;
 						asyncOutcome.toolResult = self->_toolRegistry.executeReadOnly(
 							toolNameCopy,
@@ -4009,7 +4160,10 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 							? extractToolResultSummary(asyncOutcome.toolResult.content)
 							: asyncOutcome.toolResult.errorMessage;
 						self->finalizeActionOutcome(actionIdCopy, asyncOutcome);
-					});
+					};
+				connections->push_back(connect(_catalog, &MeetingCatalogController::upcomingChanged, this, resume));
+				connections->push_back(connect(_catalog, &MeetingCatalogController::historyChanged, this, resume));
+				resume();
 				return true;
 			}
 		}
@@ -4744,12 +4898,19 @@ void AgentCoordinator::cancelActiveRequestWithReason(
 	_deltaFlushTimer.stop();
 	flushPendingDeltas();
 
-	if (!_activeHandle && _streamingMessageId.isEmpty()) {
+	if (!isStreaming() && _streamingMessageId.isEmpty()) {
 		_thinkingStartMs = 0;
 		return;
 	}
 
 	++_requestNonce;
+	const bool waitingOnCatalog = _catalogPrefetch.has_value();
+	const QString assistantMessageId = waitingOnCatalog ? _catalogPrefetch->assistantMessageId : _streamingMessageId;
+	if (waitingOnCatalog) {
+		disconnect(_catalogPrefetch->historyConnection);
+		disconnect(_catalogPrefetch->connection);
+		_catalogPrefetch.reset();
+	}
 	const auto handle = _activeHandle;
 	_activeHandle.clear();
 	if (handle) {
@@ -4758,10 +4919,10 @@ void AgentCoordinator::cancelActiveRequestWithReason(
 		handle->deleteLater();
 	}
 
-	const int idx = indexOfMessage(_streamingMessageId);
+	const int idx = indexOfMessage(assistantMessageId);
 	if (idx >= 0) {
 		finalizeThinkingForMessage(_messages[idx]);
-		if (_messages[idx].status == AgentChatMessage::Status::Streaming) {
+		if (waitingOnCatalog || _messages[idx].status == AgentChatMessage::Status::Streaming) {
 			_messages[idx].status = terminalStatus;
 			_messages[idx].errorMessage = reason;
 		}
@@ -4806,7 +4967,7 @@ void AgentCoordinator::clearHistory() {
 }
 
 void AgentCoordinator::onMeetingEnded() {
-	if (_activeHandle && _activeRequestToken.coordinatorSession != 0) {
+	if (isStreaming() && _activeRequestToken.coordinatorSession != 0) {
 		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 			QStringLiteral("Meeting ended before response completed."));
 	}
