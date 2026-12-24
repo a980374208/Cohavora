@@ -1,0 +1,535 @@
+name: Windows Release & SignPath
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      signing_policy:
+        description: SignPath signing policy slug
+        required: true
+        default: test-signing
+        type: choice
+        options:
+          - test-signing
+          - release-signing
+      include_hevc:
+        description: Bundle pinned LGPLv2.1 HEVC decoder runtime (never re-signed)
+        required: false
+        default: false
+        type: boolean
+      external_renderers:
+        description: Build standalone DX11/OpenGL renderer DLLs (-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF)
+        required: false
+        default: false
+        type: boolean
+      dry_run_self_signed:
+        description: Dry-run cloud build & two-pass packaging with an ephemeral runner self-signed cert (skips SignPath; cannot publish Release)
+        required: false
+        default: false
+        type: boolean
+      wait_timeout_seconds:
+        description: Seconds to wait for each SignPath signing request completion
+        required: false
+        default: '1800'
+        type: string
+      publish_draft_release:
+        description: Create or update a GitHub Draft Release with signed artifacts
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: Optional tag name for manual Draft Release creation (e.g. v1.0.0)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-signpath-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-sign:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    env:
+      PYTHONPYCACHEPREFIX: ${{ runner.temp }}\pycache
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-bincache
+      SIGNPATH_WORK_DIR: out/signpath/work
+      SIGNPATH_FINAL_DIR: out/signpath/final
+    steps:
+      - name: Validate inputs and SignPath configuration
+        id: config
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_POLICY: ${{ inputs.signing_policy }}
+          INPUT_INCLUDE_HEVC: ${{ inputs.include_hevc }}
+          INPUT_EXTERNAL_RENDERERS: ${{ inputs.external_renderers }}
+          INPUT_WAIT_TIMEOUT: ${{ inputs.wait_timeout_seconds }}
+          INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run_self_signed }}
+          SIGNPATH_API_TOKEN_VALUE: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID_VALUE: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isTagPush = ($env:EVENT_NAME -eq 'push')
+          $dryRun = (-not $isTagPush) -and ($env:INPUT_DRY_RUN -eq 'true')
+          $policy = if ($isTagPush) { 'release-signing' } else { $env:INPUT_POLICY }
+          if ($policy -notin @('test-signing', 'release-signing')) {
+            throw "Unsupported signing policy: $policy"
+          }
+          $includeHevc = if ($isTagPush) { 'false' } else { $env:INPUT_INCLUDE_HEVC }
+          $externalRenderers = if ($isTagPush) { 'false' } else { $env:INPUT_EXTERNAL_RENDERERS }
+          $publishDraft = if ($isTagPush) { 'true' } else { $env:INPUT_PUBLISH_DRAFT }
+          $releaseTag = if ($isTagPush) { $env:REF_NAME } else { $env:INPUT_RELEASE_TAG }
+          $waitTimeout = if ($isTagPush -or [string]::IsNullOrWhiteSpace($env:INPUT_WAIT_TIMEOUT)) { '1800' } else { $env:INPUT_WAIT_TIMEOUT }
+          if ($dryRun -and ($publishDraft -eq 'true')) {
+            throw 'dry_run_self_signed=true cannot be combined with publish_draft_release=true.'
+          }
+          if (-not $dryRun) {
+            if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN_VALUE)) {
+              throw 'Missing repository secret: SIGNPATH_API_TOKEN'
+            }
+            if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG_ID_VALUE)) {
+              throw 'Missing repository variable: SIGNPATH_ORGANIZATION_ID'
+            }
+          }
+          $isRelease = (-not $dryRun) -and ($policy -eq 'release-signing')
+          $trustedPublisher = if ($isRelease) { 'SignPath Foundation' } else { '' }
+          $artifactName = if ($dryRun) { 'cohavora-windows-x64-dry-run-self-signed' } else { "cohavora-windows-x64-signed-$policy" }
+          if ($waitTimeout -notmatch '^\d+$' -or [int]$waitTimeout -le 0) {
+            throw "wait_timeout_seconds must be a positive integer, got '$waitTimeout'."
+          }
+          if ($publishDraft -eq 'true' -and [string]::IsNullOrWhiteSpace($releaseTag)) {
+            throw 'publish_draft_release=true requires a tag push or a non-empty release_tag input.'
+          }
+
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "signing_policy=$policy"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "dry_run=$($dryRun.ToString().ToLowerInvariant())"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "is_release=$($isRelease.ToString().ToLowerInvariant())"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "trusted_publisher_name=$trustedPublisher"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "artifact_name=$artifactName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "include_hevc=$includeHevc"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "external_renderers=$externalRenderers"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "wait_timeout_seconds=$waitTimeout"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "publish_draft_release=$publishDraft"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "release_tag=$releaseTag"
+
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Initialize MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure Ninja is available in PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command ninja -ErrorAction SilentlyContinue) {
+            Write-Host "Found Ninja: $((Get-Command ninja).Source)"
+            return
+          }
+          $ninjaDirs = @(
+            'C:\Program Files\Microsoft Visual Studio\18\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja',
+            'C:\Program Files\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja',
+            'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja',
+            'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja',
+            'C:\Program Files\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja',
+            'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+          )
+          $foundDir = $ninjaDirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'ninja.exe') -PathType Leaf } | Select-Object -First 1
+          if (-not $foundDir) {
+            throw 'Could not locate ninja.exe on the runner.'
+          }
+          Write-Host "Adding Ninja directory to PATH: $foundDir"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $foundDir
+
+      - name: Locate vcpkg and ensure pinned baseline is available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @($env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          $vcpkgRoot = $null
+          foreach ($candidate in $candidates) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'scripts\buildsystems\vcpkg.cmake') -PathType Leaf) {
+              $vcpkgRoot = $candidate
+              break
+            }
+          }
+          if (-not $vcpkgRoot) {
+            throw 'Could not locate a pre-installed vcpkg checkout on the runner.'
+          }
+          $manifest = Get-Content -LiteralPath 'build/vcpkg/vcpkg.json' -Raw | ConvertFrom-Json
+          $baseline = [string]$manifest.'builtin-baseline'
+          if ($baseline) {
+            & git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Fetching pinned vcpkg baseline $baseline ..."
+              & git -C $vcpkgRoot fetch --depth=1 origin $baseline
+              if ($LASTEXITCODE -ne 0) {
+                & git -C $vcpkgRoot fetch origin
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Failed to fetch vcpkg baseline commit $baseline."
+                }
+              }
+            }
+          }
+          [void](New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
+
+      - name: Cache vcpkg binary cache and pinned dependency archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}\vcpkg-bincache
+            deps\.archives
+          key: win-x64-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
+          restore-keys: |
+            win-x64-deps-
+
+      - name: Prepare pinned Windows dependencies
+        shell: pwsh
+        env:
+          INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @('-B', 'build/prepare/prepare.py')
+          if ($env:INCLUDE_HEVC -ne 'true') {
+            $argsList += '--skip-h265-runtime'
+          }
+          & python @argsList
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Dependency preparation failed.'
+          }
+
+      - name: Cache Inno Setup 7.1.0 x64
+        id: cache-inno
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\inno-setup-7.1.0
+          key: inno-setup-7.1.0-x64-0362a383ed21
+
+      - name: Install pinned Inno Setup 7.1.0 x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $innoDir = Join-Path $env:RUNNER_TEMP 'inno-setup-7.1.0'
+          $isccPath = Join-Path $innoDir 'ISCC.exe'
+          $langFile = Join-Path $innoDir 'Languages\ChineseSimplified.isl'
+          if (-not (Test-Path -LiteralPath $isccPath -PathType Leaf)) {
+            $installerUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe'
+            $expectedSha256 = '0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f'
+            $installerPath = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
+            Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
+            $actualSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+              throw "Inno Setup 7.1.0 SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+            }
+            $proc = Start-Process -FilePath $installerPath -ArgumentList @(
+              '/VERYSILENT',
+              '/SUPPRESSMSGBOXES',
+              '/NORESTART',
+              '/CURRENTUSER',
+              "/DIR=`"$innoDir`""
+            ) -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "Inno Setup 7.1.0 silent install failed with exit code $($proc.ExitCode)."
+            }
+          }
+          if (-not (Test-Path -LiteralPath $isccPath -PathType Leaf)) {
+            throw "ISCC.exe not found at $isccPath"
+          }
+          if (-not (Test-Path -LiteralPath $langFile -PathType Leaf)) {
+            throw "ChineseSimplified.isl not found at $langFile"
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "INNO_ISCC=$isccPath"
+
+      - name: Locate Windows SDK signtool.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw 'Could not locate x64 signtool.exe under Windows Kits.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WINDOWS_SIGNTOOL=$signtool"
+
+      - name: Configure and build Release (windows-clion-release)
+        shell: pwsh
+        env:
+          TRUSTED_PUBLISHER: ${{ steps.config.outputs.trusted_publisher_name }}
+          EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $configureArgs = @('--preset', 'windows-clion-release')
+          if (-not [string]::IsNullOrWhiteSpace($env:TRUSTED_PUBLISHER)) {
+            $configureArgs += "-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES=$($env:TRUSTED_PUBLISHER)"
+          }
+          if ($env:EXTERNAL_RENDERERS -eq 'true') {
+            $configureArgs += '-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF'
+          }
+          & cmake @configureArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw 'CMake configure failed.'
+          }
+          & cmake --build --preset windows-clion-release --parallel
+          if ($LASTEXITCODE -ne 0) {
+            throw 'CMake Release build failed.'
+          }
+          $appBuildDir = (Resolve-Path 'out/build/windows-clion-release/src/app/Release').Path
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "APP_BUILD_DIR=$appBuildDir"
+
+      - name: Stage 1 - Prepare payload and pre-signed uninstaller stub
+        id: stage1-prepare
+        shell: pwsh
+        env:
+          INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
+          EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            Action      = 'PreparePayload'
+            Iscc        = $env:INNO_ISCC
+            AppBuildDir = $env:APP_BUILD_DIR
+            WorkDir     = $env:SIGNPATH_WORK_DIR
+          }
+          if ($env:INCLUDE_HEVC -eq 'true') { $params['IncludeHevc'] = $true }
+          if ($env:EXTERNAL_RENDERERS -eq 'true') { $params['ExternalRenderers'] = $true }
+          & .\packaging\windows\signpath-installer.ps1 @params
+          $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
+          $payloadDir = Join-Path $env:SIGNPATH_WORK_DIR 'payload-unsigned'
+          foreach ($entry in @(
+            @{ File = 'Cohavora.exe'; CheckOrig = $true },
+            @{ File = 'uninstaller.exe'; CheckOrig = $false }
+          )) {
+            $vi = (Get-Item -LiteralPath (Join-Path $payloadDir $entry.File)).VersionInfo
+            if ($vi.ProductName.Trim() -ne 'Cohavora' -or $vi.CompanyName.Trim() -ne 'Cohavora' -or $vi.ProductVersion.Trim() -ne [string]$state.app_version) {
+              throw "PE metadata mismatch on $($entry.File): ProductName='$($vi.ProductName.Trim())', CompanyName='$($vi.CompanyName.Trim())', ProductVersion='$($vi.ProductVersion.Trim())' (expected 'Cohavora' / 'Cohavora' / '$($state.app_version)')."
+            }
+            if ($entry.CheckOrig -and $vi.OriginalFilename.Trim() -ne $entry.File) {
+              throw "PE OriginalFilename mismatch on $($entry.File): '$($vi.OriginalFilename.Trim())'."
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "app_version=$($state.app_version)"
+
+      - name: Upload unsigned payload artifact for SignPath
+        if: steps.config.outputs.dry_run != 'true'
+        id: upload-unsigned-payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohavora-unsigned-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/signpath/work/payload-unsigned
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: SignPath Stage 1 - Sign Cohavora.exe and uninstaller stub
+        if: steps.config.outputs.dry_run != 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cohavora
+          signing-policy-slug: ${{ steps.config.outputs.signing_policy }}
+          artifact-configuration-slug: windows-payload
+          github-artifact-id: ${{ steps.upload-unsigned-payload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ steps.config.outputs.wait_timeout_seconds }}
+          output-artifact-directory: out/signpath/payload-signed
+          parameters: |
+            version: ${{ steps.stage1-prepare.outputs.app_version }}
+
+      - name: Dry-Run Stage 1 - Ephemeral self-signed mock for SignPath
+        if: steps.config.outputs.dry_run == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=Cohavora CI Dry-Run' -FriendlyName 'Cohavora CI Dry-Run' `
+            -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 `
+            -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 `
+            -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "DRY_RUN_CERT_THUMBPRINT=$($cert.Thumbprint)"
+
+          $srcDir = Join-Path $env:SIGNPATH_WORK_DIR 'payload-unsigned'
+          $tmpDir = Join-Path $env:SIGNPATH_WORK_DIR 'dry-run-stage1'
+          $outDir = 'out/signpath/payload-signed'
+          if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+          if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+          [void](New-Item -ItemType Directory -Path $tmpDir -Force)
+          [void](New-Item -ItemType Directory -Path $outDir -Force)
+          Copy-Item -Path (Join-Path $srcDir '*') -Destination $tmpDir -Recurse -Force
+
+          $filesToSign = @(Get-ChildItem -LiteralPath $tmpDir -Recurse -File | Where-Object { $_.Extension -in @('.exe', '.dll') } | Select-Object -ExpandProperty FullName)
+          if ($filesToSign.Count -eq 0) {
+            throw "No PE files found in dry-run stage 1 directory: $tmpDir"
+          }
+          & $env:WINDOWS_SIGNTOOL sign /sha1 $cert.Thumbprint /s My /fd SHA256 @filesToSign
+          if ($LASTEXITCODE -ne 0) {
+            throw "Dry-run stage 1 signtool failed with exit code $LASTEXITCODE."
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($tmpDir, (Join-Path $outDir 'signed-payload.zip'))
+
+      - name: Stage 2 - Build portable ZIP and installer with pre-signed uninstaller
+        shell: pwsh
+        env:
+          INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
+          EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          IS_RELEASE: ${{ steps.config.outputs.is_release }}
+          DRY_RUN: ${{ steps.config.outputs.dry_run }}
+          TRUSTED_PUBLISHER: ${{ steps.config.outputs.trusted_publisher_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            Action           = 'BuildInstaller'
+            Iscc             = $env:INNO_ISCC
+            AppBuildDir      = $env:APP_BUILD_DIR
+            WorkDir          = $env:SIGNPATH_WORK_DIR
+            SignedPayloadDir = 'out/signpath/payload-signed'
+            OutputDir        = $env:SIGNPATH_FINAL_DIR
+          }
+          if ($env:INCLUDE_HEVC -eq 'true') { $params['IncludeHevc'] = $true }
+          if ($env:EXTERNAL_RENDERERS -eq 'true') { $params['ExternalRenderers'] = $true }
+          if ($env:DRY_RUN -eq 'true') {
+            $params['ExpectedPublisherName'] = 'Cohavora CI Dry-Run'
+          } elseif ($env:IS_RELEASE -eq 'true') {
+            $params['RequirePublicTrust'] = $true
+            $params['SignTool'] = $env:WINDOWS_SIGNTOOL
+            $params['ExpectedPublisherName'] = $env:TRUSTED_PUBLISHER
+          }
+          & .\packaging\windows\signpath-installer.ps1 @params
+          $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
+          $appVersion = [string]$state.app_version
+          $setupPath = Join-Path $env:SIGNPATH_WORK_DIR "installer-unsigned\Cohavora-$appVersion-x64-Setup.exe"
+          $vi = (Get-Item -LiteralPath $setupPath).VersionInfo
+          if ($vi.ProductName.Trim() -ne 'Cohavora' -or $vi.CompanyName.Trim() -ne 'Cohavora' -or $vi.ProductVersion.Trim() -ne $appVersion) {
+            throw "PE metadata mismatch on Setup EXE: ProductName='$($vi.ProductName.Trim())', CompanyName='$($vi.CompanyName.Trim())', ProductVersion='$($vi.ProductVersion.Trim())' (expected 'Cohavora' / 'Cohavora' / '$appVersion')."
+          }
+
+      - name: Upload unsigned installer artifact for SignPath
+        if: steps.config.outputs.dry_run != 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohavora-unsigned-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/signpath/work/installer-unsigned
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: SignPath Stage 2 - Sign final Inno Setup installer
+        if: steps.config.outputs.dry_run != 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cohavora
+          signing-policy-slug: ${{ steps.config.outputs.signing_policy }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ steps.config.outputs.wait_timeout_seconds }}
+          output-artifact-directory: out/signpath/installer-signed
+          parameters: |
+            version: ${{ steps.stage1-prepare.outputs.app_version }}
+
+      - name: Dry-Run Stage 2 - Ephemeral self-signed mock for final installer
+        if: steps.config.outputs.dry_run == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
+          $setupName = "Cohavora-$($state.app_version)-x64-Setup.exe"
+          $srcSetup = Join-Path $env:SIGNPATH_WORK_DIR "installer-unsigned\$setupName"
+          $tmpDir = Join-Path $env:SIGNPATH_WORK_DIR 'dry-run-stage2'
+          $outDir = 'out/signpath/installer-signed'
+          if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+          if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+          [void](New-Item -ItemType Directory -Path $tmpDir -Force)
+          [void](New-Item -ItemType Directory -Path $outDir -Force)
+          $dstSetup = Join-Path $tmpDir $setupName
+          Copy-Item -LiteralPath $srcSetup -Destination $dstSetup -Force
+          & $env:WINDOWS_SIGNTOOL sign /sha1 $env:DRY_RUN_CERT_THUMBPRINT /s My /fd SHA256 $dstSetup
+          if ($LASTEXITCODE -ne 0) {
+            throw "Dry-run stage 2 signtool failed with exit code $LASTEXITCODE."
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($tmpDir, (Join-Path $outDir 'signed-installer.zip'))
+
+      - name: Stage 3 - Verify final signed installer and generate SHA-256 sums
+        shell: pwsh
+        env:
+          IS_RELEASE: ${{ steps.config.outputs.is_release }}
+          DRY_RUN: ${{ steps.config.outputs.dry_run }}
+          TRUSTED_PUBLISHER: ${{ steps.config.outputs.trusted_publisher_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            Action             = 'VerifyFinal'
+            SignedInstallerDir = 'out/signpath/installer-signed'
+            WorkDir            = $env:SIGNPATH_WORK_DIR
+            FinalOutputDir     = $env:SIGNPATH_FINAL_DIR
+          }
+          if ($env:DRY_RUN -eq 'true') {
+            $params['ExpectedPublisherName'] = 'Cohavora CI Dry-Run'
+          } elseif ($env:IS_RELEASE -eq 'true') {
+            $params['RequirePublicTrust'] = $true
+            $params['SignTool'] = $env:WINDOWS_SIGNTOOL
+            $params['ExpectedPublisherName'] = $env:TRUSTED_PUBLISHER
+          }
+          & .\packaging\windows\signpath-installer.ps1 @params
+
+      - name: Upload final signed Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.config.outputs.artifact_name }}
+          path: out/signpath/final/*
+          if-no-files-found: error
+
+      - name: Create or update GitHub Draft Release
+        if: steps.config.outputs.publish_draft_release == 'true' && steps.config.outputs.dry_run != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          SIGNING_POLICY: ${{ steps.config.outputs.signing_policy }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem -LiteralPath $env:SIGNPATH_FINAL_DIR -File | Select-Object -ExpandProperty FullName)
+          if ($files.Count -eq 0) {
+            throw 'No final signed artifacts found to attach to the draft release.'
+          }
+          $notesLines = @(
+            "Signed Windows x64 artifacts produced via GitHub Actions and SignPath (``$($env:SIGNING_POLICY)``).",
+            '',
+            'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).',
+            '',
+            '**Before publishing this draft release**: download the signed Setup EXE and run `packaging/updates/update_manifest.py create` offline with the Ed25519 release private key, verify it, and attach the signed `latest.json` without modifying the installer bytes.'
+          )
+          $notes = $notesLines -join "`n"
+          & gh release view $env:RELEASE_TAG 1>$null 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $env:RELEASE_TAG @files --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
+            }
+          } else {
+            & gh release create $env:RELEASE_TAG @files --draft --title "Cohavora $($env:RELEASE_TAG)" --notes $notes
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to create draft release '$($env:RELEASE_TAG)'."
+            }
+          }

@@ -16,39 +16,26 @@ Built for **LiveKit** self-hosted media servers and **[cohavora-server](https://
 [![LiveKit](https://img.shields.io/badge/Media-LiveKit%20%2F%20WebRTC-6C5CE7)](https://livekit.io)
 [![Platforms](https://img.shields.io/badge/Platforms-Win%20%7C%20Linux%20%7C%20Android%20%7C%20HarmonyOS-2ea44f)](#client-platforms-built-on-the-kernel)
 
-<!-- ====================================================================== -->
-<!-- [TODO-REPLACE #1] Download & Releases CTA                              -->
-<!-- Update the link below once your first GitHub Release (.exe / .deb /    -->
-<!-- .apk) is published.                                                    -->
-<!-- ====================================================================== -->
-**[⬇️ Download Latest Release (Releases) — TODO-REPLACE: add direct installer link / version, e.g. `v0.1.0`](https://github.com/a980374208/Cohavora/releases)**  
-*(Windows `.exe` · Linux `.deb` · Android `.apk` — **prebuilts coming soon**; **Star** or **Watch → Releases** to get notified, or build from source in minutes with the [AI-assisted build guide](build/prompts/windows-build-assistant.txt).)*
-
-<!-- ====================================================================== -->
-<!-- [TODO-REPLACE #2] Hero Demo GIF / Screenshot                           -->
-<!-- Put a 10-30s GIF (join -> screen share -> annotate -> AI assistant) or -->
-<!-- high-res screenshot at assets/hero-demo.gif, remove this notice block, -->
-<!-- and uncomment the image line below.                                    -->
-<!-- ====================================================================== -->
-> **[TODO-REPLACE #2: Drop a 10–30s demo GIF or crisp screenshot here (`assets/hero-demo.gif`)]**  
-> Recommended shots: **Joining a meeting + Screen sharing + Annotation + Built-in AI assistant**.
-<!-- ![Cohavora Preview](assets/hero-demo.gif) -->
-
-<!-- ====================================================================== -->
-<!-- [TODO-REPLACE #3] Optional 1-min Demo Video & Deep-Dive Article Links  -->
-<!-- ====================================================================== -->
-> **[TODO-REPLACE #3: Demo Video & Technical Write-ups]**  
-> - **1-min Demo Video**: `TODO-REPLACE: YouTube / Bilibili URL`  
-> - **Architecture Deep-Dive**: `TODO-REPLACE: blog / dev.to / Medium URL (e.g. C++20 + Boost.Asio + LiveKit desktop architecture)`
-
 </div>
+
+---
+
+### Demo Video & Multi-Platform Previews
+
+https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+
+![Cohavora multi-platform workspace with glass themes, AI Copilot, and live ASR captions](docs/assets/preview-workspace.jpg)
+*Multi-platform workspace preview: Android dark glass theme, Windows desktop starlight glass theme with AI Copilot & live speech transcription, and HarmonyOS NEXT home screen.*
+
+![Cohavora 100+ stream gallery view with live telemetry across Android, Windows, and HarmonyOS NEXT](docs/assets/preview-meeting-telemetry.jpg)
+*Live multi-platform meeting & telemetry preview: Android, Windows (103-participant gallery + Meeting Telemetry Live), and HarmonyOS NEXT.*
 
 ---
 
 ## 3-Step Self-Hosted / LiveKit Quick Start
 
 1. **Install or build the client**: Download the installer from **[Releases](https://github.com/a980374208/Cohavora/releases)** *(or build from source via [docs/guides/BUILD.md](docs/guides/BUILD.md))*.
-2. **Prepare a LiveKit server** *(self-hosted or cloud)*: Run your own LiveKit instance (e.g. via Docker / NAS) — **[TODO-REPLACE #4: link to your recommended `docker-compose.yml` or LiveKit self-host one-liner if you want to provide one]**.
+2. **Prepare a LiveKit server** *(self-hosted or cloud)*: deploy LiveKit and the optional business backend with Docker Compose via [cohavora-server](https://github.com/a980374208/cohavora-server) ([`deployments/docker-compose.yml`](https://github.com/a980374208/cohavora-server/blob/main/deployments/docker-compose.yml)).
 3. **Join in 30 seconds**: Open Cohavora → **Guest Access** → **Join Meeting** → expand **Advanced LiveKit Connection** → paste your `wss://...` URL and room JWT ([details](docs/guides/BUILD.md#joining-your-first-meeting)).
 
 ---
@@ -57,13 +44,13 @@ Built for **LiveKit** self-hosted media servers and **[cohavora-server](https://
 
 | Dimension | **Cohavora** | **Browser / Electron Clients** (e.g. Jitsi Web / wrapped apps) | **Commercial SaaS** (e.g. Zoom / Teams) |
 | --- | --- | --- | --- |
-| **Runtime & Memory** | Native **C++20 + Qt** (no Chromium) · **[TODO-REPLACE #5: idle/meeting RAM MB, e.g. measured on Win11]** | Bundles or runs inside full browser engine (typically higher RAM & CPU overhead) | Proprietary client; resource usage varies by platform |
-| **Installer / Binary Size** | **[TODO-REPLACE #6: Windows installer/portable size MB]** | Often large Electron bundles when shipped as desktop apps | Varies |
+| **Runtime & Memory** | Native **C++20 + Qt** (no Chromium) · ~87 MiB idle/settled private memory on Win11 (~815 MiB & ~1.8% CPU in 100+ stream gallery) | Bundles or runs inside full browser engine (typically higher RAM & CPU overhead) | Proprietary client; resource usage varies by platform |
+| **Installer / Binary Size** | ~21.5 MiB Windows x64 Inno Setup installer (`lzma2/ultra64`; ~68 MiB single-file static `Cohavora.exe`) | Often large Electron bundles when shipped as desktop apps | Varies |
 | **Self-Hosting & Privacy** | **Self-hosted LiveKit & Cohavora Server**, fail-closed E2EE (`FrameCryptor`), no forced vendor cloud | Depends on product (Jitsi supports self-hosting) | Mostly cloud-hosted, vendor-locked |
 | **Built-in Assistant & Collaboration** | Streaming ASR captions, AI Copilot, whiteboard, remote control, local WAV recording | Usually plugins or external bots | Often paid add-ons / enterprise tiers |
 | **Cross-Platform Shared Core** | Single C++20 core across **Windows / Linux / Android / HarmonyOS** (Apple skeletons reserved) | Shared via Web UI | Separate native/web codebases |
 
-> **Honest current limits (for early adopters & HN/Reddit readers)**: **[TODO-REPLACE #7: briefly note 2–3 real known limitations right now, e.g. macOS/iOS are kernel skeletons only, prebuilt installers pending / Windows-first testing]**.
+> **Current known limits**: **macOS and iOS** currently contain only pure C++20 kernel / dual C11 ABI and host skeletons (no full client UI or device adaptation yet); **Ubuntu** full-UI packaging and long-soak tuning are still in progress; **official SignPath-signed Windows releases** are pending SignPath Foundation approval (build from source in the meantime).
 
 ---
 
@@ -125,7 +112,8 @@ Every platform implementation sits directly on top of the Shared Kernel Layer ab
 
 ## Documentation & Notices
 
-- **[Packaging & Signed Update Manifests](docs/guides/PACKAGING.md)** — Windows portable ZIP, Authenticode-signed Inno Setup installer, Ubuntu DEB / `.tar.xz`, Android APK / AAB & optional plugin APKs, and Ed25519 signed update manifests across Windows / Linux / Android / HarmonyOS
+- **[Packaging & Signed Update Manifests](docs/guides/PACKAGING.md)** — Windows portable ZIP, Authenticode-signed Inno Setup installer (including SignPath Foundation two-pass pre-signed uninstaller), Ubuntu DEB / `.tar.xz`, Android APK / AAB & optional plugin APKs, and Ed25519 signed update manifests across Windows / Linux / Android / HarmonyOS
+- **[Code Signing Policy](docs/CODE_SIGNING_POLICY.md)** — Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
 - **[Web Theme Designer](web/theme_designer/README.md)** — Standalone offline WebGL 1/2 dynamic theme studio and `.cohatheme` / `cohatheme1:` packager (with optional Emscripten WASM validation)
 - **[Open Source Dependencies & Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)** — Full list of third-party libraries (WebRTC, Qt 6.11.0 / 5.15.18, Desktop App Toolkit, Asio, OpenSSL, Protobuf Lite, `yyjson`, FlatBuffers, `PFFFT`, `mimalloc`, optional ONNX Runtime / LiteRT / Sherpa-ONNX / Vosk, Jetpack Compose, etc.) and binary distribution compliance notes
 - **[License](LICENSE)** — Cohavora's own source code is licensed under the **MIT License**

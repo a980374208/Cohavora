@@ -52,6 +52,10 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 VersionInfoVersion={#GetVersionNumbersString(AppExe)}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#GetVersionNumbersString(AppExe)}
+VersionInfoProductTextVersion={#MyAppVersion}
 LicenseFile={#RepoRoot}LICENSE
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -74,11 +78,22 @@ PrivilegesRequiredOverridesAllowed=commandline dialog
 ; Restart Manager only considers processes using the installed files.
 CloseApplications=yes
 RestartApplications=no
+; ExternalSign=1 enables external/cloud signing (e.g. SignPath) via Inno Setup's
+; two-pass SignedUninstallerDir workflow without requiring a local SignTool key.
+; Default (omitted) keeps local /Scohavora=<cmd> signing with fail-closed behavior.
+#ifdef ExternalSign
+  #ifndef SignedUninstallerDir
+    #error "ExternalSign requires /DSignedUninstallerDir=<absolute directory>."
+  #endif
+SignedUninstaller=yes
+SignedUninstallerDir={#SignedUninstallerDir}
+#else
 ; Define the cohavora tool in ISCC with /Scohavora=<signing command>.
 ; A missing tool or signing failure aborts packaging; no unsigned fallback.
 SignTool=cohavora
 SignedUninstaller=yes
 SignToolRetryCount=0
+#endif
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "{#ChineseMessagesFile}"

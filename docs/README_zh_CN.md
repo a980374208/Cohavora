@@ -16,37 +16,26 @@
 [![LiveKit](https://img.shields.io/badge/Media-LiveKit%20%2F%20WebRTC-6C5CE7)](https://livekit.io)
 [![Platforms](https://img.shields.io/badge/Platforms-Win%20%7C%20Linux%20%7C%20Android%20%7C%20HarmonyOS-2ea44f)](#各端应用与适配基于内核层)
 
-<!-- ====================================================================== -->
-<!-- [待替换 #1] 一键下载安装包（Releases）链接与版本说明                     -->
-<!-- 首个 GitHub Release（.exe / .deb / .apk）发布后请更新下方链接与版本号    -->
-<!-- ====================================================================== -->
-**[⬇️ 前往 Releases 下载最新版安装包 — 待替换：补充直链 / 版本号，例如 `v0.1.0`](https://github.com/a980374208/Cohavora/releases)**  
-*（Windows `.exe` · Linux `.deb` · Android `.apk` — **预编译安装包即将上线**；欢迎先点亮 **Star** 或 **Watch → Releases** 订阅通知，也可使用 [AI 辅助构建提示词](../build/prompts/windows-build-assistant.txt) 快速源码编译。）*
-
-<!-- ====================================================================== -->
-<!-- [待替换 #2] 首屏演示 GIF / 实机截图                                     -->
-<!-- 建议录制 10–30 秒 GIF（入会 → 屏幕共享 → 批注 → 操作助手联动）放入       -->
-<!-- assets/hero-demo.gif，删掉下方提示块并取消图片行注释。                   -->
-<!-- ====================================================================== -->
-> **[待替换 #2：此处放 10–30 秒演示 GIF 或高清实机截图（`assets/hero-demo.gif`）]**  
-> 建议展示：**入会、屏幕共享、批注、内置操作助手联动**。
-<!-- ![Cohavora 界面预览](assets/hero-demo.gif) -->
-
-<!-- ====================================================================== -->
-<!-- [待替换 #3] B 站演示视频 & 技术拆解文章链接（可选，推荐推广前补齐）       -->
-<!-- ====================================================================== -->
-> **[待替换 #3：演示视频与技术文章入口]**  
-> - **1 分钟实机演示视频**：`待替换：B 站 / YouTube 链接`  
-> - **硬核技术拆解文章**：`待替换：掘金 / 知乎链接（如：C++20 + Boost.Asio + LiveKit 跨平台客户端架构、Linux GNOME/Wayland 屏幕共享自动授权踩坑）`
-
 </div>
+
+---
+
+### 演示视频与多端实机预览
+
+https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+
+![Cohavora 多端主界面、动态玻璃主题、AI Copilot 与实时语音听写预览](assets/preview-workspace.jpg)
+*多端工作区预览：Android 深色玻璃主题、Windows 桌面端星光玻璃主题（含 AI Copilot 与实时语音听写）以及 HarmonyOS NEXT 主页。*
+
+![Cohavora 百路会议画廊与实时遥测跨端预览](assets/preview-meeting-telemetry.jpg)
+*多端会中与实时遥测预览：Android、Windows（103 人画廊视图 + Meeting Telemetry Live）与 HarmonyOS NEXT。*
 
 ---
 
 ## 3 步自建 / 快速接入 LiveKit
 
 1. **安装或编译客户端**：从 **[Releases](https://github.com/a980374208/Cohavora/releases)** 下载安装包 *（或参考 [docs/guides/BUILD_zh_CN.md](guides/BUILD_zh_CN.md) 从源码编译）*。
-2. **准备 LiveKit 服务** *（自托管或云端）*：使用 Docker / NAS 部署自己的 LiveKit 服务 — **[待替换 #4：如有推荐的 `docker-compose.yml` 或一键部署说明，请在此补上链接]**。
+2. **准备 LiveKit 服务** *（自托管或云端）*：使用 [cohavora-server](https://github.com/a980374208/cohavora-server) 仓库提供的 Docker Compose 配置（[`deployments/docker-compose.yml`](https://github.com/a980374208/cohavora-server/blob/main/deployments/docker-compose.yml)）一键部署 LiveKit 与配套企业业务服务。
 3. **30 秒直连入会**：打开 Cohavora → 「**游客访问**」→「**加入会议**」→ 展开「**高级 LiveKit 连接**」→ 填入 `wss://...` 地址与房间 JWT 令牌（[详情](guides/BUILD_zh_CN.md#加入第一场会议)）。
 
 ---
@@ -55,13 +44,13 @@
 
 | 维度 | **Cohavora** | **网页端 / Electron 套壳**（如 Jitsi Web / 桌面套壳） | **闭源商业软件**（如 Zoom / Teams） |
 | --- | --- | --- | --- |
-| **运行时与内存** | 原生 **C++20 + Qt**（无 Chromium）· **[待替换 #5：Windows 实测空闲/会中内存 MB]** | 依赖完整浏览器引擎，通常内存与 CPU 占用更高 | 闭源客户端，资源占用因平台而异 |
-| **安装包体积** | **[待替换 #6：Windows 安装包/便携版体积 MB]** | Electron 桌面包通常体积较大 | 视平台而定 |
+| **运行时与内存** | 原生 **C++20 + Qt**（无 Chromium）· Win11 实测空闲/稳态私有内存 ~87 MiB（百路画廊会中 ~815 MiB / CPU ~1.8%） | 依赖完整浏览器引擎，通常内存与 CPU 占用更高 | 闭源客户端，资源占用因平台而异 |
+| **安装包体积** | Windows x64 安装包 ~21.5 MiB（`lzma2/ultra64`；全静态单文件 `Cohavora.exe` ~68 MiB） | Electron 桌面包通常体积较大 | 视平台而定 |
 | **自托管与隐私** | **自托管 LiveKit & Cohavora Server**，默认 Fail-Closed E2EE（`FrameCryptor`），不绑定厂商云 | 视具体产品（Jitsi 支持自建） | 以商业云为主，数据与协议受限 |
 | **内置助手与协作** | 流式 ASR 字幕、AI Copilot、白板、批注、远程控制、本地 WAV 录音 | 通常依赖插件或外部机器人 | 多为付费增值或企业版功能 |
 | **多端共享核心** | **Windows / Linux / Android / HarmonyOS** 共享一套 C++20 核心（Apple 预留骨架） | 通过 Web UI 复用 | 多端各自维护独立代码库 |
 
-> **当前已知限制（面向技术社区与早期体验者）**：**[待替换 #7：简要列出 2–3 条真实已知限制，例如 macOS/iOS 目前仅内核骨架、预编译安装包发布进度、当前主力验证平台等]**。
+> **当前已知限制**：**macOS / iOS** 目前仅含纯 C++20 内核 / 双 C11 ABI 与宿主骨架，暂未适配完整客户端；**Ubuntu** 完整 UI 打包与长稳优化仍在持续推进；**官方 SignPath 签名 Windows 安装包**正在等待 SignPath Foundation 审核（现阶段可先从源码编译体验）。
 
 ---
 
@@ -123,7 +112,8 @@ flowchart LR
 
 ## 深入文档与开源许可
 
-- **[打包应用与签名升级清单](guides/PACKAGING_zh_CN.md)** — Windows 便携 ZIP、Authenticode 签名 Inno Setup 安装包、Ubuntu DEB / `.tar.xz`、Android APK / AAB 与可选插件 APK，以及覆盖 Windows / Linux / Android / HarmonyOS 的 Ed25519 签名更新清单
+- **[打包应用与签名升级清单](guides/PACKAGING_zh_CN.md)** — Windows 便携 ZIP、Authenticode 签名 Inno Setup 安装包（含 SignPath Foundation 两段式卸载程序预签）、Ubuntu DEB / `.tar.xz`、Android APK / AAB 与可选插件 APK，以及覆盖 Windows / Linux / Android / HarmonyOS 的 Ed25519 签名更新清单
+- **[代码签名政策（Code Signing Policy）](CODE_SIGNING_POLICY.md)** — 免费 Windows 代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发
 - **[Web 主题设计器](../web/theme_designer/README.md)** — 独立离线 WebGL 1/2 动态主题工作台与 `.cohatheme` / `cohatheme1:` 打包工具（可选 Emscripten WASM 校验）
 - **[开源依赖与第三方致谢](THIRD_PARTY_NOTICES.md)** — 完整第三方组件清单（WebRTC、Qt 6.11.0 / 5.15.18、Desktop App Toolkit、Asio、OpenSSL、Protobuf Lite、`yyjson`、FlatBuffers、`PFFFT`、`mimalloc`、可选 ONNX Runtime / LiteRT / Sherpa-ONNX / Vosk、Jetpack Compose 等）及二进制分发许可说明
 - **[许可证](../LICENSE)** — Cohavora 自有源码采用 **MIT 许可证**

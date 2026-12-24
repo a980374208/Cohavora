@@ -112,6 +112,25 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 如继续使用 CPack 的 NSIS 安装方式，安装 NSIS 3 后将 ZIP 命令中的 `-G ZIP` 改为 `-G NSIS` 即可；它与上述 Inno Setup 是独立入口，卸载信息不同，不应相互覆盖升级。
 
+### SignPath 云签名（含卸载程序预签）
+
+使用 **SignPath.io / SignPath Foundation** 进行 Windows 正式代码签名时（无本地私钥），仓库提供两段式外部预签流程，确保 `Cohavora.exe`、便携版 ZIP、安装后卸载程序 `unins000.exe` 及最终 `Cohavora-<版本>-x64-Setup.exe` 全部携带有效 Authenticode 签名，且不会对第三方 LGPL FFmpeg 运行库（`avcodec-61.dll` / `avutil-59.dll`）重签。签名政策详见 [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md)。
+
+1. **SignPath 控制台与 GitHub Secrets 配置**：
+   - 在 SignPath 项目 `cohavora` 的 **Artifact Configurations** 中新增两份配置：
+     - slug `windows-payload`：导入 [artifact-config-windows-payload.xml](../../packaging/windows/signpath/artifact-config-windows-payload.xml)（覆盖 `Cohavora.exe`、`uninstaller.exe` 及可选 `renderers/cohavora-render-*.dll`）；
+     - slug `windows-installer`：导入 [artifact-config-windows-installer.xml](../../packaging/windows/signpath/artifact-config-windows-installer.xml)（覆盖 `Cohavora-*-x64-Setup.exe`）。
+   - 确认已安装 SignPath GitHub App 并启用 Origin Verification；在 GitHub 仓库配置 Secret `SIGNPATH_API_TOKEN` 与 Variable `SIGNPATH_ORGANIZATION_ID`。
+2. **两段式预签工作流**：
+   - [windows-release-signpath.yml](../../.github/workflows/windows-release-signpath.yml) 运行于 GitHub 托管 `windows-2025` Runner，调用 [signpath-installer.ps1](../../packaging/windows/signpath-installer.ps1)：
+     - **Pass 1（`PreparePayload`）**：以 `ISCC.exe -ni /DExternalSign=1 /DSignedUninstallerDir=<dir>` 生成未签名卸载程序存根 `uninst-*.e32`/`.e64`，重命名为 `uninstaller.exe`（满足 SignPath `<pe-file>` 扩展名约束），连同 `Cohavora.exe` 提交 SignPath `windows-payload` 签名。
+     - **Pass 2（`BuildInstaller`）**：验签后将已签 `uninstaller.exe` 按原名还原进 `SignedUninstallerDir`，生成已签便携版 ZIP 并执行第二次 `ISCC.exe` 嵌入预签卸载程序；再将最终安装器提交 SignPath `windows-installer` 签名。
+     - **最终校验（`VerifyFinal`）**：在 `release-signing` 策略下强制执行 `signtool verify /pa /all /tw` 与叶证书 CN 校验，并生成 `SHA256SUMS-windows-x64.txt`。
+3. **升级清单与证书固定**：
+   - 构建正式版时工作流默认配置 `-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES="SignPath Foundation"`（避免固定单一叶证书 SHA-256 导致证书轮换后旧客户端升级失败）。
+   - 下载 SignPath 签完的最终安装包后，再于离线环境运行 `packaging/updates/update_manifest.py create` 与 `verify` 生成 Ed25519 签名的 `latest.json` 并附到 Release；生成清单后不得再修改或重签安装包。
+   - **审批前云端演练**：在 SignPath Foundation 审批通过与配置密钥前，可手动触发该工作流并勾选 `dry_run_self_signed: true`，使用 Runner 临时自签证书演练云端编译、PE 元数据校验与两段式预签打包（仅产出 `cohavora-windows-x64-dry-run-self-signed` Artifact，禁止发布 Release）。
+
 ---
 
 ## Ubuntu、Android、HarmonyOS 安装包与升级清单
