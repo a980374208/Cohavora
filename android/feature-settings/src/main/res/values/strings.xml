@@ -29,9 +29,9 @@
     <string name="settings_language_section">Language</string>
     <string name="settings_language_title">Interface Language</string>
     <string name="settings_language_current">Current: %1$s</string>
-    <string name="settings_language_system_sub_zh">Follow system · Currently Simplified Chinese</string>
+    <string name="settings_language_system_sub_zh">Follow system · Currently 简体中文</string>
     <string name="settings_language_system_sub_en">Follow system · Currently English</string>
-    <string name="settings_language_zh_sub">Always display interface in Simplified Chinese</string>
+    <string name="settings_language_zh_sub">Always display interface in 简体中文</string>
     <string name="settings_language_en_sub">Always display interface in English</string>
 
     <!-- Root & Navigation -->
@@ -398,7 +398,7 @@
     <string name="settings_search_appearance_title">Appearance Theme</string>
     <string name="settings_search_appearance_sub">Instant switching across Obsidian, Teal Mist, and Business Light</string>
     <string name="settings_search_language_title">Language</string>
-    <string name="settings_search_language_sub">Switch between Follow system, Simplified Chinese, and English instantly</string>
+    <string name="settings_search_language_sub">Switch between Follow system, 简体中文, and English instantly</string>
     <string name="settings_search_audio_route_sub">Switch between Follow system, Speaker, Bluetooth first, or Earpiece</string>
     <string name="settings_search_mic_test_title">Microphone input level test</string>
     <string name="settings_search_mic_test_sub">Verify live microphone capture level using AudioRecord</string>
@@ -560,10 +560,10 @@
     <string name="settings_ai_translation_prompt_label">Translation system prompt (optional)</string>
     <string name="settings_ai_translation_prompt_placeholder">Leave blank for default concise meeting caption translation prompt…</string>
     <string name="settings_picker_ai_translation_profile_title">Select Translation Profile</string>
-    <string name="settings_ai_lang_zh">Chinese (zh)</string>
+    <string name="settings_ai_lang_zh">中文 (zh)</string>
     <string name="settings_ai_lang_en">English (en)</string>
-    <string name="settings_ai_lang_ja">Japanese (ja)</string>
-    <string name="settings_ai_lang_ko">Korean (ko)</string>
+    <string name="settings_ai_lang_ja">日本語 (ja)</string>
+    <string name="settings_ai_lang_ko">한국어 (ko)</string>
     <string name="settings_ai_model_default_tag">Profile Default</string>
     <string name="settings_search_ai_reasoning_title">Reasoning Effort &amp; System Prompt</string>
     <string name="settings_search_ai_reasoning_sub">Configure Default, Low, Medium, High, or Max (xhigh) thinking depth and prompt</string>
