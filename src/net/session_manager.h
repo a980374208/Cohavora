@@ -195,6 +195,8 @@ public:
     bool isAutoLogin() const { return _autoLogin; }
     QString serverBaseUrl() const { return _serverBaseUrl; }
     QString registrationServerBaseUrl(const QString &serviceUrl = {}) const;
+    bool allowInsecureHttp() const { return _allowInsecureHttp; }
+    void setAllowInsecureHttp(bool allow);
     bool canPersistSession() const;
     bool isDebugHttp() const;
     bool hasSavedSession() const { return _savedSession.has_value(); }
@@ -377,6 +379,7 @@ private:
     CredentialStatus _credentialStatus = CredentialStatus::Empty;
     std::optional<StoredSession> _savedSession;
     QString _serverBaseUrl;
+    bool _allowInsecureHttp = false;
     QString _deviceId;
     QString _sessionId;
     QString _refreshToken;
@@ -396,6 +399,7 @@ private:
         bool valid = false;
         QString savedAccount;
         QString serverBaseUrl;
+        bool allowInsecureHttp = false;
         MediaPreferences mediaPrefs;
         MeetingSecurityPreferences securityPrefs;
 

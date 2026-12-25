@@ -17,6 +17,9 @@ namespace OpenMeeting {
 // Must be initialized once, before SessionManager or the HTTP client is used.
 // Before initialization the policy fails closed and rejects HTTP.
 void initializeServiceEndpointPolicy(bool debugHttpEnabled);
+void setRuntimeDebugHttpEnabled(bool enabled);
+bool isRuntimeDebugHttpEnabled();
+bool isStartupDebugHttpForced();
 bool isDebugHttpTransportEnabled();
 
 enum class ServiceEndpointStatus {
@@ -50,10 +53,10 @@ inline bool hasSafeServicePath(const QUrl &url) {
         url.path(QUrl::FullyEncoded).toUtf8().toStdString());
 }
 
-inline ServiceEndpointPolicy evaluateServiceEndpoint(const QString &input) {
+inline ServiceEndpointPolicy evaluateServiceEndpoint(const QString &input, bool allowInsecureHttp) {
     const auto res = cohavora::net_protocol::EvaluateServiceEndpoint(
         input.toUtf8().toStdString(),
-        isDebugHttpTransportEnabled());
+        allowInsecureHttp);
     auto mapStatus = [](cohavora::net_protocol::ServiceEndpointStatus s) {
         switch (s) {
         case cohavora::net_protocol::ServiceEndpointStatus::Unconfigured:
@@ -72,6 +75,14 @@ inline ServiceEndpointPolicy evaluateServiceEndpoint(const QString &input) {
     return {mapStatus(res.status), QString::fromStdString(res.canonical_url)};
 }
 
+inline ServiceEndpointPolicy evaluateServiceEndpoint(const QString &input) {
+    return evaluateServiceEndpoint(input, isDebugHttpTransportEnabled());
+}
+
+inline bool serviceAllowsCredentialPersistence(const QString &input, bool allowInsecureHttp) {
+    return evaluateServiceEndpoint(input, allowInsecureHttp).persistenceAllowed();
+}
+
 inline bool serviceAllowsCredentialPersistence(const QString &input) {
     return evaluateServiceEndpoint(input).persistenceAllowed();
 }
@@ -83,7 +94,7 @@ inline QString serviceEndpointErrorMessage(ServiceEndpointStatus status) {
     case ServiceEndpointStatus::InvalidUrl:
         return QCoreApplication::translate("MeetingUI", "Invalid server URL.");
     case ServiceEndpointStatus::InsecureTransportBlocked:
-        return QCoreApplication::translate("MeetingUI", "The server must use HTTPS. HTTP is only available with --debug.");
+        return QCoreApplication::translate("MeetingUI", "The server must use HTTPS. Enable \"Allow insecure HTTP (debug)\" in Server Settings for debugging.");
     default:
         return {};
     }

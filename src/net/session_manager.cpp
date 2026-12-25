@@ -27,6 +27,7 @@ namespace OpenMeeting {
 namespace {
 constexpr auto kRegistrationBaseUrl = "network/registrationServerBaseUrl";
 constexpr auto kRegistrationServiceBinding = "network/registrationServiceBinding";
+constexpr auto kAllowInsecureHttp = "network/allowInsecureHttp";
 constexpr auto kQuickMeetingsE2ee = "security/quickMeetingsE2ee";
 constexpr auto kScreenShareE2ee = "security/screenShareE2ee";
 constexpr auto kMeetingDetailsE2ee = "security/meetingDetailsE2ee";
@@ -488,6 +489,29 @@ bool SessionManager::setRegistrationServerBaseUrl(const QString &url) {
     }
     _settings->sync();
     return true;
+}
+
+void SessionManager::setAllowInsecureHttp(bool allow) {
+#ifdef Q_OS_LINUX
+    if (_credentialShutdown) return;
+#endif
+    const bool changed = (_allowInsecureHttp != allow);
+    _allowInsecureHttp = allow;
+    setRuntimeDebugHttpEnabled(_allowInsecureHttp);
+    if (!isDebugHttpTransportEnabled() &&
+        evaluateServiceEndpoint(_serverBaseUrl).status == ServiceEndpointStatus::InsecureTransportBlocked) {
+        if (isLoggedIn() || _loginPending) {
+            resetAuthentication();
+        }
+        _savedSession.reset();
+        _rememberSession = false;
+        _autoLogin = false;
+        _credentialStatus = CredentialStatus::Empty;
+    }
+    saveToSettings();
+    if (changed) {
+        emit persistenceStateChanged();
+    }
 }
 
 bool SessionManager::setServerBaseUrl(const QString &url) {
@@ -1430,6 +1454,8 @@ void SessionManager::loadFromSettings() {
 
     ensureDeviceId();
     _savedAccount = _settings->value("auth/account", "").toString();
+    _allowInsecureHttp = _settings->value(kAllowInsecureHttp, false).toBool();
+    setRuntimeDebugHttpEnabled(_allowInsecureHttp);
     const auto configuredEndpoint = evaluateServiceEndpoint(
         _settings->value("network/serverBaseUrl", QString()).toString());
     const bool recognizedEndpoint = configuredEndpoint.status != ServiceEndpointStatus::Unconfigured &&
@@ -1601,6 +1627,7 @@ void SessionManager::loadFromSettings() {
         true,
         _savedAccount,
         _serverBaseUrl,
+        _allowInsecureHttp,
         _mediaPrefs,
         _meetingSecurityPrefs,
     };
@@ -1613,6 +1640,7 @@ void SessionManager::saveToSettings() {
         true,
         _savedAccount,
         _serverBaseUrl,
+        _allowInsecureHttp,
         _mediaPrefs,
         _meetingSecurityPrefs,
     };
@@ -1622,6 +1650,7 @@ void SessionManager::saveToSettings() {
 
     _settings->setValue("auth/account", _savedAccount);
     _settings->setValue("network/serverBaseUrl", _serverBaseUrl);
+    _settings->setValue(kAllowInsecureHttp, _allowInsecureHttp);
 
     _settings->setValue("media/enableMicrophone", _mediaPrefs.enableMicrophone);
     _settings->setValue("media/enableSpeaker", _mediaPrefs.enableSpeaker);

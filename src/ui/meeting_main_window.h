@@ -49,6 +49,7 @@ class AutomationHostBridge;
 }
 
 class QTimer;
+class QMessageBox;
 class QVariantAnimation;
 
 namespace MeetingUI {
@@ -62,6 +63,7 @@ class IncomingCallWindow;
 class LoginDialog;
 class MeetingRoomWindow;
 class OutgoingCallOverlay;
+class SettingsDialog;
 class SystemTrayController;
 
 class WindowControlsWidget : public Ui::RpWidget {
@@ -193,6 +195,7 @@ public:
 	void openCopilotSettings(QWidget *dialogParent = nullptr);
 	void openSettingsAtPage(int pageIndex, QWidget *dialogParent = nullptr, int copilotSubTab = -1);
 	void setQuitRequestedHandler(std::function<void()> handler);
+	void setSkipSpontaneousCloseConfirmation(bool skip);
 	void prepareForQuit();
 	void restoreFromTray();
 	[[nodiscard]] bool isMinimizedToTray() const { return _minimizedToTray; }
@@ -228,6 +231,11 @@ private:
 	void handleUserLogout();
 	void showLoginDialog();
 	void closeMeetingWindows();
+	void closeSettingsDialog();
+	void bindSettingsDialogToRoom(SettingsDialog *dialog, MeetingRoomWindow *room);
+	void prepareSettingsForMeetingRoom(MeetingRoomWindow *room);
+	void requestUserClose();
+	void confirmMainWindowClose();
 	void hideLogConsole();
 	void showBookingDialog(const QStringList &preselectedInvitees = {});
 	void showMeetingListDialog();
@@ -374,6 +382,11 @@ private:
 	bool _trayMinimizedTipShown = false;
 	Cohavora::Update::UpdateService *_updateService = nullptr;
 	QPointer<LoginDialog> _reauthLoginDialog;
+	QPointer<SettingsDialog> _settingsDialog;
+	QPointer<MeetingRoomWindow> _settingsBoundRoom;
+	QPointer<QMessageBox> _closeConfirmBox;
+	bool _closeConfirmed = false;
+	bool _skipSpontaneousCloseConfirmation = false;
 	bool _sessionInvalidationDialogActive = false;
 	struct AvatarCacheKey {
 		QString displayName;

@@ -52,6 +52,7 @@ private:
     void updateSavedSessionAction();
     void refreshPersistenceState();
     void updateEndpointOptions();
+    bool effectiveAllowInsecureHttp() const;
     void refreshThemeVisuals();
     void syncSegmentButtons(int index);
     void syncServerSummary();
@@ -105,6 +106,8 @@ private:
     QWidget *_advancedWidget = nullptr;
     QLineEdit *_serverUrlInput = nullptr;
     QLineEdit *_registrationServerUrlInput = nullptr;
+    QCheckBox *_allowInsecureHttpBox = nullptr;
+    QLabel *_allowInsecureHttpHint = nullptr;
     QPushButton *_advancedToggleBtn = nullptr;
 
     // Guest join
