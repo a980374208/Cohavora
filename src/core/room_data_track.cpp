@@ -1729,7 +1729,9 @@ void Room::PrepareDataTracksForFullRestartLocked() {
         }
     }
 
-    for (const auto& [pub_handle, entry] : local_data_tracks_) {
+    for (const auto& kv : local_data_tracks_) {
+        const uint16_t pub_handle = kv.first;
+        const auto& entry = kv.second;
         if (!entry || entry->unpublished) continue;
         auto live = entry->track.lock();
         if (!live || !live->IsPublished()) continue;
@@ -1779,8 +1781,8 @@ void Room::PrepareDataTracksForFullRestartLocked() {
             }),
         reconnect_data_sub_records_.end());
 
-    for (auto& [sid, entry] : remote_data_tracks_) {
-        (void)sid;
+    for (auto& kv : remote_data_tracks_) {
+        auto& entry = kv.second;
         if (!entry || !entry->published) continue;
         if (entry->sub_state == RemoteDataTrackEntry::SubState::None) continue;
         std::vector<std::weak_ptr<DataTrackStream>> live_streams;
