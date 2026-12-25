@@ -967,7 +967,7 @@ def parse_args():
                         help="package an existing codec SDK as a fork-backed M144 release; no compilation or legacy evidence reuse")
     parser.add_argument("--package-id", default="webrtc-7f7e8b6-cohavora-bssl-dual-v5")
     parser.add_argument("--release-tag", default="webrtc-m144-cohavora-bssl-dual-v5")
-    parser.add_argument("--release-repo", default="https://github.com/a980374208/webrtc_hardEncoder")
+    parser.add_argument("--release-repo", default="https://github.com/a980374208/cohavora-archive")
     parser.add_argument("--source-url", default="https://github.com/a980374208/webrtc_hardEncoder")
     parser.add_argument("--source-branch", default="m_144_hard_encoder")
     parser.add_argument("--source-revision", help="explicit source commit when HEAD only adds SDK build tooling")

@@ -28,11 +28,11 @@ SOURCE_BUILD_GUIDE_ASSET_NAME = (
 )
 RELEASE_TAG = f"dependencies-qt-6.11.0-{RELEASE_DATE}"
 ARCHIVE_URL = (
-    "https://github.com/a980374208/Cohavora/releases/download/"
+    "https://github.com/a980374208/cohavora-archive/releases/download/"
     f"{RELEASE_TAG}/{DEFAULT_OUTPUT.name}"
 )
 SOURCE_BUILD_GUIDE_URL = (
-    "https://github.com/a980374208/Cohavora/releases/download/"
+    "https://github.com/a980374208/cohavora-archive/releases/download/"
     f"{RELEASE_TAG}/{SOURCE_BUILD_GUIDE_ASSET_NAME}"
 )
 ARCHIVE_PREFIX = PurePosixPath("Libraries/win64")

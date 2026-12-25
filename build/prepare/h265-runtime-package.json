@@ -2,7 +2,7 @@
   "schema_version": 1,
   "package_id": "ffmpeg-7.1.1-hevc-lgpl-win64",
   "archive": "cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1.zip",
-  "url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1.zip",
+  "url": "https://github.com/a980374208/cohavora-archive/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1.zip",
   "size": 1053727,
   "sha256": "f1ea3c397e471175e374cdc310f8619822fa328a3950ec2a7c221188d3719c16",
   "archive_prefix": "h265-runtime",
@@ -10,6 +10,6 @@
   "profile": "h265-runtime-profile.json",
   "profile_sha256": "fdfd6cd116b29f82eef17b92d584562fd1189b933b16ea486ee6111163d28fa9",
   "source_build_guide": "cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1-source-build.md",
-  "source_build_guide_url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1-source-build.md",
+  "source_build_guide_url": "https://github.com/a980374208/cohavora-archive/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-win64-ffmpeg-7.1.1-lgpl-v1-source-build.md",
   "source_build_guide_sha256": "a4db0594ba33b57ea8f1060d5b09c67d32290153a71235b05963b4f2d6d5d9a8"
 }
