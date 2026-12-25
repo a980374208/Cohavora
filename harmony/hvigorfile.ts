@@ -35,6 +35,10 @@ function isLocalUnsignedReleaseAllowed(): boolean {
   return readEnvTrimmed('COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE') === '1';
 }
 
+function isExternalReleaseSigningEnabled(): boolean {
+  return readEnvTrimmed('COHAVORA_OHOS_EXTERNAL_SIGN') === '1';
+}
+
 function configureReleaseSigning(appContext: OhosAppContext): void {
   const presentKeys = SIGNING_ENV_KEYS.filter((k) => readEnvTrimmed(k).length > 0);
   if (presentKeys.length === 0) {
@@ -51,6 +55,12 @@ function configureReleaseSigning(appContext: OhosAppContext): void {
     throw new Error(
       `Incomplete OHOS release signing env vars; missing: ${missingKeys.join(', ')}`
     );
+  }
+
+  if (isExternalReleaseSigningEnabled()) {
+    // Headless CI signs the produced unsigned .hap/.app directly with hap-sign-tool.jar
+    // because hvigor's DecipherUtil requires DevEco Studio AES-GCM ciphertext + material/.
+    return;
   }
 
   const signAlg = readEnvTrimmed('COHAVORA_OHOS_SIGN_ALG') || 'SHA256withECDSA';

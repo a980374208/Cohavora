@@ -629,10 +629,55 @@ jobs:
           "$OHPM_BIN" install --all
           if [ "$BUILD_MODE" = "unsigned-release" ]; then
             export COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1
+          elif [ "$BUILD_MODE" = "release" ]; then
+            if [ -z "${COHAVORA_OHOS_HAP_SIGN_TOOL:-}" ] || [ ! -f "$COHAVORA_OHOS_HAP_SIGN_TOOL" ]; then
+              echo "::error::hap-sign-tool.jar is required for HarmonyOS release signing." >&2
+              exit 1
+            fi
+            export COHAVORA_OHOS_EXTERNAL_SIGN=1
           fi
           "$HVIGORW_BIN" assembleHap --mode module -p module=entry@default -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
           if [ "$BUILD_MODE" = "release" ]; then
             "$HVIGORW_BIN" assembleApp --mode project -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
+
+            sign_alg="${COHAVORA_OHOS_SIGN_ALG:-SHA256withECDSA}"
+            unsigned_hap="entry/build/default/outputs/default/entry-default-unsigned.hap"
+            signed_hap="entry/build/default/outputs/default/entry-default-signed.hap"
+            test -f "$unsigned_hap"
+            rm -f "$signed_hap"
+            java -jar "$COHAVORA_OHOS_HAP_SIGN_TOOL" sign-app \
+              -mode localSign \
+              -keystoreFile "$COHAVORA_OHOS_STORE_FILE" \
+              -keystorePwd "$COHAVORA_OHOS_STORE_PASSWORD" \
+              -keyAlias "$COHAVORA_OHOS_KEY_ALIAS" \
+              -keyPwd "$COHAVORA_OHOS_KEY_PASSWORD" \
+              -signAlg "$sign_alg" \
+              -profileFile "$COHAVORA_OHOS_PROFILE" \
+              -appCertFile "$COHAVORA_OHOS_CERTPATH" \
+              -inFile "$unsigned_hap" \
+              -outFile "$signed_hap"
+            test -f "$signed_hap"
+
+            shopt -s nullglob
+            unsigned_apps=(build/outputs/default/*-unsigned.app)
+            if [ "${#unsigned_apps[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly 1 unsigned .app under harmony/build/outputs/default/, found ${#unsigned_apps[@]}: ${unsigned_apps[*]:-(none)}" >&2
+              exit 1
+            fi
+            signed_app="${unsigned_apps[0]%-unsigned.app}-signed.app"
+            rm -f "$signed_app"
+            java -jar "$COHAVORA_OHOS_HAP_SIGN_TOOL" sign-app \
+              -mode localSign \
+              -keystoreFile "$COHAVORA_OHOS_STORE_FILE" \
+              -keystorePwd "$COHAVORA_OHOS_STORE_PASSWORD" \
+              -keyAlias "$COHAVORA_OHOS_KEY_ALIAS" \
+              -keyPwd "$COHAVORA_OHOS_KEY_PASSWORD" \
+              -signAlg "$sign_alg" \
+              -profileFile "$COHAVORA_OHOS_PROFILE" \
+              -appCertFile "$COHAVORA_OHOS_CERTPATH" \
+              -inFile "${unsigned_apps[0]}" \
+              -outFile "$signed_app"
+            test -f "$signed_app"
           fi
 
       - name: Stage HAP/APP, run release/hygiene verification, and generate SHA-256 sums
