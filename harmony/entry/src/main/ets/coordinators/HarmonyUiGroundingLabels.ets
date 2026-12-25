@@ -105,8 +105,6 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
   putLabel(labels, 'fx.custom', SettingsStrings.tr('fx_custom'));
   putLabel(labels, 'settings.language', SettingsStrings.tr('language_section'));
   putLabel(labels, 'Follow System', SettingsStrings.tr('language_system'));
-  putLabel(labels, 'Simplified Chinese', SettingsStrings.tr('language_zh'));
-  putLabel(labels, 'English', SettingsStrings.tr('language_en'));
   putLabel(labels, 'settings.mic_on_join', SettingsStrings.tr('auto_mic_title'));
   putLabel(labels, 'settings.cam_on_join', SettingsStrings.tr('auto_cam_title'));
   putLabel(labels, 'settings.speaker_default', SettingsStrings.tr('auto_speaker_title'));

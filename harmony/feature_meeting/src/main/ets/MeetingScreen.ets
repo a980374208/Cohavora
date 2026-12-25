@@ -3221,7 +3221,7 @@ export struct MeetingScreen {
 
   private roomAgentLanguageOptions(): Array<RoomAgentLanguageOption> {
     return [
-      { code: 'zh', label: this.appLangCode === 'en' ? 'Chinese' : '中文' },
+      { code: 'zh', label: '中文' },
       { code: 'en', label: 'English' },
       { code: 'ja', label: '日本語' },
       { code: 'ko', label: '한국어' },

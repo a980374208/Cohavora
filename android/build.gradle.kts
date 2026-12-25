@@ -173,6 +173,15 @@ val verifyI18nResources by tasks.registering {
         )
 
         val hanRegex = Regex("""[\u4e00-\u9fff]""")
+        val nativeLanguageEndonymKeys = setOf(
+            "model_lang_zh_cn",
+            "settings_language_system_sub_zh",
+            "settings_language_zh_sub",
+            "settings_search_language_sub",
+            "settings_ai_lang_zh",
+            "settings_ai_lang_ja",
+            "meeting_lang_opt_zh"
+        )
         val specRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]""")
 
         fun parseStringsFile(file: File): Map<String, ParsedEntry> {
@@ -261,7 +270,7 @@ val verifyI18nResources by tasks.registering {
                 if (prevMod != null) {
                     throw GradleException("Duplicate string key '$key' across modules '$prevMod' and '${modDir.name}'.")
                 }
-                if (hanRegex.containsMatchIn(enEntry.value)) {
+                if (key !in nativeLanguageEndonymKeys && hanRegex.containsMatchIn(enEntry.value)) {
                     throw GradleException("${modDir.name}/values/strings.xml key '$key' contains Han characters.")
                 }
                 val zhEntry = zhEntries.getValue(key)

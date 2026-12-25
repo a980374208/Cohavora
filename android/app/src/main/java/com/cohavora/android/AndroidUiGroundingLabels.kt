@@ -27,8 +27,6 @@ internal object AndroidUiGroundingLabels {
         put("Enabled", AppStrings.get(SettingsS.settings_e2ee_badge_enabled))
         put("Disabled", AppStrings.get(HomeS.home_detail_e2ee_disabled))
         put("Follow System", AppStrings.get(ModelS.model_lang_follow_system))
-        put("Simplified Chinese", AppStrings.get(ModelS.model_lang_zh_cn))
-        put("English", AppStrings.get(ModelS.model_lang_en_us))
 
         // Navigation shell
         put("nav.meetings", AppStrings.get(DesignS.ds_nav_home))

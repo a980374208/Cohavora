@@ -32,8 +32,8 @@ constexpr std::array<ChoiceEntry, 4> kDesktopThemeChoices{{
 
 constexpr std::array<ChoiceEntry, 3> kDesktopLanguageChoices{{
     {"system", "Follow system", "Follow system", false},
-    {"zh_CN", "Simplified Chinese", "Simplified Chinese", false},
-    {"en_US", "English", "English", false},
+    {"zh_CN", "简体中文", "简体中文", true},
+    {"en_US", "English", "English", true},
 }};
 
 constexpr std::array<ChoiceEntry, 3> kNameDisplayChoices{{
@@ -170,8 +170,8 @@ constexpr std::array<ChoiceEntry, 7> kHarmonyAudioRouteChoices{{
 
 constexpr std::array<ChoiceEntry, 3> kHarmonyLanguageChoices{{
     {"system", "Follow System", "Follow System", false},
-    {"zh_CN", "Simplified Chinese", "Simplified Chinese", false},
-    {"en_US", "English", "English", false},
+    {"zh_CN", "简体中文", "简体中文", true},
+    {"en_US", "English", "English", true},
 }};
 
 std::string Trim(std::string_view sv) {

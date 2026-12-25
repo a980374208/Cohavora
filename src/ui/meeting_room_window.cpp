@@ -8982,13 +8982,13 @@ void MeetingRoomWindow::showAgentControlMenu(const QPoint &globalPos) {
 	};
 	const std::vector<LangChoice> choices = {
 		{ QCoreApplication::translate("MeetingUI", "Original Only (No Translation)"), QString(), false },
-		{ QCoreApplication::translate("MeetingUI", "Chinese (zh)"), QStringLiteral("zh"), true },
-		{ QCoreApplication::translate("MeetingUI", "English (en)"), QStringLiteral("en"), true },
-		{ QCoreApplication::translate("MeetingUI", "Japanese (ja)"), QStringLiteral("ja"), true },
-		{ QCoreApplication::translate("MeetingUI", "Korean (ko)"), QStringLiteral("ko"), true },
-		{ QCoreApplication::translate("MeetingUI", "French (fr)"), QStringLiteral("fr"), true },
-		{ QCoreApplication::translate("MeetingUI", "German (de)"), QStringLiteral("de"), true },
-		{ QCoreApplication::translate("MeetingUI", "Spanish (es)"), QStringLiteral("es"), true },
+		{ QStringLiteral("中文 (zh)"), QStringLiteral("zh"), true },
+		{ QStringLiteral("English (en)"), QStringLiteral("en"), true },
+		{ QStringLiteral("日本語 (ja)"), QStringLiteral("ja"), true },
+		{ QStringLiteral("한국어 (ko)"), QStringLiteral("ko"), true },
+		{ QStringLiteral("Français (fr)"), QStringLiteral("fr"), true },
+		{ QStringLiteral("Deutsch (de)"), QStringLiteral("de"), true },
+		{ QStringLiteral("Español (es)"), QStringLiteral("es"), true },
 	};
 	bool matchedPreset = false;
 	for (const auto &choice : choices) {

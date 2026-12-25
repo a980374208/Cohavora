@@ -46,7 +46,7 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 	static constexpr const char *const kPreferenceUiKeys[] = {
 		"Enabled", "Disabled", "Auto",
 		"System", "Light", "Dark", "Teal",
-		"Follow system", "Simplified Chinese", "English",
+		"Follow system",
 		"Auto (default)", "Always show", "Show on hover",
 		"Mirror only my preview", "Mirror for all participants",
 		"Auto (follow layout)", "Match up (prefer clarity)",

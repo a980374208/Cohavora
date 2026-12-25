@@ -561,9 +561,9 @@
     <string name="settings_ai_translation_prompt_placeholder">留空则使用默认精简会议字幕翻译提示词…</string>
     <string name="settings_picker_ai_translation_profile_title">选择翻译专用配置档</string>
     <string name="settings_ai_lang_zh">中文 (zh)</string>
-    <string name="settings_ai_lang_en">英文 (en)</string>
-    <string name="settings_ai_lang_ja">日文 (ja)</string>
-    <string name="settings_ai_lang_ko">韩文 (ko)</string>
+    <string name="settings_ai_lang_en">English (en)</string>
+    <string name="settings_ai_lang_ja">日本語 (ja)</string>
+    <string name="settings_ai_lang_ko">한국어 (ko)</string>
     <string name="settings_ai_model_default_tag">配置默认</string>
     <string name="settings_search_ai_reasoning_title">思考强度与系统提示词</string>
     <string name="settings_search_ai_reasoning_sub">配置默认、轻度、标准、深度或极限 (xhigh) 思考强度与角色提示词</string>

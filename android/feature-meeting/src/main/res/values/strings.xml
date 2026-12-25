@@ -169,7 +169,7 @@
     <string name="meeting_speech_device">Recognizing captions on device</string>
     <string name="meeting_speech_stop">Stop Speech Recognition</string>
     <string name="meeting_speech_start_device">Start On-Device Captions</string>
-    <string name="meeting_lang_opt_zh">Chinese</string>
+    <string name="meeting_lang_opt_zh">中文</string>
     <string name="meeting_room_agent_takeover_hint">Takeover will replace the current room agent. Captions are sent to room members.</string>
     <string name="meeting_room_agent_local_hint">Recognition runs on this device, and captions are sent to room members.</string>
     <string name="meeting_room_agent_translate_toggle">Also enable auto-translation (translate finalized lines via HTTPS)</string>

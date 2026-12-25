@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="model_lang_follow_system">Follow system</string>
-    <string name="model_lang_zh_cn">Simplified Chinese</string>
+    <string name="model_lang_zh_cn">简体中文</string>
     <string name="model_lang_en_us">English</string>
     <string name="model_error_format">%1$s: %2$s</string>
 

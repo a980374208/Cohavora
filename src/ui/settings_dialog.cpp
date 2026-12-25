@@ -1734,9 +1734,9 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_languageCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));
 	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "Follow system"),
 		AppTranslation::languageId(AppTranslation::Language::System));
-	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "Simplified Chinese"),
+	_languageCombo->addItem(QStringLiteral("简体中文"),
 		AppTranslation::languageId(AppTranslation::Language::Chinese));
-	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "English"),
+	_languageCombo->addItem(QStringLiteral("English"),
 		AppTranslation::languageId(AppTranslation::Language::English));
 	languageLabel->setBuddy(_languageCombo);
 	appearanceBody->addWidget(_languageCombo);
@@ -5052,10 +5052,8 @@ void SettingsDialog::retranslateUi() {
 	if (_languageCombo) {
 		const QSignalBlocker blocker(_languageCombo);
 		_languageCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));
-		if (_languageCombo->count() >= 3) {
+		if (_languageCombo->count() >= 1) {
 			_languageCombo->setItemText(0, QCoreApplication::translate("MeetingUI", "Follow system"));
-			_languageCombo->setItemText(1, QCoreApplication::translate("MeetingUI", "Simplified Chinese"));
-			_languageCombo->setItemText(2, QCoreApplication::translate("MeetingUI", "English"));
 		}
 		_languageCombo->setCurrentIndex(_languageCombo->findData(
 			AppTranslation::languageId(AppTranslation::selectedLanguage())));

@@ -1495,10 +1495,10 @@ void CopilotSettingsPage::buildUi() {
 	_copilotDictationLangCombo->setEditable(true);
 	_copilotDictationLangCombo->setInsertPolicy(QComboBox::NoInsert);
 	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Auto-detect"), QString());
-	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Chinese (zh)"), QStringLiteral("zh"));
-	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "English (en)"), QStringLiteral("en"));
-	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Japanese (ja)"), QStringLiteral("ja"));
-	_copilotDictationLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Korean (ko)"), QStringLiteral("ko"));
+	_copilotDictationLangCombo->addItem(QStringLiteral("中文 (zh)"), QStringLiteral("zh"));
+	_copilotDictationLangCombo->addItem(QStringLiteral("English (en)"), QStringLiteral("en"));
+	_copilotDictationLangCombo->addItem(QStringLiteral("日本語 (ja)"), QStringLiteral("ja"));
+	_copilotDictationLangCombo->addItem(QStringLiteral("한국어 (ko)"), QStringLiteral("ko"));
 	AppTheme::styleChoiceControls(*_copilotDictationLangCombo, activeTone);
 	if (auto *langEdit = _copilotDictationLangCombo->lineEdit()) {
 		langEdit->setPlaceholderText(QStringLiteral("zh / en / auto"));
@@ -1712,13 +1712,13 @@ void CopilotSettingsPage::buildUi() {
 	_translationTargetLangCombo->setAccessibleName(trLangLabel->text());
 	_translationTargetLangCombo->setEditable(true);
 	_translationTargetLangCombo->setInsertPolicy(QComboBox::NoInsert);
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Chinese (zh)"), QStringLiteral("zh"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "English (en)"), QStringLiteral("en"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Japanese (ja)"), QStringLiteral("ja"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Korean (ko)"), QStringLiteral("ko"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "French (fr)"), QStringLiteral("fr"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "German (de)"), QStringLiteral("de"));
-	_translationTargetLangCombo->addItem(QCoreApplication::translate("MeetingUI", "Spanish (es)"), QStringLiteral("es"));
+	_translationTargetLangCombo->addItem(QStringLiteral("中文 (zh)"), QStringLiteral("zh"));
+	_translationTargetLangCombo->addItem(QStringLiteral("English (en)"), QStringLiteral("en"));
+	_translationTargetLangCombo->addItem(QStringLiteral("日本語 (ja)"), QStringLiteral("ja"));
+	_translationTargetLangCombo->addItem(QStringLiteral("한국어 (ko)"), QStringLiteral("ko"));
+	_translationTargetLangCombo->addItem(QStringLiteral("Français (fr)"), QStringLiteral("fr"));
+	_translationTargetLangCombo->addItem(QStringLiteral("Deutsch (de)"), QStringLiteral("de"));
+	_translationTargetLangCombo->addItem(QStringLiteral("Español (es)"), QStringLiteral("es"));
 	AppTheme::styleChoiceControls(*_translationTargetLangCombo, activeTone);
 	if (auto *trLangEdit = _translationTargetLangCombo->lineEdit()) {
 		trLangEdit->setPlaceholderText(QStringLiteral("zh / en / ja / pt-BR"));

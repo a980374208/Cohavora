@@ -784,14 +784,6 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>跟随系统</translation>
     </message>
     <message>
-        <source>Simplified Chinese</source>
-        <translation>简体中文</translation>
-    </message>
-    <message>
-        <source>English</source>
-        <translation>English</translation>
-    </message>
-    <message>
         <source>Language changes take effect after restarting the application.</source>
         <translation>语言修改将在重启应用后生效。</translation>
     </message>
@@ -3059,18 +3051,6 @@ Sign in with your own account in a client configured for the same meeting servic
     <message>
         <source>Target Language</source>
         <translation>目标语言</translation>
-    </message>
-    <message>
-        <source>French (fr)</source>
-        <translation>法语 (fr)</translation>
-    </message>
-    <message>
-        <source>German (de)</source>
-        <translation>德语 (de)</translation>
-    </message>
-    <message>
-        <source>Spanish (es)</source>
-        <translation>西班牙语 (es)</translation>
     </message>
     <message>
         <source>Caption Style</source>
@@ -7059,22 +7039,6 @@ Password: %6</source>
     <message>
         <source>Auto-detect</source>
         <translation>自动检测</translation>
-    </message>
-    <message>
-        <source>Chinese (zh)</source>
-        <translation>中文 (zh)</translation>
-    </message>
-    <message>
-        <source>English (en)</source>
-        <translation>英文 (en)</translation>
-    </message>
-    <message>
-        <source>Japanese (ja)</source>
-        <translation>日文 (ja)</translation>
-    </message>
-    <message>
-        <source>Korean (ko)</source>
-        <translation>韩文 (ko)</translation>
     </message>
     <message>
         <source>Auto-Send Pause</source>
