@@ -329,6 +329,14 @@ def create_manifest(args: argparse.Namespace) -> None:
     )
     artifact = {"size": size, "sha256": digest, "urls": settings["urls"]}
     signer_pins = getattr(args, "signer_sha256", None)
+    allow_unpinned = bool(getattr(args, "allow_unpinned_signer", False))
+    if signer_pins and allow_unpinned:
+        raise ManifestError("--signer-sha256 and --allow-unpinned-signer cannot be combined")
+    if not signer_pins and not allow_unpinned:
+        raise ManifestError(
+            "create requires at least one --signer-sha256 Authenticode certificate pin "
+            "(or pass --allow-unpinned-signer explicitly)"
+        )
     if signer_pins:
         normalized_pins = [p.replace(":", "").strip().lower() for p in signer_pins]
         artifact["signer_sha256s"] = normalized_pins
@@ -443,7 +451,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     create.add_argument("--expires-at", help="optional UTC YYYY-MM-DDTHH:MM:SSZ freshness deadline (omitted by default)")
     create.add_argument("--expires-in-hours", type=int, help="optional hours after published_at for expires_at (omitted by default)")
     create.add_argument("--allow-http-primary", action="store_true", help="explicitly allow fixed static HTTP primary download URL")
-    create.add_argument("--signer-sha256", action="append", help="optional Authenticode leaf/issuer certificate SHA-256 hex digest; repeatable")
+    create.add_argument("--signer-sha256", action="append", help="trusted Authenticode leaf/issuer certificate SHA-256 hex digest; repeatable (required unless --allow-unpinned-signer)")
+    create.add_argument("--allow-unpinned-signer", action="store_true", help="explicitly allow creating a manifest without --signer-sha256 certificate pinning")
     notes = create.add_mutually_exclusive_group()
     notes.add_argument("--notes", help="plain text release notes")
     notes.add_argument("--notes-file", type=Path, help="UTF-8 plain text release notes file")

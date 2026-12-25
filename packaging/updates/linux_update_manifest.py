@@ -15,6 +15,7 @@ import sys
 from urllib.parse import urlsplit
 import update_manifest as common
 
+SUPPORTED_DISTRIBUTION_VERSIONS = ('22.04', '24.04')
 TARGET = {'platform':'linux','architecture':'amd64','package_format':'deb',
           'distribution':'ubuntu','distribution_version':'24.04','package':'cohavora'}
 ROOT_FIELDS = {'schema','product','channel','version','notes','published_at','force_update','linux-amd64-deb'}
@@ -32,8 +33,9 @@ def validate_payload(value: object) -> dict:
     artifact = value.get('linux-amd64-deb')
     if not isinstance(artifact,dict) or set(artifact) != set(TARGET) | {'package_version','size','sha256','urls'}:
         raise common.ManifestError('Invalid Linux artifact fields')
-    if any(artifact.get(key) != expected for key,expected in TARGET.items()):
-        raise common.ManifestError('Artifact is not Cohavora Ubuntu 24.04 amd64 DEB')
+    if (any(artifact.get(key) != expected for key,expected in TARGET.items() if key != 'distribution_version')
+            or artifact.get('distribution_version') not in SUPPORTED_DISTRIBUTION_VERSIONS):
+        raise common.ManifestError('Artifact is not Cohavora Ubuntu 22.04/24.04 amd64 DEB')
     version = common.validate_version(value.get('version'))
     validate_package_version(artifact.get('package_version'),version)
     # Reuse the established envelope-independent limits, text, version, URL,
@@ -89,10 +91,11 @@ def create(args) -> None:
         expires_at=getattr(args, 'expires_at', None),
         expires_in_hours=getattr(args, 'expires_in_hours', None),
     )
+    target_meta = dict(TARGET, distribution_version=getattr(args, 'distribution_version', '22.04'))
     raw_payload = {'schema':2,'product':'Cohavora','channel':'stable','version':version,
         'notes':args.notes,'force_update':False,
         'published_at':published_at,
-        'linux-amd64-deb':dict(TARGET,package_version=package_version,size=size,sha256=digest,urls=args.url)}
+        'linux-amd64-deb':dict(target_meta,package_version=package_version,size=size,sha256=digest,urls=args.url)}
     if expires_at is not None:
         raw_payload['expires_at'] = expires_at
     payload=validate_payload(raw_payload)
@@ -139,6 +142,7 @@ def main() -> int:
     signing.add_argument('--published-at')
     signing.add_argument('--expires-at')
     signing.add_argument('--expires-in-hours',type=int)
+    signing.add_argument('--distribution-version',choices=SUPPORTED_DISTRIBUTION_VERSIONS,default='22.04')
     signing.add_argument('--output',type=Path,required=True)
     checking=actions.add_parser('verify')
     checking.add_argument('--manifest',type=Path,required=True)

@@ -40,6 +40,63 @@ else()
     set(_cohavora_render_mode_def LK_RENDER_MODULE_BUILD)
 endif()
 
+function(_cohavora_attach_windows_renderer_rc target_name dll_base_name file_description)
+    if(NOT WIN32 OR COHAVORA_BUILTIN_RENDER_BACKENDS)
+        return()
+    endif()
+    enable_language(RC)
+    set(_ver_major "${PROJECT_VERSION_MAJOR}")
+    if(_ver_major STREQUAL "")
+        set(_ver_major 0)
+    endif()
+    set(_ver_minor "${PROJECT_VERSION_MINOR}")
+    if(_ver_minor STREQUAL "")
+        set(_ver_minor 1)
+    endif()
+    set(_ver_patch "${PROJECT_VERSION_PATCH}")
+    if(_ver_patch STREQUAL "")
+        set(_ver_patch 0)
+    endif()
+    set(_ver_str "${PROJECT_VERSION}")
+    if(_ver_str STREQUAL "")
+        set(_ver_str "${_ver_major}.${_ver_minor}.${_ver_patch}")
+    endif()
+    set(_rc_out "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.rc")
+    file(CONFIGURE OUTPUT "${_rc_out}" CONTENT
+"#include <winver.h>
+#pragma code_page(65001)
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION ${_ver_major},${_ver_minor},${_ver_patch},0
+ PRODUCTVERSION ${_ver_major},${_ver_minor},${_ver_patch},0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE 0
+BEGIN
+    BLOCK \"StringFileInfo\"
+    BEGIN
+        BLOCK \"040904b0\"
+        BEGIN
+            VALUE \"CompanyName\", \"Cohavora\\0\"
+            VALUE \"FileDescription\", \"${file_description}\\0\"
+            VALUE \"FileVersion\", \"${_ver_str}\\0\"
+            VALUE \"InternalName\", \"${dll_base_name}\\0\"
+            VALUE \"OriginalFilename\", \"${dll_base_name}.dll\\0\"
+            VALUE \"ProductName\", \"Cohavora\\0\"
+            VALUE \"ProductVersion\", \"${_ver_str}\\0\"
+        END
+    END
+    BLOCK \"VarFileInfo\"
+    BEGIN
+        VALUE \"Translation\", 0x0409, 1200
+    END
+END
+" @ONLY)
+    target_sources(${target_name} PRIVATE "${_rc_out}")
+endfunction()
+
 if(WIN32)
     add_library(cohavora_render_dx11 ${_cohavora_render_lib_type}
         modules/dx11_backend.cpp
@@ -55,6 +112,8 @@ if(WIN32)
     if(MSVC)
         target_compile_options(cohavora_render_dx11 PRIVATE /utf-8)
     endif()
+    _cohavora_attach_windows_renderer_rc(
+        cohavora_render_dx11 "cohavora-render-dx11" "Cohavora DX11 Render Backend")
 endif()
 
 add_library(cohavora_render_opengl ${_cohavora_render_lib_type} modules/opengl_backend.cpp)
@@ -70,6 +129,8 @@ target_compile_definitions(cohavora_render_opengl PRIVATE ${_cohavora_render_mod
 if(MSVC)
     target_compile_options(cohavora_render_opengl PRIVATE /utf-8)
 endif()
+_cohavora_attach_windows_renderer_rc(
+    cohavora_render_opengl "cohavora-render-opengl" "Cohavora OpenGL Render Backend")
 
 if(COHAVORA_BUILTIN_RENDER_BACKENDS)
     target_compile_definitions(cohavora_qt_video_render PUBLIC COHAVORA_HAS_BUILTIN_RENDER_BACKENDS=1)

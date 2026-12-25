@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.util.Properties
 
 plugins {
@@ -10,27 +11,56 @@ val debugKernelCandidate = layout.projectDirectory.file("../../out/build/kernel-
 val releaseKernelCandidate = layout.projectDirectory.file("../../out/build/kernel-android-arm64-release/libcohavora_kernel_jni.so").asFile
 
 fun resolveKernelLibrary(preferRelease: Boolean): File {
-    explicitKernelLibrary?.let { return file(it) }
-    val primary = if (preferRelease) releaseKernelCandidate else debugKernelCandidate
-    val fallback = if (preferRelease) debugKernelCandidate else releaseKernelCandidate
-    return if (primary.isFile) primary else fallback
+    explicitKernelLibrary?.takeIf { it.isNotBlank() }?.let { return file(it) }
+    if (preferRelease) {
+        // Release packaging must never silently fall back to debugKernelCandidate.
+        return releaseKernelCandidate
+    }
+    return if (debugKernelCandidate.isFile) debugKernelCandidate else releaseKernelCandidate
 }
 
 val debugKernelOutput = layout.buildDirectory.dir("kernelJniDebug")
 val releaseKernelOutput = layout.buildDirectory.dir("kernelJniRelease")
 
+val verifyReleaseKernelLibrary by tasks.registering {
+    group = "verification"
+    description = "Fail-closed check ensuring release builds never package missing or debug native kernel binaries."
+    doLast {
+        val resolved = resolveKernelLibrary(preferRelease = true)
+        if (!resolved.isFile) {
+            val detail = if (explicitKernelLibrary.isNullOrBlank()) {
+                "Missing release native kernel library at '${releaseKernelCandidate.absolutePath}' " +
+                    "(fallback to debug '${debugKernelCandidate.absolutePath}' is forbidden for release builds). " +
+                    "Build cohavora_kernel_jni (release) or pass -PcohavoraJni=<path>."
+            } else {
+                "Explicit -PcohavoraJni path '${resolved.absolutePath}' does not exist or is not a file."
+            }
+            throw GradleException(detail)
+        }
+    }
+}
+
 val stageDebugKernel by tasks.registering(Sync::class) {
     val input = resolveKernelLibrary(preferRelease = false)
     from(input) { rename { "libcohavora_kernel_jni.so" } }
     into(debugKernelOutput.map { it.dir("arm64-v8a") })
-    doFirst { require(input.isFile) { "Build cohavora_kernel_jni or pass -PcohavoraJni=<path>." } }
+    doFirst {
+        if (!input.isFile) {
+            throw GradleException("Build cohavora_kernel_jni or pass -PcohavoraJni=<path>.")
+        }
+    }
 }
 
 val stageReleaseKernel by tasks.registering(Sync::class) {
+    dependsOn(verifyReleaseKernelLibrary)
     val input = resolveKernelLibrary(preferRelease = true)
     from(input) { rename { "libcohavora_kernel_jni.so" } }
     into(releaseKernelOutput.map { it.dir("arm64-v8a") })
-    doFirst { require(input.isFile) { "Build cohavora_kernel_jni (release) or pass -PcohavoraJni=<path>." } }
+    doFirst {
+        if (!input.isFile) {
+            throw GradleException("Build cohavora_kernel_jni (release) or pass -PcohavoraJni=<path>.")
+        }
+    }
 }
 
 android {

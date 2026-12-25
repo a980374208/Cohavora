@@ -1,6 +1,7 @@
 #include "src/update/update_service.h"
 #include "src/update/update_config.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -8,6 +9,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSettings>
 #include <QtCore/QSysInfo>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
@@ -51,8 +53,9 @@ constexpr int MaximumRedirects = 5;
 
 bool LinuxPackagePlatformSupported() {
 #if defined(Q_OS_LINUX) && defined(__x86_64__)
+    const QString version = QSysInfo::productVersion();
     return QSysInfo::productType() == QStringLiteral("ubuntu") &&
-        QSysInfo::productVersion() == QStringLiteral("24.04");
+        (version == QStringLiteral("22.04") || version == QStringLiteral("24.04"));
 #else
     return false;
 #endif
@@ -364,6 +367,54 @@ UpdateService::UpdateService(Configuration configuration, QString currentVersion
             retryOrFail(Error::Network);
         }
     });
+    loadPersistedManifestWatermark();
+}
+
+QString UpdateService::manifestWatermarkSettingsKey() const {
+    if (configuration_.primaryUrl.isEmpty() || configuration_.publicKey.size() != 32) {
+        return {};
+    }
+    QCryptographicHash scopeHash(QCryptographicHash::Sha256);
+    scopeHash.addData(configuration_.primaryUrl.toEncoded());
+    scopeHash.addData(QByteArrayLiteral("\n"));
+    scopeHash.addData(configuration_.publicKey);
+    return QStringLiteral("updates/highestPublishedAt/") +
+        QString::fromLatin1(scopeHash.result().toHex());
+}
+
+void UpdateService::loadPersistedManifestWatermark() {
+    if (QCoreApplication::organizationName().isEmpty() ||
+        QCoreApplication::applicationName().isEmpty()) {
+        return;
+    }
+    const QString key = manifestWatermarkSettingsKey();
+    if (key.isEmpty()) return;
+    QSettings settings;
+    if (settings.status() != QSettings::NoError) return;
+    bool ok = false;
+    const qint64 stored = settings.value(key, 0LL).toLongLong(&ok);
+    if (ok && stored > 0) {
+        persistedPublishedAtSec_ = stored;
+        highestSeenPublishedAtSec_ = std::max(highestSeenPublishedAtSec_, stored);
+    }
+}
+
+void UpdateService::persistManifestWatermarkIfAdvanced(qint64 publishedAtEpochSec) {
+    if (publishedAtEpochSec <= 0 || publishedAtEpochSec <= persistedPublishedAtSec_) {
+        return;
+    }
+    if (QCoreApplication::organizationName().isEmpty() ||
+        QCoreApplication::applicationName().isEmpty()) {
+        return;
+    }
+    const QString key = manifestWatermarkSettingsKey();
+    if (key.isEmpty()) return;
+    QSettings settings;
+    if (settings.status() != QSettings::NoError) return;
+    settings.setValue(key, publishedAtEpochSec);
+    if (settings.status() == QSettings::NoError) {
+        persistedPublishedAtSec_ = publishedAtEpochSec;
+    }
 }
 
 UpdateService::~UpdateService() {
@@ -772,6 +823,7 @@ void UpdateService::finishReply(QNetworkReply *reply, quint64 generation) {
         const Release chosen = *bestManifestCandidate_;
         bestManifestCandidate_.reset();
         highestSeenPublishedAtSec_ = std::max(highestSeenPublishedAtSec_, chosen.publishedAtEpochSec);
+        persistManifestWatermarkIfAdvanced(highestSeenPublishedAtSec_);
         lastVerifiedManifestDigest_ = chosen.manifestDigest;
         const bool chosenNewer = IsNewerVersion(chosen.version, currentVersion_);
         release_ = chosen;
@@ -808,6 +860,7 @@ void UpdateService::retryOrFail(Error error) {
             const Release chosen = *bestManifestCandidate_;
             bestManifestCandidate_.reset();
             highestSeenPublishedAtSec_ = std::max(highestSeenPublishedAtSec_, chosen.publishedAtEpochSec);
+            persistManifestWatermarkIfAdvanced(highestSeenPublishedAtSec_);
             lastVerifiedManifestDigest_ = chosen.manifestDigest;
             const bool chosenNewer = IsNewerVersion(chosen.version, currentVersion_);
             release_ = chosen;

@@ -1,9 +1,18 @@
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.util.HexFormat
+import javax.naming.ldap.LdapName
 import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.Project
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
@@ -97,6 +106,13 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
             "JvmMediaIntentDriver" to Regex("""\bJvmMediaIntentDriver\b"""),
             "enableNative toggle" to Regex("""\benableNative\s*:\s*Boolean\b""")
         )
+        val nativeRunCatchingRegex = Regex(
+            """\brunCatching\s*\{[^{}]*?(?:\b\w*Native\b|\bKernelV1\b|\bCohavoraKernelBridge\b|\bNativeSurfaceRendererBridge\b|\bAutomationWsBridge\b|\bapi\.(?:fillDirect\w+|roomStatsJson|\w+Native\w*)\b|\bnative[A-Z]\w*\s*\()[^{}]*?\}""",
+            setOf(RegexOption.DOT_MATCHES_ALL)
+        )
+        val errorRethrowSuffixRegex = Regex(
+            """^\s*\.\s*onFailure\s*\{\s*if\s*\(\s*(?:it|\w+)\s+is\s+(?:java\.lang\.)?(?:Error|LinkageError)\s*\)\s*throw\s+(?:it|\w+)\s*\}"""
+        )
         val violations = mutableListOf<String>()
         fileTree(androidRoot) {
             include("*/src/main/**/*.kt", "*/src/main/**/*.java")
@@ -115,6 +131,15 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
             for ((label, pattern) in forbiddenPatterns) {
                 if (pattern.containsMatchIn(text)) {
                     violations += "$relPath: forbidden fallback pattern [$label]"
+                }
+            }
+            if (ktFile.extension == "kt") {
+                for (match in nativeRunCatchingRegex.findAll(text)) {
+                    val tail = text.substring(match.range.last + 1)
+                    if (!errorRethrowSuffixRegex.containsMatchIn(tail)) {
+                        val lineNum = text.substring(0, match.range.first).count { it == '\n' } + 1
+                        violations += "$relPath:$lineNum: bare runCatching wrapping native/JNI call without .onFailure { if (it is Error) throw it }"
+                    }
                 }
             }
         }
@@ -264,7 +289,85 @@ val verifyI18nResources by tasks.registering {
     }
 }
 
+fun releaseSettingFor(project: Project, variable: String, property: String): String? =
+    project.providers.environmentVariable(variable)
+        .orElse(project.providers.gradleProperty(property))
+        .orNull
+
+fun verifyProductionReleaseSigning(project: Project) {
+    val releaseStorePath = releaseSettingFor(project, "COHAVORA_KEYSTORE_PATH", "cohavoraKeystorePath")
+    val releaseStorePassword = releaseSettingFor(project, "COHAVORA_KEYSTORE_PASSWORD", "cohavoraKeystorePassword")
+    val releaseKeyAlias = releaseSettingFor(project, "COHAVORA_KEY_ALIAS", "cohavoraKeyAlias")
+    val releaseKeyPassword = releaseSettingFor(project, "COHAVORA_KEY_PASSWORD", "cohavoraKeyPassword")
+    val releaseSigner = releaseSettingFor(project, "COHAVORA_SIGNER_SHA256", "cohavoraSignerSha256")
+
+    val storePath = releaseStorePath?.takeIf(String::isNotBlank)
+    val alias = releaseKeyAlias?.takeIf(String::isNotBlank)
+    val expected = releaseSigner?.replace(":", "")?.lowercase()
+    if (storePath == null || releaseStorePassword.isNullOrEmpty() || alias == null ||
+        releaseKeyPassword.isNullOrEmpty() || expected == null || !expected.matches(Regex("[0-9a-f]{64}"))
+    ) {
+        throw GradleException(
+            "Release signing for ${project.path} requires a keystore, passwords, key alias, and the channel certificate SHA-256. Use assembleLocalRelease for local testing."
+        )
+    }
+    val storeFile = project.file(storePath).takeIf { it.isFile } ?: project.rootProject.file(storePath)
+    val password = releaseStorePassword.toCharArray()
+    val keyPassword = releaseKeyPassword.toCharArray()
+    val certificate = try {
+        val store = KeyStore.getInstance(storeFile, password)
+        val cert = store.getCertificate(alias) as? X509Certificate
+        if (cert == null || store.getKey(alias, keyPassword) !is PrivateKey) {
+            throw GradleException("The release signing alias must have an X.509 certificate and private key.")
+        }
+        cert.checkValidity()
+        cert
+    } catch (_: GeneralSecurityException) {
+        throw GradleException("Unable to validate the release signing key or certificate.")
+    } catch (_: IOException) {
+        throw GradleException("Unable to open the release keystore.")
+    } finally {
+        password.fill('\u0000')
+        keyPassword.fill('\u0000')
+    }
+    val debugSubject = LdapName(certificate.subjectX500Principal.name).rdns.any {
+        it.type.equals("CN", ignoreCase = true) &&
+            it.value.toString().equals("Android Debug", ignoreCase = true)
+    }
+    if (alias.equals("androiddebugkey", ignoreCase = true) || debugSubject) {
+        throw GradleException("The Android debug key is reserved for local builds.")
+    }
+    val actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.encoded))
+    if (actual != expected) {
+        throw GradleException("Release signing certificate SHA-256 does not match the configured channel.")
+    }
+}
+
 subprojects {
+    pluginManager.withPlugin("com.android.application") {
+        val verifySigningTask = tasks.register("verifyReleaseSigning") {
+            group = "verification"
+            description = "Verify the configured production keystore and distribution certificate."
+            doLast {
+                verifyProductionReleaseSigning(project)
+            }
+        }
+        val appComponents = extensions.getByType(AndroidComponentsExtension::class.java)
+        appComponents.onVariants { variant ->
+            if (variant.buildType == "release" || variant.buildType == "directRelease") {
+                val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
+                val releaseGateTasks = setOf(
+                    "pre${capName}Build",
+                    "validateSigning${capName}",
+                    "package${capName}",
+                    "sign${capName}Bundle"
+                )
+                tasks.matching { it.name in releaseGateTasks }.configureEach {
+                    dependsOn(verifySigningTask)
+                }
+            }
+        }
+    }
     if (project.path != ":core-kernel") {
         pluginManager.withPlugin("com.android.base") {
             val androidComponents = extensions.getByType(AndroidComponentsExtension::class.java)

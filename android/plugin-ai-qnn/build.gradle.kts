@@ -9,6 +9,8 @@ val releaseStorePath = releaseSetting("COHAVORA_KEYSTORE_PATH", "cohavoraKeystor
 val releaseStorePassword = releaseSetting("COHAVORA_KEYSTORE_PASSWORD", "cohavoraKeystorePassword")
 val releaseKeyAlias = releaseSetting("COHAVORA_KEY_ALIAS", "cohavoraKeyAlias")
 val releaseKeyPassword = releaseSetting("COHAVORA_KEY_PASSWORD", "cohavoraKeyPassword")
+val releaseSigner = releaseSetting("COHAVORA_SIGNER_SHA256", "cohavoraSignerSha256")
+val verifyReleaseSigning = tasks.named("verifyReleaseSigning")
 
 val htpTiers = listOf("68", "69", "73", "75", "79")
 val commonQnnExcludes = setOf(

@@ -24,6 +24,7 @@ struct VerifiedOhosManifest {
     std::string abi;
     std::int64_t size = 0;
     std::string sha256_hex;
+    std::string signer_sha256_hex;
     std::string notes;
     bool force_update = false;
     std::int64_t published_at_epoch_sec = 0;

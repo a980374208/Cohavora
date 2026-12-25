@@ -91,20 +91,30 @@
       },
       {
         "name": "ohos.permission.VIBRATE"
-      },
-      {
-        "name": "ohos.permission.USE_FLOAT_BALL"
-      },
-      {
-        "name": "ohos.permission.FLOAT_VIEW",
-        "reason": "$string:perm_float_view_reason",
-        "usedScene": {
-          "abilities": [
-            "EntryAbility"
-          ],
-          "when": "inuse"
-        }
       }
+      // Temporarily disabled for Release / AppGallery Invitation Testing:
+      // `ohos.permission.USE_FLOAT_BALL` and `ohos.permission.FLOAT_VIEW` are
+      // restricted ACL permissions in Huawei HarmonyOS Developer Console
+      // (requiring dedicated manual ACL approval with demo recordings, and
+      // video conferencing / screen sharing is outside the standard ACL
+      // whitelist). `ScreenShareFloatingController.ets` gracefully falls back
+      // to an in-app SubWindow in the foreground and a persistent notification
+      // in the background, and meeting PiP (`PiPWindow`) is unaffected.
+      // Re-enable only after ACL approval and re-issuing the Release Profile.
+      // ,
+      // {
+      //   "name": "ohos.permission.USE_FLOAT_BALL"
+      // },
+      // {
+      //   "name": "ohos.permission.FLOAT_VIEW",
+      //   "reason": "$string:perm_float_view_reason",
+      //   "usedScene": {
+      //     "abilities": [
+      //       "EntryAbility"
+      //     ],
+      //     "when": "inuse"
+      //   }
+      // }
     ]
   }
 }

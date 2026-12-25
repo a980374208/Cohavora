@@ -591,16 +591,35 @@ std::optional<VerifiedOhosManifest> AuthenticateAndParseOhosManifest(
         target_key = "ohos-x86_64";
     }
     const Json& hap = root.at(target_key);
-    static const std::set<std::string> kHapKeys = {
+    static const std::set<std::string> kHapRequiredKeys = {
         "bundle_name", "version_code", "abi", "size", "sha256", "urls"
     };
-    if (!hap.is_object() || hap.size() != kHapKeys.size()) {
+    if (!hap.is_object()) {
         SetError(out_error, "Invalid HarmonyOS HAP artifact fields");
         return std::nullopt;
     }
-    for (const auto& k : kHapKeys) {
+    for (const auto& k : kHapRequiredKeys) {
         if (!hap.contains(k)) {
             SetError(out_error, "Missing required HarmonyOS HAP artifact field");
+            return std::nullopt;
+        }
+    }
+    for (auto it = hap.begin(); it != hap.end(); ++it) {
+        if (!kHapRequiredKeys.count(it.key()) && it.key() != "signer_sha256") {
+            SetError(out_error, "Unexpected HarmonyOS HAP artifact field");
+            return std::nullopt;
+        }
+    }
+    std::string signer_sha256;
+    if (hap.contains("signer_sha256")) {
+        if (!hap.at("signer_sha256").is_string()) {
+            SetError(out_error, "HarmonyOS manifest signer_sha256 must be a string");
+            return std::nullopt;
+        }
+        signer_sha256 = hap.at("signer_sha256").get<std::string>();
+        if (!IsLowercaseHex64(signer_sha256) ||
+            signer_sha256 == "0000000000000000000000000000000000000000000000000000000000000000") {
+            SetError(out_error, "HarmonyOS manifest signer_sha256 must be 64 non-zero lowercase hex characters");
             return std::nullopt;
         }
     }
@@ -681,6 +700,7 @@ std::optional<VerifiedOhosManifest> AuthenticateAndParseOhosManifest(
     out.abi = abi;
     out.size = size;
     out.sha256_hex = sha256;
+    out.signer_sha256_hex = std::move(signer_sha256);
     out.notes = notes;
     out.force_update = root.at("force_update").get<bool>();
     out.published_at_epoch_sec = *published_sec;

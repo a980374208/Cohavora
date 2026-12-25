@@ -13,8 +13,13 @@ set(COHAVORA_UPDATE_PUBLIC_KEY_HEX
     "Trusted raw Ed25519 public key (64 hexadecimal characters)")
 set(COHAVORA_UPDATE_TRUSTED_SIGNER_SHA256S "" CACHE STRING
     "Optional semicolon- or comma-separated trusted Authenticode certificate SHA-256 hex digests")
-set(COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES "" CACHE STRING
+set(_cohavora_default_trusted_publishers "")
+if(COHAVORA_UPDATE_PRIMARY_URL AND COHAVORA_UPDATE_PUBLIC_KEY_HEX)
+    set(_cohavora_default_trusted_publishers "SignPath Foundation")
+endif()
+set(COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES "${_cohavora_default_trusted_publishers}" CACHE STRING
     "Optional semicolon- or comma-separated trusted Authenticode publisher Common Names")
+unset(_cohavora_default_trusted_publishers)
 
 # Linux never inherits the Windows channel or its trust anchor. Production
 # distribution should use a signed APT repository. The optional standalone

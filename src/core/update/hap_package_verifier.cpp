@@ -39,6 +39,8 @@ using Json = nlohmann::json;
 constexpr std::size_t kIoChunkBytes = 64u * 1024u;
 constexpr std::size_t kMaxCentralDirBytes = 16u * 1024u * 1024u;
 constexpr std::size_t kMaxEocdTailBytes = 22u + 65535u;
+constexpr std::uint32_t kMaxHapSigningSubBlocks = 64u;
+constexpr std::string_view kHapSigMagicBlock = "<hap sign block>";
 constexpr std::string_view kHapSigMagicV2 = "HAP Sig Block 42";
 constexpr std::string_view kHapSigMagicV3 = "OHOS Sig Block 3";
 
@@ -58,6 +60,11 @@ std::uint32_t ReadLe32(const std::uint8_t* p) noexcept {
            (static_cast<std::uint32_t>(p[1]) << 8u) |
            (static_cast<std::uint32_t>(p[2]) << 16u) |
            (static_cast<std::uint32_t>(p[3]) << 24u);
+}
+
+std::uint64_t ReadLe64(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint64_t>(ReadLe32(p)) |
+           (static_cast<std::uint64_t>(ReadLe32(p + 4u)) << 32u);
 }
 
 std::string BytesToHexLower(const std::uint8_t* data, std::size_t len) {
@@ -359,6 +366,91 @@ bool ExtractBoundedZipEntry(
     return true;
 }
 
+// Validates the HAP Signing Block immediately preceding the ZIP Central Directory
+// (at [cd_offset - block_size, cd_offset)), rejecting arbitrary magic substrings
+// embedded inside regular ZIP entry payloads or archive comments.
+bool VerifyHapSigningBlockAtCentralDir(
+    const LockedReadOnlyFile& file,
+    std::int64_t cd_offset,
+    bool& out_present,
+    std::int64_t& out_block_start,
+    std::string* out_error) {
+    out_present = false;
+    out_block_start = cd_offset;
+    if (cd_offset < 32LL) {
+        return true;
+    }
+
+    std::uint8_t footer32[32]{};
+    if (!file.ReadAt(cd_offset - 32LL, footer32, sizeof(footer32))) {
+        SetError(out_error, "Failed reading HAP signing block trailer before Central Directory");
+        return false;
+    }
+
+    // Format A: OpenHarmony hap-sign-tool 32-byte SigningBlockHeader
+    // [uint32 blockCount][uint64 blockSize][char magic[16]][uint32 version]
+    const std::string_view magic32(reinterpret_cast<const char*>(footer32 + 12u), 16u);
+    if (magic32 == kHapSigMagicBlock || magic32 == kHapSigMagicV2 || magic32 == kHapSigMagicV3) {
+        const std::uint32_t block_count = ReadLe32(footer32);
+        const std::uint64_t block_size = ReadLe64(footer32 + 4u);
+        const std::uint32_t version = ReadLe32(footer32 + 28u);
+        const std::uint64_t min_block_size = 32ULL + static_cast<std::uint64_t>(block_count) * 12ULL;
+        if (block_count == 0u || block_count > kMaxHapSigningSubBlocks ||
+            (magic32 == kHapSigMagicBlock && version < 3u) ||
+            block_size < min_block_size ||
+            block_size > static_cast<std::uint64_t>(cd_offset)) {
+            SetError(out_error, "Malformed OHOS/HAP signing block header geometry before Central Directory");
+            return false;
+        }
+        const std::int64_t block_start = cd_offset - static_cast<std::int64_t>(block_size);
+        const std::size_t dir_bytes = static_cast<std::size_t>(block_count) * 12u;
+        std::vector<std::uint8_t> sub_dir(dir_bytes);
+        if (!file.ReadAt(block_start, sub_dir.data(), dir_bytes)) {
+            SetError(out_error, "Failed reading OHOS/HAP signing sub-block directory");
+            return false;
+        }
+        const std::uint64_t payload_limit = block_size - 32ULL;
+        for (std::uint32_t i = 0; i < block_count; ++i) {
+            const std::uint8_t* entry = sub_dir.data() + static_cast<std::size_t>(i) * 12u;
+            const std::uint32_t sub_len = ReadLe32(entry + 4u);
+            const std::uint32_t sub_off = ReadLe32(entry + 8u);
+            if (sub_off < dir_bytes ||
+                static_cast<std::uint64_t>(sub_off) + static_cast<std::uint64_t>(sub_len) > payload_limit) {
+                SetError(out_error, "Corrupt OHOS/HAP signing sub-block offset or length");
+                return false;
+            }
+        }
+        out_present = true;
+        out_block_start = block_start;
+        return true;
+    }
+
+    // Format B: Legacy V2 24-byte APK-style signing block trailer immediately before cd_offset
+    // [uint64 size_of_block_head][pairs...][uint64 size_of_block_tail][char magic[16]]
+    const std::uint8_t* footer24 = footer32 + 8u;
+    const std::string_view magic24(reinterpret_cast<const char*>(footer24 + 8u), 16u);
+    if (magic24 == kHapSigMagicV2 || magic24 == kHapSigMagicV3) {
+        const std::uint64_t size_of_block = ReadLe64(footer24);
+        if (size_of_block < 24ULL ||
+            size_of_block > static_cast<std::uint64_t>(cd_offset) - 8ULL) {
+            SetError(out_error, "Invalid V2 HAP signing block size before Central Directory");
+            return false;
+        }
+        const std::int64_t block_start = cd_offset - static_cast<std::int64_t>(size_of_block + 8ULL);
+        std::uint8_t head8[8]{};
+        if (!file.ReadAt(block_start, head8, sizeof(head8)) ||
+            ReadLe64(head8) != size_of_block) {
+            SetError(out_error, "Mismatched V2 HAP signing block leading size prefix");
+            return false;
+        }
+        out_present = true;
+        out_block_start = block_start;
+        return true;
+    }
+
+    return true;
+}
+
 } // namespace
 
 bool VerifyHapPackageFile(
@@ -399,7 +491,7 @@ bool VerifyHapPackageFile(
         return false;
     }
 
-    // Single streaming pass: SHA-256 + OHOS/HAP signing block magic scan.
+    // Single streaming pass for full-archive SHA-256 verification.
     using MdCtx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     MdCtx md_ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
     if (!md_ctx || EVP_DigestInit_ex(md_ctx.get(), EVP_sha256(), nullptr) != 1) {
@@ -408,8 +500,6 @@ bool VerifyHapPackageFile(
     }
 
     std::vector<std::uint8_t> chunk(kIoChunkBytes);
-    std::string overlap;
-    bool has_signing_block = false;
     std::int64_t pos = 0;
     while (pos < before.size) {
         const std::size_t want = static_cast<std::size_t>(
@@ -422,20 +512,6 @@ bool VerifyHapPackageFile(
             SetError(out_error, "Failed updating SHA-256 digest");
             return false;
         }
-        if (!has_signing_block) {
-            std::string window;
-            window.reserve(overlap.size() + want);
-            window.append(overlap);
-            window.append(reinterpret_cast<const char*>(chunk.data()), want);
-            if (window.find(kHapSigMagicV2) != std::string::npos ||
-                window.find(kHapSigMagicV3) != std::string::npos) {
-                has_signing_block = true;
-                overlap.clear();
-            } else {
-                const std::size_t keep = std::min<std::size_t>(window.size(), 32u);
-                overlap.assign(window.data() + window.size() - keep, keep);
-            }
-        }
         pos += static_cast<std::int64_t>(want);
     }
 
@@ -447,10 +523,6 @@ bool VerifyHapPackageFile(
     }
     if (CRYPTO_memcmp(actual_sha256.data(), expected_sha256.data(), 32u) != 0) {
         SetError(out_error, "HAP package SHA-256 verification failed");
-        return false;
-    }
-    if (policy.require_signing_block && !has_signing_block) {
-        SetError(out_error, "HAP package is missing a valid OHOS/HAP signing block");
         return false;
     }
 
@@ -507,6 +579,21 @@ bool VerifyHapPackageFile(
         return false;
     }
 
+    bool has_signing_block = false;
+    std::int64_t signing_block_start = static_cast<std::int64_t>(cd_offset);
+    if (!VerifyHapSigningBlockAtCentralDir(
+            file, static_cast<std::int64_t>(cd_offset),
+            has_signing_block, signing_block_start, out_error)) {
+        return false;
+    }
+    if (policy.require_signing_block && !has_signing_block) {
+        SetError(out_error, "HAP package is missing a valid OHOS/HAP signing block");
+        return false;
+    }
+    const std::int64_t zip_data_end_offset = has_signing_block
+        ? signing_block_start
+        : static_cast<std::int64_t>(cd_offset);
+
     std::vector<std::uint8_t> cd(cd_size);
     if (!file.ReadAt(static_cast<std::int64_t>(cd_offset), cd.data(), cd_size)) {
         SetError(out_error, "Failed reading HAP ZIP Central Directory");
@@ -544,6 +631,12 @@ bool VerifyHapPackageFile(
 
         if (comp_size == 0xFFFFFFFFu || uncomp_size == 0xFFFFFFFFu || lfh_offset == 0xFFFFFFFFu) {
             SetError(out_error, "ZIP64 overflow sentinel rejected in HAP entry");
+            return false;
+        }
+        if (static_cast<std::int64_t>(lfh_offset) + 30LL +
+            static_cast<std::int64_t>(name_len) +
+            static_cast<std::int64_t>(comp_size) > zip_data_end_offset) {
+            SetError(out_error, "HAP ZIP entry overlaps signing block or Central Directory");
             return false;
         }
         if (static_cast<std::uint64_t>(uncomp_size) >
@@ -601,7 +694,7 @@ bool VerifyHapPackageFile(
     if (pack_info_loc.found) {
         std::string pack_text;
         if (!ExtractBoundedZipEntry(
-                file, static_cast<std::int64_t>(cd_offset), pack_info_loc,
+                file, zip_data_end_offset, pack_info_loc,
                 policy.max_metadata_entry_bytes, pack_text, out_error)) {
             return false;
         }
@@ -632,7 +725,7 @@ bool VerifyHapPackageFile(
         module_json_loc.found) {
         std::string mod_text;
         if (!ExtractBoundedZipEntry(
-                file, static_cast<std::int64_t>(cd_offset), module_json_loc,
+                file, zip_data_end_offset, module_json_loc,
                 policy.max_metadata_entry_bytes, mod_text, out_error)) {
             return false;
         }

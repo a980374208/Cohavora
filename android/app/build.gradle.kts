@@ -1,11 +1,4 @@
-import java.io.IOException
 import java.net.URI
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.MessageDigest
-import java.security.cert.X509Certificate
-import java.util.HexFormat
-import javax.naming.ldap.LdapName
 
 plugins {
     alias(libs.plugins.android.application)
@@ -161,51 +154,7 @@ android {
     kotlinOptions.jvmTarget = "17"
 }
 
-val verifyReleaseSigning by tasks.registering {
-    group = "verification"
-    description = "Verify the configured production keystore and distribution certificate."
-    doLast {
-        val storePath = releaseStorePath?.takeIf(String::isNotBlank)
-        val alias = releaseKeyAlias?.takeIf(String::isNotBlank)
-        val expected = releaseSigner?.replace(":", "")?.lowercase()
-        if (storePath == null || releaseStorePassword.isNullOrEmpty() || alias == null ||
-            releaseKeyPassword.isNullOrEmpty() || expected == null || !expected.matches(Regex("[0-9a-f]{64}"))) {
-            throw GradleException("Release signing requires a keystore, passwords, key alias, and the channel certificate SHA-256. Use assembleLocalRelease for local testing.")
-        }
-        val password = releaseStorePassword.toCharArray()
-        val keyPassword = releaseKeyPassword.toCharArray()
-        val certificate = try {
-            val store = KeyStore.getInstance(file(storePath), password)
-            val cert = store.getCertificate(alias) as? X509Certificate
-            if (cert == null || store.getKey(alias, keyPassword) !is java.security.PrivateKey) {
-                throw GradleException("The release signing alias must have an X.509 certificate and private key.")
-            }
-            cert.checkValidity()
-            cert
-        } catch (_: GeneralSecurityException) {
-            throw GradleException("Unable to validate the release signing key or certificate.")
-        } catch (_: IOException) {
-            throw GradleException("Unable to open the release keystore.")
-        } finally {
-            password.fill('\u0000')
-            keyPassword.fill('\u0000')
-        }
-        val debugSubject = LdapName(certificate.subjectX500Principal.name).rdns.any {
-            it.type.equals("CN", ignoreCase = true) &&
-                it.value.toString().equals("Android Debug", ignoreCase = true)
-        }
-        if (alias.equals("androiddebugkey", ignoreCase = true) || debugSubject) {
-            throw GradleException("The Android debug key is reserved for local builds.")
-        }
-        val actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.encoded))
-        if (actual != expected) {
-            throw GradleException("Release signing certificate SHA-256 does not match the configured channel.")
-        }
-    }
-}
-
-tasks.matching { it.name in setOf("preReleaseBuild", "validateSigningRelease", "signReleaseBundle") }
-    .configureEach { dependsOn(verifyReleaseSigning) }
+val verifyReleaseSigning = tasks.named("verifyReleaseSigning")
 
 val verifyDirectUpdateConfig by tasks.registering {
     dependsOn(verifyReleaseSigning)

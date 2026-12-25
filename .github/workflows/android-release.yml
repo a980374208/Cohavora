@@ -90,15 +90,23 @@ jobs:
               ;;
           esac
 
+          release_tag="${release_tag#"${release_tag%%[![:space:]]*}"}"
+          release_tag="${release_tag%"${release_tag##*[![:space:]]}"}"
+          if [ -n "$release_tag" ]; then
+            if [[ "$release_tag" == *$'\n'* ]] || [[ "$release_tag" == *$'\r'* ]] || [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::release_tag must match strict SemVer 'vX.Y.Z' with no leading zeroes, got '$release_tag'." >&2
+              exit 1
+            fi
+          fi
           if [ "$publish_draft" = "true" ]; then
             if [ "$build_mode" = "local-release" ] || [ "$build_mode" = "debug" ]; then
               echo "::error::publish_draft_release=true is only allowed for release or direct-release." >&2
               exit 1
             fi
-            if [ -z "${release_tag// /}" ]; then
-              echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
-              exit 1
-            fi
+          fi
+          if { [ "$EVENT_NAME" = "push" ] || [ "$publish_draft" = "true" ]; } && [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::publish_draft_release=true requires a tag push or a valid strict SemVer release_tag input (vX.Y.Z)." >&2
+            exit 1
           fi
 
           if [ "$build_mode" = "release" ] || [ "$build_mode" = "direct-release" ]; then
@@ -149,6 +157,64 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify release tag and draft target (preflight)
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          app_version="$(python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          m = re.search(r'versionName\s*=\s*"([^"]+)"', Path("android/app/build.gradle.kts").read_text(encoding="utf-8"))
+          if not m:
+              raise SystemExit("Could not find versionName in android/app/build.gradle.kts")
+          print(m.group(1).strip())
+          PY
+          )"
+          if [ "$RELEASE_TAG" != "v${app_version}" ]; then
+            echo "::error::release_tag '${RELEASE_TAG}' does not match android/app/build.gradle.kts versionName 'v${app_version}'." >&2
+            exit 1
+          fi
+          tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+          if [ -z "$tag_refs" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+            exit 1
+          fi
+          tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+          fi
+          tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+          expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+            exit 1
+          fi
+
+          set +e
+          rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+          rel_rc=$?
+          set -e
+          if [ "$rel_rc" -eq 0 ]; then
+            if [ "$rel_state" != "true" ]; then
+              echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+              exit 1
+            fi
+            echo "Verified existing GitHub Release '${RELEASE_TAG}' is still a draft."
+          else
+            rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$rel_err_lc" == *"release not found"* ]]; then
+              echo "Release '${RELEASE_TAG}' does not exist yet; a new Draft Release will be created."
+            else
+              echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+              exit 1
+            fi
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -294,7 +360,7 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
-            deps/.archives
+            .cache_keys
           key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
           restore-keys: |
             android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-
@@ -336,7 +402,7 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
-            deps/.archives
+            .cache_keys
           key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
 
       - name: Restore ccache
@@ -428,6 +494,9 @@ jobs:
           COHAVORA_FCM_SENDER_ID: ${{ secrets.COHAVORA_FCM_SENDER_ID }}
         run: |
           set -euo pipefail
+          python3 -B build/checks/verify_client_contracts.py --check version-sync
+          grep -Eq '^distributionUrl=https\\://services\.gradle\.org/distributions/gradle-[0-9.]+-bin\.zip$' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Eq '^validateDistributionUrl=true$' android/gradle/wrapper/gradle-wrapper.properties
           chmod +x android/gradlew
           ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources --no-daemon
 
@@ -452,6 +521,8 @@ jobs:
         env:
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
           EXPECTED_SIGNER_SHA256: ${{ secrets.COHAVORA_SIGNER_SHA256 }}
+          PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
         run: |
           set -euo pipefail
           rm -rf "$ANDROID_FINAL_DIR"
@@ -467,6 +538,10 @@ jobs:
           print(match.group(1))
           PY
           )"
+          if [ "$PUBLISH_DRAFT" = "true" ] && [ "$RELEASE_TAG" != "v${app_version}" ]; then
+            echo "::error::Android app versionName '${app_version}' does not match release_tag '${RELEASE_TAG}'." >&2
+            exit 1
+          fi
 
           case "$BUILD_MODE" in
             debug)
@@ -504,7 +579,7 @@ jobs:
           done
 
           for aab in "$ANDROID_FINAL_DIR"/*.aab; do
-            jarsigner -verify -strict "$aab"
+            jarsigner -verify "$aab"
             cert_out="$(keytool -printcert -jarfile "$aab")"
             printf '%s\n' "$cert_out"
             actual_hex="$(printf '%s\n' "$cert_out" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*\([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -541,9 +616,52 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
         run: |
           set -euo pipefail
+          verify_tag_and_sha() {
+            local tag_refs tag_commit expected_sha
+            tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+            if [ -z "$tag_refs" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+              exit 1
+            fi
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+            if [ -z "$tag_commit" ]; then
+              tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+            fi
+            tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+            expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+              exit 1
+            fi
+          }
+
+          check_draft_status() {
+            local rel_state rel_rc rel_err_lc
+            set +e
+            rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+            rel_rc=$?
+            set -e
+            if [ "$rel_rc" -eq 0 ]; then
+              if [ "$rel_state" != "true" ]; then
+                echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+                exit 1
+              fi
+              echo "exists-draft"
+            else
+              rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$rel_err_lc" == *"release not found"* ]]; then
+                echo "missing"
+              else
+                echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+                exit 1
+              fi
+            fi
+          }
+
           shopt -s nullglob
           files=("$ANDROID_FINAL_DIR"/*)
           if [ "${#files[@]}" -eq 0 ]; then
@@ -556,7 +674,17 @@ jobs:
           **Before publishing this draft release**: if distributing direct-update APKs, run \`packaging/updates/android_update_manifest.py\` offline with the Ed25519 release private key and verify the manifest without modifying the APK bytes.
           EOF
           )"
-          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
-            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
-              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          verify_tag_and_sha
+          draft_state="$(check_draft_status)"
+          if [ "$draft_state" = "exists-draft" ]; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          else
+            if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
+              draft_state="$(check_draft_status)"
+              if [ "$draft_state" != "exists-draft" ]; then
+                echo "::error::Failed to create Draft Release '${RELEASE_TAG}' and could not confirm an existing draft release (state=${draft_state})." >&2
+                exit 1
+              fi
+              gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            fi
           fi

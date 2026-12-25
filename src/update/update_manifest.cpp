@@ -355,9 +355,15 @@ bool IsManifestFresh(
         if (*release.expiresAtEpochSec <= release.publishedAtEpochSec) return false;
         if (nowEpochSec > 0 && nowEpochSec > *release.expiresAtEpochSec) return false;
     }
-    if (maxAgeSeconds > 0 && nowEpochSec > 0) {
-        if (release.publishedAtEpochSec > nowEpochSec + maxFutureSkewSeconds) return false;
-        if (nowEpochSec - release.publishedAtEpochSec > maxAgeSeconds) return false;
+    if (nowEpochSec > 0 && maxFutureSkewSeconds >= 0 &&
+        release.publishedAtEpochSec > nowEpochSec &&
+        release.publishedAtEpochSec - nowEpochSec > maxFutureSkewSeconds) {
+        return false;
+    }
+    if (maxAgeSeconds > 0 && nowEpochSec > 0 &&
+        nowEpochSec > release.publishedAtEpochSec &&
+        nowEpochSec - release.publishedAtEpochSec > maxAgeSeconds) {
+        return false;
     }
     return true;
 }
@@ -412,11 +418,12 @@ static std::optional<Release> ParseTargetManifest(const QByteArray &envelope,
                 return std::nullopt;
             }
         }
+        const auto distVersion = installer.value("distribution_version");
         if (installer.size() != 10 || installer.value("platform") != QStringLiteral("linux") ||
             installer.value("architecture") != QStringLiteral("amd64") ||
             installer.value("package_format") != QStringLiteral("deb") ||
             installer.value("distribution") != QStringLiteral("ubuntu") ||
-            installer.value("distribution_version") != QStringLiteral("24.04") ||
+            (distVersion != QStringLiteral("22.04") && distVersion != QStringLiteral("24.04")) ||
             installer.value("package") != QStringLiteral("cohavora") ||
             !IsLinuxPackageVersion(installer.value("package_version"), version.toString())) return std::nullopt;
     }

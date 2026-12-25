@@ -531,11 +531,73 @@ def check_acceptance_directory(repo_root: Path, errors: List[str]) -> str:
     return f"acceptance({len(actual_files)} files, {broken_count} broken links)"
 
 
+STRICT_SEMVER_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+
+
+def check_version_sync(repo_root: Path, errors: List[str]) -> str:
+    cmake_path = repo_root / "CMakeLists.txt"
+    if not cmake_path.is_file():
+        errors.append("[version-sync] Missing root CMakeLists.txt")
+        return "version-sync(missing CMakeLists.txt)"
+    cmake_text = cmake_path.read_text(encoding="utf-8")
+    m_cmake = re.search(r"project\(\s*Cohavora\s+VERSION\s+([0-9A-Za-z._-]+)", cmake_text)
+    if not m_cmake:
+        errors.append("[version-sync] Could not parse project(Cohavora VERSION ...) in CMakeLists.txt")
+        return "version-sync(unparsed)"
+    canonical_version = m_cmake.group(1).strip()
+    if not STRICT_SEMVER_RE.fullmatch(canonical_version):
+        errors.append(
+            f"[version-sync] CMakeLists.txt PROJECT_VERSION '{canonical_version}' is not strict X.Y.Z SemVer"
+        )
+
+    gradle_targets = [
+        "android/app/build.gradle.kts",
+        "android/plugin-ai-litert/build.gradle.kts",
+        "android/plugin-ai-qnn/build.gradle.kts",
+        "android/plugin-asr/build.gradle.kts",
+        "samples/android_kernel_host/build.gradle.kts",
+    ]
+    checked = 1
+    for rel in gradle_targets:
+        p = repo_root / rel
+        if not p.is_file():
+            errors.append(f"[version-sync] Missing {rel}")
+            continue
+        m_ver = re.search(r'\bversionName\s*=\s*"([^"]+)"', p.read_text(encoding="utf-8"))
+        if not m_ver:
+            errors.append(f"[version-sync] Missing versionName in {rel}")
+            continue
+        checked += 1
+        actual = m_ver.group(1).strip()
+        if actual != canonical_version:
+            errors.append(
+                f"[version-sync] {rel} versionName='{actual}' does not match CMakeLists.txt VERSION '{canonical_version}'"
+            )
+
+    ohos_app = repo_root / "harmony" / "AppScope" / "app.json5"
+    if not ohos_app.is_file():
+        errors.append("[version-sync] Missing harmony/AppScope/app.json5")
+    else:
+        m_ohos = re.search(r'"versionName"\s*:\s*"([^"]+)"', ohos_app.read_text(encoding="utf-8"))
+        if not m_ohos:
+            errors.append("[version-sync] Missing versionName in harmony/AppScope/app.json5")
+        else:
+            checked += 1
+            actual_ohos = m_ohos.group(1).strip()
+            if actual_ohos != canonical_version:
+                errors.append(
+                    f"[version-sync] harmony/AppScope/app.json5 versionName='{actual_ohos}' "
+                    f"does not match CMakeLists.txt VERSION '{canonical_version}'"
+                )
+
+    return f"version-sync({canonical_version}, {checked} manifests)"
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify client ABI boundaries, OHOS contracts, and i18n parity.")
     parser.add_argument(
         "--check",
-        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "android-fallbacks", "i18n", "acceptance"],
+        choices=["all", "jni-abi", "napi-abi", "ohos-gates", "android-fallbacks", "i18n", "acceptance", "version-sync"],
         default="all",
         help="Check scope to run (default: all)",
     )
@@ -557,6 +619,8 @@ def main(argv: List[str] | None = None) -> int:
         summaries.append(check_i18n(repo_root, errors, include_harmony=(args.check == "i18n")))
     if args.check in ("all", "acceptance"):
         summaries.append(check_acceptance_directory(repo_root, errors))
+    if args.check in ("all", "version-sync"):
+        summaries.append(check_version_sync(repo_root, errors))
 
     if errors:
         print(f"CLIENT CONTRACT CHECK FAILED ({len(errors)} issue(s)):", file=sys.stderr)

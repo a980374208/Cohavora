@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.cohavora.ohos",
+    "bundleName": "com.cohavora.app",
     "vendor": "cohavora",
     "versionCode": 1000000,
     "versionName": "1.0.0",
