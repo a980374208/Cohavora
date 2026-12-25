@@ -666,13 +666,13 @@ jobs:
           }
 
           shopt -s nullglob
-          files=("$ANDROID_FINAL_DIR"/*)
+          files=("$ANDROID_FINAL_DIR"/*.apk "$ANDROID_FINAL_DIR"/*.apk-sha256sums.txt)
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::No Android artifacts found to attach to the draft release." >&2
+            echo "::error::No Android APK artifacts found to attach to the draft release." >&2
             exit 1
           fi
           notes="$(cat <<EOF
-          Signed Android arm64-v8a artifacts (mode: \`$BUILD_MODE\`) built via GitHub Actions.
+          Signed Android arm64-v8a APK artifact (mode: \`$BUILD_MODE\`) built via GitHub Actions (the Google Play \`.aab\` bundle is preserved in the workflow's \`cohavora-android-arm64-$BUILD_MODE\` Actions artifact).
 
           **Before publishing this draft release**: if distributing direct-update APKs, run \`packaging/updates/android_update_manifest.py\` offline with the Ed25519 release private key and verify the manifest without modifying the APK bytes.
           EOF

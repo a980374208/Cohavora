@@ -230,8 +230,8 @@ jobs:
             if ($env:IS_UNSIGNED -eq 'true' -and $rel.assets) {
               foreach ($asset in $rel.assets) {
                 $assetName = [string]$asset.name
-                if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
-                    ($assetName -match '\ACohavora-.*-x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
+                if (($assetName -match '\ACohavora-.*-(?:windows-)?x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                    ($assetName -match '\ACohavora-.*-(?:windows-)?x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
                     $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
                     $assetName -match '\ACohavora-.*-Windows-x64\.zip-sha256sums\.txt\z' -or
                     $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
@@ -687,7 +687,7 @@ jobs:
           & .\packaging\windows\signpath-installer.ps1 @params
           $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
           $appVersion = [string]$state.app_version
-          $setupPath = Join-Path $env:SIGNPATH_WORK_DIR "installer-unsigned\Cohavora-$appVersion-x64-Setup.exe"
+          $setupPath = Join-Path $env:SIGNPATH_WORK_DIR "installer-unsigned\Cohavora-$appVersion-windows-x64-Setup.exe"
           $vi = (Get-Item -LiteralPath $setupPath).VersionInfo
           if ($vi.ProductName.Trim() -ne 'Cohavora' -or $vi.CompanyName.Trim() -ne 'Cohavora' -or $vi.ProductVersion.Trim() -ne $appVersion) {
             throw "PE metadata mismatch on Setup EXE: ProductName='$($vi.ProductName.Trim())', CompanyName='$($vi.CompanyName.Trim())', ProductVersion='$($vi.ProductVersion.Trim())' (expected 'Cohavora' / 'Cohavora' / '$appVersion')."
@@ -725,7 +725,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
-          $setupName = "Cohavora-$($state.app_version)-x64-Setup.exe"
+          $setupName = "Cohavora-$($state.app_version)-windows-x64-Setup.exe"
           $srcSetup = Join-Path $env:SIGNPATH_WORK_DIR "installer-unsigned\$setupName"
           $tmpDir = Join-Path $env:SIGNPATH_WORK_DIR 'dry-run-stage2'
           $outDir = 'out/signpath/installer-signed'
@@ -838,11 +838,11 @@ jobs:
             throw "Unsigned ISCC build failed with exit code $LASTEXITCODE."
           }
 
-          $builtSetupPath = Join-Path $finalDir "Cohavora-$appVersion-x64-Setup.exe"
+          $builtSetupPath = Join-Path $finalDir "Cohavora-$appVersion-windows-x64-Setup.exe"
           if (-not (Test-Path -LiteralPath $builtSetupPath -PathType Leaf)) {
             throw "Expected unsigned installer not found: $builtSetupPath"
           }
-          $setupName = "Cohavora-$appVersion-x64-unsigned-Setup.exe"
+          $setupName = "Cohavora-$appVersion-windows-x64-unsigned-Setup.exe"
           $setupPath = Join-Path $finalDir $setupName
           Move-Item -LiteralPath $builtSetupPath -Destination $setupPath -Force
           $setupVi = (Get-Item -LiteralPath $setupPath).VersionInfo
@@ -940,8 +940,8 @@ jobs:
 
           function Assert-UnsignedDoesNotCollideWithSignedAssets([string[]]$ExistingAssets) {
             foreach ($assetName in $ExistingAssets) {
-              if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
-                  ($assetName -match '\ACohavora-.*-x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
+              if (($assetName -match '\ACohavora-.*-(?:windows-)?x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                  ($assetName -match '\ACohavora-.*-(?:windows-)?x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
                   $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
                   $assetName -match '\ACohavora-.*-Windows-x64\.zip-sha256sums\.txt\z' -or
                   $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
@@ -957,9 +957,9 @@ jobs:
           }
           if ($env:IS_UNSIGNED -eq 'true') {
             $notesLines = @(
-              'Unsigned Windows x64 community installer (`Cohavora-*-x64-unsigned-Setup.exe`) built on public GitHub Actions (`windows-2025`).',
+              'Unsigned Windows x64 community installer (`Cohavora-*-windows-x64-unsigned-Setup.exe`) built on public GitHub Actions (`windows-2025`).',
               '',
-              '- Verify the download against `Cohavora-*-x64-unsigned-Setup.exe-sha256sums.txt` before running.',
+              '- Verify the download against `Cohavora-*-windows-x64-unsigned-Setup.exe-sha256sums.txt` before running.',
               '- Windows SmartScreen may display an "Unknown publisher" warning until public Authenticode code signing is active; choose **More info -> Run anyway** only if the SHA-256 matches.',
               '- Do **not** publish `latest.json` for unsigned installers because the Windows in-app auto-updater enforces `WinVerifyTrust`.'
             )

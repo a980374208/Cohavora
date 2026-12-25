@@ -12,8 +12,8 @@ Windows 客户端优先读取阿里云 ECS 静态 Web 清单 `http://123.56.225.
 {
   "latest_version": "1.0.1",
   "force_update": false,
-  "download_url": "http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe",
-  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe",
+  "download_url": "http://123.56.225.164/downloads/Cohavora-1.0.1-windows-x64-Setup.exe",
+  "fallback_download_url": "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-windows-x64-Setup.exe",
   "release_notes": "本次更新说明"
 }
 ```
@@ -70,7 +70,7 @@ HTTP 无法保护传输，客户端依靠固定可信公钥验证清单，再检
 从仓库根目录执行。安装器必须已经完成打包和 Authenticode 签名，具体见 [ISS 签名打包入口](../../docs/guides/PACKAGING_zh_CN.md#inno-setup-安装包)。当前先使用本机自签名证书，它不会自动获得 Windows 公众信任；未来换用受信任证书时，还应通过 `signtool verify /pa /all /tw`。这里的 Ed25519 私钥只签升级清单，不能作为 Windows 代码签名证书。必须先完成安装器签名，再计算大小和 SHA-256、生成清单；清单生成后重新签名或更改安装器字节会使验证失败。安装器大小上限为 2 GiB。
 
 ```powershell
-$Installer = 'out/installer/Cohavora-1.0.1-x64-Setup.exe'
+$Installer = 'out/installer/Cohavora-1.0.1-windows-x64-Setup.exe'
 $Config = 'out/installer/release-config.json'
 $Manifest = 'out/installer/latest.json'
 python packaging/updates/update_manifest.py --openssl $OpenSsl create `
@@ -88,8 +88,8 @@ if ($LASTEXITCODE -ne 0) { throw '发行验证失败' }
 ```powershell
 python packaging/updates/update_manifest.py --openssl $OpenSsl create `
     --private-key $PrivateKey --installer $Installer --version '1.0.1' `
-    --url 'http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe' `
-    --url 'https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe' `
+    --url 'http://123.56.225.164/downloads/Cohavora-1.0.1-windows-x64-Setup.exe' `
+    --url 'https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-windows-x64-Setup.exe' `
     --notes '本次更新的纯文本说明' --output $Manifest
 ```
 
@@ -120,8 +120,8 @@ CLI 模式还支持 `--notes-file <UTF-8纯文本路径>` 和 `--published-at <U
     "size": 123,
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "urls": [
-      "http://123.56.225.164/downloads/Cohavora-1.0.1-x64-Setup.exe",
-      "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-x64-Setup.exe"
+      "http://123.56.225.164/downloads/Cohavora-1.0.1-windows-x64-Setup.exe",
+      "https://github.com/a980374208/Cohavora/releases/download/v1.0.1/Cohavora-1.0.1-windows-x64-Setup.exe"
     ]
   }
 }
