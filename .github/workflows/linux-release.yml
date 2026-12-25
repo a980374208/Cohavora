@@ -436,9 +436,11 @@ jobs:
             files=(*.deb *.tar.xz)
             IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
             unset IFS
-            sha256sum "${sorted[@]}" > SHA256SUMS-linux-x64.txt
+            for f in "${sorted[@]}"; do
+              sha256sum "$f" > "${f}-sha256sums.txt"
+              cat "${f}-sha256sums.txt"
+            done
             ls -lh
-            cat SHA256SUMS-linux-x64.txt
           )
 
           if [ -d "$LINUX_DBGSYM_DIR" ]; then
@@ -449,9 +451,11 @@ jobs:
               if [ "${#files[@]}" -gt 0 ]; then
                 IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
                 unset IFS
-                sha256sum "${sorted[@]}" > SHA256SUMS-linux-x64-dbgsym.txt
+                for f in "${sorted[@]}"; do
+                  sha256sum "$f" > "${f}-sha256sums.txt"
+                  cat "${f}-sha256sums.txt"
+                done
                 ls -lh
-                cat SHA256SUMS-linux-x64-dbgsym.txt
               fi
             )
           fi

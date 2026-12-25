@@ -591,11 +591,14 @@ jobs:
 
           (
             cd "$ANDROID_FINAL_DIR"
+            shopt -s nullglob
             files=(*.apk *.aab)
             IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
             unset IFS
-            sha256sum "${sorted[@]}" > SHA256SUMS-android-arm64.txt
-            cat SHA256SUMS-android-arm64.txt
+            for f in "${sorted[@]}"; do
+              sha256sum "$f" > "${f}-sha256sums.txt"
+              cat "${f}-sha256sums.txt"
+            done
           )
 
       - name: Clean up decoded Android keystore
