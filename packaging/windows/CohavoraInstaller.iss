@@ -80,19 +80,27 @@ CloseApplications=yes
 RestartApplications=no
 ; ExternalSign=1 enables external/cloud signing (e.g. SignPath) via Inno Setup's
 ; two-pass SignedUninstallerDir workflow without requiring a local SignTool key.
-; Default (omitted) keeps local /Scohavora=<cmd> signing with fail-closed behavior.
+; AllowUnsigned=1 explicitly opts into an unsigned community-release build.
+; Default (both omitted) keeps local /Scohavora=<cmd> signing with fail-closed behavior.
 #ifdef ExternalSign
+  #ifdef AllowUnsigned
+    #error "ExternalSign and AllowUnsigned are mutually exclusive."
+  #endif
   #ifndef SignedUninstallerDir
     #error "ExternalSign requires /DSignedUninstallerDir=<absolute directory>."
   #endif
 SignedUninstaller=yes
 SignedUninstallerDir={#SignedUninstallerDir}
 #else
+  #ifdef AllowUnsigned
+SignedUninstaller=no
+  #else
 ; Define the cohavora tool in ISCC with /Scohavora=<signing command>.
 ; A missing tool or signing failure aborts packaging; no unsigned fallback.
 SignTool=cohavora
 SignedUninstaller=yes
 SignToolRetryCount=0
+  #endif
 #endif
 
 [Languages]
