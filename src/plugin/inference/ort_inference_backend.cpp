@@ -1878,6 +1878,7 @@ public:
 private:
 #if defined(_WIN32)
     struct NativeDx11ScalerSlot {
+        std::shared_ptr<livekit::win::SharedD3d11DeviceEntry> shared_dev_entry;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> vp_enum;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessor> vp_proc;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> vp_out_view;
@@ -1906,6 +1907,7 @@ private:
             vp_bgra_rt.Reset();
             vp_proc.Reset();
             vp_enum.Reset();
+            shared_dev_entry.reset();
             src_w = 0;
             src_h = 0;
             dst_w = 0;
@@ -1985,6 +1987,7 @@ private:
         const bool recreate =
             !slot.vp_bgra_rt || !slot.vp_staging || !slot.vp_proc ||
             !slot.vp_enum || !slot.vp_out_view ||
+            slot.shared_dev_entry != dev_entry ||
             slot.src_w != native_frame.width || slot.src_h != native_frame.height ||
             slot.dst_w != dst_w || slot.dst_h != dst_h ||
             slot.device_gen != dev_entry->generation;
@@ -2043,6 +2046,7 @@ private:
                     }
                 }
             }
+            slot.shared_dev_entry = dev_entry;
             slot.src_w = native_frame.width;
             slot.src_h = native_frame.height;
             slot.dst_w = dst_w;

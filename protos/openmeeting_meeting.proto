@@ -327,6 +327,8 @@ message NotifyMeetingData {
 message KickOffMeetingData {
   string userID = 1;
   string nickname = 2;
+  // Omitted (nil) when cohavora-server removes a participant on behalf of host/co-host
+  // (accompanied by a non-empty human-readable `reason`, e.g. "Removed by host").
   optional KickOffReason reasonCode = 3;
   string reason = 4;
 }
@@ -367,7 +369,9 @@ message ToggleRecordMeetingResp {
 }
 
 
-// Defines services related to meeting management.
+// Legacy gRPC service definition retained for reference compatibility only.
+// Production cohavora-server uses HTTP/JSON endpoints (`internal/transport/publichttp`)
+// and LiveKit DataPacket wire messages (`NotifyMeetingData` on topic "" / "system").
 service MeetingService {
   // Books a future meeting.
   rpc BookMeeting(BookMeetingReq) returns (BookMeetingResp);

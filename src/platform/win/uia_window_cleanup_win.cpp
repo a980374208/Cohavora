@@ -17,6 +17,7 @@
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDebug>
 #include <QtCore/QEvent>
 #include <QtCore/QHash>
 #include <QtCore/QMetaObject>
@@ -181,6 +182,16 @@ bool IsSafeForIdleDisconnectAll() noexcept {
 	return true;
 }
 
+std::atomic<bool> g_mirrorTableVerificationFailedLogged{false};
+
+void ReportMirrorTableVerificationFailure(const char *reason) noexcept {
+	if (!g_mirrorTableVerificationFailedLogged.exchange(true, std::memory_order_acq_rel)) {
+		qWarning("[UiaWindowCleanup] QWindowsUiaProviderCache mirror verification failed (%s); Qt=%s. Skipping mirror sweep.",
+			reason ? reason : "unknown",
+			qVersion());
+	}
+}
+
 bool VerifyMirrorTable(
 		QWindowsUiaProviderCache *cache,
 		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> *out) {
@@ -194,6 +205,7 @@ bool VerifyMirrorTable(
 		QMutexLocker locker(&mirror->tableMutex);
 		const qsizetype count = mirror->providerTable.size();
 		if (count < 0 || count > 200000) {
+			ReportMirrorTableVerificationFailure("table_size_out_of_bounds");
 			return false;
 		}
 		out->reserve(static_cast<std::size_t>(count));
@@ -202,6 +214,7 @@ bool VerifyMirrorTable(
 			QWindowsUiaBaseProvider *base = it.value();
 			if (id < kFirstAccessibleId || !base) {
 				out->clear();
+				ReportMirrorTableVerificationFailure("invalid_entry_in_provider_table");
 				return false;
 			}
 			out->emplace_back(id, QPointer<QWindowsUiaBaseProvider>(base));
@@ -216,6 +229,7 @@ bool VerifyMirrorTable(
 		auto pinned = cache->providerForId(entry.first);
 		if (pinned.Get() != base || base->id() != entry.first) {
 			out->clear();
+			ReportMirrorTableVerificationFailure("provider_cross_check_mismatch");
 			return false;
 		}
 	}
@@ -223,6 +237,7 @@ bool VerifyMirrorTable(
 #else
 	const int count = mirror->providerTable.size();
 	if (count < 0 || count > 200000) {
+		ReportMirrorTableVerificationFailure("table_size_out_of_bounds");
 		return false;
 	}
 	out->clear();
@@ -232,6 +247,7 @@ bool VerifyMirrorTable(
 		QWindowsUiaBaseProvider *base = it.value();
 		if (id < kFirstAccessibleId || !base || cache->providerForId(id) != base || base->id() != id) {
 			out->clear();
+			ReportMirrorTableVerificationFailure("provider_cross_check_mismatch");
 			return false;
 		}
 		out->emplace_back(id, QPointer<QWindowsUiaBaseProvider>(base));

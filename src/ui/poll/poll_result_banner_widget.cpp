@@ -233,13 +233,14 @@ void PollResultBannerWidget::showPublishedPoll(const PollCardData &poll, int aut
     }
 
     adjustSize();
-    if (parentWidget()) {
-        repositionInStage(parentWidget());
-    }
-    if (!isVisible()) {
+    const bool wasVisible = isVisible();
+    if (!wasVisible) {
         show();
     }
     raise();
+    if (!wasVisible) {
+        emit visibilityStateChanged(true);
+    }
 
     if (_autoHideTimer) {
         if (autoHideMs > 0) {
@@ -257,6 +258,7 @@ void PollResultBannerWidget::clearBanner() {
     _pollId.clear();
     if (isVisible()) {
         hide();
+        emit visibilityStateChanged(false);
     }
 }
 
@@ -267,12 +269,16 @@ void PollResultBannerWidget::repositionInStage(QWidget *stage, int topOffsetPx) 
     if (parentWidget() != stage) {
         setParent(stage);
     }
-    const int maxW = std::clamp(stage->width() - 32, 260, 540);
+    repositionInColumn(0, stage->width(), topOffsetPx);
+}
+
+void PollResultBannerWidget::repositionInColumn(int columnX, int columnWidth, int topOffsetPx) {
+    const int maxW = std::clamp(columnWidth - 32, 260, 540);
     setMaximumWidth(maxW);
     adjustSize();
     const QSize sz = sizeHint().boundedTo(QSize(maxW, 120));
-    const int x = std::max(12, (stage->width() - sz.width()) / 2);
-    const int y = std::max(8, topOffsetPx);
+    const int x = columnX + std::max(12, (columnWidth - sz.width()) / 2);
+    const int y = std::max(4, topOffsetPx);
     setGeometry(x, y, sz.width(), sz.height());
     if (isVisible()) {
         raise();

@@ -18,6 +18,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtCore/qglobal.h>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QtGui/QActionGroup>
@@ -828,6 +829,13 @@ void ScreenShareToolbarWindow::mouseMoveEvent(QMouseEvent *event) {
         const QPoint delta = event->globalPos() - _dragStartGlobal;
         if (delta.manhattanLength() > 4) {
             _customPosition = true;
+            if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+                if (QWindow *win = windowHandle(); win && win->startSystemMove()) {
+                    _dragging = false;
+                    event->accept();
+                    return;
+                }
+            }
             move(_dragStartPos + delta);
         }
         event->accept();

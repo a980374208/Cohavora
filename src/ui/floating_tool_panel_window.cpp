@@ -4,6 +4,7 @@
 #include "src/ui/floating_tool_panel_window.h"
 
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/style/design_tokens.h"
@@ -15,6 +16,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -119,6 +121,8 @@ FloatingToolPanelWindow::FloatingToolPanelWindow(QWidget *parent)
 
 FloatingToolPanelWindow::~FloatingToolPanelWindow() {
     takeHostedWidget();
+    Platform::DisconnectUiaForWidgetTree(this);
+    Platform::ScheduleUiaIdleCleanup();
 }
 
 void FloatingToolPanelWindow::setHostedWidget(QWidget *widget, const QString &title, QWidget *restoreParent) {
@@ -217,6 +221,13 @@ void FloatingToolPanelWindow::mousePressEvent(QMouseEvent *event) {
 void FloatingToolPanelWindow::mouseMoveEvent(QMouseEvent *event) {
     if (_dragging && event) {
         _hasPlacedOnce = true;
+        if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+            if (QWindow *win = windowHandle(); win && win->startSystemMove()) {
+                _dragging = false;
+                event->accept();
+                return;
+            }
+        }
         move(_dragStartPos + (event->globalPos() - _dragStartGlobal));
         event->accept();
         return;

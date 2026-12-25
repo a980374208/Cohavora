@@ -50,9 +50,8 @@
 #include "src/ui/app_translation.h"
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/meeting_room_window.h"
-#ifdef Q_OS_LINUX
+#include "src/ui/render/module_video_canvas.h"
 #include "src/ui/render/gl_video_canvas.h"
-#endif
 #include "src/ui/meeting_log_console.h"
 #include "src/ui/frameless_dialog_frame.h"
 #include "src/ui/login_dialog.h"
@@ -139,9 +138,11 @@ struct DiagnosticCloseGuard final {
 	~DiagnosticCloseGuard() { if (pipeline) pipeline->Close(reason); }
 };
 
+#if COHAVORA_ENABLE_DEBUG_OPTIONS || defined(COHAVORA_ENABLE_AUTOMATION_WS)
 bool HasNonEmptyEnv(const char *name) {
 	return !qEnvironmentVariableIsEmpty(name);
 }
+#endif
 
 bool IsHeadlessPlatformName(const QString &name) {
 	return name.compare(QStringLiteral("offscreen"), Qt::CaseInsensitive) == 0 ||
@@ -150,14 +151,21 @@ bool IsHeadlessPlatformName(const QString &name) {
 }
 
 bool IsAutomatedOrHeadlessLaunch(bool debugEnabled, bool automationWsEnabled = false) {
-	if (debugEnabled ||
-		automationWsEnabled ||
-		HasNonEmptyEnv("LIVEKIT_UIA_DATA_ROOT") ||
-		HasNonEmptyEnv("LIVEKIT_UIA_SETTINGS_ROOT") ||
-		HasNonEmptyEnv("LIVEKIT_UIA_PILOT_PROBE") ||
-		HasNonEmptyEnv("COHAVORA_AUTOMATION_WS_PORT")) {
+	if (debugEnabled || automationWsEnabled) {
 		return true;
 	}
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
+	if (HasNonEmptyEnv("LIVEKIT_UIA_DATA_ROOT") ||
+		HasNonEmptyEnv("LIVEKIT_UIA_SETTINGS_ROOT") ||
+		HasNonEmptyEnv("LIVEKIT_UIA_PILOT_PROBE")) {
+		return true;
+	}
+#endif
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+	if (HasNonEmptyEnv("COHAVORA_AUTOMATION_WS_PORT")) {
+		return true;
+	}
+#endif
 	if (IsHeadlessPlatformName(qEnvironmentVariable("QT_QPA_PLATFORM"))) {
 		return true;
 	}
@@ -243,6 +251,7 @@ private:
 	std::atomic<bool> alertVisible_{false};
 };
 
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 bool LoginWithDebugCredentials(
 		OpenMeeting::SessionManager &session,
 		const QString &account,
@@ -274,6 +283,7 @@ bool LoginWithDebugCredentials(
 	}
 	return completion->completed && completion->success;
 }
+#endif
 
 } // namespace
 
@@ -350,9 +360,13 @@ int RunMeetingApp(int argc, char *argv[]) {
 	livekit::platform::EnsureOpenSslThreadCleanupRegistered();
 	const bool nativeDebugRequested = MeetingApp::NativeDebugOptionEnabled(argc, argv);
 	const bool nativeAutomationWsRequested = MeetingApp::NativeAutomationWsOptionEnabled(argc, argv);
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 	const auto debugStorage = MeetingApp::ResolveDebugStoragePaths(
 		nativeDebugRequested,
 		qEnvironmentVariable("LIVEKIT_UIA_DATA_ROOT"));
+#else
+	const MeetingApp::DebugStoragePaths debugStorage{};
+#endif
 	if (!debugStorage.valid) {
 		ShowStartupFailureNotice(
 			!IsAutomatedOrHeadlessLaunch(nativeDebugRequested, nativeAutomationWsRequested),
@@ -488,10 +502,16 @@ int RunMeetingApp(int argc, char *argv[]) {
 	auto debugLogin = MeetingApp::ParseDebugLoginOptions(app.arguments());
 	auto automationWs = MeetingApp::ParseAutomationWsOptions(
 		app.arguments(), debugLogin.debugEnabled);
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
+	const bool debugSettingsValid = MeetingApp::ConfigureDebugSettingsRoot(
+		debugLogin.debugEnabled,
+		qEnvironmentVariable("LIVEKIT_UIA_SETTINGS_ROOT"));
+#else
+	const bool debugSettingsValid = true;
+#endif
 	if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Invalid ||
 		automationWs.status == MeetingApp::AutomationWsOptionStatus::Invalid ||
-		!MeetingApp::ConfigureDebugSettingsRoot(debugLogin.debugEnabled,
-			qEnvironmentVariable("LIVEKIT_UIA_SETTINGS_ROOT"))) {
+		!debugSettingsValid) {
 		automationWs.clearSecret();
 		qCritical() << "Invalid debug options, automation WS options, or settings root.";
 		diagnosticClose.reason = livekit::diagnostic::ShutdownReason::LoginRejected;
@@ -626,6 +646,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 			capabilities.qsv.h264, capabilities.qsv.h265));
 #endif
 	});
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 	const auto pilotPath = qEnvironmentVariable("LIVEKIT_UIA_PILOT_PROBE");
 	const auto pilotRun = qEnvironmentVariable("LIVEKIT_UIA_RUN_ID");
 	const auto probeCapacityContract = qEnvironmentVariable("LIVEKIT_UIA_PROBE_CAPACITY_CONTRACT");
@@ -670,14 +691,21 @@ int RunMeetingApp(int argc, char *argv[]) {
 					observation.result.callbackThrew, observation.elapsedMicroseconds};
 			}, probeCapacityBytes, probeCapacityContract.toStdString());
 	}
+#else
+	const QString pilotRun;
+#endif
 	app.setWindowIcon(QIcon(QStringLiteral(":/meeting-ui/icons/cohavora.svg")));
 	MeetingUI::AppTranslation::install(app,
 		MeetingUI::AppTranslation::startupLocale(app.arguments()));
 	// Windows appends this value to owned top-level window captions. Resolve it
 	// only after translators are installed so diagnostic titles stay localized.
 	app.setApplicationDisplayName(MeetingUI::AppBranding::displayName());
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 	OpenMeeting::initializeServiceEndpointPolicy(
 		debugLogin.debugEnabled);
+#else
+	OpenMeeting::initializeServiceEndpointPolicy(false);
+#endif
 
 	// Set UI abstraction layer Integration
 	MeetingUI::MeetingUiIntegration integration(debugStorage.enabled
@@ -730,6 +758,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 #endif
 	automationWs.clearSecret();
 	int startupExitCode = 0;
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 	if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Enabled) {
 		const bool loggedIn = LoginWithDebugCredentials(
 			session, debugLogin.account, debugLogin.password);
@@ -740,6 +769,7 @@ int RunMeetingApp(int argc, char *argv[]) {
 			startupExitCode = 3;
 		}
 	}
+#endif
 
 	std::unique_ptr<MeetingUI::MeetingMainWindow> mainWindow;
 	QPointer<MeetingUI::LoginDialog> startupLogin;
@@ -803,30 +833,32 @@ int RunMeetingApp(int argc, char *argv[]) {
 			mainWindow.reset();
 			MeetingUI::MeetingRoomWindow::closeStandaloneNotices();
 			MeetingUI::MeetingLogConsoleWindow::DestroyInstance();
+			// Drain all active DX11/module and OpenGL render owners across every
+			// desktop platform before exiting app.exec() so worker threads never
+			// race ~QApplication or static telemetry/CRT destructors.
 #ifdef Q_OS_LINUX
-            // All completions run on Qt. Wayland render owners must finish
-            // before QApplication can destroy the retained native windows.
-            auto remaining = std::make_shared<int>(3);
-            auto sawRetainedFailure = std::make_shared<bool>(false);
-            auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
-                if (retainedFailure) *sawRetainedFailure = true;
-                if (--*remaining == 0) {
-                    if (*sawRetainedFailure) {
-                        std::_Exit(1);
-                    }
-                    if (finished) finished();
-                }
-            };
-            session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
-            livekit::render::GlVideoCanvas::drainWaylandOwners(completeStep);
+			constexpr int kShutdownStepCount = 4;
 #else
-            auto completeStep = [finished = std::move(finished)](bool retainedFailure) mutable {
-                if (retainedFailure) {
-                    std::_Exit(1);
-                }
-                if (finished) finished();
-            };
+			constexpr int kShutdownStepCount = 3;
 #endif
+			auto remaining = std::make_shared<std::atomic<int>>(kShutdownStepCount);
+			auto sawRetainedFailure = std::make_shared<std::atomic<bool>>(false);
+			auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
+				if (retainedFailure) {
+					sawRetainedFailure->store(true, std::memory_order_release);
+				}
+				if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+					if (sawRetainedFailure->load(std::memory_order_acquire)) {
+						std::_Exit(1);
+					}
+					if (finished) finished();
+				}
+			};
+#ifdef Q_OS_LINUX
+			session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
+#endif
+			livekit::render::ModuleVideoCanvas::drainRenderOwners(completeStep);
+			livekit::render::GlVideoCanvas::drainWaylandOwners(completeStep);
 			using DrainOutcome = OpenMeeting::SessionShutdownService::DrainOutcome;
 			shutdownService.DrainWithOutcomeAsync([&, completeStep](DrainOutcome initialOutcome) mutable {
 				const bool hadRetainedFailure = (initialOutcome != DrainOutcome::DrainedClean);

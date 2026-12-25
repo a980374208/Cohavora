@@ -4,6 +4,7 @@
 #include "src/ui/danmaku/danmaku_composer_bar.h"
 
 #include "src/ui/app_icons.h"
+#include "src/ui/native_child_geometry.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 
@@ -13,6 +14,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QShowEvent>
@@ -99,6 +101,14 @@ private:
 DanmakuComposerBar::DanmakuComposerBar(QWidget *parent)
     : QWidget(parent) {
     setObjectName(QStringLiteral("danmakuComposerBar"));
+    // On Windows / X11, promote to a native child window so the interactive composer
+    // stacks above native DX11 / OpenGL video surfaces without top-level focus theft.
+    // On Wayland, share the top-level backing store in the safe host strip.
+    if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+        new NativeChildGeometry(*this);
+        setAttribute(Qt::WA_NativeWindow);
+    }
+    setAttribute(Qt::WA_TranslucentBackground);
     _tone = Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark
         : Theme::Tone::Light;

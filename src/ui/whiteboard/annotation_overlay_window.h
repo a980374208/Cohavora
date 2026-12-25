@@ -61,6 +61,7 @@ private:
     void updateToolbarIcons();
     void invalidateBinding();
     void exportLayer();
+    void dismissToolbarPopups();
     void updateToolbarState();
 
     livekit::ScreenBinding binding_;

@@ -258,6 +258,9 @@ public:
 
 	[[nodiscard]] SessionGenerationToken currentGenerationToken() const;
 	[[nodiscard]] bool isGenerationCurrent(const SessionGenerationToken &token) const;
+	[[nodiscard]] bool isGenerationCurrentForScope(
+		const SessionGenerationToken &token,
+		AgentToolScope scope) const;
 
 signals:
 	void profileChanged();
@@ -357,6 +360,7 @@ private:
 		bool isMeetingTransitionSuccess,
 		const QString &localSummaryMessage);
 	void expireAllPendingActions(const QString &reason, bool meetingScopedOnly = false);
+	void expireActionsByIds(const QStringList &actionIds, const QString &reason);
 	[[nodiscard]] static bool isCrossDomainAccountScope(AgentToolScope scope);
 	void revokeAccountDataAuthorization(const QString &expireReason = QString());
 	void onCatalogWriteStateChanged();

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <vector>
 
 struct AHardwareBuffer;
@@ -537,6 +538,42 @@ constexpr const char* kI420Frag = R"(
     }
 )";
 
+void ClearSurfaceJniException(JNIEnv* env) noexcept {
+    if (env && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+}
+
+template <typename R, typename Fn>
+R RenderJniBoundary(JNIEnv* env, R fallback, Fn&& fn) noexcept {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+    try {
+        return fn();
+    } catch (...) {
+        ClearSurfaceJniException(env);
+        return fallback;
+    }
+#else
+    (void)env;
+    (void)fallback;
+    return fn();
+#endif
+}
+
+template <typename Fn>
+void RenderJniBoundaryVoid(JNIEnv* env, Fn&& fn) noexcept {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+    try {
+        fn();
+    } catch (...) {
+        ClearSurfaceJniException(env);
+    }
+#else
+    (void)env;
+    fn();
+#endif
+}
+
 } // namespace
 
 #define RENDER_JNI(ret, name) \
@@ -699,15 +736,19 @@ void ReleaseSurfaceControl(EglRendererContext* ctx, EglWindowSurface* win) {
 }
 
 RENDER_JNI(jlongArray, nativeResourceCounts)(JNIEnv* env, jclass) {
-    const jlong counts[] = {contexts.live.load(), contexts.total.load(), surfaces.live.load(),
-                            surfaces.total.load(), imports.live.load(), imports.total.load()};
-    auto result = env->NewLongArray(6);
-    if (result) env->SetLongArrayRegion(result, 0, 6, counts);
-    return result;
+    return RenderJniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
+        const jlong counts[] = {contexts.live.load(), contexts.total.load(), surfaces.live.load(),
+                                surfaces.total.load(), imports.live.load(), imports.total.load()};
+        auto result = env->NewLongArray(6);
+        if (result) env->SetLongArrayRegion(result, 0, 6, counts);
+        return result;
+    });
 }
 
-RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
-    auto ctx = std::make_unique<EglRendererContext>();
+RENDER_JNI(jlong, nativeCreateContext)(JNIEnv* env, jclass) {
+    return RenderJniBoundary<jlong>(env, 0, [&]() -> jlong {
+    std::unique_ptr<EglRendererContext> ctx(new (std::nothrow) EglRendererContext());
+    if (!ctx) return 0;
     ctx->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (ctx->display == EGL_NO_DISPLAY) return 0;
 
@@ -827,9 +868,11 @@ RENDER_JNI(jlong, nativeCreateContext)(JNIEnv*, jclass) {
 
     contexts.acquire();
     return reinterpret_cast<jlong>(ctx.release());
+    });
 }
 
-RENDER_JNI(void, nativeDestroyContext)(JNIEnv*, jclass, jlong ctxHandle) {
+RENDER_JNI(void, nativeDestroyContext)(JNIEnv* env, jclass, jlong ctxHandle) {
+    RenderJniBoundaryVoid(env, [&]() {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     if (!ctx) return;
     if (ctx->display != EGL_NO_DISPLAY) {
@@ -853,9 +896,11 @@ RENDER_JNI(void, nativeDestroyContext)(JNIEnv*, jclass, jlong ctxHandle) {
     std::vector<uint8_t>{}.swap(ctx->scratchPlane);
     delete ctx;
     contexts.release();
+    });
 }
 
 RENDER_JNI(jlong, nativeAttachWindow)(JNIEnv* env, jclass, jlong ctxHandle, jobject jSurface) {
+    return RenderJniBoundary<jlong>(env, 0, [&]() -> jlong {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     if (!ctx || !jSurface || ctx->display == EGL_NO_DISPLAY) return 0;
 
@@ -868,16 +913,23 @@ RENDER_JNI(jlong, nativeAttachWindow)(JNIEnv* env, jclass, jlong ctxHandle, jobj
         return 0;
     }
 
-    auto win = std::make_unique<EglWindowSurface>();
+    std::unique_ptr<EglWindowSurface> win(new (std::nothrow) EglWindowSurface());
+    if (!win) {
+        eglDestroySurface(ctx->display, surface);
+        ANativeWindow_release(window);
+        return 0;
+    }
     win->window = window;
     win->surface = surface;
     win->width = std::max(0, static_cast<int>(ANativeWindow_getWidth(window)));
     win->height = std::max(0, static_cast<int>(ANativeWindow_getHeight(window)));
     surfaces.acquire();
     return reinterpret_cast<jlong>(win.release());
+    });
 }
 
-RENDER_JNI(void, nativeResizeWindow)(JNIEnv*, jclass, jlong windowHandle, jint width, jint height) {
+RENDER_JNI(void, nativeResizeWindow)(JNIEnv* env, jclass, jlong windowHandle, jint width, jint height) {
+    RenderJniBoundaryVoid(env, [&]() {
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!win) return;
     if (width > 0) win->width = width;
@@ -885,9 +937,11 @@ RENDER_JNI(void, nativeResizeWindow)(JNIEnv*, jclass, jlong windowHandle, jint w
     if (win->window && width > 0 && height > 0) {
         ANativeWindow_setBuffersGeometry(win->window, width, height, 0);
     }
+    });
 }
 
-RENDER_JNI(void, nativeDetachWindow)(JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle) {
+RENDER_JNI(void, nativeDetachWindow)(JNIEnv* env, jclass, jlong ctxHandle, jlong windowHandle) {
+    RenderJniBoundaryVoid(env, [&]() {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!win) return;
@@ -912,10 +966,11 @@ RENDER_JNI(void, nativeDetachWindow)(JNIEnv*, jclass, jlong ctxHandle, jlong win
     }
     delete win;
     surfaces.release();
+    });
 }
 
 RENDER_JNI(jint, nativeDrawHardwareBuffer)(
-    JNIEnv*, jclass,
+    JNIEnv* env, jclass,
     jlong ctxHandle,
     jlong windowHandle,
     jlong ahbHandle,
@@ -926,6 +981,7 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     jint rotationDeg,
     jboolean mirrorX
 ) {
+    return RenderJniBoundary<jint>(env, kDrawFailed, [&]() -> jint {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!ctx || !win || ahbHandle == 0 || srcWidth <= 0 || srcHeight <= 0) return kDrawFailed;
@@ -1083,6 +1139,7 @@ RENDER_JNI(jint, nativeDrawHardwareBuffer)(
     }
 
     return fenceFd;
+    });
 }
 
 RENDER_JNI(jboolean, nativeDrawI420)(
@@ -1098,6 +1155,7 @@ RENDER_JNI(jboolean, nativeDrawI420)(
     jint colorRange,
     jboolean mirrorX
 ) {
+    return RenderJniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
     if (!yArr || !uArr || !vArr) return JNI_FALSE;
     return DrawI420WithUploader(
         ctxHandle, windowHandle, srcWidth, srcHeight, rotationDeg, colorMatrix, colorRange, mirrorX,
@@ -1114,6 +1172,7 @@ RENDER_JNI(jboolean, nativeDrawI420)(
             glBindTexture(GL_TEXTURE_2D, ctx->yuvTex[2]);
             return UploadPackedPlane(env, ctx, vArr, cw, ch, vStride);
         });
+    });
 }
 
 RENDER_JNI(jboolean, nativeDrawI420Direct)(
@@ -1129,6 +1188,7 @@ RENDER_JNI(jboolean, nativeDrawI420Direct)(
     jint colorRange,
     jboolean mirrorX
 ) {
+    return RenderJniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
     if (!yBuf || !uBuf || !vBuf) return JNI_FALSE;
     return DrawI420WithUploader(
         ctxHandle, windowHandle, srcWidth, srcHeight, rotationDeg, colorMatrix, colorRange, mirrorX,
@@ -1145,10 +1205,12 @@ RENDER_JNI(jboolean, nativeDrawI420Direct)(
             glBindTexture(GL_TEXTURE_2D, ctx->yuvTex[2]);
             return UploadPackedDirectPlane(env, ctx, vBuf, vBytes, cw, ch, vStride);
         });
+    });
 }
 
 RENDER_JNI(jboolean, nativeEnableWindowTimestamps)(
-    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle) {
+    JNIEnv* env, jclass, jlong ctxHandle, jlong windowHandle) {
+    return RenderJniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE) {
@@ -1188,10 +1250,12 @@ RENDER_JNI(jboolean, nativeEnableWindowTimestamps)(
             renderSupported ? 1 : 0);
     }
     return win->timestampsSupported ? JNI_TRUE : JNI_FALSE;
+    });
 }
 
 RENDER_JNI(jlong, nativeBeginFrameTimestamp)(
-    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle) {
+    JNIEnv* env, jclass, jlong ctxHandle, jlong windowHandle) {
+    return RenderJniBoundary<jlong>(env, -1, [&]() -> jlong {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE ||
@@ -1206,10 +1270,12 @@ RENDER_JNI(jlong, nativeBeginFrameTimestamp)(
         return -1;
     }
     return static_cast<jlong>(nextId);
+    });
 }
 
 RENDER_JNI(jlong, nativePollFrameTimestamp)(
-    JNIEnv*, jclass, jlong ctxHandle, jlong windowHandle, jlong eglFrameId) {
+    JNIEnv* env, jclass, jlong ctxHandle, jlong windowHandle, jlong eglFrameId) {
+    return RenderJniBoundary<jlong>(env, -1, [&]() -> jlong {
     auto* ctx = reinterpret_cast<EglRendererContext*>(ctxHandle);
     auto* win = reinterpret_cast<EglWindowSurface*>(windowHandle);
     if (!ctx || !win || ctx->display == EGL_NO_DISPLAY || win->surface == EGL_NO_SURFACE ||
@@ -1234,8 +1300,11 @@ RENDER_JNI(jlong, nativePollFrameTimestamp)(
         return -1;
     }
     return static_cast<jlong>(value);
+    });
 }
 
-RENDER_JNI(void, nativeCloseFd)(JNIEnv*, jclass, jint fd) {
-    if (fd >= 0) close(fd);
+RENDER_JNI(void, nativeCloseFd)(JNIEnv* env, jclass, jint fd) {
+    RenderJniBoundaryVoid(env, [&]() {
+        if (fd >= 0) close(fd);
+    });
 }

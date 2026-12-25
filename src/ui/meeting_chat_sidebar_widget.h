@@ -130,6 +130,8 @@ public:
     [[nodiscard]] QVector<ChatMessageItem> allMessages() const;
     [[nodiscard]] MeetingChatModel *model() const { return _model; }
     [[nodiscard]] MeetingChatFilterProxyModel *proxyModel() const { return _proxyModel; }
+    [[nodiscard]] QString takePendingLocalFilePath();
+    bool setMessageLocalFilePath(const QString &messageId, const QString &localFilePath);
 
 signals:
     void messageSent(const QString &text);
@@ -175,7 +177,7 @@ private:
     void openImagePreviewForId(const QString &messageId);
     void handleFileActionForId(const QString &messageId);
     void showTransientStatusHint(const QString &text);
-    static void showImagePreviewDialog(const QImage &img, const QString &title);
+    static void showImagePreviewDialog(const QImage &img, const QString &title, QWidget *parent = nullptr);
 
     QLabel *_titleLabel = nullptr;
     QPushButton *_searchToggleBtn = nullptr;
@@ -207,6 +209,7 @@ private:
 
     QString _meetingId;
     QString _meetingTitle;
+    QString _pendingLocalFilePath;
     QTimer *_relayoutTimer = nullptr;
     int _lastLayoutWidth = -1;
     bool _isAtBottom = true;

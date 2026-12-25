@@ -287,12 +287,14 @@ class ScreenShareForegroundService : Service() {
     }
 
     private fun openMeetingActivity() {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = ACTION_OPEN_MEETING
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        val launchIntent = InternalIntentAuth.attach(
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_MEETING
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
         runCatching { startActivity(launchIntent) }
     }
 
@@ -375,10 +377,12 @@ class ScreenShareForegroundService : Service() {
     }
 
     private fun buildNotification(shareState: ScreenShareSessionState): Notification {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = ACTION_OPEN_MEETING
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        val launchIntent = InternalIntentAuth.attach(
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_OPEN_MEETING
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openPending = PendingIntent.getActivity(this, 10, launchIntent, piFlags)
 

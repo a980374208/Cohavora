@@ -42,6 +42,7 @@ private:
 
     OpenMeeting::ContactCatalogController &_catalog;
     OpenMeeting::SessionManager &_session;
+    quint64 _expectedAuthGeneration = 0;
 
     QLabel *_accountValue = nullptr;
     QLabel *_employeeNoValue = nullptr;

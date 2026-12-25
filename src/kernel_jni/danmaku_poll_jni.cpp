@@ -1,6 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "danmaku_poll_jni.h"
 #include "cohavora_danmaku_poll_c.h"
 #include "cohavora_kernel_c.h"
 #include "jni_room.h"
@@ -17,7 +18,7 @@ namespace cohavora::jni {
 namespace {
 
 cohavora_room* ExtractRawRoom(jlong room_handle) noexcept {
-    auto* wrapper = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(room_handle));
+    auto* wrapper = UnwrapCheckedRoom(room_handle);
     return wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
 }
 
@@ -403,6 +404,18 @@ std::pair<uint64_t, std::shared_ptr<PollActionCtx>> RegisterPollActionCallback(
 }
 
 } // namespace
+
+void CleanupDanmakuPollJniForRoom(cohavora_room* room) noexcept {
+    if (!room) return;
+    try {
+        cohavora_room_danmaku_retire(room);
+        cohavora_room_poll_retire(room);
+        EraseDanmakuListenersForRoom(room);
+        ErasePollStateForRoom(room, /*erase_listeners=*/true, /*erase_async=*/true);
+    } catch (...) {
+    }
+}
+
 } // namespace cohavora::jni
 
 using namespace cohavora::jni;

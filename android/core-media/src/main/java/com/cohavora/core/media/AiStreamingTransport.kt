@@ -1150,9 +1150,8 @@ object AiStreamingTransport {
             if (fh != 0L) {
                 try {
                     val c1 = com.cohavora.kernel.ProtocolNative.followupFilterFeed(fh, finalContent)
-                    val flushObj = runCatching {
-                        JSONObject(com.cohavora.kernel.ProtocolNative.followupFilterFlushJson(fh))
-                    }.getOrNull()
+                    val flushedJson = com.cohavora.kernel.ProtocolNative.followupFilterFlushJson(fh)
+                    val flushObj = runCatching { JSONObject(flushedJson) }.getOrNull()
                     finalContent = c1 + flushObj?.optString("cleanTail", "").orEmpty()
                     followupStatus = flushObj?.optInt("status", 0) ?: 0
                     followupRawJson = flushObj?.optString("rawJson", "").orEmpty()
