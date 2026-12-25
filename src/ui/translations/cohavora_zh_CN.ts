@@ -9450,6 +9450,10 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Adjust join media defaults</source><translation>调整入会媒体默认设置</translation></message>
     <message><source>Update my join-media preferences to: </source><translation>请将我的默认入会媒体偏好更新为：</translation></message>
     <message><source>Summarize meeting chat</source><translation>总结会议聊天</translation></message>
+    <message><source>Save encrypted meeting history locally</source><translation>本地保存加密会议记录</translation></message>
+    <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>允许本对话读取日程与通讯录</translation></message>
+    <message><source>In-Meeting</source><translation>会中</translation></message>
+    <message><source>Hands raised</source><translation>举手列表</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>
