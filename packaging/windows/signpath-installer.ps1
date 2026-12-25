@@ -14,7 +14,8 @@ Actions:
                   set), and runs Pass 2 ISCC to produce the unsigned final
                   Setup EXE embedding the signed uninstaller.
   VerifyFinal     Verifies the signed final Setup EXE, copies it to
-                  FinalOutputDir, and writes SHA256SUMS-windows-x64.txt.
+                  FinalOutputDir, and writes <artifact>-sha256sums.txt for
+                  each final artifact.
 #>
 [CmdletBinding()]
 param(
@@ -556,15 +557,18 @@ if ($Action -eq 'VerifyFinal') {
         Copy-Item -LiteralPath $signedInstaller -Destination $finalInstaller -Force
     }
 
-    $checksumLines = @()
-    $checksumLines += "$(Get-FileSha256Lower $finalInstaller)  $installerName"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $checksumFiles = @()
+    $installerChecksumPath = Join-Path $FinalOutputDir "$installerName-sha256sums.txt"
+    [System.IO.File]::WriteAllText($installerChecksumPath, "$(Get-FileSha256Lower $finalInstaller)  $installerName`n", $utf8NoBom)
+    $checksumFiles += $installerChecksumPath
     $finalPortableZip = Join-Path $FinalOutputDir $portableZipName
     $hasPortableZip = Test-Path -LiteralPath $finalPortableZip -PathType Leaf
     if ($hasPortableZip) {
-        $checksumLines += "$(Get-FileSha256Lower $finalPortableZip)  $portableZipName"
+        $zipChecksumPath = Join-Path $FinalOutputDir "$portableZipName-sha256sums.txt"
+        [System.IO.File]::WriteAllText($zipChecksumPath, "$(Get-FileSha256Lower $finalPortableZip)  $portableZipName`n", $utf8NoBom)
+        $checksumFiles += $zipChecksumPath
     }
-    $checksumPath = Join-Path $FinalOutputDir 'SHA256SUMS-windows-x64.txt'
-    Write-Utf8NoBom -PathValue $checksumPath -Content (($checksumLines -join "`n") + "`n")
 
     $signerCn = $sig.SignerCertificate.GetNameInfo(
         [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,
@@ -575,7 +579,8 @@ if ($Action -eq 'VerifyFinal') {
         app_version              = [string]$state.app_version
         installer                = $finalInstaller
         portable_zip             = $(if ($hasPortableZip) { $finalPortableZip } else { $null })
-        checksums                = $checksumPath
+        checksums                = $installerChecksumPath
+        checksum_files           = $checksumFiles
         signer_cn                = $signerCn
         certificate_thumbprint   = [string]$sig.SignerCertificate.Thumbprint
         windows_signature_status = [string]$sig.Status

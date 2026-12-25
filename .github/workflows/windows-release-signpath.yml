@@ -231,7 +231,9 @@ jobs:
               foreach ($asset in $rel.assets) {
                 $assetName = [string]$asset.name
                 if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                    ($assetName -match '\ACohavora-.*-x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
                     $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
+                    $assetName -match '\ACohavora-.*-Windows-x64\.zip-sha256sums\.txt\z' -or
                     $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
                     $assetName -eq 'latest.json') {
                   throw "Refusing to attach unsigned Windows build to Draft Release '$($env:RELEASE_TAG)' because signed Windows asset '$assetName' already exists."
@@ -849,7 +851,7 @@ jobs:
           }
 
           $sha = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $checksumPath = Join-Path $finalDir 'SHA256SUMS-windows-x64-unsigned.txt'
+          $checksumPath = Join-Path $finalDir "$setupName-sha256sums.txt"
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText($checksumPath, "$sha  $setupName`n", $utf8NoBom)
           Get-ChildItem -LiteralPath $finalDir -File | Format-Table Name, Length -AutoSize
@@ -939,7 +941,9 @@ jobs:
           function Assert-UnsignedDoesNotCollideWithSignedAssets([string[]]$ExistingAssets) {
             foreach ($assetName in $ExistingAssets) {
               if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                  ($assetName -match '\ACohavora-.*-x64-Setup\.exe-sha256sums\.txt\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe-sha256sums\.txt\z') -or
                   $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
+                  $assetName -match '\ACohavora-.*-Windows-x64\.zip-sha256sums\.txt\z' -or
                   $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
                   $assetName -eq 'latest.json') {
                 throw "Refusing to upload unsigned Windows artifacts to Draft Release '$($env:RELEASE_TAG)' because signed Windows asset '$assetName' is already attached."
@@ -955,7 +959,7 @@ jobs:
             $notesLines = @(
               'Unsigned Windows x64 community installer (`Cohavora-*-x64-unsigned-Setup.exe`) built on public GitHub Actions (`windows-2025`).',
               '',
-              '- Verify the download against `SHA256SUMS-windows-x64-unsigned.txt` before running.',
+              '- Verify the download against `Cohavora-*-x64-unsigned-Setup.exe-sha256sums.txt` before running.',
               '- Windows SmartScreen may display an "Unknown publisher" warning until public Authenticode code signing is active; choose **More info -> Run anyway** only if the SHA-256 matches.',
               '- Do **not** publish `latest.json` for unsigned installers because the Windows in-app auto-updater enforces `WinVerifyTrust`.'
             )
@@ -979,7 +983,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
             }
-            if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'SHA256SUMS-windows-x64-unsigned\.txt')) {
+            if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'x64-unsigned-Setup\.exe-sha256sums\.txt|SHA256SUMS-windows-x64-unsigned\.txt')) {
               $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
               & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
               if ($LASTEXITCODE -ne 0) {
@@ -1000,7 +1004,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) {
                 throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
               }
-              if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'SHA256SUMS-windows-x64-unsigned\.txt')) {
+              if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'x64-unsigned-Setup\.exe-sha256sums\.txt|SHA256SUMS-windows-x64-unsigned\.txt')) {
                 $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
                 & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
                 if ($LASTEXITCODE -ne 0) {
