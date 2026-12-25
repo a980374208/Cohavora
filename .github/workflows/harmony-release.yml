@@ -884,14 +884,28 @@ jobs:
             fi
           }
 
+          release_stage="${RUNNER_TEMP}/ohos-release-upload"
+          rm -rf "$release_stage"
+          mkdir -p "$release_stage"
           shopt -s nullglob
-          files=("$OHOS_FINAL_DIR"/*)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::No HarmonyOS artifacts found to attach to the draft release." >&2
+          hap_files=("$OHOS_FINAL_DIR"/*.hap)
+          if [ "${#hap_files[@]}" -eq 0 ]; then
+            echo "::error::No HarmonyOS .hap artifacts found to attach to the draft release." >&2
             exit 1
           fi
+          cp "${hap_files[@]}" "$release_stage/"
+          (
+            cd "$release_stage"
+            shopt -s nullglob
+            staged_haps=(*.hap)
+            IFS=$'\n' sorted=($(printf '%s\n' "${staged_haps[@]}" | LC_ALL=C sort))
+            unset IFS
+            sha256sum "${sorted[@]}" > SHA256SUMS-ohos-arm64.txt
+            cat SHA256SUMS-ohos-arm64.txt
+          )
+          files=("$release_stage"/*)
           notes="$(cat <<'EOF'
-          Signed HarmonyOS NEXT arm64-v8a HAP and AppGallery APP artifacts built via GitHub Actions.
+          Signed HarmonyOS NEXT arm64-v8a HAP artifact built via GitHub Actions (the signed AppGallery `.app` package is preserved in the workflow's `cohavora-ohos-arm64-release` Actions artifact because GitHub Releases rejects `.app` asset filenames).
 
           **Before publishing this draft release**: download the signed HAP and run `packaging/updates/ohos_update_manifest.py` offline with the Ed25519 release private key and verify the manifest without modifying the HAP bytes.
           EOF
@@ -910,3 +924,4 @@ jobs:
               gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
             fi
           fi
+          rm -rf "$release_stage"
