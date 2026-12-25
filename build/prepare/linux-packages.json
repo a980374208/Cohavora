@@ -2,7 +2,7 @@
   "schema_version": 1,
   "qt": {
     "archive": "cohavora-libraries-ubuntu2204-x64-qt-6.11.0-20261222.zip",
-    "url": "https://github.com/a980374208/Cohavora/releases/download/dependencies-qt-6.11.0-20261220/cohavora-libraries-ubuntu2204-x64-qt-6.11.0-20261222.zip",
+    "url": "https://github.com/a980374208/cohavora-archive/releases/download/dependencies-qt-6.11.0-20261220/cohavora-libraries-ubuntu2204-x64-qt-6.11.0-20261222.zip",
     "size": 99611546,
     "sha256": "2c7ac49fb72713f0a44ece95f2d75253c85c6893bb2ed1b6db6fb05f3a98f646",
     "archive_prefix": "Libraries/linux64",
@@ -40,7 +40,7 @@
   },
   "webrtc": {
     "archive": "cohavora-webrtc-ubuntu-x64-7f7e8b6-cohavora-bssl-v5.tar.gz",
-    "url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-ubuntu-x64-7f7e8b6-cohavora-bssl-v5.tar.gz",
+    "url": "https://github.com/a980374208/cohavora-archive/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-ubuntu-x64-7f7e8b6-cohavora-bssl-v5.tar.gz",
     "size": 282468901,
     "sha256": "078d882f1ff82bd2074875a38aa66be8dd6c78f8dd030df4a8dd4e057e9f6d34",
     "archive_prefix": "cohavora-webrtc-ubuntu-x64-7f7e8b6-cohavora-bssl-v5",
@@ -61,7 +61,7 @@
   },
   "h265_runtime": {
     "archive": "cohavora-h265-runtime-linux-x64-ffmpeg-7.1.1-lgpl-v1.zip",
-    "url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-linux-x64-ffmpeg-7.1.1-lgpl-v1.zip",
+    "url": "https://github.com/a980374208/cohavora-archive/releases/download/h265-runtime-ffmpeg-7.1.1-lgpl-win64-v1/cohavora-h265-runtime-linux-x64-ffmpeg-7.1.1-lgpl-v1.zip",
     "size": 1154190,
     "sha256": "d55abd5b568764d274a0b443e422d49acbc3f72e20c46c06db56660a0f6a84bb",
     "archive_prefix": "h265-runtime",

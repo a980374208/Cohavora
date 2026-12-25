@@ -21,7 +21,7 @@
       "symbol_level": 0
     }
   },
-  "download_url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-android-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
+  "download_url": "https://github.com/a980374208/cohavora-archive/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-android-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
   "file_count": 52803,
   "manifest_sha256": "c8fb6bc2b729db96045f154158c626337c8f93e8be64958f26df4ccfb99e7f47",
   "package_id": "webrtc-7f7e8b66d8-552c84798f9bfd2f",

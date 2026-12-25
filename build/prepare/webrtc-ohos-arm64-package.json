@@ -37,7 +37,7 @@
       "symbol_level": 0
     }
   },
-  "download_url": "https://github.com/a980374208/webrtc_hardEncoder/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-ohos-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
+  "download_url": "https://github.com/a980374208/cohavora-archive/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-ohos-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
   "file_count": 36752,
   "manifest_sha256": "3df5ba1820a87f34a68d727889938910c9e507d49ebc1bde4e86ffaf5d568fae",
   "package_id": "webrtc-7f7e8b66d8-ohos-arm64",

@@ -245,7 +245,7 @@ Linux 完整 UI 的关键平台边界如下：
 
 Android 客户端（`arm64-v8a`，`minSdk 24`，`compileSdk / targetSdk 35`）采用 `共享 C++ 核心 -> src/kernel_jni/ JNI -> Kotlin/Compose UI` 架构，无等价 Kotlin 回退状态机（由 Gradle `verifyNoKotlinKernelFallbacks` 任务强制门禁）。
 
-1. **前置准备**：安装 JDK 17+、Android SDK 35 与 Android NDK（设置环境变量 `ANDROID_NDK_HOME`），按 [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) 通过 vcpkg 安装 `arm64-android` 依赖（`asio`、`flatbuffers`、`libwebp`、`nlohmann-json`、`openssl`、`pffft`、`protobuf`、`spdlog`、`yyjson`、`zlib`），准备宿主机可执行 `protoc`，并从 [webrtc_hardEncoder](https://github.com/a980374208/webrtc_hardEncoder) 拉取带 `cohavora_bssl` 前缀的 Android `arm64-v8a` WebRTC SDK 到 `deps/webrtc-android-arm64`（元数据见 [webrtc-android-arm64-package.json](../../build/prepare/webrtc-android-arm64-package.json)，审查配置见 [webrtc-android-arm64-profile.json](../../build/prepare/webrtc-android-arm64-profile.json)）：
+1. **前置准备**：安装 JDK 17+、Android SDK 35 与 Android NDK（设置环境变量 `ANDROID_NDK_HOME`），按 [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) 通过 vcpkg 安装 `arm64-android` 依赖（`asio`、`flatbuffers`、`libwebp`、`nlohmann-json`、`openssl`、`pffft`、`protobuf`、`spdlog`、`yyjson`、`zlib`），准备宿主机可执行 `protoc`，并从 [cohavora-archive](https://github.com/a980374208/cohavora-archive/releases) 拉取带 `cohavora_bssl` 前缀的 Android `arm64-v8a` WebRTC SDK 到 `deps/webrtc-android-arm64`（元数据见 [webrtc-android-arm64-package.json](../../build/prepare/webrtc-android-arm64-package.json)，审查配置见 [webrtc-android-arm64-profile.json](../../build/prepare/webrtc-android-arm64-profile.json)）：
    ```powershell
    python build/prepare/prepare.py --android-webrtc-only
    ```
