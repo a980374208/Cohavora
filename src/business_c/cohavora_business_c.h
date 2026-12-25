@@ -2055,7 +2055,7 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_transcript_aggregator_
     size_t* out_len);
 
 /* =========================================================================
- * 11. OpenMeeting Network Protocol & WebSocket Event Stream (Option B Hooks)
+ * 11. Business Network Protocol & WebSocket Event Stream (Option B Hooks)
  * ========================================================================= */
 
 #define COHAVORA_OM_MAX_HTTP_RESPONSE_BYTES (4u * 1024u * 1024u)

@@ -97,10 +97,10 @@ struct HttpRouteSpec {
     bool allow_stale_response = false;
 };
 
-// Looks up one of the 35 canonical OpenMeeting POST routes (+ /call/active = 36 total).
+// Looks up one of the 35 canonical Cohavora business POST routes (+ /call/active = 36 total).
 std::optional<HttpRouteSpec> FindHttpRouteSpec(std::string_view path) noexcept;
 
-// Aligns 100% with Desktop server_error_messages.h + openmeeting-server error table.
+// Aligns 100% with Desktop server_error_messages.h + cohavora-server error table.
 BusinessErrorKey ClassifyOpenMeetingError(
     HttpFailureLayer layer,
     int32_t client_code,

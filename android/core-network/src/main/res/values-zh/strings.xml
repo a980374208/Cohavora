@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Service endpoint policy -->
-    <string name="net_endpoint_unconfigured">未配置 OpenMeeting 服务地址</string>
+    <string name="net_endpoint_unconfigured">未配置 Cohavora 服务地址</string>
     <string name="net_endpoint_invalid_url">服务地址格式无效（仅支持 http/https 且不可包含凭据）</string>
     <string name="net_endpoint_insecure_blocked">非 HTTPS 地址已被安全策略拦截（可在高级设置开启调试允许）</string>
 

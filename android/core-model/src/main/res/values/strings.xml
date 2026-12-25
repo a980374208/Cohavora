@@ -145,7 +145,7 @@
     <string name="model_disconnect_fallback_title">Left Meeting</string>
     <string name="model_disconnect_fallback_msg">You were disconnected from the meeting unexpectedly. Please try rejoining.</string>
 
-    <!-- OpenMeeting error formatter -->
+    <!-- Business server error formatter -->
     <string name="model_err_account_already_registered">This account is already registered</string>
     <string name="model_err_wrong_credentials">Incorrect account or password</string>
     <string name="model_err_account_not_found">Account not found</string>

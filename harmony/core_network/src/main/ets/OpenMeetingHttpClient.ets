@@ -101,7 +101,7 @@ interface SinglePostOutcome<T> {
 }
 
 /**
- * OpenMeeting REST & SSE client built on @kit.RemoteCommunicationKit long-lived rcp.Session pool.
+ * Cohavora business REST & SSE client built on @kit.RemoteCommunicationKit long-lived rcp.Session pool.
  * - Defaults proxy: 'no-proxy' for direct LAN/IP access and autoRedirect: false
  * - Enforces TLS 1.2 ~ 1.3 and bridges user-installed CAs cleanly when trustUserCa is enabled
  * - Injects operationID (UUID) + token headers via Business C ABI policy

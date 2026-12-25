@@ -223,7 +223,7 @@ void RoomAgentPublisher::enableAgentRole(const RoomAgentRoleConfig &config, bool
 	} else if (_httpClient) {
 		_httpClient->requestMeetingAgentToken(req, std::move(onTokenResult));
 	} else {
-		_lastError = QCoreApplication::translate("MeetingUI", "OpenMeeting HTTP client is unavailable.");
+		_lastError = QCoreApplication::translate("MeetingUI", "Business HTTP client is unavailable.");
 		setState(RoomAgentRoleState::Failed);
 		emit errorOccurred(_lastError);
 	}

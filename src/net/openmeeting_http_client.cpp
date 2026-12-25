@@ -532,7 +532,7 @@ void OpenMeetingHttpClient::sendPostAttempt(
             }
             const QString rawErr = reply->errorString();
             if (httpStatus == 502 || rawErr.contains("Bad Gateway", Qt::CaseInsensitive)) {
-                err.message = QCoreApplication::translate("MeetingUI", "502 Bad Gateway: The OpenMeeting server is not running. Run mage start on the server.");
+                err.message = QCoreApplication::translate("MeetingUI", "502 Bad Gateway: The Cohavora business server is unavailable. Check the server process status.");
             } else if (httpStatus == 504 || rawErr.contains("Gateway Timeout", Qt::CaseInsensitive)) {
                 err.message = QCoreApplication::translate("MeetingUI", "504 Gateway Timeout: Check the server's network and load.");
             } else if (httpStatus == 404 || rawErr.contains("Not Found", Qt::CaseInsensitive)) {

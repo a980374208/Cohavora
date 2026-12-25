@@ -1,7 +1,7 @@
 package com.cohavora.core.model
 
 /**
- * Formats raw OpenMeeting backend business error codes and identifiers into localized
+ * Formats raw business server error codes and identifiers into localized
  * messages for UI display while leaving [ApiError] transport fields intact.
  */
 object OpenMeetingErrorFormatter {

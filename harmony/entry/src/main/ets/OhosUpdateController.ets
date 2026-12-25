@@ -43,7 +43,7 @@ function hexToBytes(hex: string): Uint8Array | null {
 }
 
 /**
- * Checks AppGalleryKit updateManager & openmeeting-server release manifests (Decision D2),
+ * Checks AppGalleryKit updateManager & cohavora-server release manifests (Decision D2),
  * verifying Ed25519 manifest envelopes via C++ BusinessNativeBridge + streaming private
  * HTTP downloads with progress, cancellation, SHA-256 verification, and export/install.
  */

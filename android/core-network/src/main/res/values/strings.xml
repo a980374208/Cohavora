@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Service endpoint policy -->
-    <string name="net_endpoint_unconfigured">OpenMeeting server URL is not configured</string>
+    <string name="net_endpoint_unconfigured">Cohavora server URL is not configured</string>
     <string name="net_endpoint_invalid_url">Invalid server URL format (only http/https without credentials is supported)</string>
     <string name="net_endpoint_insecure_blocked">Non-HTTPS URL blocked by security policy (enable debug override in Advanced Settings)</string>
 

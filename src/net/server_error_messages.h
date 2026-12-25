@@ -112,7 +112,7 @@ inline QString localizedMessageForBusinessCode(int code) {
 
 } // namespace detail
 
-/// Translates raw OpenMeeting backend business codes and error identifiers for UI display
+/// Translates raw business server error codes and error identifiers for UI display
 /// without mutating HttpError::message at the HTTP transport/protocol layer.
 inline QString localizedServerErrorMessage(const HttpError &err, const QString &fallback = QString()) {
     const QString raw = err.message.trimmed();

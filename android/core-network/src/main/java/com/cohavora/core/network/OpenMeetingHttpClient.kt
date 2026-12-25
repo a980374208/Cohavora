@@ -55,7 +55,7 @@ sealed class TokenRefreshOutcome {
 }
 
 /**
- * Native Kotlin OpenMeeting REST client (built on OkHttp + Coroutines).
+ * Native Kotlin business REST client (built on OkHttp + Coroutines).
  * 100% aligned with desktop src/net/openmeeting_http_client.cpp protocol:
  * - POST + application/json + operationID + token header
  * - Explicitly disables 3xx redirects

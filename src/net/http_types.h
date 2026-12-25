@@ -23,7 +23,7 @@ enum class ErrorCode {
     RedirectRejected = -5,
     InvalidCredentials = -6,
     RequestSuperseded = -7,
-    // OpenMeeting uses openimsdk/tools/errs for token validation errors.
+    // Business server token validation error codes.
     // Its application codes 100002/100010 mean password error/session replaced.
     TokenExpired = 1501,
     TokenInvalid = 1502,
