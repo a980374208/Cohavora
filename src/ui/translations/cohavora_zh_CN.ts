@@ -3997,8 +3997,20 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>服务器地址格式无效。</translation>
     </message>
     <message>
-        <source>The server must use HTTPS. HTTP is only available with --debug.</source>
-        <translation>服务器必须使用 HTTPS；HTTP 仅可通过 --debug 启用。</translation>
+        <source>The server must use HTTPS. Enable &quot;Allow insecure HTTP (debug)&quot; in Server Settings for debugging.</source>
+        <translation>服务器必须使用 HTTPS；如需调试连接，请在服务器设置中开启“允许 HTTP 明文调试连接”。</translation>
+    </message>
+    <message>
+        <source>Allow insecure HTTP (debug)</source>
+        <translation>允许 HTTP 明文调试连接</translation>
+    </message>
+    <message>
+        <source>For localhost or LAN debugging only; keep off in production.</source>
+        <translation>仅用于本地回环 / 内网联调，生产请保持关闭</translation>
+    </message>
+    <message>
+        <source>Enabled by the --debug launch argument.</source>
+        <translation>已通过 --debug 启动参数启用。</translation>
     </message>
     <message>
         <source>The LiveKit URL or access token is empty</source>
@@ -8577,6 +8589,9 @@ Greeting: "%2"</source><translation>向 %1 发送联系人申请。
     <message><source>Open Main Window</source><translation>打开主窗口</translation></message>
     <message><source>Return to Meeting</source><translation>回到会议</translation></message>
     <message><source>Quit %1</source><translation>退出 %1</translation></message>
+    <message><source>Quit</source><translation>退出</translation></message>
+    <message><source>Are you sure you want to quit %1?</source><translation>确定要退出 %1 吗？</translation></message>
+    <message><source>You are currently in a meeting. Are you sure you want to quit %1?</source><translation>当前正在会议中，确定要退出 %1 吗？</translation></message>
     <message><source>Current Meeting</source><translation>当前会议</translation></message>
     <message><source>Mic On</source><translation>麦克风已开</translation></message>
     <message><source>In Meeting · %1 (%2)</source><translation>会议中 · %1（%2）</translation></message>

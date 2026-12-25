@@ -1654,6 +1654,7 @@ void AutomationHostBridge::dispatchOnUiThread(
 			{"userId", session.userId().toStdString()},
 			{"nickname", session.nickname().toStdString()},
 			{"serverEndpointSummary", livekit::secure_log::EndpointSummary(baseUrl.toStdString())},
+			{"allowInsecureHttp", session.allowInsecureHttp() || OpenMeeting::isDebugHttpTransportEnabled()},
 			{"isAutoLogin", session.isAutoLogin()},
 			{"isRememberSession", session.isRememberSession()},
 			{"hasSavedSession", session.hasSavedSession()},
@@ -1674,6 +1675,10 @@ void AutomationHostBridge::dispatchOnUiThread(
 			cohavora::automation::ScrubString(passwordUtf8);
 			complete(RequestOutcome::Failure(RequestStatusCode::InvalidRequestState, "Client is already signed in."));
 			return;
+		}
+		bool allowInsecureHttp = false;
+		if (HasJsonBool(requestData, "allowInsecureHttp", "allow_insecure_http", allowInsecureHttp)) {
+			session.setAllowInsecureHttp(allowInsecureHttp);
 		}
 		std::string serviceUrlUtf8;
 		if (HasJsonString(requestData, "serviceUrl", "service_url", serviceUrlUtf8) && !serviceUrlUtf8.empty()) {

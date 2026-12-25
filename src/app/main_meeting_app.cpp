@@ -932,6 +932,8 @@ int RunMeetingApp(int argc, char *argv[]) {
 		ensureDesktopUiInitialized();
 		mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
 		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
+		mainWindow->setSkipSpontaneousCloseConfirmation(
+			IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested));
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
 		if (automationBridge) {
 			automationBridge->setMainWindow(mainWindow.get());

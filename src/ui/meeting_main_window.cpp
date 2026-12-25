@@ -1288,10 +1288,13 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 }
 
 MeetingMainWindow::~MeetingMainWindow() {
-	if (auto *settingsDlg = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
-		settingsDlg->reject();
-		settingsDlg->deleteLater();
+	if (_closeConfirmBox) {
+		disconnect(_closeConfirmBox, nullptr, this, nullptr);
+		_closeConfirmBox->reject();
+		_closeConfirmBox->deleteLater();
+		_closeConfirmBox = nullptr;
 	}
+	closeSettingsDialog();
 	if (_incomingCallWindow) {
 		disconnect(_incomingCallWindow, nullptr, this, nullptr);
 		_incomingCallWindow->dismiss();
@@ -1315,12 +1318,17 @@ void MeetingMainWindow::setQuitRequestedHandler(std::function<void()> handler) {
 	_quitRequestedHandler = std::move(handler);
 }
 
+void MeetingMainWindow::setSkipSpontaneousCloseConfirmation(bool skip) {
+	_skipSpontaneousCloseConfirmation = skip;
+}
+
 void MeetingMainWindow::prepareForQuit() {
 	_forceQuit = true;
 	_minimizedToTray = false;
-	if (auto *settingsDlg = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
-		settingsDlg->reject();
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
 	}
+	closeSettingsDialog();
 	if (_incomingCallWindow) {
 		disconnect(_incomingCallWindow, nullptr, this, nullptr);
 		_incomingCallWindow->dismiss();
@@ -1527,6 +1535,7 @@ QJsonObject MeetingMainWindow::startLobbyJoinMeeting(
 	reservation->setParent(roomWindow);
 	reservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	roomWindow->show();
 	const auto authGeneration = sess.authGeneration();
 	roomWindow->prepareMediaAndJoin([coordinator, cleanId, password, effectiveDisplayName,
@@ -1600,6 +1609,7 @@ QJsonObject MeetingMainWindow::startLobbyQuickMeeting(
 	reservation->setParent(roomWindow);
 	reservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	roomWindow->show();
 	const auto authGeneration = sess.authGeneration();
 	roomWindow->prepareMediaAndJoin([coordinator, effectiveTitle, clampedMins, preferences,
@@ -1659,7 +1669,19 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 		hide();
 		return;
 	}
+	if (e && e->spontaneous() && !_forceQuit && !_closeConfirmed &&
+		!_skipSpontaneousCloseConfirmation && isVisible() &&
+		!QCoreApplication::closingDown()) {
+		e->ignore();
+		confirmMainWindowClose();
+		return;
+	}
 	_minimizedToTray = false;
+	_closeConfirmed = false;
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
+	}
+	closeSettingsDialog();
 	clearPendingMeetingEntry();
 	if (_eventStream) _eventStream->stop();
 	dismissIncomingCallUi();
@@ -1855,7 +1877,7 @@ void MeetingMainWindow::initLayout() {
 	}, lifetime());
 
 	_windowControls->closeClicked() | rpl::on_next([this] {
-		close();
+		requestUserClose();
 	}, lifetime());
 
 	// 2. Full-window continuous effect backdrop + centered main workspace column
@@ -3020,11 +3042,71 @@ bool MeetingMainWindow::isTitleBarDragPosition(const QPoint &pos) const {
 	return true;
 }
 
+void MeetingMainWindow::requestUserClose() {
+	if (_forceQuit || _closeConfirmed) {
+		close();
+		return;
+	}
+	const auto &prefs = OpenMeeting::SessionManager::instance().mediaPreferences();
+	if (OpenMeeting::SessionManager::instance().isLoggedIn() && !prefs.quitOnMainWindowClose) {
+		close();
+		return;
+	}
+	confirmMainWindowClose();
+}
+
+void MeetingMainWindow::confirmMainWindowClose() {
+	if (_closeConfirmBox) {
+		if (_closeConfirmBox->isMinimized()) {
+			_closeConfirmBox->showNormal();
+		}
+		_closeConfirmBox->raise();
+		_closeConfirmBox->activateWindow();
+		return;
+	}
+	const bool inMeeting = (findActiveMeetingRoomWindow() != nullptr) ||
+		(_activeMeetingCoordinator &&
+			(_activeMeetingCoordinator->state() == OpenMeeting::MeetingState::InMeeting ||
+			 _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::Reconnecting));
+	const QString title = QCoreApplication::translate("MeetingUI", "Quit %1").arg(AppBranding::name());
+	const QString body = inMeeting
+		? QCoreApplication::translate("MeetingUI", "You are currently in a meeting. Are you sure you want to quit %1?").arg(AppBranding::name())
+		: QCoreApplication::translate("MeetingUI", "Are you sure you want to quit %1?").arg(AppBranding::name());
+	auto *box = new QMessageBox(QMessageBox::Question, title, body, QMessageBox::NoButton, this);
+	box->setObjectName(QStringLiteral("mainCloseConfirmation"));
+	box->setAttribute(Qt::WA_DeleteOnClose, true);
+	box->setWindowModality(Qt::WindowModal);
+	box->setTextFormat(Qt::PlainText);
+	auto *cancelBtn = box->addButton(
+		QCoreApplication::translate("MeetingUI", "Cancel"), QMessageBox::RejectRole);
+	cancelBtn->setObjectName(QStringLiteral("mainCloseCancel"));
+	auto *quitBtn = box->addButton(
+		QCoreApplication::translate("MeetingUI", "Quit"), QMessageBox::DestructiveRole);
+	quitBtn->setObjectName(QStringLiteral("mainCloseConfirm"));
+	box->setDefaultButton(cancelBtn);
+	box->setEscapeButton(cancelBtn);
+	_closeConfirmBox = box;
+	connect(box, &QMessageBox::finished, this, [this, box, quitBtn](int) {
+		if (_closeConfirmBox == box) {
+			_closeConfirmBox = nullptr;
+		}
+		if (box->clickedButton() == quitBtn) {
+			_closeConfirmed = true;
+			close();
+		}
+	});
+	box->open();
+}
+
 void MeetingMainWindow::handleUserLogout() {
 	if (_sessionInvalidationDialogActive || _reauthLoginDialog) return;
 	_sessionInvalidationDialogActive = true;
 	const auto reset = qScopeGuard([this] { _sessionInvalidationDialogActive = false; });
 	_minimizedToTray = false;
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
+	}
+	closeSettingsDialog();
 	closeMeetingWindows();
 	MeetingRoomWindow::closeStandaloneNotices();
 	hideLogConsole();
@@ -3035,6 +3117,10 @@ void MeetingMainWindow::handleUserLogout() {
 void MeetingMainWindow::showLoginDialog() {
 	// The main window is unavailable while no account is authenticated. The
 	// login dialog has no parent so the hidden main window is never exposed.
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
+	}
+	closeSettingsDialog();
 	hide();
 	if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
 		syncAccountBadge();
@@ -3121,6 +3207,10 @@ void MeetingMainWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	_sessionInvalidationDialogActive = true;
 	const auto reset = qScopeGuard([this] { _sessionInvalidationDialogActive = false; });
 	_minimizedToTray = false;
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
+	}
+	closeSettingsDialog();
 	hide();
 	hideLogConsole();
 
@@ -3233,6 +3323,7 @@ void MeetingMainWindow::openQuickMeeting(
 	reservation->setParent(roomWindow);
 	reservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	if (startScreenShare) {
         ArmAutomaticScreenShare(coordinator.get(), roomWindow, [roomWindow] {
             roomWindow->requestDefaultScreenShare();
@@ -3339,6 +3430,7 @@ void MeetingMainWindow::openJoinMeetingDialog(
 	reservation->setParent(roomWindow);
 	reservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	if (shareScreenAfterJoin) {
         ArmAutomaticScreenShare(coordinator.get(), roomWindow, [roomWindow] {
             roomWindow->requestDefaultScreenShare();
@@ -3531,6 +3623,7 @@ void MeetingMainWindow::joinMeetingFromCatalogDetail(
 	reservation->setParent(roomWindow);
 	reservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	roomWindow->show();
 	roomWindow->prepareMediaAndJoin([coordinator, config, preferences,
 		password = detail.password, authGeneration, sessionManager = &session,
@@ -4018,6 +4111,7 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 	handoff.entryReservation->setParent(roomWindow);
 	handoff.entryReservation.release();
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	prepareSettingsForMeetingRoom(roomWindow);
 	roomWindow->show();
 
 	roomWindow->prepareMediaAndJoin([coordinator, config, preferences, expectedAuthGen,
@@ -4141,57 +4235,124 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 	}
 }
 
+void MeetingMainWindow::closeSettingsDialog() {
+	_settingsBoundRoom = nullptr;
+	if (!_settingsDialog) {
+		return;
+	}
+	QPointer<SettingsDialog> dlg = _settingsDialog;
+	_settingsDialog = nullptr;
+	disconnect(dlg, nullptr, this, nullptr);
+	dlg->reject();
+	dlg->deleteLater();
+}
+
+void MeetingMainWindow::bindSettingsDialogToRoom(SettingsDialog *dialog, MeetingRoomWindow *room) {
+	if (!dialog || !room || _settingsBoundRoom == room) {
+		return;
+	}
+	if (_settingsBoundRoom) {
+#ifdef Q_OS_WIN
+		disconnect(dialog, &SettingsDialog::cameraSelectionChanged,
+			_settingsBoundRoom.data(), &MeetingRoomWindow::applyMeetingCameraSettings);
+#endif
+		disconnect(_settingsBoundRoom.data(), &QObject::destroyed, dialog, nullptr);
+	}
+	_settingsBoundRoom = room;
+#ifdef Q_OS_WIN
+	dialog->setMeetingCameraSource(room->meetingCameraPreviewSource());
+	connect(dialog, &SettingsDialog::cameraSelectionChanged,
+		room, &MeetingRoomWindow::applyMeetingCameraSettings, Qt::UniqueConnection);
+#endif
+	QPointer<SettingsDialog> dlgGuard(dialog);
+	QPointer<MeetingRoomWindow> roomGuard(room);
+	connect(room, &QObject::destroyed, dialog, [this, dlgGuard, roomGuard] {
+		if (_settingsBoundRoom == roomGuard) {
+			_settingsBoundRoom = nullptr;
+		}
+		if (!dlgGuard) return;
+#ifdef Q_OS_WIN
+		dlgGuard->setMeetingCameraSource({});
+#endif
+	});
+}
+
+void MeetingMainWindow::prepareSettingsForMeetingRoom(MeetingRoomWindow *room) {
+	if (!_settingsDialog || !room) {
+		return;
+	}
+#ifdef Q_OS_WIN
+	_settingsDialog->setMeetingCameraSource({});
+#endif
+	bindSettingsDialogToRoom(_settingsDialog.data(), room);
+}
+
 void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent, int copilotSubTab) {
 	const auto targetPage = static_cast<SettingsDialog::Page>(pageIndex);
-	if (auto *existing = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
-		existing->showPage(targetPage);
-		if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
-			existing->setCopilotSubTab(copilotSubTab);
+	auto *room = qobject_cast<MeetingRoomWindow *>(dialogParent);
+	if (!room) room = findActiveMeetingRoomWindow();
+	if (_settingsDialog) {
+		if (room) {
+			bindSettingsDialogToRoom(_settingsDialog.data(), room);
 		}
-		existing->raise();
-		existing->activateWindow();
+		_settingsDialog->showPage(targetPage);
+		if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
+			_settingsDialog->setCopilotSubTab(copilotSubTab);
+		}
+		if (_settingsDialog->isMinimized()) {
+			_settingsDialog->showNormal();
+		}
+		_settingsDialog->show();
+		_settingsDialog->raise();
+		_settingsDialog->activateWindow();
 		return;
 	}
 	const auto clickedAt = CameraDeviceDiscovery::Clock::now();
-	// Never parent a stack or WA_DeleteOnClose SettingsDialog under MeetingRoomWindow
-	// (which is itself WA_DeleteOnClose); parent under MeetingMainWindow and reject on room teardown.
-	auto *dialog = new SettingsDialog(OpenMeeting::SessionManager::instance(), this, clickedAt);
-	dialog->setObjectName(QStringLiteral("mainSettingsDialog"));
-	dialog->setAttribute(Qt::WA_DeleteOnClose);
-	dialog->setWindowModality(Qt::ApplicationModal);
+	// Top-level modeless SettingsDialog (parent = nullptr, objectName = "settingsDialog")
+	// so users can keep interacting with the main window and active meeting window.
+	auto *dialog = new SettingsDialog(OpenMeeting::SessionManager::instance(), nullptr, clickedAt);
+	dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+	dialog->setAttribute(Qt::WA_QuitOnClose, false);
+	dialog->setModal(false);
+	dialog->setWindowModality(Qt::NonModal);
 	dialog->setAgentCoordinator(_agentCoordinator.get());
-	auto *room = qobject_cast<MeetingRoomWindow *>(dialogParent);
-	if (!room) room = findActiveMeetingRoomWindow();
-	QPointer<SettingsDialog> dlgGuard(dialog);
+	_settingsDialog = dialog;
 	if (room) {
-#ifdef Q_OS_WIN
-		dialog->setMeetingCameraSource(room->meetingCameraPreviewSource());
-		connect(dialog, &SettingsDialog::cameraSelectionChanged,
-			room, &MeetingRoomWindow::applyMeetingCameraSettings);
-#endif
-		connect(room, &QObject::destroyed, dialog, [dlgGuard] {
-			if (!dlgGuard) return;
-#ifdef Q_OS_WIN
-			dlgGuard->setMeetingCameraSource({});
-#endif
-			dlgGuard->reject();
-		});
+		bindSettingsDialogToRoom(dialog, room);
 	}
 	dialog->showPage(targetPage);
 	if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
 		dialog->setCopilotSubTab(copilotSubTab);
 	}
-	connect(dialog, &SettingsDialog::diagnosticConsoleRequested, this, [dlgGuard] {
-		if (dlgGuard) dlgGuard->accept();
+	connect(dialog, &SettingsDialog::diagnosticConsoleRequested, this, [] {
 		MeetingLogConsoleWindow::Instance().show();
 		MeetingLogConsoleWindow::Instance().raise();
 		MeetingLogConsoleWindow::Instance().activateWindow();
 	});
 	connect(dialog, &QDialog::finished, this, [this](int) {
+		_settingsBoundRoom = nullptr;
 		syncJoinPresets();
 		syncAccountBadge();
 	});
-	dialog->open();
+	QWidget *anchor = (dialogParent && dialogParent->isVisible())
+		? dialogParent->window()
+		: (isVisible() ? this : nullptr);
+	if (anchor) {
+		const QRect anchorGeo = anchor->frameGeometry();
+		QPoint targetPos = anchorGeo.center() - QPoint(dialog->width() / 2, dialog->height() / 2);
+		QScreen *scr = anchor->screen() ? anchor->screen() : QGuiApplication::primaryScreen();
+		if (scr) {
+			const QRect avail = scr->availableGeometry();
+			const int maxX = std::max(avail.left(), avail.right() - dialog->width() + 1);
+			const int maxY = std::max(avail.top(), avail.bottom() - dialog->height() + 1);
+			targetPos.setX(std::clamp(targetPos.x(), avail.left(), maxX));
+			targetPos.setY(std::clamp(targetPos.y(), avail.top(), maxY));
+		}
+		dialog->move(targetPos);
+	}
+	dialog->show();
+	dialog->raise();
+	dialog->activateWindow();
 }
 
 void MeetingMainWindow::openCopilotSettings(QWidget *dialogParent) {

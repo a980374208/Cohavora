@@ -453,6 +453,11 @@ void AppDialog::syncTitleBarText() {
 void AppDialog::restorePreviousFocus() {
   QPointer<QWidget> target = previousFocus_;
   previousFocus_.clear();
+  if (!isModal()) {
+    QWidget *active = QApplication::activeWindow();
+    if (active && active != this)
+      return;
+  }
   if (!target || !target->isVisible() || !target->isEnabled())
     return;
   QWidget *targetWin = target->window();

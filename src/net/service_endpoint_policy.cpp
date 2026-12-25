@@ -12,6 +12,18 @@ void initializeServiceEndpointPolicy(bool debugHttpEnabled) {
     }
 }
 
+void setRuntimeDebugHttpEnabled(bool enabled) {
+    cohavora::net_protocol::SetRuntimeDebugHttpEnabled(enabled);
+}
+
+bool isRuntimeDebugHttpEnabled() {
+    return cohavora::net_protocol::IsRuntimeDebugHttpEnabled();
+}
+
+bool isStartupDebugHttpForced() {
+    return cohavora::net_protocol::IsStartupDebugHttpForced();
+}
+
 bool isDebugHttpTransportEnabled() {
     return cohavora::net_protocol::IsGlobalDebugHttpEnabled();
 }

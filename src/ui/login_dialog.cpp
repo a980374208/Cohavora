@@ -310,7 +310,8 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
         const auto name = label->objectName();
         if (name != QStringLiteral("loginStatus")
             && name != QStringLiteral("loginGuestNotice")
-            && name != QStringLiteral("loginRegHint")) {
+            && name != QStringLiteral("loginRegHint")
+            && name != QStringLiteral("loginAllowHttpHint")) {
             label->setWordWrap(false);
         }
     }
@@ -330,8 +331,10 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
     AppTheme::observeChanges(*this, [this] { refreshThemeVisuals(); });
     loadSavedData();
     connect(_rememberBox, &QCheckBox::toggled, this, [this](bool checked) {
+        const bool allowHttp = effectiveAllowInsecureHttp();
         _autoLoginBox->setEnabled(checked &&
-            OpenMeeting::credentialPersistenceSupported() && OpenMeeting::serviceAllowsCredentialPersistence(_serverUrlInput->text()));
+            OpenMeeting::credentialPersistenceSupported() &&
+            OpenMeeting::serviceAllowsCredentialPersistence(_serverUrlInput->text(), allowHttp));
         if (!checked) {
             _autoLoginBox->setChecked(false);
             const QPointer<LoginDialog> self(this);
@@ -354,6 +357,12 @@ LoginDialog::LoginDialog(OpenMeeting::SessionManager &session, QWidget *parent)
     };
     connect(_registrationServerUrlInput, &QLineEdit::textChanged, this, [this, clearEndpointError] {
         clearEndpointError(_registrationServerUrlInput);
+    });
+    connect(_allowInsecureHttpBox, &QCheckBox::toggled, this, [this] {
+        if (_endpointErrorInput) showError(QString());
+        updateSavedSessionAction();
+        updateEndpointOptions();
+        syncServerSummary();
     });
     connect(_serverUrlInput, &QLineEdit::textChanged, this, [this, clearEndpointError] {
         clearEndpointError(_serverUrlInput);
@@ -563,12 +572,16 @@ void LoginDialog::initUI() {
     Style::setSizeVariant(*_resumeBtn, Style::SizeVariant::Compact);
     savedLayout->addWidget(_resumeBtn, 0, Qt::AlignVCenter);
     connect(_resumeBtn, &QPushButton::clicked, this, [this] {
+        const bool allowHttp = effectiveAllowInsecureHttp();
         if (_accountInput->text().trimmed() != _session.savedAccount() ||
-            OpenMeeting::canonicalServiceUrl(_serverUrlInput->text()) != _session.serverBaseUrl()) return;
+            OpenMeeting::canonicalServiceUrl(_serverUrlInput->text()) != _session.serverBaseUrl() ||
+            !OpenMeeting::evaluateServiceEndpoint(_serverUrlInput->text(), allowHttp).persistenceAllowed()) return;
         // Until unlock succeeds the stored choice is unknown. An unchecked,
         // disabled checkbox is not a request to rewrite that choice.
+        // Capture before setAllowInsecureHttp emits persistenceStateChanged().
         const auto automaticChoice = _session.hasSavedSession()
             ? std::optional<bool>(_autoLoginBox->isChecked()) : std::nullopt;
+        _session.setAllowInsecureHttp(allowHttp);
         const QPointer<LoginDialog> self(this);
         setLoading(true);
         _loginInFlight = true;
@@ -898,6 +911,28 @@ void LoginDialog::initUI() {
     Style::setSemanticState(*registrationHint, Style::SemanticState::Muted);
     registrationHint->setWordWrap(true);
     advLayout->addWidget(registrationHint, 2, 0, 1, 2);
+
+    auto *allowHttpGroup = new QVBoxLayout();
+    allowHttpGroup->setContentsMargins(0, 4, 0, 0);
+    allowHttpGroup->setSpacing(2);
+    _allowInsecureHttpBox = new QCheckBox(
+        QCoreApplication::translate("MeetingUI", "Allow insecure HTTP (debug)"), _advancedWidget);
+    _allowInsecureHttpBox->setObjectName(QStringLiteral("allowInsecureHttp"));
+    _allowInsecureHttpBox->setCursor(Qt::PointingHandCursor);
+    _allowInsecureHttpBox->setAccessibleName(
+        QCoreApplication::translate("MeetingUI", "Allow insecure HTTP (debug)"));
+    _allowInsecureHttpBox->setAccessibleDescription(
+        QCoreApplication::translate("MeetingUI", "For localhost or LAN debugging only; keep off in production."));
+    _allowInsecureHttpBox->installEventFilter(this);
+    _allowInsecureHttpHint = new QLabel(
+        QCoreApplication::translate("MeetingUI", "For localhost or LAN debugging only; keep off in production."), _advancedWidget);
+    _allowInsecureHttpHint->setObjectName(QStringLiteral("loginAllowHttpHint"));
+    Style::setTypographyRole(*_allowInsecureHttpHint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*_allowInsecureHttpHint, Style::SemanticState::Muted);
+    _allowInsecureHttpHint->setWordWrap(true);
+    allowHttpGroup->addWidget(_allowInsecureHttpBox);
+    allowHttpGroup->addWidget(_allowInsecureHttpHint);
+    advLayout->addLayout(allowHttpGroup, 3, 0, 1, 2);
     _advancedWidget->setVisible(false);
     _footerLayout->addWidget(_advancedWidget);
 
@@ -945,7 +980,9 @@ bool LoginDialog::eventFilter(QObject *watched, QEvent *event) {
             _regPwdBox->setProperty("focused", focused);
             repolishLoginWidget(_regPwdBox);
         }
-        if (focused && (watched == _serverUrlInput || watched == _registrationServerUrlInput)) {
+        if (focused && (watched == _serverUrlInput ||
+                watched == _registrationServerUrlInput ||
+                watched == _allowInsecureHttpBox)) {
             const QPointer<QWidget> target = qobject_cast<QWidget *>(watched);
             QTimer::singleShot(0, this, [this, target] {
                 if (!target || !isVisible()) return;
@@ -976,6 +1013,20 @@ void LoginDialog::changeEvent(QEvent *e) {
 void LoginDialog::retranslateUi() {
     Window::AppDialog::retranslateUi();
     setDialogTitle(QCoreApplication::translate("MeetingUI", "Cohavora Sign In"));
+    if (_allowInsecureHttpBox) {
+        const QString title = QCoreApplication::translate("MeetingUI", "Allow insecure HTTP (debug)");
+        const QString desc = QCoreApplication::translate("MeetingUI", "For localhost or LAN debugging only; keep off in production.");
+        _allowInsecureHttpBox->setText(title);
+        _allowInsecureHttpBox->setAccessibleName(title);
+        _allowInsecureHttpBox->setAccessibleDescription(desc);
+        _allowInsecureHttpBox->setToolTip(OpenMeeting::isStartupDebugHttpForced()
+            ? QCoreApplication::translate("MeetingUI", "Enabled by the --debug launch argument.")
+            : desc);
+    }
+    if (_allowInsecureHttpHint) {
+        _allowInsecureHttpHint->setText(
+            QCoreApplication::translate("MeetingUI", "For localhost or LAN debugging only; keep off in production."));
+    }
 }
 
 void LoginDialog::updateButtonSpinnerLayout() {
@@ -1102,6 +1153,15 @@ void LoginDialog::loadSavedData() {
     _autoLoginBox->setEnabled(session.isRememberSession());
     _serverUrlInput->setText(session.serverBaseUrl());
     _registrationServerUrlInput->setText(session.registrationServerBaseUrl());
+    if (_allowInsecureHttpBox) {
+        const QSignalBlocker allowHttpSignals(_allowInsecureHttpBox);
+        const bool forcedByCli = OpenMeeting::isStartupDebugHttpForced();
+        _allowInsecureHttpBox->setChecked(forcedByCli || session.allowInsecureHttp());
+        _allowInsecureHttpBox->setEnabled(!forcedByCli);
+        _allowInsecureHttpBox->setToolTip(forcedByCli
+            ? QCoreApplication::translate("MeetingUI", "Enabled by the --debug launch argument.")
+            : QCoreApplication::translate("MeetingUI", "For localhost or LAN debugging only; keep off in production."));
+    }
     _guestNicknameInput->setText(QCoreApplication::translate("MeetingUI", "Guest_%1").arg(QDateTime::currentDateTime().toString("mmss")));
     updateSavedSessionAction();
     updateEndpointOptions();
@@ -1123,10 +1183,17 @@ void LoginDialog::refreshPersistenceState() {
         showError(_session.persistenceMessage());
 }
 
+bool LoginDialog::effectiveAllowInsecureHttp() const {
+    return OpenMeeting::isStartupDebugHttpForced() ||
+        (_allowInsecureHttpBox ? _allowInsecureHttpBox->isChecked() : _session.allowInsecureHttp());
+}
+
 void LoginDialog::updateSavedSessionAction() {
+    const bool allowHttp = effectiveAllowInsecureHttp();
     const bool canResume = _session.canResumeSavedSession() &&
         _accountInput->text().trimmed() == _session.savedAccount() &&
-        OpenMeeting::canonicalServiceUrl(_serverUrlInput->text()) == _session.serverBaseUrl();
+        OpenMeeting::canonicalServiceUrl(_serverUrlInput->text()) == _session.serverBaseUrl() &&
+        OpenMeeting::evaluateServiceEndpoint(_serverUrlInput->text(), allowHttp).persistenceAllowed();
     _resumeBtn->setEnabled(!_loading && !_session.credentialOperationPending());
     if (_savedSessionCard) {
         if (canResume) {
@@ -1145,8 +1212,10 @@ void LoginDialog::updateSavedSessionAction() {
 }
 
 void LoginDialog::updateEndpointOptions() {
-    const auto policy = OpenMeeting::evaluateServiceEndpoint(_serverUrlInput->text());
-    const bool persistent = OpenMeeting::credentialPersistenceSupported() && OpenMeeting::serviceAllowsCredentialPersistence(_serverUrlInput->text());
+    const bool allowHttp = effectiveAllowInsecureHttp();
+    const auto policy = OpenMeeting::evaluateServiceEndpoint(_serverUrlInput->text(), allowHttp);
+    const bool persistent = OpenMeeting::credentialPersistenceSupported() &&
+        OpenMeeting::serviceAllowsCredentialPersistence(_serverUrlInput->text(), allowHttp);
     _rememberBox->setEnabled(!_loading && persistent && !_session.credentialOperationPending());
     _autoLoginBox->setEnabled(!_loading && persistent && !_session.credentialOperationPending() && _rememberBox->isChecked());
     _rememberBox->setText(QCoreApplication::translate("MeetingUI", "Remember sign-in"));
@@ -1314,12 +1383,16 @@ void LoginDialog::togglePasswordVisibility() {
 
 void LoginDialog::setLoading(bool loading, const QString &text) {
     _loading = loading;
-    const bool persistent = OpenMeeting::credentialPersistenceSupported() && OpenMeeting::serviceAllowsCredentialPersistence(
-        _serverUrlInput->text());
+    const bool allowHttp = effectiveAllowInsecureHttp();
+    const bool persistent = OpenMeeting::credentialPersistenceSupported() &&
+        OpenMeeting::serviceAllowsCredentialPersistence(_serverUrlInput->text(), allowHttp);
     _rememberBox->setEnabled(!loading && persistent && !_session.credentialOperationPending());
     _autoLoginBox->setEnabled(!loading && persistent && !_session.credentialOperationPending() && _rememberBox->isChecked());
     _serverUrlInput->setEnabled(!loading);
     _registrationServerUrlInput->setEnabled(!loading);
+    if (_allowInsecureHttpBox) {
+        _allowInsecureHttpBox->setEnabled(!loading && !OpenMeeting::isStartupDebugHttpForced());
+    }
     _resumeBtn->setEnabled(!loading && !_session.credentialOperationPending());
     _loginBtn->setEnabled(!loading);
     _guestBtn->setEnabled(!loading);
@@ -1428,16 +1501,18 @@ void LoginDialog::onRegisterClicked() {
         return;
     }
 
+    const bool allowHttp = effectiveAllowInsecureHttp();
     auto &session = _session;
+    session.setAllowInsecureHttp(allowHttp);
     if (!session.setServerBaseUrl(serverUrl)) {
         showError(OpenMeeting::serviceEndpointErrorMessage(
-            OpenMeeting::evaluateServiceEndpoint(serverUrl).status), _serverUrlInput);
+            OpenMeeting::evaluateServiceEndpoint(serverUrl, allowHttp).status), _serverUrlInput);
         return;
     }
     const QString registrationUrl = _registrationServerUrlInput->text().trimmed();
     if (!session.setRegistrationServerBaseUrl(registrationUrl)) {
         showError(OpenMeeting::serviceEndpointErrorMessage(
-            OpenMeeting::evaluateServiceEndpoint(registrationUrl).status), _registrationServerUrlInput);
+            OpenMeeting::evaluateServiceEndpoint(registrationUrl, allowHttp).status), _registrationServerUrlInput);
         _registrationServerUrlInput->setFocus();
         return;
     }
@@ -1470,6 +1545,7 @@ void LoginDialog::onLoginClicked() {
     const QString serverUrl = _serverUrlInput ? _serverUrlInput->text().trimmed() : QString();
     // Changing the endpoint publishes persistence state synchronously. Keep
     // this click's choices before that projection refreshes the controls.
+    const bool allowHttp = effectiveAllowInsecureHttp();
     const bool remember = _rememberBox && _rememberBox->isChecked();
     const bool automatic = _autoLoginBox && _autoLoginBox->isChecked();
     const QPointer<LoginDialog> self(this);
@@ -1484,11 +1560,12 @@ void LoginDialog::onLoginClicked() {
     }
 
     auto &session = _session;
+    session.setAllowInsecureHttp(allowHttp);
     const bool endpointAccepted = session.setServerBaseUrl(serverUrl);
     if (!self) return;
     if (!endpointAccepted) {
         showError(OpenMeeting::serviceEndpointErrorMessage(
-            OpenMeeting::evaluateServiceEndpoint(serverUrl).status), _serverUrlInput);
+            OpenMeeting::evaluateServiceEndpoint(serverUrl, allowHttp).status), _serverUrlInput);
         return;
     }
 
@@ -1515,7 +1592,9 @@ void LoginDialog::onGuestLoginClicked() {
         nickname = QCoreApplication::translate("MeetingUI", "Guest User");
     }
 
+    const bool allowHttp = effectiveAllowInsecureHttp();
     auto &session = _session;
+    session.setAllowInsecureHttp(allowHttp);
     session.loginAsGuest(nickname);
     accept();
 }

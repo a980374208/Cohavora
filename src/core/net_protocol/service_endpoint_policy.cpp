@@ -11,6 +11,7 @@ constexpr int kModeStrictHttps = 0;
 constexpr int kModeDebugHttp = 1;
 
 std::atomic<int> g_transport_mode{kModeUninitialized};
+std::atomic<bool> g_runtime_debug_http{false};
 
 unsigned char ToLowerAscii(unsigned char ch) noexcept {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch - 'A' + 'a') : ch;
@@ -146,8 +147,22 @@ bool InitializeGlobalTransportMode(bool debug_http_enabled) noexcept {
     return expected == requested;
 }
 
-bool IsGlobalDebugHttpEnabled() noexcept {
+bool IsStartupDebugHttpForced() noexcept {
     return g_transport_mode.load(std::memory_order_acquire) == kModeDebugHttp;
+}
+
+void SetRuntimeDebugHttpEnabled(bool enabled) noexcept {
+    g_runtime_debug_http.store(enabled, std::memory_order_release);
+}
+
+bool IsRuntimeDebugHttpEnabled() noexcept {
+    return g_runtime_debug_http.load(std::memory_order_acquire);
+}
+
+bool IsGlobalDebugHttpEnabled() noexcept {
+    const int mode = g_transport_mode.load(std::memory_order_acquire);
+    if (mode == kModeUninitialized) return false;
+    return mode == kModeDebugHttp || g_runtime_debug_http.load(std::memory_order_acquire);
 }
 
 CredentialValidationError ValidateAccountCredentials(

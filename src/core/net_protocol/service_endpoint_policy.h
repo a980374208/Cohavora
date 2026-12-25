@@ -64,6 +64,9 @@ struct ServiceEndpointPolicyResult {
 // Process-wide debug HTTP policy state (fail-closed until initialized).
 // Returns false only if called again with a conflicting mode.
 bool InitializeGlobalTransportMode(bool debug_http_enabled) noexcept;
+bool IsStartupDebugHttpForced() noexcept;
+void SetRuntimeDebugHttpEnabled(bool enabled) noexcept;
+bool IsRuntimeDebugHttpEnabled() noexcept;
 bool IsGlobalDebugHttpEnabled() noexcept;
 
 CredentialValidationError ValidateAccountCredentials(

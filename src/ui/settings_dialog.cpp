@@ -519,8 +519,10 @@ SettingsDialog::SettingsDialog(
 	, _paintTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
 		livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Settings, clickedAt)) {
 	setObjectName(QStringLiteral("settingsDialog"));
+	setWindowFlags((windowFlags() & ~Qt::WindowType_Mask) | Qt::Window);
+	setModal(false);
+	setWindowModality(Qt::NonModal);
 	setDialogTitle(QCoreApplication::translate("MeetingUI", "Settings"));
-	setModal(true);
 	AppTheme::setTone(
 		*this,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
