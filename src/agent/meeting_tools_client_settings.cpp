@@ -629,7 +629,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 					QCoreApplication::translate("MeetingUI", "Show the active speaker"),
 					curMedia ? std::optional<bool>(curMedia->showActiveSpeaker) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("show_danmaku"),
-					QCoreApplication::translate("MeetingUI", "Show room danmaku"),
+					QCoreApplication::translate("MeetingUI", "Show Danmaku"),
 					curMedia ? std::optional<bool>(curMedia->showDanmaku) : std::nullopt)) return false;
 			if (!addBool(QStringLiteral("stay_in_meeting_when_locked"),
 					QCoreApplication::translate("MeetingUI", "Stay in the meeting when the screen is locked"),
@@ -730,7 +730,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 				out.normalizedArgs.insert(QStringLiteral("screen_share_video_codec"), *codecOpt);
 				lines.push_back(QStringLiteral("%1 -> %2")
 					.arg(QCoreApplication::translate("MeetingUI", "Screen share codec"),
-						formatPreferenceDisplayWithParam(localizedVideoCodecLabel(*codecOpt), codecOpt->toUpper())));
+						formatPreferenceDisplayWithParam(localizedScreenShareVideoCodecLabel(*codecOpt), codecOpt->toUpper())));
 			}
 
 			if (args.contains(QStringLiteral("video_capture_width")) ||

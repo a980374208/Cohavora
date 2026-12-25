@@ -5,6 +5,7 @@ import com.cohavora.core.designsystem.S as DesignS
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.S as ModelS
 import com.cohavora.core.model.ShareQualityMode
+import com.cohavora.feature.auth.S as AuthS
 import com.cohavora.feature.contacts.S as ContactsS
 import com.cohavora.feature.home.S as HomeS
 import com.cohavora.feature.meeting.S as MeetingS
@@ -21,6 +22,8 @@ internal object AndroidUiGroundingLabels {
         // Shared base labels
         put("copilot.mode.agent", AppStrings.get(DesignS.ds_copilot_mode_agent))
         put("copilot.mode.ask", AppStrings.get(DesignS.ds_copilot_mode_ask))
+        put("copilot.action_approve", AppStrings.get(DesignS.ds_copilot_approve_btn))
+        put("copilot.action_decline", AppStrings.get(DesignS.ds_copilot_reject_btn))
         put("copilot.e2ee_authorize", AppStrings.get(DesignS.ds_copilot_e2ee_authorize_btn))
         put("copilot.e2ee_revoke", AppStrings.get(DesignS.ds_copilot_e2ee_revoke_btn))
         put("copilot.voice_input", AppStrings.get(DesignS.ds_copilot_voice_start_cd))
@@ -34,6 +37,17 @@ internal object AndroidUiGroundingLabels {
         put("nav.in_meeting", AppStrings.get(DesignS.ds_nav_meeting))
         put("nav.settings", AppStrings.get(DesignS.ds_nav_settings))
 
+        // Sign-in screen
+        put("auth.tab_sign_in", AppStrings.get(AuthS.auth_tab_account_login))
+        put("auth.tab_sign_up", AppStrings.get(AuthS.auth_tab_register))
+        put("auth.biometric_login", AppStrings.get(AuthS.auth_biometric_login_btn))
+        put("auth.remember_session", AppStrings.get(AuthS.auth_remember_session))
+        put("auth.auto_login", AppStrings.get(AuthS.auth_auto_resume_login))
+        put("auth.advanced_server", AppStrings.get(AuthS.auth_advanced_server_settings))
+        put("auth.server_url", AppStrings.get(AuthS.auth_server_url_label))
+        put("auth.reg_server_url", AppStrings.get(AuthS.auth_reg_server_url_label))
+        put("auth.allow_http", AppStrings.get(AuthS.auth_allow_http_title))
+
         // Home / Meetings lobby
         put("home.edit_profile", AppStrings.get(HomeS.home_edit_profile_cd))
         put("home.ai_assistant", AppStrings.get(HomeS.home_ai_assistant))
@@ -43,6 +57,11 @@ internal object AndroidUiGroundingLabels {
         put("home.join_meeting", AppStrings.get(HomeS.home_join_by_id))
         put("home.schedule", AppStrings.get(HomeS.home_schedule_pill))
         put("home.wireless_share", AppStrings.get(HomeS.home_wireless_share))
+        put("home.wireless_share_sheet", AppStrings.get(HomeS.home_wireless_share_sheet_title))
+        put("home.wireless_share_join", AppStrings.get(HomeS.home_wireless_share_join_btn))
+        put("home.wireless_share_quick", AppStrings.get(HomeS.home_wireless_share_quick_btn))
+        put("home.call_accept", AppStrings.get(AppS.app_call_accept))
+        put("home.call_decline", AppStrings.get(AppS.app_call_reject))
         put("home.lobby_assistant", AppStrings.get(HomeS.home_lobby_assistant_title))
         put("home.today_upcoming", AppStrings.get(HomeS.home_upcoming_schedule_count).substringBefore(" (").trim())
         put("home.new_schedule", AppStrings.get(HomeS.home_new_schedule_link))
@@ -108,6 +127,14 @@ internal object AndroidUiGroundingLabels {
         put("fx.bokeh", AppStrings.get(SettingsS.settings_fx_bokeh))
         put("fx.contours", AppStrings.get(SettingsS.settings_fx_contours))
         put("fx.custom", AppStrings.get(SettingsS.settings_fx_custom))
+        put("fx.import_theme", AppStrings.get(SettingsS.settings_fx_import_zip))
+        put("fx.share_code", AppStrings.get(SettingsS.settings_fx_import_code))
+        put("fx.clear", AppStrings.get(SettingsS.settings_fx_clear))
+        put("settings.edit_profile", AppStrings.get(SettingsS.settings_edit_profile_link).replace("›", "").trim())
+        put("settings.denoise_off", AppStrings.get(SettingsS.settings_media_effects_mode_off))
+        put("settings.denoise_plugin", AppStrings.get(SettingsS.settings_media_effects_mode_plugin))
+        put("settings.plugins_section", AppStrings.get(SettingsS.settings_media_effects_plugins_title))
+        put("settings.import_chvpack", AppStrings.get(SettingsS.settings_media_effects_import_chvpack))
         put("settings.language", AppStrings.get(SettingsS.settings_language_section))
         put("settings.mic_on_join", AppStrings.get(SettingsS.settings_auto_mic_title))
         put("settings.cam_on_join", AppStrings.get(SettingsS.settings_auto_cam_title))
@@ -157,6 +184,19 @@ internal object AndroidUiGroundingLabels {
         put("meeting.switch_cam", AppStrings.get(MeetingS.meeting_switch_camera_desc))
         put("meeting.switch_layout", AppStrings.get(MeetingS.meeting_switch_layout_desc))
         put("meeting.leave", AppStrings.get(MeetingS.meeting_leave))
+        put("meeting.leave_confirm", AppStrings.get(MeetingS.meeting_leave_confirm_title))
+        put("meeting.end_all", AppStrings.get(MeetingS.meeting_end_all))
+        put("meeting.leave_only", AppStrings.get(MeetingS.meeting_leave_only))
+        put("meeting.cancel", AppStrings.get(MeetingS.meeting_cancel))
+        put("meeting.audio_picker", AppStrings.get(MeetingS.meeting_audio_picker_title))
+        put("meeting.effects_tab_bg", AppStrings.get(MeetingS.meeting_effects_tab_bg))
+        put("meeting.effects_tab_beauty", AppStrings.get(MeetingS.meeting_effects_tab_beauty_reshape))
+        put("meeting.effects_tab_plugins", AppStrings.get(MeetingS.meeting_effects_tab_plugins))
+        put("meeting.qos_network", AppStrings.get(MeetingS.meeting_telemetry_tab_network))
+        put("meeting.qos_video", AppStrings.get(MeetingS.meeting_telemetry_tab_video))
+        put("meeting.qos_audio", AppStrings.get(MeetingS.meeting_telemetry_tab_audio))
+        put("meeting.qos_diag", AppStrings.get(MeetingS.meeting_telemetry_tab_renderer))
+        put("meeting.qos_trace", AppStrings.get(MeetingS.meeting_telemetry_tab_frame_trace))
         put("meeting.mic", AppStrings.get(MeetingS.meeting_mic_on))
         put("meeting.muted", AppStrings.get(MeetingS.meeting_mic_muted))
         put("meeting.speaker_btn", AppStrings.get(MeetingS.meeting_speaker_on))
@@ -170,7 +210,7 @@ internal object AndroidUiGroundingLabels {
         put("meeting.more_sheet", AppStrings.get(MeetingS.meeting_more_title))
         put("meeting.raise_hand", AppStrings.get(MeetingS.meeting_more_raise_hand))
         put("meeting.captions", AppStrings.get(MeetingS.meeting_more_show_captions))
-        put("meeting.participants", AppStrings.get(ModelS.model_copilot_chip_participants))
+        put("meeting.participants", AppStrings.get(MeetingS.meeting_more_participants).substringBefore(" (").trim())
         put("meeting.invite_contacts", AppStrings.get(AppS.app_invite_meeting_contacts))
         put("meeting.ai_copilot_minutes", AppStrings.get(MeetingS.meeting_copilot_title))
         put("meeting.whiteboard", AppStrings.get(MeetingS.meeting_more_whiteboard))

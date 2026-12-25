@@ -147,9 +147,31 @@ constexpr std::array<ChoiceEntry, 6> kHarmonyCodecChoices{{
     {"auto", "harmony.codec.auto", "Auto", false},
     {"h264", "H.264 (AVC)", "H.264 (AVC)", true},
     {"h265", "H.265 (HEVC)", "H.265 (HEVC)", true},
-    {"vp8", "VP8", "VP8", true},
-    {"vp9", "VP9", "VP9", true},
-    {"av1", "AV1", "AV1", true},
+    {"vp8", "harmony.codec.vp8", "VP8", false},
+    {"vp9", "harmony.codec.vp9", "VP9", false},
+    {"av1", "harmony.codec.av1", "AV1", false},
+}};
+
+constexpr std::array<ChoiceEntry, 3> kHarmonyAsrEngineModeChoices{{
+    {"offline_auto", "harmony.asr.offline", "Offline Multi-Speaker", false},
+    {"core_speech", "harmony.asr.system", "System CoreSpeech", false},
+    {"whisper", "harmony.asr.whisper", "Whisper HTTP", false},
+}};
+
+constexpr std::array<ChoiceEntry, 2> kHarmonyAiChatModeChoices{{
+    {"agent", "harmony.chat_mode.agent", "Agent Mode", false},
+    {"ask", "harmony.chat_mode.ask", "Ask Mode", false},
+}};
+
+constexpr std::array<ChoiceEntry, 3> kHarmonyCaptionDisplayModeChoices{{
+    {"bilingual", "harmony.caption.bilingual", "Bilingual", false},
+    {"translated_only", "harmony.caption.translated", "Translated Only", false},
+    {"original_only", "harmony.caption.original", "Original Only", false},
+}};
+
+constexpr std::array<ChoiceEntry, 2> kHarmonyTranslationWorkingModeChoices{{
+    {"room_agent_if_available", "harmony.trans_mode.room", "Room Agent Preferred", false},
+    {"local_only", "harmony.trans_mode.local", "Local Translation Only", false},
 }};
 
 constexpr std::array<ChoiceEntry, 3> kHarmonyEncoderModeChoices{{
@@ -386,14 +408,16 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
         "Grounding Rule: When explaining how to perform an operation in Cohavora or reporting current client settings, "
         "ALWAYS quote the exact localized menu paths, tab names, button/control labels, and option names below (or in tool 'uiDetails'). "
         "NEVER invent non-existent or removed menu names (e.g., 'User Center', 'Account / Billing', or removed legacy Contacts controls such as 'Group: All', '+ Group', 'Rename Current Group...', 'Delete Current Group'). "
-        "NEVER show raw internal enum IDs (such as 'system', 'obsidian', 'business_light', 'light', 'dark', 'teal', 'zh_CN', 'en_US', 'on_hover', 'local_only', 'local_and_remote', 'nvenc', 'qsv', 'amf', 'vaapi', 'ohos_avcodec', 'H264Hardware', 'HevcPowerSave', 'Av1Fallback', 'SystemDefault', 'BluetoothSco', 'wired_headset', 'usb_audio', 'ai_enhanced', 'standard') "
+        "NEVER show raw internal enum IDs (such as 'system', 'obsidian', 'business_light', 'light', 'dark', 'teal', 'zh_CN', 'en_US', 'on_hover', 'local_only', 'local_and_remote', 'nvenc', 'qsv', 'amf', 'vaapi', 'ohos_avcodec', 'H264Hardware', 'HevcPowerSave', 'Av1Fallback', 'SystemDefault', 'BluetoothSco', 'wired_headset', 'usb_audio', 'ai_enhanced', 'standard', 'offline_auto', 'core_speech', 'whisper', 'bilingual', 'translated_only', 'original_only', 'room_agent_if_available') "
         "as user-facing UI option labels unless the user explicitly asks for internal parameter values.");
 
     if (platform == UiGroundingPlatform::Android) {
         lines.push_back(
             "- Shared Copilot Interaction & Security Rules: "
             "Modes: " + BracketedList({L.tr("copilot.mode.agent", "Agent"), L.tr("copilot.mode.ask", "Ask")}, " vs ") +
-            " (write tools in Agent mode pause and show an interactive Confirm / Cancel card). "
+            " (write tools in Agent mode pause and show an interactive " +
+            BracketedList({L.tr("copilot.action_approve", "Approve"), L.tr("copilot.action_decline", "Decline")}, " / ") +
+            " card). "
             "'#' context chips: in-meeting supports #meeting-chat, #transcript, #telemetry, #participants, and #schedule; "
             "pre-meeting lobby ONLY supports #schedule. "
             "'/' slash commands: in-meeting only (/summary, /transcript, /diagnose); always available (/schedule, /prefs, /ask, /agent, /clear). "
@@ -407,13 +431,16 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
         lines.push_back(
             "- Shared Copilot Interaction & Security Rules: "
             "Modes: " + BracketedList({L.tr("copilot.mode.agent", "Agent"), L.tr("copilot.mode.ask", "Ask")}, " vs ") +
-            " (write tools in Agent mode pause and show an interactive Confirm / Cancel card). "
+            " (write tools in Agent mode pause and show an interactive " +
+            BracketedList({L.tr("copilot.action_approve", "Confirm"), L.tr("copilot.action_decline", "Cancel")}, " / ") +
+            " card). "
             "'#' context chips: in-meeting supports #meeting-chat, #transcript, #telemetry, #participants, and #schedule; "
             "pre-meeting lobby ONLY supports #schedule. "
             "'/' slash commands: in-meeting only (/summary, /transcript, /diagnose); always available (/schedule, /prefs, /ask, /agent, /clear). "
-            "E2EE meetings block context chips, image attachments, and cloud ASR by default until the user taps " +
+            "E2EE meetings block #meeting-chat, #transcript, #telemetry, and #participants context chips until the user taps " +
             Bracketed(L.tr("copilot.e2ee_authorize", "Authorize Context")) + " (tap " +
-            Bracketed(L.tr("copilot.e2ee_revoke", "Revoke Authorization")) + " to revoke). "
+            Bracketed(L.tr("copilot.e2ee_revoke", "Revoke Authorization")) + " to revoke; #schedule follows directory permission; image attachments remain available). "
+            "Cloud ASR is always disabled during E2EE meetings (Auto mode falls back to system/offline voice). "
             "Supports image attachments and voice dictation (" +
             Bracketed(L.tr("copilot.voice_input", "Voice Input")) + ").");
     }
@@ -421,7 +448,7 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
     lines.push_back(
         "- Shared Contacts & Organization Semantics: "
         "Every new contact requires sending a request; only recipient acceptance creates contacts on both sides. "
-        "Organization Tree starts collapsed on Desktop/Web (Android auto-expands when there is a single root department); expanding reveals next-level departments and permitted inline members. "
+        "Organization Tree starts collapsed on Desktop/Web (Android auto-expands when there is a single root department; HarmonyOS auto-expands the first root department when present); expanding reveals next-level departments and permitted inline members. "
         "Under own-department visibility ('own_dept'), ancestor departments appear as navigation nodes with restricted member lists. "
         "Employee No. (auto-assigned on joining an organization, immutable) and Job Title (editable only by the organization founder in the Web Org Admin Console) cannot be edited via user profile tools.");
 
@@ -446,6 +473,25 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
     lines.push_back("[Client UI Navigation & Operations Guide]");
     AppendSharedBaseRules(lines, L, UiGroundingPlatform::Desktop);
 
+    lines.push_back(
+        "- Sign-In Window (" + Bracketed(L.tr("Cohavora Sign In")) + "): tabs " +
+        BracketedList({
+            L.tr("Account Sign-In"),
+            L.tr("Create Account"),
+            L.tr("Guest Access"),
+        }, " / ") +
+        "; saved session quick card (" + Bracketed(L.tr("Continue")) + "), " +
+        BracketedList({
+            L.tr("Remember sign-in"),
+            L.tr("Sign in automatically"),
+        }) +
+        "; footer " + Bracketed(L.tr("Server Settings")) + " (" +
+        BracketedList({
+            L.tr("Meeting service:"),
+            L.tr("Registration service:"),
+            L.tr("Allow insecure HTTP (debug)"),
+        }) + " — off by default; HTTPS is required unless explicitly checked or launched with --debug).");
+
     const std::string account_menu_items = BracketedList({
         L.tr("Personal Profile..."),
         L.tr("Signed-in Devices..."),
@@ -466,7 +512,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
     lines.push_back(
         "- Main Window: Top bar (workspace switcher " + main_nav_tabs + "; " +
         Bracketed(L.tr("AI Copilot")) + ", " + Bracketed(kSettings) + ", " +
-        Bracketed(L.tr("Account menu")) + ": " + account_menu_items + "); banners (" +
+        Bracketed(L.tr("Account menu")) + ": " + account_menu_items +
+        ", where " + Bracketed(L.tr("Signed-in Devices...")) + " manages active devices and remote sign-out); banners (" +
         BracketedList({L.tr("Return to Meeting"), L.tr("Manage Devices")}) + ", incoming 1v1 call " +
         BracketedList({L.tr("Accept"), L.tr("Decline")}, " / ") + "); command bar (" +
         Bracketed(L.tr("Start Instant Meeting")) + " + 9-digit meeting ID input + " +
@@ -478,14 +525,20 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         Bracketed(L.tr("Enable microphone on joining")) + ", and per-meeting " +
         Bracketed(L.tr("End-to-end encryption (E2EE) for this meeting")) +
         " toggle editable at creation; " + Bracketed(L.tr("All Meetings")) + " opens " +
+        Bracketed(L.tr("All Meetings")) + " (" +
+        BracketedList({L.tr("Upcoming and Active"), L.tr("My Past Meetings")}, " / ") +
+        ") -> " + Bracketed(L.tr("View Details")) + " -> " +
         Bracketed(L.tr("Meeting Details")) + " with post-meeting " +
         BracketedList({L.tr("Chat History"), L.tr("Transcript & Minutes")}) +
         "; default preferences live in " +
         Bracketed(kSettings + " > " + kGeneral + " > " + L.tr("Default Join Preferences")) +
-        "; schedule card (" + Bracketed(L.tr("Upcoming Meetings")) + " with " +
+        "); schedule card (" + Bracketed(L.tr("Upcoming Meetings")) + " with " +
         Bracketed(L.tr("Refresh")) + "); bottom " + Bracketed(L.tr("Join Presets")) +
         " strip (Mic / Camera quick toggles, Encryption button opens " +
-        Bracketed(kSettings + " > " + kSecurity) + ", " + Bracketed(L.tr("More Settings")) + ").");
+        Bracketed(kSettings + " > " + kSecurity) + ", " + Bracketed(L.tr("More Settings")) +
+        "); closing main window minimizes to tray when " +
+        Bracketed(L.tr("Quit when the main window is closed")) +
+        " is off, or prompts a quit confirmation dialog when on.");
 
     const std::string profile_ro = BracketedList({
         L.tr("Account"),
@@ -581,8 +634,10 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             L.tr("Enable camera on joining"),
         }, " / ") + ", expandable " +
         Bracketed(L.tr("Encryption / Security Settings")) + " (" +
-        Bracketed(L.tr("Require end-to-end encryption for this session")) + ") & " +
-        Bracketed(L.tr("Advanced LiveKit Connection")) + ".");
+        Bracketed(L.tr("Require end-to-end encryption for this session")) + ", " +
+        Bracketed(L.tr("Encryption key")) + ") & " +
+        Bracketed(L.tr("Advanced LiveKit Connection")) + " (" +
+        BracketedList({L.tr("Server URL"), L.tr("Custom LiveKit Token")}) + ").");
 
     const std::string copilot_header_menu = BracketedList({
         L.tr("Reasoning Effort"),
@@ -608,8 +663,10 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             L.tr("Open Copilot settings"),
         }) + ", " + Bracketed(L.tr("Expand panel width")) + "/" +
         Bracketed(L.tr("Restore default panel width")) + ", more menu: " + copilot_more_menu +
-        "); " + Bracketed(L.tr("Conversation History")) + " view (" + copilot_history_actions +
-        "); model menu (direct model list, " + copilot_header_menu +
+        "); " + Bracketed(L.tr("Conversation History")) + " / " +
+        Bracketed(L.tr("Conversations")) + " view (" + copilot_history_actions +
+        "; delete prompts confirmation; previous user messages can be edited and resent); model menu (direct model list, " +
+        Bracketed(L.tr("Switch Profile")) + " when multiple profiles exist, " + copilot_header_menu +
         "); composer ('+' context chips #meeting-chat/#transcript/#telemetry/#participants/#schedule & " +
         Bracketed(L.tr("Attach image...")) + ", '/' slash commands /summary /transcript /diagnose /schedule /prefs /ask /agent /clear, " +
         Bracketed(L.tr("Dictation")) + " voice input card); write tools pause with Confirm / Cancel card and follow-up suggestion chips appear below replies; "
@@ -625,7 +682,7 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
 
     const std::string settings_tabs = JoinWith({kGeneral, kVideo, kAudio, kSecurity, kCopilot, kAbout}, " | ");
     lines.push_back(
-        "- " + Bracketed(kSettings) + " Navigation Tabs (exact 6 pages, with " +
+        "- " + Bracketed(kSettings) + " Navigation Tabs (modeless single-instance window — main and meeting windows stay interactive; exact 6 pages, with " +
         Bracketed(L.tr("Search settings...")) + " search bar; groups " +
         Bracketed(L.tr("Preferences")) + ": " + kGeneral + "/" + kVideo + "/" + kAudio + "; " +
         Bracketed(L.tr("Advanced & Integrations")) + ": " + kSecurity + "/" + kCopilot + "/" +
@@ -662,7 +719,9 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         Bracketed(L.tr("Appearance & Language")) + " (" + Bracketed(L.tr("Theme")) + ": " +
         L.joinChoiceLabels(kDesktopThemeChoices) + "; " +
         Bracketed(L.tr("Background effects")) + ": " + desktop_fx_choices + ", " +
-        custom_theme_actions + "; " +
+        custom_theme_actions + " [supports drag-and-drop .cohatheme/image; " +
+        Bracketed(L.tr("Local Wallpaper...")) + " includes " +
+        BracketedList({L.tr("Pointer repel"), L.tr("Apply Wallpaper")}) + "]; " +
         Bracketed(L.tr("Panel Opacity")) + ": 40%-100%; " +
         Bracketed(L.tr("Enable dynamic background effects in meetings")) + "; " +
         Bracketed(L.tr("Language")) + ": " +
@@ -686,7 +745,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         " device selector, " + Bracketed(L.tr("Enable camera on joining")) + ", " +
         Bracketed(L.tr("HD Camera Quality")) + " + resolution, " +
         Bracketed(L.tr("Beauty")) + " -> " + Bracketed(L.tr("Beauty & Video Effects")) +
-        " tabs: " + BracketedList({L.tr("Background"), L.tr("Beauty & Reshape"), L.tr("Audio & Plugins")}) + "); " +
+        " tabs: " + BracketedList({L.tr("Background"), L.tr("Beauty & Reshape"), L.tr("Effect Plugins")}) +
+        " [includes filters, 8-dim reshape, and .chvpack import; AI Audio Denoise is under Settings > Audio > Advanced Settings]); " +
         Bracketed(L.tr("Publishing codec")) + " -> " +
         Bracketed(L.tr("Video encoder")) + " (" + L.joinChoiceLabels(kDesktopVideoEncoderChoices) + "), " +
         Bracketed(L.tr("Camera codec")) + " (" + codec_choices + "), " +
@@ -746,18 +806,18 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         L.tr("Save Key"),
         L.tr("Clear Key"),
         L.tr("Test Connection"),
-        L.tr("Persist encrypted API key on this device (DPAPI / Keyring)"),
         L.tr("Model Name"),
         L.tr("Refresh Models"),
         L.tr("Reasoning Effort"),
+        L.tr("System Prompt"),
     });
     const std::string copilot_adv = BracketedList({
-        L.tr("System Prompt"),
         L.tr("Max Context Messages"),
         L.tr("Temperature"),
         L.tr("Connect Timeout"),
         L.tr("Idle Timeout"),
         L.tr("Custom Headers"),
+        L.tr("Persist encrypted API key on this device (DPAPI / Keyring)"),
         L.tr("Save Copilot chat history locally per account"),
         L.tr("Clear Saved History"),
     });
@@ -797,8 +857,11 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         Bracketed(L.tr("Advanced Runtime & Privacy")) + ": " + copilot_adv + "); "
         "2) " + Bracketed(L.tr("Speech & Dictation (ASR)")) + " (" + copilot_stt +
         "; endpoint/key fields appear when " + Bracketed(L.tr("Speech Source")) +
-        " is Custom Speech Profiles); "
-        "3) " + Bracketed(L.tr("Live Translation & Agent")) + " (" + copilot_trans + ").");
+        " is Custom Speech Profiles; prompt/VAD live in " +
+        Bracketed(L.tr("Advanced Acoustic & Recognition")) + "); "
+        "3) " + Bracketed(L.tr("Live Translation & Agent")) + " (" + copilot_trans +
+        "; translation profile/model/prompt/concurrency live in " +
+        Bracketed(L.tr("Advanced Translation & Streaming")) + ").");
 
     lines.push_back(
         "  * " + Bracketed(kSettings + " > " + kAbout) + ": version info, " +
@@ -806,9 +869,11 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             L.tr("Check for Updates"),
             L.tr("Download Update"),
             L.tr("Start Installer"),
+            L.tr("Save installation package"),
             L.tr("Cancel"),
             L.tr("Diagnostic Logs..."),
-        }) + ".");
+        }) + " (Windows shows " + Bracketed(L.tr("Start Installer")) +
+        ", Linux shows " + Bracketed(L.tr("Save installation package")) + ").");
 
     lines.push_back("- In-Meeting Operations:");
     const std::string speaker_layouts = JoinWith({
@@ -831,7 +896,14 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         Bracketed(L.tr("Reports")) + "; Meeting ID click-to-copy; duration timer; E2EE shield); " +
         Bracketed(L.tr("Hands raised")) + " button; active speaker pill; Room Agent status pill (" +
         BracketedList({L.tr("Agent Offline"), L.tr("Local Translating"), L.tr("Agent Online")}, " / ") +
-        "); " + Bracketed(L.tr("room:Layout", "Layout")) + " popup (" +
+        "; menu: " +
+        BracketedList({
+            L.tr("Open Transcript & Minutes"),
+            L.tr("Act as Room Agent (Broadcast Captions)"),
+            L.tr("Translation Target"),
+            L.tr("Show live captions"),
+            L.tr("Translation & Copilot Settings..."),
+        }) + "); " + Bracketed(L.tr("room:Layout", "Layout")) + " popup (" +
         BracketedList({L.tr("room:Gallery", "Gallery"), per_screen}) + ", " +
         Bracketed(L.tr("room:Speaker layouts", "Speaker layouts")) + ": " + speaker_layouts + ", " +
         Bracketed(L.tr("room:Show only speaking people in the member list", "Show only speaking people in the member list")) +
@@ -855,15 +927,25 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             L.tr("Pause") + "/" + L.tr("Resume"),
             L.tr("Annotate"),
             L.tr("Shared audio"),
-            L.tr("Stop Control"),
+            L.tr("room:Stop Control", "Stop Control"),
         }) + "; floating toolbar: " +
-        BracketedList({L.tr("New Share"), L.tr("Annotate"), L.tr("End Share")}) + ")";
+        BracketedList({
+            L.tr("Mute") + "/" + L.tr("Unmute"),
+            L.tr("Start Video") + "/" + L.tr("Stop Video"),
+            L.tr("Pause") + "/" + L.tr("Resume"),
+            L.tr("New Share"),
+            L.tr("Annotate"),
+            L.tr("Participants"),
+            L.tr("Chat"),
+            L.tr("More"),
+            L.tr("End Share"),
+        }) + ")";
     const std::string more_items = BracketedList({
         L.tr("Raise Hand") + "/" + L.tr("Lower Hand"),
         L.tr("Polls"),
         L.tr("Beauty & Video Effects..."),
         L.tr("Keypad (DTMF)..."),
-        L.tr("Local Recording"),
+        L.tr("Local Recording") + " (" + L.tr("Start Local Recording") + ")",
         L.tr("Diagnostic Logs..."),
     });
     std::string more_extra = show_console_button ? (", " + Bracketed(L.tr("Simulate Scenario"))) : std::string();
@@ -886,7 +968,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         Bracketed(kCopilot) + "; " + Bracketed(L.tr("Leave Meeting")) + " / " +
         Bracketed(L.tr("End Meeting")) + " (host: " +
         Bracketed(L.tr("Leave Only")) + " / " + Bracketed(L.tr("End for Everyone")) +
-        "; participant: " + Bracketed(L.tr("Leave Meeting")) + ").");
+        "; participant: " + Bracketed(L.tr("Leave Meeting")) +
+        "; closing window or Alt+F4 triggers the same confirmation).");
 
     const std::string host_actions = BracketedList({
         L.tr("Mute Participant"),
@@ -931,8 +1014,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
         BracketedList({
             L.tr("wb:Local whiteboard", "Local whiteboard"),
             L.tr("wb:Collaborative whiteboard", "Collaborative whiteboard"),
-        }, " / ") + "; tools (" + wb_tools + "; " + Bracketed(L.tr("Undo")) + "/" +
-        Bracketed(L.tr("Redo")) + "; text editor: " + Bracketed(L.tr("Apply text")) +
+        }, " / ") + "; tools (" + wb_tools + "; " + Bracketed(L.tr("wb:Undo", "Undo")) + "/" +
+        Bracketed(L.tr("wb:Redo", "Redo")) + "; text editor: " + Bracketed(L.tr("wbcanvas:Apply text", "Apply text")) +
         " / Ctrl+Enter, " + Bracketed(L.tr("Cancel")) + " / Esc); pages & host controls (" + wb_pages + ").");
 
     const std::string tile_items =
@@ -949,9 +1032,9 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
     lines.push_back(
         "  * Video Stage & Screen View: tile menu " + Bracketed(L.tr("tile:For my layout", "For my layout")) +
         " (" + tile_items + "; per-tile audio/video controls respect track publish permissions; annotation overlay toggles " +
-        Bracketed(L.tr("Draw")) + "/" + Bracketed(L.tr("Desktop mode")) + " via Esc or right-click); multi-page " +
+        Bracketed(L.tr("anno:Draw", "Draw")) + "/" + Bracketed(L.tr("anno:Desktop mode", "Desktop mode")) + " via Esc or right-click); floating glass " +
         Bracketed(L.tr("room:Video pages", "Video pages")) +
-        " (" + BracketedList({
+        " capsule (Wayland/headless falls back inline; Alt+PgUp / Alt+PgDown / Ctrl+G; " + BracketedList({
             L.tr("room:Previous video page", "Previous video page"),
             L.tr("room:Next video page", "Next video page"),
             L.tr("room:Jump to page", "Jump to page"),
@@ -976,6 +1059,25 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         " (" + Bracketed(tab_in_meeting) + " appears dynamically only while an active meeting is joined).");
 
     lines.push_back(
+        "- Sign-In Screen: tabs " +
+        BracketedList({
+            L.tr("auth.tab_sign_in", "Sign In"),
+            L.tr("auth.tab_sign_up", "Sign Up"),
+        }, " / ") +
+        " (note: NO Guest mode on Android); " +
+        BracketedList({
+            L.tr("auth.biometric_login", "Fingerprint / Face Sign-In"),
+            L.tr("auth.remember_session", "Remember session"),
+            L.tr("auth.auto_login", "Auto sign-in"),
+        }) +
+        "; collapsible " + Bracketed(L.tr("auth.advanced_server", "Advanced Server Settings")) +
+        " (" + BracketedList({
+            L.tr("auth.server_url", "App Server (REST / WS)"),
+            L.tr("auth.reg_server_url", "Registration & Auth Server"),
+            L.tr("auth.allow_http", "Allow insecure HTTP (debug)"),
+        }) + " — off by default).");
+
+    lines.push_back(
         "- " + Bracketed(tab_meetings) + " Lobby Screen: Top bar (avatar -> " +
         Bracketed(L.tr("home.edit_profile", "Edit profile")) + ", user ID pill tap-to-copy, " +
         Bracketed(L.tr("home.ai_assistant", "AI Assistant")) + ", " +
@@ -987,8 +1089,13 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         BracketedList({
             L.tr("home.schedule", "Schedule"),
             L.tr("home.wireless_share", "Wireless Share"),
-        }) + "); " + Bracketed(L.tr("home.lobby_assistant", "Lobby AI Assistant")) +
-        " sheet card; " + Bracketed(L.tr("home.today_upcoming", "Today & Upcoming")) +
+        }) + " -> " + Bracketed(L.tr("home.wireless_share_sheet", "Wireless Screen Share")) +
+        " sheet with " + BracketedList({
+            L.tr("home.wireless_share_join", "Join & Share Screen"),
+            L.tr("home.wireless_share_quick", "Start Instant Share Meeting"),
+        }, " / ") + "); " + Bracketed(L.tr("home.ai_assistant", "AI Assistant")) +
+        " entry card (opens " + Bracketed(L.tr("home.lobby_assistant", "Lobby AI Assistant")) +
+        " sheet); " + Bracketed(L.tr("home.today_upcoming", "Today & Upcoming")) +
         " schedule list (" + Bracketed(L.tr("home.new_schedule", "+ New")) + ", " +
         BracketedList({
             L.tr("home.join_now", "Join Now"),
@@ -999,11 +1106,16 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
             L.tr("home.copy_invite", "Copy Invite"),
             L.tr("home.edit", "Edit"),
             L.tr("home.cancel_meeting", "Cancel Meeting"),
-        }) + "; passcode-protected meetings prompt for password; incoming 1v1 calls show top banner with Answer / Decline). Note: Account password and biometric quick sign-in live under " +
+        }) + "; passcode-protected meetings prompt for password; incoming 1v1 calls show top banner with " +
+        BracketedList({
+            L.tr("home.call_accept", "Answer"),
+            L.tr("home.call_decline", "Decline"),
+        }, " / ") + "). Note: Account password and biometric quick sign-in live under " +
         Bracketed(tab_settings + " > " + L.tr("settings.sharing_security", "Sharing & Security") +
                   " > " + L.tr("settings.security_e2ee", "Security & E2EE")) +
-        " (password also accessible from " + Bracketed(L.tr("home.edit_profile", "Edit profile")) +
-        "), not on the lobby screen.");
+        " (password also accessible from " + Bracketed(tab_settings) + " root profile card -> " +
+        Bracketed(L.tr("settings.edit_profile", "Edit profile")) +
+        ", NOT from the lobby avatar edit sheet).");
 
     lines.push_back(
         "- " + Bracketed(tab_contacts) + " Workspace: Top bar (" +
@@ -1039,7 +1151,11 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         Bracketed(L.tr("settings.theme", "Appearance Theme (Instant Switch)")) + ": " +
         L.joinChoiceLabels(kMobileThemeChoices) + "; " +
         Bracketed(L.tr("settings.bg_effects", "Background effects")) + " card: " + android_fx_choices +
-        ", custom theme import/share code/clear, " +
+        ", " + BracketedList({
+            L.tr("fx.import_theme", "Import .cohatheme"),
+            L.tr("fx.share_code", "Share code"),
+            L.tr("fx.clear", "Clear"),
+        }, " / ") + ", " +
         Bracketed(L.tr("settings.panel_opacity", "Panel Opacity")) + " 40%-100% (default 72%; disabled/fixed opaque in " +
         L.tr("fx.simple", "Simple") + " mode), " +
         Bracketed(L.tr("settings.bg_idle_power_save", "Background idle power saving")) + "; " +
@@ -1056,9 +1172,16 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         Bracketed(L.tr("settings.audio_route", "Default audio route")) + ": " +
         L.joinChoiceLabels(kAndroidAudioRouteChoices) + ", mic/speaker self-check, " +
         Bracketed(L.tr("settings.ai_denoise", "AI Audio Denoise & 3A Coordination")) +
+        " [" + BracketedList({
+            L.tr("settings.denoise_off", "Off"),
+            "RNNoise",
+            "GTCRN",
+            L.tr("settings.denoise_plugin", "Plugin"),
+        }, " / ") + "]" +
         ") | sub-tab " + Bracketed(L.tr("settings.av.video", "Video & Encoding")) + " (" +
         Bracketed(L.tr("settings.cam_preview", "Camera2 local preview check")) + ", " +
-        Bracketed(L.tr("settings.beauty", "Beauty")) + ", " +
+        Bracketed(L.tr("settings.beauty", "Beauty")) +
+        " [LUT filters, fine retouch, up to 2-face reshape], " +
         Bracketed(L.tr("settings.preview_cam", "Preview camera")) + " (" +
         L.tr("settings.cam.front", "Front") + "/" + L.tr("settings.cam.rear", "Rear") + "), " +
         Bracketed(L.tr("settings.mirror_preview", "Mirror local preview")) + ", " +
@@ -1066,7 +1189,10 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         " 360p/540p/720p/1080p, " +
         Bracketed(L.tr("settings.hw_encoder", "Hardware encoder preference")) + ": " +
         L.joinChoiceLabels(kAndroidCodecChoices) + ", " +
-        Bracketed(L.tr("settings.av.uplink_diag", "Live Audio & Video Uplink Diagnostics")) + ", .chvpack plugins); "
+        Bracketed(L.tr("settings.av.uplink_diag", "Live Audio & Video Uplink Diagnostics")) + ", " +
+        Bracketed(L.tr("settings.plugins_section", "Media Plugins & .chvpack Packs")) +
+        " [" + Bracketed(L.tr("settings.import_chvpack", "Import .chvpack")) +
+        "; optional split plugin APKs .plugin.ai.litert/.plugin.ai.qnn/.plugin.asr auto-load with no separate APK page]); "
         "3) " + Bracketed(L.tr("settings.sharing_security", "Sharing & Security")) + ": sub-tab " +
         Bracketed(L.tr("settings.share_tab", "Screen Sharing")) + " (" +
         BracketedList({
@@ -1083,7 +1209,7 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
             L.tr("settings.e2ee_key", "Meeting shared key (printable ASCII)"),
             L.tr("settings.biometric", "Fingerprint / Face Quick Sign-In"),
             L.tr("settings.change_password", "Change Login Password"),
-        }) + "); "
+        }) + "; note: Android Settings UI has NO local encrypted meeting history toggle); "
         "4) " + Bracketed(L.tr("settings.group.ai_collab", "AI & Collaboration")) + " > " +
         Bracketed(L.tr("settings.ai_assistant", "AI Assistant")) + ": sub-tabs " +
         BracketedList({
@@ -1119,7 +1245,13 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
             L.tr("meeting.switch_cam", "Switch camera"),
             L.tr("meeting.switch_layout", "Switch layout"),
             L.tr("meeting.leave", "Leave"),
-        }) + "); "
+        }) + " [host tapping " + Bracketed(L.tr("meeting.leave", "Leave")) +
+        " opens " + Bracketed(L.tr("meeting.leave_confirm", "Leave or End Meeting")) +
+        ": " + BracketedList({
+            L.tr("meeting.end_all", "End Meeting for All"),
+            L.tr("meeting.leave_only", "Leave Only"),
+            L.tr("meeting.cancel", "Cancel"),
+        }, " / ") + "; non-hosts leave immediately]); " +
         "Bottom toolbar has EXACTLY 6 primary buttons: " +
         BracketedList({
             L.tr("meeting.mic", "Mic On") + "/" + L.tr("meeting.muted", "Muted"),
@@ -1154,12 +1286,33 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
             L.tr("meeting.effects", "Effects & Plugins"),
             L.tr("meeting.settings", "Settings"),
         }) + " (after recording, export .wav from the top card; " +
+        Bracketed(L.tr("meeting.audio_route_tile", "Audio: ...")) +
+        " opens " + Bracketed(L.tr("meeting.audio_picker", "Select Audio Output")) +
+        " for this meeting only; conditional tiles: " +
+        Bracketed(L.tr("meeting.invite_contacts", "Invite contacts")) + " non-1v1, " +
+        Bracketed(L.tr("meeting.reenter_key", "Re-enter Key")) + " E2EE only, " +
+        Bracketed(L.tr("meeting.pip_tile", "PiP")) + " when supported, " +
+        Bracketed(L.tr("meeting.dtmf", "Keypad (DTMF)")) + " SIP & non-E2EE; " +
         Bracketed(L.tr("meeting.share_controls", "Share Controls")) +
-        " switches clarity preset Smooth/Clarity, pause/resume, cross-app annotation, stop share; " +
+        " adjusts clarity preset during active share — or " +
+        Bracketed(L.tr("meeting.share_shield", "Share Shield")) +
+        " before share when prompt skipped — plus pause/resume, cross-app annotation, stop share; " +
         Bracketed(L.tr("meeting.effects", "Effects & Plugins")) +
-        " has 3 tabs: background, beauty/reshape, plugins; " +
+        " has 3 tabs: " +
+        BracketedList({
+            L.tr("meeting.effects_tab_bg", "Background"),
+            L.tr("meeting.effects_tab_beauty", "Beauty & Reshape"),
+            L.tr("meeting.effects_tab_plugins", "Plugins"),
+        }, " / ") + "; " +
         Bracketed(L.tr("meeting.qos_sheet", "Live QoS · A/V Diagnostics")) +
-        " has 5 tabs: Network/Video/Audio/Render & Diag/Frame Trace); stage corner buttons during share/landscape (" +
+        " has 5 tabs: " +
+        BracketedList({
+            L.tr("meeting.qos_network", "Network"),
+            L.tr("meeting.qos_video", "Video"),
+            L.tr("meeting.qos_audio", "Audio"),
+            L.tr("meeting.qos_diag", "Render & Diag"),
+            L.tr("meeting.qos_trace", "Frame Trace"),
+        }, " / ") + "); stage corner buttons during share/landscape (" +
         BracketedList({
             L.tr("meeting.remote_control", "Request remote control"),
             L.tr("meeting.annotate_shared", "Annotate on shared screen"),
@@ -1168,7 +1321,7 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         " supports recipient selector (Everyone/private), message recall, " +
         Bracketed(L.tr("meeting.danmaku_send", "Danmaku")) + ", and attachments; " +
         Bracketed(L.tr("meeting.participants", "Participants")) +
-        " includes host controls (mute all/unmute all, per-member mute/spotlight/remove); " +
+        " includes host controls (mute all/unmute all, per-member mute/spotlight/remove; NO transfer-host or request-camera-on buttons in Android UI); " +
         Bracketed(L.tr("meeting.whiteboard", "Whiteboard")) +
         " has 10 drawing tools and a multi-page indicator pill.");
 
@@ -1197,6 +1350,25 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
         "- HarmonyOS Navigation Shell: Bottom glass bar (or left rail on >=600vp screens) has tabs " +
         BracketedList({tab_home, tab_contacts, tab_meeting, tab_settings}, " / ") +
         " (" + Bracketed(tab_meeting) + " appears dynamically only while in an active meeting and renders full-screen).");
+
+    lines.push_back(
+        "- Sign-In Screen: tabs " +
+        BracketedList({
+            L.tr("auth.tab_sign_in", "Sign In"),
+            L.tr("auth.tab_register", "Register"),
+        }, " / ") +
+        " (Guest tab is hidden/disabled in production; default server URL is empty); " +
+        BracketedList({
+            L.tr("auth.remember", "Remember account"),
+            L.tr("auth.auto_login", "Auto sign-in"),
+            L.tr("auth.biometric", "Biometric Quick Sign-In"),
+        }) +
+        "; collapsible " + Bracketed(L.tr("auth.advanced_server", "Advanced Server Configuration")) +
+        " (" + BracketedList({
+            L.tr("auth.server_url", "Business Server (REST / WS)"),
+            L.tr("auth.reg_url", "Registration / Auth Server"),
+            L.tr("auth.allow_http", "Allow HTTP Cleartext"),
+        }) + " — off by default; Settings has NO server URL or HTTP cleartext toggle after sign-in).");
 
     lines.push_back(
         "- " + Bracketed(tab_home) + " Screen: Top bar (avatar -> " +
@@ -1244,6 +1416,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("contacts.audio_call", "Audio Call"),
             L.tr("contacts.video_call", "Video Call"),
             L.tr("contacts.invite_meeting", "Invite to Meeting"),
+            L.tr("contacts.add_friend", "Send Friend Request"),
             L.tr("contacts.remove_contact", "Remove Contact"),
         }) + ").");
 
@@ -1283,10 +1456,10 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("settings.prefer_front_cam", "Prefer Front Camera by Default"),
             L.tr("settings.video_quality", "Video Quality Preset"),
             L.tr("settings.encoder_policy", "Encoder Acceleration Policy"),
-        }) + ": " + L.joinChoiceLabels(kHarmonyEncoderModeChoices) + ", " +
+        }) + " [360p/540p/720p/1080p]: " + L.joinChoiceLabels(kHarmonyEncoderModeChoices) + ", " +
         Bracketed(L.tr("settings.video_codec", "Preferred Video Codec")) + ": " +
         L.joinChoiceLabels(kHarmonyCodecChoices) + ", " +
-        Bracketed(L.tr("settings.beauty", "Beauty")) + " -> 4-tab Video Effects sheet: Background/Beauty/Reshape/Plugins) | sub-tab " +
+        Bracketed(L.tr("settings.beauty", "Beauty")) + " -> 4-tab Video Effects sheet: Background/Beauty/Reshape/Plugins [filter presets, fine retouch, LiteRT model pack status]) | sub-tab " +
         Bracketed(L.tr("settings.av.audio", "Audio & Recorder")) + " (" +
         Bracketed(L.tr("settings.audio_route", "Audio Output Route")) + ": " +
         L.joinChoiceLabels(kHarmonyAudioRouteChoices) + ", mic level/speaker tone/3s loopback test, DSP NS/AGC/AEC, " +
@@ -1301,7 +1474,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("settings.share_floating", "Floating Control Bar"),
             L.tr("settings.share_high_clarity", "High Clarity Preset (1440p)"),
             L.tr("settings.share_skip_prompt", "Skip Pre-Share Confirmation"),
-        }) + "); "
+        }) + "; note: cross-app system float-ball ACL permissions are disabled in release builds — foreground uses in-app overlay/SubWindow and background falls back to persistent system notification controls); "
         "5) " + Bracketed(L.tr("settings.security_privacy", "Security & Privacy")) + " (" +
         BracketedList({
             L.tr("settings.e2ee_default", "Enable E2EE by Default"),
@@ -1309,7 +1482,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("settings.e2ee_key", "Preset Room E2EE Passphrase"),
             L.tr("settings.biometric", "Fingerprint / Face Quick Sign-In"),
             L.tr("settings.change_password_link", "Change Login Password"),
-        }) + "); "
+        }) + "; note: HarmonyOS Settings UI has NO local encrypted meeting history toggle); "
         "6) " + Bracketed(L.tr("settings.group.copilot_diag", "Copilot & Diagnostics")) + " > " +
         Bracketed(L.tr("settings.ai_copilot", "AI Copilot")) + ": sub-tabs " +
         BracketedList({
@@ -1318,9 +1491,17 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("settings.ai.copilot_subtitles", "Copilot & Subtitles"),
         }) + " (multi-profile/provider presets/reasoning/ASR/VAD/translation; " +
         BracketedList({
+            L.tr("settings.ai.voice_mode", "Copilot Voice Input Mode"),
+            L.tr("settings.ai.asr_mode", "ASR Engine Mode"),
+            L.tr("settings.ai.chat_mode", "Default Copilot Mode"),
+            L.tr("settings.ai.caption_mode", "Caption Display Mode"),
+            L.tr("settings.ai.trans_mode", "Translation Working Mode"),
+            L.tr("settings.ai.include_local_mic", "Include Local Mic in Translation"),
             L.tr("settings.ai.auto_captions", "Auto-Start Captions on Join"),
             L.tr("settings.ai.bilingual_trans", "Live Bilingual Translation"),
             L.tr("settings.ai.auto_minutes", "Auto-Generate Minutes on Leave"),
+            L.tr("settings.open_minutes", "Open AI Minutes History"),
+            L.tr("settings.ai.clear_history", "Clear Account AI Chat History"),
         }) + "; permissions: " +
         BracketedList({
             L.tr("settings.ai.allow_actions", "Allow Copilot Meeting Actions"),
@@ -1336,7 +1517,14 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
     lines.push_back(
         "- " + Bracketed(tab_meeting) + " Stage & Controls: "
         "Top bar (title tap-to-copy ID, E2EE shield, raised hands badge, recording pill, clickable QoS pill -> " +
-        Bracketed(L.tr("meeting.telemetry", "Network & Media Telemetry")) + ", layout switcher " +
+        Bracketed(L.tr("meeting.telemetry", "Network & Media Telemetry")) +
+        " [5 tabs: " + BracketedList({
+            L.tr("meeting.qos_network", "Network"),
+            L.tr("meeting.qos_video", "Video"),
+            L.tr("meeting.qos_audio", "Audio"),
+            L.tr("meeting.qos_trace", "Frame Trace"),
+            L.tr("meeting.qos_diag", "Render / Diagnostics"),
+        }, " / ") + "], layout switcher " +
         BracketedList({
             L.tr("meeting.layout_grid", "Grid"),
             L.tr("meeting.layout_speaker", "Speaker"),
@@ -1346,7 +1534,15 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("meeting.landscape", "Landscape"),
             L.tr("meeting.float", "Float"),
             L.tr("meeting.leave", "Leave"),
-        }) + "); "
+        }) + " [" + Bracketed(L.tr("meeting.float", "Float")) +
+        " & " + Bracketed(L.tr("meeting.pip", "Picture-in-Picture")) +
+        " use ArkUI PiPWindow; tapping " + Bracketed(L.tr("meeting.leave", "Leave")) +
+        " opens " + Bracketed(L.tr("meeting.leave_title", "Leave Meeting?")) +
+        ": " + BracketedList({
+            L.tr("meeting.leave_only", "Leave Only"),
+            L.tr("meeting.end_all", "End Meeting for All"),
+            L.tr("meeting.cancel", "Cancel"),
+        }, " / ") + "]); "
         "Bottom dock has EXACTLY 6 primary buttons: " +
         BracketedList({
             L.tr("meeting.mic", "Mic"),
@@ -1371,18 +1567,31 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("meeting.local_recording", "Local Recording"),
             L.tr("meeting.audio_route_tile", "Audio: <route>"),
             L.tr("meeting.av_statistics", "A/V Statistics"),
-            L.tr("meeting.share_protection", "Share Protection"),
+            L.tr("meeting.share_protection", "Share Protection") + "/" +
+            L.tr("meeting.share_control", "Share Control") + " (switches while sharing)",
             L.tr("meeting.voice_mode", "Voice Mode"),
             L.tr("meeting.pip", "Picture-in-Picture"),
-            L.tr("meeting.flip_camera", "Flip Camera"),
+            L.tr("meeting.flip_camera", "Flip Camera") + " (when camera on)",
             L.tr("meeting.danmaku_send", "Danmaku"),
             L.tr("meeting.danmaku", "Show Danmaku"),
             L.tr("meeting.polls", "Polls"),
             L.tr("meeting.effects", "Effects"),
             L.tr("meeting.sip_dialpad", "SIP Dialpad"),
-            L.tr("meeting.recover_key", "Recover Key"),
+            L.tr("meeting.recover_key", "Recover Key") + " (E2EE only)",
             L.tr("meeting.settings", "Meeting Settings"),
-        }) + "; " + Bracketed(L.tr("meeting.chat", "Chat")) +
+        }) + "; active local share top pill opens " +
+        Bracketed(L.tr("share.active_sheet", "Active Screen Share")) + " (" +
+        BracketedList({
+            L.tr("share.pause", "Pause Share") + "/" + L.tr("share.resume", "Resume Share"),
+            L.tr("share.annotate", "Annotate Screen"),
+            L.tr("share.stop", "Stop Sharing"),
+        }) + "); remote share stage actions (" +
+        BracketedList({
+            L.tr("share.rotate", "Rotate"),
+            L.tr("share.annotate", "Annotate Screen"),
+            L.tr("share.request_control", "Request Control") + "/" +
+            L.tr("share.release_control", "Release Control"),
+        }) + "); " + Bracketed(L.tr("meeting.chat", "Chat")) +
         " supports private chat, message recall, file attachments, and " +
         Bracketed(L.tr("meeting.danmaku_send", "Danmaku")) + "; " +
         Bracketed(L.tr("meeting.participants", "Participants")) +
@@ -1521,6 +1730,19 @@ std::string NormalizeHarmonyLanguageParam(std::string_view raw) {
         return "system";
     }
     return std::string(raw);
+}
+
+std::string LookupTranslateTargetLanguageLabel(std::string_view raw) {
+    const std::string norm = Trim(raw);
+    if (EqualsIgnoreCase(norm, "zh")) return "中文";
+    if (EqualsIgnoreCase(norm, "zh-cn") || EqualsIgnoreCase(norm, "zh_cn")) return "简体中文";
+    if (EqualsIgnoreCase(norm, "en") || EqualsIgnoreCase(norm, "en-us") || EqualsIgnoreCase(norm, "en_us")) return "English";
+    if (EqualsIgnoreCase(norm, "ja")) return "日本語";
+    if (EqualsIgnoreCase(norm, "ko")) return "한국어";
+    if (EqualsIgnoreCase(norm, "fr")) return "Français";
+    if (EqualsIgnoreCase(norm, "de")) return "Deutsch";
+    if (EqualsIgnoreCase(norm, "es")) return "Español";
+    return norm;
 }
 
 std::string NormalizeHarmonyEncoderModeParam(const Json& val) {
@@ -1940,7 +2162,12 @@ Json BuildHarmonyPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     if (auto it = payload.find("shareQualityMode"); it != payload.end() && it->is_string()) {
         const std::string norm = NormalizeShareQualityParam(it->get_ref<const std::string&>());
         details["shareQualityMode"] = MakeDetailEntry(
-            MakeUiPath({kSettings, kShare, L.tr("settings.share_high_clarity", "High Clarity Preset (1440p)")}),
+            MakeUiPath({
+                L.tr("nav.meeting", "Meeting"),
+                L.tr("meeting.more", "More"),
+                L.tr("meeting.share_protection", "Share Protection"),
+                L.tr("meeting.share_quality", "Quality Preference"),
+            }),
             L.lookupChoiceLabel(kMobileShareQualityChoices, norm),
             "screen_share_resolution",
             L.buildChoiceOptionsArray(kMobileShareQualityChoices));
@@ -1988,28 +2215,28 @@ Json BuildHarmonyPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     }
     if (auto it = payload.find("asrEngineMode"); it != payload.end() && it->is_string()) {
         details["asrEngineMode"] = MakeReadOnlyDetailEntry(
-            MakeUiPath({kSettings, kAi, L.tr("settings.ai.speech_asr", "Speech & ASR")}),
-            it->get_ref<const std::string&>());
+            MakeUiPath({kSettings, kAi, L.tr("settings.ai.speech_asr", "Speech & ASR"), L.tr("settings.ai.asr_mode", "ASR Engine Mode")}),
+            L.lookupChoiceLabel(kHarmonyAsrEngineModeChoices, it->get_ref<const std::string&>()));
     }
     if (auto it = payload.find("copilotTranslateTargetLang"); it != payload.end() && it->is_string()) {
         details["copilotTranslateTargetLang"] = MakeReadOnlyDetailEntry(
-            MakeUiPath({kSettings, kAi, kAiSubtitles}),
-            it->get_ref<const std::string&>());
+            MakeUiPath({kSettings, kAi, kAiSubtitles, L.tr("settings.ai.translate_lang", "Target Translation Language")}),
+            LookupTranslateTargetLanguageLabel(it->get_ref<const std::string&>()));
     }
     if (auto it = payload.find("aiChatMode"); it != payload.end() && it->is_string()) {
         details["aiChatMode"] = MakeReadOnlyDetailEntry(
-            MakeUiPath({kSettings, kAi, kAiSubtitles}),
-            it->get_ref<const std::string&>());
+            MakeUiPath({kSettings, kAi, kAiSubtitles, L.tr("settings.ai.chat_mode", "Default Copilot Mode")}),
+            L.lookupChoiceLabel(kHarmonyAiChatModeChoices, it->get_ref<const std::string&>()));
     }
     if (auto it = payload.find("captionDisplayMode"); it != payload.end() && it->is_string()) {
         details["captionDisplayMode"] = MakeReadOnlyDetailEntry(
-            MakeUiPath({kSettings, kAi, kAiSubtitles}),
-            it->get_ref<const std::string&>());
+            MakeUiPath({kSettings, kAi, kAiSubtitles, L.tr("settings.ai.caption_mode", "Caption Display Mode")}),
+            L.lookupChoiceLabel(kHarmonyCaptionDisplayModeChoices, it->get_ref<const std::string&>()));
     }
     if (auto it = payload.find("translationWorkingMode"); it != payload.end() && it->is_string()) {
         details["translationWorkingMode"] = MakeReadOnlyDetailEntry(
-            MakeUiPath({kSettings, kAi, kAiSubtitles}),
-            it->get_ref<const std::string&>());
+            MakeUiPath({kSettings, kAi, kAiSubtitles, L.tr("settings.ai.trans_mode", "Translation Working Mode")}),
+            L.lookupChoiceLabel(kHarmonyTranslationWorkingModeChoices, it->get_ref<const std::string&>()));
     }
     return details;
 }

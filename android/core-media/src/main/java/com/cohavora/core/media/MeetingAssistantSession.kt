@@ -2359,9 +2359,9 @@ internal class MeetingAssistantSession(
             )
             if (mode == AiChatMode.Agent && allowActions) {
                 blocks.add(
-                    "State-changing tools DO NOT execute immediately: calling a write tool pauses execution and displays an interactive Confirm / Cancel button card to the user. " +
+                    "State-changing tools DO NOT execute immediately: calling a write tool pauses execution and displays an interactive Approve / Decline button card to the user. " +
                         "When the user asks to schedule, start, join, update, or cancel a meeting, call a contact, or update preferences and the core target/time is clear, " +
-                        "fill sensible defaults for omitted optional fields (such as default meeting title and 60-minute duration) and CALL the write tool immediately so the Confirm / Cancel card appears. " +
+                        "fill sensible defaults for omitted optional fields (such as default meeting title and 60-minute duration) and CALL the write tool immediately so the Approve / Decline card appears. " +
                         "Do NOT ask the user to confirm in plain text without calling the tool. " +
                         "Only if the request cannot be executed as stated (for example, a requested start time is in the past or the target is ambiguous), " +
                         "briefly explain why, propose concrete alternatives, and emit each concrete choice as a clickable option in <cohavora_followups>."

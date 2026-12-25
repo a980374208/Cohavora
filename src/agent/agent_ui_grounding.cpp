@@ -33,6 +33,14 @@ QString wbTr(const char *source) {
 	return QCoreApplication::translate("MeetingUI::WhiteboardPanel", source);
 }
 
+QString annoTr(const char *source) {
+	return QCoreApplication::translate("MeetingUI::AnnotationOverlayWindow", source);
+}
+
+QString wbCanvasTr(const char *source) {
+	return QCoreApplication::translate("MeetingUI::WhiteboardCanvas", source);
+}
+
 std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 	nlohmann::json labels = nlohmann::json::object();
 	const auto putUi = [&](const char *key) {
@@ -87,6 +95,7 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		"Encrypt meetings joined from meeting details", "Encrypt all meetings",
 		"Save encrypted meeting history locally",
 		"Models & Chat", "Display Name", "Temperature", "Max Context Messages",
+		"Input & Output Devices", "Speaker", "Microphone",
 		"In-Meeting", "Show Danmaku", "Hide Danmaku",
 	};
 	for (const char *key : kPreferenceUiKeys) {
@@ -136,15 +145,24 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Search settings...", "Preferences", "Advanced & Integrations",
 			"Import Theme...", "Share Code...", "Local Wallpaper...", "Clear Custom",
 			"Meeting Display & Window", "Beauty", "Beauty & Video Effects",
-			"Beauty & Video Effects...", "Background", "Beauty & Reshape", "Audio & Plugins",
+			"Beauty & Video Effects...", "Background", "Beauty & Reshape", "Effect Plugins",
 			"Advanced Settings", "AI Audio Denoise",
-			"Input & Output Devices", "Speaker", "Test Speaker",
+			"Test Speaker",
+			"Cohavora Sign In", "Account Sign-In", "Create Account", "Guest Access",
+			"Continue", "Remember sign-in", "Sign in automatically", "Server Settings",
+			"Meeting service:", "Registration service:", "Allow insecure HTTP (debug)",
+			"Upcoming and Active", "My Past Meetings", "View Details",
+			"Server URL", "Custom LiveKit Token", "Switch Profile", "Conversations",
+			"Pointer repel", "Apply Wallpaper", "Save installation package",
+			"Start Local Recording", "Act as Room Agent (Broadcast Captions)",
+			"Translation Target", "Translation & Copilot Settings...",
 		};
 		for (const char *key : kNavigationUiKeys) {
 			putUi(key);
 		}
+		putPrefixed("Open Transcript & Minutes", uiTr("Open Transcript && Minutes").replace(QStringLiteral("&&"), QStringLiteral("&")));
 		static constexpr const char *const kMoreNavigationUiKeys[] = {
-			"Microphone", "Test Microphone", "Audio Behavior",
+			"Test Microphone", "Audio Behavior",
 			"Encryption key", "Save key", "Clear key",
 			"Active Profile", "Protocol Dialect", "Base URL / Endpoint",
 			"API Key / Bearer Token", "Save Key", "Clear Key", "Test Connection",
@@ -155,7 +173,7 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Speech Model", "Auto-Send Pause", "VAD Threshold", "VAD Silence Split",
 			"Target Language", "Translation Profile", "Translation Model Override",
 			"Translation Prompt", "Max Concurrent Streaming Connections", "Idle Stream Release",
-			"Speech Recognition & Dictation (ASR / STT)", "Live Translation & Room Agent",
+			"Advanced Acoustic & Recognition", "Advanced Translation & Streaming",
 			"Speech & Dictation (ASR)", "Live Translation & Agent",
 			"Connection & Model", "Advanced Runtime & Privacy", "Custom Headers",
 			"Speech Source", "Recognition Language", "Recognition Prompt",
@@ -170,7 +188,7 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Console", "Simulate", "Simulate Scenario",
 			"Mute", "Unmute", "Enable Speaker", "Start Video", "Stop Video",
 			"Stop Sharing", "Select a Source to Share", "Screen", "Window",
-			"Share quality", "Share system audio", "Pause", "Resume", "Stop Control",
+			"Share quality", "Share system audio", "Pause", "Resume",
 			"New Share", "End Share", "Send Danmaku", "Polls",
 		};
 		for (const char *key : kMoreNavigationUiKeys) {
@@ -185,8 +203,7 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 			"Mute Participant", "Request Unmute", "Turn Off Participant Video", "Request Camera On",
 			"Transfer Host", "Remove from Meeting",
 			"Mute Myself", "Enable Microphone", "Turn Off Camera", "Turn On Camera",
-			"Draw", "Desktop mode", "Draw on shared screen", "Undo my annotation", "Clear my annotations",
-			"Undo", "Redo", "Apply text",
+			"Draw on shared screen", "Undo my annotation", "Clear my annotations",
 		};
 		for (const char *key : kRoomActionKeys) {
 			putUi(key);
@@ -213,6 +230,12 @@ std::string buildDesktopLabelsJson(bool includeNavigationLabels) {
 		putPrefixed("room:Previous video page", roomTr("Previous video page"));
 		putPrefixed("room:Next video page", roomTr("Next video page"));
 		putPrefixed("room:Jump to page", roomTr("Jump to page"));
+		putPrefixed("room:Stop Control", roomTr("Stop Control"));
+		putPrefixed("anno:Draw", annoTr("Draw"));
+		putPrefixed("anno:Desktop mode", annoTr("Desktop mode"));
+		putPrefixed("wb:Undo", wbTr("Undo"));
+		putPrefixed("wb:Redo", wbTr("Redo"));
+		putPrefixed("wbcanvas:Apply text", wbCanvasTr("Apply text"));
 
 		putPrefixed("wb:Pen", wbTr("Pen"));
 		putPrefixed("wb:Highlighter", wbTr("Highlighter"));
@@ -300,6 +323,10 @@ QString localizedVideoEncoderLabel(const QString &encoderPref) {
 
 QString localizedVideoCodecLabel(const QString &codec) {
 	return lookupPreferenceChoice("cameraVideoCodec", codec);
+}
+
+QString localizedScreenShareVideoCodecLabel(const QString &codec) {
+	return lookupPreferenceChoice("screenShareVideoCodec", codec);
 }
 
 QString localizedScreenShareResolutionLabel(const QString &resPreset) {

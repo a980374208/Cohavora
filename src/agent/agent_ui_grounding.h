@@ -20,6 +20,7 @@ namespace OpenMeeting {
 [[nodiscard]] QString localizedReceiveResolutionMatchLabel(const QString &mode);
 [[nodiscard]] QString localizedVideoEncoderLabel(const QString &encoderPref);
 [[nodiscard]] QString localizedVideoCodecLabel(const QString &codec);
+[[nodiscard]] QString localizedScreenShareVideoCodecLabel(const QString &codec);
 [[nodiscard]] QString localizedScreenShareResolutionLabel(const QString &resPreset);
 [[nodiscard]] QString localizedScreenSharePresentationModeLabel(const QString &mode);
 [[nodiscard]] QString localizedScreenShareFloatingVideoModeLabel(const QString &mode);
