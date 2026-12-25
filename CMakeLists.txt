@@ -182,6 +182,10 @@ endif()
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Cohavora does not use C++20 named modules; CMake >= 3.28 enables module scanning
+# by default under Ninja + C++20, which also synthesizes MSVC std.compat.ixx BMIs
+# that inherit target /FI force-includes without Qt include paths.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 include(cmake/CohavoraAbi.cmake)
 include(cmake/CohavoraCompilerConfig.cmake)
 include(cmake/CohavoraMediaDiagnostics.cmake)

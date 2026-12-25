@@ -352,15 +352,21 @@ jobs:
           }
           [void](New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
+          $msvcCacheKey = if ([string]::IsNullOrWhiteSpace($env:VCToolsVersion)) { 'msvc-default' } else { ($env:VCToolsVersion.Trim() -replace '[^0-9A-Za-z._-]', '') }
+          if ([string]::IsNullOrWhiteSpace($msvcCacheKey)) { $msvcCacheKey = 'msvc-default' }
+          Write-Host "Using Windows vcpkg cache key segment: $msvcCacheKey"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MSVC_CACHE_KEY=$msvcCacheKey"
 
-      - name: Cache vcpkg binary cache and pinned dependency archives
-        uses: actions/cache@v4
+      - name: Restore vcpkg binary cache and pinned dependency archives
+        id: restore-deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ runner.temp }}\vcpkg-bincache
             .cache_keys
-          key: win-x64-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
+          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
           restore-keys: |
+            win-x64-deps-${{ env.MSVC_CACHE_KEY }}-
             win-x64-deps-
 
       - name: Prepare pinned Windows dependencies
@@ -534,6 +540,16 @@ jobs:
         with:
           path: ${{ runner.temp }}\ccache
           key: win-x64-ccache-msvc-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Save vcpkg binary cache and pinned dependency archives
+        if: always() && steps.restore-deps-cache.outputs.cache-hit != 'true' && steps.win-build.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}\vcpkg-bincache
+            .cache_keys
+          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
 
       - name: Stage 1 - Prepare payload and pre-signed uninstaller stub
         id: stage1-prepare
