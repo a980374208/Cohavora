@@ -2869,6 +2869,34 @@ export struct MeetingScreen {
     return this.currentPagerIndex === 0;
   }
 
+  private shouldDisableOuterStageSwipe(): boolean {
+    if (!this.hasActiveShareStage()) {
+      return true;
+    }
+    return this.isGridPageActive() && this.gridPageCount > 1;
+  }
+
+  private handleGridHorizontalSwipe(offsetX: number): void {
+    if (offsetX <= -48) {
+      if (this.gridPageIndex + 1 < this.gridPageCount) {
+        this.selectPage(this.gridPageIndex + 1);
+      } else if (this.hasActiveShareStage()) {
+        this.jumpingPage = false;
+        this.currentPagerIndex = 1;
+        this.syncRemoteControlViewport();
+        this.pushViewportPlan();
+      } else if (this.gridPageCount > 1) {
+        this.showPager();
+      }
+    } else if (offsetX >= 48) {
+      if (this.gridPageIndex > 0) {
+        this.selectPage(this.gridPageIndex - 1);
+      } else if (this.gridPageCount > 1) {
+        this.showPager();
+      }
+    }
+  }
+
   private resolvePrimarySpotlightParticipant(
     list: Array<ParticipantUiState> = this.meetingState.participants
   ): ParticipantUiState | null {
@@ -4062,15 +4090,10 @@ export struct MeetingScreen {
       }
       .width('100%')
       .height('100%')
-      .gesture(
+      .parallelGesture(
         PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
           .onActionEnd((event: GestureEvent) => {
-            if (this.gridPageCount <= 1) return;
-            if (event.offsetX <= -48 && this.gridPageIndex + 1 < this.gridPageCount) {
-              this.selectPage(this.gridPageIndex + 1);
-            } else if (event.offsetX >= 48 && this.gridPageIndex > 0) {
-              this.selectPage(this.gridPageIndex - 1);
-            }
+            this.handleGridHorizontalSwipe(event.offsetX);
           })
       )
 
@@ -6878,8 +6901,13 @@ export struct MeetingScreen {
           .id(CohavoraTestTags.MEETING_STAGE_PAGER)
           .index(this.currentPagerIndex)
           .loop(false)
-          .indicator(this.pagerVisible)
+          .disableSwipe(this.shouldDisableOuterStageSwipe())
+          .indicator(this.hasActiveShareStage() && this.pagerVisible)
           .onChange((idx: number) => {
+            if (idx === 1 && !this.hasActiveShareStage()) {
+              this.currentPagerIndex = 0;
+              return;
+            }
             this.jumpingPage = false;
             this.currentPagerIndex = idx;
             this.syncRemoteControlViewport();
