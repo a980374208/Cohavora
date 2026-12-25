@@ -129,7 +129,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 3. **升级清单与证书固定**：
    - 构建正式版时工作流默认配置 `-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES="SignPath Foundation"`（避免固定单一叶证书 SHA-256 导致证书轮换后旧客户端升级失败）。
    - 下载 SignPath 签完的最终安装包后，再于离线环境运行 `packaging/updates/update_manifest.py create` 与 `verify` 生成 Ed25519 签名的 `latest.json` 并附到 Release；生成清单后不得再修改或重签安装包。
-   - **审批前云端演练**：在 SignPath Foundation 审批通过与配置密钥前，可手动触发该工作流并勾选 `dry_run_self_signed: true`，使用 Runner 临时自签证书演练云端编译、PE 元数据校验与两段式预签打包（仅产出 `cohavora-windows-x64-dry-run-self-signed` Artifact，禁止发布 Release）。
+   - **审批前云端演练**：在 SignPath Foundation 审批通过与配置密钥前，可手动触发该工作流并选择 `signing_policy: test-signing` 且勾选 `dry_run_self_signed: true`，使用 Runner 临时自签证书演练云端编译、PE 元数据校验与两段式预签打包（仅产出 `cohavora-windows-x64-dry-run-self-signed` Artifact，禁止发布 Release）。
+   - **未签名社区发版模式**：手动触发默认 `signing_policy: unsigned`，通过 `/DAllowUnsigned=1` 单次编译输出 `Cohavora-<版本>-x64-Setup.exe` 与 `SHA256SUMS-windows-x64.txt`（`cohavora-windows-x64-unsigned`），并支持勾选 `publish_draft_release: true` 挂载到 Draft Release；若要在 SignPath 过审前让 `v*.*.*` Tag 推送自动产出未签名包，可设置仓库 Variable `COHAVORA_WINDOWS_RELEASE_SIGNING_MODE=unsigned`。客户端自动更新仍保持 `requireAuthenticode = true`（强制 `WinVerifyTrust`），因此**不要为未签名包发布 `latest.json`**；未签名构建保持 `COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES` 为空，将来切换受信任签名后旧版可直接无缝自动升级。
 
 ---
 
