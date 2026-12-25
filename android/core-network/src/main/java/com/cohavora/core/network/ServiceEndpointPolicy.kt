@@ -36,7 +36,7 @@ data class ServiceEndpointEvaluation(
 }
 
 /**
- * Validates and normalizes OpenMeeting server URLs, enforcing same-origin and secure-transport boundaries.
+ * Validates and normalizes Cohavora server URLs, enforcing same-origin and secure-transport boundaries.
  */
 object ServiceEndpointPolicy {
     private const val LOG_TAG = "ServiceEndpointPolicy"

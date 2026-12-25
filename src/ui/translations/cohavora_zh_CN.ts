@@ -3641,8 +3641,8 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>服务器返回了不允许的重定向。</translation>
     </message>
     <message>
-        <source>502 Bad Gateway: The OpenMeeting server is not running. Run mage start on the server.</source>
-        <translation>服务器网关错误 (502 Bad Gateway)：OpenMeeting 服务端进程未启动，请在服务器执行 mage start</translation>
+        <source>502 Bad Gateway: The Cohavora business server is unavailable. Check the server process status.</source>
+        <translation>服务器网关错误 (502 Bad Gateway)：Cohavora 业务服务端未运行，请检查服务端进程状态。</translation>
     </message>
     <message>
         <source>504 Gateway Timeout: Check the server's network and load.</source>
@@ -8581,7 +8581,7 @@ Greeting: "%2"</source><translation>向 %1 发送联系人申请。
     <message><source>Active backend: WebRTC APM VeryHigh fallback (no external AI filter plugin installed).</source><translation>当前后端：WebRTC APM 极高降噪回退（未检测到外置 AI 降噪插件）。</translation></message>
     <message><source>Copilot coordinator is unavailable.</source><translation>Copilot 协调器当前不可用。</translation></message>
     <message><source>No active meeting ID to request an Agent token.</source><translation>缺少当前会议号，无法请求 Agent 令牌。</translation></message>
-    <message><source>OpenMeeting HTTP client is unavailable.</source><translation>OpenMeeting HTTP 客户端不可用。</translation></message>
+    <message><source>Business HTTP client is unavailable.</source><translation>业务 HTTP 客户端不可用。</translation></message>
     <message><source>Unable to finish clearing saved sign-in data. Unlock the keyring and restore access to settings, then try again.</source><translation>无法完成清除已保存的登录信息。请解锁密钥环并恢复对设置的访问后重试。</translation></message>
     <message><source>Your keyring is locked. Unlock it to restore or save your session; you can continue without saving.</source><translation>密钥环已锁定。请解锁后恢复或保存会话；也可不保存继续使用。</translation></message>
     <message><source>Saved sign-in settings are busy. Try again, or continue without saving.</source><translation>已保存的登录配置正忙，请重试，或选择不保存继续使用。</translation></message>
