@@ -7258,6 +7258,9 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 					_localTile->setConnectionQuality(p.connectionQuality);
 					_localTile->setHandRaised(p.isHandRaised);
 				}
+				if (_topBar) {
+					_topBar->setLocalConnectionQuality(p.connectionQuality);
+				}
 				continue;
 			}
 			if (p.isHandRaised) {
@@ -8268,6 +8271,9 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	// The Coordinator's cleanup owner retains native resources through drain.
 	// A hidden/departure-notice window must not retain the retired Room and keys.
 	_room.reset();
+	if (_topBar) {
+		_topBar->setLocalConnectionQuality(livekit::ConnectionQuality::Unknown);
+	}
 	CloseLiveTelemetryDialog(_telemetryDialog);
 	if (_dtmfDialog) {
 		_dtmfDialog->reject();
