@@ -219,19 +219,75 @@ void RoomTopBarWidget::setMeetingId(const QString &meetingId) {
 	update();
 }
 
+RoomTopBarWidget::SignalVisualState RoomTopBarWidget::resolvedSignalVisual() const {
+	using livekit::telemetry::Availability;
+	const bool statsSamplingEnabled = _telemetrySummary.hasData && _telemetrySummary.statsSamplingEnabled;
+	if (statsSamplingEnabled) {
+		const Availability availability = _telemetrySummary.availability;
+		ColorRole role = ColorRole::TextMuted;
+		if (availability == Availability::Valid) role = ColorRole::Success;
+		else if (availability == Availability::WarmingUp) role = ColorRole::Accent;
+		else if (availability == Availability::Stale) role = ColorRole::Warning;
+		else if (availability == Availability::Timeout ||
+			availability == Availability::Invalid ||
+			availability == Availability::Unsupported) role = ColorRole::Danger;
+		return {_telemetrySummary.activeBars(), static_cast<int>(role)};
+	}
+	switch (_localConnectionQuality) {
+	case livekit::ConnectionQuality::Excellent:
+		return {3, static_cast<int>(ColorRole::Success)};
+	case livekit::ConnectionQuality::Good:
+		return {2, static_cast<int>(ColorRole::Success)};
+	case livekit::ConnectionQuality::Poor:
+		return {1, static_cast<int>(ColorRole::Warning)};
+	case livekit::ConnectionQuality::Lost:
+		return {1, static_cast<int>(ColorRole::Danger)};
+	case livekit::ConnectionQuality::Unknown:
+		break;
+	}
+	if (_telemetrySummary.hasData && _telemetrySummary.availability != Availability::Unknown) {
+		const Availability availability = _telemetrySummary.availability;
+		ColorRole role = ColorRole::TextMuted;
+		if (availability == Availability::Valid) role = ColorRole::Success;
+		else if (availability == Availability::WarmingUp) role = ColorRole::Accent;
+		else if (availability == Availability::Stale) role = ColorRole::Warning;
+		else if (availability == Availability::Timeout ||
+			availability == Availability::Invalid ||
+			availability == Availability::Unsupported) role = ColorRole::Danger;
+		return {_telemetrySummary.activeBars(), static_cast<int>(role)};
+	}
+	return {0, static_cast<int>(ColorRole::TextMuted)};
+}
+
+void RoomTopBarWidget::setLocalConnectionQuality(livekit::ConnectionQuality quality) {
+	if (_localConnectionQuality == quality) {
+		return;
+	}
+	const auto prevVisual = resolvedSignalVisual();
+	_localConnectionQuality = quality;
+	const auto nextVisual = resolvedSignalVisual();
+	if (_hoverBtn == HoverBtn::Quality) {
+		setToolTip(buildQualityTooltipText());
+	}
+	if (prevVisual != nextVisual) {
+		update();
+	}
+}
+
 void RoomTopBarWidget::setTelemetrySummary(const OpenMeeting::TopBarTelemetrySummary &summary) {
 	if (summary.hasData && _telemetrySummary.hasData &&
 		summary.sessionGeneration == _telemetrySummary.sessionGeneration &&
 		summary.revision < _telemetrySummary.revision) {
 		return;
 	}
-	const bool visualChanged = !_telemetrySummary.sameVisualState(summary);
+	const auto prevVisual = resolvedSignalVisual();
 	_telemetrySummary = summary;
 	_telemetrySnapshot.clear();
+	const auto nextVisual = resolvedSignalVisual();
 	if (_hoverBtn == HoverBtn::Quality) {
 		setToolTip(buildQualityTooltipText());
 	}
-	if (visualChanged) {
+	if (prevVisual != nextVisual) {
 		update();
 	}
 }
@@ -259,13 +315,14 @@ void RoomTopBarWidget::setTelemetrySnapshot(const QVariantMap &snapshot) {
 		next.reconnectVideoRecovered = snapshot.value(QStringLiteral("reconnectVideoRecovered")).toULongLong();
 		next.reconnectVideoExpected = snapshot.value(QStringLiteral("reconnectVideoExpected")).toULongLong();
 	}
-	const bool visualChanged = !_telemetrySummary.sameVisualState(next);
+	const auto prevVisual = resolvedSignalVisual();
 	_telemetrySnapshot = snapshot;
 	_telemetrySummary = next;
+	const auto nextVisual = resolvedSignalVisual();
 	if (_hoverBtn == HoverBtn::Quality) {
 		setToolTip(buildQualityTooltipText());
 	}
-	if (visualChanged) {
+	if (prevVisual != nextVisual) {
 		update();
 	}
 }
@@ -700,24 +757,15 @@ void RoomTopBarWidget::paintChrome(QPainter &p) const {
 		}
 
 		// 1a. 3-bar signal quality indicator
-		using livekit::telemetry::Availability;
-		const Availability availability = _telemetrySummary.hasData
-			? _telemetrySummary.availability
-			: Availability::Unknown;
-		QColor qualityColor = themeColor(ColorRole::TextMuted);
-		if (availability == Availability::Valid) qualityColor = themeColor(ColorRole::Success);
-		else if (availability == Availability::WarmingUp) qualityColor = themeColor(ColorRole::Accent);
-		else if (availability == Availability::Stale) qualityColor = themeColor(ColorRole::Warning);
-		else if (availability == Availability::Timeout ||
-			availability == Availability::Invalid ||
-			availability == Availability::Unsupported) qualityColor = themeColor(ColorRole::Danger);
+		const auto signalVisual = resolvedSignalVisual();
+		const QColor qualityColor = themeColor(static_cast<ColorRole>(signalVisual.colorRole));
 
 		if (_hoverBtn == HoverBtn::Quality) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(themeColor(ColorRole::Hover));
 			p.drawRoundedRect(_qualityRect, 10, 10);
 		}
-		const int activeBars = _telemetrySummary.activeBars();
+		const int activeBars = signalVisual.bars;
 		const int sigX = _qualityRect.left() + 6;
 		const int sigY = _qualityRect.center().y() + 5;
 		p.setPen(Qt::NoPen);
@@ -945,8 +993,28 @@ QString RoomTopBarWidget::buildQualityTooltipText() const {
 	const auto age = _telemetrySummary.hasData ? _telemetrySummary.sampleAgeMs : -1;
 	const bool statsSamplingEnabled = _telemetrySummary.hasData && _telemetrySummary.statsSamplingEnabled;
 	QString tooltip;
+	const auto localQualityLabel = [this]() -> QString {
+		switch (_localConnectionQuality) {
+		case livekit::ConnectionQuality::Excellent:
+			return QCoreApplication::translate("MeetingUI", "Excellent");
+		case livekit::ConnectionQuality::Good:
+			return QCoreApplication::translate("MeetingUI", "Good");
+		case livekit::ConnectionQuality::Poor:
+			return QCoreApplication::translate("MeetingUI", "Poor");
+		case livekit::ConnectionQuality::Lost:
+			return QCoreApplication::translate("MeetingUI", "Lost");
+		case livekit::ConnectionQuality::Unknown:
+			break;
+		}
+		return QString();
+	};
 	if (!statsSamplingEnabled && age < 0) {
-		tooltip = QCoreApplication::translate(
+		const QString qualityLabel = localQualityLabel();
+		if (!qualityLabel.isEmpty()) {
+			tooltip = QCoreApplication::translate("MeetingUI", "Network quality: %1").arg(qualityLabel) +
+				QStringLiteral("\n");
+		}
+		tooltip += QCoreApplication::translate(
 			"MeetingUI",
 			"Telemetry: Continuous stats sampling is off (enable in Settings)");
 	} else {
@@ -956,6 +1024,11 @@ QString RoomTopBarWidget::buildQualityTooltipText() const {
 			: QCoreApplication::translate("MeetingUI", "Telemetry: %1")
 				.arg(LocalizeTelemetryDisplayText(availability));
 		if (!statsSamplingEnabled) {
+			const QString qualityLabel = localQualityLabel();
+			if (!qualityLabel.isEmpty()) {
+				tooltip = QCoreApplication::translate("MeetingUI", "Network quality: %1").arg(qualityLabel) +
+					QStringLiteral("\n") + tooltip;
+			}
 			tooltip += QStringLiteral("\n") + QCoreApplication::translate(
 				"MeetingUI",
 				"Continuous stats sampling is off (enable in Settings)");

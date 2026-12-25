@@ -38,6 +38,7 @@ public:
 	void setMeetingId(const QString &meetingId);
 	void setTelemetrySummary(const OpenMeeting::TopBarTelemetrySummary &summary);
 	void setTelemetrySnapshot(const QVariantMap &snapshot);
+	void setLocalConnectionQuality(livekit::ConnectionQuality quality);
 	void setLayoutSelection(VideoViewMode mode, livekit::SpeakerLayout speakerLayout);
 	void setVideoPageState(bool visible, uint32_t page, uint32_t count);
 	void setEncrypted(bool encrypted);
@@ -96,7 +97,14 @@ private:
 	int _durationSeconds = 0;
 	QString _speakerName;
 	QString _meetingId;
+	struct SignalVisualState {
+		int bars = 0;
+		int colorRole = 0;
+		bool operator==(const SignalVisualState &) const = default;
+	};
+	SignalVisualState resolvedSignalVisual() const;
 	OpenMeeting::TopBarTelemetrySummary _telemetrySummary;
+	livekit::ConnectionQuality _localConnectionQuality = livekit::ConnectionQuality::Unknown;
 	QVariantMap _telemetrySnapshot;
 	QString buildQualityTooltipText() const;
 	bool _copiedAnim = false;

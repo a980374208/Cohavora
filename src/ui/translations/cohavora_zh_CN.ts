@@ -3253,6 +3253,26 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>持续统计采集已关闭（可在设置中开启）</translation>
     </message>
     <message>
+        <source>Network quality: %1</source>
+        <translation>网络质量：%1</translation>
+    </message>
+    <message>
+        <source>Excellent</source>
+        <translation>优秀</translation>
+    </message>
+    <message>
+        <source>Good</source>
+        <translation>良好</translation>
+    </message>
+    <message>
+        <source>Poor</source>
+        <translation>较差</translation>
+    </message>
+    <message>
+        <source>Lost</source>
+        <translation>已断开</translation>
+    </message>
+    <message>
         <source>Camera Preview</source>
         <translation>摄像头预览</translation>
     </message>
