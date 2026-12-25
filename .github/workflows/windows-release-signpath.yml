@@ -219,6 +219,7 @@ jobs:
             $relExit = $LASTEXITCODE
           } finally {
             $ErrorActionPreference = $prevEap
+            $global:LASTEXITCODE = 0
           }
           $relText = ($relOut | ForEach-Object { [string]$_ }) -join "`n"
           if ($relExit -eq 0) {
@@ -895,6 +896,7 @@ jobs:
               $relExit = $LASTEXITCODE
             } finally {
               $ErrorActionPreference = $prevEap
+              $global:LASTEXITCODE = 0
             }
             $relText = ($relOut | ForEach-Object { [string]$_ }) -join "`n"
             if ($relExit -eq 0) {
