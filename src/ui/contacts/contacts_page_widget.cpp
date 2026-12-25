@@ -1587,15 +1587,23 @@ void ContactsPageWidget::rebuildRequestsView() {
 }
 
 void ContactsPageWidget::handleCreateGroup() {
-    bool ok = false;
-    const QString name = QInputDialog::getText(
-        this,
-        QCoreApplication::translate("MeetingUI", "New Contact Group"),
-        QCoreApplication::translate("MeetingUI", "Group name:"),
-        QLineEdit::Normal,
-        QString(),
-        &ok).trimmed();
-    if (!ok || name.isEmpty()) return;
+    if (!_session.isLoggedIn()) return;
+    const auto expectedAuthGen = _session.authGeneration();
+    QInputDialog dlg(this);
+    dlg.setWindowTitle(QCoreApplication::translate("MeetingUI", "New Contact Group"));
+    dlg.setLabelText(QCoreApplication::translate("MeetingUI", "Group name:"));
+    dlg.setInputMode(QInputDialog::TextInput);
+    dlg.setTextEchoMode(QLineEdit::Normal);
+    AppTheme::setTone(dlg, currentThemeTone());
+    const auto resetConn = connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+        &dlg, &QDialog::reject);
+    const int res = dlg.exec();
+    disconnect(resetConn);
+    if (res != QDialog::Accepted || !_session.isLoggedIn() || _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
+    const QString name = dlg.textValue().trimmed();
+    if (name.isEmpty()) return;
 
     OpenMeeting::ManageContactGroupRequest req;
     req.action = QStringLiteral("create");
@@ -1604,15 +1612,24 @@ void ContactsPageWidget::handleCreateGroup() {
 }
 
 void ContactsPageWidget::handleRenameGroup(const OpenMeeting::ContactGroup &group) {
-    bool ok = false;
-    const QString name = QInputDialog::getText(
-        this,
-        QCoreApplication::translate("MeetingUI", "Rename Contact Group"),
-        QCoreApplication::translate("MeetingUI", "New group name:"),
-        QLineEdit::Normal,
-        group.name,
-        &ok).trimmed();
-    if (!ok || name.isEmpty() || name == group.name) return;
+    if (!_session.isLoggedIn()) return;
+    const auto expectedAuthGen = _session.authGeneration();
+    QInputDialog dlg(this);
+    dlg.setWindowTitle(QCoreApplication::translate("MeetingUI", "Rename Contact Group"));
+    dlg.setLabelText(QCoreApplication::translate("MeetingUI", "New group name:"));
+    dlg.setInputMode(QInputDialog::TextInput);
+    dlg.setTextEchoMode(QLineEdit::Normal);
+    dlg.setTextValue(group.name);
+    AppTheme::setTone(dlg, currentThemeTone());
+    const auto resetConn = connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+        &dlg, &QDialog::reject);
+    const int res = dlg.exec();
+    disconnect(resetConn);
+    if (res != QDialog::Accepted || !_session.isLoggedIn() || _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
+    const QString name = dlg.textValue().trimmed();
+    if (name.isEmpty() || name == group.name) return;
 
     OpenMeeting::ManageContactGroupRequest req;
     req.action = QStringLiteral("rename");
@@ -1622,12 +1639,23 @@ void ContactsPageWidget::handleRenameGroup(const OpenMeeting::ContactGroup &grou
 }
 
 void ContactsPageWidget::handleDeleteGroup(const OpenMeeting::ContactGroup &group) {
-    const auto answer = QMessageBox::question(
-        this,
+    if (!_session.isLoggedIn()) return;
+    const auto expectedAuthGen = _session.authGeneration();
+    QMessageBox box(
+        QMessageBox::Question,
         QCoreApplication::translate("MeetingUI", "Delete Group"),
         QCoreApplication::translate("MeetingUI", "Delete group \"%1\"? Contacts in this group will not be removed.").arg(group.name),
-        QMessageBox::Yes | QMessageBox::No);
-    if (answer != QMessageBox::Yes) return;
+        QMessageBox::Yes | QMessageBox::No,
+        this);
+    box.setDefaultButton(QMessageBox::No);
+    AppTheme::setTone(box, currentThemeTone());
+    const auto resetConn = connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+        &box, &QDialog::reject);
+    const int answer = box.exec();
+    disconnect(resetConn);
+    if (answer != QMessageBox::Yes || !_session.isLoggedIn() || _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
 
     OpenMeeting::ManageContactGroupRequest req;
     req.action = QStringLiteral("delete");
@@ -1661,21 +1689,28 @@ void ContactsPageWidget::handleSaveRemark() {
 }
 
 void ContactsPageWidget::handleAddOrRequestContact() {
-    if (_selectedUserId.isEmpty()) return;
-    bool ok = false;
-    const QString greeting = QInputDialog::getText(
-        this,
-        QCoreApplication::translate("MeetingUI", "Add Contact"),
-        QCoreApplication::translate("MeetingUI", "Optional greeting message (the recipient must accept):"),
-        QLineEdit::Normal,
-        QString(),
-        &ok).trimmed();
-    if (!ok) return;
+    if (_selectedUserId.isEmpty() || !_session.isLoggedIn()) return;
+    const QString targetUserId = _selectedUserId;
+    const auto expectedAuthGen = _session.authGeneration();
+    QInputDialog dlg(this);
+    dlg.setWindowTitle(QCoreApplication::translate("MeetingUI", "Add Contact"));
+    dlg.setLabelText(QCoreApplication::translate("MeetingUI", "Optional greeting message (the recipient must accept):"));
+    dlg.setInputMode(QInputDialog::TextInput);
+    dlg.setTextEchoMode(QLineEdit::Normal);
+    AppTheme::setTone(dlg, currentThemeTone());
+    const auto resetConn = connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+        &dlg, &QDialog::reject);
+    const int res = dlg.exec();
+    disconnect(resetConn);
+    if (res != QDialog::Accepted || !_session.isLoggedIn() || _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
+    const QString greeting = dlg.textValue().trimmed();
 
     QPointer<ContactsPageWidget> self(this);
-    _catalog.sendContactRequest(_selectedUserId, greeting,
-        [self](bool success, const OpenMeeting::SendContactRequestResponse &resp, const OpenMeeting::HttpError &err) {
-            if (!self) return;
+    _catalog.sendContactRequest(targetUserId, greeting,
+        [self, expectedAuthGen](bool success, const OpenMeeting::SendContactRequestResponse &resp, const OpenMeeting::HttpError &err) {
+            if (!self || self->_session.authGeneration() != expectedAuthGen) return;
             if (!success) {
                 self->_detailFeedbackLabel->setText(OpenMeeting::localizedServerErrorMessage(
                     err, QCoreApplication::translate("MeetingUI", "Unable to send contact request.")));

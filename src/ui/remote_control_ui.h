@@ -54,6 +54,9 @@ public:
     void stop();
     bool active() const { return projection_.state != livekit::remote_control::State::Idle; }
     QWidget* statusBannerWidget() const;
+    void setWaylandSafeHost(QWidget* host, std::function<void()> onVisibilityChanged);
+    int waylandSafeTopHeight(int columnWidth) const;
+    void layoutInWaylandSafeStrip(int columnX, int topY, int columnWidth);
 protected:
     bool eventFilter(QObject*,QEvent*) override;
 private:
@@ -80,6 +83,8 @@ private:
     void captureProbe();
 #endif
     QPointer<QWidget> stage_;
+    QPointer<QWidget> waylandSafeHost_;
+    std::function<void()> waylandVisibilityChanged_;
     QPointer<QWidget> focusTarget_;
     QPointer<OpenMeeting::MeetingCoordinator> coordinator_;
     std::function<std::vector<RemoteControlTarget>()> targets_;

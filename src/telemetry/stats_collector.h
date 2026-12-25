@@ -94,7 +94,19 @@ std::optional<StatsReport> CollectRtcReceiverStatsSync(
 asio::awaitable<std::optional<StatsReport>> CollectRtcStats(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
     asio::any_io_executor executor,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(1500));
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(1500),
+    std::shared_ptr<void> executor_lifetime = {});
+
+inline asio::awaitable<std::optional<StatsReport>> CollectRtcStats(
+    webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
+    asio::any_io_executor executor,
+    std::shared_ptr<void> executor_lifetime) {
+    return CollectRtcStats(
+        std::move(peer_connection),
+        std::move(executor),
+        std::chrono::milliseconds(1500),
+        std::move(executor_lifetime));
+}
 
 // Detailed collection keeps timeout/rejection distinct and reports a native
 // callback arriving after timeout exactly once. The late callback runs on the

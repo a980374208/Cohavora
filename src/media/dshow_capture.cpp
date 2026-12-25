@@ -566,8 +566,13 @@ void DShowVideoCapture::OnRawFrameReceived(double sample_time, const uint8_t* bu
 
     size_t row_bytes = 0, stride = 0, required = 0;
     switch (negotiated_format_) {
-        case DShowPixelFormat::NV12: required = size_t(w) * h * 3 / 2; break;
-        case DShowPixelFormat::YUY2: row_bytes = stride = size_t(w) * 2; break;
+        case DShowPixelFormat::NV12:
+            required = size_t(w) * size_t(h) +
+                       ((size_t(w) + 1u) / 2u) * 2u * ((size_t(h) + 1u) / 2u);
+            break;
+        case DShowPixelFormat::YUY2:
+            row_bytes = stride = ((size_t(w) + 1u) / 2u) * 4u;
+            break;
         case DShowPixelFormat::RGB24: row_bytes = size_t(w) * 3; stride = (row_bytes + 3) & ~size_t(3); break;
         case DShowPixelFormat::ARGB32: row_bytes = stride = size_t(w) * 4; break;
         default: return;
@@ -631,10 +636,12 @@ void DShowVideoCapture::OnRawFrameReceived(double sample_time, const uint8_t* bu
         const int uv_stride = nv12_buffer->StrideUV();
 
         if (negotiated_format_ == DShowPixelFormat::NV12) {
-            libyuv::NV12Copy(buffer, w, buffer + static_cast<size_t>(w) * h, w,
+            const int src_uv_stride = ((w + 1) / 2) * 2;
+            libyuv::NV12Copy(buffer, w, buffer + static_cast<size_t>(w) * static_cast<size_t>(h), src_uv_stride,
                              dst_y, y_stride, dst_uv, uv_stride, w, h);
         } else if (negotiated_format_ == DShowPixelFormat::YUY2) {
-            libyuv::YUY2ToNV12(buffer, w * 2, dst_y, y_stride, dst_uv, uv_stride, w, h);
+            const int src_yuy2_stride = ((w + 1) / 2) * 4;
+            libyuv::YUY2ToNV12(buffer, src_yuy2_stride, dst_y, y_stride, dst_uv, uv_stride, w, h);
         } else if (negotiated_format_ == DShowPixelFormat::ARGB32) {
             const int src_height = flip_vertically_ ? -h : h;
             libyuv::ARGBToNV12(buffer, w * 4, dst_y, y_stride, dst_uv, uv_stride, w, src_height);

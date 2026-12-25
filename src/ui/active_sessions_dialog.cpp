@@ -364,6 +364,8 @@ ActiveSessionsDialog::ActiveSessionsDialog(OpenMeeting::SessionManager &session,
     connect(&_session, &OpenMeeting::SessionManager::activeSessionsChanged, this, [this](const QList<OpenMeeting::ActiveSessionInfo> &sessions) {
         syncModel(sessions);
     });
+    connect(&_session, &OpenMeeting::SessionManager::authenticationReset, this, &QDialog::reject);
+    connect(&_session, &OpenMeeting::SessionManager::loggedOut, this, &QDialog::reject);
 
     retranslateUi();
     applyTheme();
@@ -507,7 +509,8 @@ void ActiveSessionsDialog::refreshFromServer() {
 }
 
 void ActiveSessionsDialog::handleRevokeSession(const QString &sessionId) {
-    if (_revoking || sessionId.isEmpty()) return;
+    if (_revoking || sessionId.isEmpty() || !_session.isLoggedIn()) return;
+    const auto expectedAuthGen = _session.authGeneration();
 
     QMessageBox confirmDlg(QMessageBox::Question,
         QCoreApplication::translate("MeetingUI", "Sign Out Device"),
@@ -524,8 +527,14 @@ void ActiveSessionsDialog::handleRevokeSession(const QString &sessionId) {
     yesBtn->setObjectName(QStringLiteral("confirmDangerBtn"));
     confirmDlg.setDefaultButton(cancelBtn);
     confirmDlg.setEscapeButton(cancelBtn);
+    const auto resetConn = connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+        &confirmDlg, &QDialog::reject);
     confirmDlg.exec();
-    if (confirmDlg.clickedButton() != yesBtn) return;
+    disconnect(resetConn);
+    if (confirmDlg.clickedButton() != yesBtn || !_session.isLoggedIn() ||
+        _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
 
     _revoking = true;
     updateRevokeSelectedButtonState();

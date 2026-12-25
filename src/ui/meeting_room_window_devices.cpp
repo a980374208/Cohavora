@@ -1108,7 +1108,7 @@ void MeetingRoomWindow::setupCameraCompletionOwner(
 	}
 	if (!_cameraWarningEffect) {
 		_cameraWarningEffect = [](QWidget *parent, const QString &title, const QString &message) {
-			QMessageBox::warning(parent, title, message);
+			ShowMeetingWarning(parent, "meetingCameraSwitchWarning", "meetingCameraSwitchWarningDismiss", title, message);
 		};
 	}
 

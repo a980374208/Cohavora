@@ -1,6 +1,7 @@
 #include "src/ui/floating_live_caption_window.h"
 
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/style/design_tokens.h"
@@ -14,6 +15,7 @@
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtGui/QShowEvent>
+#include <QtGui/QWindow>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -101,7 +103,10 @@ FloatingLiveCaptionWindow::FloatingLiveCaptionWindow(QWidget *parent)
     syncTheme();
 }
 
-FloatingLiveCaptionWindow::~FloatingLiveCaptionWindow() = default;
+FloatingLiveCaptionWindow::~FloatingLiveCaptionWindow() {
+    Platform::DisconnectUiaForWidgetTree(this);
+    Platform::ScheduleUiaIdleCleanup();
+}
 
 void FloatingLiveCaptionWindow::setCaption(const QString &primary, const QString &secondary) {
     _primary = primary.trimmed();
@@ -194,6 +199,13 @@ void FloatingLiveCaptionWindow::mouseMoveEvent(QMouseEvent *event) {
         const QPoint delta = event->globalPos() - _dragStartGlobal;
         if (delta.manhattanLength() > 4) {
             _customPosition = true;
+            if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+                if (QWindow *win = windowHandle(); win && win->startSystemMove()) {
+                    _dragging = false;
+                    event->accept();
+                    return;
+                }
+            }
             move(_dragStartPos + delta);
         }
         event->accept();

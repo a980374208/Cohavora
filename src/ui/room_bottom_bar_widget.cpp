@@ -1715,21 +1715,30 @@ void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
 
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
-	QMenu menu(this);
+	if (auto *existing = findChild<QMenu *>(QStringLiteral("bottomSimulateScenarioMenu"))) {
+		existing->close();
+	}
+	auto *menu = new QMenu(this);
+	menu->setObjectName(QStringLiteral("bottomSimulateScenarioMenu"));
+	menu->setAttribute(Qt::WA_DeleteOnClose);
 	AppTheme::styleMenu(
-		menu,
+		*menu,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light);
 
-	QAction *header = menu.addAction(QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
+	QAction *header = menu->addAction(QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
 	header->setEnabled(false);
-	menu.addSeparator();
-	populateSimulateScenarioActions(&menu, this, [this](livekit::SimulateScenarioType type) {
+	menu->addSeparator();
+	populateSimulateScenarioActions(menu, this, [this](livekit::SimulateScenarioType type) {
 		_simulateScenarioStream.fire_copy(type);
 	});
-
-	menu.exec(globalPos);
+	if (!prepareSharePopup(*menu, _excludeDeviceMenus)) {
+		menu->deleteLater();
+		return;
+	}
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(globalPos);
 }
 #else
 void RoomBottomBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {

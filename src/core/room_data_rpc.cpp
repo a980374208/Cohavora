@@ -2226,8 +2226,11 @@ void Room::OnIncomingDataPacketAt(
                     if (!PublishRpcPacket(ack, generation, rpc_ack_context)) {
                         std::lock_guard lk(room_mutex_);
                         if (const auto it = active_text_readers_.find(header.stream_id());
-                            it != active_text_readers_.end() && it->second.reader == text_reader)
+                            it != active_text_readers_.end() && it->second.reader == text_reader) {
                             RetireIncomingReaderLocked(header.stream_id(), kDataStreamAssemblyRejected);
+                            incoming_data_streams_->Discard(header.stream_id());
+                            ScheduleIncomingStreamCleanupLocked(generation);
+                        }
                     }
                 }
                 if (matched_text_handler) {
@@ -2377,6 +2380,11 @@ void Room::OnIncomingDataPacketAt(
                 if (!can_commit()) return;
                 const auto text = active_text_readers_.find(chunk.stream_id());
                 const auto bytes = active_byte_readers_.find(chunk.stream_id());
+                if (text == active_text_readers_.end() &&
+                    bytes == active_byte_readers_.end()) {
+                    incoming_data_streams_->Discard(chunk.stream_id());
+                    return;
+                }
                 if ((text != active_text_readers_.end() &&
                      (text->second.policy != receive_policy || text->second.policy_revision != receive_policy_revision)) ||
                     (bytes != active_byte_readers_.end() &&
@@ -2567,6 +2575,11 @@ void Room::OnIncomingDataPacketAt(
                 if (!can_commit()) return;
                 const auto text = active_text_readers_.find(trailer.stream_id());
                 const auto bytes = active_byte_readers_.find(trailer.stream_id());
+                if (text == active_text_readers_.end() &&
+                    bytes == active_byte_readers_.end()) {
+                    incoming_data_streams_->Discard(trailer.stream_id());
+                    return;
+                }
                 if ((text != active_text_readers_.end() &&
                      (text->second.policy != receive_policy || text->second.policy_revision != receive_policy_revision)) ||
                     (bytes != active_byte_readers_.end() &&
@@ -2926,7 +2939,8 @@ void Room::OnIncomingDataPacketAt(
         // Never collapse an unresolved or local sender into a system notification.
         if (real_topic == "system" && sender_context.origin != SenderOrigin::Server) return;
         for (const auto& listener : listeners_snapshot) {
-            if (sender_context.origin == SenderOrigin::Server && real_topic.empty()) {
+            if (sender_context.origin == SenderOrigin::Server &&
+                (real_topic.empty() || real_topic == "system")) {
                 if (auto *control = dynamic_cast<detail::ServerControlListener*>(listener.get())) {
                     DeliverListener({generation, {}, true, false, receive_policy, {}, receive_policy_revision},
                         listener, [&](RoomListener&) { control->OnServerControlAccepted(sender_context, real_payload); });

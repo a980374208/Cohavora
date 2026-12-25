@@ -2799,6 +2799,76 @@ bool VideoEffectPipeline::TryProcessExternalPluginCpu(const cohavora_video_cpu_f
         RecordFailure(false);
         return false;
     }
+
+    auto validate_cpu_output = [&]() noexcept -> bool {
+        if (out_frame.struct_size != sizeof(cohavora_video_cpu_frame_v1) ||
+            out_frame.width == 0 || out_frame.height == 0 ||
+            out_frame.width > 16384u || out_frame.height > 16384u) {
+            return false;
+        }
+        uint32_t expected_planes = 0;
+        if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
+            expected_planes = 1u;
+        } else if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
+            expected_planes = 2u;
+        } else if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
+            expected_planes = 3u;
+        } else {
+            return false;
+        }
+        if (out_frame.plane_count != expected_planes) {
+            return false;
+        }
+        const uint32_t ow = out_frame.width;
+        const uint32_t oh = out_frame.height;
+        const uint32_t ocw = (ow + 1u) / 2u;
+        const uint32_t och = (oh + 1u) / 2u;
+        const std::uintptr_t storage_begin =
+            cpu_out_storage_.empty() ? 0u : reinterpret_cast<std::uintptr_t>(cpu_out_storage_.data());
+        const std::uintptr_t storage_end = storage_begin + cpu_out_storage_.size();
+        for (uint32_t i = 0; i < expected_planes; ++i) {
+            const auto& p = out_frame.planes[i];
+            if (!p.data) {
+                return false;
+            }
+            uint32_t plane_w = ow;
+            uint32_t plane_h = oh;
+            uint64_t row_bytes = ow;
+            if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
+                row_bytes = uint64_t{ow} * 4u;
+            } else if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12 && i == 1u) {
+                plane_w = ocw;
+                plane_h = och;
+                row_bytes = uint64_t{ocw} * 2u;
+            } else if (out_frame.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420 && i > 0u) {
+                plane_w = ocw;
+                plane_h = och;
+                row_bytes = ocw;
+            }
+            if (plane_h == 0 || p.stride_bytes < row_bytes) {
+                return false;
+            }
+            if ((p.width_samples != 0 && p.width_samples < plane_w) ||
+                (p.height_samples != 0 && p.height_samples < plane_h)) {
+                return false;
+            }
+            const uint64_t required_span =
+                uint64_t{plane_h - 1u} * uint64_t{p.stride_bytes} + row_bytes;
+            if (!cpu_out_storage_.empty()) {
+                const std::uintptr_t ptr_addr = reinterpret_cast<std::uintptr_t>(p.data);
+                if (ptr_addr >= storage_begin && ptr_addr < storage_end &&
+                    required_span > static_cast<uint64_t>(storage_end - ptr_addr)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    if (!validate_cpu_output()) {
+        RecordFailure(false);
+        return false;
+    }
     RecordSuccess(elapsed_us, false);
     return !circuit_broken_.load(std::memory_order_acquire);
 }

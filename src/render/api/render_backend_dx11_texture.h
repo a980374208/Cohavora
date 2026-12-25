@@ -12,6 +12,10 @@ typedef struct lk_render_dx11_texture_view {
     uint32_t reserved;
     uintptr_t texture_handle, ready_fence_handle;
     uint64_t ready_value, allocation_id;
+    uint32_t rotation_degrees;
+    uint32_t color_matrix;
+    uint32_t color_range;
+    uint32_t reserved2;
 } lk_render_dx11_texture_view;
 typedef struct lk_render_dx11_retirement {
     uintptr_t fence; /* borrowed ID3D11Fence; valid until resource removal */

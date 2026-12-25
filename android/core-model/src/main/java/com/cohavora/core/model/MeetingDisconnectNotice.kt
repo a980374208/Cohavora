@@ -34,7 +34,7 @@ object MeetingDisconnectNoticeFormatter {
                 title = AppStrings.get(S.model_disconnect_meeting_ended_title),
                 message = AppStrings.get(S.model_disconnect_room_closed_msg)
             )
-            "PARTICIPANT_REMOVED" -> MeetingEndedNotice(
+            "PARTICIPANT_REMOVED", "REMOVED_BY_HOST" -> MeetingEndedNotice(
                 title = AppStrings.get(S.model_disconnect_removed_title),
                 message = AppStrings.get(S.model_disconnect_removed_msg)
             )

@@ -82,32 +82,38 @@ void OnOhosNapiEnvCleanup(void* data) {
     cohavora::ohos_napi::MarkEnvDestroying(static_cast<napi_env>(data));
 }
 
-napi_value NapiInitOhosBridge(napi_env env, napi_value exports) {
-    cohavora::ohos_napi::SetJsMainThreadId();
-    cohavora::ohos_napi::MarkEnvInitialized(env);
-    napi_add_env_cleanup_hook(env, &OnOhosNapiEnvCleanup, env);
+napi_value NapiInitOhosBridge(napi_env env, napi_value exports) noexcept {
+    try {
+        cohavora::ohos_napi::SetJsMainThreadId();
+        cohavora::ohos_napi::MarkEnvInitialized(env);
+        napi_add_env_cleanup_hook(env, &OnOhosNapiEnvCleanup, env);
 
-    EnsureOhosPlatformHooksRegistered();
-    MaybeRegisterXComponentFromExports(env, exports);
+        EnsureOhosPlatformHooksRegistered();
+        MaybeRegisterXComponentFromExports(env, exports);
 
-    std::vector<napi_property_descriptor> props;
-    props.reserve(260);
-    cohavora::ohos_napi::RegisterKernelCNapiMethods(props);
-    cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
-#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
-    cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);
-#endif
-    cohavora::ohos_napi::RegisterXComponentRenderNapiMethods(props);
-    cohavora::ohos_napi::RegisterVisualEffects(props);
-    cohavora::ohos_napi::RegisterOfflineAsrNapiMethods(props);
-    cohavora::ohos_napi::RegisterProtocolBridgeNapiMethods(props);
-    cohavora::ohos_napi::RegisterDanmakuPollNapiMethods(props);
-    cohavora::ohos_napi::RegisterMediaPluginNapiMethods(props);
+        std::vector<napi_property_descriptor> props;
+        props.reserve(260);
+        cohavora::ohos_napi::RegisterKernelCNapiMethods(props);
+        cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
+        cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);
+        cohavora::ohos_napi::RegisterXComponentRenderNapiMethods(props);
+        cohavora::ohos_napi::RegisterVisualEffects(props);
+        cohavora::ohos_napi::RegisterOfflineAsrNapiMethods(props);
+        cohavora::ohos_napi::RegisterProtocolBridgeNapiMethods(props);
+        cohavora::ohos_napi::RegisterDanmakuPollNapiMethods(props);
+        cohavora::ohos_napi::RegisterMediaPluginNapiMethods(props);
 
-    if (!props.empty() && exports) {
-        napi_define_properties(env, exports, props.size(), props.data());
+        if (!props.empty() && exports) {
+            napi_define_properties(env, exports, props.size(), props.data());
+        }
+        return exports;
+    } catch (const std::exception& e) {
+        cohavora::ohos_napi::ThrowNativeExceptionToJs(env, e.what());
+        return nullptr;
+    } catch (...) {
+        cohavora::ohos_napi::ThrowNativeExceptionToJs(env, "Unhandled exception in NapiInitOhosBridge");
+        return nullptr;
     }
-    return exports;
 }
 
 napi_module g_cohavora_ohos_napi_module = {

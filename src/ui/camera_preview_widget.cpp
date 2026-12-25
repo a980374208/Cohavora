@@ -2,6 +2,7 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/camera_preview_widget.h"
 
+#include "src/core/session_shutdown_service.h"
 #include "src/plugin/video/video_effect_controller.h"
 #include "src/plugin/video/video_effect_pipeline.h"
 #include "src/ui/effects/video_effects_dialog.h"
@@ -29,7 +30,7 @@ CameraPreviewWidget::CameraPreviewWidget(QWidget *parent)
 }
 
 CameraPreviewWidget::~CameraPreviewWidget() {
-	stopPreview();
+	stopPreviewInternal(false);
 }
 
 QSize CameraPreviewWidget::sizeHint() const {
@@ -81,6 +82,12 @@ void CameraPreviewWidget::startPreview(
 		int width,
 		int height,
 		int fps) {
+	if (!_source) {
+		_source = std::make_shared<livekit::VideoSource>(1280, 720);
+	}
+	if (!_camera) {
+		_camera = livekit::CameraSourceManager::Create(_source);
+	}
 	if (!_camera || deviceId.isEmpty() || width <= 0 || height <= 0 || fps <= 0) {
 		stopPreview();
 		setStatus(QCoreApplication::translate("MeetingUI", "No camera or supported resolution available"), true);
@@ -136,19 +143,59 @@ void CameraPreviewWidget::startPreview(
 }
 
 void CameraPreviewWidget::stopPreview() {
+	stopPreviewInternal(true);
+}
+
+void CameraPreviewWidget::stopPreviewInternal(bool recreateIdleCapture) {
 	++_previewGeneration;
 	_renderTimer.stop();
 	_firstFrameWait.invalidate();
-	if (_camera) _camera->Stop();
-	// Retire only the private capture binding; the meeting source owns its effects.
-	if (_effectPipeline) {
-		_source->ClearFrameInterceptor();
-		_effectPipeline.reset();
-	}
 	_input.Detach();
 	_meetingSource.reset();
 	_frame = {};
-	update();
+
+	const bool activeCapture = _camera &&
+		(_camera->IsRunning() || _camera->GetSwitchState() != livekit::CameraSwitchState::Idle);
+	if (activeCapture) {
+		struct RetiringCapture {
+			std::shared_ptr<livekit::CameraSourceManager> camera;
+			std::shared_ptr<livekit::VideoSource> source;
+			std::shared_ptr<cohavora::plugin::VideoEffectPipeline> pipeline;
+			void stopNow() {
+				if (camera) camera->Stop();
+				if (source) source->ClearFrameInterceptor();
+				pipeline.reset();
+				camera.reset();
+				source.reset();
+			}
+		};
+		auto retiring = std::make_shared<RetiringCapture>(RetiringCapture{
+			std::move(_camera),
+			std::move(_source),
+			std::move(_effectPipeline),
+		});
+		if (recreateIdleCapture) {
+			_source = std::make_shared<livekit::VideoSource>(1280, 720);
+			_camera = livekit::CameraSourceManager::Create(_source);
+		}
+		if (!QCoreApplication::instance() ||
+			!OpenMeeting::SessionShutdownService::Instance().Submit([retiring] { retiring->stopNow(); })) {
+			retiring->stopNow();
+		}
+	} else {
+		// Retire only the private capture binding; the meeting source owns its effects.
+		if (_effectPipeline && _source) {
+			_source->ClearFrameInterceptor();
+			_effectPipeline.reset();
+		}
+		if (!recreateIdleCapture) {
+			_camera.reset();
+			_source.reset();
+		}
+	}
+	if (recreateIdleCapture) {
+		update();
+	}
 }
 
 void CameraPreviewWidget::setMirrored(bool mirrored) {

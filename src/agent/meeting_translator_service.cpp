@@ -1153,39 +1153,67 @@ void MeetingTranslatorService::pumpTranslateQueue() {
 			emit activityChanged(true);
 		}
 
+		constexpr qsizetype kMaxStreamingAccumulatedChars = 2 * 1024 * 1024;
 		auto accumulated = std::make_shared<QString>();
+		auto overflowed = std::make_shared<bool>(false);
+		auto completed = std::make_shared<bool>(false);
+		const QPointer<MeetingTranslatorService> self(this);
+		auto finishTranslate = [self, job, handle, accumulated, overflowed, completed](
+				bool success, const QString &safeError) {
+			if (*completed) {
+				return;
+			}
+			*completed = true;
+			if (!self) {
+				return;
+			}
+			self->_inFlightTranslate.removeAll(handle);
+			if (handle) {
+				handle->deleteLater();
+			}
+			const bool stale = (self->_state != MeetingTranslatorState::Running) ||
+				(job.generation != self->_generation.load(std::memory_order_acquire));
+			if (stale) {
+				return;
+			}
+			MeetingTranscriptItem finalItem = job.interimItem;
+			finalItem.isFinal = true;
+			finalItem.timestampMs = QDateTime::currentMSecsSinceEpoch();
+			const QString translated = accumulated->trimmed();
+			if (success && !*overflowed && !translated.isEmpty()) {
+				finalItem.text = translated;
+				finalItem.language = job.targetLanguage;
+				finalItem.isTranslated = (translated != finalItem.sourceText);
+			} else if (*overflowed) {
+				emit self->errorOccurred(QCoreApplication::translate(
+					"MeetingUI", "AI translation response exceeded the 2 MiB streaming size limit."));
+			} else if (!safeError.isEmpty()) {
+				emit self->errorOccurred(safeError);
+			}
+			self->emitTranscript(finalItem);
+			self->pumpTranslateQueue();
+			self->updateActivityState();
+		};
 		connect(handle, &AgentRequestHandle::deltaReceived, this,
-			[accumulated](const AgentStreamDelta &delta) {
-				if (!delta.textDelta.isEmpty()) {
-					accumulated->append(delta.textDelta);
-				}
-			});
-		connect(handle, &AgentRequestHandle::finished, this,
-			[this, job, handle, accumulated](bool success, const QString &safeError) {
-				_inFlightTranslate.removeAll(handle);
-				if (handle) {
-					handle->deleteLater();
-				}
-				const bool stale = (_state != MeetingTranslatorState::Running) ||
-					(job.generation != _generation.load(std::memory_order_acquire));
-				if (stale) {
+			[handle, accumulated, overflowed, completed, finishTranslate, kMaxStreamingAccumulatedChars](
+				const AgentStreamDelta &delta) {
+				if (*overflowed || *completed || delta.textDelta.isEmpty()) {
 					return;
 				}
-				MeetingTranscriptItem finalItem = job.interimItem;
-				finalItem.isFinal = true;
-				finalItem.timestampMs = QDateTime::currentMSecsSinceEpoch();
-				const QString translated = accumulated->trimmed();
-				if (success && !translated.isEmpty()) {
-					finalItem.text = translated;
-					finalItem.language = job.targetLanguage;
-					finalItem.isTranslated = (translated != finalItem.sourceText);
-				} else if (!safeError.isEmpty()) {
-					emit errorOccurred(safeError);
+				if (delta.textDelta.size() > kMaxStreamingAccumulatedChars - accumulated->size()) {
+					*overflowed = true;
+					QString{}.swap(*accumulated);
+					if (handle) {
+						handle->cancel();
+					}
+					if (!*completed) {
+						finishTranslate(false, QString());
+					}
+					return;
 				}
-				emitTranscript(finalItem);
-				pumpTranslateQueue();
-				updateActivityState();
+				accumulated->append(delta.textDelta);
 			});
+		connect(handle, &AgentRequestHandle::finished, this, finishTranslate);
 	}
 }
 

@@ -13,6 +13,7 @@ export type AutomationWsCommandHandler = (
  */
 export class AutomationWsBridge {
   private handle: number = 0;
+  private active: boolean = false;
   private readonly host: string;
   private readonly port: number;
   private readonly secret: string;
@@ -50,19 +51,49 @@ export class AutomationWsBridge {
     if (serverExt === null) {
       throw new CohavoraNativeAbiError('automationWsCreate', 'Failed to create native automation WS server.');
     }
+    this.active = true;
     const startRc: number = mod.automationWsStart(
       serverExt,
       this.port,
       this.secret,
       this.readyFilePath,
       (requestExt: Object, requestType: string, requestDataJson: string): void => {
+        if (!this.active || this.handle <= 0) {
+          try {
+            mod.automationWsCompleteRequest(
+              requestExt,
+              false,
+              503,
+              'server_stopped',
+              '{"error":"server_stopped"}'
+            );
+          } catch (_stoppedErr) {}
+          return;
+        }
         this.requestSeq += 1;
         const reqId: string = `aws_${this.requestSeq}`;
         this.pendingRequests.set(reqId, requestExt);
-        this.onCommand(reqId, requestType, requestDataJson);
+        try {
+          this.onCommand(reqId, requestType, requestDataJson);
+        } catch (_cmdErr) {
+          const remaining: Object | undefined = this.pendingRequests.get(reqId);
+          if (remaining !== undefined) {
+            this.pendingRequests.delete(reqId);
+            try {
+              mod.automationWsCompleteRequest(
+                remaining,
+                false,
+                500,
+                'command handler exception',
+                '{"error":"command_handler_exception"}'
+              );
+            } catch (_completeErr) {}
+          }
+        }
       }
     );
     if (startRc !== 0) {
+      this.active = false;
       mod.automationWsDestroy(serverExt);
       KernelNativeBridge.assertStatus('automationWsStart', startRc);
     }
@@ -89,14 +120,19 @@ export class AutomationWsBridge {
   }
 
   public completeRequest(requestId: string, ok: boolean, resultJson: string): void {
-    if (this.handle <= 0) {
-      return;
-    }
     const reqExt: Object | undefined = this.pendingRequests.get(requestId);
     if (reqExt === undefined) {
       return;
     }
     this.pendingRequests.delete(requestId);
+    if (!this.active || this.handle <= 0) {
+      try {
+        KernelNativeBridge
+          .requireNativeModule('automationWsCompleteRequest')
+          .automationWsCompleteRequest(reqExt, false, 503, 'server_stopped', '{"error":"server_stopped"}');
+      } catch (_stoppedErr) {}
+      return;
+    }
     const rc: number = KernelNativeBridge
       .requireNativeModule('automationWsCompleteRequest')
       .automationWsCompleteRequest(reqExt, ok, ok ? 100 : 500, ok ? '' : 'command failed', resultJson);
@@ -104,6 +140,7 @@ export class AutomationWsBridge {
   }
 
   public stop(): void {
+    this.active = false;
     this.pendingRequests.forEach((reqExt: Object, _reqId: string) => {
       try {
         KernelNativeBridge

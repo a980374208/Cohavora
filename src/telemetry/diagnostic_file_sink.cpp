@@ -15,7 +15,18 @@
 #include <windows.h>
 #include <aclapi.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 #endif
 
 namespace livekit::diagnostic {
@@ -220,6 +231,16 @@ DiagnosticFileSink::~DiagnosticFileSink() {
     if (run_lease_) CloseHandle(static_cast<HANDLE>(run_lease_));
     if (quota_mutex_) CloseHandle(static_cast<HANDLE>(quota_mutex_));
     if (root_identity_) CloseHandle(static_cast<HANDLE>(root_identity_));
+#else
+    if (run_lease_fd_ >= 0) {
+        (void)::flock(run_lease_fd_, LOCK_UN);
+        ::close(run_lease_fd_);
+        run_lease_fd_ = -1;
+    }
+    if (quota_lock_fd_ >= 0) {
+        ::close(quota_lock_fd_);
+        quota_lock_fd_ = -1;
+    }
 #endif
 }
 
@@ -280,6 +301,34 @@ DiagnosticClearResult DiagnosticFileSink::ClearInactiveHistory(
             }
             const auto lease = std::unique_ptr<void, decltype(&CloseHandle)>(
                 handle, &CloseHandle);
+#else
+            struct PosixFdLease {
+                int fd = -1;
+                ~PosixFdLease() {
+                    if (fd >= 0) {
+                        (void)::flock(fd, LOCK_UN);
+                        ::close(fd);
+                    }
+                }
+            } posix_lease;
+            const auto lock_path = runs->path() / "active.lock";
+            if (std::filesystem::is_symlink(lock_path, error) || error) {
+                result.reason = "history_run_invalid";
+                return result;
+            }
+            const int probe_fd = ::open(
+                lock_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (probe_fd >= 0) {
+                if (::flock(probe_fd, LOCK_EX | LOCK_NB) != 0) {
+                    ::close(probe_fd);
+                    ++result.active_runs_skipped;
+                    continue;
+                }
+                posix_lease.fd = probe_fd;
+            } else if (errno != ENOENT) {
+                ++result.active_runs_skipped;
+                continue;
+            }
 #endif
             for (std::filesystem::directory_iterator files(runs->path(), error);
                  !error && files != end; files.increment(error)) {
@@ -363,6 +412,26 @@ bool DiagnosticFileSink::OpenSegment() noexcept {
         }
 #else
         (void)::chmod(run_directory_.c_str(), 0700);
+        if (Stopped()) return false;
+        if (run_lease_fd_ < 0) {
+            const auto lease_path = run_directory_ / "active.lock";
+            if (std::filesystem::is_symlink(lease_path, error) || error) {
+                failure_reason_ = FailureReason::DirectoryUnavailable;
+                return false;
+            }
+            const int fd = ::open(
+                lease_path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (fd < 0) {
+                failure_reason_ = FailureReason::DirectoryUnavailable;
+                return false;
+            }
+            if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+                ::close(fd);
+                failure_reason_ = FailureReason::DirectoryUnavailable;
+                return false;
+            }
+            run_lease_fd_ = fd;
+        }
 #endif
         char name[32]{};
         std::snprintf(name, sizeof(name), "segment-%06u.jsonl", segment_index_);
@@ -453,6 +522,16 @@ bool DiagnosticFileSink::CheckQuota(std::uint64_t incoming_bytes) noexcept {
             }
             std::vector<HANDLE> handles;
         } held_leases;
+#else
+        struct HeldLeases {
+            ~HeldLeases() {
+                for (const int fd : fds) {
+                    (void)::flock(fd, LOCK_UN);
+                    ::close(fd);
+                }
+            }
+            std::vector<int> fds;
+        } held_leases;
 #endif
         std::uint64_t total = 0;
         std::error_code error;
@@ -477,6 +556,27 @@ bool DiagnosticFileSink::CheckQuota(std::uint64_t incoming_bytes) noexcept {
                                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (lease == INVALID_HANDLE_VALUE) active = true;
                 else held_leases.handles.push_back(lease);
+            }
+#else
+            if (!active) {
+                const auto lease_path = runs->path() / "active.lock";
+                std::error_code sym_ec;
+                if (std::filesystem::is_symlink(lease_path, sym_ec) || sym_ec) {
+                    active = true;
+                } else {
+                    const int probe_fd = ::open(
+                        lease_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                    if (probe_fd >= 0) {
+                        if (::flock(probe_fd, LOCK_EX | LOCK_NB) != 0) {
+                            ::close(probe_fd);
+                            active = true;
+                        } else {
+                            held_leases.fds.push_back(probe_fd);
+                        }
+                    } else if (errno != ENOENT) {
+                        active = true;
+                    }
+                }
             }
 #endif
             for (std::filesystem::directory_iterator files(runs->path(), error);
@@ -609,6 +709,26 @@ bool DiagnosticFileSink::BindQuotaIdentity() noexcept {
         quota_mutex_ = handle;
         root_identity_ = guard.release();
     }
+#else
+    if (quota_lock_fd_ < 0) {
+        std::error_code ec;
+        if (std::filesystem::is_symlink(root_, ec) || ec) {
+            failure_reason_ = FailureReason::DirectoryUnavailable;
+            return false;
+        }
+        const auto lock_path = root_ / ".quota.lock";
+        if (std::filesystem::is_symlink(lock_path, ec) || ec) {
+            failure_reason_ = FailureReason::DirectoryUnavailable;
+            return false;
+        }
+        const int fd = ::open(
+            lock_path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) {
+            failure_reason_ = FailureReason::DirectoryUnavailable;
+            return false;
+        }
+        quota_lock_fd_ = fd;
+    }
 #endif
         return true;
     } catch (...) { failure_reason_ = FailureReason::DirectoryUnavailable; return false; }
@@ -622,6 +742,24 @@ bool DiagnosticFileSink::LockQuota() noexcept {
         failure_reason_ = FailureReason::DirectoryUnavailable;
         return false;
     }
+#else
+    if (!BindQuotaIdentity() || quota_lock_fd_ < 0) return false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    for (;;) {
+        if (::flock(quota_lock_fd_, LOCK_EX | LOCK_NB) == 0) {
+            return true;
+        }
+        const int err = errno;
+        if (err != EWOULDBLOCK && err != EAGAIN && err != EINTR) {
+            failure_reason_ = FailureReason::DirectoryUnavailable;
+            return false;
+        }
+        if (Stopped() || std::chrono::steady_clock::now() >= deadline) {
+            failure_reason_ = FailureReason::DirectoryUnavailable;
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
 #endif
     return true;
 }
@@ -629,6 +767,10 @@ bool DiagnosticFileSink::LockQuota() noexcept {
 void DiagnosticFileSink::UnlockQuota() noexcept {
 #if defined(_WIN32)
     ReleaseMutex(static_cast<HANDLE>(quota_mutex_));
+#else
+    if (quota_lock_fd_ >= 0) {
+        (void)::flock(quota_lock_fd_, LOCK_UN);
+    }
 #endif
 }
 

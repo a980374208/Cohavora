@@ -1056,9 +1056,10 @@ asio::awaitable<RtcStatsCollectionResult> CollectRtcStatsDetailed(
 asio::awaitable<std::optional<StatsReport>> CollectRtcStats(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection,
     asio::any_io_executor executor,
-    std::chrono::milliseconds timeout) {
+    std::chrono::milliseconds timeout,
+    std::shared_ptr<void> executor_lifetime) {
     auto result = co_await CollectRtcStatsDetailed(
-        std::move(peer_connection), executor, timeout);
+        std::move(peer_connection), executor, timeout, {}, std::move(executor_lifetime));
     if (result.status != RtcStatsCollectionStatus::Success) {
         co_return std::nullopt;
     }

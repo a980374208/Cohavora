@@ -1,12 +1,13 @@
 #pragma once
-#include "module_video_canvas.h"
+#include "video_canvas.h"
+#include "render/backend_module.h"
 #include <QtCore/QPointer>
 
 class QWindow;
 namespace livekit::render {
 // UI owns layout/input and immutable snapshots. The render owner alone creates,
 // uses and destroys the context/device and presents; UI never waits for a driver.
-class GlVideoCanvas final : public ModuleVideoCanvas {
+class GlVideoCanvas final : public VideoCanvas {
     Q_OBJECT
 public:
     GlVideoCanvas(std::shared_ptr<BackendModule>, QWidget* parent = nullptr);
@@ -14,6 +15,7 @@ public:
     bool rendererReady() const override { return initialized_ && !failed_; }
     bool rendererPending() const override { return !initialized_ && !failed_; }
     QString backendName() const override { return QStringLiteral("OpenGL"); }
+    QPaintEngine* paintEngine() const override { return nullptr; }
     QString failureReason() const { return failure_reason_; }
     QString driverDescription() const { return driver_description_; }
     uint64_t presentedFrames() const { return presented_; }
@@ -26,6 +28,7 @@ protected:
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
     void resizeEvent(QResizeEvent*) override;
+    void paintEvent(QPaintEvent*) override;
     void requestRender() override;
     void releaseRenderer() override;
     void submitFrame(const std::string&, VideoRenderFrame::Ptr) override;
@@ -46,6 +49,7 @@ private:
         lk_render_resource_id id{};
         std::shared_ptr<CanvasFrame> frame;
         QImage image;
+        qint64 source_cache_key = 0;
     };
     struct Scene;
     struct Worker;
@@ -61,6 +65,8 @@ private:
     void setBeforePresentHook(std::function<void()>);
     static bool workersIdleForInspection();
     bool scenePresentedForInspection() const;
+    std::shared_ptr<BackendModule> module_;
+    lk_render_frame_target target_{};
     QPointer<Surface> surface_;
     QTimer* watchdog_ = nullptr;
     std::shared_ptr<Worker> worker_;

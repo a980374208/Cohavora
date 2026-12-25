@@ -5,7 +5,10 @@
 #include "src/core/net_protocol/user_event_stream_protocol.h"
 #include "src/core/security/safe_log_redactor.h"
 
+#include <atomic>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -15,22 +18,59 @@
 namespace {
 using namespace cohavora::business_c;
 using namespace cohavora::net_protocol;
+
+template <typename Engine>
+struct ProtocolEngineBox {
+    std::mutex mutex;
+    std::atomic<bool> destroyed{false};
+    std::deque<std::function<void()>> pending_callbacks;
+    std::unique_ptr<Engine> engine;
+
+    template <typename Fn>
+    void EnqueueLocked(Fn&& fn) {
+        if (destroyed.load(std::memory_order_acquire)) return;
+        pending_callbacks.emplace_back(std::forward<Fn>(fn));
+    }
+
+    void Drain(std::unique_lock<std::mutex>& lock) {
+        std::deque<std::function<void()>> batch;
+        batch.swap(pending_callbacks);
+        lock.unlock();
+        for (auto& cb : batch) {
+            if (destroyed.load(std::memory_order_acquire)) break;
+            if (cb) cb();
+        }
+    }
+
+    void Shutdown() {
+        std::unique_lock<std::mutex> lock(mutex);
+        engine.reset();
+        std::deque<std::function<void()>> final_batch;
+        final_batch.swap(pending_callbacks);
+        destroyed.store(true, std::memory_order_release);
+        lock.unlock();
+        for (auto& cb : final_batch) {
+            if (cb) cb();
+        }
+    }
+};
+
+using HttpSessionBox = ProtocolEngineBox<OpenMeetingHttpSessionEngine>;
+using EventStreamBox = ProtocolEngineBox<UserEventStreamEngine>;
 } // namespace
 
 struct cohavora_om_http_session {
-    std::mutex mutex;
-    OpenMeetingHttpSessionEngine engine;
+    std::shared_ptr<HttpSessionBox> state;
 
-    explicit cohavora_om_http_session(HttpTransportHooks hooks)
-        : engine(std::move(hooks)) {}
+    explicit cohavora_om_http_session(std::shared_ptr<HttpSessionBox> s)
+        : state(std::move(s)) {}
 };
 
 struct cohavora_user_event_stream {
-    std::mutex mutex;
-    UserEventStreamEngine engine;
+    std::shared_ptr<EventStreamBox> state;
 
-    explicit cohavora_user_event_stream(WsTransportHooks hooks)
-        : engine(std::move(hooks)) {}
+    explicit cohavora_user_event_stream(std::shared_ptr<EventStreamBox> s)
+        : state(std::move(s)) {}
 };
 
 cohavora_business_status cohavora_endpoint_evaluate(
@@ -201,45 +241,61 @@ cohavora_om_http_session* cohavora_om_http_session_create(
         return nullptr;
     }
     try {
+        auto state = std::make_shared<HttpSessionBox>();
+        std::weak_ptr<HttpSessionBox> weak_state = state;
         HttpTransportHooks hooks;
         if (callbacks) {
             void* ud = callbacks->user_data;
             if (callbacks->send_http_post) {
                 auto fn = callbacks->send_http_post;
-                hooks.send_http_post = [fn, ud](const HttpDispatchRequest& req) {
-                    std::vector<cohavora_http_header_pair> hdrs;
-                    hdrs.reserve(req.headers.size());
-                    for (const auto& h : req.headers) {
-                        hdrs.push_back({h.name.c_str(), h.value.c_str()});
-                    }
-                    cohavora_http_dispatch_view view{};
-                    view.struct_size = sizeof(view);
-                    view.request_id = req.request_id;
-                    view.timeout_ms = req.timeout_ms;
-                    view.detached = req.detached ? 1u : 0u;
-                    view.url = req.url.c_str();
-                    view.route_path = req.route_path.c_str();
-                    view.body_json = req.body_json.c_str();
-                    view.operation_id = req.operation_id.c_str();
-                    view.headers = hdrs.empty() ? nullptr : hdrs.data();
-                    view.header_count = hdrs.size();
-                    view.max_response_bytes = req.max_response_bytes;
-                    fn(&view, ud);
+                hooks.send_http_post = [weak_state, fn, ud](const HttpDispatchRequest& req) {
+                    auto box = weak_state.lock();
+                    if (!box) return;
+                    box->EnqueueLocked([fn, ud, req_copy = req]() {
+                        std::vector<cohavora_http_header_pair> hdrs;
+                        hdrs.reserve(req_copy.headers.size());
+                        for (const auto& h : req_copy.headers) {
+                            hdrs.push_back({h.name.c_str(), h.value.c_str()});
+                        }
+                        cohavora_http_dispatch_view view{};
+                        view.struct_size = sizeof(view);
+                        view.request_id = req_copy.request_id;
+                        view.timeout_ms = req_copy.timeout_ms;
+                        view.detached = req_copy.detached ? 1u : 0u;
+                        view.url = req_copy.url.c_str();
+                        view.route_path = req_copy.route_path.c_str();
+                        view.body_json = req_copy.body_json.c_str();
+                        view.operation_id = req_copy.operation_id.c_str();
+                        view.headers = hdrs.empty() ? nullptr : hdrs.data();
+                        view.header_count = hdrs.size();
+                        view.max_response_bytes = req_copy.max_response_bytes;
+                        fn(&view, ud);
+                    });
                 };
             }
             if (callbacks->evict_idle_connections) {
                 auto fn = callbacks->evict_idle_connections;
-                hooks.evict_idle_connections = [fn, ud]() { fn(ud); };
+                hooks.evict_idle_connections = [weak_state, fn, ud]() {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud]() { fn(ud); });
+                    }
+                };
             }
             if (callbacks->schedule_timer) {
                 auto fn = callbacks->schedule_timer;
-                hooks.schedule_timer = [fn, ud](uint64_t tid, int32_t delay_ms) {
-                    fn(tid, delay_ms, ud);
+                hooks.schedule_timer = [weak_state, fn, ud](uint64_t tid, int32_t delay_ms) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, tid, delay_ms]() { fn(tid, delay_ms, ud); });
+                    }
                 };
             }
             if (callbacks->cancel_timer) {
                 auto fn = callbacks->cancel_timer;
-                hooks.cancel_timer = [fn, ud](uint64_t tid) { fn(tid, ud); };
+                hooks.cancel_timer = [weak_state, fn, ud](uint64_t tid) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, tid]() { fn(tid, ud); });
+                    }
+                };
             }
             if (callbacks->now_ms) {
                 auto fn = callbacks->now_ms;
@@ -248,12 +304,18 @@ cohavora_om_http_session* cohavora_om_http_session_create(
             if (callbacks->on_credential_rejected) {
                 auto fn = callbacks->on_credential_rejected;
                 hooks.on_credential_rejected =
-                    [fn, ud](uint64_t auth_rev, cohavora::auth::CredentialRejection rej) {
-                        fn(auth_rev, static_cast<int32_t>(rej), ud);
+                    [weak_state, fn, ud](uint64_t auth_rev, cohavora::auth::CredentialRejection rej) {
+                        if (auto box = weak_state.lock()) {
+                            const int32_t rej_code = static_cast<int32_t>(rej);
+                            box->EnqueueLocked([fn, ud, auth_rev, rej_code]() {
+                                fn(auth_rev, rej_code, ud);
+                            });
+                        }
                     };
             }
         }
-        return new cohavora_om_http_session(std::move(hooks));
+        state->engine = std::make_unique<OpenMeetingHttpSessionEngine>(std::move(hooks));
+        return new cohavora_om_http_session(std::move(state));
     } catch (const std::bad_alloc&) {
         return nullptr;
     } catch (const std::exception&) {
@@ -265,7 +327,12 @@ cohavora_om_http_session* cohavora_om_http_session_create(
 
 void cohavora_om_http_session_destroy(cohavora_om_http_session* session) {
     GuardVoid([&]() {
+        if (!session) return;
+        auto state = std::move(session->state);
         delete session;
+        if (state) {
+            state->Shutdown();
+        }
     });
 }
 
@@ -273,9 +340,12 @@ void cohavora_om_http_session_set_debug_http(
     cohavora_om_http_session* session,
     uint8_t enabled) {
     GuardVoid([&]() {
-        if (!session) return;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        session->engine.SetDebugHttpEnabled(enabled != 0);
+        if (!session || !session->state) return;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetDebugHttpEnabled(enabled != 0);
+        state->Drain(lock);
     });
 }
 
@@ -283,9 +353,15 @@ int32_t cohavora_om_http_session_set_base_url(
     cohavora_om_http_session* session,
     const char* url) {
     return GuardValue<int32_t>(COHAVORA_ENDPOINT_UNCONFIGURED, [&]() -> int32_t {
-        if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        return static_cast<int32_t>(session->engine.SetBaseUrl(SafeStringView(url)).status);
+        if (!session || !session->state) return COHAVORA_ENDPOINT_UNCONFIGURED;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) {
+            return COHAVORA_ENDPOINT_UNCONFIGURED;
+        }
+        const int32_t res = static_cast<int32_t>(state->engine->SetBaseUrl(SafeStringView(url)).status);
+        state->Drain(lock);
+        return res;
     });
 }
 
@@ -293,10 +369,16 @@ int32_t cohavora_om_http_session_set_registration_base_url(
     cohavora_om_http_session* session,
     const char* url) {
     return GuardValue<int32_t>(COHAVORA_ENDPOINT_UNCONFIGURED, [&]() -> int32_t {
-        if (!session) return COHAVORA_ENDPOINT_UNCONFIGURED;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        return static_cast<int32_t>(
-            session->engine.SetRegistrationBaseUrl(SafeStringView(url)).status);
+        if (!session || !session->state) return COHAVORA_ENDPOINT_UNCONFIGURED;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) {
+            return COHAVORA_ENDPOINT_UNCONFIGURED;
+        }
+        const int32_t res = static_cast<int32_t>(
+            state->engine->SetRegistrationBaseUrl(SafeStringView(url)).status);
+        state->Drain(lock);
+        return res;
     });
 }
 
@@ -305,34 +387,45 @@ void cohavora_om_http_session_set_credentials(
     const char* token,
     const char* user_id) {
     GuardVoid([&]() {
-        if (!session) return;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        session->engine.SetSessionCredentials(SafeStringView(token), SafeStringView(user_id));
+        if (!session || !session->state) return;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetSessionCredentials(SafeStringView(token), SafeStringView(user_id));
+        state->Drain(lock);
     });
 }
 
 uint64_t cohavora_om_http_session_begin_login(cohavora_om_http_session* session) {
     return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
-        if (!session) return 0u;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        return session->engine.BeginLoginTransition();
+        if (!session || !session->state) return 0u;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return 0u;
+        const uint64_t rev = state->engine->BeginLoginTransition();
+        state->Drain(lock);
+        return rev;
     });
 }
 
 void cohavora_om_http_session_clear_credentials(cohavora_om_http_session* session) {
     GuardVoid([&]() {
-        if (!session) return;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        session->engine.ClearSessionCredentials();
+        if (!session || !session->state) return;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->ClearSessionCredentials();
+        state->Drain(lock);
     });
 }
 
 uint64_t cohavora_om_http_session_auth_revision(const cohavora_om_http_session* session) {
     return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
-        if (!session) return 0u;
-        auto* mut = const_cast<cohavora_om_http_session*>(session);
-        std::lock_guard<std::mutex> lock(mut->mutex);
-        return mut->engine.AuthRevision();
+        if (!session || !session->state) return 0u;
+        auto state = session->state;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return 0u;
+        return state->engine->AuthRevision();
     });
 }
 
@@ -344,7 +437,7 @@ uint64_t cohavora_om_http_session_submit_post(
     cohavora_http_completion_fn on_complete,
     void* user_data) {
     return GuardValue<uint64_t>(0u, [&]() -> uint64_t {
-        if (!session || !route_path) return 0u;
+        if (!session || !session->state || !route_path) return 0u;
         if (options && !HasValidStructSize(options)) return 0u;
         HttpSubmitOptions opts;
         if (options) {
@@ -359,27 +452,36 @@ uint64_t cohavora_om_http_session_submit_post(
                 opts.timeout_ms = options->timeout_ms;
             }
         }
-        std::lock_guard<std::mutex> lock(session->mutex);
-        return session->engine.SubmitPost(
+        auto state = session->state;
+        std::weak_ptr<HttpSessionBox> weak_state = state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return 0u;
+        const uint64_t req_id = state->engine->SubmitPost(
             SafeStringView(route_path),
             SafeStringView(body_json),
             opts,
-            [on_complete, user_data](const HttpSessionResponse& r) {
+            [weak_state, on_complete, user_data](const HttpSessionResponse& r) {
                 if (!on_complete) return;
-                cohavora_http_response_view view{};
-                view.struct_size = sizeof(view);
-                view.ok = r.ok ? 1u : 0u;
-                view.failure_layer = static_cast<int32_t>(r.failure_layer);
-                view.client_code = r.client_code;
-                view.business_code = r.business_code;
-                view.http_status = r.http_status;
-                view.error_key = static_cast<int32_t>(r.error_key);
-                view.credential_rejection = static_cast<int32_t>(r.credential_rejection);
-                view.error_message = r.error_message.c_str();
-                view.data_json = r.data_json.c_str();
-                view.operation_id = r.operation_id.c_str();
-                on_complete(&view, user_data);
+                auto box = weak_state.lock();
+                if (!box) return;
+                box->EnqueueLocked([on_complete, user_data, r_copy = r]() {
+                    cohavora_http_response_view view{};
+                    view.struct_size = sizeof(view);
+                    view.ok = r_copy.ok ? 1u : 0u;
+                    view.failure_layer = static_cast<int32_t>(r_copy.failure_layer);
+                    view.client_code = r_copy.client_code;
+                    view.business_code = r_copy.business_code;
+                    view.http_status = r_copy.http_status;
+                    view.error_key = static_cast<int32_t>(r_copy.error_key);
+                    view.credential_rejection = static_cast<int32_t>(r_copy.credential_rejection);
+                    view.error_message = r_copy.error_message.c_str();
+                    view.data_json = r_copy.data_json.c_str();
+                    view.operation_id = r_copy.operation_id.c_str();
+                    on_complete(&view, user_data);
+                });
             });
+        state->Drain(lock);
+        return req_id;
     });
 }
 
@@ -392,19 +494,22 @@ void cohavora_om_http_session_on_response(
     const uint8_t* body,
     size_t body_len) {
     GuardVoid([&]() {
-        if (!session || (!body && body_len > 0)) return;
+        if (!session || !session->state || (!body && body_len > 0)) return;
         if (transport_error < static_cast<int32_t>(HttpTransportErrorKind::None) ||
             transport_error > static_cast<int32_t>(HttpTransportErrorKind::Cancelled)) {
             return;
         }
-        std::lock_guard<std::mutex> lock(session->mutex);
-        session->engine.OnHttpResponse(
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnHttpResponse(
             request_id,
             http_status,
             static_cast<HttpTransportErrorKind>(transport_error),
             response_started != 0,
             body,
             body_len);
+        state->Drain(lock);
     });
 }
 
@@ -412,9 +517,12 @@ void cohavora_om_http_session_on_timer_fired(
     cohavora_om_http_session* session,
     uint64_t timer_id) {
     GuardVoid([&]() {
-        if (!session) return;
-        std::lock_guard<std::mutex> lock(session->mutex);
-        session->engine.OnTimerFired(timer_id);
+        if (!session || !session->state) return;
+        auto state = session->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnTimerFired(timer_id);
+        state->Drain(lock);
     });
 }
 
@@ -424,47 +532,69 @@ cohavora_user_event_stream* cohavora_user_event_stream_create(
         return nullptr;
     }
     try {
+        auto state = std::make_shared<EventStreamBox>();
+        std::weak_ptr<EventStreamBox> weak_state = state;
         WsTransportHooks hooks;
         if (callbacks) {
             void* ud = callbacks->user_data;
             hooks.auto_ack_events = callbacks->auto_ack_events != 0;
             if (callbacks->ws_connect) {
                 auto fn = callbacks->ws_connect;
-                hooks.ws_connect = [fn, ud](const WsConnectRequest& req) {
-                    cohavora_ws_connect_view view{};
-                    view.struct_size = sizeof(view);
-                    view.connection_id = req.connection_id;
-                    view.connect_timeout_ms = req.connect_timeout_ms;
-                    view.allow_insecure_ws = req.allow_insecure_ws ? 1u : 0u;
-                    view.url = req.url.c_str();
-                    view.token = req.token.c_str();
-                    view.operation_id = req.operation_id.c_str();
-                    fn(&view, ud);
+                hooks.ws_connect = [weak_state, fn, ud](const WsConnectRequest& req) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, req_copy = req]() {
+                            cohavora_ws_connect_view view{};
+                            view.struct_size = sizeof(view);
+                            view.connection_id = req_copy.connection_id;
+                            view.connect_timeout_ms = req_copy.connect_timeout_ms;
+                            view.allow_insecure_ws = req_copy.allow_insecure_ws ? 1u : 0u;
+                            view.url = req_copy.url.c_str();
+                            view.token = req_copy.token.c_str();
+                            view.operation_id = req_copy.operation_id.c_str();
+                            fn(&view, ud);
+                        });
+                    }
                 };
             }
             if (callbacks->ws_send_text) {
                 auto fn = callbacks->ws_send_text;
-                hooks.ws_send_text = [fn, ud](uint64_t conn_id, std::string_view text) {
-                    const std::string buf(text);
-                    fn(conn_id, buf.c_str(), ud);
+                hooks.ws_send_text = [weak_state, fn, ud](uint64_t conn_id, std::string_view text) {
+                    if (auto box = weak_state.lock()) {
+                        std::string buf(text);
+                        box->EnqueueLocked([fn, ud, conn_id, payload = std::move(buf)]() {
+                            fn(conn_id, payload.c_str(), ud);
+                        });
+                    }
                 };
             }
             if (callbacks->ws_close) {
                 auto fn = callbacks->ws_close;
-                hooks.ws_close = [fn, ud](uint64_t conn_id, uint16_t code, std::string_view reason) {
-                    const std::string buf(reason);
-                    fn(conn_id, code, buf.c_str(), ud);
+                hooks.ws_close = [weak_state, fn, ud](uint64_t conn_id, uint16_t code, std::string_view reason) {
+                    if (auto box = weak_state.lock()) {
+                        std::string buf(reason);
+                        box->EnqueueLocked([fn, ud, conn_id, code, reason_copy = std::move(buf)]() {
+                            fn(conn_id, code, reason_copy.c_str(), ud);
+                        });
+                    }
                 };
             }
             if (callbacks->schedule_timer) {
                 auto fn = callbacks->schedule_timer;
-                hooks.schedule_timer = [fn, ud](uint64_t tid, int32_t delay_ms) {
-                    fn(tid, delay_ms, ud);
+                hooks.schedule_timer = [weak_state, fn, ud](uint64_t tid, int32_t delay_ms) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, tid, delay_ms]() {
+                            fn(tid, delay_ms, ud);
+                        });
+                    }
                 };
             }
             if (callbacks->cancel_timer) {
                 auto fn = callbacks->cancel_timer;
-                hooks.cancel_timer = [fn, ud](uint64_t tid) { fn(tid, ud); };
+                hooks.cancel_timer = [weak_state, fn, ud](uint64_t tid) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, tid]() { fn(tid, ud); });
+                    }
+                };
             }
             if (callbacks->now_ms) {
                 auto fn = callbacks->now_ms;
@@ -476,62 +606,90 @@ cohavora_user_event_stream* cohavora_user_event_stream_create(
             }
             if (callbacks->on_state_changed) {
                 auto fn = callbacks->on_state_changed;
-                hooks.on_state_changed = [fn, ud](EventStreamState st) {
-                    fn(static_cast<int32_t>(st), ud);
+                hooks.on_state_changed = [weak_state, fn, ud](EventStreamState st) {
+                    if (auto box = weak_state.lock()) {
+                        const int32_t st_code = static_cast<int32_t>(st);
+                        box->EnqueueLocked([fn, ud, st_code]() { fn(st_code, ud); });
+                    }
                 };
             }
             if (callbacks->on_hello) {
                 auto fn = callbacks->on_hello;
-                hooks.on_hello = [fn, ud](const EventStreamHello& hello) {
-                    cohavora_ws_hello_view view{};
-                    view.struct_size = sizeof(view);
-                    view.server_time_ms = hello.server_time_ms;
-                    view.latest_seq = hello.latest_seq;
-                    view.sync_reset_required = hello.sync_reset_required ? 1u : 0u;
-                    view.has_active_incoming_call = hello.has_active_incoming_call ? 1u : 0u;
-                    view.has_self_presence = hello.has_self_presence ? 1u : 0u;
-                    view.active_incoming_call_json = hello.active_incoming_call_json.c_str();
-                    view.self_presence_json = hello.self_presence_json.c_str();
-                    fn(&view, ud);
+                hooks.on_hello = [weak_state, fn, ud](const EventStreamHello& hello) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, hello_copy = hello]() {
+                            cohavora_ws_hello_view view{};
+                            view.struct_size = sizeof(view);
+                            view.server_time_ms = hello_copy.server_time_ms;
+                            view.latest_seq = hello_copy.latest_seq;
+                            view.sync_reset_required = hello_copy.sync_reset_required ? 1u : 0u;
+                            view.has_active_incoming_call = hello_copy.has_active_incoming_call ? 1u : 0u;
+                            view.has_self_presence = hello_copy.has_self_presence ? 1u : 0u;
+                            view.active_incoming_call_json = hello_copy.active_incoming_call_json.c_str();
+                            view.self_presence_json = hello_copy.self_presence_json.c_str();
+                            fn(&view, ud);
+                        });
+                    }
                 };
             }
             if (callbacks->on_event) {
                 auto fn = callbacks->on_event;
-                hooks.on_event = [fn, ud](const ParsedEventFrame& ev) {
-                    cohavora_ws_event_view view{};
-                    view.struct_size = sizeof(view);
-                    view.frame_type = static_cast<int32_t>(ev.kind);
-                    view.seq = ev.seq;
-                    view.timestamp_ms = ev.timestamp_ms;
-                    view.type_name = ev.type.c_str();
-                    view.payload_json = ev.payload_json.c_str();
-                    fn(&view, ud);
+                hooks.on_event = [weak_state, fn, ud](const ParsedEventFrame& ev) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, ev_copy = ev]() {
+                            cohavora_ws_event_view view{};
+                            view.struct_size = sizeof(view);
+                            view.frame_type = static_cast<int32_t>(ev_copy.kind);
+                            view.seq = ev_copy.seq;
+                            view.timestamp_ms = ev_copy.timestamp_ms;
+                            view.type_name = ev_copy.type.c_str();
+                            view.payload_json = ev_copy.payload_json.c_str();
+                            fn(&view, ud);
+                        });
+                    }
                 };
             }
             if (callbacks->on_sync_seq_advanced) {
                 auto fn = callbacks->on_sync_seq_advanced;
-                hooks.on_sync_seq_advanced = [fn, ud](int64_t seq) { fn(seq, ud); };
+                hooks.on_sync_seq_advanced = [weak_state, fn, ud](int64_t seq) {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud, seq]() { fn(seq, ud); });
+                    }
+                };
             }
             if (callbacks->on_sync_reset_required) {
                 auto fn = callbacks->on_sync_reset_required;
-                hooks.on_sync_reset_required = [fn, ud]() { fn(ud); };
+                hooks.on_sync_reset_required = [weak_state, fn, ud]() {
+                    if (auto box = weak_state.lock()) {
+                        box->EnqueueLocked([fn, ud]() { fn(ud); });
+                    }
+                };
             }
             if (callbacks->on_session_kicked) {
                 auto fn = callbacks->on_session_kicked;
-                hooks.on_session_kicked = [fn, ud](std::string_view reason) {
-                    const std::string buf(reason);
-                    fn(buf.c_str(), ud);
+                hooks.on_session_kicked = [weak_state, fn, ud](std::string_view reason) {
+                    if (auto box = weak_state.lock()) {
+                        std::string buf(reason);
+                        box->EnqueueLocked([fn, ud, reason_copy = std::move(buf)]() {
+                            fn(reason_copy.c_str(), ud);
+                        });
+                    }
                 };
             }
             if (callbacks->on_session_auth_rejected) {
                 auto fn = callbacks->on_session_auth_rejected;
-                hooks.on_session_auth_rejected = [fn, ud](std::string_view reason) {
-                    const std::string buf(reason);
-                    fn(buf.c_str(), ud);
+                hooks.on_session_auth_rejected = [weak_state, fn, ud](std::string_view reason) {
+                    if (auto box = weak_state.lock()) {
+                        std::string buf(reason);
+                        box->EnqueueLocked([fn, ud, reason_copy = std::move(buf)]() {
+                            fn(reason_copy.c_str(), ud);
+                        });
+                    }
                 };
             }
         }
-        return new cohavora_user_event_stream(std::move(hooks));
+        state->engine = std::make_unique<UserEventStreamEngine>(std::move(hooks));
+        return new cohavora_user_event_stream(std::move(state));
     } catch (const std::bad_alloc&) {
         return nullptr;
     } catch (const std::exception&) {
@@ -543,7 +701,12 @@ cohavora_user_event_stream* cohavora_user_event_stream_create(
 
 void cohavora_user_event_stream_destroy(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
+        if (!stream) return;
+        auto state = std::move(stream->state);
         delete stream;
+        if (state) {
+            state->Shutdown();
+        }
     });
 }
 
@@ -551,9 +714,12 @@ void cohavora_user_event_stream_set_debug_http(
     cohavora_user_event_stream* stream,
     uint8_t enabled) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SetDebugHttpEnabled(enabled != 0);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetDebugHttpEnabled(enabled != 0);
+        state->Drain(lock);
     });
 }
 
@@ -561,9 +727,12 @@ void cohavora_user_event_stream_set_endpoint(
     cohavora_user_event_stream* stream,
     const char* http_base_url) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SetEndpoint(SafeStringView(http_base_url));
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetEndpoint(SafeStringView(http_base_url));
+        state->Drain(lock);
     });
 }
 
@@ -572,17 +741,23 @@ void cohavora_user_event_stream_set_credentials(
     const char* token,
     uint64_t auth_generation) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SetCredentials(SafeStringView(token), auth_generation);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetCredentials(SafeStringView(token), auth_generation);
+        state->Drain(lock);
     });
 }
 
 void cohavora_user_event_stream_clear_credentials(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.ClearCredentials();
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->ClearCredentials();
+        state->Drain(lock);
     });
 }
 
@@ -591,9 +766,12 @@ void cohavora_user_event_stream_set_initial_since_seq(
     int64_t seq,
     uint8_t force_reset) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SetInitialSinceSeq(seq, force_reset != 0);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetInitialSinceSeq(seq, force_reset != 0);
+        state->Drain(lock);
     });
 }
 
@@ -601,12 +779,15 @@ void cohavora_user_event_stream_set_manual_status(
     cohavora_user_event_stream* stream,
     int32_t manual_status) {
     GuardVoid([&]() {
-        if (!stream) return;
+        if (!stream || !stream->state) return;
         const auto st = manual_status == COHAVORA_MANUAL_PRESENCE_AWAY
             ? ManualPresenceStatus::Away
             : ManualPresenceStatus::Online;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SetManualPresenceStatus(st);
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SetManualPresenceStatus(st);
+        state->Drain(lock);
     });
 }
 
@@ -617,7 +798,7 @@ void cohavora_user_event_stream_send_presence_watch(
     const char* const* viewport_user_ids,
     size_t viewport_count) {
     GuardVoid([&]() {
-        if (!stream) return;
+        if (!stream || !stream->state) return;
         std::vector<std::string> fixed_vec;
         std::vector<std::string> viewport_vec;
         const std::vector<std::string>* fixed_ptr = nullptr;
@@ -634,32 +815,44 @@ void cohavora_user_event_stream_send_presence_watch(
             }
             viewport_ptr = &viewport_vec;
         }
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.SendPresenceWatch(fixed_ptr, viewport_ptr);
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SendPresenceWatch(fixed_ptr, viewport_ptr);
+        state->Drain(lock);
     });
 }
 
 void cohavora_user_event_stream_start(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.Start();
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->Start();
+        state->Drain(lock);
     });
 }
 
 void cohavora_user_event_stream_stop(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.Stop();
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->Stop();
+        state->Drain(lock);
     });
 }
 
 void cohavora_user_event_stream_notify_foreground_resume(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.NotifyForegroundResume();
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->NotifyForegroundResume();
+        state->Drain(lock);
     });
 }
 
@@ -667,9 +860,12 @@ void cohavora_user_event_stream_ack_event_delivered(
     cohavora_user_event_stream* stream,
     int64_t seq) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.AckEventDelivered(seq);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->AckEventDelivered(seq);
+        state->Drain(lock);
     });
 }
 
@@ -677,9 +873,12 @@ void cohavora_user_event_stream_on_ws_open(
     cohavora_user_event_stream* stream,
     uint64_t connection_id) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.OnWsOpen(connection_id);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnWsOpen(connection_id);
+        state->Drain(lock);
     });
 }
 
@@ -689,9 +888,12 @@ void cohavora_user_event_stream_on_ws_text(
     const char* json_text,
     size_t json_len) {
     GuardVoid([&]() {
-        if (!stream || !json_text) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.OnWsTextFrame(connection_id, std::string_view(json_text, json_len));
+        if (!stream || !stream->state || !json_text) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnWsTextFrame(connection_id, std::string_view(json_text, json_len));
+        state->Drain(lock);
     });
 }
 
@@ -701,9 +903,12 @@ void cohavora_user_event_stream_on_ws_closed(
     uint16_t close_code,
     const char* reason) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.OnWsClosed(connection_id, close_code, SafeStringView(reason));
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnWsClosed(connection_id, close_code, SafeStringView(reason));
+        state->Drain(lock);
     });
 }
 
@@ -713,9 +918,12 @@ void cohavora_user_event_stream_on_ws_error(
     uint32_t http_status,
     const char* detail) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.OnWsError(connection_id, http_status, SafeStringView(detail));
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnWsError(connection_id, http_status, SafeStringView(detail));
+        state->Drain(lock);
     });
 }
 
@@ -723,26 +931,33 @@ void cohavora_user_event_stream_on_timer_fired(
     cohavora_user_event_stream* stream,
     uint64_t timer_id) {
     GuardVoid([&]() {
-        if (!stream) return;
-        std::lock_guard<std::mutex> lock(stream->mutex);
-        stream->engine.OnTimerFired(timer_id);
+        if (!stream || !stream->state) return;
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->OnTimerFired(timer_id);
+        state->Drain(lock);
     });
 }
 
 int32_t cohavora_user_event_stream_state(const cohavora_user_event_stream* stream) {
     return GuardValue<int32_t>(COHAVORA_EVENT_STREAM_DISCONNECTED, [&]() -> int32_t {
-        if (!stream) return COHAVORA_EVENT_STREAM_DISCONNECTED;
-        auto* mut = const_cast<cohavora_user_event_stream*>(stream);
-        std::lock_guard<std::mutex> lock(mut->mutex);
-        return static_cast<int32_t>(mut->engine.State());
+        if (!stream || !stream->state) return COHAVORA_EVENT_STREAM_DISCONNECTED;
+        auto state = stream->state;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) {
+            return COHAVORA_EVENT_STREAM_DISCONNECTED;
+        }
+        return static_cast<int32_t>(state->engine->State());
     });
 }
 
 int64_t cohavora_user_event_stream_last_seq(const cohavora_user_event_stream* stream) {
     return GuardValue<int64_t>(0, [&]() -> int64_t {
-        if (!stream) return 0;
-        auto* mut = const_cast<cohavora_user_event_stream*>(stream);
-        std::lock_guard<std::mutex> lock(mut->mutex);
-        return mut->engine.LastSeq();
+        if (!stream || !stream->state) return 0;
+        auto state = stream->state;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return 0;
+        return state->engine->LastSeq();
     });
 }

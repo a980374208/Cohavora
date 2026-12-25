@@ -19,13 +19,233 @@
 #include <string_view>
 #include <initializer_list>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "danmaku_poll_jni.h"
 #include "jni_room.h"
 
 namespace cohavora::jni {
 
 JavaVM* g_jvm = nullptr;
+
+namespace {
+
+std::mutex& LiveWrapperRegistryMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+
+std::unordered_set<uintptr_t>& LiveRuntimeSet() {
+    static auto* s = new std::unordered_set<uintptr_t>();
+    return *s;
+}
+
+std::unordered_set<uintptr_t>& LiveRoomSet() {
+    static auto* s = new std::unordered_set<uintptr_t>();
+    return *s;
+}
+
+std::unordered_set<uintptr_t>& LiveTokenSourceSet() {
+    static auto* s = new std::unordered_set<uintptr_t>();
+    return *s;
+}
+
+std::mutex& LiveSourceRegistryMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+
+std::unordered_map<uintptr_t, std::shared_ptr<JniMediaSourceSlot>>& LiveVideoSourceMap() {
+    static auto* m = new std::unordered_map<uintptr_t, std::shared_ptr<JniMediaSourceSlot>>();
+    return *m;
+}
+
+std::unordered_map<uintptr_t, std::shared_ptr<JniMediaSourceSlot>>& LiveAudioSourceMap() {
+    static auto* m = new std::unordered_map<uintptr_t, std::shared_ptr<JniMediaSourceSlot>>();
+    return *m;
+}
+
+} // namespace
+
+void RegisterLiveRuntimeWrapper(JniRuntimeWrapper* w) noexcept {
+    if (!w) return;
+    try {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        LiveRuntimeSet().insert(reinterpret_cast<uintptr_t>(w));
+    } catch (...) {
+    }
+}
+
+void UnregisterLiveRuntimeWrapper(JniRuntimeWrapper* w) noexcept {
+    if (!w) return;
+    std::lock_guard lock(LiveWrapperRegistryMutex());
+    LiveRuntimeSet().erase(reinterpret_cast<uintptr_t>(w));
+}
+
+JniRuntimeWrapper* UnwrapCheckedRuntime(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        if (LiveRuntimeSet().count(key) == 0) return nullptr;
+    }
+    auto* w = reinterpret_cast<JniRuntimeWrapper*>(key);
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicRuntime) ? w : nullptr;
+}
+
+void RegisterLiveRoomWrapper(JniRoomWrapper* w) noexcept {
+    if (!w) return;
+    try {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        LiveRoomSet().insert(reinterpret_cast<uintptr_t>(w));
+    } catch (...) {
+    }
+}
+
+void UnregisterLiveRoomWrapper(JniRoomWrapper* w) noexcept {
+    if (!w) return;
+    std::lock_guard lock(LiveWrapperRegistryMutex());
+    LiveRoomSet().erase(reinterpret_cast<uintptr_t>(w));
+}
+
+JniRoomWrapper* UnwrapCheckedRoom(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        if (LiveRoomSet().count(key) == 0) return nullptr;
+    }
+    auto* w = reinterpret_cast<JniRoomWrapper*>(key);
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicRoom) ? w : nullptr;
+}
+
+void RegisterLiveTokenSourceWrapper(JniTokenSourceWrapper* w) noexcept {
+    if (!w) return;
+    try {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        LiveTokenSourceSet().insert(reinterpret_cast<uintptr_t>(w));
+    } catch (...) {
+    }
+}
+
+void UnregisterLiveTokenSourceWrapper(JniTokenSourceWrapper* w) noexcept {
+    if (!w) return;
+    std::lock_guard lock(LiveWrapperRegistryMutex());
+    LiveTokenSourceSet().erase(reinterpret_cast<uintptr_t>(w));
+}
+
+JniTokenSourceWrapper* UnwrapCheckedTokenSource(jlong handle) noexcept {
+    if (handle == 0) return nullptr;
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    {
+        std::lock_guard lock(LiveWrapperRegistryMutex());
+        if (LiveTokenSourceSet().count(key) == 0) return nullptr;
+    }
+    auto* w = reinterpret_cast<JniTokenSourceWrapper*>(key);
+    return (w->magic.load(std::memory_order_acquire) == kJniMagicTokenSource) ? w : nullptr;
+}
+
+void RegisterLiveVideoSource(cohavora_video_source* src) noexcept {
+    if (!src) return;
+    try {
+        auto slot = std::make_shared<JniMediaSourceSlot>();
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        LiveVideoSourceMap()[reinterpret_cast<uintptr_t>(src)] = std::move(slot);
+    } catch (...) {
+    }
+}
+
+ScopedVideoSourceAccess AcquireLiveVideoSource(jlong handle) noexcept {
+    if (handle == 0) return {};
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    std::shared_ptr<JniMediaSourceSlot> slot;
+    {
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        auto& map = LiveVideoSourceMap();
+        const auto it = map.find(key);
+        if (it == map.end()) return {};
+        slot = it->second;
+    }
+    if (!slot) return {};
+    std::shared_lock rw_lock(slot->rw_mutex);
+    if (!slot->alive.load(std::memory_order_acquire)) {
+        return {};
+    }
+    return ScopedVideoSourceAccess(
+        reinterpret_cast<cohavora_video_source*>(key), std::move(slot), std::move(rw_lock));
+}
+
+void RetireLiveVideoSource(jlong handle) noexcept {
+    if (handle == 0) return;
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    std::shared_ptr<JniMediaSourceSlot> slot;
+    {
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        auto& map = LiveVideoSourceMap();
+        const auto it = map.find(key);
+        if (it == map.end()) return;
+        slot = std::move(it->second);
+        map.erase(it);
+    }
+    if (!slot) return;
+    std::unique_lock rw_lock(slot->rw_mutex);
+    if (!slot->alive.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    cohavora_video_source_destroy(reinterpret_cast<cohavora_video_source*>(key));
+}
+
+void RegisterLiveAudioSource(cohavora_audio_source* src) noexcept {
+    if (!src) return;
+    try {
+        auto slot = std::make_shared<JniMediaSourceSlot>();
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        LiveAudioSourceMap()[reinterpret_cast<uintptr_t>(src)] = std::move(slot);
+    } catch (...) {
+    }
+}
+
+ScopedAudioSourceAccess AcquireLiveAudioSource(jlong handle) noexcept {
+    if (handle == 0) return {};
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    std::shared_ptr<JniMediaSourceSlot> slot;
+    {
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        auto& map = LiveAudioSourceMap();
+        const auto it = map.find(key);
+        if (it == map.end()) return {};
+        slot = it->second;
+    }
+    if (!slot) return {};
+    std::shared_lock rw_lock(slot->rw_mutex);
+    if (!slot->alive.load(std::memory_order_acquire)) {
+        return {};
+    }
+    return ScopedAudioSourceAccess(
+        reinterpret_cast<cohavora_audio_source*>(key), std::move(slot), std::move(rw_lock));
+}
+
+void RetireLiveAudioSource(jlong handle) noexcept {
+    if (handle == 0) return;
+    const uintptr_t key = static_cast<uintptr_t>(handle);
+    std::shared_ptr<JniMediaSourceSlot> slot;
+    {
+        std::lock_guard lock(LiveSourceRegistryMutex());
+        auto& map = LiveAudioSourceMap();
+        const auto it = map.find(key);
+        if (it == map.end()) return;
+        slot = std::move(it->second);
+        map.erase(it);
+    }
+    if (!slot) return;
+    std::unique_lock rw_lock(slot->rw_mutex);
+    if (!slot->alive.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    cohavora_audio_source_destroy(reinterpret_cast<cohavora_audio_source*>(key));
+}
 
 void ClearPendingJavaException(JNIEnv* env) noexcept {
     if (env && env->ExceptionCheck()) {
@@ -511,6 +731,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeInit(
         auto* wrapper = new JniRuntimeWrapper();
         wrapper->runtime = runtime;
         wrapper->tls_ctx = std::move(tls_ctx);
+        RegisterLiveRuntimeWrapper(wrapper);
         return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
     });
 }
@@ -524,6 +745,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeShutdown(
         auto* wrapper = UnwrapCheckedRuntime(runtime_handle);
         if (!wrapper) return;
         wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
+        UnregisterLiveRuntimeWrapper(wrapper);
         cohavora_kernel_shutdown(wrapper->runtime);
         delete wrapper;
     });
@@ -591,6 +813,7 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeCreateRoom(
         wrapper->room.store(room, std::memory_order_release);
         wrapper->tls_ctx = runtime_wrapper->tls_ctx;
         wrapper->room_listener = listener_ctx.release();
+        RegisterLiveRoomWrapper(wrapper);
         return static_cast<jlong>(reinterpret_cast<uintptr_t>(wrapper));
     });
 }
@@ -716,6 +939,8 @@ Java_com_cohavora_kernel_CohavoraKernelBridge_nativeDestroyRoom(
         cohavora_room* raw_room = wrapper->room.exchange(nullptr, std::memory_order_acq_rel);
         if (!raw_room) return;
         wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
+        UnregisterLiveRoomWrapper(wrapper);
+        CleanupDanmakuPollJniForRoom(raw_room);
 
         cohavora_room_destroy_with_completion(raw_room, [](void* context) {
             ScopedJniEnv attached;

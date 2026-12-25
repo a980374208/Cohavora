@@ -354,6 +354,21 @@ const char *TimingPhaseName(livekit::diagnostic::TimingPhase phase) noexcept {
 	return "unknown";
 }
 
+std::string FormatErrorCodeUtf8(const std::error_code &ec) {
+	const std::string raw = ec.message();
+#if defined(Q_OS_WIN)
+	const QString text = QString::fromLocal8Bit(raw.data(), static_cast<int>(raw.size())).trimmed();
+#else
+	const QString text = QString::fromUtf8(raw.data(), static_cast<int>(raw.size())).trimmed();
+#endif
+	std::string summary = std::string(ec.category().name()) + ":" + std::to_string(ec.value());
+	if (!text.isEmpty()) {
+		const QByteArray utf8 = text.toUtf8();
+		return std::string(utf8.constData(), static_cast<std::size_t>(utf8.size())) + " [" + summary + "]";
+	}
+	return summary;
+}
+
 bool WriteTextFileAtomically(
 	const std::filesystem::path &targetPath,
 	const std::string &content,
@@ -362,7 +377,7 @@ bool WriteTextFileAtomically(
 	if (targetPath.has_parent_path()) {
 		std::filesystem::create_directories(targetPath.parent_path(), ec);
 		if (ec) {
-			errorOut = "Failed to create directory: " + ec.message();
+			errorOut = "Failed to create directory: " + FormatErrorCodeUtf8(ec);
 			return false;
 		}
 	}
@@ -390,7 +405,7 @@ bool WriteTextFileAtomically(
 		std::filesystem::rename(tmpPath, targetPath, ec);
 		if (ec) {
 			std::filesystem::remove(tmpPath, rmEc);
-			errorOut = "Failed to finalize output file: " + ec.message();
+			errorOut = "Failed to finalize output file: " + FormatErrorCodeUtf8(ec);
 			return false;
 		}
 	}
@@ -846,6 +861,7 @@ void AutomationHostBridge::pollLowFreqEvents() {
 	if (!alive_->load(std::memory_order_acquire) || !server_.IsRunning()) {
 		return;
 	}
+	syncActiveCoordinator();
 	std::uint64_t diagDroppedOrd = 0;
 	std::uint64_t diagDroppedCrit = 0;
 	std::uint64_t diagSinkFail = 0;

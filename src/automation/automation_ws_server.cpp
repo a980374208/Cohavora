@@ -345,7 +345,8 @@ bool WriteReadyFileAtomically(
             }
             return false;
         }
-        const std::string dumped = content.dump(2) + "\n";
+        const std::string dumped =
+            content.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
         out.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
         out.flush();
         if (!out.good()) {
@@ -380,6 +381,10 @@ bool WriteReadyFileAtomically(
     }
 #endif
     return true;
+}
+
+std::string SafeDumpJson(const nlohmann::json& doc) {
+    return doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 class CompletionGuard final {
@@ -567,7 +572,7 @@ private:
                 const std::string http_resp = BuildHttpUpgradeResponse(req.sec_websocket_key);
                 const std::string hello_frame = EncodeServerFrame(
                     0x1u,
-                    MakeHelloEnvelope(salt, challenge).dump());
+                    SafeDumpJson(MakeHelloEnvelope(salt, challenge)));
 
                 self->EnqueueRawBytes(http_resp);
                 self->EnqueueFrame(hello_frame);
@@ -737,7 +742,7 @@ private:
         identified_.store(true, std::memory_order_release);
         owner_.RecomputeSubscriptionMask();
 
-        EnqueueFrame(EncodeServerFrame(0x1u, MakeIdentifiedEnvelope(kProtocolRpcVersion).dump()));
+        EnqueueFrame(EncodeServerFrame(0x1u, SafeDumpJson(MakeIdentifiedEnvelope(kProtocolRpcVersion))));
     }
 
     void HandleReidentify(const nlohmann::json& data) {
@@ -755,7 +760,7 @@ private:
         }
         subscriptions_atomic_.store(subscriptions_, std::memory_order_release);
         owner_.RecomputeSubscriptionMask();
-        EnqueueFrame(EncodeServerFrame(0x1u, MakeIdentifiedEnvelope(kProtocolRpcVersion).dump()));
+        EnqueueFrame(EncodeServerFrame(0x1u, SafeDumpJson(MakeIdentifiedEnvelope(kProtocolRpcVersion))));
     }
 
     void HandleRequest(const nlohmann::json& data) {
@@ -774,14 +779,13 @@ private:
         if (request_type.empty()) {
             EnqueueFrame(EncodeServerFrame(
                 0x1u,
-                MakeRequestResponseEnvelope(
+                SafeDumpJson(MakeRequestResponseEnvelope(
                     request_type,
                     request_id,
                     RequestStatusCode::MissingRequestType,
                     false,
                     "Missing requestType.",
-                    nlohmann::json::object())
-                    .dump()));
+                    nlohmann::json::object()))));
             return;
         }
 
@@ -806,14 +810,13 @@ private:
                     }
                     self->EnqueueFrame(EncodeServerFrame(
                         0x1u,
-                        MakeRequestResponseEnvelope(
+                        SafeDumpJson(MakeRequestResponseEnvelope(
                             request_type,
                             request_id,
                             outcome.code,
                             outcome.ok,
                             outcome.comment,
-                            outcome.data)
-                            .dump()));
+                            outcome.data))));
                 });
             });
     }
@@ -845,7 +848,7 @@ private:
             });
             EnqueueFrame(EncodeServerFrame(
                 0x1u,
-                MakeRequestBatchResponseEnvelope(batch_id, err).dump()));
+                SafeDumpJson(MakeRequestBatchResponseEnvelope(batch_id, err))));
             return;
         }
 
@@ -868,7 +871,7 @@ private:
         if (state->items.empty()) {
             EnqueueFrame(EncodeServerFrame(
                 0x1u,
-                MakeRequestBatchResponseEnvelope(batch_id, state->results).dump()));
+                SafeDumpJson(MakeRequestBatchResponseEnvelope(batch_id, state->results))));
             return;
         }
 
@@ -886,7 +889,7 @@ private:
         if (state->index >= state->items.size()) {
             self->EnqueueFrame(EncodeServerFrame(
                 0x1u,
-                MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+                SafeDumpJson(MakeRequestBatchResponseEnvelope(state->batch_id, state->results))));
             return;
         }
         const auto& item = state->items[state->index];
@@ -925,7 +928,7 @@ private:
                 if (!outcome.ok && state->halt_on_failure) {
                     s2->EnqueueFrame(EncodeServerFrame(
                         0x1u,
-                        MakeRequestBatchResponseEnvelope(state->batch_id, state->results).dump()));
+                        SafeDumpJson(MakeRequestBatchResponseEnvelope(state->batch_id, state->results))));
                     return;
                 }
                 ++state->index;
@@ -1214,7 +1217,7 @@ bool AutomationWsServer::Start(
         return false;
     }
 
-    auto impl = std::make_unique<Impl>();
+    auto impl = std::make_shared<Impl>();
     asio::error_code ec;
     const asio::ip::address_v4 addr = asio::ip::make_address_v4(config.bind_address, ec);
     if (ec) {
@@ -1268,8 +1271,17 @@ bool AutomationWsServer::Start(
     running_.store(true, std::memory_order_release);
 
     DoAccept();
-    io_thread_ = std::thread([this] {
-        impl_->io_ctx.run();
+    io_thread_ = std::thread([this, io_impl = impl_] {
+        for (;;) {
+            try {
+                io_impl->io_ctx.run();
+                break;
+            } catch (...) {
+                if (!running_.load(std::memory_order_acquire) || io_impl->io_ctx.stopped()) {
+                    break;
+                }
+            }
+        }
     });
     return true;
 }
@@ -1282,10 +1294,11 @@ void AutomationWsServer::Stop() {
     bound_port_.store(0, std::memory_order_release);
     subscription_mask_.store(0, std::memory_order_release);
 
-    if (impl_) {
-        asio::post(impl_->io_ctx, [this] {
+    auto active_impl = impl_;
+    if (active_impl) {
+        asio::post(active_impl->io_ctx, [this, active_impl] {
             asio::error_code ec;
-            impl_->acceptor.close(ec);
+            active_impl->acceptor.close(ec);
 
             std::vector<std::shared_ptr<ClientSession>> active;
             {
@@ -1293,11 +1306,11 @@ void AutomationWsServer::Stop() {
                 active = sessions_;
             }
             if (active.empty()) {
-                impl_->work_guard.reset();
+                active_impl->work_guard.reset();
                 return;
             }
-            impl_->shutdown_timer.expires_after(std::chrono::milliseconds(150));
-            impl_->shutdown_timer.async_wait([this](const asio::error_code& timer_ec) {
+            active_impl->shutdown_timer.expires_after(std::chrono::milliseconds(150));
+            active_impl->shutdown_timer.async_wait([this, active_impl](const asio::error_code& timer_ec) {
                 if (timer_ec) {
                     return;
                 }
@@ -1309,7 +1322,7 @@ void AutomationWsServer::Stop() {
                 for (const auto& s : remaining) {
                     s->ForceTerminateFromServer();
                 }
-                impl_->work_guard.reset();
+                active_impl->work_guard.reset();
             });
         });
     }
@@ -1325,7 +1338,18 @@ void AutomationWsServer::Stop() {
     snapshot.clear();
 
     if (io_thread_.joinable()) {
-        io_thread_.join();
+        if (io_thread_.get_id() == std::this_thread::get_id()) {
+            if (active_impl) {
+                asio::error_code ec;
+                active_impl->acceptor.close(ec);
+                active_impl->shutdown_timer.cancel();
+                active_impl->work_guard.reset();
+                active_impl->io_ctx.stop();
+            }
+            io_thread_.detach();
+        } else {
+            io_thread_.join();
+        }
     }
 
     {
@@ -1358,7 +1382,7 @@ void AutomationWsServer::PublishEvent(
     const nlohmann::json event_data = builder();
     const std::string frame = EncodeServerFrame(
         0x1u,
-        MakeEventEnvelope(event_type, static_cast<std::uint32_t>(category), event_data).dump());
+        SafeDumpJson(MakeEventEnvelope(event_type, static_cast<std::uint32_t>(category), event_data)));
 
     for (const auto& session : snapshot) {
         session->QueuePreencodedEvent(category, frame);
@@ -1397,10 +1421,11 @@ void AutomationWsServer::UnregisterSession(const ClientSession* session) {
         became_empty = sessions_.empty();
     }
     RecomputeSubscriptionMask();
-    if (became_empty && !running_.load(std::memory_order_acquire) && impl_) {
-        asio::post(impl_->io_ctx, [this] {
-            impl_->shutdown_timer.cancel();
-            impl_->work_guard.reset();
+    auto active_impl = impl_;
+    if (became_empty && !running_.load(std::memory_order_acquire) && active_impl) {
+        asio::post(active_impl->io_ctx, [active_impl] {
+            active_impl->shutdown_timer.cancel();
+            active_impl->work_guard.reset();
         });
     }
 }

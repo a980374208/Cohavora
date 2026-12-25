@@ -128,10 +128,14 @@ bool VerifyMacOsTeamId(
     const std::string& canonical_path,
     bool require_signed,
     std::string& out_team_id) {
+    out_team_id.clear();
     if (auto hook = g_macos_team_id_hook.load(std::memory_order_acquire)) {
         char buf[128]{};
         const bool ok = hook(canonical_path.c_str(), buf, sizeof(buf));
         out_team_id.assign(buf);
+        if (require_signed && out_team_id.empty()) {
+            return false;
+        }
         return ok;
     }
 
@@ -141,21 +145,51 @@ bool VerifyMacOsTeamId(
         return !require_signed;
     }
 
+    using SecCodeRef = const void*;
     using SecStaticCodeRef = const void*;
+    using SecRequirementRef = const void*;
     using SecCSFlags = uint32_t;
     using SecStaticCodeCreateWithPathFn = OSStatus (*)(CFURLRef, SecCSFlags, SecStaticCodeRef*);
+    using SecStaticCodeCheckValidityWithErrorsFn =
+        OSStatus (*)(SecStaticCodeRef, SecCSFlags, SecRequirementRef, CFErrorRef*);
+    using SecCodeCopySelfFn = OSStatus (*)(SecCSFlags, SecCodeRef*);
+    using SecCodeCopyStaticCodeFn = OSStatus (*)(SecCodeRef, SecCSFlags, SecStaticCodeRef*);
     using SecCodeCopySigningInformationFn = OSStatus (*)(SecStaticCodeRef, SecCSFlags, CFDictionaryRef*);
 
     auto create_fn = reinterpret_cast<SecStaticCodeCreateWithPathFn>(
         dlsym(sec_fw, "SecStaticCodeCreateWithPath"));
+    auto check_fn = reinterpret_cast<SecStaticCodeCheckValidityWithErrorsFn>(
+        dlsym(sec_fw, "SecStaticCodeCheckValidityWithErrors"));
+    auto copy_self_fn = reinterpret_cast<SecCodeCopySelfFn>(
+        dlsym(sec_fw, "SecCodeCopySelf"));
+    auto copy_static_fn = reinterpret_cast<SecCodeCopyStaticCodeFn>(
+        dlsym(sec_fw, "SecCodeCopyStaticCode"));
     auto info_fn = reinterpret_cast<SecCodeCopySigningInformationFn>(
         dlsym(sec_fw, "SecCodeCopySigningInformation"));
     auto* team_key_ptr = reinterpret_cast<CFStringRef*>(
         dlsym(sec_fw, "kSecCodeInfoTeamIdentifier"));
-    if (!create_fn || !info_fn || !team_key_ptr) {
+    if (!create_fn || !check_fn || !info_fn || !team_key_ptr) {
         dlclose(sec_fw);
         return !require_signed;
     }
+
+    auto extract_team_id = [&](SecStaticCodeRef target_code) -> std::string {
+        std::string result;
+        CFDictionaryRef info = nullptr;
+        // kSecCSSigningInformation == 2
+        if (info_fn(target_code, 2, &info) == noErr && info) {
+            auto team_val = CFDictionaryGetValue(info, *team_key_ptr);
+            if (team_val && CFGetTypeID(team_val) == CFStringGetTypeID()) {
+                char buf[128]{};
+                if (CFStringGetCString(
+                        static_cast<CFStringRef>(team_val), buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                    result.assign(buf);
+                }
+            }
+            CFRelease(info);
+        }
+        return result;
+    };
 
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(
         kCFAllocatorDefault,
@@ -175,24 +209,38 @@ bool VerifyMacOsTeamId(
         return !require_signed;
     }
 
-    CFDictionaryRef info = nullptr;
-    // kSecCSSigningInformation == 2
-    status = info_fn(code, 2, &info);
+    const OSStatus validity_status = check_fn(code, 0, nullptr, nullptr);
+    if (validity_status != noErr) {
+        CFRelease(code);
+        dlclose(sec_fw);
+        return !require_signed;
+    }
+
+    out_team_id = extract_team_id(code);
     CFRelease(code);
+
     bool verified = !require_signed;
-    if (status == noErr && info) {
-        auto team_val = CFDictionaryGetValue(info, *team_key_ptr);
-        if (team_val && CFGetTypeID(team_val) == CFStringGetTypeID()) {
-            char buf[128]{};
-            if (CFStringGetCString(
-                    static_cast<CFStringRef>(team_val), buf, sizeof(buf), kCFStringEncodingUTF8)) {
-                out_team_id.assign(buf);
-                if (!out_team_id.empty()) {
-                    verified = true;
+    if (!out_team_id.empty()) {
+        std::string host_team_id;
+        if (copy_self_fn && copy_static_fn) {
+            SecCodeRef self_code = nullptr;
+            if (copy_self_fn(0, &self_code) == noErr && self_code) {
+                SecStaticCodeRef self_static = nullptr;
+                if (copy_static_fn(self_code, 0, &self_static) == noErr && self_static) {
+                    if (check_fn(self_static, 0, nullptr, nullptr) == noErr) {
+                        host_team_id = extract_team_id(self_static);
+                    }
+                    CFRelease(self_static);
                 }
+                CFRelease(self_code);
             }
         }
-        CFRelease(info);
+        if (host_team_id.empty() || out_team_id == host_team_id) {
+            verified = true;
+        } else {
+            out_team_id.clear();
+            verified = false;
+        }
     }
     dlclose(sec_fw);
     return verified;
@@ -304,10 +352,13 @@ cohavora_plugin_result LoadPluginSharedLibrary(
     std::string team_id;
     if (!VerifyMacOsTeamId(canonical.string(), require_signed, team_id)) {
         out_error_code = "macos_team_id_verify_failed";
-        return require_signed ? COHAVORA_PLUGIN_E2EE_BLOCKED : COHAVORA_PLUGIN_VERIFY_FAILED;
+        return COHAVORA_PLUGIN_VERIFY_FAILED;
     }
 #else
-    (void)require_signed;
+    if (require_signed) {
+        out_error_code = "posix_signature_verification_unsupported";
+        return COHAVORA_PLUGIN_VERIFY_FAILED;
+    }
 #endif
 
     dlerror();

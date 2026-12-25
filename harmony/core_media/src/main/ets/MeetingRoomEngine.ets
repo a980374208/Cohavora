@@ -3941,7 +3941,12 @@ export class MeetingRoomEngine {
               } else if (
                 notifyEv.type === 'kickOff' &&
                 notifyEv.userId === this.state.localIdentity &&
-                (notifyEv.reasonCode === 1 || notifyEv.reasonCode === 2)
+                (
+                  notifyEv.reasonCode === 1 ||
+                  notifyEv.reasonCode === 2 ||
+                  ((!Number.isFinite(notifyEv.reasonCode) || notifyEv.reasonCode < 0) &&
+                    notifyEv.reason.trim().length > 0)
+                )
               ) {
                 const notice: string = MeetingDisconnectNotice.format(
                   MeetingDisconnectReason.REMOVED_BY_HOST,

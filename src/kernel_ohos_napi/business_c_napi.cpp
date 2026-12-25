@@ -1334,120 +1334,141 @@ napi_value BuildAttachmentValidationObject(napi_env env,
     return obj;
 }
 
-void ExecuteValidateAndHashFile(napi_env, void* data) {
+void ExecuteValidateAndHashFile(napi_env, void* data) noexcept {
     auto* req = static_cast<ValidateAndHashFileRequest*>(data);
     if (!req) return;
-    if (req->file_path.empty()) {
-        req->error_message = "Empty file path.";
-        return;
-    }
+    try {
+        if (req->file_path.empty()) {
+            req->error_message = "Empty file path.";
+            return;
+        }
 
-    const int fd = ::open(req->file_path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        req->error_message = std::strerror(errno);
-        return;
-    }
-    struct FdGuard {
-        int fd;
-        ~FdGuard() { if (fd >= 0) ::close(fd); }
-    } fd_guard{fd};
-
-    struct stat st{};
-    if (::fstat(fd, &st) != 0) {
-        req->error_message = std::strerror(errno);
-        return;
-    }
-    if (!S_ISREG(st.st_mode)) {
-        req->error_message = "Path is not a regular file.";
-        return;
-    }
-
-    req->size_bytes = static_cast<int64_t>(st.st_size);
-    if (req->size_bytes <= 0) {
-        req->error_message = "Empty file.";
-        return;
-    }
-    if (req->max_bytes <= 0 || req->size_bytes > req->max_bytes) {
-        req->error_message = "File exceeds maximum allowed size.";
-        return;
-    }
-
-    struct EvpMdCtxDeleter {
-        void operator()(EVP_MD_CTX* ctx) const noexcept { EVP_MD_CTX_free(ctx); }
-    };
-    std::unique_ptr<EVP_MD_CTX, EvpMdCtxDeleter> md_ctx(EVP_MD_CTX_new());
-    if (!md_ctx || EVP_DigestInit_ex(md_ctx.get(), EVP_sha256(), nullptr) != 1) {
-        req->error_message = "Failed to initialize SHA-256 context.";
-        return;
-    }
-
-    constexpr size_t kChunkBytes = 64u * 1024u;
-    std::vector<uint8_t> chunk(kChunkBytes);
-    uint64_t total_read = 0;
-    for (;;) {
-        const ssize_t n = ::read(fd, chunk.data(), chunk.size());
-        if (n < 0) {
-            if (errno == EINTR) continue;
+        const int fd = ::open(req->file_path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
             req->error_message = std::strerror(errno);
             return;
         }
-        if (n == 0) {
-            break;
+        struct FdGuard {
+            int fd;
+            ~FdGuard() { if (fd >= 0) ::close(fd); }
+        } fd_guard{fd};
+
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) {
+            req->error_message = std::strerror(errno);
+            return;
         }
-        total_read += static_cast<uint64_t>(n);
-        if (total_read > static_cast<uint64_t>(req->max_bytes)) {
-            req->size_bytes = static_cast<int64_t>(total_read);
+        if (!S_ISREG(st.st_mode)) {
+            req->error_message = "Path is not a regular file.";
+            return;
+        }
+
+        req->size_bytes = static_cast<int64_t>(st.st_size);
+        if (req->size_bytes <= 0) {
+            req->error_message = "Empty file.";
+            return;
+        }
+        if (req->max_bytes <= 0 || req->size_bytes > req->max_bytes) {
             req->error_message = "File exceeds maximum allowed size.";
             return;
         }
-        if (EVP_DigestUpdate(md_ctx.get(), chunk.data(), static_cast<size_t>(n)) != 1) {
-            req->error_message = "Failed to update SHA-256 digest.";
+
+        struct EvpMdCtxDeleter {
+            void operator()(EVP_MD_CTX* ctx) const noexcept { EVP_MD_CTX_free(ctx); }
+        };
+        std::unique_ptr<EVP_MD_CTX, EvpMdCtxDeleter> md_ctx(EVP_MD_CTX_new());
+        if (!md_ctx || EVP_DigestInit_ex(md_ctx.get(), EVP_sha256(), nullptr) != 1) {
+            req->error_message = "Failed to initialize SHA-256 context.";
             return;
         }
-    }
 
-    if (total_read == 0) {
-        req->size_bytes = 0;
-        req->error_message = "Empty file.";
-        return;
-    }
-    req->size_bytes = static_cast<int64_t>(total_read);
+        constexpr size_t kChunkBytes = 64u * 1024u;
+        std::vector<uint8_t> chunk(kChunkBytes);
+        uint64_t total_read = 0;
+        for (;;) {
+            const ssize_t n = ::read(fd, chunk.data(), chunk.size());
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                req->error_message = std::strerror(errno);
+                return;
+            }
+            if (n == 0) {
+                break;
+            }
+            total_read += static_cast<uint64_t>(n);
+            if (total_read > static_cast<uint64_t>(req->max_bytes)) {
+                req->size_bytes = static_cast<int64_t>(total_read);
+                req->error_message = "File exceeds maximum allowed size.";
+                return;
+            }
+            if (EVP_DigestUpdate(md_ctx.get(), chunk.data(), static_cast<size_t>(n)) != 1) {
+                req->error_message = "Failed to update SHA-256 digest.";
+                return;
+            }
+        }
 
-    uint8_t digest[EVP_MAX_MD_SIZE]{};
-    unsigned int digest_len = 0;
-    if (EVP_DigestFinal_ex(md_ctx.get(), digest, &digest_len) != 1 || digest_len != 32) {
-        req->error_message = "Failed to finalize SHA-256 digest.";
-        return;
-    }
+        if (total_read == 0) {
+            req->size_bytes = 0;
+            req->error_message = "Empty file.";
+            return;
+        }
+        req->size_bytes = static_cast<int64_t>(total_read);
 
-    char hex_buf[65]{};
-    if (cohavora_chat_format_sha256_hex_lower(digest, hex_buf, sizeof(hex_buf)) !=
-        COHAVORA_BIZ_STATUS_OK) {
-        req->error_message = "Failed to format SHA-256 digest.";
-        return;
-    }
-    req->sha256_hex = hex_buf;
-    if (req->mime_type.empty()) {
-        req->mime_type = "application/octet-stream";
-    }
-    req->valid = (req->sha256_hex.size() == 64);
-    if (!req->valid && req->error_message.empty()) {
-        req->error_message = "Invalid SHA-256 digest length.";
+        uint8_t digest[EVP_MAX_MD_SIZE]{};
+        unsigned int digest_len = 0;
+        if (EVP_DigestFinal_ex(md_ctx.get(), digest, &digest_len) != 1 || digest_len != 32) {
+            req->error_message = "Failed to finalize SHA-256 digest.";
+            return;
+        }
+
+        char hex_buf[65]{};
+        if (cohavora_chat_format_sha256_hex_lower(digest, hex_buf, sizeof(hex_buf)) !=
+            COHAVORA_BIZ_STATUS_OK) {
+            req->error_message = "Failed to format SHA-256 digest.";
+            return;
+        }
+        req->sha256_hex = hex_buf;
+        if (req->mime_type.empty()) {
+            req->mime_type = "application/octet-stream";
+        }
+        req->valid = (req->sha256_hex.size() == 64);
+        if (!req->valid && req->error_message.empty()) {
+            req->error_message = "Invalid SHA-256 digest length.";
+        }
+    } catch (const std::exception& e) {
+        req->valid = false;
+        req->error_message = e.what() ? e.what() : "Exception during async file hash.";
+    } catch (...) {
+        req->valid = false;
+        req->error_message = "Unknown exception during async file hash.";
     }
 }
 
-void CompleteValidateAndHashFile(napi_env env, napi_status status, void* data) {
+void CompleteValidateAndHashFile(napi_env env, napi_status status, void* data) noexcept {
     std::unique_ptr<ValidateAndHashFileRequest> req(
         static_cast<ValidateAndHashFileRequest*>(data));
     if (!req) return;
-    const bool ok = (status == napi_ok && req->valid);
-    const std::string err = ok ? std::string{}
-        : (!req->error_message.empty() ? req->error_message : "Async file validation failed.");
-    napi_value result = BuildAttachmentValidationObject(
-        env, ok, req->mime_type, req->size_bytes, ok ? req->sha256_hex : std::string{}, err);
-    napi_resolve_deferred(env, req->deferred, result);
-    if (req->work) {
+    try {
+        if (env) {
+            const bool ok = (status == napi_ok && req->valid);
+            const std::string err = ok ? std::string{}
+                : (!req->error_message.empty() ? req->error_message : "Async file validation failed.");
+            napi_value result = BuildAttachmentValidationObject(
+                env, ok, req->mime_type, req->size_bytes, ok ? req->sha256_hex : std::string{}, err);
+            napi_resolve_deferred(env, req->deferred, result);
+        }
+    } catch (...) {
+        if (env) {
+            bool pending = false;
+            if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+                napi_value exc = nullptr;
+                napi_get_and_clear_last_exception(env, &exc);
+            }
+        }
+    }
+    if (env && req->work) {
         napi_delete_async_work(env, req->work);
+        req->work = nullptr;
     }
 }
 
@@ -3514,7 +3535,7 @@ std::string SerializeCallTransitionJson(cohavora_business_status st, const Owned
     } else {
         j["livekit"] = nullptr;
     }
-    return j.dump();
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 napi_value NapiCallInviteReduceJson(napi_env env, napi_callback_info info) {
@@ -4659,20 +4680,63 @@ napi_value NapiUpdateAuthenticateOhosManifest(napi_env env, napi_callback_info i
     if (parsed.is_discarded() || !parsed.is_object()) {
         return MakeNull(env);
     }
+    auto json_string_or = [](const nlohmann::json& j_obj,
+                             const char* key,
+                             const std::string& def_val = {}) -> std::string {
+        return JsonStringField(j_obj, key, nullptr, def_val);
+    };
+    auto json_int64_or = [](const nlohmann::json& j_obj,
+                            const char* key,
+                            int64_t def_val = 0) -> int64_t {
+        if (!key || !j_obj.is_object()) return def_val;
+        const auto it = j_obj.find(key);
+        if (it == j_obj.end() || it->is_null()) return def_val;
+        if (it->is_number_integer()) return it->get<int64_t>();
+        if (it->is_number_unsigned()) {
+            const uint64_t u = it->get<uint64_t>();
+            return u <= 9223372036854775807ULL ? static_cast<int64_t>(u) : def_val;
+        }
+        if (it->is_number_float()) {
+            const double d = it->get<double>();
+            if (std::isfinite(d) && d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                return static_cast<int64_t>(d);
+            }
+        }
+        return def_val;
+    };
+    auto json_bool_or = [](const nlohmann::json& j_obj,
+                           const char* key,
+                           bool def_val = false) -> bool {
+        return JsonBoolField(j_obj, key, nullptr, def_val);
+    };
+    auto json_string_array_or = [](const nlohmann::json& j_obj,
+                                   const char* key) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (!key || !j_obj.is_object()) return out;
+        const auto it = j_obj.find(key);
+        if (it == j_obj.end() || !it->is_array()) return out;
+        out.reserve(it->size());
+        for (const auto& elem : *it) {
+            if (elem.is_string()) {
+                out.push_back(elem.get<std::string>());
+            }
+        }
+        return out;
+    };
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
-    SetProp(env, obj, "versionName", MakeString(env, parsed.value("version", std::string()).c_str()));
-    SetProp(env, obj, "versionCode", MakeInt64Number(env, parsed.value("versionCode", int64_t{0})));
-    SetProp(env, obj, "bundleName", MakeString(env, parsed.value("bundleName", std::string()).c_str()));
-    SetProp(env, obj, "abi", MakeString(env, parsed.value("abi", std::string()).c_str()));
-    SetProp(env, obj, "size", MakeInt64Number(env, parsed.value("size", int64_t{0})));
-    SetProp(env, obj, "sha256Hex", MakeString(env, parsed.value("sha256", std::string()).c_str()));
-    SetProp(env, obj, "releaseNotes", MakeString(env, parsed.value("notes", std::string()).c_str()));
-    SetProp(env, obj, "forceUpdate", MakeBool(env, parsed.value("forceUpdate", false)));
-    SetProp(env, obj, "publishedAtSec", MakeInt64Number(env, parsed.value("publishedAtSec", int64_t{0})));
-    SetProp(env, obj, "expiresAtSec", MakeInt64Number(env, parsed.value("expiresAtSec", int64_t{0})));
-    SetProp(env, obj, "updateAvailable", MakeBool(env, parsed.value("updateAvailable", false)));
-    const auto urls = parsed.value("urls", std::vector<std::string>{});
+    SetProp(env, obj, "versionName", MakeString(env, json_string_or(parsed, "version").c_str()));
+    SetProp(env, obj, "versionCode", MakeInt64Number(env, json_int64_or(parsed, "versionCode", 0)));
+    SetProp(env, obj, "bundleName", MakeString(env, json_string_or(parsed, "bundleName").c_str()));
+    SetProp(env, obj, "abi", MakeString(env, json_string_or(parsed, "abi").c_str()));
+    SetProp(env, obj, "size", MakeInt64Number(env, json_int64_or(parsed, "size", 0)));
+    SetProp(env, obj, "sha256Hex", MakeString(env, json_string_or(parsed, "sha256").c_str()));
+    SetProp(env, obj, "releaseNotes", MakeString(env, json_string_or(parsed, "notes").c_str()));
+    SetProp(env, obj, "forceUpdate", MakeBool(env, json_bool_or(parsed, "forceUpdate", false)));
+    SetProp(env, obj, "publishedAtSec", MakeInt64Number(env, json_int64_or(parsed, "publishedAtSec", 0)));
+    SetProp(env, obj, "expiresAtSec", MakeInt64Number(env, json_int64_or(parsed, "expiresAtSec", 0)));
+    SetProp(env, obj, "updateAvailable", MakeBool(env, json_bool_or(parsed, "updateAvailable", false)));
+    const auto urls = json_string_array_or(parsed, "urls");
     napi_value url_arr = nullptr;
     napi_create_array_with_length(env, urls.size(), &url_arr);
     for (size_t i = 0; i < urls.size(); ++i) {
@@ -4717,63 +4781,84 @@ napi_value BuildHapVerifyResultObject(napi_env env,
     return obj;
 }
 
-void ExecuteVerifyHapArchive(napi_env, void* data) {
+void ExecuteVerifyHapArchive(napi_env, void* data) noexcept {
     auto* req = static_cast<VerifyHapArchiveRequest*>(data);
     if (!req) return;
-    std::string json_buf(8192, '\0');
-    size_t out_len = 0;
-    char err_buf[256]{};
-    const auto st = cohavora_update_verify_hap_file_json(
-        req->hap_path.c_str(),
-        req->expected_size,
-        req->expected_sha256.c_str(),
-        req->expected_bundle.c_str(),
-        req->expected_ver_name.c_str(),
-        req->expected_ver_code,
-        req->min_installed_code,
-        req->expected_abi.c_str(),
-        req->require_signing_block ? 1u : 0u,
-        json_buf.data(),
-        json_buf.size(),
-        &out_len,
-        err_buf,
-        sizeof(err_buf));
-    if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
+    try {
+        std::string json_buf(8192, '\0');
+        size_t out_len = 0;
+        char err_buf[256]{};
+        const auto st = cohavora_update_verify_hap_file_json(
+            req->hap_path.c_str(),
+            req->expected_size,
+            req->expected_sha256.c_str(),
+            req->expected_bundle.c_str(),
+            req->expected_ver_name.c_str(),
+            req->expected_ver_code,
+            req->min_installed_code,
+            req->expected_abi.c_str(),
+            req->require_signing_block ? 1u : 0u,
+            json_buf.data(),
+            json_buf.size(),
+            &out_len,
+            err_buf,
+            sizeof(err_buf));
+        if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
+            req->ok = false;
+            req->error_message = err_buf[0] != '\0' ? err_buf : "HAP archive verification failed";
+            return;
+        }
+        json_buf.resize(out_len);
+        const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            req->ok = false;
+            req->error_message = "Invalid HAP verification response";
+            return;
+        }
+        req->ok = true;
+        req->bundle_name = JsonStringField(parsed, "bundleName");
+        req->version_code = JsonInt64Field(parsed, "versionCode", nullptr, 0);
+        req->version_name = JsonStringField(parsed, "versionName");
+        req->error_message.clear();
+    } catch (const std::exception& e) {
         req->ok = false;
-        req->error_message = err_buf[0] != '\0' ? err_buf : "HAP archive verification failed";
-        return;
-    }
-    json_buf.resize(out_len);
-    const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
+        req->error_message = e.what() ? e.what() : "Exception during HAP verification";
+    } catch (...) {
         req->ok = false;
-        req->error_message = "Invalid HAP verification response";
-        return;
+        req->error_message = "Unknown exception during HAP verification";
     }
-    req->ok = true;
-    req->bundle_name = parsed.value("bundleName", std::string());
-    req->version_code = parsed.value("versionCode", int64_t{0});
-    req->version_name = parsed.value("versionName", std::string());
-    req->error_message.clear();
 }
 
-void CompleteVerifyHapArchive(napi_env env, napi_status status, void* data) {
+void CompleteVerifyHapArchive(napi_env env, napi_status status, void* data) noexcept {
     std::unique_ptr<VerifyHapArchiveRequest> req(
         static_cast<VerifyHapArchiveRequest*>(data));
     if (!req) return;
-    const bool ok = (status == napi_ok && req->ok);
-    const std::string err = ok ? std::string{}
-        : (!req->error_message.empty() ? req->error_message : "Async HAP verification failed");
-    napi_value result = BuildHapVerifyResultObject(
-        env,
-        ok,
-        ok ? req->bundle_name : std::string{},
-        ok ? req->version_code : 0,
-        ok ? req->version_name : std::string{},
-        err);
-    napi_resolve_deferred(env, req->deferred, result);
-    if (req->work) {
+    try {
+        if (env) {
+            const bool ok = (status == napi_ok && req->ok);
+            const std::string err = ok ? std::string{}
+                : (!req->error_message.empty() ? req->error_message : "Async HAP verification failed");
+            napi_value result = BuildHapVerifyResultObject(
+                env,
+                ok,
+                ok ? req->bundle_name : std::string{},
+                ok ? req->version_code : 0,
+                ok ? req->version_name : std::string{},
+                err);
+            napi_resolve_deferred(env, req->deferred, result);
+        }
+    } catch (...) {
+        if (env) {
+            bool pending = false;
+            if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+                napi_value exc = nullptr;
+                napi_get_and_clear_last_exception(env, &exc);
+            }
+        }
+    }
+    if (env && req->work) {
         napi_delete_async_work(env, req->work);
+        req->work = nullptr;
     }
 }
 

@@ -125,7 +125,9 @@ struct OpenMeetingHttpClient::PostAttemptContext {
         if (!postData.isEmpty() &&
             (path == QStringLiteral("/user/update_user_password") ||
              path == QStringLiteral("/user/login") ||
-             path == QStringLiteral("/user/refresh_token"))) {
+             path == QStringLiteral("/user/refresh_token") ||
+             path == QStringLiteral("/admin/user/register") ||
+             path == QStringLiteral("/meeting/join_meeting"))) {
             OPENSSL_cleanse(postData.data(), static_cast<size_t>(postData.size()));
             postData.clear();
         }

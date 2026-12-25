@@ -291,6 +291,10 @@ export class MeetingModerationCodec {
     if (evType.length === 0) {
       return null;
     }
+    const hasReasonCode: boolean =
+      rec['reasonCode'] !== undefined &&
+      rec['reasonCode'] !== null &&
+      JsonFieldReader.bool(rec, 'hasReasonCode', true);
     return {
       type: evType,
       operatorUserId: JsonFieldReader.str(rec, 'operatorUserId').trim(),
@@ -303,7 +307,7 @@ export class MeetingModerationCodec {
       userId: JsonFieldReader.str(rec, 'userId').trim(),
       hostType: JsonFieldReader.str(rec, 'hostType').trim(),
       nickname: JsonFieldReader.str(rec, 'nickname').trim(),
-      reasonCode: JsonFieldReader.num(rec, 'reasonCode', -1),
+      reasonCode: hasReasonCode ? JsonFieldReader.num(rec, 'reasonCode', -1) : -1,
       reason: JsonFieldReader.str(rec, 'reason')
     };
   }

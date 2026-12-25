@@ -293,13 +293,23 @@ class MainActivity : ComponentActivity() {
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
+            val action = intent?.action ?: return
+            if (action != ACTION_PIP_TOGGLE_MIC && action != ACTION_PIP_LEAVE) {
+                return
+            }
+            if (!InternalIntentAuth.verifyAndConsume(intent)) {
+                intent.action = null
+                return
+            }
+            when (action) {
                 ACTION_PIP_TOGGLE_MIC -> {
+                    intent.action = null
                     val engine = meetingEngineRef ?: return
                     val currentMic = engine.uiState.value.micEnabled
                     engine.setMicrophone(!currentMic)
                 }
                 ACTION_PIP_LEAVE -> {
+                    intent.action = null
                     sessionControllerRef?.leaveActiveMeeting()
                     pipLeaveTriggerState.value += 1
                 }
@@ -307,7 +317,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Api31SplashHelper.installExitAnimation(this)
@@ -346,11 +355,12 @@ class MainActivity : ComponentActivity() {
             addAction(ACTION_PIP_TOGGLE_MIC)
             addAction(ACTION_PIP_LEAVE)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(pipActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(pipActionReceiver, filter)
-        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         setContent {
             val settings by settingsStore.state.collectAsState()
@@ -489,16 +499,22 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingActivityIntent(intent: Intent?, app: CohavoraApplication) {
         when (intent?.action) {
             ScreenShareForegroundService.ACTION_OPEN_MEETING -> {
+                val authorized = InternalIntentAuth.verifyAndConsume(intent)
                 intent.action = null
+                if (!authorized) return
                 openMeetingTriggerState.value += 1
             }
             CallNotificationController.ACTION_OPEN_INCOMING_CALL -> {
+                val authorized = InternalIntentAuth.verifyAndConsume(intent)
                 intent.action = null
+                if (!authorized) return
                 setLockscreenCallWake(true)
                 app.dismissIncomingCallNotification()
             }
             CallNotificationController.ACTION_CALL_ACCEPT -> {
+                val authorized = InternalIntentAuth.verifyAndConsume(intent)
                 intent.action = null
+                if (!authorized) return
                 setLockscreenCallWake(true)
                 app.dismissIncomingCallNotification()
                 val (_, controller) = bindEngineAndSessionRefs(app)
@@ -814,13 +830,13 @@ class MainActivity : ComponentActivity() {
             val micIntent = PendingIntent.getBroadcast(
                 context,
                 3101,
-                Intent(ACTION_PIP_TOGGLE_MIC).setPackage(context.packageName),
+                InternalIntentAuth.attach(Intent(ACTION_PIP_TOGGLE_MIC).setPackage(context.packageName)),
                 piFlags
             )
             val leaveIntent = PendingIntent.getBroadcast(
                 context,
                 3102,
-                Intent(ACTION_PIP_LEAVE).setPackage(context.packageName),
+                InternalIntentAuth.attach(Intent(ACTION_PIP_LEAVE).setPackage(context.packageName)),
                 piFlags
             )
             val micTitle = AppStrings.get(if (micEnabled) S.app_pip_mute else S.app_pip_unmute)

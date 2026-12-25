@@ -339,15 +339,27 @@ lk_render_result LK_RENDER_CALL ImportNv12(lk_render_device* d, lk_render_resour
         const lk_render_dx11_texture_view* input, lk_render_dx11_retirement* ticket) noexcept {
     return Guard([&]() -> lk_render_result {
         if (!OnOwner(d) || !id.value || !id.generation || !input || !ticket ||
-            input->struct_size != sizeof(*input) || input->reserved || !input->allocation_id ||
-            !input->texture_handle || !input->ready_fence_handle || !input->ready_value ||
-            !input->width || !input->height || input->width > 16384 || input->height > 16384)
+            input->struct_size != sizeof(*input) || input->reserved || input->reserved2 ||
+            !input->allocation_id || !input->texture_handle || !input->ready_fence_handle ||
+            !input->ready_value || !input->width || !input->height ||
+            input->width > 16384 || input->height > 16384 ||
+            (input->rotation_degrees != 0 && input->rotation_degrees != 90 &&
+             input->rotation_degrees != 180 && input->rotation_degrees != 270) ||
+            input->color_matrix > LK_RENDER_MATRIX_BT2020_NCL ||
+            input->color_range > LK_RENDER_RANGE_FULL)
             return LK_RENDER_INVALID_ARGUMENT;
         if (!d->device5 || !d->context4 || input->adapter_low != d->adapter.LowPart ||
             input->adapter_high != d->adapter.HighPart) return LK_RENDER_UNSUPPORTED;
         Resource* existing = d->resources.find(id.value);
         if (existing && existing->generation != id.generation) return LK_RENDER_INVALID_ARGUMENT;
         if (!existing && d->resources.size() >= d->max_resources) return LK_RENDER_OUT_OF_MEMORY;
+        const auto resolved_matrix = input->color_matrix != LK_RENDER_MATRIX_UNSPECIFIED
+            ? static_cast<livekit::render::RenderColorMatrix>(input->color_matrix)
+            : livekit::render::RenderColorMatrix::Bt709;
+        const auto resolved_range = input->color_range != LK_RENDER_RANGE_UNSPECIFIED
+            ? static_cast<livekit::render::RenderColorRange>(input->color_range)
+            : livekit::render::RenderColorRange::Limited;
+        const livekit::render::RenderColorSpace resolved_color{resolved_matrix, resolved_range};
         Resource first;
         auto& r = existing ? *existing : first;
         auto entry = std::find_if(r.imports.begin(), r.imports.end(),
@@ -369,7 +381,8 @@ lk_render_result LK_RENDER_CALL ImportNv12(lk_render_device* d, lk_render_resour
             frame.width = desc.Width;
             frame.height = desc.Height;
             frame.count = 2;
-            frame.color = {livekit::render::RenderColorMatrix::Bt709, livekit::render::RenderColorRange::Limited};
+            frame.rotation = input->rotation_degrees;
+            frame.color = resolved_color;
             for (unsigned plane = 0; plane < 2; ++plane) {
                 D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
                 srv.Format = plane ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8_UNORM;
@@ -380,12 +393,17 @@ lk_render_result LK_RENDER_CALL ImportNv12(lk_render_device* d, lk_render_resour
             }
             entry = r.imports.begin() + (r.next_import++ % r.imports.size());
             *entry = std::move(next);
+        } else {
+            entry->frame.rotation = input->rotation_degrees;
+            entry->frame.color = resolved_color;
         }
         if (!r.retired && FAILED(d->device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&r.retired))))
             return LK_RENDER_UNSUPPORTED;
         if (!RetireImported(d, r) || FAILED(d->context4->Wait(entry->ready.Get(), input->ready_value)))
             return LK_RENDER_DEVICE_LOST;
         r.active = entry->frame;
+        r.active.rotation = input->rotation_degrees;
+        r.active.color = resolved_color;
         r.generation = id.generation;
         r.imported_active = true;
         ++r.last_ticket;

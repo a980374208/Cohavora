@@ -5,6 +5,7 @@
 #include "src/ui/poll/poll_draft_option_delegate.h"
 #include "src/ui/poll/poll_draft_options_model.h"
 #include "src/ui/poll/poll_item_delegate.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 
@@ -1137,33 +1138,50 @@ void MeetingPollPanelWidget::presentExportSaveDialog(
     const QString defaultName = QStringLiteral("poll_%1.%2")
         .arg(pollId.isEmpty() ? QStringLiteral("snapshot") : pollId, ext);
 
-    const QString path = QFileDialog::getSaveFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Export Poll Results"),
-        defaultName,
-        filter);
-    if (path.isEmpty()) {
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("pollExportDialog"))) {
+        existing->raise();
+        existing->activateWindow();
         return;
     }
-
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly)) {
-        showFeedback(QCoreApplication::translate("MeetingUI", "Failed to open export destination."), true);
-        return;
-    }
-
-    QByteArray payload;
-    if (isCsv) {
-        payload.append("\xEF\xBB\xBF", 3);
-    }
-    payload.append(content.toUtf8());
-
-    if (file.write(payload) != payload.size() || !file.commit()) {
-        showFeedback(QCoreApplication::translate("MeetingUI", "Failed to save exported file."), true);
-        return;
-    }
-    showFeedback(QCoreApplication::translate("MeetingUI", "Poll results exported."), false);
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Poll Results"));
+    dlg->setObjectName(QStringLiteral("pollExportDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptSave);
+    dlg->setNameFilter(filter);
+    dlg->setDefaultSuffix(ext);
+    dlg->selectFile(defaultName);
+    Theme::setTone(*dlg, _tone);
+    Theme::styleChoiceControls(*dlg, _tone);
+    QPointer<MeetingPollPanelWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, isCsv, content](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) {
+            return;
+        }
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty()) {
+            return;
+        }
+        QSaveFile file(files.front());
+        file.setDirectWriteFallback(false);
+        if (!file.open(QIODevice::WriteOnly)) {
+            self->showFeedback(QCoreApplication::translate("MeetingUI", "Failed to open export destination."), true);
+            return;
+        }
+        QByteArray payload;
+        if (isCsv) {
+            payload.append("\xEF\xBB\xBF", 3);
+        }
+        payload.append(content.toUtf8());
+        if (file.write(payload) != payload.size() || !file.commit()) {
+            self->showFeedback(QCoreApplication::translate("MeetingUI", "Failed to save exported file."), true);
+            return;
+        }
+        self->showFeedback(QCoreApplication::translate("MeetingUI", "Poll results exported."), false);
+    });
+    dlg->open();
 }
 
 void MeetingPollPanelWidget::openCreatePollDialog() {
@@ -1294,20 +1312,32 @@ void MeetingPollPanelWidget::showFeedback(const QString &message, bool isError) 
 }
 
 void MeetingPollPanelWidget::triggerExportMenu(const QString &pollId, const QPoint &globalPos) {
-    QMenu menu(this);
-    Theme::styleMenu(menu, _tone);
-
-    QAction *jsonAction = menu.addAction(
-        QCoreApplication::translate("MeetingUI", "Export as JSON (.json)"));
-    QAction *csvAction = menu.addAction(
-        QCoreApplication::translate("MeetingUI", "Export as CSV (.csv)"));
-
-    QAction *chosen = menu.exec(globalPos);
-    if (chosen == jsonAction) {
-        triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Json);
-    } else if (chosen == csvAction) {
-        triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Csv);
+    if (auto *existing = findChild<QMenu *>(QStringLiteral("pollExportMenu"))) {
+        existing->close();
     }
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("pollExportMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    Theme::styleMenu(*menu, _tone);
+
+    QAction *jsonAction = menu->addAction(
+        QCoreApplication::translate("MeetingUI", "Export as JSON (.json)"));
+    connect(jsonAction, &QAction::triggered, this, [this, pollId]() {
+        triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Json);
+    });
+    QAction *csvAction = menu->addAction(
+        QCoreApplication::translate("MeetingUI", "Export as CSV (.csv)"));
+    connect(csvAction, &QAction::triggered, this, [this, pollId]() {
+        triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Csv);
+    });
+
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    if (!prepareSharePopup(*menu, excludeCapture)) {
+        menu->deleteLater();
+        return;
+    }
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    menu->popup(globalPos);
 }
 
 void MeetingPollPanelWidget::triggerExportFormat(

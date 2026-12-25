@@ -9,6 +9,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -114,6 +115,10 @@ signals:
 private:
     struct InviteHandshake;
     void pollInviteKey(const std::shared_ptr<InviteHandshake>& handshake);
+    void notifyInviterHandshakeAborted(const std::shared_ptr<InviteHandshake>& handshake);
+    void submitInviteKeyConfirmWithRetry(const std::shared_ptr<InviteHandshake>& handshake,
+                                         QJsonObject payload,
+                                         int attempt);
     using TerminalEvent = std::variant<std::monostate, CallEndReason, CallAcceptedEvent>;
 
     static Backend defaultBackend(SessionManager &session);
@@ -131,7 +136,7 @@ private:
     void handleCountdownTimer();
     void resetForAuthChange();
     void transitionToIdle(const QString &endedCallId, CallEndReason reason = CallEndReason::Dismissed);
-    void startCountdown(qint64 expiresAtMs);
+    void startCountdown(int timeoutMs);
     void stopCountdown();
 
     SessionManager &_session;
@@ -146,7 +151,7 @@ private:
     std::unique_ptr<QObject> _entryReservation;
     cohavora::call::CallInviteCoordinator _coordinator;
     quint64 _callGeneration = 0;
-    qint64 _countdownDeadlineMs = 0;
+    std::optional<std::chrono::steady_clock::time_point> _countdownDeadline;
     QTimer _countdownTimer;
     std::function<std::shared_ptr<livekit::Room>()> _inviteRoomProvider;
 };

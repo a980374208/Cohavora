@@ -50,6 +50,8 @@ public:
                            ToolTipProvider toolTip = {});
     void updateTilePresentation(const std::string& key, bool hasVideo);
     void setStageOverlay(QWidget* widget);
+    void setOverlayBannerImage(const QRect& logicalRect, QImage image);
+    void clearOverlayBannerImage();
     void addRemoteInputExclusionWidget(QWidget* widget);
     void removeRemoteInputExclusionWidget(QWidget* widget);
     bool acceptsRemoteInputAt(const std::string& key, const QPointF& localPos) const;
@@ -128,6 +130,8 @@ private:
         qint64 cacheKey = 0;
     };
     QPointer<QWidget> stage_overlay_;
+    QRect overlay_banner_rect_;
+    QImage overlay_banner_image_;
     std::vector<QPointer<QWidget>> remote_input_exclusion_widgets_;
     QImage stage_image_;
     bool stage_dirty_ = true, painting_stage_ = false;

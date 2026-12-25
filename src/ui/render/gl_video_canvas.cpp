@@ -2,6 +2,9 @@
 #include "video_surface_input.h"
 #include "render/canvas_render_timing.h"
 #include "render/api/render_backend_module_info.h"
+#if defined(Q_OS_WIN)
+#include "render/native_screen_preview_win.h"
+#endif
 #include <QtGui/QWindow>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QOpenGLContext>
@@ -147,6 +150,7 @@ struct GlVideoCanvas::Worker {
     uint32_t moduleVersion = 0;
     lk_render_result failureResult = LK_RENDER_OK;
     std::atomic<bool> stop{false}, exposed{false};
+    bool clearUploaded = false;
     bool finished = false; // GUI thread only
     // Kept separately so a successor waiting for the serialized ANGLE slot can
     // still distinguish a slow retirement from a driver owner that timed out.
@@ -251,15 +255,23 @@ struct GlVideoCanvas::Worker {
         activity->busySince.store(0);
         while (!stop.load()) {
             std::function<void()> hook;
+            bool clear = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                wake.wait_for(lock, std::chrono::milliseconds(250), [&] { return stop.load() || bool(pending); });
+                wake.wait_for(lock, std::chrono::milliseconds(250), [&] {
+                    return stop.load() || bool(pending) || (clearUploaded && (!wayland || exposed.load()));
+                });
                 if (stop.load()) break;
+                if (clearUploaded && (!wayland || exposed.load())) {
+                    clear = std::exchange(clearUploaded, false);
+                    recycled.clear();
+                    if (!pending) scene.reset();
+                }
                 if (pending) {
                     if (scene) {
                         scene->resources.clear();
                         scene->commands.clear();
-                        if (recycled.size() < 4) {
+                        if (!clear && recycled.size() < 4) {
                             recycled.push_back(std::move(scene));
                         } else {
                             scene.reset();
@@ -272,6 +284,26 @@ struct GlVideoCanvas::Worker {
             activity->busySince.store(Now());
             // Poll even with a static video; never present an unexposed window.
             if (!healthy()) break;
+            if (clear && device && !uploaded.empty()) {
+                SurfaceOpGuard clear_op{this};
+                bool canClear = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (!stop.load() && (!wayland || exposed.load())) {
+                        in_surface_op = true;
+                        clear_op.active = true;
+                        canClear = true;
+                    }
+                }
+                if (canClear) {
+                    if (!context.makeCurrent(surface)) { lost = true; failed("make-current-failed"); break; }
+                    for (auto& entry : uploaded) device->Remove(entry.id);
+                    uploaded.clear();
+                } else {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    clearUploaded = true;
+                }
+            }
             SurfaceOpGuard frame_op{this};
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -319,8 +351,23 @@ struct GlVideoCanvas::Worker {
                 auto* existing = find_uploaded(resource.id.value);
                 if (existing && existing->frame == resource.frame && existing->imageCacheKey == resource.image.cacheKey()) continue;
                 if (resource.frame) {
+                    if (!resource.frame->pixels) continue;
                     const auto upload_started_at = Clock::now();
-                    result = device->Upload(resource.id, resource.frame->pixels->view());
+                    const VideoRenderFrame* source_pixels = resource.frame->pixels.get();
+                    VideoRenderFrame::Ptr mapped_pixels;
+#if defined(Q_OS_WIN)
+                    if ((source_pixels->view().plane_count == 0 || !source_pixels->view().planes[0].data) &&
+                        source_pixels->nativePreview()) {
+                        mapped_pixels = source_pixels->nativePreview()->ReadPixels();
+                        source_pixels = mapped_pixels.get();
+                    }
+#endif
+                    if (!source_pixels || source_pixels->view().plane_count == 0 ||
+                        !source_pixels->view().planes[0].data) {
+                        result = LK_RENDER_INVALID_ARGUMENT;
+                        break;
+                    }
+                    result = device->Upload(resource.id, source_pixels->view());
                     resource.frame->pixels->NotifyRenderStage(
                         "opengl_upload_cpu_submit",
                         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -514,8 +561,13 @@ private:
 };
 
 GlVideoCanvas::GlVideoCanvas(std::shared_ptr<BackendModule> module, QWidget* parent)
-    : ModuleVideoCanvas(std::move(module), parent)
-    , wayland_surface_(QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+    : VideoCanvas(parent)
+    , module_(std::move(module))
+    , wayland_surface_(QGuiApplication::platformName().startsWith(QStringLiteral("wayland"), Qt::CaseInsensitive)) {
+    initializeModuleDiagnostics(RenderBackend::OpenGL, module_ ? module_->abiVersion() : 0);
+    static std::atomic<uint64_t> surfaceGeneration{1};
+    target_.struct_size = sizeof(target_);
+    target_.surface_generation = surfaceGeneration.fetch_add(1);
     // Qt 5 Wayland shares the top-level backing store; an intermediate native
     // QWidget has no buffer and would leave its GL subsurface unmapped.
     if (!wayland_surface_) setAttribute(Qt::WA_NativeWindow);
@@ -532,16 +584,12 @@ bool GlVideoCanvas::deferWaylandWindowDeletion(QWidget* root) {
     return guard && guard->deferDeletion();
 }
 void GlVideoCanvas::drainWaylandOwners(std::function<void(bool)> complete) {
-    if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
-        complete(false);
-        return;
-    }
     drainingWayland = true;
     for (auto* widget : QApplication::allWidgets()) {
         if (auto* canvas = qobject_cast<GlVideoCanvas*>(widget)) canvas->shutdownRenderer();
     }
     if (!activeWorkers.load()) {
-        complete(false);
+        if (complete) complete(false);
         return;
     }
     auto* timer = new QTimer(qApp);
@@ -551,7 +599,7 @@ void GlVideoCanvas::drainWaylandOwners(std::function<void(bool)> complete) {
         if (retained && Now() < deadline) return;
         timer->stop();
         timer->deleteLater();
-        complete(retained);
+        if (complete) complete(retained);
     });
     timer->start(20);
 }
@@ -619,7 +667,7 @@ GlVideoCanvas::~GlVideoCanvas() {
 }
 void GlVideoCanvas::startWorker() {
     if (worker_ || failed_ || !surface_ || !surface_->isExposed()) return;
-    if (wayland_surface_ && drainingWayland) return;
+    if (drainingWayland) return;
     // Qt 5's Windows EGL plugin inherits the base capability's constant false
     // (qwindowsopenglcontext.h), unlike WGL's override. Our bundled ANGLE path
     // uses one unshared context created/used/destroyed on ONE render owner; it
@@ -700,6 +748,9 @@ void GlVideoCanvas::hideEvent(QHideEvent* e) {
 void GlVideoCanvas::resizeEvent(QResizeEvent* e) {
     QWidget::resizeEvent(e);
     syncSurfaceGeometry();
+    requestRender();
+}
+void GlVideoCanvas::paintEvent(QPaintEvent*) {
     requestRender();
 }
 void GlVideoCanvas::requestRender() {
@@ -829,11 +880,15 @@ void GlVideoCanvas::clearBackend() {
     building_.reset();
     std::vector<std::shared_ptr<Scene>>{}.swap(scene_pool_);
     if (worker_) {
+        std::shared_ptr<Scene> dropped_pending;
         std::vector<std::shared_ptr<Scene>> dropped_recycled;
         {
             std::lock_guard<std::mutex> lock(worker_->mutex);
+            dropped_pending = std::exchange(worker_->pending, {});
             dropped_recycled = std::exchange(worker_->recycled, {});
+            worker_->clearUploaded = true;
         }
+        worker_->wake.notify_one();
     }
 }
 VideoFrameGeometry GlVideoCanvas::frameGeometry(const std::string& key) const {
@@ -877,14 +932,27 @@ bool GlVideoCanvas::drawVideo(const VideoTileRect& tile) {
     return true;
 }
 bool GlVideoCanvas::drawDecoration(const VideoTileRect& tile, const QImage& input) {
-    if (!overlays_.count(tile.identity) && videos_.size() + overlays_.size() >= kMaxResources) return false;
+    if (failed_ || !building_) return false;
+    if (!overlays_.count(tile.identity) && videos_.size() + overlays_.size() >= kMaxResources) {
+        fail(RenderGpuFailure::ResourceLimit);
+        return false;
+    }
     auto& overlay = overlays_[tile.identity];
     if (!overlay.id.value) overlay.id = {next_resource_++, target_.surface_generation};
+    const qint64 in_key = input.cacheKey();
+    if (overlay.image.isNull() || overlay.source_cache_key != in_key) {
+        overlay.image = (input.format() == QImage::Format_RGBA8888_Premultiplied)
+            ? input
+            : input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        overlay.source_cache_key = in_key;
+    }
     Resource resource;
     resource.id = overlay.id;
-    resource.image = input.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    resource.image = overlay.image;
+    resource.source_cache_key = overlay.source_cache_key;
     building_->resources.push_back(std::move(resource));
-    addCommand(tile, overlay.id); return true;
+    addCommand(tile, overlay.id);
+    return !failed_;
 }
 bool GlVideoCanvas::endFrame() {
     if (failed_ || !worker_ || building_->commands.size() > 65536) return false;

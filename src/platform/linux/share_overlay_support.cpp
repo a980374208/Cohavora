@@ -1,74 +1,24 @@
 #include "src/platform/share_overlay_support.h"
+#include "src/platform/linux/x11_qt_display_trap_linux.h"
 
 #include <QtGui/QGuiApplication>
-
-#if defined(__linux__)
-#include <dlfcn.h>
-#if QT_VERSION < QT_VERSION_CHECK(6, 2, 0)
-#include <qpa/qplatformnativeinterface.h>
-#endif
-#endif
 
 namespace MeetingUI::Platform {
 namespace {
 
 #if defined(__linux__)
-struct X11TransientApi final {
-    using DisplayPtr = void *;
-    using X11Window = unsigned long;
-    using XFlushFn = int (*)(DisplayPtr);
-    using XSetTransientForHintFn = int (*)(DisplayPtr, X11Window, X11Window);
-
-    void *x11 = nullptr;
-    XFlushFn flush = nullptr;
-    XSetTransientForHintFn setTransientForHint = nullptr;
-
-    X11TransientApi() {
-        x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-        if (!x11) return;
-        flush = reinterpret_cast<XFlushFn>(dlsym(x11, "XFlush"));
-        setTransientForHint = reinterpret_cast<XSetTransientForHintFn>(
-            dlsym(x11, "XSetTransientForHint"));
-    }
-
-    bool ready() const noexcept {
-        return flush && setTransientForHint;
-    }
-};
-
-const X11TransientApi &GetX11TransientApi() {
-    static const X11TransientApi api;
-    return api;
-}
-
-X11TransientApi::DisplayPtr ResolveQtX11Display() {
-    if (!qApp) return nullptr;
-#if defined(QT_FEATURE_xcb) && QT_CONFIG(xcb)
-#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
-    const auto *native = qApp->nativeInterface<QNativeInterface::QX11Application>();
-    return native ? static_cast<X11TransientApi::DisplayPtr>(native->display()) : nullptr;
-#else
-    auto *native = QGuiApplication::platformNativeInterface();
-    return native ? native->nativeResourceForIntegration(QByteArrayLiteral("display")) : nullptr;
-#endif
-#else
-    return nullptr;
-#endif
-}
-
 void SetX11TransientOwner(WId overlayWindow, WId ownerWindow) {
     if (!overlayWindow || !ownerWindow || overlayWindow == ownerWindow) return;
     if (!SupportsInteractiveFloatingOverlay()) return;
-    const auto &api = GetX11TransientApi();
-    if (!api.ready()) return;
-    // Reuse Qt's own X11 Display connection (never close it) so -display and
-    // $DISPLAY mismatches cannot target the wrong X server or race requests.
-    if (auto *display = ResolveQtX11Display()) {
+    const auto &api = detail::GetX11RuntimeApi();
+    if (!api.transientReady()) return;
+    if (auto *display = detail::ResolveQtX11Display()) {
+        detail::ScopedQtX11ErrorTrap trap(api, display);
         api.setTransientForHint(
             display,
-            static_cast<X11TransientApi::X11Window>(overlayWindow),
-            static_cast<X11TransientApi::X11Window>(ownerWindow));
-        api.flush(display);
+            static_cast<detail::X11Window>(overlayWindow),
+            static_cast<detail::X11Window>(ownerWindow));
+        (void)trap.SyncAndRestore();
     }
 }
 #endif
@@ -88,7 +38,51 @@ bool SetWindowExcludeFromCapture(WId, bool) {
 void ApplyFloatingOverlayWindowStyle(WId, bool, bool) {
 }
 
-void SetWindowTopMostNoRecreate(WId, bool) {
+void SetWindowTopMostNoRecreate(WId window, bool topMost) {
+#if !defined(__linux__)
+    Q_UNUSED(window);
+    Q_UNUSED(topMost);
+#else
+    if (!window || !SupportsInteractiveFloatingOverlay()) {
+        return;
+    }
+    const auto &api = detail::GetX11RuntimeApi();
+    if (!api.ewmhReady()) {
+        return;
+    }
+    auto *display = detail::ResolveQtX11Display();
+    if (!display) {
+        return;
+    }
+    detail::ScopedQtX11ErrorTrap trap(api, display);
+    const auto rootWin = api.defaultRootWindow(display);
+    const auto netWmState = api.internAtom(display, "_NET_WM_STATE", 0);
+    const auto netWmStateAbove = api.internAtom(display, "_NET_WM_STATE_ABOVE", 0);
+    if (!rootWin || !netWmState || !netWmStateAbove || trap.SyncAndCheck()) {
+        return;
+    }
+    detail::X11Event ev{};
+    ev.xclient.type = detail::kClientMessage;
+    ev.xclient.serial = 0;
+    ev.xclient.send_event = 1;
+    ev.xclient.display = display;
+    ev.xclient.window = static_cast<detail::X11Window>(window);
+    ev.xclient.message_type = netWmState;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = topMost ? detail::kNetWmStateAdd : detail::kNetWmStateRemove;
+    ev.xclient.data.l[1] = static_cast<long>(netWmStateAbove);
+    ev.xclient.data.l[2] = 0L;
+    ev.xclient.data.l[3] = detail::kNetWmStateSourceApplication;
+    ev.xclient.data.l[4] = 0L;
+    (void)api.sendEvent(
+        display,
+        rootWin,
+        0,
+        detail::kSubstructureRedirectMask | detail::kSubstructureNotifyMask,
+        &ev);
+    api.flush(display);
+    (void)trap.SyncAndRestore();
+#endif
 }
 
 bool SupportsInteractiveFloatingOverlay() {

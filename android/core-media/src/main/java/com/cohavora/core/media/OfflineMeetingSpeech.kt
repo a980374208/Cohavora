@@ -4,7 +4,13 @@ import android.content.Context
 import com.cohavora.kernel.OfflineAsrNative
 import java.io.File
 import java.io.InterruptedIOException
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class OfflineMeetingSpeech(
     private val context: Context,
@@ -12,8 +18,73 @@ internal class OfflineMeetingSpeech(
     private val onCaption: (Caption) -> Unit,
     private val onFailure: () -> Unit,
 ) : AutoCloseable {
-    data class Caption(val speaker: String, val track: String, val id: String,
-                       val text: String, val language: String, val final: Boolean)
+    data class Caption(
+        val speaker: String,
+        val track: String,
+        val id: String,
+        val text: String,
+        val language: String,
+        val final: Boolean,
+    )
+
+    internal interface NativeBridge {
+        fun setRuntimeSearchDir(dir: String)
+        fun isBackendAvailable(): Boolean
+        fun create(
+            modelPath: String,
+            language: String,
+            partialThrottleMs: Long,
+            listener: OfflineAsrNative.CaptionListener,
+        ): Long
+        fun waitUntilReady(handle: Long): Boolean
+        fun offerPcm(
+            handle: Long,
+            speaker: String,
+            track: String,
+            pcm: ShortArray,
+            sampleRate: Int,
+            channels: Int,
+        ): Boolean
+        fun stop(handle: Long)
+        fun destroy(handle: Long)
+    }
+
+    private object DefaultNativeBridge : NativeBridge {
+        override fun setRuntimeSearchDir(dir: String) =
+            OfflineAsrNative.nativeSetRuntimeSearchDir(dir)
+
+        override fun isBackendAvailable(): Boolean =
+            OfflineAsrNative.nativeIsBackendAvailable()
+
+        override fun create(
+            modelPath: String,
+            language: String,
+            partialThrottleMs: Long,
+            listener: OfflineAsrNative.CaptionListener,
+        ): Long = OfflineAsrNative.nativeCreate(modelPath, language, partialThrottleMs, listener)
+
+        override fun waitUntilReady(handle: Long): Boolean =
+            OfflineAsrNative.nativeWaitUntilReady(handle)
+
+        override fun offerPcm(
+            handle: Long,
+            speaker: String,
+            track: String,
+            pcm: ShortArray,
+            sampleRate: Int,
+            channels: Int,
+        ): Boolean = OfflineAsrNative.nativeOfferPcm(handle, speaker, track, pcm, sampleRate, channels)
+
+        override fun stop(handle: Long) = OfflineAsrNative.nativeStop(handle)
+
+        override fun destroy(handle: Long) = OfflineAsrNative.nativeDestroy(handle)
+    }
+
+    private enum class State {
+        BUFFERING,
+        LIVE,
+        CLOSED,
+    }
 
     private data class PendingPcm(
         val speaker: String,
@@ -23,17 +94,37 @@ internal class OfflineMeetingSpeech(
         val channels: Int,
     )
 
+    private var bridge: NativeBridge = DefaultNativeBridge
+    private var provisioner: () -> Pair<File, String> = ::provision
+    private var cleanupExecutor: Executor = defaultCleanupExecutor
+
     private val closed = AtomicBoolean()
     private val handleLock = Any()
     private val prebuffer = ArrayDeque<PendingPcm>()
+    private var state: State = State.BUFFERING
     private var nativeHandle: Long = 0L
     private var activeNativeCalls: Int = 0
     private var destroyPending: Boolean = false
+    private var stopDispatched: Boolean = false
     private val worker = Thread(::run, "cohavora-offline-asr")
+
+    internal constructor(
+        context: Context,
+        onReady: () -> Unit,
+        onCaption: (Caption) -> Unit,
+        onFailure: () -> Unit,
+        bridge: NativeBridge,
+        provisioner: () -> Pair<File, String>,
+        cleanupExecutor: Executor = defaultCleanupExecutor,
+    ) : this(context, onReady, onCaption, onFailure) {
+        this.bridge = bridge
+        this.provisioner = provisioner
+        this.cleanupExecutor = cleanupExecutor
+    }
 
     fun start() = worker.start()
 
-    private fun releaseNativeCall(handle: Long) {
+    private fun releaseNativeCall(handle: Long, inlineDestroy: Boolean) {
         val toDestroy: Long
         synchronized(handleLock) {
             if (activeNativeCalls > 0) {
@@ -47,7 +138,37 @@ internal class OfflineMeetingSpeech(
             }
         }
         if (toDestroy != 0L) {
-            OfflineAsrNative.nativeDestroy(toDestroy)
+            if (inlineDestroy) {
+                bridge.destroy(toDestroy)
+            } else {
+                dispatchAsyncCleanup {
+                    bridge.destroy(toDestroy)
+                }
+            }
+        }
+    }
+
+    private fun dispatchAsyncCleanup(task: () -> Unit) {
+        try {
+            cleanupExecutor.execute(task)
+        } catch (_: RejectedExecutionException) {
+            Thread(task, "cohavora-offline-asr-close").apply {
+                isDaemon = true
+            }.start()
+        }
+    }
+
+    private fun markClosedAndClaimStop(): Boolean {
+        synchronized(handleLock) {
+            state = State.CLOSED
+            destroyPending = true
+            prebuffer.clear()
+            return if (!stopDispatched) {
+                stopDispatched = true
+                true
+            } else {
+                false
+            }
         }
     }
 
@@ -57,48 +178,57 @@ internal class OfflineMeetingSpeech(
         }
         val targetHandle: Long
         synchronized(handleLock) {
-            if (closed.get() || destroyPending) return
-            val h = nativeHandle
-            if (h != 0L) {
-                activeNativeCalls += 1
-                targetHandle = h
-            } else {
-                // Keep a bounded copy until nativeCreate publishes the handle so
-                // cold-start opening words are not dropped during asset unpacking.
-                while (prebuffer.size >= MAX_PREBUFFER_FRAMES) {
-                    prebuffer.removeFirst()
+            if (state == State.CLOSED || closed.get() || destroyPending) return
+            when (state) {
+                State.LIVE -> {
+                    val h = nativeHandle
+                    if (h == 0L) return
+                    activeNativeCalls += 1
+                    targetHandle = h
                 }
-                prebuffer.addLast(PendingPcm(speaker, track, pcm.copyOf(), rate, channels))
-                return
+                State.BUFFERING -> {
+                    // Keep a bounded copy until prebuffer drain completes and state transitions to
+                    // LIVE so cold-start frames are neither dropped nor reordered ahead of backlog.
+                    while (prebuffer.size >= MAX_PREBUFFER_FRAMES) {
+                        prebuffer.removeFirst()
+                    }
+                    prebuffer.addLast(PendingPcm(speaker, track, pcm.copyOf(), rate, channels))
+                    return
+                }
+                State.CLOSED -> return
             }
         }
         try {
-            OfflineAsrNative.nativeOfferPcm(targetHandle, speaker, track, pcm, rate, channels)
+            bridge.offerPcm(targetHandle, speaker, track, pcm, rate, channels)
         } finally {
-            releaseNativeCall(targetHandle)
+            releaseNativeCall(targetHandle, inlineDestroy = false)
         }
     }
 
     override fun close() {
         closed.set(true)
         worker.interrupt()
-        val toStop: Long
+        val handleToStop: Long
         synchronized(handleLock) {
+            state = State.CLOSED
             prebuffer.clear()
             destroyPending = true
             val h = nativeHandle
-            if (h != 0L) {
+            if (h != 0L && !stopDispatched) {
+                stopDispatched = true
                 activeNativeCalls += 1
-                toStop = h
+                handleToStop = h
             } else {
-                toStop = 0L
+                handleToStop = 0L
             }
         }
-        if (toStop != 0L) {
-            try {
-                OfflineAsrNative.nativeStop(toStop)
-            } finally {
-                releaseNativeCall(toStop)
+        if (handleToStop != 0L) {
+            dispatchAsyncCleanup {
+                try {
+                    bridge.stop(handleToStop)
+                } finally {
+                    releaseNativeCall(handleToStop, inlineDestroy = true)
+                }
             }
         }
     }
@@ -106,19 +236,19 @@ internal class OfflineMeetingSpeech(
     private fun run() {
         try {
             val runtimeDirs = NativePluginLocator.resolveAsrRuntimeDirs(context)
-            OfflineAsrNative.nativeSetRuntimeSearchDir(runtimeDirs)
-            if (!OfflineAsrNative.nativeIsBackendAvailable()) {
+            bridge.setRuntimeSearchDir(runtimeDirs)
+            if (!bridge.isBackendAvailable()) {
                 if (!closed.get()) onFailure()
                 return
             }
-            val (path, language) = provision()
+            val (path, language) = provisioner()
             if (closed.get()) return
             val listener = OfflineAsrNative.CaptionListener { speaker, track, segmentId, text, lang, isFinal ->
                 if (!closed.get() && text.isNotBlank()) {
                     onCaption(Caption(speaker, track, segmentId, text, lang, isFinal))
                 }
             }
-            val created = OfflineAsrNative.nativeCreate(
+            val created = bridge.create(
                 path.absolutePath,
                 language,
                 350L,
@@ -128,44 +258,72 @@ internal class OfflineMeetingSpeech(
                 if (!closed.get()) onFailure()
                 return
             }
-            val buffered: List<PendingPcm>
-            var installed = false
+            val installed: Boolean
             synchronized(handleLock) {
-                if (!closed.get() && !destroyPending) {
+                if (state != State.CLOSED && !closed.get() && !destroyPending) {
                     nativeHandle = created
                     activeNativeCalls += 1
-                    buffered = prebuffer.toList()
-                    prebuffer.clear()
                     installed = true
                 } else {
                     prebuffer.clear()
-                    buffered = emptyList()
+                    installed = false
                 }
             }
             if (!installed) {
-                OfflineAsrNative.nativeStop(created)
-                OfflineAsrNative.nativeDestroy(created)
+                try {
+                    bridge.stop(created)
+                } finally {
+                    bridge.destroy(created)
+                }
                 return
             }
             try {
-                for (item in buffered) {
-                    if (closed.get()) break
-                    OfflineAsrNative.nativeOfferPcm(
-                        created, item.speaker, item.track, item.pcm, item.rate, item.channels
-                    )
-                }
-                val ready = OfflineAsrNative.nativeWaitUntilReady(created)
-                if (!ready) {
-                    synchronized(handleLock) {
-                        destroyPending = true
+                var wentLive = false
+                while (true) {
+                    val batch: List<PendingPcm>? = synchronized(handleLock) {
+                        if (state == State.CLOSED || closed.get() || destroyPending) {
+                            prebuffer.clear()
+                            null
+                        } else if (prebuffer.isEmpty()) {
+                            state = State.LIVE
+                            wentLive = true
+                            emptyList()
+                        } else {
+                            val snapshot = prebuffer.toList()
+                            prebuffer.clear()
+                            snapshot
+                        }
                     }
-                    OfflineAsrNative.nativeStop(created)
+                    if (batch == null) return
+                    if (batch.isEmpty()) break
+                    for (item in batch) {
+                        if (closed.get()) break
+                        bridge.offerPcm(
+                            created, item.speaker, item.track, item.pcm, item.rate, item.channels
+                        )
+                    }
+                }
+                if (!wentLive || closed.get()) return
+                val ready = bridge.waitUntilReady(created)
+                if (!ready) {
+                    if (markClosedAndClaimStop()) {
+                        bridge.stop(created)
+                    }
                     if (!closed.get()) onFailure()
                     return
                 }
                 if (!closed.get()) onReady()
+            } catch (_: Exception) {
+                if (markClosedAndClaimStop()) {
+                    try {
+                        bridge.stop(created)
+                    } catch (_: Exception) {
+                        // Still proceed to releaseNativeCall in finally so native handle never leaks.
+                    }
+                }
+                if (!closed.get()) onFailure()
             } finally {
-                releaseNativeCall(created)
+                releaseNativeCall(created, inlineDestroy = true)
             }
         } catch (_: Exception) {
             if (!closed.get()) onFailure()
@@ -209,6 +367,23 @@ internal class OfflineMeetingSpeech(
         private const val ASSETS = "meeting-asr"
         private const val MAX_PREBUFFER_FRAMES = 48
         private val provisionLock = Any()
+        private val cleanupThreadSeq = AtomicInteger(1)
+
+        // corePoolSize=4 with allowCoreThreadTimeOut(true) yields 0 idle threads and up to 4
+        // concurrent daemon cleanup workers under LinkedBlockingQueue (unlike corePoolSize=0).
+        private val defaultCleanupExecutor: Executor = ThreadPoolExecutor(
+            4,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { runnable ->
+            Thread(runnable, "cohavora-offline-asr-close-${cleanupThreadSeq.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }.apply {
+            allowCoreThreadTimeOut(true)
+        }
 
         fun available(context: Context): Boolean {
             val hasAssets = runCatching { assetText(context, "id").isNotBlank() }.getOrDefault(false)

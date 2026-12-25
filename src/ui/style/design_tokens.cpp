@@ -2,12 +2,16 @@
 
 #include "src/ui/visual_mode.h"
 
+#include <QtCore/QCoreApplication>
+#include <QtCore/QObject>
 #include <QtCore/QStringList>
 #include <QtCore/QVariant>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QWidget>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 
 namespace MeetingUI::Style {
 namespace {
@@ -166,27 +170,69 @@ ControlMetrics metricsFor(SizeVariant variant) {
   }
 }
 
+namespace {
+
+struct FontTokenCache {
+  std::optional<std::array<QFont, 6>> fonts;
+  QCoreApplication *boundApp = nullptr;
+  bool postRoutineRegistered = false;
+};
+
+FontTokenCache g_fontTokenCache;
+
+void clearFontTokenCache() {
+  g_fontTokenCache.fonts.reset();
+  g_fontTokenCache.boundApp = nullptr;
+  g_fontTokenCache.postRoutineRegistered = false;
+}
+
+const std::array<QFont, 6> &ensureFontTokens() {
+  QCoreApplication *app = QCoreApplication::instance();
+  if (!g_fontTokenCache.fonts.has_value() || g_fontTokenCache.boundApp != app) {
+    const QFont kCaption = makePixelFont(12, QFont::Normal);
+    const QFont kBody = makePixelFont(13, QFont::Normal);
+    const QFont kBodyMedium = makePixelFont(13, QFont::DemiBold);
+    const QFont kSubtitle = makePixelFont(14, QFont::DemiBold);
+    const QFont kTitle = makePixelFont(16, QFont::DemiBold);
+    const QFont kHeadline = makePixelFont(20, QFont::Bold);
+    g_fontTokenCache.fonts.emplace(std::array<QFont, 6>{
+        kCaption,
+        kBody,
+        kBodyMedium,
+        kSubtitle,
+        kTitle,
+        kHeadline,
+    });
+    g_fontTokenCache.boundApp = app;
+    if (app) {
+      if (!g_fontTokenCache.postRoutineRegistered) {
+        g_fontTokenCache.postRoutineRegistered = true;
+        qAddPostRoutine(clearFontTokenCache);
+      }
+      QObject::connect(app, &QCoreApplication::aboutToQuit, app, clearFontTokenCache, Qt::UniqueConnection);
+    }
+  }
+  return *g_fontTokenCache.fonts;
+}
+
+} // namespace
+
 const QFont &fontFor(TypographyRole role) {
-  static const QFont kCaption = makePixelFont(12, QFont::Normal);
-  static const QFont kBody = makePixelFont(13, QFont::Normal);
-  static const QFont kBodyMedium = makePixelFont(13, QFont::DemiBold);
-  static const QFont kSubtitle = makePixelFont(14, QFont::DemiBold);
-  static const QFont kTitle = makePixelFont(16, QFont::DemiBold);
-  static const QFont kHeadline = makePixelFont(20, QFont::Bold);
+  const auto &fonts = ensureFontTokens();
   switch (role) {
   case TypographyRole::Caption:
-    return kCaption;
+    return fonts[0];
   case TypographyRole::BodyMedium:
-    return kBodyMedium;
+    return fonts[2];
   case TypographyRole::Subtitle:
-    return kSubtitle;
+    return fonts[3];
   case TypographyRole::Title:
-    return kTitle;
+    return fonts[4];
   case TypographyRole::Headline:
-    return kHeadline;
+    return fonts[5];
   case TypographyRole::Body:
   default:
-    return kBody;
+    return fonts[1];
   }
 }
 

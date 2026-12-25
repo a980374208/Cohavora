@@ -76,16 +76,18 @@ void MeetingCoordinator::CoordinatorRoomListener::OnServerControlAccepted(
     if (sender.origin != livekit::SenderOrigin::Server) return;
     openmeeting::meeting::NotifyMeetingData notify;
     if (!notify.ParseFromArray(payload.data(), static_cast<int>(payload.size())) ||
-        !notify.has_kickoffmeetingdata() ||
-        !notify.kickoffmeetingdata().has_reasoncode() ||
-        notify.kickoffmeetingdata().reasoncode() != openmeeting::meeting::KickOffReason::DuplicatedLogin) return;
+        !notify.has_kickoffmeetingdata()) return;
+    const auto &kick = notify.kickoffmeetingdata();
+    if (!kick.has_reasoncode() && kick.reason().empty()) return;
 
     // Reuse the Qt gate and its target/auth/session checks. A later queued copy
-    // sees the retired authentication generation and cannot invalidate twice.
+    // sees the retired authentication generation or Leaving/Idle session state
+    // and cannot invalidate or trigger leave twice.
     livekit::ParticipantEvent event;
     event.kind = livekit::ParticipantEventKind::DataReceived;
     event.sender = sender;
     event.data = payload;
+    event.topic = "system";
     OnParticipantEvent(event);
 }
 
@@ -869,26 +871,69 @@ bool MeetingCoordinator::applyAccountNotificationOnUiThread(uint64_t sessionGene
         const QString &localUserId, const livekit::ParticipantEvent &event) {
     Q_ASSERT(QThread::currentThread() == thread());
     if (event.kind != livekit::ParticipantEventKind::DataReceived ||
-        event.sender.origin != livekit::SenderOrigin::Server) return false;
+        event.sender.origin != livekit::SenderOrigin::Server ||
+        (!event.topic.empty() && event.topic != "system")) return false;
     openmeeting::meeting::NotifyMeetingData notify;
     if (!notify.ParseFromArray(event.data.data(), static_cast<int>(event.data.size())) ||
-        !notify.has_kickoffmeetingdata() ||
-        !notify.kickoffmeetingdata().has_reasoncode() ||
-        notify.kickoffmeetingdata().reasoncode() != openmeeting::meeting::KickOffReason::DuplicatedLogin) return false;
+        !notify.has_kickoffmeetingdata()) return false;
+    const auto &kick = notify.kickoffmeetingdata();
+    const bool hasReasonCode = kick.has_reasoncode();
+    if (hasReasonCode &&
+        kick.reasoncode() == openmeeting::meeting::KickOffReason::DuplicatedLogin) {
+        // Account state belongs to this Qt owner. Do not send an accepted account
+        // notification through Qt -> strand -> Qt: the server sends RemoveParticipant
+        // immediately after it, which can retire the room before that round trip ends.
+        if (!isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+            _sessionManager.authGeneration() != authGeneration || !_sessionManager.isLoggedIn() ||
+            _sessionManager.userId() != localUserId ||
+            QString::fromStdString(kick.userid()) != localUserId) return true;
+        QPointer<MeetingCoordinator> owner(this);
+        MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "DUPLICATED_LOGIN",
+            "[Coordinator] Apply trusted server duplicated-login event");
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+            owner->_sessionManager.authGeneration() != authGeneration) return true;
+        owner->_sessionManager.invalidateSession(SessionInvalidationReason::DuplicatedLogin);
+        return true;
+    }
 
-    // Account state belongs to this Qt owner. Do not send an accepted account
-    // notification through Qt -> strand -> Qt: the server sends RemoveParticipant
-    // immediately after it, which can retire the room before that round trip ends.
+    if (!hasReasonCode && kick.reason().empty()) {
+        return false;
+    }
+    if (QString::fromStdString(kick.userid()) != localUserId) {
+        return true;
+    }
     if (!isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-        _sessionManager.authGeneration() != authGeneration || !_sessionManager.isLoggedIn() ||
-        _sessionManager.userId() != localUserId ||
-        QString::fromStdString(notify.kickoffmeetingdata().userid()) != localUserId) return true;
+        !isSenderContextCurrentOnUiThread(event.sender) ||
+        _state == MeetingState::Leaving ||
+        _state == MeetingState::Idle) {
+        return true;
+    }
     QPointer<MeetingCoordinator> owner(this);
-    MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "DUPLICATED_LOGIN",
-        "[Coordinator] Apply trusted server duplicated-login event");
+    const QString reason = QString::fromStdString(kick.reason());
+    const QString safeReason = reason.isEmpty()
+        ? QCoreApplication::translate("MeetingUI", "No additional details")
+        : QString::fromStdString(livekit::secure_log::OpaqueSummary("kick_reason"));
+    const int code = hasReasonCode ? static_cast<int>(kick.reasoncode()) : -1;
+    MeetingUI::LogToConsole(
+        MeetingUI::LogCategory::Participant,
+        "KICK_OFF",
+        QCoreApplication::translate("MeetingUI", "Removal signal received: %1 (code: %2)")
+            .arg(safeReason)
+            .arg(code));
     if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-        owner->_sessionManager.authGeneration() != authGeneration) return true;
-    owner->_sessionManager.invalidateSession(SessionInvalidationReason::DuplicatedLogin);
+        !owner->isSenderContextCurrentOnUiThread(event.sender) ||
+        owner->_state == MeetingState::Leaving ||
+        owner->_state == MeetingState::Idle) {
+        return true;
+    }
+    emit owner->kickedOff(reason, code);
+    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+        !owner->isSenderContextCurrentOnUiThread(event.sender) ||
+        owner->_state == MeetingState::Leaving ||
+        owner->_state == MeetingState::Idle) {
+        return true;
+    }
+    owner->leaveMeetingAsync(false);
     return true;
 }
 

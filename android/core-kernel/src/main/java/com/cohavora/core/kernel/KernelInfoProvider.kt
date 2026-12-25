@@ -19,7 +19,11 @@ object KernelInfoProvider {
         return try {
             val tag = CohavoraKernelBridge.nativeAbiTag()
             val e2ee = KernelV1.hasE2ee()
-            val encoder = runCatching { KernelV1.getEncoder() }.getOrNull().orEmpty().ifBlank { "auto" }
+            val encoder = runCatching { KernelV1.getEncoder() }
+                .onFailure { if (it is Error) throw it }
+                .getOrNull()
+                .orEmpty()
+                .ifBlank { "auto" }
             KernelDiagnosticSnapshot(
                 loaded = true,
                 abiTag = tag,

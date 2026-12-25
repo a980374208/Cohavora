@@ -738,9 +738,9 @@ napi_value NapiAudioDenoiseSetMode(napi_env env, napi_callback_info info) {
     if (argc < 2) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
-    auto* src = ExtractAudioSourceFromNapiArg(env, argv[0]);
+    auto a_box = ExtractAudioSourceBox(env, argv[0]);
     int32_t mode = 0;
-    if (!src || !GetInt32(env, argv[1], &mode)) {
+    if (!a_box || !GetInt32(env, argv[1], &mode)) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
     std::string plugin_id;
@@ -751,8 +751,12 @@ napi_value NapiAudioDenoiseSetMode(napi_env env, napi_callback_info info) {
     if (argc >= 4 && !GetOptionalUtf8(env, argv[3], &options_json)) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
+    std::lock_guard<std::mutex> lock(a_box->mutex);
+    if (!a_box->source) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
     return MakeInt32(env, cohavora_audio_denoise_set_mode(
-        src,
+        a_box->source,
         mode,
         plugin_id.empty() ? nullptr : plugin_id.c_str(),
         options_json.empty() ? nullptr : options_json.c_str()));
@@ -765,17 +769,16 @@ napi_value NapiAudioDenoiseGet3aDirective(napi_env env, napi_callback_info info)
 
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
-    auto* src = argc >= 1 ? ExtractAudioSourceFromNapiArg(env, argv[0]) : nullptr;
-    if (!src) {
-        SetProp(env, obj, "status", MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT));
-        SetProp(env, obj, "keepPlatformAec", MakeBool(env, false));
-        SetProp(env, obj, "disablePlatformNs", MakeBool(env, false));
-        SetProp(env, obj, "keepPlatformAgc", MakeBool(env, false));
-        return obj;
-    }
+    auto a_box = argc >= 1 ? ExtractAudioSourceBox(env, argv[0]) : nullptr;
     cohavora_platform_3a_directive dir{};
     dir.struct_size = sizeof(dir);
-    const cohavora_status st = cohavora_audio_denoise_get_3a_directive(src, &dir);
+    cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
+    if (a_box) {
+        std::lock_guard<std::mutex> lock(a_box->mutex);
+        if (a_box->source) {
+            st = cohavora_audio_denoise_get_3a_directive(a_box->source, &dir);
+        }
+    }
     SetProp(env, obj, "status", MakeInt32(env, static_cast<int32_t>(st)));
     SetProp(env, obj, "keepPlatformAec", MakeBool(env, st == COHAVORA_STATUS_OK && dir.keep_platform_aec != 0));
     SetProp(env, obj, "disablePlatformNs", MakeBool(env, st == COHAVORA_STATUS_OK && dir.disable_platform_ns != 0));
@@ -790,12 +793,16 @@ napi_value NapiAudioSourceGetDiagnostics(napi_env env, napi_callback_info info) 
 
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
-    auto* src = argc >= 1 ? ExtractAudioSourceFromNapiArg(env, argv[0]) : nullptr;
+    auto a_box = argc >= 1 ? ExtractAudioSourceBox(env, argv[0]) : nullptr;
     cohavora_audio_uplink_diagnostics diag{};
     diag.struct_size = sizeof(diag);
-    const cohavora_status st = src
-        ? cohavora_audio_source_get_diagnostics(src, &diag)
-        : COHAVORA_STATUS_INVALID_ARGUMENT;
+    cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
+    if (a_box) {
+        std::lock_guard<std::mutex> lock(a_box->mutex);
+        if (a_box->source) {
+            st = cohavora_audio_source_get_diagnostics(a_box->source, &diag);
+        }
+    }
     SetProp(env, obj, "status", MakeInt32(env, static_cast<int32_t>(st)));
     SetProp(env, obj, "activeNsBackend", MakeInt32(env, st == COHAVORA_STATUS_OK ? diag.active_ns_backend : 0));
     SetProp(env, obj, "framesProcessed", MakeUint64Number(env, st == COHAVORA_STATUS_OK ? diag.frames_processed : 0));

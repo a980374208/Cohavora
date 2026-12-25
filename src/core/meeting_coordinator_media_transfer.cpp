@@ -1063,36 +1063,36 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             return;
         }
         const auto &kick = notify.kickoffmeetingdata();
-        if (!kick.has_reasoncode()) return;
-        switch (kick.reasoncode()) {
-        case openmeeting::meeting::KickOffReason::DuplicatedLogin:
-        case openmeeting::meeting::KickOffReason::Offline:
-        case openmeeting::meeting::KickOffReason::Logout:
-            break;
-        default:
+        const bool hasReasonCode = kick.has_reasoncode();
+        QString targetUser = QString::fromStdString(kick.userid());
+        if (!hasReasonCode && kick.reason().empty() && targetUser != localUserId) {
             return;
         }
-        QString targetUser = QString::fromStdString(kick.userid());
         if (targetUser == localUserId) {
+            const bool isDuplicatedLogin = hasReasonCode &&
+                kick.reasoncode() == openmeeting::meeting::KickOffReason::DuplicatedLogin;
             QString reason = QString::fromStdString(kick.reason());
             const QString safeReason = reason.isEmpty()
                 ? QCoreApplication::translate("MeetingUI", "No additional details")
                 : QString::fromStdString(
                     livekit::secure_log::OpaqueSummary("kick_reason"));
-            int code = static_cast<int>(kick.reasoncode());
-            gate->Post([sessionGeneration, sender, reason, safeReason, code](MeetingCoordinator* self) {
+            const int code = hasReasonCode ? static_cast<int>(kick.reasoncode()) : -1;
+            gate->Post([sessionGeneration, sender, reason, safeReason, code, isDuplicatedLogin](MeetingCoordinator* self) {
                 QPointer<MeetingCoordinator> owner(self);
                 const auto valid = [&] {
                     return owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) &&
                         owner->isSenderContextCurrentOnUiThread(sender);
                 };
                 if (!valid()) return;
+                if (owner->_state == MeetingState::Leaving || owner->_state == MeetingState::Idle) {
+                    return;
+                }
                 MeetingUI::LogToConsole(
                     MeetingUI::LogCategory::Participant,
                     "KICK_OFF",
                     QCoreApplication::translate("MeetingUI", "Removal signal received: %1 (code: %2)").arg(safeReason).arg(code));
                 if (!valid()) return;
-                if (code == static_cast<int>(openmeeting::meeting::KickOffReason::DuplicatedLogin)) {
+                if (isDuplicatedLogin) {
                     return;
                 }
                 emit owner->kickedOff(reason, code);

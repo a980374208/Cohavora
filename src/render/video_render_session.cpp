@@ -1,6 +1,7 @@
 #include "video_render_session.h"
 
 #if defined(_WIN32)
+#include "platform/win/shared_d3d11_device_manager.h"
 #include "render/native_screen_preview_win.h"
 #endif
 
@@ -424,7 +425,22 @@ VideoRenderSession::AttachResult VideoRenderSession::AttachSelection(
                           const RenderFrameMetadata& metadata) -> bool {
         const auto state = weak_state.lock();
         if (!state || !state->active.load(std::memory_order_acquire) ||
-            !state->gpu_backend_active.load(std::memory_order_acquire) || !admission->active()) {
+            !state->gpu_backend_active.load(std::memory_order_acquire) ||
+            !state->gpu_accepts_dx11_native.load(std::memory_order_acquire) ||
+            !admission->active()) {
+            return false;
+        }
+        const auto rtc_buf = rtc_frame.video_frame_buffer();
+        const auto* native_buf = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(rtc_buf.get());
+        if (!native_buf) {
+            return false;
+        }
+        const LUID frame_luid = native_buf->adapter_luid();
+        LUID render_luid{0, 0};
+        if ((frame_luid.LowPart == 0 && frame_luid.HighPart == 0) ||
+            !win::SharedD3d11DeviceManager::Instance().GetDefaultAdapterLuid(&render_luid) ||
+            frame_luid.LowPart != render_luid.LowPart ||
+            frame_luid.HighPart != render_luid.HighPart) {
             return false;
         }
         auto native_frame = NativeScreenPreview::CreateFromRtcFrame(rtc_frame, metadata);
@@ -535,18 +551,16 @@ void VideoRenderSession::RenderLatestFrames() {
         }
         if (native_gpu_frame &&
             (!frame || native_gpu_token >= frame->render_metadata().frame_token)) {
-            if (native_gpu_token && native_gpu_token <= binding.last_frame_token) continue;
-            binding.last_frame_token = native_gpu_token;
-#if defined(_WIN32)
-            if (backend_ == Backend::QtCpu && native_gpu_frame->nativePreview()) {
-                if (auto cpu_pixels = native_gpu_frame->nativePreview()->ReadPixels()) {
-                    RenderFrame(binding.render_key, std::move(cpu_pixels));
-                }
+            if (backend_ == Backend::Gpu) {
+                if (native_gpu_token && native_gpu_token <= binding.last_frame_token) continue;
+                binding.last_frame_token = native_gpu_token;
+                RenderFrame(binding.render_key, std::move(native_gpu_frame));
                 continue;
             }
-#endif
-            RenderFrame(binding.render_key, std::move(native_gpu_frame));
-            continue;
+            // Never invoke synchronous GPU readback (ReadPixels) on the UI thread
+            // after switching to QtCpu; drop any raced native GPU frame so its
+            // threadpool deleter retires it asynchronously off the UI thread.
+            native_gpu_frame.reset();
         }
         if (!frame) {
             continue;
@@ -690,15 +704,24 @@ void VideoRenderSession::ClearTargetSizeHints() {
     target_size_hints_.clear();
 }
 
-void VideoRenderSession::UseGpuBackend(GpuFrameReadyCallback frame_ready_callback) {
+void VideoRenderSession::UseGpuBackend(GpuFrameReadyCallback frame_ready_callback,
+                                       bool accepts_dx11_native_frames) {
     if (!state_ || !state_->active.load(std::memory_order_acquire) || !frame_ready_callback) {
         return;
     }
     if (cpu_queue_) {
         cpu_queue_->PurgeAndPauseForGpu();
     }
+    if (!accepts_dx11_native_frames) {
+        for (auto& [track_id, binding] : tracks_) {
+            if (binding.native_gpu_mailbox) {
+                (void)binding.native_gpu_mailbox->Take();
+            }
+        }
+    }
     gpu_frame_ready_callback_ = std::move(frame_ready_callback);
     backend_ = Backend::Gpu;
+    state_->gpu_accepts_dx11_native.store(accepts_dx11_native_frames, std::memory_order_release);
     state_->gpu_backend_active.store(true, std::memory_order_release);
 }
 
@@ -706,7 +729,13 @@ void VideoRenderSession::UseQtCpuBackend() {
     if (!state_ || !state_->active.load(std::memory_order_acquire)) {
         return;
     }
+    state_->gpu_accepts_dx11_native.store(false, std::memory_order_release);
     state_->gpu_backend_active.store(false, std::memory_order_release);
+    for (auto& [track_id, binding] : tracks_) {
+        if (binding.native_gpu_mailbox) {
+            (void)binding.native_gpu_mailbox->Take();
+        }
+    }
     backend_ = Backend::QtCpu;
     gpu_frame_ready_callback_ = {};
     if (cpu_queue_) {
@@ -718,8 +747,14 @@ void VideoRenderSession::Deactivate() {
     DetachLocalSource();
     auto state = std::move(state_);
     if (state) {
+        state->gpu_accepts_dx11_native.store(false, std::memory_order_release);
         state->gpu_backend_active.store(false, std::memory_order_release);
         state->active.store(false, std::memory_order_release);
+    }
+    for (auto& [track_id, binding] : tracks_) {
+        if (binding.native_gpu_mailbox) {
+            (void)binding.native_gpu_mailbox->Take();
+        }
     }
     if (cpu_queue_) {
         cpu_queue_->Shutdown();

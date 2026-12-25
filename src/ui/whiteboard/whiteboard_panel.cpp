@@ -8,6 +8,7 @@
 #include "src/ui/style/style_primitives.h"
 #include "src/core/whiteboard/whiteboard_runtime.h"
 #include <QtCore/QEvent>
+#include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QThread>
@@ -48,7 +49,8 @@ constexpr std::array<AppTheme::Icon, 10> ToolIcons{
 // dialog; leave QFileDialog's validation, confirmation and accept logic intact.
 class ExportConfirmationAccessibility final : public QObject {
 public:
-    explicit ExportConfirmationAccessibility(QFileDialog &dialog) : dialog_(dialog) {
+    explicit ExportConfirmationAccessibility(QFileDialog &dialog)
+        : QObject(&dialog), dialog_(dialog) {
         qApp->installEventFilter(this);
     }
     ~ExportConfirmationAccessibility() override { qApp->removeEventFilter(this); }
@@ -593,133 +595,195 @@ void WhiteboardPanel::applyProjection(
 }
 void WhiteboardPanel::confirmClear() {
     canvas_->cancelInput();
-    QMessageBox box(QMessageBox::Question, tr("Clear page"), tr("Remove all objects on this page? This cannot be undone."),
+    if (auto *existing = findChild<QMessageBox *>(QStringLiteral("whiteboardClearConfirmation"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+    auto *box = new QMessageBox(QMessageBox::Question, tr("Clear page"),
+        tr("Remove all objects on this page? This cannot be undone."),
         QMessageBox::Yes | QMessageBox::Cancel, this);
-    box.setObjectName(QStringLiteral("whiteboardClearConfirmation"));
-    box.button(QMessageBox::Yes)->setObjectName(QStringLiteral("whiteboardClearConfirm"));
-    box.button(QMessageBox::Cancel)->setObjectName(QStringLiteral("whiteboardClearCancel"));
-    box.setDefaultButton(QMessageBox::Cancel);
-    box.setMinimumSize(460, 180);
-    AppTheme::setTone(box, AppTheme::Tone::Light);
-    if (box.exec() == QMessageBox::Yes) canvas_->execute(wb::CommandKind::Clear);
+    box->setObjectName(QStringLiteral("whiteboardClearConfirmation"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::WindowModal);
+    box->button(QMessageBox::Yes)->setObjectName(QStringLiteral("whiteboardClearConfirm"));
+    box->button(QMessageBox::Cancel)->setObjectName(QStringLiteral("whiteboardClearCancel"));
+    box->setDefaultButton(QMessageBox::Cancel);
+    box->setMinimumSize(460, 180);
+    AppTheme::setTone(*box, AppTheme::Tone::Light);
+    QPointer<WhiteboardPanel> self(this);
+    connect(box, &QMessageBox::finished, this, [self](int result) {
+        if (self && self->canvas_ && result == QMessageBox::Yes) {
+            self->canvas_->execute(wb::CommandKind::Clear);
+        }
+    });
+    box->open();
 }
 void WhiteboardPanel::exportPng() {
     if (exportWorker_) return;
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("whiteboardExportDialog"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
     canvas_->cancelInput();
-    QFileDialog dialog(this, tr("Export current page"));
-    dialog.setObjectName(QStringLiteral("whiteboardExportDialog"));
-    ExportConfirmationAccessibility confirmationAccessibility(dialog);
-    dialog.setOption(QFileDialog::DontUseNativeDialog);
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilter(tr("PNG image (*.png)"));
-    if (auto *buttons = dialog.findChild<QDialogButtonBox *>()) {
+    auto *dialog = new QFileDialog(this, tr("Export current page"));
+    dialog->setObjectName(QStringLiteral("whiteboardExportDialog"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    new ExportConfirmationAccessibility(*dialog);
+    dialog->setOption(QFileDialog::DontUseNativeDialog);
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setNameFilter(tr("PNG image (*.png)"));
+    if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
         if (auto *accept = buttons->button(QDialogButtonBox::Save))
             accept->setObjectName(QStringLiteral("whiteboardFileAccept"));
         if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
             cancel->setObjectName(QStringLiteral("whiteboardFileCancel"));
     }
-    dialog.setDefaultSuffix(QStringLiteral("png"));
-    dialog.selectFile(QStringLiteral("whiteboard-page-%1.png").arg(document_.activePageIndex() + 1));
-    AppTheme::setTone(dialog, AppTheme::Tone::Light);
-    AppTheme::styleChoiceControls(dialog, AppTheme::Tone::Light);
-    AppTheme::makeDialogAdaptive(dialog, {760, 520});
-    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
-    const auto path = dialog.selectedFiles().front();
-    const auto page = document_.page();
-    const auto background = canvas_->currentBackgroundImage();
-    auto succeeded = std::make_shared<bool>(false);
-    export_->setEnabled(false);
-    setStatusText(tr("Exporting page..."));
-    exportWorker_ = QThread::create([page, background, path, succeeded] {
-        try {
-            const auto image = WhiteboardRendering::renderPage(page, background);
-            QSaveFile file(path);
-            *succeeded = !image.isNull() && file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
-        } catch (...) { *succeeded = false; }
+    dialog->setDefaultSuffix(QStringLiteral("png"));
+    dialog->selectFile(QStringLiteral("whiteboard-page-%1.png").arg(document_.activePageIndex() + 1));
+    AppTheme::setTone(*dialog, AppTheme::Tone::Light);
+    AppTheme::styleChoiceControls(*dialog, AppTheme::Tone::Light);
+    AppTheme::makeDialogAdaptive(*dialog, {760, 520});
+    QPointer<WhiteboardPanel> self(this);
+    QPointer<QFileDialog> dlgGuard(dialog);
+    connect(dialog, &QDialog::finished, this, [self, dlgGuard](int result) {
+        if (!self || self->exportWorker_ || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty()) return;
+        const auto path = files.front();
+        const auto page = self->document_.page();
+        const auto background = self->canvas_->currentBackgroundImage();
+        auto succeeded = std::make_shared<bool>(false);
+        self->export_->setEnabled(false);
+        self->setStatusText(self->tr("Exporting page..."));
+        self->exportWorker_ = QThread::create([page, background, path, succeeded] {
+            try {
+                const auto image = WhiteboardRendering::renderPage(page, background);
+                QSaveFile file(path);
+                *succeeded = !image.isNull() && file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
+            } catch (...) { *succeeded = false; }
+        });
+        self->exportWorker_->setParent(self);
+        connect(self->exportWorker_, &QThread::finished, self, [self, succeeded] {
+            if (!self || !self->exportWorker_) return;
+            self->exportWorker_->wait();
+            self->exportWorker_->deleteLater();
+            self->exportWorker_ = nullptr;
+            self->export_->setEnabled(true);
+            self->setStatusText(*succeeded ? self->tr("Page exported.") : self->tr("Export failed. Check the destination and try again."));
+        });
+        self->exportWorker_->start();
     });
-    exportWorker_->setParent(this);
-    connect(exportWorker_, &QThread::finished, this, [this, succeeded] {
-        exportWorker_->wait();
-        exportWorker_->deleteLater();
-        exportWorker_ = nullptr;
-        export_->setEnabled(true);
-        setStatusText(*succeeded ? tr("Page exported.") : tr("Export failed. Check the destination and try again."));
-    });
-    exportWorker_->start();
+    dialog->open();
 }
 
 void WhiteboardPanel::importImage() {
     if (importWorker_ || (collaborative_ && !canAdmin_)) return;
+    if (auto *existingReplace = findChild<QMessageBox *>(QStringLiteral("whiteboardReplaceConfirmation"))) {
+        existingReplace->raise();
+        existingReplace->activateWindow();
+        return;
+    }
+    if (auto *existingImport = findChild<QFileDialog *>(QStringLiteral("whiteboardImportDialog"))) {
+        existingImport->raise();
+        existingImport->activateWindow();
+        return;
+    }
     canvas_->cancelInput();
     const bool replaceCurrent = document_.pages().size() >= wb::Document::MaxPages;
+    QPointer<WhiteboardPanel> self(this);
+    auto openImportFilePicker = [self, replaceCurrent]() {
+        if (!self || self->importWorker_ || (self->collaborative_ && !self->canAdmin_)) return;
+        auto *dialog = new QFileDialog(self, self->tr("Import image page"));
+        dialog->setObjectName(QStringLiteral("whiteboardImportDialog"));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowModality(Qt::WindowModal);
+        dialog->setOption(QFileDialog::DontUseNativeDialog);
+        dialog->setAcceptMode(QFileDialog::AcceptOpen);
+        dialog->setFileMode(QFileDialog::ExistingFile);
+        dialog->setNameFilter(self->tr("PNG or JPEG image (*.png *.jpg *.jpeg)"));
+        if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
+            if (auto *accept = buttons->button(QDialogButtonBox::Open))
+                accept->setObjectName(QStringLiteral("whiteboardFileAccept"));
+            if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
+                cancel->setObjectName(QStringLiteral("whiteboardFileCancel"));
+        }
+        AppTheme::setTone(*dialog, AppTheme::Tone::Light);
+        AppTheme::styleChoiceControls(*dialog, AppTheme::Tone::Light);
+        AppTheme::makeDialogAdaptive(*dialog, {760, 520});
+        QPointer<QFileDialog> dlgGuard(dialog);
+        connect(dialog, &QDialog::finished, self, [self, dlgGuard, replaceCurrent](int result) {
+            if (!self || self->importWorker_ || (self->collaborative_ && !self->canAdmin_)) return;
+            if (!dlgGuard || result != QDialog::Accepted) return;
+            const QStringList files = dlgGuard->selectedFiles();
+            if (files.isEmpty()) return;
+            const auto path = files.front();
+            const auto decoded = std::make_shared<WhiteboardImageResult>();
+            self->import_->setEnabled(false);
+            self->setStatusText(self->tr("Importing image..."));
+            self->importWorker_ = QThread::create([path, decoded] {
+                *decoded = loadAndNormalizeWhiteboardImage(path);
+            });
+            self->importWorker_->setParent(self);
+            connect(self->importWorker_, &QThread::finished, self, [self, decoded, replaceCurrent] {
+                if (!self || !self->importWorker_) return;
+                self->importWorker_->wait();
+                self->importWorker_->deleteLater();
+                self->importWorker_ = nullptr;
+                if (!decoded->ok()) {
+                    self->setStatusText(self->imageErrorText(decoded->error));
+                    self->refreshControls();
+                    return;
+                }
+                self->canvas_->setBackgroundImage(decoded->asset.id, decoded->image);
+                const auto pageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                if (self->collaborative_) {
+                    if (!self->canAdmin_) {
+                        self->setStatusText(self->tr("Only the host can import image pages."));
+                        self->refreshControls();
+                        return;
+                    }
+                    const QByteArray png(decoded->asset.bytes.data(), static_cast<int>(decoded->asset.bytes.size()));
+                    emit self->imageProposed(png, QString::fromStdString(decoded->asset.id),
+                        static_cast<int>(decoded->asset.width), static_cast<int>(decoded->asset.height),
+                        pageId, replaceCurrent);
+                    self->setStatusText(self->tr("Uploading image page..."));
+                } else {
+                    const auto res = self->canvas_->applyImagePage(decoded->asset.id,
+                        decoded->asset.width, decoded->asset.height, pageId.toStdString(), replaceCurrent);
+                    self->setStatusText(res.changed() ? self->tr("Image page imported.") :
+                        self->tr("The image page could not be added."));
+                }
+                self->refreshControls();
+            });
+            self->importWorker_->start();
+        });
+        dialog->open();
+    };
+
     if (replaceCurrent) {
-        QMessageBox box(QMessageBox::Warning, tr("Replace background"),
+        auto *box = new QMessageBox(QMessageBox::Warning, tr("Replace background"),
             tr("The page limit is reached. Importing will replace the current background and remove all annotations on this page."),
             QMessageBox::Yes | QMessageBox::Cancel, this);
-        box.setObjectName(QStringLiteral("whiteboardReplaceConfirmation"));
-        box.button(QMessageBox::Yes)->setObjectName(QStringLiteral("whiteboardReplaceConfirm"));
-        box.button(QMessageBox::Cancel)->setObjectName(QStringLiteral("whiteboardReplaceCancel"));
-        box.setDefaultButton(QMessageBox::Cancel);
-        box.setMinimumSize(500, 210);
-        AppTheme::setTone(box, AppTheme::Tone::Light);
-        if (box.exec() != QMessageBox::Yes) return;
-    }
-    QFileDialog dialog(this, tr("Import image page"));
-    dialog.setObjectName(QStringLiteral("whiteboardImportDialog"));
-    dialog.setOption(QFileDialog::DontUseNativeDialog);
-    dialog.setAcceptMode(QFileDialog::AcceptOpen);
-    dialog.setFileMode(QFileDialog::ExistingFile);
-    dialog.setNameFilter(tr("PNG or JPEG image (*.png *.jpg *.jpeg)"));
-    if (auto *buttons = dialog.findChild<QDialogButtonBox *>()) {
-        if (auto *accept = buttons->button(QDialogButtonBox::Open))
-            accept->setObjectName(QStringLiteral("whiteboardFileAccept"));
-        if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
-            cancel->setObjectName(QStringLiteral("whiteboardFileCancel"));
-    }
-    AppTheme::setTone(dialog, AppTheme::Tone::Light);
-    AppTheme::styleChoiceControls(dialog, AppTheme::Tone::Light);
-    AppTheme::makeDialogAdaptive(dialog, {760, 520});
-    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
-
-    const auto path = dialog.selectedFiles().front();
-    const auto decoded = std::make_shared<WhiteboardImageResult>();
-    import_->setEnabled(false);
-    setStatusText(tr("Importing image..."));
-    importWorker_ = QThread::create([path, decoded] {
-        *decoded = loadAndNormalizeWhiteboardImage(path);
-    });
-    importWorker_->setParent(this);
-    connect(importWorker_, &QThread::finished, this, [this, decoded, replaceCurrent] {
-        importWorker_->wait();
-        importWorker_->deleteLater();
-        importWorker_ = nullptr;
-        if (!decoded->ok()) {
-            setStatusText(imageErrorText(decoded->error));
-            refreshControls();
-            return;
-        }
-        canvas_->setBackgroundImage(decoded->asset.id, decoded->image);
-        const auto pageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        if (collaborative_) {
-            if (!canAdmin_) {
-                setStatusText(tr("Only the host can import image pages."));
-                refreshControls();
-                return;
+        box->setObjectName(QStringLiteral("whiteboardReplaceConfirmation"));
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::WindowModal);
+        box->button(QMessageBox::Yes)->setObjectName(QStringLiteral("whiteboardReplaceConfirm"));
+        box->button(QMessageBox::Cancel)->setObjectName(QStringLiteral("whiteboardReplaceCancel"));
+        box->setDefaultButton(QMessageBox::Cancel);
+        box->setMinimumSize(500, 210);
+        AppTheme::setTone(*box, AppTheme::Tone::Light);
+        connect(box, &QMessageBox::finished, this, [openImportFilePicker](int result) mutable {
+            if (result == QMessageBox::Yes) {
+                openImportFilePicker();
             }
-            const QByteArray png(decoded->asset.bytes.data(), static_cast<int>(decoded->asset.bytes.size()));
-            emit imageProposed(png, QString::fromStdString(decoded->asset.id),
-                static_cast<int>(decoded->asset.width), static_cast<int>(decoded->asset.height),
-                pageId, replaceCurrent);
-            setStatusText(tr("Uploading image page..."));
-        } else {
-            const auto result = canvas_->applyImagePage(decoded->asset.id,
-                decoded->asset.width, decoded->asset.height, pageId.toStdString(), replaceCurrent);
-            setStatusText(result.changed() ? tr("Image page imported.") :
-                tr("The image page could not be added."));
-        }
-        refreshControls();
-    });
-    importWorker_->start();
+        });
+        box->open();
+        return;
+    }
+    openImportFilePicker();
 }
 
 void WhiteboardPanel::ensureActiveBackground() {

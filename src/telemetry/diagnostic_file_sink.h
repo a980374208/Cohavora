@@ -63,6 +63,8 @@ private:
     decltype(&NativeWrite) write_ = &NativeWrite;
 #else
     std::ofstream output_;
+    int run_lease_fd_ = -1;
+    int quota_lock_fd_ = -1;
 #endif
     const std::atomic<bool>* abandoned_ = nullptr; // Outlives this worker-owned sink.
     bool OpenSegment() noexcept;

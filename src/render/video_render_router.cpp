@@ -1,9 +1,29 @@
 #include "video_render_router.h"
 
+#include <algorithm>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace livekit::render {
+namespace {
+
+struct LazyWorkerBudgetPool {
+    std::atomic<size_t> active{0};
+    std::mutex pending_mutex;
+    std::vector<std::weak_ptr<void>> pending_slots;
+};
+
+LazyWorkerBudgetPool& WorkerBudgetPool() noexcept {
+    // Only local screen preview uses lazy producers. Allow the current preview
+    // and one retiring predecessor; a stuck driver must not accumulate detached
+    // workers/native frames when the user repeatedly restarts sharing. The tiny
+    // admission state lives for the process, including late worker retirement.
+    static auto* const pool = new LazyWorkerBudgetPool();
+    return *pool;
+}
+
+} // namespace
 
 VideoRenderRouter::VideoRenderRouter(uint64_t generation, size_t max_active_tracks)
     : configured_generation_(generation),
@@ -17,28 +37,101 @@ VideoRenderRouter::~VideoRenderRouter() {
 bool VideoRenderRouter::StartLazyWorker(const std::shared_ptr<LatestFrameSlot>& slot) {
     if (slot->lazy_worker_started) return true;
 
-    // Only local screen preview uses lazy producers. Allow the current preview
-    // and one retiring predecessor; a stuck driver must not accumulate detached
-    // workers/native frames when the user repeatedly restarts sharing. The tiny
-    // admission counter lives for the process, including late worker retirement.
-    static auto* const budget = new std::atomic<size_t>(0);
-    auto count = budget->load(std::memory_order_relaxed);
+    auto& pool = WorkerBudgetPool();
+    auto count = pool.active.load(std::memory_order_relaxed);
     do {
-        if (count >= 2) return false;
-    } while (!budget->compare_exchange_weak(count, count + 1, std::memory_order_acq_rel));
+        if (count >= 2) {
+            if ((slot->lazy_producer || slot->retired_producer) && !slot->lazy_worker_queued) {
+                std::lock_guard<std::mutex> qlock(pool.pending_mutex);
+                pool.pending_slots.erase(
+                    std::remove_if(pool.pending_slots.begin(), pool.pending_slots.end(),
+                                   [](const std::weak_ptr<void>& w) { return w.expired(); }),
+                    pool.pending_slots.end());
+                pool.pending_slots.emplace_back(slot);
+                slot->lazy_worker_queued = true;
+            }
+            return false;
+        }
+    } while (!pool.active.compare_exchange_weak(count, count + 1, std::memory_order_acq_rel));
 
     slot->lazy_worker_started = true;
+    slot->lazy_worker_queued = false;
+    slot->permit_held = true;
     try {
-        std::thread([slot, lifetime = budget] {
+        std::thread([slot] {
             RunLazyWorker(slot);
-            lifetime->fetch_sub(1, std::memory_order_acq_rel);
+            ReleaseLazyWorkerPermit(slot);
         }).detach();
     } catch (...) {
         slot->lazy_worker_started = false;
-        budget->fetch_sub(1, std::memory_order_acq_rel);
+        slot->permit_held = false;
+        pool.active.fetch_sub(1, std::memory_order_acq_rel);
         return false;
     }
     return true;
+}
+
+void VideoRenderRouter::ReleaseLazyWorkerPermit(const std::shared_ptr<LatestFrameSlot>& slot) noexcept {
+    bool release_now = false;
+    {
+        std::lock_guard<std::mutex> lock(slot->mutex);
+        slot->worker_busy = false;
+        if (!slot->closed && (slot->lazy_producer || slot->retired_producer)) {
+            slot->lazy_worker_started = false;
+            slot->permit_held = false;
+            release_now = true;
+            auto& pool = WorkerBudgetPool();
+            if (!slot->lazy_worker_queued) {
+                std::lock_guard<std::mutex> qlock(pool.pending_mutex);
+                pool.pending_slots.emplace_back(slot);
+                slot->lazy_worker_queued = true;
+            }
+        } else if (slot->permit_held) {
+            slot->permit_held = false;
+            release_now = true;
+        }
+    }
+    if (release_now) {
+        WorkerBudgetPool().active.fetch_sub(1, std::memory_order_acq_rel);
+        DrainQueuedLazyWorkers();
+    }
+}
+
+void VideoRenderRouter::DrainQueuedLazyWorkers() noexcept {
+    auto& pool = WorkerBudgetPool();
+    for (;;) {
+        if (pool.active.load(std::memory_order_acquire) >= 2) {
+            return;
+        }
+        std::shared_ptr<LatestFrameSlot> next_slot;
+        {
+            std::lock_guard<std::mutex> qlock(pool.pending_mutex);
+            while (!pool.pending_slots.empty()) {
+                auto locked = std::static_pointer_cast<LatestFrameSlot>(
+                    pool.pending_slots.front().lock());
+                pool.pending_slots.erase(pool.pending_slots.begin());
+                if (locked) {
+                    next_slot = std::move(locked);
+                    break;
+                }
+            }
+        }
+        if (!next_slot) {
+            return;
+        }
+        bool spawned = false;
+        {
+            std::lock_guard<std::mutex> slock(next_slot->mutex);
+            next_slot->lazy_worker_queued = false;
+            if (!next_slot->lazy_worker_started &&
+                (next_slot->lazy_producer || next_slot->retired_producer)) {
+                spawned = StartLazyWorker(next_slot);
+            }
+        }
+        if (spawned) {
+            next_slot->changed.notify_one();
+        }
+    }
 }
 
 void VideoRenderRouter::RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot) {
@@ -49,6 +142,7 @@ void VideoRenderRouter::RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot) {
         bool materialize = false;
         {
             std::unique_lock lock(slot->mutex);
+            slot->worker_busy = false;
             slot->changed.wait(lock, [&] {
                 return slot->closed || slot->retired_producer ||
                     (slot->lazy_producer && (slot->discard_pending ||
@@ -56,12 +150,14 @@ void VideoRenderRouter::RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot) {
             });
             if (slot->retired_producer) {
                 producer = std::move(slot->retired_producer);
+                slot->worker_busy = true;
             } else if (slot->lazy_producer) {
                 producer = std::move(slot->lazy_producer);
                 materialize = !slot->closed && !slot->discard_pending && slot->requested;
                 epoch = slot->epoch;
                 target = slot->target;
                 slot->discard_pending = false;
+                slot->worker_busy = true;
             } else if (slot->closed) {
                 break;
             }
@@ -104,12 +200,22 @@ void VideoRenderRouter::RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot) {
 }
 
 void VideoRenderRouter::CloseSlot(const std::shared_ptr<LatestFrameSlot>& slot) {
+    bool release_idle_permit = false;
     {
         std::lock_guard lock(slot->mutex);
         slot->closed = true;
         ++slot->epoch;
         slot->requested = false;
         slot->frame = {};
+        if (slot->permit_held && !slot->worker_busy &&
+            !slot->lazy_producer && !slot->retired_producer) {
+            slot->permit_held = false;
+            release_idle_permit = true;
+        }
+    }
+    if (release_idle_permit) {
+        WorkerBudgetPool().active.fetch_sub(1, std::memory_order_acq_rel);
+        DrainQueuedLazyWorkers();
     }
     // The self-contained worker owns its State until its active call and all
     // pending native owners retire. The UI never joins or destroys those owners.

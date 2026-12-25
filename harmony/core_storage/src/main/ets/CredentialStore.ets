@@ -870,7 +870,7 @@ export class CredentialStore {
         nickname: String(record['nickname'] ?? ''),
         faceUrl: String(record['faceUrl'] ?? ''),
         expiresAtMs: expiresAtMs,
-        allowHttpCleartext: Boolean(record['allowHttpCleartext'] ?? true),
+        allowHttpCleartext: Boolean(record['allowHttpCleartext'] ?? false),
         refreshToken: typeof record['refreshToken'] === 'string' ? String(record['refreshToken']) : '',
         sessionId: typeof record['sessionId'] === 'string' ? String(record['sessionId']) : '',
         tokenVersion: typeof record['tokenVersion'] === 'number' ? Number(record['tokenVersion']) : 0,

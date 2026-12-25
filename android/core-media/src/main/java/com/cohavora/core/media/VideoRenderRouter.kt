@@ -289,6 +289,7 @@ class VideoRenderRouter(
     ) {
         @Volatile
         var active: Boolean = true
+        val renderBlocked = AtomicBoolean(false)
         var windowHandle: Long = 0L
         var pendingFrame: Long = 0L
         var lastAppliedWidth: Int = 0
@@ -446,6 +447,7 @@ class VideoRenderRouter(
         val newSlot = replaced.first
         val oldSlot = replaced.second
         if (oldSlot != null) {
+            oldSlot.renderBlocked.set(true)
             val stalePending = synchronized(lock) {
                 oldSlot.active = false
                 oldSlot.pendingFrame.also { oldSlot.pendingFrame = 0L }
@@ -538,6 +540,7 @@ class VideoRenderRouter(
                 if (removedSlot == null) {
                     earlyExit = true
                 } else {
+                    removedSlot.renderBlocked.set(true)
                     removedSlot.active = false
                     stalePending = removedSlot.pendingFrame
                     removedSlot.pendingFrame = 0L
@@ -698,7 +701,7 @@ class VideoRenderRouter(
         try {
             val ctx = ensureGlContextOnRenderThread()
             val win = slot.windowHandle
-            if (ctx == 0L || win == 0L || !slot.active) {
+            if (ctx == 0L || win == 0L || !slot.active || slot.renderBlocked.get()) {
                 return
             }
             val targetW = slot.width
@@ -757,6 +760,7 @@ class VideoRenderRouter(
                 val ahbHandle = nativeInfo[2]
                 val readySyncKind = nativeInfo[4].toInt()
                 val readySyncFd = nativeInfo[7].toInt()
+                if (!slot.active || slot.renderBlocked.get()) return
                 val eglFrameId = if (reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
                     glBackend.beginFrameTimestamp(ctx, win)
                 } else {
@@ -829,6 +833,7 @@ class VideoRenderRouter(
                         val uBytes = if (yBytes > 0) frameBackend.copyPlaneInto(frameHandle, 1, uBuf) else -1
                         val vBytes = if (uBytes > 0) frameBackend.copyPlaneInto(frameHandle, 2, vBuf) else -1
                         if (yBytes > 0 && uBytes > 0 && vBytes > 0) {
+                            if (!slot.active || slot.renderBlocked.get()) return
                             if (reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
                                 eglFrameId = glBackend.beginFrameTimestamp(ctx, win)
                             }
@@ -859,6 +864,7 @@ class VideoRenderRouter(
                     val y = frameBackend.copyPlane(frameHandle, 0) ?: return
                     val u = frameBackend.copyPlane(frameHandle, 1) ?: return
                     val v = frameBackend.copyPlane(frameHandle, 2) ?: return
+                    if (!slot.active || slot.renderBlocked.get()) return
                     if (eglFrameId < 0L && reporter != null && traceFrameId > 0L && slot.timestampsSupported) {
                         eglFrameId = glBackend.beginFrameTimestamp(ctx, win)
                     }

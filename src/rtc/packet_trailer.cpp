@@ -282,11 +282,11 @@ void PacketTrailerTransformer::TransformReceive(
                 }
                 active_recv_ssrc_ = ssrc;
                 const bool exists = recv_map_.find(rtp_ts) != recv_map_.end();
-                while (recv_map_.size() >= kMaxMapEntries && !recv_order_.empty()) {
-                    recv_map_.erase(recv_order_.front());
-                    recv_order_.pop_front();
-                }
                 if (!exists) {
+                    while (recv_map_.size() >= kMaxMapEntries && !recv_order_.empty()) {
+                        recv_map_.erase(recv_order_.front());
+                        recv_order_.pop_front();
+                    }
                     recv_order_.push_back(rtp_ts);
                 }
                 recv_map_[rtp_ts] = RecvEntry{std::move(*meta), ssrc};
@@ -305,11 +305,11 @@ void PacketTrailerTransformer::StoreSendMetadata(
     const int64_t aligned_us = AlignCaptureTimestampToMsUs(capture_timestamp_us);
     std::lock_guard<std::mutex> lock(send_mutex_);
     const bool exists = send_map_.find(aligned_us) != send_map_.end();
-    while (send_map_.size() >= kMaxMapEntries && !send_order_.empty()) {
-        send_map_.erase(send_order_.front());
-        send_order_.pop_front();
-    }
     if (!exists) {
+        while (send_map_.size() >= kMaxMapEntries && !send_order_.empty()) {
+            send_map_.erase(send_order_.front());
+            send_order_.pop_front();
+        }
         send_order_.push_back(aligned_us);
     }
     send_map_[aligned_us] = std::move(metadata);

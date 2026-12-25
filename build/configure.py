@@ -124,7 +124,7 @@ def require_cmake():
     executable = shutil.which("cmake")
     if not executable:
         configuration_error(
-            "CMake was not found in PATH. Install CMake 3.25 or newer.")
+            "CMake was not found in PATH. Install CMake 3.28 or newer.")
     result = run_process(
         [executable, "--version"], capture_output=True, text=True)
     if result.returncode != 0:
@@ -134,9 +134,9 @@ def require_cmake():
     if not match:
         configuration_error("Unable to parse the installed CMake version.")
     version = tuple(int(part) for part in match.groups())
-    if version < (3, 25, 0):
+    if version < (3, 28, 0):
         configuration_error(
-            f"CMake {'.'.join(map(str, version))} is too old; 3.25+ is required.")
+            f"CMake {'.'.join(map(str, version))} is too old; 3.28+ is required.")
     return executable
 
 
@@ -146,11 +146,17 @@ def main():
 
     is_windows = sys.platform == "win32"
     is_linux = sys.platform.startswith("linux")
-    if not (is_windows or is_linux):
+    is_macos = sys.platform == "darwin"
+    if not (is_windows or is_linux or is_macos):
         configuration_error(f"Unsupported host platform: {sys.platform}")
 
     parser = argparse.ArgumentParser(description="Cohavora Project Configuration Script")
-    default_build_dir = "out/build/manual" if is_windows else "out/build/ubuntu"
+    if is_windows:
+        default_build_dir = "out/build/manual"
+    elif is_macos:
+        default_build_dir = "out/build/kernel-macos-arm64-relwithdebinfo"
+    else:
+        default_build_dir = "out/build/ubuntu"
     parser.add_argument("-B", "--build-dir", type=str, default=default_build_dir,
                         help=f"Build directory (default: {default_build_dir})")
     parser.add_argument("-G", "--generator", type=str, help="CMake generator (e.g., 'Visual Studio 18 2026', 'Ninja')")
@@ -214,6 +220,10 @@ def main():
         configuration_error("--qt-root is for Linux; use --tdesktop-libs on Windows.")
     if is_linux and args.tdesktop_libs:
         configuration_error("--tdesktop-libs is for Windows; use --qt-root on Linux.")
+    if is_macos and (args.qt_root or args.tdesktop_libs or args.prepare_deps):
+        configuration_error(
+            "macOS builds only the pure C++ kernel via kernel-macos-arm64* presets; "
+            "Qt/TDesktop desktop UI and Windows/Linux --prepare-deps options do not apply.")
     if args.vcpkg_only and extra_cmake_args:
         configuration_error("CMake arguments cannot be used with --vcpkg-only.")
     if args.vcpkg_only and any((
@@ -225,6 +235,80 @@ def main():
     cmake_executable = None if args.vcpkg_only else require_cmake()
 
     project_root = Path(__file__).resolve().parent.parent
+    if is_macos:
+        vcpkg_root = resolve_vcpkg_root(project_root)
+        deps_root = resolve_input_path(args.deps_dir or (project_root / "deps"), project_root)
+        default_parallel = str(os.cpu_count() or 8)
+        environment = os.environ.copy()
+        environment["VCPKG_ROOT"] = str(vcpkg_root)
+        if not environment.get("VCPKG_MAX_CONCURRENCY"):
+            environment["VCPKG_MAX_CONCURRENCY"] = default_parallel
+        if not environment.get("CMAKE_BUILD_PARALLEL_LEVEL"):
+            environment["CMAKE_BUILD_PARALLEL_LEVEL"] = default_parallel
+        if args.offline:
+            offline_environment(environment)
+        if args.vcpkg_only:
+            vcpkg_executable = vcpkg_root / "vcpkg"
+            if not vcpkg_executable.is_file() or not os.access(vcpkg_executable, os.X_OK):
+                configuration_error(
+                    f"vcpkg executable was not found at {vcpkg_executable}. "
+                    f"Bootstrap it first with {vcpkg_root / 'bootstrap-vcpkg.sh'}.")
+            vcpkg_cmd = [
+                str(vcpkg_executable), "install",
+                "--triplet=arm64-osx",
+                f"--x-manifest-root={project_root / 'build' / 'vcpkg'}",
+                f"--x-install-root={deps_root / 'vcpkg_installed'}",
+            ]
+            print(f"[INFO] Installing macOS arm64 vcpkg dependencies: {format_command(vcpkg_cmd)}")
+            sys.stdout.flush()
+            res = run_process(vcpkg_cmd, cwd=project_root, env=environment)
+            if res.returncode != 0:
+                configuration_error(f"vcpkg install failed (exit {res.returncode}).")
+            print("[SUCCESS] macOS arm64 vcpkg dependencies installed.")
+            return
+
+        macos_preset = (
+            "kernel-macos-arm64-release"
+            if args.build_type in ("Release", "MinSizeRel")
+            else "kernel-macos-arm64-relwithdebinfo"
+        )
+        preset_default_dir = f"out/build/{macos_preset}"
+        effective_build_dir = (
+            project_root / preset_default_dir
+            if args.build_dir == default_build_dir
+            else project_root / args.build_dir
+        )
+        cmd = [cmake_executable, "--preset", macos_preset]
+        if effective_build_dir != (project_root / preset_default_dir):
+            cmd.extend(["-B", str(effective_build_dir)])
+        if args.generator:
+            cmd.extend(["-G", args.generator])
+        if args.build_type:
+            cmd.append(f"-DCMAKE_BUILD_TYPE={args.build_type}")
+        if args.deps_dir:
+            cmd.append(f"-DDEPS_DIR={deps_root}")
+        if args.webrtc_root:
+            cmd.append(f"-DWEBRTC_ROOT={resolve_input_path(args.webrtc_root, project_root)}")
+        if args.h265_runtime_root:
+            cmd.append(f"-DCOHAVORA_H265_RUNTIME_ROOT={resolve_input_path(args.h265_runtime_root, project_root)}")
+        cmd.extend(extra_cmake_args)
+        print("==================================================")
+        print("           Cohavora Project Configurator          ")
+        print("==================================================")
+        print(f"Project Root    : {project_root}")
+        print(f"CMake Preset    : {macos_preset}")
+        print(f"Build Directory : {effective_build_dir}")
+        print("\n[INFO] Executing CMake Command:")
+        print(f"  {format_command(cmd)}\n")
+        sys.stdout.flush()
+        res = run_process(cmd, cwd=project_root, env=environment)
+        if res.returncode != 0:
+            print("[ERROR] CMake configuration failed.")
+            sys.exit(res.returncode)
+        print("[INFO] Build with:")
+        print(f"  {format_command([cmake_executable, '--build', str(effective_build_dir), '--parallel', default_parallel])}")
+        print("[SUCCESS] Project configuration finished successfully!")
+        return
     build_dir = project_root / args.build_dir
     qt_archive = (
         Path(args.qt_archive).expanduser().resolve()

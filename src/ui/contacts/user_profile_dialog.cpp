@@ -70,7 +70,8 @@ UserProfileDialog::UserProfileDialog(
         return opts;
     }())
     , _catalog(catalog)
-    , _session(session) {
+    , _session(session)
+    , _expectedAuthGeneration(session.authGeneration()) {
     setObjectName(QStringLiteral("userProfileDialog"));
     setDialogTitle(QCoreApplication::translate("MeetingUI", "Personal Profile"));
     setModal(true);
@@ -254,9 +255,13 @@ UserProfileDialog::UserProfileDialog(
         }
     };
     connect(&_session, &OpenMeeting::SessionManager::loggedIn, this, syncPasswordCard);
-    connect(&_session, &OpenMeeting::SessionManager::loggedOut, this, syncPasswordCard);
-    connect(&_session, &OpenMeeting::SessionManager::authenticationReset, this, [syncPasswordCard] {
-        syncPasswordCard();
+    connect(&_session, &OpenMeeting::SessionManager::loggedOut, this, [this] {
+        wipePasswordInputs();
+        reject();
+    });
+    connect(&_session, &OpenMeeting::SessionManager::authenticationReset, this, [this] {
+        wipePasswordInputs();
+        reject();
     });
 
     // 3. Self-only Historical Employee Numbers & Org Removal Records (View + Delegate + Model)
@@ -374,6 +379,10 @@ void UserProfileDialog::populateFromCatalog(bool overwriteInputs) {
 
 void UserProfileDialog::handleSave() {
     if (_saving) return;
+    if (!_session.isLoggedIn() || _session.authGeneration() != _expectedAuthGeneration) {
+        reject();
+        return;
+    }
     const QString nickname = _nicknameEdit->text().trimmed();
     if (nickname.isEmpty()) {
         setStatusSemanticState(_statusLabel, Style::SemanticState::Danger);
@@ -430,6 +439,11 @@ void UserProfileDialog::wipePasswordInputs() {
 
 void UserProfileDialog::handleChangePassword() {
     if (_updatingPassword || _session.isGuestSession()) return;
+    if (!_session.isLoggedIn() || _session.authGeneration() != _expectedAuthGeneration) {
+        wipePasswordInputs();
+        reject();
+        return;
+    }
     if (!_currentPasswordEdit || !_newPasswordEdit || !_confirmPasswordEdit) return;
 
     QString currentPwd = _currentPasswordEdit->text();

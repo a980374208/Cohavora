@@ -386,6 +386,20 @@ struct cohavora_video_source {
     std::atomic<bool> mute_on_reconnect{false};
 };
 
+namespace cohavora::kernel_c_detail {
+
+inline std::shared_ptr<livekit::VideoSource> ExtractNativeVideoSource(
+    cohavora_video_source* handle) noexcept {
+    return handle ? handle->source : nullptr;
+}
+
+inline std::shared_ptr<livekit::VideoSource> ExtractNativeVideoSourceFromOpaqueHandle(
+    std::intptr_t opaque_handle) noexcept {
+    return ExtractNativeVideoSource(reinterpret_cast<cohavora_video_source*>(opaque_handle));
+}
+
+} // namespace cohavora::kernel_c_detail
+
 struct cohavora_audio_source {
     std::shared_ptr<livekit::KernelRuntime> runtime_lease;
     std::shared_ptr<livekit::AudioSource> source;

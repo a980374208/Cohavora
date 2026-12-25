@@ -5509,9 +5509,9 @@ export struct SettingsScreen {
             .justifyContent(FlexAlign.SpaceBetween)
 
             Row() {
-              Text('Frames Enc / Dec / Err').fontSize(12).fontColor(this.palette().textSub)
+              Text('Tracks Protected / Active').fontSize(12).fontColor(this.palette().textSub)
               Text(
-                `${this.e2eeDiagStatus.encryptedFrames} / ${this.e2eeDiagStatus.decryptedFrames} / ${this.e2eeDiagStatus.decryptErrors}`
+                `${this.e2eeDiagStatus.protectedTrackCount} / ${this.e2eeDiagStatus.activeTrackCount}`
               )
                 .fontSize(12)
                 .fontColor(this.palette().text)

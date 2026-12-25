@@ -180,10 +180,16 @@ macro(cohavora_configure_qt_dependencies)
         "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
         "${qt_LIBRARIES_ROOT}/mozjpeg/Debug/jpeg-static.lib")
 
+    if(COHAVORA_DEBUG_DEPENDENCY_ABI STREQUAL "Debug")
+        set(_cohavora_mozjpeg_debug_lib "${qt_LIBRARIES_ROOT}/mozjpeg/Debug/jpeg-static.lib")
+    else()
+        set(_cohavora_mozjpeg_debug_lib "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib")
+    endif()
+
     set(JPEG_INCLUDE_DIR "${qt_LIBRARIES_ROOT}/mozjpeg" CACHE PATH "mozjpeg include dir" FORCE)
     set(JPEG_LIBRARY "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg library" FORCE)
     set(JPEG_LIBRARY_RELEASE "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg release library" FORCE)
-    set(JPEG_LIBRARY_DEBUG "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib" CACHE FILEPATH "mozjpeg debug library" FORCE)
+    set(JPEG_LIBRARY_DEBUG "${_cohavora_mozjpeg_debug_lib}" CACHE FILEPATH "mozjpeg debug library" FORCE)
 
     set(QT_NO_PRIVATE_MODULE_WARNING ON)
     find_package(Qt6 ${COHAVORA_QT_VERSION} EXACT CONFIG REQUIRED
@@ -192,13 +198,19 @@ macro(cohavora_configure_qt_dependencies)
         NO_DEFAULT_PATH)
     if(TARGET JPEG::JPEG)
         set_target_properties(JPEG::JPEG PROPERTIES
+            IMPORTED_CONFIGURATIONS "Debug;Release"
             IMPORTED_LOCATION "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
-            IMPORTED_LOCATION_DEBUG "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
+            IMPORTED_LOCATION_DEBUG "${_cohavora_mozjpeg_debug_lib}"
             IMPORTED_LOCATION_RELEASE "${qt_LIBRARIES_ROOT}/mozjpeg/release/jpeg-static.lib"
-            MAP_IMPORTED_CONFIG_DEBUG Release
             MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
             MAP_IMPORTED_CONFIG_MINSIZEREL Release)
+        if(COHAVORA_DEBUG_DEPENDENCY_ABI STREQUAL "Debug")
+            set_property(TARGET JPEG::JPEG PROPERTY MAP_IMPORTED_CONFIG_DEBUG)
+        else()
+            set_property(TARGET JPEG::JPEG PROPERTY MAP_IMPORTED_CONFIG_DEBUG Release)
+        endif()
     endif()
+    unset(_cohavora_mozjpeg_debug_lib)
     if(NOT Qt6Core_VERSION VERSION_EQUAL COHAVORA_QT_VERSION)
         message(FATAL_ERROR
             "Expected Qt ${COHAVORA_QT_VERSION}, found ${Qt6Core_VERSION} at ${Qt6_DIR}")

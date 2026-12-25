@@ -2,6 +2,8 @@
 #include "src/core/chat_attachment_core.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -69,17 +71,18 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
             }
             return QStringLiteral("Sent");
         }();
+        const qint64 effectiveBytes = !item.fileData.isEmpty() ? item.fileData.size() : item.fileSize;
         if (item.type == ChatMessageType::Image) {
             return QStringLiteral("[Image] %1 (%2, %3 B, %4)")
                 .arg(item.fileName, statusStr)
                 .arg(item.fileSize)
-                .arg(item.fileData.size());
+                .arg(effectiveBytes);
         }
         if (item.type == ChatMessageType::File) {
             return QStringLiteral("[File] %1 (%2, %3 B, %4)")
                 .arg(item.fileName, statusStr)
                 .arg(item.fileSize)
-                .arg(item.fileData.size());
+                .arg(effectiveBytes);
         }
         return item.text;
     }
@@ -95,8 +98,18 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
         return item.fileName;
     case FileSizeRole:
         return item.fileSize;
-    case FileDataRole:
-        return item.fileData;
+    case FileDataRole: {
+        if (!item.fileData.isEmpty()) {
+            return item.fileData;
+        }
+        if (!item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath)) {
+            QFile file(item.localFilePath);
+            if (file.open(QIODevice::ReadOnly)) {
+                return file.readAll();
+            }
+        }
+        return QByteArray();
+    }
     case LocalFilePathRole:
         return item.localFilePath;
     case TimestampRole:
@@ -124,7 +137,7 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
     case RecalledByNameRole:
         return item.recalledByName;
     case ThumbnailRole:
-        return item.isRecalled || item.id.isEmpty() ? QVariant() : QVariant::fromValue(_thumbnails.value(item.id));
+        return item.isRecalled || item.id.isEmpty() ? QVariant() : QVariant::fromValue(thumbnailForId(item.id));
     case ItemRole:
         return QVariant::fromValue(item);
     case DisplayOrderRole:
@@ -143,7 +156,34 @@ void MeetingChatModel::rebuildIndexMapFrom(int startRow) {
     }
 }
 
-void MeetingChatModel::cacheThumbnailForItem(const ChatMessageItem &item) {
+void MeetingChatModel::insertThumbnail(const QString &id, const QPixmap &pixmap) const {
+    if (id.isEmpty() || pixmap.isNull()) {
+        return;
+    }
+    if (_thumbnails.contains(id)) {
+        _thumbnails.insert(id, pixmap);
+        std::erase(_thumbnailOrder, id);
+        _thumbnailOrder.push_back(id);
+        return;
+    }
+    while (_thumbnails.size() >= kMaxCachedThumbnails && !_thumbnailOrder.empty()) {
+        const QString evicted = _thumbnailOrder.front();
+        _thumbnailOrder.erase(_thumbnailOrder.begin());
+        _thumbnails.remove(evicted);
+    }
+    _thumbnails.insert(id, pixmap);
+    _thumbnailOrder.push_back(id);
+}
+
+void MeetingChatModel::removeThumbnail(const QString &id) const {
+    if (id.isEmpty()) {
+        return;
+    }
+    _thumbnails.remove(id);
+    std::erase(_thumbnailOrder, id);
+}
+
+void MeetingChatModel::cacheThumbnailForItem(const ChatMessageItem &item) const {
     if (item.isRecalled || item.type != ChatMessageType::Image || item.id.isEmpty()) {
         return;
     }
@@ -153,12 +193,29 @@ void MeetingChatModel::cacheThumbnailForItem(const ChatMessageItem &item) {
     QImage img;
     if (!item.fileData.isEmpty()) {
         img.loadFromData(item.fileData);
-    } else if (!item.localFilePath.isEmpty()) {
+    } else if (!item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath)) {
         img.load(item.localFilePath);
     }
     if (!img.isNull()) {
-        _thumbnails.insert(item.id, buildRoundedThumbnail(img));
+        insertThumbnail(item.id, buildRoundedThumbnail(img));
     }
+}
+
+void MeetingChatModel::maybeReleaseBackedFileData(ChatMessageItem &item) {
+    if (item.localFilePath.isEmpty() || item.fileData.isEmpty()) {
+        return;
+    }
+    if (item.status == MessageSendStatus::Sending || item.status == MessageSendStatus::Receiving) {
+        return;
+    }
+    if (!QFileInfo::exists(item.localFilePath)) {
+        return;
+    }
+    if (item.fileSize <= 0) {
+        item.fileSize = item.fileData.size();
+    }
+    cacheThumbnailForItem(item);
+    QByteArray{}.swap(item.fileData);
 }
 
 void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
@@ -185,8 +242,9 @@ void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
                 } else {
                     _lastDisplayOrder = (std::max)(_lastDisplayOrder, item.displayOrder);
                 }
-                _items[static_cast<std::size_t>(existingRow)] = item;
                 cacheThumbnailForItem(item);
+                maybeReleaseBackedFileData(item);
+                _items[static_cast<std::size_t>(existingRow)] = item;
                 const QModelIndex idx = index(existingRow);
                 emit dataChanged(idx, idx);
                 return;
@@ -224,10 +282,11 @@ void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
         insertIndex = i;
     }
 
+    cacheThumbnailForItem(item);
+    maybeReleaseBackedFileData(item);
     beginInsertRows(QModelIndex(), insertIndex, insertIndex);
     _items.insert(_items.begin() + insertIndex, item);
     rebuildIndexMapFrom(insertIndex);
-    cacheThumbnailForItem(item);
     endInsertRows();
 }
 
@@ -236,6 +295,7 @@ void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
     _items.clear();
     _idToRow.clear();
     _thumbnails.clear();
+    _thumbnailOrder.clear();
     _lastDisplayOrder = 0;
     _items.reserve(static_cast<std::size_t>(messages.size()));
     for (auto item : messages) {
@@ -250,8 +310,9 @@ void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
             return a.displayOrder < b.displayOrder;
         });
     rebuildIndexMapFrom(0);
-    for (const auto &item : _items) {
+    for (auto &item : _items) {
         cacheThumbnailForItem(item);
+        maybeReleaseBackedFileData(item);
     }
     endResetModel();
 }
@@ -262,9 +323,10 @@ void MeetingChatModel::clear() {
         return;
     }
     beginResetModel();
-    _items.clear();
+    std::vector<ChatMessageItem>{}.swap(_items);
     _idToRow.clear();
     _thumbnails.clear();
+    std::vector<QString>{}.swap(_thumbnailOrder);
     endResetModel();
 }
 
@@ -287,8 +349,9 @@ bool MeetingChatModel::updateMessageStatus(
     item.status = status;
     item.progress = progress;
     item.errorMessage = errorMessage;
+    maybeReleaseBackedFileData(item);
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {StatusRole, ProgressRole, ErrorMessageRole, ItemRole, Qt::AccessibleTextRole});
+    emit dataChanged(idx, idx, {FileDataRole, StatusRole, ProgressRole, ErrorMessageRole, ItemRole, Qt::AccessibleTextRole});
     return true;
 }
 
@@ -351,6 +414,25 @@ bool MeetingChatModel::failReceivingMedia(const QString &transferId, const QStri
     return true;
 }
 
+bool MeetingChatModel::setMessageLocalFilePath(const QString &messageId, const QString &localFilePath) {
+    if (messageId.isEmpty() || localFilePath.isEmpty() || !_idToRow.contains(messageId)) {
+        return false;
+    }
+    const int row = _idToRow.value(messageId);
+    if (row < 0 || row >= static_cast<int>(_items.size())) {
+        return false;
+    }
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) {
+        return false;
+    }
+    item.localFilePath = localFilePath;
+    maybeReleaseBackedFileData(item);
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {FileDataRole, LocalFilePathRole, ItemRole, Qt::AccessibleTextRole});
+    return true;
+}
+
 bool MeetingChatModel::markRecalled(
     const QString &messageId,
     const QString &actorIdentity,
@@ -398,13 +480,13 @@ bool MeetingChatModel::markRecalled(
     item.recalledByName = actorName;
     item.text.clear();
     item.fileName.clear();
-    item.fileData.clear();
+    QByteArray{}.swap(item.fileData);
     item.localFilePath.clear();
     item.fileSize = 0;
     item.errorMessage.clear();
     item.progress = 100;
     item.status = MessageSendStatus::Sent;
-    _thumbnails.remove(item.id);
+    removeThumbnail(item.id);
 
     const QModelIndex idx = index(row);
     emit dataChanged(idx, idx);
@@ -432,7 +514,18 @@ QVector<ChatMessageItem> MeetingChatModel::toVector() const {
 }
 
 QPixmap MeetingChatModel::thumbnailForId(const QString &messageId) const {
-    return _thumbnails.value(messageId);
+    if (messageId.isEmpty()) {
+        return {};
+    }
+    if (auto it = _thumbnails.find(messageId); it != _thumbnails.end()) {
+        return it.value();
+    }
+    const int row = _idToRow.value(messageId, -1);
+    if (row >= 0 && row < static_cast<int>(_items.size())) {
+        cacheThumbnailForItem(_items[static_cast<std::size_t>(row)]);
+        return _thumbnails.value(messageId);
+    }
+    return {};
 }
 
 MeetingChatFilterProxyModel::MeetingChatFilterProxyModel(QObject *parent)

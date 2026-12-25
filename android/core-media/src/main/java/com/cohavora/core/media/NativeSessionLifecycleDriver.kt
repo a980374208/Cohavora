@@ -161,6 +161,7 @@ class NativeSessionLifecycleDriver private constructor(
                 return NativeSessionLifecycleDriver(h)
             } catch (t: Throwable) {
                 runCatching { SessionLifecycleNative.nativeDestroy(h) }
+                    .onFailure { if (it is Error) throw it }
                 throw t
             }
         }

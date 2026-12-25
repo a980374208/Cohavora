@@ -8,7 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 
 MODULE_PREFIXES = ("entry", "core_", "feature_")
@@ -225,57 +225,421 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
                 errors.append(f"[i18n-parity] AppStrings.ets missing ZH keys: {', '.join(missing_zh)}")
 
 
-def extract_cpp_napi_exports(repo_root: Path) -> Set[str]:
+def strip_cpp_comments(raw_text: str) -> str:
+    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", raw_text, flags=re.S))
+
+
+def filter_cpp_by_automation_ws_macro(no_comments: str, automation_ws_enabled: bool) -> str:
+    """Evaluate #if/#ifdef/#ifndef/#elif/#else/#endif blocks referencing COHAVORA_ENABLE_AUTOMATION_WS."""
+    out_lines: List[str] = []
+    # Stack entries: (controlled_by_automation_ws, parent_active, branch_taken, current_active)
+    stack: List[Tuple[bool, bool, bool, bool]] = []
+
+    def eval_automation_cond(expr: str) -> Optional[bool]:
+        if "COHAVORA_ENABLE_AUTOMATION_WS" not in expr:
+            return None
+        negated = bool(
+            re.search(r"!\s*defined\s*\(\s*COHAVORA_ENABLE_AUTOMATION_WS\s*\)", expr)
+            or re.search(r"!\s*COHAVORA_ENABLE_AUTOMATION_WS\b", expr)
+            or re.search(r"COHAVORA_ENABLE_AUTOMATION_WS\s*==\s*0\b", expr)
+        )
+        return (not automation_ws_enabled) if negated else automation_ws_enabled
+
+    for line in no_comments.splitlines():
+        stripped = line.strip()
+        parent_active = stack[-1][3] if stack else True
+        if stripped.startswith("#ifdef "):
+            sym = stripped[len("#ifdef "):].strip()
+            if sym == "COHAVORA_ENABLE_AUTOMATION_WS":
+                cond = automation_ws_enabled
+                cur = parent_active and cond
+                stack.append((True, parent_active, cond, cur))
+            else:
+                stack.append((False, parent_active, True, parent_active))
+            out_lines.append("")
+        elif stripped.startswith("#ifndef "):
+            sym = stripped[len("#ifndef "):].strip()
+            if sym == "COHAVORA_ENABLE_AUTOMATION_WS":
+                cond = not automation_ws_enabled
+                cur = parent_active and cond
+                stack.append((True, parent_active, cond, cur))
+            else:
+                stack.append((False, parent_active, True, parent_active))
+            out_lines.append("")
+        elif stripped.startswith("#if "):
+            cond_opt = eval_automation_cond(stripped[len("#if "):])
+            if cond_opt is not None:
+                cur = parent_active and cond_opt
+                stack.append((True, parent_active, cond_opt, cur))
+            else:
+                stack.append((False, parent_active, True, parent_active))
+            out_lines.append("")
+        elif stripped.startswith("#elif ") and stack:
+            controlled, p_act, taken, _ = stack.pop()
+            if controlled:
+                cond_opt = eval_automation_cond(stripped[len("#elif "):])
+                cond = bool(cond_opt) if cond_opt is not None else True
+                cur = p_act and (not taken) and cond
+                stack.append((True, p_act, taken or cond, cur))
+            else:
+                stack.append((False, p_act, True, p_act))
+            out_lines.append("")
+        elif stripped.startswith("#else") and stack:
+            controlled, p_act, taken, _ = stack.pop()
+            if controlled:
+                cur = p_act and (not taken)
+                stack.append((True, p_act, True, cur))
+            else:
+                stack.append((False, p_act, True, p_act))
+            out_lines.append("")
+        elif stripped.startswith("#endif") and stack:
+            stack.pop()
+            out_lines.append("")
+        else:
+            active = stack[-1][3] if stack else True
+            out_lines.append(line if active else "")
+    return "\n".join(out_lines)
+
+
+def extract_cpp_function_bodies(filtered_cpp: str) -> Dict[str, str]:
+    """Index top-level/namespace function bodies by C++ identifier name."""
+    bodies: Dict[str, str] = {}
+    fn_re = re.compile(
+        r"(?m)^[ \t]*(?:(?:static|inline|virtual|consteval|constexpr)[ \t]+)*"
+        r"(?:[A-Za-z_][A-Za-z0-9_:<>]*[*& \t]+)+"
+        r"([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*?\)\s*(?:noexcept\s*)?\{",
+        re.S,
+    )
+    n = len(filtered_cpp)
+    for m in fn_re.finditer(filtered_cpp):
+        name = m.group(1)
+        if name in {"if", "for", "while", "switch", "catch"}:
+            continue
+        brace_start = m.end() - 1
+        depth = 1
+        pos = brace_start + 1
+        while pos < n and depth > 0:
+            ch = filtered_cpp[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            pos += 1
+        if depth == 0:
+            bodies[name] = filtered_cpp[brace_start:pos]
+    return bodies
+
+
+def collect_cpp_napi_registrations(
+    repo_root: Path,
+    automation_ws_enabled: bool,
+    errors: List[str],
+) -> Tuple[Dict[str, Tuple[str, str, Dict[str, str]]], Set[str]]:
+    """Return ({js_method: (cpp_file_name, cpp_handler, file_fn_bodies)}, called_register_hooks)."""
     napi_dir = repo_root / "src" / "kernel_ohos_napi"
-    exports: Set[str] = set()
+    registrations: Dict[str, Tuple[str, str, Dict[str, str]]] = {}
+    called_hooks: Set[str] = set()
     if not napi_dir.is_dir():
-        return exports
-    method_re = re.compile(r'\bMakeMethod\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
+        return registrations, called_hooks
+
+    entry_cpp = napi_dir / "cohavora_ohos_napi_entry.cpp"
+    if entry_cpp.is_file():
+        filtered_entry = filter_cpp_by_automation_ws_macro(
+            strip_cpp_comments(entry_cpp.read_text(encoding="utf-8")),
+            automation_ws_enabled,
+        )
+        for hm in re.finditer(r"\b(Register[A-Za-z0-9_]+)\s*\(\s*props\s*\)", filtered_entry):
+            called_hooks.add(hm.group(1))
+
+    method_re = re.compile(
+        r'\bMakeMethod\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*,\s*&?\s*([A-Za-z_][A-Za-z0-9_:<>, ]*?)\s*\)'
+    )
+    reg_def_re = re.compile(r"\bvoid\s+(Register[A-Za-z0-9_]+)\s*\(\s*std::vector<napi_property_descriptor>")
+    mode_tag = "AUTOMATION_WS=ON" if automation_ws_enabled else "AUTOMATION_WS=OFF"
+
     for cpp_file in sorted(napi_dir.glob("*.cpp")):
-        raw_text = cpp_file.read_text(encoding="utf-8")
-        no_comments = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", raw_text, flags=re.S))
-        for m in method_re.finditer(no_comments):
-            exports.add(m.group(1))
-    return exports
+        if cpp_file.name == "cohavora_ohos_napi_entry.cpp":
+            continue
+        filtered = filter_cpp_by_automation_ws_macro(
+            strip_cpp_comments(cpp_file.read_text(encoding="utf-8")),
+            automation_ws_enabled,
+        )
+        defined_hooks = [m.group(1) for m in reg_def_re.finditer(filtered)]
+        if called_hooks and defined_hooks and not any(h in called_hooks for h in defined_hooks):
+            continue
+        fn_bodies = extract_cpp_function_bodies(filtered)
+        for m in method_re.finditer(filtered):
+            js_name = m.group(1)
+            raw_handler = m.group(2).strip()
+            base_handler = raw_handler.split("<", 1)[0].split("::")[-1].strip()
+            if js_name in registrations:
+                errors.append(
+                    f"[napi-dts-parity] Duplicate C++ MakeMethod('{js_name}') under {mode_tag} in {cpp_file.name}"
+                )
+            registrations[js_name] = (cpp_file.name, base_handler, fn_bodies)
+    return registrations, called_hooks
 
 
-def extract_dts_napi_methods(dts_path: Path) -> Set[str]:
-    text = dts_path.read_text(encoding="utf-8")
-    no_comments = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
-    anchor = re.search(r"export\s+interface\s+CohavoraOhosNapiModule\s*\{", no_comments)
+def extract_dts_napi_signatures(
+    dts_path: Path,
+    errors: List[str],
+) -> Dict[str, Tuple[int, int, str]]:
+    """Parse CohavoraOhosNapiModule methods into {name: (min_arity, max_arity, return_type)}."""
+    text = strip_cpp_comments(dts_path.read_text(encoding="utf-8"))
+    anchor = re.search(r"export\s+interface\s+CohavoraOhosNapiModule\s*\{", text)
     if not anchor:
-        return set()
-    methods: Set[str] = set()
+        errors.append(f"[napi-dts-parity] Missing CohavoraOhosNapiModule interface in {dts_path}")
+        return {}
+
     brace_depth = 1
-    paren_depth = 0
     pos = anchor.end()
-    line_start = pos
-    line_brace = brace_depth
-    line_paren = paren_depth
-    n = len(no_comments)
+    n = len(text)
     while pos < n and brace_depth > 0:
-        ch = no_comments[pos]
-        if ch == "\n":
-            line = no_comments[line_start:pos]
-            if line_brace == 1 and line_paren == 0:
-                m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|:)", line)
-                if m:
-                    methods.add(m.group(1))
-            line_start = pos + 1
-            line_brace = brace_depth
-            line_paren = paren_depth
-        elif ch == "{":
+        if text[pos] == "{":
             brace_depth += 1
-        elif ch == "}":
+        elif text[pos] == "}":
             brace_depth -= 1
             if brace_depth == 0:
                 break
-        elif ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
         pos += 1
-    return methods
+    interface_body = text[anchor.end():pos]
+
+    statements: List[str] = []
+    cur: List[str] = []
+    p_depth = 0
+    b_depth = 0
+    a_depth = 0
+    k_depth = 0
+    i = 0
+    m = len(interface_body)
+    while i < m:
+        ch = interface_body[i]
+        nxt = interface_body[i + 1] if i + 1 < m else ""
+        if ch == "=" and nxt == ">":
+            cur.append("=>")
+            i += 2
+            continue
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth = max(0, p_depth - 1)
+        elif ch == "{":
+            b_depth += 1
+        elif ch == "}":
+            b_depth = max(0, b_depth - 1)
+        elif ch == "<":
+            a_depth += 1
+        elif ch == ">":
+            a_depth = max(0, a_depth - 1)
+        elif ch == "[":
+            k_depth += 1
+        elif ch == "]":
+            k_depth = max(0, k_depth - 1)
+        elif ch == ";" and p_depth == 0 and b_depth == 0 and a_depth == 0 and k_depth == 0:
+            stmt = "".join(cur).strip()
+            if stmt:
+                statements.append(stmt)
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        statements.append(tail)
+
+    signatures: Dict[str, Tuple[int, int, str]] = {}
+    for stmt in statements:
+        open_idx = stmt.find("(")
+        if open_idx <= 0:
+            errors.append(f"[napi-dts-parity] Malformed method declaration in index.d.ts: {stmt[:80]!r}")
+            continue
+        method_name = stmt[:open_idx].strip()
+        p_depth = 1
+        idx = open_idx + 1
+        while idx < len(stmt) and p_depth > 0:
+            if stmt[idx] == "=" and idx + 1 < len(stmt) and stmt[idx + 1] == ">":
+                idx += 2
+                continue
+            if stmt[idx] == "(":
+                p_depth += 1
+            elif stmt[idx] == ")":
+                p_depth -= 1
+                if p_depth == 0:
+                    break
+            idx += 1
+        if p_depth != 0:
+            errors.append(f"[napi-dts-parity] Unbalanced parentheses for '{method_name}' in index.d.ts")
+            continue
+        params_src = stmt[open_idx + 1:idx].strip()
+        rest = stmt[idx + 1:].strip()
+        if not rest.startswith(":"):
+            errors.append(f"[napi-dts-parity] Missing return type annotation for '{method_name}' in index.d.ts")
+            continue
+        ret_type = " ".join(rest[1:].strip().split())
+
+        min_arity = 0
+        max_arity = 0
+        if params_src:
+            params: List[str] = []
+            buf: List[str] = []
+            pd = bd = ad = kd = 0
+            j = 0
+            while j < len(params_src):
+                c = params_src[j]
+                nx = params_src[j + 1] if j + 1 < len(params_src) else ""
+                if c == "=" and nx == ">":
+                    buf.append("=>")
+                    j += 2
+                    continue
+                if c == "(":
+                    pd += 1
+                elif c == ")":
+                    pd = max(0, pd - 1)
+                elif c == "{":
+                    bd += 1
+                elif c == "}":
+                    bd = max(0, bd - 1)
+                elif c == "<":
+                    ad += 1
+                elif c == ">":
+                    ad = max(0, ad - 1)
+                elif c == "[":
+                    kd += 1
+                elif c == "]":
+                    kd = max(0, kd - 1)
+                elif c == "," and pd == 0 and bd == 0 and ad == 0 and kd == 0:
+                    p_tok = "".join(buf).strip()
+                    if p_tok:
+                        params.append(p_tok)
+                    buf = []
+                    j += 1
+                    continue
+                buf.append(c)
+                j += 1
+            last_tok = "".join(buf).strip()
+            if last_tok:
+                params.append(last_tok)
+
+            for param in params:
+                colon_idx = param.find(":")
+                head = (param[:colon_idx] if colon_idx >= 0 else param).strip()
+                max_arity += 1
+                if not head.endswith("?"):
+                    min_arity += 1
+
+        sig_tuple = (min_arity, max_arity, ret_type)
+        if method_name in signatures and signatures[method_name] != sig_tuple:
+            errors.append(
+                f"[napi-dts-parity] Conflicting duplicate index.d.ts declarations for '{method_name}': "
+                f"{signatures[method_name]} vs {sig_tuple}"
+            )
+        signatures[method_name] = sig_tuple
+    return signatures
+
+
+def expand_cpp_body_with_helpers(body: str, fn_bodies: Dict[str, str]) -> str:
+    expanded = [body]
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body):
+        callee = m.group(1)
+        if callee in fn_bodies and fn_bodies[callee] is not body:
+            expanded.append(fn_bodies[callee])
+    return "\n".join(expanded)
+
+
+def verify_cpp_handler_signature(
+    js_name: str,
+    cpp_file: str,
+    handler_name: str,
+    fn_bodies: Dict[str, str],
+    dts_sig: Tuple[int, int, str],
+    is_stub_mode: bool,
+    errors: List[str],
+) -> None:
+    # Only automation_ws_napi.cpp handlers become safe stubs when COHAVORA_ENABLE_AUTOMATION_WS=OFF.
+    handler_is_stub = is_stub_mode and cpp_file == "automation_ws_napi.cpp"
+    mode_label = "AUTOMATION_WS=OFF(stub)" if handler_is_stub else ("AUTOMATION_WS=OFF" if is_stub_mode else "AUTOMATION_WS=ON")
+    body = fn_bodies.get(handler_name)
+    if body is None:
+        errors.append(
+            f"[napi-dts-parity] {cpp_file} ({mode_label}): handler '{handler_name}' for '{js_name}' not found"
+        )
+        return
+
+    min_arity, max_arity, ret_type = dts_sig
+    calls_cb_info = "napi_get_cb_info" in body
+    if not handler_is_stub and min_arity > 0 and not calls_cb_info:
+        errors.append(
+            f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): index.d.ts requires >={min_arity} arg(s), "
+            "but C++ handler does not read napi_get_cb_info"
+        )
+
+    if calls_cb_info:
+        for gm in re.finditer(r"\b(?:argc|count)\s*(?:<|!=)\s*(\d+)", body):
+            req_count = int(gm.group(1))
+            if req_count > max_arity:
+                errors.append(
+                    f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): C++ requires {req_count} arg(s), "
+                    f"exceeding index.d.ts max_arity={max_arity}"
+                )
+        if max_arity == 0 and re.search(r"!\s*(?:argc|count)\b", body):
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): C++ requires >=1 arg, "
+                "but index.d.ts declares 0 args"
+            )
+
+    combined = expand_cpp_body_with_helpers(body, fn_bodies)
+    if ret_type == "void":
+        if "MakeUndefined(" not in combined and "napi_get_undefined(" not in combined:
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                "index.d.ts return type is 'void' but C++ does not return MakeUndefined"
+            )
+    elif ret_type == "boolean":
+        if "MakeBool(" not in combined and "napi_get_boolean(" not in combined:
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                "index.d.ts return type is 'boolean' but C++ does not return MakeBool"
+            )
+    elif ret_type == "number":
+        num_markers = (
+            "MakeInt32(",
+            "MakeUint32(",
+            "MakeInt64Number(",
+            "MakeUint64Number(",
+            "MakeDouble(",
+            "napi_create_int32(",
+            "napi_create_uint32(",
+            "napi_create_int64(",
+            "napi_create_double(",
+        )
+        if not any(tok in combined for tok in num_markers):
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                "index.d.ts return type is 'number' but C++ does not construct a numeric napi_value"
+            )
+    elif ret_type == "string":
+        if (
+            "MakeString(" not in combined
+            and "MakeStringView(" not in combined
+            and "napi_create_string_" not in combined
+        ):
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                "index.d.ts return type is 'string' but C++ does not construct a string napi_value"
+            )
+    elif ret_type.startswith("Promise<"):
+        if "napi_create_promise(" not in combined:
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                f"index.d.ts return type is '{ret_type}' but C++ does not call napi_create_promise"
+            )
+    elif handler_is_stub and not calls_cb_info and "null" in ret_type:
+        if "MakeNull(" not in combined and "napi_get_null(" not in combined:
+            errors.append(
+                f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}', {mode_label}): "
+                f"nullable stub for '{ret_type}' must return MakeNull"
+            )
 
 
 def check_napi_dts_parity(ohos_root: Path, errors: List[str]) -> None:
@@ -284,14 +648,60 @@ def check_napi_dts_parity(ohos_root: Path, errors: List[str]) -> None:
     if not dts_path.is_file():
         errors.append(f"[napi-dts-parity] Missing NAPI declaration file: {dts_path}")
         return
-    cpp_exports = extract_cpp_napi_exports(repo_root)
-    dts_methods = extract_dts_napi_methods(dts_path)
-    missing_in_dts = sorted(cpp_exports - dts_methods)
-    extra_in_dts = sorted(dts_methods - cpp_exports)
-    if missing_in_dts:
-        errors.append(f"[napi-dts-parity] C++ NAPI exports missing from index.d.ts: {', '.join(missing_in_dts)}")
-    if extra_in_dts:
-        errors.append(f"[napi-dts-parity] index.d.ts declares symbols not exported by C++ NAPI: {', '.join(extra_in_dts)}")
+
+    cmake_path = repo_root / "cmake" / "CohavoraOhosNapi.cmake"
+    if cmake_path.is_file():
+        cmake_no_comments = re.sub(r"#[^\n]*", "", cmake_path.read_text(encoding="utf-8"))
+        if re.search(
+            r"if\s*\(\s*COHAVORA_ENABLE_AUTOMATION_WS\s*\)\s*target_sources\s*\(\s*cohavora_ohos_napi\b",
+            cmake_no_comments,
+            flags=re.S,
+        ):
+            errors.append(
+                "[napi-dts-parity] cmake/CohavoraOhosNapi.cmake must compile automation_ws_napi.cpp unconditionally "
+                "so COHAVORA_ENABLE_AUTOMATION_WS=OFF still exports safe stubs matching index.d.ts"
+            )
+
+    dts_sigs = extract_dts_napi_signatures(dts_path, errors)
+    dts_methods = set(dts_sigs.keys())
+
+    regs_on, hooks_on = collect_cpp_napi_registrations(repo_root, True, errors)
+    regs_off, hooks_off = collect_cpp_napi_registrations(repo_root, False, errors)
+
+    if hooks_on != hooks_off:
+        dropped_hooks = sorted(hooks_on - hooks_off)
+        errors.append(
+            "[napi-dts-parity] cohavora_ohos_napi_entry.cpp drops registration hook(s) when "
+            f"COHAVORA_ENABLE_AUTOMATION_WS=OFF: {', '.join(dropped_hooks)}"
+        )
+
+    for label, regs, is_stub in (
+        ("COHAVORA_ENABLE_AUTOMATION_WS=ON", regs_on, False),
+        ("COHAVORA_ENABLE_AUTOMATION_WS=OFF", regs_off, True),
+    ):
+        cpp_exports = set(regs.keys())
+        missing_in_dts = sorted(cpp_exports - dts_methods)
+        extra_in_dts = sorted(dts_methods - cpp_exports)
+        if missing_in_dts:
+            errors.append(
+                f"[napi-dts-parity] ({label}) C++ NAPI exports missing from index.d.ts: {', '.join(missing_in_dts)}"
+            )
+        if extra_in_dts:
+            errors.append(
+                f"[napi-dts-parity] ({label}) index.d.ts declares symbols not exported by C++ NAPI: "
+                f"{', '.join(extra_in_dts)}"
+            )
+        for js_name in sorted(cpp_exports & dts_methods):
+            cpp_file, handler_name, fn_bodies = regs[js_name]
+            verify_cpp_handler_signature(
+                js_name,
+                cpp_file,
+                handler_name,
+                fn_bodies,
+                dts_sigs[js_name],
+                is_stub,
+                errors,
+            )
 
 
 def check_auth_request_policy(ohos_root: Path, errors: List[str]) -> None:

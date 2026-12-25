@@ -28,7 +28,8 @@ import com.cohavora.core.model.CallSessionUi
 internal class CallNotificationController(
     context: Context,
     private val onAcceptCall: () -> Unit,
-    private val onDeclineCall: () -> Unit
+    private val onDeclineCall: () -> Unit,
+    private val enforceIntentAuth: Boolean = Build.VERSION.SDK_INT > 0
 ) {
     private val appContext = context.applicationContext
     private val ringtonePlayer = CallRingtonePlayer(appContext)
@@ -37,8 +38,17 @@ internal class CallNotificationController(
 
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
+            val action = intent?.action ?: return
+            if (action != ACTION_CALL_ACCEPT && action != ACTION_CALL_DECLINE) {
+                return
+            }
+            if (enforceIntentAuth && !InternalIntentAuth.verifyAndConsume(intent)) {
+                intent.action = null
+                return
+            }
+            when (action) {
                 ACTION_CALL_ACCEPT -> {
+                    intent.action = null
                     cancel()
                     onAcceptCall()
                     runCatching {
@@ -46,6 +56,7 @@ internal class CallNotificationController(
                     }
                 }
                 ACTION_CALL_DECLINE -> {
+                    intent.action = null
                     cancel()
                     onDeclineCall()
                 }
@@ -53,7 +64,6 @@ internal class CallNotificationController(
         }
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun register() {
         if (receiverRegistered) return
         ensureChannel()
@@ -61,11 +71,7 @@ internal class CallNotificationController(
             addAction(ACTION_CALL_ACCEPT)
             addAction(ACTION_CALL_DECLINE)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            appContext.registerReceiver(callActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            appContext.registerReceiver(callActionReceiver, filter)
-        }
+        InternalIntentAuth.registerNotExportedReceiver(appContext, callActionReceiver, filter)
         receiverRegistered = true
     }
 
@@ -121,12 +127,14 @@ internal class CallNotificationController(
     }
 
     private fun buildActivityIntent(action: String): Intent =
-        Intent(appContext, MainActivity::class.java).apply {
-            this.action = action
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        InternalIntentAuth.attach(
+            Intent(appContext, MainActivity::class.java).apply {
+                this.action = action
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
 
     private fun buildNotification(call: CallSessionUi, mgr: NotificationManager): Notification {
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -142,7 +150,9 @@ internal class CallNotificationController(
             buildActivityIntent(ACTION_CALL_ACCEPT),
             piFlags
         )
-        val declineIntent = Intent(ACTION_CALL_DECLINE).setPackage(appContext.packageName)
+        val declineIntent = InternalIntentAuth.attach(
+            Intent(ACTION_CALL_DECLINE).setPackage(appContext.packageName)
+        )
         val declinePendingIntent = PendingIntent.getBroadcast(
             appContext,
             3203,

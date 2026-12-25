@@ -497,11 +497,12 @@ export interface NativeQosStats {
 export interface NativeE2eeStatus {
   enabled: boolean;
   backendAvailable: boolean;
+  encryptionType: number;
+  policyRevision: number;
   keyEpoch: number;
   keyFingerprint: string;
-  encryptedFrames: number;
-  decryptedFrames: number;
-  decryptErrors: number;
+  protectedTrackCount: number;
+  activeTrackCount: number;
 }
 
 export interface NativeFrameTraceConfig {

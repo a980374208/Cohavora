@@ -357,7 +357,7 @@ class MediaEffectsController(
             if (!packDownloadHandlerRegistered.compareAndSet(false, true)) return
             val st = runCatching {
                 MediaEffectPluginNative.setPackDownloadHandler(packDownloadHandler)
-            }.getOrDefault(COHAVORA_STATUS_INIT_FAILED)
+            }.onFailure { if (it is Error) throw it }.getOrDefault(COHAVORA_STATUS_INIT_FAILED)
             if (st != COHAVORA_STATUS_OK) {
                 packDownloadHandlerRegistered.set(false)
             }

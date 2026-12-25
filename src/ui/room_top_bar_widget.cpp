@@ -1066,16 +1066,21 @@ void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
 
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
-	QMenu menu(this);
+	if (auto *existing = findChild<QMenu *>(QStringLiteral("topSimulateScenarioMenu"))) {
+		existing->close();
+	}
+	auto *menu = new QMenu(this);
+	menu->setObjectName(QStringLiteral("topSimulateScenarioMenu"));
+	menu->setAttribute(Qt::WA_DeleteOnClose);
 	AppTheme::styleMenu(
-		menu,
+		*menu,
 		AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 			? AppTheme::Tone::Dark
 			: AppTheme::Tone::Light);
 
-	QAction *header = menu.addAction(QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
+	QAction *header = menu->addAction(QCoreApplication::translate("MeetingUI", "Simulate Scenario"));
 	header->setEnabled(false);
-	menu.addSeparator();
+	menu->addSeparator();
 
 	struct ScenarioEntry {
 		QString name;
@@ -1097,13 +1102,14 @@ void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 	};
 
 	for (const auto &entry : entries) {
-		QAction *act = menu.addAction(entry.name);
-		connect(act, &QAction::triggered, [this, type = entry.type] {
+		QAction *act = menu->addAction(entry.name);
+		connect(act, &QAction::triggered, this, [this, type = entry.type] {
 			_simulateScenarioStream.fire_copy(type);
 		});
 	}
 
-	menu.exec(globalPos);
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(globalPos);
 }
 #else
 void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {

@@ -2,6 +2,7 @@
 
 #include "src/core/contact_catalog_controller.h"
 #include "src/core/presence_watch_controller.h"
+#include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/contacts/contact_item_delegate.h"
 #include "src/ui/contacts/contact_list_model.h"
@@ -169,6 +170,10 @@ ContactPickerDialog::ContactPickerDialog(
             });
     connect(&_catalog, &OpenMeeting::ContactCatalogController::contactsChanged, this,
             [this]() { populateList(); });
+    connect(&OpenMeeting::SessionManager::instance(),
+            &OpenMeeting::SessionManager::authenticationReset,
+            this,
+            &QDialog::reject);
     if (_presence) {
         auto *watch = new ContactViewportWatch(*this, *_presence, OpenMeeting::PresenceWatchController::Viewport::Picker);
         watch->observe(*_contactListView);

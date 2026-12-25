@@ -197,6 +197,7 @@ public:
 	livekit::render::RenderDiagnostics renderDiagnostics() const { return _renderDiagnostics; }
 
 protected:
+	bool eventHook(QEvent *event) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void moveEvent(QMoveEvent *e) override;
@@ -489,6 +490,10 @@ private:
 	qint64 _lastRenderTelemetrySampleMs = 0;
 	bool _closeRequested = false;
 	bool _closingForSessionInvalidation = false;
+	bool _deferredSelfDeletePending = false;
+	bool hasActiveOwnedModalOrPopup() const;
+	void dismissOwnedPopupsAndModals();
+	void scheduleDeferredSelfDelete(int delayMs = 0);
 	bool _standaloneDepartureNoticeShown = false;
 	QPointer<QMessageBox> _departureNotice;
 	QString _pendingDepartureTitle;
@@ -668,7 +673,7 @@ private:
 	void refreshTopBarAgentStatus();
 	void showAgentControlMenu(const QPoint &globalPos);
 	void maybeAutoStartMeetingTranslation();
-	bool startLocalMeetingTranslation(bool interactive);
+	bool startLocalMeetingTranslation(bool interactive, std::function<void()> onStarted = {});
 	void stopLocalMeetingTranslation();
 	void enableRoomAgentRoleInteractive(bool forceTakeover = false);
 	void disableRoomAgentRole();
@@ -753,11 +758,8 @@ private:
 	bool _speakerAvailable = false;
 
 	// LiveKit async communication core
-	std::unique_ptr<asio::io_context> _ioContext;
-	std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> _workGuard;
 	std::shared_ptr<livekit::Room> _room;
 	std::shared_ptr<livekit::RoomListener> _roomListener;
-	std::thread _ioThread;
 	std::atomic<bool> _sessionRunning{false};
 
 	std::shared_ptr<livekit::LocalVideoTrack> _localVideoTrack;

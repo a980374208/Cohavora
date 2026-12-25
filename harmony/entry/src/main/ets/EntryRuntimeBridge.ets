@@ -5,6 +5,7 @@ export const COHAVORA_STARTUP_READY_KEY: string = 'cohavora_startup_ready';
 export const COHAVORA_APP_FOREGROUND_KEY: string = 'cohavora_app_foreground';
 
 export interface EntryAbilityWantCommand {
+  isSelfCaller?: boolean;
   callAction: string;
   callId: string;
   meetingId: string;

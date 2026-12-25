@@ -78,7 +78,7 @@ export struct LoginScreen {
   @State showAdvanced: boolean = false;
   @State serverUrlDraft: string = createDefaultUserSettings().serverUrl;
   @State regUrlDraft: string = '';
-  @State allowHttpDraft: boolean = true;
+  @State allowHttpDraft: boolean = false;
 
   @State localErrorText: string = '';
   @State biometricPending: boolean = false;

@@ -3,6 +3,7 @@
 #include "src/core/session_shutdown_service.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 #include "src/ui/window/app_dialog.h"
@@ -18,6 +19,8 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QMimeData>
+#include <QtCore/QPointer>
+#include <QtCore/QSaveFile>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
@@ -2550,28 +2553,49 @@ void CopilotSidebarWidget::onAttachImageClicked() {
 	if (!_coordinator || !_coordinator->isConfigured()) {
 		return;
 	}
-	const QStringList files = QFileDialog::getOpenFileNames(
-		this,
-		QCoreApplication::translate("MeetingUI", "Select Images"),
-		QString(),
-		QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp *.gif)"),
-		nullptr,
-		QFileDialog::DontUseNativeDialog);
-	if (files.isEmpty()) {
+	if (auto *existing = findChild<QFileDialog *>(QStringLiteral("copilotAttachImagesDialog"))) {
+		existing->raise();
+		existing->activateWindow();
 		return;
 	}
-	_lastAttachmentError.clear();
-	for (const QString &file : files) {
-		QString err;
-		if (!addPendingImageFromFile(file, &err)) {
-			if (!err.isEmpty()) {
-				_lastAttachmentError = err;
-			}
-			break;
+	const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+	auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Select Images"));
+	dlg->setObjectName(QStringLiteral("copilotAttachImagesDialog"));
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->setWindowModality(Qt::WindowModal);
+	dlg->setOption(QFileDialog::DontUseNativeDialog);
+	dlg->setAcceptMode(QFileDialog::AcceptOpen);
+	dlg->setFileMode(QFileDialog::ExistingFiles);
+	dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp *.gif)"));
+	Theme::setTone(*dlg, tone);
+	Theme::styleChoiceControls(*dlg, tone);
+	QPointer<CopilotSidebarWidget> self(this);
+	QPointer<QFileDialog> dlgGuard(dlg);
+	connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
+		if (!self || !self->_coordinator || !self->_coordinator->isConfigured() ||
+			!dlgGuard || result != QDialog::Accepted) {
+			return;
 		}
-	}
-	syncHeaderAndState();
-	syncActionButton();
+		const QStringList files = dlgGuard->selectedFiles();
+		if (files.isEmpty()) {
+			return;
+		}
+		self->_lastAttachmentError.clear();
+		for (const QString &file : files) {
+			QString err;
+			if (!self->addPendingImageFromFile(file, &err)) {
+				if (!err.isEmpty()) {
+					self->_lastAttachmentError = err;
+				}
+				break;
+			}
+		}
+		self->syncHeaderAndState();
+		self->syncActionButton();
+	});
+	dlg->open();
+	const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+	MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 bool CopilotSidebarWidget::addPendingImageFromFile(const QString &filePath, QString *outError) {
@@ -3875,22 +3899,43 @@ void CopilotSidebarWidget::onExportConversationClicked() {
 	if (markdown.trimmed().isEmpty()) {
 		return;
 	}
-	const QString savePath = QFileDialog::getSaveFileName(
-		this,
-		QCoreApplication::translate("MeetingUI", "Export Copilot Conversation"),
-		QStringLiteral("copilot-chat.md"),
-		QCoreApplication::translate("MeetingUI", "Markdown (*.md);;Text Files (*.txt);;All Files (*.*)"),
-		nullptr,
-		QFileDialog::DontUseNativeDialog);
-	if (savePath.isEmpty()) {
+	if (auto *existing = findChild<QFileDialog *>(QStringLiteral("copilotExportDialog"))) {
+		existing->raise();
+		existing->activateWindow();
 		return;
 	}
-	QFile outFile(savePath);
-	if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-		showRequestError(QCoreApplication::translate("MeetingUI", "Failed to save exported conversation."));
-		return;
-	}
-	outFile.write(markdown.toUtf8());
+	const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+	auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Copilot Conversation"));
+	dlg->setObjectName(QStringLiteral("copilotExportDialog"));
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->setWindowModality(Qt::WindowModal);
+	dlg->setOption(QFileDialog::DontUseNativeDialog);
+	dlg->setAcceptMode(QFileDialog::AcceptSave);
+	dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Markdown (*.md);;Text Files (*.txt);;All Files (*.*)"));
+	dlg->setDefaultSuffix(QStringLiteral("md"));
+	dlg->selectFile(QStringLiteral("copilot-chat.md"));
+	Theme::setTone(*dlg, tone);
+	Theme::styleChoiceControls(*dlg, tone);
+	QPointer<CopilotSidebarWidget> self(this);
+	QPointer<QFileDialog> dlgGuard(dlg);
+	connect(dlg, &QDialog::finished, this, [self, dlgGuard, markdown](int result) {
+		if (!self || !dlgGuard || result != QDialog::Accepted) {
+			return;
+		}
+		const QStringList files = dlgGuard->selectedFiles();
+		if (files.isEmpty() || files.front().isEmpty()) {
+			return;
+		}
+		QSaveFile outFile(files.front());
+		const QByteArray payload = markdown.toUtf8();
+		if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+			outFile.write(payload) != payload.size() || !outFile.commit()) {
+			self->showRequestError(QCoreApplication::translate("MeetingUI", "Failed to save exported conversation."));
+		}
+	});
+	dlg->open();
+	const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+	MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void CopilotSidebarWidget::beginEditingMessage(

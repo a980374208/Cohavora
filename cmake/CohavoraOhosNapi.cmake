@@ -30,7 +30,16 @@ set(COHAVORA_OHOS_MIMALLOC_SOURCE_DIR "" CACHE PATH
     "Optional path to mimalloc source tree containing src/static.c for OHOS private allocator")
 
 set(_cohavora_ohos_mimalloc_src "")
+set(_cohavora_ohos_mimalloc_allowed FALSE)
 if(COHAVORA_OHOS_PRIVATE_MIMALLOC)
+    if(DEFINED OHOS_STL AND OHOS_STL STREQUAL "c++_static")
+        set(_cohavora_ohos_mimalloc_allowed TRUE)
+    else()
+        message(STATUS
+            "[OHOS] Skipping COHAVORA_OHOS_PRIVATE_MIMALLOC because OHOS_STL='${OHOS_STL}' is not 'c++_static' (avoids cross-DSO allocator mixing)")
+    endif()
+endif()
+if(_cohavora_ohos_mimalloc_allowed)
     set(_cohavora_ohos_mimalloc_candidates)
     if(COHAVORA_OHOS_MIMALLOC_SOURCE_DIR)
         list(APPEND _cohavora_ohos_mimalloc_candidates "${COHAVORA_OHOS_MIMALLOC_SOURCE_DIR}")
@@ -68,6 +77,7 @@ add_library(cohavora_ohos_napi SHARED
     src/visual_effects/effect.cpp
     src/visual_effects/egl_host.cpp
     src/visual_effects/theme_package.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/automation_ws_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/danmaku_poll_napi.cpp
@@ -78,10 +88,6 @@ add_library(cohavora_ohos_napi SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/protocol_bridge_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/xcomponent_render_napi.cpp
 )
-if(COHAVORA_ENABLE_AUTOMATION_WS)
-    target_sources(cohavora_ohos_napi PRIVATE
-        ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/automation_ws_napi.cpp)
-endif()
 
 target_include_directories(cohavora_ohos_napi PRIVATE
     "${PROJECT_SOURCE_DIR}/src"
@@ -131,7 +137,7 @@ target_link_options(cohavora_ohos_napi PRIVATE
     "-Wl,--exclude-libs,ALL"
     "-Wl,--version-script=${_cohavora_ohos_version_script}"
 )
-if(COHAVORA_OHOS_PRIVATE_MIMALLOC AND _cohavora_ohos_mimalloc_src)
+if(_cohavora_ohos_mimalloc_allowed AND _cohavora_ohos_mimalloc_src)
     add_library(cohavora_ohos_mimalloc STATIC "${_cohavora_ohos_mimalloc_src}/src/static.c")
     target_include_directories(cohavora_ohos_mimalloc PUBLIC
         "${_cohavora_ohos_mimalloc_src}/include")
@@ -165,9 +171,10 @@ if(COHAVORA_OHOS_PRIVATE_MIMALLOC AND _cohavora_ohos_mimalloc_src)
         "-Wl,--wrap=posix_memalign"
         "-Wl,--wrap=strdup")
     message(STATUS "[OHOS] Private mimalloc enabled for cohavora_ohos_napi from ${_cohavora_ohos_mimalloc_src}")
-elseif(COHAVORA_OHOS_PRIVATE_MIMALLOC)
+elseif(_cohavora_ohos_mimalloc_allowed)
     message(STATUS "[OHOS] Private mimalloc source not found; falling back to system musl allocator")
 endif()
+unset(_cohavora_ohos_mimalloc_allowed)
 unset(_cohavora_ohos_mimalloc_src)
 if(COHAVORA_OHOS_PACK_RELR)
     target_link_options(cohavora_ohos_napi PRIVATE

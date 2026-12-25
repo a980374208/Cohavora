@@ -1288,6 +1288,19 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 }
 
 MeetingMainWindow::~MeetingMainWindow() {
+	if (auto *settingsDlg = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
+		settingsDlg->reject();
+		settingsDlg->deleteLater();
+	}
+	if (_incomingCallWindow) {
+		disconnect(_incomingCallWindow, nullptr, this, nullptr);
+		_incomingCallWindow->dismiss();
+		_incomingCallWindow->close();
+		MeetingUI::Platform::DisconnectUiaForWidgetTree(_incomingCallWindow);
+		delete _incomingCallWindow;
+		_incomingCallWindow = nullptr;
+		MeetingUI::Platform::ScheduleUiaIdleCleanup();
+	}
 	if (_reauthLoginDialog) {
 		disconnect(_reauthLoginDialog, nullptr, this, nullptr);
 		_reauthLoginDialog->close();
@@ -1305,6 +1318,18 @@ void MeetingMainWindow::setQuitRequestedHandler(std::function<void()> handler) {
 void MeetingMainWindow::prepareForQuit() {
 	_forceQuit = true;
 	_minimizedToTray = false;
+	if (auto *settingsDlg = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
+		settingsDlg->reject();
+	}
+	if (_incomingCallWindow) {
+		disconnect(_incomingCallWindow, nullptr, this, nullptr);
+		_incomingCallWindow->dismiss();
+		_incomingCallWindow->close();
+		MeetingUI::Platform::DisconnectUiaForWidgetTree(_incomingCallWindow);
+		delete _incomingCallWindow;
+		_incomingCallWindow = nullptr;
+		MeetingUI::Platform::ScheduleUiaIdleCleanup();
+	}
 	if (_reauthLoginDialog) {
 		disconnect(_reauthLoginDialog, nullptr, this, nullptr);
 		_reauthLoginDialog->close();
@@ -3393,15 +3418,44 @@ void MeetingMainWindow::showMeetingListDialog() {
 		return;
 	}
 	MeetingListDialog dialog(*_meetingCatalog, session, this);
+	const auto resetConn = connect(&session, &OpenMeeting::SessionManager::authenticationReset,
+		&dialog, &QDialog::reject);
 	QString requestedJoinMeetingId;
+	std::optional<OpenMeeting::MeetingCatalogDetail> pendingDetailJoin;
+	quint64 pendingDetailAuthGeneration = 0;
 	connect(&dialog, &MeetingListDialog::meetingActivated,
-		this, [this](const QString &meetingId) { showMeetingDetail(meetingId); });
+		this, [this, &dialog, &session, &pendingDetailJoin, &pendingDetailAuthGeneration](const QString &meetingId) {
+			if (meetingId.isEmpty() || !session.isLoggedIn()) return;
+			const auto authGeneration = session.authGeneration();
+			MeetingDetailDialog detailDialog(
+				meetingId,
+				*_meetingCatalog,
+				session,
+				&dialog,
+				_contactCatalog,
+				_presenceWatch,
+				_agentCoordinator.get());
+			if (detailDialog.exec() != QDialog::Accepted || !session.isLoggedIn() ||
+				session.authGeneration() != authGeneration) {
+				return;
+			}
+			if (const auto detail = detailDialog.detailForJoin()) {
+				pendingDetailJoin = *detail;
+				pendingDetailAuthGeneration = authGeneration;
+				dialog.accept();
+			}
+		});
 	connect(&dialog, &MeetingListDialog::joinRequested,
 		this, [&dialog, &requestedJoinMeetingId](const QString &meetingId) {
 			requestedJoinMeetingId = meetingId;
 			dialog.accept();
 		});
 	dialog.exec();
+	disconnect(resetConn);
+	if (pendingDetailJoin.has_value()) {
+		joinMeetingFromCatalogDetail(*pendingDetailJoin, pendingDetailAuthGeneration);
+		return;
+	}
 	if (!requestedJoinMeetingId.isEmpty()) {
 		beginMeetingEntry(requestedJoinMeetingId, std::nullopt, true);
 	}
@@ -3422,70 +3476,80 @@ void MeetingMainWindow::showMeetingDetail(const QString &meetingId) {
 	if (dialog.exec() != QDialog::Accepted || !session.isLoggedIn() ||
 		session.authGeneration() != authGeneration) return;
 	if (const auto detail = dialog.detailForJoin()) {
-		auto reservation = _meetingEntryGuard.tryAcquire();
-		if (!reservation) {
-			QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Meeting Busy"),
-				QCoreApplication::translate("MeetingUI", "A meeting is already open or a request is in progress. Finish or close it before trying again."));
-			return;
-		}
-		if (detail->record.hasPassword && detail->password.trimmed().isEmpty()) {
-			openJoinMeetingDialog(
-				std::move(reservation),
-				detail->record.meetingId,
-				detail->record.settings,
-				false);
-			return;
-		}
+		joinMeetingFromCatalogDetail(*detail, authGeneration);
+	}
+}
 
-		livekit::MeetingEncryptionRequest encryption;
-		try {
-			encryption = session.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::MeetingDetails);
-		} catch (const livekit::EncryptionRequestException &) {
-			QMessageBox::warning(this, QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
-				QCoreApplication::translate("MeetingUI", "Set an encryption key in Settings > Security before joining."));
-			return;
-		}
-		auto preferences = session.mediaPreferences();
-		preferences.enableMicrophone = preferences.enableMicrophone &&
-			!detail->record.settings.disableMicrophoneOnJoin;
-		preferences.enableVideo = preferences.enableVideo &&
-			!detail->record.settings.disableCameraOnJoin;
-		MeetingRoomWindow::Config config;
-		config.meetingId = detail->record.meetingId;
-		config.displayName = session.nickname();
-		config.audioMuted = !preferences.enableMicrophone;
-		config.videoEnabled = preferences.enableVideo;
-		config.invitationMode = InvitationMode::BusinessMeetingId;
+void MeetingMainWindow::joinMeetingFromCatalogDetail(
+		const OpenMeeting::MeetingCatalogDetail &detail,
+		quint64 authGeneration) {
+	auto &session = OpenMeeting::SessionManager::instance();
+	if (!session.isLoggedIn() || session.authGeneration() != authGeneration) {
+		return;
+	}
+	auto reservation = _meetingEntryGuard.tryAcquire();
+	if (!reservation) {
+		QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Meeting Busy"),
+			QCoreApplication::translate("MeetingUI", "A meeting is already open or a request is in progress. Finish or close it before trying again."));
+		return;
+	}
+	if (detail.record.hasPassword && detail.password.trimmed().isEmpty()) {
+		openJoinMeetingDialog(
+			std::move(reservation),
+			detail.record.meetingId,
+			detail.record.settings,
+			false);
+		return;
+	}
+
+	livekit::MeetingEncryptionRequest encryption;
+	try {
+		encryption = session.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::MeetingDetails);
+	} catch (const livekit::EncryptionRequestException &) {
+		QMessageBox::warning(this, QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
+			QCoreApplication::translate("MeetingUI", "Set an encryption key in Settings > Security before joining."));
+		return;
+	}
+	auto preferences = session.mediaPreferences();
+	preferences.enableMicrophone = preferences.enableMicrophone &&
+		!detail.record.settings.disableMicrophoneOnJoin;
+	preferences.enableVideo = preferences.enableVideo &&
+		!detail.record.settings.disableCameraOnJoin;
+	MeetingRoomWindow::Config config;
+	config.meetingId = detail.record.meetingId;
+	config.displayName = session.nickname();
+	config.audioMuted = !preferences.enableMicrophone;
+	config.videoEnabled = preferences.enableVideo;
+	config.invitationMode = InvitationMode::BusinessMeetingId;
 	populateCopilotConfig(config, this, _agentCoordinator, _contactCatalog, _presenceWatch, _callInvite);
 
-		auto coordinator = OpenMeeting::MeetingCoordinator::create();
-		bindMeetingCatalog(coordinator.get());
-		if (!coordinator->pageTiming()) coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
-			livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
-		auto *roomWindow = new MeetingRoomWindow(config, coordinator);
-		reservation->setParent(roomWindow);
-		reservation.release();
-		roomWindow->setAttribute(Qt::WA_DeleteOnClose);
-		roomWindow->show();
-		roomWindow->prepareMediaAndJoin([coordinator, config, preferences,
-			password = detail->password, authGeneration, sessionManager = &session,
-			window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
-			if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
-				encryption.Revoke();
-				if (window) window->close();
-				if (!sessionManager->isSessionInvalidating()) {
-					MeetingRoomWindow::showStandaloneNotice(
-						QStringLiteral("meetingOperationError"),
-						QMessageBox::Warning,
-						QCoreApplication::translate("MeetingUI", "Sign-In Required"),
-						QCoreApplication::translate("MeetingUI", "Your account session changed before joining the meeting. Please sign in and try again."));
-				}
-				return;
+	auto coordinator = OpenMeeting::MeetingCoordinator::create();
+	bindMeetingCatalog(coordinator.get());
+	if (!coordinator->pageTiming()) coordinator->observePageTiming(std::make_shared<livekit::diagnostic::UiTimingMeasurement>(
+		livekit::diagnostic::TimingMetric::UiFirstPaint, livekit::diagnostic::TimingScene::Meeting));
+	auto *roomWindow = new MeetingRoomWindow(config, coordinator);
+	reservation->setParent(roomWindow);
+	reservation.release();
+	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
+	roomWindow->show();
+	roomWindow->prepareMediaAndJoin([coordinator, config, preferences,
+		password = detail.password, authGeneration, sessionManager = &session,
+		window = QPointer<MeetingRoomWindow>(roomWindow), encryption = std::move(encryption)]() mutable {
+		if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
+			encryption.Revoke();
+			if (window) window->close();
+			if (!sessionManager->isSessionInvalidating()) {
+				MeetingRoomWindow::showStandaloneNotice(
+					QStringLiteral("meetingOperationError"),
+					QMessageBox::Warning,
+					QCoreApplication::translate("MeetingUI", "Sign-In Required"),
+					QCoreApplication::translate("MeetingUI", "Your account session changed before joining the meeting. Please sign in and try again."));
 			}
-			coordinator->joinMeetingAsync(config.meetingId, password, config.displayName,
-				preferences, std::move(encryption));
-		});
-	}
+			return;
+		}
+		coordinator->joinMeetingAsync(config.meetingId, password, config.displayName,
+			preferences, std::move(encryption));
+	});
 }
 
 void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coordinator) {
@@ -3838,7 +3902,9 @@ void MeetingMainWindow::updateContactsNavBadge() {
 
 void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) {
 	auto &session = OpenMeeting::SessionManager::instance();
+	const auto expectedAuthGen = session.authGeneration();
 	if (!session.isLoggedIn() || handoff.liveKit.url.isEmpty() || handoff.liveKit.token.isEmpty()) {
+		handoff.entryReservation.reset();
 		return;
 	}
 	if (!handoff.entryReservation) {
@@ -3860,6 +3926,7 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 			encryption = session.meetingEncryptionRequest(OpenMeeting::MeetingEncryptionEntry::JoinMeeting);
 		}
 	} catch (const livekit::EncryptionRequestException &) {
+		handoff.entryReservation.reset();
 		QMessageBox::warning(this, QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
 			QCoreApplication::translate("MeetingUI", "Set an encryption key in Settings > Security before joining."));
 		return;
@@ -3867,6 +3934,7 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 
     if (!handoff.session.encryptionPolicyKnown && !handoff.session.e2eeRequired &&
         encryption.mode != livekit::MeetingEncryptionMode::Required) {
+        handoff.entryReservation.reset();
         QMessageBox::warning(
             this,
             QCoreApplication::translate("MeetingUI", "Meeting Encryption"),
@@ -3878,32 +3946,51 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
         session.applyRoomEncryptionPolicy(true, encryption);
 
 	if (handoff.session.e2eeRequired && encryption.mode != livekit::MeetingEncryptionMode::Required) {
-		bool ok = false;
-		QString key = QInputDialog::getText(
-			this,
-			QCoreApplication::translate("MeetingUI", "End-to-End Encryption Key"),
-			QCoreApplication::translate("MeetingUI", "This meeting requires end-to-end encryption. Enter the shared ASCII encryption key:"),
-			QLineEdit::Password,
-			QString(),
-			&ok);
-		if (!ok || key.isEmpty()) {
-			return;
-		}
+		QInputDialog keyDialog(this);
+		keyDialog.setObjectName(QStringLiteral("callJoinE2eeKeyDialog"));
+		keyDialog.setWindowTitle(QCoreApplication::translate("MeetingUI", "End-to-End Encryption Key"));
+		keyDialog.setLabelText(QCoreApplication::translate(
+			"MeetingUI",
+			"This meeting requires end-to-end encryption. Enter the shared ASCII encryption key:"));
+		keyDialog.setInputMode(QInputDialog::TextInput);
+		keyDialog.setTextEchoMode(QLineEdit::Password);
+		Theme::setTone(keyDialog, Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
+		const auto resetConn = connect(&session, &OpenMeeting::SessionManager::authenticationReset,
+			&keyDialog, &QDialog::reject);
+		const int dlgRes = keyDialog.exec();
+		disconnect(resetConn);
+		QString key = keyDialog.textValue();
+		keyDialog.setTextValue(QString());
 		auto bytes = key.toUtf8();
 		key.fill(QChar(0));
 		const auto cleanse = qScopeGuard([&] {
 			if (!bytes.isEmpty()) OPENSSL_cleanse(bytes.data(), static_cast<size_t>(bytes.size()));
 		});
+		if (!session.isLoggedIn() || session.authGeneration() != expectedAuthGen) {
+			handoff.entryReservation.reset();
+			return;
+		}
+		if (dlgRes != QDialog::Accepted || bytes.isEmpty()) {
+			handoff.entryReservation.reset();
+			return;
+		}
 		try {
 			encryption.mode = livekit::MeetingEncryptionMode::Required;
 			encryption.secret = livekit::MeetingSecretHandle::Create(
 				std::vector<uint8_t>(bytes.begin(), bytes.end()));
 			encryption.Validate();
 		} catch (const livekit::EncryptionRequestException &) {
+			handoff.entryReservation.reset();
 			QMessageBox::warning(this, QCoreApplication::translate("MeetingUI", "Invalid Encryption Key"),
 				QCoreApplication::translate("MeetingUI", "Enter 1 to 4096 printable ASCII characters."));
 			return;
 		}
+	}
+
+	if (!session.isLoggedIn() || session.authGeneration() != expectedAuthGen) {
+		encryption.Revoke();
+		handoff.entryReservation.reset();
+		return;
 	}
 
 	const auto preferences = OpenMeeting::resolveCallJoinMediaPreferences(
@@ -3933,11 +4020,10 @@ void MeetingMainWindow::joinCallMeeting(OpenMeeting::CallJoinHandoff &&handoff) 
 	roomWindow->setAttribute(Qt::WA_DeleteOnClose);
 	roomWindow->show();
 
-	const auto authGeneration = session.authGeneration();
-	roomWindow->prepareMediaAndJoin([coordinator, config, preferences, authGeneration,
+	roomWindow->prepareMediaAndJoin([coordinator, config, preferences, expectedAuthGen,
 		sessionManager = &session, window = QPointer<MeetingRoomWindow>(roomWindow),
 		encryption = std::move(encryption)]() mutable {
-		if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != authGeneration) {
+		if (!sessionManager->isLoggedIn() || sessionManager->authGeneration() != expectedAuthGen) {
 			encryption.Revoke();
 			if (window) window->close();
 			return;
@@ -4057,37 +4143,55 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 
 void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent, int copilotSubTab) {
 	const auto targetPage = static_cast<SettingsDialog::Page>(pageIndex);
+	if (auto *existing = findChild<SettingsDialog *>(QStringLiteral("mainSettingsDialog"))) {
+		existing->showPage(targetPage);
+		if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
+			existing->setCopilotSubTab(copilotSubTab);
+		}
+		existing->raise();
+		existing->activateWindow();
+		return;
+	}
 	const auto clickedAt = CameraDeviceDiscovery::Clock::now();
-	QWidget *host = dialogParent ? dialogParent : this;
-	SettingsDialog dialog(OpenMeeting::SessionManager::instance(), host, clickedAt);
-	dialog.setAgentCoordinator(_agentCoordinator.get());
-#ifdef Q_OS_WIN
-	auto *room = qobject_cast<MeetingRoomWindow *>(host);
+	// Never parent a stack or WA_DeleteOnClose SettingsDialog under MeetingRoomWindow
+	// (which is itself WA_DeleteOnClose); parent under MeetingMainWindow and reject on room teardown.
+	auto *dialog = new SettingsDialog(OpenMeeting::SessionManager::instance(), this, clickedAt);
+	dialog->setObjectName(QStringLiteral("mainSettingsDialog"));
+	dialog->setAttribute(Qt::WA_DeleteOnClose);
+	dialog->setWindowModality(Qt::ApplicationModal);
+	dialog->setAgentCoordinator(_agentCoordinator.get());
+	auto *room = qobject_cast<MeetingRoomWindow *>(dialogParent);
 	if (!room) room = findActiveMeetingRoomWindow();
+	QPointer<SettingsDialog> dlgGuard(dialog);
 	if (room) {
-		dialog.setMeetingCameraSource(room->meetingCameraPreviewSource());
-		connect(&dialog, &SettingsDialog::cameraSelectionChanged,
+#ifdef Q_OS_WIN
+		dialog->setMeetingCameraSource(room->meetingCameraPreviewSource());
+		connect(dialog, &SettingsDialog::cameraSelectionChanged,
 			room, &MeetingRoomWindow::applyMeetingCameraSettings);
-		connect(room, &QObject::destroyed, &dialog, [&dialog] { dialog.setMeetingCameraSource({}); });
-	}
 #endif
-	dialog.showPage(targetPage);
-	if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
-		dialog.setCopilotSubTab(copilotSubTab);
+		connect(room, &QObject::destroyed, dialog, [dlgGuard] {
+			if (!dlgGuard) return;
+#ifdef Q_OS_WIN
+			dlgGuard->setMeetingCameraSource({});
+#endif
+			dlgGuard->reject();
+		});
 	}
-	bool openDiagnosticConsole = false;
-	connect(&dialog, &SettingsDialog::diagnosticConsoleRequested, &dialog, [&] {
-		openDiagnosticConsole = true;
-		dialog.accept();
-	});
-	dialog.exec();
-	syncJoinPresets();
-	syncAccountBadge();
-	if (openDiagnosticConsole) {
+	dialog->showPage(targetPage);
+	if (targetPage == SettingsDialog::Page::Copilot && copilotSubTab >= 0) {
+		dialog->setCopilotSubTab(copilotSubTab);
+	}
+	connect(dialog, &SettingsDialog::diagnosticConsoleRequested, this, [dlgGuard] {
+		if (dlgGuard) dlgGuard->accept();
 		MeetingLogConsoleWindow::Instance().show();
 		MeetingLogConsoleWindow::Instance().raise();
 		MeetingLogConsoleWindow::Instance().activateWindow();
-	}
+	});
+	connect(dialog, &QDialog::finished, this, [this](int) {
+		syncJoinPresets();
+		syncAccountBadge();
+	});
+	dialog->open();
 }
 
 void MeetingMainWindow::openCopilotSettings(QWidget *dialogParent) {

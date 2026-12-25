@@ -613,7 +613,7 @@ internal object MeetingAssistantTools {
                     probe.toString(),
                     context.uiGroundingLabelsJson.ifBlank { "{}" },
                 )
-            }.getOrNull() ?: return fallback
+            }.onFailure { if (it is Error) throw it }.getOrNull() ?: return fallback
             val entry = runCatching { JSONObject(rawDetails).optJSONObject(fieldKey) }.getOrNull() ?: return fallback
             return entry.optString("currentLabel").trim().ifEmpty { fallback }
         }

@@ -172,8 +172,8 @@ export interface UserSettings {
 
 export function createDefaultUserSettings(): UserSettings {
   return {
-    serverUrl: 'http://120.26.36.224',
-    allowHttpCleartext: true,
+    serverUrl: '',
+    allowHttpCleartext: false,
     trustUserCa: false,
     visualEffectMode: 'nebula',
     panelOpacityDelta: 0,

@@ -6,7 +6,9 @@
 #include "livekit_rtc.pb.h"
 #include "telemetry/diagnostic_pipeline.h"
 #include <nlohmann/json.hpp>
+#include <openssl/rand.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <sstream>
@@ -297,13 +299,31 @@ void RemoteParticipant::remove_data_track(const std::string& sid) {
 }
 
 static std::string GenerateUuid() {
-    static std::random_device rd;
-    static std::mt19937_64 gen(rd());
-    static std::uniform_int_distribution<uint64_t> dis;
-
-    std::stringstream ss;
-    ss << std::hex << dis(gen) << dis(gen);
-    return ss.str().substr(0, 16);
+    std::array<unsigned char, 16> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1) {
+        thread_local std::mt19937_64 gen([] {
+            std::random_device rd;
+            std::seed_seq seq{
+                rd(), rd(), rd(), rd(),
+                static_cast<unsigned>(
+                    std::chrono::steady_clock::now().time_since_epoch().count())};
+            return std::mt19937_64(seq);
+        }());
+        std::uniform_int_distribution<uint64_t> dis;
+        const uint64_t hi = dis(gen);
+        const uint64_t lo = dis(gen);
+        for (size_t i = 0; i < 8; ++i) {
+            bytes[i] = static_cast<unsigned char>((hi >> (i * 8)) & 0xFFu);
+            bytes[8 + i] = static_cast<unsigned char>((lo >> (i * 8)) & 0xFFu);
+        }
+    }
+    static constexpr char kHexDigits[] = "0123456789abcdef";
+    std::string out(32, '\0');
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        out[i * 2] = kHexDigits[(bytes[i] >> 4) & 0x0Fu];
+        out[i * 2 + 1] = kHexDigits[bytes[i] & 0x0Fu];
+    }
+    return out;
 }
 
 static int64_t CurrentEpochMs() {

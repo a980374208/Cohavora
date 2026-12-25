@@ -38,6 +38,7 @@ import com.cohavora.core.model.MediaIntentActions
 import com.cohavora.core.model.MediaIntentDriver
 import com.cohavora.core.model.MediaIntentSnapshot
 import com.cohavora.core.model.MediaInterruptReasons
+import com.cohavora.core.model.MeetingDisconnectNoticeFormatter
 import com.cohavora.core.model.MeetingLayoutMode
 import com.cohavora.core.model.MeetingLiveTickerUi
 import com.cohavora.core.model.MeetingPipPolicy
@@ -1728,15 +1729,23 @@ class MeetingRoomEngine internal constructor(
     }
 
     fun leaveRoom() = post {
+        leaveRoomLocked(remoteEndReason = null)
+    }
+
+    private fun leaveRoomLocked(remoteEndReason: String?) {
         val st = mutableUiState.value
-        CohavoraLog.i(E2E_LOG_TAG, "Room", "leaveRoom meetingRef=${CohavoraLog.ref(st.meetingId)}")
+        val endedId = st.meetingId
+        CohavoraLog.i(E2E_LOG_TAG, "Room", "leaveRoom meetingRef=${CohavoraLog.ref(endedId)}")
         val activeRoom = roomHandle
         if (activeRoom == 0L) {
             cleanupCurrentSession(keepRuntime = true)
             mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
-            return@post
+            return
         }
-        if (st.connectionState == RoomConnectionBannerState.Leaving) return@post
+        if (st.connectionState == RoomConnectionBannerState.Leaving) return
+        val remoteNoticeMsg = remoteEndReason?.let {
+            MeetingDisconnectNoticeFormatter.fromDisconnectReason(it)?.message
+        }
         stopSystemNetworkHints()
         speechTranscriptCoordinator.stopSpeechLocked()
         resetMeetingAssistantLocked()
@@ -1768,6 +1777,7 @@ class MeetingRoomEngine internal constructor(
                 startupCommitted = false,
                 operationalReady = false,
                 connectionState = RoomConnectionBannerState.Leaving,
+                bannerMessage = remoteNoticeMsg ?: it.bannerMessage,
                 participants = emptyList(),
                 spotlightParticipantId = null,
                 activeScreenShareTrackKey = null,
@@ -1785,6 +1795,9 @@ class MeetingRoomEngine internal constructor(
         speakingRefreshTask = null
         tickerTask?.cancel(false)
         tickerTask = null
+        if (remoteEndReason != null) {
+            mutableSessionEnded.tryEmit(endedId to remoteEndReason)
+        }
 
         val completeLeave: (MeetingDiagnosticOutcome) -> Unit = { outcome ->
             if (generation == leaveEpoch) {
@@ -1797,7 +1810,10 @@ class MeetingRoomEngine internal constructor(
                 val terminal = lifecycle.completeTeardown(leaveEpoch).snapshot
                 logLifecycle(leaveEpoch, "leave_complete", terminal)
                 cleanupCurrentSession(keepRuntime = true)
-                mutableUiState.value = MeetingRoomUiState(assistant = meetingAssistant.currentUiSnapshot())
+                mutableUiState.value = MeetingRoomUiState(
+                    bannerMessage = remoteNoticeMsg,
+                    assistant = meetingAssistant.currentUiSnapshot()
+                )
             }
         }
         val submitStatus = runCatchingLogged(E2E_LOG_TAG, "disconnect_room_async") {
@@ -5517,9 +5533,11 @@ class MeetingRoomEngine internal constructor(
                         if (closed.get() || generation != epoch || roomHandle != room) return@execute
                         directAudioCount = runCatching {
                             api.fillDirectAudioLevelsV4(room, directAudioLevelsBuf)
-                        }.getOrDefault(-1)
+                        }.onFailure { if (it is Error) throw it }.getOrDefault(-1)
                         val directStatus = if (useDirectFastPath) {
-                            runCatching { api.fillDirectTelemetryV4(room, directTelemetryBuf) }.getOrDefault(-1)
+                            runCatching { api.fillDirectTelemetryV4(room, directTelemetryBuf) }
+                                .onFailure { if (it is Error) throw it }
+                                .getOrDefault(-1)
                         } else {
                             -1
                         }
@@ -6830,8 +6848,20 @@ class MeetingRoomEngine internal constructor(
                         }
                     }
                     is MeetingModerationCodec.NotifyMeetingEvent.KickOff -> {
-                        if (ev.userId == localIdentity && (ev.reasonCode == 1 || ev.reasonCode == 2)) {
-                            leaveRoom()
+                        val isHostOrSessionKick =
+                            ev.reasonCode == 1 || ev.reasonCode == 2 ||
+                                (ev.reasonCode < 0 && ev.reason.isNotBlank())
+                        if (ev.userId == localIdentity && isHostOrSessionKick) {
+                            val disconnectReason = if (
+                                ev.reasonCode < 0 ||
+                                ev.reasonCode == 2 ||
+                                ev.reason.contains("host", ignoreCase = true)
+                            ) {
+                                "PARTICIPANT_REMOVED"
+                            } else {
+                                ev.reason.ifBlank { "PARTICIPANT_REMOVED" }
+                            }
+                            leaveRoomLocked(remoteEndReason = disconnectReason)
                         }
                     }
                     null -> Unit

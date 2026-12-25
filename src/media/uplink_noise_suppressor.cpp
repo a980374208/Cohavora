@@ -129,7 +129,7 @@ bool IsSafeRegularPluginFile(const std::string& raw_path, std::filesystem::path&
     }
     try {
         std::filesystem::path p = Utf8ToPath(raw_path);
-        if (HasParentTraversal(p)) {
+        if (!p.is_absolute() || HasParentTraversal(p)) {
             return false;
         }
         std::error_code ec;
@@ -284,6 +284,12 @@ ResolvedPlugin ResolveOrLoadPlugin(
             }
             if (rc == COHAVORA_PLUGIN_E2EE_BLOCKED) {
                 resolved.error_code = "e2ee_unsigned_plugin_blocked";
+                return false;
+            }
+            if (rc != COHAVORA_PLUGIN_ABI_MISMATCH || load_err != "plugin_entry_missing") {
+                if (report_invalid_as_error && resolved.error_code.empty()) {
+                    resolved.error_code = !load_err.empty() ? load_err : "plugin_verify_failed";
+                }
                 return false;
             }
         }

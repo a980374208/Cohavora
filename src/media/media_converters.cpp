@@ -169,16 +169,21 @@ void MediaConverters::ProcessWasapiAudioBuffer(
 void MediaConverters::ConvertYUY2ToRGBA(const uint8_t* yuy2, uint8_t* rgba, int width, int height, bool flip_v) {
     if (!yuy2 || !rgba || width <= 0 || height <= 0) return;
 
-    for (int y = 0; y < height; ++y) {
-        int src_y = flip_v ? (height - 1 - y) : y;
-        const uint8_t* p_src = yuy2 + (src_y * width * 2);
-        uint8_t* p_dst = rgba + (y * width * 4);
+    const std::size_t w = static_cast<std::size_t>(width);
+    const std::size_t h = static_cast<std::size_t>(height);
+    const std::size_t src_stride = ((w + 1u) / 2u) * 4u;
+    const std::size_t dst_stride = w * 4u;
 
-        for (int x = 0; x < width; x += 2) {
-            int y0 = p_src[0];
-            int u  = p_src[1];
-            int y1 = p_src[2];
-            int v  = p_src[3];
+    for (std::size_t y = 0; y < h; ++y) {
+        const std::size_t src_y = flip_v ? (h - 1u - y) : y;
+        const uint8_t* p_src = yuy2 + (src_y * src_stride);
+        uint8_t* p_dst = rgba + (y * dst_stride);
+
+        for (std::size_t x = 0; x + 1u < w; x += 2u) {
+            const int y0 = p_src[0];
+            const int u  = p_src[1];
+            const int y1 = p_src[2];
+            const int v  = p_src[3];
             p_src += 4;
 
             uint8_t r0, g0, b0;
@@ -197,6 +202,18 @@ void MediaConverters::ConvertYUY2ToRGBA(const uint8_t* yuy2, uint8_t* rgba, int 
 
             p_dst += 8;
         }
+
+        if ((w & 1u) != 0) {
+            const int y0 = p_src[0];
+            const int u  = p_src[1];
+            const int v  = p_src[3];
+            uint8_t r0, g0, b0;
+            YUVToRGB(y0, u, v, r0, g0, b0);
+            p_dst[0] = r0;
+            p_dst[1] = g0;
+            p_dst[2] = b0;
+            p_dst[3] = 255;
+        }
     }
 }
 
@@ -204,20 +221,24 @@ void MediaConverters::ConvertYUY2ToNV12(const uint8_t* yuy2, uint8_t* nv12, int 
     if (!yuy2 || !nv12 || width <= 0 || height <= 0) return;
 
     uint8_t* y_plane = nv12;
-    uint8_t* uv_plane = nv12 + (static_cast<std::size_t>(width) * height);
+    uint8_t* uv_plane = nv12 + (static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    const int yuy2_stride = ((width + 1) / 2) * 4;
     const int uv_stride = ((width + 1) / 2) * 2;
-    libyuv::YUY2ToNV12(yuy2, width * 2, y_plane, width, uv_plane, uv_stride, width, height);
+    libyuv::YUY2ToNV12(yuy2, yuy2_stride, y_plane, width, uv_plane, uv_stride, width, height);
 }
 
 void MediaConverters::ConvertRGB24ToRGBA(const uint8_t* rgb24, uint8_t* rgba, int width, int height, bool flip_v) {
     if (!rgb24 || !rgba || width <= 0 || height <= 0) return;
 
-    for (int y = 0; y < height; ++y) {
-        int src_y = flip_v ? (height - 1 - y) : y;
-        const uint8_t* p_src = rgb24 + (src_y * width * 3);
-        uint8_t* p_dst = rgba + (y * width * 4);
+    const std::size_t w = static_cast<std::size_t>(width);
+    const std::size_t h = static_cast<std::size_t>(height);
 
-        for (int x = 0; x < width; ++x) {
+    for (std::size_t y = 0; y < h; ++y) {
+        const std::size_t src_y = flip_v ? (h - 1u - y) : y;
+        const uint8_t* p_src = rgb24 + (src_y * w * 3u);
+        uint8_t* p_dst = rgba + (y * w * 4u);
+
+        for (std::size_t x = 0; x < w; ++x) {
             // DirectShow RGB24 is B, G, R
             p_dst[0] = p_src[2]; // R
             p_dst[1] = p_src[1]; // G
@@ -232,12 +253,15 @@ void MediaConverters::ConvertRGB24ToRGBA(const uint8_t* rgb24, uint8_t* rgba, in
 void MediaConverters::ConvertARGB32ToRGBA(const uint8_t* bgra, uint8_t* rgba, int width, int height, bool flip_v) {
     if (!bgra || !rgba || width <= 0 || height <= 0) return;
 
-    for (int y = 0; y < height; ++y) {
-        int src_y = flip_v ? (height - 1 - y) : y;
-        const uint8_t* p_src = bgra + (src_y * width * 4);
-        uint8_t* p_dst = rgba + (y * width * 4);
+    const std::size_t w = static_cast<std::size_t>(width);
+    const std::size_t h = static_cast<std::size_t>(height);
 
-        for (int x = 0; x < width; ++x) {
+    for (std::size_t y = 0; y < h; ++y) {
+        const std::size_t src_y = flip_v ? (h - 1u - y) : y;
+        const uint8_t* p_src = bgra + (src_y * w * 4u);
+        uint8_t* p_dst = rgba + (y * w * 4u);
+
+        for (std::size_t x = 0; x < w; ++x) {
             // Windows RGB32/ARGB is B, G, R, A
             p_dst[0] = p_src[2]; // R
             p_dst[1] = p_src[1]; // G
@@ -252,19 +276,23 @@ void MediaConverters::ConvertARGB32ToRGBA(const uint8_t* bgra, uint8_t* rgba, in
 void MediaConverters::ConvertNV12ToRGBA(const uint8_t* nv12, uint8_t* rgba, int width, int height, bool flip_v) {
     if (!nv12 || !rgba || width <= 0 || height <= 0) return;
 
+    const std::size_t w = static_cast<std::size_t>(width);
+    const std::size_t h = static_cast<std::size_t>(height);
+    const std::size_t uv_stride = ((w + 1u) / 2u) * 2u;
     const uint8_t* y_plane = nv12;
-    const uint8_t* uv_plane = nv12 + (width * height);
+    const uint8_t* uv_plane = nv12 + (w * h);
 
-    for (int y = 0; y < height; ++y) {
-        int src_y = flip_v ? (height - 1 - y) : y;
-        const uint8_t* p_y = y_plane + (src_y * width);
-        const uint8_t* p_uv = uv_plane + ((src_y / 2) * width);
-        uint8_t* p_dst = rgba + (y * width * 4);
+    for (std::size_t y = 0; y < h; ++y) {
+        const std::size_t src_y = flip_v ? (h - 1u - y) : y;
+        const uint8_t* p_y = y_plane + (src_y * w);
+        const uint8_t* p_uv = uv_plane + ((src_y / 2u) * uv_stride);
+        uint8_t* p_dst = rgba + (y * w * 4u);
 
-        for (int x = 0; x < width; ++x) {
-            int y_val = p_y[x];
-            int u_val = p_uv[(x & ~1) + 0];
-            int v_val = p_uv[(x & ~1) + 1];
+        for (std::size_t x = 0; x < w; ++x) {
+            const std::size_t uv_offset = (x & ~std::size_t{1});
+            const int y_val = p_y[x];
+            const int u_val = p_uv[uv_offset + 0u];
+            const int v_val = p_uv[uv_offset + 1u];
 
             uint8_t r, g, b;
             YUVToRGB(y_val, u_val, v_val, r, g, b);

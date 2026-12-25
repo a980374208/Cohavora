@@ -1,5 +1,9 @@
 #pragma once
 
+#if !defined(COHAVORA_ENABLE_DEBUG_OPTIONS)
+#define COHAVORA_ENABLE_DEBUG_OPTIONS 1
+#endif
+
 #include <QtCore/QString>
 #include <filesystem>
 
@@ -25,6 +29,9 @@ struct DebugStoragePaths final {
 #include <QtCore/qt_windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib")
+#endif
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -38,6 +45,11 @@ struct DebugStoragePaths final {
 
 namespace MeetingApp {
 inline bool NativeDebugOptionEnabled(int argc, char *const argv[]) noexcept {
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+	(void)argc;
+	(void)argv;
+	return false;
+#else
 	bool enabled = false;
 	for (int i = 1; i < argc; ++i) {
 		const auto argument = argv[i];
@@ -50,6 +62,7 @@ inline bool NativeDebugOptionEnabled(int argc, char *const argv[]) noexcept {
 		}
 	}
 	return enabled;
+#endif
 }
 
 #ifdef Q_OS_WIN
@@ -130,37 +143,59 @@ inline bool SafeAncestors(const std::filesystem::path &path) {
 }
 } // namespace
 
-inline DebugStoragePaths ResolveDebugStoragePaths(bool debugEnabled, const QString &root) {
-	DebugStoragePaths result;
-	if (!debugEnabled || root.isEmpty()) return result;
-	result.valid = false;
+inline bool EnsurePrivateDebugDirectory(
+	bool debugEnabled,
+	const QString &root,
+	std::filesystem::path *resolvedOut = nullptr) {
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+	(void)resolvedOut;
+	return !debugEnabled && root.isEmpty();
+#else
+	if (!debugEnabled || root.isEmpty()) return true;
 	const auto normalized = QDir::fromNativeSeparators(root);
 	// Local fully qualified drive paths only: no UNC/device namespace or drive-relative paths.
 	if (normalized.size() < 4 || !normalized.at(0).isLetter() ||
 		normalized.at(0).unicode() > 127 || normalized.at(1) != ':' ||
-		normalized.at(2) != '/') return result;
+		normalized.at(2) != '/') return false;
 	const auto components = normalized.mid(3).split('/');
 	const QRegularExpression reserved(QStringLiteral(
 		"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])($|\\.)"),
 		QRegularExpression::CaseInsensitiveOption);
 	for (const auto &component : components) {
 		if (component.isEmpty() || component == "." || component == ".." ||
-			component.endsWith(' ') || component.endsWith('.') || reserved.match(component).hasMatch()) return result;
+			component.endsWith(' ') || component.endsWith('.') || reserved.match(component).hasMatch()) return false;
 		for (const auto ch : component) {
-			if (ch.unicode() < 32 || QStringLiteral(":*?\"<>|").contains(ch)) return result;
+			if (ch.unicode() < 32 || QStringLiteral(":*?\"<>|").contains(ch)) return false;
 		}
 	}
-	result.root = std::filesystem::path(normalized.toStdWString());
+	const std::filesystem::path rootPath(normalized.toStdWString());
+	if (!debug_storage_detail::SafeAncestors(rootPath)) return false;
+	std::error_code parentError;
+	std::filesystem::create_directories(rootPath.parent_path(), parentError);
+	if (parentError || !debug_storage_detail::SafeAncestors(rootPath) ||
+		!debug_storage_detail::CreatePrivateRoot(rootPath)) return false;
+	if (resolvedOut) {
+		*resolvedOut = rootPath;
+	}
+	return true;
+#endif
+}
+
+inline DebugStoragePaths ResolveDebugStoragePaths(bool debugEnabled, const QString &root) {
+	DebugStoragePaths result;
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+	(void)debugEnabled;
+	(void)root;
+	return result;
+#else
+	if (!debugEnabled || root.isEmpty()) return result;
+	result.valid = false;
+	if (!EnsurePrivateDebugDirectory(debugEnabled, root, &result.root)) return result;
 	result.crashEvidence = result.root / L"crash-evidence";
 	result.diagnostics = result.root / L"diagnostics";
 	result.stabilityLedger = result.root / L"telemetry" / L"stability-ledger-v1.json";
 	result.telemetryReports = result.root / L"telemetry" / L"reports";
 	result.emojiCache = result.root / L"cache" / L"emoji";
-	if (!debug_storage_detail::SafeAncestors(result.root)) return result;
-	std::error_code parentError;
-	std::filesystem::create_directories(result.root.parent_path(), parentError);
-	if (parentError || !debug_storage_detail::SafeAncestors(result.root) ||
-		!debug_storage_detail::CreatePrivateRoot(result.root)) return result;
 	const auto ledgerAttributes = GetFileAttributesW(result.stabilityLedger.c_str());
 	if (ledgerAttributes != INVALID_FILE_ATTRIBUTES) {
 		if (ledgerAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) return result;
@@ -180,6 +215,7 @@ inline DebugStoragePaths ResolveDebugStoragePaths(bool debugEnabled, const QStri
 	result.valid = true;
 	result.enabled = true;
 	return result;
+#endif
 }
 #else
 namespace debug_storage_detail {
@@ -201,8 +237,39 @@ struct Directory {
     }
 };
 }
+inline bool EnsurePrivateDebugDirectory(
+    bool debugEnabled,
+    const QString &root,
+    std::filesystem::path *resolvedOut = nullptr) {
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+    (void)resolvedOut;
+    return !debugEnabled && root.isEmpty();
+#else
+    if (!debugEnabled || root.isEmpty()) return true;
+    if (!root.startsWith('/') || root.contains(QChar(0))) return false;
+    const auto parts = root.mid(1).split('/');
+    for (const auto &part : parts) {
+        if (part.isEmpty() || part == "." || part == "..") return false;
+    }
+    debug_storage_detail::Directory directory{::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (directory.fd < 0) return false;
+    for (const auto &part : parts) {
+        if (!directory.descend(part.toUtf8().constData(), true)) return false;
+    }
+    if (!directory.isPrivate()) return false;
+    if (resolvedOut) {
+        *resolvedOut = cohavora::platform::PathFromQString(root);
+    }
+    return true;
+#endif
+}
 inline DebugStoragePaths ResolveDebugStoragePaths(bool debugEnabled, const QString &root) {
     DebugStoragePaths result;
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+    (void)debugEnabled;
+    (void)root;
+    return result;
+#else
     if (!debugEnabled || root.isEmpty()) return result;
     result.valid = false;
     if (!root.startsWith('/') || root.contains(QChar(0))) return result;
@@ -235,6 +302,7 @@ inline DebugStoragePaths ResolveDebugStoragePaths(bool debugEnabled, const QStri
     result.emojiCache = result.root / "cache" / "emoji";
     result.valid = result.enabled = true;
     return result;
+#endif
 }
 #endif
 } // namespace MeetingApp

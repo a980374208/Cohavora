@@ -569,7 +569,19 @@ export class KernelNativeBridge {
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(roomHandle);
     KernelNativeBridge.roomRecords.delete(roomHandle);
+    const orphanWbHandles: Array<number> = [];
+    KernelNativeBridge.whiteboardRecords.forEach((wbRec: WhiteboardBindingRecord, wbId: number) => {
+      if (wbRec.roomHandle === roomHandle) {
+        orphanWbHandles.push(wbId);
+      }
+    });
+    for (let i: number = 0; i < orphanWbHandles.length; i++) {
+      KernelNativeBridge.whiteboardRecords.delete(orphanWbHandles[i]);
+    }
     if (rec !== undefined) {
+      KernelNativeBridge.zeroArrayBuffer(rec.lastSharedKey);
+      rec.lastSharedKey = new ArrayBuffer(0);
+      rec.lastKeyEpoch = 0;
       const pendingCbs: Array<(ok: boolean, trackSid: string, detail: string) => void> = [];
       rec.pendingPublishCallbacks.forEach((cb: (ok: boolean, trackSid: string, detail: string) => void) => {
         pendingCbs.push(cb);
@@ -1410,6 +1422,7 @@ export class KernelNativeBridge {
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomE2eeSetSharedKey', roomHandle);
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
     if (rec !== undefined) {
+      KernelNativeBridge.zeroArrayBuffer(rec.lastSharedKey);
       rec.lastSharedKey = keyBytes.slice(0);
       rec.lastKeyEpoch = keyEpoch;
       if (!rec.e2eeEnabled) {
@@ -1434,21 +1447,23 @@ export class KernelNativeBridge {
       return {
         enabled: false,
         backendAvailable: false,
+        encryptionType: 0,
+        policyRevision: 0,
         keyEpoch: 0,
         keyFingerprint: '',
-        encryptedFrames: 0,
-        decryptedFrames: 0,
-        decryptErrors: 0
+        protectedTrackCount: 0,
+        activeTrackCount: 0
       };
     }
     return {
       enabled: es.enabled,
       backendAvailable: es.backendAvailable,
+      encryptionType: es.encryptionType,
+      policyRevision: es.policyRevision,
       keyEpoch: es.installEpoch,
       keyFingerprint: `rev:${es.policyRevision}/tracks:${es.protectedTrackCount}/${es.activeTrackCount}`,
-      encryptedFrames: es.protectedTrackCount,
-      decryptedFrames: es.activeTrackCount,
-      decryptErrors: 0
+      protectedTrackCount: es.protectedTrackCount,
+      activeTrackCount: es.activeTrackCount
     };
   }
 

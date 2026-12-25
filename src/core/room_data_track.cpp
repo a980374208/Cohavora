@@ -1714,8 +1714,20 @@ void Room::OnIncomingDataTrackPacket(const std::vector<uint8_t>& payload, uint64
 }
 
 void Room::PrepareDataTracksForFullRestartLocked() {
-    reconnect_data_track_records_.clear();
-    reconnect_data_sub_records_.clear();
+    reconnect_data_track_records_.erase(
+        std::remove_if(
+            reconnect_data_track_records_.begin(),
+            reconnect_data_track_records_.end(),
+            [](const ReconnectLocalDataTrackRecord& rec) {
+                const auto live = rec.track.lock();
+                return !live || !live->IsPublished();
+            }),
+        reconnect_data_track_records_.end());
+    for (auto& rec : reconnect_data_track_records_) {
+        if (auto live = rec.track.lock()) {
+            live->SetRepublishing(true);
+        }
+    }
 
     for (const auto& [pub_handle, entry] : local_data_tracks_) {
         if (!entry || entry->unpublished) continue;
@@ -1723,15 +1735,49 @@ void Room::PrepareDataTracksForFullRestartLocked() {
         if (!live || !live->IsPublished()) continue;
         entry->republishing = true;
         live->SetRepublishing(true);
-        reconnect_data_track_records_.push_back({
-            pub_handle,
-            entry->info.name,
-            entry->info.uses_e2ee,
-            entry->info.schema,
-            entry->info.frame_encoding,
-            live,
-        });
+        auto existing = std::find_if(
+            reconnect_data_track_records_.begin(),
+            reconnect_data_track_records_.end(),
+            [pub_handle](const ReconnectLocalDataTrackRecord& rec) {
+                return rec.pub_handle == pub_handle;
+            });
+        if (existing != reconnect_data_track_records_.end()) {
+            existing->name = entry->info.name;
+            existing->uses_e2ee = entry->info.uses_e2ee;
+            existing->schema = entry->info.schema;
+            existing->frame_encoding = entry->info.frame_encoding;
+            existing->track = live;
+        } else {
+            reconnect_data_track_records_.push_back({
+                pub_handle,
+                entry->info.name,
+                entry->info.uses_e2ee,
+                entry->info.schema,
+                entry->info.frame_encoding,
+                live,
+            });
+        }
     }
+
+    for (auto& sub_rec : reconnect_data_sub_records_) {
+        sub_rec.streams.erase(
+            std::remove_if(
+                sub_rec.streams.begin(),
+                sub_rec.streams.end(),
+                [](const std::weak_ptr<DataTrackStream>& weak_s) {
+                    const auto s = weak_s.lock();
+                    return !s || s->IsClosed() || s->IsEos();
+                }),
+            sub_rec.streams.end());
+    }
+    reconnect_data_sub_records_.erase(
+        std::remove_if(
+            reconnect_data_sub_records_.begin(),
+            reconnect_data_sub_records_.end(),
+            [](const ReconnectRemoteDataSubRecord& sub_rec) {
+                return sub_rec.streams.empty();
+            }),
+        reconnect_data_sub_records_.end());
 
     for (auto& [sid, entry] : remote_data_tracks_) {
         (void)sid;
@@ -1744,14 +1790,41 @@ void Room::PrepareDataTracksForFullRestartLocked() {
             }
         }
         if (!live_streams.empty()) {
-            reconnect_data_sub_records_.push_back({
-                entry->publisher_identity,
-                entry->info.name,
-                entry->info.sid,
-                entry->target_fps,
-                entry->max_partial_frames.load(std::memory_order_acquire),
-                std::move(live_streams),
-            });
+            auto existing = std::find_if(
+                reconnect_data_sub_records_.begin(),
+                reconnect_data_sub_records_.end(),
+                [&](const ReconnectRemoteDataSubRecord& sub_rec) {
+                    return sub_rec.publisher_identity == entry->publisher_identity &&
+                        sub_rec.track_name == entry->info.name;
+                });
+            if (existing != reconnect_data_sub_records_.end()) {
+                existing->previous_sid = entry->info.sid;
+                existing->target_fps = entry->target_fps;
+                existing->max_partial_frames =
+                    entry->max_partial_frames.load(std::memory_order_acquire);
+                for (const auto& candidate : live_streams) {
+                    const auto cand_ptr = candidate.lock();
+                    if (!cand_ptr) continue;
+                    const bool dup = std::any_of(
+                        existing->streams.begin(),
+                        existing->streams.end(),
+                        [&](const std::weak_ptr<DataTrackStream>& cur) {
+                            return cur.lock().get() == cand_ptr.get();
+                        });
+                    if (!dup) {
+                        existing->streams.push_back(candidate);
+                    }
+                }
+            } else {
+                reconnect_data_sub_records_.push_back({
+                    entry->publisher_identity,
+                    entry->info.name,
+                    entry->info.sid,
+                    entry->target_fps,
+                    entry->max_partial_frames.load(std::memory_order_acquire),
+                    std::move(live_streams),
+                });
+            }
             // Detach streams from the old session's entry so terminal teardown of
             // the old session does not spuriously push EOS before recovery tries.
             entry->active_streams.clear();
@@ -1887,70 +1960,82 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
 
     // 1. Restore remote subscriptions against the newly joined participant tracks.
     std::vector<std::shared_ptr<DataTrackStream>> orphaned_streams;
+    std::vector<std::shared_ptr<LocalDataTrack>> aborted_locals;
     std::vector<proto::SignalRequest> resub_requests;
+    bool aborted_step1 = false;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation) ||
             connection_state_ != ConnectionState::Connected) {
             for (auto& rec : local_records) {
-                if (auto t = rec.track.lock()) t->MarkUnpublishedInternal();
+                if (auto t = rec.track.lock()) aborted_locals.push_back(std::move(t));
             }
             for (auto& srec : remote_records) {
                 for (const auto& w : srec.streams) {
                     if (auto s = w.lock()) orphaned_streams.push_back(std::move(s));
                 }
             }
-            co_return;
-        }
-
-        std::weak_ptr<Room> weak_self = weak_from_this();
-        for (auto& rec : remote_records) {
-            std::shared_ptr<RemoteDataTrackEntry> matched;
-            for (const auto& [new_sid, entry] : remote_data_tracks_) {
-                (void)new_sid;
-                if (!entry || !entry->published) continue;
-                if (entry->publisher_identity == rec.publisher_identity &&
-                    entry->info.name == rec.track_name) {
-                    matched = entry;
-                    break;
+            aborted_step1 = true;
+        } else {
+            std::weak_ptr<Room> weak_self = weak_from_this();
+            for (auto& rec : remote_records) {
+                std::shared_ptr<RemoteDataTrackEntry> matched;
+                for (const auto& [new_sid, entry] : remote_data_tracks_) {
+                    (void)new_sid;
+                    if (!entry || !entry->published) continue;
+                    if (entry->publisher_identity == rec.publisher_identity &&
+                        entry->info.name == rec.track_name) {
+                        matched = entry;
+                        break;
+                    }
                 }
-            }
-            if (!matched) {
+                if (!matched) {
+                    for (const auto& w : rec.streams) {
+                        if (auto s = w.lock()) orphaned_streams.push_back(std::move(s));
+                    }
+                    continue;
+                }
+                matched->max_partial_frames.store(
+                    std::max<size_t>(1, rec.max_partial_frames), std::memory_order_release);
+                if (rec.target_fps.has_value()) {
+                    matched->target_fps = rec.target_fps;
+                }
+                const std::string new_sid = matched->info.sid;
+                size_t attached = 0;
                 for (const auto& w : rec.streams) {
-                    if (auto s = w.lock()) orphaned_streams.push_back(std::move(s));
+                    if (auto s = w.lock(); s && !s->IsClosed() && !s->IsEos()) {
+                        s->SetCloseHandler([weak_self, new_sid, generation]() {
+                            if (auto self = weak_self.lock()) {
+                                self->OnDataTrackStreamClosed(new_sid, generation);
+                            }
+                        });
+                        matched->active_streams.push_back(s);
+                        ++attached;
+                    }
                 }
-                continue;
-            }
-            matched->max_partial_frames.store(
-                std::max<size_t>(1, rec.max_partial_frames), std::memory_order_release);
-            if (rec.target_fps.has_value()) {
-                matched->target_fps = rec.target_fps;
-            }
-            const std::string new_sid = matched->info.sid;
-            size_t attached = 0;
-            for (const auto& w : rec.streams) {
-                if (auto s = w.lock(); s && !s->IsClosed() && !s->IsEos()) {
-                    s->SetCloseHandler([weak_self, new_sid, generation]() {
-                        if (auto self = weak_self.lock()) {
-                            self->OnDataTrackStreamClosed(new_sid, generation);
-                        }
-                    });
-                    matched->active_streams.push_back(s);
-                    ++attached;
+                if (attached > 0 && matched->sub_state == RemoteDataTrackEntry::SubState::None) {
+                    matched->sub_state = RemoteDataTrackEntry::SubState::Pending;
+                    proto::SignalRequest req;
+                    auto* upd = req.mutable_update_data_subscription()->add_updates();
+                    upd->set_track_sid(new_sid);
+                    upd->set_subscribe(true);
+                    if (matched->target_fps.has_value()) {
+                        upd->mutable_options()->set_target_fps(*matched->target_fps);
+                    }
+                    resub_requests.push_back(std::move(req));
                 }
-            }
-            if (attached > 0 && matched->sub_state == RemoteDataTrackEntry::SubState::None) {
-                matched->sub_state = RemoteDataTrackEntry::SubState::Pending;
-                proto::SignalRequest req;
-                auto* upd = req.mutable_update_data_subscription()->add_updates();
-                upd->set_track_sid(new_sid);
-                upd->set_subscribe(true);
-                if (matched->target_fps.has_value()) {
-                    upd->mutable_options()->set_target_fps(*matched->target_fps);
-                }
-                resub_requests.push_back(std::move(req));
             }
         }
+    }
+
+    if (aborted_step1) {
+        for (const auto& t : aborted_locals) {
+            if (t) t->MarkUnpublishedInternal();
+        }
+        for (const auto& s : orphaned_streams) {
+            if (s) s->PushEos(std::nullopt);
+        }
+        co_return;
     }
 
     for (const auto& s : orphaned_streams) {
@@ -1965,39 +2050,48 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
         std::pair<LocalDataTrack::TryPushHandler, LocalDataTrack::UnpublishHandler>>>
         rebound_locals;
     std::vector<proto::SignalRequest> repub_requests;
+    bool aborted_step2 = false;
     {
         std::lock_guard lock(room_mutex_);
         if (!IsNativeGenerationCurrentLocked(generation) ||
             connection_state_ != ConnectionState::Connected) {
             for (auto& rec : local_records) {
-                if (auto t = rec.track.lock()) t->MarkUnpublishedInternal();
+                if (auto t = rec.track.lock()) aborted_locals.push_back(std::move(t));
             }
-            co_return;
-        }
-        for (const auto& [id, definition] : local_data_track_schemas_) {
-            repub_requests.push_back(StoreSchemaRequest(id, definition));
-        }
-        for (const auto& rec : local_records) {
-            auto live = rec.track.lock();
-            if (!live || !live->IsPublished()) continue;
-            auto entry = std::make_shared<LocalDataTrackEntry>();
-            entry->pub_handle = rec.pub_handle;
-            entry->info = live->info();
-            entry->republishing = true;
-            entry->track = live;
-            entry->packetizer = std::make_unique<data_track::DtpPacketizer>(rec.pub_handle);
-            // Rebind hooks to the new session generation while keeping original LocalDataTrack alive.
-            rebound_locals.emplace_back(live, MakeLocalDataTrackHandlers(rec.pub_handle, generation));
-            local_data_tracks_[rec.pub_handle] = std::move(entry);
+            aborted_step2 = true;
+        } else {
+            for (const auto& [id, definition] : local_data_track_schemas_) {
+                repub_requests.push_back(StoreSchemaRequest(id, definition));
+            }
+            for (const auto& rec : local_records) {
+                auto live = rec.track.lock();
+                if (!live || !live->IsPublished()) continue;
+                auto entry = std::make_shared<LocalDataTrackEntry>();
+                entry->pub_handle = rec.pub_handle;
+                entry->info = live->info();
+                entry->republishing = true;
+                entry->track = live;
+                entry->packetizer = std::make_unique<data_track::DtpPacketizer>(rec.pub_handle);
+                // Rebind hooks to the new session generation while keeping original LocalDataTrack alive.
+                rebound_locals.emplace_back(live, MakeLocalDataTrackHandlers(rec.pub_handle, generation));
+                local_data_tracks_[rec.pub_handle] = std::move(entry);
 
-            proto::SignalRequest req;
-            auto* pub = req.mutable_publish_data_track_request();
-            pub->set_pub_handle(rec.pub_handle);
-            pub->set_name(rec.name);
-            data_track::WriteMetadata(rec.schema, rec.frame_encoding, *pub);
-            pub->set_encryption(rec.uses_e2ee ? proto::Encryption::GCM : proto::Encryption::NONE);
-            repub_requests.push_back(std::move(req));
+                proto::SignalRequest req;
+                auto* pub = req.mutable_publish_data_track_request();
+                pub->set_pub_handle(rec.pub_handle);
+                pub->set_name(rec.name);
+                data_track::WriteMetadata(rec.schema, rec.frame_encoding, *pub);
+                pub->set_encryption(rec.uses_e2ee ? proto::Encryption::GCM : proto::Encryption::NONE);
+                repub_requests.push_back(std::move(req));
+            }
         }
+    }
+
+    if (aborted_step2) {
+        for (const auto& t : aborted_locals) {
+            if (t) t->MarkUnpublishedInternal();
+        }
+        co_return;
     }
 
     for (auto& [live, handlers] : rebound_locals) {

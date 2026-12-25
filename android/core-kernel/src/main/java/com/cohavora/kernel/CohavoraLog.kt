@@ -118,6 +118,7 @@ inline fun <T> runCatchingLogged(tag: String, op: String, block: () -> T): Resul
         Result.success(block())
     } catch (t: Throwable) {
         if (t is java.util.concurrent.CancellationException) throw t
+        if (t is Error) throw t
         CohavoraLog.w(tag, op, t)
         Result.failure(t)
     }

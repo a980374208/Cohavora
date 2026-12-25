@@ -10,6 +10,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QThread>
 #include <QtCore/QDebug>
+#include <QtWidgets/QApplication>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -36,6 +37,7 @@ constexpr size_t kMaxResources = 128, kMaxCommands = 65536;
 constexpr int64_t kPresentTimeoutMs = 1000, kStartupTimeoutMs = 5000;
 std::atomic<unsigned> activeWorkers{0};
 std::atomic<bool> presentationQuarantined{false};
+bool drainingOwners = false;
 RenderGpuFailure Failure(lk_render_result result, bool creation = false) {
     switch (result) {
     case LK_RENDER_DEVICE_LOST: return RenderGpuFailure::DeviceLost;
@@ -502,8 +504,30 @@ ModuleVideoCanvas::ModuleVideoCanvas(std::shared_ptr<BackendModule> module, QWid
 ModuleVideoCanvas::~ModuleVideoCanvas() { stopRendering(); releaseRenderer(); delete surface_; }
 QString ModuleVideoCanvas::backendName() const { return QStringLiteral("DX11"); }
 QWindow* ModuleVideoCanvas::windowSurface() const { return surface_; }
+void ModuleVideoCanvas::drainRenderOwners(std::function<void(bool)> done) {
+    drainingOwners = true;
+    for (auto* widget : QApplication::allWidgets()) {
+        if (auto* canvas = dynamic_cast<ModuleVideoCanvas*>(widget)) {
+            canvas->shutdownRenderer();
+        }
+    }
+    if (!activeWorkers.load()) {
+        if (done) done(false);
+        return;
+    }
+    auto* timer = new QTimer(qApp);
+    connect(timer, &QTimer::timeout, timer, [timer, deadline = Now() + kStartupTimeoutMs,
+            done = std::move(done)] {
+        const bool retained = activeWorkers.load() != 0;
+        if (retained && Now() < deadline) return;
+        timer->stop();
+        timer->deleteLater();
+        if (done) done(retained);
+    });
+    timer->start(20);
+}
 void ModuleVideoCanvas::startWorker() {
-    if (worker_ || failed_ || !surface_ || !module_) return;
+    if (worker_ || failed_ || !surface_ || !module_ || drainingOwners) return;
     // Cap owners even when teardown hangs, and do not create more devices after
     // a timeout. A stranded owner is never terminated or joined from the UI.
     if (presentationQuarantined.load() || activeWorkers.load() >= 4) {

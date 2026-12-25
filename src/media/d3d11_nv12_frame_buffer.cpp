@@ -1,4 +1,5 @@
 #include "d3d11_nv12_frame_buffer.h"
+#include "platform/win/shared_d3d11_device_manager.h"
 #include "rtc/video_frame.h"
 #include "api/video/video_frame.h"
 
@@ -422,9 +423,16 @@ bool D3d11Nv12FrameBuffer::PreparePreview(lk_render_dx11_texture_view& view) con
     const auto sequence = ++pool.preview_sequence_;
     if (FAILED(pool.preview_context_->Signal(pool.preview_ready_.Get(), sequence))) return false;
     pool.preview_context_->Flush();
-    view = {sizeof(view), uint32_t(width_), uint32_t(height_), adapter_luid_.LowPart,
-        adapter_luid_.HighPart, 0, reinterpret_cast<uintptr_t>(shared_handle_),
-        reinterpret_cast<uintptr_t>(pool.preview_ready_handle_), sequence, allocation};
+    view = {};
+    view.struct_size = sizeof(view);
+    view.width = uint32_t(width_);
+    view.height = uint32_t(height_);
+    view.adapter_low = adapter_luid_.LowPart;
+    view.adapter_high = adapter_luid_.HighPart;
+    view.texture_handle = reinterpret_cast<uintptr_t>(shared_handle_);
+    view.ready_fence_handle = reinterpret_cast<uintptr_t>(pool.preview_ready_handle_);
+    view.ready_value = sequence;
+    view.allocation_id = allocation;
     return true;
 }
 
@@ -518,15 +526,16 @@ webrtc::scoped_refptr<webrtc::NV12BufferInterface> D3d11Nv12FrameBuffer::ToNV12(
             }
         }
     }
-    nv12->InitializeData();
-    cached_nv12_ = nv12;
-    return cached_nv12_;
+    return nullptr;
 }
 
 webrtc::scoped_refptr<webrtc::I420BufferInterface> D3d11Nv12FrameBuffer::ToI420() {
     auto nv12 = ToNV12();
+    if (!nv12) {
+        return nullptr;
+    }
     std::lock_guard<std::mutex> lock(readback_mutex_);
-    if (!cached_i420_ && nv12) {
+    if (!cached_i420_) {
         cached_i420_ = nv12->ToI420();
     }
     return cached_i420_;
@@ -534,8 +543,11 @@ webrtc::scoped_refptr<webrtc::I420BufferInterface> D3d11Nv12FrameBuffer::ToI420(
 
 const webrtc::I420BufferInterface* D3d11Nv12FrameBuffer::GetI420() const {
     auto nv12 = ToNV12();
+    if (!nv12) {
+        return nullptr;
+    }
     std::lock_guard<std::mutex> lock(readback_mutex_);
-    if (!cached_i420_ && nv12) {
+    if (!cached_i420_) {
         cached_i420_ = nv12->ToI420();
     }
     return cached_i420_.get();
@@ -600,10 +612,17 @@ webrtc::scoped_refptr<webrtc::VideoFrameBuffer> D3d11Nv12FrameBuffer::CropAndSca
 D3d11Nv12TexturePool::D3d11Nv12TexturePool(
     Microsoft::WRL::ComPtr<ID3D11Device> device,
     LUID adapter_luid,
-    std::shared_ptr<std::mutex> device_context_mutex)
-    : device_(std::move(device)),
+    std::shared_ptr<std::mutex> device_context_mutex,
+    std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry)
+    : shared_device_entry_(shared_device_entry
+          ? std::move(shared_device_entry)
+          : (device ? win::SharedD3d11DeviceManager::Instance().FindLiveEntryForDevice(device.Get())
+                    : nullptr)),
+      device_(std::move(device)),
       adapter_luid_(adapter_luid),
-      device_context_mutex_(std::move(device_context_mutex)) {}
+      device_context_mutex_(!device_context_mutex && shared_device_entry_
+          ? shared_device_entry_->context_mutex
+          : std::move(device_context_mutex)) {}
 
 D3d11Nv12TexturePool::~D3d11Nv12TexturePool() {
     Clear();

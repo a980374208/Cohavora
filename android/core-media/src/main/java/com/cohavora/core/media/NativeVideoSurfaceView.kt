@@ -91,6 +91,8 @@ private class SurfaceLeaseState {
     var activeLease: SurfaceLease? = null
     var activeTextureView: TextureView? = null
     var hadCameraGeometry: Boolean = false
+    val directSurfaceBlocked = AtomicBoolean(false)
+    val disposed = AtomicBoolean(false)
     val textureLeases = HashMap<SurfaceTexture, Pair<Surface, SurfaceLease>>()
 }
 
@@ -145,6 +147,7 @@ fun NativeVideoSurfaceView(
             val toDetach = when {
                 owned == null -> null
                 targetSurface == null || targetSurface === owned -> {
+                    state.directSurfaceBlocked.set(true)
                     state.activeDirectSurface = null
                     state.activeSurface = null
                     owned
@@ -152,6 +155,7 @@ fun NativeVideoSurfaceView(
                 else -> null
             }
             if (toDetach != null) {
+                state.directSurfaceBlocked.set(true)
                 val latch = CountDownLatch(1)
                 latestDestroyed(trackKey, toDetach) { latch.countDown() }
                 runCatching { latch.await(500L, TimeUnit.MILLISECONDS) }
@@ -159,7 +163,10 @@ fun NativeVideoSurfaceView(
         }
 
         DisposableEffect(trackKey, isZOrderMediaOverlay, preferDirect) {
+            state.disposed.set(false)
             onDispose {
+                state.disposed.set(true)
+                state.directSurfaceBlocked.set(true)
                 state.activeTextureView = null
                 if (preferDirect) {
                     detachDirectSurfaceSync(null)
@@ -195,6 +202,7 @@ fun NativeVideoSurfaceView(
                         }
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
+                                if (state.disposed.get()) return
                                 val surface = holder.surface
                                 if (surface == null || !surface.isValid) return
                                 val rect = holder.surfaceFrame
@@ -202,6 +210,8 @@ fun NativeVideoSurfaceView(
                                 val h = if (rect != null && rect.height() > 0) rect.height() else this@apply.height
                                 if (w > 0 && h > 0) {
                                     detachDirectSurfaceSync(null)
+                                    if (state.disposed.get() || !surface.isValid) return
+                                    state.directSurfaceBlocked.set(false)
                                     state.activeDirectSurface = surface
                                     state.activeSurface = surface
                                     latestAvailable(trackKey, surface, w, h)
@@ -214,20 +224,23 @@ fun NativeVideoSurfaceView(
                                 width: Int,
                                 height: Int
                             ) {
-                                if (width <= 0 || height <= 0) return
+                                if (state.disposed.get() || width <= 0 || height <= 0) return
                                 val surface = holder.surface
                                 if (surface == null || !surface.isValid) return
                                 if (state.activeDirectSurface !== surface) {
                                     detachDirectSurfaceSync(null)
+                                    if (state.disposed.get() || !surface.isValid) return
+                                    state.directSurfaceBlocked.set(false)
                                     state.activeDirectSurface = surface
                                     state.activeSurface = surface
                                     latestAvailable(trackKey, surface, width, height)
-                                } else {
+                                } else if (!state.directSurfaceBlocked.get()) {
                                     latestResized(trackKey, width, height)
                                 }
                             }
 
                             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                state.directSurfaceBlocked.set(true)
                                 detachDirectSurfaceSync(holder.surface)
                             }
                         })

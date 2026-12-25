@@ -701,7 +701,14 @@ public:
             }
             const int32_t target_w = meta.has_dimensions ? meta.width : configured_width_;
             const int32_t target_h = meta.has_dimensions ? meta.height : configured_height_;
-            if (!codec_ || !started_ || target_w != width_ || target_h != height_) {
+            int32_t current_w = 0;
+            int32_t current_h = 0;
+            {
+                std::lock_guard<std::mutex> lock(format_mutex_);
+                current_w = width_;
+                current_h = height_;
+            }
+            if (!codec_ || !started_ || target_w != current_w || target_h != current_h) {
                 CloseSession();
                 if (!StartSession(target_w, target_h)) {
                     need_key_ = true;
@@ -864,13 +871,16 @@ private:
         }
 
         codec_ = codec;
-        width_ = w;
-        height_ = h;
-        stride_ = w;
-        slice_height_ = h;
-        output_format_ = preferred_pixel_format_;
+        {
+            std::lock_guard<std::mutex> lock(format_mutex_);
+            width_ = w;
+            height_ = h;
+            stride_ = w;
+            slice_height_ = h;
+            output_format_ = preferred_pixel_format_;
+        }
         codec_error_.store(false, std::memory_order_release);
-        logged_copy_error_ = false;
+        logged_copy_error_.store(false, std::memory_order_release);
 
         OH_AVCodecCallback cb{};
         cb.onError = &OnCodecError;
@@ -888,8 +898,8 @@ private:
         auto build_decode_format = [&](bool include_optional_hints) -> OH_AVFormat* {
             OH_AVFormat* fmt = OH_AVFormat_Create();
             if (!fmt) return nullptr;
-            OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_WIDTH, width_);
-            OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_HEIGHT, height_);
+            OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_WIDTH, w);
+            OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_HEIGHT, h);
             OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_PIXEL_FORMAT, preferred_pixel_format_);
             if (include_optional_hints) {
                 OH_AVCapability* cap = codec_name_.empty()
@@ -922,7 +932,7 @@ private:
         if (cfg_res != AV_ERR_OK) {
             COHAVORA_OHOS_LOGW(
                 "OHOS AVCodec decoder Configure(%{public}dx%{public}d, with_hints) failed: %{public}d, retrying baseline",
-                width_, height_, static_cast<int32_t>(cfg_res));
+                w, h, static_cast<int32_t>(cfg_res));
             OH_AVFormat* base_fmt = build_decode_format(/*include_optional_hints=*/false);
             if (!base_fmt) {
                 CloseSession();
@@ -933,7 +943,7 @@ private:
         }
         if (cfg_res != AV_ERR_OK) {
             COHAVORA_OHOS_LOGE("OHOS AVCodec decoder Configure(%{public}dx%{public}d, pf=%{public}d) failed: %{public}d",
-                               width_, height_, preferred_pixel_format_, static_cast<int32_t>(cfg_res));
+                               w, h, preferred_pixel_format_, static_cast<int32_t>(cfg_res));
             CloseSession();
             return false;
         }
@@ -941,7 +951,7 @@ private:
         surface_output_ = false;
         accepting_decoded_frames_.store(true, std::memory_order_release);
         if (is_hardware_) {
-            reader_ = OhosNativeImageReader::Create(width_, height_, LK_NATIVE_PATH_REMOTE_DECODE, false);
+            reader_ = OhosNativeImageReader::Create(w, h, LK_NATIVE_PATH_REMOTE_DECODE, false);
             if (reader_ && reader_->window() &&
                 OH_VideoDecoder_SetSurface(codec_, reader_->window()) == AV_ERR_OK) {
                 surface_output_ = true;
@@ -969,9 +979,18 @@ private:
         }
 
         started_ = true;
+        int32_t log_w = w;
+        int32_t log_h = h;
+        int32_t log_pf = preferred_pixel_format_;
+        {
+            std::lock_guard<std::mutex> lock(format_mutex_);
+            log_w = width_;
+            log_h = height_;
+            log_pf = output_format_;
+        }
         COHAVORA_OHOS_LOGI(
             "OHOS AVCodec decoder session started: name=%{public}s, %{public}dx%{public}d, hw=%{public}d, surface=%{public}d, pf=%{public}d",
-            codec_name_.c_str(), width_, height_, is_hardware_ ? 1 : 0, surface_output_ ? 1 : 0, output_format_);
+            codec_name_.c_str(), log_w, log_h, is_hardware_ ? 1 : 0, surface_output_ ? 1 : 0, log_pf);
         return true;
     }
 
@@ -1038,27 +1057,57 @@ private:
             crop_right >= crop_left && crop_bottom >= crop_top;
         const int32_t crop_w = has_crop ? (crop_right - crop_left + 1) : 0;
         const int32_t crop_h = has_crop ? (crop_bottom - crop_top + 1) : 0;
-        if (crop_w > 0 && crop_h > 0) {
-            self->width_ = crop_w;
-            self->height_ = crop_h;
-        } else {
-            if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &pic_w) && pic_w > 0) {
-                self->width_ = pic_w;
-            } else if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &w) && w > 0) {
-                self->width_ = w;
+        const bool has_stride = OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_STRIDE, &s) && s > 0;
+        const bool has_slice_h =
+            OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_SLICE_HEIGHT, &sh) && sh > 0;
+        const bool has_pf = OH_AVFormat_GetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, &pf);
+        const bool has_pic_w =
+            OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &pic_w) && pic_w > 0;
+        const bool has_w = OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &w) && w > 0;
+        const bool has_pic_h =
+            OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &pic_h) && pic_h > 0;
+        const bool has_h = OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &h) && h > 0;
+
+        int32_t log_w = 0;
+        int32_t log_h = 0;
+        int32_t log_stride = 0;
+        int32_t log_slice_h = 0;
+        int32_t log_pf = 0;
+        {
+            std::lock_guard<std::mutex> lock(self->format_mutex_);
+            int32_t next_w = self->width_;
+            int32_t next_h = self->height_;
+            if (crop_w > 0 && crop_h > 0) {
+                next_w = crop_w;
+                next_h = crop_h;
+            } else {
+                if (has_pic_w) {
+                    next_w = pic_w;
+                } else if (has_w) {
+                    next_w = w;
+                }
+                if (has_pic_h) {
+                    next_h = pic_h;
+                } else if (has_h) {
+                    next_h = h;
+                }
             }
-            if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &pic_h) && pic_h > 0) {
-                self->height_ = pic_h;
-            } else if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &h) && h > 0) {
-                self->height_ = h;
+            self->width_ = next_w;
+            self->height_ = next_h;
+            self->stride_ = has_stride ? s : next_w;
+            self->slice_height_ = has_slice_h ? sh : next_h;
+            if (has_pf) {
+                self->output_format_ = pf;
             }
+            log_w = self->width_;
+            log_h = self->height_;
+            log_stride = self->stride_;
+            log_slice_h = self->slice_height_;
+            log_pf = self->output_format_;
         }
-        if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_STRIDE, &s) && s > 0) self->stride_ = s;
-        if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_SLICE_HEIGHT, &sh) && sh > 0) self->slice_height_ = sh;
-        if (OH_AVFormat_GetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, &pf)) self->output_format_ = pf;
         COHAVORA_OHOS_LOGI(
             "OHOS AVCodec decoder OnStreamChanged: %{public}dx%{public}d, stride=%{public}d, sliceH=%{public}d, pf=%{public}d",
-            self->width_, self->height_, self->stride_, self->slice_height_, self->output_format_);
+            log_w, log_h, log_stride, log_slice_h, log_pf);
     }
 
     static void OnNeedInputBuffer(OH_AVCodec*, uint32_t index, OH_AVBuffer* buffer, void* userData) {
@@ -1201,33 +1250,63 @@ private:
     webrtc::scoped_refptr<webrtc::I420BufferInterface> CopyCpuOutputToI420(
         OH_AVBuffer* buffer,
         const OH_AVCodecBufferAttr& attr) const {
-        if (attr.size <= 0 || width_ <= 0 || height_ <= 0) {
-            if (!logged_copy_error_) {
-                logged_copy_error_ = true;
-                COHAVORA_OHOS_LOGW("OHOS AVCodec CopyCpuOutputToI420 invalid dims: size=%{public}d, %{public}dx%{public}d",
-                                   attr.size, width_, height_);
+        int32_t frame_w = 0;
+        int32_t frame_h = 0;
+        int32_t raw_stride = 0;
+        int32_t raw_slice_h = 0;
+        int32_t out_fmt = AV_PIXEL_FORMAT_NV12;
+        {
+            std::lock_guard<std::mutex> lock(format_mutex_);
+            frame_w = width_;
+            frame_h = height_;
+            raw_stride = stride_;
+            raw_slice_h = slice_height_;
+            out_fmt = output_format_;
+        }
+        if (!buffer || attr.size <= 0 || attr.offset < 0 ||
+            frame_w <= 0 || frame_h <= 0 || frame_w > 16384 || frame_h > 16384) {
+            if (!logged_copy_error_.exchange(true, std::memory_order_relaxed)) {
+                COHAVORA_OHOS_LOGW(
+                    "OHOS AVCodec CopyCpuOutputToI420 invalid dims/attr: offset=%{public}d, size=%{public}d, %{public}dx%{public}d",
+                    attr.offset, attr.size, frame_w, frame_h);
             }
             return nullptr;
         }
         const uint8_t* base = OH_AVBuffer_GetAddr(buffer);
-        if (!base) return nullptr;
-        const uint8_t* src = base + attr.offset;
-        const int stride = std::max(stride_, width_);
-        const int slice_h = std::max(slice_height_, height_);
+        const int32_t capacity = OH_AVBuffer_GetCapacity(buffer);
+        if (!base || capacity <= 0) {
+            return nullptr;
+        }
+        const size_t offset = static_cast<size_t>(attr.offset);
+        const size_t avail_size = static_cast<size_t>(attr.size);
+        const size_t total_cap = static_cast<size_t>(capacity);
+        if (offset > total_cap || avail_size > total_cap - offset) {
+            if (!logged_copy_error_.exchange(true, std::memory_order_relaxed)) {
+                COHAVORA_OHOS_LOGW(
+                    "OHOS AVCodec CopyCpuOutputToI420 buffer out of bounds: offset=%{public}d, size=%{public}d, cap=%{public}d",
+                    attr.offset, attr.size, capacity);
+            }
+            return nullptr;
+        }
+        const uint8_t* src = base + offset;
+        const int stride = std::max(raw_stride, frame_w);
+        const int slice_h = std::max(raw_slice_h, frame_h);
+        if (stride <= 0 || slice_h <= 0 || stride > 65536 || slice_h > 65536) {
+            return nullptr;
+        }
         const size_t y_bytes = static_cast<size_t>(stride) * static_cast<size_t>(slice_h);
-        if (output_format_ == AV_PIXEL_FORMAT_YUVI420) {
+        if (out_fmt == AV_PIXEL_FORMAT_YUVI420) {
             const size_t c_stride = static_cast<size_t>((stride + 1) / 2);
             const size_t c_bytes = c_stride * static_cast<size_t>((slice_h + 1) / 2);
-            if (static_cast<size_t>(attr.size) < y_bytes + 2 * c_bytes) {
-                if (!logged_copy_error_) {
-                    logged_copy_error_ = true;
+            if (avail_size < y_bytes + 2 * c_bytes) {
+                if (!logged_copy_error_.exchange(true, std::memory_order_relaxed)) {
                     COHAVORA_OHOS_LOGW(
                         "OHOS AVCodec I420 output size mismatch: size=%{public}d < %{public}zu (%{public}dx%{public}d, stride=%{public}d, sliceH=%{public}d)",
-                        attr.size, y_bytes + 2 * c_bytes, width_, height_, stride, slice_h);
+                        attr.size, y_bytes + 2 * c_bytes, frame_w, frame_h, stride, slice_h);
                 }
                 return nullptr;
             }
-            auto out = webrtc::I420Buffer::Create(width_, height_);
+            auto out = webrtc::I420Buffer::Create(frame_w, frame_h);
             if (libyuv::I420Copy(
                     src, stride,
                     src + y_bytes, static_cast<int>(c_stride),
@@ -1235,37 +1314,36 @@ private:
                     out->MutableDataY(), out->StrideY(),
                     out->MutableDataU(), out->StrideU(),
                     out->MutableDataV(), out->StrideV(),
-                    width_, height_) == 0) {
+                    frame_w, frame_h) == 0) {
                 return out;
             }
             return nullptr;
         }
-        const size_t uv_bytes = static_cast<size_t>(stride) * static_cast<size_t>((height_ + 1) / 2);
-        if (static_cast<size_t>(attr.size) < y_bytes + uv_bytes) {
-            if (!logged_copy_error_) {
-                logged_copy_error_ = true;
+        const size_t uv_bytes = static_cast<size_t>(stride) * static_cast<size_t>((frame_h + 1) / 2);
+        if (avail_size < y_bytes + uv_bytes) {
+            if (!logged_copy_error_.exchange(true, std::memory_order_relaxed)) {
                 COHAVORA_OHOS_LOGW(
                     "OHOS AVCodec NV12/21 output size mismatch: size=%{public}d < %{public}zu (%{public}dx%{public}d, stride=%{public}d, sliceH=%{public}d, pf=%{public}d)",
-                    attr.size, y_bytes + uv_bytes, width_, height_, stride, slice_h, output_format_);
+                    attr.size, y_bytes + uv_bytes, frame_w, frame_h, stride, slice_h, out_fmt);
             }
             return nullptr;
         }
-        auto out = webrtc::I420Buffer::Create(width_, height_);
-        const int rc = output_format_ == AV_PIXEL_FORMAT_NV21
+        auto out = webrtc::I420Buffer::Create(frame_w, frame_h);
+        const int rc = out_fmt == AV_PIXEL_FORMAT_NV21
             ? libyuv::NV21ToI420(
                 src, stride,
                 src + y_bytes, stride,
                 out->MutableDataY(), out->StrideY(),
                 out->MutableDataU(), out->StrideU(),
                 out->MutableDataV(), out->StrideV(),
-                width_, height_)
+                frame_w, frame_h)
             : libyuv::NV12ToI420(
                 src, stride,
                 src + y_bytes, stride,
                 out->MutableDataY(), out->StrideY(),
                 out->MutableDataU(), out->StrideU(),
                 out->MutableDataV(), out->StrideV(),
-                width_, height_);
+                frame_w, frame_h);
         return rc == 0 ? out : nullptr;
     }
 
@@ -1278,6 +1356,7 @@ private:
 
     int32_t configured_width_ = 1280;
     int32_t configured_height_ = 720;
+    mutable std::mutex format_mutex_;
     int32_t width_ = 0;
     int32_t height_ = 0;
     int32_t stride_ = 0;
@@ -1286,7 +1365,7 @@ private:
     bool started_ = false;
     bool surface_output_ = false;
     bool need_key_ = true;
-    mutable bool logged_copy_error_ = false;
+    mutable std::atomic<bool> logged_copy_error_{false};
     int64_t pts_seq_ = 0;
     std::atomic<bool> codec_error_{false};
 

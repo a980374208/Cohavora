@@ -3,6 +3,7 @@
 #include "src/core/chat_attachment_core.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 #include "src/ui/window/app_dialog.h"
@@ -13,6 +14,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
+#include <QtCore/QPointer>
 #include <QtGui/QClipboard>
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QDesktopServices>
@@ -628,6 +630,7 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 	if (img.isNull()) {
 		return;
 	}
+	QWidget *hostWindow = parent ? (parent->window() ? parent->window() : parent) : nullptr;
 	MeetingUI::Window::AppDialogOptions opts;
 	opts.preferredSize = QSize(
 		std::min(1000, std::max(400, img.width() + 40)),
@@ -638,10 +641,12 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 	opts.adaptiveScroll = false;
 	opts.enableEffectBackdrop = true;
 	opts.effectScene = Cohavora::Effects::Scene::Panel;
-	auto *dlg = new MeetingUI::Window::AppDialog(parent, opts);
-	const bool isDark = parent && parent->window() &&
-		parent->window()->palette().color(QPalette::Window).lightness() < 128;
-	Theme::setTone(*dlg, isDark ? Theme::Tone::Dark : Theme::Tone::Light);
+	auto *dlg = new MeetingUI::Window::AppDialog(hostWindow, opts);
+	const bool isDark = hostWindow
+		? (hostWindow->palette().color(QPalette::Window).lightness() < 128)
+		: (Theme::effectiveTheme() == Theme::Theme::Dark);
+	const auto tone = isDark ? Theme::Tone::Dark : Theme::Tone::Light;
+	Theme::setTone(*dlg, tone);
 	dlg->setDialogTitle(title.isEmpty()
 		? QCoreApplication::translate("MeetingUI", "Image Preview")
 		: title);
@@ -671,23 +676,56 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 		Style::ControlRole::Secondary,
 		false);
 	Theme::setStyleVariant(*saveBtn, "meeting-chat-sidebar-widget-savebtn");
-	QObject::connect(saveBtn, &QPushButton::clicked, [dlg, img, title] {
-		const QString defaultName = title.isEmpty() ? QStringLiteral("image.png") : title;
-		const QString savePath = QFileDialog::getSaveFileName(
-			dlg,
-			QCoreApplication::translate("MeetingUI", "Save Image"),
-			defaultName,
-			QCoreApplication::translate(
-				"MeetingUI",
-				"PNG Images (*.png);;JPEG Images (*.jpg *.jpeg);;All Files (*.*)"),
-			nullptr,
-			QFileDialog::DontUseNativeDialog);
-		if (!savePath.isEmpty() && img.save(savePath)) {
-			QMessageBox::information(
-				dlg,
-				QCoreApplication::translate("MeetingUI", "Saved"),
-				QCoreApplication::translate("MeetingUI", "Image saved to:\n%1").arg(savePath));
+	QPointer<MeetingUI::Window::AppDialog> dlgGuard(dlg);
+	QObject::connect(saveBtn, &QPushButton::clicked, dlg, [dlgGuard, img, title, tone] {
+		if (!dlgGuard) return;
+		if (auto *existing = dlgGuard->findChild<QFileDialog *>(QStringLiteral("copilotPreviewSaveDialog"))) {
+			existing->raise();
+			existing->activateWindow();
+			return;
 		}
+		const QString defaultName = title.isEmpty() ? QStringLiteral("image.png") : title;
+		auto *fileDlg = new QFileDialog(dlgGuard, QCoreApplication::translate("MeetingUI", "Save Image"));
+		fileDlg->setObjectName(QStringLiteral("copilotPreviewSaveDialog"));
+		fileDlg->setAttribute(Qt::WA_DeleteOnClose);
+		fileDlg->setWindowModality(Qt::WindowModal);
+		fileDlg->setOption(QFileDialog::DontUseNativeDialog);
+		fileDlg->setAcceptMode(QFileDialog::AcceptSave);
+		fileDlg->setNameFilter(QCoreApplication::translate(
+			"MeetingUI",
+			"PNG Images (*.png);;JPEG Images (*.jpg *.jpeg);;All Files (*.*)"));
+		fileDlg->selectFile(defaultName);
+		Theme::setTone(*fileDlg, tone);
+		Theme::styleChoiceControls(*fileDlg, tone);
+		QPointer<QFileDialog> fileGuard(fileDlg);
+		QObject::connect(fileDlg, &QDialog::finished, dlgGuard, [dlgGuard, fileGuard, img, tone](int result) {
+			if (!dlgGuard || !fileGuard || result != QDialog::Accepted) return;
+			const QStringList files = fileGuard->selectedFiles();
+			if (files.isEmpty() || files.front().isEmpty()) return;
+			const QString savePath = files.front();
+			const bool savedOk = img.save(savePath);
+			auto *notice = new QMessageBox(
+				savedOk ? QMessageBox::Information : QMessageBox::Critical,
+				savedOk
+					? QCoreApplication::translate("MeetingUI", "Saved")
+					: QCoreApplication::translate("MeetingUI", "Save Failed"),
+				savedOk
+					? QCoreApplication::translate("MeetingUI", "Image saved to:\n%1").arg(savePath)
+					: QCoreApplication::translate("MeetingUI", "Unable to save image to:\n%1").arg(savePath),
+				QMessageBox::Ok,
+				dlgGuard);
+			notice->setAttribute(Qt::WA_DeleteOnClose);
+			notice->setWindowModality(Qt::WindowModal);
+			Theme::setTone(*notice, tone);
+			notice->open();
+			const bool excludeCapture = dlgGuard->parentWidget() &&
+				dlgGuard->parentWidget()->property("cohavoraExcludeFromCapture").toBool();
+			MeetingUI::prepareSharePopup(*notice, excludeCapture);
+		});
+		fileDlg->open();
+		const bool excludeCapture = dlgGuard->parentWidget() &&
+			dlgGuard->parentWidget()->property("cohavoraExcludeFromCapture").toBool();
+		MeetingUI::prepareSharePopup(*fileDlg, excludeCapture);
 	});
 
 	auto *closeBtn = dlg->addActionButton(
@@ -699,6 +737,8 @@ void showCopilotImagePreviewDialog(const QImage &img, const QString &title, QWid
 
 	dlg->setAttribute(Qt::WA_DeleteOnClose);
 	dlg->show();
+	const bool excludeCapture = hostWindow && hostWindow->property("cohavoraExcludeFromCapture").toBool();
+	MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void CopilotChatCanvasWidget::setMessages(const QVector<AgentChatMessage> &messages) {
@@ -2856,13 +2896,14 @@ void CopilotChatCanvasWidget::contextMenuEvent(QContextMenuEvent *event) {
 	ClickHandlerPtr link;
 	const auto pt = hitTestSymbol(event->pos(), &link);
 
-	QMenu menu(this);
-	Theme::styleMenu(menu, window() && window()->palette().color(QPalette::Window).lightness() < 128
+	auto *menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	Theme::styleMenu(*menu, window() && window()->palette().color(QPalette::Window).lightness() < 128
 		? Theme::Tone::Dark
 		: Theme::Tone::Light);
 
 	if (hasSelectedText()) {
-		menu.addAction(
+		menu->addAction(
 			QCoreApplication::translate("MeetingUI", "Copy Selected"),
 			this,
 			&CopilotChatCanvasWidget::copySelectedTextToClipboard);
@@ -2875,14 +2916,14 @@ void CopilotChatCanvasWidget::contextMenuEvent(QContextMenuEvent *event) {
 				seg.rect.contains(event->pos()) &&
 				!seg.rawCode.isEmpty()) {
 				const QString codeCopy = seg.rawCode;
-				menu.addAction(
+				menu->addAction(
 					QCoreApplication::translate("MeetingUI", "Copy Code Block"),
 					this,
 					[codeCopy] { QGuiApplication::clipboard()->setText(codeCopy); });
 				break;
 			}
 		}
-		menu.addAction(
+		menu->addAction(
 			QCoreApplication::translate("MeetingUI", "Copy Message"),
 			this,
 			[this, itemIdx] { copyItemFullTextToClipboard(itemIdx); });
@@ -2891,7 +2932,7 @@ void CopilotChatCanvasWidget::contextMenuEvent(QContextMenuEvent *event) {
 				const QString msgId = targetItem.id;
 				const QString content = targetItem.rawContent;
 				const auto chips = targetItem.rawContextChips;
-				menu.addAction(
+				menu->addAction(
 					QCoreApplication::translate("MeetingUI", "Edit & Resend"),
 					this,
 					[this, msgId, content, chips] {
@@ -2900,7 +2941,7 @@ void CopilotChatCanvasWidget::contextMenuEvent(QContextMenuEvent *event) {
 			} else if (targetItem.role == AgentChatMessage::Role::Assistant &&
 				targetItem.status != AgentChatMessage::Status::Streaming) {
 				const QString msgId = targetItem.id;
-				menu.addAction(
+				menu->addAction(
 					QCoreApplication::translate("MeetingUI", "Regenerate Response"),
 					this,
 					[this, msgId] { emit regenerateMessageRequested(msgId); });
@@ -2912,24 +2953,32 @@ void CopilotChatCanvasWidget::contextMenuEvent(QContextMenuEvent *event) {
 		const QString label = !link->copyToClipboardContextItemText().isEmpty()
 			? link->copyToClipboardContextItemText()
 			: QCoreApplication::translate("MeetingUI", "Copy Link");
-		menu.addAction(label, this, [copyLinkText] {
+		menu->addAction(label, this, [copyLinkText] {
 			QGuiApplication::clipboard()->setText(copyLinkText);
 		});
 	}
 	if (!_items.empty()) {
-		if (!menu.isEmpty()) {
-			menu.addSeparator();
+		if (!menu->isEmpty()) {
+			menu->addSeparator();
 		}
-		menu.addAction(
+		menu->addAction(
 			QCoreApplication::translate("MeetingUI", "Export Conversation (.md)"),
 			this,
 			&CopilotChatCanvasWidget::exportConversationRequested);
 	}
 
-	if (!menu.isEmpty()) {
-		menu.exec(event->globalPos());
-		event->accept();
+	if (menu->isEmpty()) {
+		menu->deleteLater();
+		return;
 	}
+	const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+	if (!MeetingUI::prepareSharePopup(*menu, excludeCapture)) {
+		menu->deleteLater();
+		return;
+	}
+	connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+	menu->popup(event->globalPos());
+	event->accept();
 }
 
 void CopilotChatCanvasWidget::leaveEvent(QEvent *event) {

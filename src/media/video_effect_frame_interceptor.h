@@ -56,9 +56,26 @@ public:
         bool attempted_native = false;
         if (in_frame.hasNativeBuffer() && livekit::HasNativeVideoFrameExtractor()) {
             if (auto native_buf = in_frame.videoFrameBuffer()) {
+                webrtc::VideoRotation rtc_rotation = webrtc::kVideoRotation_0;
+                switch (in_options.rotation) {
+                case livekit::VideoRotation::VIDEO_ROTATION_90:
+                    rtc_rotation = webrtc::kVideoRotation_90;
+                    break;
+                case livekit::VideoRotation::VIDEO_ROTATION_180:
+                    rtc_rotation = webrtc::kVideoRotation_180;
+                    break;
+                case livekit::VideoRotation::VIDEO_ROTATION_270:
+                    rtc_rotation = webrtc::kVideoRotation_270;
+                    break;
+                case livekit::VideoRotation::VIDEO_ROTATION_0:
+                default:
+                    rtc_rotation = webrtc::kVideoRotation_0;
+                    break;
+                }
                 webrtc::VideoFrame rtc_tmp = webrtc::VideoFrame::Builder()
                                                  .set_video_frame_buffer(native_buf)
                                                  .set_timestamp_us(in_options.timestamp_us)
+                                                 .set_rotation(rtc_rotation)
                                                  .build();
                 lk_native_frame_descriptor in_desc{};
                 in_desc.struct_size = sizeof(in_desc);
@@ -175,19 +192,27 @@ public:
         if (!pipeline_->ProcessCpuFrame(cpu_in, cpu_out)) {
             return false;
         }
-
-        livekit::VideoBufferType out_type = livekit::VideoBufferType::I420;
-        if (cpu_out.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
-            out_type = livekit::VideoBufferType::NV12;
-        } else if (cpu_out.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
-            out_type = livekit::VideoBufferType::RGBA;
+        if (cpu_out.struct_size != sizeof(cohavora_video_cpu_frame_v1) ||
+            cpu_out.width == 0 || cpu_out.height == 0 ||
+            cpu_out.width > 16384u || cpu_out.height > 16384u) {
+            return false;
         }
 
-        livekit::VideoFrame dst = livekit::VideoFrame::createUninit(
-            static_cast<int>(cpu_out.width), static_cast<int>(cpu_out.height), out_type);
-        dst.data();
-        const auto dst_planes = dst.planeInfos();
-        if (dst_planes.size() < cpu_out.plane_count) {
+        livekit::VideoBufferType out_type = livekit::VideoBufferType::I420;
+        uint32_t expected_planes = 0;
+        if (cpu_out.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_I420) {
+            out_type = livekit::VideoBufferType::I420;
+            expected_planes = 3u;
+        } else if (cpu_out.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_NV12) {
+            out_type = livekit::VideoBufferType::NV12;
+            expected_planes = 2u;
+        } else if (cpu_out.format_cap == COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA) {
+            out_type = livekit::VideoBufferType::RGBA;
+            expected_planes = 1u;
+        } else {
+            return false;
+        }
+        if (cpu_out.plane_count != expected_planes) {
             return false;
         }
 
@@ -195,20 +220,58 @@ public:
         const uint32_t oh = cpu_out.height;
         const uint32_t ocw = (ow + 1u) / 2u;
         const uint32_t och = (oh + 1u) / 2u;
-        for (uint32_t i = 0; i < cpu_out.plane_count; ++i) {
-            if (!cpu_out.planes[i].data) {
+        for (uint32_t i = 0; i < expected_planes; ++i) {
+            const auto& sp = cpu_out.planes[i];
+            if (!sp.data) {
                 return false;
             }
+            uint32_t plane_w = ow;
             uint32_t rows = oh;
-            uint32_t row_bytes = ow;
+            uint64_t row_bytes = ow;
             if (out_type == livekit::VideoBufferType::RGBA) {
-                row_bytes = ow * 4u;
-            } else if (out_type == livekit::VideoBufferType::NV12 && i == 1) {
+                row_bytes = uint64_t{ow} * 4u;
+            } else if (out_type == livekit::VideoBufferType::NV12 && i == 1u) {
+                plane_w = ocw;
                 rows = och;
-                row_bytes = ocw * 2u;
-            } else if (out_type == livekit::VideoBufferType::I420 && i > 0) {
+                row_bytes = uint64_t{ocw} * 2u;
+            } else if (out_type == livekit::VideoBufferType::I420 && i > 0u) {
+                plane_w = ocw;
                 rows = och;
                 row_bytes = ocw;
+            }
+            if (rows == 0 || sp.stride_bytes < row_bytes ||
+                (sp.width_samples != 0 && sp.width_samples < plane_w) ||
+                (sp.height_samples != 0 && sp.height_samples < rows)) {
+                return false;
+            }
+        }
+
+        livekit::VideoFrame dst = livekit::VideoFrame::createUninit(
+            static_cast<int>(cpu_out.width), static_cast<int>(cpu_out.height), out_type);
+        dst.data();
+        const auto dst_planes = dst.planeInfos();
+        if (dst.width() != static_cast<int>(ow) ||
+            dst.height() != static_cast<int>(oh) ||
+            dst_planes.size() != cpu_out.plane_count) {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < cpu_out.plane_count; ++i) {
+            uint32_t rows = oh;
+            uint64_t row_bytes = ow;
+            if (out_type == livekit::VideoBufferType::RGBA) {
+                row_bytes = uint64_t{ow} * 4u;
+            } else if (out_type == livekit::VideoBufferType::NV12 && i == 1u) {
+                rows = och;
+                row_bytes = uint64_t{ocw} * 2u;
+            } else if (out_type == livekit::VideoBufferType::I420 && i > 0u) {
+                rows = och;
+                row_bytes = ocw;
+            }
+            if (!dst_planes[i].data_ptr ||
+                dst_planes[i].stride < row_bytes ||
+                dst_planes[i].size < (uint64_t{rows - 1u} * dst_planes[i].stride + row_bytes)) {
+                return false;
             }
             uint8_t* dst_ptr = reinterpret_cast<uint8_t*>(dst_planes[i].data_ptr);
             const uint8_t* src_ptr = cpu_out.planes[i].data;
@@ -216,7 +279,7 @@ public:
                 std::memcpy(
                     dst_ptr + size_t{y} * dst_planes[i].stride,
                     src_ptr + size_t{y} * cpu_out.planes[i].stride_bytes,
-                    row_bytes);
+                    static_cast<size_t>(row_bytes));
             }
         }
 

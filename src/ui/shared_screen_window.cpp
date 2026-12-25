@@ -2,6 +2,8 @@
 #include <algorithm>
 #include "app_theme.h"
 #include "native_child_geometry.h"
+#include "src/platform/share_overlay_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/style/design_tokens.h"
 #include "whiteboard/accessible_combo_box.h"
 #include <QtCore/QSettings>
@@ -130,7 +132,12 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
     AppTheme::styleMenu(*_menu, AppTheme::Tone::Dark);
     _menu->addAction(tr("Fit window to content"), this, &SharedScreenWindow::fitWindowToFrame);
     auto* top = _menu->addAction(tr("Always on top")); top->setCheckable(true);
-    connect(top, &QAction::toggled, this, &SharedScreenWindow::setOnTop);
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+        top->setEnabled(false);
+        top->setVisible(false);
+    } else {
+        connect(top, &QAction::toggled, this, &SharedScreenWindow::setOnTop);
+    }
     QSettings initialSettings;
     auto* pin = _menu->addAction(tr("Keep toolbar expanded")); pin->setCheckable(true);
     _pinnedToolbar = initialSettings.value("sharedScreen/pinToolbar", false).toBool();
@@ -256,9 +263,6 @@ SharedScreenWindow::SharedScreenWindow(bool gpu)
         } else {
             QTimer::singleShot(0, this, &SharedScreenWindow::rendererUnavailable);
         }
-        QTimer::singleShot(3000, this, [this] {
-            if (_gpu && (!_canvas || !_canvas->rendererReady())) emit rendererUnavailable();
-        });
     }
 }
 void SharedScreenWindow::shutdownRenderer() {
@@ -270,6 +274,8 @@ void SharedScreenWindow::shutdownRenderer() {
     if (_canvas) _canvas->shutdownRenderer();
 }
 SharedScreenWindow::~SharedScreenWindow() {
+    MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
+    MeetingUI::Platform::ScheduleUiaIdleCleanup();
     savePreferences();
     shutdownRenderer();
 }
@@ -554,8 +560,9 @@ void SharedScreenWindow::toggleFullscreen() {
         _wasMaximized = isMaximized();
         _beforeFullscreen = _wasMaximized ? normalGeometry() : geometry();
         savePreferences();
-        // Only the toolbar gains an HWND; the video surface never changes parent.
-        if (!_toolbar->testAttribute(Qt::WA_NativeWindow)) {
+        // Only the toolbar gains an HWND on Windows/X11; the video surface never changes parent.
+        if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive) &&
+            !_toolbar->testAttribute(Qt::WA_NativeWindow)) {
             new NativeChildGeometry(*_toolbar); _toolbar->setAttribute(Qt::WA_NativeWindow);
         }
         _layout->removeWidget(_toolbar); _layout->setContentsMargins(0, 0, 0, 0);
@@ -571,6 +578,10 @@ void SharedScreenWindow::setOnTop(bool enabled) {
     // Do not use setWindowFlags here: that may recreate the active HWND.
     SetWindowPos(reinterpret_cast<HWND>(winId()), enabled ? HWND_TOPMOST : HWND_NOTOPMOST,
         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#elif defined(Q_OS_LINUX)
+    if (isVisible() && MeetingUI::Platform::SupportsInteractiveFloatingOverlay()) {
+        MeetingUI::Platform::SetWindowTopMostNoRecreate(winId(), _onTop);
+    }
 #endif
 }
 void SharedScreenWindow::fitWindowToFrame() {

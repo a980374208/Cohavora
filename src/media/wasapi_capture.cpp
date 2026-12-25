@@ -90,6 +90,15 @@ WasapiCaptureConfig WasapiAudioCapture::GetConfig() const {
 }
 
 bool WasapiAudioCapture::Init(const WasapiCaptureConfig& config, std::shared_ptr<AudioSource> audio_source) {
+    if (config.target_sample_rate < 8000 || config.target_sample_rate > 384000 ||
+        config.target_channels < 1 || config.target_channels > 8 ||
+        (config.target_sample_rate / 100) <= 0) {
+        spdlog::error(
+            "[WasapiAudioCapture] Invalid target audio config (sample_rate={}, channels={})",
+            config.target_sample_rate,
+            config.target_channels);
+        return false;
+    }
     std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (capture_thread_.joinable()) {
@@ -102,8 +111,11 @@ bool WasapiAudioCapture::Init(const WasapiCaptureConfig& config, std::shared_ptr
     active_device_generation_.store(0, std::memory_order_release);
     notified_device_generation_.store(0, std::memory_order_release);
     audio_source_ = audio_source;
-    if (!apm_processor_) {
-        apm_processor_ = AudioApmProcessor::Create();
+    {
+        std::lock_guard<std::mutex> apm_lock(apm_mutex_);
+        if (!apm_processor_) {
+            apm_processor_ = AudioApmProcessor::Create();
+        }
     }
     return true;
 }
@@ -465,7 +477,14 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         }
     };
     const int frames_per_10ms = config.target_sample_rate / 100;
-    const size_t samples_per_10ms = static_cast<size_t>(frames_per_10ms * config.target_channels);
+    if (frames_per_10ms <= 0 || config.target_channels <= 0) {
+        spdlog::error("[WasapiAudioCapture] Invalid 10ms frame parameters (rate={}, channels={})",
+                      config.target_sample_rate, config.target_channels);
+        complete_startup();
+        return;
+    }
+    const size_t samples_per_10ms =
+        static_cast<size_t>(frames_per_10ms) * static_cast<size_t>(config.target_channels);
     const uint64_t warmup_total_frames = std::max<uint64_t>(
         1, static_cast<uint64_t>(config.target_sample_rate) * 200 / 1000);
     uint64_t warmup_frames_processed = 0;
@@ -632,14 +651,19 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         }
 
         // Slice uniformly into 10ms chunks for APM and WebRTC AudioSource (WebRTC/APM strictly requires 10ms frames)
-        while (fifo_available() >= samples_per_10ms && audio_source_) {
+        std::shared_ptr<AudioApmProcessor> apm;
+        {
+            std::lock_guard<std::mutex> apm_lock(apm_mutex_);
+            apm = apm_processor_;
+        }
+        while (samples_per_10ms > 0 && fifo_available() >= samples_per_10ms && audio_source_) {
             const int16_t* slice_begin = fifo_buffer.data() + fifo_read_offset;
             std::vector<int16_t> chunk(slice_begin, slice_begin + samples_per_10ms);
             fifo_consume(samples_per_10ms);
 
             AudioFrame frame(std::move(chunk), config.target_sample_rate, config.target_channels, frames_per_10ms);
-            if (apm_processor_) {
-                frame = apm_processor_->ProcessCaptureFrame(frame);
+            if (apm) {
+                frame = apm->ProcessCaptureFrame(frame);
             }
             audio_source_->captureFrame(frame);
             NotifyFirstDeviceFrame();

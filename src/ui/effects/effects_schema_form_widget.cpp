@@ -7,6 +7,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
@@ -590,14 +591,40 @@ void EffectsSchemaFormWidget::rebuildFormUi() {
                     if (idx >= _fields.size()) {
                         return;
                     }
-                    const QString chosen = QFileDialog::getOpenFileName(
-                        this,
-                        QCoreApplication::translate("MeetingUI", "Select File"),
-                        _fields[idx].lineEdit ? _fields[idx].lineEdit->text() : QString(),
-                        _fields[idx].fileFilter);
-                    if (!chosen.isEmpty() && _fields[idx].lineEdit) {
-                        _fields[idx].lineEdit->setText(chosen);
+                    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("effectsSchemaFieldFileDialog"))) {
+                        existing->raise();
+                        existing->activateWindow();
+                        return;
                     }
+                    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+                    auto *dlg = new QFileDialog(
+                        this,
+                        QCoreApplication::translate("MeetingUI", "Select File"));
+                    dlg->setObjectName(QStringLiteral("effectsSchemaFieldFileDialog"));
+                    dlg->setAttribute(Qt::WA_DeleteOnClose);
+                    dlg->setWindowModality(Qt::WindowModal);
+                    dlg->setOption(QFileDialog::DontUseNativeDialog);
+                    dlg->setAcceptMode(QFileDialog::AcceptOpen);
+                    dlg->setFileMode(QFileDialog::ExistingFile);
+                    if (!_fields[idx].fileFilter.isEmpty()) {
+                        dlg->setNameFilter(_fields[idx].fileFilter);
+                    }
+                    if (_fields[idx].lineEdit && !_fields[idx].lineEdit->text().isEmpty()) {
+                        dlg->selectFile(_fields[idx].lineEdit->text());
+                    }
+                    Theme::setTone(*dlg, tone);
+                    Theme::styleChoiceControls(*dlg, tone);
+                    QPointer<EffectsSchemaFormWidget> self(this);
+                    QPointer<QFileDialog> dlgGuard(dlg);
+                    QPointer<QLineEdit> targetEdit(_fields[idx].lineEdit);
+                    connect(dlg, &QDialog::finished, this, [self, dlgGuard, targetEdit](int result) {
+                        if (!self || !dlgGuard || !targetEdit || result != QDialog::Accepted) return;
+                        const QStringList files = dlgGuard->selectedFiles();
+                        if (!files.isEmpty() && !files.front().isEmpty()) {
+                            targetEdit->setText(files.front());
+                        }
+                    });
+                    dlg->open();
                 });
             }
             rowLayout->addLayout(editRow);

@@ -818,11 +818,14 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                     VideoCaptureOptions capture_opts;
                     capture_opts.is_repeat_frame = frame.isRepeatFrame();
                     run->source->captureFrame(frame, capture_opts);
+                    const bool had_first_frame =
+                        run->first_frame.load(std::memory_order_acquire);
                     const bool skip_repeat_preview =
-                        frame.isRepeatFrame() && run->first_frame.load(std::memory_order_acquire);
+                        frame.isRepeatFrame() && had_first_frame;
+                    bool preview_accepted = had_first_frame;
                     if (!skip_repeat_preview) {
                         if (frame.hasNativeBuffer()) {
-                            run->preview->SubmitLazyPreview("screen", run->id, [captured = frame]([[maybe_unused]] auto target) {
+                            preview_accepted = run->preview->SubmitLazyPreview("screen", run->id, [captured = frame]([[maybe_unused]] auto target) {
 #ifdef _WIN32
                                 if (target == render::VideoRenderRouter::PreviewTarget::Dx11) {
                                     if (auto native = render::NativeScreenPreview::Create(captured)) return native;
@@ -831,10 +834,12 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                                 return render::VideoRenderFrame::FromScreenPixels(captured);
                             });
                         } else {
-                            run->preview->SubmitPreview("screen", run->id, render::VideoRenderFrame::FromScreenPixels(frame));
+                            preview_accepted = run->preview->SubmitPreview("screen", run->id, render::VideoRenderFrame::FromScreenPixels(frame));
                         }
                     }
-                    run->first_frame.store(true, std::memory_order_release);
+                    if (preview_accepted) {
+                        run->first_frame.store(true, std::memory_order_release);
+                    }
                 }
             }, [weak] { if (auto run = weak.lock()) run->ended.store(true); },
             [weak](DesktopCapturePhase phase) {

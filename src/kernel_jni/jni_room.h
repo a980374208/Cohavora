@@ -4,11 +4,13 @@
 #include <jni.h>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <initializer_list>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace cohavora::jni {
@@ -150,23 +152,96 @@ struct JniTokenSourceWrapper {
     std::vector<TokenFetchContext*> pending_fetches;
 };
 
-inline JniRuntimeWrapper* UnwrapCheckedRuntime(jlong handle) noexcept {
-    if (handle == 0) return nullptr;
-    auto* w = reinterpret_cast<JniRuntimeWrapper*>(static_cast<uintptr_t>(handle));
-    return (w->magic.load(std::memory_order_acquire) == kJniMagicRuntime) ? w : nullptr;
-}
+struct JniMediaSourceSlot {
+    std::shared_mutex rw_mutex;
+    std::atomic<bool> alive{true};
+};
 
-inline JniRoomWrapper* UnwrapCheckedRoom(jlong handle) noexcept {
-    if (handle == 0) return nullptr;
-    auto* w = reinterpret_cast<JniRoomWrapper*>(static_cast<uintptr_t>(handle));
-    return (w->magic.load(std::memory_order_acquire) == kJniMagicRoom) ? w : nullptr;
-}
+class ScopedVideoSourceAccess final {
+public:
+    ScopedVideoSourceAccess() noexcept = default;
+    ScopedVideoSourceAccess(cohavora_video_source* ptr,
+                            std::shared_ptr<JniMediaSourceSlot> slot,
+                            std::shared_lock<std::shared_mutex> lock) noexcept
+        : ptr_(ptr), slot_(std::move(slot)), lock_(std::move(lock)) {}
+    ScopedVideoSourceAccess(ScopedVideoSourceAccess&& other) noexcept
+        : ptr_(other.ptr_), slot_(std::move(other.slot_)), lock_(std::move(other.lock_)) {
+        other.ptr_ = nullptr;
+    }
+    ScopedVideoSourceAccess& operator=(ScopedVideoSourceAccess&& other) noexcept {
+        if (this != &other) {
+            if (lock_.owns_lock()) lock_.unlock();
+            ptr_ = other.ptr_;
+            slot_ = std::move(other.slot_);
+            lock_ = std::move(other.lock_);
+            other.ptr_ = nullptr;
+        }
+        return *this;
+    }
+    ScopedVideoSourceAccess(const ScopedVideoSourceAccess&) = delete;
+    ScopedVideoSourceAccess& operator=(const ScopedVideoSourceAccess&) = delete;
 
-inline JniTokenSourceWrapper* UnwrapCheckedTokenSource(jlong handle) noexcept {
-    if (handle == 0) return nullptr;
-    auto* w = reinterpret_cast<JniTokenSourceWrapper*>(static_cast<uintptr_t>(handle));
-    return (w->magic.load(std::memory_order_acquire) == kJniMagicTokenSource) ? w : nullptr;
-}
+    cohavora_video_source* get() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+private:
+    cohavora_video_source* ptr_ = nullptr;
+    std::shared_ptr<JniMediaSourceSlot> slot_;
+    std::shared_lock<std::shared_mutex> lock_;
+};
+
+class ScopedAudioSourceAccess final {
+public:
+    ScopedAudioSourceAccess() noexcept = default;
+    ScopedAudioSourceAccess(cohavora_audio_source* ptr,
+                            std::shared_ptr<JniMediaSourceSlot> slot,
+                            std::shared_lock<std::shared_mutex> lock) noexcept
+        : ptr_(ptr), slot_(std::move(slot)), lock_(std::move(lock)) {}
+    ScopedAudioSourceAccess(ScopedAudioSourceAccess&& other) noexcept
+        : ptr_(other.ptr_), slot_(std::move(other.slot_)), lock_(std::move(other.lock_)) {
+        other.ptr_ = nullptr;
+    }
+    ScopedAudioSourceAccess& operator=(ScopedAudioSourceAccess&& other) noexcept {
+        if (this != &other) {
+            if (lock_.owns_lock()) lock_.unlock();
+            ptr_ = other.ptr_;
+            slot_ = std::move(other.slot_);
+            lock_ = std::move(other.lock_);
+            other.ptr_ = nullptr;
+        }
+        return *this;
+    }
+    ScopedAudioSourceAccess(const ScopedAudioSourceAccess&) = delete;
+    ScopedAudioSourceAccess& operator=(const ScopedAudioSourceAccess&) = delete;
+
+    cohavora_audio_source* get() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+private:
+    cohavora_audio_source* ptr_ = nullptr;
+    std::shared_ptr<JniMediaSourceSlot> slot_;
+    std::shared_lock<std::shared_mutex> lock_;
+};
+
+void RegisterLiveRuntimeWrapper(JniRuntimeWrapper* w) noexcept;
+void UnregisterLiveRuntimeWrapper(JniRuntimeWrapper* w) noexcept;
+JniRuntimeWrapper* UnwrapCheckedRuntime(jlong handle) noexcept;
+
+void RegisterLiveRoomWrapper(JniRoomWrapper* w) noexcept;
+void UnregisterLiveRoomWrapper(JniRoomWrapper* w) noexcept;
+JniRoomWrapper* UnwrapCheckedRoom(jlong handle) noexcept;
+
+void RegisterLiveTokenSourceWrapper(JniTokenSourceWrapper* w) noexcept;
+void UnregisterLiveTokenSourceWrapper(JniTokenSourceWrapper* w) noexcept;
+JniTokenSourceWrapper* UnwrapCheckedTokenSource(jlong handle) noexcept;
+
+void RegisterLiveVideoSource(cohavora_video_source* src) noexcept;
+ScopedVideoSourceAccess AcquireLiveVideoSource(jlong handle) noexcept;
+void RetireLiveVideoSource(jlong handle) noexcept;
+
+void RegisterLiveAudioSource(cohavora_audio_source* src) noexcept;
+ScopedAudioSourceAccess AcquireLiveAudioSource(jlong handle) noexcept;
+void RetireLiveAudioSource(jlong handle) noexcept;
 
 void ReleaseRoomCompletion(CompletionContext* ctx, JNIEnv* env);
 std::string JStringToUtf8(JNIEnv* env, jstring value);

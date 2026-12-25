@@ -8,6 +8,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/meeting_chat_item_delegate.h"
 #include "src/ui/meeting_chat_model.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 #include "src/ui/window/app_surface_host.h"
@@ -19,6 +20,7 @@
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
@@ -537,16 +539,22 @@ MeetingChatSidebarWidget::MeetingChatSidebarWidget(QWidget *parent)
     syncStandaloneSurfaceHost();
 }
 
-void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const QString &title) {
+void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const QString &title, QWidget *parent) {
     if (img.isNull()) return;
 
+    QWidget *hostWindow = parent ? (parent->window() ? parent->window() : parent) : nullptr;
     const QSize targetSize(
         std::min(1000, std::max(400, img.width() + 40)),
         std::min(800, std::max(300, img.height() + 100)));
     MeetingUI::Window::AppDialogOptions opts;
     opts.preferredSize = targetSize;
     opts.adaptiveScroll = true;
-    auto *dlg = new MeetingUI::Window::AppDialog(nullptr, opts);
+    auto *dlg = new MeetingUI::Window::AppDialog(hostWindow, opts);
+    const bool isDark = hostWindow
+        ? (hostWindow->palette().color(QPalette::Window).lightness() < 128)
+        : (Theme::effectiveTheme() == Theme::Theme::Dark);
+    const auto tone = isDark ? Theme::Tone::Dark : Theme::Tone::Light;
+    Theme::setTone(*dlg, tone);
     dlg->setDialogTitle(title.isEmpty() ? QCoreApplication::translate("MeetingUI", "Image Preview") : title);
 
     auto *layout = dlg->contentLayout();
@@ -569,22 +577,55 @@ void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const Q
         QCoreApplication::translate("MeetingUI", "Save As..."),
         Style::ControlRole::Secondary,
         false);
-    QObject::connect(saveBtn, &QPushButton::clicked, [dlg, img, title]() {
-        const QString defaultName = title.isEmpty() ? QStringLiteral("image.png") : title;
-        const QString savePath = QFileDialog::getSaveFileName(
-            dlg,
-            QCoreApplication::translate("MeetingUI", "Save Image"),
-            defaultName,
-            QCoreApplication::translate("MeetingUI", "PNG Images (*.png);;JPEG Images (*.jpg *.jpeg);;All Files (*.*)"),
-            nullptr,
-            QFileDialog::DontUseNativeDialog);
-        if (!savePath.isEmpty()) {
-            img.save(savePath);
-            QMessageBox::information(
-                dlg,
-                QCoreApplication::translate("MeetingUI", "Saved"),
-                QCoreApplication::translate("MeetingUI", "Image saved to:\n%1").arg(savePath));
+    QPointer<MeetingUI::Window::AppDialog> dlgGuard(dlg);
+    QObject::connect(saveBtn, &QPushButton::clicked, dlg, [dlgGuard, img, title, tone]() {
+        if (!dlgGuard) return;
+        if (auto *existing = dlgGuard->findChild<QFileDialog *>(QStringLiteral("chatPreviewSaveDialog"))) {
+            existing->raise();
+            existing->activateWindow();
+            return;
         }
+        const QString defaultName = title.isEmpty() ? QStringLiteral("image.png") : title;
+        auto *fileDlg = new QFileDialog(dlgGuard, QCoreApplication::translate("MeetingUI", "Save Image"));
+        fileDlg->setObjectName(QStringLiteral("chatPreviewSaveDialog"));
+        fileDlg->setAttribute(Qt::WA_DeleteOnClose);
+        fileDlg->setWindowModality(Qt::WindowModal);
+        fileDlg->setOption(QFileDialog::DontUseNativeDialog);
+        fileDlg->setAcceptMode(QFileDialog::AcceptSave);
+        fileDlg->setNameFilter(
+            QCoreApplication::translate("MeetingUI", "PNG Images (*.png);;JPEG Images (*.jpg *.jpeg);;All Files (*.*)"));
+        fileDlg->selectFile(defaultName);
+        Theme::setTone(*fileDlg, tone);
+        Theme::styleChoiceControls(*fileDlg, tone);
+        QPointer<QFileDialog> fileGuard(fileDlg);
+        QObject::connect(fileDlg, &QDialog::finished, dlgGuard, [dlgGuard, fileGuard, img, tone](int result) {
+            if (!dlgGuard || !fileGuard || result != QDialog::Accepted) return;
+            const QStringList files = fileGuard->selectedFiles();
+            if (files.isEmpty() || files.front().isEmpty()) return;
+            const QString savePath = files.front();
+            const bool savedOk = img.save(savePath);
+            auto *notice = new QMessageBox(
+                savedOk ? QMessageBox::Information : QMessageBox::Critical,
+                savedOk
+                    ? QCoreApplication::translate("MeetingUI", "Saved")
+                    : QCoreApplication::translate("MeetingUI", "Save Failed"),
+                savedOk
+                    ? QCoreApplication::translate("MeetingUI", "Image saved to:\n%1").arg(savePath)
+                    : QCoreApplication::translate("MeetingUI", "Unable to save image to:\n%1").arg(savePath),
+                QMessageBox::Ok,
+                dlgGuard);
+            notice->setAttribute(Qt::WA_DeleteOnClose);
+            notice->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*notice, tone);
+            notice->open();
+            const bool excludeCapture = dlgGuard->parentWidget() &&
+                dlgGuard->parentWidget()->property("cohavoraExcludeFromCapture").toBool();
+            MeetingUI::prepareSharePopup(*notice, excludeCapture);
+        });
+        fileDlg->open();
+        const bool excludeCapture = dlgGuard->parentWidget() &&
+            dlgGuard->parentWidget()->property("cohavoraExcludeFromCapture").toBool();
+        MeetingUI::prepareSharePopup(*fileDlg, excludeCapture);
     });
 
     auto *closeBtn = dlg->addActionButton(
@@ -595,6 +636,8 @@ void MeetingChatSidebarWidget::showImagePreviewDialog(const QImage &img, const Q
 
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->show();
+    const bool excludeCapture = hostWindow && hostWindow->property("cohavoraExcludeFromCapture").toBool();
+    MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void MeetingChatSidebarWidget::setupUi() {
@@ -981,6 +1024,16 @@ void MeetingChatSidebarWidget::failReceivingMedia(const QString &transferId, con
     }
 }
 
+QString MeetingChatSidebarWidget::takePendingLocalFilePath() {
+    QString path = std::move(_pendingLocalFilePath);
+    _pendingLocalFilePath.clear();
+    return path;
+}
+
+bool MeetingChatSidebarWidget::setMessageLocalFilePath(const QString &messageId, const QString &localFilePath) {
+    return _model ? _model->setMessageLocalFilePath(messageId, localFilePath) : false;
+}
+
 bool MeetingChatSidebarWidget::markMessageRecalled(
     const QString &messageId,
     const QString &actorIdentity,
@@ -1110,71 +1163,119 @@ void MeetingChatSidebarWidget::onSendClicked() {
 }
 
 void MeetingChatSidebarWidget::onChooseImageClicked() {
-    const QString path = QFileDialog::getOpenFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Select an Image to Send"),
-        "",
-        QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.bmp *.gif);;All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (path.isEmpty()) return;
-
-    QFileInfo fi(path);
-    if (fi.size() > kMaxMediaFileBytes) {
-        QMessageBox::warning(
-            this,
-            QCoreApplication::translate("MeetingUI", "Cannot Send"),
-            QCoreApplication::translate("MeetingUI", "Image \"%1\" is %2 and exceeds the 15 MB limit. It cannot be sent.")
-                .arg(fi.fileName())
-                .arg(formatChatFileSize(fi.size())));
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatChooseImageDialog"))) {
+        existing->raise();
+        existing->activateWindow();
         return;
     }
-
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        QMessageBox::warning(
-            this,
-            QCoreApplication::translate("MeetingUI", "Open Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to read the selected image."));
-        return;
-    }
-    const QByteArray data = file.readAll();
-    file.close();
-    emit imageSent(fi.fileName(), data);
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Select an Image to Send"));
+    dlg->setObjectName(QStringLiteral("chatChooseImageDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptOpen);
+    dlg->setFileMode(QFileDialog::ExistingFile);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.bmp *.gif);;All Files (*.*)"));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingChatSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty() || files.front().isEmpty()) return;
+        const QString path = files.front();
+        QFileInfo fi(path);
+        const auto showWarn = [self, tone](const QString &title, const QString &body) {
+            auto *box = new QMessageBox(QMessageBox::Warning, title, body, QMessageBox::Ok, self);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*box, tone);
+            box->open();
+        };
+        if (fi.size() > kMaxMediaFileBytes) {
+            showWarn(
+                QCoreApplication::translate("MeetingUI", "Cannot Send"),
+                QCoreApplication::translate("MeetingUI", "Image \"%1\" is %2 and exceeds the 15 MB limit. It cannot be sent.")
+                    .arg(fi.fileName())
+                    .arg(formatChatFileSize(fi.size())));
+            return;
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            showWarn(
+                QCoreApplication::translate("MeetingUI", "Open Failed"),
+                QCoreApplication::translate("MeetingUI", "Unable to read the selected image."));
+            return;
+        }
+        const QByteArray data = file.readAll();
+        file.close();
+        self->_pendingLocalFilePath = fi.absoluteFilePath();
+        emit self->imageSent(fi.fileName(), data);
+        self->_pendingLocalFilePath.clear();
+    });
+    dlg->open();
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void MeetingChatSidebarWidget::onChooseFileClicked() {
-    const QString path = QFileDialog::getOpenFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Select Files to Send"),
-        "",
-        QCoreApplication::translate("MeetingUI", "All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (path.isEmpty()) return;
-
-    QFileInfo fi(path);
-    if (fi.size() > kMaxMediaFileBytes) {
-        QMessageBox::warning(
-            this,
-            QCoreApplication::translate("MeetingUI", "Cannot Send"),
-            QCoreApplication::translate("MeetingUI", "File \"%1\" is %2 and exceeds the 15 MB limit. It cannot be sent.")
-                .arg(fi.fileName())
-                .arg(formatChatFileSize(fi.size())));
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatChooseFileDialog"))) {
+        existing->raise();
+        existing->activateWindow();
         return;
     }
-
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        QMessageBox::warning(
-            this,
-            QCoreApplication::translate("MeetingUI", "Open Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to read the selected file."));
-        return;
-    }
-    const QByteArray data = file.readAll();
-    file.close();
-    emit fileSent(fi.fileName(), data);
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Select Files to Send"));
+    dlg->setObjectName(QStringLiteral("chatChooseFileDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptOpen);
+    dlg->setFileMode(QFileDialog::ExistingFile);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "All Files (*.*)"));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingChatSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty() || files.front().isEmpty()) return;
+        const QString path = files.front();
+        QFileInfo fi(path);
+        const auto showWarn = [self, tone](const QString &title, const QString &body) {
+            auto *box = new QMessageBox(QMessageBox::Warning, title, body, QMessageBox::Ok, self);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*box, tone);
+            box->open();
+        };
+        if (fi.size() > kMaxMediaFileBytes) {
+            showWarn(
+                QCoreApplication::translate("MeetingUI", "Cannot Send"),
+                QCoreApplication::translate("MeetingUI", "File \"%1\" is %2 and exceeds the 15 MB limit. It cannot be sent.")
+                    .arg(fi.fileName())
+                    .arg(formatChatFileSize(fi.size())));
+            return;
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            showWarn(
+                QCoreApplication::translate("MeetingUI", "Open Failed"),
+                QCoreApplication::translate("MeetingUI", "Unable to read the selected file."));
+            return;
+        }
+        const QByteArray data = file.readAll();
+        file.close();
+        self->_pendingLocalFilePath = fi.absoluteFilePath();
+        emit self->fileSent(fi.fileName(), data);
+        self->_pendingLocalFilePath.clear();
+    });
+    dlg->open();
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void MeetingChatSidebarWidget::onImagePasted(const QImage &image) {
@@ -1202,31 +1303,55 @@ void MeetingChatSidebarWidget::onSearchToggleClicked() {
 }
 
 void MeetingChatSidebarWidget::onExportMarkdownClicked() {
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatExportMarkdownDialog"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
     const QString defaultName = _meetingId.trimmed().isEmpty()
         ? QStringLiteral("meeting_chat.md")
         : QStringLiteral("meeting_chat_%1.md").arg(_meetingId.trimmed());
-    const QString savePath = QFileDialog::getSaveFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Export Chat History"),
-        defaultName,
-        QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (savePath.isEmpty()) return;
-
-    const QString md = MeetingChatStore::exportToMarkdown(_meetingTitle, _meetingId, allMessages());
-    QSaveFile out(savePath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
-        QMessageBox::critical(
-            this,
-            QCoreApplication::translate("MeetingUI", "Export Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to write chat history to the selected file."));
-        return;
-    }
-    QMessageBox::information(
-        this,
-        QCoreApplication::translate("MeetingUI", "Exported"),
-        QCoreApplication::translate("MeetingUI", "Chat history saved to:\n%1").arg(savePath));
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Chat History"));
+    dlg->setObjectName(QStringLiteral("chatExportMarkdownDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptSave);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"));
+    dlg->setDefaultSuffix(QStringLiteral("md"));
+    dlg->selectFile(defaultName);
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingChatSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty() || files.front().isEmpty()) return;
+        const QString savePath = files.front();
+        const QString md = MeetingChatStore::exportToMarkdown(self->_meetingTitle, self->_meetingId, self->allMessages());
+        QSaveFile out(savePath);
+        const bool ok = out.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+            out.write(md.toUtf8()) >= 0 && out.commit();
+        auto *notice = new QMessageBox(
+            ok ? QMessageBox::Information : QMessageBox::Critical,
+            ok
+                ? QCoreApplication::translate("MeetingUI", "Exported")
+                : QCoreApplication::translate("MeetingUI", "Export Failed"),
+            ok
+                ? QCoreApplication::translate("MeetingUI", "Chat history saved to:\n%1").arg(savePath)
+                : QCoreApplication::translate("MeetingUI", "Unable to write chat history to the selected file."),
+            QMessageBox::Ok,
+            self);
+        notice->setAttribute(Qt::WA_DeleteOnClose);
+        notice->setWindowModality(Qt::WindowModal);
+        Theme::setTone(*notice, tone);
+        notice->open();
+    });
+    dlg->open();
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
@@ -1301,6 +1426,11 @@ void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
         return;
     }
 
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    if (!MeetingUI::prepareSharePopup(*menu, excludeCapture)) {
+        menu->deleteLater();
+        return;
+    }
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
     menu->popup(_listView->viewport()->mapToGlobal(pos));
 }
@@ -1315,7 +1445,7 @@ void MeetingChatSidebarWidget::openImagePreviewForId(const QString &messageId) {
         img.load(item.localFilePath);
     }
     if (!img.isNull()) {
-        showImagePreviewDialog(img, item.fileName);
+        showImagePreviewDialog(img, item.fileName, window() ? window() : this);
     }
 }
 
@@ -1370,42 +1500,92 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(item.localFilePath));
         return;
     }
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
     if (item.fileData.isEmpty()) {
-        QMessageBox::warning(
-            this,
+        auto *warn = new QMessageBox(
+            QMessageBox::Warning,
             QCoreApplication::translate("MeetingUI", "File Unavailable"),
-            QCoreApplication::translate("MeetingUI", "The file has no local data or the transfer was interrupted."));
+            QCoreApplication::translate("MeetingUI", "The file has no local data or the transfer was interrupted."),
+            QMessageBox::Ok,
+            this);
+        warn->setAttribute(Qt::WA_DeleteOnClose);
+        warn->setWindowModality(Qt::WindowModal);
+        Theme::setTone(*warn, tone);
+        warn->open();
         return;
     }
-    const QString savePath = QFileDialog::getSaveFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Save File As"),
-        item.fileName,
-        QCoreApplication::translate("MeetingUI", "All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (savePath.isEmpty()) return;
-
-    QSaveFile file(savePath);
-    if (file.open(QIODevice::WriteOnly) && file.write(item.fileData) == item.fileData.size() && file.commit()) {
-        if (isBlockedDirectOpen(item.fileName, savePath)) {
-            showBlockedFileNotice(savePath);
-            return;
-        }
-        const auto res = QMessageBox::information(
-            this,
-            QCoreApplication::translate("MeetingUI", "Saved"),
-            QCoreApplication::translate("MeetingUI", "File saved to:\n%1\n\nOpen it now?").arg(savePath),
-            QMessageBox::Yes | QMessageBox::No);
-        if (res == QMessageBox::Yes) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(savePath));
-        }
-    } else {
-        QMessageBox::critical(
-            this,
-            QCoreApplication::translate("MeetingUI", "Save Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to write to the selected file."));
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatSaveAttachmentDialog"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
     }
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Save File As"));
+    dlg->setObjectName(QStringLiteral("chatSaveAttachmentDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptSave);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "All Files (*.*)"));
+    dlg->selectFile(item.fileName);
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingChatSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    const QString msgId = item.id;
+    const QString origFileName = item.fileName;
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, msgId, origFileName, isBlockedDirectOpen, showBlockedFileNotice, tone](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty() || files.front().isEmpty()) return;
+        const QString savePath = files.front();
+        const ChatMessageItem latest = self->findMessage(msgId);
+        QByteArray payload = latest.fileData;
+        if (payload.isEmpty() && !latest.localFilePath.isEmpty() && QFileInfo::exists(latest.localFilePath)) {
+            QFile src(latest.localFilePath);
+            if (src.open(QIODevice::ReadOnly)) {
+                payload = src.readAll();
+            }
+        }
+        QSaveFile file(savePath);
+        if (!payload.isEmpty() && file.open(QIODevice::WriteOnly) &&
+            file.write(payload) == payload.size() && file.commit()) {
+            QByteArray{}.swap(payload);
+            self->setMessageLocalFilePath(msgId, savePath);
+            if (isBlockedDirectOpen(origFileName, savePath)) {
+                showBlockedFileNotice(savePath);
+                return;
+            }
+            auto *openBox = new QMessageBox(
+                QMessageBox::Information,
+                QCoreApplication::translate("MeetingUI", "Saved"),
+                QCoreApplication::translate("MeetingUI", "File saved to:\n%1\n\nOpen it now?").arg(savePath),
+                QMessageBox::Yes | QMessageBox::No,
+                self);
+            openBox->setAttribute(Qt::WA_DeleteOnClose);
+            openBox->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*openBox, tone);
+            connect(openBox, &QMessageBox::finished, self, [savePath](int answer) {
+                if (answer == QMessageBox::Yes) {
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(savePath));
+                }
+            });
+            openBox->open();
+        } else {
+            auto *errBox = new QMessageBox(
+                QMessageBox::Critical,
+                QCoreApplication::translate("MeetingUI", "Save Failed"),
+                QCoreApplication::translate("MeetingUI", "Unable to write to the selected file."),
+                QMessageBox::Ok,
+                self);
+            errBox->setAttribute(Qt::WA_DeleteOnClose);
+            errBox->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*errBox, tone);
+            errBox->open();
+        }
+    });
+    dlg->open();
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
 void MeetingChatSidebarWidget::showTransientStatusHint(const QString &text) {
@@ -1644,12 +1824,18 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
     if (filePaths.size() == 1) {
         QFileInfo fi(filePaths.first());
         if (fi.size() > kMaxMediaFileBytes) {
-            QMessageBox::warning(
-                this,
+            auto *warn = new QMessageBox(
+                QMessageBox::Warning,
                 QCoreApplication::translate("MeetingUI", "Cannot Send"),
                 QCoreApplication::translate("MeetingUI", "File \"%1\" is %2 and exceeds the 15 MB limit. It cannot be sent.")
                     .arg(fi.fileName())
-                    .arg(formatChatFileSize(fi.size())));
+                    .arg(formatChatFileSize(fi.size())),
+                QMessageBox::Ok,
+                this);
+            warn->setAttribute(Qt::WA_DeleteOnClose);
+            warn->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*warn, Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
+            warn->open();
             return;
         }
     } else {
@@ -1661,10 +1847,16 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
             }
         }
         if (allOversize) {
-            QMessageBox::warning(
-                this,
+            auto *warn = new QMessageBox(
+                QMessageBox::Warning,
                 QCoreApplication::translate("MeetingUI", "Cannot Send"),
-                QCoreApplication::translate("MeetingUI", "All selected files exceed the 15 MB limit and cannot be sent."));
+                QCoreApplication::translate("MeetingUI", "All selected files exceed the 15 MB limit and cannot be sent."),
+                QMessageBox::Ok,
+                this);
+            warn->setAttribute(Qt::WA_DeleteOnClose);
+            warn->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*warn, Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
+            warn->open();
             return;
         }
     }
@@ -1690,11 +1882,13 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
                 file.close();
 
                 const QString ext = fi.suffix().toLower();
+                self->_pendingLocalFilePath = fi.absoluteFilePath();
                 if (imgExts.contains(ext)) {
                     emit self->imageSent(fi.fileName(), data);
                 } else {
                     emit self->fileSent(fi.fileName(), data);
                 }
+                self->_pendingLocalFilePath.clear();
             }
         }
         if (dlgGuard) {

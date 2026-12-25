@@ -312,11 +312,20 @@ FloatingMemberListWindow::FloatingMemberListWindow(bool gpu, bool persistPrefere
 
     _onTopButton = makeHeaderButton("floatingMemberListOnTop");
     _onTopButton->setCheckable(true);
-    if (_persistPreferences) {
-        _onTop = QSettings().value(QStringLiteral("floatingMemberList/onTop"), true).toBool();
+    const bool isWayland = QGuiApplication::platformName().startsWith(
+        QLatin1String("wayland"), Qt::CaseInsensitive);
+    if (isWayland) {
+        _onTop = false;
+        _onTopButton->setChecked(false);
+        _onTopButton->setEnabled(false);
+        _onTopButton->hide();
+    } else {
+        if (_persistPreferences) {
+            _onTop = QSettings().value(QStringLiteral("floatingMemberList/onTop"), true).toBool();
+        }
+        _onTopButton->setChecked(_onTop);
+        connect(_onTopButton, &QToolButton::toggled, this, &FloatingMemberListWindow::setAlwaysOnTop);
     }
-    _onTopButton->setChecked(_onTop);
-    connect(_onTopButton, &QToolButton::toggled, this, &FloatingMemberListWindow::setAlwaysOnTop);
     bar->addWidget(_onTopButton);
 
     _modeToggleButton = makeHeaderButton("floatingMemberListMode");
@@ -1000,13 +1009,17 @@ void FloatingMemberListWindow::layoutCanvas() {
 }
 
 void FloatingMemberListWindow::applyTopMostFlag() {
-#if defined(Q_OS_WIN)
     if (!isVisible()) return;
+#if defined(Q_OS_WIN)
     const auto handle = reinterpret_cast<HWND>(winId());
     if (!handle) return;
     // Never call setWindowFlags on a live HWND hosting a DX11 child surface.
     SetWindowPos(handle, _onTop ? HWND_TOPMOST : HWND_NOTOPMOST,
         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#elif defined(Q_OS_LINUX)
+    if (MeetingUI::Platform::SupportsInteractiveFloatingOverlay()) {
+        MeetingUI::Platform::SetWindowTopMostNoRecreate(winId(), _onTop);
+    }
 #else
     if (windowFlags().testFlag(Qt::WindowStaysOnTopHint) != _onTop) {
         const bool wasVisible = isVisible();

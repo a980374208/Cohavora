@@ -542,6 +542,119 @@ def verify_hap_archive(
     return errors
 
 
+def strip_ets_comments_preserving_strings(source: str) -> str:
+    """Remove // and /* */ comments while preserving string literals and line numbers."""
+    out: List[str] = []
+    i = 0
+    n = len(source)
+    in_single = False
+    in_double = False
+    in_backtick = False
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_single:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+        elif in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+        elif in_backtick:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "`":
+                in_backtick = False
+            i += 1
+        elif ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
+                out.append("\n" if source[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        elif ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+        elif ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+        elif ch == "`":
+            in_backtick = True
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def check_cleartext_http_defaults(ohos_root: Path) -> List[str]:
+    """Fail-closed check banning default allowHttpCleartext=true or default http:// server endpoints."""
+    errors: List[str] = []
+    settings_models = ohos_root / "core_model" / "src" / "main" / "ets" / "SettingsModels.ets"
+    if not settings_models.is_file():
+        errors.append(f"Missing {settings_models}")
+    else:
+        cleaned = strip_ets_comments_preserving_strings(settings_models.read_text(encoding="utf-8"))
+        if not re.search(r"\ballowHttpCleartext\s*:\s*false\b", cleaned):
+            errors.append(
+                f"{settings_models} must default allowHttpCleartext to false in createDefaultUserSettings()."
+            )
+        if re.search(r"\ballowHttpCleartext\s*:\s*true\b", cleaned):
+            errors.append(f"{settings_models} must not set allowHttpCleartext: true by default.")
+        if re.search(r"\bserverUrl\s*:\s*['\"`]http://", cleaned, flags=re.IGNORECASE):
+            errors.append(f"{settings_models} must not define an insecure http:// default serverUrl.")
+
+    cred_store = ohos_root / "core_storage" / "src" / "main" / "ets" / "CredentialStore.ets"
+    if cred_store.is_file():
+        cleaned_cred = strip_ets_comments_preserving_strings(cred_store.read_text(encoding="utf-8"))
+        if re.search(r"allowHttpCleartext['\"\]]+\s*\?\?\s*true\b", cleaned_cred):
+            errors.append(f"{cred_store} must not default deserialized allowHttpCleartext to true.")
+
+    for child in sorted(ohos_root.iterdir()):
+        if not child.is_dir():
+            continue
+        if child.name != "entry" and not child.name.startswith("core_") and not child.name.startswith("feature_"):
+            continue
+        ets_root = child / "src" / "main" / "ets"
+        if not ets_root.is_dir():
+            continue
+        for ets_file in sorted(ets_root.rglob("*.ets")):
+            cleaned_ets = strip_ets_comments_preserving_strings(ets_file.read_text(encoding="utf-8"))
+            rel = ets_file.relative_to(ohos_root).as_posix()
+            for line_no, line in enumerate(cleaned_ets.splitlines(), start=1):
+                if re.search(r"\ballowHttpCleartext\s*:\s*true\b", line):
+                    errors.append(f"{rel}:{line_no}: forbidden literal 'allowHttpCleartext: true'.")
+                if re.search(r"\ballowHttpDraft\s*(?::\s*boolean\s*)?=\s*true\b", line):
+                    errors.append(f"{rel}:{line_no}: LoginScreen allowHttpDraft must default to false.")
+                if re.search(r"['\"`]http://(?!127\.0\.0\.1\b)\d{1,3}(?:\.\d{1,3}){3}\b", line, flags=re.IGNORECASE):
+                    errors.append(f"{rel}:{line_no}: forbidden hardcoded cleartext IPv4 server endpoint.")
+    return errors
+
+
 def check_repo_release_hygiene(ohos_root: Path) -> List[str]:
     errors: List[str] = []
     profile_path = ohos_root / "build-profile.json5"
@@ -577,6 +690,7 @@ def check_repo_release_hygiene(ohos_root: Path) -> List[str]:
                         f"Tracked {tracked_mod_json5} must keep '{UPDATE_PUBKEY_METADATA_NAME}' empty on disk "
                         "(inject via hvigorfile.ts during release build only)."
                     )
+    errors.extend(check_cleartext_http_defaults(ohos_root))
     return errors
 
 
@@ -880,6 +994,28 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
     def test_repo_release_hygiene(self) -> None:
         ohos_root = Path(__file__).resolve().parent.parent
         self.assertEqual(check_repo_release_hygiene(ohos_root), [])
+
+    def test_cleartext_http_defaults_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            settings_dir = fake_root / "core_model" / "src" / "main" / "ets"
+            settings_dir.mkdir(parents=True)
+            (settings_dir / "SettingsModels.ets").write_text(
+                "export function createDefaultUserSettings() {\n"
+                "  return { serverUrl: 'http://198.51.100.10', allowHttpCleartext: true };\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cred_dir = fake_root / "core_storage" / "src" / "main" / "ets"
+            cred_dir.mkdir(parents=True)
+            (cred_dir / "CredentialStore.ets").write_text(
+                "const x = Boolean(record['allowHttpCleartext'] ?? true);\n",
+                encoding="utf-8",
+            )
+            errs = check_cleartext_http_defaults(fake_root)
+            self.assertTrue(any("allowHttpCleartext: true" in e for e in errs), errs)
+            self.assertTrue(any("insecure http:// default serverUrl" in e for e in errs), errs)
+            self.assertTrue(any("deserialized allowHttpCleartext to true" in e for e in errs), errs)
 
 
 def main() -> int:

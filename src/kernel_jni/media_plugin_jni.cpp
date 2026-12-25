@@ -406,9 +406,9 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_attachVideoEffectSource(
         JNIEnv* env, jclass, jlong runtime_handle, jlong video_source_handle) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         auto* rt = UnwrapRuntime(runtime_handle);
-        auto* src = UnwrapVideoSource(video_source_handle);
+        auto src = cohavora::jni::AcquireLiveVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
-        return static_cast<jint>(cohavora_video_effect_attach_source(rt, src));
+        return static_cast<jint>(cohavora_video_effect_attach_source(rt, src.get()));
     });
 }
 
@@ -417,9 +417,9 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_detachVideoEffectSource(
         JNIEnv* env, jclass, jlong runtime_handle, jlong video_source_handle) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         auto* rt = UnwrapRuntime(runtime_handle);
-        auto* src = UnwrapVideoSource(video_source_handle);
+        auto src = cohavora::jni::AcquireLiveVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
-        return static_cast<jint>(cohavora_video_effect_detach_source(rt, src));
+        return static_cast<jint>(cohavora_video_effect_detach_source(rt, src.get()));
     });
 }
 
@@ -659,12 +659,12 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setAudioDenoiseMode(
         JNIEnv* env, jclass, jlong audio_source_handle, jint mode,
         jstring plugin_id, jstring options_json) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* src = UnwrapAudioSource(audio_source_handle);
+        auto src = cohavora::jni::AcquireLiveAudioSource(audio_source_handle);
         if (!src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string pid = plugin_id ? JStringToUtf8(env, plugin_id) : std::string{};
         const std::string opts = options_json ? JStringToUtf8(env, options_json) : std::string{};
         return static_cast<jint>(cohavora_audio_denoise_set_mode(
-            src,
+            src.get(),
             static_cast<int32_t>(mode),
             pid.empty() ? nullptr : pid.c_str(),
             opts.empty() ? nullptr : opts.c_str()));
@@ -675,11 +675,11 @@ JNIEXPORT jintArray JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_getAudio3aDirectiveRaw(
         JNIEnv* env, jclass, jlong audio_source_handle) {
     return JniBoundary<jintArray>(env, nullptr, [&]() -> jintArray {
-        auto* src = UnwrapAudioSource(audio_source_handle);
+        auto src = cohavora::jni::AcquireLiveAudioSource(audio_source_handle);
         if (!src) return nullptr;
         cohavora_platform_3a_directive dir{};
         dir.struct_size = sizeof(dir);
-        if (cohavora_audio_denoise_get_3a_directive(src, &dir) != COHAVORA_STATUS_OK) {
+        if (cohavora_audio_denoise_get_3a_directive(src.get(), &dir) != COHAVORA_STATUS_OK) {
             return nullptr;
         }
         const jint out[3] = {
@@ -695,11 +695,11 @@ JNIEXPORT jlongArray JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_getAudioDiagnosticsRaw(
         JNIEnv* env, jclass, jlong audio_source_handle) {
     return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
-        auto* src = UnwrapAudioSource(audio_source_handle);
+        auto src = cohavora::jni::AcquireLiveAudioSource(audio_source_handle);
         if (!src) return nullptr;
         cohavora_audio_uplink_diagnostics diag{};
         diag.struct_size = sizeof(diag);
-        if (cohavora_audio_source_get_diagnostics(src, &diag) != COHAVORA_STATUS_OK) {
+        if (cohavora_audio_source_get_diagnostics(src.get(), &diag) != COHAVORA_STATUS_OK) {
             return nullptr;
         }
         const jlong out[15] = {

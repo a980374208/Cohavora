@@ -1361,6 +1361,8 @@ struct Index {
             copilotSlashCommands: this.controller.getCopilotSlashCommands('', false),
             copilotQuickPromptHints: this.controller.getCopilotQuickPromptHints(false),
             reopenCopilotNonce: this.snapshot.reopenLobbyCopilotNonce,
+            externalJoinPrefillCode: this.snapshot.externalJoinPrefillCode,
+            externalJoinPrefillNonce: this.snapshot.externalJoinPrefillNonce,
             savedMinutesList: this.snapshot.savedMinutesList,
             openMinutesHistorySignal: this.snapshot.openMinutesHistorySignal,
             activeSessions: this.snapshot.activeSessions,

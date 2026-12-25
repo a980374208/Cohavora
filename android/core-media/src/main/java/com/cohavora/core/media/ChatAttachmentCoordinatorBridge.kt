@@ -347,6 +347,7 @@ class ChatAttachmentCoordinatorBridge : Closeable {
             nativeHandle = 0L
             if (h != 0L) {
                 runCatching { ChatAttachmentNative.nativeDestroy(h) }
+                    .onFailure { if (it is Error) throw it }
             }
         }
     }

@@ -782,7 +782,7 @@ void remoteMediaPlanApplied(const cohavora_remote_media_plan_result *res, void *
 }
 
 template <class F> jint async(JNIEnv *e, jlong handle, jobject callback, F submit) {
-    auto *owner = pointer<JniRoomWrapper>(handle);
+    auto *owner = UnwrapCheckedRoom(handle);
     auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
     if (!owner || !r || !callback)
         return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -943,7 +943,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_cohavora_kernel_DeviceCheckNative_eva
 }
 ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *owner = UnwrapCheckedRoom(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !listener || owner->events)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -1473,31 +1473,40 @@ ENTRY(jlongArray, encryptionStatus)(JNIEnv *e, jclass, jlong h) {
 ENTRY(jlong, createVideo)(JNIEnv *e, jclass, jlong h, jint width, jint height) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
         cohavora_video_source *source = nullptr;
-        cohavora_video_source_create(runtime(h), width, height, &source);
+        if (cohavora_video_source_create(runtime(h), width, height, &source) != COHAVORA_STATUS_OK ||
+            !source) {
+            return 0;
+        }
+        RegisterLiveVideoSource(source);
         return reinterpret_cast<jlong>(source);
     });
 }
 ENTRY(jlong, createAudio)(JNIEnv *e, jclass, jlong h, jint rate, jint channels, jint queue) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
         cohavora_audio_source *source = nullptr;
-        cohavora_audio_source_create(runtime(h), rate, channels, queue, &source);
+        if (cohavora_audio_source_create(runtime(h), rate, channels, queue, &source) != COHAVORA_STATUS_OK ||
+            !source) {
+            return 0;
+        }
+        RegisterLiveAudioSource(source);
         return reinterpret_cast<jlong>(source);
     });
 }
 ENTRY(void, destroyVideo)(JNIEnv *e, jclass, jlong h) {
     JniBoundaryVoid(e, [&]() {
-        cohavora_video_source_destroy(pointer<cohavora_video_source>(h));
+        RetireLiveVideoSource(h);
     });
 }
 ENTRY(void, destroyAudio)(JNIEnv *e, jclass, jlong h) {
     JniBoundaryVoid(e, [&]() {
-        cohavora_audio_source_destroy(pointer<cohavora_audio_source>(h));
+        RetireLiveAudioSource(h);
     });
 }
 ENTRY(jint, pushAudio)(JNIEnv *e, jclass, jlong h, jshortArray samples, jint rate, jint channels,
                        jint timeout) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        if (!samples || channels <= 0)
+        auto src = AcquireLiveAudioSource(h);
+        if (!src || !samples || channels <= 0)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto length = e->GetArrayLength(samples);
         if (e->ExceptionCheck() || length <= 0 || length % channels) {
@@ -1511,7 +1520,7 @@ ENTRY(jint, pushAudio)(JNIEnv *e, jclass, jlong h, jshortArray samples, jint rat
             return COHAVORA_STATUS_INTERNAL_ERROR;
         }
         cohavora_audio_frame_view frame{sizeof(frame), pcm, size_t(length / channels), rate, channels};
-        auto status = cohavora_audio_source_push_pcm(pointer<cohavora_audio_source>(h), &frame, timeout);
+        auto status = cohavora_audio_source_push_pcm(src.get(), &frame, timeout);
         e->ReleaseShortArrayElements(samples, pcm, JNI_ABORT);
         return status;
     });
@@ -1604,8 +1613,13 @@ jint SubmitPushVideo(JNIEnv *e, jlong h, jint format, jint width, jint height, j
         frame.planes[i].stride_bytes = stride[i];
         frame.planes[i].byte_count = static_cast<uint32_t>(capacity);
     }
+    auto src = AcquireLiveVideoSource(h);
+    if (!src) {
+        release_locals();
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    }
     const auto status = cohavora_video_source_push_frame_with_metadata(
-        pointer<cohavora_video_source>(h), &frame, metadata);
+        src.get(), &frame, metadata);
     release_locals();
     return status;
 }
@@ -1615,6 +1629,10 @@ jint SubmitPublishVideo(JNIEnv *e, jlong h, jlong source, jint kind, jstring nam
                         jobject cb) {
     if (frame_metadata_flags < 0 || frame_metadata_flags > 7 ||
         encoder_backend < 0 || encoder_backend > COHAVORA_VIDEO_ENCODER_BACKEND_PRE_ENCODED) {
+        return COHAVORA_STATUS_INVALID_ARGUMENT;
+    }
+    auto src = AcquireLiveVideoSource(source);
+    if (!src) {
         return COHAVORA_STATUS_INVALID_ARGUMENT;
     }
     auto trackName = JStringToUtf8(e, name);
@@ -1629,7 +1647,7 @@ jint SubmitPublishVideo(JNIEnv *e, jlong h, jlong source, jint kind, jstring nam
         static_cast<uint8_t>(encoder_backend),
         0};
     return async(e, h, cb, [&](auto *r, auto *ctx) {
-        return cohavora_room_publish_video_track_async(r, pointer<cohavora_video_source>(source), &opt,
+        return cohavora_room_publish_video_track_async(r, src.get(), &opt,
                                                        published, ctx);
     });
 }
@@ -1662,9 +1680,11 @@ ENTRY(jlong, createEncodedVideo)(JNIEnv *e, jclass, jlong rt, jint width, jint h
         const auto codec_str = JStringToUtf8(e, codec);
         cohavora_video_source *source = nullptr;
         if (cohavora_encoded_video_source_create(runtime(rt), width, height, codec_str.c_str(),
-                                                 &source) != COHAVORA_STATUS_OK) {
+                                                 &source) != COHAVORA_STATUS_OK ||
+            !source) {
             return 0;
         }
+        RegisterLiveVideoSource(source);
         return reinterpret_cast<jlong>(source);
     });
 }
@@ -1673,6 +1693,10 @@ ENTRY(jint, pushEncodedVideo)(JNIEnv *e, jclass, jlong h, jbyteArray data, jlong
                               jint rotation, jboolean has_user_ts, jlong user_ts,
                               jboolean has_frame_id, jint frame_id, jbyteArray user_data) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto src = AcquireLiveVideoSource(h);
+        if (!src) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
         Input encoded(e, data);
         if (!encoded.ok() || encoded.size == 0 || encoded.size > UINT32_MAX ||
             encoded_width < 0 || encoded_height < 0) {
@@ -1696,14 +1720,18 @@ ENTRY(jint, pushEncodedVideo)(JNIEnv *e, jclass, jlong h, jbyteArray data, jlong
         pkt.rotation_degrees = static_cast<uint32_t>(rotation);
         pkt.is_key_frame = (is_key_frame == JNI_TRUE) ? 1u : 0u;
         pkt.metadata = has_meta ? &meta : nullptr;
-        return cohavora_encoded_video_source_push(pointer<cohavora_video_source>(h), &pkt);
+        return cohavora_encoded_video_source_push(src.get(), &pkt);
     });
 }
 ENTRY(jobject, takeEncodedVideoFeedback)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jobject>(e, nullptr, [&]() -> jobject {
+        auto src = AcquireLiveVideoSource(h);
+        if (!src) {
+            return nullptr;
+        }
         cohavora_encoded_video_feedback fb{};
         fb.struct_size = sizeof(fb);
-        if (cohavora_encoded_video_source_take_feedback(pointer<cohavora_video_source>(h), &fb) !=
+        if (cohavora_encoded_video_source_take_feedback(src.get(), &fb) !=
             COHAVORA_STATUS_OK) {
             return nullptr;
         }
@@ -1743,12 +1771,14 @@ ENTRY(jint, publishVideoEx)(JNIEnv *e, jclass, jlong h, jlong source, jint kind,
 ENTRY(jint, publishAudio)(JNIEnv *e, jclass, jlong h, jlong source, jint kind, jstring name, jstring codec,
                           jint bitrate, jboolean dtx, jboolean red, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto src = AcquireLiveAudioSource(source);
+        if (!src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto trackName = JStringToUtf8(e, name);
         auto audioCodec = JStringToUtf8(e, codec);
         cohavora_audio_publish_options opt{sizeof(opt), kind, trackName.c_str(), audioCodec.c_str(), bitrate, dtx,
                                            red,         {}};
         return async(e, h, cb, [&](auto *r, auto *ctx) {
-            return cohavora_room_publish_audio_track_async(r, pointer<cohavora_audio_source>(source), &opt,
+            return cohavora_room_publish_audio_track_async(r, src.get(), &opt,
                                                            published, ctx);
         });
     });
@@ -1771,26 +1801,34 @@ ENTRY(jint, setLocalTrackMuted)(JNIEnv *e, jclass, jlong h, jstring sid, jboolea
 }
 ENTRY(void, muteAudioOnReconnect)(JNIEnv *e, jclass, jlong source) {
     JniBoundaryVoid(e, [&]() {
-        cohavora_audio_source_mute_on_reconnect(pointer<cohavora_audio_source>(source));
+        auto src = AcquireLiveAudioSource(source);
+        if (!src) return;
+        cohavora_audio_source_mute_on_reconnect(src.get());
     });
 }
 ENTRY(jint, setLocalAudioMuted)(JNIEnv *e, jclass, jlong h, jlong source, jboolean muted, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto src = AcquireLiveAudioSource(source);
+        if (!src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return async(e, h, cb, [&](auto *r, auto *ctx) {
-            return cohavora_room_set_local_audio_muted_async(r, pointer<cohavora_audio_source>(source),
+            return cohavora_room_set_local_audio_muted_async(r, src.get(),
                                                              muted != JNI_FALSE, unpublished, ctx);
         });
     });
 }
 ENTRY(void, muteVideoOnReconnect)(JNIEnv *e, jclass, jlong source) {
     JniBoundaryVoid(e, [&]() {
-        cohavora_video_source_mute_on_reconnect(pointer<cohavora_video_source>(source));
+        auto src = AcquireLiveVideoSource(source);
+        if (!src) return;
+        cohavora_video_source_mute_on_reconnect(src.get());
     });
 }
 ENTRY(jint, setLocalVideoMuted)(JNIEnv *e, jclass, jlong h, jlong source, jboolean muted, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        auto src = AcquireLiveVideoSource(source);
+        if (!src) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return async(e, h, cb, [&](auto *r, auto *ctx) {
-            return cohavora_room_set_local_video_muted_async(r, pointer<cohavora_video_source>(source),
+            return cohavora_room_set_local_video_muted_async(r, src.get(),
                                                              muted != JNI_FALSE, unpublished, ctx);
         });
     });
@@ -2092,7 +2130,7 @@ ENTRY(void, destroyRemoteDataTrack)(JNIEnv *e, jclass, jlong stream_h) {
 }
 ENTRY(jint, registerRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto owner = pointer<JniRoomWrapper>(h);
+        auto *owner = UnwrapCheckedRoom(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
@@ -2109,7 +2147,7 @@ ENTRY(jint, performRpcV2)(JNIEnv *e, jclass, jlong h, jstring who, jstring name,
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         if (timeout < 0)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
-        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *owner = UnwrapCheckedRoom(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !cb)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -2168,7 +2206,7 @@ jint SubmitConnectAsync(JNIEnv *e, jlong h, jstring url, jstring token, jint tim
                         jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
                         bool has_extended, jboolean adaptive_stream, jboolean auto_subscribe_data_track,
                         jboolean enable_packet_trailer, jobject rtc_config_obj, jobject completion) {
-    auto *wrapper = pointer<JniRoomWrapper>(h);
+    auto *wrapper = UnwrapCheckedRoom(h);
     auto *r = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
     if (!wrapper || !r) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
@@ -2352,7 +2390,7 @@ ENTRY(jint, configureRemoteMediaPlan)(JNIEnv *e, jclass, jlong h, jint video_bud
                                       jint default_grid_page_size, jint sidebar_limit,
                                       jint coalesce_window_ms) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *owner = pointer<JniRoomWrapper>(h);
+        auto *owner = UnwrapCheckedRoom(h);
         auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
@@ -2531,6 +2569,7 @@ ENTRY(jlong, createEndpointTokenSource)(JNIEnv *e, jclass, jlong rt, jstring url
         }
         auto *wrapper = new JniTokenSourceWrapper();
         wrapper->source = src;
+        RegisterLiveTokenSourceWrapper(wrapper);
         return reinterpret_cast<jlong>(wrapper);
     });
 }
@@ -2581,6 +2620,7 @@ ENTRY(void, destroyTokenSource)(JNIEnv *e, jclass, jlong h) {
         auto *wrapper = UnwrapCheckedTokenSource(h);
         if (!wrapper) return;
         wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
+        UnregisterLiveTokenSourceWrapper(wrapper);
         cohavora_token_source_destroy(wrapper->source);
         wrapper->source = nullptr;
         std::vector<TokenFetchContext *> leftover;

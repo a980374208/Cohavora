@@ -6,6 +6,7 @@
 #include "src/ui/ime_placeholder_plain_text_edit.h"
 #include "src/ui/meeting_transcript_item_delegate.h"
 #include "src/ui/meeting_transcript_model.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/style/style_primitives.h"
 #include "src/ui/whiteboard/accessible_combo_box.h"
@@ -14,6 +15,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QEvent>
+#include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QHash>
@@ -1006,13 +1008,14 @@ void MeetingTranscriptSidebarWidget::onToggleEditMinutesClicked() {
 }
 
 void MeetingTranscriptSidebarWidget::onContextMenuRequested(const QPoint &pos) {
-    if (!_listView || !_proxyModel) {
+    if (!_listView || !_proxyModel || !_listView->viewport()) {
         return;
     }
     const QModelIndex proxyIdx = _listView->indexAt(pos);
-    QMenu menu(this);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
     Theme::styleMenu(
-        menu,
+        *menu,
         Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
 
     if (proxyIdx.isValid()) {
@@ -1022,7 +1025,7 @@ void MeetingTranscriptSidebarWidget::onContextMenuRequested(const QPoint &pos) {
             ? speakerName
             : item.speakerIdentity.trimmed();
 
-        QAction *copyLine = menu.addAction(QCoreApplication::translate("MeetingUI", "Copy Segment"));
+        QAction *copyLine = menu->addAction(QCoreApplication::translate("MeetingUI", "Copy Segment"));
         connect(copyLine, &QAction::triggered, this, [item, speakerName]() {
             const QString body = item.sourceText.trimmed().isEmpty()
                 ? item.text.trimmed()
@@ -1032,7 +1035,7 @@ void MeetingTranscriptSidebarWidget::onContextMenuRequested(const QPoint &pos) {
             QApplication::clipboard()->setText(QStringLiteral("%1: %2").arg(speakerName, body));
         });
 
-        QAction *filterSpeaker = menu.addAction(
+        QAction *filterSpeaker = menu->addAction(
             QCoreApplication::translate("MeetingUI", "Filter by %1").arg(speakerName));
         connect(filterSpeaker, &QAction::triggered, this, [this, speakerKey]() {
             if (_speakerCombo) {
@@ -1042,10 +1045,10 @@ void MeetingTranscriptSidebarWidget::onContextMenuRequested(const QPoint &pos) {
                 }
             }
         });
-        menu.addSeparator();
+        menu->addSeparator();
     }
 
-    QAction *copyAll = menu.addAction(QCoreApplication::translate("MeetingUI", "Copy Full Transcript"));
+    QAction *copyAll = menu->addAction(QCoreApplication::translate("MeetingUI", "Copy Full Transcript"));
     copyAll->setEnabled(_model && !_model->entries().isEmpty());
     connect(copyAll, &QAction::triggered, this, [this]() {
         if (!_model) return;
@@ -1053,32 +1056,57 @@ void MeetingTranscriptSidebarWidget::onContextMenuRequested(const QPoint &pos) {
             MeetingTranscriptStore::exportTranscriptMarkdown(_meetingTitle, _meetingId, _model->entries()));
     });
 
-    menu.exec(_listView->viewport()->mapToGlobal(pos));
+    const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    if (!MeetingUI::prepareSharePopup(*menu, excludeCapture)) {
+        menu->deleteLater();
+        return;
+    }
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    menu->popup(_listView->viewport()->mapToGlobal(pos));
 }
 
 void MeetingTranscriptSidebarWidget::onExportTranscriptClicked() {
     if (!_model || _model->entries().isEmpty()) {
         return;
     }
-    const QString savePath = QFileDialog::getSaveFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Export Live Transcript"),
-        QStringLiteral("meeting_transcript_%1.md").arg(_meetingId.isEmpty() ? QStringLiteral("export") : _meetingId),
-        QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (savePath.isEmpty()) {
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("transcriptExportDialog"))) {
+        existing->raise();
+        existing->activateWindow();
         return;
     }
     const QString md = MeetingTranscriptStore::exportTranscriptMarkdown(
         _meetingTitle, _meetingId, _model->entries());
-    QSaveFile out(savePath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
-        QMessageBox::critical(
-            this,
-            QCoreApplication::translate("MeetingUI", "Export Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to write transcript to the selected file."));
-    }
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Live Transcript"));
+    dlg->setObjectName(QStringLiteral("transcriptExportDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptSave);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"));
+    dlg->setDefaultSuffix(QStringLiteral("md"));
+    dlg->selectFile(QStringLiteral("meeting_transcript_%1.md").arg(_meetingId.isEmpty() ? QStringLiteral("export") : _meetingId));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingTranscriptSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, md](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty()) return;
+        QSaveFile out(files.front());
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
+            auto *err = new QMessageBox(QMessageBox::Critical,
+                QCoreApplication::translate("MeetingUI", "Export Failed"),
+                QCoreApplication::translate("MeetingUI", "Unable to write transcript to the selected file."),
+                QMessageBox::Ok, self);
+            err->setAttribute(Qt::WA_DeleteOnClose);
+            err->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*err, Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
+            err->open();
+        }
+    });
+    dlg->open();
 }
 
 void MeetingTranscriptSidebarWidget::onExportFullArchiveClicked() {
@@ -1086,24 +1114,43 @@ void MeetingTranscriptSidebarWidget::onExportFullArchiveClicked() {
     if (archive.isEmpty()) {
         return;
     }
-    const QString savePath = QFileDialog::getSaveFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Export Meeting Minutes"),
-        QStringLiteral("meeting_minutes_%1.md").arg(_meetingId.isEmpty() ? QStringLiteral("export") : _meetingId),
-        QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
-        nullptr,
-        QFileDialog::DontUseNativeDialog);
-    if (savePath.isEmpty()) {
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("minutesExportDialog"))) {
+        existing->raise();
+        existing->activateWindow();
         return;
     }
     const QString md = MeetingTranscriptStore::exportFullArchiveMarkdown(archive);
-    QSaveFile out(savePath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
-        QMessageBox::critical(
-            this,
-            QCoreApplication::translate("MeetingUI", "Export Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to write minutes to the selected file."));
-    }
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Meeting Minutes"));
+    dlg->setObjectName(QStringLiteral("minutesExportDialog"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptSave);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"));
+    dlg->setDefaultSuffix(QStringLiteral("md"));
+    dlg->selectFile(QStringLiteral("meeting_minutes_%1.md").arg(_meetingId.isEmpty() ? QStringLiteral("export") : _meetingId));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<MeetingTranscriptSidebarWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, md](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty()) return;
+        QSaveFile out(files.front());
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
+            auto *err = new QMessageBox(QMessageBox::Critical,
+                QCoreApplication::translate("MeetingUI", "Export Failed"),
+                QCoreApplication::translate("MeetingUI", "Unable to write minutes to the selected file."),
+                QMessageBox::Ok, self);
+            err->setAttribute(Qt::WA_DeleteOnClose);
+            err->setWindowModality(Qt::WindowModal);
+            Theme::setTone(*err, Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light);
+            err->open();
+        }
+    });
+    dlg->open();
 }
 
 void MeetingTranscriptSidebarWidget::syncThemeVisuals() {

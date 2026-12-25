@@ -252,6 +252,8 @@ void VideoCanvas::clearUsers() {
     }
     telemetry_frames_.clear();
     video_destinations_.clear();
+    overlay_banner_rect_ = QRect();
+    overlay_banner_image_ = QImage();
     clearBackend();
     decorations_.clear(); hovered_tile_.clear(); pressed_pin_.clear();
     std::vector<std::string>{}.swap(visible_tile_keys_);
@@ -361,6 +363,19 @@ void VideoCanvas::render() {
             }
         }
     }
+    if (!overlay_banner_image_.isNull() && !overlay_banner_rect_.isEmpty()) {
+        VideoTileRect logical{"\x01" "danmaku-overlay",
+                              overlay_banner_rect_.x(), overlay_banner_rect_.y(),
+                              overlay_banner_rect_.width(), overlay_banner_rect_.height()};
+        const auto tile = ScaleVideoTile(logical, width(), height(), physical.width(), physical.height());
+        if (tile.width > 0 && tile.height > 0) {
+            if (!drawDecoration(tile, overlay_banner_image_)) {
+                submitted_frames_scratch_.clear();
+                notifyRendererUnavailable();
+                return;
+            }
+        }
+    }
     if (stage_overlay_ && stage_overlay_->isVisible() && !stage_overlay_->size().isEmpty()) {
         const qreal dpr = qreal(physical.width()) / width();
         const QSize size(qRound(stage_overlay_->width()*dpr), qRound(stage_overlay_->height()*dpr));
@@ -394,6 +409,27 @@ void VideoCanvas::setStageOverlay(QWidget* widget) {
     stage_overlay_ = widget;
     if (widget) widget->installEventFilter(this);
     stage_dirty_ = true; frame_dirty_.store(true, std::memory_order_release);
+}
+void VideoCanvas::setOverlayBannerImage(const QRect& logicalRect, QImage image) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (renderer_unavailable_emitted_) return;
+    if (image.isNull() || logicalRect.isEmpty()) {
+        clearOverlayBannerImage();
+        return;
+    }
+    overlay_banner_rect_ = logicalRect;
+    overlay_banner_image_ = std::move(image);
+    frame_dirty_.store(true, std::memory_order_release);
+    scheduleCoalescedRender();
+}
+void VideoCanvas::clearOverlayBannerImage() {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (overlay_banner_image_.isNull() && overlay_banner_rect_.isEmpty()) return;
+    overlay_banner_rect_ = QRect();
+    overlay_banner_image_ = QImage();
+    removeDecorationTexture("\x01" "danmaku-overlay");
+    frame_dirty_.store(true, std::memory_order_release);
+    scheduleCoalescedRender();
 }
 void VideoCanvas::addRemoteInputExclusionWidget(QWidget* widget) {
     Q_ASSERT(QThread::currentThread() == thread());

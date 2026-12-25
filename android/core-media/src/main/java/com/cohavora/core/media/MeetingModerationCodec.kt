@@ -122,7 +122,7 @@ internal object MeetingModerationCodec {
                 operatorUserId = opUserId,
                 userId = obj.optString("userId", "").trim(),
                 nickname = obj.optString("nickname", "").trim(),
-                reasonCode = obj.optInt("reasonCode", -1),
+                reasonCode = if (obj.has("reasonCode") && !obj.isNull("reasonCode")) obj.optInt("reasonCode", -1) else -1,
                 reason = obj.optString("reason", ""),
             )
             else -> null

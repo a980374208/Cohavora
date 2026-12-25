@@ -5,7 +5,6 @@
 #include "stats_collector.h"
 #include "local_audio_track.h"
 #include "local_video_track.h"
-#include "../rtc/audio_filter_plugin.h"
 #include "render/remote_video_frame_pipeline.h"
 #include "platform/memory_trim.h"
 #include "livekit_rtc.pb.h"
@@ -1743,7 +1742,8 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                     candidate->publisher, executor_,
                     [offer_state](const std::string& sdp, const std::string& err) {
                         CompleteAwaitable(offer_state, std::make_pair(sdp, err));
-                    });
+                    },
+                    /*ice_restart=*/false, callback_gate_);
                 const auto early_offer_budget = std::min(
                     attempt_options.timeouts.negotiation,
                     std::chrono::milliseconds(std::chrono::seconds(2)));
@@ -2148,7 +2148,6 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         }
 
         UpdateParticipants(join_res->other_participants(), generation);
-        AudioFilterPluginRegistry::Instance().updateTokenAll(attempt_url, attempt_token);
         {
             std::lock_guard lock(room_mutex_);
             if (IsNativeGenerationCurrentLocked(generation)) {
@@ -2180,7 +2179,8 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 pub_pc, "offer", *early_offer_sdp, executor_,
                 [set_local_state](const std::string& err) {
                     CompleteAwaitable(set_local_state, err);
-                });
+                },
+                callback_gate_, trace);
             std::string set_local_err;
             try {
                 set_local_err = co_await WaitAwaitable<std::string>(
@@ -4047,21 +4047,16 @@ void Room::HandleSignalMessage(
     } else if (msg->has_refresh_token()) {
         const std::string& token = msg->refresh_token();
         std::shared_ptr<SignalClient> signal;
-        std::string signal_url;
         std::vector<std::shared_ptr<RoomListener>> listeners_snapshot;
         {
             std::lock_guard lock(room_mutex_);
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             event_generation = session_generation_.load(std::memory_order_acquire);
             signal = signal_client_;
-            signal_url = signal ? signal->url() : session_signal_url_;
             listeners_snapshot = listeners_;
         }
         if (signal && !token.empty()) {
             signal->UpdateToken(token);
-        }
-        if (!token.empty()) {
-            AudioFilterPluginRegistry::Instance().updateTokenAll(signal_url, token);
         }
         for (const auto& listener : listeners_snapshot) {
             DeliverListener({event_generation}, listener, [&](RoomListener& target) {
@@ -4202,7 +4197,6 @@ void Room::HandleSignalMessage(
     } else if (msg->has_room_moved()) {
         const auto& rm = msg->room_moved();
         std::shared_ptr<SignalClient> signal;
-        std::string signal_url;
         RoomInfo updated_room;
         std::string old_sid;
         std::string old_metadata;
@@ -4216,7 +4210,6 @@ void Room::HandleSignalMessage(
             if (!IsSignalGenerationCurrentLocked(event_generation)) return;
             event_generation = session_generation_.load(std::memory_order_acquire);
             signal = signal_client_;
-            signal_url = session_signal_url_;
             old_sid = room_info_.sid;
             old_metadata = room_info_.metadata;
             if (rm.has_room()) {
@@ -4261,9 +4254,6 @@ void Room::HandleSignalMessage(
         }
         if (signal && !rm.token().empty()) {
             signal->UpdateToken(rm.token());
-        }
-        if (!rm.token().empty()) {
-            AudioFilterPluginRegistry::Instance().updateTokenAll(signal_url, rm.token());
         }
         if (!combined_participants.empty()) {
             UpdateParticipants(combined_participants, event_generation);
@@ -6639,6 +6629,7 @@ asio::awaitable<void> Room::AttemptReconnect(
                 const auto active_remote_tracks =
                     SnapshotActiveRemoteTracks(reconcile_pc);
 
+                bool need_data_track_recovery = false;
                 LifecycleListenerDelivery reconnected_delivery;
                 {
                     std::lock_guard lock(room_mutex_);
@@ -6654,6 +6645,9 @@ asio::awaitable<void> Room::AttemptReconnect(
                     connection_state_ = ConnectionState::Connected;
                     reconnect_attempts_ = 0;
                     reconnect_active_ = false;
+                    need_data_track_recovery =
+                        !reconnect_data_track_records_.empty() ||
+                        !reconnect_data_sub_records_.empty();
                     FinishSubscriptionRecoveryLocked(subscription_snapshot, signal);
                     ReconcileUnsubscribedActiveRemoteTracksLocked(active_remote_tracks);
                     EnqueueRosterLocked();
@@ -6663,6 +6657,9 @@ asio::awaitable<void> Room::AttemptReconnect(
                     reconnected_delivery.generation = reconnect_generation;
                     reconnected_delivery.required_state = ConnectionState::Connected;
                     reconnected_delivery.listeners = listeners_;
+                }
+                if (need_data_track_recovery) {
+                    co_await RecoverDataTracksAfterFullRestartAsync(reconnect_generation);
                 }
                 DeliverLifecycleListenerEvent(std::move(reconnected_delivery));
                 RetransmitReliablePacketsFrom(

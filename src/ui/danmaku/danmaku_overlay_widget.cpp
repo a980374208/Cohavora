@@ -164,6 +164,17 @@ void DanmakuOverlayWidget::setClockFn(ClockFn clockFn) {
     _clockFn = std::move(clockFn);
 }
 
+void DanmakuOverlayWidget::setGpuFrameSink(GpuFrameSink sink) {
+    if (_gpuSinkActive && _gpuFrameSink) {
+        _gpuFrameSink(QRect(), QImage());
+    }
+    _gpuSinkActive = false;
+    _gpuFrameSink = std::move(sink);
+    if (!_retired) {
+        syncTimerAndVisibility();
+    }
+}
+
 cohavora::danmaku::DanmakuViewport DanmakuOverlayWidget::currentViewport() const {
     cohavora::danmaku::DanmakuViewport vp;
     const QSize sz = size();
@@ -210,6 +221,9 @@ void DanmakuOverlayWidget::onItemLaunched(const cohavora::danmaku::DanmakuLaunch
 
     _sprites.push_back(std::move(sprite));
     syncTimerAndVisibility();
+    if (_stripFallbackMode && pushStripFrameToGpuSink()) {
+        return;
+    }
     if (isVisible()) {
         update();
     }
@@ -266,6 +280,7 @@ void DanmakuOverlayWidget::clearSprites() {
         _frameTimer->stop();
     }
     std::vector<ActiveSprite>{}.swap(_sprites);
+    clearGpuSinkFrame();
     if (isVisible()) {
         hide();
     }
@@ -280,6 +295,8 @@ void DanmakuOverlayWidget::retire(bool deleteSelf) {
             QObject::disconnect(_frameTimer, &QTimer::timeout, this, nullptr);
         }
         std::vector<ActiveSprite>{}.swap(_sprites);
+        clearGpuSinkFrame();
+        _gpuFrameSink = {};
         _clockFn = {};
         QObject::disconnect(this, &DanmakuOverlayWidget::viewportChanged, nullptr, nullptr);
         _stageWidget.clear();
@@ -297,19 +314,14 @@ void DanmakuOverlayWidget::retire(bool deleteSelf) {
     }
 }
 
-void DanmakuOverlayWidget::paintEvent(QPaintEvent *) {
-    if (_retired || !_localVisible || _sprites.empty()) {
-        return;
-    }
-
-    QPainter painter(this);
+void DanmakuOverlayWidget::paintOverlayContent(QPainter &painter, int vpWidth, int vpHeight) const {
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     if (_stripFallbackMode) {
         // Wayland / headless dark-glass top strip surface.
         painter.setPen(QPen(QColor(255, 255, 255, 36), 1.0));
         painter.setBrush(QColor(18, 22, 29, 200));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0);
+        painter.drawRoundedRect(QRectF(0, 0, vpWidth, vpHeight).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0);
     }
 
     const std::int64_t epochNow = currentEpochMs();
@@ -317,7 +329,7 @@ void DanmakuOverlayWidget::paintEvent(QPaintEvent *) {
     const int laneCount = _stripFallbackMode ? kStripTrackCount : kOverlayTrackCount;
     const int laneHeight = _stripFallbackMode ? kStripLaneHeightPx : kOverlayLaneHeightPx;
     const int baseTop = _stripFallbackMode ? 6 : _safeTopInsetPx + 8;
-    const float vpWidth = static_cast<float>(width());
+    const float vpWidthF = static_cast<float>(vpWidth);
 
     for (const ActiveSprite &sprite : _sprites) {
         const std::int64_t elapsedMs = spriteElapsedMs(sprite, epochNow, monoNow);
@@ -327,19 +339,68 @@ void DanmakuOverlayWidget::paintEvent(QPaintEvent *) {
         qreal x = 0.0;
         qreal y = baseTop;
         if (sprite.style == cohavora::danmaku::DanmakuStyle::TopPinned) {
-            x = std::max<qreal>(8.0, (vpWidth - sprite.logicalWidthPx) * 0.5);
+            x = std::max<qreal>(8.0, (vpWidthF - sprite.logicalWidthPx) * 0.5);
             y = baseTop;
         } else {
             const int lane = (laneCount > 0)
                 ? ((sprite.trackIndex % laneCount) + laneCount) % laneCount
                 : 0;
             const double elapsedSec = static_cast<double>(elapsedMs) / 1000.0;
-            x = static_cast<qreal>(vpWidth) - static_cast<qreal>(sprite.speedPxPerSec * elapsedSec);
+            x = static_cast<qreal>(vpWidthF) - static_cast<qreal>(sprite.speedPxPerSec * elapsedSec);
             y = static_cast<qreal>(baseTop + lane * laneHeight) +
                 std::max<qreal>(0.0, (laneHeight - sprite.logicalHeightPx) * 0.5);
         }
         painter.drawPixmap(QPointF(x, y), sprite.pixmap);
     }
+}
+
+bool DanmakuOverlayWidget::pushStripFrameToGpuSink() {
+    if (!_stripFallbackMode || !_gpuFrameSink || _retired || !_localVisible || _sprites.empty()) {
+        return false;
+    }
+    const QRect logicalRect = geometry();
+    if (logicalRect.width() <= 0 || logicalRect.height() <= 0) {
+        return false;
+    }
+    qreal dpr = _stageWidget ? _stageWidget->devicePixelRatioF() : devicePixelRatioF();
+    if (dpr < 1.0) {
+        dpr = 1.0;
+    }
+    QImage frame(
+        std::max(1, qRound(logicalRect.width() * dpr)),
+        std::max(1, qRound(logicalRect.height() * dpr)),
+        QImage::Format_RGBA8888_Premultiplied);
+    frame.setDevicePixelRatio(dpr);
+    frame.fill(Qt::transparent);
+    {
+        QPainter painter(&frame);
+        paintOverlayContent(painter, logicalRect.width(), logicalRect.height());
+    }
+    if (_gpuFrameSink(logicalRect, frame)) {
+        _gpuSinkActive = true;
+        if (isVisible()) {
+            hide();
+        }
+        return true;
+    }
+    _gpuSinkActive = false;
+    return false;
+}
+
+void DanmakuOverlayWidget::clearGpuSinkFrame() {
+    if (_gpuSinkActive && _gpuFrameSink) {
+        _gpuFrameSink(QRect(), QImage());
+    }
+    _gpuSinkActive = false;
+}
+
+void DanmakuOverlayWidget::paintEvent(QPaintEvent *) {
+    if (_retired || !_localVisible || _sprites.empty() || _gpuSinkActive) {
+        return;
+    }
+
+    QPainter painter(this);
+    paintOverlayContent(painter, width(), height());
 }
 
 bool DanmakuOverlayWidget::eventFilter(QObject *watched, QEvent *event) {
@@ -482,6 +543,15 @@ void DanmakuOverlayWidget::onFrameTick() {
         return;
     }
 
+    if (_stripFallbackMode && pushStripFrameToGpuSink()) {
+        return;
+    }
+    if (!isVisible()) {
+        show();
+        if (_stripFallbackMode) {
+            raise();
+        }
+    }
     update();
 }
 
@@ -493,8 +563,16 @@ void DanmakuOverlayWidget::syncTimerAndVisibility() {
         if (_frameTimer && _frameTimer->isActive()) {
             _frameTimer->stop();
         }
+        clearGpuSinkFrame();
         if (isVisible()) {
             hide();
+        }
+        return;
+    }
+
+    if (_stripFallbackMode && pushStripFrameToGpuSink()) {
+        if (_frameTimer && !_frameTimer->isActive()) {
+            _frameTimer->start();
         }
         return;
     }

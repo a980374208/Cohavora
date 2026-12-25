@@ -29,19 +29,30 @@ void ScrubStdString(std::string& value) noexcept {
 
 struct JniAutomationWsWrapper {
     std::mutex mutex;
+    std::mutex callback_mutex;
     cohavora_automation_ws_server* server = nullptr;
     jobject callback_ref = nullptr;
     jmethodID on_request = nullptr;
     std::atomic<bool> active{false};
+    std::atomic<bool> destroy_deferred{false};
 };
 
-void ReleaseCallbackLocked(JniAutomationWsWrapper* wrapper, JNIEnv* env) noexcept {
-    if (!wrapper || !wrapper->callback_ref) {
+thread_local JniAutomationWsWrapper* g_active_trampoline_wrapper = nullptr;
+
+void ReleaseCallback(JniAutomationWsWrapper* wrapper, JNIEnv* env) noexcept {
+    if (!wrapper) {
         return;
     }
-    jobject ref = wrapper->callback_ref;
-    wrapper->callback_ref = nullptr;
-    wrapper->on_request = nullptr;
+    jobject ref = nullptr;
+    {
+        std::lock_guard<std::mutex> cb_lock(wrapper->callback_mutex);
+        ref = wrapper->callback_ref;
+        wrapper->callback_ref = nullptr;
+        wrapper->on_request = nullptr;
+    }
+    if (!ref) {
+        return;
+    }
     if (env) {
         env->DeleteGlobalRef(ref);
         ClearPendingJavaException(env);
@@ -68,13 +79,28 @@ void OnAutomationRequestTrampoline(
 
     ScopedJniEnv attached;
     JNIEnv* env = attached.get();
-    jobject callback_ref = wrapper->callback_ref;
-    jmethodID on_request = wrapper->on_request;
-    if (!env || !callback_ref || !on_request || env->ExceptionCheck() ||
-        env->PushLocalFrame(8) != JNI_OK) {
+    if (!env || env->ExceptionCheck() || env->PushLocalFrame(8) != JNI_OK) {
         ClearPendingJavaException(env);
         cohavora_automation_ws_complete_request(
             request, 0u, 500, "JNI callback dispatch unavailable.", nullptr);
+        return;
+    }
+
+    jobject local_callback = nullptr;
+    jmethodID on_request = nullptr;
+    {
+        std::lock_guard<std::mutex> cb_lock(wrapper->callback_mutex);
+        if (wrapper->active.load(std::memory_order_acquire) &&
+            wrapper->callback_ref && wrapper->on_request) {
+            local_callback = env->NewLocalRef(wrapper->callback_ref);
+            on_request = wrapper->on_request;
+        }
+    }
+    if (!local_callback || !on_request || env->ExceptionCheck()) {
+        ClearPendingJavaException(env);
+        env->PopLocalFrame(nullptr);
+        cohavora_automation_ws_complete_request(
+            request, 0u, 503, "Automation WebSocket server is stopping.", nullptr);
         return;
     }
 
@@ -88,12 +114,16 @@ void OnAutomationRequestTrampoline(
         return;
     }
 
+    JniAutomationWsWrapper* prev_wrapper = g_active_trampoline_wrapper;
+    g_active_trampoline_wrapper = wrapper;
     env->CallVoidMethod(
-        callback_ref,
+        local_callback,
         on_request,
         static_cast<jlong>(reinterpret_cast<uintptr_t>(request)),
         j_type,
         j_json);
+    g_active_trampoline_wrapper = prev_wrapper;
+
     const bool threw = env->ExceptionCheck();
     if (threw) {
         ClearPendingJavaException(env);
@@ -103,6 +133,10 @@ void OnAutomationRequestTrampoline(
         cohavora_automation_ws_complete_request(
             request, 0u, 500, "Java automation callback threw an exception.", nullptr);
     }
+    if (prev_wrapper != wrapper &&
+        wrapper->destroy_deferred.load(std::memory_order_acquire)) {
+        delete wrapper;
+    }
 }
 
 } // namespace
@@ -110,8 +144,10 @@ void OnAutomationRequestTrampoline(
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_com_cohavora_kernel_AutomationWsBridge_nativeIsSupported(JNIEnv*, jclass) {
-    return cohavora_automation_ws_is_supported() != 0u ? JNI_TRUE : JNI_FALSE;
+Java_com_cohavora_kernel_AutomationWsBridge_nativeIsSupported(JNIEnv* env, jclass) {
+    return JniBoundary(env, JNI_FALSE, []() -> jboolean {
+        return cohavora_automation_ws_is_supported() != 0u ? JNI_TRUE : JNI_FALSE;
+    });
 }
 
 JNIEXPORT jlong JNICALL
@@ -181,8 +217,11 @@ Java_com_cohavora_kernel_AutomationWsBridge_nativeStart(
             return static_cast<jint>(COHAVORA_STATUS_INTERNAL_ERROR);
         }
 
-        wrapper->callback_ref = global_cb;
-        wrapper->on_request = on_request;
+        {
+            std::lock_guard<std::mutex> cb_lock(wrapper->callback_mutex);
+            wrapper->callback_ref = global_cb;
+            wrapper->on_request = on_request;
+        }
         wrapper->active.store(true, std::memory_order_release);
 
         const cohavora_status st = cohavora_automation_ws_start(
@@ -195,7 +234,7 @@ Java_com_cohavora_kernel_AutomationWsBridge_nativeStart(
         ScrubStdString(secret_utf8);
         if (st != COHAVORA_STATUS_OK) {
             wrapper->active.store(false, std::memory_order_release);
-            ReleaseCallbackLocked(wrapper, env);
+            ReleaseCallback(wrapper, env);
         }
         return static_cast<jint>(st);
     });
@@ -278,11 +317,20 @@ Java_com_cohavora_kernel_AutomationWsBridge_nativeStop(
             return;
         }
         wrapper->active.store(false, std::memory_order_release);
+        ReleaseCallback(wrapper, env);
+        if (g_active_trampoline_wrapper == wrapper) {
+            // Re-entrant stop from the callback thread: AutomationWsServer::Stop()
+            // detects io_thread_.get_id() == this_thread::get_id() and detaches/stops
+            // io_ctx without self-joining.
+            if (wrapper->server) {
+                cohavora_automation_ws_stop(wrapper->server);
+            }
+            return;
+        }
         std::lock_guard<std::mutex> lock(wrapper->mutex);
         if (wrapper->server) {
             cohavora_automation_ws_stop(wrapper->server);
         }
-        ReleaseCallbackLocked(wrapper, env);
     });
 }
 
@@ -297,13 +345,22 @@ Java_com_cohavora_kernel_AutomationWsBridge_nativeDestroy(
             return;
         }
         wrapper->active.store(false, std::memory_order_release);
+        ReleaseCallback(wrapper, env);
+        if (g_active_trampoline_wrapper == wrapper) {
+            cohavora_automation_ws_server* srv = wrapper->server;
+            wrapper->server = nullptr;
+            if (srv) {
+                cohavora_automation_ws_destroy(srv);
+            }
+            wrapper->destroy_deferred.store(true, std::memory_order_release);
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(wrapper->mutex);
             if (wrapper->server) {
                 cohavora_automation_ws_destroy(wrapper->server);
                 wrapper->server = nullptr;
             }
-            ReleaseCallbackLocked(wrapper, env);
         }
         delete wrapper;
     });

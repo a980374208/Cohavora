@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -42,10 +43,16 @@ public:
 
     std::shared_ptr<SharedD3d11DeviceEntry> AcquireDefaultDevice();
     std::shared_ptr<SharedD3d11DeviceEntry> AcquireForAdapter(LUID adapter_luid);
+    std::shared_ptr<SharedD3d11DeviceEntry> FindLiveEntryForDevice(
+        const ID3D11Device* device) const noexcept;
+    bool GetDefaultAdapterLuid(LUID* out_luid) noexcept;
 
-    // Reports a device-removed (TDR) condition on `adapter_luid` for `generation`.
+    // Reports a device-removed (TDR) condition on `adapter_luid` for `generation`
+    // or directly for a failed `ID3D11Device*`.
     // Retires the stale entry, increments generation, and notifies listeners.
     std::uint64_t ReportDeviceRemoved(LUID adapter_luid, std::uint64_t failed_generation);
+    std::uint64_t ReportDeviceRemoved(const ID3D11Device* failed_device,
+                                      std::uint64_t failed_generation = 0);
 
     std::uint64_t RegisterResetListener(ResetListener listener);
     void UnregisterResetListener(std::uint64_t listener_id);
@@ -61,11 +68,12 @@ private:
     mutable std::mutex mutex_;
     struct AdapterRecord {
         LUID luid{0, 0};
-        std::shared_ptr<SharedD3d11DeviceEntry> entry;
+        std::weak_ptr<SharedD3d11DeviceEntry> entry;
     };
     std::vector<AdapterRecord> adapters_;
     LUID default_luid_{0, 0};
     bool has_default_luid_ = false;
+    std::atomic<std::uint64_t> cached_default_luid_packed_{0};
     std::uint64_t generation_ = 0;
     std::uint64_t next_listener_id_ = 1;
     struct ListenerSlot {

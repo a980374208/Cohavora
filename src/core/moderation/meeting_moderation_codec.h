@@ -169,6 +169,11 @@ bool AuthorizeModerationAction(
     const std::vector<std::string>& cohost_ids,
     ModerationActionKind action);
 
+// Evaluates whether a decoded KickOffMeetingData represents a valid server-issued
+// host removal notice (either an explicit non-DuplicatedLogin reason code, or
+// reasonCode omitted/nil with a non-empty human-readable reason string).
+bool EvaluateServerKickOff(const KickOffMeetingData& kick) noexcept;
+
 // Decodes NotifyMeetingData protobuf into normalized JSON for JNI/NAPI callers.
 std::optional<std::string> DecodeNotifyMeetingDataToJson(
     const uint8_t* data,

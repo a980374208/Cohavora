@@ -65,7 +65,8 @@ std::optional<AssembledDataStream> IncomingDataStreamAssembler::AddChunk(
     if (stream.chunks.contains(chunk_index)) {
         return std::nullopt;
     }
-    if (stream.chunks.size() >= limits_.max_chunks_per_stream ||
+    if (chunk_index >= limits_.max_chunks_per_stream ||
+        stream.chunks.size() >= limits_.max_chunks_per_stream ||
         content.size() > stream.total_length - stream.received_bytes ||
         content.size() > limits_.max_buffered_bytes - buffered_bytes_) {
         EraseLocked(it);
@@ -80,6 +81,9 @@ std::optional<AssembledDataStream> IncomingDataStreamAssembler::AddChunk(
     stream.last_activity_at = now;
 
     if (!IsCompleteLocked(stream)) {
+        if (stream.received_bytes == stream.total_length) {
+            EraseLocked(it);
+        }
         return std::nullopt;
     }
     return AssembleAndEraseLocked(it);

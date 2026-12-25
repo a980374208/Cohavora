@@ -71,20 +71,31 @@ void VirtualBgItemDelegate::paint(
     if (kind == VirtualBgItemKind::Image) {
         const QPixmap thumb = index.data(VirtualBgListModel::ThumbnailRole).value<QPixmap>();
         if (!thumb.isNull() && !card.size().isEmpty()) {
-            const QString cacheKey = QStringLiteral("%1:%2x%3")
+            const qreal dpr = std::max<qreal>(
+                1.0,
+                option.widget ? option.widget->devicePixelRatioF()
+                              : (painter->device() ? painter->device()->devicePixelRatioF() : 1.0));
+            const QSize physicalCardSize(
+                std::max(1, qRound(card.width() * dpr)),
+                std::max(1, qRound(card.height() * dpr)));
+            const QString cacheKey = QStringLiteral("%1:%2x%3@%4")
                 .arg(thumb.cacheKey())
                 .arg(card.width())
-                .arg(card.height());
+                .arg(card.height())
+                .arg(qRound(dpr * 100.0));
             QPixmap fitted = _fittedCache.value(cacheKey);
             if (fitted.isNull()) {
-                const QSize scaledSize = thumb.size().scaled(card.size(), Qt::KeepAspectRatioByExpanding);
-                const QPixmap scaled = thumb.scaled(scaledSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+                QPixmap cleanThumb = thumb;
+                cleanThumb.setDevicePixelRatio(1.0);
+                const QSize scaledSize = cleanThumb.size().scaled(physicalCardSize, Qt::KeepAspectRatioByExpanding);
+                const QPixmap scaled = cleanThumb.scaled(scaledSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
                 const QRect srcRect(
-                    std::max(0, (scaled.width() - card.width()) / 2),
-                    std::max(0, (scaled.height() - card.height()) / 2),
-                    card.width(),
-                    card.height());
+                    std::max(0, (scaled.width() - physicalCardSize.width()) / 2),
+                    std::max(0, (scaled.height() - physicalCardSize.height()) / 2),
+                    physicalCardSize.width(),
+                    physicalCardSize.height());
                 fitted = scaled.copy(srcRect.intersected(scaled.rect()));
+                fitted.setDevicePixelRatio(dpr);
                 if (_fittedCache.size() >= 64) {
                     _fittedCache.clear();
                 }

@@ -11,6 +11,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QFileInfo>
+#include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QCheckBox>
@@ -1205,15 +1206,35 @@ void VideoEffectsPanelWidget::handleCustomImagePickerTrigger() {
     if (!_handleFilePickersInternally) {
         return;
     }
-    const QString filePath = QFileDialog::getOpenFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Select Background Image"),
-        QString(),
-        QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
-    if (!filePath.isEmpty()) {
-        addCustomVirtualBackground(filePath);
-        emit customBackgroundImageSelected(filePath);
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("effectsBgImagePicker"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
     }
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(
+        this,
+        QCoreApplication::translate("MeetingUI", "Select Background Image"));
+    dlg->setObjectName(QStringLiteral("effectsBgImagePicker"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptOpen);
+    dlg->setFileMode(QFileDialog::ExistingFile);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<VideoEffectsPanelWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (!files.isEmpty() && !files.front().isEmpty()) {
+            self->addCustomVirtualBackground(files.front());
+            emit self->customBackgroundImageSelected(files.front());
+        }
+    });
+    dlg->open();
 }
 
 void VideoEffectsPanelWidget::setImportInProgress(bool inProgress) {
@@ -1231,14 +1252,34 @@ void VideoEffectsPanelWidget::handleImportChvpackTrigger() {
         emit importChvpackRequested(QString());
         return;
     }
-    const QString filePath = QFileDialog::getOpenFileName(
-        this,
-        QCoreApplication::translate("MeetingUI", "Import Effect / Model Pack (.chvpack)"),
-        QString(),
-        QCoreApplication::translate("MeetingUI", "Cohavora Packs (*.chvpack);;All Files (*.*)"));
-    if (!filePath.isEmpty()) {
-        emit importChvpackRequested(filePath);
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("effectsChvpackPicker"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
     }
+    const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
+    auto *dlg = new QFileDialog(
+        this,
+        QCoreApplication::translate("MeetingUI", "Import Effect / Model Pack (.chvpack)"));
+    dlg->setObjectName(QStringLiteral("effectsChvpackPicker"));
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setOption(QFileDialog::DontUseNativeDialog);
+    dlg->setAcceptMode(QFileDialog::AcceptOpen);
+    dlg->setFileMode(QFileDialog::ExistingFile);
+    dlg->setNameFilter(QCoreApplication::translate("MeetingUI", "Cohavora Packs (*.chvpack);;All Files (*.*)"));
+    Theme::setTone(*dlg, tone);
+    Theme::styleChoiceControls(*dlg, tone);
+    QPointer<VideoEffectsPanelWidget> self(this);
+    QPointer<QFileDialog> dlgGuard(dlg);
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
+        if (!self || self->_importInProgress || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (!files.isEmpty() && !files.front().isEmpty()) {
+            emit self->importChvpackRequested(files.front());
+        }
+    });
+    dlg->open();
 }
 
 void VideoEffectsPanelWidget::onPluginSelectionChanged() {

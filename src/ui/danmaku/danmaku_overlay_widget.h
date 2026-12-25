@@ -30,6 +30,7 @@ class DanmakuOverlayWidget final : public QWidget {
     Q_OBJECT
 public:
     using ClockFn = std::function<std::int64_t()>;
+    using GpuFrameSink = std::function<bool(const QRect &stageRect, const QImage &image)>;
 
     explicit DanmakuOverlayWidget(
         QWidget *stageWidget,
@@ -47,6 +48,7 @@ public:
 
     void setExcludeFromCapture(bool exclude);
     void setClockFn(ClockFn clockFn);
+    void setGpuFrameSink(GpuFrameSink sink);
 
     [[nodiscard]] cohavora::danmaku::DanmakuViewport currentViewport() const;
     [[nodiscard]] std::size_t activeSpriteCount() const noexcept { return _sprites.size(); }
@@ -93,9 +95,13 @@ private:
     std::int64_t currentEpochMs() const;
     std::int64_t spriteElapsedMs(const ActiveSprite &sprite, std::int64_t epochNow, std::int64_t monoNow) const;
     QPixmap renderSpritePixmap(const cohavora::danmaku::DanmakuLaunchedItem &item, QSizeF *outLogicalSize) const;
+    void paintOverlayContent(QPainter &painter, int vpWidth, int vpHeight) const;
+    bool pushStripFrameToGpuSink();
+    void clearGpuSinkFrame();
     void emitViewportIfChanged();
 
     bool _stripFallbackMode = false;
+    bool _gpuSinkActive = false;
     bool _localVisible = true;
     bool _retired = false;
     bool _deleteScheduled = false;
@@ -108,6 +114,7 @@ private:
 
     QTimer *_frameTimer = nullptr;
     ClockFn _clockFn;
+    GpuFrameSink _gpuFrameSink;
     std::vector<ActiveSprite> _sprites;
     cohavora::danmaku::DanmakuViewport _lastEmittedViewport{};
     bool _hasEmittedViewport = false;

@@ -105,7 +105,7 @@ public:
     void SetAsyncCpuConversionEnabled(bool enabled);
     void SetTargetSizeHint(const std::string& render_key, QSize physical_size);
     void ClearTargetSizeHints();
-    void UseGpuBackend(GpuFrameReadyCallback frame_ready_callback);
+    void UseGpuBackend(GpuFrameReadyCallback frame_ready_callback, bool accepts_dx11_native_frames = true);
     void UseQtCpuBackend();
     void Deactivate();
 
@@ -122,6 +122,7 @@ private:
         const uint64_t generation;
         std::atomic<bool> active{true};
         std::atomic<bool> gpu_backend_active{false};
+        std::atomic<bool> gpu_accepts_dx11_native{false};
         std::shared_ptr<VideoRenderRouter> router;
         std::atomic<uint64_t> delivered_to_gpu{0};
         std::atomic<uint64_t> delivered_to_qt_cpu{0};

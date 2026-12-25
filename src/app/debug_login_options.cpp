@@ -1,4 +1,5 @@
 #include "src/app/debug_login_options.h"
+#include "src/app/debug_storage_paths.h"
 
 #include <QtCore/QChar>
 #include <QtCore/QDir>
@@ -6,14 +7,20 @@
 
 namespace MeetingApp {
 bool ConfigureDebugSettingsRoot(bool debugEnabled, const QString &root) {
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+	(void)root;
+	return !debugEnabled;
+#else
 	if (!debugEnabled || root.isEmpty()) return true;
-	if (!QDir::isAbsolutePath(root) || !QDir().mkpath(root)) return false;
+	if (!EnsurePrivateDebugDirectory(debugEnabled, root)) return false;
 	QSettings::setDefaultFormat(QSettings::IniFormat);
 	QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root);
 	QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, root);
 	return true;
+#endif
 }
 
+#if COHAVORA_ENABLE_DEBUG_OPTIONS
 namespace {
 
 bool IsAccountOption(const QString &argument) {
@@ -27,6 +34,7 @@ bool IsPasswordOption(const QString &argument) {
 }
 
 } // namespace
+#endif
 
 void DebugLoginOptions::clearPassword() {
 	password.fill(QChar(u'\0'));
@@ -34,6 +42,10 @@ void DebugLoginOptions::clearPassword() {
 }
 
 DebugLoginOptions ParseDebugLoginOptions(const QStringList &arguments) {
+#if !COHAVORA_ENABLE_DEBUG_OPTIONS
+	(void)arguments;
+	return {};
+#else
 	DebugLoginOptions result;
 	bool accountSeen = false;
 	bool passwordSeen = false;
@@ -93,6 +105,7 @@ DebugLoginOptions ParseDebugLoginOptions(const QStringList &arguments) {
 
 	result.status = DebugLoginOptionStatus::Enabled;
 	return result;
+#endif
 }
 
 } // namespace MeetingApp

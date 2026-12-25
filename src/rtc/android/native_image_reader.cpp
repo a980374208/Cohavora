@@ -1,4 +1,5 @@
 #include "native_image_reader.h"
+#include "kernel_c/kernel_c_internal.h"
 #include "media_resource_probe.h"
 #include "render/native_video_frame_contract.h"
 #include "rtc/video_frame.h"
@@ -187,12 +188,6 @@ std::unordered_map<ANativeWindow*, ListenerInstallerFn>& WindowInstallerMap() {
     static auto* map = new std::unordered_map<ANativeWindow*, ListenerInstallerFn>();
     return *map;
 }
-
-struct CompatCohavoraVideoSource {
-    std::shared_ptr<void> runtime_lease;
-    std::shared_ptr<livekit::VideoSource> source;
-    std::atomic<bool> mute_on_reconnect{false};
-};
 
 } // namespace
 
@@ -1811,11 +1806,12 @@ namespace livekit::android {
 
 intptr_t CreateCameraNativeSessionFromVideoSourceHandle(
     intptr_t video_source_handle, int width, int height) {
-    auto* c_source = reinterpret_cast<CompatCohavoraVideoSource*>(video_source_handle);
-    if (!c_source || !c_source->source || width <= 0 || height <= 0) {
+    auto source = cohavora::kernel_c_detail::ExtractNativeVideoSourceFromOpaqueHandle(
+        video_source_handle);
+    if (!source || width <= 0 || height <= 0) {
         return 0;
     }
-    auto session = CameraNativeSession::Create(c_source->source, width, height);
+    auto session = CameraNativeSession::Create(std::move(source), width, height);
     return reinterpret_cast<intptr_t>(session.release());
 }
 

@@ -20,13 +20,28 @@ if(NOT DEFINED OHOS_STL OR OHOS_STL STREQUAL "")
 endif()
 set(OHOS_STL "${OHOS_STL}" CACHE STRING "OHOS C++ STL")
 
-set(_cohavora_ohos_sdk_native "E:/vsSource/WebRTC/Cohavora-test/ohos-sdk-native")
-if(NOT EXISTS "${_cohavora_ohos_sdk_native}/build/cmake/ohos.toolchain.cmake")
-    if(DEFINED ENV{OHOS_SDK_NATIVE} AND NOT "$ENV{OHOS_SDK_NATIVE}" STREQUAL "")
-        file(TO_CMAKE_PATH "$ENV{OHOS_SDK_NATIVE}" _cohavora_ohos_sdk_native)
-    else()
-        message(FATAL_ERROR "OHOS SDK native directory not found at '${_cohavora_ohos_sdk_native}' and OHOS_SDK_NATIVE is unset.")
+if(NOT DEFINED OHOS_COMPATIBLE_SDK_VERSION OR OHOS_COMPATIBLE_SDK_VERSION STREQUAL "")
+    set(OHOS_COMPATIBLE_SDK_VERSION "20.0.0")
+endif()
+set(OHOS_COMPATIBLE_SDK_VERSION "${OHOS_COMPATIBLE_SDK_VERSION}" CACHE STRING "OHOS compatible SDK version")
+
+set(_cohavora_ohos_sdk_native "")
+if(DEFINED OHOS_SDK_NATIVE AND NOT "${OHOS_SDK_NATIVE}" STREQUAL "")
+    file(TO_CMAKE_PATH "${OHOS_SDK_NATIVE}" _cohavora_ohos_sdk_native)
+elseif(DEFINED ENV{OHOS_SDK_NATIVE} AND NOT "$ENV{OHOS_SDK_NATIVE}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{OHOS_SDK_NATIVE}" _cohavora_ohos_sdk_native)
+elseif(DEFINED ENV{DEVECO_SDK_HOME} AND NOT "$ENV{DEVECO_SDK_HOME}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{DEVECO_SDK_HOME}/default/openharmony/native" _cohavora_deveco_native)
+    if(EXISTS "${_cohavora_deveco_native}/build/cmake/ohos.toolchain.cmake")
+        set(_cohavora_ohos_sdk_native "${_cohavora_deveco_native}")
     endif()
+    unset(_cohavora_deveco_native)
+endif()
+
+if(_cohavora_ohos_sdk_native STREQUAL "" OR NOT EXISTS "${_cohavora_ohos_sdk_native}/build/cmake/ohos.toolchain.cmake")
+    message(FATAL_ERROR
+        "OHOS SDK native directory not found. Set environment variable OHOS_SDK_NATIVE "
+        "to the OpenHarmony native SDK directory containing build/cmake/ohos.toolchain.cmake.")
 endif()
 
 include("${_cohavora_ohos_sdk_native}/build/cmake/ohos.toolchain.cmake")
@@ -49,6 +64,7 @@ if(NOT _VCPKG_OHOS_TOOLCHAIN)
 
     list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES
         OHOS_STL
+        OHOS_COMPATIBLE_SDK_VERSION
         VCPKG_CRT_LINKAGE
         VCPKG_TARGET_ARCHITECTURE
         VCPKG_C_FLAGS

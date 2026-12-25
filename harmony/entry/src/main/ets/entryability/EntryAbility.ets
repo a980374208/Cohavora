@@ -42,6 +42,7 @@ export default class EntryAbility extends UIAbility {
 
   private createEmptyWantCommand(): EntryAbilityWantCommand {
     return {
+      isSelfCaller: false,
       callAction: '',
       callId: '',
       meetingId: '',
@@ -141,6 +142,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     return {
+      isSelfCaller: isSelfCaller,
       callAction: isSelfCaller && typeof rawCallAction === 'string' ? rawCallAction : '',
       callId: isSelfCaller && typeof rawCallId === 'string' ? rawCallId : '',
       meetingId: typeof rawMeetingId === 'string' ? rawMeetingId : '',

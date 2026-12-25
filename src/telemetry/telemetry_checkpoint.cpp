@@ -21,10 +21,45 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <mutex>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 namespace livekit::telemetry {
 namespace {
+
+#if !defined(_WIN32)
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
+struct ActiveProcessTelemetryRuns {
+    std::mutex mutex;
+    std::vector<std::pair<std::filesystem::path, std::string>> entries;
+};
+
+ActiveProcessTelemetryRuns& ProcessTelemetryRuns() {
+    static ActiveProcessTelemetryRuns state;
+    return state;
+}
+
+std::filesystem::path NormalizeTelemetryLockRoot(const std::filesystem::path& root) {
+    std::error_code ec;
+    auto canonical = std::filesystem::weakly_canonical(root, ec);
+    if (!ec && !canonical.empty()) {
+        return canonical;
+    }
+    ec.clear();
+    return std::filesystem::absolute(root, ec).lexically_normal();
+}
+#endif
 
 using Json = nlohmann::json;
 constexpr std::string_view kDirectoryPrefix = "cohavora-telemetry-v2-";
@@ -744,6 +779,23 @@ TelemetryRunLease::TelemetryRunLease(
         0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return;
     handle_ = handle;
+#else
+    if (std::filesystem::is_symlink(path_, error) || error) return;
+    const int fd = ::open(
+        path_.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(fd);
+        return;
+    }
+    fd_ = fd;
+    run_id_ = std::string(run_id);
+    norm_root_ = NormalizeTelemetryLockRoot(root);
+    {
+        auto& active = ProcessTelemetryRuns();
+        std::lock_guard<std::mutex> lock(active.mutex);
+        active.entries.emplace_back(norm_root_, run_id_);
+    }
 #endif
     acquired_ = true;
 }
@@ -752,9 +804,30 @@ TelemetryRunLease::~TelemetryRunLease() {
     if (!acquired_) return;
 #if defined(_WIN32)
     if (handle_) CloseHandle(static_cast<HANDLE>(handle_));
-#endif
     std::error_code error;
     std::filesystem::remove(path_, error);
+#else
+    std::error_code error;
+    std::filesystem::remove(path_, error);
+    {
+        auto& active = ProcessTelemetryRuns();
+        std::lock_guard<std::mutex> lock(active.mutex);
+        auto it = std::find_if(
+            active.entries.begin(),
+            active.entries.end(),
+            [&](const auto& item) {
+                return item.second == run_id_ && item.first == norm_root_;
+            });
+        if (it != active.entries.end()) {
+            active.entries.erase(it);
+        }
+    }
+    if (fd_ >= 0) {
+        (void)::flock(fd_, LOCK_UN);
+        ::close(fd_);
+        fd_ = -1;
+    }
+#endif
 }
 
 bool TelemetryRunLease::acquired() const noexcept { return acquired_; }
@@ -762,6 +835,18 @@ bool TelemetryRunLease::acquired() const noexcept { return acquired_; }
 bool IsTelemetryRunActive(const std::filesystem::path& root,
                           std::string_view run_id) {
     if (!IsOpaqueId(run_id)) return true;
+#if !defined(_WIN32)
+    {
+        const auto norm_root = NormalizeTelemetryLockRoot(root);
+        auto& active = ProcessTelemetryRuns();
+        std::lock_guard<std::mutex> lock(active.mutex);
+        for (const auto& entry : active.entries) {
+            if (entry.second == run_id && entry.first == norm_root) {
+                return true;
+            }
+        }
+    }
+#endif
     const auto path = root / ("run-" + std::string(run_id) + ".lock");
     std::error_code error;
     const bool exists = std::filesystem::exists(path, error);
@@ -773,8 +858,24 @@ bool IsTelemetryRunActive(const std::filesystem::path& root,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return true;
     CloseHandle(handle);
-#endif
     return false;
+#else
+    const int probe_fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (probe_fd < 0) {
+        return errno != ENOENT;
+    }
+    if (::flock(probe_fd, LOCK_EX | LOCK_NB) != 0) {
+        const int err = errno;
+        ::close(probe_fd);
+        if (err == EWOULDBLOCK || err == EAGAIN) {
+            return true;
+        }
+        return true;
+    }
+    (void)::flock(probe_fd, LOCK_UN);
+    ::close(probe_fd);
+    return false;
+#endif
 }
 
 TelemetryCheckpointRecord MakeTelemetryCheckpointRecord(

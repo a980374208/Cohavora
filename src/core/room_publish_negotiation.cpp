@@ -4207,9 +4207,26 @@ void Room::SchedulePublisherMediaDiagnostic(uint64_t generation) {
         std::optional<StatsReport> previous_stats;
         std::map<std::string, VideoFrameDiagnostics> previous_sources;
         for (int sample = 1; sample <= 2; ++sample) {
-            asio::steady_timer timer(self->executor_);
-            timer.expires_at(started + std::chrono::seconds(sample == 1 ? 2 : 5));
-            co_await timer.async_wait(asio::use_awaitable);
+            if (self->retired()) co_return;
+            auto timer = std::make_shared<asio::steady_timer>(self->executor_);
+            timer->expires_at(started + std::chrono::seconds(sample == 1 ? 2 : 5));
+            const auto gate = self->callback_gate_;
+            if (!gate) co_return;
+            auto cancel_timer = gate->CancelWhenClosed(
+                [weak_timer = std::weak_ptr<asio::steady_timer>(timer),
+                 weak_gate = std::weak_ptr<ExecutorCallbackGate>(gate)] {
+                    if (auto live_gate = weak_gate.lock()) {
+                        live_gate->PostCompletion([weak_timer] {
+                            if (auto pending_timer = weak_timer.lock()) {
+                                std::error_code ignored;
+                                pending_timer->cancel(ignored);
+                            }
+                        }, "pub_media_diag_timer");
+                    }
+                });
+            std::error_code wait_ec;
+            co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, wait_ec));
+            if (wait_ec || self->retired()) co_return;
             webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher;
             {
                 std::lock_guard lock(self->room_mutex_);
@@ -4218,7 +4235,8 @@ void Room::SchedulePublisherMediaDiagnostic(uint64_t generation) {
                 publisher = self->publisher_pc_;
             }
 
-            auto stats = co_await CollectRtcStats(publisher, self->executor_);
+            auto stats = co_await CollectRtcStats(
+                publisher, self->executor_, self->executor_lifetime_);
             publisher = nullptr;
             std::vector<std::pair<std::string, std::shared_ptr<LocalVideoTrack>>> videos;
             {

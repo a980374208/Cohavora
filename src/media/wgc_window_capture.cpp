@@ -76,10 +76,26 @@ public:
     void Start(Callback* callback) override { callback_ = callback; }
     void CaptureFrame() override {
         if (!callback_) return;
+        if (screen_ ? (!monitor_ || !webrtc::IsMonitorValid(monitor_))
+                    : (!window_ || !IsWindow(window_))) {
+            Close();
+            callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+            return;
+        }
         try {
             if (!session_) Open();
+            if (!CheckTargetAndDeviceHealthy()) {
+                Close();
+                callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                return;
+            }
             auto frame = pool_.TryGetNextFrame();
             if (!frame) {
+                if (!CheckTargetAndDeviceHealthy()) {
+                    Close();
+                    callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                    return;
+                }
                 // WGC can be idle for a static window. Keep one frame, as
                 // the WebRTC capturer does, so idle content is not mistaken
                 // for capture failure by the enclosing five-second watchdog.
@@ -123,11 +139,21 @@ public:
                 access = nullptr;
                 frame.Close();
                 frame = nullptr;
+                if (!CheckTargetAndDeviceHealthy()) {
+                    Close();
+                    callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                    return;
+                }
                 if (size.Width != pool_width_ || size.Height != pool_height_) {
                     pool_.Recreate(winrt_device_, directx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
                     pool_width_ = size.Width; pool_height_ = size.Height;
                 }
                 if (!gpu_shared) {
+                    if (!CheckTargetAndDeviceHealthy()) {
+                        Close();
+                        callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                        return;
+                    }
                     std::unique_ptr<webrtc::SharedDesktopFrame> cached;
                     if (latest_) {
                         cached = latest_->Share();
@@ -163,6 +189,11 @@ public:
             }
             auto* output = buffers_.Acquire(webrtc::DesktopSize(width, height));
             if (!output) {
+                if (!CheckTargetAndDeviceHealthy()) {
+                    Close();
+                    callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                    return;
+                }
                 // Both slots are pinned by readers. Drop this fresh frame
                 // without waiting for consumers or allocating spill buffers.
                 std::unique_ptr<webrtc::SharedDesktopFrame> cached;
@@ -175,14 +206,24 @@ public:
                     std::move(cached));
                 return;
             }
-            D3D11_BOX box{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
-            context_->CopySubresourceRegion(staging_.get(), 0, 0, 0, 0, texture.get(), 0, &box);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            winrt::check_hresult(context_->Map(staging_.get(), 0, D3D11_MAP_READ, 0, &mapped));
-            for (int row = 0; row < height; ++row)
-                std::memcpy(output->data() + row * output->stride(),
-                    static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch, width * 4);
-            context_->Unmap(staging_.get(), 0);
+            {
+                std::unique_lock<std::mutex> ctx_lock;
+                if (device_context_mutex_) {
+                    ctx_lock = std::unique_lock<std::mutex>(*device_context_mutex_);
+                }
+                D3D11_BOX box{0, 0, 0, static_cast<UINT>(width), static_cast<UINT>(height), 1};
+                context_->CopySubresourceRegion(staging_.get(), 0, 0, 0, 0, texture.get(), 0, &box);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                winrt::check_hresult(context_->Map(staging_.get(), 0, D3D11_MAP_READ, 0, &mapped));
+                struct ScopedUnmap {
+                    ID3D11DeviceContext* ctx;
+                    ID3D11Resource* res;
+                    ~ScopedUnmap() { if (ctx && res) ctx->Unmap(res, 0); }
+                } unmapper{context_.get(), staging_.get()};
+                for (int row = 0; row < height; ++row)
+                    std::memcpy(output->data() + row * output->stride(),
+                        static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch, width * 4);
+            }
             texture = nullptr;
             access = nullptr;
             frame.Close();
@@ -199,11 +240,31 @@ public:
                 webrtc::DesktopRect::MakeWH(width, height));
             callback_->OnCaptureResult(Result::SUCCESS, std::move(delivered));
         } catch (...) {
+            if (device_ && FAILED(device_->GetDeviceRemovedReason()) && using_shared_device_) {
+                win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                    device_.get(),
+                    shared_device_entry_ ? shared_device_entry_->generation : 0);
+            }
             Close();
             callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
         }
     }
 private:
+    bool CheckTargetAndDeviceHealthy() noexcept {
+        if (screen_ ? (!monitor_ || !webrtc::IsMonitorValid(monitor_))
+                    : (!window_ || !IsWindow(window_))) {
+            return false;
+        }
+        if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
+            if (using_shared_device_) {
+                win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                    device_.get(),
+                    shared_device_entry_ ? shared_device_entry_->generation : 0);
+            }
+            return false;
+        }
+        return true;
+    }
     void Open() {
         if (!KeepCaptureRuntimeLoaded()) winrt::throw_hresult(E_NOINTERFACE);
         // A capture worker's apartment is recreated on each Start. Do not put
@@ -216,6 +277,7 @@ private:
             : factory->CreateForWindow(window_, winrt::guid_of<capture::GraphicsCaptureItem>(), winrt::put_abi(item_)));
         if (auto shared = win::SharedD3d11DeviceManager::Instance().AcquireDefaultDevice();
             shared && shared->device && shared->context) {
+            shared_device_entry_ = shared;
             device_.copy_from(shared->device.Get());
             context_.copy_from(shared->context.Get());
             adapter_luid_ = shared->adapter_luid;
@@ -295,6 +357,7 @@ private:
         winrt_device_ = nullptr;
         const bool had_device = static_cast<bool>(device_);
         device_ = nullptr;
+        shared_device_entry_.reset();
         device_context_mutex_.reset();
         using_shared_device_ = false;
         if (had_device) Report(DesktopCaptureProbePhase::D3dReleased);
@@ -313,6 +376,7 @@ private:
     winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::com_ptr<ID3D11Texture2D> staging_;
     LUID adapter_luid_{};
+    std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry_;
     std::shared_ptr<std::mutex> device_context_mutex_;
     bool using_shared_device_ = false;
     std::unique_ptr<webrtc::SharedDesktopFrame> latest_;
@@ -348,6 +412,21 @@ public:
 
     void CaptureFrame() override {
         if (!callback_) return;
+        if (!monitor_ || !webrtc::IsMonitorValid(monitor_)) {
+            Close();
+            callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+            return;
+        }
+        if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
+            if (using_shared_device_) {
+                win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                    device_.Get(),
+                    shared_device_entry_ ? shared_device_entry_->generation : 0);
+            }
+            Close();
+            callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+            return;
+        }
         if (!duplication_ && !OpenDuplication()) {
             callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
             return;
@@ -358,6 +437,17 @@ public:
         HRESULT hr = duplication_->AcquireNextFrame(
             latest_ ? 0 : 100, &frame_info, resource.GetAddressOf());
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+            if (!monitor_ || !webrtc::IsMonitorValid(monitor_) ||
+                (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
+                if (device_ && FAILED(device_->GetDeviceRemovedReason()) && using_shared_device_) {
+                    win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                        device_.Get(),
+                        shared_device_entry_ ? shared_device_entry_->generation : 0);
+                }
+                Close();
+                callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                return;
+            }
             if (latest_) {
                 auto shared = latest_->Share();
                 shared->set_capture_time_ms(0);
@@ -370,12 +460,25 @@ public:
             return;
         }
         if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL ||
-            hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+            (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
+            if ((hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+                 (device_ && FAILED(device_->GetDeviceRemovedReason()))) &&
+                using_shared_device_ && device_) {
+                win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                    device_.Get(),
+                    shared_device_entry_ ? shared_device_entry_->generation : 0);
+            }
             Close();
             callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
             return;
         }
         if (FAILED(hr) || !resource) {
+            if (!monitor_ || !webrtc::IsMonitorValid(monitor_)) {
+                Close();
+                callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                return;
+            }
             std::unique_ptr<webrtc::SharedDesktopFrame> cached;
             if (latest_) {
                 cached = latest_->Share();
@@ -449,6 +552,17 @@ public:
             /*prepare_nv12=*/true,
             rotation_);
         if (!gpu_shared) {
+            if (!monitor_ || !webrtc::IsMonitorValid(monitor_) ||
+                (device_ && FAILED(device_->GetDeviceRemovedReason()))) {
+                if (device_ && FAILED(device_->GetDeviceRemovedReason()) && using_shared_device_) {
+                    win::SharedD3d11DeviceManager::Instance().ReportDeviceRemoved(
+                        device_.Get(),
+                        shared_device_entry_ ? shared_device_entry_->generation : 0);
+                }
+                Close();
+                callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+                return;
+            }
             std::unique_ptr<webrtc::SharedDesktopFrame> cached;
             if (latest_) {
                 cached = latest_->Share();
@@ -530,6 +644,7 @@ private:
 
         if (auto shared = win::SharedD3d11DeviceManager::Instance().AcquireForAdapter(adapter_luid_);
             shared && shared->device && shared->context) {
+            shared_device_entry_ = shared;
             device_ = shared->device;
             context_ = shared->context;
             device_context_mutex_ = shared->context_mutex
@@ -627,6 +742,7 @@ private:
         context_.Reset();
         const bool had_device = static_cast<bool>(device_);
         device_.Reset();
+        shared_device_entry_.reset();
         device_context_mutex_.reset();
         using_shared_device_ = false;
         if (had_device && report_) {
@@ -645,6 +761,7 @@ private:
     int expected_logical_width_ = 0;
     int expected_logical_height_ = 0;
     LUID adapter_luid_{};
+    std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry_;
     std::shared_ptr<std::mutex> device_context_mutex_;
     bool using_shared_device_ = false;
     std::unique_ptr<webrtc::SharedDesktopFrame> latest_;

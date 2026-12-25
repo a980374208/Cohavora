@@ -229,6 +229,7 @@ private:
 	void showBookingDialog(const QStringList &preselectedInvitees = {});
 	void showMeetingListDialog();
 	void showMeetingDetail(const QString &meetingId);
+	void joinMeetingFromCatalogDetail(const OpenMeeting::MeetingCatalogDetail &detail, quint64 authGeneration);
 	void switchMainTab(bool showContacts);
 	void updateContactsNavBadge();
 	void setupContactsAndCallRuntime();

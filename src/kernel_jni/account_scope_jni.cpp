@@ -38,12 +38,14 @@ Java_com_cohavora_kernel_AccountScopeNative_derive(JNIEnv* env, jclass, jbyteArr
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_cohavora_kernel_AccountScopeNative_evaluateSavedSession(JNIEnv*, jclass, jboolean bindingMatches,
+Java_com_cohavora_kernel_AccountScopeNative_evaluateSavedSession(JNIEnv* env, jclass, jboolean bindingMatches,
                                                                jboolean hasToken, jboolean automatic,
                                                                jboolean autoLoginAllowed) {
-    return static_cast<jint>(cohavora_account_evaluate_saved_session(
-        bindingMatches == JNI_TRUE ? 1 : 0,
-        hasToken == JNI_TRUE ? 1 : 0,
-        automatic == JNI_TRUE ? 1 : 0,
-        autoLoginAllowed == JNI_TRUE ? 1 : 0));
+    return cohavora::jni::JniBoundary<jint>(env, 0, [&]() -> jint {
+        return static_cast<jint>(cohavora_account_evaluate_saved_session(
+            bindingMatches == JNI_TRUE ? 1 : 0,
+            hasToken == JNI_TRUE ? 1 : 0,
+            automatic == JNI_TRUE ? 1 : 0,
+            autoLoginAllowed == JNI_TRUE ? 1 : 0));
+    });
 }

@@ -163,8 +163,9 @@ class NativeSession final : public std::enable_shared_from_this<NativeSession> {
 public:
     NativeSession(QObject& receiver, std::function<void(UiEvent)> deliver)
         : receiver_(receiver), deliver_(std::move(deliver)),
-          guard_(asio::make_work_guard(io_)),
-          room_(livekit::Room::Create(io_.get_executor())) {}
+          io_(std::make_shared<asio::io_context>()),
+          guard_(asio::make_work_guard(*io_)),
+          room_(livekit::Room::Create(io_->get_executor(), io_)) {}
 
     ~NativeSession() { Shutdown(); }
 
@@ -172,10 +173,10 @@ public:
         listener_ = std::make_shared<SessionListener>(weak_from_this());
         room_->AddListener(listener_);
         try {
-            runner_ = std::thread([this] {
+            runner_ = std::thread([io = io_] {
                 for (;;) {
                     try {
-                        io_.run();
+                        io->run();
                         break;
                     } catch (...) {
                         std::fprintf(stderr, "Native session worker caught an unexpected exception.\n");
@@ -190,7 +191,7 @@ public:
     void RefreshDevices() {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation] {
+        asio::post(*io_, [self, generation] {
             if (!self->Current(generation)) return;
             UiEvent event{EventKind::Devices, generation};
             auto& manager = livekit::WebRTCManager::Instance();
@@ -219,7 +220,7 @@ public:
     void SetMicrophone(bool enabled, std::string device_id) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, enabled, device_id = std::move(device_id)] {
+        asio::post(*io_, [self, generation, enabled, device_id = std::move(device_id)] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_ || self->microphone_busy_ ||
                 self->microphone_unpublish_uncertain_) {
@@ -231,7 +232,7 @@ public:
                 return;
             }
             self->microphone_busy_ = true;
-            asio::co_spawn(self->io_,
+            asio::co_spawn(*self->io_,
                 self->ChangeMicrophone(generation, enabled, device_id),
                 [self](std::exception_ptr) {});
         });
@@ -240,7 +241,7 @@ public:
     void SetCamera(bool enabled, std::string device_id) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, enabled, device_id = std::move(device_id)] {
+        asio::post(*io_, [self, generation, enabled, device_id = std::move(device_id)] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_ || self->camera_busy_ ||
                 self->camera_unpublish_uncertain_) {
@@ -252,7 +253,7 @@ public:
                 return;
             }
             self->camera_busy_ = true;
-            asio::co_spawn(self->io_,
+            asio::co_spawn(*self->io_,
                 self->ChangeCamera(generation, enabled, device_id),
                 [self](std::exception_ptr) {});
         });
@@ -261,7 +262,7 @@ public:
     void SelectMicrophone(std::string device_id) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, device_id = std::move(device_id)] {
+        asio::post(*io_, [self, generation, device_id = std::move(device_id)] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_ || self->microphone_busy_ ||
                 self->microphone_unpublish_uncertain_) {
@@ -281,7 +282,7 @@ public:
             }
             if (selected) self->microphone_device_id_ = device_id;
             if (active && !manager.RecordingActive()) {
-                asio::co_spawn(self->io_,
+                asio::co_spawn(*self->io_,
                     self->ChangeMicrophone(generation, false, {},
                         QCoreApplication::translate("MeetingUI", "Microphone stopped recording; track unpublished")),
                     [self](std::exception_ptr) {});
@@ -296,7 +297,7 @@ public:
     void SelectCamera(std::string device_id) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, device_id = std::move(device_id)] {
+        asio::post(*io_, [self, generation, device_id = std::move(device_id)] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_ || self->camera_busy_ ||
                 self->camera_unpublish_uncertain_) {
@@ -313,7 +314,7 @@ public:
                 device_id, self->camera_source_);
             if (selected) self->camera_device_id_ = device_id;
             if (active && !selected && !self->camera_capture_.Running()) {
-                asio::co_spawn(self->io_,
+                asio::co_spawn(*self->io_,
                     self->ChangeCamera(generation, false, {},
                         QCoreApplication::translate("MeetingUI", "Camera stopped capturing; track unpublished")),
                     [self](std::exception_ptr) {});
@@ -328,7 +329,7 @@ public:
     void SelectSpeaker(std::string device_id) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, device_id = std::move(device_id)] {
+        asio::post(*io_, [self, generation, device_id = std::move(device_id)] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_) {
                 self->SendMediaState(EventKind::SpeakerState, generation,
@@ -382,7 +383,7 @@ public:
     void SetSpeakerEnabled(bool enabled) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, enabled] {
+        asio::post(*io_, [self, generation, enabled] {
             if (!self->Current(generation)) return;
             if (self->reconnecting_) {
                 self->SendMediaState(EventKind::SpeakerState, generation,
@@ -400,10 +401,10 @@ public:
     uint64_t Connect(std::string url, std::string token, bool allow_insecure) {
         const auto generation = ++generation_;
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, url = std::move(url),
+        asio::post(*io_, [self, generation, url = std::move(url),
                          token = std::move(token), allow_insecure]() mutable {
             if (!self->Current(generation)) return;
-            asio::co_spawn(self->io_,
+            asio::co_spawn(*self->io_,
                 self->ConnectOnIo(generation, std::move(url), std::move(token),
                                   allow_insecure),
                 [self](std::exception_ptr) {});
@@ -414,11 +415,11 @@ public:
     uint64_t Leave() {
         const auto generation = ++generation_;
         auto self = shared_from_this();
-        asio::post(io_, [self, generation] {
+        asio::post(*io_, [self, generation] {
             self->ClearVideo();
             self->StopLocalMedia();
             self->audio_output_.reset();
-            asio::co_spawn(self->io_, self->DisconnectOnIo(generation),
+            asio::co_spawn(*self->io_, self->DisconnectOnIo(generation),
                            [self](std::exception_ptr) {});
         });
         return generation;
@@ -430,7 +431,7 @@ public:
         if (runner_.joinable()) {
             auto drained = std::make_shared<std::promise<void>>();
             auto ready = drained->get_future();
-            asio::post(io_, [this, drained] {
+            asio::post(*io_, [this, drained] {
                 ClearVideo();
                 StopLocalMedia();
                 drained->set_value();
@@ -448,7 +449,7 @@ public:
     void Disconnected() {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation] {
+        asio::post(*io_, [self, generation] {
             if (!self->Current(generation)) return;
             self->ClearVideo();
             self->StopLocalMedia();
@@ -460,7 +461,7 @@ public:
     void Reconnecting(bool reconnected) {
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, reconnected] {
+        asio::post(*io_, [self, generation, reconnected] {
             if (!self->Current(generation)) return;
             self->reconnecting_ = !reconnected;
             self->audio_output_.reset();
@@ -481,7 +482,7 @@ public:
                     auto& manager = livekit::WebRTCManager::Instance();
                     if (!manager.RecordingActive() && !manager.EnsureRecording()) {
                         self->microphone_busy_ = true;
-                        asio::co_spawn(self->io_,
+                        asio::co_spawn(*self->io_,
                             self->ChangeMicrophone(generation, false, {},
                                 QCoreApplication::translate("MeetingUI", "Microphone recording did not resume after reconnect; track unpublished")),
                             [self](std::exception_ptr) {});
@@ -491,7 +492,7 @@ public:
                     !self->camera_unpublish_uncertain_ &&
                     !self->camera_capture_.Running()) {
                     self->camera_busy_ = true;
-                    asio::co_spawn(self->io_,
+                    asio::co_spawn(*self->io_,
                         self->ChangeCamera(generation, false, {},
                             QCoreApplication::translate("MeetingUI", "Camera capture did not resume after reconnect; track unpublished")),
                         [self](std::exception_ptr) {});
@@ -508,7 +509,7 @@ public:
         if (!publication) return;
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, generation, previous_sid, publication = std::move(publication)] {
+        asio::post(*io_, [self, generation, previous_sid, publication = std::move(publication)] {
             if (!self->Current(generation)) return;
             if (self->microphone_sid_ == previous_sid && self->microphone_track_ == publication->track()) {
                 self->microphone_sid_ = publication->sid();
@@ -524,7 +525,7 @@ public:
         if (!participant) return;
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, participant = std::move(participant), generation, removed] {
+        asio::post(*io_, [self, participant = std::move(participant), generation, removed] {
             if (!self->Current(generation)) return;
             if (removed) {
                 const auto sid = QString::fromStdString(participant->sid());
@@ -552,7 +553,7 @@ public:
         if (!publication || !participant) return;
         const auto generation = generation_.load();
         auto self = shared_from_this();
-        asio::post(io_, [self, track = std::move(track), publication = std::move(publication),
+        asio::post(*io_, [self, track = std::move(track), publication = std::move(publication),
                          participant = std::move(participant), generation, subscribed] {
             if (!self->Current(generation)) return;
             const auto key = publication->sid();
@@ -911,7 +912,7 @@ private:
 
     QObject& receiver_;
     std::function<void(UiEvent)> deliver_;
-    asio::io_context io_;
+    std::shared_ptr<asio::io_context> io_;
     asio::executor_work_guard<asio::io_context::executor_type> guard_;
     std::shared_ptr<livekit::Room> room_;
     std::shared_ptr<SessionListener> listener_;

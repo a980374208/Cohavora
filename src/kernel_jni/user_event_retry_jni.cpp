@@ -1,10 +1,10 @@
-#include <jni.h>
-
-#include "cohavora_business_c.h"
+#include "jni_room.h"
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_cohavora_kernel_UserEventRetryNative_delayMs(JNIEnv*, jclass, jlong initialMs,
+Java_com_cohavora_kernel_UserEventRetryNative_delayMs(JNIEnv* env, jclass, jlong initialMs,
                                                       jlong maximumMs, jint attempt,
                                                       jint jitterPermille) {
-    return cohavora_events_retry_delay_ms(initialMs, maximumMs, attempt, jitterPermille);
+    return cohavora::jni::JniBoundary<jlong>(env, 0, [&]() -> jlong {
+        return cohavora_events_retry_delay_ms(initialMs, maximumMs, attempt, jitterPermille);
+    });
 }

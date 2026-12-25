@@ -3,14 +3,13 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import zipfile
 
-DEFAULT_SOURCE_OVERLAY = Path(
-    "E:/vsSource/WebRTC/Cohavora-test/out/webrtc-7f7e8b6-v5-e2ee/cohavora-e2ee-backend-7f7e8b6-v5"
-)
-DEFAULT_OUTPUT_BASE = Path("E:/vsSource/WebRTC/Cohavora-test/out/ohos-e2ee")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUTPUT_BASE = REPO_ROOT / "out" / "ohos-e2ee"
 
 ARCH_CONFIGS = {
     "x86_64": {
@@ -138,15 +137,30 @@ def package_arch(prepare_dir: Path, arch: str, base_payload: dict, output_base: 
 
 
 def parse_args():
+    env_overlay = os.environ.get("COHAVORA_E2EE_SOURCE_OVERLAY", "").strip()
+    default_overlay = Path(env_overlay) if env_overlay else None
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-overlay", type=Path, default=DEFAULT_SOURCE_OVERLAY)
+    parser.add_argument(
+        "--source-overlay",
+        type=Path,
+        default=default_overlay,
+        help="Root directory of the verified E2EE source overlay (or set COHAVORA_E2EE_SOURCE_OVERLAY).",
+    )
     parser.add_argument("--patched", type=Path)
     parser.add_argument("--guard", type=Path)
     parser.add_argument("--bsd-license", type=Path)
     parser.add_argument("--apache-license", type=Path)
     parser.add_argument("--output-base", type=Path, default=DEFAULT_OUTPUT_BASE)
     parser.add_argument("--arch", choices=("x86_64", "arm64", "all"), default="all")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.source_overlay is None and not all(
+        (args.patched, args.guard, args.bsd_license, args.apache_license)
+    ):
+        parser.error(
+            "Specify --source-overlay (or COHAVORA_E2EE_SOURCE_OVERLAY), "
+            "or pass all of --patched, --guard, --bsd-license, and --apache-license."
+        )
+    return args
 
 
 def main():

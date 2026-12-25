@@ -392,7 +392,9 @@ class ScreenShareManager : ScreenShareController {
         } ?: return
         var drained = 0
         while (drained < 4) {
-            val fb = runCatching { KernelV1.takeEncodedVideoFeedback(screenVideoSource) }.getOrNull() ?: break
+            val fb = runCatching { KernelV1.takeEncodedVideoFeedback(screenVideoSource) }
+                .onFailure { if (it is Error) throw it }
+                .getOrNull() ?: break
             if (fb.requestKeyFrame) {
                 enc.requestKeyFrame()
             }

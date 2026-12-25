@@ -25,12 +25,14 @@ public:
     void showPublishedPoll(const PollCardData &poll, int autoHideMs = 12000);
     void clearBanner();
     void repositionInStage(QWidget *stage, int topOffsetPx = 16);
+    void repositionInColumn(int columnX, int columnWidth, int topOffsetPx = 8);
 
     [[nodiscard]] QString currentPollId() const noexcept { return _pollId; }
 
 signals:
     void viewPollRequested(const QString &pollId);
     void dismissed(const QString &pollId);
+    void visibilityStateChanged(bool visible);
 
 protected:
     void changeEvent(QEvent *event) override;

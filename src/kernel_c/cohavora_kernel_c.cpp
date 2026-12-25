@@ -2933,7 +2933,7 @@ cohavora_status cohavora_room_create(
         if (callbacks) {
             state->room_callbacks = *callbacks;
         }
-        state->native_room = livekit::Room::Create(state->io_ctx->get_executor());
+        state->native_room = livekit::Room::Create(state->io_ctx->get_executor(), state->io_ctx);
         if (!state->native_room) {
             return COHAVORA_STATUS_INIT_FAILED;
         }
@@ -7132,7 +7132,7 @@ cohavora_status cohavora_automation_ws_start(
                 try {
                     const std::string type_copy(req_type);
                     const std::string data_json = req_data.is_object()
-                        ? req_data.dump()
+                        ? req_data.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
                         : std::string("{}");
                     request_cb(req, type_copy.c_str(), data_json.c_str(), user_data);
                 } catch (...) {

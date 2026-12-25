@@ -10,6 +10,8 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 #include <algorithm>
 #include <cctype>
@@ -268,6 +270,89 @@ bool QueryFileIdentityWin(
     return true;
 }
 
+struct ScopedWinFileHandle final {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ~ScopedWinFileHandle() {
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+    ScopedWinFileHandle() = default;
+    ScopedWinFileHandle(const ScopedWinFileHandle&) = delete;
+    ScopedWinFileHandle& operator=(const ScopedWinFileHandle&) = delete;
+};
+
+bool QueryFileIdentityFromHandle(
+    HANDLE handle,
+    std::uint64_t& out_volume,
+    std::uint64_t& out_file_index) {
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        return false;
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return false;
+    }
+    out_volume = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
+    out_file_index = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+                     static_cast<std::uint64_t>(info.nFileIndexLow);
+    return true;
+}
+
+bool VerifyAuthenticodeOnLockedHandle(
+    const std::filesystem::path& canonical_path,
+    HANDLE locked_handle) noexcept {
+    if (locked_handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
+    static const WinVerifyTrustFn verify_fn = []() noexcept -> WinVerifyTrustFn {
+        HMODULE mod = LoadLibraryExW(L"wintrust.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return mod ? reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(mod, "WinVerifyTrust"))
+                   : nullptr;
+    }();
+    if (!verify_fn) {
+        return false;
+    }
+
+    WINTRUST_FILE_INFO file_info{};
+    file_info.cbStruct = sizeof(file_info);
+    file_info.pcwszFilePath = canonical_path.c_str();
+    file_info.hFile = locked_handle;
+    file_info.pgKnownSubject = nullptr;
+
+    WINTRUST_DATA trust_data{};
+    trust_data.cbStruct = sizeof(trust_data);
+    trust_data.dwUIChoice = WTD_UI_NONE;
+    trust_data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    trust_data.dwUnionChoice = WTD_CHOICE_FILE;
+    trust_data.pFile = &file_info;
+    trust_data.dwStateAction = WTD_STATEACTION_VERIFY;
+    trust_data.dwProvFlags = WTD_SAFER_FLAG |
+                             WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT |
+                             WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+    GUID action_id = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    struct TrustStateCloser final {
+        WinVerifyTrustFn fn;
+        WINTRUST_DATA* data;
+        GUID* action;
+        ~TrustStateCloser() {
+            if (fn && data && data->hWVTStateData) {
+                data->dwStateAction = WTD_STATEACTION_CLOSE;
+                (void)fn(static_cast<HWND>(INVALID_HANDLE_VALUE), action, data);
+            }
+        }
+    } closer{verify_fn, &trust_data, &action_id};
+
+    const LONG status = verify_fn(static_cast<HWND>(INVALID_HANDLE_VALUE), &action_id, &trust_data);
+    return status == ERROR_SUCCESS;
+}
+
 std::size_t QueryPeImageSize(HMODULE mod) noexcept {
     if (!mod) return 0;
     const auto base = reinterpret_cast<std::uintptr_t>(mod);
@@ -289,7 +374,6 @@ cohavora_plugin_result LoadPluginSharedLibrary(
     bool require_signed,
     LoadedNativeLibrary& out_lib,
     std::string& out_error_code) {
-    (void)require_signed;
     out_lib = {};
     out_error_code.clear();
 
@@ -337,10 +421,28 @@ cohavora_plugin_result LoadPluginSharedLibrary(
         return COHAVORA_PLUGIN_VERIFY_FAILED;
     }
 
+    // Hold a read-locked handle (no FILE_SHARE_WRITE / FILE_SHARE_DELETE) across
+    // identity inspection, Authenticode WinVerifyTrust, and LoadLibraryExW so
+    // the file cannot be swapped or modified between verification and mapping.
+    ScopedWinFileHandle locked_file;
+    locked_file.handle = CreateFileW(
+        canonical.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
     std::uint64_t expected_vol = 0;
     std::uint64_t expected_file = 0;
-    if (!QueryFileIdentityWin(canonical, expected_vol, expected_file)) {
+    if (locked_file.handle == INVALID_HANDLE_VALUE ||
+        !QueryFileIdentityFromHandle(locked_file.handle, expected_vol, expected_file)) {
         out_error_code = "plugin_identity_failed";
+        return COHAVORA_PLUGIN_VERIFY_FAILED;
+    }
+
+    if (require_signed && !VerifyAuthenticodeOnLockedHandle(canonical, locked_file.handle)) {
+        out_error_code = "plugin_signature_verify_failed";
         return COHAVORA_PLUGIN_VERIFY_FAILED;
     }
 

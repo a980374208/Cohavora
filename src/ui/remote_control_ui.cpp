@@ -4,6 +4,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/native_child_geometry.h"
 #include <QtCore/QCoreApplication>
+#include <QtGui/QGuiApplication>
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
 #include "remote_control_probe_writer.h"
 #include <QtCore/QCryptographicHash>
@@ -171,16 +172,23 @@ RemoteControlUi::RemoteControlUi(QWidget* stage, OpenMeeting::MeetingCoordinator
     configureProbe();
 #endif
     entry_ = new QPushButton(rcText("Remote control"),stage);
-    // Match the paging overlay: stack above the native GPU surface without
-    // promoting the stage/chrome, and follow moves of raster ancestors.
-    new NativeChildGeometry(*entry_);
-    entry_->setAttribute(Qt::WA_NativeWindow);
+    const bool isWayland = QGuiApplication::platformName().startsWith(
+        QLatin1String("wayland"), Qt::CaseInsensitive);
+    // Match the paging overlay on Windows/X11: stack above the native GPU surface
+    // without promoting the stage/chrome. On Wayland, never set WA_NativeWindow on
+    // child widgets (which would create unmapped subsurfaces).
+    if (!isWayland) {
+        new NativeChildGeometry(*entry_);
+        entry_->setAttribute(Qt::WA_NativeWindow);
+    }
     entry_->setObjectName(QStringLiteral("remoteControlRequest"));
     AppTheme::setTone(*entry_,AppTheme::Tone::Dark);
     AppTheme::setStyleVariant(*entry_,"meeting-stage-action");
     statusBanner_ = new QLabel(stage);
-    new NativeChildGeometry(*statusBanner_);
-    statusBanner_->setAttribute(Qt::WA_NativeWindow);
+    if (!isWayland) {
+        new NativeChildGeometry(*statusBanner_);
+        statusBanner_->setAttribute(Qt::WA_NativeWindow);
+    }
     statusBanner_->setAttribute(Qt::WA_ShowWithoutActivating);
     statusBanner_->setFocusPolicy(Qt::NoFocus);
     statusBanner_->setObjectName(QStringLiteral("remoteControlStatusBanner"));
@@ -219,14 +227,71 @@ RemoteControlUi::~RemoteControlUi() {
 QWidget* RemoteControlUi::statusBannerWidget() const {
     return statusBanner_.data();
 }
+void RemoteControlUi::setWaylandSafeHost(QWidget* host, std::function<void()> onVisibilityChanged) {
+    waylandSafeHost_ = host;
+    waylandVisibilityChanged_ = std::move(onVisibilityChanged);
+    if (waylandSafeHost_) {
+        if (entry_ && entry_->parentWidget() != waylandSafeHost_) {
+            const bool vis = !entry_->isHidden();
+            entry_->setParent(waylandSafeHost_);
+            entry_->setVisible(vis);
+        }
+        if (statusBanner_ && statusBanner_->parentWidget() != waylandSafeHost_) {
+            const bool vis = !statusBanner_->isHidden();
+            statusBanner_->setParent(waylandSafeHost_);
+            statusBanner_->setVisible(vis);
+        }
+    }
+}
+int RemoteControlUi::waylandSafeTopHeight(int columnWidth) const {
+    if (!waylandSafeHost_) return 0;
+    int needed = 0;
+    if (statusBanner_ && !statusBanner_->isHidden()) {
+        const int maxWidth = std::clamp(columnWidth - 32, 160, 480);
+        const QSize hint = statusBanner_->sizeHint();
+        const int w = std::min(maxWidth, std::max(160, hint.width()));
+        const int h = std::max({32, hint.height(), statusBanner_->heightForWidth(w)});
+        needed = std::max(needed, h + 12);
+    }
+    if (entry_ && !entry_->isHidden()) {
+        needed = std::max(needed, std::max(28, entry_->sizeHint().height()) + 12);
+    }
+    return needed;
+}
+void RemoteControlUi::layoutInWaylandSafeStrip(int columnX, int topY, int columnWidth) {
+    if (!waylandSafeHost_) return;
+    if (statusBanner_ && !statusBanner_->isHidden()) {
+        const int maxWidth = std::clamp(columnWidth - 32, 160, 480);
+        statusBanner_->setMaximumWidth(maxWidth);
+        const QSize hint = statusBanner_->sizeHint();
+        const int w = std::min(maxWidth, std::max(160, hint.width()));
+        const int h = std::max({32, hint.height(), statusBanner_->heightForWidth(w)});
+        const int x = columnX + std::max(8, (columnWidth - w) / 2);
+        statusBanner_->setGeometry(x, topY + 6, w, h);
+        statusBanner_->raise();
+    }
+    if (entry_ && !entry_->isHidden()) {
+        entry_->adjustSize();
+        entry_->move(columnX + std::max(8, columnWidth - entry_->width() - 12), topY + 6);
+        entry_->raise();
+    }
+}
 void RemoteControlUi::hideStatusBanner() {
     if (statusBannerTimer_) statusBannerTimer_->stop();
     if (statusBanner_ && !statusBanner_->isHidden()) {
         statusBanner_->hide();
+        if (waylandSafeHost_ && waylandVisibilityChanged_) {
+            waylandVisibilityChanged_();
+        }
     }
 }
 void RemoteControlUi::positionStatusBanner() {
-    if (!stage_ || !statusBanner_ || statusBanner_->isHidden()) return;
+    if (!statusBanner_ || statusBanner_->isHidden()) return;
+    if (waylandSafeHost_) {
+        if (waylandVisibilityChanged_) waylandVisibilityChanged_();
+        return;
+    }
+    if (!stage_) return;
     const int maxWidth = std::clamp(stage_->width() - 32, 160, 480);
     statusBanner_->setMaximumWidth(maxWidth);
     const QSize hint = statusBanner_->sizeHint();
@@ -257,6 +322,10 @@ QWidget* RemoteControlUi::dialogParent() const {
 }
 
 void RemoteControlUi::positionEntry() {
+    if (waylandSafeHost_) {
+        if (waylandVisibilityChanged_) waylandVisibilityChanged_();
+        return;
+    }
     if (!stage_) return;
     entry_->adjustSize(); entry_->move(std::max(8,stage_->width()-entry_->width()-12),12);
     raiseEntry();
@@ -274,9 +343,14 @@ void RemoteControlUi::refreshTargets() {
             return !candidate.identity.isEmpty() && !candidate.track.isEmpty();
         });
     }
-    entry_->setVisible(hasRemoteDesktop && !tileMenuMode_);
+    const bool shouldShow = hasRemoteDesktop && !tileMenuMode_;
+    const bool changed = entry_->isHidden() == shouldShow;
+    entry_->setVisible(shouldShow);
     entry_->setEnabled(active() || (coordinator_ && projection_.capabilities.canControl() && coordinator_->remoteControlAvailable()));
     if (!active() && !capabilityHint().isEmpty()) entry_->setToolTip(capabilityHint());
+    if (changed && waylandSafeHost_ && waylandVisibilityChanged_) {
+        waylandVisibilityChanged_();
+    }
 }
 QString RemoteControlUi::capabilityHint(bool host) const {
     const auto& local = projection_.capabilities;

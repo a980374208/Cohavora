@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <iostream>
@@ -12,6 +13,21 @@
 namespace livekit {
 
 namespace {
+inline void CleanseAndClearBytes(std::vector<uint8_t>& buf) noexcept {
+    if (!buf.empty()) {
+        OPENSSL_cleanse(buf.data(), buf.size());
+        buf.clear();
+    }
+}
+
+struct ScopedByteVectorCleanse {
+    std::vector<uint8_t>& buf;
+    ~ScopedByteVectorCleanse() noexcept {
+        if (!buf.empty()) {
+            OPENSSL_cleanse(buf.data(), buf.size());
+        }
+    }
+};
 struct ThreadLocalCipherCtx {
     EVP_CIPHER_CTX* ctx = nullptr;
     ~ThreadLocalCipherCtx() {
@@ -419,9 +435,10 @@ bool E2eeManager::CanPublishMedia(const std::string& identity, const std::string
             }
         }
     }
-    const auto key = options_.key_provider->options().shared_key
+    auto key = options_.key_provider->options().shared_key
         ? options_.key_provider->GetSharedKey(media_index)
         : options_.key_provider->GetKey(identity, media_index);
+    ScopedByteVectorCleanse wipe_key{key};
     return !identity.empty() && !key.empty();
 }
 
@@ -450,9 +467,10 @@ webrtc::scoped_refptr<webrtc::FrameTransformerInterface> E2eeManager::CreateSend
             initial_index = t_idx;
         }
     }
-    const auto admission_key = options_.key_provider->options().shared_key
+    auto admission_key = options_.key_provider->options().shared_key
         ? options_.key_provider->GetSharedKey(initial_index)
         : options_.key_provider->GetKey(identity, initial_index);
+    ScopedByteVectorCleanse wipe_admission_key{admission_key};
     if (admission_key.empty()) return nullptr;
 
     auto [track_control, track_lease] = AcquireBindingControlLocked(identity, track, generation);
@@ -601,6 +619,7 @@ bool FrameCryptor::EncryptFrame(const std::vector<uint8_t>& unencrypted_payload,
     }
 
     std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index());
+    ScopedByteVectorCleanse wipe_key{key};
     if (key.empty()) {
         key = key_provider_->GetSharedKey(key_index());
     }
@@ -682,6 +701,7 @@ bool FrameCryptor::DecryptFrame(const std::vector<uint8_t>& encrypted_payload, s
     }
 
     std::vector<uint8_t> key = key_provider_->GetKey(participant_identity_, key_index());
+    ScopedByteVectorCleanse wipe_key{key};
     if (key.empty()) {
         key = key_provider_->GetSharedKey(key_index());
     }
@@ -751,6 +771,10 @@ struct DataPacketCryptor::PacketBackend {
     std::vector<uint8_t> material;
     webrtc::scoped_refptr<webrtc::KeyProvider> provider;
     webrtc::scoped_refptr<webrtc::DataPacketCryptor> cryptor;
+
+    ~PacketBackend() {
+        CleanseAndClearBytes(material);
+    }
 };
 
 DataPacketCryptor::DataPacketCryptor(std::shared_ptr<KeyProvider> key_provider)
@@ -778,6 +802,7 @@ DataPacketCryptor::EncryptPacket(std::string_view sender_identity, int key_index
         // One material snapshot for this exact identity/slot, even during rotation.
         auto material = options.shared_key ? key_provider_->GetSharedKey(key_index)
                                           : key_provider_->GetKey(identity, key_index);
+        ScopedByteVectorCleanse wipe_material{material};
         if (material.empty()) return PacketCryptoError::MissingKey;
         auto& backend = *send_backend_;
         if (!backend.cryptor || backend.identity != identity) {
@@ -795,7 +820,7 @@ DataPacketCryptor::EncryptPacket(std::string_view sender_identity, int key_index
             backend.provider = std::move(provider);
             backend.cryptor = std::move(cryptor);
             backend.identity = identity;
-            backend.material.clear();
+            CleanseAndClearBytes(backend.material);
         }
         if (backend.index != static_cast<uint32_t>(key_index) || backend.material != material) {
             const bool installed = options.shared_key
@@ -803,6 +828,7 @@ DataPacketCryptor::EncryptPacket(std::string_view sender_identity, int key_index
                 : backend.provider->SetKey(identity, key_index, material);
             if (!installed) return PacketCryptoError::BackendFailure;
             backend.index = static_cast<uint32_t>(key_index);
+            CleanseAndClearBytes(backend.material);
             backend.material = std::move(material);
         }
         // Keep the sending cryptor alive across slot/material changes, preserving
@@ -848,6 +874,7 @@ DataPacketCryptor::DecryptPacket(std::string_view sender_identity,
         auto material = options.shared_key
             ? key_provider_->GetSharedKey(static_cast<int>(packet.key_index))
             : key_provider_->GetKey(identity, static_cast<int>(packet.key_index));
+        ScopedByteVectorCleanse wipe_material{material};
         if (material.empty()) return PacketCryptoError::MissingKey;
         auto& backend = *packet_backend_;
         if (!backend.cryptor || backend.identity != identity ||
@@ -874,6 +901,7 @@ DataPacketCryptor::DecryptPacket(std::string_view sender_identity,
             backend.provider = std::move(provider);
             backend.identity = identity;
             backend.index = packet.key_index;
+            CleanseAndClearBytes(backend.material);
             backend.material = std::move(material);
         }
         auto envelope = webrtc::make_ref_counted<webrtc::EncryptedPacket>(

@@ -260,6 +260,8 @@ export struct HomeScreen {
   @Prop @Watch('onSavedMinutesPropChanged') savedMinutesList: Array<SavedMeetingMinutesItem> = [];
   @Prop @Watch('onOpenMinutesHistorySignalChanged') openMinutesHistorySignal: number = 0;
   @Prop @Watch('onReopenCopilotNonceChanged') reopenCopilotNonce: number = 0;
+  @Prop externalJoinPrefillCode: string = '';
+  @Prop @Watch('onExternalJoinPrefillNonceChanged') externalJoinPrefillNonce: number = 0;
   @Prop @Watch('onActiveSessionsPropChanged') activeSessions: Array<ActiveSessionInfo> = [];
   @Prop activeSessionsLoading: boolean = false;
   @Prop revokingSessionId: string = '';
@@ -370,6 +372,7 @@ export struct HomeScreen {
   private historyListener: HomeCountSyncListener | null = null;
   private activeSessionsListener: HomeCountSyncListener | null = null;
   private lastHandledReopenCopilotNonce: number = 0;
+  private lastHandledExternalJoinPrefillNonce: number = 0;
 
   aboutToAppear(): void {
     this.scheduleListener = new HomeCountSyncListener(() => {
@@ -391,6 +394,25 @@ export struct HomeScreen {
     this.syncMinutesDataSource();
     this.syncActiveSessionsDataSource();
     this.lastHandledReopenCopilotNonce = this.reopenCopilotNonce;
+    if (
+      this.externalJoinPrefillNonce > 0 &&
+      this.externalJoinPrefillNonce !== this.lastHandledExternalJoinPrefillNonce &&
+      this.externalJoinPrefillCode.trim().length > 0
+    ) {
+      this.lastHandledExternalJoinPrefillNonce = this.externalJoinPrefillNonce;
+      this.openExternalPrefilledJoinSheet(this.externalJoinPrefillCode);
+    }
+  }
+
+  onExternalJoinPrefillNonceChanged(): void {
+    if (
+      this.externalJoinPrefillNonce > 0 &&
+      this.externalJoinPrefillNonce !== this.lastHandledExternalJoinPrefillNonce &&
+      this.externalJoinPrefillCode.trim().length > 0
+    ) {
+      this.lastHandledExternalJoinPrefillNonce = this.externalJoinPrefillNonce;
+      this.openExternalPrefilledJoinSheet(this.externalJoinPrefillCode);
+    }
   }
 
   onReopenCopilotNonceChanged(): void {
@@ -615,6 +637,18 @@ export struct HomeScreen {
     this.joinPasswordDraft = '';
     this.joinMicOn = this.userSettings.defaultMicOn;
     this.joinCamOn = this.userSettings.defaultCameraOn;
+    this.joinE2eeOn = this.userSettings.e2eeEnabled;
+    this.joinE2eeKeyDraft = this.userSettings.e2eeEnabled ? this.savedE2eeKey : '';
+    this.joinErrorText = '';
+    this.activeSheet = HomeActiveSheet.JOIN;
+    this.sheetVisible = true;
+  }
+
+  private openExternalPrefilledJoinSheet(prefillCode: string): void {
+    this.joinCodeDraft = normalizeMeetingCodeInput(prefillCode);
+    this.joinPasswordDraft = '';
+    this.joinMicOn = false;
+    this.joinCamOn = false;
     this.joinE2eeOn = this.userSettings.e2eeEnabled;
     this.joinE2eeKeyDraft = this.userSettings.e2eeEnabled ? this.savedE2eeKey : '';
     this.joinErrorText = '';

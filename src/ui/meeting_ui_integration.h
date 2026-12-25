@@ -21,9 +21,11 @@ public:
 	~MeetingUiIntegration() = default;
 
 	void postponeCall(FnMut<void()> &&callable) override {
-		QTimer::singleShot(0, [c = std::move(callable)]() mutable {
-			c();
-		});
+		if (auto *app = QCoreApplication::instance()) {
+			QTimer::singleShot(0, app, [c = std::move(callable)]() mutable {
+				c();
+			});
+		}
 	}
 
 	void registerLeaveSubscription(not_null<QWidget*> widget) override {

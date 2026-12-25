@@ -57,9 +57,19 @@ public:
     float GetVolume() const noexcept { return volume_.load(); }
 
     // APM 3A (AEC/ANS/AGC) audio processing control
-    void EnableApm(const ApmConfig& config = {}) { apm_processor_ = AudioApmProcessor::Create(config); }
-    void DisableApm() { apm_processor_ = nullptr; }
-    std::shared_ptr<AudioApmProcessor> apm_processor() const { return apm_processor_; }
+    void EnableApm(const ApmConfig& config = {}) {
+        auto proc = AudioApmProcessor::Create(config);
+        std::lock_guard<std::mutex> lock(apm_mutex_);
+        apm_processor_ = std::move(proc);
+    }
+    void DisableApm() {
+        std::lock_guard<std::mutex> lock(apm_mutex_);
+        apm_processor_.reset();
+    }
+    std::shared_ptr<AudioApmProcessor> apm_processor() const {
+        std::lock_guard<std::mutex> lock(apm_mutex_);
+        return apm_processor_;
+    }
 
     // Get current capture configuration
     WasapiCaptureConfig GetConfig() const;
@@ -117,6 +127,7 @@ private:
     Microsoft::WRL::ComPtr<WasapiNotificationClient> notify_client_;
 
     // WebRTC APM 3A processing module
+    mutable std::mutex apm_mutex_;
     std::shared_ptr<AudioApmProcessor> apm_processor_;
 };
 

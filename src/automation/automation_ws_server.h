@@ -106,7 +106,7 @@ private:
     void UnregisterSession(const ClientSession* session);
     void DoAccept();
 
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
     ServerConfig config_;
     RequestHandler handler_;
     std::thread io_thread_;

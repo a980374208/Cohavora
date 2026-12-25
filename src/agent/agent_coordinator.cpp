@@ -1204,6 +1204,21 @@ void AgentCoordinator::setHostSettingsBridge(AgentHostSettingsBridge bridge) {
 	_hostSettings = std::move(bridge);
 }
 
+static QStringList collectApprovedActionIds(
+		const QVector<AgentPendingToolAction> &actions,
+		AgentConcurrencyGroup group,
+		bool includeScheduleList = false) {
+	QStringList ids;
+	for (const auto &action : actions) {
+		if (action.status == AgentPendingActionStatus::Approved &&
+			(action.concurrencyGroup == group ||
+				(includeScheduleList && action.toolName == QStringLiteral("list_scheduled_meetings")))) {
+			ids.push_back(action.actionId);
+		}
+	}
+	return ids;
+}
+
 void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 	if (_catalog == catalog) {
 		return;
@@ -1216,6 +1231,8 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 		disconnect(conn);
 	}
 	_catalogConnections.clear();
+	const QStringList toExpire = collectApprovedActionIds(
+		_pendingActions, AgentConcurrencyGroup::CatalogWrite, true);
 	_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::CatalogWrite));
 	_catalog = catalog;
 
@@ -1230,8 +1247,12 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 						QStringLiteral("Meeting catalog is unavailable."));
 				}
+				expireActionsByIds(
+					collectApprovedActionIds(_pendingActions, AgentConcurrencyGroup::CatalogWrite, true),
+					QCoreApplication::translate("MeetingUI", "Meeting catalog is unavailable."));
 			}));
 	}
+	expireActionsByIds(toExpire, QCoreApplication::translate("MeetingUI", "Meeting catalog changed."));
 }
 
 void AgentCoordinator::attachContacts(
@@ -1245,6 +1266,8 @@ void AgentCoordinator::attachContacts(
 		disconnect(conn);
 	}
 	_contactConnections.clear();
+	const QStringList toExpire = collectApprovedActionIds(
+		_pendingActions, AgentConcurrencyGroup::ContactWrite);
 	_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
 	_contacts = contacts;
 	_presence = presence;
@@ -1255,6 +1278,9 @@ void AgentCoordinator::attachContacts(
 			this, [this] {
 				_contacts.clear();
 				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
+				expireActionsByIds(
+					collectApprovedActionIds(_pendingActions, AgentConcurrencyGroup::ContactWrite),
+					QCoreApplication::translate("MeetingUI", "Contacts service is unavailable."));
 			}));
 	}
 	if (_presence) {
@@ -1268,8 +1294,12 @@ void AgentCoordinator::attachContacts(
 			this, [this] {
 				_callInvite.clear();
 				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
+				expireActionsByIds(
+					collectApprovedActionIds(_pendingActions, AgentConcurrencyGroup::ContactWrite),
+					QCoreApplication::translate("MeetingUI", "Call service is unavailable."));
 			}));
 	}
+	expireActionsByIds(toExpire, QCoreApplication::translate("MeetingUI", "Contacts service changed."));
 }
 
 void AgentCoordinator::attachMeeting(MeetingCoordinator *coordinator) {
@@ -1506,7 +1536,7 @@ void AgentCoordinator::setPermissionMode(AgentPermissionMode mode) {
 	_permissionMode = mode;
 	_settings->setValue(QStringLiteral("agent/permissionMode"), static_cast<int>(_permissionMode));
 	if (_permissionMode == AgentPermissionMode::ConfirmAll) {
-		revokeAccountDataAuthorization();
+		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Permission mode changed."));
 	}
 	emit permissionModeChanged(_permissionMode);
 }
@@ -2704,6 +2734,17 @@ bool AgentCoordinator::isGenerationCurrent(const SessionGenerationToken &token) 
 	return true;
 }
 
+bool AgentCoordinator::isGenerationCurrentForScope(
+		const SessionGenerationToken &token,
+		AgentToolScope scope) const {
+	if (scope == AgentToolScope::ClientGlobal ||
+		scope == AgentToolScope::AccountCatalog ||
+		scope == AgentToolScope::AccountContacts) {
+		return token.authGeneration == _sessionManager.authGeneration();
+	}
+	return isGenerationCurrent(token);
+}
+
 int AgentCoordinator::indexOfMessage(const QString &id) const {
 	for (int i = 0; i < _messages.size(); ++i) {
 		if (_messages[i].id == id) {
@@ -3574,7 +3615,24 @@ void AgentCoordinator::handleCompletedToolCalls(
 		int toolRound,
 		const QVector<AgentToolCall> &toolCalls,
 		bool allowCatalogPrefetch) {
-	if (binding.revision != _chatRevision || !isGenerationCurrent(token)) {
+	bool hasMeetingScopedCall = false;
+	bool hasKnownToolCall = false;
+	for (const auto &call : toolCalls) {
+		if (const auto def = _toolRegistry.findTool(call.name); def.has_value()) {
+			hasKnownToolCall = true;
+			if (def->scope == AgentToolScope::ActiveMeeting ||
+				def->scope == AgentToolScope::MeetingHost) {
+				hasMeetingScopedCall = true;
+				break;
+			}
+		}
+	}
+	SessionGenerationToken roundToken = token;
+	if (hasKnownToolCall && !hasMeetingScopedCall) {
+		roundToken.coordinatorSession = 0;
+		roundToken.nativeRoomGeneration = 0;
+	}
+	if (binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
 		emit streamingStateChanged(false);
 		return;
 	}
@@ -3610,19 +3668,19 @@ void AgentCoordinator::handleCompletedToolCalls(
 			const uint64_t waitNonce = _requestNonce;
 			const QPointer<MeetingCatalogController> catalog = _catalog;
 			refreshMissingSchedule(catalog, history);
-			if (waitNonce != _requestNonce || binding.revision != _chatRevision || !isGenerationCurrent(token)) {
+			if (waitNonce != _requestNonce || binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
 				return;
 			}
 			if (!catalog || catalog != _catalog) {
-				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
+				handleCompletedToolCalls(roundToken, binding, toolRound, toolCalls, false);
 				return;
 			}
-			const auto resume = [this, catalog, waitNonce, token, binding, toolRound, toolCalls, history] {
+			const auto resume = [this, catalog, waitNonce, roundToken, binding, toolRound, toolCalls, history] {
 				if (waitNonce != _requestNonce || !_catalogPrefetch ||
 					!catalog || waitingOnSchedule(*catalog, history)) {
 					return;
 				}
-				if (!isGenerationCurrent(token)) {
+				if (!isGenerationCurrent(roundToken)) {
 					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 						QStringLiteral("Session changed before completion."));
 					return;
@@ -3631,7 +3689,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 				disconnect(_catalogPrefetch->connection);
 				_catalogPrefetch.reset();
 				// The tool reports an error if the refresh failed or was invalidated.
-				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
+				handleCompletedToolCalls(roundToken, binding, toolRound, toolCalls, false);
 			};
 			_catalogPrefetch = CatalogPrefetchWait{
 				connect(catalog, &MeetingCatalogController::upcomingChanged, this, resume),
@@ -3653,7 +3711,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 	toolParts.reserve(toolCalls.size());
 
 	for (const auto &rawCall : toolCalls) {
-		if (binding.revision != _chatRevision || !isGenerationCurrent(token)) {
+		if (binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
 			emit streamingStateChanged(false);
 			return;
 		}
@@ -3874,7 +3932,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 	if (queuedConfirmation) {
 		_activeToolRound.reset();
 		_activeToolRound.turnNonce = _conversationNonce;
-		_activeToolRound.token = token;
+		_activeToolRound.token = roundToken;
 		_activeToolRound.binding = binding;
 		_activeToolRound.toolRound = toolRound;
 		_activeToolRound.hasReadOnlyResults = executedReadOnly;
@@ -3883,8 +3941,10 @@ void AgentCoordinator::handleCompletedToolCalls(
 		return;
 	}
 
-	if (executedReadOnly && toolRound < kMaxToolRounds && isGenerationCurrent(token)) {
-		dispatchChatRequest(token, binding, toolRound + 1);
+	if (executedReadOnly && toolRound < kMaxToolRounds && isGenerationCurrent(roundToken)) {
+		const SessionGenerationToken nextToken =
+			(roundToken.coordinatorSession == 0) ? currentGenerationToken() : roundToken;
+		dispatchChatRequest(nextToken, binding, toolRound + 1);
 		return;
 	}
 
@@ -3996,7 +4056,9 @@ void AgentCoordinator::resolvePendingActionInRound(
 		 !_activeToolRound.allApprovedHaveLocalSummary);
 
 	if (shouldContinueLlm) {
-		const SessionGenerationToken token = _activeToolRound.token;
+		const SessionGenerationToken token = (_activeToolRound.token.coordinatorSession == 0)
+			? currentGenerationToken()
+			: _activeToolRound.token;
 		const ChatBinding binding = _activeToolRound.binding;
 		const int nextRound = _activeToolRound.toolRound + 1;
 		_activeToolRound.reset();
@@ -4020,7 +4082,7 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 		return false;
 	}
 
-	if (!isGenerationCurrent(action.generationToken)) {
+	if (!isGenerationCurrentForScope(action.generationToken, action.scope)) {
 		action.status = AgentPendingActionStatus::Expired;
 		action.resultMessage = QCoreApplication::translate(
 			"MeetingUI", "Action expired because the meeting or account session changed.");
@@ -4080,6 +4142,7 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 	const QString toolNameCopy = action.toolName;
 	const QJsonObject argsCopy = action.arguments;
 	const SessionGenerationToken expectedToken = action.generationToken;
+	const AgentToolScope actionScope = action.scope;
 	const uint64_t expectedConversationNonce = _conversationNonce;
 
 	ToolExecutionOutcome outcome;
@@ -4113,7 +4176,7 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 				const QPointer<AgentCoordinator> self(this);
 				auto connections = std::make_shared<QVector<QMetaObject::Connection>>();
 				const auto resume = [self, connections, history, actionIdCopy, toolNameCopy, argsCopy,
-						expectedToken, expectedConversationNonce, expectedAuthNonce, expectedRevision,
+						expectedToken, actionScope, expectedConversationNonce, expectedAuthNonce, expectedRevision,
 						expectedCatalog, grantSessionAuth]() {
 						if (!self) {
 							return;
@@ -4125,17 +4188,25 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 						for (const auto &connection : *connections) {
 							disconnect(connection);
 						}
-						if (self->_conversationNonce != expectedConversationNonce ||
-							self->_chatRevision != expectedRevision ||
-							!self->isGenerationCurrent(expectedToken)) {
+						if (self->_conversationNonce != expectedConversationNonce) {
 							return;
 						}
 						const int idxNow = self->indexOfPendingAction(actionIdCopy);
 						if (idxNow < 0 || self->_pendingActions[idxNow].status != AgentPendingActionStatus::Approved) {
 							return;
 						}
+						const bool genCurrent = self->isGenerationCurrentForScope(expectedToken, actionScope);
+						if (self->_chatRevision != expectedRevision || !genCurrent) {
+							const QString reason = !genCurrent
+								? QCoreApplication::translate("MeetingUI", "Action expired because the meeting or account session changed.")
+								: QCoreApplication::translate("MeetingUI", "Copilot service configuration changed.");
+							self->expireActionsByIds({actionIdCopy}, reason);
+							return;
+						}
 						if (grantSessionAuth &&
 							(self->_accountDataAuthNonce != expectedAuthNonce || !self->isAccountDataAuthorized())) {
+							self->expireActionsByIds({actionIdCopy},
+								QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
 							return;
 						}
 						if (!catalogStillValid) {
@@ -4185,7 +4256,7 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 		execCtx.agentCoordinator = this;
 		execCtx.hostSettings = &_hostSettings;
 		const QPointer<AgentCoordinator> self(this);
-		execCtx.completeAsync = [self, asyncBridge, actionIdCopy, groupKey, expectedToken, expectedConversationNonce](
+		execCtx.completeAsync = [self, asyncBridge, actionIdCopy, groupKey, expectedToken, actionScope, expectedConversationNonce](
 				const ToolExecutionOutcome &finalOutcome) {
 			if (!asyncBridge->returned) {
 				asyncBridge->syncOutcome = finalOutcome;
@@ -4202,8 +4273,14 @@ bool AgentCoordinator::approvePendingAction(const QString &actionId) {
 				}
 				self->_inFlightActionByGroup.remove(groupKey);
 			}
-			if (self->_conversationNonce != expectedConversationNonce ||
-				!self->isGenerationCurrent(expectedToken)) {
+			if (self->_conversationNonce != expectedConversationNonce) {
+				return;
+			}
+			if (!self->isGenerationCurrentForScope(expectedToken, actionScope)) {
+				self->expireActionsByIds(
+					{actionIdCopy},
+					QCoreApplication::translate(
+						"MeetingUI", "Action expired because the meeting or account session changed."));
 				return;
 			}
 			self->finalizeActionOutcome(actionIdCopy, finalOutcome);
@@ -4277,6 +4354,9 @@ bool AgentCoordinator::finalizeActionOutcome(const QString &actionId, const Tool
 		return false;
 	}
 	AgentPendingToolAction &action = _pendingActions[idx];
+	if (action.status != AgentPendingActionStatus::Approved) {
+		return false;
+	}
 	const AgentToolResult &res = outcome.toolResult;
 	if (res.success) {
 		action.status = AgentPendingActionStatus::Executed;
@@ -4333,6 +4413,9 @@ void AgentCoordinator::onCatalogWriteStateChanged() {
 }
 
 void AgentCoordinator::finalizeCatalogAction(AgentPendingToolAction &action) {
+	if (action.status != AgentPendingActionStatus::Approved) {
+		return;
+	}
 	if (!_catalog) {
 		action.status = AgentPendingActionStatus::Failed;
 		action.resultMessage = QCoreApplication::translate("MeetingUI", "Meeting catalog is unavailable.");
@@ -4446,32 +4529,70 @@ bool AgentCoordinator::rejectPendingAction(const QString &actionId) {
 	return true;
 }
 
-void AgentCoordinator::expireAllPendingActions(const QString &reason, bool meetingScopedOnly) {
-	for (auto &action : _pendingActions) {
-		if (action.status == AgentPendingActionStatus::Pending) {
-			if (meetingScopedOnly &&
-				action.scope != AgentToolScope::ActiveMeeting &&
-				action.scope != AgentToolScope::MeetingHost) {
-				continue;
-			}
-			action.status = AgentPendingActionStatus::Expired;
-			action.resultMessage = reason;
-			QJsonObject expObj;
-			expObj.insert(QStringLiteral("ok"), false);
-			expObj.insert(QStringLiteral("status"), QStringLiteral("expired"));
-			expObj.insert(QStringLiteral("reason"), reason);
-			updateToolMessageForAction(action.actionId,
-				QString::fromUtf8(QJsonDocument(expObj).toJson(QJsonDocument::Compact)));
-			const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-			updateToolInvocationPartForAction(
-				action.actionId,
-				AgentResponsePart::ToolState::Failed,
-				pres.pastTenseMessage,
-				reason);
-			emit pendingActionUpdated(action);
-			_activeToolRound.pendingActionIds.remove(action.actionId);
-		}
+void AgentCoordinator::expireActionsByIds(const QStringList &actionIds, const QString &reason) {
+	if (actionIds.isEmpty()) {
+		return;
 	}
+	for (const QString &actionId : actionIds) {
+		const int idx = indexOfPendingAction(actionId);
+		if (idx < 0) {
+			continue;
+		}
+		AgentPendingToolAction &action = _pendingActions[idx];
+		if (action.status != AgentPendingActionStatus::Pending &&
+			action.status != AgentPendingActionStatus::Approved) {
+			continue;
+		}
+		const QString actionIdCopy = action.actionId;
+		const QString toolNameCopy = action.toolName;
+		const QJsonObject argsCopy = action.arguments;
+		if (action.concurrencyGroup != AgentConcurrencyGroup::None) {
+			const int gk = static_cast<int>(action.concurrencyGroup);
+			if (_inFlightActionByGroup.value(gk) == actionIdCopy) {
+				_inFlightActionByGroup.remove(gk);
+			}
+		}
+		action.status = AgentPendingActionStatus::Expired;
+		action.resultMessage = reason;
+		QJsonObject expObj;
+		expObj.insert(QStringLiteral("ok"), false);
+		expObj.insert(QStringLiteral("status"), QStringLiteral("expired"));
+		expObj.insert(QStringLiteral("reason"), reason);
+		updateToolMessageForAction(actionIdCopy,
+			QString::fromUtf8(QJsonDocument(expObj).toJson(QJsonDocument::Compact)));
+		const auto pres = MeetingToolRegistry::describeToolInvocation(toolNameCopy, argsCopy, false);
+		updateToolInvocationPartForAction(
+			actionIdCopy,
+			AgentResponsePart::ToolState::Failed,
+			pres.pastTenseMessage,
+			reason);
+		const int emitIdx = indexOfPendingAction(actionIdCopy);
+		if (emitIdx >= 0) {
+			const AgentPendingToolAction snapshot = _pendingActions[emitIdx];
+			emit pendingActionUpdated(snapshot);
+		}
+		_activeToolRound.pendingActionIds.remove(actionIdCopy);
+	}
+	if (_activeToolRound.pendingActionIds.isEmpty()) {
+		_activeToolRound.reset();
+	}
+}
+
+void AgentCoordinator::expireAllPendingActions(const QString &reason, bool meetingScopedOnly) {
+	QStringList toExpire;
+	for (const auto &action : _pendingActions) {
+		if (action.status != AgentPendingActionStatus::Pending &&
+			action.status != AgentPendingActionStatus::Approved) {
+			continue;
+		}
+		if (meetingScopedOnly &&
+			action.scope != AgentToolScope::ActiveMeeting &&
+			action.scope != AgentToolScope::MeetingHost) {
+			continue;
+		}
+		toExpire.push_back(action.actionId);
+	}
+	expireActionsByIds(toExpire, reason);
 	if (_activeToolRound.pendingActionIds.isEmpty()) {
 		_activeToolRound.reset();
 	}

@@ -306,50 +306,79 @@ bool MeetingMinutesService::generateMinutes(
     _activeHandle = handle;
     emit generatingChanged(true);
 
+    constexpr qsizetype kMaxStreamingAccumulatedChars = 2 * 1024 * 1024;
     auto accumulated = std::make_shared<QString>();
-    connect(handle, &AgentRequestHandle::deltaReceived, this,
-        [accumulated](const AgentStreamDelta &delta) {
-            if (!delta.textDelta.isEmpty()) {
-                accumulated->append(delta.textDelta);
-            }
-        });
-    connect(handle, &AgentRequestHandle::finished, this,
-        [this, gen, handle, accumulated, meetingId, meetingTitle, usable, mergedParticipants,
-         startMs, endMs, modelName, allowLocalFallback](bool success, const QString &safeError) {
-            if (_activeHandle == handle) {
-                _activeHandle.clear();
-            }
-            if (handle) {
-                handle->deleteLater();
-            }
-            if (gen != _generation) {
-                return;
-            }
-            emit generatingChanged(false);
+    auto overflowed = std::make_shared<bool>(false);
+    auto completed = std::make_shared<bool>(false);
+    const QPointer<MeetingMinutesService> self(this);
+    auto finishRequest = [self, gen, handle, accumulated, overflowed, completed,
+                          meetingId, meetingTitle, usable, mergedParticipants,
+                          startMs, endMs, modelName, allowLocalFallback](
+                             bool success, const QString &safeError) {
+        if (*completed) {
+            return;
+        }
+        *completed = true;
+        if (!self) {
+            return;
+        }
+        if (self->_activeHandle == handle) {
+            self->_activeHandle.clear();
+        }
+        if (handle) {
+            handle->deleteLater();
+        }
+        if (gen != self->_generation) {
+            return;
+        }
+        emit self->generatingChanged(false);
 
-            MeetingMinutesDocument parsed;
-            if (success && parseMinutesJson(*accumulated, &parsed)) {
-                parsed.meetingId = meetingId.trimmed();
-                parsed.meetingTitle = meetingTitle.trimmed();
-                parsed.generatedAtMs = QDateTime::currentMSecsSinceEpoch();
-                parsed.meetingStartedAtMs = startMs;
-                parsed.meetingEndedAtMs = endMs;
-                parsed.participants = mergedParticipants;
-                parsed.generatorModel = modelName;
-                parsed.isAiGenerated = true;
-                emit minutesGenerated(parsed);
-                return;
-            }
+        MeetingMinutesDocument parsed;
+        if (success && !*overflowed && parseMinutesJson(*accumulated, &parsed)) {
+            parsed.meetingId = meetingId.trimmed();
+            parsed.meetingTitle = meetingTitle.trimmed();
+            parsed.generatedAtMs = QDateTime::currentMSecsSinceEpoch();
+            parsed.meetingStartedAtMs = startMs;
+            parsed.meetingEndedAtMs = endMs;
+            parsed.participants = mergedParticipants;
+            parsed.generatorModel = modelName;
+            parsed.isAiGenerated = true;
+            emit self->minutesGenerated(parsed);
+            return;
+        }
 
-            const QString err = !safeError.trimmed().isEmpty()
+        const QString err = *overflowed
+            ? QCoreApplication::translate(
+                "MeetingUI", "AI minutes response exceeded the 2 MiB streaming size limit.")
+            : (!safeError.trimmed().isEmpty()
                 ? safeError.trimmed()
-                : QCoreApplication::translate("MeetingUI", "AI minutes generation did not return structured content.");
-            emit generationFailed(err);
-            if (allowLocalFallback) {
-                emit minutesGenerated(buildExtractiveMinutes(
-                    meetingId, meetingTitle, usable, mergedParticipants));
+                : QCoreApplication::translate("MeetingUI", "AI minutes generation did not return structured content."));
+        emit self->generationFailed(err);
+        if (allowLocalFallback) {
+            emit self->minutesGenerated(buildExtractiveMinutes(
+                meetingId, meetingTitle, usable, mergedParticipants));
+        }
+    };
+    connect(handle, &AgentRequestHandle::deltaReceived, this,
+        [handle, accumulated, overflowed, completed, finishRequest, kMaxStreamingAccumulatedChars](
+            const AgentStreamDelta &delta) {
+            if (*overflowed || *completed || delta.textDelta.isEmpty()) {
+                return;
             }
+            if (delta.textDelta.size() > kMaxStreamingAccumulatedChars - accumulated->size()) {
+                *overflowed = true;
+                QString{}.swap(*accumulated);
+                if (handle) {
+                    handle->cancel();
+                }
+                if (!*completed) {
+                    finishRequest(false, QString());
+                }
+                return;
+            }
+            accumulated->append(delta.textDelta);
         });
+    connect(handle, &AgentRequestHandle::finished, this, finishRequest);
     return true;
 }
 

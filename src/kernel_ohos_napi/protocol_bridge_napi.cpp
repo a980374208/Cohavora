@@ -13,6 +13,70 @@
 namespace cohavora::ohos_napi {
 namespace {
 
+std::string JsonStringOr(const nlohmann::json& j,
+                         const char* key,
+                         const std::string& def_val = {}) {
+    if (!key || !j.is_object()) return def_val;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def_val;
+    if (it->is_string()) return it->get<std::string>();
+    return def_val;
+}
+
+int32_t JsonInt32Or(const nlohmann::json& j, const char* key, int32_t def_val = 0) {
+    if (!key || !j.is_object()) return def_val;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def_val;
+    if (it->is_number_integer()) return static_cast<int32_t>(it->get<int64_t>());
+    if (it->is_number_unsigned()) return static_cast<int32_t>(it->get<uint64_t>());
+    if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (std::isfinite(d) && d >= -2147483648.0 && d <= 2147483647.0) {
+            return static_cast<int32_t>(d);
+        }
+    }
+    return def_val;
+}
+
+int64_t JsonInt64Or(const nlohmann::json& j, const char* key, int64_t def_val = 0) {
+    if (!key || !j.is_object()) return def_val;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def_val;
+    if (it->is_number_integer()) return it->get<int64_t>();
+    if (it->is_number_unsigned()) {
+        const uint64_t u = it->get<uint64_t>();
+        return u <= 9223372036854775807ULL ? static_cast<int64_t>(u) : def_val;
+    }
+    if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (std::isfinite(d) && d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+            return static_cast<int64_t>(d);
+        }
+    }
+    return def_val;
+}
+
+double JsonDoubleOr(const nlohmann::json& j, const char* key, double def_val = 0.0) {
+    if (!key || !j.is_object()) return def_val;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def_val;
+    if (it->is_number()) {
+        const double d = it->get<double>();
+        return std::isfinite(d) ? d : def_val;
+    }
+    return def_val;
+}
+
+bool JsonBoolOr(const nlohmann::json& j, const char* key, bool def_val = false) {
+    if (!key || !j.is_object()) return def_val;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def_val;
+    if (it->is_boolean()) return it->get<bool>();
+    if (it->is_number_integer()) return it->get<int64_t>() != 0;
+    if (it->is_number_unsigned()) return it->get<uint64_t>() != 0;
+    return def_val;
+}
+
 template <typename Fn>
 bool FetchBizStr(Fn&& fn, std::string& out) {
     out.clear();
@@ -189,11 +253,11 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
         return MakeString(env, "");
     }
 
-    const std::string share_owner = obj.value("shareOwner", std::string());
-    const std::string share_track = obj.value("shareTrackSid", std::string());
-    const std::string author_id = obj.value("authorId", std::string());
-    const std::string stroke_id = obj.value("strokeId", std::string());
-    const std::string text = obj.value("text", std::string());
+    const std::string share_owner = JsonStringOr(obj, "shareOwner");
+    const std::string share_track = JsonStringOr(obj, "shareTrackSid");
+    const std::string author_id = JsonStringOr(obj, "authorId");
+    const std::string stroke_id = JsonStringOr(obj, "strokeId");
+    const std::string text = JsonStringOr(obj, "text");
 
     std::vector<cohavora_annotation_point> pts;
     if (obj.contains("points") && obj["points"].is_array()) {
@@ -220,11 +284,11 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
 
     cohavora_annotation_packet_input input{};
     input.struct_size = sizeof(input);
-    input.action = obj.value("action", static_cast<int32_t>(COHAVORA_ANNOTATION_ACTION_ADD));
-    input.tool = obj.value("tool", static_cast<int32_t>(COHAVORA_ANNOTATION_TOOL_PEN));
+    input.action = JsonInt32Or(obj, "action", static_cast<int32_t>(COHAVORA_ANNOTATION_ACTION_ADD));
+    input.tool = JsonInt32Or(obj, "tool", static_cast<int32_t>(COHAVORA_ANNOTATION_TOOL_PEN));
     input.color_argb = color_argb;
-    input.width = obj.value("width", 3.5);
-    const int64_t rev_i64 = obj.value("revision", static_cast<int64_t>(0));
+    input.width = JsonDoubleOr(obj, "width", 3.5);
+    const int64_t rev_i64 = JsonInt64Or(obj, "revision", 0);
     input.revision = rev_i64 > 0 ? static_cast<uint64_t>(rev_i64) : 0u;
     input.share_owner = share_owner.c_str();
     input.share_track_sid = share_track.c_str();
@@ -233,10 +297,10 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
     input.text = text.c_str();
     input.points = pts.empty() ? nullptr : pts.data();
     input.point_count = pts.size();
-    input.in_video = obj.value("inVideo", false) ? 1u : 0u;
-    input.has_stroke = obj.value("hasStroke", false) ? 1u : 0u;
+    input.in_video = JsonBoolOr(obj, "inVideo", false) ? 1u : 0u;
+    input.has_stroke = JsonBoolOr(obj, "hasStroke", false) ? 1u : 0u;
 
-    if (obj.value("hasStart", false) && obj.contains("start") && obj["start"].is_array() &&
+    if (JsonBoolOr(obj, "hasStart", false) && obj.contains("start") && obj["start"].is_array() &&
         obj["start"].size() >= 2 && obj["start"][0].is_number() && obj["start"][1].is_number()) {
         input.has_start = 1u;
         input.start = cohavora_annotation_point{
@@ -244,7 +308,7 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
             static_cast<float>(obj["start"][1].get<double>()),
         };
     }
-    if (obj.value("hasEnd", false) && obj.contains("end") && obj["end"].is_array() &&
+    if (JsonBoolOr(obj, "hasEnd", false) && obj.contains("end") && obj["end"].is_array() &&
         obj["end"].size() >= 2 && obj["end"][0].is_number() && obj["end"][1].is_number()) {
         input.has_end = 1u;
         input.end = cohavora_annotation_point{
@@ -252,7 +316,7 @@ napi_value NapiAnnotationPacketEncodeJson(napi_env env, napi_callback_info info)
             static_cast<float>(obj["end"][1].get<double>()),
         };
     }
-    if (obj.value("hasLaser", false) && obj.contains("laser") && obj["laser"].is_array() &&
+    if (JsonBoolOr(obj, "hasLaser", false) && obj.contains("laser") && obj["laser"].is_array() &&
         obj["laser"].size() >= 2 && obj["laser"][0].is_number() && obj["laser"][1].is_number()) {
         input.has_laser_point = 1u;
         input.laser_point = cohavora_annotation_point{
@@ -351,7 +415,8 @@ napi_value NapiModerationDecodeJson(napi_env env, napi_callback_info info) {
                 {"valueBool", pkt->value_bool != 0},
                 {"timestampMs", pkt->timestamp_ms},
             };
-            *static_cast<std::string*>(ud) = obj.dump();
+            *static_cast<std::string*>(ud) =
+                obj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         },
         &serialized);
     if (st != COHAVORA_BIZ_STATUS_OK || serialized.empty()) {
@@ -428,7 +493,8 @@ napi_value NapiModerationDecodeStreamOperateLocal(napi_env env, napi_callback_in
         {"hasMicrophoneOnEntry", ev.has_microphone_on_entry != 0},
         {"microphoneOnEntry", ev.microphone_on_entry != 0},
     };
-    return MakeStringView(env, obj.dump());
+    return MakeStringView(
+        env, obj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 napi_value NapiModerationEncodeHandJson(napi_env env, napi_callback_info info) {
@@ -681,7 +747,8 @@ napi_value NapiTranscriptAggregatorEntriesJson(napi_env env, napi_callback_info 
             });
         },
         &arr);
-    const std::string dumped = arr.dump();
+    const std::string dumped =
+        arr.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     return dumped.empty() ? MakeString(env, "[]") : MakeStringView(env, dumped);
 }
 

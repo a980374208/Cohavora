@@ -13,7 +13,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,8 +24,10 @@ import urllib.request
 
 DEFAULT_FFMPEG_VERSION = "7.1.1"
 DEFAULT_FFMPEG_URL = f"https://ffmpeg.org/releases/ffmpeg-{DEFAULT_FFMPEG_VERSION}.tar.xz"
+DEFAULT_FFMPEG_SHA256 = "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1"
 DEFAULT_MSYS2_BASH = Path(r"C:\msys64\usr\bin\bash.exe")
 HEADER_ROOTS = ("libavcodec", "libavutil")
+UNSAFE_BATCH_CHARS_RE = re.compile(r'["%!&|<>^\r\n]')
 
 
 def sha256_file(path: Path) -> str:
@@ -64,6 +68,66 @@ def to_msys_path(path: Path) -> str:
     return p
 
 
+def normalize_required_sha256(value: str | None) -> str:
+    cleaned = (value or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", cleaned) or cleaned == "0" * 64:
+        raise ValueError("--ffmpeg-sha256 must be a non-zero 64-character lowercase hex SHA-256 digest")
+    return cleaned
+
+
+def assert_safe_batch_path(label: str, path: Path) -> str:
+    raw = str(path.resolve())
+    if UNSAFE_BATCH_CHARS_RE.search(raw):
+        raise ValueError(f"{label} path contains characters unsafe for cmd.exe batch invocation: {raw}")
+    return raw
+
+
+def extract_tar_safely(tarball: Path, workspace: Path, target_src_root: Path) -> None:
+    extract_tmp = workspace / f".ffmpeg-extract-{os.getpid()}"
+    if extract_tmp.exists():
+        shutil.rmtree(extract_tmp)
+    extract_tmp.mkdir(parents=True)
+    resolved_base = extract_tmp.resolve()
+    try:
+        with tarfile.open(tarball, "r:*") as tf:
+            members = tf.getmembers()
+            if not members:
+                raise RuntimeError(f"Archive is empty: {tarball}")
+            top_names: set[str] = set()
+            for member in members:
+                raw_name = member.name
+                if (
+                    not raw_name
+                    or raw_name.startswith(("/", "\\"))
+                    or "\\" in raw_name
+                    or ":" in raw_name
+                    or any(ord(ch) < 32 for ch in raw_name)
+                ):
+                    raise RuntimeError(f"Unsafe archive member name rejected: {raw_name!r}")
+                posix_parts = PurePosixPath(raw_name).parts
+                if not posix_parts or any(part in ("", ".", "..") for part in posix_parts):
+                    raise RuntimeError(f"Path traversal archive member rejected: {raw_name!r}")
+                if not (member.isfile() or member.isdir()):
+                    raise RuntimeError(f"Non-regular/link archive member rejected: {raw_name!r}")
+                dest = (resolved_base / PurePosixPath(raw_name)).resolve()
+                if dest != resolved_base and not dest.is_relative_to(resolved_base):
+                    raise RuntimeError(f"Archive member escapes extraction root: {raw_name!r}")
+                top_names.add(posix_parts[0])
+            if len(top_names) != 1:
+                raise RuntimeError(f"Expected single top-level directory in {tarball}, got {sorted(top_names)}")
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(resolved_base, members=members, filter="data")
+            else:
+                tf.extractall(resolved_base, members=members)
+            extracted_top = resolved_base / next(iter(top_names))
+            if not extracted_top.is_dir():
+                raise RuntimeError(f"Extracted FFmpeg top-level entry is not a directory: {extracted_top}")
+            extracted_top.rename(target_src_root)
+    finally:
+        if extract_tmp.exists():
+            shutil.rmtree(extract_tmp, ignore_errors=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("win64", "linux-x64"), default=("win64" if os.name == "nt" else "linux-x64"))
@@ -72,6 +136,11 @@ def main() -> int:
     parser.add_argument("--profile-output", type=Path, default=None, help="Optional path to write runtime profile JSON.")
     parser.add_argument("--ffmpeg-tarball", type=Path, default=None, help="Optional local ffmpeg-7.1.x.tar.xz path.")
     parser.add_argument("--ffmpeg-url", default=DEFAULT_FFMPEG_URL)
+    parser.add_argument(
+        "--ffmpeg-sha256",
+        default=None,
+        help=f"Expected 64-hex SHA-256 of FFmpeg source tarball (defaults to pinned {DEFAULT_FFMPEG_VERSION} digest).",
+    )
     parser.add_argument("--msys2-bash", type=Path, default=DEFAULT_MSYS2_BASH)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 8)
     parser.add_argument("--execute", action="store_true")
@@ -79,6 +148,15 @@ def main() -> int:
 
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.ffmpeg_sha256 is None:
+        if args.ffmpeg_url != DEFAULT_FFMPEG_URL and args.ffmpeg_tarball is None:
+            parser.error("Custom --ffmpeg-url requires an explicit 64-hex --ffmpeg-sha256")
+        expected_ffmpeg_sha256 = DEFAULT_FFMPEG_SHA256
+    else:
+        try:
+            expected_ffmpeg_sha256 = normalize_required_sha256(args.ffmpeg_sha256)
+        except ValueError as exc:
+            parser.error(str(exc))
     common_flags = [
         "--enable-shared",
         "--disable-static",
@@ -111,6 +189,7 @@ def main() -> int:
         "execute": args.execute,
         "platform": args.platform,
         "ffmpeg_url": args.ffmpeg_url,
+        "ffmpeg_sha256": expected_ffmpeg_sha256,
         "ffmpeg_tarball": str(args.ffmpeg_tarball) if args.ffmpeg_tarball else None,
         "workspace": str(args.workspace),
         "output_dir": str(args.output_dir),
@@ -135,19 +214,32 @@ def main() -> int:
 
     tarball = args.ffmpeg_tarball.resolve() if args.ffmpeg_tarball else (ws / Path(args.ffmpeg_url).name)
     if not tarball.is_file():
+        if args.ffmpeg_tarball is not None:
+            raise FileNotFoundError(f"Specified --ffmpeg-tarball does not exist: {tarball}")
+        part_tarball = ws / f".{tarball.name}.{os.getpid()}.part"
+        part_tarball.unlink(missing_ok=True)
         print(f"[FETCH] Downloading {args.ffmpeg_url} -> {tarball}", flush=True)
-        urllib.request.urlretrieve(args.ffmpeg_url, tarball)
+        try:
+            urllib.request.urlretrieve(args.ffmpeg_url, part_tarball)
+            actual_dl_sha = sha256_file(part_tarball)
+            if actual_dl_sha != expected_ffmpeg_sha256:
+                raise RuntimeError(
+                    f"Downloaded FFmpeg tarball SHA-256 mismatch: expected {expected_ffmpeg_sha256}, got {actual_dl_sha}"
+                )
+            os.replace(part_tarball, tarball)
+        finally:
+            part_tarball.unlink(missing_ok=True)
+    else:
+        actual_sha = sha256_file(tarball)
+        if actual_sha != expected_ffmpeg_sha256:
+            raise RuntimeError(
+                f"FFmpeg tarball SHA-256 mismatch for {tarball}: expected {expected_ffmpeg_sha256}, got {actual_sha}"
+            )
 
     src_root = ws / "ffmpeg-src"
     if not src_root.is_dir():
-        print(f"[EXTRACT] {tarball} -> {ws}", flush=True)
-        with tarfile.open(tarball, "r:*") as tf:
-            members = tf.getmembers()
-            top = members[0].name.split("/", 1)[0]
-            tf.extractall(ws)
-        extracted = ws / top
-        if extracted != src_root:
-            extracted.rename(src_root)
+        print(f"[EXTRACT] {tarball} -> {src_root}", flush=True)
+        extract_tar_safely(tarball, ws, src_root)
 
     prefix = ws / "install"
     build_dir = ws / "build"
@@ -168,35 +260,45 @@ def main() -> int:
         msys_src = to_msys_path(src_root)
         msys_build = to_msys_path(build_dir)
         msys_prefix = to_msys_path(prefix)
-        flags_str = " ".join(configure_flags)
+        q_src_cfg = shlex.quote(f"{msys_src}/configure")
+        q_build = shlex.quote(msys_build)
+        q_bin_wrap = shlex.quote(f"{msys_build}/bin-wrap")
+        q_bin_wrap_link = shlex.quote(f"{msys_build}/bin-wrap/link.exe")
+        q_prefix = shlex.quote(msys_prefix)
+        flags_str = " ".join(shlex.quote(flag) for flag in configure_flags)
         sh_script = (
             f"set -euo pipefail\n"
-            f"cd '{msys_build}'\n"
+            f"cd {q_build}\n"
             f"export PATH=\"/usr/bin:$PATH\"\n"
-            f"mkdir -p '{msys_build}/bin-wrap'\n"
+            f"mkdir -p {q_bin_wrap}\n"
             f"if [ -n \"${{VCToolsInstallDir:-}}\" ]; then\n"
             f"  msvc_link=\"$(cygpath -u \"$VCToolsInstallDir\")bin/Hostx64/x64/link.exe\"\n"
             f"  if [ -f \"$msvc_link\" ]; then\n"
-            f"    ln -sf \"$msvc_link\" '{msys_build}/bin-wrap/link.exe'\n"
-            f"    export PATH='{msys_build}/bin-wrap':\"$PATH\"\n"
+            f"    ln -sf \"$msvc_link\" {q_bin_wrap_link}\n"
+            f"    export PATH={q_bin_wrap}:\"$PATH\"\n"
             f"  fi\n"
             f"fi\n"
             f"echo \"Using link.exe: $(which link.exe)\"\n"
             f"echo \"Using cl.exe: $(which cl.exe)\"\n"
-            f"'{msys_src}/configure' --prefix='{msys_prefix}' {flags_str} --extra-cflags='-MD -O2' --extra-ldflags='/OPT:REF /OPT:ICF'\n"
-            f"make -j{args.jobs}\n"
+            f"{q_src_cfg} --prefix={q_prefix} {flags_str} --extra-cflags='-MD -O2' --extra-ldflags='/OPT:REF /OPT:ICF'\n"
+            f"make -j{int(args.jobs)}\n"
             f"make install\n"
         )
         sh_path = ws / "build_ffmpeg.sh"
         sh_path.write_text(sh_script, encoding="utf-8", newline="\n")
 
+        safe_vcvars = assert_safe_batch_path("vcvars64.bat", vcvars)
+        safe_bash = assert_safe_batch_path("--msys2-bash", args.msys2_bash)
+        msys_sh = to_msys_path(sh_path)
+        if UNSAFE_BATCH_CHARS_RE.search(msys_sh):
+            raise ValueError(f"Workspace script path contains unsafe batch characters: {msys_sh}")
         cmd_script = (
             f"@echo off\r\n"
-            f"call \"{vcvars}\"\r\n"
+            f"call \"{safe_vcvars}\"\r\n"
             f"if errorlevel 1 exit /b %errorlevel%\r\n"
             f"set \"MSYS2_PATH_TYPE=inherit\"\r\n"
             f"set \"CHERE_INVOKING=1\"\r\n"
-            f"\"{args.msys2_bash}\" '{to_msys_path(sh_path)}'\r\n"
+            f"\"{safe_bash}\" {shlex.quote(msys_sh)}\r\n"
         )
         bat_path = ws / "run_ffmpeg_build.bat"
         bat_path.write_text(cmd_script, encoding="utf-8")

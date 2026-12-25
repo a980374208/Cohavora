@@ -21,6 +21,10 @@
 
 namespace livekit {
 
+namespace win {
+struct SharedD3d11DeviceEntry;
+}
+
 class D3d11Nv12TexturePool;
 class D3d11VideoProcessorConverter;
 class D3d11Nv12ScaleCache;
@@ -135,8 +139,13 @@ public:
     D3d11Nv12TexturePool(
         Microsoft::WRL::ComPtr<ID3D11Device> device,
         LUID adapter_luid,
-        std::shared_ptr<std::mutex> device_context_mutex);
+        std::shared_ptr<std::mutex> device_context_mutex,
+        std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry = {});
     ~D3d11Nv12TexturePool();
+
+    void SetSharedDeviceEntry(std::shared_ptr<win::SharedD3d11DeviceEntry> entry) noexcept {
+        shared_device_entry_ = std::move(entry);
+    }
 
     webrtc::scoped_refptr<D3d11Nv12FrameBuffer> Acquire(int width, int height);
     void ReleaseSlot(std::size_t slot_index, std::uint64_t epoch) noexcept;
@@ -165,6 +174,7 @@ private:
         bool preview_reserved = false;
     };
 
+    std::shared_ptr<win::SharedD3d11DeviceEntry> shared_device_entry_;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     const LUID adapter_luid_;
     std::shared_ptr<std::mutex> device_context_mutex_;

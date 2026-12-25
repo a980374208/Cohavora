@@ -2,6 +2,7 @@
 #include "ink_color_picker.h"
 
 #include "src/platform/annotation_window_support.h"
+#include "src/platform/uia_window_cleanup.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/style/design_tokens.h"
@@ -26,6 +27,7 @@
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSpinBox>
@@ -148,12 +150,16 @@ AnnotationOverlayWindow::AnnotationOverlayWindow(
 }
 
 AnnotationOverlayWindow::~AnnotationOverlayWindow() {
+    dismissToolbarPopups();
+    MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
     canvas_->cancelInput();
     if (toolbar_) {
+        MeetingUI::Platform::DisconnectUiaForWidgetTree(toolbar_);
         toolbar_->hide();
         delete toolbar_;
         toolbar_ = nullptr;
     }
+    MeetingUI::Platform::ScheduleUiaIdleCleanup();
 }
 
 QScreen *AnnotationOverlayWindow::resolveScreen() const {
@@ -275,13 +281,29 @@ void AnnotationOverlayWindow::createToolbar(QScreen *screen, bool showWindows) {
     connect(undo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Undo); });
     connect(redo_, &QPushButton::clicked, this, [this] { canvas_->execute(wb::CommandKind::Redo); });
     connect(clear_, &QPushButton::clicked, this, [this] {
-        QMessageBox box(QMessageBox::Question, tr("Clear annotations"),
+        if (toolbar_) {
+            if (auto *existing = toolbar_->findChild<QMessageBox *>(QStringLiteral("annotationClearConfirm"))) {
+                existing->raise();
+                existing->activateWindow();
+                return;
+            }
+        }
+        auto *box = new QMessageBox(QMessageBox::Question, tr("Clear annotations"),
             tr("Remove all annotations from the shared screen?"),
             QMessageBox::Yes | QMessageBox::Cancel, toolbar_);
-        box.setDefaultButton(QMessageBox::Cancel);
-        box.setMinimumSize(460, 180);
-        AppTheme::setTone(box, AppTheme::Tone::Light);
-        if (box.exec() == QMessageBox::Yes) canvas_->execute(wb::CommandKind::Clear);
+        box->setObjectName(QStringLiteral("annotationClearConfirm"));
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::WindowModal);
+        box->setDefaultButton(QMessageBox::Cancel);
+        box->setMinimumSize(460, 180);
+        AppTheme::setTone(*box, AppTheme::Tone::Light);
+        QPointer<AnnotationOverlayWindow> self(this);
+        connect(box, &QMessageBox::finished, this, [self](int result) {
+            if (self && result == QMessageBox::Yes && self->canvas_) {
+                self->canvas_->execute(wb::CommandKind::Clear);
+            }
+        });
+        box->open();
     });
 
     export_ = toolButton(controls, tr("Export layer"), "annotationExport", toolbarControls_);
@@ -426,7 +448,25 @@ void AnnotationOverlayWindow::updateToolbarState() {
     positionToolbar(screen_ ? screen_.data() : resolveScreen());
 }
 
+void AnnotationOverlayWindow::dismissToolbarPopups() {
+    if (colors_) colors_->closePalette();
+    const auto dismissFor = [](QWidget *root) {
+        if (!root) return;
+        const auto menus = root->findChildren<QMenu *>();
+        for (QMenu *menu : menus) {
+            if (menu && menu->isVisible()) menu->close();
+        }
+        const auto dialogs = root->findChildren<QDialog *>();
+        for (QDialog *dlg : dialogs) {
+            if (dlg && (dlg->isVisible() || dlg->isModal())) dlg->reject();
+        }
+    };
+    dismissFor(toolbar_);
+    dismissFor(this);
+}
+
 void AnnotationOverlayWindow::closeOverlay() {
+    dismissToolbarPopups();
     canvas_->cancelInput();
     setDesktopMode(true);
     hide();
@@ -443,16 +483,44 @@ void AnnotationOverlayWindow::invalidateBinding() {
 
 void AnnotationOverlayWindow::exportLayer() {
     canvas_->cancelInput();
-    QFileDialog dialog(toolbar_, tr("Export annotation layer"));
-    dialog.setOption(QFileDialog::DontUseNativeDialog);
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilter(tr("PNG image (*.png)"));
-    dialog.setDefaultSuffix(QStringLiteral("png"));
-    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
-    QSaveFile output(dialog.selectedFiles().front());
-    const auto image = canvas_->exportImage();
-    if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG") || !output.commit())
-        QMessageBox::warning(toolbar_, tr("Export annotation layer"), tr("Unable to export the annotation layer."));
+    if (toolbar_) {
+        if (auto *existing = toolbar_->findChild<QFileDialog *>(QStringLiteral("annotationExportDialog"))) {
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+    }
+    auto *dialog = new QFileDialog(toolbar_, tr("Export annotation layer"));
+    dialog->setObjectName(QStringLiteral("annotationExportDialog"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    dialog->setOption(QFileDialog::DontUseNativeDialog);
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setNameFilter(tr("PNG image (*.png)"));
+    dialog->setDefaultSuffix(QStringLiteral("png"));
+    AppTheme::setTone(*dialog, AppTheme::Tone::Light);
+    AppTheme::styleChoiceControls(*dialog, AppTheme::Tone::Light);
+    QPointer<AnnotationOverlayWindow> self(this);
+    QPointer<QFileDialog> dlgGuard(dialog);
+    connect(dialog, &QDialog::finished, this, [self, dlgGuard](int result) {
+        if (!self || !self->canvas_ || !dlgGuard || result != QDialog::Accepted) return;
+        const QStringList files = dlgGuard->selectedFiles();
+        if (files.isEmpty()) return;
+        QSaveFile output(files.front());
+        const auto image = self->canvas_->exportImage();
+        if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG") || !output.commit()) {
+            auto *warn = new QMessageBox(QMessageBox::Warning,
+                self->tr("Export annotation layer"),
+                self->tr("Unable to export the annotation layer."),
+                QMessageBox::Ok,
+                self->toolbar_ ? self->toolbar_ : self.data());
+            warn->setAttribute(Qt::WA_DeleteOnClose);
+            warn->setWindowModality(Qt::WindowModal);
+            AppTheme::setTone(*warn, AppTheme::Tone::Light);
+            warn->open();
+        }
+    });
+    dialog->open();
 }
 
 void AnnotationOverlayWindow::resizeEvent(QResizeEvent *event) {
@@ -505,6 +573,12 @@ bool AnnotationOverlayWindow::eventFilter(QObject *watched, QEvent *event) {
             const QPoint delta = mouse->globalPos() - toolbarDragStartGlobal_;
             if (delta.manhattanLength() >= 2) {
                 toolbarUserPositioned_ = true;
+                if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+                    if (QWindow *win = toolbar_->windowHandle(); win && win->startSystemMove()) {
+                        toolbarDragging_ = false;
+                        return true;
+                    }
+                }
                 QPoint nextPos = toolbarDragStartPos_ + delta;
                 if (QScreen *target = screen_ ? screen_.data() : resolveScreen()) {
                     const QRect area = target->geometry().adjusted(6, 6, -6, -6);

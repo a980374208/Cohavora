@@ -382,22 +382,26 @@ Java_com_cohavora_kernel_KernelV1_validateRemoteControlPacket(JNIEnv* env, jclas
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_cohavora_kernel_KernelV1_classifyRemoteControlSequence(JNIEnv*, jclass, jlong previous, jlong incoming) {
-    if (previous < 0 || incoming < 0) return 0;
-    return static_cast<jint>(cohavora_rc_classify_sequence(
-        static_cast<uint64_t>(previous), static_cast<uint64_t>(incoming)));
+Java_com_cohavora_kernel_KernelV1_classifyRemoteControlSequence(JNIEnv* env, jclass, jlong previous, jlong incoming) {
+    return JniBoundary<jint>(env, 0, [&]() -> jint {
+        if (previous < 0 || incoming < 0) return 0;
+        return static_cast<jint>(cohavora_rc_classify_sequence(
+            static_cast<uint64_t>(previous), static_cast<uint64_t>(incoming)));
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_cohavora_kernel_KernelV1_classifyRemoteControlInputAdmission(JNIEnv*, jclass, jlong focus,
+Java_com_cohavora_kernel_KernelV1_classifyRemoteControlInputAdmission(JNIEnv* env, jclass, jlong focus,
         jlong incomingFocus, jlong epoch, jlong incomingEpoch) {
-    if (focus < 0 || incomingFocus < 0 || epoch < 0 || incomingEpoch < 0)
-        return COHAVORA_RC_ADMISSION_REVOKE;
-    return static_cast<jint>(cohavora_rc_classify_input_admission(
-        static_cast<uint64_t>(focus),
-        static_cast<uint64_t>(incomingFocus),
-        static_cast<uint64_t>(epoch),
-        static_cast<uint64_t>(incomingEpoch)));
+    return JniBoundary<jint>(env, COHAVORA_RC_ADMISSION_REVOKE, [&]() -> jint {
+        if (focus < 0 || incomingFocus < 0 || epoch < 0 || incomingEpoch < 0)
+            return COHAVORA_RC_ADMISSION_REVOKE;
+        return static_cast<jint>(cohavora_rc_classify_input_admission(
+            static_cast<uint64_t>(focus),
+            static_cast<uint64_t>(incomingFocus),
+            static_cast<uint64_t>(epoch),
+            static_cast<uint64_t>(incomingEpoch)));
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

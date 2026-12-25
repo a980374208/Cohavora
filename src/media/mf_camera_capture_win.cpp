@@ -315,7 +315,7 @@ bool MfDxgiCameraCapturer::Start() {
     const bool found = ResolveCameraDevicePath(cfg.device_path, &resolved);
     (void)MFShutdown();
     if (co_init_here) CoUninitialize();
-    if (!found && !cfg.device_path.empty()) {
+    if (!found) {
         return false;
     }
 
@@ -398,7 +398,8 @@ void MfDxgiCameraCapturer::CaptureLoop(std::string resolved_path) {
                     texture_pool = std::make_shared<D3d11Nv12TexturePool>(
                         shared_dev->device,
                         shared_dev->adapter_luid,
-                        shared_dev->context_mutex);
+                        shared_dev->context_mutex,
+                        shared_dev);
                 } else {
                     dxgi_manager.Reset();
                 }
@@ -495,38 +496,63 @@ void MfDxgiCameraCapturer::CaptureLoop(std::string resolved_path) {
             if (SUCCEEDED(buf.As(&buf2d)) && buf2d) {
                 BYTE* scan0 = nullptr;
                 LONG pitch = 0;
-                if (SUCCEEDED(buf2d->Lock2D(&scan0, &pitch)) && scan0 && pitch > 0) {
+                if (SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+                    struct ScopedUnlock2D {
+                        IMF2DBuffer* b;
+                        ~ScopedUnlock2D() { if (b) (void)b->Unlock2D(); }
+                    } unlock_guard{buf2d.Get()};
                     const int uv_h = (frame_h + 1) / 2;
-                    for (int row = 0; row < frame_h; ++row) {
-                        std::memcpy(nv12->MutableDataY() + row * nv12->StrideY(),
-                                    scan0 + row * pitch, static_cast<size_t>(frame_w));
+                    const size_t y_row_bytes = static_cast<size_t>(frame_w);
+                    const size_t uv_row_bytes = static_cast<size_t>((frame_w + 1) / 2) * 2u;
+                    if (scan0 && pitch > 0 &&
+                        static_cast<size_t>(pitch) >= y_row_bytes &&
+                        static_cast<size_t>(pitch) >= uv_row_bytes &&
+                        static_cast<size_t>(nv12->StrideY()) >= y_row_bytes &&
+                        static_cast<size_t>(nv12->StrideUV()) >= uv_row_bytes) {
+                        const size_t stride = static_cast<size_t>(pitch);
+                        for (int row = 0; row < frame_h; ++row) {
+                            std::memcpy(nv12->MutableDataY() + static_cast<size_t>(row) * nv12->StrideY(),
+                                        scan0 + static_cast<size_t>(row) * stride,
+                                        y_row_bytes);
+                        }
+                        const BYTE* uv_src = scan0 + static_cast<size_t>(frame_h) * stride;
+                        for (int row = 0; row < uv_h; ++row) {
+                            std::memcpy(nv12->MutableDataUV() + static_cast<size_t>(row) * nv12->StrideUV(),
+                                        uv_src + static_cast<size_t>(row) * stride,
+                                        uv_row_bytes);
+                        }
+                        copied = true;
                     }
-                    const BYTE* uv_src = scan0 + static_cast<size_t>(frame_h) * static_cast<size_t>(pitch);
-                    for (int row = 0; row < uv_h; ++row) {
-                        std::memcpy(nv12->MutableDataUV() + row * nv12->StrideUV(),
-                                    uv_src + row * pitch, static_cast<size_t>(frame_w));
-                    }
-                    (void)buf2d->Unlock2D();
-                    copied = true;
                 }
             } else {
                 BYTE* raw = nullptr;
                 DWORD cur_len = 0;
-                const size_t y_bytes = static_cast<size_t>(frame_w) * static_cast<size_t>(frame_h);
-                const size_t uv_bytes = static_cast<size_t>(frame_w) * static_cast<size_t>((frame_h + 1) / 2);
-                if (SUCCEEDED(buf->Lock(&raw, nullptr, &cur_len)) && raw && cur_len >= y_bytes + uv_bytes) {
-                    for (int row = 0; row < frame_h; ++row) {
-                        std::memcpy(nv12->MutableDataY() + row * nv12->StrideY(),
-                                    raw + row * frame_w, static_cast<size_t>(frame_w));
-                    }
-                    const BYTE* uv_src = raw + y_bytes;
+                if (SUCCEEDED(buf->Lock(&raw, nullptr, &cur_len))) {
+                    struct ScopedUnlock {
+                        IMFMediaBuffer* b;
+                        ~ScopedUnlock() { if (b) (void)b->Unlock(); }
+                    } unlock_guard{buf.Get()};
                     const int uv_h = (frame_h + 1) / 2;
-                    for (int row = 0; row < uv_h; ++row) {
-                        std::memcpy(nv12->MutableDataUV() + row * nv12->StrideUV(),
-                                    uv_src + row * frame_w, static_cast<size_t>(frame_w));
+                    const size_t y_row_bytes = static_cast<size_t>(frame_w);
+                    const size_t uv_row_bytes = static_cast<size_t>((frame_w + 1) / 2) * 2u;
+                    const size_t y_bytes = y_row_bytes * static_cast<size_t>(frame_h);
+                    const size_t uv_bytes = uv_row_bytes * static_cast<size_t>(uv_h);
+                    if (raw && cur_len >= y_bytes + uv_bytes &&
+                        static_cast<size_t>(nv12->StrideY()) >= y_row_bytes &&
+                        static_cast<size_t>(nv12->StrideUV()) >= uv_row_bytes) {
+                        for (int row = 0; row < frame_h; ++row) {
+                            std::memcpy(nv12->MutableDataY() + static_cast<size_t>(row) * nv12->StrideY(),
+                                        raw + static_cast<size_t>(row) * y_row_bytes,
+                                        y_row_bytes);
+                        }
+                        const BYTE* uv_src = raw + y_bytes;
+                        for (int row = 0; row < uv_h; ++row) {
+                            std::memcpy(nv12->MutableDataUV() + static_cast<size_t>(row) * nv12->StrideUV(),
+                                        uv_src + static_cast<size_t>(row) * uv_row_bytes,
+                                        uv_row_bytes);
+                        }
+                        copied = true;
                     }
-                    (void)buf->Unlock();
-                    copied = true;
                 }
             }
             if (copied) {

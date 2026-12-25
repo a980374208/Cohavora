@@ -1476,7 +1476,7 @@ export interface CohavoraOhosNapiModule {
   ): number;
   roomWhiteboardSubmitStroke(room: Object, stroke: RawNapiWbStroke): number;
   roomWhiteboardSubmitCommand(room: Object, command: RawNapiWbCommand): number;
-  roomWhiteboardRetire(room: Object): number;
+  roomWhiteboardRetire(room: Object): void;
 
   roomSetE2eeCallbacks(room: Object, callback: Object | null): number;
   roomE2eeEnable(room: Object, options: RawNapiE2eeOptions): number;

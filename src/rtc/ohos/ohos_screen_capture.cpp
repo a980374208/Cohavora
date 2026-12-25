@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace livekit::ohos {
 namespace {
@@ -134,22 +136,56 @@ struct OhosScreenCapture::Impl {
 
         if (buffer_type == OH_SCREEN_CAPTURE_BUFFERTYPE_AUDIO_INNER && self->on_audio) {
             OH_AVCodecBufferAttr attr{};
-            if (OH_AVBuffer_GetBufferAttr(buffer, &attr) != AV_ERR_OK || attr.size <= 0) {
+            if (OH_AVBuffer_GetBufferAttr(buffer, &attr) != AV_ERR_OK ||
+                attr.size <= 0 || attr.offset < 0) {
                 return;
             }
             const uint8_t* addr = OH_AVBuffer_GetAddr(buffer);
-            if (!addr) return;
+            const int32_t capacity = OH_AVBuffer_GetCapacity(buffer);
+            if (!addr || capacity <= 0) return;
+            const size_t offset = static_cast<size_t>(attr.offset);
+            const size_t avail_bytes = static_cast<size_t>(attr.size);
+            const size_t total_cap = static_cast<size_t>(capacity);
+            if (offset > total_cap || avail_bytes > total_cap - offset) {
+                return;
+            }
             const int32_t channels = std::max<int32_t>(1, self->config.audio_channels);
             const size_t bytes_per_frame = static_cast<size_t>(channels) * sizeof(int16_t);
-            const size_t frames = static_cast<size_t>(attr.size) / bytes_per_frame;
+            const size_t frames = avail_bytes / bytes_per_frame;
             if (frames == 0) return;
-            const auto* samples = reinterpret_cast<const int16_t*>(addr + attr.offset);
-            self->on_audio(
-                samples,
-                frames,
-                self->config.audio_sample_rate,
-                channels,
-                timestamp / 1000);
+            const uint8_t* raw_pcm = addr + offset;
+            const size_t total_samples = frames * static_cast<size_t>(channels);
+            const size_t valid_bytes = total_samples * sizeof(int16_t);
+            if ((reinterpret_cast<uintptr_t>(raw_pcm) % alignof(int16_t)) == 0) {
+                const auto* samples = reinterpret_cast<const int16_t*>(raw_pcm);
+                self->on_audio(
+                    samples,
+                    frames,
+                    self->config.audio_sample_rate,
+                    channels,
+                    timestamp / 1000);
+            } else {
+                constexpr size_t kStackSamples = 2048;
+                if (total_samples <= kStackSamples) {
+                    int16_t aligned_stack[kStackSamples];
+                    std::memcpy(aligned_stack, raw_pcm, valid_bytes);
+                    self->on_audio(
+                        aligned_stack,
+                        frames,
+                        self->config.audio_sample_rate,
+                        channels,
+                        timestamp / 1000);
+                } else {
+                    std::vector<int16_t> aligned_heap(total_samples);
+                    std::memcpy(aligned_heap.data(), raw_pcm, valid_bytes);
+                    self->on_audio(
+                        aligned_heap.data(),
+                        frames,
+                        self->config.audio_sample_rate,
+                        channels,
+                        timestamp / 1000);
+                }
+            }
         }
     }
 

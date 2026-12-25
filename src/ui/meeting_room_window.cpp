@@ -8,8 +8,13 @@
 #include "telemetry_live_dialog.h"
 #include "src/core/session_shutdown_service.h"
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QHash>
 #include <QtCore/QRandomGenerator>
+#include <QtCore/QThread>
+#include <QtGui/QGuiApplication>
+#include <QtWidgets/QMenu>
 #include "src/core/meeting_chat_store.h"
 #include "src/core/meeting_transcript_store.h"
 #include "src/ui/meeting_transcript_model.h"
@@ -808,6 +813,96 @@ void MeetingRoomWindow::changeEvent(QEvent *e) {
 	}
 }
 
+bool MeetingRoomWindow::hasActiveOwnedModalOrPopup() const {
+	const auto isOwnedByRoom = [this](const QWidget *candidate) {
+		for (const QWidget *cur = candidate; cur; cur = cur->parentWidget()) {
+			if (cur == this) return true;
+		}
+		return false;
+	};
+	if (const QWidget *popup = QApplication::activePopupWidget(); popup && isOwnedByRoom(popup)) {
+		return true;
+	}
+	if (const QWidget *modal = QApplication::activeModalWidget(); modal && modal != this && isOwnedByRoom(modal)) {
+		return true;
+	}
+	for (const QMenu *menu : findChildren<QMenu *>()) {
+		if (menu && menu->isVisible()) return true;
+	}
+	for (const QDialog *dlg : findChildren<QDialog *>()) {
+		if (!dlg || dlg == _effectsDialog.data() || dlg == _pollStandaloneWindow.data()) continue;
+		if (dlg->isVisible() && dlg->isModal()) return true;
+	}
+	return false;
+}
+
+void MeetingRoomWindow::dismissOwnedPopupsAndModals() {
+	const auto isOwnedByRoom = [this](const QWidget *candidate) {
+		for (const QWidget *cur = candidate; cur; cur = cur->parentWidget()) {
+			if (cur == this) return true;
+		}
+		return false;
+	};
+	QList<QPointer<QMenu>> menus;
+	for (QMenu *menu : findChildren<QMenu *>()) {
+		if (menu) menus.append(QPointer<QMenu>(menu));
+	}
+	if (auto *popupMenu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+		if (isOwnedByRoom(popupMenu) && !menus.contains(popupMenu)) {
+			menus.append(QPointer<QMenu>(popupMenu));
+		}
+	}
+	for (const auto &menu : menus) {
+		if (menu && menu->isVisible()) {
+			menu->close();
+		}
+	}
+
+	QList<QPointer<QDialog>> dialogs;
+	for (QDialog *dlg : findChildren<QDialog *>()) {
+		if (!dlg || dlg == _effectsDialog.data() || dlg == _pollStandaloneWindow.data()) continue;
+		dialogs.append(QPointer<QDialog>(dlg));
+	}
+	for (QWidget *top : QApplication::topLevelWidgets()) {
+		auto *dlg = qobject_cast<QDialog *>(top);
+		if (!dlg || dlg == _effectsDialog.data() || dlg == _pollStandaloneWindow.data()) continue;
+		if (isOwnedByRoom(dlg) && !dialogs.contains(dlg)) {
+			dialogs.append(QPointer<QDialog>(dlg));
+		}
+	}
+	for (const auto &dlg : dialogs) {
+		if (dlg && (dlg->isVisible() || dlg->isModal())) {
+			dlg->reject();
+		}
+	}
+}
+
+void MeetingRoomWindow::scheduleDeferredSelfDelete(int delayMs) {
+	if (_deferredSelfDeletePending) return;
+	_deferredSelfDeletePending = true;
+	QPointer<MeetingRoomWindow> self(this);
+	QTimer::singleShot(delayMs, qApp, [self] {
+		if (!self) return;
+		self->_deferredSelfDeletePending = false;
+		if (QThread::currentThread()->loopLevel() > 1 || self->hasActiveOwnedModalOrPopup()) {
+			self->dismissOwnedPopupsAndModals();
+			self->scheduleDeferredSelfDelete(10);
+			return;
+		}
+		self->deleteLater();
+	});
+}
+
+bool MeetingRoomWindow::eventHook(QEvent *e) {
+	if (e && e->type() == QEvent::DeferredDelete &&
+		(QThread::currentThread()->loopLevel() > 1 || hasActiveOwnedModalOrPopup())) {
+		dismissOwnedPopupsAndModals();
+		scheduleDeferredSelfDelete(0);
+		return true;
+	}
+	return Ui::RpWidget::eventHook(e);
+}
+
 void MeetingRoomWindow::closeEvent(QCloseEvent *e) {
 	if (e && e->spontaneous() && requiresLeaveConfirmationOnClose()) {
 		e->ignore();
@@ -821,6 +916,13 @@ void MeetingRoomWindow::closeEvent(QCloseEvent *e) {
 		const bool requestLeave = !_closingForSessionInvalidation &&
 			!OpenMeeting::SessionManager::instance().isSessionInvalidating();
 		stopLiveKitSession(requestLeave);
+	}
+	if (QThread::currentThread()->loopLevel() > 1 || hasActiveOwnedModalOrPopup()) {
+		dismissOwnedPopupsAndModals();
+		if (testAttribute(Qt::WA_DeleteOnClose)) {
+			setAttribute(Qt::WA_DeleteOnClose, false);
+			scheduleDeferredSelfDelete(0);
+		}
 	}
 	Ui::RpWidget::closeEvent(e);
 }
@@ -1064,6 +1166,7 @@ void MeetingRoomWindow::initLayout() {
 		item.fileName = fileName;
 		item.fileSize = data.size();
 		item.fileData = data;
+		item.localFilePath = _chatSidebar ? _chatSidebar->takePendingLocalFilePath() : QString();
 		item.timestamp = QDateTime::currentMSecsSinceEpoch();
 		item.seq = seq;
 		item.displayOrder = _coordinator ? _coordinator->nextChatDisplayOrder() : 0;
@@ -1095,6 +1198,7 @@ void MeetingRoomWindow::initLayout() {
 		item.fileName = fileName;
 		item.fileSize = data.size();
 		item.fileData = data;
+		item.localFilePath = _chatSidebar ? _chatSidebar->takePendingLocalFilePath() : QString();
 		item.timestamp = QDateTime::currentMSecsSinceEpoch();
 		item.seq = seq;
 		item.displayOrder = _coordinator ? _coordinator->nextChatDisplayOrder() : 0;
@@ -1122,10 +1226,17 @@ void MeetingRoomWindow::initLayout() {
 
 		if (msg.type == OpenMeeting::ChatMessageType::Text) {
 			_coordinator->sendChatMessage(msg.text, msgId, msg.seq, msg.recipientIdentity);
-		} else if (msg.type == OpenMeeting::ChatMessageType::Image) {
-			_coordinator->sendChatMediaMessage(msgId, "image", msg.fileName, msg.fileData, msg.seq, msg.recipientIdentity);
-		} else if (msg.type == OpenMeeting::ChatMessageType::File) {
-			_coordinator->sendChatMediaMessage(msgId, "file", msg.fileName, msg.fileData, msg.seq, msg.recipientIdentity);
+		} else if (msg.type == OpenMeeting::ChatMessageType::Image ||
+				   msg.type == OpenMeeting::ChatMessageType::File) {
+			QByteArray payload = msg.fileData;
+			if (payload.isEmpty() && !msg.localFilePath.isEmpty() && QFileInfo::exists(msg.localFilePath)) {
+				QFile srcFile(msg.localFilePath);
+				if (srcFile.open(QIODevice::ReadOnly)) {
+					payload = srcFile.readAll();
+				}
+			}
+			const char *kind = (msg.type == OpenMeeting::ChatMessageType::Image) ? "image" : "file";
+			_coordinator->sendChatMediaMessage(msgId, kind, msg.fileName, payload, msg.seq, msg.recipientIdentity);
 		}
 	});
 
@@ -3362,7 +3473,8 @@ void MeetingRoomWindow::tryActivateGpuBackend() {
 	_remoteRenderSession->UseGpuBackend(
         [this](const std::string& key, livekit::render::VideoRenderFrame::Ptr frame) {
             receiveGpuVideoFrame(key, std::move(frame));
-        });
+        },
+        _videoCanvas && _videoCanvas->usesDx11());
 	_usingGpuBackend.store(true, std::memory_order_release);
 	_renderDiagnostics = _videoCanvas->renderDiagnostics();
 	livekit::diagnostic::Event event;
@@ -3387,9 +3499,13 @@ void MeetingRoomWindow::fallBackToQtCpuBackend() {
 	}
 	if (_videoCanvas) {
 		_renderDiagnostics = _videoCanvas->renderDiagnostics();
+		_videoCanvas->clearOverlayBannerImage();
 		_videoCanvas->shutdownRenderer();
 		_videoCanvas->hide();
 		_renderDiagnostics = _videoCanvas->renderDiagnostics();
+	}
+	if (_danmakuOverlay && _danmakuOverlay->isStripFallbackMode()) {
+		_danmakuOverlay->syncGeometry();
 	}
 	if (was_using_gpu) {
 		livekit::diagnostic::Event event;
@@ -3443,7 +3559,21 @@ void MeetingRoomWindow::syncVideoCanvasLayout(const std::vector<VideoTileWidget*
 	_videoCanvas->setTilesLayout(canvas_tiles);
 	_videoCanvas->show();
 	_videoCanvas->raise();
-	if (_remoteControlUi) _remoteControlUi->raiseEntry();
+	if (_remoteControlUi) {
+		_remoteControlUi->raiseEntry();
+		if (auto *rcBanner = _remoteControlUi->statusBannerWidget();
+			rcBanner && rcBanner->isVisible() && rcBanner->parentWidget() == _stageContainer) {
+			rcBanner->raise();
+		}
+	}
+	if (_pollResultBanner && _pollResultBanner->isVisible() &&
+		_pollResultBanner->parentWidget() == _stageContainer) {
+		_pollResultBanner->raise();
+	}
+	if (_danmakuComposer && _danmakuComposerVisible && _danmakuComposer->isVisible() &&
+		_danmakuComposer->parentWidget() == _stageContainer) {
+		_danmakuComposer->raise();
+	}
 	if (_videoPagingControls && _videoPagingControls->isVisible()) {
 		if (_videoPagingControls->isFloatingOverlay()) {
 			_videoPagingControls->syncOverlayZOrder();
@@ -3579,6 +3709,9 @@ void MeetingRoomWindow::setupRemoteControl() {
     },[this](const QString& status) { updateRemoteControlStatus(status); });
     _remoteControlUi->setDialogParentProvider([this] { return shareOverlayDialogParent(); });
     _remoteControlUi->setTileMenuMode(true);
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+        _remoteControlUi->setWaylandSafeHost(this, [this] { updateStageGeometry(); });
+    }
     if (_videoCanvas) {
         if (auto *rcBanner = _remoteControlUi->statusBannerWidget()) {
             _videoCanvas->addRemoteInputExclusionWidget(rcBanner);
@@ -3819,10 +3952,23 @@ void MeetingRoomWindow::clearLiveCaption() {
 
 void MeetingRoomWindow::updateStageGeometry() {
 	if (!_stageContainer || !_topBar || !_bottomBar) return;
-	const int stageTop = _topBar->geometry().bottom() + 1
+	const bool waylandSafeHost = QGuiApplication::platformName().startsWith(
+		QLatin1String("wayland"), Qt::CaseInsensitive);
+	const int colX = contentsRect().x();
+	const int colW = _stageContainer->width();
+	const int baseStageTop = _topBar->geometry().bottom() + 1
 		+ (_screenShareBanner && !_screenShareBanner->isHidden() ? _screenShareBanner->height() : 0)
 		+ (_encryptionPanel && !_encryptionPanel->isHidden() ? _encryptionPanel->height() : 0)
 		+ (_localRecordingBanner && !_localRecordingBanner->isHidden() ? _localRecordingBanner->height() : 0);
+	int rcSafeTopH = 0;
+	int pollSafeTopH = 0;
+	if (waylandSafeHost && !_whiteboardVisible) {
+		rcSafeTopH = _remoteControlUi ? _remoteControlUi->waylandSafeTopHeight(colW) : 0;
+		if (_pollResultBanner && !_pollResultBanner->isHidden()) {
+			pollSafeTopH = std::clamp(_pollResultBanner->sizeHint().height(), 40, 120) + 12;
+		}
+	}
+	const int stageTop = baseStageTop + rcSafeTopH + pollSafeTopH;
 	const int contentHeight = std::max(0, contentsRect().bottom() + 1 - stageTop - _bottomBar->height());
 	const bool pagingOnStage = _videoPagingControls && _logicalWindowVisible && !isMinimized()
 		&& !_whiteboardVisible && !isFloatingStripModeActive() && _acceptedVideoPlan.page_count > 1;
@@ -3832,8 +3978,34 @@ void MeetingRoomWindow::updateStageGeometry() {
 		&& _logicalWindowVisible && !isMinimized() && !_whiteboardVisible;
 	const bool twoLines = captions && !_liveCaptionSecondaryText.isEmpty();
 	const int captionHeight = captions ? std::min(twoLines ? 54 : 36, std::max(0, contentHeight - pagerHeight)) : 0;
-	_stageContainer->setGeometry(contentsRect().x(), stageTop, _stageContainer->width(),
-		std::max(0, contentHeight - pagerHeight - captionHeight));
+	const bool waylandComposerVisible = waylandSafeHost && !_whiteboardVisible &&
+		_danmakuComposer && _danmakuComposerVisible;
+	const int composerHeight = waylandComposerVisible
+		? std::min(std::max(54, _danmakuComposer->sizeHint().height() + 10),
+		           std::max(0, contentHeight - pagerHeight - captionHeight))
+		: 0;
+	const QRect nextStageRect(colX, stageTop, colW,
+		std::max(0, contentHeight - pagerHeight - captionHeight - composerHeight));
+	const bool stageRectChanged = (_stageContainer->geometry() != nextStageRect);
+	_stageContainer->setGeometry(nextStageRect);
+	if (waylandSafeHost) {
+		if (_remoteControlUi && rcSafeTopH > 0) {
+			_remoteControlUi->layoutInWaylandSafeStrip(colX, baseStageTop, colW);
+		}
+		if (_pollResultBanner && !_pollResultBanner->isHidden() && pollSafeTopH > 0) {
+			_pollResultBanner->repositionInColumn(colX, colW, baseStageTop + rcSafeTopH + 6);
+		}
+		if (waylandComposerVisible && composerHeight > 0) {
+			const int barW = std::min(560, std::max(280, colW - 32));
+			const int barH = std::min(std::max(36, composerHeight - 4),
+				std::max(46, _danmakuComposer->sizeHint().height()));
+			const int barX = colX + std::max(0, (colW - barW) / 2);
+			const int barY = stageTop + nextStageRect.height() + std::max(2, (composerHeight - barH) / 2);
+			_danmakuComposer->setGeometry(barX, barY, barW, barH);
+			_danmakuComposer->show();
+			_danmakuComposer->raise();
+		}
+	}
 	if (_liveCaptionBanner) {
 		const int bannerW = _stageContainer->width();
 		_liveCaptionBanner->setGeometry(contentsRect().x(), stageTop + contentHeight - pagerHeight - captionHeight,
@@ -3873,6 +4045,9 @@ void MeetingRoomWindow::updateStageGeometry() {
 			std::max<uint32_t>(1u, _acceptedVideoPlan.page_count));
 	}
 	positionStageOverlays();
+	if (stageRectChanged && isVisible()) {
+		updateVideoLayout();
+	}
 }
 
 void MeetingRoomWindow::scheduleViewportIntent(bool immediate) {
@@ -4173,9 +4348,17 @@ void MeetingRoomWindow::detachSharedScreen(std::optional<livekit::TrackKey> key,
     // is a separate backend capability; do not silently degrade it here.
     const auto backend = _videoCanvas ? _videoCanvas->renderDiagnostics().requested_backend
         : livekit::render::RenderBackend::QtCpu;
+#if defined(Q_OS_WIN)
     if (backend == livekit::render::RenderBackend::OpenGL) return;
+#endif
     if (!_sharedWindow) {
-        const bool gpu = _videoCanvas && backend == livekit::render::RenderBackend::Dx11 &&
+        const bool gpu = _videoCanvas &&
+#if defined(Q_OS_WIN)
+            backend == livekit::render::RenderBackend::Dx11 &&
+#else
+            (backend == livekit::render::RenderBackend::OpenGL ||
+             backend == livekit::render::RenderBackend::Dx11) &&
+#endif
             (!_gpuBackendActivationAttempted || _videoCanvas->rendererReady() || _videoCanvas->rendererPending());
         _sharedWindow = std::make_unique<SharedScreenWindow>(gpu);
         _sharedWindow->setAttribute(Qt::WA_DontShowOnScreen, testAttribute(Qt::WA_DontShowOnScreen));
@@ -5204,7 +5387,11 @@ void MeetingRoomWindow::handleScreenShareSources(
 	if (sources.empty()) {
 		_defaultScreenSharePending = false;
 		_defaultScreenShareAudioPending = false;
-		QMessageBox::warning(shareOverlayDialogParent(), QCoreApplication::translate("MeetingUI", "Screen Sharing"),
+		ShowMeetingWarning(
+			shareOverlayDialogParent(),
+			"meetingScreenShareNoSources",
+			"meetingScreenShareNoSourcesDismiss",
+			QCoreApplication::translate("MeetingUI", "Screen Sharing"),
 			QCoreApplication::translate("MeetingUI", "No screens or windows available to share"));
 		return;
 	}
@@ -6225,14 +6412,30 @@ void MeetingRoomWindow::syncMainWindowCaptureExclusion() {
         caps.excludeFromCapture &&
         _screenShareActive &&
         prefs.screenShareExcludeSelfWindows;
+    setProperty("cohavoraExcludeFromCapture", shouldExclude);
     if (testAttribute(Qt::WA_WState_Created)) {
         MeetingUI::Platform::SetWindowExcludeFromCapture(winId(), shouldExclude);
     }
-    if (_effectsDialog && _effectsDialog->testAttribute(Qt::WA_WState_Created)) {
-        MeetingUI::Platform::SetWindowExcludeFromCapture(_effectsDialog->winId(), shouldExclude);
+    if (_effectsDialog) {
+        _effectsDialog->setProperty("cohavoraExcludeFromCapture", shouldExclude);
+        if (_effectsDialog->testAttribute(Qt::WA_WState_Created)) {
+            MeetingUI::Platform::SetWindowExcludeFromCapture(_effectsDialog->winId(), shouldExclude);
+        }
     }
-    if (_pollStandaloneWindow && _pollStandaloneWindow->testAttribute(Qt::WA_WState_Created)) {
-        MeetingUI::Platform::SetWindowExcludeFromCapture(_pollStandaloneWindow->winId(), shouldExclude);
+    if (_pollStandaloneWindow) {
+        _pollStandaloneWindow->setProperty("cohavoraExcludeFromCapture", shouldExclude);
+        if (_pollStandaloneWindow->testAttribute(Qt::WA_WState_Created)) {
+            MeetingUI::Platform::SetWindowExcludeFromCapture(_pollStandaloneWindow->winId(), shouldExclude);
+        }
+    }
+    for (QDialog *childDlg : findChildren<QDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (!childDlg || childDlg == _effectsDialog.data() || childDlg == _pollStandaloneWindow.data()) {
+            continue;
+        }
+        childDlg->setProperty("cohavoraExcludeFromCapture", shouldExclude);
+        if (childDlg->testAttribute(Qt::WA_WState_Created)) {
+            MeetingUI::Platform::SetWindowExcludeFromCapture(childDlg->winId(), shouldExclude);
+        }
     }
     if (_videoPagingControls) {
         _videoPagingControls->setExcludeFromCapture(shouldExclude);
@@ -6623,7 +6826,10 @@ void MeetingRoomWindow::openAnnotationOverlay() {
 				"MeetingUI", "The shared screen could not be mapped reliably."));
 		}
         syncScreenShareControls();
-		QMessageBox::warning(this,
+		ShowMeetingWarning(
+			this,
+			"meetingScreenAnnotationMappingError",
+			"meetingScreenAnnotationMappingErrorDismiss",
 			QCoreApplication::translate("MeetingUI", "Screen annotation"),
 			QCoreApplication::translate("MeetingUI", "The shared screen could not be mapped reliably."));
 	}
@@ -7917,11 +8123,20 @@ void MeetingRoomWindow::showInvitationNotice(
 		effect(success, title, message);
 		return;
 	}
-	if (success) {
-		QMessageBox::information(this, title, message);
-	} else {
-		QMessageBox::warning(this, title, message);
-	}
+	auto *box = new QMessageBox(
+		success ? QMessageBox::Information : QMessageBox::Warning,
+		title,
+		message,
+		QMessageBox::Ok,
+		this);
+	box->setObjectName(QStringLiteral("meetingInvitationNotice"));
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowModality(Qt::WindowModal);
+	AppTheme::setTone(
+		*box,
+		AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? AppTheme::Tone::Dark : AppTheme::Tone::Light);
+	box->open();
+	prepareSharePopup(*box, property("cohavoraExcludeFromCapture").toBool());
 }
 
 void MeetingRoomWindow::bindLocalMediaSources() {
@@ -8086,7 +8301,8 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_roomAgentPublisher) _roomAgentPublisher->disableAgentRole();
 	if (_meetingTranslator) _meetingTranslator->stop();
 	if (_danmakuOverlay) {
-		_danmakuOverlay->clearSprites();
+		_danmakuOverlay->retire(true);
+		_danmakuOverlay.clear();
 	}
 	if (_danmakuComposer) {
 		_danmakuComposer->hide();
@@ -8350,11 +8566,16 @@ void MeetingRoomWindow::setupMeetingTranslationServices() {
 					this);
 				box->setAttribute(Qt::WA_DeleteOnClose);
 				AppTheme::setTone(*box, AppTheme::Tone::Dark);
-				connect(box, &QMessageBox::finished, this, [this](int result) {
+				QPointer<MeetingRoomWindow> self(this);
+				connect(box, &QMessageBox::finished, this, [self](int result) {
+					if (!self || self->_closeRequested || !self->_sessionRunning.load(std::memory_order_acquire) ||
+						!self->_coordinator || self->_coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+						return;
+					}
 					if (result == QMessageBox::Yes) {
-						enableRoomAgentRoleInteractive(true);
-					} else if (_roomAgentPublisher) {
-						_roomAgentPublisher->disableAgentRole();
+						self->enableRoomAgentRoleInteractive(true);
+					} else if (self->_roomAgentPublisher) {
+						self->_roomAgentPublisher->disableAgentRole();
 					}
 				});
 				box->open();
@@ -8463,14 +8684,19 @@ void MeetingRoomWindow::maybeAutoStartMeetingTranslation() {
 	}
 }
 
-bool MeetingRoomWindow::startLocalMeetingTranslation(bool interactive) {
-	if (!_meetingTranslator || !_coordinator ||
-		_coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+bool MeetingRoomWindow::startLocalMeetingTranslation(bool interactive, std::function<void()> onStarted) {
+	if (!_meetingTranslator || _closeRequested || !_sessionRunning.load(std::memory_order_acquire) ||
+		!_coordinator || _coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
 		return false;
 	}
 	if (_coordinator->requiresEncryption() && _agentCoordinator &&
 		!_agentCoordinator->isE2eeContextAuthorized()) {
 		if (!interactive) {
+			return false;
+		}
+		if (auto *existing = findChild<QMessageBox *>(QStringLiteral("e2eeLocalTranslationConfirm"))) {
+			existing->raise();
+			existing->activateWindow();
 			return false;
 		}
 		auto *box = new QMessageBox(
@@ -8483,12 +8709,29 @@ bool MeetingRoomWindow::startLocalMeetingTranslation(bool interactive) {
 				"Continue enabling local translation for this meeting?"),
 			QMessageBox::Yes | QMessageBox::No,
 			this);
+		box->setObjectName(QStringLiteral("e2eeLocalTranslationConfirm"));
 		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setWindowModality(Qt::WindowModal);
 		AppTheme::setTone(*box, AppTheme::Tone::Dark);
-		if (box->exec() != QMessageBox::Yes) {
-			return false;
-		}
-		_agentCoordinator->authorizeE2eeContextForCurrentMeeting(true);
+		QPointer<MeetingRoomWindow> self(this);
+		connect(box, &QMessageBox::finished, this, [self, onStarted = std::move(onStarted)](int result) mutable {
+			if (!self || result != QMessageBox::Yes) {
+				return;
+			}
+			if (self->_closeRequested || !self->_sessionRunning.load(std::memory_order_acquire) ||
+				!self->_coordinator || self->_coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+				return;
+			}
+			if (self->_agentCoordinator) {
+				self->_agentCoordinator->authorizeE2eeContextForCurrentMeeting(true);
+			}
+			if (self->startLocalMeetingTranslation(true) && onStarted) {
+				onStarted();
+			}
+		});
+		box->open();
+		prepareSharePopup(*box, property("cohavoraExcludeFromCapture").toBool());
+		return false;
 	}
 
 	if (_localAudioSource) {
@@ -8552,18 +8795,26 @@ void MeetingRoomWindow::enableRoomAgentRoleInteractive(bool forceTakeover) {
 		box->setAttribute(Qt::WA_DeleteOnClose);
 		box->setWindowModality(Qt::WindowModal);
 		AppTheme::setTone(*box, AppTheme::Tone::Dark);
-		connect(box, &QMessageBox::finished, this, [this, forceTakeover](int result) {
-			if (result == QMessageBox::Yes) {
-				_e2eeAgentBroadcastAuthorized = true;
-				enableRoomAgentRoleInteractive(forceTakeover);
+		QPointer<MeetingRoomWindow> self(this);
+		connect(box, &QMessageBox::finished, this, [self, forceTakeover](int result) {
+			if (!self || result != QMessageBox::Yes) return;
+			if (self->_closeRequested || !self->_sessionRunning.load(std::memory_order_acquire) ||
+				!self->_coordinator || self->_coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
+				return;
 			}
+			self->_e2eeAgentBroadcastAuthorized = true;
+			self->enableRoomAgentRoleInteractive(forceTakeover);
 		});
 		box->open();
+		prepareSharePopup(*box, property("cohavoraExcludeFromCapture").toBool());
 		return;
 	}
 
 	if (!_meetingTranslator || !_meetingTranslator->isRunning()) {
-		if (!startLocalMeetingTranslation(true)) {
+		QPointer<MeetingRoomWindow> self(this);
+		if (!startLocalMeetingTranslation(true, [self, forceTakeover] {
+			if (self) self->enableRoomAgentRoleInteractive(forceTakeover);
+		})) {
 			return;
 		}
 	}
@@ -9227,8 +9478,25 @@ void MeetingRoomWindow::setupDanmakuAndPollUi() {
 		? _cameraSessionManager->mediaPreferences()
 		: OpenMeeting::SessionManager::instance().mediaPreferences();
 
+	const bool waylandSafeHost = QGuiApplication::platformName().startsWith(
+		QLatin1String("wayland"), Qt::CaseInsensitive);
 	_danmakuOverlay = new DanmakuOverlayWidget(_stageContainer, this);
 	_danmakuOverlay->setLocalVisible(prefs.showDanmaku);
+	_danmakuOverlay->setGpuFrameSink([this](const QRect &stageRect, const QImage &image) -> bool {
+		if (!_videoCanvas || !_usingGpuBackend.load(std::memory_order_acquire) ||
+			_whiteboardVisible || !_videoCanvas->isVisible()) {
+			if (_videoCanvas) {
+				_videoCanvas->clearOverlayBannerImage();
+			}
+			return false;
+		}
+		if (image.isNull() || stageRect.isEmpty()) {
+			_videoCanvas->clearOverlayBannerImage();
+			return true;
+		}
+		_videoCanvas->setOverlayBannerImage(stageRect, image);
+		return true;
+	});
 	connect(_danmakuOverlay, &DanmakuOverlayWidget::viewportChanged, this,
 		[this](const cohavora::danmaku::DanmakuViewport &vp) {
 			if (_coordinator) {
@@ -9236,7 +9504,7 @@ void MeetingRoomWindow::setupDanmakuAndPollUi() {
 			}
 		});
 
-	_danmakuComposer = new DanmakuComposerBar(_stageContainer);
+	_danmakuComposer = new DanmakuComposerBar(waylandSafeHost ? static_cast<QWidget *>(this) : _stageContainer);
 	_danmakuComposer->setTone(tone);
 	_danmakuComposer->setLocalVisible(prefs.showDanmaku);
 	_danmakuComposer->hide();
@@ -9272,6 +9540,7 @@ void MeetingRoomWindow::setupDanmakuAndPollUi() {
 		if (_bottomBar) {
 			_bottomBar->setDanmakuComposerOpen(false);
 		}
+		updateStageGeometry();
 	});
 	if (_bottomBar) {
 		_bottomBar->setDanmakuVisible(prefs.showDanmaku);
@@ -9352,13 +9621,20 @@ void MeetingRoomWindow::setupDanmakuAndPollUi() {
 		}
 	});
 
-	_pollResultBanner = new PollResultBannerWidget(_stageContainer);
+	_pollResultBanner = new PollResultBannerWidget(waylandSafeHost ? static_cast<QWidget *>(this) : _stageContainer);
 	_pollResultBanner->hide();
+	connect(_pollResultBanner, &PollResultBannerWidget::visibilityStateChanged, this, [this](bool) {
+		updateStageGeometry();
+	});
 	connect(_pollPanel, &MeetingPollPanelWidget::publishedPollBannerReady, this,
 		[this](const MeetingUI::PollCardData &poll) {
 			if (_pollResultBanner && _stageContainer) {
 				_pollResultBanner->showPublishedPoll(poll);
-				_pollResultBanner->repositionInStage(_stageContainer, 16);
+				if (_pollResultBanner->parentWidget() == _stageContainer) {
+					_pollResultBanner->repositionInStage(_stageContainer, 16);
+				} else {
+					updateStageGeometry();
+				}
 			}
 		});
 	connect(_pollResultBanner, &PollResultBannerWidget::viewPollRequested, this,
@@ -9555,6 +9831,7 @@ void MeetingRoomWindow::showVideoEffectsDialog() {
 
 	syncEffectsDialogPreviewSource();
 	dlg->show();
+	syncMainWindowCaptureExclusion();
 	dlg->raise();
 	dlg->activateWindow();
 }
@@ -9667,6 +9944,7 @@ void MeetingRoomWindow::detachPollPanelToWindow() {
 		resizeEvent(&ev);
 	}
 	win->show();
+	syncMainWindowCaptureExclusion();
 	win->raise();
 	win->activateWindow();
 }
@@ -9746,7 +10024,7 @@ void MeetingRoomWindow::toggleDanmakuComposer() {
 	if (_bottomBar) {
 		_bottomBar->setDanmakuComposerOpen(_danmakuComposerVisible);
 	}
-	positionStageOverlays();
+	updateStageGeometry();
 	if (_danmakuComposerVisible) {
 		_danmakuComposer->show();
 		_danmakuComposer->raise();
@@ -9760,10 +10038,11 @@ void MeetingRoomWindow::positionStageOverlays() {
 	if (!_stageContainer) {
 		return;
 	}
-	if (_pollResultBanner && _pollResultBanner->isVisible()) {
+	if (_pollResultBanner && _pollResultBanner->isVisible() &&
+		_pollResultBanner->parentWidget() == _stageContainer) {
 		_pollResultBanner->repositionInStage(_stageContainer, 16);
 	}
-	if (_danmakuComposer) {
+	if (_danmakuComposer && _danmakuComposer->parentWidget() == _stageContainer) {
 		const int stageW = _stageContainer->width();
 		const int stageH = _stageContainer->height();
 		const int barW = std::min(560, std::max(280, stageW - 32));

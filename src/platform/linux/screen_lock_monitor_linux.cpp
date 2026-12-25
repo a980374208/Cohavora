@@ -1,6 +1,8 @@
 #include "src/platform/screen_lock_monitor.h"
 
 #include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusConnectionInterface>
+#include <QtDBus/QDBusReply>
 
 namespace MeetingUI::Platform {
 
@@ -23,6 +25,7 @@ public:
         auto sessionBus = QDBusConnection::sessionBus();
         bool anyConnected = false;
         if (sessionBus.isConnected()) {
+            const auto *sessionIface = sessionBus.interface();
             const struct {
                 const char *service;
                 const char *path;
@@ -34,8 +37,12 @@ public:
                 {"org.xfce.ScreenSaver", "/org/xfce/ScreenSaver", "org.xfce.ScreenSaver"},
             };
             for (const auto &target : targets) {
+                const QString serviceName = QString::fromLatin1(target.service);
+                if (!sessionIface || !sessionIface->isServiceRegistered(serviceName).value()) {
+                    continue;
+                }
                 anyConnected |= sessionBus.connect(
-                    QString::fromLatin1(target.service),
+                    serviceName,
                     QString::fromLatin1(target.path),
                     QString::fromLatin1(target.iface),
                     QStringLiteral("ActiveChanged"),
@@ -45,20 +52,24 @@ public:
         }
         auto systemBus = QDBusConnection::systemBus();
         if (systemBus.isConnected()) {
-            anyConnected |= systemBus.connect(
-                QStringLiteral("org.freedesktop.login1"),
-                QStringLiteral("/org/freedesktop/login1/session/auto"),
-                QStringLiteral("org.freedesktop.login1.Session"),
-                QStringLiteral("Lock"),
-                this,
-                SLOT(onLogin1Locked()));
-            anyConnected |= systemBus.connect(
-                QStringLiteral("org.freedesktop.login1"),
-                QStringLiteral("/org/freedesktop/login1/session/auto"),
-                QStringLiteral("org.freedesktop.login1.Session"),
-                QStringLiteral("Unlock"),
-                this,
-                SLOT(onLogin1Unlocked()));
+            const auto *systemIface = systemBus.interface();
+            const QString login1Service = QStringLiteral("org.freedesktop.login1");
+            if (systemIface && systemIface->isServiceRegistered(login1Service).value()) {
+                anyConnected |= systemBus.connect(
+                    login1Service,
+                    QStringLiteral("/org/freedesktop/login1/session/auto"),
+                    QStringLiteral("org.freedesktop.login1.Session"),
+                    QStringLiteral("Lock"),
+                    this,
+                    SLOT(onLogin1Locked()));
+                anyConnected |= systemBus.connect(
+                    login1Service,
+                    QStringLiteral("/org/freedesktop/login1/session/auto"),
+                    QStringLiteral("org.freedesktop.login1.Session"),
+                    QStringLiteral("Unlock"),
+                    this,
+                    SLOT(onLogin1Unlocked()));
+            }
         }
         _supported = anyConnected;
         return _supported;

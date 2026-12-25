@@ -2,6 +2,10 @@
 
 #include "kernel_c/cohavora_kernel_c.h"
 
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+#include <openssl/crypto.h>
+#endif
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -13,11 +17,20 @@
 namespace cohavora::ohos_napi {
 namespace {
 
+#if defined(COHAVORA_ENABLE_AUTOMATION_WS)
+
 struct AutomationWsRequestPayload {
     cohavora_automation_ws_request* request = nullptr;
     std::string request_type;
     std::string request_data_json;
 };
+
+void CleanupAutomationWsRequest(void* p) {
+    if (auto* req = static_cast<cohavora_automation_ws_request*>(p)) {
+        cohavora_automation_ws_complete_request(
+            req, 0, 503, "request garbage collected before completion", "{}");
+    }
+}
 
 struct AutomationWsServerBox {
     cohavora_automation_ws_server* server = nullptr;
@@ -53,7 +66,11 @@ void CallAutomationWsRequestJs(napi_env env, napi_value js_cb, void* /*ctx*/, vo
     }
 
     napi_value undefined = MakeUndefined(env);
-    napi_value req_handle = WrapHandle(env, HandleMagic::kAutomationWsRequest, payload->request);
+    napi_value req_handle = WrapHandle(
+        env,
+        HandleMagic::kAutomationWsRequest,
+        payload->request,
+        &CleanupAutomationWsRequest);
     if (!req_handle) {
         if (payload->request) {
             cohavora_automation_ws_complete_request(
@@ -74,6 +91,11 @@ void CallAutomationWsRequestJs(napi_env env, napi_value js_cb, void* /*ctx*/, vo
         if (has_exc) {
             napi_value exc = nullptr;
             napi_get_and_clear_last_exception(env, &exc);
+        }
+        if (auto* unclaimed = static_cast<cohavora_automation_ws_request*>(
+                ClearHandle(env, req_handle, HandleMagic::kAutomationWsRequest))) {
+            cohavora_automation_ws_complete_request(
+                unclaimed, 0, 500, "js handler threw exception", "{}");
         }
     }
 }
@@ -149,6 +171,15 @@ napi_value NapiAutomationWsStart(napi_env env, napi_callback_info info) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
     std::string secret;
+    struct SecretCleanseGuard {
+        std::string& ref;
+        ~SecretCleanseGuard() noexcept {
+            if (!ref.empty()) {
+                OPENSSL_cleanse(ref.data(), ref.size());
+                ref.clear();
+            }
+        }
+    } secret_guard{secret};
     std::string ready_file;
     bool has_secret = false;
     bool has_ready = false;
@@ -273,6 +304,42 @@ napi_value NapiAutomationWsDestroy(napi_env env, napi_callback_info info) {
     delete box;
     return MakeUndefined(env);
 }
+
+#else // !defined(COHAVORA_ENABLE_AUTOMATION_WS)
+
+napi_value NapiAutomationWsIsSupported(napi_env env, napi_callback_info) {
+    return MakeBool(env, false);
+}
+
+napi_value NapiAutomationWsCreate(napi_env env, napi_callback_info) {
+    return MakeNull(env);
+}
+
+napi_value NapiAutomationWsStart(napi_env env, napi_callback_info) {
+    return MakeInt32(env, COHAVORA_STATUS_UNSUPPORTED);
+}
+
+napi_value NapiAutomationWsCompleteRequest(napi_env env, napi_callback_info) {
+    return MakeInt32(env, COHAVORA_STATUS_UNSUPPORTED);
+}
+
+napi_value NapiAutomationWsBoundPort(napi_env env, napi_callback_info) {
+    return MakeUint32(env, 0);
+}
+
+napi_value NapiAutomationWsPublishEvent(napi_env env, napi_callback_info) {
+    return MakeInt32(env, COHAVORA_STATUS_UNSUPPORTED);
+}
+
+napi_value NapiAutomationWsStop(napi_env env, napi_callback_info) {
+    return MakeUndefined(env);
+}
+
+napi_value NapiAutomationWsDestroy(napi_env env, napi_callback_info) {
+    return MakeUndefined(env);
+}
+
+#endif // defined(COHAVORA_ENABLE_AUTOMATION_WS)
 
 } // namespace
 

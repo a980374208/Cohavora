@@ -17,6 +17,7 @@ public:
     // directly on the DX11/OpenGL swapchain with cacheKey-keyed zero re-upload caching.
     bool submitGpuOverlaySprite(const std::string& key, const VideoTileRect& tile, const QImage& sprite);
     void removeGpuOverlaySprite(const std::string& key);
+    static void drainRenderOwners(std::function<void(bool)> done);
 protected:
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;

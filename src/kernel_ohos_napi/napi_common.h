@@ -3,8 +3,10 @@
 #include <napi/native_api.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -56,16 +58,22 @@ enum class HandleMagic : uint32_t {
 
 struct TaggedBox {
     HandleMagic magic;
-    void* ptr = nullptr;
+    std::atomic<void*> ptr{nullptr};
     void (*cleanup)(void*) = nullptr;
+
+    TaggedBox(HandleMagic m, void* p, void (*fn)(void*)) noexcept
+        : magic(m), ptr(p), cleanup(fn) {}
 };
 
-inline void FinalizeTaggedBox(napi_env, void* data, void*) {
+inline void FinalizeTaggedBox(napi_env, void* data, void*) noexcept {
     auto* box = static_cast<TaggedBox*>(data);
     if (!box) return;
-    if (box->ptr && box->cleanup) {
-        box->cleanup(box->ptr);
-        box->ptr = nullptr;
+    void* raw_ptr = box->ptr.exchange(nullptr, std::memory_order_acq_rel);
+    if (raw_ptr && box->cleanup) {
+        try {
+            box->cleanup(raw_ptr);
+        } catch (...) {
+        }
     }
     delete box;
 }
@@ -80,7 +88,7 @@ inline napi_value WrapHandle(napi_env env,
         napi_get_null(env, &null_val);
         return null_val;
     }
-    auto* box = new (std::nothrow) TaggedBox{magic, static_cast<void*>(ptr), cleanup};
+    auto* box = new (std::nothrow) TaggedBox(magic, static_cast<void*>(ptr), cleanup);
     if (!box) return nullptr;
     napi_value ext = nullptr;
     if (napi_create_external(env, box, &FinalizeTaggedBox, nullptr, &ext) != napi_ok) {
@@ -105,7 +113,7 @@ inline T* UnwrapHandle(napi_env env, napi_value val, HandleMagic expected_magic)
     if (box->magic != expected_magic) {
         return nullptr;
     }
-    return static_cast<T*>(box->ptr);
+    return static_cast<T*>(box->ptr.load(std::memory_order_acquire));
 }
 
 inline void* ClearHandle(napi_env env, napi_value val, HandleMagic expected_magic) {
@@ -122,10 +130,7 @@ inline void* ClearHandle(napi_env env, napi_value val, HandleMagic expected_magi
     if (box->magic != expected_magic) {
         return nullptr;
     }
-    void* ptr = box->ptr;
-    box->ptr = nullptr;
-    box->cleanup = nullptr;
-    return ptr;
+    return box->ptr.exchange(nullptr, std::memory_order_acq_rel);
 }
 
 inline napi_value MakeUndefined(napi_env env) {
@@ -298,11 +303,19 @@ inline bool GetUint64(napi_env env, napi_value val, uint64_t* out) {
     if (napi_typeof(env, val, &vt) != napi_ok) return false;
     if (vt == napi_bigint) {
         bool lossless = false;
-        return napi_get_value_bigint_uint64(env, val, out, &lossless) == napi_ok;
+        uint64_t v = 0;
+        if (napi_get_value_bigint_uint64(env, val, &v, &lossless) != napi_ok || !lossless) {
+            return false;
+        }
+        *out = v;
+        return true;
     }
     if (vt == napi_number) {
         double d = 0.0;
-        if (napi_get_value_double(env, val, &d) != napi_ok || d < 0.0) return false;
+        if (napi_get_value_double(env, val, &d) != napi_ok ||
+            !std::isfinite(d) || d < 0.0 || d >= 18446744073709551616.0) {
+            return false;
+        }
         *out = static_cast<uint64_t>(d);
         return true;
     }
@@ -601,6 +614,36 @@ struct SafeRecorderBox {
     cohavora_recorder* recorder = nullptr;
 };
 
+struct TsfnSafeContext {
+    napi_threadsafe_function_call_js call_js = nullptr;
+    void* user_context = nullptr;
+};
+
+inline void FinalizeTsfnSafeContext(napi_env, void* finalize_data, void*) noexcept {
+    delete static_cast<TsfnSafeContext*>(finalize_data);
+}
+
+inline void SafeTsfnCallJsTrampoline(napi_env env,
+                                     napi_value js_cb,
+                                     void* context,
+                                     void* data) noexcept {
+    auto* safe_ctx = static_cast<TsfnSafeContext*>(context);
+    if (!safe_ctx || !safe_ctx->call_js) {
+        return;
+    }
+    try {
+        safe_ctx->call_js(env, js_cb, safe_ctx->user_context, data);
+    } catch (...) {
+        if (env) {
+            bool pending = false;
+            if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+                napi_value exc = nullptr;
+                napi_get_and_clear_last_exception(env, &exc);
+            }
+        }
+    }
+}
+
 inline bool CreateThreadsafeCallback(napi_env env,
                                      napi_value js_fn,
                                      const char* resource_name,
@@ -610,12 +653,29 @@ inline bool CreateThreadsafeCallback(napi_env env,
                                      size_t max_queue_size = 0) {
     if (!out_tsfn) return false;
     *out_tsfn = nullptr;
-    if (IsNullOrUndefined(env, js_fn)) return false;
+    if (!call_js || IsNullOrUndefined(env, js_fn)) return false;
     napi_valuetype vt = napi_undefined;
     if (napi_typeof(env, js_fn, &vt) != napi_ok || vt != napi_function) return false;
+    auto* safe_ctx = new (std::nothrow) TsfnSafeContext{call_js, context};
+    if (!safe_ctx) return false;
     napi_value name = MakeString(env, resource_name ? resource_name : "cohavora_cb");
-    return napi_create_threadsafe_function(
-        env, js_fn, nullptr, name, max_queue_size, 1, nullptr, nullptr, context, call_js, out_tsfn) == napi_ok;
+    if (napi_create_threadsafe_function(
+            env,
+            js_fn,
+            nullptr,
+            name,
+            max_queue_size,
+            1,
+            safe_ctx,
+            &FinalizeTsfnSafeContext,
+            safe_ctx,
+            &SafeTsfnCallJsTrampoline,
+            out_tsfn) != napi_ok) {
+        delete safe_ctx;
+        *out_tsfn = nullptr;
+        return false;
+    }
+    return true;
 }
 
 inline void ReleaseTsfn(napi_threadsafe_function& tsfn) noexcept {
@@ -636,17 +696,54 @@ inline bool DispatchTsfn(napi_threadsafe_function tsfn, std::unique_ptr<Payload>
     return true;
 }
 
+inline void ThrowNativeExceptionToJs(napi_env env, const char* msg) noexcept {
+    if (!env) return;
+    bool pending = false;
+    if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+        return;
+    }
+    napi_throw_error(
+        env,
+        "COHAVORA_NATIVE_EXCEPTION",
+        (msg && msg[0] != '\0') ? msg : "Unhandled C++ exception across NAPI boundary");
+}
+
+inline napi_value SafeNapiMethodTrampoline(napi_env env, napi_callback_info info) noexcept {
+    void* raw_data = nullptr;
+    size_t zero_argc = 0;
+    if (napi_get_cb_info(env, info, &zero_argc, nullptr, nullptr, &raw_data) != napi_ok || !raw_data) {
+        return nullptr;
+    }
+    const auto target = reinterpret_cast<napi_callback>(reinterpret_cast<uintptr_t>(raw_data));
+    try {
+        return target(env, info);
+    } catch (const std::exception& e) {
+        ThrowNativeExceptionToJs(env, e.what());
+        return nullptr;
+    } catch (...) {
+        ThrowNativeExceptionToJs(env, "Unhandled unknown C++ exception across NAPI boundary");
+        return nullptr;
+    }
+}
+
 inline napi_property_descriptor MakeMethod(const char* name, napi_callback cb) {
+    static_assert(sizeof(uintptr_t) >= sizeof(napi_callback),
+                  "napi_callback function pointer must fit in uintptr_t");
     return napi_property_descriptor{
-        name, nullptr, cb, nullptr, nullptr, nullptr, napi_default, nullptr};
+        name,
+        nullptr,
+        cb ? &SafeNapiMethodTrampoline : nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        napi_default,
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(cb))};
 }
 
 // Shared cross-TU safe handle bridges.
 void CleanupDanmakuPollForRoom(cohavora_room* room);
 std::shared_ptr<SafeAudioSourceBox> ExtractAudioSourceBox(napi_env env, napi_value val);
-cohavora_audio_source* ExtractAudioSourceFromNapiArg(napi_env env, napi_value val);
 std::shared_ptr<SafeVideoSourceBox> ExtractVideoSourceBox(napi_env env, napi_value val);
-cohavora_video_source* ExtractVideoSourceFromNapiArg(napi_env env, napi_value val);
 void NotifyCameraPreviewVideoSourceDestroyed(cohavora_video_source* c_source);
 std::shared_ptr<SafeRecorderBox> ExtractRecorderSafeBoxFromNapiArg(napi_env env, napi_value val);
 bool CreateOfflineAsrNativeSink(

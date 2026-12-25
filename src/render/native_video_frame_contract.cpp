@@ -133,9 +133,13 @@ lk_native_frame_descriptor FromDx11TextureView(
     desc.path = LK_NATIVE_PATH_LOCAL_PREVIEW;
     desc.width = view.width;
     desc.height = view.height;
-    desc.rotation_degrees = rotation_degrees;
-    desc.color_matrix = color_matrix;
-    desc.color_range = color_range;
+    desc.rotation_degrees = rotation_degrees != 0 ? rotation_degrees : view.rotation_degrees;
+    desc.color_matrix = color_matrix != LK_RENDER_MATRIX_UNSPECIFIED
+        ? color_matrix
+        : view.color_matrix;
+    desc.color_range = color_range != LK_RENDER_RANGE_UNSPECIFIED
+        ? color_range
+        : view.color_range;
     desc.timestamp_us = timestamp_us;
     desc.allocation_id = view.allocation_id;
     desc.adapter_luid_low = view.adapter_low;

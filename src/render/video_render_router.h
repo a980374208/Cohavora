@@ -90,6 +90,9 @@ private:
         uint64_t epoch = 0;
         bool closed = false;
         bool lazy_worker_started = false;
+        bool lazy_worker_queued = false;
+        bool worker_busy = false;
+        bool permit_held = false;
         bool requested = false;
         bool discard_pending = false;
         std::shared_ptr<std::mutex> notify_mutex;
@@ -101,6 +104,8 @@ private:
     // Caller holds slot->mutex. No worker operation or capture destruction may
     // hold that lock, so UI invalidation never waits for GPU work or retirement.
     static bool StartLazyWorker(const std::shared_ptr<LatestFrameSlot>& slot);
+    static void ReleaseLazyWorkerPermit(const std::shared_ptr<LatestFrameSlot>& slot) noexcept;
+    static void DrainQueuedLazyWorkers() noexcept;
     static void RunLazyWorker(std::shared_ptr<LatestFrameSlot> slot);
     static void CloseSlot(const std::shared_ptr<LatestFrameSlot>& slot);
 

@@ -332,57 +332,237 @@ std::optional<std::string> TryRedactJsonSecrets(std::string_view in) {
     size_t copied = 0;
     const char* p = in.data();
     const size_t n = in.size();
+    const auto count_backslashes_before = [&](size_t idx, size_t floor_idx) noexcept -> size_t {
+        size_t cnt = 0;
+        while (idx > floor_idx && p[idx - 1] == '\\') {
+            --idx;
+            ++cnt;
+        }
+        return cnt;
+    };
+    const auto has_n_backslashes_at = [&](size_t idx, size_t cnt) noexcept -> bool {
+        if (idx + cnt > n) return false;
+        for (size_t k = 0; k < cnt; ++k) {
+            if (p[idx + k] != '\\') return false;
+        }
+        return true;
+    };
+    const auto ensure_out = [&]() {
+        if (!mutated) {
+            out.reserve(n);
+            mutated = true;
+        }
+    };
+
     size_t i = 0;
     while (i < n) {
         const void* found = std::memchr(p + i, '"', n - i);
         if (!found) break;
         const size_t qpos = static_cast<const char*>(found) - p;
+        const size_t esc_len = count_backslashes_before(qpos, 0);
         const size_t key_start = qpos + 1;
-        size_t key_end = key_start;
-        while (key_end < n && p[key_end] != '"' && p[key_end] != '\n' && p[key_end] != '\r') {
-            if (p[key_end] == '\\' && key_end + 1 < n) {
-                key_end += 2;
-                continue;
-            }
-            ++key_end;
-        }
-        if (key_end < n && p[key_end] == '"') {
-            const std::string_view key = in.substr(key_start, key_end - key_start);
-            size_t cur = key_end + 1;
-            while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
-            if (cur < n && p[cur] == ':') {
-                ++cur;
-                while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
-                if (cur < n && p[cur] == '"' && IsSensitiveJsonKey(key)) {
-                    size_t val_end = cur + 1;
-                    while (val_end < n && p[val_end] != '"') {
-                        if (p[val_end] == '\\' && val_end + 1 < n) {
-                            val_end += 2;
-                            continue;
-                        }
-                        ++val_end;
-                    }
-                    if (!mutated) {
-                        out.reserve(n);
-                        mutated = true;
-                    }
-                    out.append(in.substr(copied, (cur + 1) - copied));
-                    if (val_end < n && p[val_end] == '"') {
-                        out.append("***\"");
-                        copied = val_end + 1;
-                    } else {
-                        // Truncated/unclosed JSON secret value: redact from opening quote to end-of-string.
-                        out.append("***");
-                        copied = n;
-                    }
-                    i = copied;
-                    continue;
+
+        size_t key_char_end = key_start;
+        size_t close_q = n;
+        bool had_inner_backslash = false;
+        if (esc_len == 0) {
+            while (key_char_end < n && p[key_char_end] != '"' &&
+                   p[key_char_end] != '\n' && p[key_char_end] != '\r') {
+                if (p[key_char_end] == '\\') {
+                    had_inner_backslash = true;
+                    break;
                 }
+                ++key_char_end;
             }
-            i = key_end + 1;
+            if (!had_inner_backslash && key_char_end < n && p[key_char_end] == '"') {
+                close_q = key_char_end;
+            }
+        } else {
+            size_t scan = key_start;
+            while (scan < n && p[scan] != '\n' && p[scan] != '\r') {
+                if (p[scan] == '"') {
+                    const size_t bs = count_backslashes_before(scan, key_start);
+                    if (bs == 0) {
+                        break;
+                    }
+                    if (bs == esc_len) {
+                        key_char_end = scan - esc_len;
+                        close_q = scan;
+                        break;
+                    }
+                }
+                ++scan;
+            }
+        }
+
+        if (close_q >= n) {
+            i = qpos + 1;
             continue;
         }
-        i = qpos + 1;
+
+        const std::string_view key = in.substr(key_start, key_char_end - key_start);
+        size_t cur = close_q + 1;
+        while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
+        if (cur >= n || p[cur] != ':') {
+            i = (esc_len == 0 && !had_inner_backslash) ? (close_q + 1) : (qpos + 1);
+            continue;
+        }
+
+        ++cur;
+        while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
+        if (!IsSensitiveJsonKey(key) || cur >= n) {
+            i = close_q + 1;
+            continue;
+        }
+
+        // 1. String value: normal `"val"` or escaped `\"val\"` matching key escape depth.
+        if (esc_len == 0 && p[cur] == '"') {
+            size_t val_end = cur + 1;
+            while (val_end < n && p[val_end] != '"') {
+                if (p[val_end] == '\\' && val_end + 1 < n) {
+                    val_end += 2;
+                    continue;
+                }
+                ++val_end;
+            }
+            ensure_out();
+            out.append(in.substr(copied, (cur + 1) - copied));
+            if (val_end < n && p[val_end] == '"') {
+                out.append("***\"");
+                copied = val_end + 1;
+            } else {
+                out.append("***");
+                copied = n;
+            }
+            i = copied;
+            continue;
+        }
+        if (esc_len > 0 && cur + esc_len < n &&
+            has_n_backslashes_at(cur, esc_len) && p[cur + esc_len] == '"') {
+            const size_t val_start = cur + esc_len + 1;
+            size_t pos = val_start;
+            size_t matched_close_q = n;
+            size_t outer_unclosed_end = n;
+            while (pos < n) {
+                if (p[pos] == '"') {
+                    const size_t bs = count_backslashes_before(pos, val_start);
+                    if (bs == 0) {
+                        outer_unclosed_end = pos;
+                        break;
+                    }
+                    if (bs == esc_len) {
+                        matched_close_q = pos;
+                        break;
+                    }
+                }
+                ++pos;
+            }
+            ensure_out();
+            out.append(in.substr(copied, val_start - copied));
+            out.append("***");
+            if (matched_close_q < n) {
+                out.append(in.substr(matched_close_q - esc_len, esc_len + 1));
+                copied = matched_close_q + 1;
+            } else {
+                copied = outer_unclosed_end;
+            }
+            i = copied;
+            continue;
+        }
+
+        // 2. Numeric value: `123456`, `-42`, `3.14e5`
+        if (p[cur] == '-' || (p[cur] >= '0' && p[cur] <= '9')) {
+            size_t val_end = cur;
+            bool has_digit = false;
+            while (val_end < n) {
+                const char ch = p[val_end];
+                if (ch >= '0' && ch <= '9') {
+                    has_digit = true;
+                    ++val_end;
+                } else if (ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') {
+                    ++val_end;
+                } else {
+                    break;
+                }
+            }
+            if (has_digit) {
+                ensure_out();
+                out.append(in.substr(copied, cur - copied));
+                out.append("***");
+                copied = val_end;
+                i = copied;
+                continue;
+            }
+        }
+
+        // 3. Array value: `[...]` (with string-literal awareness for both normal & escaped JSON)
+        if (p[cur] == '[') {
+            size_t depth = 1;
+            size_t pos = cur + 1;
+            while (pos < n && depth > 0) {
+                const char ch = p[pos];
+                if (ch == '[') {
+                    ++depth;
+                    ++pos;
+                    continue;
+                }
+                if (ch == ']') {
+                    --depth;
+                    ++pos;
+                    continue;
+                }
+                if (esc_len == 0 && ch == '"') {
+                    ++pos;
+                    while (pos < n && p[pos] != '"') {
+                        if (p[pos] == '\\' && pos + 1 < n) {
+                            pos += 2;
+                            continue;
+                        }
+                        ++pos;
+                    }
+                    if (pos < n) ++pos;
+                    continue;
+                }
+                if (esc_len > 0 && ch == '"') {
+                    const size_t bs = count_backslashes_before(pos, cur + 1);
+                    if (bs == 0) {
+                        // Outer enclosing JSON string ended before inner array closed.
+                        break;
+                    }
+                    if (bs == esc_len) {
+                        const size_t inner_str_start = pos + 1;
+                        ++pos;
+                        while (pos < n) {
+                            if (p[pos] == '"') {
+                                const size_t inner_bs = count_backslashes_before(pos, inner_str_start);
+                                if (inner_bs == 0 || inner_bs == esc_len) {
+                                    break;
+                                }
+                            }
+                            ++pos;
+                        }
+                        if (pos < n && p[pos] == '"' &&
+                            count_backslashes_before(pos, inner_str_start) == esc_len) {
+                            ++pos;
+                        }
+                        continue;
+                    }
+                }
+                ++pos;
+            }
+            ensure_out();
+            out.append(in.substr(copied, (cur + 1) - copied));
+            if (depth == 0) {
+                out.append("***]");
+            } else {
+                out.append("***");
+            }
+            copied = pos;
+            i = copied;
+            continue;
+        }
+
+        i = close_q + 1;
     }
     if (!mutated) return std::nullopt;
     out.append(in.substr(copied));

@@ -15,6 +15,36 @@ bool IsZeroLuid(LUID luid) noexcept {
     return luid.LowPart == 0 && luid.HighPart == 0;
 }
 
+std::uint64_t PackLuid(LUID luid) noexcept {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(luid.HighPart)) << 32) |
+           static_cast<std::uint32_t>(luid.LowPart);
+}
+
+LUID UnpackLuid(std::uint64_t packed) noexcept {
+    LUID luid{};
+    luid.LowPart = static_cast<DWORD>(packed & 0xFFFFFFFFull);
+    luid.HighPart = static_cast<LONG>(static_cast<std::uint32_t>(packed >> 32));
+    return luid;
+}
+
+bool QueryDefaultDxgiAdapterLuid(LUID* out_luid) noexcept {
+    if (!out_luid) return false;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(0, &adapter) == DXGI_ERROR_NOT_FOUND || !adapter) {
+        return false;
+    }
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(adapter->GetDesc1(&desc)) || IsZeroLuid(desc.AdapterLuid)) {
+        return false;
+    }
+    *out_luid = desc.AdapterLuid;
+    return true;
+}
+
 bool QueryDeviceAdapterLuid(ID3D11Device* device, LUID* out_luid) noexcept {
     if (!device || !out_luid) return false;
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
@@ -126,7 +156,9 @@ std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireDefault
         }
     }
     if (!IsZeroLuid(cached_default)) {
-        return AcquireForAdapter(cached_default);
+        if (auto existing = AcquireForAdapter(cached_default)) {
+            return existing;
+        }
     }
 
     auto created = CreateDeviceForAdapter(nullptr);
@@ -135,21 +167,73 @@ std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireDefault
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& rec : adapters_) {
-        if (SameLuid(rec.luid, created->adapter_luid) && rec.entry &&
-            rec.entry->device && SUCCEEDED(rec.entry->device->GetDeviceRemovedReason())) {
-            ++cache_hits_;
-            default_luid_ = rec.luid;
-            has_default_luid_ = true;
-            return rec.entry;
+    for (auto it = adapters_.begin(); it != adapters_.end();) {
+        auto live = it->entry.lock();
+        if (!live) {
+            it = adapters_.erase(it);
+            continue;
         }
+        if (SameLuid(it->luid, created->adapter_luid)) {
+            if (live->device && SUCCEEDED(live->device->GetDeviceRemovedReason())) {
+                ++cache_hits_;
+                default_luid_ = it->luid;
+                has_default_luid_ = !IsZeroLuid(it->luid);
+                cached_default_luid_packed_.store(
+                    has_default_luid_ ? PackLuid(it->luid) : 0, std::memory_order_release);
+                return live;
+            }
+            it = adapters_.erase(it);
+            continue;
+        }
+        ++it;
     }
     created->generation = ++generation_;
     ++devices_created_;
     default_luid_ = created->adapter_luid;
     has_default_luid_ = !IsZeroLuid(created->adapter_luid);
+    cached_default_luid_packed_.store(
+        has_default_luid_ ? PackLuid(created->adapter_luid) : 0, std::memory_order_release);
     adapters_.push_back(AdapterRecord{created->adapter_luid, created});
     return created;
+}
+
+std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::FindLiveEntryForDevice(
+    const ID3D11Device* device) const noexcept {
+    if (!device) return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& rec : adapters_) {
+        auto live = rec.entry.lock();
+        if (live && live->device.Get() == device) {
+            return live;
+        }
+    }
+    return {};
+}
+
+bool SharedD3d11DeviceManager::GetDefaultAdapterLuid(LUID* out_luid) noexcept {
+    if (!out_luid) return false;
+    const std::uint64_t fast = cached_default_luid_packed_.load(std::memory_order_acquire);
+    if (fast != 0) {
+        *out_luid = UnpackLuid(fast);
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (has_default_luid_ && !IsZeroLuid(default_luid_)) {
+            cached_default_luid_packed_.store(PackLuid(default_luid_), std::memory_order_release);
+            *out_luid = default_luid_;
+            return true;
+        }
+    }
+    LUID queried{0, 0};
+    if (!QueryDefaultDxgiAdapterLuid(&queried) || IsZeroLuid(queried)) {
+        return false;
+    }
+    std::uint64_t expected = 0;
+    (void)cached_default_luid_packed_.compare_exchange_strong(
+        expected, PackLuid(queried), std::memory_order_acq_rel);
+    *out_luid = (expected != 0) ? UnpackLuid(expected) : queried;
+    return true;
 }
 
 std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireForAdapter(LUID adapter_luid) {
@@ -158,32 +242,66 @@ std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireForAdap
     }
 
     bool had_tdr = false;
-    std::uint64_t failed_gen = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = adapters_.begin(); it != adapters_.end(); ++it) {
-            if (!SameLuid(it->luid, adapter_luid)) continue;
-            if (it->entry && it->entry->device) {
-                const HRESULT removed = it->entry->device->GetDeviceRemovedReason();
+        for (auto it = adapters_.begin(); it != adapters_.end();) {
+            auto live = it->entry.lock();
+            if (!live) {
+                it = adapters_.erase(it);
+                continue;
+            }
+            if (!SameLuid(it->luid, adapter_luid)) {
+                ++it;
+                continue;
+            }
+            if (live->device) {
+                const HRESULT removed = live->device->GetDeviceRemovedReason();
                 if (SUCCEEDED(removed)) {
                     ++cache_hits_;
-                    return it->entry;
+                    return live;
                 }
                 had_tdr = true;
-                failed_gen = it->entry->generation;
             }
             adapters_.erase(it);
             break;
         }
     }
 
-    auto adapter = FindAdapterByLuid(adapter_luid);
-    auto created = CreateDeviceForAdapter(adapter.Get());
-    if (!created) {
+    auto retire_missing_or_failed = [&]() -> std::shared_ptr<SharedD3d11DeviceEntry> {
+        std::uint64_t new_gen = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = adapters_.begin(); it != adapters_.end();) {
+                if (it->entry.expired() || SameLuid(it->luid, adapter_luid)) {
+                    it = adapters_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (has_default_luid_ && SameLuid(default_luid_, adapter_luid)) {
+                default_luid_ = LUID{0, 0};
+                has_default_luid_ = false;
+                cached_default_luid_packed_.store(0, std::memory_order_release);
+            }
+            if (had_tdr) {
+                new_gen = ++generation_;
+                ++tdr_resets_;
+            }
+        }
         if (had_tdr) {
-            ReportDeviceRemoved(adapter_luid, failed_gen);
+            NotifyListeners(adapter_luid, new_gen);
         }
         return {};
+    };
+
+    auto adapter = FindAdapterByLuid(adapter_luid);
+    if (!adapter) {
+        return retire_missing_or_failed();
+    }
+
+    auto created = CreateDeviceForAdapter(adapter.Get());
+    if (!created) {
+        return retire_missing_or_failed();
     }
 
     std::uint64_t new_gen = 0;
@@ -192,24 +310,27 @@ std::shared_ptr<SharedD3d11DeviceEntry> SharedD3d11DeviceManager::AcquireForAdap
         // Second health check after reacquiring lock: reuse a healthy entry
         // inserted concurrently instead of replacing it with a duplicate device.
         bool updated = false;
-        for (auto& rec : adapters_) {
-            if (!SameLuid(rec.luid, created->adapter_luid)) continue;
-            if (rec.entry && rec.entry->device &&
-                SUCCEEDED(rec.entry->device->GetDeviceRemovedReason())) {
+        for (auto it = adapters_.begin(); it != adapters_.end();) {
+            auto live = it->entry.lock();
+            if (!live) {
+                it = adapters_.erase(it);
+                continue;
+            }
+            if (!SameLuid(it->luid, created->adapter_luid)) {
+                ++it;
+                continue;
+            }
+            if (live->device &&
+                SUCCEEDED(live->device->GetDeviceRemovedReason())) {
                 ++cache_hits_;
-                return rec.entry;
+                return live;
             }
-            if (rec.entry && !had_tdr) {
-                had_tdr = true;
-                failed_gen = rec.entry->generation;
-            }
+            had_tdr = true;
             new_gen = ++generation_;
             created->generation = new_gen;
             ++devices_created_;
-            if (had_tdr) {
-                ++tdr_resets_;
-            }
-            rec.entry = created;
+            ++tdr_resets_;
+            it->entry = created;
             updated = true;
             break;
         }
@@ -238,9 +359,14 @@ std::uint64_t SharedD3d11DeviceManager::ReportDeviceRemoved(
         std::lock_guard<std::mutex> lock(mutex_);
         const bool match_all = IsZeroLuid(adapter_luid);
         for (auto it = adapters_.begin(); it != adapters_.end();) {
+            auto live = it->entry.lock();
+            if (!live) {
+                it = adapters_.erase(it);
+                continue;
+            }
             const bool match = match_all || SameLuid(it->luid, adapter_luid);
-            if (match && it->entry &&
-                (failed_generation == 0 || it->entry->generation <= failed_generation)) {
+            if (match &&
+                (failed_generation == 0 || live->generation <= failed_generation)) {
                 it = adapters_.erase(it);
                 retired = true;
                 if (!match_all) {
@@ -254,6 +380,7 @@ std::uint64_t SharedD3d11DeviceManager::ReportDeviceRemoved(
             if (match_all || (has_default_luid_ && SameLuid(default_luid_, adapter_luid))) {
                 default_luid_ = LUID{0, 0};
                 has_default_luid_ = false;
+                cached_default_luid_packed_.store(0, std::memory_order_release);
             }
             new_gen = ++generation_;
             ++tdr_resets_;
@@ -263,6 +390,54 @@ std::uint64_t SharedD3d11DeviceManager::ReportDeviceRemoved(
     }
     if (retired) {
         NotifyListeners(adapter_luid, new_gen);
+    }
+    return new_gen;
+}
+
+std::uint64_t SharedD3d11DeviceManager::ReportDeviceRemoved(
+    const ID3D11Device* failed_device,
+    std::uint64_t failed_generation) {
+    if (!failed_device) return 0;
+    LUID retired_luid{0, 0};
+    std::uint64_t new_gen = 0;
+    bool retired = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = adapters_.begin(); it != adapters_.end();) {
+            auto live = it->entry.lock();
+            if (!live) {
+                it = adapters_.erase(it);
+                continue;
+            }
+            if (live->device.Get() == failed_device &&
+                (failed_generation == 0 || live->generation <= failed_generation)) {
+                retired_luid = it->luid;
+                it = adapters_.erase(it);
+                retired = true;
+                break;
+            }
+            ++it;
+        }
+        if (retired) {
+            if (has_default_luid_ && SameLuid(default_luid_, retired_luid)) {
+                default_luid_ = LUID{0, 0};
+                has_default_luid_ = false;
+                cached_default_luid_packed_.store(0, std::memory_order_release);
+            }
+            new_gen = ++generation_;
+            ++tdr_resets_;
+        } else {
+            new_gen = generation_;
+        }
+    }
+    if (retired) {
+        NotifyListeners(retired_luid, new_gen);
+        return new_gen;
+    }
+    LUID queried_luid{0, 0};
+    if (QueryDeviceAdapterLuid(const_cast<ID3D11Device*>(failed_device), &queried_luid) &&
+        !IsZeroLuid(queried_luid)) {
+        return ReportDeviceRemoved(queried_luid, failed_generation);
     }
     return new_gen;
 }
@@ -303,11 +478,17 @@ void SharedD3d11DeviceManager::NotifyListeners(LUID adapter_luid, std::uint64_t 
 
 SharedD3d11Diagnostics SharedD3d11DeviceManager::GetDiagnostics() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t live_count = 0;
+    for (const auto& rec : adapters_) {
+        if (!rec.entry.expired()) {
+            ++live_count;
+        }
+    }
     return SharedD3d11Diagnostics{
         devices_created_,
         cache_hits_,
         tdr_resets_,
-        adapters_.size(),
+        live_count,
     };
 }
 
@@ -316,6 +497,7 @@ void SharedD3d11DeviceManager::ClearAll() {
     adapters_.clear();
     default_luid_ = LUID{0, 0};
     has_default_luid_ = false;
+    cached_default_luid_packed_.store(0, std::memory_order_release);
 }
 
 } // namespace livekit::win

@@ -178,10 +178,14 @@ class NativeMediaIntentDriver private constructor(
         }
         val flags = raw[4]
         val preferred = if (h == 0L || closed.get()) lastSnapshot.preferredCameraId else {
-            runCatching { MediaIntentNative.nativePreferredCameraId(h) }.getOrDefault("")
+            runCatching { MediaIntentNative.nativePreferredCameraId(h) }
+                .onFailure { if (it is Error) throw it }
+                .getOrDefault("")
         }
         val selected = if (h == 0L || closed.get()) lastSnapshot.selectedCameraId else {
-            runCatching { MediaIntentNative.nativeSelectedCameraId(h) }.getOrDefault("")
+            runCatching { MediaIntentNative.nativeSelectedCameraId(h) }
+                .onFailure { if (it is Error) throw it }
+                .getOrDefault("")
         }
         val snap = MediaIntentSnapshot(
             sessionGeneration = raw[2],
@@ -227,6 +231,7 @@ class NativeMediaIntentDriver private constructor(
                 return NativeMediaIntentDriver(h)
             } catch (t: Throwable) {
                 runCatching { MediaIntentNative.nativeDestroy(h) }
+                    .onFailure { if (it is Error) throw it }
                 throw t
             }
         }

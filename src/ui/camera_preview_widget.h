@@ -50,6 +50,7 @@ protected:
 	void paintEvent(QPaintEvent *event) override;
 
 private:
+	void stopPreviewInternal(bool recreateIdleCapture);
 	void renderLatestFrame();
 	void setStatus(const QString &message, bool error);
 

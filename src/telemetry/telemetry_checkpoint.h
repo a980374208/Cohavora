@@ -87,7 +87,10 @@ public:
 
 private:
     std::filesystem::path path_;
+    std::filesystem::path norm_root_;
+    std::string run_id_;
     void* handle_ = nullptr;
+    int fd_ = -1;
     bool acquired_ = false;
 };
 

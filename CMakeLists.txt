@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.28)
 
 # Select MSVC debug information before enabling C/C++ so CMake does not inject
 # legacy flags into every configuration. Debug keeps cache-friendly embedded
@@ -154,6 +154,16 @@ else()
 endif()
 option(COHAVORA_BUILD_MEETING_APP
     "Build the Qt meeting application" ${cohavora_meeting_app_default})
+
+set(_cohavora_debug_options_default ON)
+if(NOT CMAKE_CONFIGURATION_TYPES
+        AND CMAKE_BUILD_TYPE MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Mm][Ii][Nn][Ss][Ii][Zz][Ee][Rr][Ee][Ll])$")
+    set(_cohavora_debug_options_default OFF)
+endif()
+option(COHAVORA_ENABLE_DEBUG_OPTIONS
+    "Enable --debug CLI credentials, LIVEKIT_UIA_* test hooks, and debug HTTP endpoint overrides (forced OFF in Release)"
+    ${_cohavora_debug_options_default})
+unset(_cohavora_debug_options_default)
 
 option(COHAVORA_LINUX_PRODUCT_UI "Build the shared product UI on Linux" OFF)
 option(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED "Enable Linux shared audio after SDK multi-track isolation validation" OFF)
@@ -707,7 +717,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 elseif(ANDROID)
     add_compile_definitions(WEBRTC_POSIX WEBRTC_ANDROID)
-    option(COHAVORA_ANDROID_NATIVE_H264 "Enable MediaCodec H.264 native receive on Android" OFF)
+    option(COHAVORA_ANDROID_NATIVE_H264 "Enable MediaCodec H.264 native receive on Android" ON)
     target_sources(cohavora_kernel_rtc PRIVATE
         src/rtc/android/android_decoder_catalog.cpp
         src/rtc/android/audio_device_android.cpp

@@ -62,6 +62,7 @@ public:
     bool updateReceivingProgress(const QString &transferId, int progress);
     bool completeReceivingMedia(const QString &transferId, const QByteArray &data);
     bool failReceivingMedia(const QString &transferId, const QString &reason);
+    bool setMessageLocalFilePath(const QString &messageId, const QString &localFilePath);
     bool markRecalled(
         const QString &messageId,
         const QString &actorIdentity,
@@ -74,12 +75,18 @@ public:
     [[nodiscard]] QPixmap thumbnailForId(const QString &messageId) const;
 
 private:
+    static constexpr int kMaxCachedThumbnails = 64;
+
     void rebuildIndexMapFrom(int startRow);
-    void cacheThumbnailForItem(const ChatMessageItem &item);
+    void cacheThumbnailForItem(const ChatMessageItem &item) const;
+    void insertThumbnail(const QString &id, const QPixmap &pixmap) const;
+    void removeThumbnail(const QString &id) const;
+    void maybeReleaseBackedFileData(ChatMessageItem &item);
 
     std::vector<ChatMessageItem> _items;
     QHash<QString, int> _idToRow;
-    QHash<QString, QPixmap> _thumbnails;
+    mutable QHash<QString, QPixmap> _thumbnails;
+    mutable std::vector<QString> _thumbnailOrder;
     uint64_t _lastDisplayOrder = 0;
 };
 

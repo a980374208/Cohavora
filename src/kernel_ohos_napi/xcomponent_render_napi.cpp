@@ -398,7 +398,7 @@ cohavora_video_frame_view BuildNativeVideoFrameView(const lk_native_frame_descri
 struct ScreenCaptureBox {
     std::unique_ptr<livekit::ohos::OhosScreenCapture> capture;
     std::weak_ptr<SafeVideoSourceBox> video_box;
-    cohavora_audio_source* audio_source = nullptr;
+    std::weak_ptr<SafeAudioSourceBox> audio_box;
     std::string preview_xcomponent_id;
     std::mutex tsfn_mutex;
     napi_threadsafe_function state_tsfn = nullptr;
@@ -839,11 +839,15 @@ napi_value NapiScreenCaptureCreate(napi_env env, napi_callback_info info) {
     std::shared_ptr<SafeAudioSourceBox> audio_box = (argc >= 3 && !IsNullOrUndefined(env, argv[2]))
         ? ExtractAudioSourceBox(env, argv[2])
         : nullptr;
-    cohavora_audio_source* audio_source = audio_box ? audio_box->source : nullptr;
+    bool has_audio_source = false;
+    if (audio_box) {
+        std::lock_guard<std::mutex> lock(audio_box->mutex);
+        has_audio_source = (audio_box->source != nullptr);
+    }
 
     auto box = std::make_unique<ScreenCaptureBox>();
     box->video_box = video_box;
-    box->audio_source = audio_source;
+    box->audio_box = audio_box;
     box->preview_xcomponent_id = std::move(preview_id);
 
     if (argc >= 5 && !IsNullOrUndefined(env, argv[4]) &&
@@ -921,7 +925,7 @@ napi_value NapiScreenCaptureCreate(napi_env env, napi_callback_info info) {
 
     box->capture = livekit::ohos::OhosScreenCapture::Create(
         cfg, std::move(on_video),
-        audio_source ? std::move(on_audio) : livekit::ohos::OhosScreenAudioPcmCallback{},
+        has_audio_source ? std::move(on_audio) : livekit::ohos::OhosScreenAudioPcmCallback{},
         std::move(on_state));
     if (!box->capture) {
         return MakeNull(env);

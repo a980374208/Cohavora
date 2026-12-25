@@ -85,6 +85,25 @@ CallControllerState toQtCallState(cohavora::call::CallPhase phase) noexcept {
     }
 }
 
+std::int64_t sessionClockAnchorMs(const CallSession &s) noexcept {
+    if (s.createdAtMs > 0 && s.expiresAtMs > s.createdAtMs) {
+        return s.createdAtMs;
+    }
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
+int resolveClampedTimeoutMs(const CallSession &s, std::int32_t coordinatorTimeoutMs = 0) noexcept {
+    if (coordinatorTimeoutMs > 0) {
+        return static_cast<int>(std::clamp<std::int32_t>(
+            coordinatorTimeoutMs,
+            cohavora::call::CallInviteCoordinator::kMinRingingTimeoutMs,
+            cohavora::call::CallInviteCoordinator::kMaxRingingTimeoutMs));
+    }
+    return static_cast<int>(
+        cohavora::call::CallInviteCoordinator::ComputeRingingTimeoutMs(
+            toCoreSession(s), sessionClockAnchorMs(s)));
+}
+
 } // namespace
 
 CallInviteController::Backend CallInviteController::defaultBackend(SessionManager &session) {
@@ -160,8 +179,11 @@ void CallInviteController::setEntryArbitrationHooks(
 }
 
 int CallInviteController::remainingSeconds() const {
-    if (_countdownDeadlineMs <= 0) return 0;
-    const qint64 diff = _countdownDeadlineMs - QDateTime::currentMSecsSinceEpoch();
+    if (!_countdownDeadline.has_value()) return 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= *_countdownDeadline) return 0;
+    const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(
+        *_countdownDeadline - now).count();
     return diff > 0 ? static_cast<int>((diff + 999) / 1000) : 0;
 }
 
@@ -239,7 +261,7 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
             callGen,
             validSess,
             toCoreSession(sess),
-            QDateTime::currentMSecsSinceEpoch(),
+            sessionClockAnchorMs(sess),
             err.message.toStdString());
         if (startRes.ignored_stale) return;
         if (!validSess) {
@@ -298,7 +320,7 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
             self->transitionToIdle(sess.callId, *reason);
             return;
         }
-        self->startCountdown(sess.expiresAtMs > 0 ? sess.expiresAtMs : QDateTime::currentMSecsSinceEpoch() + kDefaultRingTimeoutMs);
+        self->startCountdown(resolveClampedTimeoutMs(sess, startRes.timeout_ms));
         if (!self || self->_callGeneration != callGen || self->_state != CallControllerState::OutgoingRinging) return;
         emit self->stateChanged(self->_state, self->_activeCall);
         if (self && self->_callGeneration == callGen && self->_state == CallControllerState::OutgoingRinging) {
@@ -312,6 +334,8 @@ struct CallInviteController::InviteHandshake {
     CallSession call;
     quint64 authGeneration = 0;
     bool inviter = false;
+    bool abortNotified = false;
+    std::chrono::steady_clock::time_point deadline{};
     std::unique_ptr<livekit::InviteKeyConfirmation> exchange;
     std::weak_ptr<livekit::Room> room;
     std::shared_ptr<const std::atomic<uint64_t>> mediaEpoch;
@@ -319,19 +343,101 @@ struct CallInviteController::InviteHandshake {
     ResultCallback<AcceptCallResponse> completion;
 };
 
+void CallInviteController::notifyInviterHandshakeAborted(
+    const std::shared_ptr<InviteHandshake>& handshake) {
+    if (!handshake || !handshake->inviter || handshake->abortNotified ||
+        handshake->call.callId.isEmpty() ||
+        _session.authGeneration() != handshake->authGeneration) {
+        return;
+    }
+    handshake->abortNotified = true;
+    _session.httpClient().advanceInviteKey(
+        handshake->call.callId,
+        QJsonObject{{QStringLiteral("keyStep"), QStringLiteral("deny")}},
+        {});
+    if (_backend.cancelCall) {
+        _backend.cancelCall(handshake->call.callId, QStringLiteral("cancelled"), {});
+    }
+}
+
+void CallInviteController::submitInviteKeyConfirmWithRetry(
+    const std::shared_ptr<InviteHandshake>& handshake,
+    QJsonObject payload,
+    int attempt) {
+    if (!handshake || _session.authGeneration() != handshake->authGeneration) {
+        return;
+    }
+    const auto inviterContextValid = [&] {
+        return _inviteRoomProvider && _inviteRoomProvider() &&
+            _inviteRoomProvider() == handshake->room.lock() &&
+            handshake->mediaEpoch &&
+            handshake->mediaEpoch->load() == handshake->epoch;
+    };
+    if (!inviterContextValid() || std::chrono::steady_clock::now() >= handshake->deadline) {
+        notifyInviterHandshakeAborted(handshake);
+        return;
+    }
+    constexpr int kMaxConfirmAttempts = 3;
+    const QPointer<CallInviteController> self(this);
+    _session.httpClient().advanceInviteKey(
+        handshake->call.callId,
+        payload,
+        [self, handshake, payload, attempt, kMaxConfirmAttempts](
+            bool ok, const AcceptCallResponse &, const HttpError &err) {
+            if (!self || self->_session.authGeneration() != handshake->authGeneration) {
+                return;
+            }
+            if (ok) {
+                return;
+            }
+            const bool contextStillValid =
+                self->_inviteRoomProvider && self->_inviteRoomProvider() &&
+                self->_inviteRoomProvider() == handshake->room.lock() &&
+                handshake->mediaEpoch &&
+                handshake->mediaEpoch->load() == handshake->epoch &&
+                std::chrono::steady_clock::now() < handshake->deadline;
+            if (!contextStillValid) {
+                self->notifyInviterHandshakeAborted(handshake);
+                return;
+            }
+            const bool transientError =
+                err.businessCode == 0 && (err.httpStatus == 0 || err.httpStatus >= 500);
+            if (transientError && attempt < kMaxConfirmAttempts) {
+                QTimer::singleShot(300, self.data(), [self, handshake, payload, nextAttempt = attempt + 1] {
+                    if (self) {
+                        self->submitInviteKeyConfirmWithRetry(handshake, payload, nextAttempt);
+                    }
+                });
+                return;
+            }
+            self->notifyInviterHandshakeAborted(handshake);
+        });
+}
+
 void CallInviteController::pollInviteKey(const std::shared_ptr<InviteHandshake>& handshake) {
     const auto fail = [&] {
         if (handshake->completion) handshake->completion(false, {}, inviteKeyFailure());
     };
     if (_session.authGeneration() != handshake->authGeneration) return;
-    if ((!handshake->inviter && (!_activeCall || _activeCall->callId != handshake->call.callId ||
-                                   _state != CallControllerState::Accepting)) ||
-        (handshake->inviter && (!_inviteRoomProvider || !_inviteRoomProvider() ||
-                               _inviteRoomProvider() != handshake->room.lock() ||
-                               !handshake->mediaEpoch ||
-                               handshake->mediaEpoch->load() != handshake->epoch))) return;
-    if (QDateTime::currentMSecsSinceEpoch() >= handshake->call.expiresAtMs) {
-        fail();
+    if (!handshake->inviter &&
+        (!_activeCall || _activeCall->callId != handshake->call.callId ||
+         _state != CallControllerState::Accepting)) {
+        return;
+    }
+    if (handshake->inviter &&
+        (!_inviteRoomProvider || !_inviteRoomProvider() ||
+         _inviteRoomProvider() != handshake->room.lock() ||
+         !handshake->mediaEpoch ||
+         handshake->mediaEpoch->load() != handshake->epoch)) {
+        notifyInviterHandshakeAborted(handshake);
+        return;
+    }
+    if (std::chrono::steady_clock::now() >= handshake->deadline) {
+        if (handshake->inviter) {
+            notifyInviterHandshakeAborted(handshake);
+        } else {
+            fail();
+        }
         return;
     }
     const QPointer<CallInviteController> self(this);
@@ -342,19 +448,35 @@ void CallInviteController::pollInviteKey(const std::shared_ptr<InviteHandshake>&
                 if (handshake->completion) handshake->completion(false, {}, inviteKeyFailure());
             };
             const auto step = reply.keyState.value("step").toString();
-            if (!ok || step == "denied") { fail(); return; }
+            if (!ok || step == "denied") {
+                if (!handshake->inviter) {
+                    fail();
+                }
+                return;
+            }
             if (handshake->inviter && step == "proved") {
                 if (!self->_inviteRoomProvider || !self->_inviteRoomProvider() ||
                     self->_inviteRoomProvider() != handshake->room.lock() ||
-                    handshake->mediaEpoch->load() != handshake->epoch) return;
+                    !handshake->mediaEpoch ||
+                    handshake->mediaEpoch->load() != handshake->epoch ||
+                    std::chrono::steady_clock::now() >= handshake->deadline) {
+                    self->notifyInviterHandshakeAborted(handshake);
+                    return;
+                }
                 const auto message = decodeKeyMessage(reply.keyState.value("message").toString());
                 const auto proof = decodeKeyMessage(reply.keyState.value("proof").toString());
                 const auto binding = inviteBinding(handshake->call);
                 const bool matched = message && proof && handshake->exchange->Process(*message) &&
                     handshake->exchange->Verify(false, binding, *proof);
-                QJsonObject result{{"keyStep", matched ? "confirm" : "deny"}};
-                if (matched) result["keyProof"] = encodeKeyMessage(handshake->exchange->Proof(true, binding));
-                self->_session.httpClient().advanceInviteKey(handshake->call.callId, std::move(result), {});
+                if (!matched) {
+                    self->notifyInviterHandshakeAborted(handshake);
+                    return;
+                }
+                QJsonObject result{
+                    {QStringLiteral("keyStep"), QStringLiteral("confirm")},
+                    {QStringLiteral("keyProof"), encodeKeyMessage(handshake->exchange->Proof(true, binding))},
+                };
+                self->submitInviteKeyConfirmWithRetry(handshake, std::move(result), 1);
                 return;
             }
             if (!handshake->inviter && step == "confirmed") {
@@ -420,6 +542,8 @@ bool CallInviteController::inviteToActiveMeeting(const QString &calleeUserId, Re
         if (!self || self->_session.authGeneration() != authGen) return;
         if (ok && handshake) {
             handshake->call = sess;
+            handshake->deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(resolveClampedTimeoutMs(sess));
             self->pollInviteKey(handshake);
         }
         if (cb) cb(ok, sess, err);
@@ -446,6 +570,8 @@ bool CallInviteController::acceptIncomingCall() {
             handshake = std::make_shared<InviteHandshake>();
             handshake->call = *_activeCall;
             handshake->authGeneration = _session.authGeneration();
+            handshake->deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(resolveClampedTimeoutMs(*_activeCall));
             handshake->exchange = std::move(exchange);
         } catch (const livekit::EncryptionRequestException &) {
             rejectIncomingCall();
@@ -471,7 +597,10 @@ bool CallInviteController::acceptIncomingCall() {
     const QString callId = _activeCall->callId;
     const quint64 authGen = _session.authGeneration();
     const auto acceptRes = _coordinator.BeginAcceptIncoming(authGen);
-    if (!acceptRes.accepted) return false;
+    if (!acceptRes.accepted) {
+        _entryReservation.reset();
+        return false;
+    }
     const quint64 callGen = acceptRes.call_generation;
     _callGeneration = callGen;
     _state = toQtCallState(acceptRes.phase);
@@ -605,7 +734,7 @@ void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
         cohavora::call::CallStreamEventKind::Incoming,
         toCoreSession(session),
         {},
-        QDateTime::currentMSecsSinceEpoch(),
+        sessionClockAnchorMs(session),
         localInMeeting);
     if (!res.accepted) return;
     if (res.emit_silent_missed) {
@@ -625,7 +754,7 @@ void CallInviteController::handleIncomingCallEvent(const CallSession &session) {
     _callGeneration = res.call_generation;
     _activeCall = session;
     _state = toQtCallState(res.phase);
-    startCountdown(session.expiresAtMs > 0 ? session.expiresAtMs : QDateTime::currentMSecsSinceEpoch() + kDefaultRingTimeoutMs);
+    startCountdown(resolveClampedTimeoutMs(session, res.timeout_ms));
     if (_enableAudioRingtone) {
         const auto &prefs = _session.mediaPreferences();
         _ringtone.start(prefs.speakerDeviceId, prefs.enableSpeaker);
@@ -787,15 +916,16 @@ void CallInviteController::transitionToIdle(const QString &endedCallId, CallEndR
     if (self) emit self->callEnded(endedId, reason);
 }
 
-void CallInviteController::startCountdown(qint64 expiresAtMs) {
-    _countdownDeadlineMs = expiresAtMs;
+void CallInviteController::startCountdown(int timeoutMs) {
+    const int effectiveMs = timeoutMs > 0 ? timeoutMs : kDefaultRingTimeoutMs;
+    _countdownDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveMs);
     _countdownTimer.start();
     emit countdownTick(remainingSeconds());
 }
 
 void CallInviteController::stopCountdown() {
     _countdownTimer.stop();
-    _countdownDeadlineMs = 0;
+    _countdownDeadline.reset();
 }
 
 MediaPreferences resolveCallJoinMediaPreferences(const MediaPreferences &userDefaults,

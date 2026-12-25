@@ -218,15 +218,14 @@ bool DecodeKickOffData(const uint8_t* data, size_t start, size_t end, KickOffMee
         } else if (field == 3 && wire == 0) {
             uint64_t v = 0;
             if (!reader.ReadVarint(v)) return false;
-            if (v > static_cast<uint64_t>(KickOffReason::Logout)) return false;
-            out.reason_code = static_cast<int32_t>(v);
+            out.reason_code = static_cast<int32_t>(static_cast<uint32_t>(v));
         } else if (field == 4 && wire == 2) {
             if (!reader.ReadString(out.reason)) return false;
         } else if (!reader.Skip(wire)) {
             return false;
         }
     }
-    return out.reason_code.has_value();
+    return out.reason_code.has_value() || !out.reason.empty();
 }
 
 } // namespace
@@ -283,8 +282,12 @@ std::optional<std::vector<uint8_t>> EncodeNotifyMeetingData(const NotifyMeetingD
             WriteString(kick_bytes, 2, msg.kick_off.nickname);
         }
         const auto code = msg.kick_off.reason_code;
-        if (!code || *code < 0 || *code > static_cast<int32_t>(KickOffReason::Logout)) return std::nullopt;
-        WriteInt32Varint(kick_bytes, 3, *code);
+        if (code.has_value()) {
+            if (*code < 0) return std::nullopt;
+            WriteInt32Varint(kick_bytes, 3, *code);
+        } else if (msg.kick_off.reason.empty()) {
+            return std::nullopt;
+        }
         if (!msg.kick_off.reason.empty()) {
             WriteString(kick_bytes, 4, msg.kick_off.reason);
         }
@@ -800,6 +803,13 @@ bool AuthorizeModerationAction(
     return false;
 }
 
+bool EvaluateServerKickOff(const KickOffMeetingData& kick) noexcept {
+    if (kick.reason_code.has_value()) {
+        return *kick.reason_code != static_cast<int32_t>(KickOffReason::DuplicatedLogin);
+    }
+    return !kick.reason.empty();
+}
+
 std::optional<std::string> DecodeNotifyMeetingDataToJson(
     const uint8_t* data,
     size_t len,
@@ -842,13 +852,16 @@ std::optional<std::string> DecodeNotifyMeetingDataToJson(
         return obj.dump();
     }
     case NotifyMessageType::KickOffMeeting: {
-        if (!parsed->kick_off.reason_code.has_value()) {
+        if (!parsed->kick_off.reason_code.has_value() && parsed->kick_off.reason.empty()) {
             return std::nullopt;
         }
         obj["type"] = "kickOff";
         obj["userId"] = parsed->kick_off.user_id;
         obj["nickname"] = parsed->kick_off.nickname;
-        obj["reasonCode"] = *parsed->kick_off.reason_code;
+        obj["hasReasonCode"] = parsed->kick_off.reason_code.has_value();
+        if (parsed->kick_off.reason_code.has_value()) {
+            obj["reasonCode"] = *parsed->kick_off.reason_code;
+        }
         obj["reason"] = parsed->kick_off.reason;
         return obj.dump();
     }

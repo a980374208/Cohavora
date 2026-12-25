@@ -15,6 +15,13 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
         cohavora::qt_application_runtime)
     target_compile_definitions(cohavora_app PRIVATE
         COHAVORA_VERSION="${PROJECT_VERSION}")
+    if(COHAVORA_ENABLE_DEBUG_OPTIONS)
+        target_compile_definitions(cohavora_app PRIVATE
+            "$<$<CONFIG:Release,MinSizeRel>:COHAVORA_ENABLE_DEBUG_OPTIONS=0>"
+            "$<$<NOT:$<CONFIG:Release,MinSizeRel>>:COHAVORA_ENABLE_DEBUG_OPTIONS=1>")
+    else()
+        target_compile_definitions(cohavora_app PRIVATE COHAVORA_ENABLE_DEBUG_OPTIONS=0)
+    endif()
     set_target_properties(cohavora_app PROPERTIES
         AUTOMOC ON OUTPUT_NAME "Cohavora")
     if(COHAVORA_QT_NS STREQUAL "Qt6")
@@ -109,6 +116,13 @@ target_link_libraries(cohavora_app_shell PRIVATE
 if(COHAVORA_ENABLE_AUTOMATION_WS)
     target_compile_definitions(cohavora_app_shell PRIVATE COHAVORA_ENABLE_AUTOMATION_WS=1)
 endif()
+if(COHAVORA_ENABLE_DEBUG_OPTIONS)
+    target_compile_definitions(cohavora_app_shell PRIVATE
+        "$<$<CONFIG:Release,MinSizeRel>:COHAVORA_ENABLE_DEBUG_OPTIONS=0>"
+        "$<$<NOT:$<CONFIG:Release,MinSizeRel>>:COHAVORA_ENABLE_DEBUG_OPTIONS=1>")
+else()
+    target_compile_definitions(cohavora_app_shell PRIVATE COHAVORA_ENABLE_DEBUG_OPTIONS=0)
+endif()
 if(WIN32)
     target_link_libraries(cohavora_app_shell PRIVATE version)
     target_compile_definitions(cohavora_app_shell PRIVATE
@@ -176,6 +190,13 @@ set_target_properties(cohavora_app PROPERTIES
     OUTPUT_NAME "Cohavora")
 target_compile_definitions(cohavora_app PRIVATE
     COHAVORA_VERSION="${PROJECT_VERSION}")
+if(COHAVORA_ENABLE_DEBUG_OPTIONS)
+    target_compile_definitions(cohavora_app PRIVATE
+        "$<$<CONFIG:Release,MinSizeRel>:COHAVORA_ENABLE_DEBUG_OPTIONS=0>"
+        "$<$<NOT:$<CONFIG:Release,MinSizeRel>>:COHAVORA_ENABLE_DEBUG_OPTIONS=1>")
+else()
+    target_compile_definitions(cohavora_app PRIVATE COHAVORA_ENABLE_DEBUG_OPTIONS=0)
+endif()
 if(WIN32)
     set_target_properties(cohavora_app PROPERTIES WIN32_EXECUTABLE TRUE)
     enable_language(RC)

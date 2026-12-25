@@ -284,6 +284,8 @@ export interface SessionUiSnapshot {
   viewportPageSyncPageSize: number;
   viewportPageSyncLayoutMode: string;
   viewportPageSyncNonce: number;
+  externalJoinPrefillCode: string;
+  externalJoinPrefillNonce: number;
 }
 
 const ENTRY_PREFS_NAME: string = 'cohavora_entry_host';
@@ -375,6 +377,8 @@ export interface SessionUiPatch {
   viewportPageSyncPageSize?: number;
   viewportPageSyncLayoutMode?: string;
   viewportPageSyncNonce?: number;
+  externalJoinPrefillCode?: string;
+  externalJoinPrefillNonce?: number;
 }
 
 export class AppSessionController
@@ -452,6 +456,7 @@ export class AppSessionController
   private lastSyncedCanParticipantsShare: boolean = true;
   private lastShareElapsedMs: number = 0;
   private pendingWirelessShareNonce: number = 0;
+  private pendingExternalJoinMeetingId: string = '';
   private returnToMeetingFromSettings: boolean = false;
   private notificationPromptAttempted: boolean = false;
   private lastSyncedActiveShareParticipantId: string = '';
@@ -654,7 +659,9 @@ export class AppSessionController
       viewportPageSyncPage: 0,
       viewportPageSyncPageSize: 0,
       viewportPageSyncLayoutMode: '',
-      viewportPageSyncNonce: 0
+      viewportPageSyncNonce: 0,
+      externalJoinPrefillCode: '',
+      externalJoinPrefillNonce: 0
     };
     this.snapshot.savedMinutesList = this.copilotCoord.loadInitialSavedMinutes();
     this.eventStream.setRecoverableAccessExpiredHandler((failedToken: string) => {
@@ -1427,6 +1434,12 @@ export class AppSessionController
     const nextViewportPageSyncNonce: number = patch.viewportPageSyncNonce !== undefined
       ? patch.viewportPageSyncNonce
       : s.viewportPageSyncNonce;
+    const nextExternalJoinPrefillCode: string = patch.externalJoinPrefillCode !== undefined
+      ? patch.externalJoinPrefillCode
+      : s.externalJoinPrefillCode;
+    const nextExternalJoinPrefillNonce: number = patch.externalJoinPrefillNonce !== undefined
+      ? patch.externalJoinPrefillNonce
+      : s.externalJoinPrefillNonce;
 
     if (
       nextInitialized === s.initialized &&
@@ -1503,7 +1516,9 @@ export class AppSessionController
       nextViewportPageSyncPage === s.viewportPageSyncPage &&
       nextViewportPageSyncPageSize === s.viewportPageSyncPageSize &&
       nextViewportPageSyncLayoutMode === s.viewportPageSyncLayoutMode &&
-      nextViewportPageSyncNonce === s.viewportPageSyncNonce
+      nextViewportPageSyncNonce === s.viewportPageSyncNonce &&
+      nextExternalJoinPrefillCode === s.externalJoinPrefillCode &&
+      nextExternalJoinPrefillNonce === s.externalJoinPrefillNonce
     ) {
       return;
     }
@@ -1583,7 +1598,9 @@ export class AppSessionController
       viewportPageSyncPage: nextViewportPageSyncPage,
       viewportPageSyncPageSize: nextViewportPageSyncPageSize,
       viewportPageSyncLayoutMode: nextViewportPageSyncLayoutMode,
-      viewportPageSyncNonce: nextViewportPageSyncNonce
+      viewportPageSyncNonce: nextViewportPageSyncNonce,
+      externalJoinPrefillCode: nextExternalJoinPrefillCode,
+      externalJoinPrefillNonce: nextExternalJoinPrefillNonce
     };
 
     if (this.snapshotBatchDepth > 0) {
@@ -1910,18 +1927,49 @@ export class AppSessionController
       if (this.snapshot.inMeeting) {
         this.patchSnapshot({ activeTab: 'meeting', activeRoute: AppSecondaryRoute.NONE });
       }
-    } else if (cmd.meetingId.length > 0 && this.snapshot.session !== null) {
-      this.joinMeeting(
-        cmd.meetingId,
-        '',
-        this.snapshot.settings.defaultMicOn,
-        this.snapshot.settings.defaultCameraOn,
-        this.snapshot.settings.e2eeEnabled,
-        ''
-      ).catch((err: Object) => {
-        CohavoraLogger.warn(LOG_TAG, 'want.joinMeeting', err);
-      });
+    } else if (cmd.meetingId.length > 0) {
+      const targetMeetingId: string = cmd.meetingId.trim();
+      if (targetMeetingId.length > 0) {
+        if (cmd.isSelfCaller === true) {
+          if (this.snapshot.session !== null) {
+            this.joinMeeting(
+              targetMeetingId,
+              '',
+              this.snapshot.settings.defaultMicOn,
+              this.snapshot.settings.defaultCameraOn,
+              this.snapshot.settings.e2eeEnabled,
+              ''
+            ).catch((err: Object) => {
+              CohavoraLogger.warn(LOG_TAG, 'want.joinMeeting', err);
+            });
+          }
+        } else if (this.snapshot.session !== null) {
+          this.presentExternalJoinPrefill(targetMeetingId);
+        } else {
+          this.pendingExternalJoinMeetingId = targetMeetingId;
+        }
+      }
     }
+  }
+
+  private presentExternalJoinPrefill(rawMeetingId: string): void {
+    const cleanId: string = rawMeetingId.trim();
+    if (cleanId.length === 0) {
+      return;
+    }
+    if (this.snapshot.inMeeting && this.snapshot.meetingState.meetingId === cleanId) {
+      this.patchSnapshot({
+        activeTab: 'meeting',
+        activeRoute: AppSecondaryRoute.NONE
+      });
+      return;
+    }
+    this.patchSnapshot({
+      activeTab: 'home',
+      activeRoute: AppSecondaryRoute.NONE,
+      externalJoinPrefillCode: cleanId,
+      externalJoinPrefillNonce: this.snapshot.externalJoinPrefillNonce + 1
+    });
   }
 
   public onBackPressed(): boolean {
@@ -2523,6 +2571,11 @@ export class AppSessionController
       this.scheduleProactiveRefresh(session);
       this.callCoord.bindCallDeclineReceiver();
       this.copilotCoord.cancelVoiceInputQuietly();
+      if (this.pendingExternalJoinMeetingId.length > 0) {
+        const pendingMeetingId: string = this.pendingExternalJoinMeetingId;
+        this.pendingExternalJoinMeetingId = '';
+        this.presentExternalJoinPrefill(pendingMeetingId);
+      }
       this.copilotCoord.setE2eeAuthorized(false);
       this.aiSecretStore.clearAllMemoryCache();
     });
@@ -5292,10 +5345,12 @@ export class AppSessionController
         'serverUrl',
         JsonFieldReader.str(args, 'serviceUrl', this.snapshot.settings.serverUrl)
       );
+      const defaultAllowHttp: boolean = this.snapshot.settings.allowHttpCleartext ||
+        (BuildProfile.DEBUG && srv.trim().toLowerCase().startsWith('http://'));
       const allowHttp: boolean = JsonFieldReader.bool(
         args,
         'allowHttp',
-        JsonFieldReader.bool(args, 'allowInsecureHttp', this.snapshot.settings.allowHttpCleartext)
+        JsonFieldReader.bool(args, 'allowInsecureHttp', defaultAllowHttp)
       );
       const ok: boolean = await this.login(
         acct,

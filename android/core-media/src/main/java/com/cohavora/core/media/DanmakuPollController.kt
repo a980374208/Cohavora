@@ -436,20 +436,48 @@ class DanmakuPollController(
         val danmakuOk = danmakuSt == COHAVORA_STATUS_OK
         val pollOk = pollSt == COHAVORA_STATUS_OK
 
+        if (!danmakuOk || !pollOk) {
+            if (danmakuOk) {
+                DanmakuPollNative.nativeRetireDanmaku(roomHandle)
+            }
+            if (pollOk) {
+                DanmakuPollNative.nativeRetirePoll(roomHandle)
+            }
+            synchronized(lock) {
+                if (boundRoomHandle == roomHandle && sessionGen.get() == gen) {
+                    boundRoomHandle = 0L
+                }
+            }
+            _danmakuState.value = DanmakuUiState(
+                configured = false,
+                localIsAuthority = isAuthority,
+                localVisible = localDanmakuVisible
+            )
+            _pollState.update { cur ->
+                cur.copy(
+                    configured = false,
+                    hostIdentity = hostIdentity,
+                    localIsHost = localIsHost,
+                    localIsAuthority = isAuthority
+                )
+            }
+            return false
+        }
+
         _danmakuState.value = DanmakuUiState(
-            configured = danmakuOk,
+            configured = true,
             localIsAuthority = isAuthority,
             localVisible = localDanmakuVisible
         )
         _pollState.update { cur ->
             cur.copy(
-                configured = pollOk,
+                configured = true,
                 hostIdentity = hostIdentity,
                 localIsHost = localIsHost,
                 localIsAuthority = isAuthority
             )
         }
-        return danmakuOk && pollOk
+        return true
     }
 
     fun updateViewport(
