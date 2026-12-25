@@ -41,7 +41,7 @@ on:
         default: '1800'
         type: string
       publish_draft_release:
-        description: Create or update a GitHub Draft Release with signed artifacts
+        description: Create or update a GitHub Draft Release (release-signing or unsigned only; disallowed for test-signing and dry_run_self_signed)
         required: false
         default: false
         type: boolean
@@ -113,6 +113,9 @@ jobs:
           if ($dryRun -and ($publishDraft -eq 'true')) {
             throw 'dry_run_self_signed=true cannot be combined with publish_draft_release=true.'
           }
+          if (($publishDraft -eq 'true') -and ($policy -eq 'test-signing')) {
+            throw 'publish_draft_release=true is not allowed with signing_policy=test-signing (use release-signing or unsigned).'
+          }
           $isUnsigned = (-not $dryRun) -and ($policy -eq 'unsigned')
           if ((-not $dryRun) -and (-not $isUnsigned)) {
             if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN_VALUE)) {
@@ -127,11 +130,19 @@ jobs:
           $isRelease = (-not $dryRun) -and (-not $isUnsigned) -and ($policy -eq 'release-signing')
           $trustedPublisher = if ($isRelease) { 'SignPath Foundation' } else { '' }
           $artifactName = if ($dryRun) { 'cohavora-windows-x64-dry-run-self-signed' } elseif ($isUnsigned) { 'cohavora-windows-x64-unsigned' } else { "cohavora-windows-x64-signed-$policy" }
-          if ($waitTimeout -notmatch '^\d+$' -or [int]$waitTimeout -le 0) {
+          if ($waitTimeout -notmatch '\A\d+\z' -or [int]$waitTimeout -le 0) {
             throw "wait_timeout_seconds must be a positive integer, got '$waitTimeout'."
           }
-          if ($publishDraft -eq 'true' -and [string]::IsNullOrWhiteSpace($releaseTag)) {
-            throw 'publish_draft_release=true requires a tag push or a non-empty release_tag input.'
+          if ($releaseTag -match '\A\s*\z') {
+            $releaseTag = ''
+          } else {
+            $releaseTag = $releaseTag.Trim()
+            if ($releaseTag -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+              throw "release_tag must match strict SemVer 'vX.Y.Z' with no leading zeroes, got '$releaseTag'."
+            }
+          }
+          if (($isTagPush -or ($publishDraft -eq 'true')) -and ($releaseTag -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z')) {
+            throw 'publish_draft_release=true requires a tag push or a valid strict SemVer release_tag input (vX.Y.Z).'
           }
 
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "signing_policy=$policy"
@@ -151,10 +162,96 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'ccache')"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_TOOL_DIR=$(Join-Path $env:RUNNER_TEMP 'ccache-4.14.4')"
 
-      - name: Checkout repository with submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Verify release tag and draft target (preflight)
+        if: steps.config.outputs.publish_draft_release == 'true' && steps.config.outputs.dry_run != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
+          IS_UNSIGNED: ${{ steps.config.outputs.is_unsigned }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cmakeText = Get-Content -LiteralPath 'CMakeLists.txt' -Raw
+          if ($cmakeText -notmatch 'project\(\s*Cohavora\s+VERSION\s+((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))') {
+            throw 'Failed to parse strict SemVer PROJECT_VERSION from CMakeLists.txt.'
+          }
+          $cmakeVersion = $Matches[1]
+          if ($env:RELEASE_TAG -cne "v$cmakeVersion") {
+            throw "release_tag '$($env:RELEASE_TAG)' does not match CMakeLists.txt version 'v$cmakeVersion'."
+          }
+          $tagRef = "refs/tags/$($env:RELEASE_TAG)"
+          $peeledRef = "$tagRef^{}"
+          $lsOut = @(& git ls-remote --tags origin $tagRef $peeledRef)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to query remote tag '$($env:RELEASE_TAG)' on origin."
+          }
+          $tagCommit = $null
+          foreach ($line in $lsOut) {
+            if ($line -match '^([0-9a-fA-F]{40})\s+(.+)$' -and $Matches[2] -eq $peeledRef) {
+              $tagCommit = $Matches[1].ToLowerInvariant()
+              break
+            }
+          }
+          if (-not $tagCommit) {
+            foreach ($line in $lsOut) {
+              if ($line -match '^([0-9a-fA-F]{40})\s+(.+)$' -and $Matches[2] -eq $tagRef) {
+                $tagCommit = $Matches[1].ToLowerInvariant()
+                break
+              }
+            }
+          }
+          $expectedSha = ([string]$env:GITHUB_SHA).Trim().ToLowerInvariant()
+          if (-not $tagCommit) {
+            throw "Release tag '$($env:RELEASE_TAG)' does not exist on origin. Push the tag on commit $expectedSha before publishing a Draft Release."
+          }
+          if ($tagCommit -ne $expectedSha) {
+            throw "Release tag '$($env:RELEASE_TAG)' points to commit '$tagCommit', expected current build SHA '$expectedSha'."
+          }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+            $relOut = @(& gh release view $env:RELEASE_TAG --json isDraft,assets 2>&1)
+            $relExit = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $prevEap
+          }
+          $relText = ($relOut | ForEach-Object { [string]$_ }) -join "`n"
+          if ($relExit -eq 0) {
+            $rel = $relText | ConvertFrom-Json -ErrorAction Stop
+            if (-not (($rel.isDraft -is [bool]) -and ($rel.isDraft -eq $true))) {
+              throw "Refusing to modify already-published GitHub Release '$($env:RELEASE_TAG)' (isDraft=$($rel.isDraft))."
+            }
+            if ($env:IS_UNSIGNED -eq 'true' -and $rel.assets) {
+              foreach ($asset in $rel.assets) {
+                $assetName = [string]$asset.name
+                if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                    $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
+                    $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
+                    $assetName -eq 'latest.json') {
+                  throw "Refusing to attach unsigned Windows build to Draft Release '$($env:RELEASE_TAG)' because signed Windows asset '$assetName' already exists."
+                }
+              }
+            }
+            Write-Host "Verified existing GitHub Release '$($env:RELEASE_TAG)' is still a draft."
+          } elseif ($relText -match '(?i)release not found') {
+            Write-Host "Release '$($env:RELEASE_TAG)' does not exist yet; a new Draft Release will be created."
+          } else {
+            throw "Failed to query GitHub Release '$($env:RELEASE_TAG)' state: $relText"
+          }
+
+      - name: Initialize public src/ui/tdesktop submodules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & git submodule update --init --recursive -- src/ui/tdesktop
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to initialize src/ui/tdesktop submodules.'
+          }
 
       - name: Initialize MSVC x64 developer environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -260,7 +357,7 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}\vcpkg-bincache
-            deps\.archives
+            .cache_keys
           key: win-x64-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
           restore-keys: |
             win-x64-deps-
@@ -392,7 +489,10 @@ jobs:
           USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $configureArgs = @('--preset', 'windows-clion-release')
+          $configureArgs = @(
+            '--preset', 'windows-clion-release',
+            '-DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF'
+          )
           if (-not [string]::IsNullOrWhiteSpace($env:TRUSTED_PUBLISHER)) {
             $configureArgs += "-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES=$($env:TRUSTED_PUBLISHER)"
           }
@@ -441,6 +541,8 @@ jobs:
         env:
           INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $params = @{
@@ -453,16 +555,26 @@ jobs:
           if ($env:EXTERNAL_RENDERERS -eq 'true') { $params['ExternalRenderers'] = $true }
           & .\packaging\windows\signpath-installer.ps1 @params
           $state = Get-Content -LiteralPath (Join-Path $env:SIGNPATH_WORK_DIR 'state.json') -Raw | ConvertFrom-Json
+          if (($env:PUBLISH_DRAFT -eq 'true') -and ($env:RELEASE_TAG -cne "v$($state.app_version)")) {
+            throw "Built Cohavora.exe ProductVersion '$($state.app_version)' does not match release_tag '$($env:RELEASE_TAG)'."
+          }
           $payloadDir = Join-Path $env:SIGNPATH_WORK_DIR 'payload-unsigned'
-          foreach ($entry in @(
-            @{ File = 'Cohavora.exe'; CheckOrig = $true },
-            @{ File = 'uninstaller.exe'; CheckOrig = $false }
-          )) {
+          $peChecks = @(
+            @{ File = 'Cohavora.exe'; CheckOrig = 'Cohavora.exe' },
+            @{ File = 'uninstaller.exe'; CheckOrig = '' }
+          )
+          if ($env:EXTERNAL_RENDERERS -eq 'true') {
+            $peChecks += @(
+              @{ File = 'renderers\cohavora-render-dx11.dll'; CheckOrig = '' },
+              @{ File = 'renderers\cohavora-render-opengl.dll'; CheckOrig = '' }
+            )
+          }
+          foreach ($entry in $peChecks) {
             $vi = (Get-Item -LiteralPath (Join-Path $payloadDir $entry.File)).VersionInfo
             if ($vi.ProductName.Trim() -ne 'Cohavora' -or $vi.CompanyName.Trim() -ne 'Cohavora' -or $vi.ProductVersion.Trim() -ne [string]$state.app_version) {
               throw "PE metadata mismatch on $($entry.File): ProductName='$($vi.ProductName.Trim())', CompanyName='$($vi.CompanyName.Trim())', ProductVersion='$($vi.ProductVersion.Trim())' (expected 'Cohavora' / 'Cohavora' / '$($state.app_version)')."
             }
-            if ($entry.CheckOrig -and $vi.OriginalFilename.Trim() -ne $entry.File) {
+            if ($entry.CheckOrig -and $vi.OriginalFilename.Trim() -ne $entry.CheckOrig) {
               throw "PE OriginalFilename mismatch on $($entry.File): '$($vi.OriginalFilename.Trim())'."
             }
           }
@@ -641,6 +753,8 @@ jobs:
         env:
           INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $finalDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:SIGNPATH_FINAL_DIR)
@@ -657,6 +771,9 @@ jobs:
           $appVersion = [string]$exeVi.ProductVersion
           if (-not $appVersion -or $appVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
             throw "Application ProductVersion must be numeric, got '$appVersion'."
+          }
+          if (($env:PUBLISH_DRAFT -eq 'true') -and ($env:RELEASE_TAG -cne "v$appVersion")) {
+            throw "Built Cohavora.exe ProductVersion '$appVersion' does not match release_tag '$($env:RELEASE_TAG)'."
           }
           if ($exeVi.ProductName.Trim() -ne 'Cohavora' -or $exeVi.CompanyName.Trim() -ne 'Cohavora' -or $exeVi.OriginalFilename.Trim() -ne 'Cohavora.exe') {
             throw "PE metadata mismatch on Cohavora.exe: ProductName='$($exeVi.ProductName.Trim())', CompanyName='$($exeVi.CompanyName.Trim())', OriginalFilename='$($exeVi.OriginalFilename.Trim())'."
@@ -702,18 +819,20 @@ jobs:
             throw "Unsigned ISCC build failed with exit code $LASTEXITCODE."
           }
 
-          $setupName = "Cohavora-$appVersion-x64-Setup.exe"
-          $setupPath = Join-Path $finalDir $setupName
-          if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
-            throw "Expected unsigned installer not found: $setupPath"
+          $builtSetupPath = Join-Path $finalDir "Cohavora-$appVersion-x64-Setup.exe"
+          if (-not (Test-Path -LiteralPath $builtSetupPath -PathType Leaf)) {
+            throw "Expected unsigned installer not found: $builtSetupPath"
           }
+          $setupName = "Cohavora-$appVersion-x64-unsigned-Setup.exe"
+          $setupPath = Join-Path $finalDir $setupName
+          Move-Item -LiteralPath $builtSetupPath -Destination $setupPath -Force
           $setupVi = (Get-Item -LiteralPath $setupPath).VersionInfo
           if ($setupVi.ProductName.Trim() -ne 'Cohavora' -or $setupVi.CompanyName.Trim() -ne 'Cohavora' -or $setupVi.ProductVersion.Trim() -ne $appVersion) {
             throw "PE metadata mismatch on Setup EXE: ProductName='$($setupVi.ProductName.Trim())', CompanyName='$($setupVi.CompanyName.Trim())', ProductVersion='$($setupVi.ProductVersion.Trim())' (expected 'Cohavora' / 'Cohavora' / '$appVersion')."
           }
 
           $sha = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $checksumPath = Join-Path $finalDir 'SHA256SUMS-windows-x64.txt'
+          $checksumPath = Join-Path $finalDir 'SHA256SUMS-windows-x64-unsigned.txt'
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText($checksumPath, "$sha  $setupName`n", $utf8NoBom)
           Get-ChildItem -LiteralPath $finalDir -File | Format-Table Name, Length -AutoSize
@@ -732,19 +851,93 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
           SIGNING_POLICY: ${{ steps.config.outputs.signing_policy }}
           IS_UNSIGNED: ${{ steps.config.outputs.is_unsigned }}
         run: |
           $ErrorActionPreference = 'Stop'
+          function Assert-ReleaseTagMatchesSha {
+            $tagRef = "refs/tags/$($env:RELEASE_TAG)"
+            $peeledRef = "$tagRef^{}"
+            $lsOut = @(& git ls-remote --tags origin $tagRef $peeledRef)
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to query remote tag '$($env:RELEASE_TAG)' on origin."
+            }
+            $tagCommit = $null
+            foreach ($line in $lsOut) {
+              if ($line -match '^([0-9a-fA-F]{40})\s+(.+)$' -and $Matches[2] -eq $peeledRef) {
+                $tagCommit = $Matches[1].ToLowerInvariant()
+                break
+              }
+            }
+            if (-not $tagCommit) {
+              foreach ($line in $lsOut) {
+                if ($line -match '^([0-9a-fA-F]{40})\s+(.+)$' -and $Matches[2] -eq $tagRef) {
+                  $tagCommit = $Matches[1].ToLowerInvariant()
+                  break
+                }
+              }
+            }
+            $expectedSha = ([string]$env:GITHUB_SHA).Trim().ToLowerInvariant()
+            if (-not $tagCommit) {
+              throw "Release tag '$($env:RELEASE_TAG)' does not exist on origin. Push the tag on commit $expectedSha before publishing a Draft Release."
+            }
+            if ($tagCommit -ne $expectedSha) {
+              throw "Release tag '$($env:RELEASE_TAG)' points to commit '$tagCommit', expected current build SHA '$expectedSha'."
+            }
+          }
+
+          function Get-ReleaseDraftInfo {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $relOut = @(& gh release view $env:RELEASE_TAG --json isDraft,assets,body 2>&1)
+              $relExit = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $prevEap
+            }
+            $relText = ($relOut | ForEach-Object { [string]$_ }) -join "`n"
+            if ($relExit -eq 0) {
+              $rel = $relText | ConvertFrom-Json -ErrorAction Stop
+              if (-not (($rel.isDraft -is [bool]) -and ($rel.isDraft -eq $true))) {
+                throw "Refusing to modify already-published GitHub Release '$($env:RELEASE_TAG)' (isDraft=$($rel.isDraft))."
+              }
+              return [pscustomobject]@{
+                State  = 'exists-draft'
+                Assets = @($rel.assets | ForEach-Object { [string]$_.name })
+                Body   = [string]$rel.body
+              }
+            }
+            if ($relText -match '(?i)release not found') {
+              return [pscustomobject]@{
+                State  = 'missing'
+                Assets = @()
+                Body   = ''
+              }
+            }
+            throw "Failed to query GitHub Release '$($env:RELEASE_TAG)' state: $relText"
+          }
+
+          function Assert-UnsignedDoesNotCollideWithSignedAssets([string[]]$ExistingAssets) {
+            foreach ($assetName in $ExistingAssets) {
+              if (($assetName -match '\ACohavora-.*-x64-Setup\.exe\z' -and $assetName -notmatch '-x64-unsigned-Setup\.exe\z') -or
+                  $assetName -match '\ACohavora-.*-Windows-x64\.zip\z' -or
+                  $assetName -eq 'SHA256SUMS-windows-x64.txt' -or
+                  $assetName -eq 'latest.json') {
+                throw "Refusing to upload unsigned Windows artifacts to Draft Release '$($env:RELEASE_TAG)' because signed Windows asset '$assetName' is already attached."
+              }
+            }
+          }
+
           $files = @(Get-ChildItem -LiteralPath $env:SIGNPATH_FINAL_DIR -File | Select-Object -ExpandProperty FullName)
           if ($files.Count -eq 0) {
             throw 'No final Windows artifacts found to attach to the draft release.'
           }
           if ($env:IS_UNSIGNED -eq 'true') {
             $notesLines = @(
-              'Unsigned Windows x64 community installer built on public GitHub Actions (`windows-2025`).',
+              'Unsigned Windows x64 community installer (`Cohavora-*-x64-unsigned-Setup.exe`) built on public GitHub Actions (`windows-2025`).',
               '',
-              '- Verify the download against `SHA256SUMS-windows-x64.txt` before running.',
+              '- Verify the download against `SHA256SUMS-windows-x64-unsigned.txt` before running.',
               '- Windows SmartScreen may display an "Unknown publisher" warning until public Authenticode code signing is active; choose **More info -> Run anyway** only if the SHA-256 matches.',
               '- Do **not** publish `latest.json` for unsigned installers because the Windows in-app auto-updater enforces `WinVerifyTrust`.'
             )
@@ -754,22 +947,47 @@ jobs:
               '',
               'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).',
               '',
-              '**Before publishing this draft release**: download the signed Setup EXE and run `packaging/updates/update_manifest.py create` offline with the Ed25519 release private key, verify it, and attach the signed `latest.json` without modifying the installer bytes.'
+              '**Before publishing this draft release**: download the signed Setup EXE and run `packaging/updates/update_manifest.py create --signer-sha256 <cert_sha256>` offline with the Ed25519 release private key, verify it, and attach the signed `latest.json` without modifying the installer bytes.'
             )
           }
           $notes = $notesLines -join "`n"
-          & gh release view $env:RELEASE_TAG 1>$null 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          Assert-ReleaseTagMatchesSha
+          $draftInfo = Get-ReleaseDraftInfo
+          if ($draftInfo.State -eq 'exists-draft') {
+            if ($env:IS_UNSIGNED -eq 'true') {
+              Assert-UnsignedDoesNotCollideWithSignedAssets -ExistingAssets $draftInfo.Assets
+            }
             & gh release upload $env:RELEASE_TAG @files --clobber
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
             }
+            if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'SHA256SUMS-windows-x64-unsigned\.txt')) {
+              $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
+              & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to preserve unsigned Windows notice on draft release '$($env:RELEASE_TAG)'."
+              }
+            }
           } else {
-            & gh release create $env:RELEASE_TAG @files --draft --title "Cohavora $($env:RELEASE_TAG)" --notes $notes
+            & gh release create $env:RELEASE_TAG @files --draft --verify-tag --title "Cohavora $($env:RELEASE_TAG)" --notes $notes
             if ($LASTEXITCODE -ne 0) {
+              $draftInfo = Get-ReleaseDraftInfo
+              if ($draftInfo.State -ne 'exists-draft') {
+                throw "Failed to create draft release '$($env:RELEASE_TAG)' and could not confirm an existing draft release (state=$($draftInfo.State))."
+              }
+              if ($env:IS_UNSIGNED -eq 'true') {
+                Assert-UnsignedDoesNotCollideWithSignedAssets -ExistingAssets $draftInfo.Assets
+              }
               & gh release upload $env:RELEASE_TAG @files --clobber
               if ($LASTEXITCODE -ne 0) {
-                throw "Failed to create or upload draft release '$($env:RELEASE_TAG)'."
+                throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
+              }
+              if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'SHA256SUMS-windows-x64-unsigned\.txt')) {
+                $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
+                & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Failed to preserve unsigned Windows notice on draft release '$($env:RELEASE_TAG)'."
+                }
               }
             }
           }

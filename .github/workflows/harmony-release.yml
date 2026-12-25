@@ -68,6 +68,7 @@ jobs:
           SECRET_PROFILE_B64: ${{ secrets.COHAVORA_OHOS_PROFILE_BASE64 }}
           SECRET_CERT_B64: ${{ secrets.COHAVORA_OHOS_CERTPATH_BASE64 }}
           VAR_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
+          VAR_EXPECTED_CERT_SHA256: ${{ vars.COHAVORA_OHOS_EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
@@ -101,15 +102,23 @@ jobs:
               ;;
           esac
 
+          release_tag="${release_tag#"${release_tag%%[![:space:]]*}"}"
+          release_tag="${release_tag%"${release_tag##*[![:space:]]}"}"
+          if [ -n "$release_tag" ]; then
+            if [[ "$release_tag" == *$'\n'* ]] || [[ "$release_tag" == *$'\r'* ]] || [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::release_tag must match strict SemVer 'vX.Y.Z' with no leading zeroes, got '$release_tag'." >&2
+              exit 1
+            fi
+          fi
           if [ "$publish_draft" = "true" ]; then
             if [ "$build_mode" != "release" ]; then
               echo "::error::publish_draft_release=true is only allowed for release mode." >&2
               exit 1
             fi
-            if [ -z "${release_tag// /}" ]; then
-              echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
-              exit 1
-            fi
+          fi
+          if { [ "$EVENT_NAME" = "push" ] || [ "$publish_draft" = "true" ]; } && [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::publish_draft_release=true requires a tag push or a valid strict SemVer release_tag input (vX.Y.Z)." >&2
+            exit 1
           fi
 
           has_gh_mode="false"
@@ -126,18 +135,13 @@ jobs:
             exit 1
           fi
 
-          cli_sha256_norm=""
-          if [ -n "${CLI_SHA256// /}" ]; then
-            cli_sha256_norm="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-            if [[ ! "$cli_sha256_norm" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::COHAVORA_OHOS_CLI_SHA256 must be a 64-character hex SHA-256 digest." >&2
-              exit 1
-            fi
-            sdk_cache_key="${cli_sha256_norm:0:16}"
-          else
-            sdk_cache_key="$(printf '%s|%s|%s|%s' "$SDK_GH_REPO" "$SDK_GH_TAG" "$SDK_GH_ASSET" "$CLI_URL" | sha256sum | cut -c1-16)"
+          cli_sha256_norm="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$cli_sha256_norm" ] || [[ ! "$cli_sha256_norm" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::COHAVORA_OHOS_CLI_SHA256 is required and must be a 64-character hex SHA-256 digest." >&2
+            exit 1
           fi
 
+          expected_cert_sha256_norm=""
           if [ "$build_mode" = "release" ]; then
             for secret_name in \
               SECRET_STORE_B64 \
@@ -156,6 +160,11 @@ jobs:
               echo "::error::COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX must be 64 non-zero hex characters." >&2
               exit 1
             fi
+            expected_cert_sha256_norm="$(printf '%s' "$VAR_EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$expected_cert_sha256_norm" =~ ^[0-9a-f]{64}$ ]] || [[ "$expected_cert_sha256_norm" =~ ^0{64}$ ]]; then
+              echo "::error::COHAVORA_OHOS_EXPECTED_CERT_SHA256 is required for release builds and must be 64 non-zero hex characters." >&2
+              exit 1
+            fi
           fi
 
           {
@@ -166,7 +175,8 @@ jobs:
             echo "hvigor_build_mode=$hvigor_build_mode"
             echo "use_ccache=$use_ccache"
             echo "artifact_name=cohavora-ohos-arm64-$build_mode"
-            echo "sdk_cache_key=$sdk_cache_key"
+            echo "cli_sha256=$cli_sha256_norm"
+            echo "expected_cert_sha256=$expected_cert_sha256_norm"
             echo "publish_draft_release=$publish_draft"
             echo "release_tag=$release_tag"
           } >> "$GITHUB_OUTPUT"
@@ -181,6 +191,64 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify release tag and draft target (preflight)
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          app_version="$(python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          m = re.search(r'"versionName"\s*:\s*"([^"]+)"', Path("harmony/AppScope/app.json5").read_text(encoding="utf-8"))
+          if not m:
+              raise SystemExit("Could not find versionName in harmony/AppScope/app.json5")
+          print(m.group(1).strip())
+          PY
+          )"
+          if [ "$RELEASE_TAG" != "v${app_version}" ]; then
+            echo "::error::release_tag '${RELEASE_TAG}' does not match harmony/AppScope/app.json5 versionName 'v${app_version}'." >&2
+            exit 1
+          fi
+          tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+          if [ -z "$tag_refs" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+            exit 1
+          fi
+          tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+          fi
+          tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+          expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+            exit 1
+          fi
+
+          set +e
+          rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+          rel_rc=$?
+          set -e
+          if [ "$rel_rc" -eq 0 ]; then
+            if [ "$rel_state" != "true" ]; then
+              echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+              exit 1
+            fi
+            echo "Verified existing GitHub Release '${RELEASE_TAG}' is still a draft."
+          else
+            rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$rel_err_lc" == *"release not found"* ]]; then
+              echo "Release '${RELEASE_TAG}' does not exist yet; a new Draft Release will be created."
+            else
+              echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+              exit 1
+            fi
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -203,13 +271,6 @@ jobs:
           set -euo pipefail
           python3 -B harmony/scripts/verify_ohos_gates.py
 
-      - name: Cache HarmonyOS Command Line Tools (private storage)
-        id: cache-ohos-cli
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/ohos-cli
-          key: ohos-cli-linux-x64-${{ steps.config.outputs.sdk_cache_key }}
-
       - name: Fetch and initialize HarmonyOS Command Line Tools from private storage
         shell: bash
         env:
@@ -219,71 +280,70 @@ jobs:
           SDK_GH_TOKEN: ${{ secrets.COHAVORA_OHOS_SDK_GH_TOKEN }}
           CLI_URL: ${{ secrets.COHAVORA_OHOS_CLI_URL }}
           CLI_AUTH_HEADER: ${{ secrets.COHAVORA_OHOS_CLI_AUTH_HEADER }}
-          CLI_SHA256: ${{ vars.COHAVORA_OHOS_CLI_SHA256 }}
+          CLI_SHA256: ${{ steps.config.outputs.cli_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p "$OHOS_CLI_CACHE_DIR"
-          existing_toolchain="$(find "$OHOS_CLI_CACHE_DIR" -type f -path '*/native/build/cmake/ohos.toolchain.cmake' 2>/dev/null | sort | head -n 1 || true)"
-          if [ -z "$existing_toolchain" ]; then
-            dl_dir="${RUNNER_TEMP}/ohos-cli-download"
-            rm -rf "$dl_dir" "$OHOS_CLI_CACHE_DIR"
-            mkdir -p "$dl_dir" "$OHOS_CLI_CACHE_DIR"
-
-            if [ -n "${SDK_GH_REPO// /}" ] && [ -n "${SDK_GH_TAG// /}" ] && [ -n "${SDK_GH_ASSET// /}" ] && [ -n "${SDK_GH_TOKEN// /}" ]; then
-              echo "Downloading HarmonyOS Command Line Tools from private GitHub Release ($SDK_GH_REPO @ $SDK_GH_TAG)..."
-              GH_TOKEN="$SDK_GH_TOKEN" gh release download "$SDK_GH_TAG" \
-                --repo "$SDK_GH_REPO" \
-                --pattern "$SDK_GH_ASSET" \
-                --dir "$dl_dir"
-              archive_path="$(find "$dl_dir" -maxdepth 1 -type f | sort | head -n 1 || true)"
-            else
-              echo "Downloading HarmonyOS Command Line Tools from private HTTPS/OSS storage..."
-              archive_name="command-line-tools-linux.archive"
-              url_no_query="${CLI_URL%%\?*}"
-              case "$url_no_query" in
-                *.tar.xz) archive_name="command-line-tools-linux.tar.xz" ;;
-                *.tar.gz) archive_name="command-line-tools-linux.tar.gz" ;;
-                *.tgz) archive_name="command-line-tools-linux.tgz" ;;
-                *.zip) archive_name="command-line-tools-linux.zip" ;;
-              esac
-              archive_path="$dl_dir/$archive_name"
-              curl_args=(-fL --retry 3 --retry-delay 5 -o "$archive_path")
-              if [ -n "${CLI_AUTH_HEADER:-}" ]; then
-                curl_args+=(-H "$CLI_AUTH_HEADER")
-              fi
-              curl "${curl_args[@]}" "$CLI_URL"
-            fi
-
-            if [ -z "$archive_path" ] || [ ! -f "$archive_path" ]; then
-              echo "::error::Failed to download HarmonyOS Command Line Tools archive from private storage." >&2
-              exit 1
-            fi
-
-            if [ -n "${CLI_SHA256// /}" ]; then
-              expected_sha="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-              echo "$expected_sha  $archive_path" | sha256sum -c -
-            fi
-
-            case "$archive_path" in
-              *.zip)
-                unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
-                ;;
-              *.tar.gz|*.tgz)
-                tar -xzf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
-                ;;
-              *.tar.xz)
-                tar -xJf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
-                ;;
-              *)
-                if unzip -tq "$archive_path" >/dev/null 2>&1; then
-                  unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
-                else
-                  tar -xf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
-                fi
-                ;;
-            esac
-            rm -rf "$dl_dir"
+          expected_sha="$(printf '%s' "$CLI_SHA256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::COHAVORA_OHOS_CLI_SHA256 is required and must be a 64-character hex SHA-256 digest." >&2
+            exit 1
           fi
+
+          dl_dir="${RUNNER_TEMP}/ohos-cli-download"
+          rm -rf "$dl_dir" "$OHOS_CLI_CACHE_DIR"
+          mkdir -p "$dl_dir" "$OHOS_CLI_CACHE_DIR"
+
+          if [ -n "${SDK_GH_REPO// /}" ] && [ -n "${SDK_GH_TAG// /}" ] && [ -n "${SDK_GH_ASSET// /}" ] && [ -n "${SDK_GH_TOKEN// /}" ]; then
+            echo "Downloading HarmonyOS Command Line Tools from private GitHub Release ($SDK_GH_REPO @ $SDK_GH_TAG)..."
+            GH_TOKEN="$SDK_GH_TOKEN" gh release download "$SDK_GH_TAG" \
+              --repo "$SDK_GH_REPO" \
+              --pattern "$SDK_GH_ASSET" \
+              --dir "$dl_dir"
+            archive_path="$(find "$dl_dir" -maxdepth 1 -type f | sort | head -n 1 || true)"
+          else
+            echo "Downloading HarmonyOS Command Line Tools from private HTTPS/OSS storage..."
+            archive_name="command-line-tools-linux.archive"
+            url_no_query="${CLI_URL%%\?*}"
+            case "$url_no_query" in
+              *.tar.xz) archive_name="command-line-tools-linux.tar.xz" ;;
+              *.tar.gz) archive_name="command-line-tools-linux.tar.gz" ;;
+              *.tgz) archive_name="command-line-tools-linux.tgz" ;;
+              *.zip) archive_name="command-line-tools-linux.zip" ;;
+            esac
+            archive_path="$dl_dir/$archive_name"
+            curl_args=(-fL --retry 3 --retry-delay 5 -o "$archive_path")
+            if [ -n "${CLI_AUTH_HEADER:-}" ]; then
+              curl_args+=(-H "$CLI_AUTH_HEADER")
+            fi
+            curl "${curl_args[@]}" "$CLI_URL"
+          fi
+
+          if [ -z "$archive_path" ] || [ ! -f "$archive_path" ]; then
+            echo "::error::Failed to download HarmonyOS Command Line Tools archive from private storage." >&2
+            exit 1
+          fi
+
+          echo "$expected_sha  $archive_path" | sha256sum -c -
+
+          case "$archive_path" in
+            *.zip)
+              unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
+              ;;
+            *.tar.gz|*.tgz)
+              tar -xzf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+              ;;
+            *.tar.xz)
+              tar -xJf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+              ;;
+            *)
+              if unzip -tq "$archive_path" >/dev/null 2>&1; then
+                unzip -q "$archive_path" -d "$OHOS_CLI_CACHE_DIR"
+              else
+                tar -xf "$archive_path" -C "$OHOS_CLI_CACHE_DIR"
+              fi
+              ;;
+          esac
+          rm -rf "$dl_dir"
 
           find "$OHOS_CLI_CACHE_DIR" \( -path '*/bin/*' -o -name 'hvigorw' -o -name 'ohpm' -o -name 'node' \) -type f -exec chmod +x {} + 2>/dev/null || true
 
@@ -419,10 +479,10 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
-            deps/.archives
-          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+            .cache_keys
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
           restore-keys: |
-            ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-
+            ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-
             ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-
 
       - name: Prepare pinned HarmonyOS arm64 WebRTC SDK
@@ -464,18 +524,18 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
-            deps/.archives
-          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.sdk_cache_key }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+            .cache_keys
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
 
       - name: Restore ccache
         if: steps.config.outputs.use_ccache == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
+          key: ohos-arm64-${{ steps.config.outputs.cli_sha256 }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
-            ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-
-            ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-
+            ohos-arm64-${{ steps.config.outputs.cli_sha256 }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-
+            ohos-arm64-${{ steps.config.outputs.cli_sha256 }}-ccache-${{ steps.config.outputs.kernel_preset }}-
 
       - name: Configure, build, and stage HarmonyOS C++ NAPI kernel
         id: ohos-napi-build
@@ -525,7 +585,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ohos-arm64-${{ steps.config.outputs.sdk_cache_key }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
+          key: ohos-arm64-${{ steps.config.outputs.cli_sha256 }}-ccache-${{ steps.config.outputs.kernel_preset }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Decode HarmonyOS release signing material
         if: steps.config.outputs.build_mode == 'release'
@@ -553,7 +613,7 @@ jobs:
             echo "COHAVORA_OHOS_CERTPATH=$cert_file"
           } >> "$GITHUB_ENV"
 
-      - name: Build HarmonyOS HAP via ohpm and hvigorw
+      - name: Build HarmonyOS HAP and APP via ohpm and hvigorw
         shell: bash
         env:
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
@@ -571,13 +631,18 @@ jobs:
             export COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1
           fi
           "$HVIGORW_BIN" assembleHap --mode module -p module=entry@default -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
+          if [ "$BUILD_MODE" = "release" ]; then
+            "$HVIGORW_BIN" assembleApp --mode project -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
+          fi
 
-      - name: Stage HAP, run release/hygiene verification, and generate SHA-256 sums
+      - name: Stage HAP/APP, run release/hygiene verification, and generate SHA-256 sums
         shell: bash
         env:
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
           COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
-          COHAVORA_OHOS_EXPECTED_CERT_SHA256: ${{ vars.COHAVORA_OHOS_EXPECTED_CERT_SHA256 }}
+          EXPECTED_CERT_SHA256: ${{ steps.config.outputs.expected_cert_sha256 }}
+          PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
         run: |
           set -euo pipefail
           rm -rf "$OHOS_FINAL_DIR"
@@ -593,6 +658,10 @@ jobs:
           print(match.group(1))
           PY
           )"
+          if [ "$PUBLISH_DRAFT" = "true" ] && [ "$RELEASE_TAG" != "v${app_version}" ]; then
+            echo "::error::HarmonyOS app versionName '${app_version}' does not match release_tag '${RELEASE_TAG}'." >&2
+            exit 1
+          fi
 
           out_dir="harmony/entry/build/default/outputs/default"
           case "$BUILD_MODE" in
@@ -600,20 +669,78 @@ jobs:
               src="$out_dir/entry-default-signed.hap"
               dst="$OHOS_FINAL_DIR/Cohavora-${app_version}-ohos-arm64-release.hap"
               cp "$src" "$dst"
+              if [ -z "${EXPECTED_CERT_SHA256:-}" ]; then
+                echo "::error::COHAVORA_OHOS_EXPECTED_CERT_SHA256 is required for release HAP verification." >&2
+                exit 1
+              fi
+              if [ -z "${COHAVORA_OHOS_HAP_SIGN_TOOL:-}" ] || [ ! -f "$COHAVORA_OHOS_HAP_SIGN_TOOL" ]; then
+                echo "::error::hap-sign-tool.jar is required for cryptographic release HAP verification." >&2
+                exit 1
+              fi
               verify_args=(
                 -B harmony/scripts/verify_ohos_release.py
                 --hap "$dst"
                 --cert "$COHAVORA_OHOS_CERTPATH"
                 --pubkey-hex "$COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX"
+                --expected-cert-sha256 "$EXPECTED_CERT_SHA256"
+                --hap-sign-tool "$COHAVORA_OHOS_HAP_SIGN_TOOL"
                 --deveco-home "$DEVECO_HOME"
               )
-              if [ -n "${COHAVORA_OHOS_EXPECTED_CERT_SHA256// /}" ]; then
-                verify_args+=(--expected-cert-sha256 "$COHAVORA_OHOS_EXPECTED_CERT_SHA256")
-              fi
-              if [ -n "${COHAVORA_OHOS_HAP_SIGN_TOOL:-}" ]; then
-                verify_args+=(--hap-sign-tool "$COHAVORA_OHOS_HAP_SIGN_TOOL")
-              fi
               python3 "${verify_args[@]}"
+
+              shopt -s nullglob
+              signed_apps=(harmony/build/outputs/default/*-signed.app)
+              if [ "${#signed_apps[@]}" -ne 1 ]; then
+                echo "::error::Expected exactly 1 signed .app under harmony/build/outputs/default/, found ${#signed_apps[@]}: ${signed_apps[*]:-(none)}" >&2
+                exit 1
+              fi
+              dst_app="$OHOS_FINAL_DIR/Cohavora-${app_version}-ohos-arm64-release.app"
+              cp "${signed_apps[0]}" "$dst_app"
+              ls -lh "$dst_app"
+
+              app_verify_dir="${RUNNER_TEMP}/ohos-app-verify"
+              rm -rf "$app_verify_dir"
+              mkdir -p "$app_verify_dir"
+              java -jar "$COHAVORA_OHOS_HAP_SIGN_TOOL" verify-app \
+                -inFile "$dst_app" \
+                -outCertChain "$app_verify_dir/cert-chain.cer" \
+                -outProfile "$app_verify_dir/profile.p7b"
+              python3 -B - "$dst_app" "$app_verify_dir/cert-chain.cer" "$EXPECTED_CERT_SHA256" <<'PY'
+          import base64
+          import hashlib
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          app_path = Path(sys.argv[1])
+          chain_path = Path(sys.argv[2])
+          expected_sha = sys.argv[3].strip().lower()
+
+          with zipfile.ZipFile(app_path, "r") as zf:
+              haps = [n for n in zf.namelist() if n.endswith(".hap")]
+              if not haps:
+                  raise SystemExit(f"Signed .app archive contains no .hap payload: {app_path}")
+              print(f"Verified .app archive contains HAP payload(s): {haps}")
+
+          pem_blocks = re.findall(
+              r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----",
+              chain_path.read_text(encoding="utf-8", errors="replace"),
+              flags=re.S,
+          )
+          if not pem_blocks:
+              raise SystemExit("verify-app did not output any PEM certificates for .app")
+          cert_shas = [
+              hashlib.sha256(base64.b64decode("".join(b.split()))).hexdigest()
+              for b in pem_blocks
+          ]
+          if expected_sha not in cert_shas:
+              raise SystemExit(
+                  f".app signer cert chain SHA-256 mismatch: expected {expected_sha}, got {cert_shas}"
+              )
+          print(f"Verified signed .app cryptographic signature and cert SHA-256: {expected_sha}")
+          PY
+              rm -rf "$app_verify_dir"
               ;;
             unsigned-release)
               src="$out_dir/entry-default-unsigned.hap"
@@ -638,15 +765,21 @@ jobs:
           (
             cd "$OHOS_FINAL_DIR"
             shopt -s nullglob
-            files=(*.hap)
-            sha256sum "${files[@]}" > SHA256SUMS-ohos-arm64.txt
+            files=(*.hap *.app)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "::error::No HarmonyOS .hap/.app artifacts found in $OHOS_FINAL_DIR." >&2
+              exit 1
+            fi
+            IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
+            unset IFS
+            sha256sum "${sorted[@]}" > SHA256SUMS-ohos-arm64.txt
             cat SHA256SUMS-ohos-arm64.txt
           )
 
       - name: Clean up decoded HarmonyOS signing material
         if: always()
         shell: bash
-        run: rm -rf "${RUNNER_TEMP}/ohos-signing"
+        run: rm -rf "${RUNNER_TEMP}/ohos-signing" "${RUNNER_TEMP}/ohos-cli-download"
 
       - name: Upload HarmonyOS artifacts
         uses: actions/upload-artifact@v4
@@ -661,8 +794,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          verify_tag_and_sha() {
+            local tag_refs tag_commit expected_sha
+            tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+            if [ -z "$tag_refs" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+              exit 1
+            fi
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+            if [ -z "$tag_commit" ]; then
+              tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+            fi
+            tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+            expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+              exit 1
+            fi
+          }
+
+          check_draft_status() {
+            local rel_state rel_rc rel_err_lc
+            set +e
+            rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+            rel_rc=$?
+            set -e
+            if [ "$rel_rc" -eq 0 ]; then
+              if [ "$rel_state" != "true" ]; then
+                echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+                exit 1
+              fi
+              echo "exists-draft"
+            else
+              rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$rel_err_lc" == *"release not found"* ]]; then
+                echo "missing"
+              else
+                echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+                exit 1
+              fi
+            fi
+          }
+
           shopt -s nullglob
           files=("$OHOS_FINAL_DIR"/*)
           if [ "${#files[@]}" -eq 0 ]; then
@@ -670,12 +846,22 @@ jobs:
             exit 1
           fi
           notes="$(cat <<'EOF'
-          Signed HarmonyOS NEXT arm64-v8a HAP artifacts built via GitHub Actions.
+          Signed HarmonyOS NEXT arm64-v8a HAP and AppGallery APP artifacts built via GitHub Actions.
 
           **Before publishing this draft release**: download the signed HAP and run `packaging/updates/ohos_update_manifest.py` offline with the Ed25519 release private key and verify the manifest without modifying the HAP bytes.
           EOF
           )"
-          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
-            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
-              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          verify_tag_and_sha
+          draft_state="$(check_draft_status)"
+          if [ "$draft_state" = "exists-draft" ]; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          else
+            if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
+              draft_state="$(check_draft_status)"
+              if [ "$draft_state" != "exists-draft" ]; then
+                echo "::error::Failed to create Draft Release '${RELEASE_TAG}' and could not confirm an existing draft release (state=${draft_state})." >&2
+                exit 1
+              fi
+              gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            fi
           fi

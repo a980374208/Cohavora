@@ -118,6 +118,9 @@ private:
     void executeVerifiedLaunch(quint64 generation);
     bool exportDirectoryMatchesPath() const;
     bool isCurrent(QNetworkReply *reply, quint64 generation) const;
+    QString manifestWatermarkSettingsKey() const;
+    void loadPersistedManifestWatermark();
+    void persistManifestWatermarkIfAdvanced(qint64 publishedAtEpochSec);
 
     Configuration configuration_;
     QString currentVersion_;
@@ -135,6 +138,7 @@ private:
     QByteArray manifestBytes_;
     std::optional<Release> bestManifestCandidate_;
     qint64 highestSeenPublishedAtSec_ = 0;
+    qint64 persistedPublishedAtSec_ = 0;
     std::array<std::uint8_t, 32> lastVerifiedManifestDigest_{};
     qint64 receivedBytes_ = 0;
     bool drainQueued_ = false;

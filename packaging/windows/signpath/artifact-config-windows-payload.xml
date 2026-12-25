@@ -19,7 +19,9 @@
              company-name="Cohavora">
       <authenticode-sign />
     </pe-file>
-    <pe-file-set>
+    <pe-file-set product-name="Cohavora"
+                 product-version="${version}"
+                 company-name="Cohavora">
       <include path="renderers/cohavora-render-dx11.dll" min-matches="0" max-matches="1" />
       <include path="renderers/cohavora-render-opengl.dll" min-matches="0" max-matches="1" />
       <for-each>

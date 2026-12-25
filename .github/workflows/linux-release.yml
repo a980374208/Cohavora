@@ -63,6 +63,9 @@ jobs:
           INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          VAR_LINUX_UPDATE_PRIMARY_URL: ${{ vars.COHAVORA_LINUX_UPDATE_PRIMARY_URL }}
+          VAR_LINUX_UPDATE_FALLBACK_URL: ${{ vars.COHAVORA_LINUX_UPDATE_FALLBACK_URL }}
+          VAR_LINUX_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
@@ -85,9 +88,44 @@ jobs:
             echo "::error::debian_revision must be a positive integer, got '$debian_revision'." >&2
             exit 1
           fi
-          if [ "$publish_draft" = "true" ] && [ -z "${release_tag// /}" ]; then
-            echo "::error::publish_draft_release=true requires a tag push or a non-empty release_tag input." >&2
+          release_tag="${release_tag#"${release_tag%%[![:space:]]*}"}"
+          release_tag="${release_tag%"${release_tag##*[![:space:]]}"}"
+          if [ -n "$release_tag" ]; then
+            if [[ "$release_tag" == *$'\n'* ]] || [[ "$release_tag" == *$'\r'* ]] || [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::release_tag must match strict SemVer 'vX.Y.Z' with no leading zeroes, got '$release_tag'." >&2
+              exit 1
+            fi
+          fi
+          if { [ "$EVENT_NAME" = "push" ] || [ "$publish_draft" = "true" ]; } && [[ ! "$release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::publish_draft_release=true requires a tag push or a valid strict SemVer release_tag input (vX.Y.Z)." >&2
             exit 1
+          fi
+
+          linux_update_primary="${VAR_LINUX_UPDATE_PRIMARY_URL:-}"
+          linux_update_fallback="${VAR_LINUX_UPDATE_FALLBACK_URL:-}"
+          linux_update_pubkey="${VAR_LINUX_UPDATE_PUBLIC_KEY_HEX:-}"
+          linux_update_primary="${linux_update_primary#"${linux_update_primary%%[![:space:]]*}"}"
+          linux_update_primary="${linux_update_primary%"${linux_update_primary##*[![:space:]]}"}"
+          linux_update_fallback="${linux_update_fallback#"${linux_update_fallback%%[![:space:]]*}"}"
+          linux_update_fallback="${linux_update_fallback%"${linux_update_fallback##*[![:space:]]}"}"
+          linux_update_pubkey="$(printf '%s' "$linux_update_pubkey" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -n "$linux_update_primary" ] || [ -n "$linux_update_pubkey" ] || [ -n "$linux_update_fallback" ]; then
+            if [ -z "$linux_update_primary" ] || [ -z "$linux_update_pubkey" ]; then
+              echo "::error::COHAVORA_LINUX_UPDATE_PRIMARY_URL and COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX must both be set when configuring the Linux update channel." >&2
+              exit 1
+            fi
+            if [[ ! "$linux_update_primary" =~ ^https:// ]] || [[ "$linux_update_primary" == *$'\n'* ]] || [[ "$linux_update_primary" == *$'\r'* ]]; then
+              echo "::error::COHAVORA_LINUX_UPDATE_PRIMARY_URL must be a single-line HTTPS URL." >&2
+              exit 1
+            fi
+            if [ -n "$linux_update_fallback" ] && { [[ ! "$linux_update_fallback" =~ ^https:// ]] || [[ "$linux_update_fallback" == *$'\n'* ]] || [[ "$linux_update_fallback" == *$'\r'* ]]; }; then
+              echo "::error::COHAVORA_LINUX_UPDATE_FALLBACK_URL must be a single-line HTTPS URL." >&2
+              exit 1
+            fi
+            if [[ ! "$linux_update_pubkey" =~ ^[0-9a-f]{64}$ ]] || [[ "$linux_update_pubkey" =~ ^0{64}$ ]]; then
+              echo "::error::COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX must be 64 non-zero hex characters." >&2
+              exit 1
+            fi
           fi
 
           {
@@ -108,10 +146,71 @@ jobs:
             echo "CMAKE_CACHE_DIR=${RUNNER_TEMP}/cmake-3.31.6"
             echo "LINUX_FINAL_DIR=out/linux-release/final"
             echo "LINUX_DBGSYM_DIR=out/linux-release/dbgsym"
+            echo "COHAVORA_LINUX_UPDATE_PRIMARY_URL=$linux_update_primary"
+            echo "COHAVORA_LINUX_UPDATE_FALLBACK_URL=$linux_update_fallback"
+            echo "COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX=$linux_update_pubkey"
           } >> "$GITHUB_ENV"
 
       - name: Checkout repository and desktop UI submodules
         uses: actions/checkout@v4
+
+      - name: Verify release tag and draft target (preflight)
+        if: steps.config.outputs.publish_draft_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cmake_version="$(python3 -B - <<'PY'
+          import re
+          from pathlib import Path
+          m = re.search(r"project\(\s*Cohavora\s+VERSION\s+((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))", Path("CMakeLists.txt").read_text(encoding="utf-8"))
+          if not m:
+              raise SystemExit("Failed to parse strict SemVer PROJECT_VERSION from CMakeLists.txt")
+          print(m.group(1))
+          PY
+          )"
+          if [ "$RELEASE_TAG" != "v${cmake_version}" ]; then
+            echo "::error::release_tag '${RELEASE_TAG}' does not match CMakeLists.txt version 'v${cmake_version}'." >&2
+            exit 1
+          fi
+          tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+          if [ -z "$tag_refs" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+            exit 1
+          fi
+          tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+          fi
+          tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+          expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+            exit 1
+          fi
+
+          set +e
+          rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+          rel_rc=$?
+          set -e
+          if [ "$rel_rc" -eq 0 ]; then
+            if [ "$rel_state" != "true" ]; then
+              echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+              exit 1
+            fi
+            echo "Verified existing GitHub Release '${RELEASE_TAG}' is still a draft."
+          else
+            rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$rel_err_lc" == *"release not found"* ]]; then
+              echo "Release '${RELEASE_TAG}' does not exist yet; a new Draft Release will be created."
+            else
+              echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+              exit 1
+            fi
+          fi
 
       - name: Initialize public src/ui/tdesktop submodules
         shell: bash
@@ -193,6 +292,8 @@ jobs:
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
           DEBIAN_REVISION: ${{ steps.config.outputs.debian_revision }}
           USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
+          PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
+          RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
         run: |
           set -euo pipefail
           mkdir -p out "$CCACHE_DIR"
@@ -239,9 +340,20 @@ jobs:
 
           configure_args=(
             --preset ubuntu-x64-release
+            -DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF
+            -DCOHAVORA_REQUIRE_UI_TRANSLATIONS=ON
             "-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=$PWD/deps/webrtc/metadata/package.json"
             "-DCPACK_DEBIAN_PACKAGE_RELEASE=$DEBIAN_REVISION"
           )
+          if [ -n "${COHAVORA_LINUX_UPDATE_PRIMARY_URL:-}" ] && [ -n "${COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX:-}" ]; then
+            configure_args+=(
+              "-DCOHAVORA_LINUX_UPDATE_PRIMARY_URL=$COHAVORA_LINUX_UPDATE_PRIMARY_URL"
+              "-DCOHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX=$COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX"
+            )
+            if [ -n "${COHAVORA_LINUX_UPDATE_FALLBACK_URL:-}" ]; then
+              configure_args+=("-DCOHAVORA_LINUX_UPDATE_FALLBACK_URL=$COHAVORA_LINUX_UPDATE_FALLBACK_URL")
+            fi
+          fi
           if [ "$INCLUDE_HEVC" = "true" ]; then
             configure_args+=(-DCOHAVORA_LINUX_INCLUDE_HEVC=ON)
           fi
@@ -304,6 +416,12 @@ jobs:
           test "${#deb_files[@]}" -gt 0
           test "${#txz_files[@]}" -gt 0
           dpkg-deb --info "${deb_files[0]}"
+          deb_pkg_ver="$(dpkg-deb -f "${deb_files[0]}" Version)"
+          app_version="${deb_pkg_ver%-*}"
+          if [ "${PUBLISH_DRAFT:-false}" = "true" ] && [ "${RELEASE_TAG:-}" != "v${app_version}" ]; then
+            echo "::error::Built DEB package version '${deb_pkg_ver}' (app '${app_version}') does not match release_tag '${RELEASE_TAG}'." >&2
+            exit 1
+          fi
 
           shopt -s nullglob
           ddeb_files=("$LINUX_FINAL_DIR"/*.ddeb)
@@ -357,6 +475,11 @@ jobs:
             -e USE_CCACHE \
             -e CCACHE_DIR \
             -e GITHUB_WORKSPACE \
+            -e PUBLISH_DRAFT \
+            -e RELEASE_TAG \
+            -e COHAVORA_LINUX_UPDATE_PRIMARY_URL \
+            -e COHAVORA_LINUX_UPDATE_FALLBACK_URL \
+            -e COHAVORA_LINUX_UPDATE_PUBLIC_KEY_HEX \
             ubuntu:22.04 bash -euo pipefail "$container_script"
           rm -f "$container_script"
 
@@ -387,8 +510,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.config.outputs.release_tag }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          verify_tag_and_sha() {
+            local tag_refs tag_commit expected_sha
+            tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+            if [ -z "$tag_refs" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not exist on origin. Push the tag on commit ${GITHUB_SHA} before publishing a Draft Release." >&2
+              exit 1
+            fi
+            tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}^{}" '$2 == t { print $1; exit }')"
+            if [ -z "$tag_commit" ]; then
+              tag_commit="$(printf '%s\n' "$tag_refs" | awk -v t="refs/tags/${RELEASE_TAG}" '$2 == t { print $1; exit }')"
+            fi
+            tag_commit="$(printf '%s' "$tag_commit" | tr '[:upper:]' '[:lower:]')"
+            expected_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$tag_commit" ] || [ "$tag_commit" != "$expected_sha" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' points to commit '${tag_commit:-<empty>}', expected current build SHA '${expected_sha}'." >&2
+              exit 1
+            fi
+          }
+
+          check_draft_status() {
+            local rel_state rel_rc rel_err_lc
+            set +e
+            rel_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq 'if .isDraft == true then "true" else "false" end' 2>&1)"
+            rel_rc=$?
+            set -e
+            if [ "$rel_rc" -eq 0 ]; then
+              if [ "$rel_state" != "true" ]; then
+                echo "::error::Refusing to modify already-published GitHub Release '${RELEASE_TAG}' (isDraft=${rel_state})." >&2
+                exit 1
+              fi
+              echo "exists-draft"
+            else
+              rel_err_lc="$(printf '%s' "$rel_state" | tr '[:upper:]' '[:lower:]')"
+              if [[ "$rel_err_lc" == *"release not found"* ]]; then
+                echo "missing"
+              else
+                echo "::error::Failed to query GitHub Release '${RELEASE_TAG}' state: ${rel_state}" >&2
+                exit 1
+              fi
+            fi
+          }
+
           shopt -s nullglob
           files=("$LINUX_FINAL_DIR"/*)
           if [ "${#files[@]}" -eq 0 ]; then
@@ -401,7 +567,17 @@ jobs:
           **Before publishing this draft release**: download the final packages and run `packaging/updates/linux_update_manifest.py` offline with the Ed25519 release private key if publishing signed update metadata.
           EOF
           )"
-          if ! gh release upload "$RELEASE_TAG" "${files[@]}" --clobber; then
-            gh release create "$RELEASE_TAG" "${files[@]}" --draft --title "Cohavora $RELEASE_TAG" --notes "$notes" \
-              || gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          verify_tag_and_sha
+          draft_state="$(check_draft_status)"
+          if [ "$draft_state" = "exists-draft" ]; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          else
+            if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
+              draft_state="$(check_draft_status)"
+              if [ "$draft_state" != "exists-draft" ]; then
+                echo "::error::Failed to create Draft Release '${RELEASE_TAG}' and could not confirm an existing draft release (state=${draft_state})." >&2
+                exit 1
+              fi
+              gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            fi
           fi
