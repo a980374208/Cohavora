@@ -167,7 +167,7 @@ if ($ChineseMessagesFile) {
 & $Iscc @IsccArguments $InstallerScript
 if ($LASTEXITCODE -ne 0) { throw 'ISS packaging or Authenticode signing failed.' }
 
-$Installer = Join-Path $OutputDir "Cohavora-$AppVersion-x64-Setup.exe"
+$Installer = Join-Path $OutputDir "Cohavora-$AppVersion-windows-x64-Setup.exe"
 $Signature = Get-AuthenticodeSignature -LiteralPath $Installer
 if (-not $Signature.SignerCertificate -or $Signature.SignerCertificate.Thumbprint -ne $CertificateThumbprint -or
         $Signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupported', 'Incompatible')) {

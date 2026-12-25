@@ -413,7 +413,7 @@ jobs:
           shopt -s nullglob
           deb_files=("$LINUX_FINAL_DIR"/*.deb)
           txz_files=("$LINUX_FINAL_DIR"/Cohavora-*.tar.xz)
-          test "${#deb_files[@]}" -gt 0
+          test "${#deb_files[@]}" -eq 1
           test "${#txz_files[@]}" -gt 0
           dpkg-deb --info "${deb_files[0]}"
           deb_pkg_ver="$(dpkg-deb -f "${deb_files[0]}" Version)"
@@ -421,6 +421,10 @@ jobs:
           if [ "${PUBLISH_DRAFT:-false}" = "true" ] && [ "${RELEASE_TAG:-}" != "v${app_version}" ]; then
             echo "::error::Built DEB package version '${deb_pkg_ver}' (app '${app_version}') does not match release_tag '${RELEASE_TAG}'." >&2
             exit 1
+          fi
+          deb_dst="$LINUX_FINAL_DIR/Cohavora-${app_version}-Ubuntu22.04-amd64.deb"
+          if [ "${deb_files[0]}" != "$deb_dst" ]; then
+            mv "${deb_files[0]}" "$deb_dst"
           fi
 
           shopt -s nullglob

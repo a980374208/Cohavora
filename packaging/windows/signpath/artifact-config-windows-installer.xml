@@ -6,7 +6,7 @@
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="Cohavora-*-x64-Setup.exe"
+    <pe-file path="Cohavora-*-windows-x64-Setup.exe"
              product-name="Cohavora"
              product-version="${version}"
              company-name="Cohavora">

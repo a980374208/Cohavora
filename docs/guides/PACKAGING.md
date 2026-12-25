@@ -70,7 +70,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed' }
 Verify a production-signed installer (non-zero exit codes including warnings must be resolved):
 
 ```powershell
-$Installer = 'out/installer/Cohavora-<version>-x64-Setup.exe'
+$Installer = 'out/installer/Cohavora-<version>-windows-x64-Setup.exe'
 & $SignTool verify /pa /all /tw $Installer
 if ($LASTEXITCODE -ne 0) { throw 'Installer Authenticode verification failed' }
 ```
@@ -86,12 +86,12 @@ After verifying the installer signature, generate the Ed25519-signed `latest.jso
 
 ### SignPath Cloud Signing (Pre-Signed Uninstaller)
 
-For official Windows code signing via **SignPath.io / SignPath Foundation** (no local private key), the repository provides a two-pass external pre-signing workflow so `Cohavora.exe`, the installed uninstaller (`unins000.exe`), and `Cohavora-<version>-x64-Setup.exe` are all Authenticode-signed without re-signing third-party LGPL FFmpeg DLLs (`avcodec-61.dll` / `avutil-59.dll`). See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md).
+For official Windows code signing via **SignPath.io / SignPath Foundation** (no local private key), the repository provides a two-pass external pre-signing workflow so `Cohavora.exe`, the installed uninstaller (`unins000.exe`), and `Cohavora-<version>-windows-x64-Setup.exe` are all Authenticode-signed without re-signing third-party LGPL FFmpeg DLLs (`avcodec-61.dll` / `avutil-59.dll`). See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md).
 
 1. **SignPath & GitHub Setup**:
    - Under the `cohavora` project's **Artifact Configurations**, create:
      - slug `windows-payload` from [artifact-config-windows-payload.xml](../../packaging/windows/signpath/artifact-config-windows-payload.xml) (`Cohavora.exe`, `uninstaller.exe`, and optional `renderers/cohavora-render-*.dll`);
-     - slug `windows-installer` from [artifact-config-windows-installer.xml](../../packaging/windows/signpath/artifact-config-windows-installer.xml) (`Cohavora-*-x64-Setup.exe`).
+     - slug `windows-installer` from [artifact-config-windows-installer.xml](../../packaging/windows/signpath/artifact-config-windows-installer.xml) (`Cohavora-*-windows-x64-Setup.exe`).
    - Ensure the SignPath GitHub App is installed for Origin Verification, and add repository Secret `SIGNPATH_API_TOKEN` and Variable `SIGNPATH_ORGANIZATION_ID`.
 2. **Two-Pass Workflow**:
    - [windows-release-signpath.yml](../../.github/workflows/windows-release-signpath.yml) runs on GitHub-hosted `windows-2025` runners and invokes [signpath-installer.ps1](../../packaging/windows/signpath-installer.ps1):

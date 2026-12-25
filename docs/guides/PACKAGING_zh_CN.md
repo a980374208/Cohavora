@@ -72,12 +72,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 `$q` 和 `$f` 是 Inno Setup 签名命令占位符：`$q` 表示引号，`$f` 已包含待签文件路径的引号。上面使用单引号格式字符串，避免 PowerShell 提前展开占位符；云签名工具同样通过 `/Scohavora=` 传入命令并以 `$f` 接收文件路径。证书位于本机计算机证书库时按工具配置增加 `/sm`。签名失败不自动重试，避免重复凭据提示或远程签名请求。
 
-直接编译 ISS 且未覆盖参数时，默认读取 `../Cohavora-test/build-debug/src/app/Release/`，输出至 `out/installer/Cohavora-<版本>-x64-Setup.exe`；使用标准 Release 预设时须像上例一样显式传入 `AppBuildDir`。版本来自 `Cohavora.exe` 的版本资源，与构建该 EXE 时的 CMake `PROJECT_VERSION` 一致，无需在安装脚本中另行维护。缺少 EXE、版本资源、中文语言文件（或启用 `ExternalRenderers` 时缺少任一渲染 DLL），编译会明确报错。
+直接编译 ISS 且未覆盖参数时，默认读取 `../Cohavora-test/build-debug/src/app/Release/`，输出至 `out/installer/Cohavora-<版本>-windows-x64-Setup.exe`；使用标准 Release 预设时须像上例一样显式传入 `AppBuildDir`。版本来自 `Cohavora.exe` 的版本资源，与构建该 EXE 时的 CMake `PROJECT_VERSION` 一致，无需在安装脚本中另行维护。缺少 EXE、版本资源、中文语言文件（或启用 `ExternalRenderers` 时缺少任一渲染 DLL），编译会明确报错。
 
 ISCC 签署最终安装包、卸载程序及其需要的临时副本；打包前已构建的应用 EXE 和 renderer DLL 不会因此自动获得签名。卸载程序签名缓存保存在输出目录；更换证书或签名策略时使用新的输出目录。签名打包不要传入 ISCC 的禁用签名参数。使用受信任证书及时间戳后，用下列 Microsoft SignTool 命令验证最终安装包，所有非零退出码（含警告）均需处理；本机自签名且未加时间戳的包默认不会通过这项公众信任检查：
 
 ```powershell
-$Installer = 'out/installer/Cohavora-<版本>-x64-Setup.exe'
+$Installer = 'out/installer/Cohavora-<版本>-windows-x64-Setup.exe'
 & $SignTool verify /pa /all /tw $Installer
 if ($LASTEXITCODE -ne 0) { throw '安装包 Authenticode 验证失败或存在警告' }
 ```
@@ -114,12 +114,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 
 ### SignPath 云签名（含卸载程序预签）
 
-使用 **SignPath.io / SignPath Foundation** 进行 Windows 正式代码签名时（无本地私钥），仓库提供两段式外部预签流程，确保 `Cohavora.exe`、安装后卸载程序 `unins000.exe` 及最终 `Cohavora-<版本>-x64-Setup.exe` 全部携带有效 Authenticode 签名，且不会对第三方 LGPL FFmpeg 运行库（`avcodec-61.dll` / `avutil-59.dll`）重签。签名政策详见 [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md)。
+使用 **SignPath.io / SignPath Foundation** 进行 Windows 正式代码签名时（无本地私钥），仓库提供两段式外部预签流程，确保 `Cohavora.exe`、安装后卸载程序 `unins000.exe` 及最终 `Cohavora-<版本>-windows-x64-Setup.exe` 全部携带有效 Authenticode 签名，且不会对第三方 LGPL FFmpeg 运行库（`avcodec-61.dll` / `avutil-59.dll`）重签。签名政策详见 [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md)。
 
 1. **SignPath 控制台与 GitHub Secrets 配置**：
    - 在 SignPath 项目 `cohavora` 的 **Artifact Configurations** 中新增两份配置：
      - slug `windows-payload`：导入 [artifact-config-windows-payload.xml](../../packaging/windows/signpath/artifact-config-windows-payload.xml)（覆盖 `Cohavora.exe`、`uninstaller.exe` 及可选 `renderers/cohavora-render-*.dll`）；
-     - slug `windows-installer`：导入 [artifact-config-windows-installer.xml](../../packaging/windows/signpath/artifact-config-windows-installer.xml)（覆盖 `Cohavora-*-x64-Setup.exe`）。
+     - slug `windows-installer`：导入 [artifact-config-windows-installer.xml](../../packaging/windows/signpath/artifact-config-windows-installer.xml)（覆盖 `Cohavora-*-windows-x64-Setup.exe`）。
    - 确认已安装 SignPath GitHub App 并启用 Origin Verification；在 GitHub 仓库配置 Secret `SIGNPATH_API_TOKEN` 与 Variable `SIGNPATH_ORGANIZATION_ID`。
 2. **两段式预签工作流**：
    - [windows-release-signpath.yml](../../.github/workflows/windows-release-signpath.yml) 运行于 GitHub 托管 `windows-2025` Runner，调用 [signpath-installer.ps1](../../packaging/windows/signpath-installer.ps1)：

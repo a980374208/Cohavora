@@ -15,7 +15,7 @@ Only official artifacts built from the public GitHub repository are signed:
 - `Cohavora.exe` — the native Windows x64 desktop application executable (packaged inside the Windows installer).
 - Pre-signed Inno Setup uninstaller stub (`uninst-*.e32` / `.e64`, staged as `uninstaller.exe` during signing and restored into `SignedUninstallerDir` before installer compilation), ensuring the installed `unins000.exe` carries a valid Authenticode signature.
 - Optional standalone renderer modules (`renderers/cohavora-render-dx11.dll`, `renderers/cohavora-render-opengl.dll`) when built with `-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF`.
-- `Cohavora-<version>-x64-Setup.exe` — the final Inno Setup installer wrapping the already-signed payload and pre-signed uninstaller stub.
+- `Cohavora-<version>-windows-x64-Setup.exe` — the final Inno Setup installer wrapping the already-signed payload and pre-signed uninstaller stub.
 
 ### Explicitly excluded
 
@@ -45,10 +45,10 @@ Cohavora is an open-source, self-hosted conferencing client. It does not transmi
 
 ## 6. Verifying Signatures and Update Manifests
 
-1. Right-click the downloaded `Cohavora-<version>-x64-Setup.exe` or `Cohavora.exe`, open **Properties → Digital Signatures**, and verify the signer is **SignPath Foundation**.
+1. Right-click the downloaded `Cohavora-<version>-windows-x64-Setup.exe` or `Cohavora.exe`, open **Properties → Digital Signatures**, and verify the signer is **SignPath Foundation**.
 2. Or run Microsoft `signtool.exe` from the Windows SDK:
    ```powershell
-   signtool verify /pa /all /tw Cohavora-<version>-x64-Setup.exe
+   signtool verify /pa /all /tw Cohavora-<version>-windows-x64-Setup.exe
    ```
 3. Windows Authenticode signing and Cohavora's Ed25519 update manifest (`latest.json`) are complementary:
    - **SignPath** authenticates the Windows PE executables and installer binaries (`WinVerifyTrust` enforced before launching updates, optionally pinned via `COHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES="SignPath Foundation"`).

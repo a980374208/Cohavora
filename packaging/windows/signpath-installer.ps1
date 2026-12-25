@@ -507,7 +507,7 @@ if ($Action -eq 'BuildInstaller') {
         throw "ISCC Pass 2 did not report reusing the pre-signed uninstaller file: $($pass2.Combined)"
     }
 
-    $unsignedInstaller = Join-Path $InstallerUnsignedDir "Cohavora-$($state.app_version)-x64-Setup.exe"
+    $unsignedInstaller = Join-Path $InstallerUnsignedDir "Cohavora-$($state.app_version)-windows-x64-Setup.exe"
     if (-not (Test-Path -LiteralPath $unsignedInstaller -PathType Leaf)) {
         $listing = Format-DirectoryContents $InstallerUnsignedDir
         throw "Expected installer '$unsignedInstaller' was not created. Contents: $listing"
@@ -535,7 +535,7 @@ if ($Action -eq 'VerifyFinal') {
 
     $FinalOutputDir = Resolve-FullPath $FinalOutputDir
     $state = Get-ValidatedState $WorkDir
-    $installerName = "Cohavora-$($state.app_version)-x64-Setup.exe"
+    $installerName = "Cohavora-$($state.app_version)-windows-x64-Setup.exe"
     $portableZipName = "Cohavora-$($state.app_version)-Windows-x64.zip"
 
     $installerRoot = Resolve-ArtifactDirectory -InputDir $SignedInstallerDir -ExtractDir $InstallerExtractedDir

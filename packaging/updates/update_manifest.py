@@ -297,7 +297,7 @@ def release_settings(args: argparse.Namespace) -> dict:
             raise ManifestError("release config force_update must be a JSON boolean")
         allow_http_primary = bool(getattr(args, "allow_http_primary", False))
         primary = validate_url(config["download_url"], allow_http_primary=allow_http_primary)
-        fallback = validate_url(config.get("fallback_download_url", f"{GITHUB_RELEASES}/v{version}/Cohavora-{version}-x64-Setup.exe"))
+        fallback = validate_url(config.get("fallback_download_url", f"{GITHUB_RELEASES}/v{version}/Cohavora-{version}-windows-x64-Setup.exe"))
         if urlsplit(fallback).scheme != "https":
             raise ManifestError("fallback_download_url must use HTTPS")
         if primary == fallback:
