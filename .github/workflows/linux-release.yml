@@ -437,6 +437,7 @@ jobs:
           (
             cd "$LINUX_FINAL_DIR"
             shopt -s nullglob
+            rm -f *.tar.xz.sha256
             files=(*.deb *.tar.xz)
             IFS=$'\n' sorted=($(printf '%s\n' "${files[@]}" | LC_ALL=C sort))
             unset IFS
@@ -569,16 +570,32 @@ jobs:
             echo "::error::No Linux artifacts found to attach to the draft release." >&2
             exit 1
           fi
+          notes_marker="<!-- cohavora-release-notes:linux -->"
           notes="$(cat <<'EOF'
+          <!-- cohavora-release-notes:linux -->
           Linux Ubuntu 22.04+ / 24.04 amd64 artifacts (`.deb`, `.tar.xz`, debug info, and companion LGPL VAAPI source/relink archive when applicable) built inside the Ubuntu 22.04 baseline container (`GLIBC <= 2.35`, `GLIBCXX <= 3.4.30`).
 
           **Before publishing this draft release**: download the final packages and run `packaging/updates/linux_update_manifest.py` offline with the Ed25519 release private key if publishing signed update metadata.
           EOF
           )"
+          merge_draft_notes() {
+            local existing_body
+            existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')"
+            if [[ "$existing_body" != *"$notes_marker"* ]] && [[ "$existing_body" != *"Linux Ubuntu 22.04+ / 24.04 amd64 artifacts"* ]]; then
+              local merged
+              if [ -z "${existing_body//[[:space:]]/}" ]; then
+                merged="$notes"
+              else
+                merged="$(printf '%s\n\n---\n\n%s' "${existing_body%"${existing_body##*[![:space:]]}"}" "$notes")"
+              fi
+              gh release edit "$RELEASE_TAG" --draft --notes "$merged"
+            fi
+          }
           verify_tag_and_sha
           draft_state="$(check_draft_status)"
           if [ "$draft_state" = "exists-draft" ]; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            merge_draft_notes
           else
             if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
               draft_state="$(check_draft_status)"
@@ -587,5 +604,6 @@ jobs:
                 exit 1
               fi
               gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+              merge_draft_notes
             fi
           fi

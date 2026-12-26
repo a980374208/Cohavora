@@ -236,6 +236,7 @@ struct CodecChannelProbe {
     std::atomic<bool> expected_hw{false};
     std::atomic<bool> hw_fallback_observed{false};
     std::atomic<CodecImplKind> impl_kind{CodecImplKind::Unknown};
+    std::atomic<std::uint64_t> reset_epoch{1};
 
     void RecordDurationUs(std::int64_t us) noexcept {
         if (us < 0 || us > 60'000'000) return;
@@ -251,17 +252,29 @@ struct CodecChannelProbe {
 
     void UpdateImplementation(const char* raw_name, bool is_hw) noexcept {
         const auto kind = ClassifyCodecImpl(raw_name, is_hw);
+        const bool expect_hw = expected_hw.load(std::memory_order_relaxed);
+        if (expect_hw && !is_hw) {
+            hw_fallback_observed.store(true, std::memory_order_relaxed);
+            hw_active.store(false, std::memory_order_relaxed);
+            impl_kind.store(kind, std::memory_order_relaxed);
+            return;
+        }
+        // Keep software fallback sticky within the current epoch so concurrent
+        // hardware instances cannot mask a multi-stream software fallback.
+        if (expect_hw && hw_fallback_observed.load(std::memory_order_relaxed)) {
+            return;
+        }
         impl_kind.store(kind, std::memory_order_relaxed);
         hw_active.store(is_hw, std::memory_order_relaxed);
-        if (expected_hw.load(std::memory_order_relaxed) && !is_hw) {
-            hw_fallback_observed.store(true, std::memory_order_relaxed);
-        }
     }
 
     void SetExpectedHardware(bool expected) noexcept {
         expected_hw.store(expected, std::memory_order_relaxed);
         if (!expected) {
             hw_fallback_observed.store(false, std::memory_order_relaxed);
+        } else if (impl_kind.load(std::memory_order_relaxed) != CodecImplKind::Unknown &&
+                   !hw_active.load(std::memory_order_relaxed)) {
+            hw_fallback_observed.store(true, std::memory_order_relaxed);
         }
     }
 
@@ -290,6 +303,7 @@ struct CodecChannelProbe {
         expected_hw.store(false, std::memory_order_relaxed);
         hw_fallback_observed.store(false, std::memory_order_relaxed);
         impl_kind.store(CodecImplKind::Unknown, std::memory_order_relaxed);
+        reset_epoch.fetch_add(1, std::memory_order_acq_rel);
     }
 };
 
@@ -306,20 +320,46 @@ struct RtpStartTimestampRing {
     std::atomic<std::uint32_t> write_cursor{0};
 
     void RecordStart(std::uint32_t rtp_ts, std::int64_t now_ns) noexcept {
-        const auto idx = write_cursor.fetch_add(1, std::memory_order_relaxed) % kSlots;
-        entries[idx].valid.store(false, std::memory_order_relaxed);
+        const auto idx = write_cursor.fetch_add(1, std::memory_order_acq_rel) % kSlots;
+        entries[idx].valid.store(false, std::memory_order_release);
         entries[idx].rtp.store(rtp_ts, std::memory_order_relaxed);
         entries[idx].start_ns.store(now_ns, std::memory_order_relaxed);
         entries[idx].valid.store(true, std::memory_order_release);
     }
 
-    std::int64_t ConsumeDurationUs(std::uint32_t rtp_ts, std::int64_t now_ns) noexcept {
-        for (std::size_t i = 0; i < kSlots; ++i) {
-            auto& entry = entries[i];
+    // Non-destructive lookup used by simulcast encoders where one Encode(frame)
+    // emits multiple OnEncodedImage callbacks (e.g., 180p + 360p + 720p) sharing
+    // the same RTP timestamp before the ring naturally wraps around.
+    std::int64_t PeekDurationUs(std::uint32_t rtp_ts, std::int64_t now_ns) const noexcept {
+        const auto cursor = write_cursor.load(std::memory_order_acquire);
+        for (std::size_t offset = 1; offset <= kSlots; ++offset) {
+            const auto idx = static_cast<std::size_t>(
+                (cursor - static_cast<std::uint32_t>(offset)) % kSlots);
+            const auto& entry = entries[idx];
             if (!entry.valid.load(std::memory_order_acquire)) continue;
             if (entry.rtp.load(std::memory_order_relaxed) == rtp_ts) {
                 const auto start_ns = entry.start_ns.load(std::memory_order_relaxed);
-                entry.valid.store(false, std::memory_order_relaxed);
+                if (!entry.valid.load(std::memory_order_acquire)) continue;
+                if (entry.rtp.load(std::memory_order_relaxed) != rtp_ts) continue;
+                if (start_ns > 0 && now_ns >= start_ns) {
+                    return (now_ns - start_ns) / 1000;
+                }
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    std::int64_t ConsumeDurationUs(std::uint32_t rtp_ts, std::int64_t now_ns) noexcept {
+        const auto cursor = write_cursor.load(std::memory_order_acquire);
+        for (std::size_t offset = 1; offset <= kSlots; ++offset) {
+            const auto idx = static_cast<std::size_t>(
+                (cursor - static_cast<std::uint32_t>(offset)) % kSlots);
+            auto& entry = entries[idx];
+            if (!entry.valid.load(std::memory_order_acquire)) continue;
+            if (entry.rtp.load(std::memory_order_relaxed) == rtp_ts) {
+                const auto start_ns = entry.start_ns.load(std::memory_order_relaxed);
+                entry.valid.store(false, std::memory_order_release);
                 if (start_ns > 0 && now_ns >= start_ns) {
                     return (now_ns - start_ns) / 1000;
                 }

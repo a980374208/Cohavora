@@ -273,26 +273,52 @@ void PacketTrailerTransformer::TransformReceive(
                         ssrc, rtp_ts, *meta->frame_id);
                 std::lock_guard<std::mutex> lock(recv_mutex_);
                 if (active_recv_ssrc_ != 0 && active_recv_ssrc_ != ssrc) {
-                    for (auto it = recv_order_.begin(); it != recv_order_.end();) {
-                        const auto map_it = recv_map_.find(*it);
-                        if (map_it != recv_map_.end() && map_it->second.ssrc != ssrc) {
-                            recv_map_.erase(map_it);
-                            it = recv_order_.erase(it);
-                        } else {
-                            ++it;
+                    for (auto& slot : recv_slots_) {
+                        if (slot.occupied && slot.ssrc != ssrc) {
+                            slot.metadata = {};
+                            slot.occupied = false;
+                            if (recv_count_ > 0) --recv_count_;
                         }
                     }
                 }
                 active_recv_ssrc_ = ssrc;
-                const bool exists = recv_map_.find(rtp_ts) != recv_map_.end();
-                if (!exists) {
-                    while (recv_map_.size() >= kMaxMapEntries && !recv_order_.empty()) {
-                        recv_map_.erase(recv_order_.front());
-                        recv_order_.pop_front();
+                size_t existing_idx = kMaxMapEntries;
+                size_t free_idx = kMaxMapEntries;
+                size_t oldest_idx = 0;
+                uint64_t oldest_seq = (std::numeric_limits<uint64_t>::max)();
+                for (size_t i = 0; i < kMaxMapEntries; ++i) {
+                    const auto& slot = recv_slots_[i];
+                    if (!slot.occupied) {
+                        if (free_idx == kMaxMapEntries) {
+                            free_idx = i;
+                        }
+                        continue;
                     }
-                    recv_order_.push_back(rtp_ts);
+                    if (slot.rtp_timestamp == rtp_ts) {
+                        existing_idx = i;
+                        break;
+                    }
+                    if (slot.order_seq < oldest_seq) {
+                        oldest_seq = slot.order_seq;
+                        oldest_idx = i;
+                    }
                 }
-                recv_map_[rtp_ts] = RecvEntry{std::move(*meta), ssrc};
+                if (existing_idx != kMaxMapEntries) {
+                    recv_slots_[existing_idx].metadata = std::move(*meta);
+                    recv_slots_[existing_idx].ssrc = ssrc;
+                } else {
+                    const size_t target_idx = (free_idx != kMaxMapEntries) ? free_idx : oldest_idx;
+                    if (!recv_slots_[target_idx].occupied) {
+                        ++recv_count_;
+                    }
+                    recv_slots_[target_idx] = RecvSlot{
+                        rtp_ts,
+                        std::move(*meta),
+                        ssrc,
+                        ++recv_seq_,
+                        true,
+                    };
+                }
             }
         }
     }
@@ -307,35 +333,48 @@ void PacketTrailerTransformer::StoreSendMetadata(
     if (metadata.empty()) return;
     const int64_t aligned_us = AlignCaptureTimestampToMsUs(capture_timestamp_us);
     std::lock_guard<std::mutex> lock(send_mutex_);
-    const bool exists = send_map_.find(aligned_us) != send_map_.end();
-    if (!exists) {
-        while (send_map_.size() >= kMaxMapEntries && !send_order_.empty()) {
-            send_map_.erase(send_order_.front());
-            send_order_.pop_front();
+    bool updated = false;
+    for (size_t offset = send_count_; offset > 0; --offset) {
+        const size_t idx = (send_head_ + offset - 1) % kMaxMapEntries;
+        if (send_slots_[idx].timestamp_us == aligned_us) {
+            send_slots_[idx].metadata = std::move(metadata);
+            updated = true;
+            break;
         }
-        send_order_.push_back(aligned_us);
     }
-    send_map_[aligned_us] = std::move(metadata);
+    if (!updated) {
+        if (send_count_ < kMaxMapEntries) {
+            const size_t write_idx = (send_head_ + send_count_) % kMaxMapEntries;
+            send_slots_[write_idx] = SendSlot{aligned_us, std::move(metadata)};
+            ++send_count_;
+        } else {
+            send_slots_[send_head_] = SendSlot{aligned_us, std::move(metadata)};
+            send_head_ = (send_head_ + 1) % kMaxMapEntries;
+        }
+    }
     auto prev_max = max_send_ts_us_.load(std::memory_order_relaxed);
     if (aligned_us > prev_max) {
         max_send_ts_us_.store(aligned_us, std::memory_order_release);
     }
-    pending_send_count_.store(send_map_.size(), std::memory_order_release);
+    pending_send_count_.store(send_count_, std::memory_order_release);
 }
 
 std::optional<VideoFrameMetadata> PacketTrailerTransformer::LookupReceiveMetadata(
     uint32_t rtp_timestamp) {
     std::lock_guard<std::mutex> lock(recv_mutex_);
-    const auto it = recv_map_.find(rtp_timestamp);
-    if (it == recv_map_.end()) {
+    if (recv_count_ == 0) {
         return std::nullopt;
     }
-    auto meta = std::move(it->second.metadata);
-    recv_map_.erase(it);
-    recv_order_.erase(
-        std::remove(recv_order_.begin(), recv_order_.end(), rtp_timestamp),
-        recv_order_.end());
-    return meta;
+    for (auto& slot : recv_slots_) {
+        if (slot.occupied && slot.rtp_timestamp == rtp_timestamp) {
+            auto meta = std::move(slot.metadata);
+            slot.metadata = {};
+            slot.occupied = false;
+            if (recv_count_ > 0) --recv_count_;
+            return meta;
+        }
+    }
+    return std::nullopt;
 }
 
 VideoFrameMetadata PacketTrailerTransformer::LookupSendMetadata(
@@ -349,8 +388,14 @@ VideoFrameMetadata PacketTrailerTransformer::LookupSendMetadata(
         return {};
     }
     std::lock_guard<std::mutex> lock(send_mutex_);
-    const auto it = send_map_.find(capture_time->us());
-    return it != send_map_.end() ? it->second : VideoFrameMetadata{};
+    const int64_t target_us = capture_time->us();
+    for (size_t offset = send_count_; offset > 0; --offset) {
+        const size_t idx = (send_head_ + offset - 1) % kMaxMapEntries;
+        if (send_slots_[idx].timestamp_us == target_us) {
+            return send_slots_[idx].metadata;
+        }
+    }
+    return {};
 }
 
 webrtc::scoped_refptr<webrtc::TransformedFrameCallback>

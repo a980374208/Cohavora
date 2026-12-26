@@ -42,6 +42,7 @@ export interface RawNapiOhosVerifiedManifest {
   abi: string;
   size: number;
   sha256Hex: string;
+  signerSha256?: string;
   releaseNotes: string;
   forceUpdate: boolean;
   publishedAtSec: number;
@@ -2205,7 +2206,8 @@ export interface CohavoraOhosNapiModule {
     expectedVersionCode: number,
     minInstalledVersionCode: number,
     expectedAbi: string,
-    requireSigningBlock: boolean
+    requireSigningBlock: boolean,
+    expectedSignerSha256?: string
   ): Promise<RawNapiHapVerifyResult>;
 
   accountServiceScope(endpoint: string, account: string): string;
@@ -2352,6 +2354,7 @@ export interface CohavoraOhosNapiModule {
     actionKind: number
   ): boolean;
   moderationDecodeNotifyJson(payload: ArrayBuffer | Uint8Array, localUserId: string): string;
+  moderationClassifyDisconnectJson(rawReasonCode: number, rawMessage: string): string;
   transcriptAggregatorCreate(maxEntries: number): Object;
   transcriptAggregatorDestroy(handle: Object): void;
   transcriptAggregatorClear(handle: Object): void;

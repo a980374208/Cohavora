@@ -19,38 +19,37 @@ CPP_SUFFIXES = {".h", ".hpp", ".c", ".cpp"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 FORMAT_SPEC_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
 HAN_RE = re.compile(r"[\u4e00-\u9fff]")
-ANDROID_NATIVE_LANGUAGE_ENDONYM_KEYS = frozenset({
-    "model_lang_zh_cn",
-    "settings_language_system_sub_zh",
-    "settings_language_zh_sub",
-    "settings_search_language_sub",
-    "settings_ai_lang_zh",
-    "settings_ai_lang_ja",
-    "meeting_lang_opt_zh",
-})
+ANDROID_CONTRACT_RULES_PATH = Path(__file__).resolve().with_name("android_contract_rules.json")
+
+
+def _load_android_contract_rules() -> dict:
+    return json.loads(ANDROID_CONTRACT_RULES_PATH.read_text(encoding="utf-8"))
+
+
+_ANDROID_RULES = _load_android_contract_rules()
+ANDROID_NATIVE_LANGUAGE_ENDONYM_TOKENS: Dict[str, List[str]] = {
+    str(k): [str(tok) for tok in v]
+    for k, v in _ANDROID_RULES["native_language_endonym_tokens"].items()
+}
 ANDROID_STRING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ANDROID_LINKAGE_RE = re.compile(r"\b(LinkageError|UnsatisfiedLinkError)\b")
 ANDROID_JAVA_THROW_UNSATISFIED_RE = re.compile(r"\bthrow\s+new\s+UnsatisfiedLinkError\s*\(")
 ANDROID_LINKAGE_ALLOWLIST: Dict[str, int] = {
-    "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt": 1,
-    "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt": 2,
-    "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt": 1,
+    str(k): int(v) for k, v in _ANDROID_RULES["linkage_allowlist"].items()
 }
 ANDROID_FORBIDDEN_FALLBACK_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
-    ("legacy pipeline telemetry", re.compile(r"\bpipelineLatency\b")),
-    (
-        "local QoS fallback",
-        re.compile(
-            r"\b(hasNativeV2|prevBytesSent|prevBytesReceived|prevPacketsLost|"
-            r"prevAudioConcealed|lastValidUpKbps|lastValidDownKbps)\b"
-        ),
-    ),
-    ("jvm-fallback", re.compile(r"jvm-fallback")),
-    ("JvmFallback", re.compile(r"\bJvmFallback\w*\b")),
-    ("JvmSessionLifecycleDriver", re.compile(r"\bJvmSessionLifecycleDriver\b")),
-    ("JvmMediaIntentDriver", re.compile(r"\bJvmMediaIntentDriver\b")),
-    ("enableNative toggle", re.compile(r"\benableNative\s*:\s*Boolean\b")),
+    (str(entry["label"]), re.compile(str(entry["pattern"])))
+    for entry in _ANDROID_RULES["forbidden_fallback_patterns"]
 ]
+ANDROID_NATIVE_RUN_CATCHING_RE = re.compile(str(_ANDROID_RULES["native_run_catching_regex"]), re.DOTALL)
+ANDROID_ERROR_RETHROW_SUFFIX_RE = re.compile(str(_ANDROID_RULES["error_rethrow_suffix_regex"]))
+
+
+def _strip_allowed_android_endonyms(key: str, value: str) -> str:
+    stripped = value
+    for token in ANDROID_NATIVE_LANGUAGE_ENDONYM_TOKENS.get(key, ()):
+        stripped = stripped.replace(token, "")
+    return stripped
 
 
 def strip_cpp_comments(source: str) -> str:
@@ -239,6 +238,15 @@ def check_android_fallbacks(
         for label, pattern in ANDROID_FORBIDDEN_FALLBACK_PATTERNS:
             if pattern.search(text):
                 errors.append(f"[android-fallbacks] {rel_path}: forbidden fallback pattern [{label}]")
+        if src_file.suffix == ".kt":
+            for match in ANDROID_NATIVE_RUN_CATCHING_RE.finditer(text):
+                tail = text[match.end():]
+                if not ANDROID_ERROR_RETHROW_SUFFIX_RE.search(tail):
+                    line_no = text.count("\n", 0, match.start()) + 1
+                    errors.append(
+                        f"[android-fallbacks] {rel_path}:{line_no}: bare runCatching wrapping native/JNI call "
+                        "without .onFailure { if (it is Error) throw it }"
+                    )
 
     return f"android-fallbacks({len(source_files)} files)"
 
@@ -365,7 +373,7 @@ def check_android_i18n(
                 errors.append(
                     f"[i18n] Android duplicate key '{key}' across modules '{prev}' and '{mod_dir.name}'"
                 )
-            if HAN_RE.search(en_val) and key not in ANDROID_NATIVE_LANGUAGE_ENDONYM_KEYS:
+            if HAN_RE.search(_strip_allowed_android_endonyms(key, en_val)):
                 errors.append(
                     f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' contains Han characters"
                 )

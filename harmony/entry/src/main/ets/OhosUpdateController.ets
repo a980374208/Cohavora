@@ -390,6 +390,7 @@ export class OhosUpdateController {
           downloadUrl: validatedMirrors[0],
           mirrorUrls: validatedMirrors,
           sha256Hex: verified.sha256Hex,
+          signerSha256: verified.signerSha256 ?? '',
           expectedSizeBytes: verified.size,
           bundleName: verified.bundleName,
           abi: verified.abi,
@@ -501,7 +502,8 @@ export class OhosUpdateController {
       info.latestVersionCode,
       minVersionCode,
       info.abi ?? '',
-      !debugBuild
+      !debugBuild,
+      info.signerSha256 ?? ''
     );
     if (generation !== this.downloadGeneration) {
       throw new Error('Download cancelled');

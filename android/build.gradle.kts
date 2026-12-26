@@ -3,6 +3,7 @@
 
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
+import groovy.json.JsonSlurper
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -88,34 +89,28 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
     group = "verification"
     description = "Fails if Android main Kotlin code reintroduces duplicate kernel fallback state machines."
     val androidRoot = rootProject.projectDir
+    val rulesFile = File(androidRoot.parentFile, "build/checks/android_contract_rules.json")
+    inputs.file(rulesFile)
     inputs.files(
         fileTree(androidRoot) {
             include("*/src/main/**/*.kt", "*/src/main/**/*.java")
         }
     )
     doLast {
-        val linkageAllowlist = mapOf(
-            "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt" to 1,
-            "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt" to 2,
-            "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt" to 1
-        )
+        @Suppress("UNCHECKED_CAST")
+        val rules = JsonSlurper().parse(rulesFile) as Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        val linkageAllowlist = (rules["linkage_allowlist"] as Map<String, Number>).mapValues { it.value.toInt() }
         val linkageRegex = Regex("""\b(LinkageError|UnsatisfiedLinkError)\b""")
-        val forbiddenPatterns = listOf(
-            "legacy pipeline telemetry" to Regex("""\bpipelineLatency\b"""),
-            "local QoS fallback" to Regex("""\b(hasNativeV2|prevBytesSent|prevBytesReceived|prevPacketsLost|prevAudioConcealed|lastValidUpKbps|lastValidDownKbps)\b"""),
-            "jvm-fallback" to Regex("""jvm-fallback"""),
-            "JvmFallback" to Regex("""\bJvmFallback\w*\b"""),
-            "JvmSessionLifecycleDriver" to Regex("""\bJvmSessionLifecycleDriver\b"""),
-            "JvmMediaIntentDriver" to Regex("""\bJvmMediaIntentDriver\b"""),
-            "enableNative toggle" to Regex("""\benableNative\s*:\s*Boolean\b""")
-        )
+        @Suppress("UNCHECKED_CAST")
+        val forbiddenPatterns = (rules["forbidden_fallback_patterns"] as List<Map<String, String>>).map {
+            it.getValue("label") to Regex(it.getValue("pattern"))
+        }
         val nativeRunCatchingRegex = Regex(
-            """\brunCatching\s*\{[^{}]*?(?:\b\w*Native\b|\bKernelV1\b|\bCohavoraKernelBridge\b|\bNativeSurfaceRendererBridge\b|\bAutomationWsBridge\b|\bapi\.(?:fillDirect\w+|roomStatsJson|\w+Native\w*)\b|\bnative[A-Z]\w*\s*\()[^{}]*?\}""",
+            rules["native_run_catching_regex"] as String,
             setOf(RegexOption.DOT_MATCHES_ALL)
         )
-        val errorRethrowSuffixRegex = Regex(
-            """^\s*\.\s*onFailure\s*\{\s*if\s*\(\s*(?:it|\w+)\s+is\s+(?:java\.lang\.)?(?:Error|LinkageError)\s*\)\s*throw\s+(?:it|\w+)\s*\}"""
-        )
+        val errorRethrowSuffixRegex = Regex(rules["error_rethrow_suffix_regex"] as String)
         val violations = mutableListOf<String>()
         fileTree(androidRoot) {
             include("*/src/main/**/*.kt", "*/src/main/**/*.java")
@@ -159,6 +154,8 @@ val verifyI18nResources by tasks.registering {
     group = "verification"
     description = "Validates English/Chinese strings.xml pairs, global key uniqueness, format specifiers, and XML escaping."
     val androidRoot = rootProject.projectDir
+    val rulesFile = File(androidRoot.parentFile, "build/checks/android_contract_rules.json")
+    inputs.file(rulesFile)
     inputs.files(
         fileTree(androidRoot) {
             include("*/src/main/res/values/strings.xml")
@@ -176,15 +173,10 @@ val verifyI18nResources by tasks.registering {
         )
 
         val hanRegex = Regex("""[\u4e00-\u9fff]""")
-        val nativeLanguageEndonymKeys = setOf(
-            "model_lang_zh_cn",
-            "settings_language_system_sub_zh",
-            "settings_language_zh_sub",
-            "settings_search_language_sub",
-            "settings_ai_lang_zh",
-            "settings_ai_lang_ja",
-            "meeting_lang_opt_zh"
-        )
+        @Suppress("UNCHECKED_CAST")
+        val rules = JsonSlurper().parse(rulesFile) as Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        val nativeLanguageEndonymTokens = (rules["native_language_endonym_tokens"] as Map<String, List<String>>)
         val specRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]""")
 
         fun parseStringsFile(file: File): Map<String, ParsedEntry> {
@@ -273,7 +265,9 @@ val verifyI18nResources by tasks.registering {
                 if (prevMod != null) {
                     throw GradleException("Duplicate string key '$key' across modules '$prevMod' and '${modDir.name}'.")
                 }
-                if (key !in nativeLanguageEndonymKeys && hanRegex.containsMatchIn(enEntry.value)) {
+                val strippedEndonyms = (nativeLanguageEndonymTokens[key] ?: emptyList())
+                    .fold(enEntry.value) { acc, tok -> acc.replace(tok, "") }
+                if (hanRegex.containsMatchIn(strippedEndonyms)) {
                     throw GradleException("${modDir.name}/values/strings.xml key '$key' contains Han characters.")
                 }
                 val zhEntry = zhEntries.getValue(key)

@@ -196,6 +196,8 @@ public:
 	void openSettingsAtPage(int pageIndex, QWidget *dialogParent = nullptr, int copilotSubTab = -1);
 	void setQuitRequestedHandler(std::function<void()> handler);
 	void setSkipSpontaneousCloseConfirmation(bool skip);
+	void setSessionEndPending(bool pending);
+	void enableInstallerQuitBypass();
 	void prepareForQuit();
 	void restoreFromTray();
 	[[nodiscard]] bool isMinimizedToTray() const { return _minimizedToTray; }
@@ -378,6 +380,7 @@ private:
 	SystemTrayController *_trayController = nullptr;
 	std::function<void()> _quitRequestedHandler;
 	bool _forceQuit = false;
+	bool _sessionEndPending = false;
 	bool _minimizedToTray = false;
 	bool _trayMinimizedTipShown = false;
 	Cohavora::Update::UpdateService *_updateService = nullptr;

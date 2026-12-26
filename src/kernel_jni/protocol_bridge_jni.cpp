@@ -498,6 +498,20 @@ Java_com_cohavora_kernel_ProtocolNative_moderationDecodeNotifyJson(
     });
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_cohavora_kernel_ProtocolNative_moderationClassifyDisconnectJson(
+    JNIEnv* env, jclass, jint rawReasonCode, jstring rawMessage) {
+    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+        const std::string msg = JStringToUtf8(env, rawMessage);
+        std::string out;
+        const bool ok = FetchBusinessString([&](char* buf, size_t cap, size_t* out_len) {
+            return cohavora_moderation_classify_disconnect_json(
+                static_cast<int32_t>(rawReasonCode), msg.c_str(), buf, cap, out_len);
+        }, out);
+        return ok && !out.empty() ? SafeNewStringUtf(env, out) : nullptr;
+    });
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_cohavora_kernel_ProtocolNative_transcriptCreate(
     JNIEnv* env, jclass, jint maxEntries) {

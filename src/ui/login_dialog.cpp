@@ -1223,30 +1223,58 @@ void LoginDialog::updateEndpointOptions() {
     _autoLoginBox->setEnabled(!_loading && persistent && !_session.credentialOperationPending() && _rememberBox->isChecked());
     _rememberBox->setText(QCoreApplication::translate("MeetingUI", "Remember sign-in"));
     if (_transportBadge && _transportBadgeLabel && _transportGlyph) {
-        auto *glyph = static_cast<LoginTransportGlyph *>(_transportGlyph);
-        if (policy.status == OpenMeeting::ServiceEndpointStatus::DebugHttpAllowed) {
-            _transportBadge->setProperty("mode", QStringLiteral("warning"));
-            Style::setSemanticState(*_transportBadge, Style::SemanticState::Warning);
-            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Warning);
-            glyph->setWarning(true);
-            _transportBadgeLabel->setText(QCoreApplication::translate("MeetingUI", "Debug HTTP (Unencrypted)"));
-            _transportBadge->setToolTip(QCoreApplication::translate("MeetingUI", "Debug HTTP traffic is unencrypted."));
-            _transportBadge->setVisible(true);
-        } else if (policy.status == OpenMeeting::ServiceEndpointStatus::HttpsAllowed) {
-            _transportBadge->setProperty("mode", QStringLiteral("secure"));
-            Style::setSemanticState(*_transportBadge, Style::SemanticState::Success);
-            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Success);
-            glyph->setWarning(false);
-            _transportBadgeLabel->setText(QCoreApplication::translate("MeetingUI", "HTTPS Encrypted"));
-            _transportBadge->setToolTip(QCoreApplication::translate("MeetingUI", "Sign-in traffic uses HTTPS encryption."));
-            _transportBadge->setVisible(true);
-        } else {
-            Style::setSemanticState(*_transportBadge, Style::SemanticState::Normal);
-            Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Normal);
-            _transportBadge->setVisible(false);
+        const TransportBadgeState nextState =
+            (policy.status == OpenMeeting::ServiceEndpointStatus::DebugHttpAllowed)
+                ? TransportBadgeState::Warning
+                : (policy.status == OpenMeeting::ServiceEndpointStatus::HttpsAllowed
+                       ? TransportBadgeState::Secure
+                       : TransportBadgeState::Hidden);
+        const bool stateChanged = (nextState != _transportBadgeState);
+        if (stateChanged || nextState != TransportBadgeState::Hidden) {
+            auto *glyph = static_cast<LoginTransportGlyph *>(_transportGlyph);
+            if (nextState == TransportBadgeState::Warning) {
+                const QString text = QCoreApplication::translate("MeetingUI", "Debug HTTP (Unencrypted)");
+                if (_transportBadgeLabel->text() != text) {
+                    _transportBadgeLabel->setText(text);
+                }
+                const QString tip = QCoreApplication::translate("MeetingUI", "Debug HTTP traffic is unencrypted.");
+                if (_transportBadge->toolTip() != tip) {
+                    _transportBadge->setToolTip(tip);
+                }
+                if (stateChanged) {
+                    _transportBadge->setProperty("mode", QStringLiteral("warning"));
+                    Style::setSemanticState(*_transportBadge, Style::SemanticState::Warning);
+                    Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Warning);
+                    glyph->setWarning(true);
+                    _transportBadge->setVisible(true);
+                    repolishLoginWidget(_transportBadge);
+                    repolishLoginWidget(_transportBadgeLabel);
+                }
+            } else if (nextState == TransportBadgeState::Secure) {
+                const QString text = QCoreApplication::translate("MeetingUI", "HTTPS Encrypted");
+                if (_transportBadgeLabel->text() != text) {
+                    _transportBadgeLabel->setText(text);
+                }
+                const QString tip = QCoreApplication::translate("MeetingUI", "Sign-in traffic uses HTTPS encryption.");
+                if (_transportBadge->toolTip() != tip) {
+                    _transportBadge->setToolTip(tip);
+                }
+                if (stateChanged) {
+                    _transportBadge->setProperty("mode", QStringLiteral("secure"));
+                    Style::setSemanticState(*_transportBadge, Style::SemanticState::Success);
+                    Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Success);
+                    glyph->setWarning(false);
+                    _transportBadge->setVisible(true);
+                    repolishLoginWidget(_transportBadge);
+                    repolishLoginWidget(_transportBadgeLabel);
+                }
+            } else {
+                Style::setSemanticState(*_transportBadge, Style::SemanticState::Normal);
+                Style::setSemanticState(*_transportBadgeLabel, Style::SemanticState::Normal);
+                _transportBadge->setVisible(false);
+            }
+            _transportBadgeState = nextState;
         }
-        repolishLoginWidget(_transportBadge);
-        repolishLoginWidget(_transportBadgeLabel);
     }
     scheduleFormFit();
 }

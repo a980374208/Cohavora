@@ -935,7 +935,6 @@ inline void ConvertMaskOutputToU8(const float* raw,
     out_result.mask_width = width;
     out_result.mask_height = height;
     out_result.mask_u8.resize(pixels);
-    double sum_fg = 0.0;
 
     bool two_ch_already_prob = false;
     if (channels >= 2 && pixels > 0) {
@@ -975,10 +974,7 @@ inline void ConvertMaskOutputToU8(const float* raw,
         }
         const uint8_t q = static_cast<uint8_t>(std::clamp(std::lround(prob * 255.0f), 0L, 255L));
         out_result.mask_u8[i] = q;
-        sum_fg += static_cast<double>(prob);
     }
-    out_result.mean_foreground_ratio =
-        pixels > 0 ? static_cast<float>(sum_fg / static_cast<double>(pixels)) : 0.0f;
 }
 
 inline void UnletterboxMaskU8(const uint8_t* src,
@@ -1141,30 +1137,55 @@ inline void PruneIsolatedSegmentationComponents(uint8_t* mask_u8,
         return;
     }
 
-    // Repurpose cc_labels[i] to binary 1 (kept core) / 0 (background or soft fringe).
+    // Repurpose cc_labels[i] to binary 1 (kept core) / 0 (background or soft fringe),
+    // and track the tight bounding box of suppressed pixels for bounded soft-fringe cleanup.
     scratch.cc_suppressed.assign(pixels, 0u);
-    for (size_t i = 0; i < pixels; ++i) {
-        const uint16_t root = scratch.cc_labels[i];
-        if (root == 0u) continue;
-        if (scratch.cc_keep[root] != 0u) {
-            scratch.cc_labels[i] = 1u;
-        } else {
-            scratch.cc_labels[i] = 0u;
-            scratch.cc_suppressed[i] = 1u;
-            mask_u8[i] = 0u;
+    uint32_t min_x = width;
+    uint32_t max_x = 0u;
+    uint32_t min_y = height;
+    uint32_t max_y = 0u;
+    bool has_suppressed = false;
+    for (uint32_t y = 0u; y < height; ++y) {
+        const size_t row_off = size_t{y} * width;
+        for (uint32_t x = 0u; x < width; ++x) {
+            const size_t i = row_off + x;
+            const uint16_t root = scratch.cc_labels[i];
+            if (root == 0u) continue;
+            if (scratch.cc_keep[root] != 0u) {
+                scratch.cc_labels[i] = 1u;
+            } else {
+                scratch.cc_labels[i] = 0u;
+                scratch.cc_suppressed[i] = 1u;
+                mask_u8[i] = 0u;
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+                has_suppressed = true;
+            }
         }
     }
+    if (!has_suppressed) {
+        return;
+    }
+
+    // Expand suppressed bounding box by 2 px so both 1-px rings of the 2-pass 3x3 scan are covered.
+    const uint32_t roi_x0 = (min_x >= 2u) ? (min_x - 2u) : 0u;
+    const uint32_t roi_x1 = ((width - 1u) - max_x > 2u) ? (max_x + 2u) : (width - 1u);
+    const uint32_t roi_y0 = (min_y >= 2u) ? (min_y - 2u) : 0u;
+    const uint32_t roi_y1 = ((height - 1u) - max_y > 2u) ? (max_y + 2u) : (height - 1u);
 
     // Clean up 2 rings of soft fringe pixels around removed islands without touching kept cores.
+    scratch.cc_suppressed_next.resize(pixels);
     for (int pass = 0; pass < 2; ++pass) {
-        scratch.cc_suppressed_next.assign(pixels, 0u);
         bool any_fringe = false;
-        for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t y = roi_y0; y <= roi_y1; ++y) {
             const uint32_t y0 = (y > 0u) ? (y - 1u) : 0u;
             const uint32_t y1 = std::min(y + 1u, height - 1u);
             const size_t row_off = size_t{y} * width;
-            for (uint32_t x = 0; x < width; ++x) {
+            for (uint32_t x = roi_x0; x <= roi_x1; ++x) {
                 const size_t idx = row_off + x;
+                scratch.cc_suppressed_next[idx] = 0u;
                 if (mask_u8[idx] == 0u || scratch.cc_labels[idx] != 0u) {
                     continue;
                 }
@@ -1195,9 +1216,13 @@ inline void PruneIsolatedSegmentationComponents(uint8_t* mask_u8,
         if (!any_fringe) {
             break;
         }
-        for (size_t i = 0; i < pixels; ++i) {
-            if (scratch.cc_suppressed_next[i] != 0u) {
-                scratch.cc_suppressed[i] = 1u;
+        for (uint32_t y = roi_y0; y <= roi_y1; ++y) {
+            const size_t row_off = size_t{y} * width;
+            for (uint32_t x = roi_x0; x <= roi_x1; ++x) {
+                const size_t idx = row_off + x;
+                if (scratch.cc_suppressed_next[idx] != 0u) {
+                    scratch.cc_suppressed[idx] = 1u;
+                }
             }
         }
     }
@@ -1218,12 +1243,15 @@ inline void FinalizeSegmentationMaskOutput(const float* raw,
     }
     PruneIsolatedSegmentationComponents(out_result.mask_u8.data(), width, height, scratch);
     const size_t pixels = out_result.mask_u8.size();
-    double sum_fg = 0.0;
+    uint64_t sum_fg_u8 = 0u;
+    const uint8_t* mask_ptr = out_result.mask_u8.data();
     for (size_t i = 0; i < pixels; ++i) {
-        sum_fg += static_cast<double>(out_result.mask_u8[i]) / 255.0;
+        sum_fg_u8 += static_cast<uint64_t>(mask_ptr[i]);
     }
     out_result.mean_foreground_ratio =
-        pixels > 0 ? static_cast<float>(sum_fg / static_cast<double>(pixels)) : 0.0f;
+        pixels > 0
+            ? static_cast<float>(static_cast<double>(sum_fg_u8) / (static_cast<double>(pixels) * 255.0))
+            : 0.0f;
 }
 
 // Only promote dark pixels just above a compact, warm face candidate. The fixed

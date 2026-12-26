@@ -3057,6 +3057,13 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_decode_noti
     size_t out_cap,
     size_t* out_len);
 
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_moderation_classify_disconnect_json(
+    int32_t raw_reason_code,
+    const char* raw_message,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
 /* =========================================================================
  * 19. Unified Update Manifest Authentication & Bounded HAP Verification
  * ========================================================================= */
@@ -3090,6 +3097,23 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_update_verify_hap_file
     const char* hap_file_path,
     int64_t expected_size,
     const char* expected_sha256_hex,
+    const char* expected_bundle_name,
+    const char* expected_version_name,
+    int64_t expected_version_code,
+    int64_t min_installed_version_code,
+    const char* expected_abi,
+    uint8_t require_signing_block,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len,
+    char* out_err_buf,
+    size_t out_err_cap);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_update_verify_hap_file_with_signer_json(
+    const char* hap_file_path,
+    int64_t expected_size,
+    const char* expected_sha256_hex,
+    const char* expected_signer_sha256_hex,
     const char* expected_bundle_name,
     const char* expected_version_name,
     int64_t expected_version_code,

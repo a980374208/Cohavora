@@ -180,7 +180,7 @@ def create_vaapi_companion_archive(build, output):
         for rel in required_dirs:
             tf.add(webrtc_root / rel, arcname=rel)
     archive_sha = digest(archive_path)
-    (output / (archive_name + ".sha256")).write_text(f"{archive_sha}  {archive_name}\n", encoding="utf-8")
+    (output / (archive_name + "-sha256sums.txt")).write_text(f"{archive_sha}  {archive_name}\n", encoding="utf-8")
     return {"archive": archive_name, "sha256": archive_sha, "bytes": archive_path.stat().st_size,
             "sdk_profile_sha256": sdk_sha}
 

@@ -3,16 +3,22 @@
 
 #pragma once
 
+#if !defined(COHAVORA_X11_TRAP_NO_QT)
 #include <QtCore/QByteArray>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QString>
+#include <QtCore/QThread>
 #include <QtGui/QGuiApplication>
+#endif
 
 #if defined(__linux__)
 #include <atomic>
 #include <dlfcn.h>
 #include <mutex>
+#if !defined(COHAVORA_X11_TRAP_NO_QT)
 #if QT_VERSION < QT_VERSION_CHECK(6, 2, 0)
 #include <qpa/qplatformnativeinterface.h>
+#endif
 #endif
 #endif
 
@@ -73,7 +79,142 @@ union X11Event {
 };
 
 using XErrorHandlerFn = int (*)(DisplayPtr, X11ErrorEvent *);
+using XSetErrorHandlerFn = XErrorHandlerFn (*)(XErrorHandlerFn);
 
+struct ProcessX11ErrorTrapState final {
+    std::recursive_mutex mutex;
+    std::atomic<DisplayPtr> activeDisplay{nullptr};
+    std::atomic<int> errorCode{0};
+    std::atomic<XErrorHandlerFn> prevHandler{nullptr};
+    int depth = 0; // Protected by mutex.
+    bool handlerInstalled = false; // Protected by mutex.
+};
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("default")))
+#endif
+inline ProcessX11ErrorTrapState &GetProcessX11ErrorTrapState() noexcept {
+    static ProcessX11ErrorTrapState state;
+    return state;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("default")))
+#endif
+inline int ProcessX11ErrorHandler(DisplayPtr errDpy, X11ErrorEvent *ev) {
+    auto &state = GetProcessX11ErrorTrapState();
+    const DisplayPtr expected = state.activeDisplay.load(std::memory_order_acquire);
+    if (expected && errDpy && errDpy != expected) {
+        const XErrorHandlerFn prev = state.prevHandler.load(std::memory_order_acquire);
+        if (prev && prev != &ProcessX11ErrorHandler) {
+            // Break mutual-recursion cycles if an external library's handler chains back into us.
+            thread_local bool inForward = false;
+            if (!inForward) {
+                struct ForwardGuard final {
+                    bool &flag;
+                    ~ForwardGuard() { flag = false; }
+                };
+                inForward = true;
+                ForwardGuard guard{inForward};
+                return prev(errDpy, ev);
+            }
+        }
+        return 0;
+    }
+    state.errorCode.store((ev && ev->error_code) ? ev->error_code : 1, std::memory_order_release);
+    return 0;
+}
+
+// Single process-wide RAII XSetErrorHandler guard shared by both Qt UI X11 helpers
+// and non-Qt X11 capture threads so concurrent traps serialize cleanly and never
+// build self- or mutual-recursion rings in PrevHandler.
+class ProcessX11ErrorTrapGuard final {
+public:
+    ProcessX11ErrorTrapGuard(XSetErrorHandlerFn setErrorHandlerFn, DisplayPtr dpy)
+        : setErrorHandler_(setErrorHandlerFn)
+        , lock_(GetProcessX11ErrorTrapState().mutex) {
+        auto &state = GetProcessX11ErrorTrapState();
+        if (state.depth > 0) {
+            savedDisplay_ = state.activeDisplay.load(std::memory_order_relaxed);
+            savedErrorCode_ = state.errorCode.load(std::memory_order_relaxed);
+        }
+        state.errorCode.store(0, std::memory_order_release);
+        state.activeDisplay.store(dpy, std::memory_order_release);
+        if (!state.handlerInstalled && setErrorHandler_) {
+            state.prevHandler.store(nullptr, std::memory_order_release);
+            XErrorHandlerFn prev = setErrorHandler_(&ProcessX11ErrorHandler);
+            if (prev == &ProcessX11ErrorHandler) {
+                prev = nullptr;
+            }
+            installedPrev_ = prev;
+            state.prevHandler.store(prev, std::memory_order_release);
+            state.handlerInstalled = true;
+            installedHandler_ = true;
+        }
+        ++state.depth;
+    }
+
+    ~ProcessX11ErrorTrapGuard() {
+        (void)release();
+    }
+
+    ProcessX11ErrorTrapGuard(const ProcessX11ErrorTrapGuard &) = delete;
+    ProcessX11ErrorTrapGuard &operator=(const ProcessX11ErrorTrapGuard &) = delete;
+
+    bool hasError() const noexcept {
+        if (released_) {
+            return hadError_;
+        }
+        return GetProcessX11ErrorTrapState().errorCode.load(std::memory_order_acquire) != 0;
+    }
+
+    void resetError() noexcept {
+        hadError_ = false;
+        if (!released_) {
+            GetProcessX11ErrorTrapState().errorCode.store(0, std::memory_order_release);
+        }
+    }
+
+    bool release() {
+        if (!released_) {
+            auto &state = GetProcessX11ErrorTrapState();
+            hadError_ = state.errorCode.load(std::memory_order_acquire) != 0;
+            if (state.depth > 0) {
+                --state.depth;
+            }
+            if (installedHandler_) {
+                if (setErrorHandler_) {
+                    (void)setErrorHandler_(installedPrev_);
+                }
+                state.handlerInstalled = false;
+                state.prevHandler.store(nullptr, std::memory_order_release);
+            }
+            if (state.depth == 0) {
+                state.activeDisplay.store(nullptr, std::memory_order_release);
+            } else {
+                state.activeDisplay.store(savedDisplay_, std::memory_order_release);
+                state.errorCode.store(savedErrorCode_, std::memory_order_release);
+            }
+            released_ = true;
+            if (lock_.owns_lock()) {
+                lock_.unlock();
+            }
+        }
+        return hadError_;
+    }
+
+private:
+    XSetErrorHandlerFn setErrorHandler_ = nullptr;
+    std::unique_lock<std::recursive_mutex> lock_;
+    XErrorHandlerFn installedPrev_ = nullptr;
+    DisplayPtr savedDisplay_ = nullptr;
+    int savedErrorCode_ = 0;
+    bool installedHandler_ = false;
+    bool hadError_ = false;
+    bool released_ = false;
+};
+
+#if !defined(COHAVORA_X11_TRAP_NO_QT)
 struct X11RuntimeApi final {
     using XFlushFn = int (*)(DisplayPtr);
     using XSyncFn = int (*)(DisplayPtr, int);
@@ -145,7 +286,8 @@ inline const X11RuntimeApi &GetX11RuntimeApi() {
 }
 
 inline bool IsQtXcbPlatform() {
-    if (!qApp) return false;
+    auto *guiApp = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+    if (!guiApp) return false;
     const QString platform = QGuiApplication::platformName().toLower();
     return platform == QLatin1String("xcb") || platform.startsWith(QLatin1String("xcb"));
 }
@@ -153,17 +295,20 @@ inline bool IsQtXcbPlatform() {
 // Reuses Qt's own X11 Display connection (never close it!) so -display / $DISPLAY
 // match Qt's window IDs and requests stay serialized on the UI thread.
 inline DisplayPtr ResolveQtX11Display() {
+    auto *app = QCoreApplication::instance();
+    if (!app || QThread::currentThread() != app->thread()) return nullptr;
     if (!IsQtXcbPlatform()) return nullptr;
-#if defined(QT_FEATURE_xcb) && QT_CONFIG(xcb)
 #if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
-    const auto *native = qApp->nativeInterface<QNativeInterface::QX11Application>();
+#if defined(QT_FEATURE_xcb) && QT_CONFIG(xcb)
+    auto *guiApp = qobject_cast<QGuiApplication *>(app);
+    const auto *native = guiApp ? guiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
     return native ? static_cast<DisplayPtr>(native->display()) : nullptr;
+#else
+    return nullptr;
+#endif
 #else
     auto *native = QGuiApplication::platformNativeInterface();
     return native ? native->nativeResourceForIntegration(QByteArrayLiteral("display")) : nullptr;
-#endif
-#else
-    return nullptr;
 #endif
 }
 
@@ -173,14 +318,7 @@ inline DisplayPtr ResolveQtX11Display() {
 class ScopedQtX11ErrorTrap final {
 public:
     ScopedQtX11ErrorTrap(const X11RuntimeApi &api, DisplayPtr dpy)
-        : api_(api), dpy_(dpy), lock_(Mutex()) {
-        ErrorFlag().store(0, std::memory_order_release);
-        ActiveDisplay().store(dpy_, std::memory_order_release);
-        if (api_.setErrorHandler) {
-            prev_ = api_.setErrorHandler(&OnError);
-            PrevHandler().store(prev_, std::memory_order_release);
-        }
-    }
+        : api_(api), dpy_(dpy), trap_(api_.setErrorHandler, dpy_) {}
 
     ~ScopedQtX11ErrorTrap() {
         (void)SyncAndRestore();
@@ -190,10 +328,13 @@ public:
     ScopedQtX11ErrorTrap &operator=(const ScopedQtX11ErrorTrap &) = delete;
 
     bool SyncAndCheck() {
-        if (dpy_ && !restored_ && api_.sync) {
+        if (restored_) {
+            return had_error_;
+        }
+        if (dpy_ && api_.sync) {
             api_.sync(dpy_, 0);
         }
-        return ErrorFlag().load(std::memory_order_acquire) != 0;
+        return trap_.hasError();
     }
 
     bool SyncAndRestore() {
@@ -201,60 +342,20 @@ public:
             if (dpy_ && api_.sync) {
                 api_.sync(dpy_, 0);
             }
-            if (api_.setErrorHandler) {
-                api_.setErrorHandler(prev_);
-            }
-            ActiveDisplay().store(nullptr, std::memory_order_release);
-            PrevHandler().store(nullptr, std::memory_order_release);
-            had_error_ = ErrorFlag().load(std::memory_order_acquire) != 0;
+            had_error_ = trap_.release();
             restored_ = true;
-            if (lock_.owns_lock()) {
-                lock_.unlock();
-            }
         }
         return had_error_;
     }
 
 private:
-    static std::mutex &Mutex() {
-        static std::mutex mu;
-        return mu;
-    }
-
-    static std::atomic<int> &ErrorFlag() {
-        static std::atomic<int> code{0};
-        return code;
-    }
-
-    static std::atomic<DisplayPtr> &ActiveDisplay() {
-        static std::atomic<DisplayPtr> dpy{nullptr};
-        return dpy;
-    }
-
-    static std::atomic<XErrorHandlerFn> &PrevHandler() {
-        static std::atomic<XErrorHandlerFn> fn{nullptr};
-        return fn;
-    }
-
-    static int OnError(DisplayPtr errDpy, X11ErrorEvent *ev) {
-        const DisplayPtr expected = ActiveDisplay().load(std::memory_order_acquire);
-        if (expected && errDpy && errDpy != expected) {
-            if (const auto prev = PrevHandler().load(std::memory_order_acquire)) {
-                return prev(errDpy, ev);
-            }
-            return 0;
-        }
-        ErrorFlag().store((ev && ev->error_code) ? ev->error_code : 1, std::memory_order_release);
-        return 0;
-    }
-
     const X11RuntimeApi &api_;
     DisplayPtr dpy_ = nullptr;
-    std::unique_lock<std::mutex> lock_;
-    XErrorHandlerFn prev_ = nullptr;
+    ProcessX11ErrorTrapGuard trap_;
     bool had_error_ = false;
     bool restored_ = false;
 };
+#endif // !defined(COHAVORA_X11_TRAP_NO_QT)
 #endif
 
 } // namespace MeetingUI::Platform::detail

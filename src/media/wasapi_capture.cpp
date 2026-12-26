@@ -3,6 +3,8 @@
 
 #include "wasapi_capture.h"
 #include "telemetry/diagnostic_pipeline.h"
+#include "telemetry/perf_probe_control.h"
+#include "telemetry/thread_role_metrics.h"
 #include "media_converters.h"
 #include "wasapi_enumerator.h"
 #include <windows.h>
@@ -329,6 +331,7 @@ void WasapiAudioCapture::Stop() {
     if (capture_thread_.joinable()) {
         capture_thread_.join();
     }
+    std::vector<int16_t>{}.swap(capture_chunk_scratch_);
     is_running_.store(false);
     active_device_generation_.store(0, std::memory_order_release);
 }
@@ -421,9 +424,13 @@ void WasapiAudioCapture::CaptureThreadLoop() {
             CoUninitialize();
             hr_co = E_FAIL;
         }
+        std::vector<int16_t>{}.swap(capture_chunk_scratch_);
     };
 
     try {
+    if (telemetry::PerfProbeControl::Global().enabled()) {
+        telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::AudioPipeline);
+    }
     hr_co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const auto config = GetConfig();
     if (FAILED(hr_co)) {
@@ -528,6 +535,9 @@ void WasapiAudioCapture::CaptureThreadLoop() {
     HANDLE wait_handles[2] = { stop_event_, audio_event_ };
 
     while (!stop_requested_.load()) {
+        if (telemetry::PerfProbeControl::Global().enabled()) {
+            telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::AudioPipeline);
+        }
         DWORD wait_res = WaitForMultipleObjects(2, wait_handles, FALSE, 20); // 20ms timeout
 
         if (wait_res == WAIT_OBJECT_0) {
@@ -661,14 +671,17 @@ void WasapiAudioCapture::CaptureThreadLoop() {
         }
         while (samples_per_10ms > 0 && fifo_available() >= samples_per_10ms && audio_source_) {
             const int16_t* slice_begin = fifo_buffer.data() + fifo_read_offset;
-            std::vector<int16_t> chunk(slice_begin, slice_begin + samples_per_10ms);
+            capture_chunk_scratch_.assign(slice_begin, slice_begin + samples_per_10ms);
             fifo_consume(samples_per_10ms);
 
-            AudioFrame frame(std::move(chunk), config.target_sample_rate, config.target_channels, frames_per_10ms);
+            AudioFrame frame(std::move(capture_chunk_scratch_), config.target_sample_rate, config.target_channels, frames_per_10ms);
             if (apm) {
-                frame = apm->ProcessCaptureFrame(frame);
+                AudioFrame processed = apm->ProcessCaptureFrame(frame);
+                audio_source_->captureFrame(processed);
+            } else {
+                audio_source_->captureFrame(frame);
             }
-            audio_source_->captureFrame(frame);
+            capture_chunk_scratch_ = std::move(frame.data());
             NotifyFirstDeviceFrame();
         }
 
@@ -697,11 +710,12 @@ void WasapiAudioCapture::CaptureThreadLoop() {
                 fifo_buffer.insert(fifo_buffer.end(), samples_per_10ms * 2, 0);
                 while (fifo_available() >= samples_per_10ms && audio_source_) {
                     const int16_t* slice_begin = fifo_buffer.data() + fifo_read_offset;
-                    std::vector<int16_t> chunk(slice_begin, slice_begin + samples_per_10ms);
+                    capture_chunk_scratch_.assign(slice_begin, slice_begin + samples_per_10ms);
                     fifo_consume(samples_per_10ms);
 
-                    AudioFrame silent_frame(std::move(chunk), config.target_sample_rate, config.target_channels, frames_per_10ms);
+                    AudioFrame silent_frame(std::move(capture_chunk_scratch_), config.target_sample_rate, config.target_channels, frames_per_10ms);
                     audio_source_->captureFrame(silent_frame);
+                    capture_chunk_scratch_ = std::move(silent_frame.data());
                 }
             }
         }

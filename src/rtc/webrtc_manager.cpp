@@ -17,9 +17,11 @@
 #include "h265_level_constraints.h"
 #include "retained_vp8_decoder.h"
 #include "telemetry/diagnostic_pipeline.h"
+#include "telemetry/perf_probe_control.h"
 #include "telemetry/sdp_negotiation_trace.h"
 #include "telemetry/received_decode_diagnostic.h"
 #include "telemetry/live_resources.h"
+#include "telemetry/thread_role_metrics.h"
 #include "core/executor_lifetime.h"
 #include "platform/memory_trim.h"
 #include "audio_playout_device_selection.h"
@@ -1600,6 +1602,11 @@ public:
         if (preference == EncoderPreference::kPreEncoded) {
             return CreatePassThroughVideoEncoder(format);
         }
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        const bool expect_hw = ExpectHardwareEncoder(preference, format, linux_plan_);
+#else
+        const bool expect_hw = ExpectHardwareEncoder(preference, format);
+#endif
         if (detail::HasActivePreEncodedCodec(format.name)) {
             if (!IsValidFormatForPreEncodedRouting(format)) {
                 return nullptr;
@@ -1613,19 +1620,23 @@ public:
                 const auto linux_approved = linux_approved_h264_;
                 return std::make_unique<PreEncodedRoutingVideoEncoder>(
                     std::move(pass_through),
-                    [env, format, simulcast_factory, linux_pref, linux_plan, linux_approved]() {
-                        return CreateRegularEncoderWithState(
-                            env, format, simulcast_factory.get(),
-                            linux_pref, linux_plan, linux_approved);
+                    [env, format, simulcast_factory, linux_pref, linux_plan, linux_approved, expect_hw]() {
+                        return WrapSampledEncoder(
+                            CreateRegularEncoderWithState(
+                                env, format, simulcast_factory.get(),
+                                linux_pref, linux_plan, linux_approved),
+                            expect_hw);
                     },
                     simulcast_factory);
 #else
                 const auto pref_override = preference_override_;
                 return std::make_unique<PreEncodedRoutingVideoEncoder>(
                     std::move(pass_through),
-                    [env, format, simulcast_factory, pref_override]() {
-                        return CreateRegularEncoderWithState(
-                            env, format, simulcast_factory.get(), pref_override);
+                    [env, format, simulcast_factory, pref_override, expect_hw]() {
+                        return WrapSampledEncoder(
+                            CreateRegularEncoderWithState(
+                                env, format, simulcast_factory.get(), pref_override),
+                            expect_hw);
                     },
                     simulcast_factory);
 #endif
@@ -1639,13 +1650,65 @@ public:
         auto encoder = CreateRegularEncoderWithState(
             env, format, simulcast_factory_.get(), preference_override_);
 #endif
-        if (encoder) {
-            return std::make_unique<telemetry::sampled::Encoder>(std::move(encoder));
-        }
-        return encoder;
+        return WrapSampledEncoder(std::move(encoder), expect_hw);
     }
 
 private:
+    static bool ExpectHardwareEncoder(
+        EncoderPreference preference,
+        const webrtc::SdpVideoFormat& format
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        , const detail::LinuxHardwareEncoderPlan& linux_plan
+#endif
+    ) {
+        if (!CodecNameEquals(format, "H264") && !CodecNameEquals(format, "H265")) {
+            return false;
+        }
+        if (preference == EncoderPreference::kSoftware ||
+            preference == EncoderPreference::kPreEncoded) {
+            return false;
+        }
+        if (preference != EncoderPreference::kAuto) {
+            return true;
+        }
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+        return !linux_plan.software_only;
+#else
+        const auto platform_hooks = GetPlatformVideoCodecHooks();
+        if (platform_hooks.create_encoder) {
+            const auto platform_formats = PlatformEncoderFormats(platform_hooks);
+            if (platform_formats.empty() || format.IsCodecInList(platform_formats)) {
+                return true;
+            }
+        }
+#if defined(COHAVORA_HAS_BACKEND_ENCODERS)
+        const auto capabilities = GetVideoEncoderCapabilities();
+        if (!capabilities.ready) {
+            return true;
+        }
+        if (CodecNameEquals(format, "H264")) {
+            return capabilities.nvenc.h264 || capabilities.qsv.h264 || capabilities.amf.h264 ||
+                   capabilities.videotoolbox.h264 || capabilities.ohos_avcodec.h264;
+        }
+        return capabilities.nvenc.h265 || capabilities.qsv.h265 || capabilities.amf.h265 ||
+               capabilities.videotoolbox.h265 || capabilities.ohos_avcodec.h265;
+#elif defined(__ANDROID__)
+        return true;
+#else
+        return false;
+#endif
+#endif
+    }
+
+    static std::unique_ptr<webrtc::VideoEncoder> WrapSampledEncoder(
+        std::unique_ptr<webrtc::VideoEncoder> encoder,
+        bool expect_hw) {
+        if (!encoder) return nullptr;
+        if (expect_hw && !telemetry::CodecTimingProbe::Global().suppressed()) {
+            telemetry::CodecTimingProbe::Global().encode.SetExpectedHardware(true);
+        }
+        return std::make_unique<telemetry::sampled::Encoder>(std::move(encoder), expect_hw);
+    }
     static std::unique_ptr<webrtc::VideoEncoder> CreateRegularEncoderWithState(
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format,
@@ -1916,9 +1979,14 @@ public:
     std::unique_ptr<webrtc::VideoDecoder> Create(
         const webrtc::Environment& env,
         const webrtc::SdpVideoFormat& format) override {
-        const auto observed = [](std::unique_ptr<webrtc::VideoDecoder> decoder) {
-            if (decoder)
-                decoder = std::make_unique<telemetry::sampled::Decoder>(std::move(decoder));
+        const auto observed = [](std::unique_ptr<webrtc::VideoDecoder> decoder, bool expect_hw) {
+            if (decoder) {
+                if (expect_hw && !telemetry::CodecTimingProbe::Global().suppressed()) {
+                    telemetry::CodecTimingProbe::Global().decode.SetExpectedHardware(true);
+                }
+                decoder = std::make_unique<telemetry::sampled::Decoder>(
+                    std::move(decoder), expect_hw);
+            }
 #if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
             if (decoder) decoder = std::make_unique<CountedDecoder>(std::move(decoder));
 #endif
@@ -1929,11 +1997,13 @@ public:
 #endif
         };
         const auto platform_hooks = GetPlatformVideoCodecHooks();
+        bool platform_hw_expected = false;
         if (platform_hooks.create_decoder) {
             const auto platform_formats = PlatformDecoderFormats(platform_hooks);
             if (platform_formats.empty() || format.IsCodecInList(platform_formats)) {
+                platform_hw_expected = true;
                 if (auto hw = platform_hooks.create_decoder(env, format)) {
-                    return observed(std::move(hw));
+                    return observed(std::move(hw), true);
                 }
             }
         }
@@ -1944,17 +2014,17 @@ public:
                 __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                     "CreateVideoDecoder codec=VP8 path=hw+sw_fallback");
                 return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
-                    env, std::move(sw), std::move(hw)));
+                    env, std::move(sw), std::move(hw)), true);
             }
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=VP8 path=sw_direct");
 #endif
-            return observed(std::move(sw));
+            return observed(std::move(sw), platform_hw_expected);
         }
-        const auto wrap_hw = [&codec_hooks_local = platform_hooks, &env, &format](
+        const auto desktop_hooks = GetDesktopCodecHooks();
+        const bool desktop_hw_expected = static_cast<bool>(desktop_hooks.create_hardware_video_decoder);
+        const auto wrap_hw = [&desktop_hooks, &env, &format](
                                  std::unique_ptr<webrtc::VideoDecoder> sw) -> std::unique_ptr<webrtc::VideoDecoder> {
-            (void)codec_hooks_local;
-            const auto desktop_hooks = GetDesktopCodecHooks();
             if (desktop_hooks.create_hardware_video_decoder) {
                 if (auto hw = desktop_hooks.create_hardware_video_decoder(env, format)) {
                     if (sw) {
@@ -1974,12 +2044,12 @@ public:
                 __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                     "CreateVideoDecoder codec=VP9 path=hw+sw_fallback");
                 return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
-                    env, std::move(sw), std::move(hw)));
+                    env, std::move(sw), std::move(hw)), true);
             }
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=VP9 path=sw_direct");
 #endif
-            return observed(wrap_hw(std::move(sw)));
+            return observed(wrap_hw(std::move(sw)), desktop_hw_expected || platform_hw_expected);
         }
         if (CompareCodecName(format.name.c_str(), "H264") == 0) {
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -1992,18 +2062,18 @@ public:
                     __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                         "CreateVideoDecoder codec=H264 path=hw+sw_fallback");
                     return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
-                        env, std::move(sw), std::move(hw)));
+                        env, std::move(sw), std::move(hw)), true);
                 }
                 __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                     "CreateVideoDecoder codec=H264 path=%s", hw ? "hw_only" : (sw ? "sw_only" : "none"));
-                if (hw) return observed(std::move(hw));
-                return observed(std::move(sw));
+                if (hw) return observed(std::move(hw), true);
+                return observed(std::move(sw), true);
             }
 #endif
             auto sw = BuiltinSoftwareH264DecoderAvailable()
                 ? webrtc::H264Decoder::Create()
                 : nullptr;
-            return observed(wrap_hw(std::move(sw)));
+            return observed(wrap_hw(std::move(sw)), desktop_hw_expected || platform_hw_expected);
         }
         if (CodecNameEquals(format, "H265")) {
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
@@ -2011,16 +2081,15 @@ public:
                 __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                     "CreateVideoDecoder codec=H265 path=android_h265 impl=%s",
                     android_h265->GetDecoderInfo().implementation_name.c_str());
-                return observed(std::move(android_h265));
+                return observed(std::move(android_h265), true);
             }
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=H265 path=none");
 #endif
-            const auto codec_hooks = GetDesktopCodecHooks();
-            auto sw = codec_hooks.create_h265_video_decoder
-                ? codec_hooks.create_h265_video_decoder(env, format)
+            auto sw = desktop_hooks.create_h265_video_decoder
+                ? desktop_hooks.create_h265_video_decoder(env, format)
                 : nullptr;
-            return observed(wrap_hw(std::move(sw)));
+            return observed(wrap_hw(std::move(sw)), desktop_hw_expected || platform_hw_expected);
         }
         if (CompareCodecName(format.name.c_str(), "AV1") == 0) {
             const std::vector<webrtc::SdpVideoFormat> supported{
@@ -2033,12 +2102,12 @@ public:
                 __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                     "CreateVideoDecoder codec=AV1 path=hw+sw_fallback");
                 return observed(webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
-                    env, std::move(sw), std::move(hw)));
+                    env, std::move(sw), std::move(hw)), true);
             }
             __android_log_print(ANDROID_LOG_INFO, "CohavoraDecoderFactory",
                 "CreateVideoDecoder codec=AV1 path=sw_direct");
 #endif
-            return observed(wrap_hw(std::move(sw)));
+            return observed(wrap_hw(std::move(sw)), desktop_hw_expected || platform_hw_expected);
         }
         return nullptr;
     }
@@ -3554,8 +3623,10 @@ namespace {
 class PreEncodedAwarePeerConnectionFactory : public webrtc::PeerConnectionFactoryInterface {
 public:
     explicit PreEncodedAwarePeerConnectionFactory(
-        webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> inner)
-        : inner_(std::move(inner)) {}
+        webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> inner,
+        webrtc::Thread* network_thread = nullptr)
+        : inner_(std::move(inner))
+        , network_thread_(network_thread) {}
 
     void SetOptions(const Options& options) override {
         inner_->SetOptions(options);
@@ -3565,6 +3636,13 @@ public:
     CreatePeerConnectionOrError(
         const webrtc::PeerConnectionInterface::RTCConfiguration& configuration,
         webrtc::PeerConnectionDependencies dependencies) override {
+        if (network_thread_ && telemetry::PerfProbeControl::Global().enabled()) {
+            network_thread_->PostTask([]() {
+                if (telemetry::PerfProbeControl::Global().enabled()) {
+                    telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::NetworkIo);
+                }
+            });
+        }
         return inner_->CreatePeerConnectionOrError(
             configuration, std::move(dependencies));
     }
@@ -3654,6 +3732,7 @@ public:
 
 private:
     webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> inner_;
+    webrtc::Thread* network_thread_ = nullptr;
 };
 
 } // namespace
@@ -3752,6 +3831,12 @@ bool WebRTCManager::InitializeLocked() {
         ssl_initialized_ = false;
         return false;
     }
+
+    network_thread_->PostTask([]() {
+        if (telemetry::PerfProbeControl::Global().enabled()) {
+            telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::NetworkIo);
+        }
+    });
 
     auto audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
     auto audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
@@ -3958,7 +4043,8 @@ bool WebRTCManager::InitializeLocked() {
 
     auto raw_factory = webrtc::CreateModularPeerConnectionFactory(std::move(pcf_deps));
     factory_ = raw_factory
-        ? webrtc::make_ref_counted<PreEncodedAwarePeerConnectionFactory>(std::move(raw_factory))
+        ? webrtc::make_ref_counted<PreEncodedAwarePeerConnectionFactory>(
+              std::move(raw_factory), network_thread_.get())
         : nullptr;
 
     if (!factory_) {
@@ -4756,7 +4842,14 @@ void WebRTCManager::TrimThreadHeaps() {
     if (!initialized_) return;
     auto trim_task = []() { cohavora::platform::TrimProcessHeap(); };
     if (worker_thread_) worker_thread_->PostTask(trim_task);
-    if (network_thread_) network_thread_->PostTask(trim_task);
+    if (network_thread_) {
+        network_thread_->PostTask([]() {
+            if (telemetry::PerfProbeControl::Global().enabled()) {
+                telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::NetworkIo);
+            }
+            cohavora::platform::TrimProcessHeap();
+        });
+    }
     if (signaling_thread_) signaling_thread_->PostTask(trim_task);
 }
 

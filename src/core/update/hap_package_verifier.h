@@ -12,6 +12,7 @@ namespace cohavora::update {
 struct HapVerifyPolicy {
     std::int64_t expected_size = 0;
     std::string expected_sha256_hex;
+    std::string expected_signer_sha256_hex;
     std::string expected_bundle_name;
     std::string expected_version_name;
     std::int64_t expected_version_code = 0;
@@ -29,6 +30,7 @@ struct HapVerifiedMetadata {
     std::string version_name;
     std::int64_t file_size = 0;
     std::string sha256_hex;
+    std::string signer_sha256_hex;
     bool has_signing_block = false;
     std::uint32_t zip_entry_count = 0;
     std::uint64_t total_uncompressed_bytes = 0;

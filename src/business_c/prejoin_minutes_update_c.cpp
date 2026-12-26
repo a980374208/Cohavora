@@ -179,6 +179,7 @@ cohavora_business_status cohavora_update_authenticate_ohos_manifest_json(
             {"abi", verified->abi},
             {"size", verified->size},
             {"sha256", verified->sha256_hex},
+            {"signerSha256", verified->signer_sha256_hex},
             {"notes", verified->notes},
             {"forceUpdate", verified->force_update},
             {"publishedAtSec", verified->published_at_epoch_sec},
@@ -191,10 +192,11 @@ cohavora_business_status cohavora_update_authenticate_ohos_manifest_json(
     }, out_err_buf, out_err_cap);
 }
 
-cohavora_business_status cohavora_update_verify_hap_file_json(
+cohavora_business_status cohavora_update_verify_hap_file_with_signer_json(
     const char* hap_file_path,
     int64_t expected_size,
     const char* expected_sha256_hex,
+    const char* expected_signer_sha256_hex,
     const char* expected_bundle_name,
     const char* expected_version_name,
     int64_t expected_version_code,
@@ -214,6 +216,7 @@ cohavora_business_status cohavora_update_verify_hap_file_json(
         cohavora::update::HapVerifyPolicy policy;
         policy.expected_size = expected_size;
         policy.expected_sha256_hex = SafeString(expected_sha256_hex);
+        policy.expected_signer_sha256_hex = SafeString(expected_signer_sha256_hex);
         policy.expected_bundle_name = SafeString(expected_bundle_name);
         policy.expected_version_name = SafeString(expected_version_name);
         policy.expected_version_code = expected_version_code;
@@ -242,4 +245,37 @@ cohavora_business_status cohavora_update_verify_hap_file_json(
         const std::string serialized = result.dump();
         return WriteStringBuffer(serialized, out_buf, out_cap, out_len);
     }, out_err_buf, out_err_cap);
+}
+
+cohavora_business_status cohavora_update_verify_hap_file_json(
+    const char* hap_file_path,
+    int64_t expected_size,
+    const char* expected_sha256_hex,
+    const char* expected_bundle_name,
+    const char* expected_version_name,
+    int64_t expected_version_code,
+    int64_t min_installed_version_code,
+    const char* expected_abi,
+    uint8_t require_signing_block,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len,
+    char* out_err_buf,
+    size_t out_err_cap) {
+    return cohavora_update_verify_hap_file_with_signer_json(
+        hap_file_path,
+        expected_size,
+        expected_sha256_hex,
+        nullptr,
+        expected_bundle_name,
+        expected_version_name,
+        expected_version_code,
+        min_installed_version_code,
+        expected_abi,
+        require_signing_block,
+        out_buf,
+        out_cap,
+        out_len,
+        out_err_buf,
+        out_err_cap);
 }

@@ -2483,11 +2483,29 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::FetchingToken)) {
             return;
         }
+        const HttpRequestContext rollbackContext = owner->admissionHttpContext();
         ResultCallback<LiveKitAuthInfo> tokenReceived =
-            [owner, generation, completeWithCredentials](bool tokenOk,
-                                                         const LiveKitAuthInfo &auth,
-                                                         const HttpError &tokenErr) {
-            if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::FetchingToken)) {
+            [owner, generation, requestedMeetingId, rollbackContext, completeWithCredentials](
+                bool tokenOk,
+                const LiveKitAuthInfo &auth,
+                const HttpError &tokenErr) {
+            if (!owner) {
+                return;
+            }
+            if (!owner->isAdmissionCurrent(generation, AdmissionStage::FetchingToken)) {
+                const QString lateMeetingId = !auth.meetingId.trimmed().isEmpty()
+                    ? auth.meetingId.trimmed()
+                    : requestedMeetingId.trimmed();
+                const bool sameActive = !lateMeetingId.isEmpty() &&
+                    owner->_currentMeetingId.trimmed() == lateMeetingId &&
+                    (owner->_admissionStage != AdmissionStage::None ||
+                     (owner->_state != MeetingState::Idle &&
+                      owner->_state != MeetingState::Failed &&
+                      owner->_state != MeetingState::Leaving));
+                if (tokenOk && !lateMeetingId.isEmpty() && !sameActive) {
+                    owner->notifyBackendLeaveBestEffort(
+                        lateMeetingId, rollbackContext, owner->_nextSessionGeneration);
+                }
                 return;
             }
             if (!tokenOk || auth.url.isEmpty() || auth.token.isEmpty()) {
@@ -2516,11 +2534,28 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
     };
 
     // Phase 1: Authenticate password and meeting validity with the backend (consuming inline LiveKit credentials when present)
+    const HttpRequestContext joinRollbackContext = owner->admissionHttpContext();
     if (owner->_admissionBackend.joinMeetingForCredentialsWithContext) {
         ResultCallback<LiveKitAuthInfo> joinedWithCredentials =
-            [owner, generation, handleJoinFailure, completeWithCredentials, fetchFallbackToken](
+            [owner, generation, requestedMeetingId, joinRollbackContext, handleJoinFailure, completeWithCredentials, fetchFallbackToken](
                 bool ok, const LiveKitAuthInfo &auth, const HttpError &err) {
-            if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+            if (!owner) {
+                return;
+            }
+            if (!owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+                const QString lateMeetingId = !auth.meetingId.trimmed().isEmpty()
+                    ? auth.meetingId.trimmed()
+                    : requestedMeetingId.trimmed();
+                const bool sameActive = !lateMeetingId.isEmpty() &&
+                    owner->_currentMeetingId.trimmed() == lateMeetingId &&
+                    (owner->_admissionStage != AdmissionStage::None ||
+                     (owner->_state != MeetingState::Idle &&
+                      owner->_state != MeetingState::Failed &&
+                      owner->_state != MeetingState::Leaving));
+                if (ok && !lateMeetingId.isEmpty() && !sameActive) {
+                    owner->notifyBackendLeaveBestEffort(
+                        lateMeetingId, joinRollbackContext, owner->_nextSessionGeneration);
+                }
                 return;
             }
             if (!ok) {
@@ -2539,8 +2574,22 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
     }
 
     ResultCallback<bool> joined =
-                [owner, generation, handleJoinFailure, fetchFallbackToken](bool ok, bool, const HttpError &err) {
-        if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+                [owner, generation, requestedMeetingId, joinRollbackContext, handleJoinFailure, fetchFallbackToken](bool ok, bool, const HttpError &err) {
+        if (!owner) {
+            return;
+        }
+        if (!owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
+            const QString lateMeetingId = requestedMeetingId.trimmed();
+            const bool sameActive = !lateMeetingId.isEmpty() &&
+                owner->_currentMeetingId.trimmed() == lateMeetingId &&
+                (owner->_admissionStage != AdmissionStage::None ||
+                 (owner->_state != MeetingState::Idle &&
+                  owner->_state != MeetingState::Failed &&
+                  owner->_state != MeetingState::Leaving));
+            if (ok && !lateMeetingId.isEmpty() && !sameActive) {
+                owner->notifyBackendLeaveBestEffort(
+                    lateMeetingId, joinRollbackContext, owner->_nextSessionGeneration);
+            }
             return;
         }
         if (!ok) {
@@ -2620,11 +2669,26 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
         return;
     }
 
+    const HttpRequestContext createRollbackContext = owner->admissionHttpContext();
     ResultCallback<LiveKitAuthInfo> created =
-                  [owner, generation, requestedTitle](bool ok,
+                  [owner, generation, requestedTitle, createRollbackContext](bool ok,
                                                       const LiveKitAuthInfo &auth,
                                                       const HttpError &err) {
-        if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Creating)) {
+        if (!owner) {
+            return;
+        }
+        if (!owner->isAdmissionCurrent(generation, AdmissionStage::Creating)) {
+            const QString lateMeetingId = auth.meetingId.trimmed();
+            const bool sameActive = !lateMeetingId.isEmpty() &&
+                owner->_currentMeetingId.trimmed() == lateMeetingId &&
+                (owner->_admissionStage != AdmissionStage::None ||
+                 (owner->_state != MeetingState::Idle &&
+                  owner->_state != MeetingState::Failed &&
+                  owner->_state != MeetingState::Leaving));
+            if (ok && !lateMeetingId.isEmpty() && !sameActive) {
+                owner->notifyBackendLeaveBestEffort(
+                    lateMeetingId, createRollbackContext, owner->_nextSessionGeneration);
+            }
             return;
         }
         if (!ok || auth.url.isEmpty() || auth.token.isEmpty()) {

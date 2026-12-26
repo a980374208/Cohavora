@@ -24,6 +24,7 @@ import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -87,12 +88,49 @@ fun SettingsCameraPreviewView(
         }
     }
 
+    val latestController by rememberUpdatedState(controller)
+    val latestMirror by rememberUpdatedState(mirror)
+    val surfaceHost = remember {
+        object {
+            var view: TextureView? = null
+            var boundController: SettingsPreviewDriver? = null
+            var boundSurface: SurfaceTexture? = null
+        }
+    }
+
+    fun bindIfNeeded(
+        targetController: SettingsPreviewDriver,
+        view: TextureView,
+        surface: SurfaceTexture,
+        width: Int,
+        height: Int
+    ) {
+        if (surfaceHost.boundController === targetController && surfaceHost.boundSurface === surface) {
+            return
+        }
+        surfaceHost.boundController = targetController
+        surfaceHost.boundSurface = surface
+        targetController.bindSurface(view, surface, width, height)
+        targetController.setMirror(latestMirror, view)
+    }
+
     LaunchedEffect(controller, frontCamera, preset) {
         controller.setCapturePreferences(frontCamera, preset)
     }
 
     DisposableEffect(controller) {
-        onDispose { controller.release() }
+        val view = surfaceHost.view
+        val st = view?.surfaceTexture
+        if (view != null && view.isAvailable && st != null) {
+            bindIfNeeded(controller, view, st, view.width, view.height)
+        }
+        onDispose {
+            if (surfaceHost.boundController === controller) {
+                surfaceHost.boundController = null
+                surfaceHost.boundSurface = null
+            }
+            controller.release()
+        }
     }
 
     AndroidView(
@@ -100,26 +138,32 @@ fun SettingsCameraPreviewView(
         factory = { ctx ->
             TextureView(ctx).apply {
                 isOpaque = false
+                surfaceHost.view = this
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        controller.bindSurface(this@apply, surface, width, height)
+                        bindIfNeeded(latestController, this@apply, surface, width, height)
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        controller.updateTransform(this@apply, width, height)
+                        latestController.updateTransform(this@apply, width, height)
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        return !controller.unbindSurface(surface)
+                        if (surfaceHost.boundSurface === surface) {
+                            surfaceHost.boundController = null
+                            surfaceHost.boundSurface = null
+                        }
+                        return !latestController.unbindSurface(surface)
                     }
 
                     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                        controller.onSurfaceTextureUpdated(surface)
+                        latestController.onSurfaceTextureUpdated(surface)
                     }
                 }
             }
         },
         update = { view ->
+            surfaceHost.view = view
             controller.setMirror(mirror, view)
         }
     )

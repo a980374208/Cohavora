@@ -499,6 +499,13 @@ jobs:
           VCPKG_TRIPLET: ${{ steps.config.outputs.vcpkg_triplet }}
         run: |
           set -euo pipefail
+          jobs="$(nproc)"
+          export VCPKG_MAX_CONCURRENCY="$jobs"
+          export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+          {
+            echo "VCPKG_MAX_CONCURRENCY=$jobs"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs"
+          } >> "$GITHUB_ENV"
           install_root="$PWD/out/build/${KERNEL_PRESET}/vcpkg_installed"
           "$VCPKG_ROOT/vcpkg" install \
             --triplet="$VCPKG_TRIPLET" \
@@ -641,6 +648,29 @@ jobs:
             "$HVIGORW_BIN" assembleApp --mode project -p product=default -p buildMode="$HVIGOR_BUILD_MODE" --no-daemon
 
             sign_alg="${COHAVORA_OHOS_SIGN_ALG:-SHA256withECDSA}"
+            compat_api="$(python3 -B - <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from ohos_json5 import strip_json5_comments
+
+          raw = Path("build-profile.json5").read_text(encoding="utf-8")
+          data = json.loads(strip_json5_comments(raw))
+          products = data.get("app", {}).get("products", [])
+          compat = ""
+          for prod in products:
+              if isinstance(prod, dict) and prod.get("name") == "default":
+                  compat = str(prod.get("compatibleSdkVersion", "")).strip()
+                  break
+          m = re.search(r"\((\d+)\)\s*$", compat) or re.fullmatch(r"(\d+)", compat)
+          if not m:
+              raise SystemExit(f"Could not parse numeric compatibleSdkVersion from build-profile.json5: {compat!r}")
+          print(m.group(1))
+          PY
+            )"
             unsigned_hap="entry/build/default/outputs/default/entry-default-unsigned.hap"
             signed_hap="entry/build/default/outputs/default/entry-default-signed.hap"
             test -f "$unsigned_hap"
@@ -654,6 +684,8 @@ jobs:
               -signAlg "$sign_alg" \
               -profileFile "$COHAVORA_OHOS_PROFILE" \
               -appCertFile "$COHAVORA_OHOS_CERTPATH" \
+              -compatibleVersion "$compat_api" \
+              -signCode 1 \
               -inFile "$unsigned_hap" \
               -outFile "$signed_hap"
             test -f "$signed_hap"
@@ -675,6 +707,8 @@ jobs:
               -signAlg "$sign_alg" \
               -profileFile "$COHAVORA_OHOS_PROFILE" \
               -appCertFile "$COHAVORA_OHOS_CERTPATH" \
+              -compatibleVersion "$compat_api" \
+              -signCode 1 \
               -inFile "${unsigned_apps[0]}" \
               -outFile "$signed_app"
             test -f "$signed_app"
@@ -708,6 +742,8 @@ jobs:
             exit 1
           fi
 
+          python3 -B build/checks/verify_client_contracts.py --check version-sync
+
           out_dir="harmony/entry/build/default/outputs/default"
           case "$BUILD_MODE" in
             release)
@@ -722,16 +758,6 @@ jobs:
                 echo "::error::hap-sign-tool.jar is required for cryptographic release HAP verification." >&2
                 exit 1
               fi
-              verify_args=(
-                -B harmony/scripts/verify_ohos_release.py
-                --hap "$dst"
-                --cert "$COHAVORA_OHOS_CERTPATH"
-                --pubkey-hex "$COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX"
-                --expected-cert-sha256 "$EXPECTED_CERT_SHA256"
-                --hap-sign-tool "$COHAVORA_OHOS_HAP_SIGN_TOOL"
-                --deveco-home "$DEVECO_HOME"
-              )
-              python3 "${verify_args[@]}"
 
               shopt -s nullglob
               signed_apps=(harmony/build/outputs/default/*-signed.app)
@@ -743,49 +769,17 @@ jobs:
               cp "${signed_apps[0]}" "$dst_app"
               ls -lh "$dst_app"
 
-              app_verify_dir="${RUNNER_TEMP}/ohos-app-verify"
-              rm -rf "$app_verify_dir"
-              mkdir -p "$app_verify_dir"
-              java -jar "$COHAVORA_OHOS_HAP_SIGN_TOOL" verify-app \
-                -inFile "$dst_app" \
-                -outCertChain "$app_verify_dir/cert-chain.cer" \
-                -outProfile "$app_verify_dir/profile.p7b"
-              python3 -B - "$dst_app" "$app_verify_dir/cert-chain.cer" "$EXPECTED_CERT_SHA256" <<'PY'
-          import base64
-          import hashlib
-          import re
-          import sys
-          import zipfile
-          from pathlib import Path
-
-          app_path = Path(sys.argv[1])
-          chain_path = Path(sys.argv[2])
-          expected_sha = sys.argv[3].strip().lower()
-
-          with zipfile.ZipFile(app_path, "r") as zf:
-              haps = [n for n in zf.namelist() if n.endswith(".hap")]
-              if not haps:
-                  raise SystemExit(f"Signed .app archive contains no .hap payload: {app_path}")
-              print(f"Verified .app archive contains HAP payload(s): {haps}")
-
-          pem_blocks = re.findall(
-              r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----",
-              chain_path.read_text(encoding="utf-8", errors="replace"),
-              flags=re.S,
-          )
-          if not pem_blocks:
-              raise SystemExit("verify-app did not output any PEM certificates for .app")
-          cert_shas = [
-              hashlib.sha256(base64.b64decode("".join(b.split()))).hexdigest()
-              for b in pem_blocks
-          ]
-          if expected_sha not in cert_shas:
-              raise SystemExit(
-                  f".app signer cert chain SHA-256 mismatch: expected {expected_sha}, got {cert_shas}"
+              verify_args=(
+                -B harmony/scripts/verify_ohos_release.py
+                --hap "$dst"
+                --app "$dst_app"
+                --cert "$COHAVORA_OHOS_CERTPATH"
+                --pubkey-hex "$COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX"
+                --expected-cert-sha256 "$EXPECTED_CERT_SHA256"
+                --hap-sign-tool "$COHAVORA_OHOS_HAP_SIGN_TOOL"
+                --deveco-home "$DEVECO_HOME"
               )
-          print(f"Verified signed .app cryptographic signature and cert SHA-256: {expected_sha}")
-          PY
-              rm -rf "$app_verify_dir"
+              python3 "${verify_args[@]}"
               ;;
             unsigned-release)
               src="$out_dir/entry-default-unsigned.hap"
@@ -908,16 +902,32 @@ jobs:
             done
           )
           files=("$release_stage"/*)
+          notes_marker="<!-- cohavora-release-notes:harmony -->"
           notes="$(cat <<'EOF'
+          <!-- cohavora-release-notes:harmony -->
           Signed HarmonyOS NEXT arm64-v8a HAP artifact built via GitHub Actions (the signed AppGallery `.app` package is preserved in the workflow's `cohavora-ohos-arm64-release` Actions artifact because GitHub Releases rejects `.app` asset filenames).
 
           **Before publishing this draft release**: download the signed HAP and run `packaging/updates/ohos_update_manifest.py` offline with the Ed25519 release private key and verify the manifest without modifying the HAP bytes.
           EOF
           )"
+          merge_draft_notes() {
+            local existing_body
+            existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')"
+            if [[ "$existing_body" != *"$notes_marker"* ]] && [[ "$existing_body" != *"Signed HarmonyOS NEXT arm64-v8a HAP artifact"* ]]; then
+              local merged
+              if [ -z "${existing_body//[[:space:]]/}" ]; then
+                merged="$notes"
+              else
+                merged="$(printf '%s\n\n---\n\n%s' "${existing_body%"${existing_body##*[![:space:]]}"}" "$notes")"
+              fi
+              gh release edit "$RELEASE_TAG" --draft --notes "$merged"
+            fi
+          }
           verify_tag_and_sha
           draft_state="$(check_draft_status)"
           if [ "$draft_state" = "exists-draft" ]; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            merge_draft_notes
           else
             if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
               draft_state="$(check_draft_status)"
@@ -926,6 +936,7 @@ jobs:
                 exit 1
               fi
               gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+              merge_draft_notes
             fi
           fi
           rm -rf "$release_stage"

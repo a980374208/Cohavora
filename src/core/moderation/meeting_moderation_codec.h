@@ -177,10 +177,38 @@ bool AuthorizeModerationAction(
 // reasonCode omitted/nil with a non-empty human-readable reason string).
 bool EvaluateServerKickOff(const KickOffMeetingData& kick) noexcept;
 
+enum class RoomDisconnectKind : int32_t {
+    Unknown = 0,
+    UserLeft = 1,
+    HostEnded = 2,
+    RemovedByHost = 3,
+    DuplicateIdentity = 4,
+    NetworkLost = 5,
+    AuthRevoked = 6,
+    RoomClosed = 7,
+};
+
+struct RoomDisconnectClassification {
+    RoomDisconnectKind kind = RoomDisconnectKind::Unknown;
+    std::string kind_wire;
+    std::string reason_code;
+    bool should_notify_user = true;
+    bool should_send_best_effort_leave = true;
+};
+
 // Decodes NotifyMeetingData protobuf into normalized JSON for JNI/NAPI callers.
 std::optional<std::string> DecodeNotifyMeetingDataToJson(
     const uint8_t* data,
     size_t len,
     std::string_view local_user_id);
+
+// Canonical cross-platform room disconnect classifier aligned with
+// livekit::RoomDisconnectReason (src/core/participant.h) and livekit::ToString.
+RoomDisconnectClassification ClassifyRoomDisconnect(
+    int32_t raw_reason_code,
+    std::string_view raw_message);
+
+std::string SerializeRoomDisconnectClassificationJson(
+    const RoomDisconnectClassification& classification);
 
 } // namespace cohavora::moderation

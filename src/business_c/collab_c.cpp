@@ -734,6 +734,21 @@ cohavora_business_status cohavora_moderation_decode_notify_json(
     }
 }
 
+cohavora_business_status cohavora_moderation_classify_disconnect_json(
+    int32_t raw_reason_code,
+    const char* raw_message,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        const auto classified = cohavora::moderation::ClassifyRoomDisconnect(
+            raw_reason_code, SafeStringView(raw_message));
+        const std::string json =
+            cohavora::moderation::SerializeRoomDisconnectClassificationJson(classified);
+        return WriteStringBuffer(json, out_buf, out_cap, out_len);
+    });
+}
+
 cohavora_transcript_aggregator* cohavora_transcript_aggregator_create(size_t max_entries) {
     return GuardValue<cohavora_transcript_aggregator*>(nullptr, [&]() {
         const size_t effective = max_entries == 0

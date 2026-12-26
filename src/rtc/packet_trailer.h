@@ -8,9 +8,9 @@
 #include "api/frame_transformer_interface.h"
 #include "api/scoped_refptr.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -78,9 +78,17 @@ public:
     std::optional<VideoFrameMetadata> LookupReceiveMetadata(uint32_t rtp_timestamp);
 
 private:
-    struct RecvEntry {
+    struct SendSlot {
+        int64_t timestamp_us = 0;
+        VideoFrameMetadata metadata;
+    };
+
+    struct RecvSlot {
+        uint32_t rtp_timestamp = 0;
         VideoFrameMetadata metadata;
         uint32_t ssrc = 0;
+        uint64_t order_seq = 0;
+        bool occupied = false;
     };
 
     void TransformSend(std::unique_ptr<webrtc::TransformableFrameInterface> frame);
@@ -97,14 +105,16 @@ private:
     std::unordered_map<uint32_t, webrtc::scoped_refptr<webrtc::TransformedFrameCallback>> sink_callbacks_;
 
     mutable std::mutex send_mutex_;
-    std::unordered_map<int64_t, VideoFrameMetadata> send_map_;
-    std::deque<int64_t> send_order_;
+    std::array<SendSlot, kMaxMapEntries> send_slots_{};
+    size_t send_head_ = 0;
+    size_t send_count_ = 0;
     std::atomic<std::size_t> pending_send_count_{0};
     std::atomic<int64_t> max_send_ts_us_{(std::numeric_limits<int64_t>::min)()};
 
     mutable std::mutex recv_mutex_;
-    std::unordered_map<uint32_t, RecvEntry> recv_map_;
-    std::deque<uint32_t> recv_order_;
+    std::array<RecvSlot, kMaxMapEntries> recv_slots_{};
+    size_t recv_count_ = 0;
+    uint64_t recv_seq_ = 0;
     uint32_t active_recv_ssrc_ = 0;
 };
 

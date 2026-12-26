@@ -199,6 +199,9 @@ public:
 	[[nodiscard]] bool isLocalAudioMuted() const { return _config.audioMuted; }
 	livekit::render::RenderDiagnostics renderDiagnostics() const { return _renderDiagnostics; }
 
+signals:
+	void meetingCameraPreviewSourceChanged();
+
 protected:
 	bool eventHook(QEvent *event) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
@@ -768,6 +771,8 @@ private:
 	std::shared_ptr<livekit::LocalVideoTrack> _localVideoTrack;
 	std::shared_ptr<livekit::LocalAudioTrack> _localAudioTrack;
 	std::shared_ptr<livekit::VideoSource> _localVideoSource;
+	const void *_lastNotifiedCameraPreviewSourcePtr = nullptr;
+	void notifyMeetingCameraPreviewSourceChanged();
 	std::shared_ptr<livekit::AudioSource> _localAudioSource;
 
 	// Per-remote-participant volume and mute management

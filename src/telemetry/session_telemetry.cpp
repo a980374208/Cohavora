@@ -1218,7 +1218,9 @@ void SessionTelemetry::RequestRuntimeSampleOnStrand(
     Clock::time_point scheduled_at,
     Clock::time_point observed_at) {
     AssertOnStrand();
-    EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
+    if (PerfProbeControl::Global().enabled()) {
+        EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
+    }
     if (!accepting_.load(std::memory_order_acquire) || !runtime_started_) return;
 
     const auto strand_lag = MillisecondsBetween(scheduled_at, observed_at);
@@ -1382,7 +1384,9 @@ void SessionTelemetry::ScheduleDrain() {
 
 void SessionTelemetry::DrainOnStrand() {
     AssertOnStrand();
-    EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
+    if (PerfProbeControl::Global().enabled()) {
+        EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
+    }
     std::deque<Event> pending;
     {
         std::lock_guard lock(queue_mutex_);

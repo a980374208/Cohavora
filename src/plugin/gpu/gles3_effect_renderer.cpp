@@ -197,11 +197,43 @@ struct SavedGlState {
     }
 };
 
-GLuint CompileShader(GLenum type, const char* source, const char* label = "shader") noexcept {
+constexpr size_t kGlesErrorSummaryCapacity = 160;
+thread_local char tl_last_gles3_error_summary[kGlesErrorSummaryCapacity]{};
+
+void FormatSafeGlesError(char* out,
+                         size_t cap,
+                         const char* stage,
+                         const char* label,
+                         unsigned code,
+                         int aux = -1) noexcept {
+    const char* safe_stage = (stage && stage[0] != '\0') ? stage : "unknown";
+    const char* safe_label = (label && label[0] != '\0') ? label : "none";
+    if (aux >= 0) {
+        std::snprintf(tl_last_gles3_error_summary, sizeof(tl_last_gles3_error_summary),
+                      "gles3:%s:label=%s:code=0x%x:log_len=%d",
+                      safe_stage, safe_label, code, aux);
+    } else {
+        std::snprintf(tl_last_gles3_error_summary, sizeof(tl_last_gles3_error_summary),
+                      "gles3:%s:label=%s:code=0x%x",
+                      safe_stage, safe_label, code);
+    }
+    tl_last_gles3_error_summary[sizeof(tl_last_gles3_error_summary) - 1] = '\0';
+    if (!out || cap == 0) {
+        return;
+    }
+    std::snprintf(out, cap, "%s", tl_last_gles3_error_summary);
+    out[cap - 1] = '\0';
+}
+
+GLuint CompileShader(GLenum type,
+                     const char* source,
+                     const char* label = "shader",
+                     char* out_error = nullptr,
+                     size_t out_error_cap = 0) noexcept {
     const GLuint shader = glCreateShader(type);
     if (!shader) {
-        std::fprintf(stderr, "[GLES3_ERR] glCreateShader(%s) failed: glErr=0x%x\n",
-                     label, static_cast<unsigned>(glGetError()));
+        FormatSafeGlesError(out_error, out_error_cap, "gl_create_shader",
+                            label, static_cast<unsigned>(glGetError()));
         return 0;
     }
     glShaderSource(shader, 1, &source, nullptr);
@@ -209,23 +241,27 @@ GLuint CompileShader(GLenum type, const char* source, const char* label = "shade
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log_buf[2048]{};
-        GLsizei log_len = 0;
-        glGetShaderInfoLog(shader, static_cast<GLsizei>(sizeof(log_buf) - 1), &log_len, log_buf);
-        std::fprintf(stderr, "[GLES3_ERR] CompileShader(%s, type=0x%x) failed: %s\n",
-                     label, static_cast<unsigned>(type), log_buf);
+        GLint log_len = 0;
+        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_len);
+        FormatSafeGlesError(out_error, out_error_cap, "compile_shader",
+                            label, static_cast<unsigned>(type),
+                            log_len > 0 ? static_cast<int>(log_len) : 0);
         glDeleteShader(shader);
         return 0;
     }
     return shader;
 }
 
-GLuint LinkProgram(const char* vs_src, const char* fs_src, const char* label = "program") noexcept {
-    const GLuint vs = CompileShader(GL_VERTEX_SHADER, vs_src, label);
+GLuint LinkProgram(const char* vs_src,
+                   const char* fs_src,
+                   const char* label = "program",
+                   char* out_error = nullptr,
+                   size_t out_error_cap = 0) noexcept {
+    const GLuint vs = CompileShader(GL_VERTEX_SHADER, vs_src, label, out_error, out_error_cap);
     if (!vs) {
         return 0;
     }
-    const GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fs_src, label);
+    const GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fs_src, label, out_error, out_error_cap);
     if (!fs) {
         glDeleteShader(vs);
         return 0;
@@ -238,13 +274,17 @@ GLuint LinkProgram(const char* vs_src, const char* fs_src, const char* label = "
         GLint ok = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
         if (!ok) {
-            char log_buf[2048]{};
-            GLsizei log_len = 0;
-            glGetProgramInfoLog(prog, static_cast<GLsizei>(sizeof(log_buf) - 1), &log_len, log_buf);
-            std::fprintf(stderr, "[GLES3_ERR] LinkProgram(%s) failed: %s\n", label, log_buf);
+            GLint log_len = 0;
+            glGetProgramiv(prog, GL_INFO_LOG_LENGTH, &log_len);
+            FormatSafeGlesError(out_error, out_error_cap, "link_program",
+                                label, static_cast<unsigned>(glGetError()),
+                                log_len > 0 ? static_cast<int>(log_len) : 0);
             glDeleteProgram(prog);
             prog = 0;
         }
+    } else {
+        FormatSafeGlesError(out_error, out_error_cap, "gl_create_program",
+                            label, static_cast<unsigned>(glGetError()));
     }
     glDeleteShader(vs);
     glDeleteShader(fs);
@@ -1339,6 +1379,9 @@ float ComputeFaceAreaScale(const FaceReshapeMeshOutput* mesh) noexcept {
 } // namespace
 
 struct Gles3EffectRenderer::Impl {
+    // Bounded safe error summary (never exposes raw GPU driver info logs).
+    char last_error_summary[kGlesErrorSummaryCapacity]{};
+
     // Programs
     GLuint oes_blit_prog = 0;
     GLint oes_blit_tex_loc = -1;
@@ -1802,6 +1845,7 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
     max_pool_slots_ = std::clamp(options.max_pool_slots, 1u, kGles3MaxPoolSlots);
     restore_prev_context_ = options.restore_previous_egl_context;
 
+    char init_error[kGlesErrorSummaryCapacity]{};
     if (options.use_current_egl_context) {
         display_ = (options.external_display != EGL_NO_DISPLAY)
                        ? options.external_display
@@ -1809,6 +1853,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
         context_ = eglGetCurrentContext();
         surface_ = eglGetCurrentSurface(EGL_DRAW);
         if (display_ == EGL_NO_DISPLAY || context_ == EGL_NO_CONTEXT) {
+            FormatSafeGlesError(init_error, sizeof(init_error), "egl_current_context",
+                                "adopt", static_cast<unsigned>(eglGetError()));
             return false;
         }
         owns_context_ = false;
@@ -1818,13 +1864,13 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
                        ? options.external_display
                        : eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (display_ == EGL_NO_DISPLAY) {
-            std::fprintf(stderr, "[GLES3_ERR] eglGetDisplay failed: eglErr=0x%x\n",
-                         static_cast<unsigned>(eglGetError()));
+            FormatSafeGlesError(init_error, sizeof(init_error), "egl_get_display",
+                                "default", static_cast<unsigned>(eglGetError()));
             return false;
         }
         if (!eglInitialize(display_, nullptr, nullptr)) {
-            std::fprintf(stderr, "[GLES3_ERR] eglInitialize failed: eglErr=0x%x\n",
-                         static_cast<unsigned>(eglGetError()));
+            FormatSafeGlesError(init_error, sizeof(init_error), "egl_initialize",
+                                "display", static_cast<unsigned>(eglGetError()));
             return false;
         }
 
@@ -1853,6 +1899,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
                 EGL_NONE,
             };
             if (!eglChooseConfig(display_, es2_attrs, &cfg, 1, &num_cfg) || num_cfg <= 0) {
+                FormatSafeGlesError(init_error, sizeof(init_error), "egl_choose_config",
+                                    "es3_es2", static_cast<unsigned>(eglGetError()));
                 return false;
             }
         }
@@ -1860,8 +1908,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
         const EGLint ctx_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
         context_ = eglCreateContext(display_, cfg, EGL_NO_CONTEXT, ctx_attrs);
         if (context_ == EGL_NO_CONTEXT) {
-            std::fprintf(stderr, "[GLES3_ERR] eglCreateContext failed: eglErr=0x%x\n",
-                         static_cast<unsigned>(eglGetError()));
+            FormatSafeGlesError(init_error, sizeof(init_error), "egl_create_context",
+                                "es3", static_cast<unsigned>(eglGetError()));
             return false;
         }
         owns_context_ = true;
@@ -1870,8 +1918,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
             const EGLint pb_attrs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
             surface_ = eglCreatePbufferSurface(display_, cfg, pb_attrs);
             if (surface_ == EGL_NO_SURFACE) {
-                std::fprintf(stderr, "[GLES3_ERR] eglCreatePbufferSurface failed: eglErr=0x%x\n",
-                             static_cast<unsigned>(eglGetError()));
+                FormatSafeGlesError(init_error, sizeof(init_error), "egl_create_pbuffer",
+                                    "1x1", static_cast<unsigned>(eglGetError()));
                 return false;
             }
             owns_surface_ = true;
@@ -1880,8 +1928,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
 
     ScopedEglContext ctx_guard(display_, surface_, context_, owns_context_, restore_prev_context_);
     if (!ctx_guard.valid()) {
-        std::fprintf(stderr, "[GLES3_ERR] eglMakeCurrent failed: eglErr=0x%x\n",
-                     static_cast<unsigned>(eglGetError()));
+        FormatSafeGlesError(init_error, sizeof(init_error), "egl_make_current",
+                            "init", static_cast<unsigned>(eglGetError()));
         return false;
     }
 
@@ -1890,16 +1938,17 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
 
     bridge_ = CreatePlatformGles3SurfaceBridge(display_);
     if (!bridge_) {
-        std::fprintf(stderr, "[GLES3_ERR] CreatePlatformGles3SurfaceBridge returned null\n");
+        FormatSafeGlesError(init_error, sizeof(init_error), "surface_bridge",
+                            "null", 0u);
         return false;
     }
 
     impl_ = std::make_unique<Impl>();
     impl_->stats.max_pool_slots = max_pool_slots_;
     const bool shaders_ok = EnsureShaders();
-    if (!shaders_ok) {
-        std::fprintf(stderr, "[GLES3_ERR] EnsureShaders failed: glErr=0x%x\n",
-                     static_cast<unsigned>(glGetError()));
+    if (!shaders_ok && impl_->last_error_summary[0] == '\0') {
+        FormatSafeGlesError(impl_->last_error_summary, sizeof(impl_->last_error_summary),
+                            "ensure_shaders", "pipeline", static_cast<unsigned>(glGetError()));
     }
     return shaders_ok;
 }
@@ -1912,13 +1961,18 @@ bool Gles3EffectRenderer::EnsureShaders() {
         return true;
     }
 
+    char* err_buf = impl_->last_error_summary;
+    const size_t err_cap = sizeof(impl_->last_error_summary);
+    err_buf[0] = '\0';
+
     if (supports_external_essl3_) {
+        char oes_err[kGlesErrorSummaryCapacity]{};
         const std::string fs_oes = BuildPass1FragmentShader300(true);
         const std::string pre_oes = BuildPrepassDownFragmentShader300(true);
         const std::string blit_oes = BuildBlitInputFragmentShader300(true);
-        impl_->pass1_oes_prog = LinkProgram(kPass1Vs300, fs_oes.c_str(), "pass1_oes");
-        impl_->prepass_down_oes_prog = LinkProgram(kPass1Vs300, pre_oes.c_str(), "prepass_down_oes");
-        impl_->blit_oes_prog = LinkProgram(kPass1Vs300, blit_oes.c_str(), "blit_oes");
+        impl_->pass1_oes_prog = LinkProgram(kPass1Vs300, fs_oes.c_str(), "pass1_oes", oes_err, sizeof(oes_err));
+        impl_->prepass_down_oes_prog = LinkProgram(kPass1Vs300, pre_oes.c_str(), "prepass_down_oes", oes_err, sizeof(oes_err));
+        impl_->blit_oes_prog = LinkProgram(kPass1Vs300, blit_oes.c_str(), "blit_oes", oes_err, sizeof(oes_err));
         if (impl_->pass1_oes_prog && impl_->prepass_down_oes_prog && impl_->blit_oes_prog) {
             Impl::QueryPass1Locs(impl_->pass1_oes_prog, impl_->pass1_oes_locs);
             Impl::QueryPrepassDownLocs(impl_->prepass_down_oes_prog, impl_->prepass_down_oes_locs);
@@ -1932,20 +1986,20 @@ bool Gles3EffectRenderer::EnsureShaders() {
     }
 
     const std::string fs_2d = BuildPass1FragmentShader300(false);
-    impl_->pass1_2d_prog = LinkProgram(kPass1Vs300, fs_2d.c_str(), "pass1_2d");
+    impl_->pass1_2d_prog = LinkProgram(kPass1Vs300, fs_2d.c_str(), "pass1_2d", err_buf, err_cap);
     if (!impl_->pass1_2d_prog) {
         return false;
     }
     Impl::QueryPass1Locs(impl_->pass1_2d_prog, impl_->pass1_2d_locs);
 
     const std::string pre_2d = BuildPrepassDownFragmentShader300(false);
-    impl_->prepass_down_2d_prog = LinkProgram(kPass1Vs300, pre_2d.c_str(), "prepass_down_2d");
+    impl_->prepass_down_2d_prog = LinkProgram(kPass1Vs300, pre_2d.c_str(), "prepass_down_2d", err_buf, err_cap);
     if (!impl_->prepass_down_2d_prog) {
         return false;
     }
     Impl::QueryPrepassDownLocs(impl_->prepass_down_2d_prog, impl_->prepass_down_2d_locs);
 
-    impl_->prepass_guided_prog = LinkProgram(kFullscreenQuadVs300, kPrepassSkinGuidedFs300, "prepass_guided");
+    impl_->prepass_guided_prog = LinkProgram(kFullscreenQuadVs300, kPrepassSkinGuidedFs300, "prepass_guided", err_buf, err_cap);
     if (!impl_->prepass_guided_prog) {
         return false;
     }
@@ -1953,13 +2007,13 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->prepass_guided_params_loc = glGetUniformLocation(impl_->prepass_guided_prog, "u_params");
 
     const std::string blit_2d = BuildBlitInputFragmentShader300(false);
-    impl_->blit_2d_prog = LinkProgram(kPass1Vs300, blit_2d.c_str(), "blit_2d");
+    impl_->blit_2d_prog = LinkProgram(kPass1Vs300, blit_2d.c_str(), "blit_2d", err_buf, err_cap);
     if (!impl_->blit_2d_prog) {
         return false;
     }
     Impl::QueryBlitLocs(impl_->blit_2d_prog, impl_->blit_2d_locs);
 
-    impl_->cpu_yuv_decode_prog = LinkProgram(kFullscreenQuadVs300, kCpuYuvDecodeFs300, "cpu_yuv_decode");
+    impl_->cpu_yuv_decode_prog = LinkProgram(kFullscreenQuadVs300, kCpuYuvDecodeFs300, "cpu_yuv_decode", err_buf, err_cap);
     if (!impl_->cpu_yuv_decode_prog) {
         return false;
     }
@@ -1969,13 +2023,14 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->cpu_yuv_locs.yuv_format = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_yuv_format");
 
     if (!supports_external_essl3_) {
-        impl_->oes_blit_prog = LinkProgram(kOesBlitVs100, kOesBlitFs100, "oes_blit_100");
+        char oes100_err[kGlesErrorSummaryCapacity]{};
+        impl_->oes_blit_prog = LinkProgram(kOesBlitVs100, kOesBlitFs100, "oes_blit_100", oes100_err, sizeof(oes100_err));
         if (impl_->oes_blit_prog) {
             impl_->oes_blit_tex_loc = glGetUniformLocation(impl_->oes_blit_prog, "u_tex");
         }
     }
 
-    impl_->pass2_prog = LinkProgram(kPass2Vs300, kPass2Fs300, "pass2");
+    impl_->pass2_prog = LinkProgram(kPass2Vs300, kPass2Fs300, "pass2", err_buf, err_cap);
     if (!impl_->pass2_prog) {
         return false;
     }
@@ -1986,9 +2041,9 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->pass2_locs.inv_aspect = glGetUniformLocation(impl_->pass2_prog, "u_inv_aspect");
     impl_->pass2_locs.has_mask = glGetUniformLocation(impl_->pass2_prog, "u_has_mask");
 
-    impl_->kawase_down_premul_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownBgPremulFs300, "kawase_down_premul");
-    impl_->kawase_down_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownFs300, "kawase_down");
-    impl_->kawase_up_prog = LinkProgram(kFullscreenQuadVs300, kKawaseUpFs300, "kawase_up");
+    impl_->kawase_down_premul_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownBgPremulFs300, "kawase_down_premul", err_buf, err_cap);
+    impl_->kawase_down_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownFs300, "kawase_down", err_buf, err_cap);
+    impl_->kawase_up_prog = LinkProgram(kFullscreenQuadVs300, kKawaseUpFs300, "kawase_up", err_buf, err_cap);
     if (!impl_->kawase_down_premul_prog || !impl_->kawase_down_prog || !impl_->kawase_up_prog) {
         return false;
     }
@@ -2003,7 +2058,7 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->kawase_up_halfpixel_loc = glGetUniformLocation(impl_->kawase_up_prog, "u_halfpixel");
     impl_->kawase_up_offset_loc = glGetUniformLocation(impl_->kawase_up_prog, "u_offset");
 
-    impl_->pass3_prog = LinkProgram(kFullscreenQuadVs300, kPass3CompositeFs300, "pass3");
+    impl_->pass3_prog = LinkProgram(kFullscreenQuadVs300, kPass3CompositeFs300, "pass3", err_buf, err_cap);
     if (!impl_->pass3_prog) {
         return false;
     }

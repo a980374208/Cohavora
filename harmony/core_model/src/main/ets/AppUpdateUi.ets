@@ -9,6 +9,7 @@ export interface AppUpdateInfo {
   downloadUrl: string;
   mirrorUrls?: Array<string>;
   sha256Hex: string;
+  signerSha256?: string;
   expectedSizeBytes?: number;
   bundleName?: string;
   abi?: string;

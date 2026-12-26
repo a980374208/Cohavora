@@ -4734,6 +4734,7 @@ napi_value NapiUpdateAuthenticateOhosManifest(napi_env env, napi_callback_info i
     SetProp(env, obj, "abi", MakeString(env, json_string_or(parsed, "abi").c_str()));
     SetProp(env, obj, "size", MakeInt64Number(env, json_int64_or(parsed, "size", 0)));
     SetProp(env, obj, "sha256Hex", MakeString(env, json_string_or(parsed, "sha256").c_str()));
+    SetProp(env, obj, "signerSha256", MakeString(env, json_string_or(parsed, "signerSha256").c_str()));
     SetProp(env, obj, "releaseNotes", MakeString(env, json_string_or(parsed, "notes").c_str()));
     SetProp(env, obj, "forceUpdate", MakeBool(env, json_bool_or(parsed, "forceUpdate", false)));
     SetProp(env, obj, "publishedAtSec", MakeInt64Number(env, json_int64_or(parsed, "publishedAtSec", 0)));
@@ -4755,6 +4756,7 @@ struct VerifyHapArchiveRequest {
     std::string hap_path;
     int64_t expected_size = 0;
     std::string expected_sha256;
+    std::string expected_signer_sha256;
     std::string expected_bundle;
     std::string expected_ver_name;
     int64_t expected_ver_code = 0;
@@ -4790,11 +4792,12 @@ void ExecuteVerifyHapArchive(napi_env, void* data) noexcept {
     try {
         std::string json_buf(8192, '\0');
         size_t out_len = 0;
-        char err_buf[256]{};
-        const auto st = cohavora_update_verify_hap_file_json(
+        char err_buf[512]{};
+        const auto st = cohavora_update_verify_hap_file_with_signer_json(
             req->hap_path.c_str(),
             req->expected_size,
             req->expected_sha256.c_str(),
+            req->expected_signer_sha256.empty() ? nullptr : req->expected_signer_sha256.c_str(),
             req->expected_bundle.c_str(),
             req->expected_ver_name.c_str(),
             req->expected_ver_code,
@@ -4806,22 +4809,27 @@ void ExecuteVerifyHapArchive(napi_env, void* data) noexcept {
             &out_len,
             err_buf,
             sizeof(err_buf));
+        err_buf[sizeof(err_buf) - 1] = '\0';
         if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
             req->ok = false;
-            req->error_message = err_buf[0] != '\0' ? err_buf : "HAP archive verification failed";
+            req->error_message = err_buf[0] != '\0' ? std::string(err_buf) : "HAP archive verification failed";
             return;
         }
         json_buf.resize(out_len);
         const auto parsed = nlohmann::json::parse(json_buf, nullptr, false);
         if (parsed.is_discarded() || !parsed.is_object()) {
             req->ok = false;
-            req->error_message = "Invalid HAP verification response";
+            req->error_message = "Malformed HAP verification response";
             return;
         }
         req->ok = true;
-        req->bundle_name = JsonStringField(parsed, "bundleName");
-        req->version_code = JsonInt64Field(parsed, "versionCode", nullptr, 0);
-        req->version_name = JsonStringField(parsed, "versionName");
+        req->bundle_name = JsonStringField(parsed, "bundleName", nullptr, {});
+        if (const auto it = parsed.find("versionCode"); it != parsed.end() && it->is_number_integer()) {
+            req->version_code = it->get<int64_t>();
+        } else {
+            req->version_code = 0;
+        }
+        req->version_name = JsonStringField(parsed, "versionName", nullptr, {});
         req->error_message.clear();
     } catch (const std::exception& e) {
         req->ok = false;
@@ -4866,8 +4874,8 @@ void CompleteVerifyHapArchive(napi_env env, napi_status status, void* data) noex
 }
 
 napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
-    size_t argc = 9;
-    napi_value argv[9]{};
+    size_t argc = 10;
+    napi_value argv[10]{};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
 
     napi_deferred deferred = nullptr;
@@ -4894,6 +4902,15 @@ napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
             BuildHapVerifyResultObject(env, false, "", 0, "", "Invalid HAP verification arguments"));
         return promise;
     }
+    if (argc >= 10 && !IsNullOrUndefined(env, argv[9])) {
+        if (!GetOptionalUtf8(env, argv[9], &req->expected_signer_sha256)) {
+            napi_resolve_deferred(
+                env,
+                deferred,
+                BuildHapVerifyResultObject(env, false, "", 0, "", "Invalid HAP verification arguments"));
+            return promise;
+        }
+    }
 
     napi_value work_name = MakeString(env, "cohavora_update_verify_hap_archive");
     if (napi_create_async_work(
@@ -4916,6 +4933,33 @@ napi_value NapiUpdateVerifyHapArchive(napi_env env, napi_callback_info info) {
     }
     req.release();
     return promise;
+}
+
+napi_value NapiModerationClassifyDisconnectJson(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t raw_reason_code = 0;
+    std::string raw_message;
+    if (argc < 2 ||
+        !GetInt32(env, argv[0], &raw_reason_code) ||
+        !GetOptionalUtf8(env, argv[1], &raw_message)) {
+        return MakeString(env, "");
+    }
+    std::string out(512, '\0');
+    size_t out_len = 0;
+    auto st = cohavora_moderation_classify_disconnect_json(
+        raw_reason_code, raw_message.c_str(), out.data(), out.size(), &out_len);
+    if (st == COHAVORA_BIZ_STATUS_BUFFER_TOO_SMALL && out_len > 0 && out_len <= 4096) {
+        out.resize(out_len + 1);
+        st = cohavora_moderation_classify_disconnect_json(
+            raw_reason_code, raw_message.c_str(), out.data(), out.size(), &out_len);
+    }
+    if (st != COHAVORA_BIZ_STATUS_OK || out_len == 0) {
+        return MakeString(env, "");
+    }
+    out.resize(out_len);
+    return MakeString(env, out.c_str());
 }
 
 } // namespace
@@ -5183,6 +5227,7 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("updateManifestAuthenticate", &NapiUpdateManifestAuthenticate));
     out.push_back(MakeMethod("updateAuthenticateOhosManifest", &NapiUpdateAuthenticateOhosManifest));
     out.push_back(MakeMethod("updateVerifyHapArchive", &NapiUpdateVerifyHapArchive));
+    out.push_back(MakeMethod("moderationClassifyDisconnectJson", &NapiModerationClassifyDisconnectJson));
 }
 
 } // namespace cohavora::ohos_napi

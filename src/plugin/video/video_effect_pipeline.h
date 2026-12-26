@@ -370,8 +370,6 @@ private:
                                  const VideoEffectConfig& cfg,
                                  bool apply_input_rotation);
     void PollRendererAsyncInference(IVideoEffectRenderer* renderer, const VideoEffectConfig& cfg);
-    bool ShouldSubmitForCadence(int64_t timestamp_us) noexcept;
-    bool ShouldRunSegmentationForCadence(int64_t timestamp_us) noexcept;
     void ResolveInferenceCadence(int64_t timestamp_us,
                                  bool want_seg,
                                  bool want_lm,

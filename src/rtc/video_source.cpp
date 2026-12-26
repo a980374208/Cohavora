@@ -3,9 +3,12 @@
 
 #include "video_source.h"
 #include "core/detail/bounded_idle_worker_pool.h"
+#include "telemetry/perf_probe_control.h"
+#include "telemetry/thread_role_metrics.h"
 #include <algorithm>
 #include <thread>
 #if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -30,75 +33,177 @@ struct InterceptorInFlightGuard final {
 };
 
 #if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+struct AutomationTestCameraEnvConfig {
+    bool enabled = false;
+    std::string path_str;
+    std::filesystem::path file_path;
+};
+
+bool HasNonEmptyEnv(const char* name) noexcept {
+    const char* val = std::getenv(name);
+    return val != nullptr && val[0] != '\0';
+}
+
+bool IsTruthyEnv(const char* name) noexcept {
+    const char* val = std::getenv(name);
+    if (!val || val[0] == '\0') {
+        return false;
+    }
+    return std::strcmp(val, "1") == 0 ||
+           std::strcmp(val, "true") == 0 ||
+           std::strcmp(val, "TRUE") == 0 ||
+           std::strcmp(val, "yes") == 0;
+}
+
+const AutomationTestCameraEnvConfig& GetAutomationTestCameraEnvConfig() {
+    static const AutomationTestCameraEnvConfig config = [] {
+        AutomationTestCameraEnvConfig cfg;
+        const bool automation_or_test_active =
+            HasNonEmptyEnv("COHAVORA_AUTOMATION_WS_PORT") ||
+            HasNonEmptyEnv("COHAVORA_AUTOMATION_WS_READY_FILE") ||
+            HasNonEmptyEnv("LIVEKIT_UIA_RUN_ID") ||
+            IsTruthyEnv("COHAVORA_TEST_CAMERA_OVERRIDE") ||
+            IsTruthyEnv("COHAVORA_ENABLE_TEST_CAMERA_OVERRIDE");
+        if (!automation_or_test_active) {
+            return cfg;
+        }
+        const char* env_path = std::getenv("COHAVORA_TEST_CAMERA_I420_PATH");
+        if (!env_path || env_path[0] == '\0') {
+            return cfg;
+        }
+        cfg.enabled = true;
+        cfg.path_str = env_path;
+        cfg.file_path = std::filesystem::path(cfg.path_str);
+        return cfg;
+    }();
+    return config;
+}
+
+struct AutomationTestCameraCache {
+    std::mutex mutex;
+    std::string cached_path;
+    std::uintmax_t cached_size = 0;
+    std::filesystem::file_time_type cached_mtime{};
+    VideoFrame cached_frame;
+    bool cached_valid = false;
+    bool has_stat_check = false;
+    std::chrono::steady_clock::time_point last_stat_check{};
+};
+
+std::atomic<bool> g_test_camera_cache_active{false};
+
+AutomationTestCameraCache& GetAutomationTestCameraCache() noexcept {
+    static AutomationTestCameraCache cache;
+    return cache;
+}
+
+void ReleaseAutomationTestCameraCache() noexcept {
+    if (!g_test_camera_cache_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    VideoFrame released_frame;
+    {
+        auto& cache = GetAutomationTestCameraCache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        std::string{}.swap(cache.cached_path);
+        cache.cached_size = 0;
+        cache.cached_mtime = {};
+        std::swap(cache.cached_frame, released_frame);
+        cache.cached_valid = false;
+        cache.has_stat_check = false;
+        cache.last_stat_check = {};
+        g_test_camera_cache_active.store(false, std::memory_order_release);
+    }
+}
+
 bool TryGetAutomationTestCameraFrame(VideoFrame& out_frame) {
-    const char* env_path = std::getenv("COHAVORA_TEST_CAMERA_I420_PATH");
-    if (!env_path || env_path[0] == '\0') {
-        return false;
-    }
-    static std::mutex cache_mutex;
-    static std::string cached_path;
-    static std::uintmax_t cached_size = 0;
-    static std::filesystem::file_time_type cached_mtime{};
-    static VideoFrame cached_frame;
-    static bool cached_valid = false;
-
-    const std::string path_str(env_path);
-    std::error_code ec;
-    const std::filesystem::path file_path(path_str);
-    if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
-        return false;
-    }
-    const std::uintmax_t fsize = std::filesystem::file_size(file_path, ec);
-    if (ec || fsize <= 12u || fsize > 64u * 1024u * 1024u) {
-        return false;
-    }
-    const auto mtime = std::filesystem::last_write_time(file_path, ec);
-    if (ec) {
+    const auto& env = GetAutomationTestCameraEnvConfig();
+    if (!env.enabled) {
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    if (cached_valid && cached_path == path_str &&
-        cached_size == fsize && cached_mtime == mtime) {
-        out_frame = cached_frame;
+    constexpr auto kStatThrottleInterval = std::chrono::milliseconds(500);
+    auto& cache = GetAutomationTestCameraCache();
+    VideoFrame retired_frame;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        g_test_camera_cache_active.store(true, std::memory_order_release);
+        const auto now = std::chrono::steady_clock::now();
+        if (cache.has_stat_check && (now - cache.last_stat_check) < kStatThrottleInterval) {
+            if (cache.cached_valid) {
+                out_frame = cache.cached_frame;
+                return true;
+            }
+            return false;
+        }
+        cache.last_stat_check = now;
+        cache.has_stat_check = true;
+
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(env.file_path, ec) || ec) {
+            std::swap(cache.cached_frame, retired_frame);
+            cache.cached_valid = false;
+            return false;
+        }
+        const std::uintmax_t fsize = std::filesystem::file_size(env.file_path, ec);
+        if (ec || fsize <= 12u || fsize > 64u * 1024u * 1024u) {
+            std::swap(cache.cached_frame, retired_frame);
+            cache.cached_valid = false;
+            return false;
+        }
+        const auto mtime = std::filesystem::last_write_time(env.file_path, ec);
+        if (ec) {
+            std::swap(cache.cached_frame, retired_frame);
+            cache.cached_valid = false;
+            return false;
+        }
+
+        if (cache.cached_valid && cache.cached_path == env.path_str &&
+            cache.cached_size == fsize && cache.cached_mtime == mtime) {
+            out_frame = cache.cached_frame;
+            return true;
+        }
+
+        std::ifstream ifs(env.file_path, std::ios::binary);
+        if (!ifs.is_open()) {
+            return false;
+        }
+        char header[12]{};
+        if (!ifs.read(header, sizeof(header))) {
+            return false;
+        }
+        if (std::memcmp(header, "CHVF", 4) != 0) {
+            return false;
+        }
+        std::uint32_t w = 0;
+        std::uint32_t h = 0;
+        std::memcpy(&w, header + 4, sizeof(w));
+        std::memcpy(&h, header + 8, sizeof(h));
+        if (w < 16u || h < 16u || w > 4096u || h > 4096u || (w % 2u) != 0u || (h % 2u) != 0u) {
+            return false;
+        }
+        const std::uintmax_t payload_size =
+            static_cast<std::uintmax_t>(w) * static_cast<std::uintmax_t>(h) * 3u / 2u;
+        if (fsize != 12u + payload_size) {
+            return false;
+        }
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(payload_size));
+        if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(payload_size))) {
+            std::vector<std::uint8_t>{}.swap(bytes);
+            return false;
+        }
+
+        VideoFrame next_frame(
+            static_cast<int>(w), static_cast<int>(h), VideoBufferType::I420, std::move(bytes));
+        cache.cached_path = env.path_str;
+        cache.cached_size = fsize;
+        cache.cached_mtime = mtime;
+        std::swap(cache.cached_frame, retired_frame);
+        cache.cached_frame = std::move(next_frame);
+        cache.cached_valid = true;
+        out_frame = cache.cached_frame;
         return true;
     }
-
-    std::ifstream ifs(file_path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return false;
-    }
-    char header[12]{};
-    if (!ifs.read(header, sizeof(header))) {
-        return false;
-    }
-    if (std::memcmp(header, "CHVF", 4) != 0) {
-        return false;
-    }
-    std::uint32_t w = 0;
-    std::uint32_t h = 0;
-    std::memcpy(&w, header + 4, sizeof(w));
-    std::memcpy(&h, header + 8, sizeof(h));
-    if (w < 16u || h < 16u || w > 4096u || h > 4096u || (w % 2u) != 0u || (h % 2u) != 0u) {
-        return false;
-    }
-    const std::uintmax_t payload_size =
-        static_cast<std::uintmax_t>(w) * static_cast<std::uintmax_t>(h) * 3u / 2u;
-    if (fsize != 12u + payload_size) {
-        return false;
-    }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(payload_size));
-    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(payload_size))) {
-        return false;
-    }
-
-    cached_path = path_str;
-    cached_size = fsize;
-    cached_mtime = mtime;
-    cached_frame = VideoFrame(static_cast<int>(w), static_cast<int>(h), VideoBufferType::I420, std::move(bytes));
-    cached_valid = true;
-    out_frame = cached_frame;
-    return true;
 }
 #endif
 
@@ -143,6 +248,9 @@ VideoSource::VideoSource(int width, int height)
 VideoSource::~VideoSource() {
     ClearFrameInterceptor();
     std::vector<std::uint8_t>{}.swap(staging_buffer_);
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    ReleaseAutomationTestCameraCache();
+#endif
 }
 
 VideoSource::Subscription::Subscription(FrameSink sink) : state_(std::make_shared<State>(std::move(sink))) {}
@@ -209,11 +317,19 @@ void VideoSource::ClearFrameInterceptor() {
 
 void VideoSource::SwapOnStop() noexcept {
     ClearFrameInterceptor();
-    std::lock_guard lock(interceptor_write_mutex_);
-    std::vector<std::uint8_t>{}.swap(staging_buffer_);
+    {
+        std::lock_guard lock(interceptor_write_mutex_);
+        std::vector<std::uint8_t>{}.swap(staging_buffer_);
+    }
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    ReleaseAutomationTestCameraCache();
+#endif
 }
 
 void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOptions& options) {
+    if (telemetry::PerfProbeControl::Global().enabled()) {
+        telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::Capture);
+    }
     if (frame.width() > 0 && frame.height() > 0 && frame.dataSize() > 0) {
         captured_frame_count_.fetch_add(1, std::memory_order_relaxed);
     }

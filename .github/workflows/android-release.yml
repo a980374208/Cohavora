@@ -378,6 +378,13 @@ jobs:
           KERNEL_PRESET: ${{ steps.config.outputs.kernel_preset }}
         run: |
           set -euo pipefail
+          jobs="$(nproc)"
+          export VCPKG_MAX_CONCURRENCY="$jobs"
+          export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+          {
+            echo "VCPKG_MAX_CONCURRENCY=$jobs"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs"
+          } >> "$GITHUB_ENV"
           install_root="$PWD/out/build/${KERNEL_PRESET}/vcpkg_installed"
           "$VCPKG_ROOT/vcpkg" install \
             --triplet=arm64-android \
@@ -496,23 +503,25 @@ jobs:
           set -euo pipefail
           python3 -B build/checks/verify_client_contracts.py --check version-sync
           grep -Eq '^distributionUrl=https\\://services\.gradle\.org/distributions/gradle-[0-9.]+-bin\.zip$' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' android/gradle/wrapper/gradle-wrapper.properties
           grep -Eq '^validateDistributionUrl=true$' android/gradle/wrapper/gradle-wrapper.properties
           chmod +x android/gradlew
-          ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources --no-daemon
+          gradle_workers="$(nproc)"
+          gradle_common=(--parallel "--max-workers=${gradle_workers}" --no-daemon)
 
           case "$BUILD_MODE" in
             debug)
-              ./android/gradlew -p android :app:assembleDebug --no-daemon
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDebug "${gradle_common[@]}"
               ;;
             local-release)
-              ./android/gradlew -p android :app:assembleLocalRelease --no-daemon
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleLocalRelease "${gradle_common[@]}"
               ;;
             release)
-              ./android/gradlew -p android :app:assembleRelease --no-daemon
-              ./android/gradlew -p android :app:bundleRelease -PcohavoraBundlePackaging=true --no-daemon
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleRelease "${gradle_common[@]}"
+              ./android/gradlew -p android :app:bundleRelease -PcohavoraBundlePackaging=true "${gradle_common[@]}"
               ;;
             direct-release)
-              ./android/gradlew -p android :app:assembleDirectRelease --no-daemon
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDirectRelease "${gradle_common[@]}"
               ;;
           esac
 
@@ -671,16 +680,32 @@ jobs:
             echo "::error::No Android APK artifacts found to attach to the draft release." >&2
             exit 1
           fi
+          notes_marker="<!-- cohavora-release-notes:android -->"
           notes="$(cat <<EOF
+          $notes_marker
           Signed Android arm64-v8a APK artifact (mode: \`$BUILD_MODE\`) built via GitHub Actions (the Google Play \`.aab\` bundle is preserved in the workflow's \`cohavora-android-arm64-$BUILD_MODE\` Actions artifact).
 
           **Before publishing this draft release**: if distributing direct-update APKs, run \`packaging/updates/android_update_manifest.py\` offline with the Ed25519 release private key and verify the manifest without modifying the APK bytes.
           EOF
           )"
+          merge_draft_notes() {
+            local existing_body
+            existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')"
+            if [[ "$existing_body" != *"$notes_marker"* ]] && [[ "$existing_body" != *"Signed Android arm64-v8a APK artifact"* ]]; then
+              local merged
+              if [ -z "${existing_body//[[:space:]]/}" ]; then
+                merged="$notes"
+              else
+                merged="$(printf '%s\n\n---\n\n%s' "${existing_body%"${existing_body##*[![:space:]]}"}" "$notes")"
+              fi
+              gh release edit "$RELEASE_TAG" --draft --notes "$merged"
+            fi
+          }
           verify_tag_and_sha
           draft_state="$(check_draft_status)"
           if [ "$draft_state" = "exists-draft" ]; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            merge_draft_notes
           else
             if ! gh release create "$RELEASE_TAG" "${files[@]}" --draft --verify-tag --title "Cohavora $RELEASE_TAG" --notes "$notes"; then
               draft_state="$(check_draft_status)"
@@ -689,5 +714,6 @@ jobs:
                 exit 1
               fi
               gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+              merge_draft_notes
             fi
           fi

@@ -7,7 +7,11 @@
 
 #include <nlohmann/json.hpp>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pkcs7.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -43,6 +47,9 @@ constexpr std::size_t kIoChunkBytes = 64u * 1024u;
 constexpr std::size_t kMaxCentralDirBytes = 16u * 1024u * 1024u;
 constexpr std::size_t kMaxEocdTailBytes = 22u + 65535u;
 constexpr std::uint32_t kMaxHapSigningSubBlocks = 64u;
+constexpr std::uint32_t kHapSignBlobType = 0x20000000u;
+constexpr std::size_t kMaxHapSignatureSubBlockBytes = 2u * 1024u * 1024u;
+constexpr int kMaxHapCertChainDepth = 32;
 constexpr std::string_view kHapSigMagicBlock = "<hap sign block>";
 constexpr std::string_view kHapSigMagicV2 = "HAP Sig Block 42";
 constexpr std::string_view kHapSigMagicV3 = "OHOS Sig Block 3";
@@ -94,6 +101,125 @@ bool HexToBytes32(std::string_view hex, std::array<std::uint8_t, 32>& out) noexc
         const int lo = nibble(hex[i * 2u + 1u]);
         if (hi < 0 || lo < 0) return false;
         out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+bool IsAllZeroBytes32(const std::array<std::uint8_t, 32>& bytes) noexcept {
+    std::uint8_t acc = 0u;
+    for (std::uint8_t b : bytes) {
+        acc |= b;
+    }
+    return acc == 0u;
+}
+
+struct Pkcs7Deleter {
+    void operator()(PKCS7* p) const noexcept { PKCS7_free(p); }
+};
+
+struct X509StackDeleter {
+    void operator()(STACK_OF(X509)* s) const noexcept { sk_X509_free(s); }
+};
+
+struct OpenSslMemDeleter {
+    void operator()(unsigned char* p) const noexcept { OPENSSL_free(p); }
+};
+
+bool ExtractHapSignerLeafSha256(
+    const std::vector<std::uint8_t>& pkcs7_der,
+    std::array<std::uint8_t, 32>& out_sha256,
+    std::string* out_error) {
+    if (pkcs7_der.empty() ||
+        pkcs7_der.size() > kMaxHapSignatureSubBlockBytes ||
+        pkcs7_der.size() > static_cast<std::size_t>(std::numeric_limits<long>::max())) {
+        SetError(out_error, "HAP PKCS#7 application signature sub-block size out of bounds");
+        return false;
+    }
+
+    const unsigned char* p = pkcs7_der.data();
+    std::unique_ptr<PKCS7, Pkcs7Deleter> p7(
+        d2i_PKCS7(nullptr, &p, static_cast<long>(pkcs7_der.size())));
+    if (!p7) {
+        ERR_clear_error();
+        SetError(out_error, "Invalid PKCS#7 application signature sub-block in HAP");
+        return false;
+    }
+    if (static_cast<std::size_t>(p - pkcs7_der.data()) != pkcs7_der.size()) {
+        SetError(out_error, "Trailing data after PKCS#7 application signature sub-block in HAP");
+        return false;
+    }
+    if (!PKCS7_type_is_signed(p7.get()) || !p7->d.sign || !p7->d.sign->cert) {
+        SetError(out_error, "HAP PKCS#7 signature sub-block missing signedData certificate chain");
+        return false;
+    }
+
+    STACK_OF(X509)* certs = p7->d.sign->cert;
+    const int cert_count = sk_X509_num(certs);
+    if (cert_count <= 0 || cert_count > kMaxHapCertChainDepth) {
+        SetError(out_error, "HAP PKCS#7 certificate chain count out of bounds");
+        return false;
+    }
+
+    X509* leaf_cert = nullptr;
+    int non_ca_count = 0;
+    for (int i = 0; i < cert_count; ++i) {
+        X509* cert = sk_X509_value(certs, i);
+        if (!cert) {
+            SetError(out_error, "Null certificate entry in HAP PKCS#7 certificate chain");
+            return false;
+        }
+        if (X509_check_ca(cert) == 0) {
+            leaf_cert = cert;
+            ++non_ca_count;
+        }
+    }
+    if (non_ca_count == 0 || !leaf_cert) {
+        SetError(out_error, "HAP PKCS#7 certificate chain contains no non-CA leaf certificate");
+        return false;
+    }
+    if (non_ca_count > 1) {
+        SetError(out_error, "HAP PKCS#7 certificate chain contains multiple non-CA certificates");
+        return false;
+    }
+
+    if (!p7->d.sign->signer_info || sk_PKCS7_SIGNER_INFO_num(p7->d.sign->signer_info) <= 0) {
+        SetError(out_error, "HAP PKCS#7 signature sub-block contains no signer info");
+        return false;
+    }
+    std::unique_ptr<STACK_OF(X509), X509StackDeleter> signers(
+        PKCS7_get0_signers(p7.get(), nullptr, 0));
+    if (!signers || sk_X509_num(signers.get()) != 1) {
+        ERR_clear_error();
+        SetError(out_error, "HAP PKCS#7 signer info does not resolve to a unique signer certificate");
+        return false;
+    }
+    X509* signer_cert = sk_X509_value(signers.get(), 0);
+    if (!signer_cert || X509_cmp(signer_cert, leaf_cert) != 0) {
+        SetError(out_error, "HAP PKCS#7 signer certificate does not match unique non-CA leaf certificate");
+        return false;
+    }
+
+    unsigned char* raw_der = nullptr;
+    const int der_len = i2d_X509(leaf_cert, &raw_der);
+    std::unique_ptr<unsigned char, OpenSslMemDeleter> der_guard(raw_der);
+    if (der_len <= 0 || !der_guard) {
+        ERR_clear_error();
+        SetError(out_error, "Failed serializing HAP signer leaf certificate to DER");
+        return false;
+    }
+
+    unsigned int sha_len = 0u;
+    if (EVP_Digest(
+            der_guard.get(),
+            static_cast<std::size_t>(der_len),
+            out_sha256.data(),
+            &sha_len,
+            EVP_sha256(),
+            nullptr) != 1 ||
+        sha_len != 32u) {
+        ERR_clear_error();
+        SetError(out_error, "Failed computing SHA-256 of HAP signer leaf certificate");
+        return false;
     }
     return true;
 }
@@ -369,17 +495,25 @@ bool ExtractBoundedZipEntry(
     return true;
 }
 
+struct HapSigningBlockInfo {
+    bool present = false;
+    std::int64_t block_start = 0;
+    bool has_app_signature_blob = false;
+    bool duplicate_app_signature_blob = false;
+    std::int64_t app_signature_offset = 0;
+    std::uint32_t app_signature_length = 0;
+};
+
 // Validates the HAP Signing Block immediately preceding the ZIP Central Directory
 // (at [cd_offset - block_size, cd_offset)), rejecting arbitrary magic substrings
 // embedded inside regular ZIP entry payloads or archive comments.
 bool VerifyHapSigningBlockAtCentralDir(
     const LockedReadOnlyFile& file,
     std::int64_t cd_offset,
-    bool& out_present,
-    std::int64_t& out_block_start,
+    HapSigningBlockInfo& out_info,
     std::string* out_error) {
-    out_present = false;
-    out_block_start = cd_offset;
+    out_info = HapSigningBlockInfo{};
+    out_info.block_start = cd_offset;
     if (cd_offset < 32LL) {
         return true;
     }
@@ -415,6 +549,7 @@ bool VerifyHapSigningBlockAtCentralDir(
         const std::uint64_t payload_limit = block_size - 32ULL;
         for (std::uint32_t i = 0; i < block_count; ++i) {
             const std::uint8_t* entry = sub_dir.data() + static_cast<std::size_t>(i) * 12u;
+            const std::uint32_t sub_type = ReadLe32(entry);
             const std::uint32_t sub_len = ReadLe32(entry + 4u);
             const std::uint32_t sub_off = ReadLe32(entry + 8u);
             if (sub_off < dir_bytes ||
@@ -422,9 +557,18 @@ bool VerifyHapSigningBlockAtCentralDir(
                 SetError(out_error, "Corrupt OHOS/HAP signing sub-block offset or length");
                 return false;
             }
+            if (sub_type == kHapSignBlobType) {
+                if (out_info.has_app_signature_blob) {
+                    out_info.duplicate_app_signature_blob = true;
+                } else {
+                    out_info.has_app_signature_blob = true;
+                    out_info.app_signature_offset = block_start + static_cast<std::int64_t>(sub_off);
+                    out_info.app_signature_length = sub_len;
+                }
+            }
         }
-        out_present = true;
-        out_block_start = block_start;
+        out_info.present = true;
+        out_info.block_start = block_start;
         return true;
     }
 
@@ -446,8 +590,46 @@ bool VerifyHapSigningBlockAtCentralDir(
             SetError(out_error, "Mismatched V2 HAP signing block leading size prefix");
             return false;
         }
-        out_present = true;
-        out_block_start = block_start;
+        std::int64_t pair_pos = block_start + 8LL;
+        const std::int64_t pairs_end = cd_offset - 24LL;
+        std::uint32_t pair_count = 0u;
+        while (pair_pos < pairs_end) {
+            if (pair_count >= kMaxHapSigningSubBlocks || pairs_end - pair_pos < 12LL) {
+                SetError(out_error, "Malformed V2 HAP signing block pair table");
+                return false;
+            }
+            std::uint8_t pair_hdr[12]{};
+            if (!file.ReadAt(pair_pos, pair_hdr, sizeof(pair_hdr))) {
+                SetError(out_error, "Failed reading V2 HAP signing block pair header");
+                return false;
+            }
+            const std::uint64_t pair_len = ReadLe64(pair_hdr);
+            const std::uint32_t pair_id = ReadLe32(pair_hdr + 8u);
+            if (pair_len < 4ULL ||
+                pair_len > static_cast<std::uint64_t>(pairs_end - pair_pos - 8LL)) {
+                SetError(out_error, "Corrupt V2 HAP signing block pair length");
+                return false;
+            }
+            const std::uint64_t value_len = pair_len - 4ULL;
+            const std::int64_t value_offset = pair_pos + 12LL;
+            if (pair_id == kHapSignBlobType) {
+                if (value_len > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
+                    SetError(out_error, "V2 HAP application signature sub-block exceeds size budget");
+                    return false;
+                }
+                if (out_info.has_app_signature_blob) {
+                    out_info.duplicate_app_signature_blob = true;
+                } else {
+                    out_info.has_app_signature_blob = true;
+                    out_info.app_signature_offset = value_offset;
+                    out_info.app_signature_length = static_cast<std::uint32_t>(value_len);
+                }
+            }
+            pair_pos += 8LL + static_cast<std::int64_t>(pair_len);
+            ++pair_count;
+        }
+        out_info.present = true;
+        out_info.block_start = block_start;
         return true;
     }
 
@@ -469,6 +651,15 @@ bool VerifyHapPackageFile(
     if (!HexToBytes32(policy.expected_sha256_hex, expected_sha256)) {
         SetError(out_error, "Expected HAP SHA-256 must be 64 hexadecimal characters");
         return false;
+    }
+    const bool check_signer = !policy.expected_signer_sha256_hex.empty();
+    std::array<std::uint8_t, 32> expected_signer_sha256{};
+    if (check_signer) {
+        if (!HexToBytes32(policy.expected_signer_sha256_hex, expected_signer_sha256) ||
+            IsAllZeroBytes32(expected_signer_sha256)) {
+            SetError(out_error, "Expected HAP signer SHA-256 must be 64 non-zero hexadecimal characters");
+            return false;
+        }
     }
     if (policy.expected_size < 0 || policy.expected_size > kMaxPackageBytes) {
         SetError(out_error, "Expected HAP size out of range");
@@ -582,16 +773,47 @@ bool VerifyHapPackageFile(
         return false;
     }
 
-    bool has_signing_block = false;
-    std::int64_t signing_block_start = static_cast<std::int64_t>(cd_offset);
+    HapSigningBlockInfo sig_info{};
     if (!VerifyHapSigningBlockAtCentralDir(
-            file, static_cast<std::int64_t>(cd_offset),
-            has_signing_block, signing_block_start, out_error)) {
+            file, static_cast<std::int64_t>(cd_offset), sig_info, out_error)) {
         return false;
     }
-    if (policy.require_signing_block && !has_signing_block) {
+    const bool has_signing_block = sig_info.present;
+    const std::int64_t signing_block_start = sig_info.block_start;
+    if ((policy.require_signing_block || check_signer) && !has_signing_block) {
         SetError(out_error, "HAP package is missing a valid OHOS/HAP signing block");
         return false;
+    }
+    std::string actual_signer_sha256_hex;
+    if (check_signer) {
+        if (sig_info.duplicate_app_signature_blob) {
+            SetError(out_error, "HAP signing block contains duplicate application signature sub-blocks");
+            return false;
+        }
+        if (!sig_info.has_app_signature_blob || sig_info.app_signature_length == 0u) {
+            SetError(out_error, "HAP signing block is missing application PKCS#7 signature sub-block");
+            return false;
+        }
+        if (sig_info.app_signature_length > kMaxHapSignatureSubBlockBytes) {
+            SetError(out_error, "HAP application signature sub-block exceeds size budget");
+            return false;
+        }
+        std::vector<std::uint8_t> pkcs7_bytes(sig_info.app_signature_length);
+        if (!file.ReadAt(sig_info.app_signature_offset, pkcs7_bytes.data(), pkcs7_bytes.size())) {
+            SetError(out_error, "Failed reading HAP application PKCS#7 signature sub-block");
+            return false;
+        }
+        std::array<std::uint8_t, 32> actual_signer_sha256{};
+        const bool extracted = ExtractHapSignerLeafSha256(pkcs7_bytes, actual_signer_sha256, out_error);
+        std::vector<std::uint8_t>().swap(pkcs7_bytes);
+        if (!extracted) {
+            return false;
+        }
+        if (CRYPTO_memcmp(actual_signer_sha256.data(), expected_signer_sha256.data(), 32u) != 0) {
+            SetError(out_error, "HAP signer certificate SHA-256 does not match signed manifest");
+            return false;
+        }
+        actual_signer_sha256_hex = BytesToHexLower(actual_signer_sha256.data(), actual_signer_sha256.size());
     }
     const std::int64_t zip_data_end_offset = has_signing_block
         ? signing_block_start
@@ -785,6 +1007,7 @@ bool VerifyHapPackageFile(
         out_meta->version_name = pkg_version_name;
         out_meta->file_size = before.size;
         out_meta->sha256_hex = BytesToHexLower(actual_sha256.data(), actual_sha256.size());
+        out_meta->signer_sha256_hex = actual_signer_sha256_hex;
         out_meta->has_signing_block = has_signing_block;
         out_meta->zip_entry_count = parsed_entries;
         out_meta->total_uncompressed_bytes = total_uncompressed;

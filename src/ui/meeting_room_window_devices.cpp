@@ -402,6 +402,7 @@ void MeetingRoomWindow::finishMediaPreparation() {
 		_bottomBar->setVideoEnabled(_config.videoEnabled);
 	}
 	syncShareToolbarMediaState();
+	notifyMeetingCameraPreviewSourceChanged();
 	if (_localTile) {
 		_localTile->setVideoActive(_config.videoEnabled && _usingRealCamera);
 		_localTile->setAudioMuted(_config.audioMuted);
@@ -518,6 +519,7 @@ void MeetingRoomWindow::requestLocalCamera(bool enabled) {
 	updateRecoveryStateUi(_coordinator ? _coordinator->state() : OpenMeeting::MeetingState::InMeeting, {});
 	if (_coordinator) _coordinator->setLocalVideoEnabled(enabled);
 	syncEffectsDialogPreviewSource();
+	notifyMeetingCameraPreviewSourceChanged();
 	if (_mediaIntentGeneration != 0) {
 		const auto snap = _mediaIntent.snapshot();
 		if (snap.cam_mute_revision > snap.applied_cam_mute_revision) {
@@ -1171,6 +1173,16 @@ std::shared_ptr<livekit::VideoSource> MeetingRoomWindow::meetingCameraPreviewSou
 	return {};
 }
 
+void MeetingRoomWindow::notifyMeetingCameraPreviewSourceChanged() {
+	const auto current = meetingCameraPreviewSource();
+	const void *currentPtr = current.get();
+	if (currentPtr == _lastNotifiedCameraPreviewSourcePtr) {
+		return;
+	}
+	_lastNotifiedCameraPreviewSourcePtr = currentPtr;
+	emit meetingCameraPreviewSourceChanged();
+}
+
 void MeetingRoomWindow::applyMeetingCameraSettings(const QString &devicePath, int width, int height, int fps) {
 	if (!meetingCameraPreviewSource() || devicePath.isEmpty() || width <= 0 || height <= 0 || fps <= 0) return;
 	auto config = _cameraManager->GetActiveConfig();
@@ -1371,6 +1383,7 @@ void MeetingRoomWindow::retireLocalCapture() {
 	auto legacyCapture = std::move(_dshowCap);
 	auto audioSource = std::move(_localAudioSource);
 	auto videoSource = std::move(_localVideoSource);
+	notifyMeetingCameraPreviewSourceChanged();
 	if (!microphone && !manager && !legacyCapture && !audioSource && !videoSource) return;
 	// The application-owned worker keeps the devices and their output sources
 	// alive through Stop, even if the meeting window has already been deleted.
@@ -1424,6 +1437,7 @@ void MeetingRoomWindow::retireCameraCaptureAsync() {
 	auto manager = std::move(_cameraManager);
 	auto legacyCapture = std::move(_dshowCap);
 	_usingRealCamera = false;
+	notifyMeetingCameraPreviewSourceChanged();
 	if (!manager && !legacyCapture) {
 		return;
 	}
@@ -1502,6 +1516,7 @@ void MeetingRoomWindow::applyCameraDevicesHotplugSnapshot(
 			if (_bottomBar) _bottomBar->setVideoEnabled(false);
 			if (_localTile) _localTile->setVideoActive(false);
 			syncShareToolbarMediaState();
+			notifyMeetingCameraPreviewSourceChanged();
 		}
 		LogToConsole(LogCategory::Media, "CAMERA_HOTPLUG_UNPLUGGED",
 			QStringLiteral("Active camera removed; remaining=%1").arg(ids.size()));
@@ -1544,6 +1559,7 @@ void MeetingRoomWindow::recoverCameraAfterInterruptOrHotplug(const QString &targ
 			if (_bottomBar) _bottomBar->setVideoEnabled(true);
 			if (_localTile) _localTile->setVideoActive(true);
 			syncShareToolbarMediaState();
+			notifyMeetingCameraPreviewSourceChanged();
 		}
 		return;
 	}

@@ -165,6 +165,7 @@ export interface NativeOhosVerifiedManifest {
   abi: string;
   size: number;
   sha256Hex: string;
+  signerSha256?: string;
   releaseNotes: string;
   forceUpdate: boolean;
   publishedAtSec: number;
@@ -179,6 +180,14 @@ export interface NativeHapVerifyResult {
   versionCode: number;
   versionName: string;
   errorMessage: string;
+}
+
+export interface NativeDisconnectClassification {
+  kind: string;
+  kindCode: number;
+  reasonCode: string;
+  shouldNotifyUser: boolean;
+  shouldSendBestEffortLeave: boolean;
 }
 
 export interface NativeBiometricPolicyInput {
@@ -1481,6 +1490,7 @@ export class BusinessNativeBridge {
       abi: raw.abi,
       size: raw.size,
       sha256Hex: raw.sha256Hex,
+      signerSha256: raw.signerSha256 ?? '',
       releaseNotes: raw.releaseNotes,
       forceUpdate: raw.forceUpdate,
       publishedAtSec: raw.publishedAtSec,
@@ -1499,7 +1509,8 @@ export class BusinessNativeBridge {
     expectedVersionCode: number,
     minInstalledVersionCode: number,
     expectedAbi: string,
-    requireSigningBlock: boolean
+    requireSigningBlock: boolean,
+    expectedSignerSha256: string = ''
   ): Promise<NativeHapVerifyResult> {
     const raw: RawNapiHapVerifyResult = await BusinessNativeBridge
       .mod('updateVerifyHapArchive')
@@ -1512,7 +1523,8 @@ export class BusinessNativeBridge {
         expectedVersionCode,
         minInstalledVersionCode,
         expectedAbi,
-        requireSigningBlock
+        requireSigningBlock,
+        expectedSignerSha256
       );
     return {
       ok: raw.ok,
@@ -2818,6 +2830,43 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge
       .mod('moderationDecodeNotifyJson')
       .moderationDecodeNotifyJson(payload, localUserId);
+  }
+
+  public static moderationClassifyDisconnectJson(
+    rawReasonCode: number,
+    rawMessage: string
+  ): string {
+    return BusinessNativeBridge
+      .mod('moderationClassifyDisconnectJson')
+      .moderationClassifyDisconnectJson(rawReasonCode, rawMessage);
+  }
+
+  public static moderationClassifyDisconnect(
+    rawReasonCode: number,
+    rawMessage: string
+  ): NativeDisconnectClassification | null {
+    const raw: string = BusinessNativeBridge.moderationClassifyDisconnectJson(rawReasonCode, rawMessage);
+    if (raw.length === 0) {
+      return null;
+    }
+    try {
+      const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const kind: string = typeof parsed['kind'] === 'string' ? (parsed['kind'] as string) : '';
+      if (kind.length === 0) {
+        return null;
+      }
+      return {
+        kind: kind,
+        kindCode: typeof parsed['kindCode'] === 'number' ? (parsed['kindCode'] as number) : 0,
+        reasonCode: typeof parsed['reasonCode'] === 'string' ? (parsed['reasonCode'] as string) : 'UNKNOWN',
+        shouldNotifyUser: typeof parsed['shouldNotifyUser'] === 'boolean' ? (parsed['shouldNotifyUser'] as boolean) : true,
+        shouldSendBestEffortLeave: typeof parsed['shouldSendBestEffortLeave'] === 'boolean'
+          ? (parsed['shouldSendBestEffortLeave'] as boolean)
+          : true
+      };
+    } catch (_err) {
+      return null;
+    }
   }
 
   public static transcriptCreate(maxEntries: number): Object {

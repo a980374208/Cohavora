@@ -2913,6 +2913,7 @@ void MeetingRoomWindow::handleSystemPowerSuspending() {
 			if (_bottomBar) _bottomBar->setVideoEnabled(false);
 			if (_localTile) _localTile->setVideoActive(false);
 			syncShareToolbarMediaState();
+			notifyMeetingCameraPreviewSourceChanged();
 		}
 	}
 	if ((tr.actions & cohavora::media::kMediaActionPauseShare) != 0) {
@@ -7334,6 +7335,7 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		_bottomBar->setVideoEnabled(enabled);
 		_localTile->setVideoActive(enabled && _usingRealCamera);
 		syncShareToolbarMediaState();
+		notifyMeetingCameraPreviewSourceChanged();
 		updateVideoLayout();
 		if (!_applyingSystemMediaIntent && _mediaIntentGeneration != 0) {
 			const auto camPref = _currentCameraPath.isEmpty()
@@ -7427,6 +7429,7 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 			restoreParticipantPresentations();
 			maybeAutoStartMeetingTranslation();
 		}
+		notifyMeetingCameraPreviewSourceChanged();
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::errorOccurred,
 	        this, [this](const QString &title, const QString &message) {
@@ -8168,6 +8171,7 @@ void MeetingRoomWindow::bindLocalMediaSources() {
 	if (_remoteRenderSession && _config.videoEnabled) {
 		_remoteRenderSession->AttachLocalSource(_localVideoSource);
 	}
+	notifyMeetingCameraPreviewSourceChanged();
 }
 
 void MeetingRoomWindow::attachCoordinatorSession() {

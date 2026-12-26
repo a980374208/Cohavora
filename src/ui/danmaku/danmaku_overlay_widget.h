@@ -6,9 +6,11 @@
 #include "src/core/danmaku/danmaku_runtime.h"
 
 #include <QtCore/QPointer>
+#include <QtGui/QImage>
 #include <QtGui/QPixmap>
 #include <QtWidgets/QWidget>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -118,6 +120,8 @@ private:
     QTimer *_frameTimer = nullptr;
     ClockFn _clockFn;
     GpuFrameSink _gpuFrameSink;
+    std::array<QImage, 2> _stripFramePool;
+    std::size_t _stripFrameSlot = 0;
     std::vector<ActiveSprite> _sprites;
     cohavora::danmaku::DanmakuViewport _lastEmittedViewport{};
     bool _hasEmittedViewport = false;

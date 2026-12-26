@@ -12,6 +12,7 @@ import {
   CallType,
   IncomingCallBannerState,
   MeetingUiState,
+  ParticipantUiState,
   UserSettings
 } from 'core_model';
 import { CohavoraLogger, KernelNativeBridge, NativeCallInviteSnapshot } from 'core_kernel';
@@ -117,6 +118,7 @@ export class CallVoipCoordinator {
   private systemVoipUiCallId: string = '';
   private lastPushWakeSignature: string = '';
   private lastPushWakeAtMs: number = 0;
+  private lastCallPipSig: string = '';
   private callCoordinator: CallInviteCoordinatorBridge | null = null;
 
   constructor(
@@ -179,6 +181,7 @@ export class CallVoipCoordinator {
     this.lastReportedCallActiveId = '';
     this.lastReportedCallAudioMicOn = null;
     this.lastReportedCallAudioSpeakerOn = null;
+    this.lastCallPipSig = '';
     if (this.host.getIncomingBanner() === null) {
       this.resetCallCoordinatorToIdle();
     }
@@ -199,6 +202,7 @@ export class CallVoipCoordinator {
       this.lastReportedCallActiveId = '';
       this.lastReportedCallAudioMicOn = null;
       this.lastReportedCallAudioSpeakerOn = null;
+      this.lastCallPipSig = '';
       if (this.host.getIncomingBanner() === null) {
         this.resetCallCoordinatorToIdle();
       }
@@ -273,6 +277,22 @@ export class CallVoipCoordinator {
         CohavoraLogger.warn(LOG_TAG, 'reportCallAudio.speaker', err);
       });
     }
+    const peerId: string = updatedSession !== null ? updatedSession.peerUserId.trim() : '';
+    let peerCamEnabled: boolean = false;
+    let peerTrackSid: string = '';
+    if (peerId.length > 0) {
+      for (let i: number = 0; i < mState.participants.length; i++) {
+        const p: ParticipantUiState = mState.participants[i];
+        if (!p.isLocal && p.identity === peerId) {
+          peerCamEnabled = p.cameraEnabled;
+          peerTrackSid = p.cameraTrackSid;
+          break;
+        }
+      }
+    }
+    const callPipSig: string =
+      `${peerId}|${peerCamEnabled ? 1 : 0}|${peerTrackSid}|${mState.frontCamera ? 1 : 0}|${mState.e2eeEnabled ? 1 : 0}`;
+    const callPipChanged: boolean = callPipSig !== this.lastCallPipSig;
     const callChanged: boolean =
       this.host.isInMeeting() !== false ||
       this.host.getCallSession() !== updatedSession ||
@@ -282,18 +302,21 @@ export class CallVoipCoordinator {
       this.host.getCallCamOn() !== mState.cameraEnabled ||
       mState.screenShareEnabled !== lastSyncedShareEnabled ||
       mState.activeShareParticipantId !== lastSyncedShareParticipantId;
-    if (!callChanged) {
+    if (!callChanged && !callPipChanged) {
       return true;
     }
-    onUpdateShareSync(mState.screenShareEnabled, mState.activeShareParticipantId);
-    this.host.patchCallState({
-      inMeeting: false,
-      callSession: updatedSession,
-      callRoomHandle: nextHandle,
-      callMicOn: mState.micEnabled,
-      callSpeakerOn: mState.speakerEnabled,
-      callCamOn: mState.cameraEnabled
-    });
+    this.lastCallPipSig = callPipSig;
+    if (callChanged) {
+      onUpdateShareSync(mState.screenShareEnabled, mState.activeShareParticipantId);
+      this.host.patchCallState({
+        inMeeting: false,
+        callSession: updatedSession,
+        callRoomHandle: nextHandle,
+        callMicOn: mState.micEnabled,
+        callSpeakerOn: mState.speakerEnabled,
+        callCamOn: mState.cameraEnabled
+      });
+    }
     this.host.syncMeetingAndCallPlatformState();
     return true;
   }

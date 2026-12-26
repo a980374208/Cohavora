@@ -1090,6 +1090,9 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 				Cohavora::Update::UpdateService::BuildConfiguration(),
 				QCoreApplication::applicationVersion(),
 				this);
+			connect(_updateService, &Cohavora::Update::UpdateService::installerStarted, this, [this] {
+				enableInstallerQuitBypass();
+			});
 		}
 		return _updateService;
 	};
@@ -1325,8 +1328,21 @@ void MeetingMainWindow::setSkipSpontaneousCloseConfirmation(bool skip) {
 	_skipSpontaneousCloseConfirmation = skip;
 }
 
+void MeetingMainWindow::setSessionEndPending(bool pending) {
+	_sessionEndPending = pending;
+}
+
+void MeetingMainWindow::enableInstallerQuitBypass() {
+	_forceQuit = true;
+	_minimizedToTray = false;
+	if (_closeConfirmBox) {
+		_closeConfirmBox->reject();
+	}
+}
+
 void MeetingMainWindow::prepareForQuit() {
 	_forceQuit = true;
+	_sessionEndPending = false;
 	_minimizedToTray = false;
 	if (_closeConfirmBox) {
 		_closeConfirmBox->reject();
@@ -1649,6 +1665,8 @@ void MeetingMainWindow::showEvent(QShowEvent *e) {
 void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 	const auto &prefs = OpenMeeting::SessionManager::instance().mediaPreferences();
 	if (!_forceQuit &&
+		!_closeConfirmed &&
+		!_sessionEndPending &&
 		OpenMeeting::SessionManager::instance().isLoggedIn() &&
 		!prefs.quitOnMainWindowClose) {
 		_minimizedToTray = true;
@@ -1672,7 +1690,7 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 		hide();
 		return;
 	}
-	if (e && e->spontaneous() && !_forceQuit && !_closeConfirmed &&
+	if (e && e->spontaneous() && !_forceQuit && !_closeConfirmed && !_sessionEndPending &&
 		!_skipSpontaneousCloseConfirmation && isVisible() &&
 		!QCoreApplication::closingDown()) {
 		e->ignore();
@@ -3046,7 +3064,7 @@ bool MeetingMainWindow::isTitleBarDragPosition(const QPoint &pos) const {
 }
 
 void MeetingMainWindow::requestUserClose() {
-	if (_forceQuit || _closeConfirmed) {
+	if (_forceQuit || _closeConfirmed || _sessionEndPending) {
 		close();
 		return;
 	}
@@ -3067,6 +3085,7 @@ void MeetingMainWindow::confirmMainWindowClose() {
 		_closeConfirmBox->activateWindow();
 		return;
 	}
+	const QPointer<QWidget> prevFocus = focusWidget();
 	const bool inMeeting = (findActiveMeetingRoomWindow() != nullptr) ||
 		(_activeMeetingCoordinator &&
 			(_activeMeetingCoordinator->state() == OpenMeeting::MeetingState::InMeeting ||
@@ -3080,6 +3099,8 @@ void MeetingMainWindow::confirmMainWindowClose() {
 	box->setAttribute(Qt::WA_DeleteOnClose, true);
 	box->setWindowModality(Qt::WindowModal);
 	box->setTextFormat(Qt::PlainText);
+	box->setAccessibleName(body);
+	box->setAccessibleDescription(body);
 	auto *cancelBtn = box->addButton(
 		QCoreApplication::translate("MeetingUI", "Cancel"), QMessageBox::RejectRole);
 	cancelBtn->setObjectName(QStringLiteral("mainCloseCancel"));
@@ -3089,13 +3110,29 @@ void MeetingMainWindow::confirmMainWindowClose() {
 	box->setDefaultButton(cancelBtn);
 	box->setEscapeButton(cancelBtn);
 	_closeConfirmBox = box;
-	connect(box, &QMessageBox::finished, this, [this, box, quitBtn](int) {
-		if (_closeConfirmBox == box) {
-			_closeConfirmBox = nullptr;
+	QPointer<MeetingMainWindow> self(this);
+	QPointer<QMessageBox> boxGuard(box);
+	connect(box, &QMessageBox::finished, this, [self, boxGuard, quitBtn, prevFocus](int) {
+		if (!self) {
+			return;
 		}
-		if (box->clickedButton() == quitBtn) {
-			_closeConfirmed = true;
-			close();
+		if (self->_closeConfirmBox == boxGuard) {
+			self->_closeConfirmBox = nullptr;
+		}
+		if (boxGuard && boxGuard->clickedButton() == quitBtn) {
+			self->_closeConfirmed = true;
+			if (self->_quitRequestedHandler) {
+				self->prepareForQuit();
+				self->_quitRequestedHandler();
+			} else {
+				self->close();
+			}
+			return;
+		}
+		if (prevFocus && self->isVisible() &&
+			(prevFocus == self.data() || self->isAncestorOf(prevFocus)) &&
+			prevFocus->isVisible() && prevFocus->isEnabled()) {
+			prevFocus->setFocus(Qt::OtherFocusReason);
 		}
 	});
 	box->open();
@@ -4246,37 +4283,47 @@ void MeetingMainWindow::closeSettingsDialog() {
 	QPointer<SettingsDialog> dlg = _settingsDialog;
 	_settingsDialog = nullptr;
 	disconnect(dlg, nullptr, this, nullptr);
+	dlg->dismissOwnedPopupsAndModals();
 	dlg->reject();
-	dlg->deleteLater();
+	if (dlg) {
+		dlg->deleteLater();
+	}
 }
 
 void MeetingMainWindow::bindSettingsDialogToRoom(SettingsDialog *dialog, MeetingRoomWindow *room) {
-	if (!dialog || !room || _settingsBoundRoom == room) {
+	if (!dialog || !room) {
+		return;
+	}
+	if (_settingsBoundRoom == room) {
+		dialog->setMeetingCameraSource(room->meetingCameraPreviewSource());
 		return;
 	}
 	if (_settingsBoundRoom) {
-#ifdef Q_OS_WIN
 		disconnect(dialog, &SettingsDialog::cameraSelectionChanged,
 			_settingsBoundRoom.data(), &MeetingRoomWindow::applyMeetingCameraSettings);
-#endif
+		disconnect(_settingsBoundRoom.data(), &MeetingRoomWindow::meetingCameraPreviewSourceChanged,
+			dialog, nullptr);
 		disconnect(_settingsBoundRoom.data(), &QObject::destroyed, dialog, nullptr);
 	}
 	_settingsBoundRoom = room;
-#ifdef Q_OS_WIN
 	dialog->setMeetingCameraSource(room->meetingCameraPreviewSource());
 	connect(dialog, &SettingsDialog::cameraSelectionChanged,
 		room, &MeetingRoomWindow::applyMeetingCameraSettings, Qt::UniqueConnection);
-#endif
 	QPointer<SettingsDialog> dlgGuard(dialog);
 	QPointer<MeetingRoomWindow> roomGuard(room);
-	connect(room, &QObject::destroyed, dialog, [this, dlgGuard, roomGuard] {
-		if (_settingsBoundRoom == roomGuard) {
-			_settingsBoundRoom = nullptr;
+	connect(room, &MeetingRoomWindow::meetingCameraPreviewSourceChanged, dialog, [dlgGuard, roomGuard] {
+		if (!dlgGuard || !roomGuard) {
+			return;
+		}
+		dlgGuard->setMeetingCameraSource(roomGuard->meetingCameraPreviewSource());
+	});
+	QPointer<MeetingMainWindow> self(this);
+	connect(room, &QObject::destroyed, dialog, [self, dlgGuard, roomGuard] {
+		if (self && self->_settingsBoundRoom == roomGuard) {
+			self->_settingsBoundRoom = nullptr;
 		}
 		if (!dlgGuard) return;
-#ifdef Q_OS_WIN
 		dlgGuard->setMeetingCameraSource({});
-#endif
 	});
 }
 
@@ -4284,9 +4331,7 @@ void MeetingMainWindow::prepareSettingsForMeetingRoom(MeetingRoomWindow *room) {
 	if (!_settingsDialog || !room) {
 		return;
 	}
-#ifdef Q_OS_WIN
 	_settingsDialog->setMeetingCameraSource({});
-#endif
 	bindSettingsDialogToRoom(_settingsDialog.data(), room);
 }
 
@@ -4331,6 +4376,12 @@ void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent,
 		MeetingLogConsoleWindow::Instance().show();
 		MeetingLogConsoleWindow::Instance().raise();
 		MeetingLogConsoleWindow::Instance().activateWindow();
+	});
+	connect(dialog, &SettingsDialog::installerStarted, this, [this] {
+		// Installer is running: never block user/installer-triggered close with
+		// close confirmation or minimize-to-tray, while keeping SettingsDialog
+		// readable until Cohavora closes.
+		enableInstallerQuitBypass();
 	});
 	connect(dialog, &QDialog::finished, this, [this](int) {
 		_settingsBoundRoom = nullptr;
@@ -4667,6 +4718,18 @@ bool MeetingMainWindow::nativeEvent(const QByteArray &eventType, void *message, 
 	HWND handle = msg->hwnd ? msg->hwnd : _handle;
 
 	switch (msg->message) {
+	case WM_QUERYENDSESSION: {
+		setSessionEndPending(true);
+	} break;
+
+	case WM_ENDSESSION: {
+		if (msg->wParam != FALSE) {
+			prepareForQuit();
+		} else {
+			setSessionEndPending(false);
+		}
+	} break;
+
 	case WM_NCCALCSIZE: {
 		if (msg->wParam == TRUE) {
 			// Remove default Windows system frame so the client area fills the entire window

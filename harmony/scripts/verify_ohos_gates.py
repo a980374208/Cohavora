@@ -13,6 +13,22 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from ohos_json5 import strip_comments_preserving_strings
+
+OHOS_PLACEHOLDER_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
+
+
+def extract_ohos_placeholders(text: str) -> List[str]:
+    clean = text.replace("%%", "")
+    specs: List[str] = []
+    pos_idx = 0
+    for match in OHOS_PLACEHOLDER_RE.finditer(clean):
+        pos_idx += 1
+        arg_num = match.group(1) or str(pos_idx)
+        conv = match.group(0)[-1]
+        specs.append(f"{arg_num}:{conv}")
+    return specs
+
 
 MODULE_PREFIXES = ("entry", "core_", "feature_")
 
@@ -194,17 +210,34 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
                 present[label] = path
 
         if len(present) >= 2:
-            keys_by_locale: Dict[str, Set[str]] = {}
+            entries_by_locale: Dict[str, Dict[str, str]] = {}
             for label, path in present.items():
                 data = json.loads(path.read_text(encoding="utf-8"))
-                keys_by_locale[label] = {str(entry["name"]) for entry in data.get("string", [])}
-            all_keys = set().union(*keys_by_locale.values())
-            for label, keys in keys_by_locale.items():
-                missing = sorted(all_keys - keys)
+                entries_by_locale[label] = {
+                    str(entry["name"]): str(entry.get("value", ""))
+                    for entry in data.get("string", [])
+                    if "name" in entry
+                }
+            all_keys = set().union(*(d.keys() for d in entries_by_locale.values()))
+            for label, mapping in entries_by_locale.items():
+                missing = sorted(all_keys - set(mapping))
                 if missing:
                     errors.append(
                         f"[i18n-parity] {present[label]} is missing keys present in peer locales: {', '.join(missing)}"
                     )
+            base_locale = "en_US" if "en_US" in entries_by_locale else "base"
+            base_map = entries_by_locale[base_locale]
+            for key, base_val in base_map.items():
+                base_ph = sorted(extract_ohos_placeholders(base_val))
+                for label, mapping in entries_by_locale.items():
+                    if label == base_locale or key not in mapping:
+                        continue
+                    other_ph = sorted(extract_ohos_placeholders(mapping[key]))
+                    if base_ph != other_ph:
+                        errors.append(
+                            f"[i18n-parity] {mod.name} key '{key}' placeholder mismatch "
+                            f"({base_locale}={base_ph} vs {label}={other_ph})"
+                        )
 
     app_strings = ohos_root / "core_model" / "src" / "main" / "ets" / "AppStrings.ets"
     if app_strings.is_file():
@@ -774,75 +807,6 @@ def check_sdk_version_parity(ohos_root: Path, errors: List[str]) -> None:
             errors.append(
                 f"[sdk-version-parity] AGENTS.md baseline '{documented_sdk}' != harmony/build-profile.json5 product '{prod_name}' ('{compat_ver}')"
             )
-
-
-def strip_comments_preserving_strings(source: str) -> str:
-    """Remove // and /* */ comments while preserving string literals and line numbers."""
-    out: List[str] = []
-    i = 0
-    n = len(source)
-    in_single = False
-    in_double = False
-    in_backtick = False
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if in_single:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-            i += 1
-        elif in_double:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-        elif in_backtick:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "`":
-                in_backtick = False
-            i += 1
-        elif ch == "/" and nxt == "/":
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif ch == "/" and nxt == "*":
-            out.append("  ")
-            i += 2
-            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append("  ")
-                i += 2
-        elif ch == "'":
-            in_single = True
-            out.append(ch)
-            i += 1
-        elif ch == '"':
-            in_double = True
-            out.append(ch)
-            i += 1
-        elif ch == "`":
-            in_backtick = True
-            out.append(ch)
-            i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def find_matching_brace_line(lines: List[str], start_idx: int, start_col: int = 0) -> int:

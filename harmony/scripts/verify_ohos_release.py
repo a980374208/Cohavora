@@ -21,8 +21,12 @@ import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from ohos_json5 import strip_comments_preserving_strings as strip_ets_comments_preserving_strings
+from ohos_json5 import strip_json5_comments
+
 
 DEFAULT_DEVECO_ROOT = Path(r"C:\Program Files\Huawei\DevEco Studio")
+RELEASE_BUNDLE_NAME = "com.cohavora.app"
 UPDATE_PUBKEY_METADATA_NAME = "cohavora.update.ed25519PublicKeyHex"
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALL_ZERO_HEX64_RE = re.compile(r"^0{64}$")
@@ -39,13 +43,6 @@ DEBUG_CERT_MARKERS = (
 
 HAP_SIG_BLOCK_MAGIC_V2 = b"HAP Sig Block 42"
 HAP_SIG_BLOCK_MAGIC_V3 = b"OHOS Sig Block 3"
-
-
-def strip_json5_comments(text: str) -> str:
-    text = re.sub(r"//[^\n]*", "", text)
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    text = re.sub(r",(\s*[}\]])", r"\1", text)
-    return text
 
 
 def validate_update_pubkey_hex(raw_hex: str) -> Tuple[bool, str]:
@@ -246,12 +243,6 @@ def resolve_signing_tools(
                 resolved_keytool = Path(which_kt)
 
     return resolved_java, resolved_sign_tool, resolved_keytool, errors
-
-
-def has_ohos_hap_signing_block(hap_path: Path) -> bool:
-    """Check if the ZIP/HAP file contains an OpenHarmony/HarmonyOS signing block."""
-    data = hap_path.read_bytes()
-    return HAP_SIG_BLOCK_MAGIC_V2 in data or HAP_SIG_BLOCK_MAGIC_V3 in data
 
 
 def extract_profile_payload_json(verify_profile_out: Path) -> Tuple[Optional[Dict[str, object]], str]:
@@ -545,73 +536,148 @@ def verify_hap_archive(
     return errors
 
 
-def strip_ets_comments_preserving_strings(source: str) -> str:
-    """Remove // and /* */ comments while preserving string literals and line numbers."""
-    out: List[str] = []
-    i = 0
-    n = len(source)
-    in_single = False
-    in_double = False
-    in_backtick = False
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if in_single:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-            i += 1
-        elif in_double:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-        elif in_backtick:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "`":
-                in_backtick = False
-            i += 1
-        elif ch == "/" and nxt == "/":
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif ch == "/" and nxt == "*":
-            out.append("  ")
-            i += 2
-            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append("  ")
-                i += 2
-        elif ch == "'":
-            in_single = True
-            out.append(ch)
-            i += 1
-        elif ch == '"':
-            in_double = True
-            out.append(ch)
-            i += 1
-        elif ch == "`":
-            in_backtick = True
-            out.append(ch)
-            i += 1
+def verify_app_archive(
+    app_path: Path,
+    cert_path: Optional[Path] = None,
+    expected_cert_sha256: Optional[str] = None,
+    require_trusted_signer: bool = True,
+    keytool_path: Optional[Path] = None,
+    java_path: Optional[Path] = None,
+    hap_sign_tool_path: Optional[Path] = None,
+    deveco_home: Optional[Path] = None,
+) -> List[str]:
+    """Cryptographically verify a signed HarmonyOS .app archive, non-CA leaf cert, and release profile."""
+    errors: List[str] = []
+    if not app_path.is_file():
+        return [f"Signed .app not found: {app_path}"]
+    if "unsigned" in app_path.name.lower():
+        errors.append(f".app has unsigned filename: {app_path.name}")
+    try:
+        with zipfile.ZipFile(app_path, "r") as zf:
+            haps = [n for n in zf.namelist() if n.endswith(".hap")]
+            if not haps:
+                errors.append(f"Signed .app archive contains no .hap payload: {app_path}")
+    except zipfile.BadZipFile as exc:
+        return [f"Signed .app is not a valid ZIP archive: {exc}"]
+
+    expected_leaf_sha256: Optional[str] = None
+    if expected_cert_sha256:
+        ok_sha, norm_sha = normalize_sha256_hex(expected_cert_sha256)
+        if not ok_sha:
+            errors.append(f"Invalid --expected-cert-sha256: {norm_sha}")
         else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+            expected_leaf_sha256 = norm_sha
+
+    resolved_java, resolved_sign_tool, resolved_keytool, tool_errors = resolve_signing_tools(
+        keytool_path=keytool_path,
+        java_path=java_path,
+        hap_sign_tool_path=hap_sign_tool_path,
+        deveco_home=deveco_home,
+    )
+    if cert_path is not None:
+        ok_cert, cert_msg = inspect_cert_file(cert_path, keytool_path=resolved_keytool)
+        if not ok_cert:
+            errors.append(f"Release certificate rejected: {cert_msg}")
+        else:
+            ders, parse_err = parse_cert_ders(cert_path)
+            if ders is None:
+                errors.append(f"Failed to parse release certificate: {parse_err}")
+            else:
+                leaf_der, leaf_err = select_leaf_cert_der(ders, str(cert_path))
+                if leaf_der is None:
+                    errors.append(leaf_err)
+                else:
+                    cert_leaf_sha = hashlib.sha256(leaf_der).hexdigest().lower()
+                    if expected_leaf_sha256 and cert_leaf_sha != expected_leaf_sha256:
+                        errors.append(
+                            f"Provided --cert leaf SHA-256 ({cert_leaf_sha}) does not match "
+                            f"--expected-cert-sha256 ({expected_leaf_sha256})."
+                        )
+                    else:
+                        expected_leaf_sha256 = cert_leaf_sha
+
+    if require_trusted_signer and not expected_leaf_sha256:
+        errors.append("Trusted release signer identity is required (--cert or --expected-cert-sha256).")
+    if tool_errors:
+        errors.extend(tool_errors)
+        return errors
+    assert resolved_java is not None and resolved_sign_tool is not None
+
+    with tempfile.TemporaryDirectory(prefix="cohavora_app_verify_") as tmp:
+        tmp_dir = Path(tmp)
+        verified_chain = tmp_dir / "verified-chain.cer"
+        verified_profile = tmp_dir / "verified-profile.p7b"
+        verified_profile_json = tmp_dir / "verified-profile.json"
+        proc = subprocess.run(
+            [
+                str(resolved_java), "-jar", str(resolved_sign_tool),
+                "verify-app", "-inFile", str(app_path),
+                "-outCertChain", str(verified_chain),
+                "-outProfile", str(verified_profile),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if proc.returncode != 0 or not verified_chain.is_file() or not verified_profile.is_file():
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            tail = detail[-1] if detail else f"exit={proc.returncode}"
+            errors.append(f"Cryptographic .app signature verification failed (hap-sign-tool verify-app): {tail}")
+            return errors
+
+        ok_chain, chain_msg = inspect_cert_file(verified_chain, keytool_path=resolved_keytool)
+        if not ok_chain:
+            errors.append(f"Embedded .app signing certificate chain rejected: {chain_msg}")
+        actual_ders, actual_err = parse_cert_ders(verified_chain)
+        if actual_ders is None:
+            errors.append(f"Failed to parse verified .app certificate chain: {actual_err}")
+            return errors
+        actual_leaf, actual_leaf_err = select_leaf_cert_der(actual_ders, ".app embedded certificate chain")
+        if actual_leaf is None:
+            errors.append(actual_leaf_err)
+            return errors
+        actual_leaf_sha256 = hashlib.sha256(actual_leaf).hexdigest().lower()
+        if expected_leaf_sha256 and actual_leaf_sha256 != expected_leaf_sha256:
+            errors.append(
+                f".app signer leaf certificate SHA-256 mismatch: "
+                f"actual={actual_leaf_sha256}, expected={expected_leaf_sha256}"
+            )
+
+        prof_proc = subprocess.run(
+            [
+                str(resolved_java), "-jar", str(resolved_sign_tool),
+                "verify-profile", "-inFile", str(verified_profile),
+                "-outFile", str(verified_profile_json),
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if prof_proc.returncode != 0:
+            detail = (prof_proc.stderr or prof_proc.stdout or "").strip().splitlines()
+            tail = detail[-1] if detail else f"exit={prof_proc.returncode}"
+            errors.append(f"Embedded .app provision profile cryptographic verification failed: {tail}")
+            return errors
+        prof_payload, prof_err = extract_profile_payload_json(verified_profile_json)
+        if prof_payload is None:
+            errors.append(prof_err)
+        else:
+            prof_type = str(prof_payload.get("type", "")).strip().lower()
+            if prof_type != "release":
+                errors.append(f"Embedded .app provision profile type must be 'release', got {prof_type!r}.")
+            bundle_info = prof_payload.get("bundle-info", {})
+            if isinstance(bundle_info, dict):
+                prof_bundle = str(bundle_info.get("bundle-name", "")).strip()
+                if prof_bundle and prof_bundle != RELEASE_BUNDLE_NAME:
+                    errors.append(
+                        f".app provision profile bundle-name ({prof_bundle!r}) must be '{RELEASE_BUNDLE_NAME}'."
+                    )
+                dist_cert_pem = str(bundle_info.get("distribution-certificate", "")).strip()
+                if not dist_cert_pem:
+                    errors.append("Release .app provision profile missing bundle-info.distribution-certificate.")
+                else:
+                    dist_ders = extract_pem_certs(dist_cert_pem)
+                    if not dist_ders or hashlib.sha256(dist_ders[0]).hexdigest().lower() != actual_leaf_sha256:
+                        errors.append(
+                            ".app provision profile distribution-certificate does not match leaf signing certificate."
+                        )
+    return errors
 
 
 def check_cleartext_http_defaults(ohos_root: Path) -> List[str]:
@@ -658,8 +724,23 @@ def check_cleartext_http_defaults(ohos_root: Path) -> List[str]:
     return errors
 
 
-def check_repo_release_hygiene(ohos_root: Path) -> List[str]:
+def check_repo_release_hygiene(ohos_root: Path, require_release_bundle: bool = True) -> List[str]:
     errors: List[str] = []
+    if require_release_bundle:
+        app_json5 = ohos_root / "AppScope" / "app.json5"
+        if not app_json5.is_file():
+            errors.append(f"Missing {app_json5}")
+        else:
+            try:
+                app_data = json.loads(strip_json5_comments(app_json5.read_text(encoding="utf-8")))
+                bundle_name = str(app_data.get("app", {}).get("bundleName", "")).strip()
+                if bundle_name != RELEASE_BUNDLE_NAME:
+                    errors.append(
+                        f"{app_json5} app.bundleName must be '{RELEASE_BUNDLE_NAME}' for release builds, got {bundle_name!r}."
+                    )
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"Failed to parse {app_json5}: {exc}")
+
     profile_path = ohos_root / "build-profile.json5"
     if not profile_path.is_file():
         errors.append(f"Missing {profile_path}")
@@ -864,8 +945,8 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
             "-signAlg", "SHA256withECDSA",
             "-keystoreFile", str(ks), "-keystorePwd", pw,
             "-outFile", str(signed_hap),
-            "-compatibleVersion", "12",
-            "-signCode", "0",
+            "-compatibleVersion", "20",
+            "-signCode", "1",
         ])
         return app_chain_cer, other_chain_cer
 
@@ -996,7 +1077,38 @@ class VerifyOhosReleaseSelfTest(unittest.TestCase):
 
     def test_repo_release_hygiene(self) -> None:
         ohos_root = Path(__file__).resolve().parent.parent
-        self.assertEqual(check_repo_release_hygiene(ohos_root), [])
+        self.assertEqual(check_repo_release_hygiene(ohos_root, require_release_bundle=False), [])
+
+    def test_repo_release_hygiene_enforces_release_bundle_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            (fake_root / "AppScope").mkdir(parents=True)
+            (fake_root / "entry" / "src" / "main").mkdir(parents=True)
+            (fake_root / "core_model" / "src" / "main" / "ets").mkdir(parents=True)
+            (fake_root / "core_model" / "src" / "main" / "ets" / "SettingsModels.ets").write_text(
+                "export function createDefaultUserSettings() {\n  return { allowHttpCleartext: false };\n}\n",
+                encoding="utf-8",
+            )
+            (fake_root / "build-profile.json5").write_text(
+                '{"app":{"signingConfigs":[],"products":[{"name":"default","compatibleSdkVersion":"6.0.0(20)"}]}}',
+                encoding="utf-8",
+            )
+            (fake_root / "entry" / "src" / "main" / "module.json5").write_text(
+                '{"module":{"name":"entry","metadata":[{"name":"' + UPDATE_PUBKEY_METADATA_NAME + '","value":""}]}}',
+                encoding="utf-8",
+            )
+            (fake_root / "AppScope" / "app.json5").write_text(
+                '{"app":{"bundleName":"com.cohavora.ohos"}}',
+                encoding="utf-8",
+            )
+            errs_bad = check_repo_release_hygiene(fake_root, require_release_bundle=True)
+            self.assertTrue(any(RELEASE_BUNDLE_NAME in e for e in errs_bad), errs_bad)
+
+            (fake_root / "AppScope" / "app.json5").write_text(
+                '{"app":{"bundleName":"' + RELEASE_BUNDLE_NAME + '"}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(check_repo_release_hygiene(fake_root, require_release_bundle=True), [])
 
     def test_cleartext_http_defaults_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1030,6 +1142,7 @@ def main() -> int:
         help="Run size/ABI/strip/sourceMaps checks on a HAP without requiring a release signature.",
     )
     parser.add_argument("--hap", default=None, help="Path to signed release HAP.")
+    parser.add_argument("--app", default=None, help="Optional path to signed release .app archive to verify.")
     parser.add_argument("--cert", default=None, help="Path to trusted release X.509 certificate (.cer/.pem).")
     parser.add_argument(
         "--expected-cert-sha256",
@@ -1098,6 +1211,16 @@ def main() -> int:
             **tool_paths,
         )
     )
+    if args.app:
+        errors.extend(
+            verify_app_archive(
+                app_path=Path(args.app),
+                cert_path=cert_path,
+                expected_cert_sha256=expected_cert_sha256,
+                require_trusted_signer=True,
+                **tool_paths,
+            )
+        )
 
     if errors:
         print(f"OHOS RELEASE VERIFICATION FAILED ({len(errors)} issue(s)):", file=sys.stderr)

@@ -5,6 +5,7 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/effect_background.h"
 #include "src/ui/frameless_dialog_frame.h"
+#include "src/ui/share_popup_privacy.h"
 
 #include <QtCore/QEasingCurve>
 #include <QtCore/QVariantAnimation>
@@ -35,6 +36,7 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
@@ -952,6 +954,54 @@ void installAutoDialogChrome(QDialog &dialog) {
 	new DialogChromeController(dialog);
 }
 
+constexpr auto kAutoExcludeFromCaptureProperty = "cohavoraAutoExcludeFromCapture";
+
+bool strictAncestorExcludesFromCapture(const QWidget *widget) {
+	if (!widget) {
+		return false;
+	}
+	for (const QWidget *cur = widget->parentWidget(); cur; cur = cur->parentWidget()) {
+		if (cur->property("cohavoraExcludeFromCapture").toBool()) {
+			return true;
+		}
+	}
+	const QWindow *win = widget->windowHandle();
+	if (!win) {
+		if (const QWidget *top = widget->window()) {
+			win = top->windowHandle();
+		}
+	}
+	for (const QWindow *cur = win ? win->transientParent() : nullptr; cur; cur = cur->transientParent()) {
+		if (cur->property("cohavoraExcludeFromCapture").toBool()) {
+			return true;
+		}
+		for (const QWidget *top : QApplication::topLevelWidgets()) {
+			if (top && top->windowHandle() == cur &&
+				top->property("cohavoraExcludeFromCapture").toBool()) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void syncAutoSharePopupExclusion(QWidget &popup) {
+	if (strictAncestorExcludesFromCapture(&popup)) {
+		if (!popup.property("cohavoraExcludeFromCapture").toBool()) {
+			popup.setProperty(kAutoExcludeFromCaptureProperty, true);
+		}
+		popup.setProperty("cohavoraExcludeFromCapture", true);
+		MeetingUI::prepareSharePopup(popup, true);
+	} else if (popup.property(kAutoExcludeFromCaptureProperty).toBool()) {
+		popup.setProperty(kAutoExcludeFromCaptureProperty, false);
+		popup.setProperty("cohavoraExcludeFromCapture", false);
+		if (popup.testAttribute(Qt::WA_WState_Created) &&
+			Platform::QueryShareOverlayCapabilities().excludeFromCapture) {
+			Platform::SetWindowExcludeFromCapture(popup.winId(), false);
+		}
+	}
+}
+
 class ThemeEventFilter final : public QObject {
 public:
 	using QObject::QObject;
@@ -976,6 +1026,7 @@ protected:
 			}
 			if (event->type() == QEvent::Show) {
 				applyNativeCorners(*menu, tone);
+				syncAutoSharePopupExclusion(*menu);
 			}
 			return QObject::eventFilter(watched, event);
 		}
@@ -1050,6 +1101,9 @@ protected:
 				dialog->setProperty(kAdaptiveSizedProperty, true);
 			}
 			applyNativeCorners(*dialog, tone);
+			if (dialog->isWindow()) {
+				syncAutoSharePopupExclusion(*dialog);
+			}
 			if (!dialog->property(kCenteredProperty).toBool()) {
 				centerOnParentOrScreen(*dialog);
 				dialog->setProperty(kCenteredProperty, true);

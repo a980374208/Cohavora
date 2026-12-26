@@ -46,6 +46,7 @@ MAX_VERSION_CODE = 2_100_000_000
 HAP_SIG_BLOCK_MAGIC_BLOCK = b"<hap sign block>"
 HAP_SIG_BLOCK_MAGIC_V2 = b"HAP Sig Block 42"
 HAP_SIG_BLOCK_MAGIC_V3 = b"OHOS Sig Block 3"
+HAP_APP_SIGNATURE_BLOCK_ID = 0x20000000
 MAX_EOCD_TAIL_BYTES = 22 + 65535
 MAX_CENTRAL_DIR_BYTES = 16 * 1024 * 1024
 _BASIC_CONSTRAINTS_CA_TRUE_RE = re.compile(
@@ -172,72 +173,136 @@ def _locate_zip_central_dir(stream, file_size: int) -> tuple[int, int, int]:
     return cd_offset, cd_size, total_entries
 
 
+def _inspect_hap_signing_block_stream(stream, file_size: int) -> tuple[bool, list[bytes]]:
+    cd_offset, cd_size, total_entries = _locate_zip_central_dir(stream, file_size)
+    sig_block_start = -1
+    app_sig_blobs: list[bytes] = []
+    if cd_offset >= 32:
+        stream.seek(cd_offset - 32)
+        footer32 = stream.read(32)
+        if len(footer32) == 32:
+            block_count, block_size = struct.unpack_from("<IQ", footer32, 0)
+            magic16 = footer32[12:28]
+            (version,) = struct.unpack_from("<I", footer32, 28)
+            if magic16 in (HAP_SIG_BLOCK_MAGIC_BLOCK, HAP_SIG_BLOCK_MAGIC_V2, HAP_SIG_BLOCK_MAGIC_V3):
+                min_size = 32 + block_count * 12
+                if (
+                    not (1 <= block_count <= 64)
+                    or (magic16 == HAP_SIG_BLOCK_MAGIC_BLOCK and version < 3)
+                    or block_size < min_size
+                    or block_size > cd_offset
+                ):
+                    return False, []
+                candidate_start = cd_offset - block_size
+                stream.seek(candidate_start)
+                dir_bytes = stream.read(block_count * 12)
+                if len(dir_bytes) != block_count * 12:
+                    return False, []
+                payload_limit = block_size - 32
+                sig_entries: list[tuple[int, int]] = []
+                for idx in range(block_count):
+                    btype, blen, boff = struct.unpack_from("<III", dir_bytes, idx * 12)
+                    if boff < block_count * 12 or boff + blen > payload_limit:
+                        return False, []
+                    if btype == HAP_APP_SIGNATURE_BLOCK_ID and blen > 0:
+                        sig_entries.append((boff, blen))
+                for boff, blen in sig_entries:
+                    stream.seek(candidate_start + boff)
+                    blob = stream.read(blen)
+                    if len(blob) != blen:
+                        return False, []
+                    app_sig_blobs.append(blob)
+                sig_block_start = candidate_start
+    if sig_block_start < 0 and cd_offset >= 32:
+        stream.seek(cd_offset - 24)
+        footer24 = stream.read(24)
+        if len(footer24) == 24 and footer24[8:24] in (HAP_SIG_BLOCK_MAGIC_V2, HAP_SIG_BLOCK_MAGIC_V3):
+            (size_of_block,) = struct.unpack_from("<Q", footer24, 0)
+            total_bytes = size_of_block + 8
+            if size_of_block < 24 or total_bytes > cd_offset:
+                return False, []
+            candidate_start = cd_offset - total_bytes
+            stream.seek(candidate_start)
+            head8 = stream.read(8)
+            if len(head8) != 8 or struct.unpack("<Q", head8)[0] != size_of_block:
+                return False, []
+            pairs_end = cd_offset - 24
+            cursor = candidate_start + 8
+            while cursor + 12 <= pairs_end:
+                stream.seek(cursor)
+                hdr = stream.read(12)
+                if len(hdr) != 12:
+                    break
+                entry_len, entry_id = struct.unpack("<QI", hdr)
+                if entry_len < 4 or cursor + 8 + entry_len > pairs_end:
+                    break
+                val_len = entry_len - 4
+                if entry_id == HAP_APP_SIGNATURE_BLOCK_ID and val_len > 0:
+                    blob = stream.read(val_len)
+                    if len(blob) == val_len:
+                        app_sig_blobs.append(blob)
+                cursor += 8 + entry_len
+            sig_block_start = candidate_start
+    if sig_block_start < 0:
+        return False, []
+
+    stream.seek(cd_offset)
+    cd_bytes = stream.read(cd_size)
+    if len(cd_bytes) != cd_size:
+        return False, []
+    pos = 0
+    parsed = 0
+    while pos < cd_size:
+        if pos + 46 > cd_size or cd_bytes[pos : pos + 4] != b"PK\x01\x02":
+            return False, []
+        comp_size = struct.unpack_from("<I", cd_bytes, pos + 20)[0]
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", cd_bytes, pos + 28)
+        lfh_offset = struct.unpack_from("<I", cd_bytes, pos + 42)[0]
+        if lfh_offset + 30 + name_len + comp_size > sig_block_start:
+            return False, []
+        pos += 46 + name_len + extra_len + comment_len
+        parsed += 1
+    return parsed == total_entries, app_sig_blobs
+
+
 def has_hap_signing_block(hap_path: Path) -> bool:
     file_size = hap_path.stat().st_size
     with hap_path.open("rb") as stream:
-        cd_offset, cd_size, total_entries = _locate_zip_central_dir(stream, file_size)
-        sig_block_start = -1
-        if cd_offset >= 32:
-            stream.seek(cd_offset - 32)
-            footer32 = stream.read(32)
-            if len(footer32) == 32:
-                block_count, block_size = struct.unpack_from("<IQ", footer32, 0)
-                magic16 = footer32[12:28]
-                (version,) = struct.unpack_from("<I", footer32, 28)
-                if magic16 in (HAP_SIG_BLOCK_MAGIC_BLOCK, HAP_SIG_BLOCK_MAGIC_V2, HAP_SIG_BLOCK_MAGIC_V3):
-                    min_size = 32 + block_count * 12
-                    if (
-                        not (1 <= block_count <= 64)
-                        or (magic16 == HAP_SIG_BLOCK_MAGIC_BLOCK and version < 3)
-                        or block_size < min_size
-                        or block_size > cd_offset
-                    ):
-                        return False
-                    candidate_start = cd_offset - block_size
-                    stream.seek(candidate_start)
-                    dir_bytes = stream.read(block_count * 12)
-                    if len(dir_bytes) != block_count * 12:
-                        return False
-                    payload_limit = block_size - 32
-                    for idx in range(block_count):
-                        _btype, blen, boff = struct.unpack_from("<III", dir_bytes, idx * 12)
-                        if boff < block_count * 12 or boff + blen > payload_limit:
-                            return False
-                    sig_block_start = candidate_start
-        if sig_block_start < 0 and cd_offset >= 32:
-            stream.seek(cd_offset - 24)
-            footer24 = stream.read(24)
-            if len(footer24) == 24 and footer24[8:24] in (HAP_SIG_BLOCK_MAGIC_V2, HAP_SIG_BLOCK_MAGIC_V3):
-                (size_of_block,) = struct.unpack_from("<Q", footer24, 0)
-                total_bytes = size_of_block + 8
-                if size_of_block < 24 or total_bytes > cd_offset:
-                    return False
-                candidate_start = cd_offset - total_bytes
-                stream.seek(candidate_start)
-                head8 = stream.read(8)
-                if len(head8) != 8 or struct.unpack("<Q", head8)[0] != size_of_block:
-                    return False
-                sig_block_start = candidate_start
-        if sig_block_start < 0:
-            return False
+        ok, _ = _inspect_hap_signing_block_stream(stream, file_size)
+        return ok
 
-        stream.seek(cd_offset)
-        cd_bytes = stream.read(cd_size)
-        if len(cd_bytes) != cd_size:
-            return False
-        pos = 0
-        parsed = 0
-        while pos < cd_size:
-            if pos + 46 > cd_size or cd_bytes[pos : pos + 4] != b"PK\x01\x02":
-                return False
-            comp_size = struct.unpack_from("<I", cd_bytes, pos + 20)[0]
-            name_len, extra_len, comment_len = struct.unpack_from("<HHH", cd_bytes, pos + 28)
-            lfh_offset = struct.unpack_from("<I", cd_bytes, pos + 42)[0]
-            if lfh_offset + 30 + name_len + comp_size > sig_block_start:
-                return False
-            pos += 46 + name_len + extra_len + comment_len
-            parsed += 1
-        return parsed == total_entries
+
+def _extract_leaf_signer_sha256_from_pem_bytes(raw_chain: bytes) -> str:
+    pem_blocks = re.findall(
+        r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----",
+        raw_chain.decode("utf-8", errors="ignore"),
+        flags=re.S,
+    )
+    ders = [base64.b64decode(re.sub(r"\s+", "", b)) for b in pem_blocks if b.strip()] or [raw_chain]
+    non_ca = [d for d in ders if d and d[0] == 0x30 and not _BASIC_CONSTRAINTS_CA_TRUE_RE.search(d)]
+    if len(non_ca) != 1:
+        raise ManifestError("unable to extract unique leaf signer certificate from HAP certificate chain")
+    return hashlib.sha256(non_ca[0]).hexdigest().lower()
+
+
+def extract_hap_signer_sha256_via_openssl(hap_path: Path, openssl_bin: str = "openssl") -> str:
+    with hap_path.open("rb") as stream:
+        file_size = os.fstat(stream.fileno()).st_size
+        ok, blobs = _inspect_hap_signing_block_stream(stream, file_size)
+    if not ok or not blobs:
+        raise ManifestError(
+            "HAP archive lacks a readable PKCS#7 application signature block; pass --hap-sign-tool for full verification"
+        )
+    for blob in blobs:
+        proc = subprocess.run(
+            [openssl_bin, "pkcs7", "-inform", "DER", "-print_certs"],
+            input=blob,
+            capture_output=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and b"BEGIN CERTIFICATE" in proc.stdout:
+            return _extract_leaf_signer_sha256_from_pem_bytes(proc.stdout)
+    raise ManifestError("failed to extract signer certificate chain from HAP PKCS#7 block via OpenSSL")
 
 
 def normalize_signer_sha256(raw: str) -> str:
@@ -284,54 +349,67 @@ def verify_hap_with_sign_tool(
             detail = (proc.stderr or proc.stdout or "").strip()
             raise ManifestError(f"hap-sign-tool verify-app failed: {detail or proc.returncode}")
         raw_chain = chain_file.read_bytes()
-        pem_blocks = re.findall(
-            r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----",
-            raw_chain.decode("utf-8", errors="ignore"),
-            flags=re.S,
-        )
-        ders = [base64.b64decode(re.sub(r"\s+", "", b)) for b in pem_blocks if b.strip()] or [raw_chain]
-        non_ca = [d for d in ders if d and d[0] == 0x30 and not _BASIC_CONSTRAINTS_CA_TRUE_RE.search(d)]
-        if len(non_ca) != 1:
-            raise ManifestError("unable to extract unique leaf signer certificate from HAP certificate chain")
-        return hashlib.sha256(non_ca[0]).hexdigest().lower()
+        return _extract_leaf_signer_sha256_from_pem_bytes(raw_chain)
 
 
 def hap_metadata(hap_path: Path, expected_abi: str, allow_unsigned: bool = False) -> tuple[str, int, str, int, str]:
-    before = hap_path.stat()
-    size, digest = installer_identity(hap_path)
-    if not allow_unsigned and not has_hap_signing_block(hap_path):
-        raise ManifestError("HAP archive does not contain an OHOS/HAP signing block")
-    try:
-        with zipfile.ZipFile(hap_path, "r") as zf:
-            names = set(zf.namelist())
-            bundle_name = ""
-            version_code = 0
-            version_name = ""
-            if "pack.info" in names:
-                pack_info = json.loads(zf.read("pack.info").decode("utf-8"))
-                app_info = pack_info.get("summary", {}).get("app", {})
-                bundle_name = str(app_info.get("bundleName", "")).strip()
-                ver_info = app_info.get("version", {})
-                version_code = int(ver_info.get("code", 0))
-                version_name = str(ver_info.get("name", "")).strip()
-            if (not bundle_name or version_code <= 0 or not version_name) and "module.json" in names:
-                mod_info = json.loads(zf.read("module.json").decode("utf-8"))
-                app_info = mod_info.get("app", {})
-                bundle_name = bundle_name or str(app_info.get("bundleName", "")).strip()
-                version_code = version_code or int(app_info.get("versionCode", 0))
-                version_name = version_name or str(app_info.get("versionName", "")).strip()
-            if bundle_name != BUNDLE_NAME or version_code <= 0 or not version_name:
-                raise ManifestError(
-                    f"expected a Cohavora HarmonyOS HAP ({BUNDLE_NAME}) with valid version metadata"
-                )
-            lib_prefix = f"libs/{expected_abi}/"
-            if not any(name.startswith(lib_prefix) and name.endswith(".so") for name in names):
-                raise ManifestError(f"HAP is missing native libraries for ABI '{expected_abi}'")
-    except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise ManifestError(f"failed to inspect HAP metadata: {exc}") from exc
+    with hap_path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        hasher = hashlib.sha256()
+        size = 0
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_INSTALLER_BYTES:
+                raise ManifestError("HAP exceeds 2 GiB")
+            hasher.update(chunk)
+        if size <= 0:
+            raise ManifestError("HAP is empty")
+        digest = hasher.hexdigest()
 
-    after = hap_path.stat()
-    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+        if not allow_unsigned:
+            has_sig, _ = _inspect_hap_signing_block_stream(stream, size)
+            if not has_sig:
+                raise ManifestError("HAP archive does not contain an OHOS/HAP signing block")
+
+        stream.seek(0)
+        try:
+            with zipfile.ZipFile(stream, "r") as zf:
+                names = set(zf.namelist())
+                bundle_name = ""
+                version_code = 0
+                version_name = ""
+                if "pack.info" in names:
+                    pack_info = json.loads(zf.read("pack.info").decode("utf-8"))
+                    app_info = pack_info.get("summary", {}).get("app", {})
+                    bundle_name = str(app_info.get("bundleName", "")).strip()
+                    ver_info = app_info.get("version", {})
+                    version_code = int(ver_info.get("code", 0))
+                    version_name = str(ver_info.get("name", "")).strip()
+                if (not bundle_name or version_code <= 0 or not version_name) and "module.json" in names:
+                    mod_info = json.loads(zf.read("module.json").decode("utf-8"))
+                    app_info = mod_info.get("app", {})
+                    bundle_name = bundle_name or str(app_info.get("bundleName", "")).strip()
+                    version_code = version_code or int(app_info.get("versionCode", 0))
+                    version_name = version_name or str(app_info.get("versionName", "")).strip()
+                if bundle_name != BUNDLE_NAME or version_code <= 0 or not version_name:
+                    raise ManifestError(
+                        f"expected a Cohavora HarmonyOS HAP ({BUNDLE_NAME}) with valid version metadata"
+                    )
+                lib_prefix = f"libs/{expected_abi}/"
+                if not any(name.startswith(lib_prefix) and name.endswith(".so") for name in names):
+                    raise ManifestError(f"HAP is missing native libraries for ABI '{expected_abi}'")
+        except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise ManifestError(f"failed to inspect HAP metadata: {exc}") from exc
+
+        after_fd = os.fstat(stream.fileno())
+    after_path = hap_path.stat()
+    if (
+        (before.st_mtime_ns, before.st_size) != (after_fd.st_mtime_ns, after_fd.st_size)
+        or (before.st_mtime_ns, before.st_size) != (after_path.st_mtime_ns, after_path.st_size)
+    ):
         raise ManifestError("HAP changed during inspection")
     return version_name, version_code, expected_abi, size, digest
 
@@ -370,6 +448,11 @@ def create(args: argparse.Namespace) -> None:
                 f"--signer-sha256 ({explicit_signer}) does not match HAP embedded signer ({verified_signer})"
             )
     effective_signer = verified_signer or explicit_signer
+    if not args.allow_unsigned and effective_signer is None and not getattr(args, "allow_unpinned_signer", False):
+        raise ManifestError(
+            "release HarmonyOS manifests require --hap-sign-tool or --signer-sha256 "
+            "(pass --allow-unpinned-signer to opt out explicitly)"
+        )
     target_artifact = {
         "bundle_name": BUNDLE_NAME,
         "version_code": version_code,
@@ -440,6 +523,13 @@ def verify(args: argparse.Namespace) -> None:
         for pinned in (manifest_signer, expected_signer):
             if pinned and actual_signer != pinned:
                 raise ManifestError(f"HAP signer certificate SHA-256 ({actual_signer}) does not match expected ({pinned})")
+    elif manifest_signer or expected_signer:
+        if args.allow_unsigned:
+            raise ManifestError("cannot verify pinned signer_sha256 with --allow-unsigned")
+        actual_signer = extract_hap_signer_sha256_via_openssl(args.hap, getattr(args, "openssl", "openssl"))
+        for pinned in (manifest_signer, expected_signer):
+            if pinned and actual_signer != pinned:
+                raise ManifestError(f"HAP signer certificate SHA-256 ({actual_signer}) does not match expected ({pinned})")
     print(f"Verified signed HarmonyOS manifest and HAP for {payload['version']} ({hap['version_code']})")
 
 
@@ -462,6 +552,11 @@ def main() -> int:
     create_cmd.add_argument("--hap-sign-tool", type=Path, help="optional path to hap-sign-tool.jar to cryptographically verify HAP and extract signer_sha256")
     create_cmd.add_argument("--java", type=Path, help="optional java executable for --hap-sign-tool")
     create_cmd.add_argument("--allow-unsigned", action="store_true")
+    create_cmd.add_argument(
+        "--allow-unpinned-signer",
+        action="store_true",
+        help="explicitly opt out of pinning signer_sha256 in a signed release manifest",
+    )
     create_cmd.add_argument("--output", required=True, type=Path)
 
     verify_cmd = subcommands.add_parser("verify")

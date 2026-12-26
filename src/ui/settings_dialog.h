@@ -18,7 +18,9 @@
 #include <vector>
 
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
+class QFileDialog;
 class QFrame;
 class QHideEvent;
 class QKeyEvent;
@@ -86,6 +88,8 @@ public:
 	void setPreferences(const OpenMeeting::MediaPreferences &preferences);
 	void setVideoPreviewWidget(QWidget *previewWidget);
 	void setMeetingCameraSource(std::shared_ptr<livekit::VideoSource> source);
+	[[nodiscard]] std::shared_ptr<livekit::VideoSource> meetingCameraSource() const { return _meetingCameraSource.lock(); }
+	void dismissOwnedPopupsAndModals();
 
 public slots:
 	void done(int result) override;
@@ -115,8 +119,11 @@ signals:
 	void speakerTestRequested(const QString &deviceId);
 	void languageChanged();
 	void diagnosticConsoleRequested();
+	void installerStarted();
 
 protected:
+	bool event(QEvent *event) override;
+	void closeEvent(QCloseEvent *event) override;
 	void changeEvent(QEvent *event) override;
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
@@ -190,6 +197,8 @@ private:
 	void commitPreferences();
 	void emitCameraSelection();
 	void requestPreviewIfVisible();
+	[[nodiscard]] bool hasActiveOwnedModalOrPopup() const;
+	void scheduleDeferredSelfDelete(int delayMs);
 
 	OpenMeeting::SessionManager &_session;
 	CameraDeviceDiscovery *_cameraDiscovery = &CameraDeviceDiscovery::Instance();
@@ -205,6 +214,9 @@ private:
 	std::shared_ptr<const livekit::VideoEncoderCapabilities> _videoEncoderCapabilities;
 	QString _videoCodecBackend;
 	bool _videoCodecChoicesDirty = true;
+	QPointer<QFileDialog> _importThemeFileDialog;
+	QPointer<QFileDialog> _wallpaperFileDialog;
+	bool _deferredSelfDeletePending = false;
 	bool _closed = false;
 	QListView *_navigation = nullptr;
 	SettingsNavModel *_navigationModel = nullptr;

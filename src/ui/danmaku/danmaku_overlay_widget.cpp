@@ -269,7 +269,18 @@ void DanmakuOverlayWidget::syncGeometry() {
 #if defined(_WIN32)
             Platform::RaiseDanmakuOverlayAboveOwner(winId(), _ownerWindow->winId());
 #elif defined(__linux__)
-            Platform::ApplyX11DanmakuOverlayMode(winId(), _ownerWindow->winId());
+            if (!Platform::ApplyX11DanmakuOverlayMode(winId(), _ownerWindow->winId())) {
+                _stripFallbackMode = true;
+                setAttribute(Qt::WA_ShowWithoutActivating, false);
+                if (_stageWidget && parentWidget() != _stageWidget) {
+                    setParent(_stageWidget, Qt::Widget);
+                } else {
+                    setWindowFlags(Qt::Widget);
+                }
+                configureWindowMode();
+                syncGeometry();
+                return;
+            }
 #endif
         }
     }
@@ -284,6 +295,8 @@ void DanmakuOverlayWidget::clearSprites() {
     }
     std::vector<ActiveSprite>{}.swap(_sprites);
     clearGpuSinkFrame();
+    _stripFramePool = {};
+    _stripFrameSlot = 0;
     if (isVisible()) {
         hide();
     }
@@ -299,6 +312,8 @@ void DanmakuOverlayWidget::retire(bool deleteSelf) {
         }
         std::vector<ActiveSprite>{}.swap(_sprites);
         clearGpuSinkFrame();
+        _stripFramePool = {};
+        _stripFrameSlot = 0;
         _gpuFrameSink = {};
         _clockFn = {};
         QObject::disconnect(this, &DanmakuOverlayWidget::viewportChanged, nullptr, nullptr);
@@ -369,10 +384,15 @@ bool DanmakuOverlayWidget::pushStripFrameToGpuSink() {
     if (dpr < 1.0) {
         dpr = 1.0;
     }
-    QImage frame(
-        std::max(1, qRound(logicalRect.width() * dpr)),
-        std::max(1, qRound(logicalRect.height() * dpr)),
-        QImage::Format_RGBA8888_Premultiplied);
+    const int targetW = std::max(1, qRound(logicalRect.width() * dpr));
+    const int targetH = std::max(1, qRound(logicalRect.height() * dpr));
+    QImage &frame = _stripFramePool[_stripFrameSlot];
+    _stripFrameSlot = (_stripFrameSlot + 1) % _stripFramePool.size();
+    if (frame.width() != targetW || frame.height() != targetH ||
+        frame.format() != QImage::Format_RGBA8888_Premultiplied ||
+        !frame.isDetached()) {
+        frame = QImage(targetW, targetH, QImage::Format_RGBA8888_Premultiplied);
+    }
     frame.setDevicePixelRatio(dpr);
     frame.fill(Qt::transparent);
     {
@@ -475,7 +495,17 @@ void DanmakuOverlayWidget::applyPlatformOverlayAttributes() {
         Platform::SetDanmakuOverlayExcludeFromCapture(overlayId, true);
     }
 #elif defined(__linux__)
-    Platform::ApplyX11DanmakuOverlayMode(overlayId, ownerId);
+    if (!Platform::ApplyX11DanmakuOverlayMode(overlayId, ownerId)) {
+        _stripFallbackMode = true;
+        setAttribute(Qt::WA_ShowWithoutActivating, false);
+        if (_stageWidget && parentWidget() != _stageWidget) {
+            setParent(_stageWidget, Qt::Widget);
+        } else {
+            setWindowFlags(Qt::Widget);
+        }
+        configureWindowMode();
+        syncGeometry();
+    }
 #else
     Q_UNUSED(overlayId);
     Q_UNUSED(ownerId);
@@ -584,7 +614,9 @@ void DanmakuOverlayWidget::syncTimerAndVisibility() {
         show();
         applyPlatformOverlayAttributes();
         if (_stripFallbackMode) {
-            raise();
+            if (isVisible()) {
+                raise();
+            }
         } else if (_ownerWindow && _ownerWindow->internalWinId() && internalWinId()) {
 #if defined(_WIN32)
             Platform::RaiseDanmakuOverlayAboveOwner(winId(), _ownerWindow->winId());

@@ -507,13 +507,17 @@
       }
 
       async function apiPost(url, body) {
+        const headers = {
+          "Content-Type": "application/json",
+          "X-Cohavora-Token": window.__COHAVORA_DASHBOARD_TOKEN__ || "",
+        };
         const res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(body || {}),
         });
         const data = await res.json();
-        if (!res.ok && url !== "/api/live/calibrate") {
+        if (!res.ok && (url !== "/api/live/calibrate" || res.status === 403)) {
           throw new Error(data.error || `HTTP ${res.status}`);
         }
         return data;

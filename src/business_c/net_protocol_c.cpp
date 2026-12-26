@@ -9,6 +9,7 @@
 #include "src/core/security/safe_log_redactor.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -25,7 +27,10 @@ using namespace cohavora::net_protocol;
 template <typename Engine>
 struct ProtocolEngineBox {
     std::mutex mutex;
+    std::condition_variable drain_cv;
     std::atomic<bool> destroyed{false};
+    bool draining = false;
+    std::thread::id drainer_thread{};
     std::deque<std::function<void()>> pending_callbacks;
     std::unique_ptr<Engine> engine;
 
@@ -36,24 +41,55 @@ struct ProtocolEngineBox {
     }
 
     void Drain(std::unique_lock<std::mutex>& lock) {
-        std::deque<std::function<void()>> batch;
-        batch.swap(pending_callbacks);
-        lock.unlock();
-        for (auto& cb : batch) {
-            if (destroyed.load(std::memory_order_acquire)) break;
-            if (cb) cb();
+        if (draining) {
+            // Single-drainer invariant: another thread (or an outer frame on this
+            // thread) is already draining FIFO callbacks. Keep newly enqueued work
+            // in pending_callbacks so callbacks are never reordered or run concurrently.
+            lock.unlock();
+            return;
+        }
+        if (pending_callbacks.empty() || destroyed.load(std::memory_order_acquire)) {
+            lock.unlock();
+            return;
+        }
+        draining = true;
+        drainer_thread = std::this_thread::get_id();
+
+        struct DrainGuard {
+            ProtocolEngineBox* box;
+            std::unique_lock<std::mutex>& lock;
+            ~DrainGuard() noexcept {
+                if (!lock.owns_lock()) {
+                    lock.lock();
+                }
+                box->draining = false;
+                box->drainer_thread = std::thread::id{};
+                lock.unlock();
+                box->drain_cv.notify_all();
+            }
+        } guard{this, lock};
+
+        while (!destroyed.load(std::memory_order_acquire) && !pending_callbacks.empty()) {
+            std::function<void()> cb = std::move(pending_callbacks.front());
+            pending_callbacks.pop_front();
+            lock.unlock();
+            if (cb) {
+                cb();
+            }
+            lock.lock();
         }
     }
 
     void Shutdown() {
-        std::unique_lock<std::mutex> lock(mutex);
-        engine.reset();
-        std::deque<std::function<void()>> final_batch;
-        final_batch.swap(pending_callbacks);
-        destroyed.store(true, std::memory_order_release);
-        lock.unlock();
-        for (auto& cb : final_batch) {
-            if (cb) cb();
+        std::deque<std::function<void()>> dropped;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            destroyed.store(true, std::memory_order_release);
+            engine.reset();
+            dropped.swap(pending_callbacks);
+            if (draining && std::this_thread::get_id() != drainer_thread) {
+                drain_cv.wait(lock, [&]() { return !draining; });
+            }
         }
     }
 };

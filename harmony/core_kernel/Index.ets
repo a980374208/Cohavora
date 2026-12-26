@@ -125,7 +125,8 @@ export {
   NativeBiometricPolicyDecision,
   NativeBiometricLogoutEffect,
   NativeOhosVerifiedManifest,
-  NativeHapVerifyResult
+  NativeHapVerifyResult,
+  NativeDisconnectClassification
 } from './src/main/ets/BusinessNativeBridge';
 export {
   MediaEffectNativeBridge,

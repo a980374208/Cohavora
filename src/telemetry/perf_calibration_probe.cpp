@@ -253,30 +253,44 @@ struct CpuBenchBuffers {
 std::atomic<std::uint64_t> g_dce_sink{0};
 
 template <typename BenchT>
-double RunSingleCoreOpsPerSec(std::uint32_t measure_ms) {
+double RunSingleCoreOpsPerSec(
+    std::uint32_t measure_ms,
+    const std::function<bool()>& should_abort) {
+    if (should_abort && should_abort()) return 0.0;
     detail::ScopedPerfCorePreference pcore_guard;
     BenchT buf;
     buf.Allocate();
     const auto warmup_end = Clock::now() + std::chrono::milliseconds(20);
     std::uint64_t sink = 0;
     while (Clock::now() < warmup_end) {
+        if (should_abort && should_abort()) {
+            g_dce_sink.fetch_add(sink, std::memory_order_relaxed);
+            buf.Release();
+            return 0.0;
+        }
         sink += buf.RunOneOp();
     }
     const auto t0 = Clock::now();
     const auto end = t0 + std::chrono::milliseconds((std::max)(std::uint32_t{40}, measure_ms));
     std::uint64_t ops = 0;
     while (Clock::now() < end) {
+        if (should_abort && should_abort()) break;
         sink += buf.RunOneOp();
         ++ops;
     }
     const double elapsed_s = std::chrono::duration<double>(Clock::now() - t0).count();
     g_dce_sink.fetch_add(sink, std::memory_order_relaxed);
     buf.Release();
+    if (should_abort && should_abort()) return 0.0;
     return (elapsed_s > 1e-6 && ops > 0) ? (static_cast<double>(ops) / elapsed_s) : 0.0;
 }
 
 template <typename BenchT>
-double RunMultiCoreOpsPerSec(std::uint32_t logical_cores, std::uint32_t measure_ms) {
+double RunMultiCoreOpsPerSec(
+    std::uint32_t logical_cores,
+    std::uint32_t measure_ms,
+    const std::function<bool()>& should_abort) {
+    if (should_abort && should_abort()) return 0.0;
     const std::uint32_t workers_count = std::clamp(logical_cores, std::uint32_t{1}, std::uint32_t{64});
     const auto dur_ms = (std::max)(std::uint32_t{40}, measure_ms);
     std::atomic<std::uint32_t> ready{0};
@@ -309,13 +323,22 @@ double RunMultiCoreOpsPerSec(std::uint32_t logical_cores, std::uint32_t measure_
         std::this_thread::yield();
     }
     const auto t0 = Clock::now();
+    const auto deadline = t0 + std::chrono::milliseconds(dur_ms);
     go.store(true, std::memory_order_release);
-    std::this_thread::sleep_for(std::chrono::milliseconds(dur_ms));
+    while (Clock::now() < deadline) {
+        if (should_abort && should_abort()) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - Clock::now());
+        if (remaining.count() <= 0) break;
+        std::this_thread::sleep_for(
+            (std::min)(remaining, std::chrono::milliseconds{10}));
+    }
     stop.store(true, std::memory_order_release);
     const double elapsed_s = std::chrono::duration<double>(Clock::now() - t0).count();
     for (auto& t : threads) {
         if (t.joinable()) t.join();
     }
+    if (should_abort && should_abort()) return 0.0;
     const auto ops = total_ops.load(std::memory_order_relaxed);
     return (elapsed_s > 1e-6 && ops > 0) ? (static_cast<double>(ops) / elapsed_s) : 0.0;
 }
@@ -367,7 +390,11 @@ public:
     }
 };
 
-void RunMediaBench(PerfCalibrationReceipt& receipt, std::uint32_t frame_count) {
+void RunMediaBench(
+    PerfCalibrationReceipt& receipt,
+    std::uint32_t frame_count,
+    const std::function<bool()>& should_abort) {
+    if (should_abort && should_abort()) return;
     CodecTimingProbe::ScopedSuppress suppress(CodecTimingProbe::Global());
     const auto frames_target = std::clamp(frame_count, std::uint32_t{10}, std::uint32_t{90});
     auto env = webrtc::CreateEnvironment();
@@ -487,7 +514,12 @@ void RunMediaBench(PerfCalibrationReceipt& receipt, std::uint32_t frame_count) {
     const std::vector<webrtc::VideoFrameType> delta_req{webrtc::VideoFrameType::kVideoFrameDelta};
 
     const auto enc_t0 = Clock::now();
+    bool aborted = false;
     for (std::uint32_t i = 0; i < frames_target; ++i) {
+        if (should_abort && should_abort()) {
+            aborted = true;
+            break;
+        }
         auto frame = webrtc::VideoFrame::Builder()
             .set_video_frame_buffer(buffers[i % 4])
             .set_timestamp_rtp(90000u + i * 3000u)
@@ -500,6 +532,11 @@ void RunMediaBench(PerfCalibrationReceipt& receipt, std::uint32_t frame_count) {
     encoder->Release();
     encoder.reset();
     for (auto& b : buffers) b = nullptr;
+
+    if (aborted || (should_abort && should_abort())) {
+        collector.Release();
+        return;
+    }
 
     if (enc_s > 1e-6 && collector.encoded_count > 0) {
         receipt.hw_encode_max_fps_1080p =
@@ -522,6 +559,10 @@ void RunMediaBench(PerfCalibrationReceipt& receipt, std::uint32_t frame_count) {
                 decoder->RegisterDecodeCompleteCallback(&decoded_counter);
                 const auto dec_t0 = Clock::now();
                 for (std::size_t i = 0; i < collector.packets.size(); ++i) {
+                    if (should_abort && should_abort()) {
+                        aborted = true;
+                        break;
+                    }
                     const auto& pkt = collector.packets[i];
                     webrtc::EncodedImage image;
                     image.SetEncodedData(
@@ -534,7 +575,7 @@ void RunMediaBench(PerfCalibrationReceipt& receipt, std::uint32_t frame_count) {
                 }
                 const double dec_s = std::chrono::duration<double>(Clock::now() - dec_t0).count();
                 decoder->RegisterDecodeCompleteCallback(nullptr);
-                if (dec_s > 1e-6 && decoded_counter.decoded_count > 0) {
+                if (!aborted && dec_s > 1e-6 && decoded_counter.decoded_count > 0) {
                     receipt.hw_decode_max_fps_1080p =
                         static_cast<double>(decoded_counter.decoded_count) / dec_s;
                 }
@@ -594,8 +635,11 @@ nlohmann::json BuildReceiptJsonWithoutHash(const PerfCalibrationReceipt& r) {
 } // namespace
 
 PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& options) {
+    const auto is_busy = [&options]() -> bool {
+        return options.is_busy_predicate && options.is_busy_predicate();
+    };
     PerfCalibrationReceipt receipt;
-    if (options.is_busy_predicate && options.is_busy_predicate()) {
+    if (is_busy()) {
         receipt.status = "BUSY_IN_MEETING";
         receipt.confidence = "UNKNOWN";
         receipt.receipt_sha256 = ComputeSha256Hex(BuildReceiptJsonWithoutHash(receipt).dump());
@@ -611,6 +655,39 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
     }
 
     const auto start = Clock::now();
+    const bool has_timeout = options.timeout_ms > 0;
+    const auto deadline = has_timeout
+        ? (start + std::chrono::milliseconds(options.timeout_ms))
+        : (Clock::time_point::max)();
+    std::atomic<int> abort_reason{0}; // 0=none, 1=busy, 2=timed_out
+    const std::function<bool()> should_abort = [&]() -> bool {
+        if (abort_reason.load(std::memory_order_acquire) != 0) {
+            return true;
+        }
+        if (is_busy()) {
+            int expected = 0;
+            abort_reason.compare_exchange_strong(expected, 1, std::memory_order_acq_rel);
+            return true;
+        }
+        if (has_timeout && Clock::now() >= deadline) {
+            int expected = 0;
+            abort_reason.compare_exchange_strong(expected, 2, std::memory_order_acq_rel);
+            return true;
+        }
+        return false;
+    };
+    const auto make_aborted_receipt = [&]() {
+        PerfCalibrationReceipt aborted;
+        aborted.status = (abort_reason.load(std::memory_order_acquire) == 2)
+            ? "TIMED_OUT"
+            : "BUSY_IN_MEETING";
+        aborted.confidence = "UNKNOWN";
+        aborted.total_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            Clock::now() - start).count();
+        aborted.receipt_sha256 = ComputeSha256Hex(BuildReceiptJsonWithoutHash(aborted).dump());
+        return aborted;
+    };
+
     const auto topo = ThreadRoleMetricsRegistry::Instance().Topology();
     const auto identity = detail::PlatformQueryHostIdentity();
     const auto freq = detail::PlatformQueryCpuFrequency();
@@ -628,19 +705,30 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
         receipt.cpu_freq_ratio_at_cal = freq.freq_ratio;
     }
 
+    if (should_abort()) return make_aborted_receipt();
+
     bool partial = false;
     if (options.run_cpu) {
         const auto sub_sc_ms = (std::max)(std::uint32_t{80}, options.cpu_sc_measure_ms / 3u);
         const auto sub_mc_ms = (std::max)(std::uint32_t{80}, options.cpu_mc_measure_ms / 3u);
-        receipt.cpu_sc_ops_per_sec = RunSingleCoreOpsPerSec<CpuBenchBuffers>(sub_sc_ms);
+        receipt.cpu_sc_ops_per_sec = RunSingleCoreOpsPerSec<CpuBenchBuffers>(
+            sub_sc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
         receipt.cpu_mc_ops_per_sec = RunMultiCoreOpsPerSec<CpuBenchBuffers>(
-            receipt.logical_cores, sub_mc_ms);
-        receipt.cpu_int_sc_ops_per_sec = RunSingleCoreOpsPerSec<IntCryptoBench>(sub_sc_ms);
+            receipt.logical_cores, sub_mc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
+        receipt.cpu_int_sc_ops_per_sec = RunSingleCoreOpsPerSec<IntCryptoBench>(
+            sub_sc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
         receipt.cpu_int_mc_ops_per_sec = RunMultiCoreOpsPerSec<IntCryptoBench>(
-            receipt.logical_cores, sub_mc_ms);
-        const double fp_sc_ops = RunSingleCoreOpsPerSec<Fp32MatBench>(sub_sc_ms);
+            receipt.logical_cores, sub_mc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
+        const double fp_sc_ops = RunSingleCoreOpsPerSec<Fp32MatBench>(
+            sub_sc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
         const double fp_mc_ops = RunMultiCoreOpsPerSec<Fp32MatBench>(
-            receipt.logical_cores, sub_mc_ms);
+            receipt.logical_cores, sub_mc_ms, should_abort);
+        if (should_abort()) return make_aborted_receipt();
         receipt.cpu_fp_sc_gflops = (fp_sc_ops * Fp32MatBench::kFlopsPerOp) / 1e9;
         receipt.cpu_fp_mc_gflops = (fp_mc_ops * Fp32MatBench::kFlopsPerOp) / 1e9;
 
@@ -655,9 +743,11 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
     }
 
     if (options.run_gpu) {
+        if (should_abort()) return make_aborted_receipt();
         const auto gpu = options.gpu_bench_hook
             ? options.gpu_bench_hook()
             : detail::PlatformRunDefaultGpuBench();
+        if (should_abort()) return make_aborted_receipt();
         receipt.gpu_probe_supported = gpu.supported;
         receipt.gpu_render_mpix_per_sec = gpu.render_mpix_per_sec;
         receipt.gpu_shader_bench_supported = gpu.shader_bench_supported;
@@ -672,9 +762,13 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
     }
 
     if (options.run_media) {
-        RunMediaBench(receipt, options.media_frame_count);
+        if (should_abort()) return make_aborted_receipt();
+        RunMediaBench(receipt, options.media_frame_count, should_abort);
+        if (should_abort()) return make_aborted_receipt();
         if (receipt.hw_encode_max_fps_1080p <= 0.0) partial = true;
     }
+
+    if (should_abort()) return make_aborted_receipt();
 
     receipt.total_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - start).count();

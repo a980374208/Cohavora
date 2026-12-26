@@ -31,6 +31,7 @@
 #include <QtGui/QIcon>
 #include <QtGui/QHideEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QSessionManager>
 #include <QtCore/QDir>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QThreadPool>
@@ -909,6 +910,12 @@ int RunMeetingApp(int argc, char *argv[]) {
 		automationBridge->setQuitHandler([&] { shutdownGuard.Request(); });
 	}
 #endif
+	QObject::connect(&app, &QGuiApplication::commitDataRequest, &app,
+		[&](QSessionManager &) {
+			if (mainWindow) {
+				mainWindow->setSessionEndPending(true);
+			}
+		}, Qt::DirectConnection);
 	QObject::connect(&app, &QGuiApplication::lastWindowClosed,
 		&shutdownGuard, [&] {
             shutdownGuard.RequestIfStillNeeded([&] {

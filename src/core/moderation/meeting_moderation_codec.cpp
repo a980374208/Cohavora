@@ -873,4 +873,175 @@ std::optional<std::string> DecodeNotifyMeetingDataToJson(
     }
 }
 
+namespace {
+
+std::string NormalizeDisconnectToken(std::string_view raw) {
+    const std::string trimmed = TrimWhitespace(raw);
+    std::string out;
+    out.reserve(trimmed.size());
+    bool prev_sep = false;
+    for (unsigned char ch : trimmed) {
+        if (ch == '-' || std::isspace(ch) != 0) {
+            if (!prev_sep) {
+                out.push_back('_');
+                prev_sep = true;
+            }
+        } else {
+            out.push_back(static_cast<char>(std::toupper(ch)));
+            prev_sep = false;
+        }
+    }
+    return out;
+}
+
+std::string LowercaseAscii(std::string_view raw) {
+    const std::string trimmed = TrimWhitespace(raw);
+    std::string out;
+    out.reserve(trimmed.size());
+    for (unsigned char ch : trimmed) {
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+RoomDisconnectClassification MakeDisconnectResult(
+    RoomDisconnectKind kind,
+    const char* kind_wire,
+    const char* reason_code,
+    bool should_notify_user,
+    bool should_send_best_effort_leave) {
+    RoomDisconnectClassification res;
+    res.kind = kind;
+    res.kind_wire = kind_wire;
+    res.reason_code = reason_code;
+    res.should_notify_user = should_notify_user;
+    res.should_send_best_effort_leave = should_send_best_effort_leave;
+    return res;
+}
+
+} // namespace
+
+RoomDisconnectClassification ClassifyRoomDisconnect(
+    int32_t raw_reason_code,
+    std::string_view raw_message) {
+    const std::string normalized = NormalizeDisconnectToken(raw_message);
+
+    // 1. Exact livekit::ToString(RoomDisconnectReason) markers take precedence.
+    if (normalized == "USER_LEAVE" || normalized == "USER_LEFT" || normalized == "CLIENT_INITIATED") {
+        return MakeDisconnectResult(RoomDisconnectKind::UserLeft, "user_left", "USER_LEAVE", false, false);
+    }
+    if (normalized == "NETWORK_ERROR") {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "NETWORK_ERROR", true, true);
+    }
+    if (normalized == "SERVER_SHUTDOWN") {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "SERVER_SHUTDOWN", true, true);
+    }
+    if (normalized == "SIGNAL_CLOSE") {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "SIGNAL_CLOSE", true, true);
+    }
+    if (normalized == "CONNECTION_TIMEOUT") {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "CONNECTION_TIMEOUT", true, true);
+    }
+    if (normalized == "MEDIA_FAILURE") {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "MEDIA_FAILURE", true, true);
+    }
+    if (normalized == "DUPLICATE_IDENTITY") {
+        return MakeDisconnectResult(RoomDisconnectKind::DuplicateIdentity, "duplicate_identity", "DUPLICATE_IDENTITY", true, false);
+    }
+    if (normalized == "PARTICIPANT_REMOVED" || normalized == "REMOVED_BY_HOST") {
+        return MakeDisconnectResult(RoomDisconnectKind::RemovedByHost, "removed_by_host", "PARTICIPANT_REMOVED", true, true);
+    }
+    if (normalized == "ROOM_DELETED") {
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_DELETED", true, true);
+    }
+    if (normalized == "ROOM_CLOSED") {
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_CLOSED", true, true);
+    }
+    if (normalized == "HOST_ENDED") {
+        return MakeDisconnectResult(RoomDisconnectKind::HostEnded, "host_ended", "HOST_ENDED", true, true);
+    }
+    if (normalized == "AUTH_REVOKED") {
+        return MakeDisconnectResult(RoomDisconnectKind::AuthRevoked, "auth_revoked", "AUTH_REVOKED", true, true);
+    }
+
+    // 2. Numeric fallback strictly aligned with livekit::RoomDisconnectReason (src/core/participant.h):
+    //    Unknown=0, UserLeave=1, NetworkError=2, ServerShutdown=3,
+    //    DuplicateIdentity=4, ParticipantRemoved=5, RoomDeleted=6, RoomClosed=7,
+    //    SignalClose=11, ConnectionTimeout=15, MediaFailure=16.
+    switch (raw_reason_code) {
+    case 1:
+        return MakeDisconnectResult(RoomDisconnectKind::UserLeft, "user_left", "USER_LEAVE", false, false);
+    case 2:
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "NETWORK_ERROR", true, true);
+    case 3:
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "SERVER_SHUTDOWN", true, true);
+    case 4:
+        return MakeDisconnectResult(RoomDisconnectKind::DuplicateIdentity, "duplicate_identity", "DUPLICATE_IDENTITY", true, false);
+    case 5:
+        return MakeDisconnectResult(RoomDisconnectKind::RemovedByHost, "removed_by_host", "PARTICIPANT_REMOVED", true, true);
+    case 6:
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_DELETED", true, true);
+    case 7:
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_CLOSED", true, true);
+    case 11:
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "SIGNAL_CLOSE", true, true);
+    case 15:
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "CONNECTION_TIMEOUT", true, true);
+    case 16:
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "MEDIA_FAILURE", true, true);
+    default:
+        break;
+    }
+
+    // 3. Free-form detail fallback (e.g., onError with raw_reason_code == 0).
+    const std::string lower = LowercaseAscii(raw_message);
+    if (lower.find("user_leave") != std::string::npos ||
+        lower.find("user_left") != std::string::npos ||
+        lower.find("client_initiated") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::UserLeft, "user_left", "USER_LEAVE", false, false);
+    }
+    if (lower.find("duplicate") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::DuplicateIdentity, "duplicate_identity", "DUPLICATE_IDENTITY", true, false);
+    }
+    if (lower.find("removed") != std::string::npos || lower.find("kicked") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::RemovedByHost, "removed_by_host", "PARTICIPANT_REMOVED", true, true);
+    }
+    if (lower.find("room_deleted") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_DELETED", true, true);
+    }
+    if (lower.find("room_closed") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::RoomClosed, "room_closed", "ROOM_CLOSED", true, true);
+    }
+    if (lower.find("host_ended") != std::string::npos || lower.find("ended by host") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::HostEnded, "host_ended", "HOST_ENDED", true, true);
+    }
+    if (lower.find("token") != std::string::npos ||
+        lower.find("unauthorized") != std::string::npos ||
+        lower.find("401") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::AuthRevoked, "auth_revoked", "AUTH_REVOKED", true, true);
+    }
+    if (lower.find("server_shutdown") != std::string::npos ||
+        lower.find("network") != std::string::npos ||
+        lower.find("ice") != std::string::npos ||
+        lower.find("timeout") != std::string::npos ||
+        lower.find("signal_close") != std::string::npos ||
+        lower.find("media_failure") != std::string::npos) {
+        return MakeDisconnectResult(RoomDisconnectKind::NetworkLost, "network_lost", "NETWORK_ERROR", true, true);
+    }
+
+    return MakeDisconnectResult(RoomDisconnectKind::Unknown, "unknown", "UNKNOWN", true, true);
+}
+
+std::string SerializeRoomDisconnectClassificationJson(
+    const RoomDisconnectClassification& classification) {
+    nlohmann::json obj = {
+        {"kind", classification.kind_wire},
+        {"kindCode", static_cast<int32_t>(classification.kind)},
+        {"reasonCode", classification.reason_code},
+        {"shouldNotifyUser", classification.should_notify_user},
+        {"shouldSendBestEffortLeave", classification.should_send_best_effort_leave},
+    };
+    return obj.dump();
+}
+
 } // namespace cohavora::moderation

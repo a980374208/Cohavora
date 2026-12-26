@@ -19,10 +19,12 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 
 class QApplication;
+class QThread;
 class QTimer;
 
 namespace livekit::diagnostic {
@@ -125,6 +127,12 @@ private:
 	QString lastStateDetail_;
 	std::uint64_t lastDiagnosticDrops_ = 0;
 	std::uint64_t lastRemoteVideoFirstFrames_ = 0;
+
+	std::mutex calibrationMutex_;
+	QThread *calibrationThread_ = nullptr;
+	bool calibration_running_ = false;
+	std::shared_ptr<std::atomic<bool>> calibrationCancelFlag_;
+	std::shared_ptr<std::atomic<bool>> meetingBusy_ = std::make_shared<std::atomic<bool>>(false);
 };
 
 } // namespace MeetingApp

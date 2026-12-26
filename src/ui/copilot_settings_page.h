@@ -6,6 +6,7 @@
 #include "src/net/session_manager.h"
 
 #include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtWidgets/QWidget>
 
@@ -18,6 +19,8 @@ class QDoubleSpinBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
+class QMenu;
+class QMessageBox;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
@@ -224,6 +227,10 @@ private:
 	QLabel *_copilotTestStatus = nullptr;
 	QPushButton *_copilotSttTestBtn = nullptr;
 	QLabel *_copilotSttTestStatus = nullptr;
+	QPointer<QMessageBox> _deleteProfileConfirmBox;
+	QPointer<QMessageBox> _deleteSpeechProfileConfirmBox;
+	QPointer<QMenu> _profileMenu;
+	QPointer<QMenu> _speechProfileMenu;
 	bool _uiBuilt = false;
 	bool _controlsSynced = false;
 	bool _translationControlsConnected = false;

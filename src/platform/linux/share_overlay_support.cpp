@@ -5,11 +5,25 @@
 #include "src/platform/linux/x11_qt_display_trap_linux.h"
 
 #include <QtGui/QGuiApplication>
+#if defined(__linux__)
+#include <dlfcn.h>
+#endif
 
 namespace MeetingUI::Platform {
 namespace {
 
 #if defined(__linux__)
+constexpr detail::X11Atom kXaWmTransientFor = 68UL; // XA_WM_TRANSIENT_FOR
+
+using XDeletePropertyFn = int (*)(detail::DisplayPtr, detail::X11Window, detail::X11Atom);
+
+XDeletePropertyFn ResolveXDeleteProperty(const detail::X11RuntimeApi &api) {
+    static const XDeletePropertyFn fn = api.x11
+        ? reinterpret_cast<XDeletePropertyFn>(dlsym(api.x11, "XDeleteProperty"))
+        : nullptr;
+    return fn;
+}
+
 void SetX11TransientOwner(WId overlayWindow, WId ownerWindow) {
     if (!overlayWindow || !ownerWindow || overlayWindow == ownerWindow) return;
     if (!SupportsInteractiveFloatingOverlay()) return;
@@ -21,6 +35,23 @@ void SetX11TransientOwner(WId overlayWindow, WId ownerWindow) {
             display,
             static_cast<detail::X11Window>(overlayWindow),
             static_cast<detail::X11Window>(ownerWindow));
+        (void)trap.SyncAndRestore();
+    }
+}
+
+void ClearX11TransientOwner(WId overlayWindow) {
+    if (!overlayWindow || !SupportsInteractiveFloatingOverlay()) return;
+    const auto &api = detail::GetX11RuntimeApi();
+    if (!api.flush || !api.sync || !api.setErrorHandler) return;
+    const auto deleteProperty = ResolveXDeleteProperty(api);
+    if (!deleteProperty) return;
+    if (auto *display = detail::ResolveQtX11Display()) {
+        detail::ScopedQtX11ErrorTrap trap(api, display);
+        (void)deleteProperty(
+            display,
+            static_cast<detail::X11Window>(overlayWindow),
+            kXaWmTransientFor);
+        api.flush(display);
         (void)trap.SyncAndRestore();
     }
 }
@@ -119,7 +150,12 @@ void RaiseOwnedInteractiveOverlayAboveOwner(WId overlayWindow, WId ownerWindow) 
 #endif
 }
 
-void DetachOwnedInteractiveOverlayOwner(WId) {
+void DetachOwnedInteractiveOverlayOwner(WId overlayWindow) {
+#if defined(__linux__)
+    ClearX11TransientOwner(overlayWindow);
+#else
+    Q_UNUSED(overlayWindow);
+#endif
 }
 
 TrackedWindowBounds QueryTrackedWindowBounds(intptr_t) {

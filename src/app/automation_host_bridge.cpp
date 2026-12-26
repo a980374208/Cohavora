@@ -89,6 +89,11 @@ std::string MeetingStateName(OpenMeeting::MeetingState state) {
 	return "Unknown";
 }
 
+bool IsMeetingStateBusy(OpenMeeting::MeetingState state) noexcept {
+	return state != OpenMeeting::MeetingState::Idle &&
+		state != OpenMeeting::MeetingState::Failed;
+}
+
 std::string SessionPhaseName(cohavora::session::SessionPhase phase) {
 	using P = cohavora::session::SessionPhase;
 	switch (phase) {
@@ -577,6 +582,21 @@ void AutomationHostBridge::Stop() {
 		eventPollTimer_.reset();
 	}
 	const bool wasAlive = alive_->exchange(false, std::memory_order_acq_rel);
+	QThread *calibrationThreadToJoin = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(calibrationMutex_);
+		if (calibrationCancelFlag_) {
+			calibrationCancelFlag_->store(true, std::memory_order_release);
+		}
+		calibrationThreadToJoin = calibrationThread_;
+		calibrationThread_ = nullptr;
+		calibration_running_ = false;
+		calibrationCancelFlag_.reset();
+	}
+	if (calibrationThreadToJoin) {
+		calibrationThreadToJoin->wait();
+		delete calibrationThreadToJoin;
+	}
 	if (wasAlive && server_.IsRunning()) {
 		server_.PublishEvent(EventSubscription::General, "AppShuttingDown", [] {
 			return nlohmann::json{{"shuttingDown", true}};
@@ -1023,12 +1043,16 @@ void AutomationHostBridge::syncActiveCoordinator() {
 	if (current != observedCoordinator_.data()) {
 		attachCoordinator(current);
 	}
+	meetingBusy_->store(
+		current != nullptr && IsMeetingStateBusy(current->state()),
+		std::memory_order_release);
 }
 
 void AutomationHostBridge::detachCoordinator() {
 	coordinatorObserverContext_.reset();
 	observedCoordinator_.clear();
 	lastStateDetail_.clear();
+	meetingBusy_->store(false, std::memory_order_release);
 }
 
 void AutomationHostBridge::attachCoordinator(OpenMeeting::MeetingCoordinator *coordinator) {
@@ -1040,6 +1064,7 @@ void AutomationHostBridge::attachCoordinator(OpenMeeting::MeetingCoordinator *co
 		return;
 	}
 	observedCoordinator_ = coordinator;
+	meetingBusy_->store(IsMeetingStateBusy(coordinator->state()), std::memory_order_release);
 	coordinatorObserverContext_ = std::make_unique<QObject>();
 	QObject *ctx = coordinatorObserverContext_.get();
 	const QPointer<OpenMeeting::MeetingCoordinator> coordPtr(coordinator);
@@ -1051,6 +1076,7 @@ void AutomationHostBridge::attachCoordinator(OpenMeeting::MeetingCoordinator *co
 	QObject::connect(coordinator, &OpenMeeting::MeetingCoordinator::stateChanged, ctx,
 		[this, coordPtr](OpenMeeting::MeetingState newState, const QString &detail) {
 			lastStateDetail_ = detail;
+			meetingBusy_->store(IsMeetingStateBusy(newState), std::memory_order_release);
 			server_.PublishEvent(EventSubscription::SessionLifecycle, "SessionLifecycleChanged", [&] {
 				nlohmann::json payload{
 					{"state", static_cast<int>(newState)},
@@ -1073,6 +1099,7 @@ void AutomationHostBridge::attachCoordinator(OpenMeeting::MeetingCoordinator *co
 
 	QObject::connect(coordinator, &OpenMeeting::MeetingCoordinator::meetingJoinedSuccessfully, ctx,
 		[this, coordPtr](const QString &meetingId) {
+			meetingBusy_->store(true, std::memory_order_release);
 			server_.PublishEvent(EventSubscription::SessionLifecycle, "SessionLifecycleChanged", [&] {
 				nlohmann::json payload{
 					{"event", "meetingJoinedSuccessfully"},
@@ -1091,6 +1118,7 @@ void AutomationHostBridge::attachCoordinator(OpenMeeting::MeetingCoordinator *co
 
 	QObject::connect(coordinator, &OpenMeeting::MeetingCoordinator::meetingLeft, ctx,
 		[this] {
+			meetingBusy_->store(false, std::memory_order_release);
 			server_.PublishEvent(EventSubscription::SessionLifecycle, "SessionLifecycleChanged", [] {
 				return nlohmann::json{
 					{"event", "meetingLeft"},
@@ -1772,9 +1800,8 @@ void AutomationHostBridge::dispatchOnUiThread(
 	if (requestType == "telemetry.run_perf_calibration" ||
 		requestType == "RunPerfCalibration") {
 		auto *coordinator = resolveCoordinator();
-		const bool busy = coordinator &&
-			coordinator->state() != OpenMeeting::MeetingState::Idle &&
-			coordinator->state() != OpenMeeting::MeetingState::Failed;
+		const bool busy = coordinator && IsMeetingStateBusy(coordinator->state());
+		meetingBusy_->store(busy, std::memory_order_release);
 		if (busy) {
 			complete(RequestOutcome::Success({
 				{"ok", false},
@@ -1782,6 +1809,33 @@ void AutomationHostBridge::dispatchOnUiThread(
 			}));
 			return;
 		}
+		if (!alive_->load(std::memory_order_acquire) || !app_ || !sessionObserverContext_) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::ShuttingDown, "Application is shutting down."));
+			return;
+		}
+		QThread *staleThread = nullptr;
+		std::shared_ptr<std::atomic<bool>> cancelFlag;
+		{
+			std::lock_guard<std::mutex> lock(calibrationMutex_);
+			if (calibration_running_) {
+				complete(RequestOutcome::Success({
+					{"ok", false},
+					{"status", "ALREADY_RUNNING"},
+				}));
+				return;
+			}
+			staleThread = calibrationThread_;
+			calibrationThread_ = nullptr;
+			calibration_running_ = true;
+			cancelFlag = std::make_shared<std::atomic<bool>>(false);
+			calibrationCancelFlag_ = cancelFlag;
+		}
+		if (staleThread) {
+			staleThread->wait();
+			delete staleThread;
+		}
+
 		livekit::telemetry::PerfCalibrationOptions options;
 		if (requestData.contains("runCpu") && requestData["runCpu"].is_boolean())
 			options.run_cpu = requestData["runCpu"].get<bool>();
@@ -1789,27 +1843,98 @@ void AutomationHostBridge::dispatchOnUiThread(
 			options.run_gpu = requestData["runGpu"].get<bool>();
 		if (requestData.contains("runMedia") && requestData["runMedia"].is_boolean())
 			options.run_media = requestData["runMedia"].get<bool>();
+
 		auto alive = alive_;
+		auto meetingBusy = meetingBusy_;
+		options.is_busy_predicate = [alive, cancelFlag, meetingBusy]() -> bool {
+			return !alive->load(std::memory_order_acquire) ||
+				cancelFlag->load(std::memory_order_acquire) ||
+				meetingBusy->load(std::memory_order_acquire);
+		};
+
+		struct CalibrationResultBox {
+			livekit::telemetry::PerfCalibrationReceipt receipt;
+			nlohmann::json parsed;
+			bool completed = false;
+		};
+		auto resultBox = std::make_shared<CalibrationResultBox>();
+		QPointer<QCoreApplication> appGuard(app_.data());
 		auto completeShared = std::make_shared<CompleteFn>(std::move(complete));
-		auto *worker = QThread::create([this, alive, options, completeShared]() mutable {
-			const auto receipt = livekit::telemetry::RunPerfCalibrationProbe(options);
-			auto parsed = nlohmann::json::parse(
-				livekit::telemetry::PerfCalibrationReceiptToJson(receipt), nullptr, false);
-			if (!alive->load(std::memory_order_acquire) || !app_) return;
-			QMetaObject::invokeMethod(app_.data(), [completeShared, receipt, parsed = std::move(parsed)]() mutable {
-				if (parsed.is_discarded()) {
+
+		auto *worker = QThread::create(
+			[appGuard, alive, cancelFlag, options = std::move(options), resultBox]() mutable {
+				resultBox->receipt = livekit::telemetry::RunPerfCalibrationProbe(options);
+				if (!alive->load(std::memory_order_acquire) ||
+					cancelFlag->load(std::memory_order_acquire) ||
+					!appGuard) {
+					return;
+				}
+				resultBox->parsed = nlohmann::json::parse(
+					livekit::telemetry::PerfCalibrationReceiptToJson(resultBox->receipt),
+					nullptr,
+					false);
+				resultBox->completed = true;
+			});
+		if (!worker) {
+			{
+				std::lock_guard<std::mutex> lock(calibrationMutex_);
+				calibration_running_ = false;
+				calibrationCancelFlag_.reset();
+			}
+			(*completeShared)(RequestOutcome::Failure(
+				RequestStatusCode::InternalError, "Failed to create calibration thread."));
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> lock(calibrationMutex_);
+			if (!alive_->load(std::memory_order_acquire)) {
+				calibration_running_ = false;
+				calibrationCancelFlag_.reset();
+				delete worker;
+				return;
+			}
+			calibrationThread_ = worker;
+		}
+		QObject::connect(
+			worker,
+			&QThread::finished,
+			sessionObserverContext_.get(),
+			[this, alive, cancelFlag, appGuard, worker, resultBox, completeShared]() {
+				if (!alive->load(std::memory_order_acquire)) {
+					return;
+				}
+				QThread *threadToDelete = nullptr;
+				{
+					std::lock_guard<std::mutex> lock(calibrationMutex_);
+					if (calibrationThread_ == worker) {
+						threadToDelete = calibrationThread_;
+						calibrationThread_ = nullptr;
+						calibration_running_ = false;
+						calibrationCancelFlag_.reset();
+					}
+				}
+				if (threadToDelete) {
+					threadToDelete->wait();
+					delete threadToDelete;
+				}
+				if (cancelFlag->load(std::memory_order_acquire) ||
+					!appGuard ||
+					!resultBox->completed) {
+					return;
+				}
+				if (resultBox->parsed.is_discarded()) {
 					(*completeShared)(RequestOutcome::Failure(
-						RequestStatusCode::InternalError, "Failed to serialize calibration receipt."));
+						RequestStatusCode::InternalError,
+						"Failed to serialize calibration receipt."));
 					return;
 				}
 				(*completeShared)(RequestOutcome::Success({
-					{"ok", receipt.status == "OK" || receipt.status == "PARTIAL"},
-					{"status", receipt.status},
-					{"receipt", std::move(parsed)},
+					{"ok", resultBox->receipt.status == "OK" || resultBox->receipt.status == "PARTIAL"},
+					{"status", resultBox->receipt.status},
+					{"receipt", std::move(resultBox->parsed)},
 				}));
-			}, Qt::QueuedConnection);
-		});
-		QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+			},
+			Qt::QueuedConnection);
 		worker->start();
 		return;
 	}

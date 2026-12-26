@@ -461,10 +461,11 @@ export class KernelNativeBridge {
           KernelNativeBridge.syncRoomParticipants(rec);
         }
       },
-      onError: (status: number, detail: string): void => {
+      onError: (_status: number, detail: string): void => {
         const rec: RoomStateRecord | null = holder[0];
         if (rec !== null && KernelNativeBridge.roomRecords.has(rec.roomHandle)) {
-          rec.callbacks.onConnectionState?.(KernelConnectionState.FAILED, status, detail);
+          // Do not forward cohavora_status as RoomDisconnectReason (e.g. INVALID_ARGUMENT=1 != UserLeave=1).
+          rec.callbacks.onConnectionState?.(KernelConnectionState.FAILED, 0, detail);
         }
       }
     });

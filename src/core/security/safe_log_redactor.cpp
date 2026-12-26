@@ -407,7 +407,7 @@ std::optional<std::string> TryRedactJsonSecrets(std::string_view in) {
         size_t cur = close_q + 1;
         while (cur < n && (p[cur] == ' ' || p[cur] == '\t' || p[cur] == '\r' || p[cur] == '\n')) ++cur;
         if (cur >= n || p[cur] != ':') {
-            i = (esc_len == 0 && !had_inner_backslash) ? (close_q + 1) : (qpos + 1);
+            i = qpos + 1;
             continue;
         }
 

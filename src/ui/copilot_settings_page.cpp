@@ -183,6 +183,18 @@ void CopilotSettingsPage::flushBeforeClose() {
 }
 
 void CopilotSettingsPage::shutdown() {
+	if (_profileMenu) {
+		_profileMenu->close();
+	}
+	if (_speechProfileMenu) {
+		_speechProfileMenu->close();
+	}
+	if (_deleteProfileConfirmBox) {
+		_deleteProfileConfirmBox->reject();
+	}
+	if (_deleteSpeechProfileConfirmBox) {
+		_deleteSpeechProfileConfirmBox->reject();
+	}
 	disconnectCopilotCoordinatorSignals();
 	clearKeyEditors();
 }
@@ -2944,14 +2956,20 @@ void CopilotSettingsPage::deleteCurrentCopilotProfile() {
 	if (_updatingUi) {
 		return;
 	}
+	if (_deleteProfileConfirmBox) {
+		_deleteProfileConfirmBox->raise();
+		_deleteProfileConfirmBox->activateWindow();
+		return;
+	}
 	auto &coord = copilotCoordinator();
 	if (coord.profiles().size() <= 1) {
 		return;
 	}
+	const QString targetProfileId = coord.activeProfileId();
 	const QString currentName = coord.profile().name.trimmed().isEmpty()
-		? coord.activeProfileId()
+		? targetProfileId
 		: coord.profile().name.trimmed();
-	QMessageBox confirmBox(
+	auto *confirmBox = new QMessageBox(
 		QMessageBox::Question,
 		QCoreApplication::translate("MeetingUI", "Delete Connection Profile"),
 		QCoreApplication::translate(
@@ -2959,65 +2977,92 @@ void CopilotSettingsPage::deleteCurrentCopilotProfile() {
 			"Delete profile \"%1\" and remove its saved API key?").arg(currentName),
 		QMessageBox::Yes | QMessageBox::No,
 		this);
+	confirmBox->setObjectName(QStringLiteral("settingsCopilotDeleteProfileConfirm"));
+	confirmBox->setTextFormat(Qt::PlainText);
+	confirmBox->setDefaultButton(QMessageBox::No);
+	confirmBox->setEscapeButton(QMessageBox::No);
+	confirmBox->setAttribute(Qt::WA_DeleteOnClose);
+	confirmBox->setWindowModality(Qt::WindowModal);
 	const auto confirmTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 		? AppTheme::Tone::Dark
 		: AppTheme::Tone::Light;
-	AppTheme::setTone(confirmBox, confirmTone);
-	if (confirmBox.exec() != QMessageBox::Yes) {
-		return;
-	}
-
-	const bool oldUpdating = _updatingUi;
-	_updatingUi = true;
-	clearCopilotKeyEditor();
-	const bool deleted = coord.deleteProfile(coord.activeProfileId());
-	_updatingUi = oldUpdating;
-	if (deleted) {
-		_copilotLastModelFetchBaseUrl.clear();
-		if (_copilotModelCombo) {
-			const bool prev = _updatingUi;
-			_updatingUi = true;
-			const QSignalBlocker b(_copilotModelCombo);
-			_copilotModelCombo->clear();
-			_updatingUi = prev;
+	AppTheme::setTone(*confirmBox, confirmTone);
+	confirmBox->setAccessibleName(confirmBox->text());
+	_deleteProfileConfirmBox = confirmBox;
+	QPointer<CopilotSettingsPage> self(this);
+	connect(confirmBox, &QDialog::finished, this, [self, targetProfileId](int result) {
+		if (!self || result != QMessageBox::Yes) {
+			return;
 		}
-		resetCopilotTestStatus();
-		resetCopilotModelHint();
-		syncControls();
-		maybeAutoRefreshModels();
-	}
+		auto &currentCoord = self->copilotCoordinator();
+		if (currentCoord.profiles().size() <= 1 || currentCoord.activeProfileId() != targetProfileId) {
+			return;
+		}
+		const bool oldUpdating = self->_updatingUi;
+		self->_updatingUi = true;
+		self->clearCopilotKeyEditor();
+		const bool deleted = currentCoord.deleteProfile(targetProfileId);
+		self->_updatingUi = oldUpdating;
+		if (deleted) {
+			self->_copilotLastModelFetchBaseUrl.clear();
+			if (self->_copilotModelCombo) {
+				const bool prev = self->_updatingUi;
+				self->_updatingUi = true;
+				const QSignalBlocker b(self->_copilotModelCombo);
+				self->_copilotModelCombo->clear();
+				self->_updatingUi = prev;
+			}
+			self->resetCopilotTestStatus();
+			self->resetCopilotModelHint();
+			self->syncControls();
+			self->maybeAutoRefreshModels();
+		}
+	});
+	confirmBox->open();
 }
 
 void CopilotSettingsPage::showCopilotProfileMenu() {
 	if (!_copilotProfileMoreBtn || _updatingUi) {
 		return;
 	}
-	QMenu menu(this);
-	menu.setObjectName(QStringLiteral("settingsCopilotProfileMenu"));
+	if (_profileMenu) {
+		_profileMenu->close();
+	}
+	auto *menu = new QMenu(this);
+	menu->setObjectName(QStringLiteral("settingsCopilotProfileMenu"));
+	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 		? AppTheme::Tone::Dark
 		: AppTheme::Tone::Light;
-	AppTheme::styleMenu(menu, tone);
+	AppTheme::styleMenu(*menu, tone);
+	_profileMenu = menu;
 
-	auto *dupAct = menu.addAction(
+	QPointer<CopilotSettingsPage> self(this);
+	auto *dupAct = menu->addAction(
 		AppTheme::icon(AppTheme::Icon::Copy, AppTheme::ColorRole::Text),
 		QCoreApplication::translate("MeetingUI", "Duplicate Current Profile"));
 	dupAct->setObjectName(QStringLiteral("settingsCopilotDuplicateProfile"));
-	connect(dupAct, &QAction::triggered, this, [this] {
-		createNewCopilotProfile(true);
+	connect(dupAct, &QAction::triggered, this, [self] {
+		if (!self) {
+			return;
+		}
+		self->createNewCopilotProfile(true);
 	});
 
 	const bool canDelete = copilotCoordinator().profiles().size() > 1;
-	auto *delAct = menu.addAction(
+	auto *delAct = menu->addAction(
 		AppTheme::icon(AppTheme::Icon::Trash, AppTheme::ColorRole::Danger),
 		QCoreApplication::translate("MeetingUI", "Delete Current Profile"));
 	delAct->setObjectName(QStringLiteral("settingsCopilotDeleteProfile"));
 	delAct->setEnabled(canDelete);
-	connect(delAct, &QAction::triggered, this, [this] {
-		deleteCurrentCopilotProfile();
+	connect(delAct, &QAction::triggered, this, [self] {
+		if (!self) {
+			return;
+		}
+		self->deleteCurrentCopilotProfile();
 	});
 
-	menu.exec(_copilotProfileMoreBtn->mapToGlobal(QPoint(0, _copilotProfileMoreBtn->height() + 4)));
+	menu->popup(_copilotProfileMoreBtn->mapToGlobal(QPoint(0, _copilotProfileMoreBtn->height() + 4)));
 }
 
 void CopilotSettingsPage::refreshCopilotSpeechProfileSelectors() {
@@ -3178,14 +3223,20 @@ void CopilotSettingsPage::deleteCurrentCopilotSpeechProfile() {
 	if (_updatingUi) {
 		return;
 	}
+	if (_deleteSpeechProfileConfirmBox) {
+		_deleteSpeechProfileConfirmBox->raise();
+		_deleteSpeechProfileConfirmBox->activateWindow();
+		return;
+	}
 	auto &coord = copilotCoordinator();
 	if (coord.speechProfiles().size() <= 1) {
 		return;
 	}
+	const QString targetProfileId = coord.activeSpeechProfileId();
 	const QString currentName = coord.speechProfile().name.trimmed().isEmpty()
-		? coord.activeSpeechProfileId()
+		? targetProfileId
 		: coord.speechProfile().name.trimmed();
-	QMessageBox confirmBox(
+	auto *confirmBox = new QMessageBox(
 		QMessageBox::Question,
 		QCoreApplication::translate("MeetingUI", "Delete Speech Profile"),
 		QCoreApplication::translate(
@@ -3193,60 +3244,88 @@ void CopilotSettingsPage::deleteCurrentCopilotSpeechProfile() {
 			"Delete speech profile \"%1\" and remove its saved API keys?").arg(currentName),
 		QMessageBox::Yes | QMessageBox::No,
 		this);
+	confirmBox->setObjectName(QStringLiteral("settingsCopilotDeleteSpeechProfileConfirm"));
+	confirmBox->setTextFormat(Qt::PlainText);
+	confirmBox->setDefaultButton(QMessageBox::No);
+	confirmBox->setEscapeButton(QMessageBox::No);
+	confirmBox->setAttribute(Qt::WA_DeleteOnClose);
+	confirmBox->setWindowModality(Qt::WindowModal);
 	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 		? AppTheme::Tone::Dark
 		: AppTheme::Tone::Light;
-	AppTheme::setTone(confirmBox, tone);
-	if (confirmBox.exec() != QMessageBox::Yes) {
-		return;
-	}
-
-	const bool oldUpdating = _updatingUi;
-	_updatingUi = true;
-	wipeAndClearLineEdit(_copilotSttApiKey);
-	wipeAndClearLineEdit(_copilotSttAppKey);
-	const bool deleted = coord.deleteSpeechProfile(coord.activeSpeechProfileId());
-	_updatingUi = oldUpdating;
-	if (deleted) {
-		_copilotLastSttModelFetchUrl.clear();
-		_copilotLastSttEndpointKey.clear();
-		_copilotSttModelAutoSelected = false;
-		resetCopilotSttTestStatus();
-		syncControls();
-		refreshCopilotSpeechModels(true);
-	}
+	AppTheme::setTone(*confirmBox, tone);
+	confirmBox->setAccessibleName(confirmBox->text());
+	_deleteSpeechProfileConfirmBox = confirmBox;
+	QPointer<CopilotSettingsPage> self(this);
+	connect(confirmBox, &QDialog::finished, this, [self, targetProfileId](int result) {
+		if (!self || result != QMessageBox::Yes) {
+			return;
+		}
+		auto &currentCoord = self->copilotCoordinator();
+		if (currentCoord.speechProfiles().size() <= 1 ||
+			currentCoord.activeSpeechProfileId() != targetProfileId) {
+			return;
+		}
+		const bool oldUpdating = self->_updatingUi;
+		self->_updatingUi = true;
+		wipeAndClearLineEdit(self->_copilotSttApiKey);
+		wipeAndClearLineEdit(self->_copilotSttAppKey);
+		const bool deleted = currentCoord.deleteSpeechProfile(targetProfileId);
+		self->_updatingUi = oldUpdating;
+		if (deleted) {
+			self->_copilotLastSttModelFetchUrl.clear();
+			self->_copilotLastSttEndpointKey.clear();
+			self->_copilotSttModelAutoSelected = false;
+			self->resetCopilotSttTestStatus();
+			self->syncControls();
+			self->refreshCopilotSpeechModels(true);
+		}
+	});
+	confirmBox->open();
 }
 
 void CopilotSettingsPage::showCopilotSpeechProfileMenu() {
 	if (!_copilotSttProfileMoreBtn || _updatingUi) {
 		return;
 	}
-	QMenu menu(this);
-	menu.setObjectName(QStringLiteral("settingsCopilotSttProfileMenu"));
+	if (_speechProfileMenu) {
+		_speechProfileMenu->close();
+	}
+	auto *menu = new QMenu(this);
+	menu->setObjectName(QStringLiteral("settingsCopilotSttProfileMenu"));
+	menu->setAttribute(Qt::WA_DeleteOnClose);
 	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
 		? AppTheme::Tone::Dark
 		: AppTheme::Tone::Light;
-	AppTheme::styleMenu(menu, tone);
+	AppTheme::styleMenu(*menu, tone);
+	_speechProfileMenu = menu;
 
-	auto *dupAct = menu.addAction(
+	QPointer<CopilotSettingsPage> self(this);
+	auto *dupAct = menu->addAction(
 		AppTheme::icon(AppTheme::Icon::Copy, AppTheme::ColorRole::Text),
 		QCoreApplication::translate("MeetingUI", "Duplicate Speech Profile"));
 	dupAct->setObjectName(QStringLiteral("settingsCopilotSttDuplicateProfile"));
-	connect(dupAct, &QAction::triggered, this, [this] {
-		createNewCopilotSpeechProfile(true);
+	connect(dupAct, &QAction::triggered, this, [self] {
+		if (!self) {
+			return;
+		}
+		self->createNewCopilotSpeechProfile(true);
 	});
 
 	const bool canDelete = copilotCoordinator().speechProfiles().size() > 1;
-	auto *delAct = menu.addAction(
+	auto *delAct = menu->addAction(
 		AppTheme::icon(AppTheme::Icon::Trash, AppTheme::ColorRole::Danger),
 		QCoreApplication::translate("MeetingUI", "Delete Speech Profile"));
 	delAct->setObjectName(QStringLiteral("settingsCopilotSttDeleteProfile"));
 	delAct->setEnabled(canDelete);
-	connect(delAct, &QAction::triggered, this, [this] {
-		deleteCurrentCopilotSpeechProfile();
+	connect(delAct, &QAction::triggered, this, [self] {
+		if (!self) {
+			return;
+		}
+		self->deleteCurrentCopilotSpeechProfile();
 	});
 
-	menu.exec(_copilotSttProfileMoreBtn->mapToGlobal(QPoint(0, _copilotSttProfileMoreBtn->height() + 4)));
+	menu->popup(_copilotSttProfileMoreBtn->mapToGlobal(QPoint(0, _copilotSttProfileMoreBtn->height() + 4)));
 }
 
 void CopilotSettingsPage::setSubTab(int index) {

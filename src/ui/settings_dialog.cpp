@@ -43,11 +43,13 @@
 #include <QtCore/QMetaObject>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QPointer>
+#include <QtCore/QThread>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtCore/qscopeguard.h>
 #include <QtGui/QClipboard>
+#include <QtGui/QCloseEvent>
 #include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
@@ -697,6 +699,8 @@ SettingsDialog::~SettingsDialog() {
 }
 
 void SettingsDialog::done(int result) {
+	_closed = true;
+	dismissOwnedPopupsAndModals();
 	if (_effectsDialog) {
 		_effectsDialog->close();
 		_effectsDialog->deleteLater();
@@ -709,7 +713,126 @@ void SettingsDialog::done(int result) {
 		_panelOpacityPersistTimer->stop();
 	}
 	persistPanelOpacityDeltaIfChanged(Style::previewGlassOpacityDelta());
+	if (testAttribute(Qt::WA_DeleteOnClose) &&
+		(QThread::currentThread()->loopLevel() > 1 || hasActiveOwnedModalOrPopup())) {
+		setAttribute(Qt::WA_DeleteOnClose, false);
+		scheduleDeferredSelfDelete(0);
+	}
 	Window::AppDialog::done(result);
+}
+
+bool SettingsDialog::hasActiveOwnedModalOrPopup() const {
+	const auto isOwnedBySettings = [this](const QWidget *candidate) {
+		for (const QWidget *cur = candidate; cur; cur = cur->parentWidget()) {
+			if (cur == this) return true;
+		}
+		return false;
+	};
+	if (const QWidget *popup = QApplication::activePopupWidget(); popup && isOwnedBySettings(popup)) {
+		return true;
+	}
+	if (const QWidget *modal = QApplication::activeModalWidget(); modal && modal != this && isOwnedBySettings(modal)) {
+		return true;
+	}
+	for (const QMenu *menu : findChildren<QMenu *>()) {
+		if (menu && menu->isVisible()) return true;
+	}
+	for (const QDialog *dlg : findChildren<QDialog *>()) {
+		if (!dlg || dlg == _effectsDialog.data()) continue;
+		if (dlg->isVisible() && dlg->isModal()) return true;
+	}
+	return false;
+}
+
+void SettingsDialog::dismissOwnedPopupsAndModals() {
+	const auto isOwnedBySettings = [this](const QWidget *candidate) {
+		for (const QWidget *cur = candidate; cur; cur = cur->parentWidget()) {
+			if (cur == this) return true;
+		}
+		return false;
+	};
+	QList<QPointer<QMenu>> menus;
+	for (QMenu *menu : findChildren<QMenu *>()) {
+		if (menu) menus.append(QPointer<QMenu>(menu));
+	}
+	if (auto *popupMenu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+		if (isOwnedBySettings(popupMenu) && !menus.contains(popupMenu)) {
+			menus.append(QPointer<QMenu>(popupMenu));
+		}
+	}
+	for (const auto &menu : menus) {
+		if (menu && menu->isVisible()) {
+			menu->close();
+		}
+	}
+
+	QList<QPointer<QDialog>> dialogs;
+	for (QDialog *dlg : findChildren<QDialog *>()) {
+		if (!dlg || dlg == _effectsDialog.data()) continue;
+		dialogs.append(QPointer<QDialog>(dlg));
+	}
+	for (QWidget *top : QApplication::topLevelWidgets()) {
+		auto *dlg = qobject_cast<QDialog *>(top);
+		if (!dlg || dlg == this || dlg == _effectsDialog.data()) continue;
+		if (isOwnedBySettings(dlg) && !dialogs.contains(dlg)) {
+			dialogs.append(QPointer<QDialog>(dlg));
+		}
+	}
+	// Reject deepest/newest child dialogs first so modal pickers owned by child dialogs
+	// unwind cleanly before their parents close.
+	for (int i = dialogs.size() - 1; i >= 0; --i) {
+		const auto &dlg = dialogs[i];
+		if (dlg && (dlg->isVisible() || dlg->isModal())) {
+			dlg->reject();
+		}
+	}
+}
+
+void SettingsDialog::scheduleDeferredSelfDelete(int delayMs) {
+	if (_deferredSelfDeletePending) {
+		return;
+	}
+	auto *app = QCoreApplication::instance();
+	if (!app) {
+		return;
+	}
+	_deferredSelfDeletePending = true;
+	QPointer<SettingsDialog> self(this);
+	QTimer::singleShot(delayMs, app, [self] {
+		if (!self) {
+			return;
+		}
+		self->_deferredSelfDeletePending = false;
+		if (QThread::currentThread()->loopLevel() > 1 || self->hasActiveOwnedModalOrPopup()) {
+			self->dismissOwnedPopupsAndModals();
+			self->scheduleDeferredSelfDelete(10);
+			return;
+		}
+		// A filtered DeferredDelete leaves Qt's internal deleteLater flag set,
+		// so a subsequent deleteLater() can be silently dropped; delete directly
+		// on this fresh top-level GUI turn once no nested loop or child modal remains.
+		delete self.data();
+	});
+}
+
+bool SettingsDialog::event(QEvent *event) {
+	if (event && event->type() == QEvent::DeferredDelete &&
+		(QThread::currentThread()->loopLevel() > 1 || hasActiveOwnedModalOrPopup())) {
+		dismissOwnedPopupsAndModals();
+		scheduleDeferredSelfDelete(0);
+		return true;
+	}
+	return Window::AppDialog::event(event);
+}
+
+void SettingsDialog::closeEvent(QCloseEvent *event) {
+	dismissOwnedPopupsAndModals();
+	if (testAttribute(Qt::WA_DeleteOnClose) &&
+		(QThread::currentThread()->loopLevel() > 1 || hasActiveOwnedModalOrPopup())) {
+		setAttribute(Qt::WA_DeleteOnClose, false);
+		scheduleDeferredSelfDelete(0);
+	}
+	Window::AppDialog::closeEvent(event);
 }
 
 void SettingsDialog::cancelDeviceDiscovery() {
@@ -1360,14 +1483,40 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	Style::setControlRole(*_importThemeBtn, Style::ControlRole::Secondary);
 	Style::setSizeVariant(*_importThemeBtn, Style::SizeVariant::Compact);
 	connect(_importThemeBtn, &QPushButton::clicked, this, [this] {
-		const QString path = QFileDialog::getOpenFileName(
-			this,
-			QCoreApplication::translate("MeetingUI", "Import Theme Package"),
-			QString(),
-			QCoreApplication::translate("MeetingUI", "Theme Packages (*.cohatheme *.json);;All Files (*)"));
-		if (!path.isEmpty()) {
-			handleDroppedThemeFile(path);
+		if (_importThemeFileDialog) {
+			_importThemeFileDialog->raise();
+			_importThemeFileDialog->activateWindow();
+			return;
 		}
+		const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+			? AppTheme::Tone::Dark
+			: AppTheme::Tone::Light;
+		auto *dlg = new QFileDialog(
+			this,
+			QCoreApplication::translate("MeetingUI", "Import Theme Package"));
+		dlg->setObjectName(QStringLiteral("settingsImportThemeFileDialog"));
+		dlg->setAttribute(Qt::WA_DeleteOnClose);
+		dlg->setWindowModality(Qt::WindowModal);
+		dlg->setOption(QFileDialog::DontUseNativeDialog);
+		dlg->setAcceptMode(QFileDialog::AcceptOpen);
+		dlg->setFileMode(QFileDialog::ExistingFile);
+		dlg->setNameFilter(
+			QCoreApplication::translate("MeetingUI", "Theme Packages (*.cohatheme *.json);;All Files (*)"));
+		AppTheme::setTone(*dlg, tone);
+		AppTheme::styleChoiceControls(*dlg, tone);
+		_importThemeFileDialog = dlg;
+		QPointer<SettingsDialog> self(this);
+		QPointer<QFileDialog> dlgGuard(dlg);
+		connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
+			if (!self || self->_closed || !dlgGuard || result != QDialog::Accepted) {
+				return;
+			}
+			const QStringList files = dlgGuard->selectedFiles();
+			if (!files.isEmpty() && !files.front().isEmpty()) {
+				self->handleDroppedThemeFile(files.front());
+			}
+		});
+		dlg->open();
 	});
 	themeActionRow->addWidget(_importThemeBtn);
 
@@ -1533,14 +1682,40 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	Style::setControlRole(*_wallpaperBrowseBtn, Style::ControlRole::Secondary);
 	Style::setSizeVariant(*_wallpaperBrowseBtn, Style::SizeVariant::Compact);
 	connect(_wallpaperBrowseBtn, &QPushButton::clicked, this, [this] {
-		const QString path = QFileDialog::getOpenFileName(
-			this,
-			QCoreApplication::translate("MeetingUI", "Choose Wallpaper Image"),
-			QString(),
-			QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp);;All Files (*)"));
-		if (!path.isEmpty() && _wallpaperPathEdit) {
-			_wallpaperPathEdit->setText(path);
+		if (_wallpaperFileDialog) {
+			_wallpaperFileDialog->raise();
+			_wallpaperFileDialog->activateWindow();
+			return;
 		}
+		const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+			? AppTheme::Tone::Dark
+			: AppTheme::Tone::Light;
+		auto *dlg = new QFileDialog(
+			this,
+			QCoreApplication::translate("MeetingUI", "Choose Wallpaper Image"));
+		dlg->setObjectName(QStringLiteral("settingsWallpaperImageDialog"));
+		dlg->setAttribute(Qt::WA_DeleteOnClose);
+		dlg->setWindowModality(Qt::WindowModal);
+		dlg->setOption(QFileDialog::DontUseNativeDialog);
+		dlg->setAcceptMode(QFileDialog::AcceptOpen);
+		dlg->setFileMode(QFileDialog::ExistingFile);
+		dlg->setNameFilter(
+			QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp);;All Files (*)"));
+		AppTheme::setTone(*dlg, tone);
+		AppTheme::styleChoiceControls(*dlg, tone);
+		_wallpaperFileDialog = dlg;
+		QPointer<SettingsDialog> self(this);
+		QPointer<QFileDialog> dlgGuard(dlg);
+		connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
+			if (!self || self->_closed || !dlgGuard || result != QDialog::Accepted) {
+				return;
+			}
+			const QStringList files = dlgGuard->selectedFiles();
+			if (!files.isEmpty() && !files.front().isEmpty() && self->_wallpaperPathEdit) {
+				self->_wallpaperPathEdit->setText(files.front());
+			}
+		});
+		dlg->open();
 	});
 	wpFileRow->addWidget(_wallpaperBrowseBtn);
 	wpLayout->addLayout(wpFileRow);
@@ -3338,6 +3513,7 @@ QWidget *SettingsDialog::buildAboutPage() {
 	connect(_updateService, &Cohavora::Update::UpdateService::installerStarted, this, [this] {
 		_updateStatus->setText(QCoreApplication::translate("MeetingUI",
 			"Installer started. Finish your meeting and close Cohavora to complete the update."));
+		emit installerStarted();
 	});
 	syncUpdateControls();
 	return scroll;
@@ -4293,8 +4469,13 @@ void SettingsDialog::setVideoPreviewWidget(QWidget *previewWidget) {
 }
 
 void SettingsDialog::setMeetingCameraSource(std::shared_ptr<livekit::VideoSource> source) {
+	const auto previous = _meetingCameraSource.lock();
+	const bool changed = (previous.get() != source.get());
 	if (!source && _cameraPreview) _cameraPreview->stopPreview();
 	_meetingCameraSource = std::move(source);
+	if (changed && !_meetingCameraSource.expired()) {
+		requestPreviewIfVisible();
+	}
 }
 
 void SettingsDialog::refreshDevices() {

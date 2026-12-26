@@ -89,6 +89,7 @@ public final class ProtocolNative {
         String[] coHostIds,
         int actionKind);
     public static native String moderationDecodeNotifyJson(byte[] payload, String localUserId);
+    public static native String moderationClassifyDisconnectJson(int rawReasonCode, String rawMessage);
 
     public static native long transcriptCreate(int maxEntries);
     public static native void transcriptDestroy(long handle);

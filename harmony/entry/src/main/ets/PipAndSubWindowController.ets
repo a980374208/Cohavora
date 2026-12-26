@@ -251,24 +251,20 @@ class PipCustomUiHost {
   }
 }
 
-let activePipCustomUiHost: PipCustomUiHost | null = null;
-
 class PipCustomUiNodeController extends NodeController {
-  constructor() {
+  private readonly host: PipCustomUiHost;
+
+  constructor(host: PipCustomUiHost) {
     super();
+    this.host = host;
   }
 
   override makeNode(uiContext: UIContext): FrameNode | null {
-    if (activePipCustomUiHost !== null) {
-      return activePipCustomUiHost.makeNode(uiContext);
-    }
-    return null;
+    return this.host.makeNode(uiContext);
   }
 
   override aboutToDisappear(): void {
-    if (activePipCustomUiHost !== null) {
-      activePipCustomUiHost.disposeNode();
-    }
+    this.host.disposeNode();
   }
 }
 
@@ -278,25 +274,24 @@ interface PipSurfaceLifecycleHandler {
   onDestroyed: (surfaceId: string) => void;
 }
 
-let activePipSurfaceHandler: PipSurfaceLifecycleHandler | null = null;
-
 class PipXComponentController extends XComponentController {
+  private readonly handler: PipSurfaceLifecycleHandler;
+
+  constructor(handler: PipSurfaceLifecycleHandler) {
+    super();
+    this.handler = handler;
+  }
+
   override onSurfaceCreated(surfaceId: string): void {
-    if (activePipSurfaceHandler !== null) {
-      activePipSurfaceHandler.onCreated(surfaceId);
-    }
+    this.handler.onCreated(surfaceId);
   }
 
   override onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
-    if (activePipSurfaceHandler !== null) {
-      activePipSurfaceHandler.onChanged(surfaceId, rect.surfaceWidth, rect.surfaceHeight);
-    }
+    this.handler.onChanged(surfaceId, rect.surfaceWidth, rect.surfaceHeight);
   }
 
   override onSurfaceDestroyed(surfaceId: string): void {
-    if (activePipSurfaceHandler !== null) {
-      activePipSurfaceHandler.onDestroyed(surfaceId);
-    }
+    this.handler.onDestroyed(surfaceId);
   }
 }
 
@@ -314,7 +309,7 @@ export class PipAndSubWindowController {
   private pipContentNode: typeNode.XComponent | null = null;
   private pipComponentController: PipXComponentController;
   private readonly customUiHost: PipCustomUiHost = new PipCustomUiHost();
-  private pipCustomUiController: PipCustomUiNodeController = new PipCustomUiNodeController();
+  private pipCustomUiController: PipCustomUiNodeController;
   private pipTemplateType: PiPWindow.PiPTemplateType | null = null;
   private pipAutoStartEnabled: boolean = false;
   private pipActive: boolean = false;
@@ -348,9 +343,8 @@ export class PipAndSubWindowController {
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
-    this.pipComponentController = new PipXComponentController();
-    activePipCustomUiHost = this.customUiHost;
-    activePipSurfaceHandler = {
+    this.pipCustomUiController = new PipCustomUiNodeController(this.customUiHost);
+    this.pipComponentController = new PipXComponentController({
       onCreated: (surfaceId: string): void => {
         this.handleSurfaceCreated(surfaceId);
       },
@@ -360,7 +354,7 @@ export class PipAndSubWindowController {
       onDestroyed: (surfaceId: string): void => {
         this.handleSurfaceDestroyed(surfaceId);
       }
-    };
+    });
   }
 
   private updatePipActive(active: boolean): void {
@@ -373,6 +367,10 @@ export class PipAndSubWindowController {
 
   public isPipActive(): boolean {
     return this.pipActive;
+  }
+
+  public isPipActiveOrPending(): boolean {
+    return this.pipActive || this.pipCreateInFlight !== null;
   }
 
   public getAnnotationController(): AnnotationSubWindowController {
@@ -442,6 +440,9 @@ export class PipAndSubWindowController {
     if (surfaceId.length === 0) {
       return;
     }
+    if (this.pipController === null && this.pipCreateInFlight === null) {
+      return;
+    }
     if (surfaceId === this.activeSurfaceId && this.activeSlotId.length > 0) {
       this.clearPendingAttachTimer();
       this.pendingSurfaceId = '';
@@ -489,6 +490,9 @@ export class PipAndSubWindowController {
     if (surfaceId.length === 0) {
       return;
     }
+    if (this.pipController === null && this.pipCreateInFlight === null) {
+      return;
+    }
     if (surfaceId === this.activeSurfaceId && this.activeSlotId.length > 0) {
       this.reconcileTargetBinding(false);
       return;
@@ -509,6 +513,10 @@ export class PipAndSubWindowController {
     this.pendingSurfaceId = surfaceId;
     this.pendingAttachTimerId = setTimeout(() => {
       this.pendingAttachTimerId = -1;
+      if (this.pipController === null && this.pipCreateInFlight === null) {
+        this.pendingSurfaceId = '';
+        return;
+      }
       if (this.pendingSurfaceId === surfaceId && this.activeSlotId.length === 0) {
         this.attachNativeSurface(surfaceId);
       }
@@ -517,6 +525,9 @@ export class PipAndSubWindowController {
 
   private handleSurfaceChanged(surfaceId: string, width: number, height: number): void {
     if (surfaceId.length === 0) {
+      return;
+    }
+    if (this.pipController === null && this.pipCreateInFlight === null) {
       return;
     }
     const hasValidSize: boolean = width > 0 && height > 0;
@@ -757,7 +768,7 @@ export class PipAndSubWindowController {
           PiPWindow.VideoMeetingControlGroup.CAMERA_SWITCH,
           PiPWindow.VideoMeetingControlGroup.HANG_UP_BUTTON
         ];
-      this.pipCustomUiController = new PipCustomUiNodeController();
+      this.pipCustomUiController = new PipCustomUiNodeController(this.customUiHost);
       const config: PiPWindow.PiPConfiguration = {
         context: this.context,
         componentController: this.pipComponentController,
@@ -777,7 +788,10 @@ export class PipAndSubWindowController {
           ctrl.setAutoStartEnabled(false);
         } catch (_err) {
         }
-        ctrl.stopPiP().catch(() => {});
+        try {
+          await ctrl.stopPiP();
+        } catch (_stopErr) {
+        }
         return;
       }
       this.pipController = ctrl;
@@ -1036,6 +1050,7 @@ export class PipAndSubWindowController {
 
   public async stopPip(): Promise<void> {
     this.pipConfigEpoch += 1;
+    const stopEpoch: number = this.pipConfigEpoch;
     this.teardownNativeSurface();
     const ctrl: PiPWindow.PiPController | null = this.pipController;
     this.pipController = null;
@@ -1045,28 +1060,44 @@ export class PipAndSubWindowController {
     this.manualPipStartInFlight = false;
     this.manualPipSuppressDismissUntilMs = 0;
     this.pipDismissInFlight = false;
-    if (ctrl !== null) {
+    const inFlight: Promise<void> | null = this.pipCreateInFlight;
+    if (inFlight !== null) {
       try {
-        ctrl.setAutoStartEnabled(false);
-        await ctrl.stopPiP();
+        await inFlight;
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stopPip.inFlight', CohavoraLogger.formatSafeError(err as Object));
+      }
+    }
+    const effectiveCtrl: PiPWindow.PiPController | null =
+      ctrl !== null ? ctrl : (this.pipConfigEpoch === stopEpoch ? this.pipController : null);
+    if (effectiveCtrl !== null && effectiveCtrl === this.pipController) {
+      this.pipController = null;
+    }
+    if (effectiveCtrl !== null) {
+      try {
+        effectiveCtrl.setAutoStartEnabled(false);
+        await effectiveCtrl.stopPiP();
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'stopPip.stop', CohavoraLogger.formatSafeError(err as Object));
       }
       try {
-        ctrl.off('controlEvent');
-        ctrl.off('stateChange');
+        effectiveCtrl.off('controlEvent');
+        effectiveCtrl.off('stateChange');
         if (deviceInfo.sdkApiVersion >= 22) {
-          ctrl.off('activeStatusChange');
+          effectiveCtrl.off('activeStatusChange');
         }
       } catch (_err) {
       }
     }
-    this.customUiHost.disposeNode();
-    this.disposeContentNode();
-    this.lastContentW = 0;
-    this.lastContentH = 0;
-    this.frameDrivenSizeForKey = '';
-    this.updatePipActive(false);
+    if (this.pipConfigEpoch === stopEpoch && this.pipController === null && this.pipCreateInFlight === null) {
+      this.teardownNativeSurface();
+      this.customUiHost.disposeNode();
+      this.disposeContentNode();
+      this.lastContentW = 0;
+      this.lastContentH = 0;
+      this.frameDrivenSizeForKey = '';
+      this.updatePipActive(false);
+    }
   }
 
   public async openSubWindowAnnotation(windowStage: window.WindowStage | null): Promise<boolean> {

@@ -1414,6 +1414,12 @@ Balances clarity and resource usage. The selected layer changes with the display
 %1</translation>
     </message>
     <message>
+        <source>Unable to save image to:
+%1</source>
+        <translation>无法将图片保存至：
+%1</translation>
+    </message>
+    <message>
         <source>Close</source>
         <translation>关闭</translation>
     </message>

@@ -178,6 +178,23 @@ elseif(COHAVORA_IS_OHOS)
         "${COHAVORA_PLUGINS_OHOS_NATIVE_FENCE}"
     )
 elseif(APPLE)
+    set(_METAL_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(_METAL_SHADER_INC "${_METAL_SHADER_GEN_DIR}/metal_effect_shaders_msl.inc")
+    set(_METAL_SHADER_SRC "${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_shaders.metal")
+
+    add_custom_command(
+        OUTPUT "${_METAL_SHADER_INC}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DMETAL_SOURCE=${_METAL_SHADER_SRC}"
+            "-DOUTPUT_INC=${_METAL_SHADER_INC}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/GenerateMetalShaderInc.cmake"
+        DEPENDS
+            "${_METAL_SHADER_SRC}"
+            "${PROJECT_SOURCE_DIR}/cmake/GenerateMetalShaderInc.cmake"
+        COMMENT "Generating single-source Metal shader include from metal_effect_shaders.metal"
+        VERBATIM
+    )
+
     target_sources(cohavora_plugins PRIVATE
         ${PROJECT_SOURCE_DIR}/src/plugin/plugin_library_loader_posix.cpp
         ${PROJECT_SOURCE_DIR}/src/plugin/builtin/builtin_video_effect_assets_mac.mm
@@ -185,12 +202,14 @@ elseif(APPLE)
         ${PROJECT_SOURCE_DIR}/src/plugin/inference/coreml_inference_backend.mm
         ${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_renderer.h
         ${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_renderer.mm
-        ${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_shaders.metal
+        ${_METAL_SHADER_SRC}
+        ${_METAL_SHADER_INC}
     )
     set_source_files_properties(
-        ${PROJECT_SOURCE_DIR}/src/plugin/gpu/metal_effect_shaders.metal
+        ${_METAL_SHADER_SRC}
         PROPERTIES HEADER_FILE_ONLY TRUE
     )
+    target_include_directories(cohavora_plugins PRIVATE "${_METAL_SHADER_GEN_DIR}")
     target_link_libraries(cohavora_plugins PRIVATE
         ${CMAKE_DL_LIBS}
         "-framework Foundation"

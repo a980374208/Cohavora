@@ -214,6 +214,7 @@ class AppSessionController(
     private val sessionJobs = kotlinx.coroutines.SupervisorJob()
     private val sessionScope = CoroutineScope(sessionJobs + mainDispatcher)
     private var cancelPendingJoin: (() -> Unit)? = null
+    private var pendingAdmissionMeetingId: String = ""
     @Volatile
     private var inFlightPushSyncKey: String? = null
     @Volatile
@@ -2103,16 +2104,37 @@ class AppSessionController(
             return
         }
         val authRev = httpClient.currentAuthRevision()
+        val cancel = {
+            onOutcome?.invoke(false, AppStrings.get(S.app_meeting_join_cancelled))
+            Unit
+        }
+        cancelPendingJoin = cancel
+        pendingAdmissionMeetingId = ""
         mutableUiState.update { it.copy(actionBusy = true, statusMessage = null, statusIsError = false) }
         sessionScope.launch {
-            when (val res = httpClient.createImmediateMeeting(
+            val res = httpClient.createImmediateMeeting(
                 title = title,
                 durationSeconds = durationSeconds,
                 e2eeRequired = settingsStore.state.value.e2eeDefault,
-            )) {
+            )
+            if (cancelPendingJoin !== cancel) {
+                if (authRev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
+                    val lateMeetingId = res.data.meetingId.trim()
+                    if (lateMeetingId.isNotEmpty() && !isSameMeetingActiveOrPending(lateMeetingId)) {
+                        notifyBackendLeaveBestEffort(lateMeetingId)
+                    }
+                }
+                return@launch
+            }
+            cancelPendingJoin = null
+            when (res) {
                 is ApiResult.Success -> {
                     if (authRev != httpClient.currentAuthRevision()) return@launch
                     if (meetingEngine.uiState.value.hasActiveMeeting) {
+                        val lateMeetingId = res.data.meetingId.trim()
+                        if (lateMeetingId.isNotEmpty() && !isSameMeetingActiveOrPending(lateMeetingId)) {
+                            notifyBackendLeaveBestEffort(lateMeetingId)
+                        }
                         mutableUiState.update { it.copy(actionBusy = false) }
                         onOutcome?.invoke(false, AppStrings.get(S.app_meeting_cannot_start_duplicate))
                         return@launch
@@ -2253,18 +2275,35 @@ class AppSessionController(
         }
 
         val authRev = httpClient.currentAuthRevision()
+        val targetJoinId = existing?.id ?: cleanedId
+        val targetJoinNorm = normalizeMeetingId(targetJoinId)
         // Leaving while HTTP admission is pending must also invalidate its late result.
         val cancel = {
+            if (pendingAdmissionMeetingId == targetJoinNorm) {
+                pendingAdmissionMeetingId = ""
+            }
             keyBytesSnapshot?.fill(0)
             onOutcome?.invoke(false, AppStrings.get(S.app_meeting_join_cancelled))
             Unit
         }
         cancelPendingJoin = cancel
+        pendingAdmissionMeetingId = targetJoinNorm
         mutableUiState.update { it.copy(actionBusy = true, statusMessage = null, statusIsError = false) }
         sessionScope.launch {
-            val res = httpClient.joinMeetingAndGetToken(existing?.id ?: cleanedId, password.trim())
-            if (cancelPendingJoin !== cancel) return@launch
+            val res = httpClient.joinMeetingAndGetToken(targetJoinId, password.trim())
+            if (cancelPendingJoin !== cancel) {
+                if (authRev == httpClient.currentAuthRevision() && res is ApiResult.Success) {
+                    val lateMeetingId = res.data.meetingId.trim().ifEmpty { targetJoinId.trim() }
+                    if (lateMeetingId.isNotEmpty() && !isSameMeetingActiveOrPending(lateMeetingId)) {
+                        notifyBackendLeaveBestEffort(lateMeetingId)
+                    }
+                }
+                return@launch
+            }
             cancelPendingJoin = null
+            if (pendingAdmissionMeetingId == targetJoinNorm) {
+                pendingAdmissionMeetingId = ""
+            }
             if (authRev != httpClient.currentAuthRevision()) {
                 keyBytesSnapshot?.fill(0)
                 return@launch
@@ -2272,6 +2311,10 @@ class AppSessionController(
             when (res) {
                 is ApiResult.Success -> {
                     if (meetingEngine.uiState.value.hasActiveMeeting) {
+                        val lateMeetingId = res.data.meetingId.trim().ifEmpty { targetJoinId.trim() }
+                        if (lateMeetingId.isNotEmpty() && !isSameMeetingActiveOrPending(lateMeetingId)) {
+                            notifyBackendLeaveBestEffort(lateMeetingId)
+                        }
                         keyBytesSnapshot?.fill(0)
                         mutableUiState.update { it.copy(actionBusy = false) }
                         onOutcome?.invoke(false, AppStrings.get(S.app_meeting_cannot_join_duplicate))
@@ -3149,6 +3192,14 @@ class AppSessionController(
     suspend fun handlePushWakeSignal(signal: PushWakeSignal): Boolean =
         callSignalingCoordinator.handlePushWakeSignal(signal)
 
+    private fun isSameMeetingActiveOrPending(meetingId: String): Boolean {
+        val norm = normalizeMeetingId(meetingId)
+        if (norm.isEmpty()) return false
+        if (pendingAdmissionMeetingId == norm) return true
+        val activeNorm = normalizeMeetingId(mutableUiState.value.activeMeetingId)
+        return meetingEngine.uiState.value.hasActiveMeeting && activeNorm == norm
+    }
+
     private fun notifyBackendLeaveBestEffort(meetingId: String) {
         val cleanId = meetingId.trim()
         if (cleanId.isEmpty() || !mutableUiState.value.isAuthenticated) return
@@ -3167,7 +3218,7 @@ class AppSessionController(
                     if (normActive.isNotEmpty() &&
                         st.isAuthenticated &&
                         !st.endingMeetingBusy &&
-                        !reason.equals("DUPLICATE_IDENTITY", ignoreCase = true)
+                        MeetingDisconnectNoticeFormatter.shouldSendBestEffortLeave(0, reason)
                     ) {
                         notifyBackendLeaveBestEffort(normActive)
                     }

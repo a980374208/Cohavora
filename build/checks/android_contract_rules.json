@@ -1,0 +1,47 @@
+{
+  "linkage_allowlist": {
+    "core-kernel/src/main/java/com/cohavora/core/kernel/KernelInfoProvider.kt": 1,
+    "core-media/src/main/java/com/cohavora/core/media/MeetingRoomEngine.kt": 2,
+    "app/src/main/java/com/cohavora/android/AndroidUpdateController.kt": 1
+  },
+  "forbidden_fallback_patterns": [
+    {
+      "label": "legacy pipeline telemetry",
+      "pattern": "\\bpipelineLatency\\b"
+    },
+    {
+      "label": "local QoS fallback",
+      "pattern": "\\b(hasNativeV2|prevBytesSent|prevBytesReceived|prevPacketsLost|prevAudioConcealed|lastValidUpKbps|lastValidDownKbps)\\b"
+    },
+    {
+      "label": "jvm-fallback",
+      "pattern": "jvm-fallback"
+    },
+    {
+      "label": "JvmFallback",
+      "pattern": "\\bJvmFallback\\w*\\b"
+    },
+    {
+      "label": "JvmSessionLifecycleDriver",
+      "pattern": "\\bJvmSessionLifecycleDriver\\b"
+    },
+    {
+      "label": "JvmMediaIntentDriver",
+      "pattern": "\\bJvmMediaIntentDriver\\b"
+    },
+    {
+      "label": "enableNative toggle",
+      "pattern": "\\benableNative\\s*:\\s*Boolean\\b"
+    }
+  ],
+  "native_run_catching_regex": "\\brunCatching\\s*\\{[^{}]*?(?:\\b\\w*Native\\b|\\bKernelV1\\b|\\bCohavoraKernelBridge\\b|\\bNativeSurfaceRendererBridge\\b|\\bAutomationWsBridge\\b|\\bapi\\.(?:fillDirect\\w+|roomStatsJson|\\w+Native\\w*)\\b|\\bnative[A-Z]\\w*\\s*\\()[^{}]*?\\}",
+  "error_rethrow_suffix_regex": "^\\s*\\.\\s*onFailure\\s*\\{\\s*if\\s*\\(\\s*(?:it|\\w+)\\s+is\\s+(?:java\\.lang\\.)?(?:Error|LinkageError)\\s*\\)\\s*throw\\s+(?:it|\\w+)\\s*\\}",
+  "native_language_endonym_tokens": {
+    "model_lang_zh_cn": ["简体中文"],
+    "meeting_lang_opt_zh": ["中文"],
+    "settings_language_system_sub_zh": ["简体中文"],
+    "settings_language_zh_sub": ["简体中文"],
+    "settings_ai_lang_zh": ["中文"],
+    "settings_ai_lang_ja": ["日本語"]
+  }
+}

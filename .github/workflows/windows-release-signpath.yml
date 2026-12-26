@@ -500,11 +500,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $configureArgs = @(
             '--preset', 'windows-clion-release',
-            '-DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF'
+            '-DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF',
+            "-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES=$($env:TRUSTED_PUBLISHER)"
           )
-          if (-not [string]::IsNullOrWhiteSpace($env:TRUSTED_PUBLISHER)) {
-            $configureArgs += "-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES=$($env:TRUSTED_PUBLISHER)"
-          }
           if ($env:EXTERNAL_RENDERERS -eq 'true') {
             $configureArgs += '-DCOHAVORA_BUILTIN_RENDER_BACKENDS=OFF'
           }
@@ -951,11 +949,49 @@ jobs:
             }
           }
 
+          function Remove-StaleUnsignedAssetsBeforeSignedUpload([string[]]$ExistingAssets) {
+            foreach ($assetName in $ExistingAssets) {
+              if ($assetName -match '\ACohavora-.*-(?:windows-)?x64-unsigned-Setup\.exe(?:-sha256sums\.txt)?\z' -or
+                  $assetName -eq 'SHA256SUMS-windows-x64-unsigned.txt') {
+                Write-Host "Removing stale unsigned Windows asset '$assetName' from Draft Release '$($env:RELEASE_TAG)' before attaching signed release assets..."
+                & gh release delete-asset $env:RELEASE_TAG $assetName --yes
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Failed to remove stale unsigned Windows asset '$assetName' from Draft Release '$($env:RELEASE_TAG)'."
+                }
+              }
+            }
+          }
+
+          function Merge-DraftReleaseNotes([string]$ExistingBody, [string]$PlatformNotes, [bool]$IsUnsigned) {
+            $marker = if ($IsUnsigned) { '<!-- cohavora-release-notes:windows-unsigned -->' } else { '<!-- cohavora-release-notes:windows-signed -->' }
+            $section = "$marker`n$PlatformNotes"
+            $cleaned = if ($null -eq $ExistingBody) { '' } else { $ExistingBody.Trim() }
+            if (-not $IsUnsigned) {
+              # Strip any prior unsigned Windows block when upgrading a draft to signed release assets.
+              $cleaned = [regex]::Replace($cleaned, '(?s)(?:\r?\n---\r?\n\r?\n)?<!-- cohavora-release-notes:windows-unsigned -->.*?(?=\r?\n---\r?\n|\z)', '').Trim()
+              $cleaned = [regex]::Replace($cleaned, '(?s)(?:\r?\n---\r?\n\r?\n)?Unsigned Windows x64 community installer .*?enforces `WinVerifyTrust`\.', '').Trim()
+            }
+            if ($IsUnsigned) {
+              if ($cleaned -match [regex]::Escape($marker) -or $cleaned -match 'x64-unsigned-Setup\.exe-sha256sums\.txt|SHA256SUMS-windows-x64-unsigned\.txt') {
+                return $cleaned
+              }
+            } else {
+              if ($cleaned -match [regex]::Escape($marker) -or $cleaned -match 'Free code signing provided by \[SignPath\.io\]') {
+                return $cleaned
+              }
+            }
+            if ([string]::IsNullOrWhiteSpace($cleaned)) {
+              return $section
+            }
+            return "$cleaned`n`n---`n`n$section"
+          }
+
           $files = @(Get-ChildItem -LiteralPath $env:SIGNPATH_FINAL_DIR -File | Select-Object -ExpandProperty FullName)
           if ($files.Count -eq 0) {
             throw 'No final Windows artifacts found to attach to the draft release.'
           }
-          if ($env:IS_UNSIGNED -eq 'true') {
+          $isUnsignedBool = ($env:IS_UNSIGNED -eq 'true')
+          if ($isUnsignedBool) {
             $notesLines = @(
               'Unsigned Windows x64 community installer (`Cohavora-*-windows-x64-unsigned-Setup.exe`) built on public GitHub Actions (`windows-2025`).',
               '',
@@ -973,42 +1009,47 @@ jobs:
             )
           }
           $notes = $notesLines -join "`n"
+          $initialNotes = Merge-DraftReleaseNotes -ExistingBody '' -PlatformNotes $notes -IsUnsigned $isUnsignedBool
           Assert-ReleaseTagMatchesSha
           $draftInfo = Get-ReleaseDraftInfo
           if ($draftInfo.State -eq 'exists-draft') {
-            if ($env:IS_UNSIGNED -eq 'true') {
+            if ($isUnsignedBool) {
               Assert-UnsignedDoesNotCollideWithSignedAssets -ExistingAssets $draftInfo.Assets
+            } else {
+              Remove-StaleUnsignedAssetsBeforeSignedUpload -ExistingAssets $draftInfo.Assets
             }
             & gh release upload $env:RELEASE_TAG @files --clobber
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
             }
-            if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'x64-unsigned-Setup\.exe-sha256sums\.txt|SHA256SUMS-windows-x64-unsigned\.txt')) {
-              $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
+            $mergedBody = Merge-DraftReleaseNotes -ExistingBody $draftInfo.Body -PlatformNotes $notes -IsUnsigned $isUnsignedBool
+            if ($mergedBody -ne ($draftInfo.Body.Trim())) {
               & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
               if ($LASTEXITCODE -ne 0) {
-                throw "Failed to preserve unsigned Windows notice on draft release '$($env:RELEASE_TAG)'."
+                throw "Failed to merge Windows release notes on draft release '$($env:RELEASE_TAG)'."
               }
             }
           } else {
-            & gh release create $env:RELEASE_TAG @files --draft --verify-tag --title "Cohavora $($env:RELEASE_TAG)" --notes $notes
+            & gh release create $env:RELEASE_TAG @files --draft --verify-tag --title "Cohavora $($env:RELEASE_TAG)" --notes $initialNotes
             if ($LASTEXITCODE -ne 0) {
               $draftInfo = Get-ReleaseDraftInfo
               if ($draftInfo.State -ne 'exists-draft') {
                 throw "Failed to create draft release '$($env:RELEASE_TAG)' and could not confirm an existing draft release (state=$($draftInfo.State))."
               }
-              if ($env:IS_UNSIGNED -eq 'true') {
+              if ($isUnsignedBool) {
                 Assert-UnsignedDoesNotCollideWithSignedAssets -ExistingAssets $draftInfo.Assets
+              } else {
+                Remove-StaleUnsignedAssetsBeforeSignedUpload -ExistingAssets $draftInfo.Assets
               }
               & gh release upload $env:RELEASE_TAG @files --clobber
               if ($LASTEXITCODE -ne 0) {
                 throw "Failed to upload assets to draft release '$($env:RELEASE_TAG)'."
               }
-              if ($env:IS_UNSIGNED -eq 'true' -and ($draftInfo.Body -notmatch 'x64-unsigned-Setup\.exe-sha256sums\.txt|SHA256SUMS-windows-x64-unsigned\.txt')) {
-                $mergedBody = if ([string]::IsNullOrWhiteSpace($draftInfo.Body)) { $notes } else { "$($draftInfo.Body.TrimEnd())`n`n---`n`n$notes" }
+              $mergedBody = Merge-DraftReleaseNotes -ExistingBody $draftInfo.Body -PlatformNotes $notes -IsUnsigned $isUnsignedBool
+              if ($mergedBody -ne ($draftInfo.Body.Trim())) {
                 & gh release edit $env:RELEASE_TAG --draft --notes $mergedBody
                 if ($LASTEXITCODE -ne 0) {
-                  throw "Failed to preserve unsigned Windows notice on draft release '$($env:RELEASE_TAG)'."
+                  throw "Failed to merge Windows release notes on draft release '$($env:RELEASE_TAG)'."
                 }
               }
             }

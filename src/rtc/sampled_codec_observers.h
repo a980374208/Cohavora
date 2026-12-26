@@ -53,22 +53,43 @@ public:
 class Encoder final : public webrtc::VideoEncoder, public webrtc::EncodedImageCallback {
     std::atomic<webrtc::EncodedImageCallback*> cb_{nullptr};
     std::unique_ptr<webrtc::VideoEncoder> inner_;
+    bool expected_hw_{false};
+    mutable std::atomic<std::uint64_t> synced_epoch_{0};
     RtpStartTimestampRing encode_starts_{};
     static std::int64_t SteadyNowNs() noexcept {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    void UpdateEncoderImpl() const noexcept {
-        if (!inner_ || !CodecTimingProbe::Global().active()) return;
+    void SyncEncoderImpl(bool force) const noexcept {
+        auto& probe = CodecTimingProbe::Global();
+        if (!inner_ || !probe.active()) return;
+        const auto epoch = probe.encode.reset_epoch.load(std::memory_order_acquire);
+        const bool epoch_changed = synced_epoch_.load(std::memory_order_relaxed) != epoch;
+        const bool check_fallback =
+            (expected_hw_ || probe.encode.expected_hw.load(std::memory_order_relaxed)) &&
+            !probe.encode.hw_fallback_observed.load(std::memory_order_relaxed);
+        if (!force && !epoch_changed && !check_fallback &&
+            probe.encode.impl_kind.load(std::memory_order_relaxed) != CodecImplKind::Unknown) {
+            return;
+        }
+        if (expected_hw_) {
+            probe.encode.SetExpectedHardware(true);
+        }
         const auto info = inner_->GetEncoderInfo();
-        CodecTimingProbe::Global().encode.UpdateImplementation(
+        probe.encode.UpdateImplementation(
             info.implementation_name.c_str(), info.is_hardware_accelerated);
+        synced_epoch_.store(epoch, std::memory_order_release);
     }
 public:
-    explicit Encoder(std::unique_ptr<webrtc::VideoEncoder> p) : inner_(std::move(p)) {}
+    explicit Encoder(std::unique_ptr<webrtc::VideoEncoder> p, bool expected_hw = false)
+        : inner_(std::move(p)), expected_hw_(expected_hw) {
+        if (expected_hw_ && !CodecTimingProbe::Global().suppressed()) {
+            CodecTimingProbe::Global().encode.SetExpectedHardware(true);
+        }
+    }
     int InitEncode(const webrtc::VideoCodec* c, const Settings& s) override {
         const int rc = inner_->InitEncode(c, s);
-        if (rc == 0) UpdateEncoderImpl();
+        if (rc == 0) SyncEncoderImpl(true);
         return rc;
     }
     int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
@@ -80,7 +101,7 @@ public:
         if (!callback) return Result(Result::ERROR_SEND_FAILED);
         if (CodecTimingProbe::Global().active()) {
             const auto now_ns = SteadyNowNs();
-            const auto enc_us = encode_starts_.ConsumeDurationUs(frame.RtpTimestamp(), now_ns);
+            const auto enc_us = encode_starts_.PeekDurationUs(frame.RtpTimestamp(), now_ns);
             if (enc_us >= 0) {
                 CodecTimingProbe::Global().encode.RecordDurationUs(enc_us);
             }
@@ -102,10 +123,7 @@ public:
     int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>* types) override {
         if (CodecTimingProbe::Global().active()) {
             EnsureCurrentThreadRoleRegistered(ThreadRole::VideoEncode);
-            if (CodecTimingProbe::Global().encode.impl_kind.load(std::memory_order_relaxed) ==
-                CodecImplKind::Unknown) {
-                UpdateEncoderImpl();
-            }
+            SyncEncoderImpl(false);
             encode_starts_.RecordStart(frame.rtp_timestamp(), SteadyNowNs());
         }
         if (recorder.Active()) {
@@ -113,7 +131,11 @@ public:
                 ? (frame.timestamp_us() / 1000) : frame.render_time_ms();
             recorder.OnEncodeInput(capture_ms, frame.rtp_timestamp());
         }
-        return inner_->Encode(frame, types);
+        const int32_t rc = inner_->Encode(frame, types);
+        if (CodecTimingProbe::Global().active()) {
+            SyncEncoderImpl(false);
+        }
+        return rc;
     }
     void SetRates(const RateControlParameters& rates) override { inner_->SetRates(rates); }
     void SetFecControllerOverride(webrtc::FecControllerOverride* c) override { inner_->SetFecControllerOverride(c); }
@@ -125,24 +147,37 @@ public:
 class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCallback {
     std::atomic<webrtc::DecodedImageCallback*> cb_{nullptr};
     std::unique_ptr<webrtc::VideoDecoder> inner_;
+    bool expected_hw_{false};
+    mutable std::atomic<std::uint64_t> synced_epoch_{0};
     RtpStartTimestampRing decode_starts_{};
     static std::int64_t SteadyNowNs() noexcept {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    void UpdateDecoderImpl() const noexcept {
-        if (!inner_ || !CodecTimingProbe::Global().active()) return;
+    void SyncDecoderImpl(bool force) const noexcept {
+        auto& probe = CodecTimingProbe::Global();
+        if (!inner_ || !probe.active()) return;
+        const auto epoch = probe.decode.reset_epoch.load(std::memory_order_acquire);
+        const bool epoch_changed = synced_epoch_.load(std::memory_order_relaxed) != epoch;
+        const bool check_fallback =
+            (expected_hw_ || probe.decode.expected_hw.load(std::memory_order_relaxed)) &&
+            !probe.decode.hw_fallback_observed.load(std::memory_order_relaxed);
+        if (!force && !epoch_changed && !check_fallback &&
+            probe.decode.impl_kind.load(std::memory_order_relaxed) != CodecImplKind::Unknown) {
+            return;
+        }
+        if (expected_hw_) {
+            probe.decode.SetExpectedHardware(true);
+        }
         const auto info = inner_->GetDecoderInfo();
-        CodecTimingProbe::Global().decode.UpdateImplementation(
+        probe.decode.UpdateImplementation(
             info.implementation_name.c_str(), info.is_hardware_accelerated);
+        synced_epoch_.store(epoch, std::memory_order_release);
     }
     void begin(const webrtc::EncodedImage& image) noexcept {
         if (CodecTimingProbe::Global().active()) {
             EnsureCurrentThreadRoleRegistered(ThreadRole::VideoDecode);
-            if (CodecTimingProbe::Global().decode.impl_kind.load(std::memory_order_relaxed) ==
-                CodecImplKind::Unknown) {
-                UpdateDecoderImpl();
-            }
+            SyncDecoderImpl(false);
             decode_starts_.RecordStart(image.RtpTimestamp(), SteadyNowNs());
         }
         if (recorder.Active()) {
@@ -162,17 +197,32 @@ class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCa
         }
     }
 public:
-    explicit Decoder(std::unique_ptr<webrtc::VideoDecoder> p) : inner_(std::move(p)) {}
+    explicit Decoder(std::unique_ptr<webrtc::VideoDecoder> p, bool expected_hw = false)
+        : inner_(std::move(p)), expected_hw_(expected_hw) {
+        if (expected_hw_ && !CodecTimingProbe::Global().suppressed()) {
+            CodecTimingProbe::Global().decode.SetExpectedHardware(true);
+        }
+    }
     bool Configure(const Settings& s) override {
         const bool ok = inner_->Configure(s);
-        if (ok) UpdateDecoderImpl();
+        if (ok) SyncDecoderImpl(true);
         return ok;
     }
     int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
-        begin(image); return inner_->Decode(image, time);
+        begin(image);
+        const int32_t rc = inner_->Decode(image, time);
+        if (CodecTimingProbe::Global().active()) {
+            SyncDecoderImpl(false);
+        }
+        return rc;
     }
     int32_t Decode(const webrtc::EncodedImage& image, bool missing, int64_t time) override {
-        begin(image); return inner_->Decode(image, missing, time);
+        begin(image);
+        const int32_t rc = inner_->Decode(image, missing, time);
+        if (CodecTimingProbe::Global().active()) {
+            SyncDecoderImpl(false);
+        }
+        return rc;
     }
     int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback* cb) override {
         cb_.store(cb, std::memory_order_release);

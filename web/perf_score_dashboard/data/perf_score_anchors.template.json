@@ -16,7 +16,7 @@
     "gpu_model": "NVIDIA GeForce GTX 1650",
     "passmark_g3d": 7850,
     "gpu_render_mpix_per_sec": 10000.0,
-    "gpu_shader_gflops": 931.8,
+    "gpu_shader_gflops": 3261.3,
     "gpu_tex_gpix_per_sec": 7.28
   },
   "profiles": {

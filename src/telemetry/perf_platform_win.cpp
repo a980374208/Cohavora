@@ -15,6 +15,8 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
+#include "platform/win/shared_d3d11_device_manager.h"
+
 #if defined(COHAVORA_HAS_PERF_GPU_BENCH_SHADER)
 #include "perf_gpu_bench_shaders_bc.h"
 #endif
@@ -99,6 +101,14 @@ std::string WideAsciiToString(const wchar_t* src, std::size_t max_chars) {
         out.pop_back();
     }
     return out;
+}
+
+bool SameLuid(LUID a, LUID b) noexcept {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+bool IsZeroLuid(LUID luid) noexcept {
+    return luid.LowPart == 0 && luid.HighPart == 0;
 }
 
 bool WaitForGpuDisjointTimestamps(
@@ -382,7 +392,7 @@ GpuBenchResult PlatformRunDefaultGpuBench() noexcept {
         }
 
 #if defined(COHAVORA_HAS_PERF_GPU_BENCH_SHADER)
-        // Pass 2 (v2): Precompiled HLSL ALU (512 FLOPs/px) + 4x bilinear texture sampling.
+        // Pass 2 (v2): Precompiled HLSL ALU (1792 FLOPs/px = 64 * (3*8 + 4)) + 4x bilinear texture sampling.
         std::vector<std::uint32_t> seed_pixels(static_cast<std::size_t>(kW) * kH);
         for (UINT y = 0; y < kH; ++y) {
             for (UINT x = 0; x < kW; ++x) {
@@ -486,10 +496,11 @@ GpuBenchResult PlatformRunDefaultGpuBench() noexcept {
             double shader_elapsed_s = 0.0;
             if (WaitForGpuDisjointTimestamps(
                     context.Get(), sq_dj.Get(), sq_begin.Get(), sq_end.Get(), shader_elapsed_s)) {
+                constexpr double kShaderFlopsPerPixel = 64.0 * (3.0 * 8.0 + 4.0); // 1792.0 FLOPs/px
                 const double total_pixels =
                     static_cast<double>(kW) * static_cast<double>(kH) * static_cast<double>(kShaderFrames);
                 out.shader_bench_supported = true;
-                out.shader_gflops = (total_pixels * 512.0 / 1e9) / shader_elapsed_s;
+                out.shader_gflops = (total_pixels * kShaderFlopsPerPixel / 1e9) / shader_elapsed_s;
                 out.tex_gpix_per_sec = (total_pixels * 4.0 / 1e9) / shader_elapsed_s;
                 out.supported = true;
                 out.backend = "dx11-headless-shader-v2";
@@ -507,14 +518,25 @@ GpuBenchResult PlatformRunDefaultGpuBench() noexcept {
 }
 
 struct PlatformProcessVramSampler::Impl {
+    struct HardwareAdapterEntry {
+        Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+        LUID luid{0, 0};
+    };
+
     HMODULE dxgi_module = nullptr;
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> preferred_adapter3;
+    LUID preferred_luid{0, 0};
+    bool matched_active_luid = false;
+    std::vector<HardwareAdapterEntry> hardware_adapters;
     bool init_attempted = false;
     std::string init_error;
 
     void Reset() noexcept {
-        adapter3.Reset();
+        preferred_adapter3.Reset();
+        preferred_luid = LUID{0, 0};
+        matched_active_luid = false;
+        std::vector<HardwareAdapterEntry>{}.swap(hardware_adapters);
         factory.Reset();
         if (dxgi_module) {
             ::FreeLibrary(dxgi_module);
@@ -524,8 +546,57 @@ struct PlatformProcessVramSampler::Impl {
         init_error.clear();
     }
 
+    bool BindAdapters(bool has_target_luid, LUID target_luid) noexcept {
+        preferred_adapter3.Reset();
+        preferred_luid = LUID{0, 0};
+        matched_active_luid = false;
+        std::vector<HardwareAdapterEntry>{}.swap(hardware_adapters);
+        if (!factory) {
+            return false;
+        }
+
+        std::vector<HardwareAdapterEntry> candidates;
+        candidates.reserve(4);
+        for (UINT idx = 0; idx < 32; ++idx) {
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> candidate;
+            const HRESULT hr = factory->EnumAdapters1(idx, &candidate);
+            if (hr == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(hr) || !candidate) continue;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(candidate->GetDesc1(&desc))) continue;
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+            Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+            if (FAILED(candidate.As(&adapter3)) || !adapter3) continue;
+
+            if (has_target_luid && SameLuid(desc.AdapterLuid, target_luid)) {
+                preferred_adapter3 = std::move(adapter3);
+                preferred_luid = desc.AdapterLuid;
+                matched_active_luid = true;
+                // Avoid retaining or periodically polling sleeping discrete GPUs
+                // once the active rendering adapter LUID is matched.
+                return true;
+            }
+            candidates.push_back(HardwareAdapterEntry{std::move(adapter3), desc.AdapterLuid});
+        }
+
+        if (candidates.empty()) {
+            return false;
+        }
+        hardware_adapters = std::move(candidates);
+        return true;
+    }
+
     bool EnsureInitialized() noexcept {
-        if (adapter3) return true;
+        if (preferred_adapter3 || !hardware_adapters.empty()) {
+            LUID active_luid{0, 0};
+            const bool has_active_luid =
+                livekit::win::SharedD3d11DeviceManager::Instance().GetDefaultAdapterLuid(&active_luid) &&
+                !IsZeroLuid(active_luid);
+            if (has_active_luid && (!matched_active_luid || !SameLuid(preferred_luid, active_luid))) {
+                (void)BindAdapters(true, active_luid);
+            }
+            return preferred_adapter3 || !hardware_adapters.empty();
+        }
         if (init_attempted) return false;
         init_attempted = true;
 
@@ -543,22 +614,11 @@ struct PlatformProcessVramSampler::Impl {
             return false;
         }
 
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> best_adapter;
-        SIZE_T best_vram = 0;
-        for (UINT idx = 0; idx < 32; ++idx) {
-            Microsoft::WRL::ComPtr<IDXGIAdapter1> candidate;
-            const HRESULT hr = factory->EnumAdapters1(idx, &candidate);
-            if (hr == DXGI_ERROR_NOT_FOUND) break;
-            if (FAILED(hr) || !candidate) continue;
-            DXGI_ADAPTER_DESC1 desc{};
-            if (FAILED(candidate->GetDesc1(&desc))) continue;
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-            if (!best_adapter || desc.DedicatedVideoMemory > best_vram) {
-                best_adapter = candidate;
-                best_vram = desc.DedicatedVideoMemory;
-            }
-        }
-        if (!best_adapter || FAILED(best_adapter.As(&adapter3)) || !adapter3) {
+        LUID active_luid{0, 0};
+        const bool has_active_luid =
+            livekit::win::SharedD3d11DeviceManager::Instance().GetDefaultAdapterLuid(&active_luid) &&
+            !IsZeroLuid(active_luid);
+        if (!BindAdapters(has_active_luid, active_luid)) {
             Reset();
             init_attempted = true;
             init_error = "dxgi_adapter3_unavailable";
@@ -592,17 +652,53 @@ ProcessVramSample PlatformProcessVramSampler::Sample() noexcept {
         return out;
     }
 
-    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-    const HRESULT hr = impl_->adapter3->QueryVideoMemoryInfo(
-        0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
-    if (FAILED(hr)) {
+    if (impl_->matched_active_luid && impl_->preferred_adapter3) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        const HRESULT hr = impl_->preferred_adapter3->QueryVideoMemoryInfo(
+            0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+        if (FAILED(hr)) {
+            impl_->Reset();
+            out.valid = false;
+            out.reason = "dxgi_query_video_memory_failed";
+            return out;
+        }
+        out.valid = true;
+        out.current_bytes = static_cast<std::uint64_t>(info.CurrentUsage);
+        out.budget_bytes = static_cast<std::uint64_t>(info.Budget);
+        out.reason = "dxgi_local_vram_valid";
+        return out;
+    }
+
+    bool any_succeeded = false;
+    bool has_active_usage = false;
+    std::uint64_t active_usage_sum = 0;
+    std::uint64_t active_budget_sum = 0;
+    std::uint64_t fallback_budget = 0;
+    for (const auto& entry : impl_->hardware_adapters) {
+        if (!entry.adapter3) continue;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        const HRESULT hr = entry.adapter3->QueryVideoMemoryInfo(
+            0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+        if (FAILED(hr)) continue;
+        if (!any_succeeded) {
+            fallback_budget = static_cast<std::uint64_t>(info.Budget);
+            any_succeeded = true;
+        }
+        if (info.CurrentUsage > 0) {
+            has_active_usage = true;
+            active_usage_sum += static_cast<std::uint64_t>(info.CurrentUsage);
+            active_budget_sum += static_cast<std::uint64_t>(info.Budget);
+        }
+    }
+    if (!any_succeeded) {
+        impl_->Reset();
         out.valid = false;
         out.reason = "dxgi_query_video_memory_failed";
         return out;
     }
     out.valid = true;
-    out.current_bytes = static_cast<std::uint64_t>(info.CurrentUsage);
-    out.budget_bytes = static_cast<std::uint64_t>(info.Budget);
+    out.current_bytes = has_active_usage ? active_usage_sum : 0;
+    out.budget_bytes = has_active_usage ? active_budget_sum : fallback_budget;
     out.reason = "dxgi_local_vram_valid";
     return out;
 }

@@ -14,11 +14,14 @@ from __future__ import annotations
 import argparse
 import atexit
 from collections import deque
+import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 from pathlib import Path
+import re
+import secrets
 import sys
 import threading
 import time
@@ -54,6 +57,33 @@ DEFAULT_TIER_MAP_PATH = _THIS_DIR / "data" / "hardware_tier_mapping.json"
 DEFAULT_UI_HTML_PATH = _THIS_DIR / "index.html"
 DEFAULT_PROFILE = "rtc_meeting_1080p30_10stream"
 _MAX_BODY_BYTES = 4 * 1024 * 1024
+_CONTROLLED_READY_NAME_RE = re.compile(r"^(?:ready|[a-z0-9][a-z0-9._-]*[._-]ready)\.json$")
+
+
+def _validate_ready_file_path(ready_file: Any) -> Path:
+    if not isinstance(ready_file, str):
+        raise ValueError("ready_file must be a string path")
+    raw = ready_file.strip()
+    if not raw:
+        raise ValueError("ready_file must not be empty")
+    if "\x00" in raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("ready_file contains invalid control characters")
+    if raw.startswith("\\\\") or raw.startswith("//"):
+        raise ValueError("ready_file must not be a UNC or network share path")
+    if ".." in re.split(r"[\\/]+", raw):
+        raise ValueError("ready_file must not contain '..' path traversal")
+    target = Path(raw)
+    if ".." in target.parts:
+        raise ValueError("ready_file must not contain '..' path traversal")
+    if target.suffix.lower() != ".json":
+        raise ValueError("ready_file must have a .json suffix")
+    if not _CONTROLLED_READY_NAME_RE.match(target.name.lower()):
+        raise ValueError("ready_file filename must match a controlled *ready.json name")
+    if target.is_symlink():
+        raise ValueError("ready_file must not be a symbolic link")
+    if target.exists() and not target.is_file():
+        raise ValueError("ready_file must point to a regular file")
+    return target
 
 
 class PerfDashboardSession:
@@ -112,8 +142,9 @@ class PerfDashboardSession:
         if not secret:
             raise ValueError("secret is required")
         target_port = int(port) if port else 0
-        if ready_file:
-            ready = wait_for_ready_file(Path(ready_file), timeout=timeout)
+        if ready_file is not None and ready_file != "":
+            validated_ready = _validate_ready_file_path(ready_file)
+            ready = wait_for_ready_file(validated_ready, timeout=timeout)
             target_port = int(ready.get("port") or 0)
         if target_port <= 0:
             raise ValueError("Provide a valid loopback port or ready_file")
@@ -421,18 +452,81 @@ class PerfDashboardServer(ThreadingHTTPServer):
     ) -> None:
         self.session = session
         self.ui_html_path = Path(ui_html_path)
+        self.csrf_token = secrets.token_hex(24)
         super().__init__(server_address, _DashboardHandler)
+
+    def allowed_hosts(self) -> frozenset[str]:
+        port = int(self.server_address[1])
+        return frozenset({
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            f"[::1]:{port}",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+        })
+
+    def allowed_origins(self) -> frozenset[str]:
+        port = int(self.server_address[1])
+        origins = {
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://[::1]:{port}",
+        }
+        if port == 80:
+            origins.update({"http://127.0.0.1", "http://localhost", "http://[::1]"})
+        return frozenset(origins)
 
 
 class _DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def _validate_host(self, server: PerfDashboardServer) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            return False
+        return hosts[0].strip().lower() in server.allowed_hosts()
+
+    def _validate_origin(self, server: PerfDashboardServer) -> bool:
+        origins = self.headers.get_all("Origin") or []
+        if not origins:
+            return True
+        if len(origins) != 1:
+            return False
+        return origins[0].strip().lower() in server.allowed_origins()
+
+    def _validate_post_security(self, server: PerfDashboardServer) -> str | None:
+        if not self._validate_host(server):
+            return "Forbidden Host header"
+        raw_ct = (self.headers.get("Content-Type") or "").strip()
+        media_type = raw_ct.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            return "Forbidden Content-Type: application/json is required"
+        if not self._validate_origin(server):
+            return "Forbidden Origin header"
+        token = (self.headers.get("X-Cohavora-Token") or "").strip()
+        if not token or not hmac.compare_digest(token, server.csrf_token):
+            return "Forbidden: missing or invalid X-Cohavora-Token"
+        return None
+
+    def _render_ui_html(self, server: PerfDashboardServer) -> bytes:
+        raw_html = server.ui_html_path.read_text(encoding="utf-8")
+        token_script = (
+            f"<script>window.__COHAVORA_DASHBOARD_TOKEN__ = {json.dumps(server.csrf_token)};</script>"
+        )
+        if "</head>" in raw_html:
+            rendered = raw_html.replace("</head>", f"  {token_script}\n</head>", 1)
+        else:
+            rendered = token_script + raw_html
+        return rendered.encode("utf-8")
+
     def _send_json(self, doc: dict[str, Any], status: HTTPStatus = HTTPStatus.OK) -> None:
         raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -451,16 +545,23 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         server: PerfDashboardServer = self.server  # type: ignore[assignment]
+        if not self._validate_host(server):
+            self._send_json({"ok": False, "error": "Forbidden Host header"}, HTTPStatus.FORBIDDEN)
+            return
+        if not self._validate_origin(server):
+            self._send_json({"ok": False, "error": "Forbidden Origin header"}, HTTPStatus.FORBIDDEN)
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
         profile = (qs.get("profile") or [None])[0]
         try:
             if path in ("/", "/index.html"):
-                html = server.ui_html_path.read_bytes()
+                html = self._render_ui_html(server)
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
                 self.wfile.write(html)
@@ -478,8 +579,25 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
 
+    def _drain_small_body(self) -> None:
+        """Drain small unread POST bodies before replying 403 so Windows Winsock does not RST."""
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return
+        if 0 < length <= 65536:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+
     def do_POST(self) -> None:  # noqa: N802
         server: PerfDashboardServer = self.server  # type: ignore[assignment]
+        sec_error = self._validate_post_security(server)
+        if sec_error is not None:
+            self._drain_small_body()
+            self._send_json({"ok": False, "error": sec_error}, HTTPStatus.FORBIDDEN)
+            return
         path = urlparse(self.path).path
         try:
             body = self._read_json_body()
@@ -578,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
         import os
         secret = os.environ.get(args.secret_env, "")
         if secret:
-            server.session.connect(ready_file=str(args.ready_file), secret=secret, enable_probe=True)
+            server.session.connect(ready_file=str(args.ready_file.resolve()), secret=secret, enable_probe=True)
 
     print(f"Cohavora Perf Score Dashboard listening on {url}", flush=True)
     if args.open:

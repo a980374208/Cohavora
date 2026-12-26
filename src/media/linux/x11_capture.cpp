@@ -4,6 +4,9 @@
 #include "x11_capture.h"
 #include "../screen_share_quality.h"
 #include "../../core/screen_share/screen_share_static_frame_policy.h"
+#define COHAVORA_X11_TRAP_NO_QT 1
+#include "../../platform/linux/x11_qt_display_trap_linux.h"
+#undef COHAVORA_X11_TRAP_NO_QT
 
 #include <libyuv.h>
 
@@ -25,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -292,40 +296,46 @@ private:
     void* xfixes_ = nullptr;
 };
 
-// Serializes process-global XSetErrorHandler swaps so fallible Xlib requests
-// never terminate the process when a window is destroyed or pixmap is stale.
+// Serializes process-global XSetErrorHandler swaps with Qt UI X11 helpers via
+// the shared ProcessX11ErrorTrapGuard so fallible Xlib requests never terminate
+// the process or race into handler recursion loops across threads.
+static_assert(sizeof(XErrorEvent) == sizeof(MeetingUI::Platform::detail::X11ErrorEvent));
+static_assert(offsetof(XErrorEvent, error_code) ==
+              offsetof(MeetingUI::Platform::detail::X11ErrorEvent, error_code));
+
 class ScopedXErrorTrap final {
 public:
     explicit ScopedXErrorTrap(Display* dpy)
-        : dpy_(dpy), lock_(Mutex()) {
-        ErrorFlag().store(0, std::memory_order_release);
-        ActiveDisplay().store(dpy_, std::memory_order_release);
-        prev_ = ::XSetErrorHandler(&OnError);
-        PrevHandler().store(prev_, std::memory_order_release);
-    }
+        : dpy_(dpy), trap_(&SetXlibErrorHandler, static_cast<void*>(dpy_)) {}
 
     ~ScopedXErrorTrap() {
         Restore();
     }
 
+    ScopedXErrorTrap(const ScopedXErrorTrap&) = delete;
+    ScopedXErrorTrap& operator=(const ScopedXErrorTrap&) = delete;
+
     bool SyncAndCheck() {
-        if (dpy_ && !restored_) {
+        if (restored_) {
+            return had_error_;
+        }
+        if (dpy_) {
             if (!has_synced_request_ || NextRequest(dpy_) != synced_next_request_) {
                 ::XSync(dpy_, False);
                 synced_next_request_ = NextRequest(dpy_);
                 has_synced_request_ = true;
             }
         }
-        return ErrorFlag().load(std::memory_order_acquire) != 0;
+        return trap_.hasError();
     }
 
     void ResetError() {
         had_error_ = false;
-        ErrorFlag().store(0, std::memory_order_release);
+        trap_.resetError();
     }
 
     bool triggered() const {
-        return restored_ ? had_error_ : (ErrorFlag().load(std::memory_order_acquire) != 0);
+        return restored_ ? had_error_ : trap_.hasError();
     }
 
     bool SyncAndRestore() {
@@ -335,14 +345,8 @@ public:
                 synced_next_request_ = NextRequest(dpy_);
                 has_synced_request_ = true;
             }
-            ::XSetErrorHandler(prev_);
-            ActiveDisplay().store(nullptr, std::memory_order_release);
-            PrevHandler().store(nullptr, std::memory_order_release);
-            had_error_ = ErrorFlag().load(std::memory_order_acquire) != 0;
+            had_error_ = trap_.release();
             restored_ = true;
-            if (lock_.owns_lock()) {
-                lock_.unlock();
-            }
         }
         return had_error_;
     }
@@ -352,41 +356,18 @@ public:
     }
 
 private:
-    static std::mutex& Mutex() {
-        static std::mutex mu;
-        return mu;
-    }
-    static std::atomic<int>& ErrorFlag() {
-        static std::atomic<int> code{0};
-        return code;
-    }
-    static std::atomic<Display*>& ActiveDisplay() {
-        static std::atomic<Display*> dpy{nullptr};
-        return dpy;
-    }
-    static std::atomic<int (*)(Display*, XErrorEvent*)>& PrevHandler() {
-        static std::atomic<int (*)(Display*, XErrorEvent*)> fn{nullptr};
-        return fn;
-    }
-    static int OnError(Display* err_dpy, XErrorEvent* ev) {
-        Display* expected = ActiveDisplay().load(std::memory_order_acquire);
-        if (expected && err_dpy && err_dpy != expected) {
-            if (auto prev = PrevHandler().load(std::memory_order_acquire)) {
-                return prev(err_dpy, ev);
-            }
-            return 0;
-        }
-        if (ev) {
-            ErrorFlag().store(ev->error_code ? ev->error_code : 1, std::memory_order_release);
-        } else {
-            ErrorFlag().store(1, std::memory_order_release);
-        }
-        return 0;
+    static MeetingUI::Platform::detail::XErrorHandlerFn SetXlibErrorHandler(
+        MeetingUI::Platform::detail::XErrorHandlerFn handler) {
+        using NativeHandler = int (*)(Display*, XErrorEvent*);
+        const auto native = reinterpret_cast<NativeHandler>(
+            reinterpret_cast<void (*)()>(handler));
+        const NativeHandler prev = ::XSetErrorHandler(native);
+        return reinterpret_cast<MeetingUI::Platform::detail::XErrorHandlerFn>(
+            reinterpret_cast<void (*)()>(prev));
     }
 
     Display* dpy_ = nullptr;
-    std::unique_lock<std::mutex> lock_;
-    int (*prev_)(Display*, XErrorEvent*) = nullptr;
+    MeetingUI::Platform::detail::ProcessX11ErrorTrapGuard trap_;
     unsigned long synced_next_request_ = 0;
     bool has_synced_request_ = false;
     bool had_error_ = false;

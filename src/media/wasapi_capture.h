@@ -132,6 +132,9 @@ private:
     // WebRTC APM 3A processing module
     mutable std::mutex apm_mutex_;
     std::shared_ptr<AudioApmProcessor> apm_processor_;
+
+    // Reusable 10ms capture chunk buffer owned by capture_thread_ and released via swap on stop.
+    std::vector<int16_t> capture_chunk_scratch_;
 };
 
 } // namespace livekit

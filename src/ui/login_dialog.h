@@ -119,6 +119,13 @@ private:
     QLineEdit *_endpointErrorInput = nullptr;
     bool _formFitPending = false;
     bool _initialFitDone = false;
+    enum class TransportBadgeState {
+        Unknown,
+        Hidden,
+        Warning,
+        Secure,
+    };
+    TransportBadgeState _transportBadgeState = TransportBadgeState::Unknown;
 
     // Window dragging
     QPoint _dragPosition;

@@ -12,7 +12,9 @@
 #include "src/net/session_manager.h"
 #include "src/signal/websocket_client.h"
 #include "src/telemetry/log_redaction.h"
+#include "src/telemetry/perf_probe_control.h"
 #include "src/telemetry/safe_spawn.h"
+#include "src/telemetry/thread_role_metrics.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -39,6 +41,13 @@ namespace {
 constexpr uint16_t kWsCloseCodeSessionKicked = 4001;
 constexpr auto kWsConnectTimeout = std::chrono::milliseconds(10000);
 constexpr auto kHeartbeatInterval = std::chrono::seconds(20);
+
+void maybeRegisterNetworkIoThreadRole() noexcept {
+    if (livekit::telemetry::PerfProbeControl::Global().enabled()) {
+        livekit::telemetry::EnsureCurrentThreadRoleRegistered(
+            livekit::telemetry::ThreadRole::NetworkIo);
+    }
+}
 
 qint64 readFrameInt64(const QJsonObject &obj, const QString &key) {
     const QJsonValue v = obj.value(key);
@@ -239,6 +248,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         if (threadStarted.exchange(true)) return;
         workGuard.emplace(asio::make_work_guard(ioCtx));
         worker = std::thread([this]() {
+            maybeRegisterNetworkIoThreadRole();
             try {
                 ioCtx.run();
             } catch (...) {
@@ -372,6 +382,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         auto self = shared_from_this();
         const auto serial = connectionSerial.load();
         asio::post(strand, [self, serial, payload = std::move(payload)]() mutable {
+            maybeRegisterNetworkIoThreadRole();
             if (serial != self->connectionSerial.load() || !self->ws || !self->ws->IsConnected()) return;
             auto wsRef = self->ws;
             livekit::safe_co_spawn(self->strand, [wsRef, payload = std::move(payload)]() -> asio::awaitable<void> {
@@ -391,6 +402,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
     }
 
     void spawnConnectAttempt(uint64_t serial) {
+        maybeRegisterNetworkIoThreadRole();
         if (stopping.load(std::memory_order_acquire) || serial != connectionSerial.load()) return;
         const QString wsUrlQ = buildUserEventsWebSocketUrl(QString::fromStdString(baseUrl), sinceSeq);
         if (wsUrlQ.isEmpty() || token.empty()) {
@@ -411,6 +423,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
             std::weak_ptr<TransportImpl> weakSelf = self;
             const quint64 authGen = self->activeAuthGen;
             client->SetOnTextMessage([weakSelf, serial, authGen](const std::string &msg) {
+                maybeRegisterNetworkIoThreadRole();
                 auto locked = weakSelf.lock();
                 if (!locked || locked->stopping.load(std::memory_order_acquire) ||
                     serial != locked->connectionSerial.load()) {
@@ -532,6 +545,7 @@ struct UserEventStreamClient::TransportImpl : public std::enable_shared_from_thi
         heartbeatTimer.expires_after(kHeartbeatInterval);
         auto self = shared_from_this();
         heartbeatTimer.async_wait(asio::bind_executor(strand, [self, serial](const std::error_code &ec) {
+            maybeRegisterNetworkIoThreadRole();
             if (ec || self->stopping.load(std::memory_order_acquire) || serial != self->connectionSerial.load()) return;
             if (!self->ws || !self->ws->IsConnected()) return;
             const std::string pingJson = "{\"type\":\"ping\",\"manualStatus\":\"" + self->manualStatusWire + "\"}";
