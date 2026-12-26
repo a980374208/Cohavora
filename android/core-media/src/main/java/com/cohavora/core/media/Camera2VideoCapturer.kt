@@ -42,6 +42,7 @@ class Camera2VideoCapturer(
     onPreviewAspectChanged: (Float) -> Unit = {},
     onAvailabilityChanged: ((available: Boolean, reason: String?) -> Unit)? = null,
     private val preset: CameraVideoPreset = CameraVideoPreset.Hd,
+    private val onCameraOpened: ((cameraId: String, front: Boolean, width: Int, height: Int) -> Unit)? = null,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -264,6 +265,7 @@ class Camera2VideoCapturer(
                         cameraDevice = camera
                         activeCameraId = camera.id
                         awaitingCameraRecovery = false
+                        onCameraOpened?.invoke(camera.id, frontCamera, captureWidth, captureHeight)
                         createSessionOnHandler()
                     }
 

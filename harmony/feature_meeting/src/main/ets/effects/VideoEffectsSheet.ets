@@ -127,6 +127,12 @@ export interface VideoEffectsSheetStrings {
   tabBeauty: string;
   tabReshape: string;
   tabPlugins: string;
+  vbgSectionTitle?: string;
+  vbgPresetOff?: string;
+  vbgPresetBlur?: string;
+  vbgPresetStudioBlue?: string;
+  vbgPresetWarmOffice?: string;
+  vbgPresetMintGlass?: string;
   addCustomImageBtn: string;
   removeCustomBtn: string;
   blurStrengthLabel: string;
@@ -174,6 +180,17 @@ export interface VideoEffectsSheetStrings {
   schemaSectionTitle: string;
   schemaEmptyHint: string;
   pickImageFailed: string;
+  compareOriginalLabel?: string;
+  compareOriginalActiveLabel?: string;
+  compareOriginalActivePlainLabel?: string;
+  aiStatusRealModelLabel?: string;
+  aiStatusDownloadingLabel?: string;
+  aiStatusFallbackLabel?: string;
+  previewCameraOffHint?: string;
+  previewEnableCameraBtn?: string;
+  previewPermissionDeniedHint?: string;
+  previewGrantCameraBtn?: string;
+  switchCameraLabel?: string;
 }
 
 export function defaultVideoEffectsSheetStrings(
@@ -188,6 +205,12 @@ export function defaultVideoEffectsSheetStrings(
       tabBeauty: 'Beauty',
       tabReshape: 'Reshape',
       tabPlugins: 'Plugins',
+      vbgSectionTitle: 'Background & Presets',
+      vbgPresetOff: 'Off',
+      vbgPresetBlur: 'Blur',
+      vbgPresetStudioBlue: 'Soft Studio',
+      vbgPresetWarmOffice: 'Warm Office',
+      vbgPresetMintGlass: 'Mint Glass',
       addCustomImageBtn: '+ Photo',
       removeCustomBtn: 'Remove',
       blurStrengthLabel: 'Background Blur',
@@ -234,7 +257,18 @@ export function defaultVideoEffectsSheetStrings(
       inspectSchemaBtn: 'Params',
       schemaSectionTitle: 'Dynamic Schema Controls',
       schemaEmptyHint: 'Select a plugin or tap Params to inspect schema properties.',
-      pickImageFailed: 'Unable to import selected background image'
+      pickImageFailed: 'Unable to import selected background image',
+      compareOriginalLabel: 'Hold to Compare',
+      compareOriginalActiveLabel: 'Original preview (background kept)',
+      compareOriginalActivePlainLabel: 'Original preview',
+      aiStatusRealModelLabel: 'AI Engine Ready',
+      aiStatusDownloadingLabel: 'Downloading models…',
+      aiStatusFallbackLabel: 'Basic mode (Tap to download)',
+      previewCameraOffHint: 'Camera is off',
+      previewEnableCameraBtn: 'Enable Camera Preview',
+      previewPermissionDeniedHint: 'Camera permission is needed for live effect preview',
+      previewGrantCameraBtn: 'Grant & Preview',
+      switchCameraLabel: 'Switch Camera'
     };
   }
   return {
@@ -245,6 +279,12 @@ export function defaultVideoEffectsSheetStrings(
     tabBeauty: '肤质美颜',
     tabReshape: '五官微调',
     tabPlugins: '插件列表',
+    vbgSectionTitle: '背景模式与预设',
+    vbgPresetOff: '关闭',
+    vbgPresetBlur: '背景虚化',
+    vbgPresetStudioBlue: '柔光影棚',
+    vbgPresetWarmOffice: '暖色办公',
+    vbgPresetMintGlass: '薄荷玻璃',
     addCustomImageBtn: '+ 自定义图',
     removeCustomBtn: '移除',
     blurStrengthLabel: '背景虚化强度',
@@ -291,7 +331,18 @@ export function defaultVideoEffectsSheetStrings(
     inspectSchemaBtn: '参数',
     schemaSectionTitle: '动态 Schema 参数面板',
     schemaEmptyHint: '点击插件右侧“参数”查看或调整声明式属性。',
-    pickImageFailed: '导入自定义背景图失败'
+    pickImageFailed: '导入自定义背景图失败',
+    compareOriginalLabel: '长按对比原图',
+    compareOriginalActiveLabel: '正在对比原图（背景保护保持开启）',
+    compareOriginalActivePlainLabel: '正在对比原图',
+    aiStatusRealModelLabel: 'AI 引擎就绪',
+    aiStatusDownloadingLabel: '模型下载中…',
+    aiStatusFallbackLabel: '基础模式（点击下载模型）',
+    previewCameraOffHint: '摄像头未开启',
+    previewEnableCameraBtn: '开启摄像头以预览',
+    previewPermissionDeniedHint: '需要摄像头权限以实时预览特效',
+    previewGrantCameraBtn: '授权并开启预览',
+    switchCameraLabel: '切换摄像头'
   };
 }
 
@@ -493,6 +544,7 @@ function cloneVideoEffectsConfigState(src: VideoEffectsConfigState): VideoEffect
 export struct VirtualBgPresetDelegate {
   @Param themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Param item: VirtualBgPresetItem = createPlaceholderVirtualBgPreset();
+  @Param displayTitle: string = '';
   @Param selected: boolean = false;
   @Param removeLabel: string = 'Remove';
 
@@ -507,8 +559,8 @@ export struct VirtualBgPresetDelegate {
     Column({ space: 6 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Column()
-          .width(86)
-          .height(58)
+          .width(76)
+          .height(56)
           .borderRadius(12)
           .linearGradient({
             angle: 135,
@@ -537,16 +589,16 @@ export struct VirtualBgPresetDelegate {
             })
         }
       }
-      .width(86)
-      .height(58)
+      .width(76)
+      .height(56)
 
-      Text(this.item.title)
-        .fontSize(11)
+      Text(this.displayTitle.length > 0 ? this.displayTitle : this.item.title)
+        .fontSize(11.5)
         .fontWeight(this.selected ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.selected ? this.palette().accent : this.palette().text)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width(86)
+        .width(76)
         .textAlign(TextAlign.Center)
     }
     .alignItems(HorizontalAlign.Center)
@@ -695,6 +747,16 @@ export struct SchemaControlRowDelegate {
 
   @Event onUpdateValue: (path: string, rawValue: string) => void =
     (_path: string, _val: string) => {};
+  @Event onDragStateChange: (dragging: boolean) => void = (_d: boolean) => {};
+
+  private isDragging: boolean = false;
+
+  aboutToDisappear(): void {
+    if (this.isDragging) {
+      this.isDragging = false;
+      this.onDragStateChange(false);
+    }
+  }
 
   private palette(): CohavoraPalette {
     return paletteForMode(this.themeMode);
@@ -764,6 +826,17 @@ export struct SchemaControlRowDelegate {
           .selectedColor(this.palette().accent)
           .height(26)
           .onChange((val: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+              if (!this.isDragging) {
+                this.isDragging = true;
+                this.onDragStateChange(true);
+              }
+            } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              if (this.isDragging) {
+                this.isDragging = false;
+                this.onDragStateChange(false);
+              }
+            }
             if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click || mode === SliderChangeMode.Moving) {
               const outStr: string = this.control.type === 'int'
                 ? String(Math.round(val))
@@ -862,6 +935,16 @@ struct EffectSliderRowV2 {
   @Param enabledState: boolean = true;
 
   @Event onValueChange: (val: number) => void = (_v: number) => {};
+  @Event onDragStateChange: (dragging: boolean) => void = (_d: boolean) => {};
+
+  private isDragging: boolean = false;
+
+  aboutToDisappear(): void {
+    if (this.isDragging) {
+      this.isDragging = false;
+      this.onDragStateChange(false);
+    }
+  }
 
   private palette(): CohavoraPalette {
     return paletteForMode(this.themeMode);
@@ -910,6 +993,17 @@ struct EffectSliderRowV2 {
         .enabled(this.enabledState)
         .opacity(this.enabledState ? 1.0 : 0.45)
         .onChange((val: number, mode: SliderChangeMode) => {
+          if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+            if (!this.isDragging) {
+              this.isDragging = true;
+              this.onDragStateChange(true);
+            }
+          } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            if (this.isDragging) {
+              this.isDragging = false;
+              this.onDragStateChange(false);
+            }
+          }
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click || mode === SliderChangeMode.Moving) {
             this.onValueChange(Number(val.toFixed(2)));
           }
@@ -938,6 +1032,9 @@ export struct VideoEffectsSheet {
   @Param e2eeBlockedPluginId: string = '';
   @Param statusMessage: string = '';
   @Param strings: VideoEffectsSheetStrings = defaultVideoEffectsSheetStrings();
+  @Param initialTabIndex: number = 0;
+  @Param bottomSafeInsetVp: number = 0;
+  @Param transparentSurface: boolean = false;
 
   @Event onSelectVirtualBgPreset: (preset: VirtualBgPresetItem) => void =
     (_p: VirtualBgPresetItem) => {};
@@ -954,14 +1051,72 @@ export struct VideoEffectsSheet {
   @Event onInspectPluginSchema: (pluginId: string) => void = (_pid: string) => {};
   @Event onUpdateSchemaValue: (path: string, rawValue: string) => void =
     (_path: string, _val: string) => {};
+  @Event onSliderDragChanged: (dragging: boolean) => void = (_d: boolean) => {};
   @Event onClose: () => void = () => {};
 
   @Local private activeTab: number = 0; // 0=Bg, 1=Beauty, 2=Reshape, 3=Plugins
   @Local private localNotice: string = '';
   @Local private fineRetouchExpanded: boolean = false;
+  private draggingSliderCount: number = 0;
+
+  aboutToAppear(): void {
+    const safeTab: number = Math.max(0, Math.min(3, Math.floor(this.initialTabIndex)));
+    this.activeTab = safeTab;
+  }
+
+  aboutToDisappear(): void {
+    if (this.draggingSliderCount > 0) {
+      this.draggingSliderCount = 0;
+      this.onSliderDragChanged(false);
+    }
+  }
+
+  private handleChildSliderDrag(dragging: boolean): void {
+    if (dragging) {
+      this.draggingSliderCount += 1;
+      if (this.draggingSliderCount === 1) {
+        this.onSliderDragChanged(true);
+      }
+    } else if (this.draggingSliderCount > 0) {
+      this.draggingSliderCount -= 1;
+      if (this.draggingSliderCount === 0) {
+        this.onSliderDragChanged(false);
+      }
+    }
+  }
+
+  private resetSliderDragState(): void {
+    if (this.draggingSliderCount > 0) {
+      this.draggingSliderCount = 0;
+      this.onSliderDragChanged(false);
+    }
+  }
 
   private lutPresetLabelText(): string {
     return this.strings.beautyLutPresetLabel ?? AppStrings.get('effects_beauty_lut_preset');
+  }
+
+  private vbgSectionTitleText(): string {
+    return this.strings.vbgSectionTitle ?? AppStrings.get('effects_vbg_section_title');
+  }
+
+  private resolvePresetDisplayTitle(item: VirtualBgPresetItem): string {
+    if (item.id === 'vb:off' || item.kind === 'off') {
+      return this.strings.vbgPresetOff ?? AppStrings.get('effects_vbg_preset_off');
+    }
+    if (item.id === 'vb:blur' || item.kind === 'blur') {
+      return this.strings.vbgPresetBlur ?? AppStrings.get('effects_vbg_preset_blur');
+    }
+    if (item.id === 'preset:studio_blue') {
+      return this.strings.vbgPresetStudioBlue ?? AppStrings.get('effects_vbg_preset_studio_blue');
+    }
+    if (item.id === 'preset:warm_office') {
+      return this.strings.vbgPresetWarmOffice ?? AppStrings.get('effects_vbg_preset_warm_office');
+    }
+    if (item.id === 'preset:mint_glass') {
+      return this.strings.vbgPresetMintGlass ?? AppStrings.get('effects_vbg_preset_mint_glass');
+    }
+    return item.title;
   }
 
   private lutOptionTitle(presetId: string): string {
@@ -1081,6 +1236,7 @@ export struct VideoEffectsSheet {
       .borderRadius(10)
       .padding({ left: 6, right: 6 })
       .onClick(() => {
+        this.resetSliderDragState();
         this.activeTab = idx;
       })
   }
@@ -1158,51 +1314,58 @@ export struct VideoEffectsSheet {
 
       if (this.activeTab === 0) {
         Scroll() {
-          Column({ space: 10 }) {
+          Column({ space: 12 }) {
           Row({ space: 8 }) {
-            List({ space: 10 }) {
-              Repeat<VirtualBgPresetItem>(this.virtualBgPresets)
-                .each((ri: RepeatItem<VirtualBgPresetItem>) => {
-                  ListItem() {
-                    VirtualBgPresetDelegate({
-                      themeMode: this.themeMode,
-                      item: ri.item,
-                      selected: this.isPresetSelected(ri.item),
-                      removeLabel: this.strings.removeCustomBtn,
-                      onSelectPreset: (p: VirtualBgPresetItem) => {
-                        this.onSelectVirtualBgPreset(p);
-                      },
-                      onRemoveCustom: (id: string) => {
-                        this.onRemoveCustomVirtualBg(id);
-                      }
-                    })
-                  }
-                })
-                .key((item: VirtualBgPresetItem) =>
-                  `${item.id}_${this.isPresetSelected(item) ? 1 : 0}_${item.available ? 1 : 0}`
-                )
-                .virtualScroll(buildRepeatVirtualScrollOptions(this.virtualBgPresets.length, true))
-            }
-            .listDirection(Axis.Horizontal)
-            .layoutWeight(1)
-            .height(84)
-            .scrollBar(BarState.Off)
+            Text(this.vbgSectionTitleText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().text)
+              .layoutWeight(1)
 
             Button(this.strings.addCustomImageBtn)
-              .height(58)
+              .height(30)
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
               .backgroundColor(this.palette().accentSoft)
               .border({ width: 1, color: this.palette().accent })
-              .borderRadius(12)
-              .padding({ left: 10, right: 10 })
+              .borderRadius(999)
+              .padding({ left: 12, right: 12 })
               .onClick(() => {
                 this.pickCustomBackgroundImage().catch(() => {});
               })
           }
           .width('100%')
-          .alignItems(VerticalAlign.Top)
+          .alignItems(VerticalAlign.Center)
+
+          List({ space: 10 }) {
+            Repeat<VirtualBgPresetItem>(this.virtualBgPresets)
+              .each((ri: RepeatItem<VirtualBgPresetItem>) => {
+                ListItem() {
+                  VirtualBgPresetDelegate({
+                    themeMode: this.themeMode,
+                    item: ri.item,
+                    displayTitle: this.resolvePresetDisplayTitle(ri.item),
+                    selected: this.isPresetSelected(ri.item),
+                    removeLabel: this.strings.removeCustomBtn,
+                    onSelectPreset: (p: VirtualBgPresetItem) => {
+                      this.onSelectVirtualBgPreset(p);
+                    },
+                    onRemoveCustom: (id: string) => {
+                      this.onRemoveCustomVirtualBg(id);
+                    }
+                  })
+                }
+              })
+              .key((item: VirtualBgPresetItem) =>
+                `${item.id}_${this.resolvePresetDisplayTitle(item)}_${this.isPresetSelected(item) ? 1 : 0}_${item.available ? 1 : 0}`
+              )
+              .virtualScroll(buildRepeatVirtualScrollOptions(this.virtualBgPresets.length, true))
+          }
+          .listDirection(Axis.Horizontal)
+          .width('100%')
+          .height(82)
+          .scrollBar(BarState.Off)
 
           if (this.config.virtualBackground.mode === 'blur') {
             EffectSliderRowV2({
@@ -1216,6 +1379,9 @@ export struct VideoEffectsSheet {
                 this.updateBeautyField((next) => {
                   next.virtualBackground.blurStrength = val;
                 });
+              },
+              onDragStateChange: (d: boolean) => {
+                this.handleChildSliderDrag(d);
               }
             })
           }
@@ -1232,11 +1398,15 @@ export struct VideoEffectsSheet {
                 this.updateBeautyField((next) => {
                   next.virtualBackground.edgeFeather = val;
                 });
+              },
+              onDragStateChange: (d: boolean) => {
+                this.handleChildSliderDrag(d);
               }
             })
           }
           }
           .width('100%')
+          .padding({ bottom: Math.max(20, this.bottomSafeInsetVp + 16) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -1308,7 +1478,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.smooth = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1317,7 +1488,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.whiten = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1326,7 +1498,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.rosiness = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1335,7 +1508,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.sharpen = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1344,7 +1518,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.lutStrength = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1353,7 +1528,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.backlight = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1362,7 +1538,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.beauty.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.beauty.underEye = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
 
             Row({ space: 8 }) {
@@ -1391,7 +1568,8 @@ export struct VideoEffectsSheet {
                 enabledState: this.config.beauty.enabled,
                 onValueChange: (v: number) => {
                   this.updateBeautyField((n) => { n.beauty.teethWhiten = v; });
-                }
+                },
+                onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
               })
               EffectSliderRowV2({
                 themeMode: this.themeMode,
@@ -1400,7 +1578,8 @@ export struct VideoEffectsSheet {
                 enabledState: this.config.beauty.enabled,
                 onValueChange: (v: number) => {
                   this.updateBeautyField((n) => { n.beauty.eyeBrighten = v; });
-                }
+                },
+                onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
               })
               EffectSliderRowV2({
                 themeMode: this.themeMode,
@@ -1409,11 +1588,13 @@ export struct VideoEffectsSheet {
                 enabledState: this.config.beauty.enabled,
                 onValueChange: (v: number) => {
                   this.updateBeautyField((n) => { n.beauty.nasolabial = v; });
-                }
+                },
+                onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
               })
             }
           }
           .width('100%')
+          .padding({ bottom: Math.max(20, this.bottomSafeInsetVp + 16) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -1465,7 +1646,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.slimFace = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1476,7 +1658,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.jawSlim = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1487,7 +1670,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.chinLength = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1498,7 +1682,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.eyeEnlarge = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1509,7 +1694,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.noseSlim = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1520,7 +1706,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.mouthWidth = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1531,7 +1718,8 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.forehead = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
             EffectSliderRowV2({
               themeMode: this.themeMode,
@@ -1542,10 +1730,12 @@ export struct VideoEffectsSheet {
               enabledState: this.config.reshape.enabled,
               onValueChange: (v: number) => {
                 this.updateBeautyField((n) => { n.reshape.browLift = v; });
-              }
+              },
+              onDragStateChange: (d: boolean) => { this.handleChildSliderDrag(d); }
             })
           }
           .width('100%')
+          .padding({ bottom: Math.max(20, this.bottomSafeInsetVp + 16) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -1610,6 +1800,9 @@ export struct VideoEffectsSheet {
                       control: ri.item,
                       onUpdateValue: (path: string, val: string) => {
                         this.onUpdateSchemaValue(path, val);
+                      },
+                      onDragStateChange: (d: boolean) => {
+                        this.handleChildSliderDrag(d);
                       }
                     })
                   }
@@ -1625,11 +1818,12 @@ export struct VideoEffectsSheet {
         }
         .width('100%')
         .layoutWeight(1)
+        .padding({ bottom: Math.max(12, this.bottomSafeInsetVp + 8) })
       }
     }
     .width('100%')
     .height('100%')
-    .padding(16)
-    .backgroundColor(this.palette().surface)
+    .padding({ left: 16, right: 16, top: 14, bottom: 8 })
+    .backgroundColor(this.transparentSurface ? Color.Transparent : this.palette().surface)
   }
 }

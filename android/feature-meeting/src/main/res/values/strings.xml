@@ -491,6 +491,14 @@
     <string name="meeting_effects_schema_empty_hint">Select a plugin above or load the built-in video schema to edit dynamic parameters</string>
     <string name="meeting_effects_schema_load_builtin_btn">Built-in Schema</string>
     <string name="meeting_effects_schema_apply_btn">Apply Params</string>
+    <string name="meeting_effects_compare_hold">Hold to Compare</string>
+    <string name="meeting_effects_compare_active_meeting">Original preview (background kept)</string>
+    <string name="meeting_effects_compare_active_plain">Original preview</string>
+    <string name="meeting_effects_ai_ready">AI Engine Ready</string>
+    <string name="meeting_effects_ai_downloading">Downloading models…</string>
+    <string name="meeting_effects_ai_fallback">Basic mode (Tap to download)</string>
+    <string name="meeting_effects_preview_cam_off">Camera is off</string>
+    <string name="meeting_effects_preview_enable_cam">Enable Camera Preview</string>
     <string name="meeting_raised_hand_count">Hands raised: %1$d</string>
     <string name="meeting_pipeline_title">Video pipeline latency</string>
     <string name="meeting_pipeline_waiting">Waiting for video samples</string>

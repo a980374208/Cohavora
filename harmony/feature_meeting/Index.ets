@@ -60,3 +60,4 @@ export {
   SchemaControlRowDelegate,
   VideoEffectsSheet
 } from './src/main/ets/effects/VideoEffectsSheet';
+export { VideoEffectsSplitOverlay } from './src/main/ets/effects/VideoEffectsSplitOverlay';
