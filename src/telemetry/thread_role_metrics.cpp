@@ -46,25 +46,28 @@ struct ThreadRoleMetricsRegistry::Impl {
 };
 
 ThreadRoleMetricsRegistry& ThreadRoleMetricsRegistry::Instance() noexcept {
-    static ThreadRoleMetricsRegistry instance;
-    return instance;
+    static auto* const instance = new ThreadRoleMetricsRegistry();
+    return *instance;
 }
 
 ThreadRoleMetricsRegistry::ThreadRoleMetricsRegistry()
     : impl_(new Impl()) {}
 
 ThreadRoleMetricsRegistry::~ThreadRoleMetricsRegistry() {
-    if (!impl_) return;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    for (auto& slot : impl_->slots) {
-        if (slot.occupied && slot.handle != 0) {
-            detail::PlatformCloseThreadHandle(slot.handle);
-            slot.handle = 0;
-            slot.occupied = false;
+    Impl* impl = impl_;
+    impl_ = nullptr;
+    if (!impl) return;
+    {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        for (auto& slot : impl->slots) {
+            if (slot.occupied && slot.handle != 0) {
+                detail::PlatformCloseThreadHandle(slot.handle);
+                slot.handle = 0;
+                slot.occupied = false;
+            }
         }
     }
-    delete impl_;
-    impl_ = nullptr;
+    delete impl;
 }
 
 std::size_t ThreadRoleMetricsRegistry::RegisterCurrentThread(ThreadRole role) noexcept {

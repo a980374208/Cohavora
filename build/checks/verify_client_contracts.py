@@ -19,6 +19,15 @@ CPP_SUFFIXES = {".h", ".hpp", ".c", ".cpp"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 FORMAT_SPEC_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
 HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+ANDROID_NATIVE_LANGUAGE_ENDONYM_KEYS = frozenset({
+    "model_lang_zh_cn",
+    "settings_language_system_sub_zh",
+    "settings_language_zh_sub",
+    "settings_search_language_sub",
+    "settings_ai_lang_zh",
+    "settings_ai_lang_ja",
+    "meeting_lang_opt_zh",
+})
 ANDROID_STRING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ANDROID_LINKAGE_RE = re.compile(r"\b(LinkageError|UnsatisfiedLinkError)\b")
 ANDROID_JAVA_THROW_UNSATISFIED_RE = re.compile(r"\bthrow\s+new\s+UnsatisfiedLinkError\s*\(")
@@ -356,7 +365,7 @@ def check_android_i18n(
                 errors.append(
                     f"[i18n] Android duplicate key '{key}' across modules '{prev}' and '{mod_dir.name}'"
                 )
-            if HAN_RE.search(en_val):
+            if HAN_RE.search(en_val) and key not in ANDROID_NATIVE_LANGUAGE_ENDONYM_KEYS:
                 errors.append(
                     f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' contains Han characters"
                 )
