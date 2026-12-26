@@ -1,0 +1,66 @@
+{
+  "schema": "cohavora_perf_score_anchors_v1",
+  "benchmark_source": "PassMark (CPU Mark MC/SC + G3D Mark)",
+  "calibration_basis": "v2 reference fields scaled from RelWithDebInfo host probe (i7-14700KF + RX 6750 GRE 12GB) to i5-12400 (19500/3550) + GTX 1650 (7850); v1 ops/mpix fields retained for backward compatibility",
+  "reference_machine": {
+    "label": "i5-12400 + GTX 1650 (PassMark reference anchor)",
+    "cpu_model": "Intel Core i5-12400",
+    "passmark_cpu_mc": 19500,
+    "passmark_cpu_sc": 3550,
+    "cpu_mc_ops_per_sec": 5000.0,
+    "cpu_sc_ops_per_sec": 920.0,
+    "cpu_int_sc_ops_per_sec": 30240.0,
+    "cpu_int_mc_ops_per_sec": 317100.0,
+    "cpu_fp_sc_gflops": 9.1,
+    "cpu_fp_mc_gflops": 60.9,
+    "gpu_model": "NVIDIA GeForce GTX 1650",
+    "passmark_g3d": 7850,
+    "gpu_render_mpix_per_sec": 10000.0,
+    "gpu_shader_gflops": 931.8,
+    "gpu_tex_gpix_per_sec": 7.28
+  },
+  "profiles": {
+    "rtc_meeting_1080p30_10stream": {
+      "weight_profile": "rtc_meeting",
+      "delivery_floor": 0.90,
+      "anchors": {
+        "cpu_mc": [10.0, 30.0, 70.0],
+        "cpu_sc": [200.0, 400.0, 800.0],
+        "gpu_3d": [3.3, 10.0, 25.0],
+        "media": [20.0, 50.0, 85.0],
+        "ram_mib": [350.0, 800.0, 2000.0],
+        "vram_mib": [200.0, 600.0, 1500.0],
+        "ram_leak_budget_mib_per_hour": 15.0,
+        "vram_leak_budget_mib_per_hour": 10.0
+      }
+    },
+    "rtc_1v1_1080p30": {
+      "weight_profile": "rtc_meeting",
+      "delivery_floor": 0.90,
+      "anchors": {
+        "cpu_mc": [6.0, 18.0, 45.0],
+        "cpu_sc": [150.0, 320.0, 700.0],
+        "gpu_3d": [2.0, 6.0, 18.0],
+        "media": [15.0, 40.0, 80.0],
+        "ram_mib": [280.0, 650.0, 1600.0],
+        "vram_mib": [150.0, 450.0, 1200.0],
+        "ram_leak_budget_mib_per_hour": 10.0,
+        "vram_leak_budget_mib_per_hour": 8.0
+      }
+    },
+    "b14_standard": {
+      "weight_profile": "rtc_meeting",
+      "delivery_floor": 0.90,
+      "anchors": {
+        "cpu_mc": [8.0, 25.0, 60.0],
+        "cpu_sc": [180.0, 380.0, 750.0],
+        "gpu_3d": [2.5, 8.0, 22.0],
+        "media": [15.0, 45.0, 80.0],
+        "ram_mib": [320.0, 750.0, 1800.0],
+        "vram_mib": [180.0, 550.0, 1400.0],
+        "ram_leak_budget_mib_per_hour": 15.0,
+        "vram_leak_budget_mib_per_hour": 10.0
+      }
+    }
+  }
+}

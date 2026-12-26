@@ -18,6 +18,8 @@ enum class CanvasRenderStage {
     // GL measures swapBuffers; the DX11 module's Render includes Present.
     // These are CPU call spans, not GPU execution or display completion.
     PresentBlock,
+    // Asynchronous GPU timestamp query elapsed time (excludes VSync/Present wait).
+    GpuExec,
 };
 
 class CanvasRenderTimingObserver {
@@ -25,6 +27,7 @@ public:
     virtual ~CanvasRenderTimingObserver() = default;
     virtual void OnCanvasStageTiming(
         CanvasRenderStage stage, std::chrono::microseconds duration) = 0;
+    virtual void OnCanvasGpuDisjoint() noexcept {}
 };
 
 // One batch per actual canvas operation, including repeated draws of a static
@@ -47,6 +50,12 @@ public:
         if (duration.count() < 0) return;
         for (const auto& observer : observers_) {
             observer->OnCanvasStageTiming(stage, duration);
+        }
+    }
+
+    void NotifyGpuDisjoint() const noexcept {
+        for (const auto& observer : observers_) {
+            observer->OnCanvasGpuDisjoint();
         }
     }
 

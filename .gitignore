@@ -98,4 +98,6 @@ include/livekit/build.h
 web/*
 !web/theme_designer/
 !web/theme_designer/**
+!web/perf_score_dashboard/
+!web/perf_score_dashboard/**
 user_stories
