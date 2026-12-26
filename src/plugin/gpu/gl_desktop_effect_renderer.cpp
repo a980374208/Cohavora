@@ -800,7 +800,12 @@ void main() {
             vec2(-2.0, -2.0), vec2(2.0, -2.0),
             vec2(-2.0,  2.0), vec2(2.0,  2.0)
         );
-        float eff_smooth = smooth_amt * face_area_scale;
+        float low_light = 1.0 - smoothstep(0.12, 0.45, mask_luma);
+        float noise_suppress = clamp(
+            est_noise * 0.85 + low_light * est_noise * 0.35 + low_light * 0.08, 0.0, 1.0);
+        float hi_noise = smoothstep(0.26, 0.40, noise_suppress);
+        float smooth_curve = mix(smooth_amt * (0.48 + 0.52 * smooth_amt * smooth_amt), smooth_amt, hi_noise);
+        float eff_smooth = smooth_curve * face_area_scale;
         vec3 sum_bilat = orig;
         float w_sum = 1.0;
         vec3 sum_blur4 = vec3(0.0);
@@ -839,9 +844,6 @@ void main() {
             float hair_prot = max(dark_factor * grad_factor, dark_hair_guard * 0.85);
             float local_smooth = min(eff_smooth * skin_mask * (1.0 - 0.92 * hair_prot), 0.74);
 
-            float low_light = 1.0 - smoothstep(0.12, 0.45, mask_luma);
-            float noise_suppress = clamp(
-                est_noise * 0.85 + low_light * est_noise * 0.35 + low_light * 0.08, 0.0, 1.0);
             float hf_clamp = mix(0.065, 0.018, noise_suppress);
             float chroma_strip = clamp(local_smooth * (1.15 + 0.50 * noise_suppress), 0.0, 1.0);
 
@@ -1158,8 +1160,10 @@ float GuidedBilateralMask(vec2 uv, vec3 fg_rgb) {
         }
     }
     float guided = (sum_w > 1e-5) ? (sum_m / sum_w) : texture(u_mask, uv).r;
-    float feather = mix(0.06, 0.34, clamp(u_bg_params.z, 0.0, 1.0));
-    return smoothstep(0.50 - feather, 0.50 + feather, guided);
+    float ef = clamp(u_bg_params.z, 0.0, 1.0);
+    float lo = mix(0.46, 0.28, ef);
+    float hi = mix(0.66, 0.94, ef);
+    return smoothstep(lo, hi, guided);
 }
 
 void main() {
@@ -1201,7 +1205,7 @@ void main() {
     }
     // 8-tap Color-Line Despill along hair/edge alpha band
     vec3 fg_clean = fg;
-    if (has_mask && alpha > 0.02 && alpha < 0.96) {
+    if (has_mask && alpha > 0.02 && alpha < 0.992) {
         float px_scale = max(1.0, u_tex_info.y / 720.0);
         vec2 fg_px = px_scale / max(u_tex_info.xy, vec2(64.0));
         const vec2 kDecontamOffs[8] = vec2[8](
@@ -1238,8 +1242,16 @@ void main() {
             if (b_w > 0.15) {
                 vec3 f_unmix = clamp((fg - (1.0 - alpha) * b_mean) / max(alpha, 0.22), 0.0, 1.0);
                 vec3 despill_target = mix(f_mean, f_unmix, smoothstep(0.15, 0.55, alpha));
-                float decontam_mix = (1.0 - smoothstep(0.30, 0.94, alpha)) * 0.82;
-                fg_clean = mix(fg, despill_target, decontam_mix);
+                float decontam_mix = (1.0 - smoothstep(0.32, 0.96, alpha)) * 0.84;
+                float fg_y = dot(fg, vec3(0.299, 0.587, 0.114));
+                float fm_y = dot(f_mean, vec3(0.299, 0.587, 0.114));
+                float bm_y = dot(b_mean, vec3(0.299, 0.587, 0.114));
+                float backlit_rim = smoothstep(0.18, 0.38, bm_y - fm_y) *
+                                    smoothstep(0.04, 0.16, fg_y - fm_y) *
+                                    (1.0 - smoothstep(0.18, 0.42, fm_y));
+                float rim_mix = max(decontam_mix, backlit_rim * (1.0 - smoothstep(0.88, 0.992, alpha)) * 0.78);
+                vec3 clean_target = mix(despill_target, f_mean, backlit_rim * 0.75);
+                fg_clean = mix(fg, clean_target, rim_mix);
             } else {
                 float decontam_mix = (1.0 - smoothstep(0.25, 0.92, alpha)) * 0.72;
                 fg_clean = mix(fg, f_mean, decontam_mix);

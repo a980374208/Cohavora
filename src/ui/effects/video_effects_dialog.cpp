@@ -18,8 +18,6 @@
 #include <QtCore/QThreadPool>
 #include <QtGui/QImage>
 #include <QtGui/QImageReader>
-#include <QtGui/QLinearGradient>
-#include <QtGui/QPainter>
 #include <QtGui/QShowEvent>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -36,23 +34,6 @@ namespace {
 
 constexpr int kDialogRadius = 12;
 
-QImage buildPresetGradientBackground(const QString &presetUri) {
-    QString presetKey = QStringLiteral("studio");
-    if (presetUri.contains(QStringLiteral("warm_office"))) {
-        presetKey = QStringLiteral("warm");
-    } else if (presetUri.contains(QStringLiteral("mint_glass"))) {
-        presetKey = QStringLiteral("nature");
-    }
-    const auto colors = Style::virtualBgPresetColors(presetKey);
-    QImage img(640, 360, QImage::Format_RGBA8888);
-    QPainter p(&img);
-    QLinearGradient grad(0, 0, img.width(), img.height());
-    grad.setColorAt(0.0, colors.start);
-    grad.setColorAt(1.0, colors.end);
-    p.fillRect(img.rect(), grad);
-    return img;
-}
-
 } // namespace
 
 std::shared_ptr<livekit::IVideoFrameInterceptor> createDesktopVideoEffectFrameInterceptor(
@@ -65,9 +46,12 @@ std::shared_ptr<livekit::IVideoFrameInterceptor> createDesktopVideoEffectFrameIn
         return nullptr;
     }
     cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
-    const QString modelPacksDir =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/model_packs");
-    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(modelPacksDir.toStdString());
+    const std::string resolvedModelPacksDir =
+        cohavora::plugin::ResolveVisionModelPacksDirectory(
+            (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+             + QStringLiteral("/model_packs")).toStdString());
+    const QString modelPacksDir = QString::fromStdString(resolvedModelPacksDir);
+    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(resolvedModelPacksDir);
     if (QDir(modelPacksDir).exists() &&
         !cohavora::plugin::ModelPackManager::Instance().HasVerifiedPack(
             cohavora::plugin::kBuiltinVisionEffectPackId, false)) {
@@ -101,40 +85,37 @@ void syncVideoEffectPipelineBackground(
     }
 
     const QString rawPath = QString::fromStdString(config.virtual_background.image_path).trimmed();
-    std::string sourceKey;
-    QFileInfo fi;
     if (rawPath.startsWith(QStringLiteral("preset://"))) {
-        sourceKey = rawPath.toStdString();
-    } else {
-        fi.setFile(rawPath);
-        if (!fi.exists() || !fi.isFile()) {
-            if (pipeline->HasBackgroundImage()) {
-                pipeline->ClearBackgroundImage();
-            }
-            return;
+        if (pipeline->HasBackgroundImage()) {
+            pipeline->ClearBackgroundImage();
         }
-        sourceKey = rawPath.toStdString()
-            + "|" + std::to_string(fi.size())
-            + "|" + std::to_string(fi.lastModified().toMSecsSinceEpoch());
+        return;
     }
+    std::string sourceKey;
+    QFileInfo fi(rawPath);
+    if (!fi.exists() || !fi.isFile()) {
+        if (pipeline->HasBackgroundImage()) {
+            pipeline->ClearBackgroundImage();
+        }
+        return;
+    }
+    sourceKey = rawPath.toStdString()
+        + "|" + std::to_string(fi.size())
+        + "|" + std::to_string(fi.lastModified().toMSecsSinceEpoch());
     if (pipeline->MatchesBackgroundSourceKey(sourceKey)) {
         return;
     }
 
     QImage rgba;
-    if (rawPath.startsWith(QStringLiteral("preset://"))) {
-        rgba = buildPresetGradientBackground(rawPath);
-    } else {
-        QImageReader reader(rawPath);
-        reader.setAutoTransform(true);
-        const QSize orig = reader.size();
-        if (orig.isValid() && (orig.width() > 1280 || orig.height() > 720)) {
-            reader.setScaledSize(orig.scaled(1280, 720, Qt::KeepAspectRatio));
-        }
-        const QImage loaded = reader.read();
-        if (!loaded.isNull()) {
-            rgba = loaded.convertToFormat(QImage::Format_RGBA8888);
-        }
+    QImageReader reader(rawPath);
+    reader.setAutoTransform(true);
+    const QSize orig = reader.size();
+    if (orig.isValid() && (orig.width() > 1280 || orig.height() > 720)) {
+        reader.setScaledSize(orig.scaled(1280, 720, Qt::KeepAspectRatio));
+    }
+    const QImage loaded = reader.read();
+    if (!loaded.isNull()) {
+        rgba = loaded.convertToFormat(QImage::Format_RGBA8888);
     }
 
     if (rgba.isNull()) {

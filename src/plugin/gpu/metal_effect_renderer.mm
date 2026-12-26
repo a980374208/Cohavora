@@ -79,21 +79,34 @@ struct Pass1Uniforms {
     float4 yuv_offset;
     float4 beauty_params;     // x=smooth, y=whiten, z=rosiness, w=sharpen
     float4 lut_params;        // x=lut_strength, y=lut_grid_size, z=has_lut, w=input_format (0=RGBA/BGRA,1=NV12,2=I420)
-    float4 frame_size;        // x=width, y=height, z=1/width, w=1/height
+    float4 frame_size;        // x=dst_width, y=dst_height, z=1/dst_width, w=1/dst_height
     uint4  meta_counts;       // x=active_faces (0..2), y=beauty_enabled, z=has_semantic_mask, w=has_lowfreq
-    float4 extra_beauty;      // x=eff_backlight, y=shadow_cap, z=teeth_whiten, w=eye_brighten
-    float4 adaptive_params;   // x=tracking_confidence_fade, y=estimated_noise, z=0, w=0
+    float4 extra_beauty;      // x=backlight, y=under_eye_scale, z=teeth_whiten, w=eye_brighten
+    float4 adaptive_params;   // x=tracking_confidence_fade, y=backlight_lift, z=estimated_noise, w=0
+    float4 extra_flags;       // x=face_area_scale, y=rotation_mode (0:0,1:90,2:180,3:270), z=0, w=0
     float4 ellipses[12];      // xy=center, zw=radius
     float4 ellipse_trig[12];  // x=cos(a), y=sin(a), z=inv_rx, w=inv_ry
 };
 
+static inline float2 rotate_dst_uv_to_src(float2 uv, int rot_mode) {
+    if (rot_mode == 1) {
+        return float2(uv.y, 1.0f - uv.x);
+    } else if (rot_mode == 2) {
+        return float2(1.0f - uv.x, 1.0f - uv.y);
+    } else if (rot_mode == 3) {
+        return float2(1.0f - uv.y, uv.x);
+    }
+    return uv;
+}
+
 static inline float3 decode_input_rgb(
-    float2 uv,
+    float2 dst_uv,
     constant Pass1Uniforms& u,
     texture2d<float> plane0,
     texture2d<float> plane1,
     texture2d<float> plane2,
     sampler linear_clamp) {
+    float2 uv = rotate_dst_uv_to_src(clamp(dst_uv, 0.0f, 1.0f), int(u.extra_flags.y + 0.5f));
     int fmt = int(u.lut_params.w);
     float3 rgb = float3(0.0f);
     if (fmt == 0) {
@@ -127,14 +140,8 @@ fragment float4 ps_decode_input_bgra(
     return float4(rgb, 1.0f);
 }
 
-constant float2 kPrepassOffsets[8] = {
-    float2( 1.0f,  0.0f), float2(-1.0f,  0.0f),
-    float2( 0.0f,  1.0f), float2( 0.0f, -1.0f),
-    float2( 1.0f,  1.0f), float2(-1.0f,  1.0f),
-    float2( 1.0f, -1.0f), float2(-1.0f, -1.0f)
-};
-
-fragment float4 ps_prepass_skin_lowfreq(
+// PrePass 1A: 4-tap anti-aliased downsample raw input -> W/2 x H/2 upright RGBA8.
+fragment float4 ps_prepass_skin_down(
     VSQuadOut in [[stage_in]],
     constant Pass1Uniforms& u [[buffer(0)]],
     texture2d<float> plane0 [[texture(0)]],
@@ -142,27 +149,48 @@ fragment float4 ps_prepass_skin_lowfreq(
     texture2d<float> plane2 [[texture(2)]],
     sampler linear_clamp [[sampler(0)]]) {
     float2 uv = in.uv;
-    float3 center = decode_input_rgb(uv, u, plane0, plane1, plane2, linear_clamp);
-    float smooth_amt = saturate(u.beauty_params.x);
-    float noise_amt = saturate(u.adaptive_params.y);
-    float sigma_r = 0.08f + 0.06f * smooth_amt + 0.06f * noise_amt;
-    float inv_two_sigma2 = 1.0f / max(0.004f, 2.0f * sigma_r * sigma_r);
-    float2 px = u.frame_size.zw;
-    float2 s1 = px * 2.5f;
-    float2 s2 = px * 4.5f;
+    float2 hs = 0.5f * u.frame_size.zw;
+    float3 c0 = decode_input_rgb(clamp(uv + float2(-hs.x, -hs.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+    float3 c1 = decode_input_rgb(clamp(uv + float2( hs.x, -hs.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+    float3 c2 = decode_input_rgb(clamp(uv + float2(-hs.x,  hs.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+    float3 c3 = decode_input_rgb(clamp(uv + float2( hs.x,  hs.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+    return float4(0.25f * (c0 + c1 + c2 + c3), 1.0f);
+}
 
-    float3 sum = center * 1.5f;
-    float wsum = 1.5f;
-    for (int i = 0; i < 8; ++i) {
-        float2 off = (i < 4) ? (kPrepassOffsets[i] * s1) : (kPrepassOffsets[i] * s2);
-        float3 s = decode_input_rgb(clamp(uv + off, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-        float3 d = s - center;
-        float spatial = (i < 4) ? 1.0f : 0.75f;
-        float w = spatial * exp(-dot(d, d) * inv_two_sigma2);
-        sum += s * w;
-        wsum += w;
+struct GuidedUniforms {
+    float4 k_params; // x=1/w2, y=1/h2, z=eps, w=step_scale
+};
+
+// PrePass 1B: 9-tap variance-preserving self-guided filter W/2 -> W/4 (matches DX11/GL desktop).
+fragment float4 ps_prepass_skin_guided(
+    VSQuadOut in [[stage_in]],
+    constant GuidedUniforms& u [[buffer(0)]],
+    texture2d<float> src_tex [[texture(0)]],
+    sampler linear_clamp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float2 step_uv = u.k_params.xy * max(u.k_params.w, 1.0f);
+    float eps = max(u.k_params.z, 0.002f);
+
+    float3 center = src_tex.sample(linear_clamp, uv, level(0)).rgb;
+    float3 mean_rgb = float3(0.0f);
+    float3 mean_sq  = float3(0.0f);
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float w = (dx == 0 && dy == 0) ? 0.25f : ((dx == 0 || dy == 0) ? 0.125f : 0.0625f);
+            float2 suv = clamp(uv + float2(float(dx), float(dy)) * step_uv, 0.0f, 1.0f);
+            float3 s = src_tex.sample(linear_clamp, suv, level(0)).rgb;
+            mean_rgb += s * w;
+            mean_sq  += (s * s) * w;
+        }
     }
-    return float4(saturate(sum / max(wsum, 1e-4f)), 1.0f);
+
+    float3 var_rgb = max(float3(0.0f), mean_sq - mean_rgb * mean_rgb);
+    float var_luma = dot(var_rgb, float3(0.299f, 0.587f, 0.114f));
+    float3 eff_var = max(var_rgb, float3(var_luma));
+    float3 a = eff_var / (eff_var + eps);
+    float3 guided = mix(mean_rgb, center, a);
+    return float4(saturate(guided), 1.0f);
 }
 
 static inline float compute_feature_protection(float2 uv, constant Pass1Uniforms& u) {
@@ -286,24 +314,25 @@ fragment float4 ps_pass1_beauty(
     float feat_prot = compute_feature_protection(uv, u);
     float mouth_region = compute_mouth_region(uv, u);
     float conf_fade = saturate(u.adaptive_params.x);
-    float noise_amt = saturate(u.adaptive_params.y);
+    float backlight_lift = saturate(u.adaptive_params.y);
+    float noise_amt = saturate(u.adaptive_params.z);
     bool has_sem = (u.meta_counts.z != 0u);
     bool has_lowfreq = (u.meta_counts.w != 0u);
+    float face_area_scale = clamp(u.extra_flags.x, 0.25f, 1.0f);
     float4 sem = has_sem ? semantic_mask_tex.sample(linear_clamp, uv, level(0)) : float4(0.0f);
     float3 low_freq = has_lowfreq ? skin_lowfreq_tex.sample(linear_clamp, uv, level(0)).rgb : orig;
 
     float3 mask_rgb = has_lowfreq ? low_freq : orig;
     float mask_luma = dot(mask_rgb, float3(0.299f, 0.587f, 0.114f));
-    float skin_core = compute_skin_core(mask_rgb);
-    float skin_prob = has_sem
-        ? saturate(skin_core + 0.15f * smoothstep(0.08f, 0.25f, mask_luma))
-        : skin_core;
-    // Joint semantic skin mask: FaceOval * skin_prob * (1 - protect) * conf_fade
-    float face_oval = has_sem ? sem.r : 1.0f;
-    float skin_mask = saturate(face_oval * skin_prob * (1.0f - feat_prot) * conf_fade);
+    float skin_prob = compute_skin_core(mask_rgb);
+
+    // Joint semantic + chroma skin mask matching DX11/GL desktop reference.
+    float orig_luma = dot(orig, float3(0.299f, 0.587f, 0.114f));
+    float skin_mask = has_sem
+        ? (sem.r * (0.06f + 0.94f * skin_prob) * (1.0f - 0.95f * feat_prot) * conf_fade)
+        : (skin_prob * (1.0f - 0.92f * feat_prot));
     float lip_score = (mask_rgb.r - mask_rgb.g) - 1.3f * max(0.0f, mask_rgb.g - mask_rgb.b);
     float lip_guard = 1.0f - 0.85f * mouth_region * smoothstep(0.145f, 0.225f, lip_score);
-    float orig_luma = dot(orig, float3(0.299f, 0.587f, 0.114f));
     float orig_cb = 0.5f - 0.168736f * orig.r - 0.331264f * orig.g + 0.5f * orig.b;
     float orig_cr = 0.5f + 0.5f * orig.r - 0.418688f * orig.g - 0.081312f * orig.b;
     float dark_achrom = (1.0f - smoothstep(0.18f, 0.36f, orig_luma)) *
@@ -311,94 +340,131 @@ fragment float4 ps_pass1_beauty(
     float near_black = 1.0f - smoothstep(0.10f, 0.21f, orig_luma);
     float dark_hair_guard = max(dark_achrom, near_black);
     float tone_skin_mask = has_sem
-        ? saturate(face_oval * (0.08f + 0.92f * skin_prob) * lip_guard * (1.0f - 0.78f * dark_hair_guard) * conf_fade)
-        : saturate(skin_prob * lip_guard * (1.0f - 0.78f * dark_hair_guard));
+        ? (sem.r * (0.08f + 0.92f * skin_prob) * lip_guard * (1.0f - 0.78f * dark_hair_guard) * conf_fade)
+        : (skin_prob * lip_guard * (1.0f - 0.78f * dark_hair_guard));
 
     float3 result = orig;
+    float3 small_blur = orig;
     float3 blur4 = orig;
+    bool has_blur4 = false;
     float2 px = u.frame_size.zw;
 
-    // 1. Noise-adaptive dual-frequency skin smoothing + local detail basis
-    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f || eye_amt > 1e-4f) {
-        float2 step1 = px * (1.15f + 1.85f * smooth_amt);
-        float2 step2 = step1 * 1.75f;
-        float3 s0 = decode_input_rgb(clamp(uv + float2(step1.x, 0.0f), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-        float3 s1 = decode_input_rgb(clamp(uv - float2(step1.x, 0.0f), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-        float3 s2 = decode_input_rgb(clamp(uv + float2(0.0f, step1.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-        float3 s3 = decode_input_rgb(clamp(uv - float2(0.0f, step1.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-        blur4 = 0.25f * (s0 + s1 + s2 + s3);
+    // 1. Adaptive dual/triple-frequency skin smoothing + micro-detail preservation
+    if (smooth_amt > 1e-4f || sharp_amt > 1e-4f) {
+        constant float2 kInnerOffsets[4] = {
+            float2(0.0f, -1.25f), float2(-1.25f, 0.0f),
+            float2(1.25f,  0.0f), float2(0.0f,  1.25f)
+        };
+        constant float2 kDiagOffsets[4] = {
+            float2(-2.0f, -2.0f), float2(2.0f, -2.0f),
+            float2(-2.0f,  2.0f), float2(2.0f,  2.0f)
+        };
+        float low_light = 1.0f - smoothstep(0.12f, 0.45f, mask_luma);
+        float noise_suppress = saturate(
+            noise_amt * 0.85f + low_light * noise_amt * 0.35f + low_light * 0.08f);
+        float hi_noise = smoothstep(0.26f, 0.40f, noise_suppress);
+        float smooth_curve = mix(smooth_amt * (0.48f + 0.52f * smooth_amt * smooth_amt), smooth_amt, hi_noise);
+        float eff_smooth = smooth_curve * face_area_scale;
+        float3 sum_bilat = orig;
+        float w_sum = 1.0f;
+        float3 sum_blur4 = float3(0.0f);
+        float grad_sum = 0.0f;
+        float inv_sigma2 = 1.0f / max(0.004f, 0.018f + 0.055f * eff_smooth + 0.025f * noise_amt);
+        float step_scale = 1.0f + 0.65f * eff_smooth;
+
+        for (int i = 0; i < 4; ++i) {
+            float3 s = decode_input_rgb(clamp(uv + kInnerOffsets[i] * px * step_scale, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 d = s - orig;
+            float w = exp(-dot(d, d) * inv_sigma2);
+            sum_bilat += s * w;
+            w_sum += w;
+            sum_blur4 += s;
+            float s_luma = dot(s, float3(0.299f, 0.587f, 0.114f));
+            grad_sum += abs(s_luma - orig_luma);
+        }
+        for (int j = 0; j < 4; ++j) {
+            float3 s = decode_input_rgb(clamp(uv + kDiagOffsets[j] * px * step_scale, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 d = s - orig;
+            float w = 0.75f * exp(-dot(d, d) * inv_sigma2);
+            sum_bilat += s * w;
+            w_sum += w;
+        }
+        small_blur = sum_bilat / w_sum;
+        blur4 = sum_blur4 * 0.25f;
+        has_blur4 = true;
 
         if (smooth_amt > 1e-4f) {
-            float3 s4 = decode_input_rgb(clamp(uv + float2( step2.x,  step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-            float3 s5 = decode_input_rgb(clamp(uv + float2(-step2.x,  step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-            float3 s6 = decode_input_rgb(clamp(uv + float2( step2.x, -step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
-            float3 s7 = decode_input_rgb(clamp(uv + float2(-step2.x, -step2.y), 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float local_grad = grad_sum * 0.25f;
+            float dark_factor = max(
+                (1.0f - smoothstep(0.18f, 0.48f, orig_luma)) *
+                (1.0f - smoothstep(0.13f, 0.19f, orig_cr - orig_cb)),
+                1.0f - smoothstep(0.12f, 0.23f, orig_luma));
+            float grad_factor = smoothstep(0.022f, 0.10f, local_grad);
+            float hair_prot = max(dark_factor * grad_factor, dark_hair_guard * 0.85f);
+            float local_smooth = min(eff_smooth * skin_mask * (1.0f - 0.92f * hair_prot), 0.74f);
 
-            float sigma_r = 0.045f + 0.11f * smooth_amt + 0.075f * noise_amt;
-            float inv_two_sigma2 = 1.0f / max(0.003f, 2.0f * sigma_r * sigma_r);
-            float3 sum_bilat = orig;
-            float w_sum = 1.0f;
-            float3 d;
-            float w;
+            float hf_clamp = mix(0.065f, 0.018f, noise_suppress);
+            float chroma_strip = saturate(local_smooth * (1.15f + 0.50f * noise_suppress));
 
-            d = s0 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s0 * w; w_sum += w;
-            d = s1 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s1 * w; w_sum += w;
-            d = s2 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s2 * w; w_sum += w;
-            d = s3 - orig; w = exp(-dot(d, d) * inv_two_sigma2); sum_bilat += s3 * w; w_sum += w;
-            d = s4 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s4 * w; w_sum += w;
-            d = s5 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s5 * w; w_sum += w;
-            d = s6 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s6 * w; w_sum += w;
-            d = s7 - orig; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75f; sum_bilat += s7 * w; w_sum += w;
+            float3 raw_hf = orig - small_blur;
+            float hf_y = clamp(dot(raw_hf, float3(0.299f, 0.587f, 0.114f)), -hf_clamp, hf_clamp);
+            float3 high_freq = mix(raw_hf, float3(hf_y), chroma_strip);
+            float3 lf = has_lowfreq ? low_freq : small_blur;
+            float3 raw_mf = small_blur - lf;
+            float mf_y = dot(raw_mf, float3(0.299f, 0.587f, 0.114f));
+            float3 mid_freq = mix(raw_mf, float3(mf_y), saturate(local_smooth * (0.75f + 0.35f * noise_suppress)));
 
-            float3 bilat = sum_bilat / max(w_sum, 1e-4f);
-            float3 lf_ref = has_lowfreq ? low_freq : bilat;
-            float3 lf_diff = lf_ref - bilat;
-            float lf_edge_w = exp(-dot(lf_diff, lf_diff) * (inv_two_sigma2 * 1.4f));
-            float3 guided_base = mix(bilat, lf_ref, lf_edge_w * (0.45f + 0.35f * smooth_amt));
+            float blemish_keep = 1.0f - local_smooth * 0.70f;
+            float max_hf_retain = mix(0.68f, 0.22f, noise_suppress);
+            float texture_keep = mix(1.0f, max_hf_retain, local_smooth);
 
-            float micro_y = dot(orig - bilat, float3(0.299f, 0.587f, 0.114f));
-            float tex_clamp = mix(0.045f, 0.015f, noise_amt);
-            float clean_tex = clamp(micro_y, -tex_clamp, tex_clamp);
-            float tex_keep = mix(0.32f, 0.06f, noise_amt) * (1.0f - 0.45f * smooth_amt);
+            float3 base = lf + mid_freq * blemish_keep + high_freq * texture_keep;
+            result = saturate(base);
+        }
 
-            float3 smoothed = saturate(guided_base + float3(clean_tex * tex_keep));
-            result = mix(result, smoothed, clamp(smooth_amt * skin_mask, 0.0f, 0.94f));
+        if (sharp_amt > 1e-4f) {
+            float raw_detail_y = dot(orig - blur4, float3(0.299f, 0.587f, 0.114f));
+            float sharp_noise = saturate((noise_amt - 0.22f) / 0.55f) * (1.0f - feat_prot);
+            float sharp_clamp = mix(0.16f, 0.022f, sharp_noise);
+            float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
+            float sharp_mask = has_sem
+                ? saturate(max(sem.r * 0.55f, feat_prot) * conf_fade)
+                : saturate(max(skin_prob * 0.45f, feat_prot));
+            float noise_sharp_damp = mix(1.0f, 0.35f, saturate(noise_amt * (1.0f - feat_prot)));
+            float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot) * sharp_mask * noise_sharp_damp;
+            result = saturate(result + detail_y * detail_gain);
         }
     }
 
-    // 2. Soft-Knee face backlight exposure compensation (excludes dark pupils, no black floor haze)
-    if (bl_amt > 1e-4f) {
-        float bl_w = saturate(bl_amt * tone_skin_mask);
-        if (bl_w > 1e-4f) {
-            float y = dot(result, float3(0.299f, 0.587f, 0.114f));
-            float dark_guard = smoothstep(0.06f, 0.18f, y);
-            float knee = (1.0f - y) * (1.0f - y) / (1.0f + 1.5f * y);
-            float target_y = clamp(y + bl_w * dark_guard * 0.52f * knee, 0.0f, 0.98f);
-            float max_gain = mix(2.15f, 1.55f, noise_amt);
-            float gain = clamp(target_y / max(y, 0.025f), 1.0f, max_gain);
-            float lift_blend = saturate((gain - 1.0f) * 3.0f);
-            float3 lifted = result * gain;
-            float3 soft_out = lifted / (float3(1.0f) + max(lifted - float3(0.88f), float3(0.0f)) * 0.65f);
-            float3 final_lift = mix(lifted, soft_out, lift_blend);
-            result = saturate(mix(result, final_lift, saturate(bl_w * dark_guard * 1.35f)));
-        }
+    // 2. Under-eye tear-trough & nasolabial shadow softening (unilateral dark lift + warm shadow fill)
+    if (shadow_cap > 1e-4f && has_sem && sem.g > 0.01f) {
+        float3 lf_ref = has_lowfreq ? low_freq : small_blur;
+        float low_luma = dot(lf_ref, float3(0.299f, 0.587f, 0.114f));
+        float cur_luma = dot(result, float3(0.299f, 0.587f, 0.114f));
+        float ue_w = sem.g * (0.45f + 0.55f * shadow_cap) * conf_fade * (1.0f - 0.75f * feat_prot);
+        float deficit = max(0.0f, low_luma - cur_luma);
+        float fill_w = clamp(ue_w * (0.45f + 2.4f * deficit), 0.0f, 0.78f);
+        float3 ref_blend = mix(result, max(result, lf_ref), fill_w);
+        float dark_w = smoothstep(0.05f, 0.18f, cur_luma) * smoothstep(0.04f, 0.60f, 1.0f - cur_luma);
+        float3 warm_fill = float3(0.062f, 0.052f, 0.038f) * (ue_w * dark_w * (0.55f + 1.8f * deficit));
+        result = saturate(max(result, ref_blend) + warm_fill);
     }
 
-    // 3. Under-eye tear-trough / nasolabial unidirectional dark-region low-frequency compensation
-    if (has_sem && shadow_cap > 1e-4f) {
-        float shadow_w = min(sem.g, shadow_cap) * conf_fade * (1.0f - 0.75f * feat_prot);
-        if (shadow_w > 1e-4f) {
-            float3 ref_skin = has_lowfreq ? low_freq : result;
-            float cur_y = dot(result, float3(0.299f, 0.587f, 0.114f));
-            float ref_y = dot(ref_skin, float3(0.299f, 0.587f, 0.114f));
-            float deficit = max(0.0f, ref_y - cur_y);
-            float fill_w = clamp(shadow_w * (0.45f + 2.4f * deficit), 0.0f, 0.78f);
-            float3 target_col = mix(result, max(result, ref_skin), fill_w);
-            float dark_w = smoothstep(0.05f, 0.18f, cur_y) * smoothstep(0.04f, 0.60f, 1.0f - cur_y);
-            target_col += float3(0.058f, 0.048f, 0.035f) *
-                          (shadow_w * dark_w * (0.55f + 1.8f * deficit));
-            result = saturate(max(result, target_col));
-        }
+    // 3. Soft-knee hue-preserving face backlight exposure compensation
+    float auto_bl = (has_sem && (smooth_amt > 1e-4f || whiten_amt > 1e-4f))
+        ? saturate((backlight_lift - 0.04f) * 2.2f) * 0.55f
+        : 0.0f;
+    if (bl_amt > 1e-4f || auto_bl > 1e-4f) {
+        float eff_bl = max(bl_amt * (0.58f + 0.42f * backlight_lift), auto_bl);
+        float cur_luma = dot(result, float3(0.299f, 0.587f, 0.114f));
+        float shadow_w = (1.0f - smoothstep(0.42f, 0.78f, cur_luma)) *
+                         smoothstep(0.08f, 0.22f, cur_luma);
+        float gain = 1.0f + eff_bl * tone_skin_mask * 0.72f * shadow_w;
+        float lift_blend = saturate((gain - 1.0f) * 3.0f);
+        float3 lifted = result * gain;
+        float max_ch = max(lifted.r, max(lifted.g, lifted.b));
+        float3 soft_knee = lifted / (1.0f + max(float3(0.0f), lifted - 0.88f) * 1.15f);
+        result = saturate(mix(lifted, soft_knee, smoothstep(0.85f, 1.05f, max_ch) * lift_blend));
     }
 
     // 4. Whitening (tone-mapped luminance lift anchored at blacks & highlights)
@@ -418,9 +484,9 @@ fragment float4 ps_pass1_beauty(
     // 5. Rosiness (subtle warm cheek/skin blush)
     if (rosy_amt > 1e-4f) {
         float r_weight = rosy_amt * tone_skin_mask;
-        result.r = saturate(result.r + r_weight * 0.112f * (1.0f - result.r * 0.5f));
-        result.g = saturate(result.g - r_weight * 0.014f);
-        result.b = saturate(result.b - r_weight * 0.026f);
+        result.r = saturate(result.r + r_weight * 0.120f * (1.0f - result.r * 0.5f));
+        result.g = saturate(result.g - r_weight * 0.015f);
+        result.b = saturate(result.b - r_weight * 0.028f);
         float lip_sel = saturate((1.0f - lip_guard) / 0.85f);
         float face_gate = has_sem ? saturate(max(sem.r, feat_prot) * conf_fade) : 1.0f;
         float lip_y = dot(result, float3(0.299f, 0.587f, 0.114f));
@@ -430,21 +496,7 @@ fragment float4 ps_pass1_beauty(
         result.b = saturate(result.b - lip_v * 0.024f);
     }
 
-    // 6. Noise-attenuated detail sharpen (portrait/feature masked)
-    if (sharp_amt > 1e-4f) {
-        float raw_detail_y = dot(orig - blur4, float3(0.299f, 0.587f, 0.114f));
-        float sharp_noise = saturate((noise_amt - 0.22f) / 0.55f) * (1.0f - feat_prot);
-        float sharp_clamp = mix(0.16f, 0.022f, sharp_noise);
-        float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
-        float sharp_mask = has_sem
-            ? saturate(max(sem.r * 0.55f, feat_prot) * conf_fade)
-            : saturate(max(skin_prob * 0.45f, feat_prot));
-        float noise_atten = 1.0f - 0.65f * noise_amt * (1.0f - feat_prot);
-        float detail_gain = sharp_amt * (0.45f + 0.35f * feat_prot) * sharp_mask * noise_atten;
-        result = saturate(result + float3(detail_y * detail_gain));
-    }
-
-    // 7. 2D Hald/Strip LUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth; strict passthrough when has_lut < 0.5)
+    // 6. Unified 2D Hald/Strip LUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth)
     if (lut_amt > 1e-4f) {
         float3 graded = sample_2d_lut(result, u.lut_params.y, lut_tex, linear_clamp);
         float lut_w = has_sem
@@ -454,45 +506,45 @@ fragment float4 ps_pass1_beauty(
         result = mix(result, graded, lut_w);
     }
 
-    // 8. Conservative teeth de-yellowing (post-LUT; excludes dark-red tongue, gums & dark cavity)
-    if (has_sem && teeth_amt > 1e-4f) {
-        float raw_teeth = min(sem.b, teeth_amt) * conf_fade;
-        if (raw_teeth > 1e-4f) {
-            float ty = dot(result, float3(0.299f, 0.587f, 0.114f));
-            float cmax = max(result.r, max(result.g, result.b));
-            float cmin = min(result.r, min(result.g, result.b));
-            float sat = (cmax > 1e-4f) ? ((cmax - cmin) / cmax) : 0.0f;
-            float w_luma = smoothstep(0.26f, 0.45f, ty);
-            float w_not_red = 1.0f - smoothstep(0.06f, 0.16f, result.r - result.g);
-            float w_sat = 1.0f - smoothstep(0.32f, 0.55f, sat);
-            float teeth_w = raw_teeth * w_luma * w_not_red * w_sat;
-            if (teeth_w > 1e-4f) {
-                float3 deyellow = mix(result, float3(ty), clamp(teeth_w * 0.66f, 0.0f, 0.72f));
-                deyellow.b = min(1.0f, deyellow.b + teeth_w * 0.055f * (1.0f - deyellow.b));
-                deyellow += float3(teeth_w * 0.125f * (1.0f - ty));
-                result = saturate(deyellow);
-            }
+    // 7. Conservative teeth de-yellowing & brightening (post-LUT; gated against dark mouth / red tongue)
+    if (teeth_amt > 1e-4f && has_sem && sem.b > 0.05f) {
+        float cur_luma = dot(result, float3(0.299f, 0.587f, 0.114f));
+        float rb_diff = result.r - result.b;
+        if (cur_luma > 0.25f && rb_diff < 0.34f) {
+            float luma_gate = smoothstep(0.25f, 0.42f, cur_luma);
+            float red_gate = 1.0f - smoothstep(0.20f, 0.34f, rb_diff);
+            float t_w = sem.b * (0.40f + 0.60f * teeth_amt) * conf_fade * luma_gate * red_gate;
+            float3 neutral = float3(cur_luma);
+            float3 deyellow = mix(result, neutral, t_w * 0.65f);
+            deyellow.b = saturate(deyellow.b + t_w * 0.075f * (1.0f - deyellow.b));
+            result = saturate(deyellow + t_w * 0.175f * (1.0f - deyellow));
         }
     }
 
-    // 9. Subtle eye brightening (post-LUT; sclera clean-up + iris clarity + catchlight)
-    if (has_sem && eye_amt > 1e-4f) {
-        float eye_w = min(sem.a, eye_amt) * conf_fade;
-        if (eye_w > 1e-4f) {
-            float ey = dot(result, float3(0.299f, 0.587f, 0.114f));
-            float cmax = max(result.r, max(result.g, result.b));
-            float cmin = min(result.r, min(result.g, result.b));
-            float sat = (cmax > 1e-4f) ? ((cmax - cmin) / cmax) : 0.0f;
-            float sclera_w = smoothstep(0.35f, 0.65f, ey) * (1.0f - smoothstep(0.22f, 0.45f, sat));
-            float3 eye_col = result + float3(eye_w * sclera_w * 0.12f * (1.0f - ey));
-            eye_col = mix(eye_col, float3(dot(eye_col, float3(0.299f, 0.587f, 0.114f))), eye_w * sclera_w * 0.28f);
-            float iris_w = smoothstep(0.08f, 0.25f, ey) * (1.0f - 0.5f * sclera_w);
-            float3 eye_detail = orig - blur4;
-            eye_col += eye_detail * (eye_w * iris_w * 0.72f * (1.0f - 0.5f * noise_amt));
-            float catchlight = smoothstep(0.60f, 0.90f, ey);
-            eye_col += float3(eye_w * catchlight * 0.11f);
-            result = saturate(eye_col);
+    // 8. Subtle eye brightening (post-LUT; iris micro-contrast + sclera clarity + catchlight)
+    if (eye_amt > 1e-4f && has_sem && sem.a > 0.02f) {
+        float3 eye_blur = blur4;
+        if (!has_blur4) {
+            float3 e0 = decode_input_rgb(clamp(uv + float2(0.0f, -1.25f) * px, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 e1 = decode_input_rgb(clamp(uv + float2(-1.25f, 0.0f) * px, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 e2 = decode_input_rgb(clamp(uv + float2( 1.25f, 0.0f) * px, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            float3 e3 = decode_input_rgb(clamp(uv + float2(0.0f,  1.25f) * px, 0.0f, 1.0f), u, plane0, plane1, plane2, linear_clamp);
+            eye_blur = 0.25f * (e0 + e1 + e2 + e3);
         }
+        float e_w = sem.a * (0.40f + 0.60f * eye_amt) * conf_fade;
+        float3 eye_detail = orig - eye_blur;
+        float3 brightened = saturate(result + eye_detail * (e_w * 0.90f));
+        float e_luma = dot(brightened, float3(0.299f, 0.587f, 0.114f));
+        float max_c = max(brightened.r, max(brightened.g, brightened.b));
+        float min_c = min(brightened.r, min(brightened.g, brightened.b));
+        float sat = (max_c > 1e-4f) ? ((max_c - min_c) / max_c) : 0.0f;
+        float sclera_w = smoothstep(0.38f, 0.65f, e_luma) * (1.0f - smoothstep(0.18f, 0.40f, sat));
+        brightened = mix(brightened, float3(e_luma), e_w * sclera_w * 0.36f);
+        brightened += (e_w * sclera_w * 0.125f) * (1.0f - brightened);
+        float catchlight = smoothstep(0.55f, 0.88f, e_luma);
+        brightened += (e_w * catchlight * 0.14f) * (1.0f - brightened);
+        float3 contrasted = (brightened - 0.5f) * (1.0f + e_w * 0.24f) + 0.5f;
+        result = saturate(mix(brightened, contrasted, 0.55f));
     }
 
     return float4(saturate(result), 1.0f);
@@ -686,8 +738,10 @@ static inline float guided_bilateral_mask(
         }
     }
     float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : mask_tex.sample(linear_clamp, uv, level(0)).r;
-    float feather = mix(0.03f, 0.24f, saturate(u.bg_params.z));
-    return smoothstep(0.50f - feather, 0.50f + feather, guided);
+    float ef = saturate(u.bg_params.z);
+    float lo = mix(0.46f, 0.28f, ef);
+    float hi = mix(0.66f, 0.94f, ef);
+    return smoothstep(lo, hi, guided);
 }
 
 fragment float4 ps_pass3_composite(
@@ -729,7 +783,63 @@ fragment float4 ps_pass3_composite(
             bg = mix(fg, unpremul, smoothstep(0.005f, 0.04f, bw));
         }
     }
-    return float4(mix(bg, fg, alpha), 1.0f);
+    // 8-tap Color-Line Despill along hair/edge alpha band (matches DX11/GL desktop).
+    bool has_mask_on = (u.bg_params.w > 0.5f);
+    float3 fg_clean = fg;
+    if (has_mask_on && alpha > 0.02f && alpha < 0.992f) {
+        float px_scale = max(1.0f, u.tex_info.y / 720.0f);
+        float2 fg_px = px_scale / max(u.tex_info.xy, float2(64.0f, 64.0f));
+        constant float2 kDecontamOffs[8] = {
+            float2(-4.0f,  0.0f), float2( 4.0f,  0.0f),
+            float2( 0.0f, -4.0f), float2( 0.0f,  4.0f),
+            float2(-5.6f, -5.6f), float2( 5.6f, -5.6f),
+            float2(-5.6f,  5.6f), float2( 5.6f,  5.6f)
+        };
+        float3 s_rgbs[8];
+        float s_ms[8];
+        float3 b_sum = float3(0.0f);
+        float b_w = 0.0f;
+        for (int i = 0; i < 8; ++i) {
+            float2 s_uv = clamp(uv + kDecontamOffs[i] * fg_px, 0.0f, 1.0f);
+            s_ms[i] = p3_mask.sample(linear_clamp, s_uv, level(0)).r;
+            s_rgbs[i] = p3_fg.sample(linear_clamp, s_uv, level(0)).rgb;
+            float bw = 1.0f - smoothstep(0.02f, 0.18f, s_ms[i]);
+            b_sum += s_rgbs[i] * bw;
+            b_w += bw;
+        }
+        float3 b_mean = (b_w > 0.15f) ? (b_sum / b_w) : float3(0.0f);
+        float3 f_sum = float3(0.0f);
+        float f_w = 0.0f;
+        for (int j = 0; j < 8; ++j) {
+            float bg_sep = (b_w > 0.15f)
+                ? smoothstep(0.08f, 0.24f, length(s_rgbs[j] - b_mean))
+                : 1.0f;
+            float fw = smoothstep(0.72f, 0.95f, s_ms[j]) * bg_sep;
+            f_sum += s_rgbs[j] * fw;
+            f_w += fw;
+        }
+        if (f_w > 0.15f) {
+            float3 f_mean = f_sum / f_w;
+            if (b_w > 0.15f) {
+                float3 f_unmix = saturate((fg - (1.0f - alpha) * b_mean) / max(alpha, 0.22f));
+                float3 despill_target = mix(f_mean, f_unmix, smoothstep(0.15f, 0.55f, alpha));
+                float decontam_mix = (1.0f - smoothstep(0.32f, 0.96f, alpha)) * 0.84f;
+                float fg_y = dot(fg, float3(0.299f, 0.587f, 0.114f));
+                float fm_y = dot(f_mean, float3(0.299f, 0.587f, 0.114f));
+                float bm_y = dot(b_mean, float3(0.299f, 0.587f, 0.114f));
+                float backlit_rim = smoothstep(0.18f, 0.38f, bm_y - fm_y) *
+                                    smoothstep(0.04f, 0.16f, fg_y - fm_y) *
+                                    (1.0f - smoothstep(0.18f, 0.42f, fm_y));
+                float rim_mix = max(decontam_mix, backlit_rim * (1.0f - smoothstep(0.88f, 0.992f, alpha)) * 0.78f);
+                float3 clean_target = mix(despill_target, f_mean, backlit_rim * 0.75f);
+                fg_clean = mix(fg, clean_target, rim_mix);
+            } else {
+                float decontam_mix = (1.0f - smoothstep(0.25f, 0.92f, alpha)) * 0.72f;
+                fg_clean = mix(fg, f_mean, decontam_mix);
+            }
+        }
+    }
+    return float4(mix(bg, fg_clean, alpha), 1.0f);
 }
 
 struct Nv12Uniforms {
@@ -809,10 +919,11 @@ struct alignas(16) Pass1Uniforms {
     uint32_t meta_counts[4]{};
     float extra_beauty[4]{};
     float adaptive_params[4]{};
+    float extra_flags[4]{};
     float ellipses[12][4]{};
     float ellipse_trig[12][4]{};
 };
-static_assert(sizeof(Pass1Uniforms) == 544, "Pass1Uniforms layout must match MSL");
+static_assert(sizeof(Pass1Uniforms) == 560, "Pass1Uniforms layout must match MSL");
 
 struct alignas(16) Pass2Uniforms {
     float eye_warps[4][4]{};
@@ -1156,6 +1267,23 @@ uint32_t InferLutGridSize(const EffectImageInput& lut) noexcept {
     return 64u;
 }
 
+float ComputeFaceAreaScale(const FaceReshapeMeshOutput* mesh) noexcept {
+    if (!mesh || mesh->active_face_count == 0u) {
+        return 1.0f;
+    }
+    const uint32_t n = std::min(mesh->active_face_count, kMaxReshapeFaces);
+    float max_area = 0.0f;
+    for (uint32_t f = 0; f < n; ++f) {
+        max_area = std::max(max_area, mesh->faces[f].bounding_area);
+    }
+    if (max_area <= 1e-5f) {
+        return 1.0f;
+    }
+    const float t = std::clamp((max_area - 0.003f) / (0.022f - 0.003f), 0.0f, 1.0f);
+    const float smooth_t = t * t * (3.0f - 2.0f * t);
+    return 0.55f + 0.45f * smooth_t;
+}
+
 EffectFrameParams ConvertRenderInputToFrameParams(const VideoEffectRenderInput& in) noexcept {
     EffectFrameParams p{};
     p.config = in.config;
@@ -1215,7 +1343,8 @@ struct MetalEffectRenderer::Impl {
     CVMetalTextureCacheRef texture_cache = nullptr;
 
     id<MTLRenderPipelineState> pso_decode_input_bgra = nil;
-    id<MTLRenderPipelineState> pso_prepass_skin_lowfreq = nil;
+    id<MTLRenderPipelineState> pso_prepass_skin_down = nil;
+    id<MTLRenderPipelineState> pso_prepass_skin_guided = nil;
     id<MTLRenderPipelineState> pso_pass1 = nil;
     id<MTLRenderPipelineState> pso_pass2_color_only = nil;
     id<MTLRenderPipelineState> pso_pass2_mrt = nil;
@@ -1233,6 +1362,7 @@ struct MetalEffectRenderer::Impl {
     id<MTLTexture> dummy_r8_tex = nil;
 
     // GPU-only render targets (MTLStorageModePrivate)
+    RenderTarget2D rt_skin_down_half{};
     RenderTarget2D rt_skin_lowfreq{};
     RenderTarget2D rt_pass1{};
     RenderTarget2D rt_pass2_color{};
@@ -1419,7 +1549,8 @@ struct MetalEffectRenderer::Impl {
         id<MTLFunction> vs_quad = [lib newFunctionWithName:@"vs_fullscreen"];
         id<MTLFunction> vs_mesh = [lib newFunctionWithName:@"vs_mesh_warp"];
         id<MTLFunction> fs_decode_bgra = [lib newFunctionWithName:@"ps_decode_input_bgra"];
-        id<MTLFunction> fs_prepass_lf = [lib newFunctionWithName:@"ps_prepass_skin_lowfreq"];
+        id<MTLFunction> fs_prepass_down = [lib newFunctionWithName:@"ps_prepass_skin_down"];
+        id<MTLFunction> fs_prepass_guided = [lib newFunctionWithName:@"ps_prepass_skin_guided"];
         id<MTLFunction> fs_p1 = [lib newFunctionWithName:@"ps_pass1_beauty"];
         id<MTLFunction> fs_p2_color = [lib newFunctionWithName:@"ps_pass2_reshape_color_only"];
         id<MTLFunction> fs_p2_mrt = [lib newFunctionWithName:@"ps_pass2_reshape_mrt"];
@@ -1470,7 +1601,8 @@ struct MetalEffectRenderer::Impl {
         mesh_vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
 
         pso_decode_input_bgra = make_pso(vs_quad, fs_decode_bgra, nil, MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid);
-        pso_prepass_skin_lowfreq = make_pso(vs_quad, fs_prepass_lf, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_prepass_skin_down = make_pso(vs_quad, fs_prepass_down, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
+        pso_prepass_skin_guided = make_pso(vs_quad, fs_prepass_guided, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass1 = make_pso(vs_quad, fs_p1, nil, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass2_color_only = make_pso(vs_mesh, fs_p2_color, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatInvalid);
         pso_pass2_mrt = make_pso(vs_mesh, fs_p2_mrt, mesh_vdesc, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR8Unorm);
@@ -1486,7 +1618,8 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(vs_quad);
         COHAVORA_MTL_RELEASE(vs_mesh);
         COHAVORA_MTL_RELEASE(fs_decode_bgra);
-        COHAVORA_MTL_RELEASE(fs_prepass_lf);
+        COHAVORA_MTL_RELEASE(fs_prepass_down);
+        COHAVORA_MTL_RELEASE(fs_prepass_guided);
         COHAVORA_MTL_RELEASE(fs_p1);
         COHAVORA_MTL_RELEASE(fs_p2_color);
         COHAVORA_MTL_RELEASE(fs_p2_mrt);
@@ -1498,7 +1631,7 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(fs_nv12_y);
         COHAVORA_MTL_RELEASE(fs_nv12_uv);
 
-        return pso_decode_input_bgra && pso_prepass_skin_lowfreq &&
+        return pso_decode_input_bgra && pso_prepass_skin_down && pso_prepass_skin_guided &&
                pso_pass1 && pso_pass2_color_only && pso_pass2_mrt &&
                pso_mask_ema && pso_kawase_down_bg_premul &&
                pso_kawase_down && pso_kawase_up &&
@@ -1539,6 +1672,7 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(input_retire_event);
         input_retire_seq = 0;
 
+        rt_skin_down_half.Reset();
         rt_skin_lowfreq.Reset();
         rt_pass1.Reset();
         rt_pass2_color.Reset();
@@ -1577,7 +1711,8 @@ struct MetalEffectRenderer::Impl {
         COHAVORA_MTL_RELEASE(mesh_vb);
         COHAVORA_MTL_RELEASE(mesh_ib);
         COHAVORA_MTL_RELEASE(pso_decode_input_bgra);
-        COHAVORA_MTL_RELEASE(pso_prepass_skin_lowfreq);
+        COHAVORA_MTL_RELEASE(pso_prepass_skin_down);
+        COHAVORA_MTL_RELEASE(pso_prepass_skin_guided);
         COHAVORA_MTL_RELEASE(pso_pass1);
         COHAVORA_MTL_RELEASE(pso_pass2_color_only);
         COHAVORA_MTL_RELEASE(pso_pass2_mrt);
@@ -1921,7 +2056,7 @@ struct MetalEffectRenderer::Impl {
                     }
                     inbox->ready_pb = ready;
                     inbox->ready_timestamp_us = timestamp_us;
-                    inbox->ready_rotation_degrees = rotation_degrees;
+                    inbox->ready_rotation_degrees = 0u;
                     inbox->ready_allocation_id = alloc_id;
                 }
             }
@@ -1942,6 +2077,17 @@ struct MetalEffectRenderer::Impl {
         RenderTarget2D*& out_final_rt,
         std::string* out_error) noexcept {
         out_final_rt = nullptr;
+
+        const uint32_t norm_rot = (rotation_degrees % 360u);
+        const bool swap_wh = (norm_rot == 90u || norm_rot == 270u);
+        const uint32_t dst_w = swap_wh ? height : width;
+        const uint32_t dst_h = swap_wh ? width : height;
+        int rot_mode = 0;
+        if (norm_rot == 90u) rot_mode = 1;
+        else if (norm_rot == 180u) rot_mode = 2;
+        else if (norm_rot == 270u) rot_mode = 3;
+        width = dst_w;
+        height = dst_h;
 
         if (!EnsureRenderTarget(rt_pass1, width, height, MTLPixelFormatRGBA8Unorm)) {
             if (out_error) *out_error = "Failed to allocate Pass 1 Metal render target";
@@ -1995,11 +2141,8 @@ struct MetalEffectRenderer::Impl {
         const float clamped_nasolabial = std::clamp(beauty.nasolabial, 0.0f, 1.0f);
         const float clamped_backlight = std::clamp(beauty.backlight, 0.0f, 1.0f);
         const float raw_bl_lift = std::clamp(params.backlight_lift, 0.0f, 1.0f);
-        const float eff_backlight =
-            beauty_on
-                ? (clamped_backlight *
-                   ((raw_bl_lift > 1e-4f) ? raw_bl_lift : (has_semantic_mask ? 0.0f : 0.65f)))
-                : 0.0f;
+        const float under_eye_scale =
+            beauty_on ? std::max(clamped_under_eye, clamped_nasolabial) : 0.0f;
 
         const bool need_lowfreq =
             beauty_on &&
@@ -2020,12 +2163,18 @@ struct MetalEffectRenderer::Impl {
         u1.frame_size[1] = static_cast<float>(height);
         u1.frame_size[2] = 1.0f / static_cast<float>(width);
         u1.frame_size[3] = 1.0f / static_cast<float>(height);
-        u1.extra_beauty[0] = eff_backlight;
-        u1.extra_beauty[1] = beauty_on ? std::max(clamped_under_eye, clamped_nasolabial) : 0.0f;
+        u1.extra_beauty[0] = beauty_on ? clamped_backlight : 0.0f;
+        u1.extra_beauty[1] = under_eye_scale;
         u1.extra_beauty[2] = beauty_on ? std::clamp(beauty.teeth_whiten, 0.0f, 1.0f) : 0.0f;
         u1.extra_beauty[3] = beauty_on ? std::clamp(beauty.eye_brighten, 0.0f, 1.0f) : 0.0f;
         u1.adaptive_params[0] = std::clamp(params.tracking_confidence_fade, 0.0f, 1.0f);
-        u1.adaptive_params[1] = std::clamp(params.estimated_noise, 0.0f, 1.0f);
+        u1.adaptive_params[1] = raw_bl_lift;
+        u1.adaptive_params[2] = std::clamp(params.estimated_noise, 0.0f, 1.0f);
+        u1.adaptive_params[3] = 0.0f;
+        u1.extra_flags[0] = ComputeFaceAreaScale(params.reshape_mesh);
+        u1.extra_flags[1] = static_cast<float>(rot_mode);
+        u1.extra_flags[2] = 0.0f;
+        u1.extra_flags[3] = 0.0f;
 
         uint32_t active_faces = 0;
         if (params.reshape_mesh) {
@@ -2056,26 +2205,51 @@ struct MetalEffectRenderer::Impl {
         }
 
         // ---------------------------------------------------------------------
-        // PrePass (On-Demand): W/4 x H/4 Guided Low-Frequency Skin Texture
+        // PrePass (On-Demand): 2-Step W/2 -> W/4 Variance-Guided Low-Freq Skin Base
         // ---------------------------------------------------------------------
         bool has_lowfreq = false;
         if (need_lowfreq) {
+            const uint32_t w2 = std::max(1u, width / 2u);
+            const uint32_t h2 = std::max(1u, height / 2u);
             const uint32_t lw = std::max(1u, width / 4u);
             const uint32_t lh = std::max(1u, height / 4u);
-            if (EnsureRenderTarget(rt_skin_lowfreq, lw, lh, MTLPixelFormatRGBA8Unorm)) {
-                MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-                rpd.colorAttachments[0].texture = rt_skin_lowfreq.texture;
-                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            if (EnsureRenderTarget(rt_skin_down_half, w2, h2, MTLPixelFormatRGBA8Unorm) &&
+                EnsureRenderTarget(rt_skin_lowfreq, lw, lh, MTLPixelFormatRGBA8Unorm)) {
+                {
+                    MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                    rpd.colorAttachments[0].texture = rt_skin_down_half.texture;
+                    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-                [enc setViewport:(MTLViewport){0.0, 0.0, double(lw), double(lh), 0.0, 1.0}];
-                [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
-                [enc setFragmentTexture:(in_tex0 != nil ? in_tex0 : dummy_rgba_tex) atIndex:0];
-                [enc setFragmentTexture:(in_tex1 != nil ? in_tex1 : dummy_rgba_tex) atIndex:1];
-                [enc setFragmentTexture:(in_tex2 != nil ? in_tex2 : dummy_rgba_tex) atIndex:2];
-                EncodeFullscreenDraw(enc, pso_prepass_skin_lowfreq, linear_clamp);
-                [enc endEncoding];
+                    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                    [enc setViewport:(MTLViewport){0.0, 0.0, double(w2), double(h2), 0.0, 1.0}];
+                    [enc setFragmentBytes:&u1 length:sizeof(u1) atIndex:0];
+                    [enc setFragmentTexture:(in_tex0 != nil ? in_tex0 : dummy_rgba_tex) atIndex:0];
+                    [enc setFragmentTexture:(in_tex1 != nil ? in_tex1 : dummy_rgba_tex) atIndex:1];
+                    [enc setFragmentTexture:(in_tex2 != nil ? in_tex2 : dummy_rgba_tex) atIndex:2];
+                    EncodeFullscreenDraw(enc, pso_prepass_skin_down, linear_clamp);
+                    [enc endEncoding];
+                }
+                {
+                    KawaseUniforms gu{};
+                    gu.k_params[0] = 1.0f / static_cast<float>(w2);
+                    gu.k_params[1] = 1.0f / static_cast<float>(h2);
+                    gu.k_params[2] = 0.008f + 0.022f * clamped_smooth +
+                                     0.015f * std::clamp(params.estimated_noise, 0.0f, 1.0f);
+                    gu.k_params[3] = 1.75f;
+
+                    MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                    rpd.colorAttachments[0].texture = rt_skin_lowfreq.texture;
+                    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+                    [enc setViewport:(MTLViewport){0.0, 0.0, double(lw), double(lh), 0.0, 1.0}];
+                    [enc setFragmentBytes:&gu length:sizeof(gu) atIndex:0];
+                    [enc setFragmentTexture:rt_skin_down_half.texture atIndex:0];
+                    EncodeFullscreenDraw(enc, pso_prepass_skin_guided, linear_clamp);
+                    [enc endEncoding];
+                }
                 has_lowfreq = true;
             }
         }
@@ -2968,7 +3142,7 @@ bool MetalEffectRenderer::ProcessNativeFrame(
                 *final_rgba,
                 eff_params.color_matrix,
                 eff_params.color_range,
-                in_frame.rotation_degrees,
+                0u,
                 in_frame.timestamp_us,
                 eff_params.output_path,
                 out_frame,
@@ -3041,7 +3215,7 @@ bool MetalEffectRenderer::ProcessCpuToNative(
                 *final_rgba,
                 params.color_matrix,
                 params.color_range,
-                in_frame.rotation_degrees,
+                0u,
                 in_frame.timestamp_us,
                 params.output_path,
                 out_frame,
@@ -3170,7 +3344,7 @@ bool MetalEffectRenderer::ProcessCpuToCpuFallback(
         out_frame->format_cap = COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA;
         out_frame->width = dst_w;
         out_frame->height = dst_h;
-        out_frame->rotation_degrees = in_frame.rotation_degrees;
+        out_frame->rotation_degrees = 0u;
         out_frame->plane_count = 1u;
         out_frame->timestamp_us = in_frame.timestamp_us;
 

@@ -46,6 +46,8 @@ export class EntryRuntimeBridge {
   private static hostListener: EntryHostListener | null = null;
   private static pendingWantCommands: Array<EntryAbilityWantCommand> = [];
   private static pendingPushToken: string = '';
+  private static lastDarkContentBackground: boolean = false;
+  private static readonly lightStatusBarOwners: Set<string> = new Set<string>();
 
   public static hasHostListener(): boolean {
     return EntryRuntimeBridge.hostListener !== null;
@@ -127,6 +129,7 @@ export class EntryRuntimeBridge {
   }
 
   public static dispatchAbilityDestroy(): void {
+    EntryRuntimeBridge.lightStatusBarOwners.clear();
     if (EntryRuntimeBridge.hostListener !== null && EntryRuntimeBridge.hostListener.onHostDestroy !== undefined) {
       EntryRuntimeBridge.hostListener.onHostDestroy();
     }
@@ -166,20 +169,42 @@ export class EntryRuntimeBridge {
     }
   }
 
-  public static async updateSystemBarAppearance(darkContentBackground: boolean): Promise<void> {
+  private static async applyCurrentSystemBarAppearance(): Promise<void> {
     if (EntryRuntimeBridge.mainWindow === null) {
       return;
     }
-    const contentHex: string = darkContentBackground ? '#FFFFFF' : '#0F172A';
+    const statusDarkBg: boolean =
+      EntryRuntimeBridge.lastDarkContentBackground || EntryRuntimeBridge.lightStatusBarOwners.size > 0;
+    const statusContentHex: string = statusDarkBg ? '#FFFFFF' : '#0F172A';
+    // Keep bottom navigation/indicator bar aligned with the underlying sheet/page theme so light sheets stay legible.
+    const navContentHex: string = EntryRuntimeBridge.lastDarkContentBackground ? '#FFFFFF' : '#0F172A';
     try {
       await EntryRuntimeBridge.mainWindow.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
-        statusBarContentColor: contentHex,
+        statusBarContentColor: statusContentHex,
         navigationBarColor: '#00000000',
-        navigationBarContentColor: contentHex
+        navigationBarContentColor: navContentHex
       });
     } catch (_err) {
     }
+  }
+
+  public static async updateSystemBarAppearance(darkContentBackground: boolean): Promise<void> {
+    EntryRuntimeBridge.lastDarkContentBackground = darkContentBackground;
+    await EntryRuntimeBridge.applyCurrentSystemBarAppearance();
+  }
+
+  public static async setLightStatusBarOverride(ownerKey: string, enabled: boolean): Promise<void> {
+    const key: string = ownerKey.trim();
+    if (key.length === 0) {
+      return;
+    }
+    if (enabled) {
+      EntryRuntimeBridge.lightStatusBarOwners.add(key);
+    } else {
+      EntryRuntimeBridge.lightStatusBarOwners.delete(key);
+    }
+    await EntryRuntimeBridge.applyCurrentSystemBarAppearance();
   }
 
   public static async setSystemBarVisible(visible: boolean): Promise<void> {

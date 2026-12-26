@@ -517,6 +517,8 @@ VisionPackAssetPaths GetVisionPackAssetPaths(uint32_t backend_kind) noexcept {
                 "blazeface_short_range_128.onnx",
                 "face_landmarker_v2_256_478.onnx",
                 "selfie_segmenter_256x144.onnx",
+                "ort/pphumanseg_192.onnx",
+                "pphumanseg_192.onnx",
             };
         case 2: // InferenceBackendKind::LiteRt
             return VisionPackAssetPaths{
@@ -526,6 +528,8 @@ VisionPackAssetPaths GetVisionPackAssetPaths(uint32_t backend_kind) noexcept {
                 "blazeface_short_range_128.tflite",
                 "face_landmarker_v2_256_478.tflite",
                 "selfie_segmenter_256x144.tflite",
+                "litert/pphumanseg_192.tflite",
+                "pphumanseg_192.tflite",
             };
         case 3: // InferenceBackendKind::MindSporeLite
             return VisionPackAssetPaths{
@@ -535,6 +539,8 @@ VisionPackAssetPaths GetVisionPackAssetPaths(uint32_t backend_kind) noexcept {
                 "blazeface_short_range_128.ms",
                 "face_landmarker_v2_256_478.ms",
                 "selfie_segmenter_256x144.ms",
+                "mslite/pphumanseg_192.ms",
+                "pphumanseg_192.ms",
             };
         case 4: // InferenceBackendKind::CoreMl
             return VisionPackAssetPaths{
@@ -544,6 +550,8 @@ VisionPackAssetPaths GetVisionPackAssetPaths(uint32_t backend_kind) noexcept {
                 "blazeface_short_range_128.mlmodel",
                 "face_landmarker_v2_256_478.mlmodel",
                 "selfie_segmenter_256x144.mlmodel",
+                "coreml/pphumanseg_192.mlmodel",
+                "pphumanseg_192.mlmodel",
             };
         default:
             return VisionPackAssetPaths{};
@@ -691,6 +699,35 @@ void EnsureDefaultPackDownloadCallbackRegistered() {
         });
     st.default_downloader_registered = true;
 #endif
+}
+
+std::string ResolveVisionModelPacksDirectory(
+    const std::string& default_model_packs_dir) {
+    std::string override_dir;
+#if defined(_WIN32)
+    char* raw = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&raw, &len, "COHAVORA_MODEL_PACKS_DIR") == 0 && raw != nullptr) {
+        override_dir.assign(raw);
+        std::free(raw);
+    }
+#else
+    if (const char* raw = std::getenv("COHAVORA_MODEL_PACKS_DIR")) {
+        override_dir.assign(raw);
+    }
+#endif
+    while (!override_dir.empty() &&
+           std::isspace(static_cast<unsigned char>(override_dir.front()))) {
+        override_dir.erase(override_dir.begin());
+    }
+    while (!override_dir.empty() &&
+           std::isspace(static_cast<unsigned char>(override_dir.back()))) {
+        override_dir.pop_back();
+    }
+    if (!override_dir.empty()) {
+        return override_dir;
+    }
+    return default_model_packs_dir;
 }
 
 std::string ConfigureVisionPackEnvironmentForDirectory(const std::string& model_packs_dir) {

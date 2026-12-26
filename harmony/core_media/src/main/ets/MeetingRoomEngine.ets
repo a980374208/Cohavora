@@ -10,6 +10,7 @@ import {
   KernelNativeBridge,
   KernelTrackKind,
   KernelTrackSource,
+  KernelVideoFormat,
   KernelVideoLayoutMode,
   NativeAttachmentStep,
   NativeAttachmentStepListResult,
@@ -65,6 +66,7 @@ import {
   UserSettings,
   VideoCodecPreference,
   VideoEncoderMode,
+  VideoQualityPreset,
   WhiteboardScene,
   WhiteboardStroke,
   cloneChatMessages,
@@ -138,7 +140,11 @@ import {
 } from './NativeSessionLifecycleDriver';
 import { OhosAudioFocusController } from './OhosAudioFocusController';
 import { OhosAudioRouteController } from './OhosAudioRouteController';
-import { OhosCameraCapturer } from './OhosCameraCapturer';
+import {
+  CameraCaptureDimensions,
+  OhosCameraCapturer,
+  dimensionsForPreset
+} from './OhosCameraCapturer';
 import {
   OhosScreenShareManager,
   ScreenShareFailureReason,
@@ -251,6 +257,14 @@ export class MeetingRoomEngine {
   private activeRoomSid: string = '';
   private audioSourceHandle: number = 0;
   private attachedEffectVideoSourceHandle: number = 0;
+  private readonly settingsPreviewLeases: Set<number> = new Set<number>();
+  private nextSettingsPreviewLeaseId: number = 1;
+  private settingsPreviewVideoSourceHandle: number = 0;
+  private settingsPreviewCameraHandle: number = 0;
+  private settingsPreviewFrontCamera: boolean = true;
+  private settingsPreviewPreset: VideoQualityPreset = VideoQualityPreset.HD_720P;
+  private settingsPreviewDisplayListener: ((displayId: number) => void) | null = null;
+  private settingsPreviewOpChain: Promise<void> = Promise.resolve();
   private micTrackSid: string = '';
   private micCaptureHandle: number = 0;
   private micEnsurePromise: Promise<void> | null = null;
@@ -989,8 +1003,8 @@ export class MeetingRoomEngine {
       this.mediaEffectsController.bindRuntime(this.state.e2eeEnabled, packDir);
       this.mediaEffectsController.configureVisionPackDownload(
         BUILTIN_VISION_EFFECT_PACK_ID,
-        'https://github.com/a980374208/Cohavora/releases/latest/download/cohavora.vision.effects.litert.v1.chvpack',
-        `${packDir}/cohavora.vision.effects.litert.v1.chvpack`
+        'https://github.com/a980374208/Cohavora/releases/latest/download/cohavora.vision.effects.mslite.v1.chvpack',
+        `${packDir}/cohavora.vision.effects.mslite.v1.chvpack`
       );
     } else {
       this.mediaEffectsController.setE2eeRequired(this.state.e2eeEnabled);
@@ -1039,6 +1053,261 @@ export class MeetingRoomEngine {
     if (prev > 0) {
       this.mediaEffectsController.detachVideoSource(prev);
     }
+  }
+
+  public isSettingsCameraPreviewActive(): boolean {
+    return this.settingsPreviewCameraHandle > 0 && this.settingsPreviewVideoSourceHandle > 0;
+  }
+
+  public isSettingsPreviewFrontCamera(): boolean {
+    return this.settingsPreviewFrontCamera;
+  }
+
+  private readSettingsPreviewRotationDeg(): number {
+    try {
+      const d = display.getDefaultDisplaySync();
+      const rot: number = d.rotation;
+      if (rot === 1) return 90;
+      if (rot === 2) return 180;
+      if (rot === 3) return 270;
+      return 0;
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'readSettingsPreviewRotation', CohavoraLogger.formatSafeError(err as Object));
+      return 0;
+    }
+  }
+
+  private applySettingsPreviewDisplayRotation(): void {
+    if (this.settingsPreviewCameraHandle <= 0) {
+      return;
+    }
+    const deg: number = this.readSettingsPreviewRotationDeg();
+    try {
+      KernelNativeBridge.cameraCaptureSetDisplayRotation(this.settingsPreviewCameraHandle, deg);
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'applySettingsPreviewRotation', CohavoraLogger.formatSafeError(err as Object));
+    }
+  }
+
+  private registerSettingsPreviewDisplayObserver(): void {
+    this.applySettingsPreviewDisplayRotation();
+    if (this.settingsPreviewDisplayListener !== null) {
+      return;
+    }
+    const listener = (_displayId: number): void => {
+      this.applySettingsPreviewDisplayRotation();
+    };
+    this.settingsPreviewDisplayListener = listener;
+    try {
+      display.on('change', listener);
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'registerSettingsPreviewDisplay', CohavoraLogger.formatSafeError(err as Object));
+      this.settingsPreviewDisplayListener = null;
+    }
+  }
+
+  private unregisterSettingsPreviewDisplayObserver(): void {
+    if (this.settingsPreviewDisplayListener !== null) {
+      try {
+        display.off('change', this.settingsPreviewDisplayListener);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'unregisterSettingsPreviewDisplay', CohavoraLogger.formatSafeError(err as Object));
+      }
+      this.settingsPreviewDisplayListener = null;
+    }
+  }
+
+  private teardownSettingsPreviewPipeline(): void {
+    this.unregisterSettingsPreviewDisplayObserver();
+    const camH: number = this.settingsPreviewCameraHandle;
+    this.settingsPreviewCameraHandle = 0;
+    if (camH > 0) {
+      try {
+        KernelNativeBridge.cameraCaptureStop(camH);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'teardownSettingsPreview.stopCam', CohavoraLogger.formatSafeError(err as Object));
+      }
+      try {
+        KernelNativeBridge.cameraCaptureDestroy(camH);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'teardownSettingsPreview.destroyCam', CohavoraLogger.formatSafeError(err as Object));
+      }
+    }
+    const srcH: number = this.settingsPreviewVideoSourceHandle;
+    this.settingsPreviewVideoSourceHandle = 0;
+    if (srcH > 0) {
+      if (this.attachedEffectVideoSourceHandle === srcH) {
+        this.attachedEffectVideoSourceHandle = 0;
+      }
+      this.mediaEffectsController.detachVideoSource(srcH);
+      try {
+        KernelNativeBridge.videoSourceDestroy(srcH);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'teardownSettingsPreview.destroySrc', CohavoraLogger.formatSafeError(err as Object));
+      }
+    }
+  }
+
+  private startSettingsPreviewPipeline(frontCamera: boolean, preset: VideoQualityPreset): boolean {
+    this.teardownSettingsPreviewPipeline();
+    const dims: CameraCaptureDimensions = dimensionsForPreset(preset);
+    let srcHandle: number = 0;
+    let camHandle: number = 0;
+    try {
+      KernelNativeBridge.ensureRuntimeInitialized();
+      srcHandle = KernelNativeBridge.videoSourceCreate({
+        width: dims.width,
+        height: dims.height,
+        fps: dims.fps,
+        format: KernelVideoFormat.NV21
+      });
+      if (srcHandle <= 0) {
+        return false;
+      }
+      this.settingsPreviewVideoSourceHandle = srcHandle;
+      this.ensureMediaEffectsRuntimeBound();
+      if (this.mediaEffectsController.attachVideoSource(srcHandle)) {
+        this.attachedEffectVideoSourceHandle = srcHandle;
+      }
+      camHandle = KernelNativeBridge.cameraCaptureCreate(
+        {
+          width: dims.width,
+          height: dims.height,
+          fps: dims.fps,
+          frontCamera: frontCamera
+        },
+        srcHandle,
+        (_stateCode: number, _errorCode: number): void => {}
+      );
+      if (camHandle <= 0 || !KernelNativeBridge.cameraCaptureStart(camHandle)) {
+        if (camHandle > 0) {
+          try { KernelNativeBridge.cameraCaptureStop(camHandle); } catch (_) {}
+          try { KernelNativeBridge.cameraCaptureDestroy(camHandle); } catch (_) {}
+        }
+        this.teardownSettingsPreviewPipeline();
+        return false;
+      }
+      this.settingsPreviewCameraHandle = camHandle;
+      this.settingsPreviewFrontCamera = frontCamera;
+      this.settingsPreviewPreset = preset;
+      this.registerSettingsPreviewDisplayObserver();
+      return true;
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'startSettingsPreviewPipeline', err as Object);
+      if (camHandle > 0 && camHandle !== this.settingsPreviewCameraHandle) {
+        try { KernelNativeBridge.cameraCaptureStop(camHandle); } catch (_) {}
+        try { KernelNativeBridge.cameraCaptureDestroy(camHandle); } catch (_) {}
+      }
+      this.teardownSettingsPreviewPipeline();
+      return false;
+    }
+  }
+
+  public async acquireSettingsCameraPreview(
+    frontCamera: boolean,
+    preset: VideoQualityPreset = VideoQualityPreset.HD_720P,
+    requestPermission: boolean = true
+  ): Promise<number> {
+    let resultLease: number = 0;
+    const nextRun: Promise<void> = this.settingsPreviewOpChain.then(async (): Promise<void> => {
+      if (this.roomHandle > 0 && this.state.cameraEnabled) {
+        resultLease = 0;
+        return;
+      }
+      if (requestPermission) {
+        const granted: boolean = await OhosCameraCapturer.ensureCameraPermission(this.context);
+        if (!granted) {
+          resultLease = -1;
+          return;
+        }
+      }
+      if (this.roomHandle > 0 && this.state.cameraEnabled) {
+        resultLease = 0;
+        return;
+      }
+      if (this.isSettingsCameraPreviewActive()) {
+        if (this.settingsPreviewFrontCamera !== frontCamera) {
+          this.switchSettingsPreviewCameraInternal(frontCamera);
+        }
+      } else {
+        const ok: boolean = this.startSettingsPreviewPipeline(frontCamera, preset);
+        if (!ok) {
+          resultLease = 0;
+          return;
+        }
+      }
+      const leaseId: number = this.nextSettingsPreviewLeaseId;
+      this.nextSettingsPreviewLeaseId += 1;
+      this.settingsPreviewLeases.add(leaseId);
+      resultLease = leaseId;
+    });
+    this.settingsPreviewOpChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'settingsPreviewAcquireChain', err);
+    });
+    await nextRun;
+    return resultLease;
+  }
+
+  public async releaseSettingsCameraPreview(leaseId: number): Promise<void> {
+    if (leaseId <= 0) {
+      return;
+    }
+    const nextRun: Promise<void> = this.settingsPreviewOpChain.then(async (): Promise<void> => {
+      this.settingsPreviewLeases.delete(leaseId);
+      if (this.settingsPreviewLeases.size === 0) {
+        this.teardownSettingsPreviewPipeline();
+      }
+    });
+    this.settingsPreviewOpChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'settingsPreviewReleaseChain', err);
+    });
+    await nextRun;
+  }
+
+  private switchSettingsPreviewCameraInternal(frontCamera: boolean): boolean {
+    if (!this.isSettingsCameraPreviewActive()) {
+      return false;
+    }
+    if (this.settingsPreviewFrontCamera === frontCamera) {
+      return true;
+    }
+    try {
+      const switched: boolean = KernelNativeBridge.cameraCaptureSwitchFacing(
+        this.settingsPreviewCameraHandle,
+        frontCamera
+      );
+      if (switched) {
+        this.settingsPreviewFrontCamera = frontCamera;
+        this.applySettingsPreviewDisplayRotation();
+        return true;
+      }
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'switchSettingsPreviewFacing', CohavoraLogger.formatSafeError(err as Object));
+    }
+    return this.startSettingsPreviewPipeline(frontCamera, this.settingsPreviewPreset);
+  }
+
+  public async switchSettingsPreviewCamera(frontCamera: boolean): Promise<boolean> {
+    let ok: boolean = false;
+    const nextRun: Promise<void> = this.settingsPreviewOpChain.then(async (): Promise<void> => {
+      ok = this.switchSettingsPreviewCameraInternal(frontCamera);
+    });
+    this.settingsPreviewOpChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'settingsPreviewSwitchChain', err);
+    });
+    await nextRun;
+    return ok;
+  }
+
+  public async stopAllSettingsCameraPreviews(): Promise<void> {
+    const nextRun: Promise<void> = this.settingsPreviewOpChain.then(async (): Promise<void> => {
+      this.settingsPreviewLeases.clear();
+      this.teardownSettingsPreviewPipeline();
+    });
+    this.settingsPreviewOpChain = nextRun.catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'settingsPreviewStopAllChain', err);
+    });
+    await nextRun;
   }
 
   private ensureDanmakuPollConfigured(): void {
@@ -1587,6 +1856,7 @@ export class MeetingRoomEngine {
     this.state.connected = false;
     this.recorder.stop();
     await this.screenShareManager.stopScreenShare(this.roomHandle);
+    await this.stopAllSettingsCameraPreviews();
     this.detachLocalCameraEffectsSource();
     await this.cameraCapturer.stopCapture(this.roomHandle);
     await this.stopMicrophonePublish();
@@ -1845,6 +2115,7 @@ export class MeetingRoomEngine {
       const gen: number = this.currentRoomGeneration;
       const room: number = this.roomHandle;
       if (outcome.effectiveValue && room > 0) {
+        await this.stopAllSettingsCameraPreviews();
         const videoCodec: string = resolvePublishVideoCodec(
           this.settings.videoCodecPreference,
           this.settings.videoEncoderMode,

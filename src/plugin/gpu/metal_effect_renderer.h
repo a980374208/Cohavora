@@ -108,6 +108,10 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool AppliesInputRotation() const noexcept override {
+        return true;
+    }
+
     // Zero-copy GPU->GPU path: consumes LK_NATIVE_FRAME_METAL_CVPIXELBUFFER (CVPixelBufferRef)
     // and outputs pooled NV12 CVPixelBufferRef with MTLSharedEvent ready_sync and release_fn.
     // Zero CPU readback on normal native path.

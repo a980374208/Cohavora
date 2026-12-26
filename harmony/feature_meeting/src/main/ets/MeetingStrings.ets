@@ -1409,6 +1409,12 @@ export class MeetingStrings {
         tabBeauty: 'Beauty',
         tabReshape: 'Reshape',
         tabPlugins: 'Plugins',
+        vbgSectionTitle: 'Background & Presets',
+        vbgPresetOff: 'Off',
+        vbgPresetBlur: 'Blur',
+        vbgPresetStudioBlue: 'Soft Studio',
+        vbgPresetWarmOffice: 'Warm Office',
+        vbgPresetMintGlass: 'Mint Glass',
         addCustomImageBtn: '+ Photo',
         removeCustomBtn: 'Remove',
         blurStrengthLabel: 'Background Blur',
@@ -1444,7 +1450,18 @@ export class MeetingStrings {
         inspectSchemaBtn: 'Params',
         schemaSectionTitle: 'Dynamic Schema Controls',
         schemaEmptyHint: 'Select a plugin or tap Params to inspect schema properties.',
-        pickImageFailed: 'Unable to import selected background image'
+        pickImageFailed: 'Unable to import selected background image',
+        compareOriginalLabel: 'Hold to Compare',
+        compareOriginalActiveLabel: 'Original preview (background kept)',
+        compareOriginalActivePlainLabel: 'Original preview',
+        aiStatusRealModelLabel: 'AI Engine Ready',
+        aiStatusDownloadingLabel: 'Downloading models…',
+        aiStatusFallbackLabel: 'Basic mode (Tap to download)',
+        previewCameraOffHint: 'Camera is off',
+        previewEnableCameraBtn: 'Enable Camera Preview',
+        previewPermissionDeniedHint: 'Camera permission is needed for live effect preview',
+        previewGrantCameraBtn: 'Grant & Preview',
+        switchCameraLabel: 'Switch Camera'
       };
     }
     return {
@@ -1455,6 +1472,12 @@ export class MeetingStrings {
       tabBeauty: '肤质美颜',
       tabReshape: '五官微调',
       tabPlugins: '插件列表',
+      vbgSectionTitle: '背景模式与预设',
+      vbgPresetOff: '关闭',
+      vbgPresetBlur: '背景虚化',
+      vbgPresetStudioBlue: '柔光影棚',
+      vbgPresetWarmOffice: '暖色办公',
+      vbgPresetMintGlass: '薄荷玻璃',
       addCustomImageBtn: '+ 自定义图',
       removeCustomBtn: '移除',
       blurStrengthLabel: '背景虚化强度',
@@ -1490,7 +1513,18 @@ export class MeetingStrings {
       inspectSchemaBtn: '参数',
       schemaSectionTitle: '动态 Schema 参数面板',
       schemaEmptyHint: '点击插件右侧“参数”查看或调整声明式属性。',
-      pickImageFailed: '导入自定义背景图失败'
+      pickImageFailed: '导入自定义背景图失败',
+      compareOriginalLabel: '长按对比原图',
+      compareOriginalActiveLabel: '正在对比原图（背景保护保持开启）',
+      compareOriginalActivePlainLabel: '正在对比原图',
+      aiStatusRealModelLabel: 'AI 引擎就绪',
+      aiStatusDownloadingLabel: '模型下载中…',
+      aiStatusFallbackLabel: '基础模式（点击下载模型）',
+      previewCameraOffHint: '摄像头未开启',
+      previewEnableCameraBtn: '开启摄像头以预览',
+      previewPermissionDeniedHint: '需要摄像头权限以实时预览特效',
+      previewGrantCameraBtn: '授权并开启预览',
+      switchCameraLabel: '切换摄像头'
     };
   }
 }

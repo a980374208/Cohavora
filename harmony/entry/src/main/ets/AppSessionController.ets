@@ -134,7 +134,11 @@ import {
   ModerationCommandType,
   OhosFileExporter,
   StructuredMeetingMinutes,
+  VideoEffectConfigUi,
+  VirtualBackgroundModeUi,
+  createDefaultVideoEffectConfig,
   getAggregateBoundXComponentRenderStats,
+  parseVirtualBackgroundModeWire,
   resolveSharePresetOptions
 } from 'core_media';
 import {
@@ -5770,6 +5774,102 @@ export class AppSessionController
     if (method === 'check_update') {
       await this.checkForUpdates();
       out['phase'] = this.snapshot.updateState.phase;
+      return JSON.stringify(out);
+    }
+    if (method === 'GetVideoEffectDiagnostics') {
+      this.meetingEngine.ensureMediaEffectsRuntimeBound();
+      const fx: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+      const rawDiag: string = fx.getVideoEffectDiagnosticsJson();
+      const parsedDiag: Record<string, Object> | null =
+        rawDiag.length > 0 ? JsonFieldReader.parseRecord(rawDiag) : null;
+      out['ok'] = true;
+      out['runtimeBound'] = fx.getState().runtimeBound;
+      out['packDir'] = `${this.context.filesDir}/model_packs`;
+      const emptyDiag: Record<string, Object> = {};
+      out['videoDiagnostics'] = (parsedDiag ?? emptyDiag) as Object;
+      return JSON.stringify(out);
+    }
+    if (method === 'SetVideoEffectConfig') {
+      this.meetingEngine.ensureMediaEffectsRuntimeBound();
+      const fx: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+      const cfg: VideoEffectConfigUi = createDefaultVideoEffectConfig();
+      const rawMode: string = JsonFieldReader.str(args, 'backgroundMode').trim().toLowerCase();
+      if (rawMode === 'preset' || rawMode === 'image') {
+        cfg.virtualBackground.mode = VirtualBackgroundModeUi.IMAGE;
+        const presetId: string = JsonFieldReader.str(args, 'backgroundPresetId').trim();
+        const imgPath: string = JsonFieldReader.str(args, 'imagePath').trim();
+        if (imgPath.length > 0) {
+          cfg.virtualBackground.imagePath = imgPath;
+        } else if (presetId.length > 0) {
+          cfg.virtualBackground.imagePath = presetId.startsWith('preset://') ? presetId : `preset://${presetId}`;
+        }
+      } else if (rawMode.length > 0) {
+        cfg.virtualBackground.mode = parseVirtualBackgroundModeWire(rawMode);
+      }
+      if (args['blurStrength'] !== undefined) {
+        cfg.virtualBackground.blurStrength = JsonFieldReader.num(args, 'blurStrength', cfg.virtualBackground.blurStrength);
+      }
+      if (args['edgeFeather'] !== undefined) {
+        cfg.virtualBackground.edgeFeather = JsonFieldReader.num(args, 'edgeFeather', cfg.virtualBackground.edgeFeather);
+      }
+      const skinSmoothing: number = JsonFieldReader.num(args, 'skinSmoothing', 0);
+      if (args['skinSmoothing'] !== undefined) {
+        cfg.beauty.smooth = skinSmoothing;
+        cfg.beauty.enabled = skinSmoothing > 0 || cfg.beauty.enabled;
+      }
+      if (args['backlightBoost'] !== undefined) {
+        const bl: number = JsonFieldReader.num(args, 'backlightBoost', 0);
+        cfg.beauty.backlight = bl;
+        cfg.beauty.enabled = bl > 0 || cfg.beauty.enabled;
+      }
+      if (args['lutId'] !== undefined) {
+        cfg.beauty.lutId = JsonFieldReader.str(args, 'lutId').trim();
+      }
+      if (args['lutStrength'] !== undefined) {
+        const ls: number = JsonFieldReader.num(args, 'lutStrength', 0);
+        cfg.beauty.lutStrength = ls;
+        cfg.beauty.enabled = ls > 0 || cfg.beauty.enabled;
+      }
+      if (args['faceSlimming'] !== undefined) {
+        const slim: number = JsonFieldReader.num(args, 'faceSlimming', 0);
+        cfg.reshape.slimFace = slim;
+        cfg.reshape.enabled = slim > 0 || cfg.reshape.enabled;
+      }
+      if (args['eyeEnlarge'] !== undefined) {
+        const eye: number = JsonFieldReader.num(args, 'eyeEnlarge', 0);
+        cfg.reshape.eyeEnlarge = eye;
+        cfg.reshape.enabled = eye > 0 || cfg.reshape.enabled;
+      }
+      if (args['cheekLift'] !== undefined) {
+        const jaw: number = JsonFieldReader.num(args, 'cheekLift', 0);
+        cfg.reshape.jawSlim = jaw;
+        cfg.reshape.enabled = jaw > 0 || cfg.reshape.enabled;
+      }
+      const ok: boolean = fx.setVideoEffectConfig(cfg);
+      const rawDiag: string = fx.getVideoEffectDiagnosticsJson();
+      const parsedDiag: Record<string, Object> | null =
+        rawDiag.length > 0 ? JsonFieldReader.parseRecord(rawDiag) : null;
+      out['ok'] = ok;
+      const emptyDiag: Record<string, Object> = {};
+      out['videoDiagnostics'] = (parsedDiag ?? emptyDiag) as Object;
+      return JSON.stringify(out);
+    }
+    if (method === 'StartSettingsCameraPreview') {
+      this.meetingEngine.ensureMediaEffectsRuntimeBound();
+      const front: boolean = JsonFieldReader.bool(args, 'front', true);
+      const leaseId: number = await this.meetingEngine.acquireSettingsCameraPreview(front);
+      out['ok'] = leaseId > 0;
+      out['leaseId'] = leaseId;
+      return JSON.stringify(out);
+    }
+    if (method === 'StopSettingsCameraPreview') {
+      const leaseId: number = JsonFieldReader.num(args, 'leaseId', 0);
+      if (leaseId > 0) {
+        await this.meetingEngine.releaseSettingsCameraPreview(leaseId);
+      } else {
+        await this.meetingEngine.stopAllSettingsCameraPreviews();
+      }
+      out['ok'] = true;
       return JSON.stringify(out);
     }
     out['error'] = `Unknown method: ${method}`;

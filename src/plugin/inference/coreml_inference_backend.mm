@@ -382,7 +382,8 @@ CVPixelBufferRef CreateLetterboxedBgraPixelBuffer(
     const InferenceFrameView& frame,
     uint32_t dst_w,
     uint32_t dst_h,
-    detail::LetterboxTransform& out_lb) noexcept {
+    detail::LetterboxTransform& out_lb,
+    const detail::LetterboxTransform* explicit_lb = nullptr) noexcept {
     out_lb = detail::LetterboxTransform{};
     if (frame.width == 0 || frame.height == 0 || dst_w == 0 || dst_h == 0) {
         return nullptr;
@@ -405,16 +406,20 @@ CVPixelBufferRef CreateLetterboxedBgraPixelBuffer(
         CVPixelBufferRelease(pb);
         return nullptr;
     }
-    const float src_aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
-    const float dst_aspect = static_cast<float>(dst_w) / static_cast<float>(dst_h);
-    if (src_aspect > dst_aspect) {
-        out_lb.scale_x = 1.0f;
-        out_lb.scale_y = dst_aspect / src_aspect;
-        out_lb.pad_y = 0.5f * (1.0f - out_lb.scale_y);
-    } else if (src_aspect < dst_aspect) {
-        out_lb.scale_y = 1.0f;
-        out_lb.scale_x = src_aspect / dst_aspect;
-        out_lb.pad_x = 0.5f * (1.0f - out_lb.scale_x);
+    if (explicit_lb) {
+        out_lb = *explicit_lb;
+    } else {
+        const float src_aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
+        const float dst_aspect = static_cast<float>(dst_w) / static_cast<float>(dst_h);
+        if (src_aspect > dst_aspect) {
+            out_lb.scale_x = 1.0f;
+            out_lb.scale_y = dst_aspect / src_aspect;
+            out_lb.pad_y = 0.5f * (1.0f - out_lb.scale_y);
+        } else if (src_aspect < dst_aspect) {
+            out_lb.scale_y = 1.0f;
+            out_lb.scale_x = src_aspect / dst_aspect;
+            out_lb.pad_x = 0.5f * (1.0f - out_lb.scale_x);
+        }
     }
     const float fw = static_cast<float>(frame.width);
     const float fh = static_cast<float>(frame.height);
@@ -427,9 +432,17 @@ CVPixelBufferRef CreateLetterboxedBgraPixelBuffer(
         CVPixelBufferRelease(pb);
         return nullptr;
     }
+    const uint32_t eff_h =
+        (out_lb.bottom_replicate_pad > 0u && dst_h > out_lb.bottom_replicate_pad + 16u)
+            ? (dst_h - out_lb.bottom_replicate_pad)
+            : dst_h;
     for (uint32_t dy = 0; dy < dst_h; ++dy) {
         uint8_t* row = dst_base + size_t{dy} * dst_stride;
-        const float tv = (static_cast<float>(dy) + 0.5f) / static_cast<float>(dst_h);
+        const uint32_t sample_dy =
+            (out_lb.bottom_replicate_pad > 0u && dy >= eff_h && out_lb.pad_y <= 1e-4f)
+                ? (eff_h - 1u)
+                : dy;
+        const float tv = (static_cast<float>(sample_dy) + 0.5f) / static_cast<float>(dst_h);
         const float nv = (tv - out_lb.pad_y) / std::max(1e-5f, out_lb.scale_y);
         if (nv < 0.0f || nv > 1.0f) {
             for (uint32_t dx = 0; dx < dst_w; ++dx) {
@@ -801,6 +814,8 @@ struct CoreMlInferenceBackend::Impl {
     std::string os_version;
 
     CoreMlModelWrapper seg_model{};
+    bool seg_zero_to_one = true;
+    uint32_t seg_bottom_replicate_pad = 0u;
     CoreMlModelWrapper det_model{};
     CoreMlModelWrapper landmark_model{};
 
@@ -808,10 +823,13 @@ struct CoreMlInferenceBackend::Impl {
     std::vector<uint8_t> u8_scratch;
     std::vector<float> out_float_scratch;
     std::vector<std::vector<float>> multi_out_scratch;
+    detail::SegmentationPostProcessScratch seg_post_scratch;
     uint64_t native_frame_counter = 0;
 
     void ShutdownLocked() noexcept {
         seg_model.Reset();
+        seg_zero_to_one = true;
+        seg_bottom_replicate_pad = 0u;
         det_model.Reset();
         landmark_model.Reset();
         tracker.Reset();
@@ -820,6 +838,7 @@ struct CoreMlInferenceBackend::Impl {
         std::vector<uint8_t>{}.swap(u8_scratch);
         std::vector<float>{}.swap(out_float_scratch);
         std::vector<std::vector<float>>{}.swap(multi_out_scratch);
+        seg_post_scratch.Release();
     }
 
     bool MapPixelBufferLocked(CVPixelBufferRef pb,
@@ -890,7 +909,9 @@ struct CoreMlInferenceBackend::Impl {
         detail::TensorLayout& out_layout,
         std::vector<std::vector<float>>* out_all_floats = nullptr,
         bool use_letterbox = false,
-        detail::LetterboxTransform* out_letterbox = nullptr) {
+        detail::LetterboxTransform* out_letterbox = nullptr,
+        float max_aspect_stretch = 1.0f,
+        uint32_t bottom_replicate_pad = 0u) {
         if (out_letterbox) {
             *out_letterbox = detail::LetterboxTransform{};
         }
@@ -899,11 +920,23 @@ struct CoreMlInferenceBackend::Impl {
         }
         @autoreleasepool {
             MLFeatureValue* in_val = nil;
-            const bool do_letterbox = use_letterbox && (frame.width != frame.height);
+            const bool use_capped_lb = use_letterbox && (max_aspect_stretch > 1.0f);
+            detail::LetterboxTransform req_lb{};
+            bool do_letterbox = false;
+            if (use_capped_lb) {
+                req_lb = detail::ComputeSegmentationLetterbox(
+                    frame.width, frame.height, wrap.input_width, wrap.input_height,
+                    max_aspect_stretch, bottom_replicate_pad);
+                do_letterbox = !detail::IsIdentityLetterbox(req_lb);
+            } else {
+                do_letterbox = use_letterbox && (frame.width != frame.height);
+            }
             if (wrap.input_is_image) {
                 detail::LetterboxTransform lb{};
                 CVPixelBufferRef pb = do_letterbox
-                    ? CreateLetterboxedBgraPixelBuffer(frame, wrap.input_width, wrap.input_height, lb)
+                    ? CreateLetterboxedBgraPixelBuffer(
+                          frame, wrap.input_width, wrap.input_height, lb,
+                          use_capped_lb ? &req_lb : nullptr)
                     : CreateRotatedBgraPixelBuffer(frame, roi, wrap.input_width, wrap.input_height);
                 if (!pb) return false;
                 if (do_letterbox && out_letterbox) {
@@ -913,11 +946,20 @@ struct CoreMlInferenceBackend::Impl {
                 CVPixelBufferRelease(pb);
             } else {
                 if (do_letterbox) {
-                    const auto lb = detail::LetterboxResizeNormalizeRgbFloat(
-                        frame, wrap.input_width, wrap.input_height,
-                        wrap.input_layout, zero_to_one, float_scratch);
-                    if (out_letterbox) {
-                        *out_letterbox = lb;
+                    if (use_capped_lb) {
+                        detail::LetterboxResizeNormalizeRgbFloatWithTransform(
+                            frame, wrap.input_width, wrap.input_height,
+                            wrap.input_layout, zero_to_one, req_lb, float_scratch);
+                        if (out_letterbox) {
+                            *out_letterbox = req_lb;
+                        }
+                    } else {
+                        const auto lb = detail::LetterboxResizeNormalizeRgbFloat(
+                            frame, wrap.input_width, wrap.input_height,
+                            wrap.input_layout, zero_to_one, float_scratch);
+                        if (out_letterbox) {
+                            *out_letterbox = lb;
+                        }
                     }
                 } else {
                     detail::CropRotateNormalizeRgbFloat(
@@ -1347,6 +1389,8 @@ bool CoreMlInferenceBackend::Initialize(
     impl_->vision_seg_available = (vrt.cls_person_seg_req != Nil);
 
     if (assets.segmentation_model.IsValid()) {
+        impl_->seg_zero_to_one = assets.segmentation_zero_to_one;
+        impl_->seg_bottom_replicate_pad = assets.segmentation_bottom_replicate_pad;
         LoadCoreMlModelFromBlob(
             assets.segmentation_model, options,
             options.seg_input_width, options.seg_input_height,
@@ -1393,12 +1437,16 @@ bool CoreMlInferenceBackend::RunSegmentation(
         uint32_t c = 1, h = impl_->options.seg_input_height, w = impl_->options.seg_input_width;
         auto layout = detail::TensorLayout::NCHW;
         const OrientedFaceRoi full_roi{0.5f, 0.5f, 1.0f, 1.0f, 0.0f, true};
+        detail::LetterboxTransform seg_lb{};
         if (impl_->RunCoreMlModel(
-                impl_->seg_model, frame, full_roi, true,
-                impl_->out_float_scratch, c, h, w, layout) &&
+                impl_->seg_model, frame, full_roi, impl_->seg_zero_to_one,
+                impl_->out_float_scratch, c, h, w, layout,
+                nullptr, true, &seg_lb, detail::kSegmentationMaxAspectStretch,
+                impl_->seg_bottom_replicate_pad) &&
             size_t{w} * h * c <= impl_->out_float_scratch.size()) {
-            detail::ConvertMaskOutputToU8(
-                impl_->out_float_scratch.data(), w, h, c, layout, out_result);
+            detail::FinalizeSegmentationMaskOutput(
+                impl_->out_float_scratch.data(), w, h, c, layout,
+                seg_lb, impl_->seg_post_scratch, out_result);
             out_result.used_hardware_ep =
                 (impl_->options.device_preference != InferenceDevicePreference::CpuOnly);
             out_result.used_fallback_heuristic = false;

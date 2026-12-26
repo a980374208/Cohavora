@@ -176,6 +176,48 @@ export interface EffectSchemaGroupUi {
   properties: Array<EffectSchemaPropertyUi>;
 }
 
+export interface VideoEffectDiagnosticsUi {
+  activationMode: string;
+  backendKind: string;
+  hardwareAccelerated: boolean;
+  packDownloading: boolean;
+  realModelActive: boolean;
+  circuitBroken: boolean;
+}
+
+export function parseVideoEffectDiagnosticsJson(raw: string): VideoEffectDiagnosticsUi | null {
+  const text: string = raw.trim();
+  if (text.length === 0) {
+    return null;
+  }
+  const obj: Record<string, Object> | null = JsonFieldReader.parseRecord(text);
+  if (obj === null) {
+    return null;
+  }
+  return {
+    activationMode: JsonFieldReader.str(obj, 'activation_mode', 'inactive'),
+    backendKind: JsonFieldReader.str(obj, 'backend_kind', 'unknown'),
+    hardwareAccelerated: JsonFieldReader.bool(obj, 'hardware_accelerated', false),
+    packDownloading: JsonFieldReader.bool(obj, 'pack_downloading', false),
+    realModelActive: JsonFieldReader.bool(obj, 'real_model_active', false),
+    circuitBroken: JsonFieldReader.bool(obj, 'circuit_broken', false)
+  };
+}
+
+function copyVideoEffectDiagnostics(src: VideoEffectDiagnosticsUi | null | undefined): VideoEffectDiagnosticsUi | null {
+  if (src === undefined || src === null) {
+    return null;
+  }
+  return {
+    activationMode: src.activationMode,
+    backendKind: src.backendKind,
+    hardwareAccelerated: src.hardwareAccelerated,
+    packDownloading: src.packDownloading,
+    realModelActive: src.realModelActive,
+    circuitBroken: src.circuitBroken
+  };
+}
+
 export interface MediaEffectsUiState {
   runtimeBound: boolean;
   videoSourceAttached: boolean;
@@ -196,6 +238,7 @@ export interface MediaEffectsUiState {
   lastActionMessage: string;
   lastActionError: boolean;
   videoDiagnosticsJson?: string;
+  videoDiagnostics?: VideoEffectDiagnosticsUi | null;
 }
 
 export interface MediaEffectsControllerListener {
@@ -622,7 +665,8 @@ export function copyMediaEffectsUiState(src: MediaEffectsUiState): MediaEffectsU
     lastActionStatus: src.lastActionStatus,
     lastActionMessage: src.lastActionMessage,
     lastActionError: src.lastActionError,
-    videoDiagnosticsJson: src.videoDiagnosticsJson ?? ''
+    videoDiagnosticsJson: src.videoDiagnosticsJson ?? '',
+    videoDiagnostics: copyVideoEffectDiagnostics(src.videoDiagnostics)
   };
 }
 
@@ -810,7 +854,8 @@ function createInitialMediaEffectsUiState(): MediaEffectsUiState {
     lastActionStatus: KERNEL_STATUS_OK,
     lastActionMessage: '',
     lastActionError: false,
-    videoDiagnosticsJson: ''
+    videoDiagnosticsJson: '',
+    videoDiagnostics: null
   };
 }
 
@@ -1617,6 +1662,7 @@ export class MediaEffectsController {
     try {
       const json: string = MediaEffectNativeBridge.getVideoEffectDiagnosticsJson();
       this.state.videoDiagnosticsJson = json;
+      this.state.videoDiagnostics = parseVideoEffectDiagnosticsJson(json);
       this.notifyStateChanged();
       return json;
     } catch (err) {

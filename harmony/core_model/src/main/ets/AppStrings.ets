@@ -592,6 +592,23 @@ reg('effects_settings_lut_warm', '滤镜：暖阳', 'Filter: Warm');
 reg('effects_video_diag_real_model', 'AI 模型已激活', 'AI Model Active');
 reg('effects_video_diag_downloading', '模型包下载中', 'Downloading Pack');
 reg('effects_video_diag_fallback', '轻量回退', 'Lite Fallback');
+reg('effects_compare_original', '长按对比原图', 'Hold to Compare');
+reg('effects_compare_active_meeting', '正在对比原图（背景保护保持开启）', 'Original preview (background kept)');
+reg('effects_compare_active_plain', '正在对比原图', 'Original preview');
+reg('effects_ai_status_ready', 'AI 引擎就绪', 'AI Engine Ready');
+reg('effects_ai_status_downloading', '模型下载中…', 'Downloading models…');
+reg('effects_ai_status_fallback', '基础模式（点击下载模型）', 'Basic mode (Tap to download)');
+reg('effects_preview_cam_off', '摄像头未开启', 'Camera is off');
+reg('effects_preview_enable_cam', '开启摄像头以预览', 'Enable Camera Preview');
+reg('effects_preview_perm_denied', '需要摄像头权限以实时预览特效', 'Camera permission is needed for live effect preview');
+reg('effects_preview_grant_cam', '授权并开启预览', 'Grant & Preview');
+reg('effects_switch_camera', '切换摄像头', 'Switch Camera');
+reg('effects_vbg_section_title', '背景模式与预设', 'Background & Presets');
+reg('effects_vbg_preset_off', '关闭', 'Off');
+reg('effects_vbg_preset_blur', '背景虚化', 'Blur');
+reg('effects_vbg_preset_studio_blue', '柔光影棚', 'Soft Studio');
+reg('effects_vbg_preset_warm_office', '暖色办公', 'Warm Office');
+reg('effects_vbg_preset_mint_glass', '薄荷玻璃', 'Mint Glass');
 
 export class AppStrings {
   private static currentPreference: AppLanguage = AppLanguage.SYSTEM;

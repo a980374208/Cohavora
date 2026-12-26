@@ -73,6 +73,10 @@ public:
         return false;
     }
 
+    [[nodiscard]] virtual bool AppliesInputRotation() const noexcept {
+        return false;
+    }
+
     virtual bool EnsureInitialized(std::string* out_error = nullptr) {
         (void)out_error;
         return true;
@@ -143,7 +147,14 @@ struct VideoEffectPipelineOptions {
     uint32_t inference_height = 360;
     uint64_t seg_min_interval_us = 50000;         // ~20fps decoupled portrait segmentation cadence
     uint64_t step_down_threshold_us = 28000;      // >28ms steps down inference to 15fps
+#if (defined(__OHOS__) || defined(COHAVORA_IS_OHOS)) && (defined(__x86_64__) || defined(_M_X64))
+    // HarmonyOS x86_64 emulator ships a scalar-only libmindspore-lite.so (no AVX2/SSE SIMD),
+    // so PP-HumanSeg 192 takes ~115ms on CPU; widen simulator-only breaker to 250ms while
+    // release arm64-v8a devices and all other platforms retain the strict 80ms budget.
+    uint64_t circuit_break_threshold_us = 250000;
+#else
     uint64_t circuit_break_threshold_us = 80000;  // >80ms trips circuit breaker
+#endif
     uint32_t max_consecutive_failures = 3;        // 3 consecutive failures trip breaker
     uint64_t throttled_interval_us = 60000;       // ~15fps gating (66.7ms nominal, 60ms tolerance)
     uint32_t recovery_fast_frames = 15;           // consecutive <=20ms frames to restore 30fps
@@ -201,6 +212,13 @@ struct VideoEffectPipelineDiagnostics {
     bool hardware_accelerated = false;
     bool pack_downloading = false;
     bool real_model_active = false;
+    bool segmentation_model_ready = false;
+    bool face_detector_model_ready = false;
+    bool face_landmark_model_ready = false;
+    bool seg_model_v2_pphumanseg = false;
+    uint32_t seg_mask_width = 0;
+    uint32_t seg_mask_height = 0;
+    bool seg_fallback_heuristic = false;
     float backlight_lift = 0.0f;
     float estimated_noise = 0.0f;
 };
@@ -346,10 +364,16 @@ private:
     void RunSingleInferenceStep(PendingInferenceSlot& slot);
 
     void MaybeSubmitCpuInference(const cohavora_video_cpu_frame_v1& frame,
-                                 const VideoEffectConfig& cfg);
+                                 const VideoEffectConfig& cfg,
+                                 bool apply_input_rotation);
     void PollRendererAsyncInference(IVideoEffectRenderer* renderer, const VideoEffectConfig& cfg);
     bool ShouldSubmitForCadence(int64_t timestamp_us) noexcept;
     bool ShouldRunSegmentationForCadence(int64_t timestamp_us) noexcept;
+    void ResolveInferenceCadence(int64_t timestamp_us,
+                                 bool want_seg,
+                                 bool want_lm,
+                                 bool& out_need_seg,
+                                 bool& out_need_lm) noexcept;
     void CheckGeometryOrTimestampReset(uint32_t width, uint32_t height, uint32_t rotation, int64_t ts_us);
     struct ActiveBackendHolder {
         std::unique_ptr<IInferenceBackend> backend;
@@ -382,7 +406,8 @@ private:
     void DownsampleToRgb24(const cohavora_video_cpu_frame_v1& src,
                            uint32_t dst_w,
                            uint32_t dst_h,
-                           std::vector<uint8_t>& out_rgb24) const;
+                           std::vector<uint8_t>& out_rgb24,
+                           uint32_t apply_rotation_degrees = 0) const;
 
     bool TryProcessExternalPluginCpu(const cohavora_video_cpu_frame_v1& in_frame,
                                      const VideoEffectConfig& cfg,
@@ -414,6 +439,10 @@ private:
     std::atomic<InferenceBackendKind> backend_kind_{InferenceBackendKind::Unknown};
     std::atomic<InferenceActivationMode> activation_mode_{InferenceActivationMode::Inactive};
     std::atomic<bool> hardware_accelerated_{false};
+    std::atomic<bool> segmentation_model_ready_{false};
+    std::atomic<bool> face_detector_model_ready_{false};
+    std::atomic<bool> face_landmark_model_ready_{false};
+    std::atomic<bool> seg_model_v2_pphumanseg_{false};
     std::atomic<bool> pack_download_in_flight_{false};
     std::atomic<bool> pack_download_cancel_{false};
     std::atomic<uint64_t> pack_ready_generation_{0};
@@ -447,6 +476,7 @@ private:
     int64_t last_seg_submitted_ts_us_ = -1;
     std::chrono::steady_clock::time_point last_seg_submitted_wall_{};
     bool has_last_seg_submitted_wall_ = false;
+    bool last_staggered_was_seg_ = false;
 
     // Worker-only solver & scratch (freed with swap() on Stop).
     FaceReshapeMeshSolver mesh_solver_{};

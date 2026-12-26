@@ -110,6 +110,10 @@ public:
         return true;
     }
 
+    bool AppliesInputRotation() const noexcept override {
+        return true;
+    }
+
     bool EnsureInitialized(std::string* out_error = nullptr) override {
         std::lock_guard<std::mutex> lock(mutex_);
         return EnsureInitializedLocked(out_error);
@@ -247,6 +251,7 @@ private:
         params.estimated_noise = input.estimated_noise;
         params.virtual_bg_privacy_shield = input.virtual_bg_privacy_shield;
         params.request_async_inference_sample = input.request_async_inference_sample;
+        params.apply_input_rotation = true;
         return params;
     }
 
@@ -287,6 +292,10 @@ public:
 
     bool SupportsCpuToNative() const noexcept override {
         return metal_.SupportsCpuToNative();
+    }
+
+    bool AppliesInputRotation() const noexcept override {
+        return metal_.AppliesInputRotation();
     }
 
     bool EnsureInitialized(std::string* out_error = nullptr) override {
@@ -1166,14 +1175,29 @@ cohavora_status cohavora_video_effect_get_diagnostics_json(
         if (active_pipeline) {
             diag = active_pipeline->GetDiagnostics();
         }
+        const char* seg_model_variant = "none";
+        if (diag.seg_model_v2_pphumanseg) {
+            seg_model_variant = "pphumanseg_192";
+        } else if (diag.segmentation_model_ready) {
+            seg_model_variant = "selfie_segmenter_256x144";
+        }
         const nlohmann::json j = {
             {"activation_mode", cohavora::plugin::InferenceActivationModeToString(diag.activation_mode)},
             {"backend_kind", InferenceBackendKindToString(diag.backend_kind)},
             {"hardware_accelerated", diag.hardware_accelerated},
             {"pack_downloading", diag.pack_downloading},
             {"real_model_active", diag.real_model_active},
+            {"segmentation_model_ready", diag.segmentation_model_ready},
+            {"face_detector_model_ready", diag.face_detector_model_ready},
+            {"face_landmark_model_ready", diag.face_landmark_model_ready},
+            {"seg_model_variant", seg_model_variant},
+            {"seg_mask_width", diag.seg_mask_width},
+            {"seg_mask_height", diag.seg_mask_height},
+            {"seg_fallback_heuristic", diag.seg_fallback_heuristic},
             {"frames_processed", diag.frames_processed},
             {"frames_effect_rendered", diag.frames_effect_rendered},
+            {"inference_completed", diag.inference_completed},
+            {"inference_failures", diag.inference_failures},
             {"privacy_shield_frames", diag.privacy_shield_frames},
             {"last_inference_us", diag.last_inference_us},
             {"last_render_us", diag.last_render_us},

@@ -12,7 +12,9 @@ import {
   CopilotFollowupUi,
   CopilotSlashCommand,
   FriendRequestStatus,
-  VoiceInputTarget
+  UserSettings,
+  VoiceInputTarget,
+  copyUserSettings
 } from 'core_model';
 import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import {
@@ -41,6 +43,7 @@ import {
   MeetingStrings,
   VideoEffectsConfigState,
   VideoEffectsSheet,
+  VideoEffectsSplitOverlay,
   VideoPluginCatalogItem,
   VideoSchemaControlItem,
   buildVideoSchemaControls,
@@ -54,7 +57,10 @@ import {
   MediaEffectsUiState,
   PluginCatalogItemUi,
   StructuredMeetingMinutes,
+  FaceReshapeConfigUi,
+  SkinBeautyConfigUi,
   VideoEffectConfigUi,
+  VideoEffectDiagnosticsUi,
   VirtualBackgroundModeUi,
   VirtualBackgroundPresetKind,
   VirtualBackgroundPresetUi,
@@ -67,7 +73,7 @@ import { ShareProtectionOptions } from 'feature_share';
 import { WhiteboardScreen } from 'feature_whiteboard';
 import { AnnotationScreen } from 'feature_annotation';
 import { CallOverlay } from '../CallOverlay';
-import { COHAVORA_STARTUP_READY_KEY } from '../EntryRuntimeBridge';
+import { COHAVORA_STARTUP_READY_KEY, EntryRuntimeBridge } from '../EntryRuntimeBridge';
 import { EntryStrings } from '../EntryStrings';
 import {
   AppSecondaryRoute,
@@ -77,6 +83,12 @@ import {
 import { PIP_SURFACE_COMPONENT_ID } from '../PipAndSubWindowController';
 
 const LOG_TAG: string = 'IndexPage';
+const SETTINGS_EFFECTS_STATUS_BAR_OWNER: string = 'settings_video_effects_overlay';
+
+interface SavedBeautyReshapePair {
+  beauty: SkinBeautyConfigUi;
+  reshape: FaceReshapeConfigUi;
+}
 
 @Entry
 @Component
@@ -111,6 +123,10 @@ struct Index {
   @State settingsEffectsE2eeRequired: boolean = false;
   @State settingsEffectsE2eeBlockedId: string = '';
   @State settingsEffectsStatusMessage: string = '';
+  @State settingsEffectsDiagnostics: VideoEffectDiagnosticsUi | null = null;
+  @State settingsEffectsPreviewActive: boolean = false;
+  @State settingsEffectsPermDenied: boolean = false;
+  @State settingsEffectsFrontCamera: boolean = true;
   @State private meetingHostMounted: boolean = false;
 
   private mainTabsController: TabsController = new TabsController();
@@ -120,6 +136,9 @@ struct Index {
   private listener: ((snap: SessionUiSnapshot) => void) | null = null;
   private settingsEffectsLatestState: MediaEffectsUiState | null = null;
   private settingsEffectsListener: MediaEffectsControllerListener | null = null;
+  private settingsEffectsPreviewLeaseId: number = 0;
+  private settingsSavedFullConfig: VideoEffectConfigUi | null = null;
+  private settingsSavedBeautyReshape: SavedBeautyReshapePair | null = null;
   private splashHoldTimerId: number = -1;
   private splashFadeTimerId: number = -1;
   private shareTimerId: number = -1;
@@ -501,6 +520,9 @@ struct Index {
       this.splashFadeTimerId = -1;
     }
     this.stopShareElapsedTimer();
+    this.handleSettingsCompareOriginalChanged(false);
+    this.releaseSettingsEffectsPreviewLease();
+    EntryRuntimeBridge.setLightStatusBarOverride(SETTINGS_EFFECTS_STATUS_BAR_OWNER, false);
     this.detachSettingsEffectsListener();
     if (this.controller !== null && this.listener !== null) {
       this.controller.removeListener(this.listener);
@@ -983,6 +1005,7 @@ struct Index {
     const fxCtrl: MediaEffectsController = engine.getMediaEffectsController();
     this.detachSettingsEffectsListener();
     this.syncSettingsEffectsFromState(fxCtrl.getState());
+    fxCtrl.getVideoEffectDiagnosticsJson();
     const fxListener: MediaEffectsControllerListener = {
       onStateChanged: (nextState: MediaEffectsUiState) => {
         this.syncSettingsEffectsFromState(nextState);
@@ -991,12 +1014,192 @@ struct Index {
     this.settingsEffectsListener = fxListener;
     fxCtrl.addListener(fxListener);
     this.settingsEffectsSheetHeight = this.resolveSettingsEffectsSheetHeight();
+    this.settingsEffectsFrontCamera = this.snapshot !== null
+      ? this.snapshot.settings.preferFrontCamera
+      : true;
+    this.settingsEffectsPermDenied = false;
     this.settingsEffectsSheetVisible = true;
+    EntryRuntimeBridge.setLightStatusBarOverride(SETTINGS_EFFECTS_STATUS_BAR_OWNER, true);
+    if (!this.isSettingsEffectsInMeetingCamActive()) {
+      this.acquireSettingsEffectsPreviewLease();
+    }
   }
 
   private closeSettingsVideoEffectsSheet(): void {
+    this.handleSettingsCompareOriginalChanged(false);
     this.settingsEffectsSheetVisible = false;
+    EntryRuntimeBridge.setLightStatusBarOverride(SETTINGS_EFFECTS_STATUS_BAR_OWNER, false);
+    this.releaseSettingsEffectsPreviewLease();
     this.detachSettingsEffectsListener();
+  }
+
+  private isSettingsEffectsInMeetingCamActive(): boolean {
+    if (this.controller === null) {
+      return false;
+    }
+    const engine = this.controller.getMeetingEngine();
+    return engine.getRoomHandle() > 0 && engine.getState().cameraEnabled;
+  }
+
+  private acquireSettingsEffectsPreviewLease(): void {
+    if (this.controller === null) {
+      return;
+    }
+    const engine = this.controller.getMeetingEngine();
+    const front: boolean = this.settingsEffectsFrontCamera;
+    const preset = this.snapshot !== null
+      ? this.snapshot.settings.videoQuality
+      : this.controller.getSettings().videoQuality;
+    this.settingsEffectsPermDenied = false;
+    engine
+      .acquireSettingsCameraPreview(front, preset, true)
+      .then((leaseId: number) => {
+        if (!this.settingsEffectsSheetVisible || this.isSettingsEffectsInMeetingCamActive()) {
+          if (leaseId > 0) {
+            engine.releaseSettingsCameraPreview(leaseId).catch(() => {});
+          }
+          return;
+        }
+        if (leaseId > 0) {
+          this.settingsEffectsPreviewLeaseId = leaseId;
+          this.settingsEffectsPreviewActive = true;
+          this.settingsEffectsPermDenied = false;
+          engine.getMediaEffectsController().getVideoEffectDiagnosticsJson();
+        } else if (leaseId === -1) {
+          this.settingsEffectsPreviewActive = false;
+          this.settingsEffectsPermDenied = true;
+        } else {
+          this.settingsEffectsPreviewActive = false;
+        }
+      })
+      .catch(() => {
+        this.settingsEffectsPreviewActive = false;
+      });
+  }
+
+  private releaseSettingsEffectsPreviewLease(): void {
+    const leaseId: number = this.settingsEffectsPreviewLeaseId;
+    this.settingsEffectsPreviewLeaseId = 0;
+    this.settingsEffectsPreviewActive = false;
+    if (leaseId > 0 && this.controller !== null) {
+      this.controller.getMeetingEngine().releaseSettingsCameraPreview(leaseId).catch(() => {});
+    }
+  }
+
+  private copySettingsBeauty(src: SkinBeautyConfigUi): SkinBeautyConfigUi {
+    return {
+      enabled: src.enabled,
+      smooth: src.smooth,
+      whiten: src.whiten,
+      rosiness: src.rosiness,
+      sharpen: src.sharpen,
+      lutStrength: src.lutStrength,
+      lutId: src.lutId,
+      backlight: src.backlight ?? 0.0,
+      underEye: src.underEye ?? 0.0,
+      teethWhiten: src.teethWhiten ?? 0.0,
+      eyeBrighten: src.eyeBrighten ?? 0.0,
+      nasolabial: src.nasolabial ?? 0.0
+    };
+  }
+
+  private copySettingsReshape(src: FaceReshapeConfigUi): FaceReshapeConfigUi {
+    return {
+      enabled: src.enabled,
+      maxFaces: src.maxFaces,
+      slimFace: src.slimFace,
+      jawSlim: src.jawSlim,
+      chinLength: src.chinLength,
+      eyeEnlarge: src.eyeEnlarge,
+      noseSlim: src.noseSlim,
+      mouthWidth: src.mouthWidth,
+      forehead: src.forehead,
+      browLift: src.browLift
+    };
+  }
+
+  private copySettingsVideoConfig(src: VideoEffectConfigUi): VideoEffectConfigUi {
+    return {
+      schemaVersion: src.schemaVersion,
+      virtualBackground: {
+        mode: src.virtualBackground.mode,
+        blurStrength: src.virtualBackground.blurStrength,
+        imagePath: src.virtualBackground.imagePath,
+        edgeFeather: src.virtualBackground.edgeFeather
+      },
+      beauty: this.copySettingsBeauty(src.beauty),
+      reshape: this.copySettingsReshape(src.reshape),
+      externalPlugin: {
+        activePluginId: src.externalPlugin.activePluginId,
+        active: src.externalPlugin.active,
+        pluginParamsJson: src.externalPlugin.pluginParamsJson
+      }
+    };
+  }
+
+  private handleSettingsCompareOriginalChanged(comparing: boolean): void {
+    if (this.controller === null) {
+      return;
+    }
+    const fxCtrl: MediaEffectsController = this.controller.getMeetingEngine().getMediaEffectsController();
+    const inMeetingCamActive: boolean = this.isSettingsEffectsInMeetingCamActive();
+    if (inMeetingCamActive) {
+      if (comparing) {
+        if (this.settingsSavedBeautyReshape === null) {
+          const cur: VideoEffectConfigUi = fxCtrl.getState().videoConfig;
+          this.settingsSavedBeautyReshape = {
+            beauty: this.copySettingsBeauty(cur.beauty),
+            reshape: this.copySettingsReshape(cur.reshape)
+          };
+          const next: VideoEffectConfigUi = this.copySettingsVideoConfig(cur);
+          next.beauty.enabled = false;
+          next.reshape.enabled = false;
+          fxCtrl.setVideoEffectConfig(next);
+        }
+      } else {
+        const saved: SavedBeautyReshapePair | null = this.settingsSavedBeautyReshape;
+        this.settingsSavedBeautyReshape = null;
+        if (saved !== null) {
+          const cur: VideoEffectConfigUi = fxCtrl.getState().videoConfig;
+          const restored: VideoEffectConfigUi = this.copySettingsVideoConfig(cur);
+          restored.beauty = saved.beauty;
+          restored.reshape = saved.reshape;
+          fxCtrl.setVideoEffectConfig(restored);
+        }
+      }
+      return;
+    }
+    if (comparing) {
+      if (this.settingsSavedFullConfig === null) {
+        this.settingsSavedFullConfig = this.copySettingsVideoConfig(fxCtrl.getState().videoConfig);
+        fxCtrl.setVideoEffectConfig(createDefaultVideoEffectConfig());
+      }
+    } else {
+      const savedFull: VideoEffectConfigUi | null = this.settingsSavedFullConfig;
+      this.settingsSavedFullConfig = null;
+      if (savedFull !== null) {
+        fxCtrl.setVideoEffectConfig(savedFull);
+      }
+    }
+  }
+
+  private handleSettingsEffectsSwitchCamera(): void {
+    if (this.controller === null) {
+      return;
+    }
+    const engine = this.controller.getMeetingEngine();
+    if (this.isSettingsEffectsInMeetingCamActive()) {
+      engine.switchCamera().catch(() => {});
+      return;
+    }
+    const nextFront: boolean = !this.settingsEffectsFrontCamera;
+    this.settingsEffectsFrontCamera = nextFront;
+    const nextSettings: UserSettings = copyUserSettings(this.controller.getSettings());
+    nextSettings.preferFrontCamera = nextFront;
+    this.controller.updateSettings(nextSettings).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'switchEffectsCam.updateSettings', err);
+    });
+    engine.switchSettingsPreviewCamera(nextFront).catch(() => {});
   }
 
   private syncSettingsEffectsFromState(state: MediaEffectsUiState): void {
@@ -1087,6 +1290,7 @@ struct Index {
     this.settingsEffectsE2eeRequired = state.e2eeRequired;
     this.settingsEffectsE2eeBlockedId = state.e2eeBlockedPluginId;
     this.settingsEffectsStatusMessage = state.lastActionError ? state.lastActionMessage : '';
+    this.settingsEffectsDiagnostics = state.videoDiagnostics ?? null;
   }
 
   private toNativeSettingsVideoConfig(src: VideoEffectsConfigState): VideoEffectConfigUi {
@@ -1460,15 +1664,6 @@ struct Index {
           .id('cohavora_settings_effects_host')
           .width('100%')
           .height('100%')
-          .bindSheet($$this.settingsEffectsSheetVisible, this.renderSettingsVideoEffectsSheet(), {
-            height: this.settingsEffectsSheetHeight,
-            dragBar: false,
-            showClose: false,
-            maskColor: '#1A000000',
-            preferType: SheetType.BOTTOM,
-            backgroundColor: paletteForMode(this.themeMode).surface,
-            onDisappear: this.handleSettingsEffectsSheetDisappear
-          })
         }
         .width('100%')
         .height('100%')
@@ -1695,6 +1890,95 @@ struct Index {
               )
             )
           }
+        }
+
+        // Settings Video Effects split-screen live preview overlay
+        if (this.settingsEffectsSheetVisible) {
+          VideoEffectsSplitOverlay({
+            themeMode: this.themeMode,
+            config: this.settingsEffectsConfig,
+            virtualBgPresets: this.settingsEffectsPresets,
+            pluginCatalog: this.settingsEffectsPlugins,
+            schemaControls: this.settingsEffectsSchemaControls,
+            e2eeRequired: this.settingsEffectsE2eeRequired,
+            e2eeBlockedPluginId: this.settingsEffectsE2eeBlockedId,
+            statusMessage: this.settingsEffectsStatusMessage,
+            strings: MeetingStrings.videoEffectsSheetStrings(),
+            videoDiagnostics: this.settingsEffectsDiagnostics,
+            initialTabIndex: 1,
+            isInMeeting: this.isSettingsEffectsInMeetingCamActive(),
+            roomHandle: this.controller.getMeetingEngine().getRoomHandle(),
+            participantIdentity: this.snapshot.meetingState.localIdentity,
+            trackSid: '',
+            cameraActive: this.isSettingsEffectsInMeetingCamActive() || this.settingsEffectsPreviewActive,
+            cameraPermissionDenied: !this.isSettingsEffectsInMeetingCamActive() && this.settingsEffectsPermDenied,
+            frontCamera: this.isSettingsEffectsInMeetingCamActive()
+              ? this.snapshot.meetingState.frontCamera
+              : this.settingsEffectsFrontCamera,
+            mirrorLocalCamera: this.snapshot.settings.mirrorLocalCamera,
+            isSecure: this.snapshot.settings.e2eeEnabled,
+            surfaceComponentId: 'cohavora_settings_effects_overlay_preview',
+            onSelectVirtualBgPreset: (preset: VirtualBgPresetItem) => {
+              this.handleSelectSettingsVirtualBgPreset(preset);
+            },
+            onAddCustomVirtualBg: (sandboxPath: string, title: string) => {
+              if (this.controller !== null) {
+                const fxCtrl: MediaEffectsController = this.controller.getMeetingEngine().getMediaEffectsController();
+                const added: VirtualBackgroundPresetUi | null = fxCtrl.addCustomVirtualBackground(sandboxPath, title);
+                if (added !== null) {
+                  fxCtrl.selectVirtualBackgroundPreset(added);
+                }
+              }
+            },
+            onRemoveCustomVirtualBg: (presetId: string) => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().removeCustomVirtualBackground(presetId);
+            },
+            onUpdateConfig: (nextConfig: VideoEffectsConfigState) => {
+              if (this.controller !== null) {
+                this.controller.getMeetingEngine().getMediaEffectsController().setVideoEffectConfig(
+                  this.toNativeSettingsVideoConfig(nextConfig)
+                );
+              }
+            },
+            onResetBeauty: () => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().resetBeauty();
+            },
+            onResetReshape: () => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().resetReshape();
+            },
+            onResetAll: () => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().resetAllVideoEffects();
+            },
+            onSetPluginActive: (pluginId: string, active: boolean) => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().setPluginActive(pluginId, active);
+            },
+            onInspectPluginSchema: (pluginId: string) => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().loadSchema(pluginId);
+            },
+            onUpdateSchemaValue: (path: string, rawValue: string) => {
+              this.handleUpdateSettingsVideoSchemaValue(path, rawValue);
+            },
+            onSwitchCamera: () => {
+              this.handleSettingsEffectsSwitchCamera();
+            },
+            onEnableCamera: () => {
+              this.acquireSettingsEffectsPreviewLease();
+            },
+            onCompareOriginalChanged: (comparing: boolean) => {
+              this.handleSettingsCompareOriginalChanged(comparing);
+            },
+            onRefreshVideoDiagnostics: () => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().getVideoEffectDiagnosticsJson();
+            },
+            onRetryVisionPackDownload: () => {
+              this.controller?.getMeetingEngine().getMediaEffectsController().triggerVisionPackDownload();
+            },
+            onClose: () => {
+              this.closeSettingsVideoEffectsSheet();
+            }
+          })
+          .width('100%')
+          .height('100%')
         }
 
         // Foreground Call Banner & Full-Screen 1v1 Call Stage

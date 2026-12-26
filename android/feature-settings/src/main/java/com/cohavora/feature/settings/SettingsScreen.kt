@@ -530,6 +530,9 @@ fun SettingsScreen(
     onRefreshMediaAudioDiagnostics: () -> Unit = {},
     onOpenVideoEffectsSheet: (() -> Unit)? = null,
     onEnsureMediaEffectsBound: () -> Unit = {},
+    onAcquirePreviewVideoSource: ((width: Int, height: Int) -> Long)? = null,
+    onReleasePreviewVideoSource: ((Long) -> Unit)? = null,
+    suppressInlineCameraPreview: Boolean = false,
 ) {
     val p = CohavoraThemeTokens.palette
     val currentLanguage = LocalAppLanguage.current
@@ -2615,12 +2618,14 @@ fun SettingsScreen(
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(Brush.linearGradient(listOf(Color(0xFF1B2838), Color(0xFF243B55))))
                                     ) {
-                                        if (camPreviewEnabled && hasCamPermission && !isMeetingCameraActive) {
+                                        if (camPreviewEnabled && hasCamPermission && !isMeetingCameraActive && !suppressInlineCameraPreview) {
                                             SettingsCameraPreviewView(
                                                 mirror = settings.camMirror,
                                                 frontCamera = previewFrontCamera,
                                                 preset = settings.cameraVideoPreset,
                                                 onCapturedDevice = { id, front -> deviceChecks?.recordCamera(id, front) },
+                                                acquireVideoSource = onAcquirePreviewVideoSource,
+                                                releaseVideoSource = onReleasePreviewVideoSource,
                                                 modifier = Modifier.fillMaxSize()
                                             ) { active, resLabel, err ->
                                                 camPreviewRes = if (active) resLabel else null
@@ -2640,7 +2645,7 @@ fun SettingsScreen(
                                             }
                                         }
                                         Text(
-                                            text = if (camPreviewEnabled && hasCamPermission && !isMeetingCameraActive) {
+                                            text = if (camPreviewEnabled && hasCamPermission && !isMeetingCameraActive && !suppressInlineCameraPreview) {
                                                 tr(
                                                     S.settings_camera_preview_overlay_active,
                                                     lensLabel,

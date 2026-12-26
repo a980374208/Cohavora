@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <functional>
@@ -1084,26 +1085,52 @@ struct CameraGlRenderer {
         }
     }
 
-    bool PrepareSurfaceForFrame(int frame_w, int frame_h, int gl_rot_deg, int& out_w, int& out_h) noexcept {
+    bool PrepareSurfaceForFrame(int frame_w,
+                                int frame_h,
+                                int gl_rot_deg,
+                                int expected_upright_w,
+                                int expected_upright_h,
+                                int& out_w,
+                                int& out_h) noexcept {
         if (!window || window_surface == EGL_NO_SURFACE || frame_w <= 0 || frame_h <= 0) {
             return false;
         }
         const int norm_rot = ((gl_rot_deg % 360) + 360) % 360;
         const bool swaps = (norm_rot == 90 || norm_rot == 270);
-        out_w = swaps ? frame_h : frame_w;
-        out_h = swaps ? frame_w : frame_h;
-        if (configured_w != out_w || configured_h != out_h) {
-            ANativeWindow_setBuffersGeometry(window, out_w, out_h, WINDOW_FORMAT_RGBA_8888);
-            configured_w = out_w;
-            configured_h = out_h;
+        const int content_w = swaps ? frame_h : frame_w;
+        const int content_h = swaps ? frame_w : frame_h;
+        int buf_w = content_w;
+        int buf_h = content_h;
+        int vp_x = 0;
+        int vp_y = 0;
+        if (expected_upright_w > 0 && expected_upright_h > 0) {
+            const float content_aspect = static_cast<float>(content_w) / static_cast<float>(content_h);
+            const float exp_aspect = static_cast<float>(expected_upright_w) / static_cast<float>(expected_upright_h);
+            if (std::fabs(content_aspect - exp_aspect) > 0.02f) {
+                if (content_aspect > exp_aspect) {
+                    buf_h = std::max(content_h, (static_cast<int>(std::lround(content_w / exp_aspect)) + 1) & ~1);
+                    vp_y = (buf_h - content_h) / 2;
+                } else {
+                    buf_w = std::max(content_w, (static_cast<int>(std::lround(content_h * exp_aspect)) + 1) & ~1);
+                    vp_x = (buf_w - content_w) / 2;
+                }
+            }
+        }
+        out_w = buf_w;
+        out_h = buf_h;
+        if (configured_w != buf_w || configured_h != buf_h) {
+            ANativeWindow_setBuffersGeometry(window, buf_w, buf_h, WINDOW_FORMAT_RGBA_8888);
+            configured_w = buf_w;
+            configured_h = buf_h;
         }
         if (eglMakeCurrent(display, window_surface, window_surface, context) != EGL_TRUE) {
             DetachWindow();
             return false;
         }
-        glViewport(0, 0, out_w, out_h);
+        glViewport(0, 0, buf_w, buf_h);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        glViewport(vp_x, vp_y, content_w, content_h);
         return true;
     }
 
@@ -1135,6 +1162,8 @@ struct CameraGlRenderer {
     bool DrawNativeDescriptor(const lk_native_frame_descriptor& desc,
                               int gl_rot_deg,
                               bool mirror_x,
+                              int expected_upright_w,
+                              int expected_upright_h,
                               bool* out_released) noexcept {
         if (out_released) *out_released = false;
         if (!oes_program || !oes_tex || !get_native_client_buffer ||
@@ -1148,6 +1177,8 @@ struct CameraGlRenderer {
         if (!PrepareSurfaceForFrame(static_cast<int>(desc.width),
                                     static_cast<int>(desc.height),
                                     gl_rot_deg,
+                                    expected_upright_w,
+                                    expected_upright_h,
                                     out_w,
                                     out_h)) {
             return false;
@@ -1268,11 +1299,13 @@ struct CameraGlRenderer {
                         const uint8_t* v,
                         int sv,
                         int gl_rot_deg,
-                        bool mirror_x) noexcept {
+                        bool mirror_x,
+                        int expected_upright_w = 0,
+                        int expected_upright_h = 0) noexcept {
         if (!yuv_program || w <= 0 || h <= 0 || !y || !u || !v) return false;
         int out_w = 0;
         int out_h = 0;
-        if (!PrepareSurfaceForFrame(w, h, gl_rot_deg, out_w, out_h)) {
+        if (!PrepareSurfaceForFrame(w, h, gl_rot_deg, expected_upright_w, expected_upright_h, out_w, out_h)) {
             return false;
         }
         const int cw = (w + 1) / 2;
@@ -1309,13 +1342,16 @@ struct CameraGlRenderer {
 
     bool DrawI420(const webrtc::I420BufferInterface& i420,
                   int gl_rot_deg,
-                  bool mirror_x) noexcept {
+                  bool mirror_x,
+                  int expected_upright_w = 0,
+                  int expected_upright_h = 0) noexcept {
         return DrawI420Planes(
             i420.width(), i420.height(),
             i420.DataY(), i420.StrideY(),
             i420.DataU(), i420.StrideU(),
             i420.DataV(), i420.StrideV(),
-            gl_rot_deg, mirror_x);
+            gl_rot_deg, mirror_x,
+            expected_upright_w, expected_upright_h);
     }
 
     void Shutdown() noexcept {
@@ -1371,7 +1407,7 @@ public:
         }
 
         auto session = std::unique_ptr<CameraNativeSession>(
-            new CameraNativeSession(std::move(source), reader, window));
+            new CameraNativeSession(std::move(source), reader, window, width, height));
         if (!session->Start()) {
             return nullptr;
         }
@@ -1482,10 +1518,14 @@ private:
 
     CameraNativeSession(std::shared_ptr<livekit::VideoSource> source,
                         AImageReader* reader,
-                        ANativeWindow* input_window)
+                        ANativeWindow* input_window,
+                        int session_width,
+                        int session_height)
         : video_source_(std::move(source)),
           reader_(reader),
-          input_window_(input_window) {}
+          input_window_(input_window),
+          session_width_(session_width),
+          session_height_(session_height) {}
 
     bool Start() {
         render_thread_ = std::thread([this]() { RenderLoop(); });
@@ -1715,6 +1755,9 @@ private:
                     (work.expected_frame_rotation_deg - work.actual_rotation_deg + 360) % 360;
                 const int gl_rot = (work.sensor_orientation_deg - baked_rot + 360) % 360;
                 const bool mirror_x = work.front_camera;
+                const bool exp_swaps = (((work.sensor_orientation_deg % 180) + 180) % 180) == 90;
+                const int exp_upright_w = exp_swaps ? session_height_ : session_width_;
+                const int exp_upright_h = exp_swaps ? session_width_ : session_height_;
 
                 bool rendered = false;
                 if (work.frame.hasNativeBuffer()) {
@@ -1730,7 +1773,8 @@ private:
                         if (extractor(rtc_frame, &desc)) {
                             if (desc.frame_kind == LK_NATIVE_FRAME_ANDROID_AHARDWAREBUFFER) {
                                 bool released = false;
-                                rendered = gl.DrawNativeDescriptor(desc, gl_rot, mirror_x, &released);
+                                rendered = gl.DrawNativeDescriptor(
+                                    desc, gl_rot, mirror_x, exp_upright_w, exp_upright_h, &released);
                                 if (!released && desc.release_fn) {
                                     desc.release_fn(desc.release_owner, nullptr);
                                 }
@@ -1742,7 +1786,7 @@ private:
                     if (!rendered && gl.window != nullptr && work.frame.videoFrameBuffer()) {
                         auto i420 = work.frame.videoFrameBuffer()->ToI420();
                         if (i420) {
-                            rendered = gl.DrawI420(*i420, gl_rot, mirror_x);
+                            rendered = gl.DrawI420(*i420, gl_rot, mirror_x, exp_upright_w, exp_upright_h);
                         }
                     }
                 } else if (work.frame.width() > 0 && work.frame.height() > 0) {
@@ -1762,7 +1806,9 @@ private:
                             reinterpret_cast<const uint8_t*>(planes[2].data_ptr),
                             static_cast<int>(planes[2].stride),
                             gl_rot,
-                            mirror_x);
+                            mirror_x,
+                            exp_upright_w,
+                            exp_upright_h);
                     }
                 }
             }
@@ -1792,6 +1838,8 @@ private:
 
     int sensor_orientation_deg_ = 270;
     int expected_frame_rotation_deg_ = 270;
+    int session_width_ = 0;
+    int session_height_ = 0;
     bool front_camera_ = true;
     bool has_pending_frame_ = false;
     PendingFrame pending_frame_;

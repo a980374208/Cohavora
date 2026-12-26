@@ -1135,6 +1135,8 @@ public:
         const TfLiteApiTable api_snap = rt.GetApiSnapshot();
 
         if (assets.segmentation_model.IsValid()) {
+            seg_zero_to_one_ = assets.segmentation_zero_to_one;
+            seg_bottom_replicate_pad_ = assets.segmentation_bottom_replicate_pad;
             BuildLiteRtSession(api_snap, assets.segmentation_model, options_,
                                options_.seg_input_width, options_.seg_input_height,
                                seg_session_);
@@ -1184,20 +1186,37 @@ public:
         const auto& api = LiteRtSharedRuntime::Instance().api;
         TfLiteTensor* in_tensor = api.GetInputTensor(seg_session_.interpreter, 0);
         const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
+        const auto seg_lb = detail::ComputeSegmentationLetterbox(
+            frame.width, frame.height, seg_session_.input_width, seg_session_.input_height,
+            detail::kSegmentationMaxAspectStretch, seg_bottom_replicate_pad_);
+        const bool use_seg_lb = !detail::IsIdentityLetterbox(seg_lb);
         TfLiteStatus copy_st = kTfLiteError;
 
         if (seg_session_.input_type == kTfLiteUInt8) {
-            detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
-                                    seg_session_.input_height, detail::TensorLayout::NHWC,
-                                    u8_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeRgbU8WithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    detail::TensorLayout::NHWC, seg_lb, u8_scratch_);
+            } else {
+                detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
+                                        seg_session_.input_height, detail::TensorLayout::NHWC,
+                                        u8_scratch_);
+            }
             if (in_tensor && api.TensorByteSize(in_tensor) >= u8_scratch_.size()) {
                 copy_st = api.TensorCopyFromBuffer(in_tensor, u8_scratch_.data(),
                                                    u8_scratch_.size());
             }
         } else {
-            detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
-                                                seg_session_.input_height,
-                                                detail::TensorLayout::NHWC, true, float_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeNormalizeRgbFloatWithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    detail::TensorLayout::NHWC, seg_zero_to_one_, seg_lb, float_scratch_);
+            } else {
+                detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
+                                                    seg_session_.input_height,
+                                                    detail::TensorLayout::NHWC, seg_zero_to_one_,
+                                                    float_scratch_);
+            }
             const size_t bytes = float_scratch_.size() * sizeof(float);
             if (in_tensor && api.TensorByteSize(in_tensor) >= bytes) {
                 copy_st = api.TensorCopyFromBuffer(in_tensor, float_scratch_.data(), bytes);
@@ -1227,8 +1246,9 @@ public:
             float_scratch_.resize(out_bytes / sizeof(float));
             if (api.TensorCopyToBuffer(out_tensor, float_scratch_.data(), out_bytes) == kTfLiteOk &&
                 size_t{mw} * mh * ch <= float_scratch_.size()) {
-                detail::ConvertMaskOutputToU8(float_scratch_.data(), mw, mh, ch,
-                                              detail::TensorLayout::NHWC, out_result);
+                detail::FinalizeSegmentationMaskOutput(float_scratch_.data(), mw, mh, ch,
+                                                       detail::TensorLayout::NHWC, seg_lb,
+                                                       seg_post_scratch_, out_result);
                 out_result.used_hardware_ep =
                     seg_session_.using_qnn || seg_session_.using_gpu || seg_session_.using_nnapi;
                 out_result.used_fallback_heuristic = false;
@@ -1613,10 +1633,13 @@ private:
         det_session_.Reset(api);
         landmark_session_.Reset(api);
         runtime_loaded_ = false;
+        seg_zero_to_one_ = true;
+        seg_bottom_replicate_pad_ = 0u;
         tracker_.Reset();
         std::vector<float>{}.swap(float_scratch_);
         std::vector<float>{}.swap(aux_float_scratch_);
         std::vector<uint8_t>{}.swap(u8_scratch_);
+        seg_post_scratch_.Release();
     }
 
     mutable std::mutex mutex_;
@@ -1626,11 +1649,14 @@ private:
     bool runtime_loaded_ = false;
     std::string runtime_version_;
     LiteRtSessionWrapper seg_session_;
+    bool seg_zero_to_one_ = true;
+    uint32_t seg_bottom_replicate_pad_ = 0u;
     LiteRtSessionWrapper det_session_;
     LiteRtSessionWrapper landmark_session_;
     std::vector<float> float_scratch_;
     std::vector<float> aux_float_scratch_;
     std::vector<uint8_t> u8_scratch_;
+    detail::SegmentationPostProcessScratch seg_post_scratch_;
 };
 
 std::unique_ptr<IInferenceBackend> CreatePlatformInferenceBackend() {

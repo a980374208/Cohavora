@@ -285,6 +285,31 @@ data class AudioUplinkDiagnosticsUi(
     val pluginFaulted: Boolean = false
 )
 
+data class VideoEffectDiagnosticsUi(
+    val activationMode: String = "inactive",
+    val backendKind: String = "unknown",
+    val hardwareAccelerated: Boolean = false,
+    val packDownloading: Boolean = false,
+    val realModelActive: Boolean = false,
+    val circuitBroken: Boolean = false
+) {
+    companion object {
+        fun fromJson(raw: String?): VideoEffectDiagnosticsUi? {
+            val text = raw?.trim().orEmpty()
+            if (text.isEmpty()) return null
+            val obj = runCatching { JSONObject(text) }.getOrNull() ?: return null
+            return VideoEffectDiagnosticsUi(
+                activationMode = obj.optString("activation_mode", "inactive"),
+                backendKind = obj.optString("backend_kind", "unknown"),
+                hardwareAccelerated = obj.optBoolean("hardware_accelerated", false),
+                packDownloading = obj.optBoolean("pack_downloading", false),
+                realModelActive = obj.optBoolean("real_model_active", false),
+                circuitBroken = obj.optBoolean("circuit_broken", false)
+            )
+        }
+    }
+}
+
 data class MediaEffectsUiState(
     val runtimeBound: Boolean = false,
     val videoSourceAttached: Boolean = false,
@@ -304,7 +329,8 @@ data class MediaEffectsUiState(
     val lastActionStatus: Int = MediaEffectsController.COHAVORA_STATUS_OK,
     val lastActionMessage: String? = null,
     val lastActionError: Boolean = false,
-    val videoDiagnosticsJson: String? = null
+    val videoDiagnosticsJson: String? = null,
+    val videoDiagnostics: VideoEffectDiagnosticsUi? = null
 )
 
 /**
@@ -605,8 +631,7 @@ class MediaEffectsController(
     @Volatile
     private var boundRuntimeHandle: Long = 0L
 
-    @Volatile
-    private var attachedVideoSourceHandle: Long = 0L
+    private val attachedVideoSourceHandles = LinkedHashSet<Long>()
 
     @Volatile
     private var boundAudioSourceHandle: Long = 0L
@@ -683,10 +708,15 @@ class MediaEffectsController(
     fun attachVideoSource(videoSourceHandle: Long): Boolean {
         val runtime = boundRuntimeHandle
         if (runtime == 0L || videoSourceHandle == 0L) return false
+        synchronized(lock) {
+            if (videoSourceHandle in attachedVideoSourceHandles) {
+                return true
+            }
+        }
         val st = MediaEffectPluginNative.attachVideoEffectSource(runtime, videoSourceHandle)
         if (st == COHAVORA_STATUS_OK) {
             synchronized(lock) {
-                attachedVideoSourceHandle = videoSourceHandle
+                attachedVideoSourceHandles.add(videoSourceHandle)
             }
             _state.update { it.copy(videoSourceAttached = true, lastActionStatus = st, lastActionError = false) }
             return true
@@ -695,17 +725,18 @@ class MediaEffectsController(
         return false
     }
 
-    fun detachVideoSource(videoSourceHandle: Long = attachedVideoSourceHandle): Boolean {
+    fun detachVideoSource(videoSourceHandle: Long = 0L): Boolean {
         val runtime = boundRuntimeHandle
-        val target = if (videoSourceHandle != 0L) videoSourceHandle else attachedVideoSourceHandle
+        val target = synchronized(lock) {
+            if (videoSourceHandle != 0L) videoSourceHandle else attachedVideoSourceHandles.lastOrNull() ?: 0L
+        }
         if (runtime == 0L || target == 0L) return false
         val st = MediaEffectPluginNative.detachVideoEffectSource(runtime, target)
-        synchronized(lock) {
-            if (attachedVideoSourceHandle == target) {
-                attachedVideoSourceHandle = 0L
-            }
+        val stillAttached = synchronized(lock) {
+            attachedVideoSourceHandles.remove(target)
+            attachedVideoSourceHandles.isNotEmpty()
         }
-        _state.update { it.copy(videoSourceAttached = false, lastActionStatus = st) }
+        _state.update { it.copy(videoSourceAttached = stillAttached, lastActionStatus = st) }
         return st == COHAVORA_STATUS_OK
     }
 
@@ -1010,7 +1041,8 @@ class MediaEffectsController(
         val runtime = boundRuntimeHandle
         if (runtime == 0L) return null
         val json = MediaEffectPluginNative.getVideoEffectDiagnosticsJson(runtime)
-        _state.update { it.copy(videoDiagnosticsJson = json) }
+        val parsed = VideoEffectDiagnosticsUi.fromJson(json)
+        _state.update { it.copy(videoDiagnosticsJson = json, videoDiagnostics = parsed) }
         return json
     }
 
@@ -1274,16 +1306,20 @@ class MediaEffectsController(
     fun retire() {
         bindGen.incrementAndGet()
         val runtime: Long
-        val videoSrc: Long
+        val videoSources: List<Long>
         synchronized(lock) {
             runtime = boundRuntimeHandle
-            videoSrc = attachedVideoSourceHandle
+            videoSources = attachedVideoSourceHandles.toList()
             boundRuntimeHandle = 0L
-            attachedVideoSourceHandle = 0L
+            attachedVideoSourceHandles.clear()
             boundAudioSourceHandle = 0L
         }
-        if (runtime != 0L && videoSrc != 0L) {
-            MediaEffectPluginNative.detachVideoEffectSource(runtime, videoSrc)
+        if (runtime != 0L) {
+            for (videoSrc in videoSources) {
+                if (videoSrc != 0L) {
+                    MediaEffectPluginNative.detachVideoEffectSource(runtime, videoSrc)
+                }
+            }
         }
         _state.update { cur ->
             MediaEffectsUiState(

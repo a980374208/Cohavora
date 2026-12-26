@@ -280,7 +280,12 @@ float4 PS_Pass1_Beauty(VSQuadOut input) : SV_Target {
             float2(-2.0f, -2.0f), float2(2.0f, -2.0f),
             float2(-2.0f,  2.0f), float2(2.0f,  2.0f)
         };
-        float eff_smooth = smooth_amt * face_area_scale;
+        float low_light = 1.0f - smoothstep(0.12f, 0.45f, mask_luma);
+        float noise_suppress = saturate(
+            est_noise * 0.85f + low_light * est_noise * 0.35f + low_light * 0.08f);
+        float hi_noise = smoothstep(0.26f, 0.40f, noise_suppress);
+        float smooth_curve = lerp(smooth_amt * (0.48f + 0.52f * smooth_amt * smooth_amt), smooth_amt, hi_noise);
+        float eff_smooth = smooth_curve * face_area_scale;
         float3 sum_bilat = orig;
         float w_sum = 1.0f;
         float3 sum_blur4 = float3(0.0f, 0.0f, 0.0f);
@@ -323,9 +328,6 @@ float4 PS_Pass1_Beauty(VSQuadOut input) : SV_Target {
             float hair_prot = max(dark_factor * grad_factor, dark_hair_guard * 0.85f);
             float local_smooth = min(eff_smooth * skin_mask * (1.0f - 0.92f * hair_prot), 0.74f);
 
-            float low_light = 1.0f - smoothstep(0.12f, 0.45f, mask_luma);
-            float noise_suppress = saturate(
-                est_noise * 0.85f + low_light * est_noise * 0.35f + low_light * 0.08f);
             float hf_clamp = lerp(0.065f, 0.018f, noise_suppress);
             float chroma_strip = saturate(local_smooth * (1.15f + 0.50f * noise_suppress));
 
@@ -663,8 +665,10 @@ float GuidedBilateralMask(float2 uv, float3 fg_rgb) {
         }
     }
     float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : g_p3_mask.SampleLevel(g_linear_clamp, uv, 0);
-    float feather = lerp(0.06f, 0.34f, saturate(p3_bg_params.z));
-    return smoothstep(0.50f - feather, 0.50f + feather, guided);
+    float ef = saturate(p3_bg_params.z);
+    float lo = lerp(0.46f, 0.28f, ef);
+    float hi = lerp(0.66f, 0.94f, ef);
+    return smoothstep(lo, hi, guided);
 }
 
 float4 PS_Pass3_Composite(VSQuadOut input) : SV_Target {
@@ -714,7 +718,7 @@ float4 PS_Pass3_Composite(VSQuadOut input) : SV_Target {
     }
     // 8-tap Color-Line Despill along hair/edge alpha band
     float3 fg_clean = fg;
-    if (has_mask && alpha > 0.02f && alpha < 0.96f) {
+    if (has_mask && alpha > 0.02f && alpha < 0.992f) {
         float px_scale = max(1.0f, p3_tex_info.y / 720.0f);
         float2 fg_px = px_scale / max(p3_tex_info.xy, float2(64.0f, 64.0f));
         static const float2 kDecontamOffs[8] = {
@@ -753,8 +757,16 @@ float4 PS_Pass3_Composite(VSQuadOut input) : SV_Target {
             if (b_w > 0.15f) {
                 float3 f_unmix = saturate((fg - (1.0f - alpha) * b_mean) / max(alpha, 0.22f));
                 float3 despill_target = lerp(f_mean, f_unmix, smoothstep(0.15f, 0.55f, alpha));
-                float decontam_mix = (1.0f - smoothstep(0.30f, 0.94f, alpha)) * 0.82f;
-                fg_clean = lerp(fg, despill_target, decontam_mix);
+                float decontam_mix = (1.0f - smoothstep(0.32f, 0.96f, alpha)) * 0.84f;
+                float fg_y = dot(fg, float3(0.299f, 0.587f, 0.114f));
+                float fm_y = dot(f_mean, float3(0.299f, 0.587f, 0.114f));
+                float bm_y = dot(b_mean, float3(0.299f, 0.587f, 0.114f));
+                float backlit_rim = smoothstep(0.18f, 0.38f, bm_y - fm_y) *
+                                    smoothstep(0.04f, 0.16f, fg_y - fm_y) *
+                                    (1.0f - smoothstep(0.18f, 0.42f, fm_y));
+                float rim_mix = max(decontam_mix, backlit_rim * (1.0f - smoothstep(0.88f, 0.992f, alpha)) * 0.78f);
+                float3 clean_target = lerp(despill_target, f_mean, backlit_rim * 0.75f);
+                fg_clean = lerp(fg, clean_target, rim_mix);
             } else {
                 float decontam_mix = (1.0f - smoothstep(0.25f, 0.92f, alpha)) * 0.72f;
                 fg_clean = lerp(fg, f_mean, decontam_mix);
@@ -935,8 +947,10 @@ void CS_GuidedMaskVert(
         sum_w += w;
     }
     float guided = (sum_w > 1e-5f) ? (sum_m / sum_w) : center_s.w;
-    float feather = lerp(0.06f, 0.34f, saturate(g_cs_params.z));
-    float base_alpha = saturate(smoothstep(0.50f - feather, 0.50f + feather, guided));
+    float ef = saturate(g_cs_params.z);
+    float lo = lerp(0.46f, 0.28f, ef);
+    float hi = lerp(0.66f, 0.94f, ef);
+    float base_alpha = saturate(smoothstep(lo, hi, guided));
     float out_alpha = base_alpha;
 
     // Fast 4-tap cardinal probe gates Trimap Color-Line Alpha Matting strictly to boundary & hair-gap bands.
@@ -947,11 +961,9 @@ void CS_GuidedMaskVert(
     float pm2 = g_cs_mask_in.Load(int3(clamp(base_coord + int2(0,  probe_r), int2(0, 0), max_coord), 0));
     float pm3 = g_cs_mask_in.Load(int3(clamp(base_coord + int2(0, -probe_r), int2(0, 0), max_coord), 0));
     float min_far_m = min(min(pm0, pm1), min(pm2, pm3));
-    float max_far_m = max(max(pm0, pm1), max(pm2, pm3));
 
-    if ((guided > 0.015f && guided < 0.985f) ||
-        (guided >= 0.985f && min_far_m < 0.25f) ||
-        (guided <= 0.015f && max_far_m > 0.75f)) {
+    if ((guided > 0.08f && guided < 0.96f) ||
+        (guided >= 0.96f && min_far_m < 0.25f)) {
         static const float2 kDirs8[8] = {
             float2( 1.0f,  0.0f), float2(-1.0f,  0.0f),
             float2( 0.0f,  1.0f), float2( 0.0f, -1.0f),
@@ -1004,8 +1016,11 @@ void CS_GuidedMaskVert(
                     float off_line = length(center_rgb - (b_mean + alpha_color * fb));
                     float matte_conf = smoothstep(0.14f, 0.34f, fb_len) *
                                        (1.0f - smoothstep(0.08f, 0.22f, off_line));
-                    float band_w = (1.0f - smoothstep(0.75f, 0.92f, guided)) * matte_conf * 0.88f;
+                    float band_w = smoothstep(0.08f, 0.26f, guided) * (1.0f - smoothstep(0.76f, 0.94f, guided)) * matte_conf * 0.80f;
                     out_alpha = lerp(base_alpha, alpha_color, band_w);
+                    if (guided < 0.35f) {
+                        out_alpha = min(out_alpha, base_alpha);
+                    }
 
                     // Trapped curly-hair background gap carving (strictly guarded against eroding skin/ear/white-shirt).
                     float dist_b = length(center_rgb - b_mean);
@@ -1013,7 +1028,7 @@ void CS_GuidedMaskVert(
                                   (1.0f - smoothstep(0.08f, 0.22f, dist_b)) *
                                   (1.0f - smoothstep(0.20f, 0.36f, alpha_color)) *
                                   (1.0f - smoothstep(0.06f, 0.14f, off_line));
-                    out_alpha = lerp(out_alpha, alpha_color, gap_w * 0.95f);
+                    out_alpha = min(out_alpha, lerp(out_alpha, alpha_color, gap_w * 0.92f));
                 }
             }
         }

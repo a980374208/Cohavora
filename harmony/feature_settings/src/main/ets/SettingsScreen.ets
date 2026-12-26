@@ -38,6 +38,8 @@ import {
   SystemSpeechCapabilityStatus,
   VoiceInputSupport,
   dimensionsForPreset,
+  isFaceReshapeIdentity,
+  isSkinBeautyIdentity,
   MeetingRoomEngine
 } from 'core_media';
 import {
@@ -496,7 +498,7 @@ export struct SettingsScreen {
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
   @StorageLink(COHAVORA_IS_EXPANDED_LAYOUT_KEY) @Watch('onExpandedLayoutChanged') isExpandedLayout: boolean = false;
 
-  @Prop isTabActive: boolean = true;
+  @Prop @Watch('onTabActiveChanged') isTabActive: boolean = true;
   @Prop @Watch('onSettingsPropChanged') settings: UserSettings = createDefaultUserSettings();
   @Prop @Watch('onProfilePropsChanged') displayName: string = '';
   @Prop @Watch('onProfilePropsChanged') accountEmail: string = '';
@@ -543,6 +545,7 @@ export struct SettingsScreen {
 
   // Local media preview & testers
   @State camPreviewActive: boolean = false;
+  @State previewUsingNativeEffectPipeline: boolean = false;
   @State previewFrontCamera: boolean = true;
   @State hasPhysicalCamera: boolean = false;
   @State micTesting: boolean = false;
@@ -660,6 +663,7 @@ export struct SettingsScreen {
   private diagListener: SettingsCountSyncListener | null = null;
 
   private readonly mediaTester: SettingsMediaTester = new SettingsMediaTester();
+  private settingsPreviewLeaseId: number = 0;
   private localPreviewSurfaceId: string = '';
   private readonly localPreviewController: LocalCameraXComponentController = new LocalCameraXComponentController(
     (surfaceId: string) => {
@@ -732,6 +736,7 @@ export struct SettingsScreen {
       this.meetingEngine.ensureMediaEffectsRuntimeBound();
       const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
       this.syncMediaEffectsState(fxCtrl.getState());
+      fxCtrl.getVideoEffectDiagnosticsJson();
       const fxListener: MediaEffectsControllerListener = {
         onStateChanged: (nextState: MediaEffectsUiState) => {
           this.syncMediaEffectsState(nextState);
@@ -768,6 +773,7 @@ export struct SettingsScreen {
     this.flushPendingPanelOpacityDelta();
     this.commitAllPendingAiApiKeys();
     this.clearAiTimersAndFetches();
+    this.releaseNativeSettingsPreview();
     this.mediaTester.stopAll().catch(() => {});
     if (this.fallbackRouteController !== null) {
       this.fallbackRouteController.stop();
@@ -873,27 +879,15 @@ export struct SettingsScreen {
       runtimeBound: state.runtimeBound,
       videoSourceAttached: state.videoSourceAttached,
       virtualBgMode: state.videoConfig.virtualBackground.mode,
-      beautyActive: state.videoConfig.beauty.enabled && (
-        Math.abs(state.videoConfig.beauty.smooth) > 1e-4 ||
-        Math.abs(state.videoConfig.beauty.whiten) > 1e-4 ||
-        Math.abs(state.videoConfig.beauty.rosiness) > 1e-4 ||
-        Math.abs(state.videoConfig.beauty.sharpen) > 1e-4 ||
-        Math.abs(state.videoConfig.beauty.lutStrength) > 1e-4
-      ),
-      reshapeActive: state.videoConfig.reshape.enabled && (
-        Math.abs(state.videoConfig.reshape.slimFace) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.jawSlim) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.chinLength) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.eyeEnlarge) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.noseSlim) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.mouthWidth) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.forehead) > 1e-4 ||
-        Math.abs(state.videoConfig.reshape.browLift) > 1e-4
-      ),
+      beautyActive: state.videoConfig.beauty.enabled && !isSkinBeautyIdentity(state.videoConfig.beauty),
+      reshapeActive: state.videoConfig.reshape.enabled && !isFaceReshapeIdentity(state.videoConfig.reshape),
       activeExternalPluginId: state.videoConfig.externalPlugin.active
         ? state.videoConfig.externalPlugin.activePluginId
         : '',
-      e2eeRequired: state.e2eeRequired
+      e2eeRequired: state.e2eeRequired,
+      lutId: state.videoConfig.beauty.lutId,
+      lutStrength: state.videoConfig.beauty.lutStrength,
+      videoDiagnosticsJson: state.videoDiagnosticsJson ?? ''
     };
     const nextCatalog: Array<SettingsPluginCatalogItem> = [];
     for (let i: number = 0; i < state.catalog.length; i++) {
@@ -931,6 +925,12 @@ export struct SettingsScreen {
     }
   }
 
+  onTabActiveChanged(): void {
+    if (!this.isTabActive && this.camPreviewActive) {
+      this.releaseNativeSettingsPreview();
+    }
+  }
+
   onExpandedLayoutChanged(): void {
     if (this.isExpandedLayout && !this.isWideLayout) {
       this.isWideLayout = true;
@@ -959,6 +959,7 @@ export struct SettingsScreen {
     this.commitAllPendingAiApiKeys();
     this.closeAiInfoDialog();
     this.closeAiSheet();
+    this.releaseNativeSettingsPreview();
     this.mediaTester.stopAll().catch(() => {});
     this.camPreviewActive = false;
     this.micTesting = false;
@@ -1127,6 +1128,7 @@ export struct SettingsScreen {
       this.pwdErrorText = '';
     }
     this.mediaTester.stopAll().catch(() => {});
+    this.releaseNativeSettingsPreview();
     this.camPreviewActive = false;
     this.micTesting = false;
     this.speakerTesting = false;
@@ -1167,6 +1169,7 @@ export struct SettingsScreen {
       this.refreshE2eeStatus();
     } else if (page === SettingsPage.AudioVideo) {
       this.refreshAudioRoutes();
+      this.meetingEngine?.getMediaEffectsController().getVideoEffectDiagnosticsJson();
     } else if (page === SettingsPage.AiAssistant) {
       this.syncAiDraftsFromSettings(false);
       if (resolvedAiTab === 'speech') {
@@ -3557,12 +3560,34 @@ export struct SettingsScreen {
     this.callbacks.onUpdateShareConfig(next);
   }
 
+  private releaseNativeSettingsPreview(): void {
+    const leaseId: number = this.settingsPreviewLeaseId;
+    this.settingsPreviewLeaseId = 0;
+    this.previewUsingNativeEffectPipeline = false;
+    this.camPreviewActive = false;
+    if (leaseId > 0 && this.meetingEngine !== undefined) {
+      this.meetingEngine.releaseSettingsCameraPreview(leaseId).catch(() => {});
+    }
+  }
+
   private flipPreviewCamera(): void {
+    const inMeetingCamActive: boolean =
+      this.meetingEngine !== undefined &&
+      this.meetingEngine.getRoomHandle() > 0 &&
+      this.meetingEngine.getState().cameraEnabled;
+    if (inMeetingCamActive && this.meetingEngine !== undefined) {
+      this.meetingEngine.switchCamera().catch(() => {});
+      return;
+    }
     const nextFront: boolean = !this.previewFrontCamera;
     this.previewFrontCamera = nextFront;
     this.patchSettings((d: UserSettings) => {
       d.preferFrontCamera = nextFront;
     });
+    if (this.camPreviewActive && this.previewUsingNativeEffectPipeline && this.meetingEngine !== undefined) {
+      this.meetingEngine.switchSettingsPreviewCamera(nextFront).catch(() => {});
+      return;
+    }
     const ctx: common.Context | null = this.hostContext();
     if (this.camPreviewActive && ctx !== null && this.localPreviewSurfaceId.length > 0) {
       this.mediaTester
@@ -3572,13 +3597,40 @@ export struct SettingsScreen {
   }
 
   private toggleLocalCameraPreview(): void {
-    const ctx: common.Context | null = this.hostContext();
     if (this.camPreviewActive) {
-      this.camPreviewActive = false;
+      this.releaseNativeSettingsPreview();
       this.mediaTester.stopLocalCameraPreview().catch(() => {});
       return;
     }
+    if (this.meetingEngine !== undefined) {
+      this.camPreviewActive = true;
+      this.previewUsingNativeEffectPipeline = true;
+      const engine: MeetingRoomEngine = this.meetingEngine;
+      engine
+        .acquireSettingsCameraPreview(this.previewFrontCamera, this.settings.videoQuality, true)
+        .then((leaseId: number) => {
+          if (leaseId > 0) {
+            if (!this.camPreviewActive) {
+              engine.releaseSettingsCameraPreview(leaseId).catch(() => {});
+              return;
+            }
+            this.settingsPreviewLeaseId = leaseId;
+            this.previewUsingNativeEffectPipeline = true;
+            engine.getMediaEffectsController().getVideoEffectDiagnosticsJson();
+          } else {
+            this.camPreviewActive = false;
+            this.previewUsingNativeEffectPipeline = false;
+          }
+        })
+        .catch(() => {
+          this.camPreviewActive = false;
+          this.previewUsingNativeEffectPipeline = false;
+        });
+      return;
+    }
+    const ctx: common.Context | null = this.hostContext();
     this.camPreviewActive = true;
+    this.previewUsingNativeEffectPipeline = false;
     if (ctx !== null && this.localPreviewSurfaceId.length > 0) {
       this.mediaTester
         .startLocalCameraPreview(ctx, this.localPreviewSurfaceId, this.previewFrontCamera)
@@ -4632,7 +4684,19 @@ export struct SettingsScreen {
                   trackSource: KernelTrackSource.CAMERA,
                   isLocalCamera: true,
                   surfaceComponentId: 'cohavora_settings_native_preview',
-                  mirrorHorizontal: this.settings.mirrorLocalCamera,
+                  mirrorHorizontal: this.settings.mirrorLocalCamera && this.meetingEngine.getState().frontCamera,
+                  isSecure: this.settings.e2eeEnabled,
+                  placeholderColor: this.palette().stageBg
+                })
+              } else if (this.camPreviewActive && this.previewUsingNativeEffectPipeline) {
+                NativeVideoXComponent({
+                  roomHandle: 0,
+                  participantIdentity: '',
+                  trackSid: '',
+                  trackSource: KernelTrackSource.CAMERA,
+                  isLocalCamera: true,
+                  surfaceComponentId: 'cohavora_settings_effect_preview',
+                  mirrorHorizontal: this.settings.mirrorLocalCamera && this.previewFrontCamera,
                   isSecure: this.settings.e2eeEnabled,
                   placeholderColor: this.palette().stageBg
                 })

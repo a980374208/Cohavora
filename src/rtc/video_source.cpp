@@ -2,6 +2,13 @@
 #include "core/detail/bounded_idle_worker_pool.h"
 #include <algorithm>
 #include <thread>
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#endif
 
 namespace livekit {
 
@@ -18,6 +25,79 @@ struct InterceptorInFlightGuard final {
     InterceptorInFlightGuard(const InterceptorInFlightGuard&) = delete;
     InterceptorInFlightGuard& operator=(const InterceptorInFlightGuard&) = delete;
 };
+
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+bool TryGetAutomationTestCameraFrame(VideoFrame& out_frame) {
+    const char* env_path = std::getenv("COHAVORA_TEST_CAMERA_I420_PATH");
+    if (!env_path || env_path[0] == '\0') {
+        return false;
+    }
+    static std::mutex cache_mutex;
+    static std::string cached_path;
+    static std::uintmax_t cached_size = 0;
+    static std::filesystem::file_time_type cached_mtime{};
+    static VideoFrame cached_frame;
+    static bool cached_valid = false;
+
+    const std::string path_str(env_path);
+    std::error_code ec;
+    const std::filesystem::path file_path(path_str);
+    if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
+        return false;
+    }
+    const std::uintmax_t fsize = std::filesystem::file_size(file_path, ec);
+    if (ec || fsize <= 12u || fsize > 64u * 1024u * 1024u) {
+        return false;
+    }
+    const auto mtime = std::filesystem::last_write_time(file_path, ec);
+    if (ec) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (cached_valid && cached_path == path_str &&
+        cached_size == fsize && cached_mtime == mtime) {
+        out_frame = cached_frame;
+        return true;
+    }
+
+    std::ifstream ifs(file_path, std::ios::binary);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    char header[12]{};
+    if (!ifs.read(header, sizeof(header))) {
+        return false;
+    }
+    if (std::memcmp(header, "CHVF", 4) != 0) {
+        return false;
+    }
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::memcpy(&w, header + 4, sizeof(w));
+    std::memcpy(&h, header + 8, sizeof(h));
+    if (w < 16u || h < 16u || w > 4096u || h > 4096u || (w % 2u) != 0u || (h % 2u) != 0u) {
+        return false;
+    }
+    const std::uintmax_t payload_size =
+        static_cast<std::uintmax_t>(w) * static_cast<std::uintmax_t>(h) * 3u / 2u;
+    if (fsize != 12u + payload_size) {
+        return false;
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(payload_size));
+    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(payload_size))) {
+        return false;
+    }
+
+    cached_path = path_str;
+    cached_size = fsize;
+    cached_mtime = mtime;
+    cached_frame = VideoFrame(static_cast<int>(w), static_cast<int>(h), VideoBufferType::I420, std::move(bytes));
+    cached_valid = true;
+    out_frame = cached_frame;
+    return true;
+}
+#endif
 
 } // namespace
 
@@ -135,8 +215,21 @@ void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOption
         captured_frame_count_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    const VideoFrame* input_frame = &frame;
+    const VideoCaptureOptions* input_options = &options;
+#if defined(COHAVORA_LIVE_RESOURCE_DIAGNOSTICS)
+    VideoFrame override_frame;
+    VideoCaptureOptions override_options;
+    if (frame.width() > 0 && frame.height() > 0 && TryGetAutomationTestCameraFrame(override_frame)) {
+        override_options = options;
+        override_options.rotation = VideoRotation::VIDEO_ROTATION_0;
+        input_frame = &override_frame;
+        input_options = &override_options;
+    }
+#endif
+
     VideoFrame intercepted_frame;
-    VideoCaptureOptions intercepted_options = options;
+    VideoCaptureOptions intercepted_options = *input_options;
     bool use_intercepted = false;
 
     if (has_interceptor_.load(std::memory_order_acquire)) {
@@ -152,12 +245,12 @@ void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOption
         }
         if (binding) {
             use_intercepted = binding->interceptor->InterceptFrame(
-                frame, options, intercepted_frame, intercepted_options);
+                *input_frame, *input_options, intercepted_frame, intercepted_options);
         }
     }
 
-    const VideoFrame& effective_frame = use_intercepted ? intercepted_frame : frame;
-    const VideoCaptureOptions& effective_options = use_intercepted ? intercepted_options : options;
+    const VideoFrame& effective_frame = use_intercepted ? intercepted_frame : *input_frame;
+    const VideoCaptureOptions& effective_options = use_intercepted ? intercepted_options : *input_options;
 
     if (effective_frame.width() > 0 && effective_frame.height() > 0) {
         dimensions_.store((uint64_t(uint32_t(effective_frame.width())) << 32) |

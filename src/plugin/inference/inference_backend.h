@@ -118,6 +118,8 @@ struct InferenceModelAssets {
     ModelBlobView segmentation_model;
     ModelBlobView face_detector_model;
     ModelBlobView face_landmark_model;
+    bool segmentation_zero_to_one = true;
+    uint32_t segmentation_bottom_replicate_pad = 0;
 };
 
 struct InferenceFrameView {
@@ -634,33 +636,101 @@ inline void CropResizeNormalizeRgbFloat(const InferenceFrameView& frame,
 struct LetterboxTransform {
     float pad_x = 0.0f; // normalized padding on each horizontal side in [0, 0.5)
     float pad_y = 0.0f; // normalized padding on each vertical side in [0, 0.5)
-    float scale_x = 1.0f; // fraction of square width occupied by image
-    float scale_y = 1.0f; // fraction of square height occupied by image
+    float scale_x = 1.0f; // fraction of target width occupied by image
+    float scale_y = 1.0f; // fraction of target height occupied by image
+    uint32_t bottom_replicate_pad = 0; // replicated bottom rows (excluded on un-letterbox)
 };
 
-inline LetterboxTransform LetterboxResizeNormalizeRgbFloat(
+inline constexpr float kSegmentationMaxAspectStretch = 1.75f;
+
+struct SegmentationPostProcessScratch {
+    std::vector<uint8_t> raw_mask;
+    std::vector<uint16_t> cc_labels;
+    std::vector<uint16_t> cc_parent;
+    std::vector<uint32_t> cc_area;
+    std::vector<uint8_t> cc_keep;
+    std::vector<uint8_t> cc_suppressed;
+    std::vector<uint8_t> cc_suppressed_next;
+
+    void Release() noexcept {
+        std::vector<uint8_t>{}.swap(raw_mask);
+        std::vector<uint16_t>{}.swap(cc_labels);
+        std::vector<uint16_t>{}.swap(cc_parent);
+        std::vector<uint32_t>{}.swap(cc_area);
+        std::vector<uint8_t>{}.swap(cc_keep);
+        std::vector<uint8_t>{}.swap(cc_suppressed);
+        std::vector<uint8_t>{}.swap(cc_suppressed_next);
+    }
+};
+
+inline bool IsIdentityLetterbox(const LetterboxTransform& xf) noexcept {
+    return xf.bottom_replicate_pad == 0u &&
+           xf.pad_x <= 1e-4f && xf.pad_y <= 1e-4f &&
+           xf.scale_x >= 0.9999f && xf.scale_y >= 0.9999f;
+}
+
+inline LetterboxTransform ComputeSegmentationLetterbox(
+    uint32_t src_w,
+    uint32_t src_h,
+    uint32_t dst_w,
+    uint32_t dst_h,
+    float max_aspect_stretch = kSegmentationMaxAspectStretch,
+    uint32_t bottom_replicate_pad = 0u) noexcept {
+    LetterboxTransform xform{};
+    if (src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0) {
+        return xform;
+    }
+    const bool use_bottom_pad =
+        (bottom_replicate_pad > 0u && dst_h > bottom_replicate_pad + 16u);
+    const uint32_t eff_h = use_bottom_pad ? (dst_h - bottom_replicate_pad) : dst_h;
+    const float eff_scale_y = static_cast<float>(eff_h) / static_cast<float>(dst_h);
+    xform.bottom_replicate_pad = use_bottom_pad ? bottom_replicate_pad : 0u;
+    xform.scale_x = 1.0f;
+    xform.pad_x = 0.0f;
+    xform.scale_y = eff_scale_y;
+    xform.pad_y = 0.0f;
+
+    const float max_s = std::max(1.0f, max_aspect_stretch);
+    const float src_aspect = static_cast<float>(src_w) / static_cast<float>(src_h);
+    const float dst_aspect = static_cast<float>(dst_w) / static_cast<float>(eff_h);
+    if (src_aspect * max_s < dst_aspect) {
+        const float active_wf = static_cast<float>(eff_h) * src_aspect * max_s;
+        const uint32_t active_w = std::clamp<uint32_t>(
+            static_cast<uint32_t>(std::max<long>(1L, std::lround(active_wf))),
+            std::min<uint32_t>(16u, dst_w), dst_w);
+        if (active_w < dst_w) {
+            xform.scale_x = static_cast<float>(active_w) / static_cast<float>(dst_w);
+            xform.pad_x = 0.5f * (1.0f - xform.scale_x);
+            xform.scale_y = eff_scale_y;
+            xform.pad_y = 0.0f;
+        }
+    } else if (src_aspect > dst_aspect * max_s) {
+        const float active_hf = static_cast<float>(dst_w) * max_s / std::max(1e-5f, src_aspect);
+        const uint32_t active_h = std::clamp<uint32_t>(
+            static_cast<uint32_t>(std::max<long>(1L, std::lround(active_hf))),
+            std::min<uint32_t>(16u, eff_h), eff_h);
+        if (active_h < eff_h) {
+            xform.scale_y = static_cast<float>(active_h) / static_cast<float>(dst_h);
+            xform.pad_y = 0.5f * (eff_scale_y - xform.scale_y);
+            xform.scale_x = 1.0f;
+            xform.pad_x = 0.0f;
+        }
+    }
+    return xform;
+}
+
+inline void LetterboxResizeNormalizeRgbFloatWithTransform(
     const InferenceFrameView& frame,
     uint32_t dst_width,
     uint32_t dst_height,
     TensorLayout layout,
     bool zero_to_one,
+    const LetterboxTransform& xform,
     std::vector<float>& out_tensor) {
-    LetterboxTransform xform{};
     const size_t plane = size_t{dst_width} * dst_height;
     out_tensor.assign(plane * 3, zero_to_one ? 0.0f : -1.0f);
     if (frame.width == 0 || frame.height == 0 || dst_width == 0 || dst_height == 0) {
-        return xform;
-    }
-    const float src_aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
-    const float dst_aspect = static_cast<float>(dst_width) / static_cast<float>(dst_height);
-    if (src_aspect > dst_aspect) {
-        xform.scale_x = 1.0f;
-        xform.scale_y = dst_aspect / src_aspect;
-        xform.pad_y = 0.5f * (1.0f - xform.scale_y);
-    } else if (src_aspect < dst_aspect) {
-        xform.scale_y = 1.0f;
-        xform.scale_x = src_aspect / dst_aspect;
-        xform.pad_x = 0.5f * (1.0f - xform.scale_x);
+        return;
     }
     const float scale = zero_to_one ? (1.0f / 255.0f) : (1.0f / 127.5f);
     const float bias = zero_to_one ? 0.0f : -1.0f;
@@ -668,8 +738,16 @@ inline LetterboxTransform LetterboxResizeNormalizeRgbFloat(
     const float fh = static_cast<float>(frame.height);
     const uint32_t max_x = frame.width - 1u;
     const uint32_t max_y = frame.height - 1u;
+    const uint32_t eff_h =
+        (xform.bottom_replicate_pad > 0u && dst_height > xform.bottom_replicate_pad + 16u)
+            ? (dst_height - xform.bottom_replicate_pad)
+            : dst_height;
     for (uint32_t dy = 0; dy < dst_height; ++dy) {
-        const float tv = (static_cast<float>(dy) + 0.5f) / static_cast<float>(dst_height);
+        const uint32_t sample_dy =
+            (xform.bottom_replicate_pad > 0u && dy >= eff_h && xform.pad_y <= 1e-4f)
+                ? (eff_h - 1u)
+                : dy;
+        const float tv = (static_cast<float>(sample_dy) + 0.5f) / static_cast<float>(dst_height);
         const float nv = (tv - xform.pad_y) / std::max(1e-5f, xform.scale_y);
         if (nv < 0.0f || nv > 1.0f) continue;
         const float fy = std::clamp(nv * fh - 0.5f, 0.0f, static_cast<float>(max_y));
@@ -709,7 +787,101 @@ inline LetterboxTransform LetterboxResizeNormalizeRgbFloat(
             }
         }
     }
+}
+
+inline LetterboxTransform LetterboxResizeNormalizeRgbFloat(
+    const InferenceFrameView& frame,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    TensorLayout layout,
+    bool zero_to_one,
+    std::vector<float>& out_tensor) {
+    LetterboxTransform xform{};
+    if (frame.width == 0 || frame.height == 0 || dst_width == 0 || dst_height == 0) {
+        out_tensor.assign(size_t{dst_width} * dst_height * 3, zero_to_one ? 0.0f : -1.0f);
+        return xform;
+    }
+    const float src_aspect = static_cast<float>(frame.width) / static_cast<float>(frame.height);
+    const float dst_aspect = static_cast<float>(dst_width) / static_cast<float>(dst_height);
+    if (src_aspect > dst_aspect) {
+        xform.scale_x = 1.0f;
+        xform.scale_y = dst_aspect / src_aspect;
+        xform.pad_y = 0.5f * (1.0f - xform.scale_y);
+    } else if (src_aspect < dst_aspect) {
+        xform.scale_y = 1.0f;
+        xform.scale_x = src_aspect / dst_aspect;
+        xform.pad_x = 0.5f * (1.0f - xform.scale_x);
+    }
+    LetterboxResizeNormalizeRgbFloatWithTransform(
+        frame, dst_width, dst_height, layout, zero_to_one, xform, out_tensor);
     return xform;
+}
+
+inline void LetterboxResizeRgbU8WithTransform(
+    const InferenceFrameView& frame,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    TensorLayout layout,
+    const LetterboxTransform& xform,
+    std::vector<uint8_t>& out_tensor) {
+    const size_t plane = size_t{dst_width} * dst_height;
+    out_tensor.assign(plane * 3, 0u);
+    if (frame.width == 0 || frame.height == 0 || dst_width == 0 || dst_height == 0) {
+        return;
+    }
+    const float fw = static_cast<float>(frame.width);
+    const float fh = static_cast<float>(frame.height);
+    const uint32_t max_x = frame.width - 1u;
+    const uint32_t max_y = frame.height - 1u;
+    const uint32_t eff_h =
+        (xform.bottom_replicate_pad > 0u && dst_height > xform.bottom_replicate_pad + 16u)
+            ? (dst_height - xform.bottom_replicate_pad)
+            : dst_height;
+    for (uint32_t dy = 0; dy < dst_height; ++dy) {
+        const uint32_t sample_dy =
+            (xform.bottom_replicate_pad > 0u && dy >= eff_h && xform.pad_y <= 1e-4f)
+                ? (eff_h - 1u)
+                : dy;
+        const float tv = (static_cast<float>(sample_dy) + 0.5f) / static_cast<float>(dst_height);
+        const float nv = (tv - xform.pad_y) / std::max(1e-5f, xform.scale_y);
+        if (nv < 0.0f || nv > 1.0f) continue;
+        const float fy = std::clamp(nv * fh - 0.5f, 0.0f, static_cast<float>(max_y));
+        const uint32_t sy0 = static_cast<uint32_t>(fy);
+        const uint32_t sy1 = std::min(sy0 + 1u, max_y);
+        const float wy = fy - static_cast<float>(sy0);
+        for (uint32_t dx = 0; dx < dst_width; ++dx) {
+            const float tu = (static_cast<float>(dx) + 0.5f) / static_cast<float>(dst_width);
+            const float nu = (tu - xform.pad_x) / std::max(1e-5f, xform.scale_x);
+            if (nu < 0.0f || nu > 1.0f) continue;
+            const float fx = std::clamp(nu * fw - 0.5f, 0.0f, static_cast<float>(max_x));
+            const uint32_t sx0 = static_cast<uint32_t>(fx);
+            const uint32_t sx1 = std::min(sx0 + 1u, max_x);
+            const float wx = fx - static_cast<float>(sx0);
+            uint8_t r00 = 0, g00 = 0, b00 = 0, r10 = 0, g10 = 0, b10 = 0;
+            uint8_t r01 = 0, g01 = 0, b01 = 0, r11 = 0, g11 = 0, b11 = 0;
+            SampleRgbAt(frame, sx0, sy0, r00, g00, b00);
+            SampleRgbAt(frame, sx1, sy0, r10, g10, b10);
+            SampleRgbAt(frame, sx0, sy1, r01, g01, b01);
+            SampleRgbAt(frame, sx1, sy1, r11, g11, b11);
+            const float w00 = (1.0f - wx) * (1.0f - wy);
+            const float w10 = wx * (1.0f - wy);
+            const float w01 = (1.0f - wx) * wy;
+            const float w11 = wx * wy;
+            const uint8_t cr = static_cast<uint8_t>(std::clamp(std::lround(r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11), 0L, 255L));
+            const uint8_t cg = static_cast<uint8_t>(std::clamp(std::lround(g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11), 0L, 255L));
+            const uint8_t cb = static_cast<uint8_t>(std::clamp(std::lround(b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11), 0L, 255L));
+            const size_t idx = size_t{dy} * dst_width + dx;
+            if (layout == TensorLayout::NHWC) {
+                out_tensor[idx * 3 + 0] = cr;
+                out_tensor[idx * 3 + 1] = cg;
+                out_tensor[idx * 3 + 2] = cb;
+            } else {
+                out_tensor[idx] = cr;
+                out_tensor[plane + idx] = cg;
+                out_tensor[plane * 2 + idx] = cb;
+            }
+        }
+    }
 }
 
 inline void CropResizeRgbU8(const InferenceFrameView& frame,
@@ -762,6 +934,21 @@ inline void ConvertMaskOutputToU8(const float* raw,
     out_result.mask_u8.resize(pixels);
     double sum_fg = 0.0;
 
+    bool two_ch_already_prob = false;
+    if (channels >= 2 && pixels > 0) {
+        two_ch_already_prob = true;
+        for (size_t i = 0; i < pixels; ++i) {
+            const float bg = (layout == TensorLayout::NHWC) ? raw[i * channels + 0] : raw[i];
+            const float fg = (layout == TensorLayout::NHWC) ? raw[i * channels + 1] : raw[pixels + i];
+            if (!std::isfinite(bg) || !std::isfinite(fg) ||
+                bg < -0.01f || bg > 1.01f || fg < -0.01f || fg > 1.01f ||
+                std::fabs((bg + fg) - 1.0f) > 0.05f) {
+                two_ch_already_prob = false;
+                break;
+            }
+        }
+    }
+
     for (size_t i = 0; i < pixels; ++i) {
         float prob = 0.0f;
         if (channels <= 1) {
@@ -774,14 +961,263 @@ inline void ConvertMaskOutputToU8(const float* raw,
         } else {
             const float bg = (layout == TensorLayout::NHWC) ? raw[i * channels + 0] : raw[i];
             const float fg = (layout == TensorLayout::NHWC) ? raw[i * channels + 1] : raw[pixels + i];
-            const float m = std::max(bg, fg);
-            const float e_bg = std::exp(std::clamp(bg - m, -20.0f, 0.0f));
-            const float e_fg = std::exp(std::clamp(fg - m, -20.0f, 0.0f));
-            prob = e_fg / std::max(1e-6f, e_bg + e_fg);
+            if (two_ch_already_prob) {
+                prob = std::clamp(fg, 0.0f, 1.0f);
+            } else {
+                const float m = std::max(bg, fg);
+                const float e_bg = std::exp(std::clamp(bg - m, -20.0f, 0.0f));
+                const float e_fg = std::exp(std::clamp(fg - m, -20.0f, 0.0f));
+                prob = e_fg / std::max(1e-6f, e_bg + e_fg);
+            }
         }
         const uint8_t q = static_cast<uint8_t>(std::clamp(std::lround(prob * 255.0f), 0L, 255L));
         out_result.mask_u8[i] = q;
         sum_fg += static_cast<double>(prob);
+    }
+    out_result.mean_foreground_ratio =
+        pixels > 0 ? static_cast<float>(sum_fg / static_cast<double>(pixels)) : 0.0f;
+}
+
+inline void UnletterboxMaskU8(const uint8_t* src,
+                              uint32_t width,
+                              uint32_t height,
+                              const LetterboxTransform& xform,
+                              std::vector<uint8_t>& dst) {
+    const size_t pixels = size_t{width} * height;
+    dst.resize(pixels);
+    if (!src || width == 0 || height == 0) {
+        return;
+    }
+    const float wf = static_cast<float>(width);
+    const float hf = static_cast<float>(height);
+    const int32_t max_xi = static_cast<int32_t>(width - 1u);
+    const int32_t max_yi = static_cast<int32_t>(height - 1u);
+    // Clamp strictly inside active pixel centers so zero-padded borders never bleed inward.
+    int32_t active_x0 = std::clamp<int32_t>(
+        static_cast<int32_t>(std::ceil(xform.pad_x * wf - 0.5f + 1e-3f)), 0, max_xi);
+    int32_t active_x1 = std::clamp<int32_t>(
+        static_cast<int32_t>(std::floor((xform.pad_x + xform.scale_x) * wf - 0.5f - 1e-3f)),
+        active_x0, max_xi);
+    int32_t active_y0 = std::clamp<int32_t>(
+        static_cast<int32_t>(std::ceil(xform.pad_y * hf - 0.5f + 1e-3f)), 0, max_yi);
+    int32_t active_y1 = std::clamp<int32_t>(
+        static_cast<int32_t>(std::floor((xform.pad_y + xform.scale_y) * hf - 0.5f - 1e-3f)),
+        active_y0, max_yi);
+    const float min_xf = static_cast<float>(active_x0);
+    const float max_xf = static_cast<float>(active_x1);
+    const float min_yf = static_cast<float>(active_y0);
+    const float max_yf = static_cast<float>(active_y1);
+
+    for (uint32_t dy = 0; dy < height; ++dy) {
+        const float nv = (static_cast<float>(dy) + 0.5f) / hf;
+        const float fy = std::clamp((xform.pad_y + nv * xform.scale_y) * hf - 0.5f, min_yf, max_yf);
+        const uint32_t sy0 = static_cast<uint32_t>(fy);
+        const uint32_t sy1 = std::min(sy0 + 1u, static_cast<uint32_t>(active_y1));
+        const float wy = fy - static_cast<float>(sy0);
+        const uint8_t* row0 = src + size_t{sy0} * width;
+        const uint8_t* row1 = src + size_t{sy1} * width;
+        uint8_t* out_row = dst.data() + size_t{dy} * width;
+        for (uint32_t dx = 0; dx < width; ++dx) {
+            const float nu = (static_cast<float>(dx) + 0.5f) / wf;
+            const float fx = std::clamp((xform.pad_x + nu * xform.scale_x) * wf - 0.5f, min_xf, max_xf);
+            const uint32_t sx0 = static_cast<uint32_t>(fx);
+            const uint32_t sx1 = std::min(sx0 + 1u, static_cast<uint32_t>(active_x1));
+            const float wx = fx - static_cast<float>(sx0);
+            const float top = static_cast<float>(row0[sx0]) * (1.0f - wx) + static_cast<float>(row0[sx1]) * wx;
+            const float bot = static_cast<float>(row1[sx0]) * (1.0f - wx) + static_cast<float>(row1[sx1]) * wx;
+            const float val = top * (1.0f - wy) + bot * wy;
+            out_row[dx] = static_cast<uint8_t>(std::clamp(std::lround(val), 0L, 255L));
+        }
+    }
+}
+
+inline void PruneIsolatedSegmentationComponents(uint8_t* mask_u8,
+                                                 uint32_t width,
+                                                 uint32_t height,
+                                                 SegmentationPostProcessScratch& scratch,
+                                                 uint8_t fg_threshold = 82u,
+                                                 float min_rel_ratio = 0.06f,
+                                                 float min_abs_ratio = 0.012f) {
+    if (!mask_u8 || width == 0 || height == 0) {
+        return;
+    }
+    const size_t pixels = size_t{width} * height;
+    scratch.cc_labels.assign(pixels, 0u);
+    scratch.cc_parent.clear();
+    scratch.cc_parent.push_back(0u);
+    constexpr uint16_t kMaxTempLabels = 65000u;
+
+    auto find_root = [&](uint16_t x) noexcept {
+        while (scratch.cc_parent[x] != x) {
+            scratch.cc_parent[x] = scratch.cc_parent[scratch.cc_parent[x]];
+            x = scratch.cc_parent[x];
+        }
+        return x;
+    };
+    auto union_labels = [&](uint16_t a, uint16_t b) noexcept -> uint16_t {
+        a = find_root(a);
+        b = find_root(b);
+        if (a == b) return a;
+        if (a < b) {
+            scratch.cc_parent[b] = a;
+            return a;
+        }
+        scratch.cc_parent[a] = b;
+        return b;
+    };
+
+    // Pass 1: 8-connected two-pass Union-Find labeling.
+    for (uint32_t y = 0; y < height; ++y) {
+        const size_t row_off = size_t{y} * width;
+        for (uint32_t x = 0; x < width; ++x) {
+            const size_t idx = row_off + x;
+            if (mask_u8[idx] < fg_threshold) {
+                continue;
+            }
+            uint16_t best = 0u;
+            auto consider = [&](uint16_t lbl) noexcept {
+                if (lbl == 0u) return;
+                best = (best == 0u) ? find_root(lbl) : union_labels(best, lbl);
+            };
+            if (y > 0) {
+                const size_t prev_row = row_off - width;
+                if (x > 0) consider(scratch.cc_labels[prev_row + x - 1u]);
+                consider(scratch.cc_labels[prev_row + x]);
+                if (x + 1u < width) consider(scratch.cc_labels[prev_row + x + 1u]);
+            }
+            if (x > 0) consider(scratch.cc_labels[idx - 1u]);
+
+            if (best == 0u) {
+                if (scratch.cc_parent.size() >= kMaxTempLabels) {
+                    return;
+                }
+                best = static_cast<uint16_t>(scratch.cc_parent.size());
+                scratch.cc_parent.push_back(best);
+            }
+            scratch.cc_labels[idx] = best;
+        }
+    }
+
+    const size_t num_labels = scratch.cc_parent.size();
+    if (num_labels <= 1u) {
+        return;
+    }
+
+    // Pass 2: compress roots and measure areas.
+    scratch.cc_area.assign(num_labels, 0u);
+    uint32_t max_area = 0u;
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint16_t raw_lbl = scratch.cc_labels[i];
+        if (raw_lbl == 0u) continue;
+        const uint16_t root = find_root(raw_lbl);
+        scratch.cc_labels[i] = root;
+        const uint32_t a = ++scratch.cc_area[root];
+        if (a > max_area) {
+            max_area = a;
+        }
+    }
+    if (max_area == 0u) {
+        return;
+    }
+
+    const uint32_t min_keep = std::max(
+        static_cast<uint32_t>(static_cast<double>(pixels) * static_cast<double>(min_abs_ratio)),
+        static_cast<uint32_t>(static_cast<double>(max_area) * static_cast<double>(min_rel_ratio)));
+    scratch.cc_keep.assign(num_labels, 0u);
+    bool any_removed = false;
+    for (size_t lbl = 1u; lbl < num_labels; ++lbl) {
+        const uint32_t a = scratch.cc_area[lbl];
+        if (a == 0u) continue;
+        if (a == max_area || a >= min_keep) {
+            scratch.cc_keep[lbl] = 1u;
+        } else {
+            any_removed = true;
+        }
+    }
+    if (!any_removed) {
+        return;
+    }
+
+    // Repurpose cc_labels[i] to binary 1 (kept core) / 0 (background or soft fringe).
+    scratch.cc_suppressed.assign(pixels, 0u);
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint16_t root = scratch.cc_labels[i];
+        if (root == 0u) continue;
+        if (scratch.cc_keep[root] != 0u) {
+            scratch.cc_labels[i] = 1u;
+        } else {
+            scratch.cc_labels[i] = 0u;
+            scratch.cc_suppressed[i] = 1u;
+            mask_u8[i] = 0u;
+        }
+    }
+
+    // Clean up 2 rings of soft fringe pixels around removed islands without touching kept cores.
+    for (int pass = 0; pass < 2; ++pass) {
+        scratch.cc_suppressed_next.assign(pixels, 0u);
+        bool any_fringe = false;
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint32_t y0 = (y > 0u) ? (y - 1u) : 0u;
+            const uint32_t y1 = std::min(y + 1u, height - 1u);
+            const size_t row_off = size_t{y} * width;
+            for (uint32_t x = 0; x < width; ++x) {
+                const size_t idx = row_off + x;
+                if (mask_u8[idx] == 0u || scratch.cc_labels[idx] != 0u) {
+                    continue;
+                }
+                const uint32_t x0 = (x > 0u) ? (x - 1u) : 0u;
+                const uint32_t x1 = std::min(x + 1u, width - 1u);
+                bool touches_kept = false;
+                bool touches_suppressed = false;
+                for (uint32_t ny = y0; ny <= y1 && !touches_kept; ++ny) {
+                    const size_t n_row = size_t{ny} * width;
+                    for (uint32_t nx = x0; nx <= x1; ++nx) {
+                        const size_t n_idx = n_row + nx;
+                        if (scratch.cc_labels[n_idx] != 0u) {
+                            touches_kept = true;
+                            break;
+                        }
+                        if (scratch.cc_suppressed[n_idx] != 0u) {
+                            touches_suppressed = true;
+                        }
+                    }
+                }
+                if (!touches_kept && touches_suppressed) {
+                    mask_u8[idx] = 0u;
+                    scratch.cc_suppressed_next[idx] = 1u;
+                    any_fringe = true;
+                }
+            }
+        }
+        if (!any_fringe) {
+            break;
+        }
+        for (size_t i = 0; i < pixels; ++i) {
+            if (scratch.cc_suppressed_next[i] != 0u) {
+                scratch.cc_suppressed[i] = 1u;
+            }
+        }
+    }
+}
+
+inline void FinalizeSegmentationMaskOutput(const float* raw,
+                                           uint32_t width,
+                                           uint32_t height,
+                                           uint32_t channels,
+                                           TensorLayout layout,
+                                           const LetterboxTransform& xform,
+                                           SegmentationPostProcessScratch& scratch,
+                                           SegmentationResult& out_result) {
+    ConvertMaskOutputToU8(raw, width, height, channels, layout, out_result);
+    if (!IsIdentityLetterbox(xform)) {
+        scratch.raw_mask.swap(out_result.mask_u8);
+        UnletterboxMaskU8(scratch.raw_mask.data(), width, height, xform, out_result.mask_u8);
+    }
+    PruneIsolatedSegmentationComponents(out_result.mask_u8.data(), width, height, scratch);
+    const size_t pixels = out_result.mask_u8.size();
+    double sum_fg = 0.0;
+    for (size_t i = 0; i < pixels; ++i) {
+        sum_fg += static_cast<double>(out_result.mask_u8[i]) / 255.0;
     }
     out_result.mean_foreground_ratio =
         pixels > 0 ? static_cast<float>(sum_fg / static_cast<double>(pixels)) : 0.0f;

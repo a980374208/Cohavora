@@ -1817,9 +1817,12 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     qRegisterMetaType<cohavora::poll::PollExportFormat>("cohavora::poll::PollExportFormat");
 
     cohavora::plugin::PluginHost::Instance().RegisterBuiltinPlugins();
-    const QString modelPacksDir =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/model_packs");
-    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(modelPacksDir.toStdString());
+    const std::string resolvedModelPacksDir =
+        cohavora::plugin::ResolveVisionModelPacksDirectory(
+            (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+             + QStringLiteral("/model_packs")).toStdString());
+    const QString modelPacksDir = QString::fromStdString(resolvedModelPacksDir);
+    cohavora::plugin::ConfigureVisionPackEnvironmentForDirectory(resolvedModelPacksDir);
     if (QDir(modelPacksDir).exists()) {
         const std::string dirStr = modelPacksDir.toStdString();
         const QPointer<MeetingCoordinator> weakSelf(this);

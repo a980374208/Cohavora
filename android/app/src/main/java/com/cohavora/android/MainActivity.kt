@@ -53,7 +53,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,11 +63,19 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -80,10 +90,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -98,6 +111,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cohavora.core.designsystem.CohavoraNavigationRail
+import com.cohavora.core.designsystem.CohavoraPrimaryButton
 import com.cohavora.core.designsystem.CohavoraTheme
 import com.cohavora.core.designsystem.CohavoraThemeTokens
 import com.cohavora.core.designsystem.CustomThemeHost
@@ -123,9 +137,14 @@ import com.cohavora.core.media.CrashEvidenceRecord
 import com.cohavora.core.media.CrashEvidenceStore
 import com.cohavora.core.media.DiagnosticEvent
 import com.cohavora.core.media.DiagnosticEventRingBuffer
+import com.cohavora.core.media.FaceReshapeConfigUi
 import com.cohavora.core.media.FrameTraceSnapshotParser
 import com.cohavora.core.media.MeetingRoomEngine
+import com.cohavora.core.media.NativeVideoSurfaceView
+import com.cohavora.core.media.SettingsCameraPreviewView
+import com.cohavora.core.media.SkinBeautyConfigUi
 import com.cohavora.core.media.SurfaceVideoCodecEncoder
+import com.cohavora.core.media.VideoEffectConfigUi
 import com.cohavora.core.media.VoiceInputSupport
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiSpeechSourceMode
@@ -2996,6 +3015,12 @@ private fun CohavoraNavRoot(
                     },
                     onApplyMediaPluginParams = { pluginId, paramsJson ->
                         meetingEngine.mediaEffectsController.updateExternalPluginParamsJson(pluginId, paramsJson)
+                    },
+                    onRefreshVideoDiagnostics = {
+                        meetingEngine.mediaEffectsController.getVideoEffectDiagnosticsJson()
+                    },
+                    onRetryVisionPackDownload = {
+                        meetingEngine.mediaEffectsController.triggerVisionPackDownload()
                     }
                 )
             }
@@ -3178,6 +3203,9 @@ private fun CohavoraNavRoot(
                         showSettingsVideoEffects = true
                     },
                     onEnsureMediaEffectsBound = meetingEngine::ensureMediaEffectsBound,
+                    onAcquirePreviewVideoSource = meetingEngine::acquireSettingsPreviewVideoSource,
+                    onReleasePreviewVideoSource = meetingEngine::releaseSettingsPreviewVideoSource,
+                    suppressInlineCameraPreview = showSettingsVideoEffects,
                     navRequest = settingsNavRequest,
                     onConsumeNavRequest = { settingsNavRequest = null },
                     onSubPageActiveChanged = { settingsInSubPage = it },
@@ -3212,6 +3240,23 @@ private fun CohavoraNavRoot(
                 )
                 if (showSettingsVideoEffects) {
                     val effectsStrings = rememberMeetingVideoEffectsStrings()
+                    val inMeetingCamActive = roomState.isRealMeetingActive && roomState.camEnabled
+                    var hasSettingsCamPerm by remember {
+                        mutableStateOf(
+                            context.checkSelfPermission(Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                        )
+                    }
+                    val settingsCamPermLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        hasSettingsCamPerm = granted
+                    }
+                    val latestSettingsEffectsCfg by rememberUpdatedState(mediaEffectsState.videoConfig)
+                    var savedFullConfigForCompare by remember { mutableStateOf<VideoEffectConfigUi?>(null) }
+                    var savedMeetingBeautyReshapeForCompare by remember {
+                        mutableStateOf<Pair<SkinBeautyConfigUi, FaceReshapeConfigUi>?>(null)
+                    }
                     VideoEffectsBottomSheet(
                         effectsState = mediaEffectsState,
                         onDismiss = { showSettingsVideoEffects = false },
@@ -3251,7 +3296,150 @@ private fun CohavoraNavRoot(
                         onApplyPluginParams = { pluginId, paramsJson ->
                             meetingEngine.mediaEffectsController.updateExternalPluginParamsJson(pluginId, paramsJson)
                         },
-                        strings = effectsStrings
+                        strings = effectsStrings,
+                        initialTabIndex = 1,
+                        isInMeeting = inMeetingCamActive,
+                        onCompareOriginalChanged = { comparing ->
+                            if (inMeetingCamActive) {
+                                if (comparing) {
+                                    if (savedMeetingBeautyReshapeForCompare == null) {
+                                        val cur = latestSettingsEffectsCfg
+                                        savedMeetingBeautyReshapeForCompare = cur.beauty to cur.reshape
+                                        meetingEngine.mediaEffectsController.setVideoEffectConfig(
+                                            cur.copy(
+                                                beauty = cur.beauty.copy(enabled = false),
+                                                reshape = cur.reshape.copy(enabled = false)
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    val saved = savedMeetingBeautyReshapeForCompare
+                                    if (saved != null) {
+                                        savedMeetingBeautyReshapeForCompare = null
+                                        val cur = latestSettingsEffectsCfg
+                                        meetingEngine.mediaEffectsController.setVideoEffectConfig(
+                                            cur.copy(
+                                                beauty = saved.first,
+                                                reshape = saved.second
+                                            )
+                                        )
+                                    }
+                                }
+                            } else {
+                                if (comparing) {
+                                    if (savedFullConfigForCompare == null) {
+                                        savedFullConfigForCompare = latestSettingsEffectsCfg
+                                        meetingEngine.mediaEffectsController.setVideoEffectConfig(VideoEffectConfigUi())
+                                    }
+                                } else {
+                                    val saved = savedFullConfigForCompare
+                                    if (saved != null) {
+                                        savedFullConfigForCompare = null
+                                        meetingEngine.mediaEffectsController.setVideoEffectConfig(saved)
+                                    }
+                                }
+                            }
+                        },
+                        onRefreshVideoDiagnostics = {
+                            meetingEngine.mediaEffectsController.getVideoEffectDiagnosticsJson()
+                        },
+                        onRetryVisionPackDownload = {
+                            meetingEngine.mediaEffectsController.triggerVisionPackDownload()
+                        },
+                        previewContent = {
+                            when {
+                                inMeetingCamActive -> {
+                                    NativeVideoSurfaceView(
+                                        trackKey = MeetingRoomEngine.LOCAL_CAMERA_KEY,
+                                        cameraPreviewGeometry = roomState.localCameraGeometry,
+                                        mirrorHorizontal = settings.camMirror && roomState.frontCamera,
+                                        onSurfaceAvailable = meetingEngine::attachVideoSurface,
+                                        onSurfaceResized = meetingEngine::resizeVideoSurface,
+                                        onSurfaceDestroyed = meetingEngine::detachVideoSurface,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .windowInsetsPadding(WindowInsets.statusBars)
+                                            .padding(end = 12.dp, top = 8.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = meetingEngine::switchCamera,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(ComposeColor(0x990F172A))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Cameraswitch,
+                                                contentDescription = tr(com.cohavora.feature.meeting.S.meeting_switch_camera_desc),
+                                                tint = ComposeColor.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                hasSettingsCamPerm -> {
+                                    SettingsCameraPreviewView(
+                                        mirror = settings.camMirror,
+                                        frontCamera = settings.preferFrontCamera,
+                                        preset = settings.cameraVideoPreset,
+                                        acquireVideoSource = meetingEngine::acquireSettingsPreviewVideoSource,
+                                        releaseVideoSource = meetingEngine::releaseSettingsPreviewVideoSource,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .windowInsetsPadding(WindowInsets.statusBars)
+                                            .padding(end = 12.dp, top = 8.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                settingsStore.update {
+                                                    it.copy(preferFrontCamera = !it.preferFrontCamera)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(ComposeColor(0x990F172A))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Cameraswitch,
+                                                contentDescription = tr(com.cohavora.feature.meeting.S.meeting_switch_camera_desc),
+                                                tint = ComposeColor.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = effectsStrings.previewCameraOffHint ?: "Camera is off",
+                                            color = ComposeColor(0xFFE2E8F0),
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        CohavoraPrimaryButton(
+                                            text = effectsStrings.previewEnableCameraBtn ?: "Enable Camera Preview",
+                                            height = 38.dp,
+                                            onClick = {
+                                                settingsCamPermLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     )
                 }
             }

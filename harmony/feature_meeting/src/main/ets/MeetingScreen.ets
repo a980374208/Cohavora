@@ -114,7 +114,10 @@ import {
   RoomAgentTranslationConfig,
   StreamCancelHandle,
   StructuredMeetingMinutes,
+  FaceReshapeConfigUi,
+  SkinBeautyConfigUi,
   VideoEffectConfigUi,
+  VideoEffectDiagnosticsUi,
   ViewportPlanUpdateOptions,
   VirtualBackgroundModeUi,
   VirtualBackgroundPresetKind,
@@ -163,6 +166,7 @@ import {
   VirtualBgPresetItem,
   createDefaultVideoEffectsConfigState
 } from './effects/VideoEffectsSheet';
+import { VideoEffectsSplitOverlay } from './effects/VideoEffectsSplitOverlay';
 
 const LOG_TAG: string = 'MeetingScreen';
 
@@ -975,6 +979,10 @@ export struct MeetingScreen {
   @State mediaEffectsE2eeRequired: boolean = false;
   @State mediaEffectsE2eeBlockedId: string = '';
   @State mediaEffectsStatusMessage: string = '';
+  @State mediaEffectsDiagnostics: VideoEffectDiagnosticsUi | null = null;
+  @State mediaEffectsOverlayVisible: boolean = false;
+  private savedMeetingCompareBeauty: SkinBeautyConfigUi | null = null;
+  private savedMeetingCompareReshape: FaceReshapeConfigUi | null = null;
   @State moreRendererMetrics: NativeXComponentMetrics = {
     bound: false,
     activeSurfaces: 0,
@@ -1111,6 +1119,8 @@ export struct MeetingScreen {
     this.pipSwappedLocalFirst = false;
     this.sheetVisible = false;
     this.activeSheet = MeetingActiveSheet.NONE;
+    this.handleMeetingCompareOriginalChanged(false);
+    this.mediaEffectsOverlayVisible = false;
     this.toastBannerText = '';
     this.handToastAction = false;
     this.lastShownErrorBanner = '';
@@ -1403,6 +1413,8 @@ export struct MeetingScreen {
     this.latestMediaEffectsState = null;
     this.sheetVisible = false;
     this.activeSheet = MeetingActiveSheet.NONE;
+    this.handleMeetingCompareOriginalChanged(false);
+    this.mediaEffectsOverlayVisible = false;
     this.showInlineWhiteboard = false;
     this.proximityBlackout = false;
     this.roomHandle = 0;
@@ -1588,6 +1600,89 @@ export struct MeetingScreen {
     this.mediaEffectsE2eeRequired = state.e2eeRequired;
     this.mediaEffectsE2eeBlockedId = state.e2eeBlockedPluginId;
     this.mediaEffectsStatusMessage = state.lastActionError ? state.lastActionMessage : '';
+    this.mediaEffectsDiagnostics = state.videoDiagnostics ?? null;
+  }
+
+  private resolveLocalCameraTrackSid(): string {
+    for (let i: number = 0; i < this.latestParticipants.length; i++) {
+      if (this.latestParticipants[i].isLocal) {
+        return this.latestParticipants[i].cameraTrackSid;
+      }
+    }
+    for (let i: number = 0; i < this.meetingState.participants.length; i++) {
+      if (this.meetingState.participants[i].isLocal) {
+        return this.meetingState.participants[i].cameraTrackSid;
+      }
+    }
+    return '';
+  }
+
+  private copyBeautyConfig(src: SkinBeautyConfigUi): SkinBeautyConfigUi {
+    return {
+      enabled: src.enabled,
+      smooth: src.smooth,
+      whiten: src.whiten,
+      rosiness: src.rosiness,
+      sharpen: src.sharpen,
+      lutStrength: src.lutStrength,
+      lutId: src.lutId,
+      backlight: src.backlight ?? 0.0,
+      underEye: src.underEye ?? 0.0,
+      teethWhiten: src.teethWhiten ?? 0.0,
+      eyeBrighten: src.eyeBrighten ?? 0.0,
+      nasolabial: src.nasolabial ?? 0.0
+    };
+  }
+
+  private copyReshapeConfig(src: FaceReshapeConfigUi): FaceReshapeConfigUi {
+    return {
+      enabled: src.enabled,
+      maxFaces: src.maxFaces,
+      slimFace: src.slimFace,
+      jawSlim: src.jawSlim,
+      chinLength: src.chinLength,
+      eyeEnlarge: src.eyeEnlarge,
+      noseSlim: src.noseSlim,
+      mouthWidth: src.mouthWidth,
+      forehead: src.forehead,
+      browLift: src.browLift
+    };
+  }
+
+  private handleMeetingCompareOriginalChanged(comparing: boolean): void {
+    const engine: MeetingRoomEngine | null = this.meetingEngine;
+    if (comparing) {
+      if (engine === null || this.savedMeetingCompareBeauty !== null || this.savedMeetingCompareReshape !== null) {
+        return;
+      }
+      const cur: VideoEffectConfigUi = engine.getMediaEffectsController().getState().videoConfig;
+      this.savedMeetingCompareBeauty = this.copyBeautyConfig(cur.beauty);
+      this.savedMeetingCompareReshape = this.copyReshapeConfig(cur.reshape);
+      const next: VideoEffectConfigUi = this.toNativeVideoConfig(this.mediaEffectsConfig);
+      next.beauty = this.copyBeautyConfig(cur.beauty);
+      next.beauty.enabled = false;
+      next.reshape = this.copyReshapeConfig(cur.reshape);
+      next.reshape.enabled = false;
+      engine.getMediaEffectsController().setVideoEffectConfig(next);
+    } else {
+      const savedBeauty: SkinBeautyConfigUi | null = this.savedMeetingCompareBeauty;
+      const savedReshape: FaceReshapeConfigUi | null = this.savedMeetingCompareReshape;
+      this.savedMeetingCompareBeauty = null;
+      this.savedMeetingCompareReshape = null;
+      if (engine !== null && savedBeauty !== null && savedReshape !== null) {
+        const cur: VideoEffectConfigUi = engine.getMediaEffectsController().getState().videoConfig;
+        const restored: VideoEffectConfigUi = this.toNativeVideoConfig(this.mediaEffectsConfig);
+        restored.virtualBackground = {
+          mode: cur.virtualBackground.mode,
+          blurStrength: cur.virtualBackground.blurStrength,
+          imagePath: cur.virtualBackground.imagePath,
+          edgeFeather: cur.virtualBackground.edgeFeather
+        };
+        restored.beauty = savedBeauty;
+        restored.reshape = savedReshape;
+        engine.getMediaEffectsController().setVideoEffectConfig(restored);
+      }
+    }
   }
 
   private toNativeVideoConfig(src: VideoEffectsConfigState): VideoEffectConfigUi {
@@ -4345,9 +4440,11 @@ export struct MeetingScreen {
           this.meetingEngine.ensureMediaEffectsRuntimeBound();
           const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
           fxCtrl.loadSchema(BUILTIN_VIDEO_EFFECT_SCHEMA_ID);
+          fxCtrl.getVideoEffectDiagnosticsJson();
           this.syncMediaEffectsFromState(fxCtrl.getState());
         }
-        this.openSheet(MeetingActiveSheet.VIDEO_EFFECTS);
+        this.dismissSheet();
+        this.mediaEffectsOverlayVisible = true;
       }
     });
 
@@ -6306,6 +6403,11 @@ export struct MeetingScreen {
   }
 
   private openSheet(kind: MeetingActiveSheet): void {
+    if (kind === MeetingActiveSheet.VIDEO_EFFECTS) {
+      this.dismissSheet();
+      this.mediaEffectsOverlayVisible = true;
+      return;
+    }
     this.resolvePendingSheetDismiss();
     if (this.meetingEngine !== null) {
       this.meetingState = this.meetingEngine.getState();
@@ -7251,6 +7353,93 @@ export struct MeetingScreen {
           onClose: () => {
             this.showInlineWhiteboard = false;
             this.meetingEngine?.setWhiteboardViewportActive(false);
+          }
+        })
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.mediaEffectsOverlayVisible) {
+        VideoEffectsSplitOverlay({
+          themeMode: this.themeMode,
+          config: this.mediaEffectsConfig,
+          virtualBgPresets: this.mediaEffectsPresets,
+          pluginCatalog: this.mediaEffectsPlugins,
+          schemaControls: this.mediaEffectsSchemaControls,
+          e2eeRequired: this.mediaEffectsE2eeRequired,
+          e2eeBlockedPluginId: this.mediaEffectsE2eeBlockedId,
+          statusMessage: this.mediaEffectsStatusMessage,
+          strings: MeetingStrings.videoEffectsSheetStrings(),
+          videoDiagnostics: this.mediaEffectsDiagnostics,
+          initialTabIndex: 0,
+          isInMeeting: true,
+          roomHandle: this.roomHandle,
+          participantIdentity: this.meetingState.localIdentity,
+          trackSid: this.resolveLocalCameraTrackSid(),
+          cameraActive: this.meetingState.cameraEnabled,
+          cameraPermissionDenied: false,
+          frontCamera: this.meetingState.frontCamera,
+          mirrorLocalCamera: this.userSettings.mirrorLocalCamera,
+          isSecure: this.meetingState.e2eeEnabled,
+          surfaceComponentId: 'cohavora_meeting_effects_preview',
+          onSelectVirtualBgPreset: (preset: VirtualBgPresetItem) => {
+            this.handleSelectVirtualBgPreset(preset);
+          },
+          onAddCustomVirtualBg: (sandboxPath: string, title: string) => {
+            if (this.meetingEngine !== null) {
+              const fxCtrl: MediaEffectsController = this.meetingEngine.getMediaEffectsController();
+              const added: VirtualBackgroundPresetUi | null = fxCtrl.addCustomVirtualBackground(sandboxPath, title);
+              if (added !== null) {
+                fxCtrl.selectVirtualBackgroundPreset(added);
+              }
+            }
+          },
+          onRemoveCustomVirtualBg: (presetId: string) => {
+            this.meetingEngine?.getMediaEffectsController().removeCustomVirtualBackground(presetId);
+          },
+          onUpdateConfig: (nextConfig: VideoEffectsConfigState) => {
+            if (this.meetingEngine !== null) {
+              this.meetingEngine.getMediaEffectsController().setVideoEffectConfig(
+                this.toNativeVideoConfig(nextConfig)
+              );
+            }
+          },
+          onResetBeauty: () => {
+            this.meetingEngine?.getMediaEffectsController().resetBeauty();
+          },
+          onResetReshape: () => {
+            this.meetingEngine?.getMediaEffectsController().resetReshape();
+          },
+          onResetAll: () => {
+            this.meetingEngine?.getMediaEffectsController().resetAllVideoEffects();
+          },
+          onSetPluginActive: (pluginId: string, active: boolean) => {
+            this.meetingEngine?.getMediaEffectsController().setPluginActive(pluginId, active);
+          },
+          onInspectPluginSchema: (pluginId: string) => {
+            this.meetingEngine?.getMediaEffectsController().loadSchema(pluginId);
+          },
+          onUpdateSchemaValue: (path: string, rawValue: string) => {
+            this.handleUpdateVideoSchemaValue(path, rawValue);
+          },
+          onSwitchCamera: () => {
+            this.meetingEngine?.switchCamera().catch(() => {});
+          },
+          onEnableCamera: () => {
+            this.handleCameraToggle().catch(() => {});
+          },
+          onCompareOriginalChanged: (comparing: boolean) => {
+            this.handleMeetingCompareOriginalChanged(comparing);
+          },
+          onRefreshVideoDiagnostics: () => {
+            this.meetingEngine?.getMediaEffectsController().getVideoEffectDiagnosticsJson();
+          },
+          onRetryVisionPackDownload: () => {
+            this.meetingEngine?.getMediaEffectsController().triggerVisionPackDownload();
+          },
+          onClose: () => {
+            this.handleMeetingCompareOriginalChanged(false);
+            this.mediaEffectsOverlayVisible = false;
           }
         })
         .width('100%')

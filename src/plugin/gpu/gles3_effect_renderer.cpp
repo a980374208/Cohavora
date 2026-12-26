@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -193,9 +194,11 @@ struct SavedGlState {
     }
 };
 
-GLuint CompileShader(GLenum type, const char* source) noexcept {
+GLuint CompileShader(GLenum type, const char* source, const char* label = "shader") noexcept {
     const GLuint shader = glCreateShader(type);
     if (!shader) {
+        std::fprintf(stderr, "[GLES3_ERR] glCreateShader(%s) failed: glErr=0x%x\n",
+                     label, static_cast<unsigned>(glGetError()));
         return 0;
     }
     glShaderSource(shader, 1, &source, nullptr);
@@ -203,18 +206,23 @@ GLuint CompileShader(GLenum type, const char* source) noexcept {
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
+        char log_buf[2048]{};
+        GLsizei log_len = 0;
+        glGetShaderInfoLog(shader, static_cast<GLsizei>(sizeof(log_buf) - 1), &log_len, log_buf);
+        std::fprintf(stderr, "[GLES3_ERR] CompileShader(%s, type=0x%x) failed: %s\n",
+                     label, static_cast<unsigned>(type), log_buf);
         glDeleteShader(shader);
         return 0;
     }
     return shader;
 }
 
-GLuint LinkProgram(const char* vs_src, const char* fs_src) noexcept {
-    const GLuint vs = CompileShader(GL_VERTEX_SHADER, vs_src);
+GLuint LinkProgram(const char* vs_src, const char* fs_src, const char* label = "program") noexcept {
+    const GLuint vs = CompileShader(GL_VERTEX_SHADER, vs_src, label);
     if (!vs) {
         return 0;
     }
-    const GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fs_src);
+    const GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fs_src, label);
     if (!fs) {
         glDeleteShader(vs);
         return 0;
@@ -227,6 +235,10 @@ GLuint LinkProgram(const char* vs_src, const char* fs_src) noexcept {
         GLint ok = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
         if (!ok) {
+            char log_buf[2048]{};
+            GLsizei log_len = 0;
+            glGetProgramInfoLog(prog, static_cast<GLsizei>(sizeof(log_buf) - 1), &log_len, log_buf);
+            std::fprintf(stderr, "[GLES3_ERR] LinkProgram(%s) failed: %s\n", label, log_buf);
             glDeleteProgram(prog);
             prog = 0;
         }
@@ -268,6 +280,8 @@ void main() {
 )";
 
 constexpr const char* kPass1Vs300 = R"(#version 300 es
+precision highp float;
+precision highp int;
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec2 a_uv;
 uniform vec2 u_uv_scale;
@@ -347,65 +361,80 @@ void main() {
     return fs;
 }
 
-std::string BuildPrepassLowFreqFragmentShader300(bool use_external_oes) {
+std::string BuildPrepassDownFragmentShader300(bool use_external_oes) {
     std::string fs;
-    fs.reserve(2048);
+    fs.reserve(1024);
     fs += "#version 300 es\n";
     if (use_external_oes) {
         fs += "#extension GL_OES_EGL_image_external_essl3 : require\n";
     }
     fs += "precision highp float;\n";
+    fs += "precision highp int;\n";
     fs += use_external_oes
               ? "uniform samplerExternalOES u_input_tex;\n"
               : "uniform sampler2D u_input_tex;\n";
     fs += R"(
 uniform vec2 u_texel_size;
 uniform vec2 u_uv_max;
-uniform float u_smooth;
-uniform float u_estimated_noise;
 in vec2 v_src_uv;
 out vec4 frag_color;
 void main() {
     vec2 uv = clamp(v_src_uv, vec2(0.0), u_uv_max);
-    vec3 center = texture(u_input_tex, uv).rgb;
-    float noise_amt = clamp(u_estimated_noise, 0.0, 1.0);
-    float sigma_r = 0.08 + 0.06 * clamp(u_smooth, 0.0, 1.0) + 0.06 * noise_amt;
-    float inv_two_sigma2 = 1.0 / max(0.004, 2.0 * sigma_r * sigma_r);
-    vec2 s1 = u_texel_size * 2.5;
-    vec2 s2 = u_texel_size * 4.5;
-
-    const vec2 kOffsets[8] = vec2[8](
-        vec2( 1.0,  0.0), vec2(-1.0,  0.0),
-        vec2( 0.0,  1.0), vec2( 0.0, -1.0),
-        vec2( 1.0,  1.0), vec2(-1.0,  1.0),
-        vec2( 1.0, -1.0), vec2(-1.0, -1.0)
-    );
-
-    vec3 sum = center * 1.5;
-    float wsum = 1.5;
-    for (int i = 0; i < 8; ++i) {
-        vec2 off = (i < 4) ? (kOffsets[i] * s1) : (kOffsets[i] * s2);
-        vec3 s = texture(u_input_tex, clamp(uv + off, vec2(0.0), u_uv_max)).rgb;
-        vec3 d = s - center;
-        float spatial = (i < 4) ? 1.0 : 0.75;
-        float w = spatial * exp(-dot(d, d) * inv_two_sigma2);
-        sum += s * w;
-        wsum += w;
-    }
-    frag_color = vec4(clamp(sum / max(wsum, 1e-4), 0.0, 1.0), 1.0);
+    vec2 hs = 0.5 * u_texel_size;
+    vec3 c0 = texture(u_input_tex, clamp(uv + vec2(-hs.x, -hs.y), vec2(0.0), u_uv_max)).rgb;
+    vec3 c1 = texture(u_input_tex, clamp(uv + vec2( hs.x, -hs.y), vec2(0.0), u_uv_max)).rgb;
+    vec3 c2 = texture(u_input_tex, clamp(uv + vec2(-hs.x,  hs.y), vec2(0.0), u_uv_max)).rgb;
+    vec3 c3 = texture(u_input_tex, clamp(uv + vec2( hs.x,  hs.y), vec2(0.0), u_uv_max)).rgb;
+    frag_color = vec4(0.25 * (c0 + c1 + c2 + c3), 1.0);
 }
 )";
     return fs;
 }
 
+// PrePass 1B: 9-tap variance-preserving self-guided filter W/2 -> W/4 (matches DX11/GL desktop).
+constexpr const char* kPrepassSkinGuidedFs300 = R"(#version 300 es
+precision highp float;
+uniform sampler2D u_src_tex;
+uniform vec4 u_params; // x=1/w2, y=1/h2, z=eps, w=step_scale
+in vec2 v_uv;
+out vec4 frag_color;
+void main() {
+    vec2 uv = v_uv;
+    vec2 step_uv = u_params.xy * max(u_params.w, 1.0);
+    float eps = max(u_params.z, 0.002);
+
+    vec3 center = texture(u_src_tex, uv).rgb;
+    vec3 mean_rgb = vec3(0.0);
+    vec3 mean_sq  = vec3(0.0);
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float w = (dx == 0 && dy == 0) ? 0.25 : ((dx == 0 || dy == 0) ? 0.125 : 0.0625);
+            vec2 suv = clamp(uv + vec2(float(dx), float(dy)) * step_uv, vec2(0.0), vec2(1.0));
+            vec3 s = texture(u_src_tex, suv).rgb;
+            mean_rgb += s * w;
+            mean_sq  += (s * s) * w;
+        }
+    }
+
+    vec3 var_rgb = max(vec3(0.0), mean_sq - mean_rgb * mean_rgb);
+    float var_luma = dot(var_rgb, vec3(0.299, 0.587, 0.114));
+    vec3 eff_var = max(var_rgb, vec3(var_luma));
+    vec3 a = eff_var / (eff_var + eps);
+    vec3 guided = mix(mean_rgb, center, a);
+    frag_color = vec4(clamp(guided, 0.0, 1.0), 1.0);
+}
+)";
+
 std::string BuildPass1FragmentShader300(bool use_external_oes) {
     std::string fs;
-    fs.reserve(8192);
+    fs.reserve(12288);
     fs += "#version 300 es\n";
     if (use_external_oes) {
         fs += "#extension GL_OES_EGL_image_external_essl3 : require\n";
     }
     fs += "precision highp float;\n";
+    fs += "precision highp int;\n";
     if (use_external_oes) {
         fs += "uniform samplerExternalOES u_input_tex;\n";
     } else {
@@ -416,18 +445,24 @@ uniform sampler2D u_lut_tex;
 uniform sampler2D u_skin_lowfreq_tex;
 uniform sampler2D u_semantic_mask_tex;
 uniform vec2 u_texel_size;
+uniform vec2 u_uv_scale;
 uniform vec2 u_uv_max;
+uniform int u_rotation_mode;
+uniform float u_mirror_h;
 uniform float u_smooth;
 uniform float u_whiten;
 uniform float u_rosiness;
 uniform float u_sharpen;
 uniform float u_lut_strength;
+uniform float u_lut_grid_size;
 uniform float u_backlight;
-uniform float u_shadow_cap;
+uniform float u_backlight_lift;
+uniform float u_under_eye_scale;
 uniform float u_teeth_whiten;
 uniform float u_eye_brighten;
 uniform float u_conf_fade;
 uniform float u_estimated_noise;
+uniform float u_face_area_scale;
 uniform int u_has_lut;
 uniform int u_has_lowfreq;
 uniform int u_has_semantic_mask;
@@ -439,6 +474,19 @@ in vec2 v_src_uv;
 in vec2 v_norm_uv;
 in vec2 v_dst_uv;
 out vec4 frag_color;
+
+vec2 mapDstOffsetToSrc(vec2 off_dst) {
+    vec2 d = (u_mirror_h > 0.5) ? vec2(-off_dst.x, off_dst.y) : off_dst;
+    vec2 r = d;
+    if (u_rotation_mode == 1) {
+        r = vec2(d.y, -d.x);
+    } else if (u_rotation_mode == 2) {
+        r = vec2(-d.x, -d.y);
+    } else if (u_rotation_mode == 3) {
+        r = vec2(-d.y, d.x);
+    }
+    return r * u_uv_scale;
+}
 
 float evalProtection(vec2 uv) {
     float p = 0.0;
@@ -491,244 +539,293 @@ float evalSkinCore(vec3 rgb) {
     return clamp(w_cb * w_cr, 0.0, 1.0);
 }
 
-vec3 sampleHaldClut(vec3 rgb) {
-    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
-    float b0 = floor(c.b);
-    float b1 = min(b0 + 1.0, 63.0);
-    float fb = c.b - b0;
-    vec2 tile0 = vec2(mod(b0, 8.0), floor(b0 / 8.0));
-    vec2 tile1 = vec2(mod(b1, 8.0), floor(b1 / 8.0));
-    vec2 inner = (c.rg + 0.5) / 512.0;
-    vec2 uv0 = tile0 * (64.0 / 512.0) + inner;
-    vec2 uv1 = tile1 * (64.0 / 512.0) + inner;
-    return mix(texture(u_lut_tex, uv0).rgb, texture(u_lut_tex, uv1).rgb, fb);
+vec3 sample2DLut(vec3 rgb, float grid_size) {
+    vec3 c = clamp(rgb, 0.0, 1.0);
+    if (grid_size > 48.0) {
+        float n = 64.0;
+        float b_slice = c.b * (n - 1.0);
+        float b0 = floor(b_slice);
+        float b1 = min(n - 1.0, b0 + 1.0);
+        float f = b_slice - b0;
+
+        vec2 uv_in_tile = (c.rg * (n - 1.0) + 0.5) / 512.0;
+        vec2 t0 = vec2(mod(b0, 8.0), floor(b0 / 8.0)) / 8.0;
+        vec2 t1 = vec2(mod(b1, 8.0), floor(b1 / 8.0)) / 8.0;
+
+        vec3 s0 = texture(u_lut_tex, t0 + uv_in_tile).rgb;
+        vec3 s1 = texture(u_lut_tex, t1 + uv_in_tile).rgb;
+        return mix(s0, s1, f);
+    } else {
+        float n = max(grid_size, 16.0);
+        float b_slice = c.b * (n - 1.0);
+        float b0 = floor(b_slice);
+        float b1 = min(n - 1.0, b0 + 1.0);
+        float f = b_slice - b0;
+
+        float tex_w = n * n;
+        float u_off = (c.r * (n - 1.0) + 0.5) / tex_w;
+        float v_coord = (c.g * (n - 1.0) + 0.5) / n;
+
+        vec3 s0 = texture(u_lut_tex, vec2(b0 / n + u_off, v_coord)).rgb;
+        vec3 s1 = texture(u_lut_tex, vec2(b1 / n + u_off, v_coord)).rgb;
+        return mix(s0, s1, f);
+    }
 }
 
 void main() {
     vec2 uv = clamp(v_src_uv, vec2(0.0), u_uv_max);
-    vec3 center = texture(u_input_tex, uv).rgb;
+    vec3 orig = texture(u_input_tex, uv).rgb;
 
     bool lut_active = (u_has_lut > 0 && u_lut_strength > 0.0001);
     if (u_smooth <= 0.0001 && u_whiten <= 0.0001 && u_rosiness <= 0.0001 &&
         u_sharpen <= 0.0001 && !lut_active && u_backlight <= 0.0001 &&
-        u_shadow_cap <= 0.0001 && u_teeth_whiten <= 0.0001 && u_eye_brighten <= 0.0001) {
-        frag_color = vec4(clamp(center, 0.0, 1.0), 1.0);
+        u_under_eye_scale <= 0.0001 && u_teeth_whiten <= 0.0001 && u_eye_brighten <= 0.0001) {
+        frag_color = vec4(clamp(orig, 0.0, 1.0), 1.0);
         return;
     }
 
-    float protect = evalProtection(v_norm_uv);
+    float feat_prot = evalProtection(v_norm_uv);
     float mouth_region = evalMouthRegion(v_norm_uv);
     float conf_fade = clamp(u_conf_fade, 0.0, 1.0);
-    float noise_amt = clamp(u_estimated_noise, 0.0, 1.0);
+    float backlight_lift = clamp(u_backlight_lift, 0.0, 1.0);
+    float est_noise = clamp(u_estimated_noise, 0.0, 1.0);
     bool has_sem = (u_has_semantic_mask > 0);
-    vec4 sem = has_sem ? texture(u_semantic_mask_tex, clamp(v_norm_uv, vec2(0.0), vec2(1.0))) : vec4(0.0);
-    vec3 low_freq = (u_has_lowfreq > 0)
-        ? texture(u_skin_lowfreq_tex, clamp(v_dst_uv, vec2(0.0), vec2(1.0))).rgb
-        : center;
+    bool has_lowfreq = (u_has_lowfreq > 0);
+    float face_area_scale = clamp(u_face_area_scale, 0.25, 1.0);
 
-    vec3 mask_rgb = (u_has_lowfreq > 0) ? low_freq : center;
+    vec4 sem = has_sem ? texture(u_semantic_mask_tex, clamp(v_norm_uv, vec2(0.0), vec2(1.0))) : vec4(0.0);
+    vec3 low_freq = has_lowfreq
+        ? texture(u_skin_lowfreq_tex, clamp(v_dst_uv, vec2(0.0), vec2(1.0))).rgb
+        : orig;
+
+    vec3 mask_rgb = has_lowfreq ? low_freq : orig;
     float mask_luma = dot(mask_rgb, vec3(0.299, 0.587, 0.114));
-    float skin_core = evalSkinCore(mask_rgb);
-    float skin_prob = has_sem
-        ? clamp(skin_core + 0.15 * smoothstep(0.08, 0.25, mask_luma), 0.0, 1.0)
-        : skin_core;
-    // Joint semantic skin mask: FaceOval * skin_prob * (1 - protect) * conf_fade
-    float face_oval = has_sem ? sem.r : 1.0;
-    float skin_mask = clamp(face_oval * skin_prob * (1.0 - protect) * conf_fade, 0.0, 1.0);
+    float skin_prob = evalSkinCore(mask_rgb);
+
+    // Joint semantic + chroma skin mask matching DX11/GL desktop reference.
+    float orig_luma = dot(orig, vec3(0.299, 0.587, 0.114));
+    float skin_mask = has_sem
+        ? (sem.r * (0.06 + 0.94 * skin_prob) * (1.0 - 0.95 * feat_prot) * conf_fade)
+        : (skin_prob * (1.0 - 0.92 * feat_prot));
     float lip_score = (mask_rgb.r - mask_rgb.g) - 1.3 * max(0.0, mask_rgb.g - mask_rgb.b);
     float lip_guard = 1.0 - 0.85 * mouth_region * smoothstep(0.145, 0.225, lip_score);
-    float orig_luma = dot(center, vec3(0.299, 0.587, 0.114));
-    float orig_cb = 0.5 - 0.168736 * center.r - 0.331264 * center.g + 0.5 * center.b;
-    float orig_cr = 0.5 + 0.5 * center.r - 0.418688 * center.g - 0.081312 * center.b;
+    float orig_cb = 0.5 - 0.168736 * orig.r - 0.331264 * orig.g + 0.5 * orig.b;
+    float orig_cr = 0.5 + 0.5 * orig.r - 0.418688 * orig.g - 0.081312 * orig.b;
     float dark_achrom = (1.0 - smoothstep(0.18, 0.36, orig_luma)) *
                         (1.0 - smoothstep(0.08, 0.15, orig_cr - orig_cb));
     float near_black = 1.0 - smoothstep(0.10, 0.21, orig_luma);
     float dark_hair_guard = max(dark_achrom, near_black);
     float tone_skin_mask = has_sem
-        ? clamp(face_oval * (0.08 + 0.92 * skin_prob) * lip_guard * (1.0 - 0.78 * dark_hair_guard) * conf_fade, 0.0, 1.0)
-        : clamp(skin_prob * lip_guard * (1.0 - 0.78 * dark_hair_guard), 0.0, 1.0);
+        ? (sem.r * (0.08 + 0.92 * skin_prob) * lip_guard * (1.0 - 0.78 * dark_hair_guard) * conf_fade)
+        : (skin_prob * lip_guard * (1.0 - 0.78 * dark_hair_guard));
 
-    vec3 color = center;
-    vec3 blur4 = center;
+    vec3 result = orig;
+    vec3 small_blur = orig;
+    vec3 blur4 = orig;
+    bool has_blur4 = false;
+    vec2 px = u_texel_size;
 
-    // 1. Noise-adaptive dual-frequency skin smoothing + local detail basis
-    if (u_smooth > 0.0001 || u_sharpen > 0.0001 || u_eye_brighten > 0.0001) {
-        vec2 step1 = u_texel_size * (1.15 + 1.85 * u_smooth);
-        vec2 step2 = step1 * 1.75;
-        vec3 s0 = texture(u_input_tex, clamp(uv + vec2(step1.x, 0.0), vec2(0.0), u_uv_max)).rgb;
-        vec3 s1 = texture(u_input_tex, clamp(uv - vec2(step1.x, 0.0), vec2(0.0), u_uv_max)).rgb;
-        vec3 s2 = texture(u_input_tex, clamp(uv + vec2(0.0, step1.y), vec2(0.0), u_uv_max)).rgb;
-        vec3 s3 = texture(u_input_tex, clamp(uv - vec2(0.0, step1.y), vec2(0.0), u_uv_max)).rgb;
-        blur4 = 0.25 * (s0 + s1 + s2 + s3);
+    // 1. Adaptive dual/triple-frequency skin smoothing + micro-detail preservation
+    if (u_smooth > 0.0001 || u_sharpen > 0.0001) {
+        const vec2 kInnerOffsets[4] = vec2[4](
+            vec2(0.0, -1.25), vec2(-1.25, 0.0),
+            vec2(1.25,  0.0), vec2(0.0,  1.25)
+        );
+        const vec2 kDiagOffsets[4] = vec2[4](
+            vec2(-2.0, -2.0), vec2(2.0, -2.0),
+            vec2(-2.0,  2.0), vec2(2.0,  2.0)
+        );
+        float low_light = 1.0 - smoothstep(0.12, 0.45, mask_luma);
+        float noise_suppress = clamp(
+            est_noise * 0.85 + low_light * est_noise * 0.35 + low_light * 0.08, 0.0, 1.0);
+        float hi_noise = smoothstep(0.26, 0.40, noise_suppress);
+        float smooth_curve = mix(u_smooth * (0.48 + 0.52 * u_smooth * u_smooth), u_smooth, hi_noise);
+        float eff_smooth = smooth_curve * face_area_scale;
+        vec3 sum_bilat = orig;
+        float w_sum = 1.0;
+        vec3 sum_blur4 = vec3(0.0);
+        float grad_sum = 0.0;
+        float inv_sigma2 = 1.0 / max(0.004, 0.018 + 0.055 * eff_smooth + 0.025 * est_noise);
+        float step_scale = 1.0 + 0.65 * eff_smooth;
+
+        for (int i = 0; i < 4; ++i) {
+            vec2 off = mapDstOffsetToSrc(kInnerOffsets[i] * px * step_scale);
+            vec3 s = texture(u_input_tex, clamp(uv + off, vec2(0.0), u_uv_max)).rgb;
+            vec3 d = s - orig;
+            float w = exp(-dot(d, d) * inv_sigma2);
+            sum_bilat += s * w;
+            w_sum += w;
+            sum_blur4 += s;
+            float s_luma = dot(s, vec3(0.299, 0.587, 0.114));
+            grad_sum += abs(s_luma - orig_luma);
+        }
+        for (int j = 0; j < 4; ++j) {
+            vec2 off = mapDstOffsetToSrc(kDiagOffsets[j] * px * step_scale);
+            vec3 s = texture(u_input_tex, clamp(uv + off, vec2(0.0), u_uv_max)).rgb;
+            vec3 d = s - orig;
+            float w = 0.75 * exp(-dot(d, d) * inv_sigma2);
+            sum_bilat += s * w;
+            w_sum += w;
+        }
+        small_blur = sum_bilat / w_sum;
+        blur4 = sum_blur4 * 0.25;
+        has_blur4 = true;
 
         if (u_smooth > 0.0001) {
-            vec3 s4 = texture(u_input_tex, clamp(uv + vec2(step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
-            vec3 s5 = texture(u_input_tex, clamp(uv + vec2(-step2.x, step2.y), vec2(0.0), u_uv_max)).rgb;
-            vec3 s6 = texture(u_input_tex, clamp(uv + vec2(step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
-            vec3 s7 = texture(u_input_tex, clamp(uv + vec2(-step2.x, -step2.y), vec2(0.0), u_uv_max)).rgb;
+            float local_grad = grad_sum * 0.25;
+            float dark_factor = max(
+                (1.0 - smoothstep(0.18, 0.48, orig_luma)) *
+                (1.0 - smoothstep(0.13, 0.19, orig_cr - orig_cb)),
+                1.0 - smoothstep(0.12, 0.23, orig_luma));
+            float grad_factor = smoothstep(0.022, 0.10, local_grad);
+            float hair_prot = max(dark_factor * grad_factor, dark_hair_guard * 0.85);
+            float local_smooth = min(eff_smooth * skin_mask * (1.0 - 0.92 * hair_prot), 0.74);
 
-            float sigma_r = 0.045 + 0.11 * u_smooth + 0.075 * noise_amt;
-            float inv_two_sigma2 = 1.0 / max(0.003, 2.0 * sigma_r * sigma_r);
-            vec3 sum = center;
-            float wsum = 1.0;
-            vec3 d;
-            float w;
+            float hf_clamp = mix(0.065, 0.018, noise_suppress);
+            float chroma_strip = clamp(local_smooth * (1.15 + 0.50 * noise_suppress), 0.0, 1.0);
 
-            d = s0 - center; w = exp(-dot(d, d) * inv_two_sigma2); sum += s0 * w; wsum += w;
-            d = s1 - center; w = exp(-dot(d, d) * inv_two_sigma2); sum += s1 * w; wsum += w;
-            d = s2 - center; w = exp(-dot(d, d) * inv_two_sigma2); sum += s2 * w; wsum += w;
-            d = s3 - center; w = exp(-dot(d, d) * inv_two_sigma2); sum += s3 * w; wsum += w;
-            d = s4 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s4 * w; wsum += w;
-            d = s5 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s5 * w; wsum += w;
-            d = s6 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s6 * w; wsum += w;
-            d = s7 - center; w = exp(-dot(d, d) * inv_two_sigma2) * 0.75; sum += s7 * w; wsum += w;
+            vec3 raw_hf = orig - small_blur;
+            float hf_y = clamp(dot(raw_hf, vec3(0.299, 0.587, 0.114)), -hf_clamp, hf_clamp);
+            vec3 high_freq = mix(raw_hf, vec3(hf_y), chroma_strip);
+            vec3 lf = has_lowfreq ? low_freq : small_blur;
+            vec3 raw_mf = small_blur - lf;
+            float mf_y = dot(raw_mf, vec3(0.299, 0.587, 0.114));
+            vec3 mid_freq = mix(raw_mf, vec3(mf_y), clamp(local_smooth * (0.75 + 0.35 * noise_suppress), 0.0, 1.0));
 
-            vec3 bilat = sum / max(wsum, 1e-4);
-            vec3 lf_ref = (u_has_lowfreq > 0) ? low_freq : bilat;
-            vec3 lf_diff = lf_ref - bilat;
-            float lf_edge_w = exp(-dot(lf_diff, lf_diff) * (inv_two_sigma2 * 1.4));
-            vec3 guided_base = mix(bilat, lf_ref, lf_edge_w * (0.45 + 0.35 * u_smooth));
+            float blemish_keep = 1.0 - local_smooth * 0.70;
+            float max_hf_retain = mix(0.68, 0.22, noise_suppress);
+            float texture_keep = mix(1.0, max_hf_retain, local_smooth);
 
-            float micro_y = dot(center - bilat, vec3(0.299, 0.587, 0.114));
-            float tex_clamp = mix(0.045, 0.015, noise_amt);
-            float clean_tex = clamp(micro_y, -tex_clamp, tex_clamp);
-            float tex_keep = mix(0.32, 0.06, noise_amt) * (1.0 - 0.45 * u_smooth);
+            vec3 base = lf + mid_freq * blemish_keep + high_freq * texture_keep;
+            result = clamp(base, 0.0, 1.0);
+        }
 
-            vec3 smoothed = clamp(guided_base + vec3(clean_tex * tex_keep), 0.0, 1.0);
-            color = mix(color, smoothed, clamp(u_smooth * skin_mask, 0.0, 0.94));
+        if (u_sharpen > 0.0001) {
+            float raw_detail_y = dot(orig - blur4, vec3(0.299, 0.587, 0.114));
+            float sharp_noise = clamp((est_noise - 0.22) / 0.55, 0.0, 1.0) * (1.0 - feat_prot);
+            float sharp_clamp = mix(0.16, 0.022, sharp_noise);
+            float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
+            float sharp_mask = has_sem
+                ? clamp(max(sem.r * 0.55, feat_prot) * conf_fade, 0.0, 1.0)
+                : clamp(max(skin_prob * 0.45, feat_prot), 0.0, 1.0);
+            float noise_sharp_damp = mix(1.0, 0.35, clamp(est_noise * (1.0 - feat_prot), 0.0, 1.0));
+            float detail_gain = u_sharpen * (0.45 + 0.35 * feat_prot) * sharp_mask * noise_sharp_damp;
+            result = clamp(result + vec3(detail_y * detail_gain), 0.0, 1.0);
         }
     }
 
-    // 2. Soft-Knee face backlight exposure compensation (excludes dark pupils, no black floor haze)
-    if (u_backlight > 0.0001) {
-        float bl_w = clamp(u_backlight * tone_skin_mask, 0.0, 1.0);
-        if (bl_w > 0.0001) {
-            float y = dot(color, vec3(0.299, 0.587, 0.114));
-            float dark_guard = smoothstep(0.06, 0.18, y);
-            float knee = (1.0 - y) * (1.0 - y) / (1.0 + 1.5 * y);
-            float target_y = clamp(y + bl_w * dark_guard * 0.52 * knee, 0.0, 0.98);
-            float max_gain = mix(2.15, 1.55, noise_amt);
-            float gain = clamp(target_y / max(y, 0.025), 1.0, max_gain);
-            float lift_blend = clamp((gain - 1.0) * 3.0, 0.0, 1.0);
-            vec3 lifted = color * gain;
-            vec3 soft_out = lifted / (vec3(1.0) + max(lifted - vec3(0.88), vec3(0.0)) * 0.65);
-            vec3 final_lift = mix(lifted, soft_out, lift_blend);
-            color = clamp(mix(color, final_lift, clamp(bl_w * dark_guard * 1.35, 0.0, 1.0)), 0.0, 1.0);
-        }
+    // 2. Under-eye tear-trough & nasolabial shadow softening (unilateral dark lift + warm shadow fill)
+    if (u_under_eye_scale > 0.0001 && has_sem && sem.g > 0.01) {
+        vec3 lf_ref = has_lowfreq ? low_freq : small_blur;
+        float low_luma = dot(lf_ref, vec3(0.299, 0.587, 0.114));
+        float cur_luma = dot(result, vec3(0.299, 0.587, 0.114));
+        float ue_w = sem.g * (0.45 + 0.55 * u_under_eye_scale) * conf_fade * (1.0 - 0.75 * feat_prot);
+        float deficit = max(0.0, low_luma - cur_luma);
+        float fill_w = clamp(ue_w * (0.45 + 2.4 * deficit), 0.0, 0.78);
+        vec3 ref_blend = mix(result, max(result, lf_ref), fill_w);
+        float dark_w = smoothstep(0.05, 0.18, cur_luma) * smoothstep(0.04, 0.60, 1.0 - cur_luma);
+        vec3 warm_fill = vec3(0.062, 0.052, 0.038) * (ue_w * dark_w * (0.55 + 1.8 * deficit));
+        result = clamp(max(result, ref_blend) + warm_fill, 0.0, 1.0);
     }
 
-    // 3. Under-eye tear-trough / nasolabial unidirectional dark-region low-frequency compensation
-    if (has_sem && u_shadow_cap > 0.0001) {
-        float shadow_w = min(sem.g, u_shadow_cap) * conf_fade * (1.0 - 0.75 * protect);
-        if (shadow_w > 0.0001) {
-            vec3 ref_skin = (u_has_lowfreq > 0) ? low_freq : color;
-            float cur_y = dot(color, vec3(0.299, 0.587, 0.114));
-            float ref_y = dot(ref_skin, vec3(0.299, 0.587, 0.114));
-            float deficit = max(0.0, ref_y - cur_y);
-            float fill_w = clamp(shadow_w * (0.45 + 2.4 * deficit), 0.0, 0.78);
-            vec3 target_col = mix(color, max(color, ref_skin), fill_w);
-            float dark_w = smoothstep(0.05, 0.18, cur_y) * smoothstep(0.04, 0.60, 1.0 - cur_y);
-            target_col += vec3(0.058, 0.048, 0.035) *
-                          (shadow_w * dark_w * (0.55 + 1.8 * deficit));
-            color = clamp(max(color, target_col), 0.0, 1.0);
-        }
+    // 3. Soft-knee hue-preserving face backlight exposure compensation
+    float auto_bl = (has_sem && (u_smooth > 0.0001 || u_whiten > 0.0001))
+        ? clamp((backlight_lift - 0.04) * 2.2, 0.0, 1.0) * 0.55
+        : 0.0;
+    if (u_backlight > 0.0001 || auto_bl > 0.0001) {
+        float eff_bl = max(u_backlight * (0.58 + 0.42 * backlight_lift), auto_bl);
+        float cur_luma = dot(result, vec3(0.299, 0.587, 0.114));
+        float shadow_w = (1.0 - smoothstep(0.42, 0.78, cur_luma)) *
+                         smoothstep(0.08, 0.22, cur_luma);
+        float gain = 1.0 + eff_bl * tone_skin_mask * 0.72 * shadow_w;
+        float lift_blend = clamp((gain - 1.0) * 3.0, 0.0, 1.0);
+        vec3 lifted = result * gain;
+        float max_ch = max(lifted.r, max(lifted.g, lifted.b));
+        vec3 soft_knee = lifted / (vec3(1.0) + max(vec3(0.0), lifted - vec3(0.88)) * 1.15);
+        result = clamp(mix(lifted, soft_knee, smoothstep(0.85, 1.05, max_ch) * lift_blend), 0.0, 1.0);
     }
 
     // 4. Whitening (tone-mapped luminance lift anchored at blacks & highlights)
     if (u_whiten > 0.0001) {
         float w_eff = clamp(u_whiten, 0.0, 1.0) / (1.0 + 0.15 * clamp(u_whiten, 0.0, 1.0));
-        float cur_y = dot(color, vec3(0.299, 0.587, 0.114));
+        float cur_y = dot(result, vec3(0.299, 0.587, 0.114));
         float dark_anchor = smoothstep(0.06, 0.20, cur_y);
         float hi_guard = 1.0 - smoothstep(0.68, 0.90, cur_y);
         float w_weight = w_eff * tone_skin_mask * dark_anchor * hi_guard;
         float luma_lift = w_weight * 0.190 * (1.0 - cur_y) * (0.38 + 0.62 * cur_y);
-        vec3 chroma_lift = w_weight * 0.048 * (1.0 - color) * (0.35 + 0.65 * color);
-        vec3 gain_dir = (color / max(cur_y, 0.08)) * 0.60 + 0.40;
-        vec3 lifted = color + luma_lift * gain_dir + chroma_lift;
-        color = clamp(lifted, 0.0, 1.0);
+        vec3 chroma_lift = w_weight * 0.048 * (1.0 - result) * (0.35 + 0.65 * result);
+        vec3 gain_dir = (result / max(cur_y, 0.08)) * 0.60 + 0.40;
+        vec3 lifted = result + luma_lift * gain_dir + chroma_lift;
+        result = clamp(lifted, 0.0, 1.0);
     }
 
     // 5. Rosiness (subtle warm cheek/skin blush)
     if (u_rosiness > 0.0001) {
         float r_weight = u_rosiness * tone_skin_mask;
-        color.r = clamp(color.r + r_weight * 0.112 * (1.0 - color.r * 0.5), 0.0, 1.0);
-        color.g = clamp(color.g - r_weight * 0.014, 0.0, 1.0);
-        color.b = clamp(color.b - r_weight * 0.026, 0.0, 1.0);
+        result.r = clamp(result.r + r_weight * 0.120 * (1.0 - result.r * 0.5), 0.0, 1.0);
+        result.g = clamp(result.g - r_weight * 0.015, 0.0, 1.0);
+        result.b = clamp(result.b - r_weight * 0.028, 0.0, 1.0);
         float lip_sel = clamp((1.0 - lip_guard) / 0.85, 0.0, 1.0);
-        float face_gate = has_sem ? clamp(max(sem.r, protect) * conf_fade, 0.0, 1.0) : 1.0;
-        float lip_y = dot(color, vec3(0.299, 0.587, 0.114));
+        float face_gate = has_sem ? clamp(max(sem.r, feat_prot) * conf_fade, 0.0, 1.0) : 1.0;
+        float lip_y = dot(result, vec3(0.299, 0.587, 0.114));
         float lip_v = u_rosiness * lip_sel * face_gate * smoothstep(0.14, 0.32, lip_y);
-        color.r = clamp(color.r + lip_v * 0.055 * (1.0 - color.r * 0.5), 0.0, 1.0);
-        color.g = clamp(color.g + lip_v * 0.004, 0.0, 1.0);
-        color.b = clamp(color.b - lip_v * 0.024, 0.0, 1.0);
+        result.r = clamp(result.r + lip_v * 0.055 * (1.0 - result.r * 0.5), 0.0, 1.0);
+        result.g = clamp(result.g + lip_v * 0.004, 0.0, 1.0);
+        result.b = clamp(result.b - lip_v * 0.024, 0.0, 1.0);
     }
 
-    // 6. Noise-attenuated detail sharpen (portrait/feature masked)
-    if (u_sharpen > 0.0001) {
-        float raw_detail_y = dot(center - blur4, vec3(0.299, 0.587, 0.114));
-        float sharp_noise = clamp((noise_amt - 0.22) / 0.55, 0.0, 1.0) * (1.0 - protect);
-        float sharp_clamp = mix(0.16, 0.022, sharp_noise);
-        float detail_y = clamp(raw_detail_y, -sharp_clamp, sharp_clamp);
-        float sharp_mask = has_sem
-            ? clamp(max(sem.r * 0.55, protect) * conf_fade, 0.0, 1.0)
-            : clamp(max(skin_prob * 0.45, protect), 0.0, 1.0);
-        float noise_atten = 1.0 - 0.65 * noise_amt * (1.0 - protect);
-        float detail_boost = u_sharpen * (0.45 + 0.35 * protect) * sharp_mask * noise_atten;
-        color = clamp(color + vec3(detail_y * detail_boost), 0.0, 1.0);
-    }
-
-    // 7. 512x512 (64^3, 8x8) Hald CLUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth)
+    // 6. Unified 2D Hald/Strip LUT (applied BEFORE teeth/eye brightening so warm LUTs never yellow teeth)
     if (lut_active) {
-        vec3 lut_rgb = sampleHaldClut(color);
+        vec3 graded = sample2DLut(result, u_lut_grid_size);
         float lut_w = has_sem
-            ? clamp(u_lut_strength, 0.0, 1.0) * mix(0.30, 1.0, clamp(max(sem.r, protect) * conf_fade, 0.0, 1.0))
+            ? clamp(u_lut_strength, 0.0, 1.0) * mix(0.30, 1.0, clamp(max(sem.r, feat_prot) * conf_fade, 0.0, 1.0))
             : clamp(u_lut_strength, 0.0, 1.0);
         lut_w *= (0.30 + 0.70 * lip_guard);
-        color = mix(color, lut_rgb, lut_w);
+        result = mix(result, graded, lut_w);
     }
 
-    // 8. Conservative teeth de-yellowing (post-LUT; excludes dark-red tongue, gums & dark cavity)
-    if (has_sem && u_teeth_whiten > 0.0001) {
-        float raw_teeth = min(sem.b, u_teeth_whiten) * conf_fade;
-        if (raw_teeth > 0.0001) {
-            float ty = dot(color, vec3(0.299, 0.587, 0.114));
-            float cmax = max(color.r, max(color.g, color.b));
-            float cmin = min(color.r, min(color.g, color.b));
-            float sat = (cmax > 1e-4) ? ((cmax - cmin) / cmax) : 0.0;
-            float w_luma = smoothstep(0.26, 0.45, ty);
-            float w_not_red = 1.0 - smoothstep(0.06, 0.16, color.r - color.g);
-            float w_sat = 1.0 - smoothstep(0.32, 0.55, sat);
-            float teeth_w = raw_teeth * w_luma * w_not_red * w_sat;
-            if (teeth_w > 0.0001) {
-                vec3 deyellow = mix(color, vec3(ty), clamp(teeth_w * 0.66, 0.0, 0.72));
-                deyellow.b = min(1.0, deyellow.b + teeth_w * 0.055 * (1.0 - deyellow.b));
-                deyellow += vec3(teeth_w * 0.125 * (1.0 - ty));
-                color = clamp(deyellow, 0.0, 1.0);
-            }
+    // 7. Conservative teeth de-yellowing & brightening (post-LUT; gated against dark mouth / red tongue)
+    if (u_teeth_whiten > 0.0001 && has_sem && sem.b > 0.05) {
+        float cur_luma = dot(result, vec3(0.299, 0.587, 0.114));
+        float rb_diff = result.r - result.b;
+        if (cur_luma > 0.25 && rb_diff < 0.34) {
+            float luma_gate = smoothstep(0.25, 0.42, cur_luma);
+            float red_gate = 1.0 - smoothstep(0.20, 0.34, rb_diff);
+            float t_w = sem.b * (0.40 + 0.60 * u_teeth_whiten) * conf_fade * luma_gate * red_gate;
+            vec3 neutral = vec3(cur_luma);
+            vec3 deyellow = mix(result, neutral, t_w * 0.65);
+            deyellow.b = clamp(deyellow.b + t_w * 0.075 * (1.0 - deyellow.b), 0.0, 1.0);
+            result = clamp(deyellow + t_w * 0.175 * (1.0 - deyellow), 0.0, 1.0);
         }
     }
 
-    // 9. Subtle eye brightening (post-LUT; sclera clean-up + iris clarity + catchlight)
-    if (has_sem && u_eye_brighten > 0.0001) {
-        float eye_w = min(sem.a, u_eye_brighten) * conf_fade;
-        if (eye_w > 0.0001) {
-            float ey = dot(color, vec3(0.299, 0.587, 0.114));
-            float cmax = max(color.r, max(color.g, color.b));
-            float cmin = min(color.r, min(color.g, color.b));
-            float sat = (cmax > 1e-4) ? ((cmax - cmin) / cmax) : 0.0;
-            float sclera_w = smoothstep(0.35, 0.65, ey) * (1.0 - smoothstep(0.22, 0.45, sat));
-            vec3 eye_col = color + vec3(eye_w * sclera_w * 0.12 * (1.0 - ey));
-            eye_col = mix(eye_col, vec3(dot(eye_col, vec3(0.299, 0.587, 0.114))), eye_w * sclera_w * 0.28);
-            float iris_w = smoothstep(0.08, 0.25, ey) * (1.0 - 0.5 * sclera_w);
-            vec3 eye_detail = center - blur4;
-            eye_col += eye_detail * (eye_w * iris_w * 0.72 * (1.0 - 0.5 * noise_amt));
-            float catchlight = smoothstep(0.60, 0.90, ey);
-            eye_col += vec3(eye_w * catchlight * 0.11);
-            color = clamp(eye_col, 0.0, 1.0);
+    // 8. Subtle eye brightening (post-LUT; iris micro-contrast + sclera clarity + catchlight)
+    if (u_eye_brighten > 0.0001 && has_sem && sem.a > 0.02) {
+        vec3 eye_blur = blur4;
+        if (!has_blur4) {
+            vec3 e0 = texture(u_input_tex, clamp(uv + mapDstOffsetToSrc(vec2(0.0, -1.25) * px), vec2(0.0), u_uv_max)).rgb;
+            vec3 e1 = texture(u_input_tex, clamp(uv + mapDstOffsetToSrc(vec2(-1.25, 0.0) * px), vec2(0.0), u_uv_max)).rgb;
+            vec3 e2 = texture(u_input_tex, clamp(uv + mapDstOffsetToSrc(vec2( 1.25, 0.0) * px), vec2(0.0), u_uv_max)).rgb;
+            vec3 e3 = texture(u_input_tex, clamp(uv + mapDstOffsetToSrc(vec2(0.0,  1.25) * px), vec2(0.0), u_uv_max)).rgb;
+            eye_blur = 0.25 * (e0 + e1 + e2 + e3);
         }
+        float e_w = sem.a * (0.40 + 0.60 * u_eye_brighten) * conf_fade;
+        vec3 eye_detail = orig - eye_blur;
+        vec3 brightened = clamp(result + eye_detail * (e_w * 0.90), 0.0, 1.0);
+        float e_luma = dot(brightened, vec3(0.299, 0.587, 0.114));
+        float max_c = max(brightened.r, max(brightened.g, brightened.b));
+        float min_c = min(brightened.r, min(brightened.g, brightened.b));
+        float sat = (max_c > 1e-4) ? ((max_c - min_c) / max_c) : 0.0;
+        float sclera_w = smoothstep(0.38, 0.65, e_luma) * (1.0 - smoothstep(0.18, 0.40, sat));
+        brightened = mix(brightened, vec3(e_luma), e_w * sclera_w * 0.36);
+        brightened += (e_w * sclera_w * 0.125) * (1.0 - brightened);
+        float catchlight = smoothstep(0.55, 0.88, e_luma);
+        brightened += (e_w * catchlight * 0.14) * (1.0 - brightened);
+        vec3 contrasted = (brightened - 0.5) * (1.0 + e_w * 0.24) + 0.5;
+        result = clamp(mix(brightened, contrasted, 0.55), 0.0, 1.0);
     }
 
-    frag_color = vec4(clamp(color, 0.0, 1.0), 1.0);
+    frag_color = vec4(clamp(result, 0.0, 1.0), 1.0);
 }
 )";
     return fs;
@@ -887,9 +984,10 @@ void main() {
 
     float final_alpha = 1.0;
     bool shield_active = (u_privacy_shield > 0 && u_has_mask == 0);
+    bool has_mask_on = (u_has_mask > 0);
     if (shield_active) {
         final_alpha = 0.0;
-    } else if (u_has_mask > 0) {
+    } else if (has_mask_on) {
         // Joint bilateral guided feathering on synchronously warped mask alpha.
         float center_luma = luma(fg.rgb);
         float radius = 0.75 + 2.75 * u_edge_feather;
@@ -916,8 +1014,10 @@ void main() {
         }
 
         float guided_alpha = clamp(alpha_sum / max(w_sum, 1e-4), 0.0, 1.0);
-        float crisp_alpha = smoothstep(0.14, 0.86, guided_alpha);
-        final_alpha = mix(crisp_alpha, guided_alpha, 0.30 + 0.55 * u_edge_feather);
+        float ef = clamp(u_edge_feather, 0.0, 1.0);
+        float lo = mix(0.46, 0.28, ef);
+        float hi = mix(0.66, 0.94, ef);
+        final_alpha = smoothstep(lo, hi, guided_alpha);
     }
 
     vec3 bg = fg.rgb;
@@ -933,7 +1033,64 @@ void main() {
         bg = texture(u_bg_tex, bg_uv).rgb;
     }
 
-    vec3 out_rgb = mix(bg, fg.rgb, final_alpha);
+    // 8-tap Color-Line Despill along hair/edge alpha band (matches DX11/GL desktop).
+    vec3 fg_clean = fg.rgb;
+    if (has_mask_on && final_alpha > 0.02 && final_alpha < 0.992) {
+        float px_scale = max(1.0, (1.0 / max(u_texel_size.y, 1e-5)) / 720.0);
+        vec2 fg_px = u_texel_size * px_scale;
+        const vec2 kDecontamOffs[8] = vec2[8](
+            vec2(-4.0,  0.0), vec2( 4.0,  0.0),
+            vec2( 0.0, -4.0), vec2( 0.0,  4.0),
+            vec2(-5.6, -5.6), vec2( 5.6, -5.6),
+            vec2(-5.6,  5.6), vec2( 5.6,  5.6)
+        );
+        vec3 s_rgbs[8];
+        float s_ms[8];
+        vec3 b_sum = vec3(0.0);
+        float b_w = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            vec2 s_uv = clamp(v_uv + kDecontamOffs[i] * fg_px, vec2(0.0), vec2(1.0));
+            vec4 sp = texture(u_pass2_tex, s_uv);
+            s_ms[i] = sp.a;
+            s_rgbs[i] = sp.rgb;
+            float bw = 1.0 - smoothstep(0.02, 0.18, s_ms[i]);
+            b_sum += s_rgbs[i] * bw;
+            b_w += bw;
+        }
+        vec3 b_mean = (b_w > 0.15) ? (b_sum / b_w) : vec3(0.0);
+        vec3 f_sum = vec3(0.0);
+        float f_w = 0.0;
+        for (int j = 0; j < 8; ++j) {
+            float bg_sep = (b_w > 0.15)
+                ? smoothstep(0.08, 0.24, length(s_rgbs[j] - b_mean))
+                : 1.0;
+            float fw = smoothstep(0.72, 0.95, s_ms[j]) * bg_sep;
+            f_sum += s_rgbs[j] * fw;
+            f_w += fw;
+        }
+        if (f_w > 0.15) {
+            vec3 f_mean = f_sum / f_w;
+            if (b_w > 0.15) {
+                vec3 f_unmix = clamp((fg.rgb - (1.0 - final_alpha) * b_mean) / max(final_alpha, 0.22), 0.0, 1.0);
+                vec3 despill_target = mix(f_mean, f_unmix, smoothstep(0.15, 0.55, final_alpha));
+                float decontam_mix = (1.0 - smoothstep(0.32, 0.96, final_alpha)) * 0.84;
+                float fg_y = dot(fg.rgb, vec3(0.299, 0.587, 0.114));
+                float fm_y = dot(f_mean, vec3(0.299, 0.587, 0.114));
+                float bm_y = dot(b_mean, vec3(0.299, 0.587, 0.114));
+                float backlit_rim = smoothstep(0.18, 0.38, bm_y - fm_y) *
+                                    smoothstep(0.04, 0.16, fg_y - fm_y) *
+                                    (1.0 - smoothstep(0.18, 0.42, fm_y));
+                float rim_mix = max(decontam_mix, backlit_rim * (1.0 - smoothstep(0.88, 0.992, final_alpha)) * 0.78);
+                vec3 clean_target = mix(despill_target, f_mean, backlit_rim * 0.75);
+                fg_clean = mix(fg.rgb, clean_target, rim_mix);
+            } else {
+                float decontam_mix = (1.0 - smoothstep(0.25, 0.92, final_alpha)) * 0.72;
+                fg_clean = mix(fg.rgb, f_mean, decontam_mix);
+            }
+        }
+    }
+
+    vec3 out_rgb = mix(bg, fg_clean, final_alpha);
     frag_color = vec4(out_rgb, 1.0);
 }
 )";
@@ -1149,6 +1306,33 @@ void ConvertRgbaToYuvPlanes(const uint8_t* rgba,
     }
 }
 
+uint32_t InferLutGridSize(const Gles3RgbaImageView& lut) noexcept {
+    if (lut.width == 512u && lut.height == 512u) {
+        return 64u;
+    }
+    if (lut.height >= 16u && lut.width == lut.height * lut.height) {
+        return lut.height;
+    }
+    return 64u;
+}
+
+float ComputeFaceAreaScale(const FaceReshapeMeshOutput* mesh) noexcept {
+    if (!mesh || mesh->active_face_count == 0u) {
+        return 1.0f;
+    }
+    const uint32_t n = std::min(mesh->active_face_count, kMaxReshapeFaces);
+    float max_area = 0.0f;
+    for (uint32_t f = 0; f < n; ++f) {
+        max_area = std::max(max_area, mesh->faces[f].bounding_area);
+    }
+    if (max_area <= 1e-5f) {
+        return 1.0f;
+    }
+    const float t = std::clamp((max_area - 0.003f) / (0.022f - 0.003f), 0.0f, 1.0f);
+    const float smooth_t = t * t * (3.0f - 2.0f * t);
+    return 0.55f + 0.45f * smooth_t;
+}
+
 } // namespace
 
 struct Gles3EffectRenderer::Impl {
@@ -1174,18 +1358,20 @@ struct Gles3EffectRenderer::Impl {
         GLint uv_max = -1;
     } blit_2d_locs{}, blit_oes_locs{};
 
-    GLuint prepass_2d_prog = 0;
-    GLuint prepass_oes_prog = 0;
-    struct PrepassLocs {
+    GLuint prepass_down_2d_prog = 0;
+    GLuint prepass_down_oes_prog = 0;
+    struct PrepassDownLocs {
         GLint input_tex = -1;
         GLint uv_scale = -1;
         GLint rotation_mode = -1;
         GLint mirror_h = -1;
         GLint texel_size = -1;
         GLint uv_max = -1;
-        GLint smooth = -1;
-        GLint estimated_noise = -1;
-    } prepass_2d_locs{}, prepass_oes_locs{};
+    } prepass_down_2d_locs{}, prepass_down_oes_locs{};
+
+    GLuint prepass_guided_prog = 0;
+    GLint prepass_guided_src_loc = -1;
+    GLint prepass_guided_params_loc = -1;
 
     GLuint pass1_2d_prog = 0;
     GLuint pass1_oes_prog = 0;
@@ -1204,12 +1390,15 @@ struct Gles3EffectRenderer::Impl {
         GLint rosiness = -1;
         GLint sharpen = -1;
         GLint lut_strength = -1;
+        GLint lut_grid_size = -1;
         GLint backlight = -1;
-        GLint shadow_cap = -1;
+        GLint backlight_lift = -1;
+        GLint under_eye_scale = -1;
         GLint teeth_whiten = -1;
         GLint eye_brighten = -1;
         GLint conf_fade = -1;
         GLint estimated_noise = -1;
+        GLint face_area_scale = -1;
         GLint has_lut = -1;
         GLint has_lowfreq = -1;
         GLint has_semantic_mask = -1;
@@ -1273,6 +1462,10 @@ struct Gles3EffectRenderer::Impl {
     uint32_t target_h = 0;
     GLuint oes_blit_tex = 0;
     GLuint oes_blit_fbo = 0;
+    GLuint skin_down_half_tex = 0;
+    GLuint skin_down_half_fbo = 0;
+    uint32_t skin_down_half_w = 0;
+    uint32_t skin_down_half_h = 0;
     GLuint skin_lowfreq_tex = 0;
     GLuint skin_lowfreq_fbo = 0;
     uint32_t skin_lowfreq_w = 0;
@@ -1356,15 +1549,13 @@ struct Gles3EffectRenderer::Impl {
         l.uv_max = glGetUniformLocation(prog, "u_uv_max");
     }
 
-    static void QueryPrepassLocs(GLuint prog, PrepassLocs& l) noexcept {
+    static void QueryPrepassDownLocs(GLuint prog, PrepassDownLocs& l) noexcept {
         l.input_tex = glGetUniformLocation(prog, "u_input_tex");
         l.uv_scale = glGetUniformLocation(prog, "u_uv_scale");
         l.rotation_mode = glGetUniformLocation(prog, "u_rotation_mode");
         l.mirror_h = glGetUniformLocation(prog, "u_mirror_h");
         l.texel_size = glGetUniformLocation(prog, "u_texel_size");
         l.uv_max = glGetUniformLocation(prog, "u_uv_max");
-        l.smooth = glGetUniformLocation(prog, "u_smooth");
-        l.estimated_noise = glGetUniformLocation(prog, "u_estimated_noise");
     }
 
     static void QueryPass1Locs(GLuint prog, Pass1Locs& l) noexcept {
@@ -1382,12 +1573,15 @@ struct Gles3EffectRenderer::Impl {
         l.rosiness = glGetUniformLocation(prog, "u_rosiness");
         l.sharpen = glGetUniformLocation(prog, "u_sharpen");
         l.lut_strength = glGetUniformLocation(prog, "u_lut_strength");
+        l.lut_grid_size = glGetUniformLocation(prog, "u_lut_grid_size");
         l.backlight = glGetUniformLocation(prog, "u_backlight");
-        l.shadow_cap = glGetUniformLocation(prog, "u_shadow_cap");
+        l.backlight_lift = glGetUniformLocation(prog, "u_backlight_lift");
+        l.under_eye_scale = glGetUniformLocation(prog, "u_under_eye_scale");
         l.teeth_whiten = glGetUniformLocation(prog, "u_teeth_whiten");
         l.eye_brighten = glGetUniformLocation(prog, "u_eye_brighten");
         l.conf_fade = glGetUniformLocation(prog, "u_conf_fade");
         l.estimated_noise = glGetUniformLocation(prog, "u_estimated_noise");
+        l.face_area_scale = glGetUniformLocation(prog, "u_face_area_scale");
         l.has_lut = glGetUniformLocation(prog, "u_has_lut");
         l.has_lowfreq = glGetUniformLocation(prog, "u_has_lowfreq");
         l.has_semantic_mask = glGetUniformLocation(prog, "u_has_semantic_mask");
@@ -1479,8 +1673,9 @@ struct Gles3EffectRenderer::Impl {
         if (cpu_yuv_decode_prog) { glDeleteProgram(cpu_yuv_decode_prog); cpu_yuv_decode_prog = 0; }
         if (blit_2d_prog) { glDeleteProgram(blit_2d_prog); blit_2d_prog = 0; }
         if (blit_oes_prog) { glDeleteProgram(blit_oes_prog); blit_oes_prog = 0; }
-        if (prepass_2d_prog) { glDeleteProgram(prepass_2d_prog); prepass_2d_prog = 0; }
-        if (prepass_oes_prog) { glDeleteProgram(prepass_oes_prog); prepass_oes_prog = 0; }
+        if (prepass_down_2d_prog) { glDeleteProgram(prepass_down_2d_prog); prepass_down_2d_prog = 0; }
+        if (prepass_down_oes_prog) { glDeleteProgram(prepass_down_oes_prog); prepass_down_oes_prog = 0; }
+        if (prepass_guided_prog) { glDeleteProgram(prepass_guided_prog); prepass_guided_prog = 0; }
         if (pass1_2d_prog) { glDeleteProgram(pass1_2d_prog); pass1_2d_prog = 0; }
         if (pass1_oes_prog) { glDeleteProgram(pass1_oes_prog); pass1_oes_prog = 0; }
         if (pass2_prog) { glDeleteProgram(pass2_prog); pass2_prog = 0; }
@@ -1497,6 +1692,8 @@ struct Gles3EffectRenderer::Impl {
         if (dummy_2d_tex) { glDeleteTextures(1, &dummy_2d_tex); dummy_2d_tex = 0; }
 
         DeleteRenderTarget(oes_blit_tex, oes_blit_fbo);
+        DeleteRenderTarget(skin_down_half_tex, skin_down_half_fbo);
+        skin_down_half_w = skin_down_half_h = 0;
         DeleteRenderTarget(skin_lowfreq_tex, skin_lowfreq_fbo);
         skin_lowfreq_w = skin_lowfreq_h = 0;
         DeleteRenderTarget(pass1_tex, pass1_fbo);
@@ -1618,9 +1815,13 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
                        ? options.external_display
                        : eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (display_ == EGL_NO_DISPLAY) {
+            std::fprintf(stderr, "[GLES3_ERR] eglGetDisplay failed: eglErr=0x%x\n",
+                         static_cast<unsigned>(eglGetError()));
             return false;
         }
         if (!eglInitialize(display_, nullptr, nullptr)) {
+            std::fprintf(stderr, "[GLES3_ERR] eglInitialize failed: eglErr=0x%x\n",
+                         static_cast<unsigned>(eglGetError()));
             return false;
         }
 
@@ -1656,6 +1857,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
         const EGLint ctx_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
         context_ = eglCreateContext(display_, cfg, EGL_NO_CONTEXT, ctx_attrs);
         if (context_ == EGL_NO_CONTEXT) {
+            std::fprintf(stderr, "[GLES3_ERR] eglCreateContext failed: eglErr=0x%x\n",
+                         static_cast<unsigned>(eglGetError()));
             return false;
         }
         owns_context_ = true;
@@ -1664,6 +1867,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
             const EGLint pb_attrs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
             surface_ = eglCreatePbufferSurface(display_, cfg, pb_attrs);
             if (surface_ == EGL_NO_SURFACE) {
+                std::fprintf(stderr, "[GLES3_ERR] eglCreatePbufferSurface failed: eglErr=0x%x\n",
+                             static_cast<unsigned>(eglGetError()));
                 return false;
             }
             owns_surface_ = true;
@@ -1672,6 +1877,8 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
 
     ScopedEglContext ctx_guard(display_, surface_, context_, owns_context_, restore_prev_context_);
     if (!ctx_guard.valid()) {
+        std::fprintf(stderr, "[GLES3_ERR] eglMakeCurrent failed: eglErr=0x%x\n",
+                     static_cast<unsigned>(eglGetError()));
         return false;
     }
 
@@ -1680,12 +1887,18 @@ bool Gles3EffectRenderer::Initialize(const Gles3RendererOptions& options) {
 
     bridge_ = CreatePlatformGles3SurfaceBridge(display_);
     if (!bridge_) {
+        std::fprintf(stderr, "[GLES3_ERR] CreatePlatformGles3SurfaceBridge returned null\n");
         return false;
     }
 
     impl_ = std::make_unique<Impl>();
     impl_->stats.max_pool_slots = max_pool_slots_;
-    return EnsureShaders();
+    const bool shaders_ok = EnsureShaders();
+    if (!shaders_ok) {
+        std::fprintf(stderr, "[GLES3_ERR] EnsureShaders failed: glErr=0x%x\n",
+                     static_cast<unsigned>(glGetError()));
+    }
+    return shaders_ok;
 }
 
 bool Gles3EffectRenderer::EnsureShaders() {
@@ -1698,45 +1911,52 @@ bool Gles3EffectRenderer::EnsureShaders() {
 
     if (supports_external_essl3_) {
         const std::string fs_oes = BuildPass1FragmentShader300(true);
-        const std::string pre_oes = BuildPrepassLowFreqFragmentShader300(true);
+        const std::string pre_oes = BuildPrepassDownFragmentShader300(true);
         const std::string blit_oes = BuildBlitInputFragmentShader300(true);
-        impl_->pass1_oes_prog = LinkProgram(kPass1Vs300, fs_oes.c_str());
-        impl_->prepass_oes_prog = LinkProgram(kPass1Vs300, pre_oes.c_str());
-        impl_->blit_oes_prog = LinkProgram(kPass1Vs300, blit_oes.c_str());
-        if (impl_->pass1_oes_prog && impl_->prepass_oes_prog && impl_->blit_oes_prog) {
+        impl_->pass1_oes_prog = LinkProgram(kPass1Vs300, fs_oes.c_str(), "pass1_oes");
+        impl_->prepass_down_oes_prog = LinkProgram(kPass1Vs300, pre_oes.c_str(), "prepass_down_oes");
+        impl_->blit_oes_prog = LinkProgram(kPass1Vs300, blit_oes.c_str(), "blit_oes");
+        if (impl_->pass1_oes_prog && impl_->prepass_down_oes_prog && impl_->blit_oes_prog) {
             Impl::QueryPass1Locs(impl_->pass1_oes_prog, impl_->pass1_oes_locs);
-            Impl::QueryPrepassLocs(impl_->prepass_oes_prog, impl_->prepass_oes_locs);
+            Impl::QueryPrepassDownLocs(impl_->prepass_down_oes_prog, impl_->prepass_down_oes_locs);
             Impl::QueryBlitLocs(impl_->blit_oes_prog, impl_->blit_oes_locs);
         } else {
             if (impl_->pass1_oes_prog) { glDeleteProgram(impl_->pass1_oes_prog); impl_->pass1_oes_prog = 0; }
-            if (impl_->prepass_oes_prog) { glDeleteProgram(impl_->prepass_oes_prog); impl_->prepass_oes_prog = 0; }
+            if (impl_->prepass_down_oes_prog) { glDeleteProgram(impl_->prepass_down_oes_prog); impl_->prepass_down_oes_prog = 0; }
             if (impl_->blit_oes_prog) { glDeleteProgram(impl_->blit_oes_prog); impl_->blit_oes_prog = 0; }
             supports_external_essl3_ = false;
         }
     }
 
     const std::string fs_2d = BuildPass1FragmentShader300(false);
-    impl_->pass1_2d_prog = LinkProgram(kPass1Vs300, fs_2d.c_str());
+    impl_->pass1_2d_prog = LinkProgram(kPass1Vs300, fs_2d.c_str(), "pass1_2d");
     if (!impl_->pass1_2d_prog) {
         return false;
     }
     Impl::QueryPass1Locs(impl_->pass1_2d_prog, impl_->pass1_2d_locs);
 
-    const std::string pre_2d = BuildPrepassLowFreqFragmentShader300(false);
-    impl_->prepass_2d_prog = LinkProgram(kPass1Vs300, pre_2d.c_str());
-    if (!impl_->prepass_2d_prog) {
+    const std::string pre_2d = BuildPrepassDownFragmentShader300(false);
+    impl_->prepass_down_2d_prog = LinkProgram(kPass1Vs300, pre_2d.c_str(), "prepass_down_2d");
+    if (!impl_->prepass_down_2d_prog) {
         return false;
     }
-    Impl::QueryPrepassLocs(impl_->prepass_2d_prog, impl_->prepass_2d_locs);
+    Impl::QueryPrepassDownLocs(impl_->prepass_down_2d_prog, impl_->prepass_down_2d_locs);
+
+    impl_->prepass_guided_prog = LinkProgram(kFullscreenQuadVs300, kPrepassSkinGuidedFs300, "prepass_guided");
+    if (!impl_->prepass_guided_prog) {
+        return false;
+    }
+    impl_->prepass_guided_src_loc = glGetUniformLocation(impl_->prepass_guided_prog, "u_src_tex");
+    impl_->prepass_guided_params_loc = glGetUniformLocation(impl_->prepass_guided_prog, "u_params");
 
     const std::string blit_2d = BuildBlitInputFragmentShader300(false);
-    impl_->blit_2d_prog = LinkProgram(kPass1Vs300, blit_2d.c_str());
+    impl_->blit_2d_prog = LinkProgram(kPass1Vs300, blit_2d.c_str(), "blit_2d");
     if (!impl_->blit_2d_prog) {
         return false;
     }
     Impl::QueryBlitLocs(impl_->blit_2d_prog, impl_->blit_2d_locs);
 
-    impl_->cpu_yuv_decode_prog = LinkProgram(kFullscreenQuadVs300, kCpuYuvDecodeFs300);
+    impl_->cpu_yuv_decode_prog = LinkProgram(kFullscreenQuadVs300, kCpuYuvDecodeFs300, "cpu_yuv_decode");
     if (!impl_->cpu_yuv_decode_prog) {
         return false;
     }
@@ -1746,13 +1966,13 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->cpu_yuv_locs.yuv_format = glGetUniformLocation(impl_->cpu_yuv_decode_prog, "u_yuv_format");
 
     if (!supports_external_essl3_) {
-        impl_->oes_blit_prog = LinkProgram(kOesBlitVs100, kOesBlitFs100);
+        impl_->oes_blit_prog = LinkProgram(kOesBlitVs100, kOesBlitFs100, "oes_blit_100");
         if (impl_->oes_blit_prog) {
             impl_->oes_blit_tex_loc = glGetUniformLocation(impl_->oes_blit_prog, "u_tex");
         }
     }
 
-    impl_->pass2_prog = LinkProgram(kPass2Vs300, kPass2Fs300);
+    impl_->pass2_prog = LinkProgram(kPass2Vs300, kPass2Fs300, "pass2");
     if (!impl_->pass2_prog) {
         return false;
     }
@@ -1763,9 +1983,9 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->pass2_locs.inv_aspect = glGetUniformLocation(impl_->pass2_prog, "u_inv_aspect");
     impl_->pass2_locs.has_mask = glGetUniformLocation(impl_->pass2_prog, "u_has_mask");
 
-    impl_->kawase_down_premul_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownBgPremulFs300);
-    impl_->kawase_down_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownFs300);
-    impl_->kawase_up_prog = LinkProgram(kFullscreenQuadVs300, kKawaseUpFs300);
+    impl_->kawase_down_premul_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownBgPremulFs300, "kawase_down_premul");
+    impl_->kawase_down_prog = LinkProgram(kFullscreenQuadVs300, kKawaseDownFs300, "kawase_down");
+    impl_->kawase_up_prog = LinkProgram(kFullscreenQuadVs300, kKawaseUpFs300, "kawase_up");
     if (!impl_->kawase_down_premul_prog || !impl_->kawase_down_prog || !impl_->kawase_up_prog) {
         return false;
     }
@@ -1780,7 +2000,7 @@ bool Gles3EffectRenderer::EnsureShaders() {
     impl_->kawase_up_halfpixel_loc = glGetUniformLocation(impl_->kawase_up_prog, "u_halfpixel");
     impl_->kawase_up_offset_loc = glGetUniformLocation(impl_->kawase_up_prog, "u_offset");
 
-    impl_->pass3_prog = LinkProgram(kFullscreenQuadVs300, kPass3CompositeFs300);
+    impl_->pass3_prog = LinkProgram(kFullscreenQuadVs300, kPass3CompositeFs300, "pass3");
     if (!impl_->pass3_prog) {
         return false;
     }
@@ -1864,6 +2084,9 @@ bool Gles3EffectRenderer::EnsurePassTargets(
         CreateRenderTargetTexture(impl_->pass1_tex, impl_->pass1_fbo, width, height);
         CreateRenderTargetTexture(impl_->pass2_tex, impl_->pass2_fbo, width, height);
         DeleteRenderTarget(impl_->oes_blit_tex, impl_->oes_blit_fbo);
+        DeleteRenderTarget(impl_->skin_down_half_tex, impl_->skin_down_half_fbo);
+        impl_->skin_down_half_w = 0;
+        impl_->skin_down_half_h = 0;
         DeleteRenderTarget(impl_->skin_lowfreq_tex, impl_->skin_lowfreq_fbo);
         impl_->skin_lowfreq_w = 0;
         impl_->skin_lowfreq_h = 0;
@@ -1877,6 +2100,13 @@ bool Gles3EffectRenderer::EnsurePassTargets(
         impl_->target_h = height;
     }
 
+    if (need_lowfreq && impl_->skin_down_half_fbo == 0) {
+        const uint32_t w2 = std::max(1u, width / 2u);
+        const uint32_t h2 = std::max(1u, height / 2u);
+        CreateRenderTargetTexture(impl_->skin_down_half_tex, impl_->skin_down_half_fbo, w2, h2);
+        impl_->skin_down_half_w = w2;
+        impl_->skin_down_half_h = h2;
+    }
     if (need_lowfreq && impl_->skin_lowfreq_fbo == 0) {
         const uint32_t lw = std::max(1u, width / 4u);
         const uint32_t lh = std::max(1u, height / 4u);
@@ -2690,31 +2920,50 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     }
 
     // -------------------------------------------------------------------------
-    // PrePass (On-Demand): W/4 x H/4 Guided Low-Frequency Skin Texture
+    // PrePass (On-Demand): 2-Step W/2 -> W/4 Variance-Guided Low-Freq Skin Base
     // -------------------------------------------------------------------------
     const uint64_t t_p1_start = NowMicros();
     bool has_lowfreq_tex = false;
-    if (need_lowfreq && impl_->skin_lowfreq_fbo != 0) {
-        const GLuint pre_prog = use_oes_prog ? impl_->prepass_oes_prog : impl_->prepass_2d_prog;
-        const auto& pre_loc = use_oes_prog ? impl_->prepass_oes_locs : impl_->prepass_2d_locs;
-        if (pre_prog != 0) {
+    if (need_lowfreq && impl_->skin_down_half_fbo != 0 && impl_->skin_lowfreq_fbo != 0) {
+        const GLuint pre_down_prog =
+            use_oes_prog ? impl_->prepass_down_oes_prog : impl_->prepass_down_2d_prog;
+        const auto& pre_down_loc =
+            use_oes_prog ? impl_->prepass_down_oes_locs : impl_->prepass_down_2d_locs;
+        if (pre_down_prog != 0 && impl_->prepass_guided_prog != 0) {
+            // Step 1A: 4-tap anti-aliased downsample raw input -> W/2 x H/2 (upright)
+            glBindFramebuffer(GL_FRAMEBUFFER, impl_->skin_down_half_fbo);
+            glViewport(0, 0,
+                       static_cast<GLsizei>(impl_->skin_down_half_w),
+                       static_cast<GLsizei>(impl_->skin_down_half_h));
+            glUseProgram(pre_down_prog);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(pass1_src_target, pass1_src_tex);
+            glUniform1i(pre_down_loc.input_tex, 0);
+            glUniform2f(pre_down_loc.uv_scale, pass1_uv_scale_x, pass1_uv_scale_y);
+            glUniform1i(pre_down_loc.rotation_mode, rot_mode);
+            glUniform1f(pre_down_loc.mirror_h, params.mirror_horizontal ? 1.0f : 0.0f);
+            glUniform2f(pre_down_loc.texel_size,
+                        pass1_uv_scale_x / static_cast<float>(src_width),
+                        pass1_uv_scale_y / static_cast<float>(src_height));
+            glUniform2f(pre_down_loc.uv_max, uv_max_x, uv_max_y);
+            glBindVertexArray(impl_->quad_vao);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+            // Step 1B: 9-tap variance-preserving guided filter W/2 -> W/4
             glBindFramebuffer(GL_FRAMEBUFFER, impl_->skin_lowfreq_fbo);
             glViewport(0, 0,
                        static_cast<GLsizei>(impl_->skin_lowfreq_w),
                        static_cast<GLsizei>(impl_->skin_lowfreq_h));
-            glUseProgram(pre_prog);
+            glUseProgram(impl_->prepass_guided_prog);
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(pass1_src_target, pass1_src_tex);
-            glUniform1i(pre_loc.input_tex, 0);
-            glUniform2f(pre_loc.uv_scale, pass1_uv_scale_x, pass1_uv_scale_y);
-            glUniform1i(pre_loc.rotation_mode, rot_mode);
-            glUniform1f(pre_loc.mirror_h, params.mirror_horizontal ? 1.0f : 0.0f);
-            glUniform2f(pre_loc.texel_size,
-                        1.0f / static_cast<float>(src_width),
-                        1.0f / static_cast<float>(src_height));
-            glUniform2f(pre_loc.uv_max, uv_max_x, uv_max_y);
-            glUniform1f(pre_loc.smooth, cfg.beauty.smooth);
-            glUniform1f(pre_loc.estimated_noise, clamped_noise);
+            glBindTexture(GL_TEXTURE_2D, impl_->skin_down_half_tex);
+            glUniform1i(impl_->prepass_guided_src_loc, 0);
+            const float eps = 0.008f + 0.022f * cfg.beauty.smooth + 0.015f * clamped_noise;
+            glUniform4f(impl_->prepass_guided_params_loc,
+                        1.0f / static_cast<float>(impl_->skin_down_half_w),
+                        1.0f / static_cast<float>(impl_->skin_down_half_h),
+                        eps,
+                        1.75f);
             glBindVertexArray(impl_->quad_vao);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             has_lowfreq_tex = true;
@@ -2722,8 +2971,8 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     }
 
     // -------------------------------------------------------------------------
-    // Pass 1: Dual-Frequency Adaptive Skin Beauty + Semantic Mask + Backlight
-    //         + Under-Eye/Nasolabial + Teeth/Eyes + 512x512 Hald CLUT
+    // Pass 1: Dual/Triple-Frequency Adaptive Skin Beauty + Semantic Mask
+    //         + Backlight + Under-Eye/Nasolabial + Teeth/Eyes + 2D Hald/Strip LUT
     // -------------------------------------------------------------------------
     const GLuint p1_prog = use_oes_prog ? impl_->pass1_oes_prog : impl_->pass1_2d_prog;
     const auto& p1_loc = use_oes_prog ? impl_->pass1_oes_locs : impl_->pass1_2d_locs;
@@ -2762,29 +3011,30 @@ bool Gles3EffectRenderer::ExecutePipelineToFbo(
     glUniform1i(p1_loc.rotation_mode, rot_mode);
     glUniform1f(p1_loc.mirror_h, params.mirror_horizontal ? 1.0f : 0.0f);
     glUniform2f(p1_loc.texel_size,
-                1.0f / static_cast<float>(src_width),
-                1.0f / static_cast<float>(src_height));
+                1.0f / static_cast<float>(dst_width),
+                1.0f / static_cast<float>(dst_height));
     glUniform2f(p1_loc.uv_max, uv_max_x, uv_max_y);
 
     const float raw_bl_lift = std::clamp(params.backlight_lift, 0.0f, 1.0f);
-    const float eff_backlight =
-        beauty_on
-            ? (cfg.beauty.backlight *
-               ((raw_bl_lift > 1e-4f) ? raw_bl_lift : (has_semantic_mask ? 0.0f : 0.65f)))
-            : 0.0f;
-    const float shadow_cap = beauty_on ? std::max(cfg.beauty.under_eye, cfg.beauty.nasolabial) : 0.0f;
+    const float under_eye_scale =
+        beauty_on ? std::max(cfg.beauty.under_eye, cfg.beauty.nasolabial) : 0.0f;
+    const float lut_grid = has_lut ? static_cast<float>(InferLutGridSize(params.hald_clut_image)) : 64.0f;
+    const float face_area_scale = ComputeFaceAreaScale(mesh);
 
     glUniform1f(p1_loc.smooth, beauty_on ? cfg.beauty.smooth : 0.0f);
     glUniform1f(p1_loc.whiten, beauty_on ? cfg.beauty.whiten : 0.0f);
     glUniform1f(p1_loc.rosiness, beauty_on ? cfg.beauty.rosiness : 0.0f);
     glUniform1f(p1_loc.sharpen, beauty_on ? cfg.beauty.sharpen : 0.0f);
     glUniform1f(p1_loc.lut_strength, (beauty_on && has_lut) ? cfg.beauty.lut_strength : 0.0f);
-    glUniform1f(p1_loc.backlight, eff_backlight);
-    glUniform1f(p1_loc.shadow_cap, shadow_cap);
+    glUniform1f(p1_loc.lut_grid_size, lut_grid);
+    glUniform1f(p1_loc.backlight, beauty_on ? cfg.beauty.backlight : 0.0f);
+    glUniform1f(p1_loc.backlight_lift, raw_bl_lift);
+    glUniform1f(p1_loc.under_eye_scale, under_eye_scale);
     glUniform1f(p1_loc.teeth_whiten, beauty_on ? cfg.beauty.teeth_whiten : 0.0f);
     glUniform1f(p1_loc.eye_brighten, beauty_on ? cfg.beauty.eye_brighten : 0.0f);
     glUniform1f(p1_loc.conf_fade, clamped_conf_fade);
     glUniform1f(p1_loc.estimated_noise, clamped_noise);
+    glUniform1f(p1_loc.face_area_scale, face_area_scale);
 
     std::array<float, kMaxProtectionEllipses * 4> protect_cr{};
     std::array<float, kMaxProtectionEllipses * 2> protect_rot{};

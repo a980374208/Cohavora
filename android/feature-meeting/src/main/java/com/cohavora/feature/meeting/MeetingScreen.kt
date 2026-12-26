@@ -206,17 +206,20 @@ import com.cohavora.core.media.AnnotationSyncBus
 import com.cohavora.core.media.DanmakuSizeTierUi
 import com.cohavora.core.media.DanmakuStyleUi
 import com.cohavora.core.media.DanmakuUiState
+import com.cohavora.core.media.FaceReshapeConfigUi
 import com.cohavora.core.media.FrameTraceSnapshotParser
 import com.cohavora.core.media.MediaEffectsUiState
 import com.cohavora.core.media.MediaOperationCapabilities
 import com.cohavora.core.media.MediaOperationCapability
 import com.cohavora.core.media.LocalDirectSurfaceRenderedKeys
 import com.cohavora.core.media.LocalPreferDirectVideoSurface
+import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.media.NativeVideoSurfaceView
 import com.cohavora.core.media.PollCreateInput
 import com.cohavora.core.media.PollExportFormatUi
 import com.cohavora.core.media.PollManageActionUi
 import com.cohavora.core.media.PollRoomUiState
+import com.cohavora.core.media.SkinBeautyConfigUi
 import com.cohavora.core.media.VideoEffectConfigUi
 import com.cohavora.core.media.VirtualBackgroundPresetUi
 import com.cohavora.core.model.AiAgentProfile
@@ -510,6 +513,8 @@ fun MeetingScreen(
     onImportChvpack: (String) -> Unit = {},
     onLoadMediaPluginSchema: (String) -> Unit = {},
     onApplyMediaPluginParams: (String, String) -> Unit = { _, _ -> },
+    onRefreshVideoDiagnostics: (() -> Unit)? = null,
+    onRetryVisionPackDownload: (() -> Unit)? = null,
     frameTraceSnapshotFlow: StateFlow<FrameTraceSnapshotUi?>? = null,
     onSetFrameTraceMode: (FrameTraceModeUi) -> Unit = {},
     onFrameTracePanelVisibleChanged: (Boolean) -> Unit = {},
@@ -890,7 +895,8 @@ fun MeetingScreen(
                     VideoTileCard(
                         participant = pipFocus,
                         trackKeyOverride = pipFocus.cameraTrackKey,
-                        attachSurface = pipFocus.cameraEnabled,
+                        attachSurface = pipFocus.cameraEnabled &&
+                            !(activeSheet == MeetingSheet.VideoEffects && pipFocus.isLocal),
                         compact = true,
                         showParticipantBadge = false,
                         localCameraGeometry = roomState.localCameraGeometry,
@@ -1187,9 +1193,11 @@ fun MeetingScreen(
         speakerPipYRatio = next.yRatio
     }
 
+    val isVideoEffectsOpen = activeSheet == MeetingSheet.VideoEffects
     val shouldAttachCam: (ParticipantUi) -> Boolean = { member ->
         val allowedByVoiceMode = !voiceOnlyMode || member.isLocal
-        allowedByVoiceMode && member.cameraEnabled
+        val suppressedForEffectsPreview = isVideoEffectsOpen && member.isLocal
+        allowedByVoiceMode && member.cameraEnabled && !suppressedForEffectsPreview
     }
 
     CompositionLocalProvider(
@@ -2475,6 +2483,12 @@ fun MeetingScreen(
         }
         MeetingSheet.VideoEffects -> {
             val effectsStrings = rememberMeetingVideoEffectsStrings()
+            val latestEffectsCfg by rememberUpdatedState(mediaEffectsState.videoConfig)
+            var savedCompareBeautyReshape by remember {
+                mutableStateOf<Pair<SkinBeautyConfigUi, FaceReshapeConfigUi>?>(null)
+            }
+            val localTrackKey = participants.firstOrNull { it.isLocal }?.cameraTrackKey
+                ?: MeetingRoomEngine.LOCAL_CAMERA_KEY
             VideoEffectsBottomSheet(
                 effectsState = mediaEffectsState,
                 onDismiss = { activeSheet = null },
@@ -2490,7 +2504,88 @@ fun MeetingScreen(
                 onImportChvpack = onImportChvpack,
                 onLoadPluginSchema = onLoadMediaPluginSchema,
                 onApplyPluginParams = onApplyMediaPluginParams,
-                strings = effectsStrings
+                strings = effectsStrings,
+                isInMeeting = true,
+                onCompareOriginalChanged = { comparing ->
+                    if (comparing) {
+                        if (savedCompareBeautyReshape == null) {
+                            val cur = latestEffectsCfg
+                            savedCompareBeautyReshape = cur.beauty to cur.reshape
+                            onUpdateVideoEffectConfig(
+                                cur.copy(
+                                    beauty = cur.beauty.copy(enabled = false),
+                                    reshape = cur.reshape.copy(enabled = false)
+                                )
+                            )
+                        }
+                    } else {
+                        val saved = savedCompareBeautyReshape
+                        if (saved != null) {
+                            savedCompareBeautyReshape = null
+                            val cur = latestEffectsCfg
+                            onUpdateVideoEffectConfig(
+                                cur.copy(
+                                    beauty = saved.first,
+                                    reshape = saved.second
+                                )
+                            )
+                        }
+                    }
+                },
+                onRefreshVideoDiagnostics = onRefreshVideoDiagnostics,
+                onRetryVisionPackDownload = onRetryVisionPackDownload,
+                previewContent = {
+                    if (camEnabled) {
+                        NativeVideoSurfaceView(
+                            trackKey = localTrackKey,
+                            cameraPreviewGeometry = roomState.localCameraGeometry,
+                            mirrorHorizontal = mirrorLocalFrontCamera,
+                            onSurfaceAvailable = onAttachSurface,
+                            onSurfaceResized = onResizeSurface,
+                            onSurfaceDestroyed = onDetachSurface,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(end = 12.dp, top = 8.dp)
+                        ) {
+                            IconButton(
+                                onClick = onSwitchCamera,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x990F172A))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cameraswitch,
+                                    contentDescription = tr(S.meeting_switch_camera_desc),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = effectsStrings.previewCameraOffHint ?: tr(S.meeting_effects_preview_cam_off),
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            CohavoraPrimaryButton(
+                                text = effectsStrings.previewEnableCameraBtn ?: tr(S.meeting_effects_preview_enable_cam),
+                                height = 38.dp,
+                                onClick = { onToggleCam(true) }
+                            )
+                        }
+                    }
+                }
             )
         }
         else -> {
@@ -4328,6 +4423,14 @@ fun rememberMeetingVideoEffectsStrings(): VideoEffectsSheetStrings = VideoEffect
     schemaEmptyHint = tr(S.meeting_effects_schema_empty_hint),
     schemaLoadBuiltinBtn = tr(S.meeting_effects_schema_load_builtin_btn),
     schemaApplyBtn = tr(S.meeting_effects_schema_apply_btn),
+    compareOriginalLabel = tr(S.meeting_effects_compare_hold),
+    compareOriginalActiveLabel = tr(S.meeting_effects_compare_active_meeting),
+    compareOriginalActivePlainLabel = tr(S.meeting_effects_compare_active_plain),
+    aiStatusRealModelLabel = tr(S.meeting_effects_ai_ready),
+    aiStatusDownloadingLabel = tr(S.meeting_effects_ai_downloading),
+    aiStatusFallbackLabel = tr(S.meeting_effects_ai_fallback),
+    previewCameraOffHint = tr(S.meeting_effects_preview_cam_off),
+    previewEnableCameraBtn = tr(S.meeting_effects_preview_enable_cam),
 )
 
 @Composable

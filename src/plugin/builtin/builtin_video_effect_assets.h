@@ -34,6 +34,8 @@ struct VisionPackAssetPaths {
     const char* face_detector_flat = "";
     const char* face_landmark_flat = "";
     const char* segmentation_flat = "";
+    const char* segmentation_v2 = "";
+    const char* segmentation_v2_flat = "";
 };
 
 struct VisionPackDownloadSpec {
@@ -79,6 +81,11 @@ void ConfigureVisionPackDownload(
 // Ensures a default platform HTTPS download callback is registered on ModelPackManager
 // if the host has not already installed a custom downloader.
 void EnsureDefaultPackDownloadCallbackRegistered();
+
+// Resolves the active vision model_packs directory, honoring an optional
+// non-empty COHAVORA_MODEL_PACKS_DIR override (used for isolated QA profiles).
+[[nodiscard]] std::string ResolveVisionModelPacksDirectory(
+    const std::string& default_model_packs_dir);
 
 // Configures default vision pack download URL & local destination path inside
 // `model_packs_dir` and registers the default HTTPS download callback.

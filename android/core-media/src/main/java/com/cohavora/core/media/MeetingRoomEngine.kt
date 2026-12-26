@@ -7243,6 +7243,52 @@ class MeetingRoomEngine internal constructor(
         ensureMediaEffectsRuntimeBoundLocked(e2eeRequired = mutableUiState.value.e2eeEnabled)
     }
 
+    fun acquireSettingsPreviewVideoSource(width: Int, height: Int): Long {
+        if (api !== NativeKernelRoomApi || closed.get()) return 0L
+        val safeW = width.coerceAtLeast(160)
+        val safeH = height.coerceAtLeast(120)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var createdSource = 0L
+        val submitted = runCatchingLogged(E2E_LOG_TAG, "acquire_settings_preview_source") {
+            owner.execute {
+                try {
+                    if (!closed.get()) {
+                        ensureMediaEffectsRuntimeBoundLocked(e2eeRequired = mutableUiState.value.e2eeEnabled)
+                        if (runtimeHandle != 0L) {
+                            val src = api.createVideoSource(runtimeHandle, safeW, safeH)
+                            if (src != 0L) {
+                                val attached = mediaEffectsController.attachVideoSource(src)
+                                if (!attached) {
+                                    CohavoraLog.i(E2E_LOG_TAG, "Room", "settings preview attachVideoSource returned false")
+                                }
+                                createdSource = src
+                            }
+                        }
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (!submitted) return 0L
+        val completed = runCatching { latch.await(5_000L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        return if (completed) createdSource else 0L
+    }
+
+    fun releaseSettingsPreviewVideoSource(sourceHandle: Long) {
+        if (sourceHandle == 0L || api !== NativeKernelRoomApi || closed.get()) return
+        post {
+            if (runtimeHandle == 0L) return@post
+            runCatchingLogged(E2E_LOG_TAG, "detach_settings_preview_source") {
+                mediaEffectsController.detachVideoSource(sourceHandle)
+            }
+            runCatchingLogged(E2E_LOG_TAG, "destroy_settings_preview_source") {
+                api.destroyVideoSource(sourceHandle)
+            }
+        }
+    }
+
     private fun parseCohostUserIdsFromRoomMetadata(metadataJson: String?): Set<String> {
         val raw = metadataJson?.trim().orEmpty()
         if (raw.isEmpty()) return emptySet()

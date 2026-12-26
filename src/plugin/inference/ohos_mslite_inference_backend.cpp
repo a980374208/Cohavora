@@ -276,7 +276,11 @@ OH_AI_ContextHandle CreateMsliteContext(const MsliteApiTable& api,
     }
     api.ContextSetThreadNum(ctx, static_cast<int32_t>(std::clamp<uint32_t>(opts.max_threads, 1, 4)));
     if (api.ContextSetThreadAffinityMode) {
+#if defined(__x86_64__) || defined(_M_X64)
+        api.ContextSetThreadAffinityMode(ctx, 0); // no big.LITTLE pinning on homogeneous x86_64 vCPUs
+#else
         api.ContextSetThreadAffinityMode(ctx, 1); // big cores first
+#endif
     }
 
     if (try_nnrt_npu && api.HasNnrt()) {
@@ -371,6 +375,10 @@ bool BuildMsliteSession(MsliteSharedRuntime& rt,
         }
         const OH_AI_Status st =
             api.ModelBuild(model, blob.data, blob.size, OH_AI_MODELTYPE_MINDIR, ctx);
+        // HarmonyOS NDK wraps Context in a 16B OHContextWrapper { bool is_used_by_model; Context* raw; }.
+        // OH_AI_ModelBuild moves raw into model's shared_ptr and sets is_used_by_model=1; calling
+        // ContextDestroy here nulls raw and frees only the wrapper (prevents 16B leak, no double-free).
+        // Unlike upstream Linux MindSpore Lite 2.2/2.3 raw-pointer MSModelBuild, this is safe on OHOS.
         api.ContextDestroy(&ctx);
         if (st != OH_AI_STATUS_SUCCESS) {
             api.ModelDestroy(&model);
@@ -396,8 +404,8 @@ bool BuildMsliteSession(MsliteSharedRuntime& rt,
         return false;
     }
 
-    const OH_AI_TensorHandleArray inputs = api.ModelGetInputs(wrap.model);
-    const OH_AI_TensorHandleArray outputs = api.ModelGetOutputs(wrap.model);
+    OH_AI_TensorHandleArray inputs = api.ModelGetInputs(wrap.model);
+    OH_AI_TensorHandleArray outputs = api.ModelGetOutputs(wrap.model);
     if (inputs.handle_num == 0 || !inputs.handle_list || outputs.handle_num == 0 ||
         !outputs.handle_list) {
         wrap.Reset(api);
@@ -423,6 +431,17 @@ bool BuildMsliteSession(MsliteSharedRuntime& rt,
         wrap.input_layout = detail::TensorLayout::NHWC;
         wrap.input_width = fallback_w;
         wrap.input_height = fallback_h;
+    }
+
+    // Run one zeroed-input warmup predict during Initialize() so cold kernel/arena/threadpool
+    // setup does not count toward frame-1 inference latency budget.
+    if (void* in_ptr = api.TensorGetMutableData(in_t)) {
+        const size_t in_bytes = api.TensorGetDataSize(in_t);
+        if (in_bytes > 0) {
+            std::memset(in_ptr, 0, in_bytes);
+        }
+        OH_AI_TensorHandleArray warm_out = outputs;
+        (void)api.ModelPredict(wrap.model, inputs, &warm_out, nullptr, nullptr);
     }
     return true;
 }
@@ -490,6 +509,8 @@ public:
         runtime_version_ = rt.version_string;
 
         if (assets.segmentation_model.IsValid()) {
+            seg_zero_to_one_ = assets.segmentation_zero_to_one;
+            seg_bottom_replicate_pad_ = assets.segmentation_bottom_replicate_pad;
             BuildMsliteSession(rt, assets.segmentation_model, options_,
                                options_.seg_input_width, options_.seg_input_height,
                                seg_session_);
@@ -544,11 +565,21 @@ public:
         const size_t in_bytes = api.TensorGetDataSize(in_t);
 
         const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
+        const auto seg_lb = detail::ComputeSegmentationLetterbox(
+            frame.width, frame.height, seg_session_.input_width, seg_session_.input_height,
+            detail::kSegmentationMaxAspectStretch, seg_bottom_replicate_pad_);
+        const bool use_seg_lb = !detail::IsIdentityLetterbox(seg_lb);
         bool input_ready = false;
         if (seg_session_.input_type == OH_AI_DATATYPE_NUMBERTYPE_UINT8) {
-            detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
-                                    seg_session_.input_height, seg_session_.input_layout,
-                                    u8_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeRgbU8WithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    seg_session_.input_layout, seg_lb, u8_scratch_);
+            } else {
+                detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
+                                        seg_session_.input_height, seg_session_.input_layout,
+                                        u8_scratch_);
+            }
             if (in_data && in_bytes >= u8_scratch_.size()) {
                 std::memcpy(in_data, u8_scratch_.data(), u8_scratch_.size());
                 input_ready = true;
@@ -560,9 +591,16 @@ public:
                 }
             }
         } else {
-            detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
-                                                seg_session_.input_height,
-                                                seg_session_.input_layout, true, float_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeNormalizeRgbFloatWithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    seg_session_.input_layout, seg_zero_to_one_, seg_lb, float_scratch_);
+            } else {
+                detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
+                                                    seg_session_.input_height,
+                                                    seg_session_.input_layout, seg_zero_to_one_,
+                                                    float_scratch_);
+            }
             const size_t bytes = float_scratch_.size() * sizeof(float);
             if (in_data && in_bytes >= bytes) {
                 std::memcpy(in_data, float_scratch_.data(), bytes);
@@ -611,8 +649,9 @@ public:
                 }
             }
             if (static_cast<int64_t>(size_t{mw} * mh * ch) <= out_elems) {
-                detail::ConvertMaskOutputToU8(static_cast<const float*>(out_data), mw, mh, ch,
-                                              layout, out_result);
+                detail::FinalizeSegmentationMaskOutput(static_cast<const float*>(out_data),
+                                                       mw, mh, ch, layout, seg_lb,
+                                                       seg_post_scratch_, out_result);
                 out_result.used_hardware_ep = seg_session_.using_nnrt_npu;
                 out_result.used_fallback_heuristic = false;
                 out_result.inference_time_us = NowMicros() - t0;
@@ -904,11 +943,14 @@ private:
         det_session_.Reset(api);
         landmark_session_.Reset(api);
         runtime_loaded_ = false;
+        seg_zero_to_one_ = true;
+        seg_bottom_replicate_pad_ = 0u;
         tracker_.Reset();
         std::vector<float>{}.swap(float_scratch_);
         std::vector<uint8_t>{}.swap(u8_scratch_);
         std::vector<float>{}.swap(seg_float_user_buf_);
         std::vector<uint8_t>{}.swap(seg_u8_user_buf_);
+        seg_post_scratch_.Release();
     }
 
     mutable std::mutex mutex_;
@@ -917,12 +959,15 @@ private:
     bool runtime_loaded_ = false;
     std::string runtime_version_;
     MsliteSessionWrapper seg_session_;
+    bool seg_zero_to_one_ = true;
+    uint32_t seg_bottom_replicate_pad_ = 0u;
     MsliteSessionWrapper det_session_;
     MsliteSessionWrapper landmark_session_;
     std::vector<float> float_scratch_;
     std::vector<uint8_t> u8_scratch_;
     std::vector<float> seg_float_user_buf_;
     std::vector<uint8_t> seg_u8_user_buf_;
+    detail::SegmentationPostProcessScratch seg_post_scratch_;
 };
 
 std::unique_ptr<IInferenceBackend> CreatePlatformInferenceBackend() {

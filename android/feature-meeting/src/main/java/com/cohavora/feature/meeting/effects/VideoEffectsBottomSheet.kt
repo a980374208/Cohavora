@@ -2,26 +2,37 @@ package com.cohavora.feature.meeting.effects
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -41,6 +52,8 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FileUpload
@@ -67,12 +80,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,12 +97,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.cohavora.feature.meeting.R
 import com.cohavora.core.designsystem.BadgeTone
 import com.cohavora.core.designsystem.CohavoraCard
@@ -106,6 +130,7 @@ import com.cohavora.core.media.VirtualBackgroundPresetUi
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.ResolvedAppLanguage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -179,7 +204,15 @@ data class VideoEffectsSheetStrings(
     val beautyFineRetouchTitle: String? = null,
     val beautyTeethWhiten: String? = null,
     val beautyEyeBrighten: String? = null,
-    val beautyNasolabial: String? = null
+    val beautyNasolabial: String? = null,
+    val compareOriginalLabel: String? = null,
+    val compareOriginalActiveLabel: String? = null,
+    val compareOriginalActivePlainLabel: String? = null,
+    val aiStatusRealModelLabel: String? = null,
+    val aiStatusDownloadingLabel: String? = null,
+    val aiStatusFallbackLabel: String? = null,
+    val previewCameraOffHint: String? = null,
+    val previewEnableCameraBtn: String? = null
 ) {
     companion object {
         fun defaults(): VideoEffectsSheetStrings {
@@ -250,7 +283,15 @@ data class VideoEffectsSheetStrings(
                     beautyFineRetouchTitle = "细节微美妆",
                     beautyTeethWhiten = "白牙",
                     beautyEyeBrighten = "亮眼",
-                    beautyNasolabial = "法令纹淡化"
+                    beautyNasolabial = "法令纹淡化",
+                    compareOriginalLabel = "长按对比原图",
+                    compareOriginalActiveLabel = "正在对比原图（背景保护保持开启）",
+                    compareOriginalActivePlainLabel = "正在对比原图",
+                    aiStatusRealModelLabel = "AI 引擎就绪",
+                    aiStatusDownloadingLabel = "模型下载中…",
+                    aiStatusFallbackLabel = "基础模式（点击下载模型）",
+                    previewCameraOffHint = "摄像头未开启",
+                    previewEnableCameraBtn = "开启摄像头以预览"
                 )
             } else {
                 VideoEffectsSheetStrings(
@@ -318,7 +359,15 @@ data class VideoEffectsSheetStrings(
                     beautyFineRetouchTitle = "Fine Retouch",
                     beautyTeethWhiten = "Teeth Whiten",
                     beautyEyeBrighten = "Eye Brighten",
-                    beautyNasolabial = "Nasolabial"
+                    beautyNasolabial = "Nasolabial",
+                    compareOriginalLabel = "Hold to Compare",
+                    compareOriginalActiveLabel = "Original preview (background kept)",
+                    compareOriginalActivePlainLabel = "Original preview",
+                    aiStatusRealModelLabel = "AI Engine Ready",
+                    aiStatusDownloadingLabel = "Downloading models…",
+                    aiStatusFallbackLabel = "Basic mode (Tap to download)",
+                    previewCameraOffHint = "Camera is off",
+                    previewEnableCameraBtn = "Enable Camera Preview"
                 )
             }
         }
@@ -348,13 +397,41 @@ fun VideoEffectsBottomSheet(
     onImportChvpack: (localFilePath: String) -> Unit,
     onLoadPluginSchema: (pluginId: String) -> Unit,
     onApplyPluginParams: (pluginId: String, paramsJson: String) -> Unit,
-    strings: VideoEffectsSheetStrings = remember { VideoEffectsSheetStrings.defaults() }
+    strings: VideoEffectsSheetStrings = remember { VideoEffectsSheetStrings.defaults() },
+    previewContent: (@Composable BoxScope.() -> Unit)? = null,
+    initialTabIndex: Int = 0,
+    isInMeeting: Boolean = false,
+    onCompareOriginalChanged: ((Boolean) -> Unit)? = null,
+    onRefreshVideoDiagnostics: (() -> Unit)? = null,
+    onRetryVisionPackDownload: (() -> Unit)? = null
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val safeInitialTab = initialTabIndex.coerceIn(0, EffectsSheetTab.entries.lastIndex)
+    var selectedTab by rememberSaveable(safeInitialTab) { mutableIntStateOf(safeInitialTab) }
+    var isComparingOriginal by remember { mutableStateOf(false) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    val compareActiveRef = remember { booleanArrayOf(false) }
+    val latestCompareChanged = rememberUpdatedState(onCompareOriginalChanged)
+    val latestRefreshDiag = rememberUpdatedState(onRefreshVideoDiagnostics)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (compareActiveRef[0]) {
+                compareActiveRef[0] = false
+                latestCompareChanged.value?.invoke(false)
+            }
+        }
+    }
+
+    LaunchedEffect(previewContent != null) {
+        if (latestRefreshDiag.value == null) return@LaunchedEffect
+        while (true) {
+            latestRefreshDiag.value?.invoke()
+            delay(2_500L)
+        }
+    }
 
     val customImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -384,24 +461,31 @@ fun VideoEffectsBottomSheet(
 
     val cfg = effectsState.videoConfig
     val activeTab = EffectsSheetTab.entries.getOrElse(selectedTab) { EffectsSheetTab.Background }
+    val fallbackStrings = remember { VideoEffectsSheetStrings.defaults() }
+    val compareHoldLabel = strings.compareOriginalLabel ?: fallbackStrings.compareOriginalLabel ?: "Hold to Compare"
+    val compareActiveLabel = if (isInMeeting) {
+        strings.compareOriginalActiveLabel ?: fallbackStrings.compareOriginalActiveLabel ?: "Original preview (background kept)"
+    } else {
+        strings.compareOriginalActivePlainLabel ?: fallbackStrings.compareOriginalActivePlainLabel ?: "Original preview"
+    }
+    val aiReadyLabel = strings.aiStatusRealModelLabel ?: fallbackStrings.aiStatusRealModelLabel ?: "AI Engine Ready"
+    val aiDownloadingLabel = strings.aiStatusDownloadingLabel ?: fallbackStrings.aiStatusDownloadingLabel ?: "Downloading models…"
+    val aiFallbackLabel = strings.aiStatusFallbackLabel ?: fallbackStrings.aiStatusFallbackLabel ?: "Basic mode (Tap to download)"
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = null,
-        scrimColor = Color.Black.copy(alpha = 0.14f),
-        windowInsets = WindowInsets.statusBars,
-        containerColor = p.surface,
-        contentColor = p.text
-    ) {
+    val panelBody: @Composable (Boolean) -> Unit = { fillHeight ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
                 .cohavoraSemanticsRoot()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.ime)
+                        .union(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                )
+                .padding(horizontal = 16.dp)
+                .padding(top = if (fillHeight) 4.dp else 8.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (fillHeight) 6.dp else 8.dp)
         ) {
             // Header
             Row(
@@ -410,6 +494,7 @@ fun VideoEffectsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -423,7 +508,9 @@ fun VideoEffectsBottomSheet(
                         text = strings.sheetTitle,
                         color = p.text,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+                        fontSize = 15.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -453,7 +540,7 @@ fun VideoEffectsBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(p.surfaceAlt)
+                    .background(p.surfaceAlt.copy(alpha = if (fillHeight) 0.92f else 1f))
                     .border(1.dp, p.border, RoundedCornerShape(14.dp))
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -469,8 +556,11 @@ fun VideoEffectsBottomSheet(
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (isSelected) p.accent else Color.Transparent)
-                            .clickable { selectedTab = idx }
-                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                            .clickable {
+                                isDraggingSlider = false
+                                selectedTab = idx
+                            }
+                            .padding(vertical = 7.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -485,43 +575,272 @@ fun VideoEffectsBottomSheet(
                 }
             }
 
-            when (activeTab) {
-                EffectsSheetTab.Background -> {
-                    VirtualBackgroundSection(
-                        cfg = cfg,
-                        presets = effectsState.virtualBgPresets,
-                        strings = strings,
-                        onSelectPreset = onSelectBgPreset,
-                        onAddCustomClick = { customImageLauncher.launch("image/*") },
-                        onRemoveCustom = onRemoveCustomBgImage,
-                        onUpdateConfig = onUpdateVideoConfig
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillHeight) Modifier.weight(1f) else Modifier)
+            ) {
+                when (activeTab) {
+                    EffectsSheetTab.Background -> {
+                        VirtualBackgroundSection(
+                            cfg = cfg,
+                            presets = effectsState.virtualBgPresets,
+                            strings = strings,
+                            fillHeight = fillHeight,
+                            onSliderDragChanged = { isDraggingSlider = it },
+                            onSelectPreset = onSelectBgPreset,
+                            onAddCustomClick = { customImageLauncher.launch("image/*") },
+                            onRemoveCustom = onRemoveCustomBgImage,
+                            onUpdateConfig = onUpdateVideoConfig
+                        )
+                    }
 
-                EffectsSheetTab.BeautyReshape -> {
-                    BeautyAndReshapeSection(
-                        cfg = cfg,
-                        strings = strings,
-                        onUpdateConfig = onUpdateVideoConfig,
-                        onResetBeauty = onResetBeauty,
-                        onResetReshape = onResetReshape
-                    )
-                }
+                    EffectsSheetTab.BeautyReshape -> {
+                        BeautyAndReshapeSection(
+                            cfg = cfg,
+                            strings = strings,
+                            fillHeight = fillHeight,
+                            onSliderDragChanged = { isDraggingSlider = it },
+                            onUpdateConfig = onUpdateVideoConfig,
+                            onResetBeauty = onResetBeauty,
+                            onResetReshape = onResetReshape
+                        )
+                    }
 
-                EffectsSheetTab.Plugins -> {
-                    PluginsAndSchemaSection(
-                        effectsState = effectsState,
-                        strings = strings,
-                        onTogglePluginActive = onTogglePluginActive,
-                        onRefreshCatalog = onRefreshCatalog,
-                        onImportChvpackClick = {
-                            chvpackLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    EffectsSheetTab.Plugins -> {
+                        PluginsAndSchemaSection(
+                            effectsState = effectsState,
+                            strings = strings,
+                            fillHeight = fillHeight,
+                            onSliderDragChanged = { isDraggingSlider = it },
+                            onTogglePluginActive = onTogglePluginActive,
+                            onRefreshCatalog = onRefreshCatalog,
+                            onImportChvpackClick = {
+                                chvpackLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            },
+                            onLoadSchema = onLoadPluginSchema,
+                            onApplyPluginParams = onApplyPluginParams
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (previewContent != null) {
+        val configuration = LocalConfiguration.current
+        val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+        val panelAlpha by animateFloatAsState(
+            targetValue = if (isDraggingSlider) 0.48f else 0.88f,
+            label = "effectsPanelAlpha"
+        )
+        val diag = effectsState.videoDiagnostics
+        val isDownloading = diag?.packDownloading == true || diag?.activationMode == "pack_downloading"
+        val isRealModel = diag?.realModelActive == true
+        val showFallbackRetry = !isDownloading && !isRealModel && onRetryVisionPackDownload != null
+
+        val previewArea: @Composable (Modifier) -> Unit = { areaModifier ->
+            Box(
+                modifier = areaModifier.background(Color.Black)
+            ) {
+                previewContent()
+
+                // AI status badge (top-left)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars
+                                .union(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+                        )
+                        .padding(start = 12.dp, top = 10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .then(
+                            if (showFallbackRetry) {
+                                Modifier.clickable { onRetryVisionPackDownload?.invoke() }
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    val statusText = when {
+                        isDownloading -> aiDownloadingLabel
+                        isRealModel -> {
+                            val backend = diag?.backendKind?.takeIf { it.isNotBlank() && it != "unknown" }
+                            if (backend != null) "$aiReadyLabel · $backend" else aiReadyLabel
+                        }
+                        else -> aiFallbackLabel
+                    }
+                    StatusBadgePill(
+                        text = statusText,
+                        tone = when {
+                            isDownloading -> BadgeTone.Accent
+                            isRealModel -> BadgeTone.Success
+                            else -> BadgeTone.Warning
                         },
-                        onLoadSchema = onLoadPluginSchema,
-                        onApplyPluginParams = onApplyPluginParams
+                        icon = if (isDownloading || !isRealModel) Icons.Rounded.CloudDownload else Icons.Rounded.VerifiedUser
+                    )
+                }
+
+                // Active comparing banner
+                if (isComparingOriginal) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+                            .padding(start = 12.dp, bottom = 12.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xCC0F172A))
+                            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = compareActiveLabel,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Hold-to-compare-original pill (bottom-right)
+                if (onCompareOriginalChanged != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 12.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (isComparingOriginal) p.accent else Color(0xB80F172A)
+                            )
+                            .border(
+                                1.dp,
+                                if (isComparingOriginal) Color.White else Color(0x44FFFFFF),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        compareActiveRef[0] = true
+                                        isComparingOriginal = true
+                                        latestCompareChanged.value?.invoke(true)
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            compareActiveRef[0] = false
+                                            isComparingOriginal = false
+                                            latestCompareChanged.value?.invoke(false)
+                                        }
+                                    }
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Compare,
+                            contentDescription = compareHoldLabel,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = compareHoldLabel,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                dialogWindow?.let { w ->
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        w.attributes = w.attributes.apply {
+                            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                            } else {
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            }
+                        }
+                    }
+                    w.setLayout(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
             }
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    previewArea(
+                        Modifier
+                            .fillMaxHeight()
+                            .weight(1.1f)
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(0.9f),
+                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                        color = p.surface.copy(alpha = panelAlpha),
+                        contentColor = p.text
+                    ) {
+                        Box(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                            panelBody(true)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    previewArea(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1.15f)
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.95f),
+                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                        color = p.surface.copy(alpha = panelAlpha),
+                        contentColor = p.text
+                    ) {
+                        panelBody(true)
+                    }
+                }
+            }
+        }
+    } else {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            dragHandle = null,
+            scrimColor = Color.Black.copy(alpha = 0.14f),
+            windowInsets = WindowInsets.statusBars,
+            containerColor = p.surface,
+            contentColor = p.text
+        ) {
+            panelBody(false)
         }
     }
 }
@@ -531,6 +850,8 @@ private fun VirtualBackgroundSection(
     cfg: VideoEffectConfigUi,
     presets: List<VirtualBackgroundPresetUi>,
     strings: VideoEffectsSheetStrings,
+    fillHeight: Boolean = false,
+    onSliderDragChanged: (Boolean) -> Unit = {},
     onSelectPreset: (VirtualBackgroundPresetUi) -> Unit,
     onAddCustomClick: () -> Unit,
     onRemoveCustom: (String) -> Unit,
@@ -540,14 +861,14 @@ private fun VirtualBackgroundSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 400.dp)
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.heightIn(max = 400.dp))
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         CohavoraCard(
             containerColor = p.surfaceAlt,
             cornerRadius = 16.dp,
-            contentPadding = PaddingValues(14.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = if (fillHeight) 10.dp else 14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -568,7 +889,7 @@ private fun VirtualBackgroundSection(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (fillHeight) 6.dp else 10.dp))
 
             // MVD: LazyRow(key = { it.id }) + stateless VirtualBgPresetDelegate
             LazyRow(
@@ -595,7 +916,7 @@ private fun VirtualBackgroundSection(
             if (cfg.virtualBackground.mode == VirtualBackgroundModeUi.Image &&
                 cfg.virtualBackground.imagePath.isNotBlank()
             ) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(if (fillHeight) 6.dp else 10.dp))
                 Text(
                     text = "${strings.bgActiveImageLabel}: ${cfg.virtualBackground.imagePath.substringAfterLast('/')}",
                     color = p.accent,
@@ -605,12 +926,13 @@ private fun VirtualBackgroundSection(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (fillHeight) 6.dp else 10.dp))
             EffectSliderRow(
                 label = strings.bgBlurStrength,
                 value = cfg.virtualBackground.blurStrength,
                 valueRange = 0f..1f,
                 enabled = cfg.virtualBackground.mode == VirtualBackgroundModeUi.Blur,
+                onDragChanged = onSliderDragChanged,
                 onValueChange = { v ->
                     onUpdateConfig(
                         cfg.copy(virtualBackground = cfg.virtualBackground.copy(blurStrength = v))
@@ -623,6 +945,7 @@ private fun VirtualBackgroundSection(
                 valueRange = 0f..1f,
                 enabled = cfg.virtualBackground.mode == VirtualBackgroundModeUi.Blur ||
                     cfg.virtualBackground.mode == VirtualBackgroundModeUi.Image,
+                onDragChanged = onSliderDragChanged,
                 onValueChange = { v ->
                     onUpdateConfig(
                         cfg.copy(virtualBackground = cfg.virtualBackground.copy(edgeFeather = v))
@@ -638,6 +961,7 @@ private fun VirtualBackgroundSection(
                 lineHeight = 15.sp
             )
         }
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -745,6 +1069,8 @@ fun VirtualBgPresetDelegate(
 private fun BeautyAndReshapeSection(
     cfg: VideoEffectConfigUi,
     strings: VideoEffectsSheetStrings,
+    fillHeight: Boolean = false,
+    onSliderDragChanged: (Boolean) -> Unit = {},
     onUpdateConfig: (VideoEffectConfigUi) -> Unit,
     onResetBeauty: () -> Unit,
     onResetReshape: () -> Unit
@@ -753,7 +1079,7 @@ private fun BeautyAndReshapeSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 400.dp)
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.heightIn(max = 400.dp))
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -873,25 +1199,25 @@ private fun BeautyAndReshapeSection(
             }
             Spacer(Modifier.height(4.dp))
 
-            EffectSliderRow(strings.beautySmooth, b.smooth, 0f..1f, b.enabled) {
+            EffectSliderRow(strings.beautySmooth, b.smooth, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(smooth = it)))
             }
-            EffectSliderRow(strings.beautyWhiten, b.whiten, 0f..1f, b.enabled) {
+            EffectSliderRow(strings.beautyWhiten, b.whiten, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(whiten = it)))
             }
-            EffectSliderRow(strings.beautyRosiness, b.rosiness, 0f..1f, b.enabled) {
+            EffectSliderRow(strings.beautyRosiness, b.rosiness, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(rosiness = it)))
             }
-            EffectSliderRow(strings.beautySharpen, b.sharpen, 0f..1f, b.enabled) {
+            EffectSliderRow(strings.beautySharpen, b.sharpen, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(sharpen = it)))
             }
-            EffectSliderRow(strings.beautyLutStrength, b.lutStrength, 0f..1f, b.enabled) {
+            EffectSliderRow(strings.beautyLutStrength, b.lutStrength, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(lutStrength = it)))
             }
-            EffectSliderRow(backlightLabel, b.backlight, 0f..1f, b.enabled) {
+            EffectSliderRow(backlightLabel, b.backlight, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(backlight = it)))
             }
-            EffectSliderRow(underEyeLabel, b.underEye, 0f..1f, b.enabled) {
+            EffectSliderRow(underEyeLabel, b.underEye, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(beauty = b.copy(underEye = it)))
             }
 
@@ -929,13 +1255,13 @@ private fun BeautyAndReshapeSection(
                 )
             }
             if (fineRetouchExpanded) {
-                EffectSliderRow(teethWhitenLabel, b.teethWhiten, 0f..1f, b.enabled) {
+                EffectSliderRow(teethWhitenLabel, b.teethWhiten, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                     onUpdateConfig(cfg.copy(beauty = b.copy(teethWhiten = it)))
                 }
-                EffectSliderRow(eyeBrightenLabel, b.eyeBrighten, 0f..1f, b.enabled) {
+                EffectSliderRow(eyeBrightenLabel, b.eyeBrighten, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                     onUpdateConfig(cfg.copy(beauty = b.copy(eyeBrighten = it)))
                 }
-                EffectSliderRow(nasolabialLabel, b.nasolabial, 0f..1f, b.enabled) {
+                EffectSliderRow(nasolabialLabel, b.nasolabial, 0f..1f, b.enabled, onDragChanged = onSliderDragChanged) {
                     onUpdateConfig(cfg.copy(beauty = b.copy(nasolabial = it)))
                 }
             }
@@ -1025,31 +1351,32 @@ private fun BeautyAndReshapeSection(
             Spacer(Modifier.height(6.dp))
 
             val r = cfg.reshape
-            EffectSliderRow(strings.reshapeSlimFace, r.slimFace, 0f..1f, r.enabled) {
+            EffectSliderRow(strings.reshapeSlimFace, r.slimFace, 0f..1f, r.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(slimFace = it)))
             }
-            EffectSliderRow(strings.reshapeJawSlim, r.jawSlim, 0f..1f, r.enabled) {
+            EffectSliderRow(strings.reshapeJawSlim, r.jawSlim, 0f..1f, r.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(jawSlim = it)))
             }
-            EffectSliderRow(strings.reshapeChinLength, r.chinLength, -1f..1f, r.enabled, signed = true) {
+            EffectSliderRow(strings.reshapeChinLength, r.chinLength, -1f..1f, r.enabled, signed = true, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(chinLength = it)))
             }
-            EffectSliderRow(strings.reshapeEyeEnlarge, r.eyeEnlarge, 0f..1f, r.enabled) {
+            EffectSliderRow(strings.reshapeEyeEnlarge, r.eyeEnlarge, 0f..1f, r.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(eyeEnlarge = it)))
             }
-            EffectSliderRow(strings.reshapeNoseSlim, r.noseSlim, 0f..1f, r.enabled) {
+            EffectSliderRow(strings.reshapeNoseSlim, r.noseSlim, 0f..1f, r.enabled, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(noseSlim = it)))
             }
-            EffectSliderRow(strings.reshapeMouthWidth, r.mouthWidth, -1f..1f, r.enabled, signed = true) {
+            EffectSliderRow(strings.reshapeMouthWidth, r.mouthWidth, -1f..1f, r.enabled, signed = true, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(mouthWidth = it)))
             }
-            EffectSliderRow(strings.reshapeForehead, r.forehead, -1f..1f, r.enabled, signed = true) {
+            EffectSliderRow(strings.reshapeForehead, r.forehead, -1f..1f, r.enabled, signed = true, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(forehead = it)))
             }
-            EffectSliderRow(strings.reshapeBrowLift, r.browLift, -1f..1f, r.enabled, signed = true) {
+            EffectSliderRow(strings.reshapeBrowLift, r.browLift, -1f..1f, r.enabled, signed = true, onDragChanged = onSliderDragChanged) {
                 onUpdateConfig(cfg.copy(reshape = r.copy(browLift = it)))
             }
         }
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -1057,6 +1384,8 @@ private fun BeautyAndReshapeSection(
 private fun PluginsAndSchemaSection(
     effectsState: MediaEffectsUiState,
     strings: VideoEffectsSheetStrings,
+    fillHeight: Boolean = false,
+    onSliderDragChanged: (Boolean) -> Unit = {},
     onTogglePluginActive: (pluginId: String, active: Boolean) -> Unit,
     onRefreshCatalog: () -> Unit,
     onImportChvpackClick: () -> Unit,
@@ -1067,7 +1396,7 @@ private fun PluginsAndSchemaSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 460.dp),
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.heightIn(max = 460.dp)),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // E2EE status + import/refresh toolbar
@@ -1146,6 +1475,7 @@ private fun PluginsAndSchemaSection(
                 },
                 title = "${strings.schemaCardTitle} · $schemaPluginId",
                 applyLabel = strings.schemaApplyBtn,
+                onSliderDragChanged = onSliderDragChanged,
                 onApplyParams = { json -> onApplyPluginParams(schemaPluginId, json) }
             )
         } else {
@@ -1161,6 +1491,7 @@ private fun PluginsAndSchemaSection(
                 )
             }
         }
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -1283,6 +1614,7 @@ fun DynamicEffectSchemaForm(
     initialValuesJson: String,
     title: String,
     applyLabel: String,
+    onSliderDragChanged: (Boolean) -> Unit = {},
     onApplyParams: (String) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
@@ -1368,6 +1700,7 @@ fun DynamicEffectSchemaForm(
                             valueRange = spec.minValue..spec.maxValue,
                             enabled = true,
                             signed = spec.minValue < 0f,
+                            onDragChanged = onSliderDragChanged,
                             onValueChange = { values[spec.path] = it }
                         )
                     }
@@ -1381,6 +1714,7 @@ fun DynamicEffectSchemaForm(
                             valueRange = spec.minValue..spec.maxValue,
                             enabled = true,
                             isInteger = true,
+                            onDragChanged = onSliderDragChanged,
                             onValueChange = { values[spec.path] = it.roundToInt() }
                         )
                     }
@@ -1449,6 +1783,7 @@ private fun EffectSliderRow(
     enabled: Boolean,
     signed: Boolean = false,
     isInteger: Boolean = false,
+    onDragChanged: (Boolean) -> Unit = {},
     onValueChange: (Float) -> Unit
 ) {
     val p = CohavoraThemeTokens.palette
@@ -1478,7 +1813,13 @@ private fun EffectSliderRow(
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { v ->
+                onDragChanged(true)
+                onValueChange(v)
+            },
+            onValueChangeFinished = {
+                onDragChanged(false)
+            },
             valueRange = valueRange,
             enabled = enabled,
             modifier = Modifier

@@ -197,6 +197,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.firebase.messaging)
+    implementation("com.google.ai.edge.litert:litert:1.0.1")
+    implementation("com.google.ai.edge.litert:litert-gpu:1.0.1")
+    implementation("com.google.ai.edge.litert:litert-gpu-api:1.0.1")
     if (hasMiPushSdk) {
         implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("MiPush_SDK_Client*.aar", "MiPush_SDK_Client*.jar"))))
     }

@@ -1,6 +1,6 @@
 import { camera } from '@kit.CameraKit';
 import { display } from '@kit.ArkUI';
-import { common } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import {
   CohavoraLogger,
   KernelNativeBridge,
@@ -51,6 +51,31 @@ export class OhosCameraCapturer {
 
   constructor(context: common.Context) {
     this.context = context;
+  }
+
+  public static async ensureCameraPermission(context: common.Context): Promise<boolean> {
+    try {
+      const appInfo: bundleManager.ApplicationInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      ).appInfo;
+      const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+      const perm: Permissions = 'ohos.permission.CAMERA';
+      const status: abilityAccessCtrl.GrantStatus = atManager.checkAccessTokenSync(
+        appInfo.accessTokenId,
+        perm
+      );
+      if (status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        return true;
+      }
+      const reqResult = await atManager.requestPermissionsFromUser(
+        context as common.UIAbilityContext,
+        [perm]
+      );
+      return reqResult.authResults.length > 0 && reqResult.authResults[0] === 0;
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'ensureCameraPermission', CohavoraLogger.formatSafeError(err as Object));
+      return false;
+    }
   }
 
   public isActive(): boolean {

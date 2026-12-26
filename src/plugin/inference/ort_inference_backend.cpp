@@ -1324,6 +1324,8 @@ public:
         }
 
         if (assets.segmentation_model.IsValid()) {
+            seg_zero_to_one_ = assets.segmentation_zero_to_one;
+            seg_bottom_replicate_pad_ = assets.segmentation_bottom_replicate_pad;
             CreateWrappedSession(rt, assets.segmentation_model, options_,
                                  options_.seg_input_width, options_.seg_input_height,
                                  seg_session_, error_out);
@@ -1380,11 +1382,21 @@ public:
         const OrtApi* api = rt.api;
         OrtValue* input_tensor = nullptr;
         const NormalizedRect full_roi{0.0f, 0.0f, 1.0f, 1.0f};
+        const auto seg_lb = detail::ComputeSegmentationLetterbox(
+            frame.width, frame.height, seg_session_.input_width, seg_session_.input_height,
+            detail::kSegmentationMaxAspectStretch, seg_bottom_replicate_pad_);
+        const bool use_seg_lb = !detail::IsIdentityLetterbox(seg_lb);
 
         if (seg_session_.input_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8) {
-            detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
-                                    seg_session_.input_height, seg_session_.input_layout,
-                                    u8_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeRgbU8WithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    seg_session_.input_layout, seg_lb, u8_scratch_);
+            } else {
+                detail::CropResizeRgbU8(frame, full_roi, seg_session_.input_width,
+                                        seg_session_.input_height, seg_session_.input_layout,
+                                        u8_scratch_);
+            }
             ConsumeStatus(api,
                           api->CreateTensorWithDataAsOrtValue(
                               cpu_mem_info_, u8_scratch_.data(), u8_scratch_.size(),
@@ -1392,9 +1404,16 @@ public:
                               ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, &input_tensor),
                           error_out);
         } else {
-            detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
-                                                seg_session_.input_height,
-                                                seg_session_.input_layout, true, float_scratch_);
+            if (use_seg_lb) {
+                detail::LetterboxResizeNormalizeRgbFloatWithTransform(
+                    frame, seg_session_.input_width, seg_session_.input_height,
+                    seg_session_.input_layout, seg_zero_to_one_, seg_lb, float_scratch_);
+            } else {
+                detail::CropResizeNormalizeRgbFloat(frame, full_roi, seg_session_.input_width,
+                                                    seg_session_.input_height,
+                                                    seg_session_.input_layout, seg_zero_to_one_,
+                                                    float_scratch_);
+            }
             ConsumeStatus(api,
                           api->CreateTensorWithDataAsOrtValue(
                               cpu_mem_info_, float_scratch_.data(),
@@ -1467,8 +1486,9 @@ public:
                     }
                 }
                 if (size_t{mw} * mh * ch <= out_elem_count) {
-                    detail::ConvertMaskOutputToU8(static_cast<const float*>(raw_out), mw, mh, ch,
-                                                  layout, out_result);
+                    detail::FinalizeSegmentationMaskOutput(static_cast<const float*>(raw_out),
+                                                           mw, mh, ch, layout, seg_lb,
+                                                           seg_post_scratch_, out_result);
                     out_result.used_hardware_ep = seg_session_.using_hw_ep;
                     out_result.used_fallback_heuristic = false;
                     parsed = true;
@@ -1826,10 +1846,25 @@ public:
 #if defined(_WIN32)
         std::lock_guard<std::mutex> lock(mutex_);
         InferenceFrameView view{};
+        const uint32_t src_w = std::max<uint32_t>(16u, native_frame.width);
+        const uint32_t src_h = std::max<uint32_t>(16u, native_frame.height);
+        const uint32_t target_w = std::max<uint32_t>(
+            16u, seg_session_.session ? seg_session_.input_width : options_.seg_input_width);
+        const uint32_t target_h = std::max<uint32_t>(
+            16u, seg_session_.session ? seg_session_.input_height : options_.seg_input_height);
+        const float scale_w = static_cast<float>(target_w) / static_cast<float>(src_w);
+        const float scale_h = static_cast<float>(target_h) / static_cast<float>(src_h);
+        const float scale = std::min(1.0f, std::max(scale_w, scale_h));
+        const uint32_t dst_w = std::clamp<uint32_t>(
+            static_cast<uint32_t>(std::lround(static_cast<float>(src_w) * scale)) & ~1u,
+            16u, std::min<uint32_t>(src_w, 384u));
+        const uint32_t dst_h = std::clamp<uint32_t>(
+            static_cast<uint32_t>(std::lround(static_cast<float>(src_h) * scale)) & ~1u,
+            16u, std::min<uint32_t>(src_h, 384u));
         if (!DownscaleDx11NativeToRgb24(seg_scaler_slot_,
                                         native_frame,
-                                        std::max<uint32_t>(16u, options_.seg_input_width),
-                                        std::max<uint32_t>(16u, options_.seg_input_height),
+                                        std::max<uint32_t>(16u, dst_w),
+                                        std::max<uint32_t>(16u, dst_h),
                                         view, error_out)) {
             return false;
         }
@@ -2171,9 +2206,12 @@ private:
         }
         cpu_mem_info_ = nullptr;
         runtime_loaded_ = false;
+        seg_zero_to_one_ = true;
+        seg_bottom_replicate_pad_ = 0u;
         tracker_.Reset();
         std::vector<float>{}.swap(float_scratch_);
         std::vector<uint8_t>{}.swap(u8_scratch_);
+        seg_post_scratch_.Release();
 #if defined(_WIN32)
         {
             std::lock_guard<std::mutex> d3d_lock(native_d3d_mutex_);
@@ -2190,10 +2228,13 @@ private:
     std::string runtime_version_;
     OrtMemoryInfo* cpu_mem_info_ = nullptr;
     OrtSessionWrapper seg_session_;
+    bool seg_zero_to_one_ = true;
+    uint32_t seg_bottom_replicate_pad_ = 0u;
     OrtSessionWrapper det_session_;
     OrtSessionWrapper landmark_session_;
     std::vector<float> float_scratch_;
     std::vector<uint8_t> u8_scratch_;
+    detail::SegmentationPostProcessScratch seg_post_scratch_;
 #if defined(_WIN32)
     std::mutex native_d3d_mutex_;
     NativeDx11ScalerSlot seg_scaler_slot_;

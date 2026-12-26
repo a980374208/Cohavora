@@ -13,6 +13,19 @@
 
 namespace cohavora::media {
 
+inline livekit::VideoRotation DegreesToLiveKitRotation(uint32_t deg) noexcept {
+    switch (deg % 360u) {
+    case 90u:
+        return livekit::VideoRotation::VIDEO_ROTATION_90;
+    case 180u:
+        return livekit::VideoRotation::VIDEO_ROTATION_180;
+    case 270u:
+        return livekit::VideoRotation::VIDEO_ROTATION_270;
+    default:
+        return livekit::VideoRotation::VIDEO_ROTATION_0;
+    }
+}
+
 // Unified cross-platform video effect frame interceptor shared by desktop
 // MeetingCoordinator and C/JNI/NAPI/ObjC++ hosts (fixes divergent fallback #18).
 class SharedVideoEffectFrameInterceptor final : public livekit::IVideoFrameInterceptor {
@@ -92,6 +105,7 @@ public:
                                     out_frame = livekit::VideoFrame(
                                         std::move(out_buf), livekit::VideoBufferType::NV12);
                                     out_options = in_options;
+                                    out_options.rotation = DegreesToLiveKitRotation(out_desc.rotation_degrees);
                                     handled = true;
                                 }
                             }
@@ -178,6 +192,7 @@ public:
                             out_frame = livekit::VideoFrame(
                                 std::move(out_buf), livekit::VideoBufferType::NV12);
                             out_options = in_options;
+                            out_options.rotation = DegreesToLiveKitRotation(out_desc.rotation_degrees);
                             return true;
                         }
                     }
@@ -285,6 +300,7 @@ public:
 
         out_frame = std::move(dst);
         out_options = in_options;
+        out_options.rotation = DegreesToLiveKitRotation(cpu_out.rotation_degrees);
         return true;
     }
 

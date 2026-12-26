@@ -63,6 +63,15 @@ internal class AutomationWsHost(
             return false
         }
 
+        val testCamFile = File(app.filesDir, "automation_test_camera.i420")
+        runCatching {
+            if (testCamFile.isFile && testCamFile.length() > 12L) {
+                android.system.Os.setenv("COHAVORA_TEST_CAMERA_I420_PATH", testCamFile.absolutePath, true)
+            } else {
+                android.system.Os.unsetenv("COHAVORA_TEST_CAMERA_I420_PATH")
+            }
+        }
+
         val handle = AutomationWsBridge.create()
         if (handle == 0L) {
             return false
