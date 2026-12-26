@@ -3761,6 +3761,11 @@ Do you confirm broadcasting captions to the room?</source>
         <translation>会议进行中</translation>
     </message>
     <message>
+        <source>In Meeting</source>
+        <comment>contact presence</comment>
+        <translation>会议中</translation>
+    </message>
+    <message>
         <source>Reconnecting</source>
         <translation>断线重连中</translation>
     </message>

@@ -398,7 +398,7 @@
     <string name="settings_search_appearance_title">Appearance Theme</string>
     <string name="settings_search_appearance_sub">Instant switching across Obsidian, Teal Mist, and Business Light</string>
     <string name="settings_search_language_title">Language</string>
-    <string name="settings_search_language_sub">Switch between Follow system, 简体中文, and English instantly</string>
+    <string name="settings_search_language_sub">Switch between Follow system, Simplified Chinese, and English instantly</string>
     <string name="settings_search_audio_route_sub">Switch between Follow system, Speaker, Bluetooth first, or Earpiece</string>
     <string name="settings_search_mic_test_title">Microphone input level test</string>
     <string name="settings_search_mic_test_sub">Verify live microphone capture level using AudioRecord</string>
