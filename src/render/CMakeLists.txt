@@ -147,6 +147,35 @@ function(livekit_deploy_renderer target)
             "livekit_deploy_renderer(${target}) requires GROUP and DESTINATION")
     endif()
     if(COHAVORA_BUILTIN_RENDER_BACKENDS)
+        string(MAKE_C_IDENTIFIER "${renderer_GROUP}" renderer_group_id)
+        set(renderer_cleanup_target
+            cohavora_clean_stale_renderers_${renderer_group_id})
+        if(NOT TARGET ${renderer_cleanup_target})
+            set(renderer_destination_dir "${renderer_DESTINATION}/renderers")
+            if(WIN32)
+                add_custom_target(${renderer_cleanup_target}
+                    COMMAND ${CMAKE_COMMAND} -E rm -f
+                        "${renderer_destination_dir}/cohavora-render-dx11.dll"
+                        "${renderer_destination_dir}/cohavora-render-opengl.dll"
+                    COMMENT "Removing stale external renderer modules for ${renderer_GROUP} (builtin backends enabled)"
+                    VERBATIM)
+            elseif(APPLE)
+                add_custom_target(${renderer_cleanup_target}
+                    COMMAND ${CMAKE_COMMAND} -E rm -f
+                        "${renderer_destination_dir}/libcohavora-render-opengl.dylib"
+                    COMMENT "Removing stale external renderer modules for ${renderer_GROUP} (builtin backends enabled)"
+                    VERBATIM)
+            else()
+                add_custom_target(${renderer_cleanup_target}
+                    COMMAND ${CMAKE_COMMAND} -E rm -f
+                        "${renderer_destination_dir}/libcohavora-render-opengl.so"
+                    COMMENT "Removing stale external renderer modules for ${renderer_GROUP} (builtin backends enabled)"
+                    VERBATIM)
+            endif()
+            set_target_properties(${renderer_cleanup_target} PROPERTIES
+                FOLDER "render/deploy")
+        endif()
+        add_dependencies(${target} ${renderer_cleanup_target})
         return()
     endif()
 

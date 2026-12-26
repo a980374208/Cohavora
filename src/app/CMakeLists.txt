@@ -267,9 +267,14 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+if(CMAKE_CONFIGURATION_TYPES)
+    set(_cohavora_app_renderer_dest "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+else()
+    set(_cohavora_app_renderer_dest "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 livekit_deploy_renderer(cohavora_app
     GROUP app
-    DESTINATION "$<IF:$<BOOL:${CMAKE_CONFIGURATION_TYPES}>,${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>,${CMAKE_CURRENT_BINARY_DIR}>")
+    DESTINATION "${_cohavora_app_renderer_dest}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
     # Only the reviewed private runtime is deployed. Its FFmpeg symbols remain

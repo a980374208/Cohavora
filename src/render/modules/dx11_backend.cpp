@@ -1,6 +1,7 @@
 #include "render/api/render_backend_api.h"
 #include "render/api/render_backend_dx11_native.h"
 #include "render/api/render_backend_dx11_presentation.h"
+#include "render/api/render_backend_gpu_timing.h"
 #include "render/api/render_backend_dx11_texture.h"
 #include "telemetry/dxgi_presentation_win.h"
 #include <d3d11_4.h>
@@ -158,6 +159,51 @@ struct lk_render_device {
     std::thread::id owner = std::this_thread::get_id();
     uint64_t surface_generation = 0;
     uint32_t max_resources = 0;
+    struct GpuTimingSlot {
+        ComPtr<ID3D11Query> disjoint;
+        ComPtr<ID3D11Query> begin;
+        ComPtr<ID3D11Query> end;
+        uint64_t frame_seq = 0;
+        bool pending = false;
+    };
+    static constexpr size_t kGpuTimingSlots = 4;
+    std::array<GpuTimingSlot, kGpuTimingSlots> gpu_timing_slots{};
+    bool gpu_timing_enabled = false;
+    bool gpu_timing_supported = false;
+    uint64_t gpu_timing_seq = 0;
+    size_t gpu_timing_write = 0;
+    size_t gpu_timing_read = 0;
+    void ResetGpuTimingSlots() noexcept {
+        for (auto& slot : gpu_timing_slots) {
+            slot = {};
+        }
+        gpu_timing_write = 0;
+        gpu_timing_read = 0;
+        gpu_timing_supported = false;
+    }
+    bool EnsureGpuTimingSlots() noexcept {
+        if (gpu_timing_supported) return true;
+        auto* dev = renderer.device();
+        if (!dev) return false;
+        D3D11_QUERY_DESC disjoint_desc{};
+        disjoint_desc.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        D3D11_QUERY_DESC ts_desc{};
+        ts_desc.Query = D3D11_QUERY_TIMESTAMP;
+        for (auto& slot : gpu_timing_slots) {
+            if (FAILED(dev->CreateQuery(&disjoint_desc, &slot.disjoint)) ||
+                FAILED(dev->CreateQuery(&ts_desc, &slot.begin)) ||
+                FAILED(dev->CreateQuery(&ts_desc, &slot.end))) {
+                ResetGpuTimingSlots();
+                return false;
+            }
+            slot.frame_seq = 0;
+            slot.pending = false;
+        }
+        gpu_timing_write = 0;
+        gpu_timing_read = 0;
+        gpu_timing_supported = true;
+        return true;
+    }
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     lk_render_dx11_inspection_hooks_v1 instrumentation_hooks{};
 #endif
@@ -229,6 +275,7 @@ void LK_RENDER_CALL Destroy(lk_render_device* d, uint32_t) noexcept {
 #endif
     d->resources.for_each([&](Resource& resource) { RetireImported(d, resource); });
     d->resources.clear();
+    d->ResetGpuTimingSlots();
     d->renderer.Cleanup();
     delete d;
 }
@@ -447,6 +494,16 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
         status = Resize(d, t);
         if (status != LK_RENDER_OK) return status;
         if (!d->renderer.BeginFrame(scene->clear_rgba[0], scene->clear_rgba[1], scene->clear_rgba[2], scene->clear_rgba[3])) return LK_RENDER_DEVICE_LOST;
+        lk_render_device::GpuTimingSlot* active_timing_slot = nullptr;
+        if (d->gpu_timing_enabled && d->gpu_timing_supported && d->renderer.context()) {
+            auto& slot = d->gpu_timing_slots[d->gpu_timing_write];
+            if (!slot.pending) {
+                auto* ctx = d->renderer.context();
+                ctx->Begin(slot.disjoint.Get());
+                ctx->End(slot.begin.Get());
+                active_timing_slot = &slot;
+            }
+        }
         const bool same_frame_backdrop =
             d->last_target_w == t->pixel_width && d->last_target_h == t->pixel_height &&
             std::memcmp(d->last_clear_rgba.data(), scene->clear_rgba, sizeof(d->last_clear_rgba)) == 0;
@@ -564,6 +621,14 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d, const lk_render_fram
             }
             use_dirty = !union_overflow && !d->present_dirty_rects.empty();
         }
+        if (active_timing_slot && d->renderer.context()) {
+            auto* ctx = d->renderer.context();
+            ctx->End(active_timing_slot->end.Get());
+            ctx->End(active_timing_slot->disjoint.Get());
+            active_timing_slot->frame_seq = ++d->gpu_timing_seq;
+            active_timing_slot->pending = true;
+            d->gpu_timing_write = (d->gpu_timing_write + 1) % lk_render_device::kGpuTimingSlots;
+        }
         if (d->renderer.EndFrameDirty(true,
                 use_dirty ? d->present_dirty_rects.data() : nullptr,
                 use_dirty ? static_cast<UINT>(d->present_dirty_rects.size()) : 0u)) {
@@ -623,7 +688,84 @@ lk_render_result LK_RENDER_CALL PollFrameStatistics(
             stats.SyncRefreshCount, static_cast<int32_t>(hr), 0, sync_us};
     return LK_RENDER_OK;
 }
+lk_render_result LK_RENDER_CALL SetGpuTimingEnabled(
+        lk_render_device* d, uint32_t enabled) noexcept {
+    if (!OnOwner(d)) return LK_RENDER_INVALID_ARGUMENT;
+    if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+    if (enabled == 0) {
+        d->gpu_timing_enabled = false;
+        d->ResetGpuTimingSlots();
+        return LK_RENDER_OK;
+    }
+    if (!d->EnsureGpuTimingSlots()) return LK_RENDER_UNSUPPORTED;
+    d->gpu_timing_enabled = true;
+    return LK_RENDER_OK;
+}
+lk_render_result LK_RENDER_CALL PollGpuTiming(
+        lk_render_device* d, lk_render_gpu_timing_sample_v1* out) noexcept {
+    if (!OnOwner(d) || !out || out->struct_size < sizeof(*out)) return LK_RENDER_INVALID_ARGUMENT;
+    out->valid = 0;
+    out->disjoint = 0;
+    out->reserved = 0;
+    out->frame_seq = 0;
+    out->gpu_exec_us = -1;
+    if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+    if (!d->gpu_timing_enabled || !d->gpu_timing_supported) return LK_RENDER_OK;
+    auto* ctx = d->renderer.context();
+    if (!ctx) return LK_RENDER_DEVICE_LOST;
+    auto& slot = d->gpu_timing_slots[d->gpu_timing_read];
+    if (!slot.pending) return LK_RENDER_OK;
+
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint_data{};
+    const HRESULT dj_hr = ctx->GetData(
+        slot.disjoint.Get(), &disjoint_data, sizeof(disjoint_data), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (dj_hr == S_FALSE) return LK_RENDER_OK;
+    if (FAILED(dj_hr)) {
+        slot.pending = false;
+        d->gpu_timing_read = (d->gpu_timing_read + 1) % lk_render_device::kGpuTimingSlots;
+        return LK_RENDER_OK;
+    }
+    UINT64 begin_ts = 0, end_ts = 0;
+    const HRESULT b_hr = ctx->GetData(
+        slot.begin.Get(), &begin_ts, sizeof(begin_ts), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    const HRESULT e_hr = ctx->GetData(
+        slot.end.Get(), &end_ts, sizeof(end_ts), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (b_hr == S_FALSE || e_hr == S_FALSE) return LK_RENDER_OK;
+
+    const uint64_t seq = slot.frame_seq;
+    slot.pending = false;
+    d->gpu_timing_read = (d->gpu_timing_read + 1) % lk_render_device::kGpuTimingSlots;
+
+    if (FAILED(b_hr) || FAILED(e_hr) || disjoint_data.Disjoint != FALSE ||
+        disjoint_data.Frequency == 0 || end_ts < begin_ts) {
+        out->valid = 1;
+        out->disjoint = 1;
+        out->frame_seq = seq;
+        out->gpu_exec_us = -1;
+        return LK_RENDER_OK;
+    }
+    const UINT64 delta = end_ts - begin_ts;
+    const UINT64 freq = disjoint_data.Frequency;
+    const int64_t us = static_cast<int64_t>(
+        (delta / freq) * 1000000ULL + ((delta % freq) * 1000000ULL) / freq);
+    out->valid = 1;
+    out->disjoint = 0;
+    out->frame_seq = seq;
+    out->gpu_exec_us = us;
+    return LK_RENDER_OK;
+}
 lk_render_result LK_RENDER_CALL Query(lk_render_device* d, uint32_t id, uint32_t version, uint32_t size, void* out) noexcept {
+    if (id == LK_RENDER_EXT_GPU_TIMING && version == LK_RENDER_GPU_TIMING_V1) {
+        if (!OnOwner(d) || !out || size < sizeof(lk_render_gpu_timing_api_v1)) return LK_RENDER_INVALID_ARGUMENT;
+        if (!d->renderer.is_initialized()) return LK_RENDER_DEVICE_LOST;
+        *static_cast<lk_render_gpu_timing_api_v1*>(out) = {
+            sizeof(lk_render_gpu_timing_api_v1),
+            1u,
+            d,
+            SetGpuTimingEnabled,
+            PollGpuTiming};
+        return LK_RENDER_OK;
+    }
 #if defined(LIVEKIT_DX11_MODULE_INSPECTION)
     if (id == LK_RENDER_EXT_DX11_INSPECTION_HOOKS && version == LK_RENDER_DX11_INSPECTION_HOOKS_V1) {
         if (!OnOwner(d) || !out || size < sizeof(lk_render_dx11_inspection_control_v1)) return LK_RENDER_INVALID_ARGUMENT;

@@ -14,6 +14,8 @@
 #include "core/meeting_coordinator.h"
 #include "src/core/telemetry_safe_summary.h"
 #include <QtCore/QJsonDocument>
+#include <QtCore/QPointer>
+#include <QtCore/QThread>
 #include <QtGui/QClipboard>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>

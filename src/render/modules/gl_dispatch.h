@@ -69,8 +69,15 @@ struct Dispatch {
     void* (LK_RENDER_GL_CALL *MapBufferRange)(Enum, PtrDiff, PtrDiff, unsigned int) = nullptr;
     Bool (LK_RENDER_GL_CALL *UnmapBuffer)(Enum) = nullptr;
     void (LK_RENDER_GL_CALL *EGLImageTargetTexture2DOES)(Enum, void*) = nullptr;
+    void (LK_RENDER_GL_CALL *GenQueries)(Size, UInt*) = nullptr;
+    void (LK_RENDER_GL_CALL *DeleteQueries)(Size, const UInt*) = nullptr;
+    void (LK_RENDER_GL_CALL *BeginQuery)(Enum, UInt) = nullptr;
+    void (LK_RENDER_GL_CALL *EndQuery)(Enum) = nullptr;
+    void (LK_RENDER_GL_CALL *GetQueryObjectuiv)(UInt, Enum, UInt*) = nullptr;
+    void (LK_RENDER_GL_CALL *GetQueryObjectui64v)(UInt, Enum, unsigned long long*) = nullptr;
     bool hasPbo = false;
     bool hasEglImageTarget = false;
+    bool hasTimerQuery = false;
     bool contextLost = false;
     void LoadOptionalExtensions(const lk_render_gl_binding& b) {
         GenBuffers = reinterpret_cast<decltype(GenBuffers)>(b.get_proc(b.host_user, "glGenBuffers"));
@@ -82,6 +89,18 @@ struct Dispatch {
         EGLImageTargetTexture2DOES = reinterpret_cast<decltype(EGLImageTargetTexture2DOES)>(
             b.get_proc(b.host_user, "glEGLImageTargetTexture2DOES"));
         hasEglImageTarget = (EGLImageTargetTexture2DOES != nullptr);
+        GenQueries = reinterpret_cast<decltype(GenQueries)>(b.get_proc(b.host_user, "glGenQueries"));
+        DeleteQueries = reinterpret_cast<decltype(DeleteQueries)>(b.get_proc(b.host_user, "glDeleteQueries"));
+        BeginQuery = reinterpret_cast<decltype(BeginQuery)>(b.get_proc(b.host_user, "glBeginQuery"));
+        EndQuery = reinterpret_cast<decltype(EndQuery)>(b.get_proc(b.host_user, "glEndQuery"));
+        GetQueryObjectuiv = reinterpret_cast<decltype(GetQueryObjectuiv)>(b.get_proc(b.host_user, "glGetQueryObjectuiv"));
+        GetQueryObjectui64v = reinterpret_cast<decltype(GetQueryObjectui64v)>(b.get_proc(b.host_user, "glGetQueryObjectui64v"));
+        if (!GetQueryObjectui64v) {
+            GetQueryObjectui64v = reinterpret_cast<decltype(GetQueryObjectui64v)>(
+                b.get_proc(b.host_user, "glGetQueryObjectui64vEXT"));
+        }
+        hasTimerQuery = GenQueries && DeleteQueries && BeginQuery && EndQuery &&
+            GetQueryObjectuiv && GetQueryObjectui64v;
     }
     void LoadRobustness(const lk_render_gl_binding& b) {
         Int count = 0;

@@ -1514,6 +1514,14 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_fill_direct_audio_levels_v4(
     size_t max_slots,
     size_t* out_count);
 
+/* Pure additive helper (does not alter ABI v4 structs).
+ * flags bitmask: bit 0 = run_cpu, bit 1 = run_gpu, bit 2 = run_media (0 defaults to all). */
+COHAVORA_KERNEL_C_API cohavora_status cohavora_run_perf_calibration_json(
+    uint32_t flags,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_written);
+
 #ifdef __cplusplus
 }
 #endif

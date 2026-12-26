@@ -14,8 +14,12 @@
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/telemetry/frame_trace_controller.h"
 #include "src/telemetry/frame_trace_snapshot.h"
+#include "src/telemetry/codec_timing_probe.h"
 #include "src/telemetry/log_redaction.h"
+#include "src/telemetry/perf_calibration_probe.h"
+#include "src/telemetry/perf_probe_control.h"
 #include "src/telemetry/telemetry_report.h"
+#include "src/telemetry/thread_role_metrics.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_translation.h"
 #include "src/ui/login_dialog.h"
@@ -31,6 +35,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QMetaObject>
 #include <QtCore/QTimeZone>
+#include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
 
@@ -563,6 +568,7 @@ bool AutomationHostBridge::Start(AutomationWsOptions &options, QString *errorOut
 }
 
 void AutomationHostBridge::Stop() {
+	livekit::telemetry::PerfProbeControl::Global().SetEnabled(false);
 	if (eventPollTimer_) {
 		eventPollTimer_->stop();
 		eventPollTimer_.reset();
@@ -1614,6 +1620,194 @@ void AutomationHostBridge::dispatchOnUiThread(
 			{"ok", true},
 			{"snapshot", std::move(sanitized)},
 		}));
+		return;
+	}
+
+	if (requestType == "telemetry.set_perf_probe_enabled" ||
+		requestType == "SetPerfProbeEnabled") {
+		if (!requestData.contains("enabled") || !requestData["enabled"].is_boolean()) {
+			complete(RequestOutcome::Failure(
+				RequestStatusCode::InvalidRequestField, "Field 'enabled' (bool) is required."));
+			return;
+		}
+		const bool enable = requestData["enabled"].get<bool>();
+		const bool reset = requestData.contains("reset") && requestData["reset"].is_boolean()
+			? requestData["reset"].get<bool>()
+			: enable;
+		const bool prev = livekit::telemetry::PerfProbeControl::Global().SetEnabled(enable);
+		if (enable && reset) {
+			livekit::telemetry::ThreadRoleMetricsRegistry::Instance().ResetBaselines();
+			livekit::telemetry::CodecTimingProbe::Global().Reset();
+		}
+		complete(RequestOutcome::Success({
+			{"ok", true},
+			{"enabled", enable},
+			{"previousEnabled", prev},
+		}));
+		return;
+	}
+
+	if (requestType == "telemetry.get_perf_snapshot" ||
+		requestType == "GetPerfSnapshot") {
+		auto *coordinator = resolveCoordinator();
+		const auto mState = coordinator ? coordinator->state() : OpenMeeting::MeetingState::Idle;
+		const bool inMeeting = coordinator &&
+			mState != OpenMeeting::MeetingState::Idle &&
+			mState != OpenMeeting::MeetingState::Failed;
+		const auto &topo = livekit::telemetry::ThreadRoleMetricsRegistry::Instance().Topology();
+		nlohmann::json calJson = nullptr;
+		if (const auto cal = livekit::telemetry::CachedPerfCalibrationReceipt()) {
+			auto parsed = nlohmann::json::parse(
+				livekit::telemetry::PerfCalibrationReceiptToJson(*cal), nullptr, false);
+			if (!parsed.is_discarded()) {
+				calJson = std::move(parsed);
+			}
+		}
+		nlohmann::json snapJson = nullptr;
+		bool hasSnapshot = false;
+		if (telemetryHistory_) {
+			const auto records = telemetryHistory_->CurrentRecords();
+			if (!records.empty() && records.back()) {
+				const auto &s = records.back()->snapshot;
+				hasSnapshot = true;
+				nlohmann::json rolesJson = nlohmann::json::object();
+				for (std::size_t i = 0; i < livekit::telemetry::kThreadRoleCount; ++i) {
+					const auto role = static_cast<livekit::telemetry::ThreadRole>(i);
+					rolesJson[livekit::telemetry::ThreadRoleName(role)] = s.cpu_role_ms_per_s[i];
+				}
+				snapJson = {
+					{"revision", s.revision},
+					{"session_generation", s.session_generation},
+					{"availability", livekit::telemetry::AvailabilityName(s.availability)},
+					{"reason", s.reason},
+					{"cpu_availability", livekit::telemetry::AvailabilityName(s.cpu_availability)},
+					{"process_cpu_percent", s.process_cpu_percent},
+					{"logical_processors", s.logical_processor_count},
+					{"memory_availability", livekit::telemetry::AvailabilityName(s.memory_availability)},
+					{"private_bytes", s.private_bytes},
+					{"working_set_bytes", s.working_set_bytes},
+					{"thread_count", s.process_thread_count},
+					{"handle_count", s.process_handle_count},
+					{"ui_lag_availability", livekit::telemetry::AvailabilityName(s.ui_lag_availability)},
+					{"ui_lag_ms", s.last_ui_lag_ms},
+					{"render_stall_availability", livekit::telemetry::AvailabilityName(s.render_stall_availability)},
+					{"render_stall_ratio", s.render_stall_ratio},
+					{"render_window_submit_fps", s.render_window_submit_fps},
+					{"render_gpu_execution_availability", livekit::telemetry::AvailabilityName(s.render_gpu_execution_availability)},
+					{"render_gpu_execution_reason", s.render_gpu_execution_reason},
+					{"render_gpu_exec_samples", s.render_gpu_exec_samples},
+					{"render_gpu_exec_p50_us", s.render_gpu_exec_p50_us},
+					{"render_gpu_exec_p95_us", s.render_gpu_exec_p95_us},
+					{"render_gpu_exec_max_us", s.render_gpu_exec_max_us},
+					{"render_gpu_exec_disjoint_count", s.render_gpu_exec_disjoint_count},
+					{"render_stage_availability", livekit::telemetry::AvailabilityName(s.render_stage_availability)},
+					{"render_present_block_samples", s.render_present_block_samples},
+					{"render_present_block_total_us", s.render_present_block_total_us},
+					{"cpu_role_availability", livekit::telemetry::AvailabilityName(s.cpu_role_availability)},
+					{"cpu_role_reason", s.cpu_role_reason},
+					{"cpu_hot_thread_ms_per_s", s.cpu_hot_thread_ms_per_s},
+					{"cpu_hot_thread_role", s.cpu_hot_thread_role},
+					{"cpu_cycles_valid", s.cpu_cycles_valid},
+					{"cpu_thread_cycles_ghz", s.cpu_thread_cycles_ghz},
+					{"cpu_freq_availability", livekit::telemetry::AvailabilityName(s.cpu_freq_availability)},
+					{"cpu_current_mhz", s.cpu_current_mhz},
+					{"cpu_max_mhz", s.cpu_max_mhz},
+					{"cpu_freq_ratio", s.cpu_freq_ratio},
+					{"gpu_vram_availability", livekit::telemetry::AvailabilityName(s.gpu_vram_availability)},
+					{"gpu_vram_reason", s.gpu_vram_reason},
+					{"gpu_vram_bytes", s.gpu_vram_bytes},
+					{"gpu_vram_budget_bytes", s.gpu_vram_budget_bytes},
+					{"cpu_roles_ms_per_s", std::move(rolesJson)},
+					{"codec_timing_availability", livekit::telemetry::AvailabilityName(s.codec_timing_availability)},
+					{"codec_timing_reason", s.codec_timing_reason},
+					{"codec_encode", {
+						{"samples", s.codec_encode_samples},
+						{"frame_p50_us", s.codec_encode_frame_p50_us},
+						{"frame_p95_us", s.codec_encode_frame_p95_us},
+						{"frame_max_us", s.codec_encode_frame_max_us},
+						{"hw_active", s.codec_encode_hw_active},
+						{"expected_hw", s.codec_encode_expected_hw},
+						{"hw_fallback", s.codec_encode_hw_fallback},
+						{"impl", s.codec_encode_impl},
+					}},
+					{"codec_decode", {
+						{"samples", s.codec_decode_samples},
+						{"frame_p50_us", s.codec_decode_frame_p50_us},
+						{"frame_p95_us", s.codec_decode_frame_p95_us},
+						{"frame_max_us", s.codec_decode_frame_max_us},
+						{"hw_active", s.codec_decode_hw_active},
+						{"expected_hw", s.codec_decode_expected_hw},
+						{"hw_fallback", s.codec_decode_hw_fallback},
+						{"impl", s.codec_decode_impl},
+					}},
+					{"remote_video_bindings", s.remote_video_bindings},
+					{"active_local_publications", s.active_local_publications},
+					{"last_decoded_width", s.last_decoded_width},
+					{"last_decoded_height", s.last_decoded_height},
+				};
+			}
+		}
+		complete(RequestOutcome::Success({
+			{"ok", true},
+			{"perfProbeEnabled", livekit::telemetry::PerfProbeControl::Global().enabled()},
+			{"inMeeting", inMeeting},
+			{"meetingState", MeetingStateName(mState)},
+			{"topology", {
+				{"logical_cores", topo.logical_cores},
+				{"p_cores", topo.p_cores},
+				{"e_cores", topo.e_cores},
+				{"hybrid_detected", topo.hybrid_detected},
+				{"tier", topo.tier},
+			}},
+			{"calibration", std::move(calJson)},
+			{"hasSnapshot", hasSnapshot},
+			{"snapshot", std::move(snapJson)},
+		}));
+		return;
+	}
+
+	if (requestType == "telemetry.run_perf_calibration" ||
+		requestType == "RunPerfCalibration") {
+		auto *coordinator = resolveCoordinator();
+		const bool busy = coordinator &&
+			coordinator->state() != OpenMeeting::MeetingState::Idle &&
+			coordinator->state() != OpenMeeting::MeetingState::Failed;
+		if (busy) {
+			complete(RequestOutcome::Success({
+				{"ok", false},
+				{"status", "BUSY_IN_MEETING"},
+			}));
+			return;
+		}
+		livekit::telemetry::PerfCalibrationOptions options;
+		if (requestData.contains("runCpu") && requestData["runCpu"].is_boolean())
+			options.run_cpu = requestData["runCpu"].get<bool>();
+		if (requestData.contains("runGpu") && requestData["runGpu"].is_boolean())
+			options.run_gpu = requestData["runGpu"].get<bool>();
+		if (requestData.contains("runMedia") && requestData["runMedia"].is_boolean())
+			options.run_media = requestData["runMedia"].get<bool>();
+		auto alive = alive_;
+		auto completeShared = std::make_shared<CompleteFn>(std::move(complete));
+		auto *worker = QThread::create([this, alive, options, completeShared]() mutable {
+			const auto receipt = livekit::telemetry::RunPerfCalibrationProbe(options);
+			auto parsed = nlohmann::json::parse(
+				livekit::telemetry::PerfCalibrationReceiptToJson(receipt), nullptr, false);
+			if (!alive->load(std::memory_order_acquire) || !app_) return;
+			QMetaObject::invokeMethod(app_.data(), [completeShared, receipt, parsed = std::move(parsed)]() mutable {
+				if (parsed.is_discarded()) {
+					(*completeShared)(RequestOutcome::Failure(
+						RequestStatusCode::InternalError, "Failed to serialize calibration receipt."));
+					return;
+				}
+				(*completeShared)(RequestOutcome::Success({
+					{"ok", receipt.status == "OK" || receipt.status == "PARTIAL"},
+					{"status", receipt.status},
+					{"receipt", std::move(parsed)},
+				}));
+			}, Qt::QueuedConnection);
+		});
+		QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+		worker->start();
 		return;
 	}
 

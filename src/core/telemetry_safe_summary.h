@@ -35,6 +35,9 @@ inline QJsonObject SafeTelemetrySummary(const QVariantMap &snapshot) {
     metric("reconnectEpisodes");
     metric("renderBackendFallbacks");
     metric("renderStallCount", "renderStallAvailability");
+    metric("cpuHotThreadMsPerS", "cpuRoleAvailability");
+    metric("codecEncodeFrameP95Us", "codecTimingAvailability");
+    metric("codecDecodeFrameP95Us", "codecTimingAvailability");
     if (sampled && snapshot.value(QStringLiteral("availability")).toString() == QStringLiteral("VALID")) {
         metric("coverage");
         metric("inboundRtpBitrateBps", "inboundRtpTrafficAvailability");

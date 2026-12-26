@@ -1,6 +1,8 @@
 #pragma once
 
 #include "telemetry/pipeline_latency.h"
+#include "telemetry/codec_timing_probe.h"
+#include "telemetry/thread_role_metrics.h"
 
 #include "stats.h"
 #include "codec_sender_witness.h"
@@ -238,9 +240,13 @@ struct CanvasRenderProbe final : render::CanvasRenderTimingObserver {
     std::atomic<bool> active{true};
     RenderActivityProbe::StageAccumulator draw_submit;
     RenderActivityProbe::StageAccumulator present_block;
+    RenderActivityProbe::StageAccumulator gpu_exec;
+    GpuDurationHistogram gpu_exec_histogram;
+    std::atomic<std::uint64_t> gpu_exec_disjoint_count{0};
 
     void OnCanvasStageTiming(
         render::CanvasRenderStage stage, std::chrono::microseconds duration) override;
+    void OnCanvasGpuDisjoint() noexcept override;
 };
 
 struct RenderPipelineSample {
@@ -475,6 +481,14 @@ struct ProcessResourceSample {
     std::uint32_t handle_count = 0;
     Availability gpu_availability = Availability::Unknown;
     std::string gpu_reason = "not_sampled";
+    Availability gpu_vram_availability = Availability::Unsupported;
+    std::string gpu_vram_reason = "perf_probe_disabled";
+    std::uint64_t gpu_vram_bytes = 0;
+    std::uint64_t gpu_vram_budget_bytes = 0;
+    Availability cpu_freq_availability = Availability::Unsupported;
+    double cpu_current_mhz = -1.0;
+    double cpu_max_mhz = -1.0;
+    double cpu_freq_ratio = -1.0;
     std::int64_t capture_duration_us = -1;
 };
 
@@ -1193,6 +1207,12 @@ struct Snapshot {
     std::int64_t render_present_block_max_us = -1;
     Availability render_gpu_execution_availability = Availability::Unsupported;
     std::string render_gpu_execution_reason = "gpu_timestamp_query_not_available";
+    std::uint64_t render_gpu_exec_samples = 0;
+    std::int64_t render_gpu_exec_total_us = 0;
+    std::int64_t render_gpu_exec_max_us = -1;
+    double render_gpu_exec_p50_us = -1.0;
+    double render_gpu_exec_p95_us = -1.0;
+    std::uint64_t render_gpu_exec_disjoint_count = 0;
 
     Availability reconnect_render_availability = Availability::Unknown;
     std::string reconnect_render_reason = "no_reconnect_episode";
@@ -1219,6 +1239,50 @@ struct Snapshot {
     std::uint64_t stability_media_failures = 0;
     std::uint64_t stability_anomalies = 0;
     double stability_anomalies_per_hour = -1.0;
+
+    // Whitebox CPU role attribution & topology (Phase 1 / scheme 2B).
+    Availability cpu_role_availability = Availability::Unknown;
+    std::string cpu_role_reason = "not_sampled";
+    std::array<double, kThreadRoleCount> cpu_role_ms_per_s{
+        -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0};
+    double cpu_hot_thread_ms_per_s = -1.0;
+    std::string cpu_hot_thread_role = "unknown";
+    bool cpu_cycles_valid = false;
+    double cpu_thread_cycles_ghz = -1.0;
+    bool cpu_topology_hybrid = false;
+    std::uint32_t cpu_p_cores = 0;
+    std::uint32_t cpu_e_cores = 0;
+    std::string cpu_topology_tier = "GENERIC";
+
+    // Default-off DXGI local VRAM and CPU frequency snapshot fields.
+    Availability gpu_vram_availability = Availability::Unsupported;
+    std::string gpu_vram_reason = "perf_probe_disabled";
+    std::uint64_t gpu_vram_bytes = 0;
+    std::uint64_t gpu_vram_budget_bytes = 0;
+    Availability cpu_freq_availability = Availability::Unsupported;
+    double cpu_current_mhz = -1.0;
+    double cpu_max_mhz = -1.0;
+    double cpu_freq_ratio = -1.0;
+
+    // Whitebox codec per-frame processing time & hardware witness (Phase 1).
+    Availability codec_timing_availability = Availability::Unknown;
+    std::string codec_timing_reason = "not_sampled";
+    std::uint64_t codec_encode_samples = 0;
+    double codec_encode_frame_p50_us = -1.0;
+    double codec_encode_frame_p95_us = -1.0;
+    std::int64_t codec_encode_frame_max_us = -1;
+    bool codec_encode_hw_active = false;
+    bool codec_encode_expected_hw = false;
+    bool codec_encode_hw_fallback = false;
+    std::string codec_encode_impl = "unknown";
+    std::uint64_t codec_decode_samples = 0;
+    double codec_decode_frame_p50_us = -1.0;
+    double codec_decode_frame_p95_us = -1.0;
+    std::int64_t codec_decode_frame_max_us = -1;
+    bool codec_decode_hw_active = false;
+    bool codec_decode_expected_hw = false;
+    bool codec_decode_hw_fallback = false;
+    std::string codec_decode_impl = "unknown";
 };
 
 class SessionTelemetry final : public std::enable_shared_from_this<SessionTelemetry> {

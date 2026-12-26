@@ -1,8 +1,11 @@
 #include "module_video_canvas.h"
 #include "video_surface_input.h"
 #include "render/canvas_render_timing.h"
+#include "telemetry/perf_probe_control.h"
+#include "telemetry/thread_role_metrics.h"
 #include "render/api/render_backend_dx11_native.h"
 #include "render/api/render_backend_dx11_texture.h"
+#include "render/api/render_backend_gpu_timing.h"
 #include "render/api/render_backend_module_info.h"
 #include <QtGui/QWindow>
 #include <QtGui/QResizeEvent>
@@ -168,6 +171,15 @@ struct ModuleVideoCanvas::Worker {
                 failure.store(Failure(result, true));
             } else {
                 lk_render_dx11_texture_api texture_api{};
+                lk_render_gpu_timing_api_v1 gpu_timing_api{};
+                bool gpu_timing_active = false;
+                if (device->QueryExtension(LK_RENDER_EXT_GPU_TIMING, LK_RENDER_GPU_TIMING_V1,
+                        sizeof(gpu_timing_api), &gpu_timing_api) != LK_RENDER_OK ||
+                    gpu_timing_api.struct_size < sizeof(gpu_timing_api) ||
+                    !gpu_timing_api.supported || !gpu_timing_api.device ||
+                    !gpu_timing_api.set_enabled || !gpu_timing_api.poll_timing) {
+                    gpu_timing_api = {};
+                }
 #if defined(Q_OS_WIN)
                 lk_render_dx11_presentation_api_v1 presentation_api{};
                 if (device->QueryExtension(LK_RENDER_EXT_DX11_TEXTURE, LK_RENDER_DX11_TEXTURE_V1,
@@ -340,6 +352,19 @@ struct ModuleVideoCanvas::Worker {
                         }
                     }
                     if (stop.load()) break;
+                    if (gpu_timing_api.set_enabled) {
+                        const bool want_gpu_timing =
+                            telemetry::PerfProbeControl::Global().enabled();
+                        if (want_gpu_timing != gpu_timing_active) {
+                            if (gpu_timing_api.set_enabled(
+                                    gpu_timing_api.device, want_gpu_timing ? 1u : 0u) == LK_RENDER_OK) {
+                                gpu_timing_active = want_gpu_timing;
+                            } else if (want_gpu_timing) {
+                                gpu_timing_api = {};
+                                gpu_timing_active = false;
+                            }
+                        }
+                    }
                     std::chrono::microseconds render_present_duration{-1};
                     if (result == LK_RENDER_OK) {
                         const lk_render_scene_view view{sizeof(view), uint32_t(scene->commands.size()),
@@ -431,6 +456,23 @@ struct ModuleVideoCanvas::Worker {
                     canvas_timing.Notify(
                         CanvasRenderStage::PresentBlock, render_present_duration);
 #endif
+                    if (gpu_timing_active && gpu_timing_api.poll_timing) {
+                        for (int q = 0; q < 4; ++q) {
+                            lk_render_gpu_timing_sample_v1 sample{};
+                            sample.struct_size = sizeof(sample);
+                            if (gpu_timing_api.poll_timing(gpu_timing_api.device, &sample) != LK_RENDER_OK ||
+                                !sample.valid) {
+                                break;
+                            }
+                            if (sample.disjoint) {
+                                canvas_timing.NotifyGpuDisjoint();
+                            } else if (sample.gpu_exec_us >= 0) {
+                                canvas_timing.Notify(
+                                    CanvasRenderStage::GpuExec,
+                                    std::chrono::microseconds(sample.gpu_exec_us));
+                            }
+                        }
+                    }
                     if (task) task(*device);
                     if (stop.load()) break;
                     presentedScene.store(scene->sequence);
@@ -539,6 +581,7 @@ void ModuleVideoCanvas::startWorker() {
     auto state = worker_;
     auto* surface = surface_;
     auto* owner = QThread::create([state, hwnd, generation = target_.surface_generation, module = module_] {
+        telemetry::ScopedThreadRoleRegistration role_guard(telemetry::ThreadRole::RenderOwner);
         state->run(hwnd, generation, module);
     });
     activeWorkers.fetch_add(1);

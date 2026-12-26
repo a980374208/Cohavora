@@ -1,6 +1,7 @@
 #pragma once
 
 #include "session_telemetry.h"
+#include "telemetry/perf_platform.h"
 
 #include <chrono>
 #include <cstdint>
@@ -26,6 +27,7 @@ private:
     std::uint32_t logical_processor_count_ = 0;
     std::uint32_t cached_thread_count_ = 0;
     Clock::time_point thread_count_sampled_at_{};
+    detail::PlatformProcessVramSampler vram_sampler_{};
 };
 
 } // namespace livekit::telemetry

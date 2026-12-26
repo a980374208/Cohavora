@@ -1,4 +1,5 @@
 #include "process_resource_sampler.h"
+#include "telemetry/perf_probe_control.h"
 
 #include <algorithm>
 #include <limits>
@@ -71,6 +72,43 @@ ProcessResourceSample ProcessResourceSampler::Sample() {
     sample.captured_at = started_at;
     sample.gpu_availability = Availability::Unsupported;
     sample.gpu_reason = "gpu_process_provider_not_configured";
+
+    if (PerfProbeControl::Global().enabled()) {
+        const auto vram = vram_sampler_.Sample();
+        if (vram.valid) {
+            sample.gpu_vram_availability = Availability::Valid;
+            sample.gpu_vram_reason = vram.reason;
+            sample.gpu_vram_bytes = vram.current_bytes;
+            sample.gpu_vram_budget_bytes = vram.budget_bytes;
+        } else {
+            sample.gpu_vram_availability = Availability::Unsupported;
+            sample.gpu_vram_reason = vram.reason.empty() ? "vram_unavailable" : vram.reason;
+            sample.gpu_vram_bytes = 0;
+            sample.gpu_vram_budget_bytes = 0;
+        }
+        const auto freq = detail::PlatformQueryCpuFrequency();
+        if (freq.valid) {
+            sample.cpu_freq_availability = Availability::Valid;
+            sample.cpu_current_mhz = freq.current_mhz;
+            sample.cpu_max_mhz = freq.max_mhz;
+            sample.cpu_freq_ratio = freq.freq_ratio;
+        } else {
+            sample.cpu_freq_availability = Availability::Unsupported;
+            sample.cpu_current_mhz = -1.0;
+            sample.cpu_max_mhz = -1.0;
+            sample.cpu_freq_ratio = -1.0;
+        }
+    } else {
+        vram_sampler_.Reset();
+        sample.gpu_vram_availability = Availability::Unsupported;
+        sample.gpu_vram_reason = "perf_probe_disabled";
+        sample.gpu_vram_bytes = 0;
+        sample.gpu_vram_budget_bytes = 0;
+        sample.cpu_freq_availability = Availability::Unsupported;
+        sample.cpu_current_mhz = -1.0;
+        sample.cpu_max_mhz = -1.0;
+        sample.cpu_freq_ratio = -1.0;
+    }
 
 #if defined(_WIN32)
     const HANDLE process = ::GetCurrentProcess();

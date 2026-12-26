@@ -1,7 +1,10 @@
 #include "gl_video_canvas.h"
 #include "video_surface_input.h"
 #include "render/canvas_render_timing.h"
+#include "render/api/render_backend_gpu_timing.h"
 #include "render/api/render_backend_module_info.h"
+#include "telemetry/perf_probe_control.h"
+#include "telemetry/thread_role_metrics.h"
 #if defined(Q_OS_WIN)
 #include "render/native_screen_preview_win.h"
 #endif
@@ -253,6 +256,8 @@ struct GlVideoCanvas::Worker {
             return true;
         };
         activity->busySince.store(0);
+        lk_render_gpu_timing_api_v1 gpu_timing_api{};
+        bool gpu_timing_active = false;
         while (!stop.load()) {
             std::function<void()> hook;
             bool clear = false;
@@ -325,6 +330,15 @@ struct GlVideoCanvas::Worker {
                 lk_render_result result;
                 device = module->Create(info, result);
                 if (!device) { lost = true; failed("device-create-failed", result); break; }
+                gpu_timing_api = {};
+                gpu_timing_active = false;
+                if (device->QueryExtension(LK_RENDER_EXT_GPU_TIMING, LK_RENDER_GPU_TIMING_V1,
+                        sizeof(gpu_timing_api), &gpu_timing_api) != LK_RENDER_OK ||
+                    gpu_timing_api.struct_size < sizeof(gpu_timing_api) ||
+                    !gpu_timing_api.supported || !gpu_timing_api.device ||
+                    !gpu_timing_api.set_enabled || !gpu_timing_api.poll_timing) {
+                    gpu_timing_api = {};
+                }
             }
             auto result = device->Resize(target);
             if (result != LK_RENDER_OK) {
@@ -392,6 +406,19 @@ struct GlVideoCanvas::Worker {
                     uploaded.push_back({resource.id.value, resource.id, resource.frame, resource.image.cacheKey(), live_stamp});
                 }
             }
+            if (gpu_timing_api.set_enabled) {
+                const bool want_gpu_timing =
+                    telemetry::PerfProbeControl::Global().enabled();
+                if (want_gpu_timing != gpu_timing_active) {
+                    if (gpu_timing_api.set_enabled(
+                            gpu_timing_api.device, want_gpu_timing ? 1u : 0u) == LK_RENDER_OK) {
+                        gpu_timing_active = want_gpu_timing;
+                    } else if (want_gpu_timing) {
+                        gpu_timing_api = {};
+                        gpu_timing_active = false;
+                    }
+                }
+            }
             std::chrono::microseconds render_duration{-1};
             if (result == LK_RENDER_OK) {
                 const lk_render_scene_view view{sizeof(view), uint32_t(scene->commands.size()),
@@ -434,6 +461,23 @@ struct GlVideoCanvas::Worker {
             }
             canvas_timing.Notify(CanvasRenderStage::DrawSubmit, render_duration);
             canvas_timing.Notify(CanvasRenderStage::PresentBlock, swap_duration);
+            if (gpu_timing_active && gpu_timing_api.poll_timing) {
+                for (int q = 0; q < 4; ++q) {
+                    lk_render_gpu_timing_sample_v1 sample{};
+                    sample.struct_size = sizeof(sample);
+                    if (gpu_timing_api.poll_timing(gpu_timing_api.device, &sample) != LK_RENDER_OK ||
+                        !sample.valid) {
+                        break;
+                    }
+                    if (sample.disjoint) {
+                        canvas_timing.NotifyGpuDisjoint();
+                    } else if (sample.gpu_exec_us >= 0) {
+                        canvas_timing.Notify(
+                            CanvasRenderStage::GpuExec,
+                            std::chrono::microseconds(sample.gpu_exec_us));
+                    }
+                }
+            }
             if (!moduleInfoQueried) {
                 moduleInfoQueried = true;
                 lk_render_module_info_v1 moduleInfo{};
@@ -459,7 +503,11 @@ struct GlVideoCanvas::Worker {
             recycled.clear();
         }
         uploaded.clear();
-        if (device) device->Reset(lost ? LK_RENDER_DESTROY_ABANDON_GL : LK_RENDER_DESTROY_RELEASE);
+        if (device) {
+            gpu_timing_api = {};
+            gpu_timing_active = false;
+            device->Reset(lost ? LK_RENDER_DESTROY_ABANDON_GL : LK_RENDER_DESTROY_RELEASE);
+        }
         device.reset();
         {
             SurfaceOpGuard done_op{this};
@@ -700,6 +748,7 @@ void GlVideoCanvas::startWorker() {
     auto* surface = surface_.data();
     QPointer<Surface> surfaceGuard(surface);
     auto* thread = QThread::create([state, surface, format = surface->format(), module = module_] {
+        telemetry::ScopedThreadRoleRegistration role_guard(telemetry::ThreadRole::RenderOwner);
         try { state->run(surface, format, module); }
         catch (...) {
             state->activity->busySince.store(0);

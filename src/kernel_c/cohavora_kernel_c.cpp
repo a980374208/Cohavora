@@ -41,6 +41,7 @@
 #include "rtc/android/h264_surface_decoder.h"
 #endif
 #include "telemetry/log_redaction.h"
+#include "telemetry/perf_calibration_probe.h"
 #include "telemetry/frame_trace_controller.h"
 #include "telemetry/stats.h"
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
@@ -7445,6 +7446,36 @@ cohavora_status cohavora_room_fill_direct_audio_levels_v4(
             push_participant(participant, false);
         }
         *out_count = written;
+        return COHAVORA_STATUS_OK;
+    } catch (...) {
+        return COHAVORA_STATUS_INTERNAL_ERROR;
+    }
+}
+
+cohavora_status cohavora_run_perf_calibration_json(
+    uint32_t flags,
+    char* out_json,
+    size_t out_capacity,
+    size_t* out_written) {
+    try {
+        if (!out_written || (out_capacity > 0 && !out_json)) {
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        }
+        *out_written = 0;
+        livekit::telemetry::PerfCalibrationOptions options;
+        if (flags != 0) {
+            options.run_cpu = (flags & 1u) != 0;
+            options.run_gpu = (flags & 2u) != 0;
+            options.run_media = (flags & 4u) != 0;
+        }
+        const auto receipt = livekit::telemetry::RunPerfCalibrationProbe(options);
+        const auto json = livekit::telemetry::PerfCalibrationReceiptToJson(receipt);
+        *out_written = json.size();
+        if (out_capacity < json.size() + 1u) {
+            return COHAVORA_STATUS_BUFFER_TOO_SMALL;
+        }
+        std::memcpy(out_json, json.data(), json.size());
+        out_json[json.size()] = '\0';
         return COHAVORA_STATUS_OK;
     } catch (...) {
         return COHAVORA_STATUS_INTERNAL_ERROR;

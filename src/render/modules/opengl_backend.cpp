@@ -1,4 +1,5 @@
 #include "gl_dispatch.h"
+#include "render/api/render_backend_gpu_timing.h"
 #include "render/api/render_backend_module_info.h"
 #include "render/render_color_conversion.h"
 #include <algorithm>
@@ -122,6 +123,28 @@ struct lk_render_device {
     Int format=-1, rotation=-1, overlay=-1, modulation=-1, rows[3]{}, offset=-1;
     bool release=true;
     FlatGlResourceTable resources;
+    static constexpr Enum kGlTimeElapsed = 0x88BF;
+    static constexpr Enum kGlQueryResult = 0x8866;
+    static constexpr Enum kGlQueryResultAvailable = 0x8867;
+    static constexpr size_t kGpuTimingSlots = 4;
+    struct GpuTimingSlot { UInt query = 0; uint64_t frame_seq = 0; bool pending = false; };
+    std::array<GpuTimingSlot, kGpuTimingSlots> gpu_timing_slots{};
+    bool gpu_timing_enabled = false;
+    bool gpu_timing_allocated = false;
+    uint64_t gpu_timing_seq = 0;
+    size_t gpu_timing_write = 0;
+    size_t gpu_timing_read = 0;
+    void FreeGpuQueries() noexcept {
+        if (!gl.contextLost && gl.hasTimerQuery && gpu_timing_allocated) {
+            UInt ids[kGpuTimingSlots]{};
+            for (size_t i = 0; i < kGpuTimingSlots; ++i) ids[i] = gpu_timing_slots[i].query;
+            gl.DeleteQueries(Size(kGpuTimingSlots), ids);
+        }
+        gpu_timing_slots = {};
+        gpu_timing_allocated = false;
+        gpu_timing_write = 0;
+        gpu_timing_read = 0;
+    }
     void Free(Frame& f) {
         if (!gl.contextLost) {
             if (gl.hasPbo && (f.pbos[0] || f.pbos[1] || f.pbos[2])) gl.DeleteBuffers(3, f.pbos);
@@ -131,6 +154,7 @@ struct lk_render_device {
     }
     ~lk_render_device() {
         if(!release || gl.contextLost) return; // No GL calls after abandon or a detected reset.
+        FreeGpuQueries();
         resources.for_each([&](Resource& r) { Free(r.active); Free(r.spare); });
         if(program) gl.DeleteProgram(program);
         if(vao) gl.DeleteVertexArrays(1,&vao);
@@ -346,6 +370,14 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d,const lk_render_frame
         g.Enable(BLEND); g.Enable(SCISSOR_TEST); g.BlendFuncSeparate(ONE,ONE_MINUS_SRC_ALPHA,ONE,ONE_MINUS_SRC_ALPHA); g.BlendEquationSeparate(FUNC_ADD,FUNC_ADD);
         g.UseProgram(d->program); g.BindVertexArray(d->vao);
         for(int i=0;i<3;++i) g.BindSampler(i,0);
+        lk_render_device::GpuTimingSlot* timing_slot = nullptr;
+        if (d->gpu_timing_enabled && d->gpu_timing_allocated && g.hasTimerQuery) {
+            auto& slot = d->gpu_timing_slots[d->gpu_timing_write];
+            if (!slot.pending && slot.query) {
+                g.BeginQuery(lk_render_device::kGlTimeElapsed, slot.query);
+                timing_slot = &slot;
+            }
+        }
         for(uint32_t i=0;i<s->command_count;++i) {
             const auto& c=s->commands[i];
             const auto l=std::clamp<int64_t>(c.clip.x,0,t->pixel_width),r=std::clamp<int64_t>(int64_t(c.clip.x)+c.clip.width,0,t->pixel_width);
@@ -362,10 +394,68 @@ lk_render_result LK_RENDER_CALL Render(lk_render_device* d,const lk_render_frame
             }
             g.DrawArrays(TRIANGLES,0,3);
         }
+        if (timing_slot) {
+            g.EndQuery(lk_render_device::kGlTimeElapsed);
+            timing_slot->frame_seq = ++d->gpu_timing_seq;
+            timing_slot->pending = true;
+            d->gpu_timing_write = (d->gpu_timing_write + 1) % lk_render_device::kGpuTimingSlots;
+        }
         return Error(g);
     });
 }
+lk_render_result LK_RENDER_CALL SetGpuTimingEnabled(lk_render_device* d, uint32_t enabled) noexcept {
+    if (!OnOwner(d)) return LK_RENDER_INVALID_ARGUMENT;
+    if (d->gl.ResetDetected()) return LK_RENDER_DEVICE_LOST;
+    if (enabled == 0) {
+        d->gpu_timing_enabled = false;
+        d->FreeGpuQueries();
+        return LK_RENDER_OK;
+    }
+    if (!d->gl.hasTimerQuery) return LK_RENDER_UNSUPPORTED;
+    if (!d->gpu_timing_allocated) {
+        UInt ids[lk_render_device::kGpuTimingSlots]{};
+        d->gl.GenQueries(Size(lk_render_device::kGpuTimingSlots), ids);
+        const auto err = Error(d->gl);
+        if (err != LK_RENDER_OK) return err;
+        for (size_t i = 0; i < lk_render_device::kGpuTimingSlots; ++i) {
+            d->gpu_timing_slots[i] = {ids[i], 0, false};
+        }
+        d->gpu_timing_allocated = true;
+        d->gpu_timing_write = 0;
+        d->gpu_timing_read = 0;
+    }
+    d->gpu_timing_enabled = true;
+    return LK_RENDER_OK;
+}
+lk_render_result LK_RENDER_CALL PollGpuTiming(lk_render_device* d, lk_render_gpu_timing_sample_v1* out) noexcept {
+    if (!OnOwner(d) || !out || out->struct_size < sizeof(*out)) return LK_RENDER_INVALID_ARGUMENT;
+    out->valid = 0; out->disjoint = 0; out->reserved = 0; out->frame_seq = 0; out->gpu_exec_us = -1;
+    if (d->gl.ResetDetected()) return LK_RENDER_DEVICE_LOST;
+    if (!d->gpu_timing_enabled || !d->gpu_timing_allocated || !d->gl.hasTimerQuery) return LK_RENDER_OK;
+    auto& slot = d->gpu_timing_slots[d->gpu_timing_read];
+    if (!slot.pending || !slot.query) return LK_RENDER_OK;
+    UInt available = 0;
+    d->gl.GetQueryObjectuiv(slot.query, lk_render_device::kGlQueryResultAvailable, &available);
+    if (!available) return LK_RENDER_OK;
+    unsigned long long ns = 0;
+    d->gl.GetQueryObjectui64v(slot.query, lk_render_device::kGlQueryResult, &ns);
+    const uint64_t seq = slot.frame_seq;
+    slot.pending = false;
+    d->gpu_timing_read = (d->gpu_timing_read + 1) % lk_render_device::kGpuTimingSlots;
+    out->valid = 1;
+    out->disjoint = 0;
+    out->frame_seq = seq;
+    out->gpu_exec_us = static_cast<int64_t>(ns / 1000ULL);
+    return LK_RENDER_OK;
+}
 lk_render_result LK_RENDER_CALL Query(lk_render_device* d,uint32_t id,uint32_t version,uint32_t size,void* out) noexcept {
+    if (id == LK_RENDER_EXT_GPU_TIMING && version == LK_RENDER_GPU_TIMING_V1) {
+        if (!OnOwner(d) || !out || size < sizeof(lk_render_gpu_timing_api_v1)) return LK_RENDER_INVALID_ARGUMENT;
+        if (!d->gl.hasTimerQuery) return LK_RENDER_UNSUPPORTED;
+        *static_cast<lk_render_gpu_timing_api_v1*>(out) = {
+            sizeof(lk_render_gpu_timing_api_v1), 1u, d, SetGpuTimingEnabled, PollGpuTiming};
+        return LK_RENDER_OK;
+    }
     if(id!=LK_RENDER_EXT_MODULE_INFO||version!=LK_RENDER_MODULE_INFO_V1) return LK_RENDER_UNSUPPORTED;
     if(!OnOwner(d)||!out||size<sizeof(lk_render_module_info_v1)) return LK_RENDER_INVALID_ARGUMENT;
     *static_cast<lk_render_module_info_v1*>(out)={

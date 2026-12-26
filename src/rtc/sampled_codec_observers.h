@@ -4,7 +4,10 @@
 #include "logging/rtc_event_log/events/rtc_event_rtp_packet_incoming.h"
 #include "api/video_codecs/video_encoder.h"
 #include "api/video_codecs/video_decoder.h"
+#include "telemetry/codec_timing_probe.h"
 #include "telemetry/sampled_frame_trace.h"
+#include "telemetry/thread_role_metrics.h"
+#include <chrono>
 namespace livekit::telemetry::sampled {
 class PacketLog final : public webrtc::RtcEventLog {
     std::unique_ptr<webrtc::RtcEventLog> inner_;
@@ -47,10 +50,23 @@ public:
 class Encoder final : public webrtc::VideoEncoder, public webrtc::EncodedImageCallback {
     std::atomic<webrtc::EncodedImageCallback*> cb_{nullptr};
     std::unique_ptr<webrtc::VideoEncoder> inner_;
+    RtpStartTimestampRing encode_starts_{};
+    static std::int64_t SteadyNowNs() noexcept {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void UpdateEncoderImpl() const noexcept {
+        if (!inner_ || !CodecTimingProbe::Global().active()) return;
+        const auto info = inner_->GetEncoderInfo();
+        CodecTimingProbe::Global().encode.UpdateImplementation(
+            info.implementation_name.c_str(), info.is_hardware_accelerated);
+    }
 public:
     explicit Encoder(std::unique_ptr<webrtc::VideoEncoder> p) : inner_(std::move(p)) {}
     int InitEncode(const webrtc::VideoCodec* c, const Settings& s) override {
-        return inner_->InitEncode(c, s);
+        const int rc = inner_->InitEncode(c, s);
+        if (rc == 0) UpdateEncoderImpl();
+        return rc;
     }
     int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback* cb) override {
         cb_.store(cb, std::memory_order_release);
@@ -59,6 +75,13 @@ public:
     Result OnEncodedImage(const webrtc::EncodedImage& frame, const webrtc::CodecSpecificInfo* info) override {
         auto* callback = cb_.load(std::memory_order_acquire);
         if (!callback) return Result(Result::ERROR_SEND_FAILED);
+        if (CodecTimingProbe::Global().active()) {
+            const auto now_ns = SteadyNowNs();
+            const auto enc_us = encode_starts_.ConsumeDurationUs(frame.RtpTimestamp(), now_ns);
+            if (enc_us >= 0) {
+                CodecTimingProbe::Global().encode.RecordDurationUs(enc_us);
+            }
+        }
         const bool sampled = recorder.Active() && recorder.IsEncSampledRtp(frame.RtpTimestamp());
         const auto t = sampled ? Now() : 0;
         auto result = callback->OnEncodedImage(frame, info);
@@ -74,6 +97,14 @@ public:
     }
     int32_t Release() override { return inner_->Release(); }
     int32_t Encode(const webrtc::VideoFrame& frame, const std::vector<webrtc::VideoFrameType>* types) override {
+        if (CodecTimingProbe::Global().active()) {
+            EnsureCurrentThreadRoleRegistered(ThreadRole::VideoEncode);
+            if (CodecTimingProbe::Global().encode.impl_kind.load(std::memory_order_relaxed) ==
+                CodecImplKind::Unknown) {
+                UpdateEncoderImpl();
+            }
+            encode_starts_.RecordStart(frame.rtp_timestamp(), SteadyNowNs());
+        }
         if (recorder.Active()) {
             const std::int64_t capture_ms = frame.timestamp_us() != 0
                 ? (frame.timestamp_us() / 1000) : frame.render_time_ms();
@@ -91,20 +122,49 @@ public:
 class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCallback {
     std::atomic<webrtc::DecodedImageCallback*> cb_{nullptr};
     std::unique_ptr<webrtc::VideoDecoder> inner_;
-    static void begin(const webrtc::EncodedImage& image) {
+    RtpStartTimestampRing decode_starts_{};
+    static std::int64_t SteadyNowNs() noexcept {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void UpdateDecoderImpl() const noexcept {
+        if (!inner_ || !CodecTimingProbe::Global().active()) return;
+        const auto info = inner_->GetDecoderInfo();
+        CodecTimingProbe::Global().decode.UpdateImplementation(
+            info.implementation_name.c_str(), info.is_hardware_accelerated);
+    }
+    void begin(const webrtc::EncodedImage& image) noexcept {
+        if (CodecTimingProbe::Global().active()) {
+            EnsureCurrentThreadRoleRegistered(ThreadRole::VideoDecode);
+            if (CodecTimingProbe::Global().decode.impl_kind.load(std::memory_order_relaxed) ==
+                CodecImplKind::Unknown) {
+                UpdateDecoderImpl();
+            }
+            decode_starts_.RecordStart(image.RtpTimestamp(), SteadyNowNs());
+        }
         if (recorder.Active()) {
             recorder.OnDecodeInput(
                 image.RtpTimestamp(), PackLayer(image.SimulcastIndex(), image.SpatialIndex()));
         }
     }
-    static void end(const webrtc::VideoFrame& f) {
+    void end(const webrtc::VideoFrame& f) noexcept {
+        if (CodecTimingProbe::Global().active()) {
+            const auto dec_us = decode_starts_.ConsumeDurationUs(f.rtp_timestamp(), SteadyNowNs());
+            if (dec_us >= 0) {
+                CodecTimingProbe::Global().decode.RecordDurationUs(dec_us);
+            }
+        }
         if (recorder.Active()) {
             recorder.OnDecodeOutput(f.rtp_timestamp());
         }
     }
 public:
     explicit Decoder(std::unique_ptr<webrtc::VideoDecoder> p) : inner_(std::move(p)) {}
-    bool Configure(const Settings& s) override { return inner_->Configure(s); }
+    bool Configure(const Settings& s) override {
+        const bool ok = inner_->Configure(s);
+        if (ok) UpdateDecoderImpl();
+        return ok;
+    }
     int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
         begin(image); return inner_->Decode(image, time);
     }

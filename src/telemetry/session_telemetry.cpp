@@ -1,6 +1,7 @@
 #include "session_telemetry.h"
 #include "callback_phase_diagnostic.h"
 #include "diagnostic_pipeline.h"
+#include "perf_probe_control.h"
 
 #include <algorithm>
 #include <cctype>
@@ -327,6 +328,17 @@ const char* MediaExpectationReasonName(MediaExpectationReason reason) noexcept {
 void CanvasRenderProbe::OnCanvasStageTiming(
         render::CanvasRenderStage stage, std::chrono::microseconds duration) {
     if (!active.load(std::memory_order_acquire) || duration.count() < 0) return;
+    if (stage == render::CanvasRenderStage::GpuExec) {
+        auto maximum = gpu_exec.maximum_us.load(std::memory_order_relaxed);
+        while (duration.count() > maximum &&
+               !gpu_exec.maximum_us.compare_exchange_weak(
+                   maximum, duration.count(), std::memory_order_relaxed)) {
+        }
+        gpu_exec_histogram.Record(duration.count());
+        gpu_exec.total_us.fetch_add(duration.count(), std::memory_order_relaxed);
+        gpu_exec.samples.fetch_add(1, std::memory_order_release);
+        return;
+    }
     auto& target = stage == render::CanvasRenderStage::DrawSubmit
         ? draw_submit : present_block;
     target.samples.fetch_add(1, std::memory_order_relaxed);
@@ -336,6 +348,11 @@ void CanvasRenderProbe::OnCanvasStageTiming(
            !target.maximum_us.compare_exchange_weak(
                maximum, duration.count(), std::memory_order_relaxed)) {
     }
+}
+
+void CanvasRenderProbe::OnCanvasGpuDisjoint() noexcept {
+    if (!active.load(std::memory_order_acquire)) return;
+    gpu_exec_disjoint_count.fetch_add(1, std::memory_order_relaxed);
 }
 
 SessionTelemetry::SessionTelemetry(
@@ -1198,6 +1215,7 @@ void SessionTelemetry::RequestRuntimeSampleOnStrand(
     Clock::time_point scheduled_at,
     Clock::time_point observed_at) {
     AssertOnStrand();
+    EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
     if (!accepting_.load(std::memory_order_acquire) || !runtime_started_) return;
 
     const auto strand_lag = MillisecondsBetween(scheduled_at, observed_at);
@@ -1361,6 +1379,7 @@ void SessionTelemetry::ScheduleDrain() {
 
 void SessionTelemetry::DrainOnStrand() {
     AssertOnStrand();
+    EnsureCurrentThreadRoleRegistered(ThreadRole::SessionStrand);
     std::deque<Event> pending;
     {
         std::lock_guard lock(queue_mutex_);
@@ -3110,6 +3129,41 @@ void SessionTelemetry::UpdateRenderAvailabilityOnStrand(Clock::time_point now) {
     state_.render_present_block_samples = present_samples;
     state_.render_present_block_total_us = present_total_us;
     state_.render_present_block_max_us = present_samples == 0 ? -1 : present_max_us;
+    if (PerfProbeControl::Global().enabled()) {
+        std::uint64_t gpu_exec_samples = 0;
+        std::int64_t gpu_exec_total_us = 0;
+        std::int64_t gpu_exec_max_us = 0;
+        collect_stage(canvas_render_probe_->gpu_exec, gpu_exec_samples,
+                      gpu_exec_total_us, gpu_exec_max_us);
+        state_.render_gpu_exec_samples = gpu_exec_samples;
+        state_.render_gpu_exec_total_us = gpu_exec_total_us;
+        state_.render_gpu_exec_max_us = gpu_exec_samples == 0 ? -1 : gpu_exec_max_us;
+        state_.render_gpu_exec_disjoint_count =
+            canvas_render_probe_->gpu_exec_disjoint_count.load(std::memory_order_relaxed);
+        if (gpu_exec_samples > 0) {
+            const double p50 = canvas_render_probe_->gpu_exec_histogram.QuantileUs(0.50);
+            const double p95 = canvas_render_probe_->gpu_exec_histogram.QuantileUs(0.95);
+            const double cap_us = static_cast<double>(gpu_exec_max_us);
+            state_.render_gpu_exec_p50_us = p50 >= 0.0 ? (std::min)(p50, cap_us) : -1.0;
+            state_.render_gpu_exec_p95_us = p95 >= 0.0 ? (std::min)(p95, cap_us) : -1.0;
+            state_.render_gpu_execution_availability = Availability::Valid;
+            state_.render_gpu_execution_reason = "gpu_timestamp_query_active";
+        } else {
+            state_.render_gpu_exec_p50_us = -1.0;
+            state_.render_gpu_exec_p95_us = -1.0;
+            state_.render_gpu_execution_availability = Availability::Unsupported;
+            state_.render_gpu_execution_reason = "gpu_timestamp_query_not_available";
+        }
+    } else {
+        state_.render_gpu_exec_samples = 0;
+        state_.render_gpu_exec_total_us = 0;
+        state_.render_gpu_exec_max_us = -1;
+        state_.render_gpu_exec_disjoint_count = 0;
+        state_.render_gpu_exec_p50_us = -1.0;
+        state_.render_gpu_exec_p95_us = -1.0;
+        state_.render_gpu_execution_availability = Availability::Unsupported;
+        state_.render_gpu_execution_reason = "perf_probe_disabled";
+    }
     const auto render_stage_samples = convert_samples + upload_samples +
         draw_samples + present_samples;
     if (render_stage_samples > 0) {
@@ -6259,6 +6313,50 @@ void SessionTelemetry::ApplyProcessResourceSampleOnStrand(
     if (resource_observation_started_at_ == Clock::time_point{}) {
         resource_observation_started_at_ = sample.captured_at;
     }
+    if (PerfProbeControl::Global().enabled()) {
+        state_.gpu_vram_availability = sample.gpu_vram_availability;
+        state_.gpu_vram_reason = sample.gpu_vram_reason;
+        state_.gpu_vram_bytes = sample.gpu_vram_bytes;
+        state_.gpu_vram_budget_bytes = sample.gpu_vram_budget_bytes;
+        state_.cpu_freq_availability = sample.cpu_freq_availability;
+        state_.cpu_current_mhz = sample.cpu_current_mhz;
+        state_.cpu_max_mhz = sample.cpu_max_mhz;
+        state_.cpu_freq_ratio = sample.cpu_freq_ratio;
+
+        const auto role_snap = ThreadRoleMetricsRegistry::Instance().Sample(observed_at);
+        state_.cpu_topology_hybrid = role_snap.topology.hybrid_detected;
+        state_.cpu_p_cores = role_snap.topology.p_cores;
+        state_.cpu_e_cores = role_snap.topology.e_cores;
+        state_.cpu_topology_tier = role_snap.topology.tier;
+        state_.cpu_cycles_valid = role_snap.cycles_valid;
+        state_.cpu_thread_cycles_ghz = role_snap.thread_cycles_ghz;
+        if (role_snap.valid) {
+            state_.cpu_role_availability = Availability::Valid;
+            state_.cpu_role_reason = "thread_role_cpu_sampled";
+            state_.cpu_role_ms_per_s = role_snap.role_cpu_ms_per_s;
+            state_.cpu_hot_thread_ms_per_s = role_snap.hot_thread_cpu_ms_per_s;
+            state_.cpu_hot_thread_role = ThreadRoleName(role_snap.hot_thread_role);
+        } else if (state_.cpu_role_availability == Availability::Unknown ||
+                   state_.cpu_role_availability == Availability::Unsupported) {
+            state_.cpu_role_availability = Availability::WarmingUp;
+            state_.cpu_role_reason = "thread_role_cpu_baseline_warming_up";
+        }
+    } else {
+        state_.gpu_vram_availability = Availability::Unsupported;
+        state_.gpu_vram_reason = "perf_probe_disabled";
+        state_.gpu_vram_bytes = 0;
+        state_.gpu_vram_budget_bytes = 0;
+        state_.cpu_freq_availability = Availability::Unsupported;
+        state_.cpu_current_mhz = -1.0;
+        state_.cpu_max_mhz = -1.0;
+        state_.cpu_freq_ratio = -1.0;
+        state_.cpu_thread_cycles_ghz = -1.0;
+        state_.cpu_role_availability = Availability::Unsupported;
+        state_.cpu_role_reason = "perf_probe_disabled";
+        state_.cpu_role_ms_per_s.fill(-1.0);
+        state_.cpu_hot_thread_ms_per_s = -1.0;
+        state_.cpu_hot_thread_role.clear();
+    }
     UpdateResourceTrendOnStrand(sample);
 }
 
@@ -6746,6 +6844,35 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
     snapshot.active_native_bindings = snapshot.remote_video_bindings +
         snapshot.remote_audio_bindings + snapshot.render_bindings;
     snapshot.active_local_media_streams = snapshot.active_local_publications;
+    if (PerfProbeControl::Global().enabled()) {
+        const auto codec_snap = CodecTimingProbe::Global().Snapshot();
+        if (codec_snap.valid) {
+            snapshot.codec_timing_availability = Availability::Valid;
+            snapshot.codec_timing_reason = "codec_timing_probe_active";
+        } else {
+            snapshot.codec_timing_availability = Availability::WarmingUp;
+            snapshot.codec_timing_reason = "codec_timing_not_observed";
+        }
+        snapshot.codec_encode_samples = codec_snap.encode.samples;
+        snapshot.codec_encode_frame_p50_us = codec_snap.encode.p50_us;
+        snapshot.codec_encode_frame_p95_us = codec_snap.encode.p95_us;
+        snapshot.codec_encode_frame_max_us = codec_snap.encode.max_us;
+        snapshot.codec_encode_hw_active = codec_snap.encode.hw_active;
+        snapshot.codec_encode_expected_hw = codec_snap.encode.expected_hw;
+        snapshot.codec_encode_hw_fallback = codec_snap.encode.hw_fallback_observed;
+        snapshot.codec_encode_impl = CodecImplKindName(codec_snap.encode.impl_kind);
+        snapshot.codec_decode_samples = codec_snap.decode.samples;
+        snapshot.codec_decode_frame_p50_us = codec_snap.decode.p50_us;
+        snapshot.codec_decode_frame_p95_us = codec_snap.decode.p95_us;
+        snapshot.codec_decode_frame_max_us = codec_snap.decode.max_us;
+        snapshot.codec_decode_hw_active = codec_snap.decode.hw_active;
+        snapshot.codec_decode_expected_hw = codec_snap.decode.expected_hw;
+        snapshot.codec_decode_hw_fallback = codec_snap.decode.hw_fallback_observed;
+        snapshot.codec_decode_impl = CodecImplKindName(codec_snap.decode.impl_kind);
+    } else {
+        snapshot.codec_timing_availability = Availability::Unsupported;
+        snapshot.codec_timing_reason = "perf_probe_disabled";
+    }
     if (snapshot.last_resource_sample_at != Clock::time_point{}) {
         snapshot.resource_sample_age_ms = (std::max)(std::int64_t{0},
             static_cast<std::int64_t>(

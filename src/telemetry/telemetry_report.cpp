@@ -216,6 +216,12 @@ std::size_t SnapshotDynamicRetainedBytes(const Snapshot& snapshot) {
         &Snapshot::reconnect_density_reason,
         &Snapshot::stability_anomaly_density_reason,
         &Snapshot::stability_anomaly_density_algorithm,
+        &Snapshot::cpu_role_reason,
+        &Snapshot::cpu_hot_thread_role,
+        &Snapshot::cpu_topology_tier,
+        &Snapshot::codec_timing_reason,
+        &Snapshot::codec_encode_impl,
+        &Snapshot::codec_decode_impl,
     };
     std::size_t bytes = 64 +
         snapshot.render_fine_interval_histogram.capacity() * sizeof(std::uint64_t) +
@@ -502,7 +508,7 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     std::vector<SafeMetricRow> rows;
     // Leave headroom for the fixed metric set, then include every variable
     // row. Fine histograms can exceed the fixed set several times over.
-    rows.reserve(560 + (std::min)(s.metric_product_chains.size(), std::size_t{64}) +
+    rows.reserve(600 + (std::min)(s.metric_product_chains.size(), std::size_t{64}) +
         s.render_interval_histogram.size() + s.render_window_interval_histogram.size() +
         s.render_window_fine_interval_histogram.size());
     const auto base = [&](std::string key, MetricValue value, std::string unit = {}) {
@@ -1753,9 +1759,23 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
           Signed(s.render_present_block_max_us), "us",
           s.render_stage_availability, s.render_stage_reason,
           "canvas_gl_swap_or_dx11_render_present_cpu_span_v2");
-    group("render.stage.gpu_execution", std::monostate{}, "us",
+    group("render.stage.gpu_execution",
+          s.render_gpu_exec_samples > 0 ? MetricValue(Ratio(s.render_gpu_exec_p50_us)) : MetricValue(std::monostate{}),
+          "us",
           s.render_gpu_execution_availability,
           s.render_gpu_execution_reason,
+          "gpu_timestamp_query");
+    group("perf.render.gpu_exec_us.p50", Ratio(s.render_gpu_exec_p50_us), "us",
+          s.render_gpu_execution_availability, s.render_gpu_execution_reason,
+          "gpu_timestamp_query");
+    group("perf.render.gpu_exec_us.p95", Ratio(s.render_gpu_exec_p95_us), "us",
+          s.render_gpu_execution_availability, s.render_gpu_execution_reason,
+          "gpu_timestamp_query");
+    group("perf.render.gpu_exec_us.max", Signed(s.render_gpu_exec_max_us), "us",
+          s.render_gpu_execution_availability, s.render_gpu_execution_reason,
+          "gpu_timestamp_query");
+    group("perf.render.gpu_exec_us.disjoint_count", s.render_gpu_exec_disjoint_count, "samples",
+          s.render_gpu_execution_availability, s.render_gpu_execution_reason,
           "gpu_timestamp_query");
     group("render.pipeline.router_submitted", s.render_router_submitted, "frames",
           s.render_pipeline_availability, s.render_pipeline_reason,
@@ -1982,6 +2002,40 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
           availability, st.ledger_reason);
     group("stability.duplicate_terminals", st.duplicate_terminals, "events",
           availability, st.ledger_reason);
+
+    for (std::size_t i = 0; i < kThreadRoleCount; ++i) {
+        const auto role = static_cast<ThreadRole>(i);
+        group(std::string("perf.cpu.role.") + ThreadRoleName(role) + ".ms_per_s",
+              Ratio(s.cpu_role_ms_per_s[i]), "ms/s",
+              s.cpu_role_availability, s.cpu_role_reason, "thread_role_cpu_sampler_v1");
+    }
+    group("perf.cpu.hot_thread.ms_per_s", Ratio(s.cpu_hot_thread_ms_per_s), "ms/s",
+          s.cpu_role_availability, s.cpu_role_reason, "thread_role_cpu_sampler_v1");
+    group("perf.cpu.hot_thread.role", s.cpu_hot_thread_role, "",
+          s.cpu_role_availability, s.cpu_role_reason, "thread_role_cpu_sampler_v1");
+    group("perf.cpu.topology.hybrid", s.cpu_topology_hybrid, "bool",
+          Availability::Valid, s.cpu_topology_tier, "cpu_topology_v1");
+    group("perf.cpu.topology.p_cores", static_cast<std::uint64_t>(s.cpu_p_cores), "cores",
+          Availability::Valid, s.cpu_topology_tier, "cpu_topology_v1");
+    group("perf.cpu.topology.e_cores", static_cast<std::uint64_t>(s.cpu_e_cores), "cores",
+          Availability::Valid, s.cpu_topology_tier, "cpu_topology_v1");
+
+    group("perf.codec.encode.frame_us.p50", Ratio(s.codec_encode_frame_p50_us), "us",
+          s.codec_timing_availability, s.codec_timing_reason, "codec_timing_probe_v1");
+    group("perf.codec.encode.frame_us.p95", Ratio(s.codec_encode_frame_p95_us), "us",
+          s.codec_timing_availability, s.codec_timing_reason, "codec_timing_probe_v1");
+    group("perf.codec.encode.hw_active", s.codec_encode_hw_active, "bool",
+          s.codec_timing_availability, s.codec_encode_impl, "codec_timing_probe_v1");
+    group("perf.codec.encode.expected_hw", s.codec_encode_expected_hw, "bool",
+          s.codec_timing_availability, s.codec_encode_impl, "codec_timing_probe_v1");
+    group("perf.codec.decode.frame_us.p50", Ratio(s.codec_decode_frame_p50_us), "us",
+          s.codec_timing_availability, s.codec_timing_reason, "codec_timing_probe_v1");
+    group("perf.codec.decode.frame_us.p95", Ratio(s.codec_decode_frame_p95_us), "us",
+          s.codec_timing_availability, s.codec_timing_reason, "codec_timing_probe_v1");
+    group("perf.codec.decode.hw_active", s.codec_decode_hw_active, "bool",
+          s.codec_timing_availability, s.codec_decode_impl, "codec_timing_probe_v1");
+    group("perf.codec.decode.expected_hw", s.codec_decode_expected_hw, "bool",
+          s.codec_timing_availability, s.codec_decode_impl, "codec_timing_probe_v1");
     return rows;
 }
 

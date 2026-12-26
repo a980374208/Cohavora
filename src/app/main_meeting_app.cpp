@@ -73,6 +73,7 @@
 #include "src/telemetry/crash_evidence_provider.h"
 #include "src/telemetry/build_identity.h"
 #include "src/telemetry/telemetry_report.h"
+#include "src/telemetry/thread_role_metrics.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/telemetry/diagnostic_spdlog_bridge.h"
 #include "src/telemetry/log_redaction.h"
@@ -353,6 +354,8 @@ private:
 #endif
 
 int RunMeetingApp(int argc, char *argv[]) {
+	livekit::telemetry::ScopedThreadRoleRegistration uiMainRoleGuard(
+		livekit::telemetry::ThreadRole::UiMain);
 	livekit::RegisterDesktopMediaProviders();
 	livekit::platform::EnsureOpenSslThreadCleanupRegistered();
 	const bool nativeDebugRequested = MeetingApp::NativeDebugOptionEnabled(argc, argv);

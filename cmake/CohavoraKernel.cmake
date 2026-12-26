@@ -71,6 +71,8 @@ set(COHAVORA_KERNEL_RTC_SOURCES
     src/telemetry/e2e_measurement.cpp
     src/telemetry/log_redaction.cpp
     src/telemetry/process_resource_sampler.cpp
+    src/telemetry/thread_role_metrics.cpp
+    src/telemetry/perf_calibration_probe.cpp
     src/telemetry/stability_ledger.cpp
     src/telemetry/stats_collector.cpp
     src/telemetry/session_telemetry.cpp
@@ -82,10 +84,19 @@ set(COHAVORA_KERNEL_RTC_SOURCES
 if(WIN32)
     list(APPEND COHAVORA_KERNEL_RTC_SOURCES
         src/rtc/audio_filter_plugin_win.cpp
-        src/platform/win/openssl_thread_cleanup.cpp)
+        src/platform/win/openssl_thread_cleanup.cpp
+        src/telemetry/thread_cpu_sampler_win.cpp
+        src/telemetry/perf_platform_win.cpp)
+elseif(APPLE)
+    list(APPEND COHAVORA_KERNEL_RTC_SOURCES
+        src/rtc/audio_filter_plugin_posix.cpp
+        src/telemetry/thread_cpu_sampler_mac.cpp
+        src/telemetry/perf_platform_mac.cpp)
 else()
     list(APPEND COHAVORA_KERNEL_RTC_SOURCES
-        src/rtc/audio_filter_plugin_posix.cpp)
+        src/rtc/audio_filter_plugin_posix.cpp
+        src/telemetry/thread_cpu_sampler_linux.cpp
+        src/telemetry/perf_platform_linux.cpp)
 endif()
 
 set(COHAVORA_KERNEL_RTC_HEADERS
@@ -162,6 +173,11 @@ set(COHAVORA_KERNEL_RTC_HEADERS
     src/telemetry/e2e_measurement.h
     src/telemetry/log_redaction.h
     src/telemetry/process_resource_sampler.h
+    src/telemetry/thread_role_metrics.h
+    src/telemetry/perf_probe_control.h
+    src/telemetry/codec_timing_probe.h
+    src/telemetry/perf_calibration_probe.h
+    src/telemetry/perf_platform.h
     src/telemetry/stability_ledger.h
     src/telemetry/telemetry_checkpoint.h
     src/telemetry/telemetry_operation_timeline.h
@@ -299,6 +315,57 @@ target_include_directories(cohavora_kernel_rtc SYSTEM BEFORE PUBLIC
 )
 
 if(WIN32)
+    if(NOT COHAVORA_BUILD_KERNEL_ONLY)
+        if(NOT COHAVORA_FXC_EXECUTABLE)
+            set(_COHAVORA_PERF_FXC_HINTS)
+            if(DEFINED ENV{WindowsSdkDir})
+                file(GLOB _PERF_SDK_FXC_CANDIDATES
+                    "$ENV{WindowsSdkDir}/bin/*/x64"
+                    "$ENV{WindowsSdkDir}/bin/x64")
+                list(SORT _PERF_SDK_FXC_CANDIDATES ORDER DESCENDING)
+                list(APPEND _COHAVORA_PERF_FXC_HINTS ${_PERF_SDK_FXC_CANDIDATES})
+            endif()
+            file(GLOB _PERF_WIN10_FXC_CANDIDATES
+                "C:/Program Files (x86)/Windows Kits/10/bin/*/x64"
+                "C:/Program Files/Windows Kits/10/bin/*/x64")
+            list(SORT _PERF_WIN10_FXC_CANDIDATES ORDER DESCENDING)
+            list(APPEND _COHAVORA_PERF_FXC_HINTS ${_PERF_WIN10_FXC_CANDIDATES})
+            find_program(COHAVORA_FXC_EXECUTABLE
+                NAMES fxc fxc.exe
+                HINTS ${_COHAVORA_PERF_FXC_HINTS}
+                REQUIRED)
+        endif()
+
+        set(_PERF_BENCH_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/perf_gpu_bench_bc")
+        set(_PERF_BENCH_SHADER_UMBRELLA "${_PERF_BENCH_SHADER_GEN_DIR}/perf_gpu_bench_shaders_bc.h")
+        set(_PERF_BENCH_HLSL_SRC "${PROJECT_SOURCE_DIR}/src/telemetry/perf_gpu_bench.hlsl")
+
+        add_custom_command(
+            OUTPUT "${_PERF_BENCH_SHADER_UMBRELLA}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DFXC_EXECUTABLE=${COHAVORA_FXC_EXECUTABLE}"
+                "-DHLSL_SOURCE=${_PERF_BENCH_HLSL_SRC}"
+                "-DOUTPUT_DIR=${_PERF_BENCH_SHADER_GEN_DIR}"
+                "-DUMBRELLA_HEADER=${_PERF_BENCH_SHADER_UMBRELLA}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CompilePerfBenchShader.cmake"
+            DEPENDS
+                "${_PERF_BENCH_HLSL_SRC}"
+                "${PROJECT_SOURCE_DIR}/cmake/CompilePerfBenchShader.cmake"
+            COMMENT "Precompiling perf GPU benchmark HLSL shaders with fxc /O3"
+            VERBATIM
+        )
+        target_sources(cohavora_kernel_rtc PRIVATE
+            ${_PERF_BENCH_HLSL_SRC}
+            ${_PERF_BENCH_SHADER_UMBRELLA})
+        set_source_files_properties(
+            ${_PERF_BENCH_HLSL_SRC}
+            PROPERTIES HEADER_FILE_ONLY TRUE)
+        target_include_directories(cohavora_kernel_rtc PRIVATE "${_PERF_BENCH_SHADER_GEN_DIR}")
+        set_property(SOURCE
+            src/telemetry/perf_platform_win.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS
+            "COHAVORA_HAS_PERF_GPU_BENCH_SHADER=1")
+    endif()
     if(MSVC)
         # Pull the static-OpenSSL DLL_THREAD_DETACH PE TLS callback into every
         # Windows executable linking cohavora_kernel_rtc so short-lived worker
