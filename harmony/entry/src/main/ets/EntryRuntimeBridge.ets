@@ -32,6 +32,7 @@ export interface EntryHostListener {
   onSystemLanguageChanged: (langHint: string) => void;
   onBackPressed: () => boolean;
   onWindowStageAvailable: (stage: window.WindowStage | null) => void;
+  onMainWindowVisible?: () => void;
   onPushTokenUpdated: (token: string) => void;
   onHostDestroy?: () => void;
 }
@@ -93,6 +94,15 @@ export class EntryRuntimeBridge {
     AppStorage.setOrCreate(COHAVORA_APP_FOREGROUND_KEY, foreground);
     if (EntryRuntimeBridge.hostListener !== null) {
       EntryRuntimeBridge.hostListener.onForegroundChanged(foreground);
+    }
+  }
+
+  public static dispatchMainWindowVisible(): void {
+    if (
+      EntryRuntimeBridge.hostListener !== null &&
+      EntryRuntimeBridge.hostListener.onMainWindowVisible !== undefined
+    ) {
+      EntryRuntimeBridge.hostListener.onMainWindowVisible();
     }
   }
 

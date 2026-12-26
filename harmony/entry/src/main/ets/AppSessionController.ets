@@ -50,7 +50,7 @@ import {
   OrgMember,
   OrgTreeLazyModel,
   ParticipantRole,
-  PipPolicy,
+  ParticipantUiState,
   QosMetricsSnapshot,
   RefreshTokenResult,
   RemoteControlSessionState,
@@ -82,6 +82,7 @@ import {
   KernelCapabilitySummary,
   KernelInfoProvider,
   KernelNativeBridge,
+  KernelTrackSource,
   KernelVideoEncoderPreference,
   NativeE2eeStatus,
   NativeXComponentMetrics
@@ -179,7 +180,7 @@ import {
 import { EntryStrings } from './EntryStrings';
 import { MeetingContinuousTask } from './MeetingContinuousTask';
 import { DEFAULT_UPDATE_PUBKEY_HEX, OhosUpdateController } from './OhosUpdateController';
-import { PipAndSubWindowController } from './PipAndSubWindowController';
+import { PipAndSubWindowController, PipOverlayState, PipVideoTarget } from './PipAndSubWindowController';
 import { PushRegistrationStore, PushWakeSignal } from './PushRegistrationStore';
 import { ScreenShareFloatingController } from './ScreenShareFloatingController';
 import { CallStatePatch, CallVoipCoordinator, CallVoipHost } from './coordinators/CallVoipCoordinator';
@@ -427,6 +428,7 @@ export class AppSessionController
 
   private lastMicTaskMuted: boolean = false;
   private lastShareTaskActive: boolean = false;
+  private meetingVoiceOnlyMode: boolean = false;
   private meetingJoinOpGen: number = 0;
   private catalogGeneration: number = 0;
   private catalogCoordinator: MeetingCatalogCoordinatorBridge | null = null;
@@ -801,6 +803,14 @@ export class AppSessionController
         mState.e2eeRecoveryNeeded !== this.lastSyncedE2eeRecoveryNeeded;
 
       if (!changed) {
+        if (nextInMeeting && mState.connected) {
+          const pipTarget: PipVideoTarget | null =
+            this.resolveMeetingPipTargetFromState(mState, this.snapshot.settings);
+          this.pipAndSubWindow.setOverlayState(
+            this.resolveMeetingPipOverlayFromState(mState, pipTarget)
+          );
+          this.pipAndSubWindow.setVideoTarget(pipTarget);
+        }
         return;
       }
       this.lastSyncedMeetingId = mState.meetingId;
@@ -902,6 +912,9 @@ export class AppSessionController
       if (this.snapshot.inMeeting || this.callCoord.getActiveCallId().length > 0) {
         const endedCallId: string = this.callCoord.handleEngineDisconnectForCall();
         this.networkBoost.deactivate();
+        this.meetingVoiceOnlyMode = false;
+        this.pipAndSubWindow.setOverlayState(null);
+        this.pipAndSubWindow.setVideoTarget(null);
         this.pipAndSubWindow.cleanupAll().catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'disconnect.cleanupPip', err);
         });
@@ -1039,8 +1052,12 @@ export class AppSessionController
     return this.pipAndSubWindow.getAnnotationController();
   }
 
-  public getPipComponentController(): XComponentController {
-    return this.pipAndSubWindow.getPipComponentController();
+  public setMeetingVoiceOnlyMode(voiceOnly: boolean): void {
+    if (this.meetingVoiceOnlyMode === voiceOnly) {
+      return;
+    }
+    this.meetingVoiceOnlyMode = voiceOnly;
+    this.syncMeetingAndCallPlatformState();
   }
 
   public registerSettingsBackHandler(fn: () => boolean): void {
@@ -1115,6 +1132,7 @@ export class AppSessionController
   }
 
   public requestManualPip(): void {
+    this.syncMeetingAndCallPlatformState();
     this.pipAndSubWindow.startManualPip().catch((err: Object) => {
       CohavoraLogger.warn(LOG_TAG, 'requestManualPip', err);
     });
@@ -1707,9 +1725,7 @@ export class AppSessionController
     this.meetingEngine.setRemoteControlForeground(foreground);
     const s: SessionUiSnapshot = this.snapshot;
     if (foreground) {
-      if (s.pipActive) {
-        this.patchSnapshot({ pipActive: false });
-      }
+      this.pipAndSubWindow.dismissActivePipForForeground();
       if (s.session === null && s.initialized && this.credentialStore.isBiometricProtected()) {
         const bioReadyNow: boolean = AuthBiometricHelper.isDeviceBiometricReady();
         const fgDecision = BusinessNativeBridge.biometricPolicyEvaluate({
@@ -1791,20 +1807,17 @@ export class AppSessionController
         });
       }
     } else {
+      this.pipAndSubWindow.notifyHostBackgrounded();
       this.copilotCoord.onAppBackgrounded();
       this.flushPendingSinceSeq().catch((err: Object) => {
         CohavoraLogger.warn(LOG_TAG, 'background.flushSinceSeq', err);
       });
-      const shouldAutoPip: boolean = PipPolicy.shouldEnterPipOnBackground(
-        s.inMeeting,
-        s.meetingState.connected,
-        s.meetingState.screenShareEnabled
-      );
-      if (shouldAutoPip && !s.pipActive) {
-        this.patchSnapshot({ pipActive: true });
-      }
     }
     this.syncMeetingAndCallPlatformState();
+  }
+
+  public onMainWindowVisible(): void {
+    this.pipAndSubWindow.dismissActivePipForForeground();
   }
 
   public onSystemLanguageChanged(langHint: string): void {
@@ -3671,6 +3684,9 @@ export class AppSessionController
     }
     this.networkBoost.deactivate();
     this.stopMeetingHostRefresh();
+    this.meetingVoiceOnlyMode = false;
+    this.pipAndSubWindow.setOverlayState(null);
+    this.pipAndSubWindow.setVideoTarget(null);
     await this.pipAndSubWindow.cleanupAll();
     await this.shareFloatingController.hide();
     await this.meetingEngine.leaveMeeting(endAllForRoom ? 'host_ended' : 'user_left');
@@ -4609,6 +4625,9 @@ export class AppSessionController
       this.copilotCoord.syncSecretAndEngineSettings(next);
       this.applySettingsSideEffects(next);
     });
+    if (this.snapshot.inMeeting || this.snapshot.callSession !== null) {
+      this.syncMeetingAndCallPlatformState();
+    }
   }
 
   public async removeMeetingParticipant(targetUserId: string): Promise<void> {
@@ -4839,6 +4858,262 @@ export class AppSessionController
 
   // --- Platform Sync ---
 
+  private resolveMeetingPipTarget(s: SessionUiSnapshot): PipVideoTarget | null {
+    return this.resolveMeetingPipTargetFromState(s.meetingState, s.settings);
+  }
+
+  private resolveMeetingPipTargetFromState(m: MeetingUiState, settings: UserSettings): PipVideoTarget | null {
+    const roomHandle: number = this.meetingEngine.getRoomHandle();
+    const localId: string = m.localIdentity.trim();
+    const shareId: string = m.activeShareParticipantId.trim();
+    const shareSid: string = m.activeShareTrackSid.trim();
+    if (roomHandle > 0 && shareId.length > 0 && shareId !== localId && shareSid.length > 0) {
+      return {
+        roomHandle: roomHandle,
+        participantIdentity: shareId,
+        trackSid: shareSid,
+        trackSource: KernelTrackSource.SCREEN_SHARE,
+        isLocalCamera: false,
+        mirrorHorizontal: false,
+        isSecure: m.e2eeEnabled
+      };
+    }
+    if (this.meetingVoiceOnlyMode) {
+      return null;
+    }
+    const participants: Array<ParticipantUiState> = m.participants;
+    let chosenRemote: ParticipantUiState | null = null;
+    if (roomHandle > 0) {
+      for (let i: number = 0; i < participants.length; i++) {
+        const p: ParticipantUiState = participants[i];
+        if (!p.isLocal && p.identity !== localId && p.isSpeaking && p.cameraEnabled && p.identity !== shareId) {
+          chosenRemote = p;
+          break;
+        }
+      }
+      if (chosenRemote === null) {
+        const preferredId: string = m.spotlightParticipantId.trim().length > 0
+          ? m.spotlightParticipantId.trim()
+          : m.pinnedParticipantId.trim();
+        if (preferredId.length > 0 && preferredId !== localId) {
+          for (let i: number = 0; i < participants.length; i++) {
+            const p: ParticipantUiState = participants[i];
+            if (!p.isLocal && p.identity === preferredId && p.cameraEnabled) {
+              chosenRemote = p;
+              break;
+            }
+          }
+        }
+      }
+      if (chosenRemote === null) {
+        for (let i: number = 0; i < participants.length; i++) {
+          const p: ParticipantUiState = participants[i];
+          if (!p.isLocal && p.identity !== localId && p.cameraEnabled) {
+            chosenRemote = p;
+            break;
+          }
+        }
+      }
+    }
+    if (chosenRemote !== null) {
+      return {
+        roomHandle: roomHandle,
+        participantIdentity: chosenRemote.identity,
+        trackSid: chosenRemote.cameraTrackSid,
+        trackSource: KernelTrackSource.CAMERA,
+        isLocalCamera: false,
+        mirrorHorizontal: false,
+        isSecure: m.e2eeEnabled
+      };
+    }
+    if (m.cameraEnabled) {
+      let localTrackSid: string = '';
+      for (let i: number = 0; i < participants.length; i++) {
+        const p: ParticipantUiState = participants[i];
+        if (p.isLocal || (localId.length > 0 && p.identity === localId)) {
+          localTrackSid = p.cameraTrackSid;
+          break;
+        }
+      }
+      return {
+        roomHandle: roomHandle,
+        participantIdentity: localId.length > 0 ? localId : '__local_camera__',
+        trackSid: localTrackSid,
+        trackSource: KernelTrackSource.CAMERA,
+        isLocalCamera: true,
+        mirrorHorizontal: settings.mirrorLocalCamera,
+        isSecure: m.e2eeEnabled
+      };
+    }
+    return null;
+  }
+
+  private resolveMeetingPipOverlayFromState(
+    m: MeetingUiState,
+    target: PipVideoTarget | null
+  ): PipOverlayState {
+    const participants: Array<ParticipantUiState> = m.participants;
+    const localId: string = m.localIdentity.trim();
+    let chosen: ParticipantUiState | null = null;
+    if (target !== null) {
+      if (target.isLocalCamera) {
+        for (let i: number = 0; i < participants.length; i++) {
+          const p: ParticipantUiState = participants[i];
+          if (p.isLocal || (localId.length > 0 && p.identity === localId)) {
+            chosen = p;
+            break;
+          }
+        }
+      } else if (target.participantIdentity.length > 0) {
+        for (let i: number = 0; i < participants.length; i++) {
+          if (participants[i].identity === target.participantIdentity) {
+            chosen = participants[i];
+            break;
+          }
+        }
+      }
+    }
+    if (chosen === null && participants.length > 0) {
+      const pinnedId: string = m.pinnedParticipantId.trim();
+      if (pinnedId.length > 0) {
+        for (let i: number = 0; i < participants.length; i++) {
+          if (participants[i].identity === pinnedId) {
+            chosen = participants[i];
+            break;
+          }
+        }
+      }
+      if (chosen === null) {
+        const spotlightId: string = m.spotlightParticipantId.trim();
+        if (spotlightId.length > 0) {
+          for (let i: number = 0; i < participants.length; i++) {
+            if (participants[i].identity === spotlightId) {
+              chosen = participants[i];
+              break;
+            }
+          }
+        }
+      }
+      if (chosen === null) {
+        for (let i: number = 0; i < participants.length; i++) {
+          if (participants[i].isSpeaking) {
+            chosen = participants[i];
+            break;
+          }
+        }
+      }
+      if (chosen === null) {
+        for (let i: number = 0; i < participants.length; i++) {
+          if (!participants[i].isLocal) {
+            chosen = participants[i];
+            break;
+          }
+        }
+      }
+      if (chosen === null) {
+        for (let i: number = 0; i < participants.length; i++) {
+          const p: ParticipantUiState = participants[i];
+          if (p.isLocal || (localId.length > 0 && p.identity === localId)) {
+            chosen = p;
+            break;
+          }
+        }
+      }
+      if (chosen === null) {
+        chosen = participants[0];
+      }
+    }
+    const isLocal: boolean = chosen !== null
+      ? (chosen.isLocal || (localId.length > 0 && chosen.identity === localId))
+      : false;
+    let rawName: string = chosen !== null ? chosen.displayName.trim() : '';
+    if (rawName.length === 0 && isLocal && this.snapshot.profile !== null) {
+      rawName = this.snapshot.profile.nickname.trim();
+    }
+    if (rawName.length === 0 && chosen !== null) {
+      rawName = chosen.identity.trim();
+    }
+    if (rawName.length === 0) {
+      rawName = m.title.trim().length > 0
+        ? m.title.trim()
+        : (m.meetingNumber.trim().length > 0 ? m.meetingNumber.trim() : EntryStrings.appName());
+    }
+    const faceUrl: string = chosen !== null ? chosen.faceUrl.trim() : '';
+    const micMuted: boolean = isLocal
+      ? !m.micEnabled
+      : (chosen !== null ? chosen.micMuted : !m.micEnabled);
+    const isSpeaking: boolean = chosen !== null ? (chosen.isSpeaking && !micMuted) : false;
+    let statusText: string = EntryStrings.pipStatusCameraOff();
+    let statusHighlight: boolean = false;
+    if (m.screenShareEnabled) {
+      statusText = EntryStrings.pipStatusSharing();
+      statusHighlight = true;
+    } else if (this.meetingVoiceOnlyMode) {
+      statusText = EntryStrings.pipStatusVoiceOnly();
+      statusHighlight = true;
+    } else if (target !== null) {
+      statusText = EntryStrings.pipStatusConnectingVideo();
+      statusHighlight = false;
+    } else if (isSpeaking) {
+      statusText = EntryStrings.pipStatusSpeaking();
+      statusHighlight = true;
+    }
+    return {
+      displayName: EntryStrings.pipParticipantLabel(rawName, isLocal),
+      faceUrl: faceUrl,
+      statusText: statusText,
+      micMuted: micMuted,
+      isSpeaking: isSpeaking,
+      accentColor: CohavoraTheme.currentPalette().accent,
+      statusHighlight: statusHighlight
+    };
+  }
+
+  private resolveCallPipOverlay(s: SessionUiSnapshot, target: PipVideoTarget | null): PipOverlayState {
+    const call: CallSession | null = s.callSession;
+    const rawName: string = call !== null
+      ? (call.peerNickname.trim().length > 0 ? call.peerNickname.trim() : call.peerUserId.trim())
+      : EntryStrings.appName();
+    return {
+      displayName: rawName.length > 0 ? rawName : EntryStrings.appName(),
+      faceUrl: call !== null ? call.peerFaceUrl.trim() : '',
+      statusText: target !== null ? EntryStrings.pipStatusConnectingVideo() : EntryStrings.callConnected(),
+      micMuted: !s.callMicOn,
+      isSpeaking: false,
+      accentColor: CohavoraTheme.currentPalette().accent,
+      statusHighlight: false
+    };
+  }
+
+  private resolveCallPipTarget(s: SessionUiSnapshot): PipVideoTarget | null {
+    if (s.callSession === null) {
+      return null;
+    }
+    if (s.callRoomHandle > 0 && s.callSession.peerUserId.length > 0) {
+      return {
+        roomHandle: s.callRoomHandle,
+        participantIdentity: s.callSession.peerUserId,
+        trackSid: '',
+        trackSource: KernelTrackSource.CAMERA,
+        isLocalCamera: false,
+        mirrorHorizontal: false,
+        isSecure: s.meetingState.e2eeEnabled
+      };
+    }
+    if (s.callCamOn) {
+      return {
+        roomHandle: s.callRoomHandle,
+        participantIdentity: '__local_camera__',
+        trackSid: '',
+        trackSource: KernelTrackSource.CAMERA,
+        isLocalCamera: true,
+        mirrorHorizontal: s.settings.mirrorLocalCamera,
+        isSecure: s.meetingState.e2eeEnabled
+      };
+    }
+    return null;
+  }
+
   public syncMeetingAndCallPlatformState(): void {
     const s: SessionUiSnapshot = this.snapshot;
     const shareActive: boolean = s.meetingState.screenShareEnabled || s.meetingState.activeShareParticipantId.length > 0;
@@ -4896,11 +5171,19 @@ export class AppSessionController
         CohavoraLogger.warn(LOG_TAG, 'task.updateMetadata', err);
       });
       this.networkBoost.updateMode(isVideoMode);
+      const hasRemoteShare: boolean =
+        s.meetingState.activeShareParticipantId.trim().length > 0 &&
+        s.meetingState.activeShareParticipantId.trim() !== s.meetingState.localIdentity.trim();
+      const pipTarget: PipVideoTarget | null = this.resolveMeetingPipTarget(s);
+      this.pipAndSubWindow.setOverlayState(
+        this.resolveMeetingPipOverlayFromState(s.meetingState, pipTarget)
+      );
+      this.pipAndSubWindow.setVideoTarget(pipTarget);
       this.pipAndSubWindow.ensurePipConfigured(
         true,
         true,
         s.meetingState.screenShareEnabled,
-        s.meetingState.activeShareParticipantId.length > 0,
+        hasRemoteShare,
         micMuted,
         false,
         s.meetingState.cameraEnabled
@@ -4930,6 +5213,9 @@ export class AppSessionController
       });
       this.networkBoost.updateMode(isVideoCall);
       if (isVideoCall) {
+        const callTarget: PipVideoTarget | null = this.resolveCallPipTarget(s);
+        this.pipAndSubWindow.setOverlayState(this.resolveCallPipOverlay(s, callTarget));
+        this.pipAndSubWindow.setVideoTarget(callTarget);
         this.pipAndSubWindow.ensurePipConfigured(
           true,
           true,
@@ -4940,6 +5226,8 @@ export class AppSessionController
           s.callCamOn
         );
       } else {
+        this.pipAndSubWindow.setOverlayState(null);
+        this.pipAndSubWindow.setVideoTarget(null);
         this.pipAndSubWindow.stopPip();
       }
     } else {
@@ -4949,6 +5237,8 @@ export class AppSessionController
           CohavoraLogger.warn(LOG_TAG, 'task.idleClearShare', err);
         });
       }
+      this.pipAndSubWindow.setOverlayState(null);
+      this.pipAndSubWindow.setVideoTarget(null);
       this.pipAndSubWindow.stopPip();
     }
 

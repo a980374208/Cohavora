@@ -295,4 +295,33 @@ export class EntryStrings {
       ? 'Redacted diagnostics saved to local cache and copied to clipboard'
       : '脱敏诊断报告已保存至本地缓存并复制到剪贴板';
   }
+
+  public static pipParticipantLabel(name: string, isLocal: boolean): string {
+    const trimmed: string = name.trim();
+    const base: string = trimmed.length > 0 ? trimmed : EntryStrings.appName();
+    if (!isLocal) {
+      return base;
+    }
+    return EntryStrings.isEn() ? `${base} (You)` : `${base} (我)`;
+  }
+
+  public static pipStatusCameraOff(): string {
+    return EntryStrings.isEn() ? 'Camera off' : '摄像头已关闭';
+  }
+
+  public static pipStatusVoiceOnly(): string {
+    return EntryStrings.isEn() ? 'Voice only' : '仅语音模式';
+  }
+
+  public static pipStatusSpeaking(): string {
+    return EntryStrings.isEn() ? 'Speaking' : '正在发言';
+  }
+
+  public static pipStatusSharing(): string {
+    return EntryStrings.isEn() ? 'Sharing screen' : '正在共享屏幕';
+  }
+
+  public static pipStatusConnectingVideo(): string {
+    return EntryStrings.isEn() ? 'Loading video...' : '画面加载中...';
+  }
 }

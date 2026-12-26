@@ -794,8 +794,6 @@ export struct MeetingScreen {
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
 
   meetingEngine: MeetingRoomEngine | null = null;
-  pipComponentController: XComponentController | null = null;
-  @Prop pipSurfaceId: string = 'cohavora_meeting_pip_surface';
   @Prop @Watch('onPipActiveChanged') pipActive: boolean = false;
   @Prop @Watch('onUserSettingsPropChanged') userSettings: UserSettings = createDefaultUserSettings();
   @Prop initialShareOptions: ShareProtectionOptions = createDefaultShareProtectionOptions();
@@ -861,6 +859,7 @@ export struct MeetingScreen {
   onToggleShareOrientation: () => void = () => {};
   onLandscapeLockChanged: (locked: boolean) => void = (_locked: boolean) => {};
   onRequestManualPip: () => void = () => {};
+  onVoiceOnlyModeChanged: (voiceOnly: boolean) => void = (_voiceOnly: boolean) => {};
   onOpenMeetingSettings: () => void = () => {};
   onRemoveParticipantRest: (targetIdentity: string) => void = (_id: string) => {};
   onTransferHostRest: (targetIdentity: string) => void = (_id: string) => {};
@@ -1037,9 +1036,6 @@ export struct MeetingScreen {
   private lastPipTapAtMs: number = 0;
   private lastChatOrder: number = 0;
   private chatRoomGeneration: number = -1;
-  private lastPipTargetKey: string = '';
-  private lastPipRoomHandle: number = 0;
-  private attachedPipSurfaceId: string = '';
   private pendingSheetDismissResolve: (() => void) | null = null;
   private pendingSheetDismissTimerId: number = -1;
   private lastHandledReopenCopilotNonce: number = 0;
@@ -1130,6 +1126,7 @@ export struct MeetingScreen {
     this.annotationOverlayActive = false;
     this.proximityBlackout = false;
     this.voiceOnlyMode = false;
+    this.onVoiceOnlyModeChanged(false);
     this.pipCollapsed = false;
     this.jumpingPage = false;
     this.pageInput = '';
@@ -1363,22 +1360,6 @@ export struct MeetingScreen {
       this.toastTimerId = -1;
     }
     this.resolvePendingSheetDismiss();
-    if (this.pipComponentController !== null && this.pipSurfaceId.length > 0) {
-      try {
-        if (this.lastPipRoomHandle > 0) {
-          KernelNativeBridge.unbindXComponentSurface(this.lastPipRoomHandle, this.pipSurfaceId);
-        }
-        if (this.attachedPipSurfaceId.length > 0) {
-          KernelNativeBridge.detachXComponentSurface(this.pipSurfaceId);
-          this.attachedPipSurfaceId = '';
-        }
-        KernelNativeBridge.unregisterXComponentSurface(this.pipSurfaceId);
-      } catch (err) {
-        CohavoraLogger.warn(LOG_TAG, 'aboutToDisappearPipCleanup', err as Object);
-      }
-      this.lastPipTargetKey = '';
-      this.lastPipRoomHandle = 0;
-    }
     if (this.meetingEngine !== null) {
       if (this.transcriptUnsubscribe !== null) {
         this.transcriptUnsubscribe();
@@ -1970,7 +1951,6 @@ export struct MeetingScreen {
       this.syncChatRecipients(next.participants);
     }
     this.pushViewportPlan();
-    this.syncPipSurfaceBinding(next);
     if (this.meetingEngine !== null) {
       this.speechMode = this.meetingEngine.getSpeechMode();
       this.speechStatusText = this.meetingEngine.getSpeechStatusText();
@@ -2500,86 +2480,7 @@ export struct MeetingScreen {
 
   onPipActiveChanged(): void {
     this.syncRemoteControlViewport();
-    this.syncPipSurfaceBinding(this.meetingState);
-  }
-
-  private syncPipSurfaceBinding(next: MeetingUiState): void {
-    if (this.pipComponentController === null || this.pipSurfaceId.length === 0) {
-      return;
-    }
-    const handle: number = this.roomHandle;
-    if (!this.pipActive || handle <= 0 || !next.connected) {
-      if (this.lastPipTargetKey.length > 0) {
-        if (this.lastPipRoomHandle > 0) {
-          try {
-            KernelNativeBridge.unbindXComponentSurface(this.lastPipRoomHandle, this.pipSurfaceId);
-          } catch (_) {}
-        }
-        this.lastPipTargetKey = '';
-        this.lastPipRoomHandle = 0;
-      }
-      if (this.attachedPipSurfaceId.length > 0) {
-        try {
-          KernelNativeBridge.detachXComponentSurface(this.pipSurfaceId);
-        } catch (_) {}
-        this.attachedPipSurfaceId = '';
-      }
-      return;
-    }
-
-    let targetIdentity: string = '';
-    let targetTrackSid: string = '';
-    let targetSource: number = KernelTrackSource.CAMERA;
-    if (next.activeShareParticipantId.length > 0 && next.activeShareTrackSid.length > 0) {
-      targetIdentity = next.activeShareParticipantId;
-      targetTrackSid = next.activeShareTrackSid;
-      targetSource = KernelTrackSource.SCREEN_SHARE;
-    } else if (this.pipSpeaker !== null && this.pipSpeaker.cameraEnabled && !this.voiceOnlyMode) {
-      targetIdentity = this.pipSpeaker.identity;
-      targetTrackSid = this.pipSpeaker.cameraTrackSid;
-      targetSource = KernelTrackSource.CAMERA;
-    }
-
-    if (targetIdentity.length === 0) {
-      if (this.lastPipTargetKey.length > 0 && this.lastPipRoomHandle > 0) {
-        try {
-          KernelNativeBridge.unbindXComponentSurface(this.lastPipRoomHandle, this.pipSurfaceId);
-        } catch (_) {}
-        this.lastPipTargetKey = '';
-        this.lastPipRoomHandle = 0;
-      }
-      return;
-    }
-
-    const nextKey: string = `${handle}:${targetIdentity}:${targetTrackSid}:${targetSource}`;
-    if (nextKey === this.lastPipTargetKey) {
-      return;
-    }
-    try {
-      const sid: string = this.pipComponentController.getXComponentSurfaceId();
-      if (sid.length > 0 && sid !== this.attachedPipSurfaceId) {
-        KernelNativeBridge.attachXComponentSurface(this.pipSurfaceId, sid);
-        this.attachedPipSurfaceId = sid;
-      }
-      KernelNativeBridge.bindXComponentSurface(
-        handle,
-        this.pipSurfaceId,
-        targetIdentity,
-        targetTrackSid,
-        targetSource
-      );
-      KernelNativeBridge.setXComponentRenderOptions(
-        this.pipSurfaceId,
-        targetSource === KernelTrackSource.CAMERA &&
-          targetIdentity === next.localIdentity &&
-          this.userSettings.mirrorLocalCamera,
-        true
-      );
-      this.lastPipTargetKey = nextKey;
-      this.lastPipRoomHandle = handle;
-    } catch (err) {
-      CohavoraLogger.warn(LOG_TAG, 'syncPipSurfaceBinding', err as Object);
-    }
+    this.pushViewportPlan();
   }
 
   private syncQosDrawerState(snap: QosMetricsSnapshot): void {
@@ -2676,6 +2577,9 @@ export struct MeetingScreen {
     const effectivePage: number = memberStage && page !== null ? page.demandPage : 0;
     if (!this.voiceOnlyMode && memberStage && page !== null) {
       for (let i = 0; i < page.slots.length; i++) visible.push(page.slots[i].identity);
+      if (this.pipActive && this.pipSpeaker !== null && visible.indexOf(this.pipSpeaker.identity) < 0) {
+        visible.push(this.pipSpeaker.identity);
+      }
     } else if (!this.voiceOnlyMode) {
       const primary = this.resolvePrimarySpotlightParticipant();
       if (primary !== null) visible.push(primary.identity);
@@ -4358,6 +4262,7 @@ export struct MeetingScreen {
         testTag: CohavoraTestTags.MEETING_VOICE_MODE_TILE,
         onTap: () => {
           this.voiceOnlyMode = !this.voiceOnlyMode;
+          this.onVoiceOnlyModeChanged(this.voiceOnlyMode);
           this.syncGridPages(this.meetingState.participants);
           this.pushViewportPlan();
           this.showTempToast(MeetingStrings.voiceModeToast(this.voiceOnlyMode), 2400);
@@ -6801,18 +6706,6 @@ export struct MeetingScreen {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      if (this.pipComponentController !== null) {
-        XComponent({
-          type: XComponentType.SURFACE,
-          controller: this.pipComponentController
-        })
-          .width(1)
-          .height(1)
-          .opacity(0.01)
-          .enableSecure(this.meetingState.e2eeEnabled)
-          .hitTestBehavior(HitTestMode.None)
-      }
-
       Column({ space: 10 }) {
         // Immersive Meeting Top Bar
         Row({ space: 4 }) {

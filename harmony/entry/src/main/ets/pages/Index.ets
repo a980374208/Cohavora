@@ -80,7 +80,6 @@ import {
   AppSessionController,
   SessionUiSnapshot
 } from '../AppSessionController';
-import { PIP_SURFACE_COMPONENT_ID } from '../PipAndSubWindowController';
 
 const LOG_TAG: string = 'IndexPage';
 const SETTINGS_EFFECTS_STATUS_BAR_OWNER: string = 'settings_video_effects_overlay';
@@ -363,6 +362,9 @@ struct Index {
   };
   private readonly handleRequestManualPip = (): void => {
     this.controller?.requestManualPip();
+  };
+  private readonly handleVoiceOnlyModeChanged = (voiceOnly: boolean): void => {
+    this.controller?.setMeetingVoiceOnlyMode(voiceOnly);
   };
   private readonly handleOpenMeetingSettings = (): void => {
     this.controller?.openMeetingSettings();
@@ -1783,8 +1785,6 @@ struct Index {
               copilotSlashCommands: this.controller.getCopilotSlashCommands('', true),
               copilotQuickPromptHints: this.controller.getCopilotQuickPromptHints(true),
               reopenCopilotNonce: this.snapshot.reopenMeetingCopilotNonce,
-              pipComponentController: this.controller.getPipComponentController(),
-              pipSurfaceId: PIP_SURFACE_COMPONENT_ID,
               pipActive: this.snapshot.pipActive,
               viewportPageSyncPage: this.snapshot.viewportPageSyncPage,
               viewportPageSyncPageSize: this.snapshot.viewportPageSyncPageSize,
@@ -1832,6 +1832,7 @@ struct Index {
               onToggleShareOrientation: this.handleToggleShareOrientation,
               onLandscapeLockChanged: this.handleSetLandscapeLocked,
               onRequestManualPip: this.handleRequestManualPip,
+              onVoiceOnlyModeChanged: this.handleVoiceOnlyModeChanged,
               onOpenMeetingSettings: this.handleOpenMeetingSettings,
               onRemoveParticipantRest: this.handleRemoveParticipantRest,
               onTransferHostRest: this.handleTransferHostRest

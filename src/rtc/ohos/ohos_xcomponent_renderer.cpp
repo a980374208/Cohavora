@@ -1224,6 +1224,7 @@ void RenderSlot::RunWorker() {
         }
         if (display != EGL_NO_DISPLAY) {
             if (context_bound) {
+                glFinish();
                 eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
                 context_bound = false;
             }
@@ -1313,6 +1314,7 @@ void RenderSlot::RunWorker() {
             DestroyOwnedWindows(windows_to_destroy);
             if (window_to_clean) {
                 if (context_bound && display != EGL_NO_DISPLAY) {
+                    glFinish();
                     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
                     context_bound = false;
                 }

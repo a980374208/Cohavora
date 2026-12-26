@@ -15,8 +15,20 @@ import { WANT_EXTRA_SHARE_ACTION } from '../ScreenShareFloatingController';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
+  private windowStageRef: window.WindowStage | null = null;
+  private windowStageEventListenerBound: boolean = false;
   private windowStatusListenerBound: boolean = false;
   private foldStatusListenerBound: boolean = false;
+
+  private readonly windowStageEventHandler: Callback<window.WindowStageEventType> =
+    (event: window.WindowStageEventType): void => {
+      if (
+        event === window.WindowStageEventType.SHOWN ||
+        event === window.WindowStageEventType.RESUMED
+      ) {
+        EntryRuntimeBridge.dispatchMainWindowVisible();
+      }
+    };
 
   private readonly avoidAreaHandler: () => void = (): void => {
     if (this.mainWindow !== null) {
@@ -279,12 +291,27 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.windowStageRef = windowStage;
+    try {
+      windowStage.on('windowStageEvent', this.windowStageEventHandler);
+      this.windowStageEventListenerBound = true;
+    } catch (_wsErr) {
+      this.windowStageEventListenerBound = false;
+    }
     EntryRuntimeBridge.setWindowStage(windowStage, null);
     windowStage.loadContent('pages/Index');
     this.configureMainWindowAsync(windowStage);
   }
 
   onWindowStageDestroy(): void {
+    if (this.windowStageEventListenerBound && this.windowStageRef !== null) {
+      try {
+        this.windowStageRef.off('windowStageEvent', this.windowStageEventHandler);
+      } catch (_wsOffErr) {
+      }
+    }
+    this.windowStageEventListenerBound = false;
+    this.windowStageRef = null;
     if (this.foldStatusListenerBound) {
       try {
         display.off('foldStatusChange', this.foldStatusHandler);
