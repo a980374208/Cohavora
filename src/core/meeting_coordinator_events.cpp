@@ -230,12 +230,9 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
             const auto admissionGeneration = owner->_admissionGeneration;
             owner->setState(MeetingState::Leaving, qDetail);
             if (!current()) return;
-            if (reason == livekit::RoomDisconnectReason::RoomDeleted &&
-                !owner->_businessRoomSid.isEmpty() && !owner->_currentMeetingId.isEmpty() &&
-                owner->_sessionManager.isLoggedIn() && !owner->_sessionInvalidated &&
-                owner->_admissionBackend.leaveMeetingWithContext) {
-                owner->_admissionBackend.leaveMeetingWithContext(
-                    owner->_currentMeetingId, {}, owner->admissionHttpContext());
+            if (reason != livekit::RoomDisconnectReason::UserLeave) {
+                owner->notifyBackendLeaveBestEffort(
+                    owner->_currentMeetingId, owner->admissionHttpContext(), generation);
             }
             if (!current()) return;
             auto disconnectedEmitted = std::make_shared<bool>(false);

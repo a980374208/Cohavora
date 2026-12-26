@@ -154,8 +154,12 @@ void drawCheckIndicator(QPainter &p, const QRectF &rect, bool checked,
   const QColor onAccent = AppTheme::color(AppTheme::ColorRole::OnAccent);
 
   const QColor uncheckedFill = disabled ? surfaceAlt : (hovered ? hoverBg : surface);
+  const QColor idleBorder =
+      Style::contrastRatio(borderBase, uncheckedFill) < 3.0
+          ? lerpColor(borderBase, muted, 0.72)
+          : borderBase;
   const QColor uncheckedBorder =
-      disabled ? borderBase : (hovered ? accent : borderBase);
+      disabled ? borderBase : (hovered ? accent : idleBorder);
   const QColor checkedFill = disabled ? muted : accent;
 
   const QColor fill = lerpColor(uncheckedFill, checkedFill, t);
@@ -216,8 +220,12 @@ void drawRadioIndicator(QPainter &p, const QRectF &rect, bool checked,
   const QColor onAccent = AppTheme::color(AppTheme::ColorRole::OnAccent);
 
   const QColor uncheckedFill = disabled ? surfaceAlt : (hovered ? hoverBg : surface);
+  const QColor idleBorder =
+      Style::contrastRatio(borderBase, uncheckedFill) < 3.0
+          ? lerpColor(borderBase, muted, 0.72)
+          : borderBase;
   const QColor uncheckedBorder =
-      disabled ? borderBase : (hovered ? accent : borderBase);
+      disabled ? borderBase : (hovered ? accent : idleBorder);
   const QColor checkedFill = disabled ? muted : accent;
 
   p.setBrush(lerpColor(uncheckedFill, checkedFill, t));

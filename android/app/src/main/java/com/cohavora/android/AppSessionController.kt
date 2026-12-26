@@ -3146,6 +3146,14 @@ class AppSessionController(
     suspend fun handlePushWakeSignal(signal: PushWakeSignal): Boolean =
         callSignalingCoordinator.handlePushWakeSignal(signal)
 
+    private fun notifyBackendLeaveBestEffort(meetingId: String) {
+        val cleanId = meetingId.trim()
+        if (cleanId.isEmpty() || !mutableUiState.value.isAuthenticated) return
+        sessionScope.launch {
+            runSuspendCatching("leave_meeting_http_rollback") { httpClient.leaveMeeting(cleanId) }
+        }
+    }
+
     private fun observeMeetingSessionEnded() {
         scope.launch {
             sessionEndedFlow.collect { (endedId, reason) ->
@@ -3153,6 +3161,13 @@ class AppSessionController(
                 val normEnded = normalizeMeetingId(endedId)
                 val normActive = normalizeMeetingId(st.activeMeetingId)
                 if (normEnded.isEmpty() || normEnded == normActive) {
+                    if (normActive.isNotEmpty() &&
+                        st.isAuthenticated &&
+                        !st.endingMeetingBusy &&
+                        !reason.equals("DUPLICATE_IDENTITY", ignoreCase = true)
+                    ) {
+                        notifyBackendLeaveBestEffort(normActive)
+                    }
                     stopHostRefresh()
                     mutablePendingWirelessShareNonce.value = 0L
                     val notice = if (st.endingMeetingBusy) {
@@ -3686,6 +3701,7 @@ class AppSessionController(
         )
         if (admission == EncryptionAdmission.MissingKey || admission == EncryptionAdmission.UnknownPolicy) {
             e2eeKeyOverride?.fill(0)
+            notifyBackendLeaveBestEffort(credentials.meetingId)
             val reason = AppStrings.get(
                 if (admission == EncryptionAdmission.UnknownPolicy) {
                     S.app_meeting_e2ee_unknown_policy

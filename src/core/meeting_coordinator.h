@@ -636,6 +636,9 @@ private:
                        QObject *parent);
     uint64_t beginAdmission(AdmissionStage stage);
     uint64_t invalidateAdmission();
+    void notifyBackendLeaveBestEffort(const QString &meetingId,
+                                      const HttpRequestContext &context,
+                                      uint64_t sessionGeneration);
     void finishLeavingMeeting(bool endedForAll);
     void applyMeetingHost(const QString &userId, const QString &operatorName);
     void applyMeetingCoHostChangeOnUiThread(const QString &userId, bool assigned);

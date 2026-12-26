@@ -81,7 +81,7 @@ QString InitialsAvatarPainter::presenceLabel(OpenMeeting::PresenceStatus status)
     case OpenMeeting::PresenceStatus::Online:
         return QCoreApplication::translate("MeetingUI", "Online");
     case OpenMeeting::PresenceStatus::InMeeting:
-        return QCoreApplication::translate("MeetingUI", "In Meeting");
+        return QCoreApplication::translate("MeetingUI", "In Meeting", "contact presence");
     case OpenMeeting::PresenceStatus::Away:
         return QCoreApplication::translate("MeetingUI", "Away");
     case OpenMeeting::PresenceStatus::Offline:

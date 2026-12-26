@@ -908,8 +908,17 @@ export class AppSessionController
       }
     });
 
-    this.meetingEngine.setDisconnectNoticeListener((_reasonCode: string, message: string) => {
+    this.meetingEngine.setDisconnectNoticeListener((reasonCode: string, message: string) => {
       if (this.snapshot.inMeeting || this.callCoord.getActiveCallId().length > 0) {
+        const currentMeetingId: string = this.snapshot.meetingState.meetingId.length > 0
+          ? this.snapshot.meetingState.meetingId
+          : (this.meetingEngine.getState().meetingId.length > 0
+            ? this.meetingEngine.getState().meetingId
+            : (this.snapshot.callSession !== null ? this.snapshot.callSession.roomName : ''));
+        const currentSession: AuthSession | null = this.snapshot.session;
+        if ((reasonCode || '').toUpperCase() !== 'DUPLICATE_IDENTITY') {
+          this.notifyLeaveMeetingBestEffort(currentSession, currentMeetingId);
+        }
         const endedCallId: string = this.callCoord.handleEngineDisconnectForCall();
         this.networkBoost.deactivate();
         this.meetingVoiceOnlyMode = false;
@@ -3606,7 +3615,12 @@ export class AppSessionController
     }
     if ((creds.e2eeRequired || e2eeEnabled) && !e2eePassphrase) {
       e2eePassphrase = await this.askForRoomKey(creds.title || creds.meetingId);
-      if (!e2eePassphrase || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) return false;
+      if (!e2eePassphrase || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+        if (!e2eePassphrase && opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
+          this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
+        }
+        return false;
+      }
     }
     let joined: boolean = false;
     try {
@@ -3629,10 +3643,16 @@ export class AppSessionController
       });
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'enterMeeting.join', err as Object);
+      if (opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
+        this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
+      }
       this.patchSnapshot({ statusBannerText: AppStrings.get(e2eeEnabled || creds.e2eeRequired ? 'error_encrypted_join' : 'error_media_join') });
       return false;
     }
     if (!joined || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+      if (!joined && opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
+        this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
+      }
       return false;
     }
     await this.continuousTask.ensureStarted(
@@ -3669,6 +3689,23 @@ export class AppSessionController
     this.startMeetingHostRefresh(creds.meetingId);
     this.syncMeetingAndCallPlatformState();
     return true;
+  }
+
+  private notifyLeaveMeetingBestEffort(session: AuthSession | null, meetingId: string): void {
+    const cleanId: string = meetingId.trim();
+    if (session === null || session.imToken.length === 0 || cleanId.length === 0) {
+      return;
+    }
+    const leaveBody: Record<string, Object> = {};
+    leaveBody['meetingID'] = cleanId;
+    leaveBody['userID'] = session.userId;
+    this.httpClient.postJson<boolean>(
+      OpenMeetingEndpoints.LEAVE_MEETING,
+      leaveBody,
+      (_r: Record<string, Object>) => true
+    ).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'leaveMeeting.bestEffort', err);
+    });
   }
 
   public async leaveOrEndMeeting(endAllForRoom: boolean): Promise<void> {

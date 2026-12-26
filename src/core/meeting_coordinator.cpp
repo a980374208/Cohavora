@@ -2445,6 +2445,11 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
 
     auto completeWithCredentials = [owner, generation](const LiveKitAuthInfo &auth) {
         if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
+            const QString leaveMeetingId = !auth.meetingId.isEmpty()
+                ? auth.meetingId
+                : owner->_currentMeetingId;
+            owner->notifyBackendLeaveBestEffort(
+                leaveMeetingId, owner->admissionHttpContext(), owner->_nextSessionGeneration);
             owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
             owner->_admissionStage = AdmissionStage::None;
             owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
@@ -2636,6 +2641,8 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
         }
 
         if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
+            owner->notifyBackendLeaveBestEffort(
+                auth.meetingId, owner->admissionHttpContext(), owner->_nextSessionGeneration);
             owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
             owner->_admissionStage = AdmissionStage::None;
             owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
@@ -2926,6 +2933,40 @@ void MeetingCoordinator::syncLifecycleFlagsOnUiThread() {
     _startupCommitted = snap.startup_committed;
     _startupReconnectPending = snap.reconnect_pending;
     _startupListenOnly = snap.listen_only && snap.startup_committed;
+}
+
+void MeetingCoordinator::notifyBackendLeaveBestEffort(
+    const QString &meetingId,
+    const HttpRequestContext &context,
+    uint64_t sessionGeneration) {
+    if (meetingId.isEmpty() || _sessionInvalidated ||
+        !_sessionManager.isLoggedIn() || _sessionManager.isSessionInvalidating()) {
+        return;
+    }
+    auto notified = [context, sessionGeneration](bool ok, bool, const HttpError &error) {
+        livekit::diagnostic::Event event;
+        event.kind = livekit::diagnostic::EventKind::MeetingBackendNotificationCompleted;
+        event.thread_role = livekit::diagnostic::ThreadRole::Ui;
+        event.context.anonymous_session_id.Assign(context.anonymousSessionId.toStdString());
+        event.context.parent_operation_id.Assign(context.parentOperationId.toStdString());
+        event.context.request_id.Assign(error.requestId.toStdString());
+        event.context.session_generation = sessionGeneration;
+        event.context.has_session_generation = true;
+        event.route = livekit::diagnostic::Route::LeaveMeeting;
+        event.outcome = ok ? livekit::diagnostic::Outcome::Success
+                           : livekit::diagnostic::Outcome::Failure;
+        event.error_layer = DiagnosticLayer(error.failureLayer);
+        event.http_status = error.httpStatus;
+        event.network_error = error.networkError;
+        event.business_code = error.businessCode;
+        if (!ok) event.error_code = livekit::diagnostic::ErrorCode::Unknown;
+        livekit::diagnostic::EmitBusinessEvent(event);
+    };
+    if (_admissionBackend.leaveMeetingWithContext) {
+        _admissionBackend.leaveMeetingWithContext(meetingId, std::move(notified), context);
+    } else if (_admissionBackend.leaveMeeting) {
+        _admissionBackend.leaveMeeting(meetingId, std::move(notified));
+    }
 }
 
 void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
@@ -3872,7 +3913,11 @@ void MeetingCoordinator::failRoomStartupOnUiThread(
     // leave an audio-only or video-only startup publication behind.
     QPointer<MeetingCoordinator> owner(this);
     const auto admission = _admissionGeneration;
+    const QString meetingId = _currentMeetingId;
+    const auto leaveContext = admissionHttpContext();
     setState(MeetingState::Leaving, QCoreApplication::translate("MeetingUI", "Local media startup failed. Rolling back the room session..."));
+    if (!owner || owner->_admissionGeneration != admission) return;
+    owner->notifyBackendLeaveBestEffort(meetingId, leaveContext, sessionGeneration);
     if (!owner || owner->_admissionGeneration != admission) return;
     stopRoomSession([owner, admission, title, detail] {
         if (!owner || owner->_admissionGeneration != admission || owner->_sessionInvalidated) return;
