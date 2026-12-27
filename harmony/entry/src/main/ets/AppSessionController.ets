@@ -21,6 +21,7 @@ import {
   AiSecretStoragePolicy,
   AppearanceMode,
   AppLanguage,
+  AppLocale,
   AppStrings,
   AppUpdateUiState,
   AuthSession,
