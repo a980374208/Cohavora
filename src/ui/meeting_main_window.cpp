@@ -1082,6 +1082,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	};
 	hostBridge.setLanguage = [](const QString &langId) {
 		AppTranslation::setLanguage(AppTranslation::languageFromId(langId));
+		QApplication::setLayoutDirection(Qt::LeftToRight);
 		return true;
 	};
 	const auto ensureUpdateService = [this]() -> Cohavora::Update::UpdateService * {

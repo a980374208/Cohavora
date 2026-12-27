@@ -2294,21 +2294,13 @@ internal class MeetingAssistantSession(
         val blocks = ArrayList<String>()
         val custom = profile.systemPrompt.trim()
         if (custom.isNotEmpty()) blocks.add(custom)
+        val activeLang = AppLocale.resolveEffectiveLanguage()
         blocks.add(
-            when (AppLocale.resolveEffectiveLanguage()) {
-                ResolvedAppLanguage.Chinese ->
-                    "[Response Language]\n" +
-                        "Current application language setting: Simplified Chinese (zh_CN).\n" +
-                        "Always reply in Simplified Chinese, and write any <cohavora_followups> button labels and prompts in Simplified Chinese, " +
-                        "regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — " +
-                        "unless the user explicitly asks you to reply or translate into another language."
-                ResolvedAppLanguage.English ->
-                    "[Response Language]\n" +
-                        "Current application language setting: English (en_US).\n" +
-                        "Always reply in English, and write any <cohavora_followups> button labels and prompts in English, " +
-                        "regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — " +
-                        "unless the user explicitly asks you to reply or translate into another language."
-            }
+            "[Response Language]\n" +
+                "Current application language setting: ${activeLang.englishName} (${activeLang.canonicalId}).\n" +
+                "Always reply in ${activeLang.englishName}, and write any <cohavora_followups> button labels and prompts in ${activeLang.englishName}, " +
+                "regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — " +
+                "unless the user explicitly asks you to reply or translate into another language."
         )
 
         blocks.add(buildLocalClockPrompt())

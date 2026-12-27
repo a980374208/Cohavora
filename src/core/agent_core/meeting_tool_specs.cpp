@@ -432,10 +432,10 @@ std::vector<MeetingToolSpec> BuildCatalog() {
             {"meeting_details_e2ee", MakeProp("boolean", "Enable E2EE for scheduled meeting details.")},
             {"all_meetings_e2ee", MakeProp("boolean", "Require E2EE for all meetings.")},
             {"clear_e2ee_key", MakeProp("boolean", "Clear in-memory E2EE key.")},
-            {"theme", MakeProp("string", "UI theme (Desktop: 'system', 'light', 'dark', 'teal'; Mobile: 'obsidian', 'teal', 'business_light', 'dark', 'light').")},
+            {"theme", MakeProp("string", "UI theme (Desktop: 'system', 'light', 'dark', 'teal'; Mobile: 'system', 'obsidian', 'teal', 'business_light', 'dark', 'light').")},
             {"visual_effect_mode", MakeProp("string", "Background effect mode ('off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours').")},
             {"panel_opacity_percent", MakeProp("integer", "Glass panel opacity percent (40-100).")},
-            {"language", MakeProp("string", "UI language ('system', 'zh_CN', 'en_US').")},
+            {"language", MakeProp("string", "UI language ('system', 'en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'de_DE', 'es_ES', 'fr_FR', 'it_IT', 'ko_KR', 'pt_BR', 'ru_RU', 'tr_TR', 'pl_PL', 'cs_CZ', 'ar_SA', 'vi_VN', 'id_ID').")},
             {"audio_route", MakeProp("string", "Audio output route ('speaker', 'bluetooth', 'earpiece', 'system', 'wired_headset', 'nearlink', 'usb_audio').")},
             {"keep_screen_on", MakeProp("boolean", "Keep screen awake during meetings.")},
             {"prefer_front_camera", MakeProp("boolean", "Prefer front camera on mobile.")},
@@ -1059,7 +1059,7 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
             if (!ReadOptionalText(args, "theme", 32, has, raw, err)) return false;
             raw = ToLowerAscii(raw);
             const bool valid = (filter.platform == ToolPlatformProfile::Mobile)
-                ? (raw == "dark" || raw == "obsidian" || raw == "teal" ||
+                ? (raw == "system" || raw == "dark" || raw == "obsidian" || raw == "teal" ||
                    raw == "light" || raw == "business_light")
                 : (raw == "system" || raw == "light" || raw == "dark" || raw == "teal");
             if (!valid) {

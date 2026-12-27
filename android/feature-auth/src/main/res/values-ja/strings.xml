@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">空間オーディオ・HDコラボレーション</string>
+    <string name="auth_tab_account_login">サインイン</string>
+    <string name="auth_tab_register">サインアップ</string>
+    <string name="auth_resume_encrypted_session">暗号化セッションを再開 · %s</string>
+    <string name="auth_resume_btn">再開</string>
+    <string name="auth_account_label">メールアドレス / 社員番号</string>
+    <string name="auth_password_label">パスワード</string>
+    <string name="auth_toggle_password_cd">パスワードの表示を切り替え</string>
+    <string name="auth_remember_session">セッションを記憶する</string>
+    <string name="auth_auto_resume_login">自動サインイン</string>
+    <string name="auth_login_btn">Cohavora にサインイン</string>
+    <string name="auth_biometric_login_btn">指紋 / 顔認証でサインイン</string>
+    <string name="auth_biometric_prompt_title">生体認証</string>
+    <string name="auth_biometric_prompt_subtitle">Cohavora にログインするため本人確認を行ってください（%s）</string>
+    <string name="auth_biometric_prompt_cancel">キャンセル</string>
+    <string name="auth_biometric_not_enrolled">この端末には指紋または顔が登録されていません。先にシステム設定で有効にしてください</string>
+    <string name="auth_biometric_unavailable">この端末では生体認証を利用できません。パスワードでサインインしてください</string>
+    <string name="auth_biometric_failed">生体認証に失敗しました。もう一度お試しいただくか、パスワードでサインインしてください</string>
+    <string name="auth_biometric_hardware_protected_badge">ハードウェア生体認証保護が有効です</string>
+    <string name="auth_biometric_use_password">パスワードを使用</string>
+    <string name="auth_biometric_switch_account_clear">アカウントを切り替え / 認証情報を消去</string>
+    <string name="auth_biometric_back_to_unlock">指紋 / 顔認証サインインに戻る</string>
+    <string name="auth_reg_account_label">勤務先メール / 電話番号</string>
+    <string name="auth_reg_nickname_label">表示名</string>
+    <string name="auth_reg_password_label">パスワード（6文字以上）</string>
+    <string name="auth_registering_btn">アカウントを作成中…</string>
+    <string name="auth_register_btn">アカウントを作成</string>
+    <string name="auth_advanced_server_settings">サーバー詳細設定</string>
+    <string name="auth_server_url_label">アプリサーバー (REST / WS)</string>
+    <string name="auth_reg_server_url_label">登録・認証サーバー</string>
+    <string name="auth_allow_http_title">安全でない HTTP を許可（デバッグ）</string>
+    <string name="auth_allow_http_subtitle">localhost または LAN デバッグ専用です。本番環境ではオフにしてください</string>
+</resources>

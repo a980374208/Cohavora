@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">尚未設定 Cohavora 伺服器網址</string>
+    <string name="net_endpoint_invalid_url">無效的伺服器網址格式（僅支援不含憑證的 http/https）</string>
+    <string name="net_endpoint_insecure_blocked">安全性原則已封鎖非 HTTPS 網址（請在進階設定中啟用偵錯覆寫）</string>
+    <string name="net_err_missing_credentials">請輸入帳號與密碼</string>
+    <string name="net_err_login_missing_credentials">登入回應缺少有效憑證</string>
+    <string name="net_err_register_invalid_credentials">帳號不可為空，且密碼至少須為 6 個字元</string>
+    <string name="net_instant_meeting_title_format">%1$s 的即時會議</string>
+    <string name="net_err_instant_meeting_missing_livekit">即時會議回應缺少 LiveKit 憑證</string>
+    <string name="net_err_invalid_meeting_id">請輸入有效的會議 ID</string>
+    <string name="net_err_parse_room_credentials">無法解析加入會議室的憑證</string>
+    <string name="net_agent_translator_name">Cohavora Android 翻譯</string>
+    <string name="net_agent_transcriber_name">Cohavora Android 字幕</string>
+    <string name="net_err_parse_meeting_detail">無法解析會議詳情</string>
+    <string name="net_err_parse_booking_response">無法解析會議預約回應</string>
+    <string name="net_err_invalid_meeting_or_host">無效的會議 ID 或主持人識別碼</string>
+    <string name="net_err_missing_remove_targets">未指定要移出的有效與會者</string>
+    <string name="net_err_server_remove_participants_failed">伺服器無法移出指定的與會者</string>
+    <string name="net_err_not_logged_in">請先登入 Cohavora</string>
+    <string name="net_err_request_superseded">因工作階段變更，已取消要求</string>
+    <string name="net_err_invalid_server_url">無效的伺服器網址</string>
+    <string name="net_err_response_too_large">伺服器回應超過大小限制</string>
+    <string name="net_err_redirect_rejected">伺服器傳回了禁止的重導向 (%1$d)</string>
+    <string name="net_err_request_failed_code">要求失敗 (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d 服務錯誤</string>
+    <string name="net_err_parse_json_response">無法解析伺服器 JSON 回應</string>
+    <string name="net_err_network_connect_failed">網路連線失敗</string>
+    <string name="net_err_network_request_failed">網路要求失敗</string>
+    <string name="net_default_video_meeting_title">視訊會議 %1$s</string>
+    <string name="net_default_host_name">主持人</string>
+    <string name="net_default_department_name">組織成員</string>
+    <string name="net_default_job_title">成員</string>
+    <string name="net_default_external_contact">外部聯絡人</string>
+    <string name="net_default_contact_request_greeting">要求將您加為聯絡人</string>
+    <string name="net_time_range_instant">即時會議</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d 分鐘</string>
+    <string name="net_pwd_err_current_required">請輸入目前密碼。</string>
+    <string name="net_pwd_err_length">密碼長度須為 6-16 個字元。</string>
+    <string name="net_pwd_err_mismatch">兩次輸入的新密碼不相符。</string>
+    <string name="net_pwd_err_same_as_current">新密碼不能與目前密碼相同。</string>
+</resources>

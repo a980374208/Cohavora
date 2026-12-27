@@ -81,28 +81,62 @@ object AppLocale {
         return Locale.getDefault()
     }
 
+    fun resolveFromLocale(locale: Locale): ResolvedAppLanguage {
+        val lang = locale.language.lowercase(Locale.ROOT)
+        val script = locale.script.lowercase(Locale.ROOT)
+        val country = locale.country.uppercase(Locale.ROOT)
+        return when (lang) {
+            "zh" -> if (script == "hant" || country == "TW" || country == "HK" || country == "MO") {
+                ResolvedAppLanguage.TraditionalChinese
+            } else {
+                ResolvedAppLanguage.Chinese
+            }
+            "ja" -> ResolvedAppLanguage.Japanese
+            "de" -> ResolvedAppLanguage.German
+            "es" -> ResolvedAppLanguage.Spanish
+            "fr" -> ResolvedAppLanguage.French
+            "it" -> ResolvedAppLanguage.Italian
+            "ko" -> ResolvedAppLanguage.Korean
+            "pt" -> ResolvedAppLanguage.PortugueseBrazil
+            "ru" -> ResolvedAppLanguage.Russian
+            "tr" -> ResolvedAppLanguage.Turkish
+            "pl" -> ResolvedAppLanguage.Polish
+            "cs" -> ResolvedAppLanguage.Czech
+            "ar" -> ResolvedAppLanguage.Arabic
+            "vi" -> ResolvedAppLanguage.Vietnamese
+            "id", "in" -> ResolvedAppLanguage.Indonesian
+            else -> ResolvedAppLanguage.English
+        }
+    }
+
     fun resolveEffectiveLanguage(
         preference: AppLanguage = selectedLanguage,
         systemLocale: Locale = currentSystemLocale()
     ): ResolvedAppLanguage = when (preference) {
-        AppLanguage.Chinese -> ResolvedAppLanguage.Chinese
+        AppLanguage.System -> resolveFromLocale(systemLocale)
         AppLanguage.English -> ResolvedAppLanguage.English
-        AppLanguage.System -> {
-            if (systemLocale.language.equals("zh", ignoreCase = true)) {
-                ResolvedAppLanguage.Chinese
-            } else {
-                ResolvedAppLanguage.English
-            }
-        }
+        AppLanguage.Chinese -> ResolvedAppLanguage.Chinese
+        AppLanguage.TraditionalChinese -> ResolvedAppLanguage.TraditionalChinese
+        AppLanguage.Japanese -> ResolvedAppLanguage.Japanese
+        AppLanguage.German -> ResolvedAppLanguage.German
+        AppLanguage.Spanish -> ResolvedAppLanguage.Spanish
+        AppLanguage.French -> ResolvedAppLanguage.French
+        AppLanguage.Italian -> ResolvedAppLanguage.Italian
+        AppLanguage.Korean -> ResolvedAppLanguage.Korean
+        AppLanguage.PortugueseBrazil -> ResolvedAppLanguage.PortugueseBrazil
+        AppLanguage.Russian -> ResolvedAppLanguage.Russian
+        AppLanguage.Turkish -> ResolvedAppLanguage.Turkish
+        AppLanguage.Polish -> ResolvedAppLanguage.Polish
+        AppLanguage.Czech -> ResolvedAppLanguage.Czech
+        AppLanguage.Arabic -> ResolvedAppLanguage.Arabic
+        AppLanguage.Vietnamese -> ResolvedAppLanguage.Vietnamese
+        AppLanguage.Indonesian -> ResolvedAppLanguage.Indonesian
     }
 
     fun localeFor(
         preference: AppLanguage = selectedLanguage,
         systemLocale: Locale = currentSystemLocale()
-    ): Locale = when (resolveEffectiveLanguage(preference, systemLocale)) {
-        ResolvedAppLanguage.Chinese -> Locale.SIMPLIFIED_CHINESE
-        ResolvedAppLanguage.English -> Locale.US
-    }
+    ): Locale = resolveEffectiveLanguage(preference, systemLocale).locale
 
     fun selectedLanguage(): AppLanguage = selectedLanguage
 
@@ -133,7 +167,8 @@ object AppLocale {
             val config = Configuration(ctx.resources.configuration)
             config.setLocale(targetLocale)
             config.setLocales(LocaleList(targetLocale))
-            config.setLayoutDirection(targetLocale)
+            // Keep LTR layout chrome across all locales (including Arabic with BiDi text).
+            config.setLayoutDirection(Locale.US)
             val res = ctx.createConfigurationContext(config).resources
             cachedLocale = targetLocale
             cachedResources = res
@@ -148,7 +183,8 @@ object AppLocale {
         val config = Configuration(base.resources.configuration)
         config.setLocale(locale)
         config.setLocales(LocaleList(locale))
-        config.setLayoutDirection(locale)
+        // Keep LTR layout chrome across all locales (including Arabic with BiDi text).
+        config.setLayoutDirection(Locale.US)
         val localized = base.createConfigurationContext(config)
         return LocalizedContextWrapper(base, localized)
     }
@@ -157,10 +193,11 @@ object AppLocale {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         runCatching {
             val manager = context.getSystemService(LocaleManager::class.java) ?: return
-            val targetList = when (preference) {
-                AppLanguage.System -> LocaleList.getEmptyLocaleList()
-                AppLanguage.Chinese -> LocaleList.forLanguageTags("zh-CN")
-                AppLanguage.English -> LocaleList.forLanguageTags("en-US")
+            val targetList = if (preference == AppLanguage.System) {
+                LocaleList.getEmptyLocaleList()
+            } else {
+                val resolved = resolveEffectiveLanguage(preference)
+                LocaleList.forLanguageTags(resolved.androidPerAppTag)
             }
             if (manager.applicationLocales != targetList) {
                 manager.applicationLocales = targetList
@@ -177,11 +214,7 @@ object AppLocale {
                 AppLanguage.System
             } else {
                 val primary = locales[0]
-                if (primary.language.equals("zh", ignoreCase = true)) {
-                    AppLanguage.Chinese
-                } else {
-                    AppLanguage.English
-                }
+                AppLanguage.fromId(resolveFromLocale(primary).canonicalId)
             }
         }.getOrNull()
     }

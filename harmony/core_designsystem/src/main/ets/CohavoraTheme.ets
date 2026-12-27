@@ -16,6 +16,7 @@ export const COHAVORA_CUSTOM_THEME_BG_RGB_KEY: string = 'cohavora_custom_theme_b
 export const COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY: string = 'cohavora_custom_theme_mean_luma';
 export const COHAVORA_USER_THEME_MODE_KEY: string = 'cohavora_user_appearance_mode';
 export const COHAVORA_THEME_MODE_KEY: string = 'cohavora_appearance_mode';
+export const COHAVORA_SYSTEM_DARK_KEY: string = 'cohavora_system_dark';
 export const COHAVORA_VISUAL_EFFECT_MODES: Array<string> = [
   'off',
   'nebula',
@@ -143,6 +144,8 @@ export const BUSINESS_LIGHT_PALETTE: CohavoraPalette = {
 
 export function paletteForMode(mode: AppearanceMode): CohavoraPalette {
   switch (mode) {
+    case AppearanceMode.SYSTEM:
+      return CohavoraTheme.isSystemDarkMode() ? OBSIDIAN_PALETTE : BUSINESS_LIGHT_PALETTE;
     case AppearanceMode.OBSIDIAN:
       return OBSIDIAN_PALETTE;
     case AppearanceMode.BUSINESS_LIGHT:
@@ -162,13 +165,32 @@ export class CohavoraTheme {
     CohavoraTheme.syncEffectiveAppearanceMode();
   }
 
+  public static isSystemDarkMode(): boolean {
+    return AppStorage.get<boolean>(COHAVORA_SYSTEM_DARK_KEY) ?? false;
+  }
+
+  public static setSystemDarkMode(isDark: boolean): void {
+    AppStorage.setOrCreate(COHAVORA_SYSTEM_DARK_KEY, isDark);
+    CohavoraTheme.syncEffectiveAppearanceMode();
+  }
+
+  public static resolveBaseAppearanceMode(userMode: AppearanceMode): AppearanceMode {
+    if (userMode === AppearanceMode.SYSTEM) {
+      return CohavoraTheme.isSystemDarkMode() ? AppearanceMode.OBSIDIAN : AppearanceMode.BUSINESS_LIGHT;
+    }
+    return userMode;
+  }
+
   public static initDefaults(
-    mode: AppearanceMode = AppearanceMode.TEAL,
+    mode: AppearanceMode = AppearanceMode.SYSTEM,
     topInsetVp: number = 0,
-    bottomInsetVp: number = 0
+    bottomInsetVp: number = 0,
+    systemDark: boolean = false
   ): void {
+    AppStorage.setOrCreate(COHAVORA_EFFECT_KEY, 'off');
+    AppStorage.setOrCreate(COHAVORA_SYSTEM_DARK_KEY, systemDark);
     AppStorage.setOrCreate(COHAVORA_USER_THEME_MODE_KEY, mode);
-    AppStorage.setOrCreate(COHAVORA_THEME_MODE_KEY, mode);
+    CohavoraTheme.syncEffectiveAppearanceMode();
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_LOADED_KEY, false);
     AppStorage.setOrCreate(COHAVORA_PANEL_OPACITY_DELTA_KEY, 0);
     AppStorage.setOrCreate(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY, 0);
@@ -211,7 +233,13 @@ export class CohavoraTheme {
 
   public static normalizeVisualEffectMode(raw: string | undefined | null): string {
     const normalized: string = (raw ?? '').trim().toLowerCase();
-    return COHAVORA_VISUAL_EFFECT_MODES.indexOf(normalized) >= 0 ? normalized : 'nebula';
+    if (normalized === 'moonlight') {
+      return 'nebula';
+    }
+    if (normalized === 'simple') {
+      return 'off';
+    }
+    return COHAVORA_VISUAL_EFFECT_MODES.indexOf(normalized) >= 0 ? normalized : 'off';
   }
 
   public static visualEffectModeCode(raw: string | undefined | null): number {
@@ -234,7 +262,7 @@ export class CohavoraTheme {
       case 'custom':
         return 8;
       default:
-        return 1;
+        return 0;
     }
   }
 
@@ -279,7 +307,7 @@ export class CohavoraTheme {
       return raw;
     }
     const fallback: AppearanceMode | undefined = AppStorage.get<AppearanceMode>(COHAVORA_THEME_MODE_KEY);
-    return fallback !== undefined ? fallback : AppearanceMode.TEAL;
+    return fallback !== undefined ? fallback : AppearanceMode.SYSTEM;
   }
 
   private static appearanceToTone(mode: AppearanceMode): number {
@@ -306,17 +334,18 @@ export class CohavoraTheme {
 
   public static syncEffectiveAppearanceMode(): void {
     const userMode: AppearanceMode = CohavoraTheme.getUserAppearanceMode();
+    const baseMode: AppearanceMode = CohavoraTheme.resolveBaseAppearanceMode(userMode);
     const effectMode: string = CohavoraTheme.normalizeVisualEffectMode(
       AppStorage.get<string>(COHAVORA_EFFECT_KEY)
     );
     const hasCustom: boolean = CohavoraTheme.hasCustomThemeLoaded();
-    let effective: AppearanceMode = userMode;
+    let effective: AppearanceMode = baseMode;
     if (effectMode === 'custom' && hasCustom && CohavoraTheme.toneResolver !== null) {
       const policy: number = AppStorage.get<number>(COHAVORA_CUSTOM_THEME_TONE_POLICY_KEY) ?? 0;
       const bgRgb: number = (AppStorage.get<number>(COHAVORA_CUSTOM_THEME_BG_RGB_KEY) ?? 0) >>> 0;
       const meanLuma: number = AppStorage.get<number>(COHAVORA_CUSTOM_THEME_MEAN_LUMA_KEY) ?? -1;
       const resolvedTone: number = CohavoraTheme.toneResolver(
-        CohavoraTheme.appearanceToTone(userMode),
+        CohavoraTheme.appearanceToTone(baseMode),
         policy,
         bgRgb,
         Number.isFinite(meanLuma) ? meanLuma : -1
@@ -333,7 +362,10 @@ export class CohavoraTheme {
 
   public static getAppearanceMode(): AppearanceMode {
     const raw: AppearanceMode | undefined = AppStorage.get<AppearanceMode>(COHAVORA_THEME_MODE_KEY);
-    return raw !== undefined ? raw : AppearanceMode.TEAL;
+    if (raw !== undefined && raw !== AppearanceMode.SYSTEM) {
+      return raw;
+    }
+    return CohavoraTheme.isSystemDarkMode() ? AppearanceMode.OBSIDIAN : AppearanceMode.BUSINESS_LIGHT;
   }
 
   public static currentPalette(): CohavoraPalette {

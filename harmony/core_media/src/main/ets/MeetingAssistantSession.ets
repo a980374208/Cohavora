@@ -8,6 +8,7 @@ import {
   AiChatMode,
   AiProtocolDialect,
   AppLanguage,
+  AppLocale,
   AppStrings,
   ChatMessage,
   CopilotContextChipKind,
@@ -2536,24 +2537,16 @@ export class MeetingAssistantSession {
         'Use read tools only when live meeting, schedule, contact, or settings data is needed. Reply concisely and accurately.'
       );
     }
-    const langCode: 'zh' | 'en' = AppStrings.currentLanguageCode();
-    if (langCode === 'zh') {
-      blocks.push(
-        '[Response Language]\n' +
-        'Current application language setting: Simplified Chinese (zh_CN).\n' +
-        'Always reply in Simplified Chinese, and write any <cohavora_followups> button labels and prompts in Simplified Chinese, ' +
-        'regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — ' +
-        'unless the user explicitly asks you to reply or translate into another language.'
-      );
-    } else {
-      blocks.push(
-        '[Response Language]\n' +
-        'Current application language setting: English (en_US).\n' +
-        'Always reply in English, and write any <cohavora_followups> button labels and prompts in English, ' +
-        'regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — ' +
-        'unless the user explicitly asks you to reply or translate into another language.'
-      );
-    }
+    const langCode: string = AppStrings.currentLanguageCode();
+    const langEnglishName: string = AppLocale.englishNameForCode(langCode);
+    const langCanonicalId: string = AppLocale.canonicalIdForCode(langCode);
+    blocks.push(
+      '[Response Language]\n' +
+      `Current application language setting: ${langEnglishName} (${langCanonicalId}).\n` +
+      `Always reply in ${langEnglishName}, and write any <cohavora_followups> button labels and prompts in ${langEnglishName}, ` +
+      'regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — ' +
+      'unless the user explicitly asks you to reply or translate into another language.'
+    );
 
     blocks.push(this.buildLocalClockPrompt());
 

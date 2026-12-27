@@ -167,18 +167,39 @@ std::optional<QString> parseThemeInput(const QString &raw) {
 }
 
 std::optional<QString> parseLanguageInput(const QString &raw) {
-	const QString norm = raw.trimmed().toLower();
+	QString norm = raw.trimmed().toLower();
+	norm.replace(QLatin1Char('-'), QLatin1Char('_'));
 	if (norm == QStringLiteral("system") || norm == QStringLiteral("auto") || norm == QStringLiteral("follow_system")) {
 		return QStringLiteral("system");
 	}
-	if (norm == QStringLiteral("zh_cn") || norm == QStringLiteral("zh-cn") ||
-		norm == QStringLiteral("zh") || norm == QStringLiteral("chinese")) {
+	if (norm == QStringLiteral("zh_tw") || norm == QStringLiteral("zh_hant") ||
+		norm == QStringLiteral("zh_hk") || norm == QStringLiteral("zh_mo") ||
+		norm == QStringLiteral("traditional_chinese")) {
+		return QStringLiteral("zh_TW");
+	}
+	if (norm == QStringLiteral("zh_cn") || norm == QStringLiteral("zh") ||
+		norm == QStringLiteral("zh_hans") || norm == QStringLiteral("chinese") ||
+		norm == QStringLiteral("simplified_chinese")) {
 		return QStringLiteral("zh_CN");
 	}
-	if (norm == QStringLiteral("en_us") || norm == QStringLiteral("en-us") ||
-		norm == QStringLiteral("en") || norm == QStringLiteral("english")) {
+	if (norm == QStringLiteral("en_us") || norm == QStringLiteral("en") || norm == QStringLiteral("english")) {
 		return QStringLiteral("en_US");
 	}
+	if (norm == QStringLiteral("ja_jp") || norm == QStringLiteral("ja") || norm == QStringLiteral("japanese")) return QStringLiteral("ja_JP");
+	if (norm == QStringLiteral("de_de") || norm == QStringLiteral("de") || norm == QStringLiteral("german")) return QStringLiteral("de_DE");
+	if (norm == QStringLiteral("es_es") || norm == QStringLiteral("es") || norm == QStringLiteral("spanish")) return QStringLiteral("es_ES");
+	if (norm == QStringLiteral("fr_fr") || norm == QStringLiteral("fr") || norm == QStringLiteral("french")) return QStringLiteral("fr_FR");
+	if (norm == QStringLiteral("it_it") || norm == QStringLiteral("it") || norm == QStringLiteral("italian")) return QStringLiteral("it_IT");
+	if (norm == QStringLiteral("ko_kr") || norm == QStringLiteral("ko") || norm == QStringLiteral("korean")) return QStringLiteral("ko_KR");
+	if (norm == QStringLiteral("pt_br") || norm == QStringLiteral("pt") || norm == QStringLiteral("portuguese")) return QStringLiteral("pt_BR");
+	if (norm == QStringLiteral("ru_ru") || norm == QStringLiteral("ru") || norm == QStringLiteral("russian")) return QStringLiteral("ru_RU");
+	if (norm == QStringLiteral("tr_tr") || norm == QStringLiteral("tr") || norm == QStringLiteral("turkish")) return QStringLiteral("tr_TR");
+	if (norm == QStringLiteral("pl_pl") || norm == QStringLiteral("pl") || norm == QStringLiteral("polish")) return QStringLiteral("pl_PL");
+	if (norm == QStringLiteral("cs_cz") || norm == QStringLiteral("cs") || norm == QStringLiteral("czech")) return QStringLiteral("cs_CZ");
+	if (norm == QStringLiteral("ar_sa") || norm == QStringLiteral("ar") || norm == QStringLiteral("arabic")) return QStringLiteral("ar_SA");
+	if (norm == QStringLiteral("vi_vn") || norm == QStringLiteral("vi") || norm == QStringLiteral("vietnamese")) return QStringLiteral("vi_VN");
+	if (norm == QStringLiteral("id_id") || norm == QStringLiteral("id") || norm == QStringLiteral("in") ||
+		norm == QStringLiteral("in_id") || norm == QStringLiteral("indonesian")) return QStringLiteral("id_ID");
 	return std::nullopt;
 }
 
@@ -552,7 +573,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 			QStringLiteral("Glass panel opacity percent (Settings > General > Appearance & Language > Panel Opacity): integer 40 to 100.")));
 		props.insert(QStringLiteral("language"), makeProp(
 			QStringLiteral("string"),
-			QStringLiteral("Application UI language (Settings > General > Language, applies immediately and is saved for the next launch): pass 'system' (Follow system), 'zh_CN' (Simplified Chinese), or 'en_US' (English).")));
+			QStringLiteral("Application UI language (Settings > General > Language, applies immediately and is saved for the next launch): pass 'system', 'en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'de_DE', 'es_ES', 'fr_FR', 'it_IT', 'ko_KR', 'pt_BR', 'ru_RU', 'tr_TR', 'pl_PL', 'cs_CZ', 'ar_SA', 'vi_VN', or 'id_ID'.")));
 		props.insert(QStringLiteral("camera_device_id"), makeProp(
 			QStringLiteral("string"),
 			QStringLiteral("Preferred camera device ID (from list_media_devices, or empty string for default).")));
@@ -886,7 +907,7 @@ void MeetingToolRegistry::registerClientSettingsTools() {
 				const QString raw = args.value(QStringLiteral("language")).toString();
 				const auto langOpt = parseLanguageInput(raw);
 				if (!langOpt.has_value()) {
-					outError = QStringLiteral("Invalid language '%1'. Use system, zh_CN, or en_US.").arg(raw);
+					outError = QStringLiteral("Invalid language '%1'. Use system, en_US, zh_CN, zh_TW, ja_JP, de_DE, es_ES, fr_FR, it_IT, ko_KR, pt_BR, ru_RU, tr_TR, pl_PL, cs_CZ, ar_SA, vi_VN, or id_ID.").arg(raw);
 					return false;
 				}
 				out.normalizedArgs.insert(QStringLiteral("language"), *langOpt);

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">戻る</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + 16:9 ホワイトボード同期</string>
+    <string name="wb_demo_page2_title">2ページ目 · 横向きマルチビュースケッチ</string>
+    <string name="wb_title">ホワイトボード</string>
+    <string name="wb_subtitle_locked">ロック中 · 主催者のみロック解除可能</string>
+    <string name="wb_subtitle_locked_host">ロック中 · 主催者のみ編集・ロック解除可能</string>
+    <string name="wb_subtitle_readonly">読み取り専用 · %s</string>
+    <string name="wb_subtitle_local">ローカルボード · 複数ページ・PNG 書き出し対応</string>
+    <string name="wb_err_cannot_edit">現在編集は無効です</string>
+    <string name="wb_undo_cd">元に戻す</string>
+    <string name="wb_redo_cd">やり直す</string>
+    <string name="wb_err_only_host_lock">主催者または管理者のみホワイトボードをロックできます</string>
+    <string name="wb_lock_cd">共同編集ロック</string>
+    <string name="wb_export_success">%1$d ページ目を書き出しました：%2$s (%3$d KB)</string>
+    <string name="wb_export_failed">エクスポートに失敗しました: %s</string>
+    <string name="wb_export_btn">エクスポート</string>
+    <string name="wb_err_locked_edit">ホワイトボードはロック中です。主催者のみ編集できます</string>
+    <string name="wb_err_readonly_mode">読み取り専用モード</string>
+    <string name="wb_err_locked_draw">ホワイトボードはロック中です。主催者のみ描画できます</string>
+    <string name="wb_default_annotation_text">注釈</string>
+    <string name="wb_prev_page_cd">前のページ</string>
+    <string name="wb_err_only_host_switch_page">主催者または管理者のみページを切り替えられます</string>
+    <string name="wb_next_page_cd">次のページ</string>
+    <string name="wb_add_page_cd">ページを追加</string>
+    <string name="wb_zoom_reset">%d%% リセット</string>
+    <string name="wb_landscape_btn">横向き</string>
+    <string name="wb_portrait_btn">縦向き</string>
+    <string name="wb_orientation_cd">画面の向きを切り替え</string>
+    <string name="wb_paper_mode">白紙</string>
+    <string name="wb_chalkboard_mode">黒板</string>
+    <string name="wb_stroke_thin">細</string>
+    <string name="wb_stroke_medium">中</string>
+    <string name="wb_stroke_thick">太</string>
+    <string name="wb_err_only_host_clear">主催者または管理者のみこのページを消去できます</string>
+    <string name="wb_cleared_toast">現在のページを消去しました</string>
+    <string name="wb_clear_cd">クリア</string>
+    <string name="wb_text_dialog_title">テキスト注釈を挿入</string>
+    <string name="wb_text_dialog_placeholder">注釈テキストを入力</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">キャンセル</string>
+</resources>

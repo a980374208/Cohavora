@@ -66,7 +66,10 @@ android {
     }
 
     androidResources {
-        localeFilters += listOf("en", "zh", "zh-rCN")
+        localeFilters += listOf(
+            "en", "zh", "zh-rCN", "zh-rTW", "ja", "de", "es", "fr", "it",
+            "ko", "pt", "pt-rBR", "ru", "tr", "pl", "cs", "ar", "vi", "in", "id"
+        )
     }
 
     sourceSets {

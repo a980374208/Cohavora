@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Anmerkungen aktiv</string>
+    <string name="anno_mode_annotate">Anmerken</string>
+    <string name="anno_mode_passthrough">Durchreichen</string>
+    <string name="anno_undo_cd">Rückgängig</string>
+    <string name="anno_exit_btn">Beenden</string>
+    <string name="anno_demo_badge">Review-Deck · Darunterliegende Ebene</string>
+    <string name="anno_hint_passthrough">Tippen Sie durch das Overlay auf die Karten darunter</string>
+    <string name="anno_hint_draw">Wischen Sie beliebig über den Bildschirm, um Anmerkungen zu zeichnen</string>
+    <string name="anno_card1_title">1. Android Zero-Copy-Rendering &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Dekodierte Frames fließen direkt in die SurfaceView-GLES2-Pipeline; lokale Bildschirmfreigabe leitet MediaProjection direkt an SurfaceVideoCodec weiter.</string>
+    <string name="anno_card2_title">2. App-übergreifende Overlay-Berechtigung (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Overlay-Berechtigung erteilt. Die schwebende Anmerkungskugel bleibt über anderen Apps aktiv.</string>
+    <string name="anno_card2_perm_missing">Für Anmerkungen über Drittanbieter-Apps ist die Overlay-Berechtigung erforderlich.</string>
+    <string name="anno_passthrough_test_toast">Durchreichen erfolgreich: Darunterliegende Test-Schaltfläche ausgelöst!</string>
+    <string name="anno_test_passthrough_btn">Durchreichen testen</string>
+    <string name="anno_grant_overlay_btn">Overlay-Berechtigung erteilen</string>
+    <string name="anno_overlay_stopped_toast">App-übergreifende Overlay-Anmerkung beendet</string>
+    <string name="anno_overlay_started_toast">Overlay-Kugel gestartet. Wechseln Sie zu einer beliebigen App, um zu zeichnen.</string>
+    <string name="anno_stop_overlay_btn">Schwebende Kugel schließen</string>
+    <string name="anno_start_overlay_btn">Schwebende Kugel starten</string>
+    <string name="anno_expand_tools_cd">Anmerkungswerkzeuge ausklappen</string>
+    <string name="anno_clear_cd">Leeren</string>
+    <string name="anno_collapse_fab_cd">Zu Kugel einklappen</string>
+    <string name="anno_color_red">Rot</string>
+    <string name="anno_color_blue">Blau</string>
+    <string name="anno_color_cyan">Cyan</string>
+    <string name="anno_color_orange">Orange</string>
+    <string name="anno_color_purple">Violett</string>
+    <string name="anno_overlay_mode_passthrough">Durchklick</string>
+    <string name="anno_overlay_mode_draw">Zeichnen</string>
+    <string name="anno_overlay_mode_viewers">Nur für Betrachter</string>
+    <string name="anno_viewer_only_hint">Nur Betrachter sehen Striche und den Laserpointer.</string>
+    <string name="anno_overlay_undo">Rückgängig</string>
+    <string name="anno_overlay_clear">Leeren</string>
+    <string name="anno_overlay_collapse">Ausblenden</string>
+    <string name="anno_overlay_close">Schließen</string>
+</resources>

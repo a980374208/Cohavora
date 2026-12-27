@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">URL serveru Cohavora není nakonfigurována</string>
+    <string name="net_endpoint_invalid_url">Neplatný formát URL serveru (podporováno je pouze http/https bez přihlašovacích údajů)</string>
+    <string name="net_endpoint_insecure_blocked">URL bez HTTPS byla zablokována zásadami zabezpečení (povolte přepsání pro ladění v Pokročilém nastavení)</string>
+    <string name="net_err_missing_credentials">Zadejte prosím účet a heslo</string>
+    <string name="net_err_login_missing_credentials">V odpovědi na přihlášení chybí platné přihlašovací údaje</string>
+    <string name="net_err_register_invalid_credentials">Účet nesmí být prázdný a heslo musí mít alespoň 6 znaků</string>
+    <string name="net_instant_meeting_title_format">Okamžitá schůzka uživatele %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">V odpovědi na okamžitou schůzku chybí přihlašovací údaje LiveKit</string>
+    <string name="net_err_invalid_meeting_id">Zadejte prosím platné ID schůzky</string>
+    <string name="net_err_parse_room_credentials">Nelze analyzovat přihlašovací údaje pro připojení k místnosti</string>
+    <string name="net_agent_translator_name">Překladač Cohavora Android</string>
+    <string name="net_agent_transcriber_name">Titulky Cohavora Android</string>
+    <string name="net_err_parse_meeting_detail">Nepodařilo se analyzovat podrobnosti schůzky</string>
+    <string name="net_err_parse_booking_response">Nepodařilo se analyzovat odpověď na rezervaci schůzky</string>
+    <string name="net_err_invalid_meeting_or_host">Neplatné ID schůzky nebo identifikátor hostitele</string>
+    <string name="net_err_missing_remove_targets">Nebyli zadáni žádní platní účastníci k odebrání</string>
+    <string name="net_err_server_remove_participants_failed">Serveru se nepodařilo odebrat zadané účastníky</string>
+    <string name="net_err_not_logged_in">Nejprve se prosím přihlaste do Cohavora</string>
+    <string name="net_err_request_superseded">Požadavek byl zrušen z důvodu změny relace</string>
+    <string name="net_err_invalid_server_url">Neplatná URL serveru</string>
+    <string name="net_err_response_too_large">Odpověď serveru překračuje limit velikosti</string>
+    <string name="net_err_redirect_rejected">Server vrátil zakázané přesměrování (%1$d)</string>
+    <string name="net_err_request_failed_code">Požadavek selhal (%1$d)</string>
+    <string name="net_err_http_service_error">Chyba služby HTTP %1$d</string>
+    <string name="net_err_parse_json_response">Nelze analyzovat odpověď JSON ze serveru</string>
+    <string name="net_err_network_connect_failed">Síťové připojení selhalo</string>
+    <string name="net_err_network_request_failed">Síťový požadavek selhal</string>
+    <string name="net_default_video_meeting_title">Videoschůzka %1$s</string>
+    <string name="net_default_host_name">Hostitel</string>
+    <string name="net_default_department_name">Člen organizace</string>
+    <string name="net_default_job_title">Člen</string>
+    <string name="net_default_external_contact">Externí kontakt</string>
+    <string name="net_default_contact_request_greeting">Žádá o přidání mezi vaše kontakty</string>
+    <string name="net_time_range_instant">Okamžitá schůzka</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d min</string>
+    <string name="net_pwd_err_current_required">Zadejte své současné heslo.</string>
+    <string name="net_pwd_err_length">Heslo musí obsahovat 6–16 znaků.</string>
+    <string name="net_pwd_err_mismatch">Nová hesla se neshodují.</string>
+    <string name="net_pwd_err_same_as_current">Nové heslo se musí lišit od současného hesla.</string>
+</resources>

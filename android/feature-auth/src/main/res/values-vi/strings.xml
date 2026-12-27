@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">Âm thanh không gian &amp; Cộng tác HD</string>
+    <string name="auth_tab_account_login">Đăng nhập</string>
+    <string name="auth_tab_register">Đăng ký</string>
+    <string name="auth_resume_encrypted_session">Khôi phục phiên mã hóa · %s</string>
+    <string name="auth_resume_btn">Khôi phục</string>
+    <string name="auth_account_label">Email / Mã nhân viên</string>
+    <string name="auth_password_label">Mật khẩu</string>
+    <string name="auth_toggle_password_cd">Hiện/ẩn mật khẩu</string>
+    <string name="auth_remember_session">Ghi nhớ phiên</string>
+    <string name="auth_auto_resume_login">Tự động đăng nhập</string>
+    <string name="auth_login_btn">Đăng nhập vào Cohavora</string>
+    <string name="auth_biometric_login_btn">Đăng nhập bằng vân tay / khuôn mặt</string>
+    <string name="auth_biometric_prompt_title">Xác minh sinh trắc học</string>
+    <string name="auth_biometric_prompt_subtitle">Xác minh danh tính của bạn để đăng nhập Cohavora (%s)</string>
+    <string name="auth_biometric_prompt_cancel">Hủy</string>
+    <string name="auth_biometric_not_enrolled">Thiết bị này chưa đăng ký vân tay hoặc khuôn mặt; vui lòng bật trong cài đặt hệ thống trước</string>
+    <string name="auth_biometric_unavailable">Thiết bị này không hỗ trợ xác thực sinh trắc học; vui lòng đăng nhập bằng mật khẩu</string>
+    <string name="auth_biometric_failed">Xác minh sinh trắc học thất bại; vui lòng thử lại hoặc đăng nhập bằng mật khẩu</string>
+    <string name="auth_biometric_hardware_protected_badge">Đã bật bảo vệ sinh trắc học phần cứng</string>
+    <string name="auth_biometric_use_password">Dùng mật khẩu</string>
+    <string name="auth_biometric_switch_account_clear">Đổi tài khoản / Xóa thông tin đăng nhập</string>
+    <string name="auth_biometric_back_to_unlock">Quay lại đăng nhập vân tay / khuôn mặt</string>
+    <string name="auth_reg_account_label">Email công việc / Số điện thoại</string>
+    <string name="auth_reg_nickname_label">Tên hiển thị</string>
+    <string name="auth_reg_password_label">Mật khẩu (tối thiểu 6 ký tự)</string>
+    <string name="auth_registering_btn">Đang tạo tài khoản…</string>
+    <string name="auth_register_btn">Tạo tài khoản</string>
+    <string name="auth_advanced_server_settings">Cài đặt máy chủ nâng cao</string>
+    <string name="auth_server_url_label">Máy chủ ứng dụng (REST / WS)</string>
+    <string name="auth_reg_server_url_label">Máy chủ đăng ký &amp; xác thực</string>
+    <string name="auth_allow_http_title">Cho phép HTTP không bảo mật (gỡ lỗi)</string>
+    <string name="auth_allow_http_subtitle">Chỉ dùng để gỡ lỗi localhost hoặc LAN; hãy tắt trong môi trường chính thức</string>
+</resources>

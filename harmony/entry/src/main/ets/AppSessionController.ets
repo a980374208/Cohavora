@@ -1200,7 +1200,7 @@ export class AppSessionController
     const settings: UserSettings = this.settingsStore.load();
     await this.ensureCustomThemeRestoredAsync(settings.visualEffectMode, false);
     if (settings.visualEffectMode === 'custom' && !CohavoraTheme.hasCustomThemeLoaded()) {
-      settings.visualEffectMode = 'nebula';
+      settings.visualEffectMode = 'off';
     }
     await this.copilotCoord.preloadProfileSecrets(settings);
     this.runSnapshotBatch(() => {
@@ -1668,7 +1668,7 @@ export class AppSessionController
     CohavoraTheme.syncEffectiveAppearanceMode();
     if (effectMode === 'custom' && !loaded && this.snapshot.settings.visualEffectMode === 'custom') {
       const next: UserSettings = copyUserSettings(this.snapshot.settings);
-      next.visualEffectMode = 'nebula';
+      next.visualEffectMode = 'off';
       await this.handleUpdateSettings(next);
       return;
     }
@@ -1695,13 +1695,7 @@ export class AppSessionController
     AppStrings.setLanguagePreference(next.appLanguage, systemLang);
     AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());
     try {
-      if (next.appLanguage === AppLanguage.ZH_CN) {
-        i18n.System.setAppPreferredLanguage('zh-Hans');
-      } else if (next.appLanguage === AppLanguage.EN_US) {
-        i18n.System.setAppPreferredLanguage('en-Latn-US');
-      } else {
-        i18n.System.setAppPreferredLanguage('default');
-      }
+      i18n.System.setAppPreferredLanguage(AppLocale.preferredOhosLanguageTag(next.appLanguage));
     } catch (langErr) {
       CohavoraLogger.debug(LOG_TAG, 'setAppPreferredLanguage', CohavoraLogger.formatSafeError(langErr as Object));
     }
@@ -1850,6 +1844,12 @@ export class AppSessionController
   public onSystemLanguageChanged(langHint: string): void {
     AppStrings.setLanguagePreference(this.snapshot.settings.appLanguage, langHint);
     AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, AppStrings.currentLanguageCode());
+  }
+
+  public onSystemColorModeChanged(isDark: boolean): void {
+    CohavoraTheme.setSystemDarkMode(isDark);
+    const palette = CohavoraTheme.currentPalette();
+    EntryRuntimeBridge.updateSystemBarAppearance(this.snapshot.inMeeting || palette.isDark);
   }
 
   public onWindowStageAvailable(_stage: window.WindowStage | null): void {
@@ -5705,7 +5705,9 @@ export class AppSessionController
       }
       if (args['theme'] !== undefined) {
         const rawTheme: string = JsonFieldReader.str(args, 'theme').trim().toLowerCase();
-        if (rawTheme === 'obsidian') {
+        if (rawTheme === 'system' || rawTheme === 'auto' || rawTheme === 'follow_system') {
+          next.appearanceMode = AppearanceMode.SYSTEM;
+        } else if (rawTheme === 'obsidian') {
           next.appearanceMode = AppearanceMode.OBSIDIAN;
         } else if (rawTheme === 'business_light' || rawTheme === 'businesslight' || rawTheme === 'light') {
           next.appearanceMode = AppearanceMode.BUSINESS_LIGHT;
@@ -5718,7 +5720,7 @@ export class AppSessionController
         CohavoraTheme.setCustomThemeMeta(false, '', 0, 0, -1);
         CohavoraTheme.bumpCustomThemeRevision();
         if (next.visualEffectMode === 'custom') {
-          next.visualEffectMode = 'nebula';
+          next.visualEffectMode = 'off';
         }
       }
       const customZipB64: string = JsonFieldReader.str(args, 'customThemeZipBase64').trim();

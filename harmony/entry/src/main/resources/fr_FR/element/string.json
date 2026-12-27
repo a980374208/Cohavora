@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Application de réunion et de collaboration en temps réel Cohavora"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Fenêtre principale Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Utilisé pour capturer l'audio du microphone lors des réunions et appels individuels"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Utilisé pour capturer la vidéo de la caméra lors des réunions et appels vidéo individuels"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Utilisé pour afficher des commandes flottantes compactes de partage d'écran lorsque l'application est en arrière-plan"
+    }
+  ]
+}

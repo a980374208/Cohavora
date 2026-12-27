@@ -142,7 +142,13 @@ export class AppSettingsStore {
 
   private normalizeVisualEffectMode(raw: string): string {
     const clean: string = raw.trim().toLowerCase();
-    return VALID_VISUAL_EFFECT_MODES.indexOf(clean) >= 0 ? clean : 'nebula';
+    if (clean === 'moonlight') {
+      return 'nebula';
+    }
+    if (clean === 'simple') {
+      return 'off';
+    }
+    return VALID_VISUAL_EFFECT_MODES.indexOf(clean) >= 0 ? clean : 'off';
   }
 
   public beginCustomThemeMutation(): number {
@@ -564,8 +570,9 @@ export class AppSettingsStore {
 
     const resolvedEffect: string = this.normalizeVisualEffectMode(effect);
 
+    const rawServerUrl: string = String(this.prefs.getSync('serverUrl', d.serverUrl)).trim();
     const loaded: UserSettings = {
-      serverUrl: String(this.prefs.getSync('serverUrl', d.serverUrl)),
+      serverUrl: rawServerUrl.length > 0 ? rawServerUrl : d.serverUrl,
       allowHttpCleartext: Boolean(this.prefs.getSync('allowHttpCleartext', d.allowHttpCleartext)),
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
       visualEffectMode: resolvedEffect,

@@ -1,12 +1,12 @@
 # 界面翻译
 
-界面源语言为英文，静态文案使用 `QCoreApplication::translate("MeetingUI", "English source text")`。完整句子使用 `%1` 等占位符，中文译文维护在 `cohavora_zh_CN.ts` 中。
+界面源语言为英文，静态文案使用 `QCoreApplication::translate("MeetingUI", "English source text")`。完整句子使用 `%1` 等占位符，各语言译文维护在 `cohavora_<locale>.ts` 中（共支持 **17 种界面语言**：`en_US`、`zh_CN`、`zh_TW`、`ja_JP`、`de_DE`、`es_ES`、`fr_FR`、`it_IT`、`ko_KR`、`pt_BR`、`ru_RU`、`tr_TR`、`pl_PL`、`cs_CZ`、`ar_SA`、`vi_VN`、`id_ID`，单一真源见 `build/i18n/locales.json`）。
 
-启动时默认跟随系统显示语言：中文（含繁体中文系统）使用简体中文，其余语言使用英文。中文 TS 编译为 QM 后嵌入客户端，无需手动复制应用译文文件。
+启动时默认跟随系统显示语言：繁体中文（`zh-Hant`/`zh-TW`/`zh-HK`/`zh-MO`）使用繁體中文，其余中文使用简体中文，已支持的语言自动匹配对应目录，其余语言回退英文。全部 `.ts` 编译为 `.qm` 后嵌入客户端，无需手动复制应用译文文件。阿拉伯语（`ar_SA`）保持 `Qt::LeftToRight` 界面框架与 BiDi 文本渲染。
 
-在“设置 → 通用 → 语言”中可选择“跟随系统 / 简体中文 / English”，偏好保存在 `ui/language`，重启应用后生效。缺失或无效的偏好按“跟随系统”处理。
+在“设置 → 通用 → 语言”中可选择“跟随系统”或上述 17 种语言原生名称，偏好保存在 `ui/language`，即时生效并在重启后保留。缺失或无效的偏好按“跟随系统”处理。
 
-使用 `--language=en_US` 或 `--language en_US` 可查看英文源文案；`--language=zh_CN` 可显式选择简体中文；`--language=system` 跟随系统。这些参数仅覆盖当次启动，不修改已保存的偏好。优先级为命令行、已保存偏好、系统显示语言。
+使用 `--language=<locale>` 或 `--language <locale>`（如 `--language=en_US`、`--language=ja_JP`、`--language=zh_TW`、`--language=ar_SA`、`--language=system`）可覆盖当次启动语言，不修改已保存的偏好。优先级为命令行、已保存偏好、系统显示语言。
 
 更新翻译条目：
 

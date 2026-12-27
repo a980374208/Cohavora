@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Menganotasi</string>
+    <string name="anno_mode_annotate">Anotasi</string>
+    <string name="anno_mode_passthrough">Mode Tembus</string>
+    <string name="anno_undo_cd">Urungkan</string>
+    <string name="anno_exit_btn">Keluar</string>
+    <string name="anno_demo_badge">Dek Tinjauan · Lapisan Dasar</string>
+    <string name="anno_hint_passthrough">Ketuk kartu di bawah melalui lapisan overlay</string>
+    <string name="anno_hint_draw">Usap di mana saja untuk membuat anotasi di layar</string>
+    <string name="anno_card1_title">1. Render Zero-Copy Android &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Frame hasil dekode mengalir langsung ke pipeline SurfaceView GLES2; berbagi layar lokal meneruskan MediaProjection langsung ke SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Izin Overlay Lintas Aplikasi (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Izin overlay diberikan. Biarkan bola anotasi mengambang tetap aktif di atas aplikasi lain.</string>
+    <string name="anno_card2_perm_missing">Izin overlay diperlukan untuk membuat anotasi di atas aplikasi pihak ketiga.</string>
+    <string name="anno_passthrough_test_toast">Mode tembus berhasil: tombol uji di lapisan bawah terpicu!</string>
+    <string name="anno_test_passthrough_btn">Uji Mode Tembus</string>
+    <string name="anno_grant_overlay_btn">Berikan Izin Overlay</string>
+    <string name="anno_overlay_stopped_toast">Anotasi overlay lintas aplikasi dihentikan</string>
+    <string name="anno_overlay_started_toast">Bola overlay dimulai. Beralih ke aplikasi apa pun untuk menggambar.</string>
+    <string name="anno_stop_overlay_btn">Hentikan Bola Mengambang</string>
+    <string name="anno_start_overlay_btn">Aktifkan Bola Mengambang</string>
+    <string name="anno_expand_tools_cd">Perluas alat anotasi</string>
+    <string name="anno_clear_cd">Bersihkan</string>
+    <string name="anno_collapse_fab_cd">Ciutkan ke bola</string>
+    <string name="anno_color_red">Merah</string>
+    <string name="anno_color_blue">Biru</string>
+    <string name="anno_color_cyan">Sian</string>
+    <string name="anno_color_orange">Oranye</string>
+    <string name="anno_color_purple">Ungu</string>
+    <string name="anno_overlay_mode_passthrough">Tembus</string>
+    <string name="anno_overlay_mode_draw">Gambar</string>
+    <string name="anno_overlay_mode_viewers">Hanya penonton</string>
+    <string name="anno_viewer_only_hint">Hanya penonton yang dapat melihat coretan dan penunjuk laser.</string>
+    <string name="anno_overlay_undo">Urungkan</string>
+    <string name="anno_overlay_clear">Bersihkan</string>
+    <string name="anno_overlay_collapse">Sembunyikan</string>
+    <string name="anno_overlay_close">Tutup</string>
+</resources>

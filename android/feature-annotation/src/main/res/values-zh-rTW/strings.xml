@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">註記中</string>
+    <string name="anno_mode_annotate">註記模式</string>
+    <string name="anno_mode_passthrough">穿透操作</string>
+    <string name="anno_undo_cd">復原</string>
+    <string name="anno_exit_btn">離開</string>
+    <string name="anno_demo_badge">檢閱簡報 · 底層畫面</string>
+    <string name="anno_hint_passthrough">可直接穿透點擊下方卡片</string>
+    <string name="anno_hint_draw">在螢幕上任意滑動即可畫線註記</string>
+    <string name="anno_card1_title">1. Android 零複製算繪 &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">解碼影格會直接串流至 SurfaceView GLES2 算繪管線；本機螢幕共用則透過 MediaProjection 直接推送至 SurfaceVideoCodec。</string>
+    <string name="anno_card2_title">2. 跨應用程式懸浮權限 (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">已授予懸浮視窗權限，切換至其他應用程式時可保持懸浮註記球運作。</string>
+    <string name="anno_card2_perm_missing">若要在第三方應用程式上方進行註記，須授予懸浮視窗權限。</string>
+    <string name="anno_passthrough_test_toast">穿透點擊已生效：已觸發底層測試按鈕！</string>
+    <string name="anno_test_passthrough_btn">測試穿透點擊</string>
+    <string name="anno_grant_overlay_btn">授予懸浮視窗權限</string>
+    <string name="anno_overlay_stopped_toast">已停止跨應用程式懸浮註記</string>
+    <string name="anno_overlay_started_toast">已啟動懸浮註記球，切換至任何應用程式即可繪製。</string>
+    <string name="anno_stop_overlay_btn">關閉懸浮球</string>
+    <string name="anno_start_overlay_btn">開啟跨應用程式懸浮球</string>
+    <string name="anno_expand_tools_cd">展開標註工具</string>
+    <string name="anno_clear_cd">清除</string>
+    <string name="anno_collapse_fab_cd">收合為懸浮球</string>
+    <string name="anno_color_red">紅</string>
+    <string name="anno_color_blue">藍</string>
+    <string name="anno_color_cyan">青</string>
+    <string name="anno_color_orange">橙</string>
+    <string name="anno_color_purple">紫</string>
+    <string name="anno_overlay_mode_passthrough">穿透中</string>
+    <string name="anno_overlay_mode_draw">標註中</string>
+    <string name="anno_overlay_mode_viewers">僅觀看者可見</string>
+    <string name="anno_viewer_only_hint">筆跡與雷射光點僅觀看者可見。</string>
+    <string name="anno_overlay_undo">復原</string>
+    <string name="anno_overlay_clear">清除</string>
+    <string name="anno_overlay_collapse">隱藏</string>
+    <string name="anno_overlay_close">關閉</string>
+</resources>

@@ -55,6 +55,7 @@ wait_for_ready_file = _ws_client.wait_for_ready_file
 DEFAULT_ANCHORS_PATH = _THIS_DIR / "data" / "perf_score_anchors.template.json"
 DEFAULT_TIER_MAP_PATH = _THIS_DIR / "data" / "hardware_tier_mapping.json"
 DEFAULT_UI_HTML_PATH = _THIS_DIR / "index.html"
+DEFAULT_I18N_JS_PATH = _THIS_DIR / "i18n.js"
 DEFAULT_PROFILE = "rtc_meeting_1080p30_10stream"
 _MAX_BODY_BYTES = 4 * 1024 * 1024
 _CONTROLLED_READY_NAME_RE = re.compile(r"^(?:ready|[a-z0-9][a-z0-9._-]*[._-]ready)\.json$")
@@ -449,9 +450,15 @@ class PerfDashboardServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         session: PerfDashboardSession,
         ui_html_path: Path = DEFAULT_UI_HTML_PATH,
+        i18n_js_path: Path | None = None,
     ) -> None:
         self.session = session
         self.ui_html_path = Path(ui_html_path)
+        if i18n_js_path is not None:
+            self.i18n_js_path = Path(i18n_js_path)
+        else:
+            sibling_i18n = self.ui_html_path.with_name("i18n.js")
+            self.i18n_js_path = sibling_i18n if sibling_i18n.is_file() else DEFAULT_I18N_JS_PATH
         self.csrf_token = secrets.token_hex(24)
         super().__init__(server_address, _DashboardHandler)
 
@@ -565,6 +572,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
                 self.wfile.write(html)
+                return
+            if path == "/i18n.js":
+                if not server.i18n_js_path.is_file():
+                    self._send_json({"ok": False, "error": "i18n.js not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                js_bytes = server.i18n_js_path.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(js_bytes)))
+                self.end_headers()
+                self.wfile.write(js_bytes)
                 return
             if path == "/api/meta":
                 self._send_json(server.session.meta())

@@ -4048,7 +4048,10 @@ export class MeetingRoomEngine {
           }
           if (this.settings.copilotAutoCaptions && !this.autoCaptionTriggeredForJoin && !this.state.e2eeEnabled) {
             this.autoCaptionTriggeredForJoin = true;
-            const autoLang: 'zh' | 'en' = this.settings.appLanguage === AppLanguage.EN_US ? 'en' : 'zh';
+            const autoLang: 'zh' | 'en' =
+              (this.settings.appLanguage === AppLanguage.ZH_CN || this.settings.appLanguage === AppLanguage.ZH_TW)
+                ? 'zh'
+                : 'en';
             this.setCaptionsEnabled(true, autoLang).catch((capErr: Object) => {
               CohavoraLogger.warn(LOG_TAG, 'autoEnableCaptionsOnConnect', capErr);
             });

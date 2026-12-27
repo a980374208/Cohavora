@@ -116,6 +116,7 @@ internal object AndroidUiGroundingLabels {
 
         // Settings options & choice labels
         put("settings.theme", AppStrings.get(SettingsS.settings_appearance_section))
+        put("theme.system", AppStrings.get(SettingsS.settings_appearance_system))
         put("theme.obsidian", AppStrings.get(SettingsS.settings_appearance_obsidian))
         put("theme.teal", AppStrings.get(SettingsS.settings_appearance_teal))
         put("theme.business_light", AppStrings.get(SettingsS.settings_appearance_business_light))

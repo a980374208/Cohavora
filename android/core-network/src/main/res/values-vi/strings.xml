@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">Chưa cấu hình URL máy chủ Cohavora</string>
+    <string name="net_endpoint_invalid_url">Định dạng URL máy chủ không hợp lệ (chỉ hỗ trợ http/https không kèm thông tin xác thực)</string>
+    <string name="net_endpoint_insecure_blocked">URL không phải HTTPS đã bị chính sách bảo mật chặn (bật ghi đè gỡ lỗi trong Cài đặt nâng cao)</string>
+    <string name="net_err_missing_credentials">Vui lòng nhập tài khoản và mật khẩu</string>
+    <string name="net_err_login_missing_credentials">Phản hồi đăng nhập thiếu thông tin xác thực hợp lệ</string>
+    <string name="net_err_register_invalid_credentials">Tài khoản không được để trống và mật khẩu phải có ít nhất 6 ký tự</string>
+    <string name="net_instant_meeting_title_format">Cuộc họp tức thì của %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">Phản hồi cuộc họp tức thì thiếu thông tin xác thực LiveKit</string>
+    <string name="net_err_invalid_meeting_id">Vui lòng nhập ID cuộc họp hợp lệ</string>
+    <string name="net_err_parse_room_credentials">Không thể phân tích thông tin xác thực vào phòng</string>
+    <string name="net_agent_translator_name">Trình dịch Cohavora Android</string>
+    <string name="net_agent_transcriber_name">Phụ đề Cohavora Android</string>
+    <string name="net_err_parse_meeting_detail">Không thể phân tích chi tiết cuộc họp</string>
+    <string name="net_err_parse_booking_response">Không thể phân tích phản hồi đặt lịch họp</string>
+    <string name="net_err_invalid_meeting_or_host">ID cuộc họp hoặc mã định danh người chủ trì không hợp lệ</string>
+    <string name="net_err_missing_remove_targets">Không có người tham gia hợp lệ nào được chỉ định để xóa</string>
+    <string name="net_err_server_remove_participants_failed">Máy chủ không thể xóa những người tham gia đã chỉ định</string>
+    <string name="net_err_not_logged_in">Vui lòng đăng nhập vào Cohavora trước</string>
+    <string name="net_err_request_superseded">Yêu cầu đã bị hủy do thay đổi phiên</string>
+    <string name="net_err_invalid_server_url">URL máy chủ không hợp lệ</string>
+    <string name="net_err_response_too_large">Phản hồi từ máy chủ vượt quá giới hạn kích thước</string>
+    <string name="net_err_redirect_rejected">Máy chủ trả về chuyển hướng bị cấm (%1$d)</string>
+    <string name="net_err_request_failed_code">Yêu cầu thất bại (%1$d)</string>
+    <string name="net_err_http_service_error">Lỗi dịch vụ HTTP %1$d</string>
+    <string name="net_err_parse_json_response">Không thể phân tích phản hồi JSON từ máy chủ</string>
+    <string name="net_err_network_connect_failed">Kết nối mạng thất bại</string>
+    <string name="net_err_network_request_failed">Yêu cầu mạng thất bại</string>
+    <string name="net_default_video_meeting_title">Cuộc họp video %1$s</string>
+    <string name="net_default_host_name">Người chủ trì</string>
+    <string name="net_default_department_name">Thành viên tổ chức</string>
+    <string name="net_default_job_title">Thành viên</string>
+    <string name="net_default_external_contact">Liên hệ bên ngoài</string>
+    <string name="net_default_contact_request_greeting">Đã gửi yêu cầu thêm bạn làm liên hệ</string>
+    <string name="net_time_range_instant">Cuộc họp tức thì</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d phút</string>
+    <string name="net_pwd_err_current_required">Vui lòng nhập mật khẩu hiện tại.</string>
+    <string name="net_pwd_err_length">Mật khẩu phải chứa từ 6-16 ký tự.</string>
+    <string name="net_pwd_err_mismatch">Mật khẩu mới không khớp.</string>
+    <string name="net_pwd_err_same_as_current">Mật khẩu mới phải khác với mật khẩu hiện tại.</string>
+</resources>

@@ -33,10 +33,25 @@ constexpr std::array<ChoiceEntry, 4> kDesktopThemeChoices{{
     {"teal", "Teal", "Teal", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kDesktopLanguageChoices{{
+constexpr std::array<ChoiceEntry, 18> kDesktopLanguageChoices{{
     {"system", "Follow system", "Follow system", false},
     {"zh_CN", "简体中文", "简体中文", true},
     {"en_US", "English", "English", true},
+    {"zh_TW", "繁體中文", "繁體中文", true},
+    {"ja_JP", "日本語", "日本語", true},
+    {"de_DE", "Deutsch", "Deutsch", true},
+    {"es_ES", "Español", "Español", true},
+    {"fr_FR", "Français", "Français", true},
+    {"it_IT", "Italiano", "Italiano", true},
+    {"ko_KR", "한국어", "한국어", true},
+    {"pt_BR", "Português (Brasil)", "Português (Brasil)", true},
+    {"ru_RU", "Русский", "Русский", true},
+    {"tr_TR", "Türkçe", "Türkçe", true},
+    {"pl_PL", "Polski", "Polski", true},
+    {"cs_CZ", "Čeština", "Čeština", true},
+    {"ar_SA", "العربية", "العربية", true},
+    {"vi_VN", "Tiếng Việt", "Tiếng Việt", true},
+    {"id_ID", "Bahasa Indonesia", "Bahasa Indonesia", true},
 }};
 
 constexpr std::array<ChoiceEntry, 3> kNameDisplayChoices{{
@@ -122,7 +137,8 @@ constexpr std::array<ChoiceEntry, 3> kScreenShareFloatingVideoModeChoices{{
     {"hidden", "Hidden", "Hidden", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kMobileThemeChoices{{
+constexpr std::array<ChoiceEntry, 4> kMobileThemeChoices{{
+    {"system", "theme.system", "Follow system", false},
     {"obsidian", "theme.obsidian", "Obsidian", false},
     {"teal", "theme.teal", "Teal", false},
     {"business_light", "theme.business_light", "Business Light", false},
@@ -193,10 +209,25 @@ constexpr std::array<ChoiceEntry, 7> kHarmonyAudioRouteChoices{{
     {"usb_audio", "audio_route.usb", "USB Audio", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kHarmonyLanguageChoices{{
+constexpr std::array<ChoiceEntry, 18> kHarmonyLanguageChoices{{
     {"system", "Follow System", "Follow System", false},
     {"zh_CN", "简体中文", "简体中文", true},
     {"en_US", "English", "English", true},
+    {"zh_TW", "繁體中文", "繁體中文", true},
+    {"ja_JP", "日本語", "日本語", true},
+    {"de_DE", "Deutsch", "Deutsch", true},
+    {"es_ES", "Español", "Español", true},
+    {"fr_FR", "Français", "Français", true},
+    {"it_IT", "Italiano", "Italiano", true},
+    {"ko_KR", "한국어", "한국어", true},
+    {"pt_BR", "Português (Brasil)", "Português (Brasil)", true},
+    {"ru_RU", "Русский", "Русский", true},
+    {"tr_TR", "Türkçe", "Türkçe", true},
+    {"pl_PL", "Polski", "Polski", true},
+    {"cs_CZ", "Čeština", "Čeština", true},
+    {"ar_SA", "العربية", "العربية", true},
+    {"vi_VN", "Tiếng Việt", "Tiếng Việt", true},
+    {"id_ID", "Bahasa Indonesia", "Bahasa Indonesia", true},
 }};
 
 std::string Trim(std::string_view sv) {
@@ -1626,6 +1657,10 @@ Json BoolOptions(const LabelResolver& L) {
 }
 
 std::string NormalizeMobileThemeParam(std::string_view raw) {
+    if (EqualsIgnoreCase(raw, "system") || EqualsIgnoreCase(raw, "auto") ||
+        EqualsIgnoreCase(raw, "follow_system")) {
+        return "system";
+    }
     if (EqualsIgnoreCase(raw, "dark") || EqualsIgnoreCase(raw, "obsidian")) {
         return "obsidian";
     }
@@ -1721,30 +1756,53 @@ std::string LookupVisualEffectLabel(const LabelResolver& L, std::string_view raw
 }
 
 std::string NormalizeHarmonyLanguageParam(std::string_view raw) {
-    if (EqualsIgnoreCase(raw, "zh") || EqualsIgnoreCase(raw, "zh-cn") ||
-        EqualsIgnoreCase(raw, "zh_cn")) {
-        return "zh_CN";
+    const std::string t = Trim(raw);
+    std::string lower;
+    lower.reserve(t.size());
+    for (unsigned char c : t) {
+        lower.push_back(c == '-' ? '_' : static_cast<char>(std::tolower(c)));
     }
-    if (EqualsIgnoreCase(raw, "en") || EqualsIgnoreCase(raw, "en-us") ||
-        EqualsIgnoreCase(raw, "en_us")) {
-        return "en_US";
-    }
-    if (EqualsIgnoreCase(raw, "system")) {
-        return "system";
-    }
-    return std::string(raw);
+    if (lower == "system" || lower == "auto" || lower == "follow_system") return "system";
+    if (lower == "zh_tw" || lower == "zh_hant" || lower == "zh_hk" || lower == "zh_mo" || lower.rfind("zh_hant_", 0) == 0) return "zh_TW";
+    if (lower == "zh" || lower == "zh_cn" || lower == "zh_sg" || lower == "zh_hans" || lower.rfind("zh_hans_", 0) == 0) return "zh_CN";
+    if (lower == "en" || lower == "en_us" || lower.rfind("en_", 0) == 0) return "en_US";
+    if (lower == "ja" || lower == "ja_jp") return "ja_JP";
+    if (lower == "de" || lower == "de_de") return "de_DE";
+    if (lower == "es" || lower == "es_es") return "es_ES";
+    if (lower == "fr" || lower == "fr_fr") return "fr_FR";
+    if (lower == "it" || lower == "it_it") return "it_IT";
+    if (lower == "ko" || lower == "ko_kr") return "ko_KR";
+    if (lower == "pt" || lower == "pt_br" || lower.rfind("pt_", 0) == 0) return "pt_BR";
+    if (lower == "ru" || lower == "ru_ru") return "ru_RU";
+    if (lower == "tr" || lower == "tr_tr") return "tr_TR";
+    if (lower == "pl" || lower == "pl_pl") return "pl_PL";
+    if (lower == "cs" || lower == "cs_cz") return "cs_CZ";
+    if (lower == "ar" || lower == "ar_sa" || lower.rfind("ar_", 0) == 0) return "ar_SA";
+    if (lower == "vi" || lower == "vi_vn") return "vi_VN";
+    if (lower == "id" || lower == "id_id" || lower == "in" || lower == "in_id") return "id_ID";
+    return t;
 }
 
 std::string LookupTranslateTargetLanguageLabel(std::string_view raw) {
     const std::string norm = Trim(raw);
     if (EqualsIgnoreCase(norm, "zh")) return "中文";
     if (EqualsIgnoreCase(norm, "zh-cn") || EqualsIgnoreCase(norm, "zh_cn")) return "简体中文";
+    if (EqualsIgnoreCase(norm, "zh-tw") || EqualsIgnoreCase(norm, "zh_tw") || EqualsIgnoreCase(norm, "zh-hant")) return "繁體中文";
     if (EqualsIgnoreCase(norm, "en") || EqualsIgnoreCase(norm, "en-us") || EqualsIgnoreCase(norm, "en_us")) return "English";
-    if (EqualsIgnoreCase(norm, "ja")) return "日本語";
-    if (EqualsIgnoreCase(norm, "ko")) return "한국어";
-    if (EqualsIgnoreCase(norm, "fr")) return "Français";
-    if (EqualsIgnoreCase(norm, "de")) return "Deutsch";
-    if (EqualsIgnoreCase(norm, "es")) return "Español";
+    if (EqualsIgnoreCase(norm, "ja") || EqualsIgnoreCase(norm, "ja-jp") || EqualsIgnoreCase(norm, "ja_jp")) return "日本語";
+    if (EqualsIgnoreCase(norm, "de") || EqualsIgnoreCase(norm, "de-de") || EqualsIgnoreCase(norm, "de_de")) return "Deutsch";
+    if (EqualsIgnoreCase(norm, "es") || EqualsIgnoreCase(norm, "es-es") || EqualsIgnoreCase(norm, "es_es")) return "Español";
+    if (EqualsIgnoreCase(norm, "fr") || EqualsIgnoreCase(norm, "fr-fr") || EqualsIgnoreCase(norm, "fr_fr")) return "Français";
+    if (EqualsIgnoreCase(norm, "it") || EqualsIgnoreCase(norm, "it-it") || EqualsIgnoreCase(norm, "it_it")) return "Italiano";
+    if (EqualsIgnoreCase(norm, "ko") || EqualsIgnoreCase(norm, "ko-kr") || EqualsIgnoreCase(norm, "ko_kr")) return "한국어";
+    if (EqualsIgnoreCase(norm, "pt") || EqualsIgnoreCase(norm, "pt-br") || EqualsIgnoreCase(norm, "pt_br")) return "Português (Brasil)";
+    if (EqualsIgnoreCase(norm, "ru") || EqualsIgnoreCase(norm, "ru-ru") || EqualsIgnoreCase(norm, "ru_ru")) return "Русский";
+    if (EqualsIgnoreCase(norm, "tr") || EqualsIgnoreCase(norm, "tr-tr") || EqualsIgnoreCase(norm, "tr_tr")) return "Türkçe";
+    if (EqualsIgnoreCase(norm, "pl") || EqualsIgnoreCase(norm, "pl-pl") || EqualsIgnoreCase(norm, "pl_pl")) return "Polski";
+    if (EqualsIgnoreCase(norm, "cs") || EqualsIgnoreCase(norm, "cs-cz") || EqualsIgnoreCase(norm, "cs_cz")) return "Čeština";
+    if (EqualsIgnoreCase(norm, "ar") || EqualsIgnoreCase(norm, "ar-sa") || EqualsIgnoreCase(norm, "ar_sa")) return "العربية";
+    if (EqualsIgnoreCase(norm, "vi") || EqualsIgnoreCase(norm, "vi-vn") || EqualsIgnoreCase(norm, "vi_vn")) return "Tiếng Việt";
+    if (EqualsIgnoreCase(norm, "id") || EqualsIgnoreCase(norm, "id-id") || EqualsIgnoreCase(norm, "id_id") || EqualsIgnoreCase(norm, "in")) return "Bahasa Indonesia";
     return norm;
 }
 

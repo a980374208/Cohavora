@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">주석 작성 중</string>
+    <string name="anno_mode_annotate">주석</string>
+    <string name="anno_mode_passthrough">터치 통과</string>
+    <string name="anno_undo_cd">실행 취소</string>
+    <string name="anno_exit_btn">나가기</string>
+    <string name="anno_demo_badge">검토 자료 · 하위 레이어</string>
+    <string name="anno_hint_passthrough">오버레이를 통해 아래 카드를 탭하세요</string>
+    <string name="anno_hint_draw">화면 아무 곳이나 스와이프하여 주석을 그리세요</string>
+    <string name="anno_card1_title">1. Android 제로 카피 렌더링 &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">디코딩된 프레임이 SurfaceView GLES2 파이프라인으로 직접 스트리밍되며, 로컬 화면 공유는 MediaProjection을 SurfaceVideoCodec으로 바로 전달합니다.</string>
+    <string name="anno_card2_title">2. 앱 위 오버레이 권한 (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">오버레이 권한이 허용되었습니다. 다른 앱 위에서도 플로팅 주석 오브를 활성 상태로 유지합니다.</string>
+    <string name="anno_card2_perm_missing">타사 앱 위에 주석을 달려면 오버레이 권한이 필요합니다.</string>
+    <string name="anno_passthrough_test_toast">터치 통과 작동됨: 아래 테스트 버튼이 실행되었습니다!</string>
+    <string name="anno_test_passthrough_btn">터치 통과 테스트</string>
+    <string name="anno_grant_overlay_btn">오버레이 권한 허용</string>
+    <string name="anno_overlay_stopped_toast">앱 위 오버레이 주석을 중지했습니다</string>
+    <string name="anno_overlay_started_toast">오버레이 오브를 시작했습니다. 아무 앱으로나 전환해 그려 보세요.</string>
+    <string name="anno_stop_overlay_btn">플로팅 오브 중지</string>
+    <string name="anno_start_overlay_btn">플로팅 볼 시작</string>
+    <string name="anno_expand_tools_cd">주석 도구 펼치기</string>
+    <string name="anno_clear_cd">지우기</string>
+    <string name="anno_collapse_fab_cd">플로팅 볼로 접기</string>
+    <string name="anno_color_red">빨강</string>
+    <string name="anno_color_blue">파랑</string>
+    <string name="anno_color_cyan">청록</string>
+    <string name="anno_color_orange">주황</string>
+    <string name="anno_color_purple">보라</string>
+    <string name="anno_overlay_mode_passthrough">클릭 통과</string>
+    <string name="anno_overlay_mode_draw">주석 중</string>
+    <string name="anno_overlay_mode_viewers">시청자에게만 표시</string>
+    <string name="anno_viewer_only_hint">필기와 레이저 포인터는 시청자에게만 표시됩니다.</string>
+    <string name="anno_overlay_undo">실행 취소</string>
+    <string name="anno_overlay_clear">지우기</string>
+    <string name="anno_overlay_collapse">숨기기</string>
+    <string name="anno_overlay_close">닫기</string>
+</resources>

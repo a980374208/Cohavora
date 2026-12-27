@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Ứng dụng họp và cộng tác thời gian thực Cohavora"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Cửa sổ chính Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Dùng để thu âm micro cho cuộc họp và cuộc gọi 1-1"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Dùng để ghi hình camera cho cuộc họp và cuộc gọi video 1-1"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Dùng để hiển thị thanh điều khiển chia sẻ màn hình nổi gọn khi ứng dụng chạy nền"
+    }
+  ]
+}

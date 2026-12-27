@@ -6,6 +6,7 @@
     <string name="model_error_format">%1$s：%2$s</string>
 
     <!-- Appearance modes -->
+    <string name="model_appearance_system">跟随系统</string>
     <string name="model_appearance_obsidian">沉浸暗夜</string>
     <string name="model_appearance_teal">青岚 Teal</string>
     <string name="model_appearance_business_light">商务亮色</string>

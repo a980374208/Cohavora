@@ -177,13 +177,7 @@ addHomeStr('sessions_unknown_device', '未知设备', 'Unknown Device');
 
 export class HomeStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
-    const dict: Map<string, string> = langCode === 'en' ? HOME_EN : HOME_ZH;
-    const val: string | undefined = dict.get(key);
-    if (val !== undefined) {
-      return val;
-    }
-    const fallback: string | undefined = HOME_EN.get(key);
-    return fallback !== undefined ? fallback : key;
+    return AppStrings.getFromModule('home', key, HOME_ZH, HOME_EN, langCode);
   }
 
   public static fmt(

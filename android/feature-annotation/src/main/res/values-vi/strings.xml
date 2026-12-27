@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Đang chú thích</string>
+    <string name="anno_mode_annotate">Chú thích</string>
+    <string name="anno_mode_passthrough">Xuyên lớp</string>
+    <string name="anno_undo_cd">Hoàn tác</string>
+    <string name="anno_exit_btn">Thoát</string>
+    <string name="anno_demo_badge">Bản trình bày đánh giá · Lớp bên dưới</string>
+    <string name="anno_hint_passthrough">Chạm vào các thẻ bên dưới qua lớp phủ</string>
+    <string name="anno_hint_draw">Vuốt bất kỳ đâu để chú thích trên màn hình</string>
+    <string name="anno_card1_title">1. Kết xuất không sao chép Android &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Các khung hình đã giải mã truyền thẳng vào quy trình SurfaceView GLES2; chia sẻ màn hình cục bộ đẩy MediaProjection trực tiếp vào SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Quyền lớp phủ xuyên ứng dụng (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Đã cấp quyền lớp phủ. Giữ quả cầu chú thích nổi hoạt động trên các ứng dụng khác.</string>
+    <string name="anno_card2_perm_missing">Cần có quyền lớp phủ để chú thích trên ứng dụng bên thứ ba.</string>
+    <string name="anno_passthrough_test_toast">Thao tác xuyên lớp thành công: đã kích hoạt nút thử nghiệm bên dưới!</string>
+    <string name="anno_test_passthrough_btn">Thử thao tác xuyên lớp</string>
+    <string name="anno_grant_overlay_btn">Cấp quyền lớp phủ</string>
+    <string name="anno_overlay_stopped_toast">Đã dừng chú thích lớp phủ xuyên ứng dụng</string>
+    <string name="anno_overlay_started_toast">Đã bật quả cầu lớp phủ. Chuyển sang bất kỳ ứng dụng nào để vẽ.</string>
+    <string name="anno_stop_overlay_btn">Dừng quả cầu nổi</string>
+    <string name="anno_start_overlay_btn">Bật bóng nổi</string>
+    <string name="anno_expand_tools_cd">Mở rộng công cụ chú thích</string>
+    <string name="anno_clear_cd">Xóa</string>
+    <string name="anno_collapse_fab_cd">Thu gọn thành bóng nổi</string>
+    <string name="anno_color_red">Đỏ</string>
+    <string name="anno_color_blue">Xanh dương</string>
+    <string name="anno_color_cyan">Xanh lơ</string>
+    <string name="anno_color_orange">Cam</string>
+    <string name="anno_color_purple">Tím</string>
+    <string name="anno_overlay_mode_passthrough">Xuyên qua</string>
+    <string name="anno_overlay_mode_draw">Đang vẽ</string>
+    <string name="anno_overlay_mode_viewers">Chỉ người xem thấy</string>
+    <string name="anno_viewer_only_hint">Chỉ người xem mới thấy nét vẽ và con trỏ laser.</string>
+    <string name="anno_overlay_undo">Hoàn tác</string>
+    <string name="anno_overlay_clear">Xóa</string>
+    <string name="anno_overlay_collapse">Ẩn</string>
+    <string name="anno_overlay_close">Đóng</string>
+</resources>

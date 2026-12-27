@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aplikace Cohavora pro schůzky a spolupráci v reálném čase"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Hlavní modul aplikace Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Používá se ke snímání zvuku z mikrofonu pro schůzky a hovory 1 na 1"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Používá se ke snímání videa z kamery pro schůzky a videohovory 1 na 1"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Používá se k zobrazení kompaktních plovoucích prvků sdílení obrazovky, když je aplikace na pozadí"
+    }
+  ]
+}

@@ -44,6 +44,7 @@ addSetStr('profile_status_online', '实时在线', 'Online');
 addSetStr('edit_profile_link', '编辑资料 ›', 'Edit Profile ›');
 
 addSetStr('appearance_section', '外观主题（实时热切换）', 'Appearance (Live Hot-Swap)');
+addSetStr('appearance_system', '跟随系统', 'Follow system');
 addSetStr('appearance_obsidian', '沉浸暗夜', 'Obsidian');
 addSetStr('appearance_teal', '青岚 Teal', 'Teal');
 addSetStr('appearance_light', '商务亮色', 'Business Light');
@@ -605,13 +606,7 @@ addSetStr('fx_import_failed', '导入 .chvpack 模型包失败', 'Failed to impo
 
 export class SettingsStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
-    const dict: Map<string, string> = langCode === 'en' ? SETTINGS_EN : SETTINGS_ZH;
-    const val: string | undefined = dict.get(key);
-    if (val !== undefined) {
-      return val;
-    }
-    const fallback: string | undefined = SETTINGS_EN.get(key);
-    return fallback !== undefined ? fallback : key;
+    return AppStrings.getFromModule('settings', key, SETTINGS_ZH, SETTINGS_EN, langCode);
   }
 
   public static fmt(

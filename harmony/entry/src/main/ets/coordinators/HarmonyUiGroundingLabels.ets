@@ -108,6 +108,7 @@ export function buildHarmonyUiGroundingLabelsJson(): string {
 
   // Settings options & choice labels
   putLabel(labels, 'settings.theme', SettingsStrings.tr('appearance_section'));
+  putLabel(labels, 'theme.system', SettingsStrings.tr('appearance_system'));
   putLabel(labels, 'theme.obsidian', SettingsStrings.tr('appearance_obsidian'));
   putLabel(labels, 'theme.teal', SettingsStrings.tr('appearance_teal'));
   putLabel(labels, 'theme.business_light', SettingsStrings.tr('appearance_light'));

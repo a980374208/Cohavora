@@ -74,7 +74,7 @@ export struct EffectBackground {
   @Prop scene: EffectScene = EffectScene.LOGIN;
   @Prop @Watch('refresh') phase: EffectState = EffectState.IDLE;
   @Prop @Watch('refresh') renderBackground: boolean = true;
-  @StorageLink(COHAVORA_EFFECT_KEY) @Watch('refresh') effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_EFFECT_KEY) @Watch('refresh') effectMode: string = 'off';
   @StorageLink(COHAVORA_CUSTOM_THEME_REV_KEY) @Watch('refresh') customThemeRev: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) @Watch('refresh') themeMode: AppearanceMode = AppearanceMode.TEAL;
   @StorageLink('cohavora_app_foreground') @Watch('refresh') foreground: boolean = true;

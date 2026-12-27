@@ -703,6 +703,8 @@ int RunMeetingApp(int argc, char *argv[]) {
 	app.setWindowIcon(QIcon(QStringLiteral(":/meeting-ui/icons/cohavora.svg")));
 	MeetingUI::AppTranslation::install(app,
 		MeetingUI::AppTranslation::startupLocale(app.arguments()));
+	// Keep LTR layout chrome across all locales (including Arabic with BiDi text).
+	app.setLayoutDirection(Qt::LeftToRight);
 	// Windows appends this value to owned top-level window captions. Resolve it
 	// only after translators are installed so diagnostic titles stay localized.
 	app.setApplicationDisplayName(MeetingUI::AppBranding::displayName());

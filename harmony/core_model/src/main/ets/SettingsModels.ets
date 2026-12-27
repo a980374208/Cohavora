@@ -173,15 +173,17 @@ export interface UserSettings {
   aiVadSilenceCommitMs: number;
 }
 
+export const DEFAULT_SERVER_URL: string = 'https://cohavora.com';
+
 export function createDefaultUserSettings(): UserSettings {
   return {
-    serverUrl: '',
+    serverUrl: DEFAULT_SERVER_URL,
     allowHttpCleartext: false,
     trustUserCa: false,
-    visualEffectMode: 'nebula',
+    visualEffectMode: 'off',
     panelOpacityDelta: 0,
     backgroundIdlePowerSave: true,
-    appearanceMode: AppearanceMode.TEAL,
+    appearanceMode: AppearanceMode.SYSTEM,
     appLanguage: AppLanguage.SYSTEM,
     defaultMicOn: true,
     defaultCameraOn: false,

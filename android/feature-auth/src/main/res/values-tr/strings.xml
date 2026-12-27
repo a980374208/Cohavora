@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">Uzamsal Ses ve HD İş Birliği</string>
+    <string name="auth_tab_account_login">Oturum Aç</string>
+    <string name="auth_tab_register">Kaydol</string>
+    <string name="auth_resume_encrypted_session">Şifreli oturuma devam et · %s</string>
+    <string name="auth_resume_btn">Devam Et</string>
+    <string name="auth_account_label">E-posta / Çalışan Kimliği</string>
+    <string name="auth_password_label">Parola</string>
+    <string name="auth_toggle_password_cd">Parola görünürlüğünü değiştir</string>
+    <string name="auth_remember_session">Oturumu hatırla</string>
+    <string name="auth_auto_resume_login">Otomatik oturum aç</string>
+    <string name="auth_login_btn">Cohavora\'da Oturum Aç</string>
+    <string name="auth_biometric_login_btn">Parmak İzi / Yüz ile Oturum Aç</string>
+    <string name="auth_biometric_prompt_title">Biyometrik Doğrulama</string>
+    <string name="auth_biometric_prompt_subtitle">Cohavora (%s) hesabında oturum açmak için kimliğinizi doğrulayın</string>
+    <string name="auth_biometric_prompt_cancel">İptal</string>
+    <string name="auth_biometric_not_enrolled">Bu cihazda kayıtlı parmak izi veya yüz yok; lütfen önce sistem ayarlarından etkinleştirin</string>
+    <string name="auth_biometric_unavailable">Bu cihazda biyometrik kimlik doğrulama kullanılamıyor; lütfen parolanızla oturum açın</string>
+    <string name="auth_biometric_failed">Biyometrik doğrulama başarısız oldu; lütfen tekrar deneyin veya parolanızla oturum açın</string>
+    <string name="auth_biometric_hardware_protected_badge">Donanım biyometrik koruması etkin</string>
+    <string name="auth_biometric_use_password">Parola Kullan</string>
+    <string name="auth_biometric_switch_account_clear">Hesap Değiştir / Kimlik Bilgilerini Temizle</string>
+    <string name="auth_biometric_back_to_unlock">Parmak İzi / Yüz ile Oturum Açmaya Dön</string>
+    <string name="auth_reg_account_label">İş E-postası / Telefon</string>
+    <string name="auth_reg_nickname_label">Görünen Ad</string>
+    <string name="auth_reg_password_label">Parola (en az 6 karakter)</string>
+    <string name="auth_registering_btn">Hesap oluşturuluyor…</string>
+    <string name="auth_register_btn">Hesap Oluştur</string>
+    <string name="auth_advanced_server_settings">Gelişmiş Sunucu Ayarları</string>
+    <string name="auth_server_url_label">Uygulama Sunucusu (REST / WS)</string>
+    <string name="auth_reg_server_url_label">Kayıt ve Kimlik Doğrulama Sunucusu</string>
+    <string name="auth_allow_http_title">Güvenli olmayan HTTP\'ye izin ver (hata ayıklama)</string>
+    <string name="auth_allow_http_subtitle">Yalnızca localhost veya LAN hata ayıklaması içindir; üretimde kapalı tutun</string>
+</resources>

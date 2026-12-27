@@ -194,7 +194,7 @@ export interface VideoEffectsSheetStrings {
 }
 
 export function defaultVideoEffectsSheetStrings(
-  lang: 'zh' | 'en' = AppStrings.currentLanguageCode()
+  lang: string = AppStrings.currentLanguageCode()
 ): VideoEffectsSheetStrings {
   if (lang === 'en') {
     return {

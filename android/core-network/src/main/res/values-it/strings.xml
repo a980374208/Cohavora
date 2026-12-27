@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">L\'URL del server Cohavora non è configurato</string>
+    <string name="net_endpoint_invalid_url">Formato URL del server non valido (è supportato solo http/https senza credenziali)</string>
+    <string name="net_endpoint_insecure_blocked">URL non HTTPS bloccato dai criteri di sicurezza (abilita l\'eccezione di debug in Impostazioni avanzate)</string>
+    <string name="net_err_missing_credentials">Inserisci account e password</string>
+    <string name="net_err_login_missing_credentials">La risposta di accesso non contiene credenziali valide</string>
+    <string name="net_err_register_invalid_credentials">L\'account non può essere vuoto e la password deve contenere almeno 6 caratteri</string>
+    <string name="net_instant_meeting_title_format">Riunione immediata di %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">La risposta della riunione immediata non contiene le credenziali LiveKit</string>
+    <string name="net_err_invalid_meeting_id">Inserisci un ID riunione valido</string>
+    <string name="net_err_parse_room_credentials">Impossibile analizzare le credenziali di accesso alla sala</string>
+    <string name="net_agent_translator_name">Traduttore Cohavora Android</string>
+    <string name="net_agent_transcriber_name">Sottotitoli Cohavora Android</string>
+    <string name="net_err_parse_meeting_detail">Analisi dei dettagli della riunione non riuscita</string>
+    <string name="net_err_parse_booking_response">Analisi della risposta di prenotazione riunione non riuscita</string>
+    <string name="net_err_invalid_meeting_or_host">ID riunione o identificatore organizzatore non valido</string>
+    <string name="net_err_missing_remove_targets">Nessun partecipante valido specificato da rimuovere</string>
+    <string name="net_err_server_remove_participants_failed">Il server non è riuscito a rimuovere i partecipanti specificati</string>
+    <string name="net_err_not_logged_in">Accedi prima a Cohavora</string>
+    <string name="net_err_request_superseded">Richiesta annullata a causa di una modifica della sessione</string>
+    <string name="net_err_invalid_server_url">URL del server non valido</string>
+    <string name="net_err_response_too_large">La risposta del server supera il limite di dimensione</string>
+    <string name="net_err_redirect_rejected">Il server ha restituito un reindirizzamento vietato (%1$d)</string>
+    <string name="net_err_request_failed_code">Richiesta non riuscita (%1$d)</string>
+    <string name="net_err_http_service_error">Errore del servizio HTTP %1$d</string>
+    <string name="net_err_parse_json_response">Impossibile analizzare la risposta JSON del server</string>
+    <string name="net_err_network_connect_failed">Connessione di rete non riuscita</string>
+    <string name="net_err_network_request_failed">Richiesta di rete non riuscita</string>
+    <string name="net_default_video_meeting_title">Videoriunione %1$s</string>
+    <string name="net_default_host_name">Organizzatore</string>
+    <string name="net_default_department_name">Membro dell\'organizzazione</string>
+    <string name="net_default_job_title">Membro</string>
+    <string name="net_default_external_contact">Contatto esterno</string>
+    <string name="net_default_contact_request_greeting">Ha chiesto di aggiungerti ai contatti</string>
+    <string name="net_time_range_instant">Riunione immediata</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d min</string>
+    <string name="net_pwd_err_current_required">Inserisci la password attuale.</string>
+    <string name="net_pwd_err_length">La password deve contenere da 6 a 16 caratteri.</string>
+    <string name="net_pwd_err_mismatch">Le nuove password non corrispondono.</string>
+    <string name="net_pwd_err_same_as_current">La nuova password deve essere diversa da quella attuale.</string>
+</resources>

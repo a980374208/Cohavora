@@ -5,7 +5,7 @@ import { AppStrings } from 'core_model';
 
 export class EntryStrings {
   private static isEn(): boolean {
-    return AppStrings.currentLanguageCode() === 'en';
+    return AppStrings.currentLanguageCode() !== 'zh';
   }
 
   public static appName(): string {
@@ -13,31 +13,31 @@ export class EntryStrings {
   }
 
   public static splashSubtitle(): string {
-    return EntryStrings.isEn() ? 'Unified Real-Time Collaboration' : '统一实时音视频协作引擎';
+    return AppStrings.getOr('entry.splashSubtitle', '统一实时音视频协作引擎', 'Unified Real-Time Collaboration');
   }
 
   public static tabHome(): string {
-    return EntryStrings.isEn() ? 'Meetings' : '会议';
+    return AppStrings.getOr('entry.tabHome', '会议', 'Meetings');
   }
 
   public static tabContacts(): string {
-    return EntryStrings.isEn() ? 'Contacts' : '通讯录';
+    return AppStrings.getOr('entry.tabContacts', '通讯录', 'Contacts');
   }
 
   public static tabMeeting(): string {
-    return EntryStrings.isEn() ? 'In Meeting' : '会中';
+    return AppStrings.getOr('entry.tabMeeting', '会中', 'In Meeting');
   }
 
   public static tabSettings(): string {
-    return EntryStrings.isEn() ? 'Settings' : '设置';
+    return AppStrings.getOr('entry.tabSettings', '设置', 'Settings');
   }
 
   public static startQuickMeeting(): string {
-    return EntryStrings.isEn() ? 'Start Quick Meeting' : '发起快速会议';
+    return AppStrings.getOr('entry.startQuickMeeting', '发起快速会议', 'Start Quick Meeting');
   }
 
   public static passwordUpdateFailed(): string {
-    return EntryStrings.isEn() ? 'Failed to update login password' : '修改登录密码失败';
+    return AppStrings.getOr('entry.passwordUpdateFailed', '修改登录密码失败', 'Failed to update login password');
   }
 
   public static incomingCallTitle(isVideo: boolean): string {
@@ -55,190 +55,178 @@ export class EntryStrings {
   }
 
   public static callConnecting(): string {
-    return EntryStrings.isEn() ? 'Connecting call...' : '正在接通通话...';
+    return AppStrings.getOr('entry.callConnecting', '正在接通通话...', 'Connecting call...');
   }
 
   public static callConnected(): string {
-    return EntryStrings.isEn() ? '1v1 Call Connected' : '1v1 通话中';
+    return AppStrings.getOr('entry.callConnected', '1v1 通话中', '1v1 Call Connected');
   }
 
   public static accept(): string {
-    return EntryStrings.isEn() ? 'Accept' : '接听';
+    return AppStrings.getOr('entry.accept', '接听', 'Accept');
   }
 
   public static decline(): string {
-    return EntryStrings.isEn() ? 'Decline' : '拒绝';
+    return AppStrings.getOr('entry.decline', '拒绝', 'Decline');
   }
 
   public static hangup(): string {
-    return EntryStrings.isEn() ? 'Hang Up' : '挂断';
+    return AppStrings.getOr('entry.hangup', '挂断', 'Hang Up');
   }
 
   public static cancelCall(): string {
-    return EntryStrings.isEn() ? 'Cancel' : '取消呼叫';
+    return AppStrings.getOr('entry.cancelCall', '取消呼叫', 'Cancel');
   }
 
   public static callRejectedByPeer(): string {
-    return EntryStrings.isEn() ? 'Call declined by peer' : '对方已拒绝通话';
+    return AppStrings.getOr('entry.callRejectedByPeer', '对方已拒绝通话', 'Call declined by peer');
   }
 
   public static callPeerBusy(): string {
-    return EntryStrings.isEn() ? 'Peer is busy' : '对方正在通话中';
+    return AppStrings.getOr('entry.callPeerBusy', '对方正在通话中', 'Peer is busy');
   }
 
   public static callCancelled(): string {
-    return EntryStrings.isEn() ? 'Call cancelled' : '通话已取消';
+    return AppStrings.getOr('entry.callCancelled', '通话已取消', 'Call cancelled');
   }
 
   public static callTimeoutNoAnswer(): string {
-    return EntryStrings.isEn() ? 'No answer' : '对方暂时无人接听';
+    return AppStrings.getOr('entry.callTimeoutNoAnswer', '对方暂时无人接听', 'No answer');
   }
 
   public static callIncomingTimeout(): string {
-    return EntryStrings.isEn() ? 'Missed incoming call' : '来电已超时未接';
+    return AppStrings.getOr('entry.callIncomingTimeout', '来电已超时未接', 'Missed incoming call');
   }
 
   public static callBlockedInMeeting(): string {
-    return EntryStrings.isEn()
-      ? 'Already in a meeting, please leave first'
-      : '当前已在会议中，请先结束当前会议';
+    return AppStrings.getOr('entry.callBlockedInMeeting', '当前已在会议中，请先结束当前会议', 'Already in a meeting, please leave first');
   }
 
   public static callBlockedBusy(): string {
-    return EntryStrings.isEn() ? 'Another call is in progress' : '当前有进行中的呼叫，请先结束';
+    return AppStrings.getOr('entry.callBlockedBusy', '当前有进行中的呼叫，请先结束', 'Another call is in progress');
   }
 
   public static callStartFailed(): string {
-    return EntryStrings.isEn() ? 'Failed to start call' : '发起呼叫失败';
+    return AppStrings.getOr('entry.callStartFailed', '发起呼叫失败', 'Failed to start call');
   }
 
   public static callAcceptFailed(): string {
-    return EntryStrings.isEn() ? 'Failed to accept call' : '接听通话失败';
+    return AppStrings.getOr('entry.callAcceptFailed', '接听通话失败', 'Failed to accept call');
   }
 
   public static callMic(): string {
-    return EntryStrings.isEn() ? 'Mic' : '麦克风';
+    return AppStrings.getOr('entry.callMic', '麦克风', 'Mic');
   }
 
   public static callSpeaker(): string {
-    return EntryStrings.isEn() ? 'Speaker' : '扬声器';
+    return AppStrings.getOr('entry.callSpeaker', '扬声器', 'Speaker');
   }
 
   public static callCamera(): string {
-    return EntryStrings.isEn() ? 'Camera' : '摄像头';
+    return AppStrings.getOr('entry.callCamera', '摄像头', 'Camera');
   }
 
   public static notifyAccept(): string {
-    return EntryStrings.isEn() ? 'Accept' : '接听';
+    return AppStrings.getOr('entry.notifyAccept', '接听', 'Accept');
   }
 
   public static notifyDecline(): string {
-    return EntryStrings.isEn() ? 'Decline' : '拒绝';
+    return AppStrings.getOr('entry.notifyDecline', '拒绝', 'Decline');
   }
 
   public static notifyIncomingCallBody(name: string, isVideo: boolean): string {
     const mode: string = isVideo
-      ? (EntryStrings.isEn() ? 'Video Call' : '视频通话')
-      : (EntryStrings.isEn() ? 'Voice Call' : '语音通话');
-    return EntryStrings.isEn() ? `${name} · ${mode}` : `${name} 发起${mode}`;
+      ? (AppStrings.getOr('entry.notifyIncomingCallBody', '视频通话', 'Video Call'))
+      : (AppStrings.getOr('entry.notifyIncomingCallBody_1', '语音通话', 'Voice Call'));
+    return AppStrings.formatOr('entry.notifyIncomingCallBody_tpl0', '{0} 发起{1}', '{0} · {1}', name, mode);
   }
 
   public static updateAvailableTitle(): string {
-    return EntryStrings.isEn() ? 'New Version Available' : '发现新版本';
+    return AppStrings.getOr('entry.updateAvailableTitle', '发现新版本', 'New Version Available');
   }
 
   public static updateForceBadge(): string {
-    return EntryStrings.isEn() ? 'Required Update' : '强制更新';
+    return AppStrings.getOr('entry.updateForceBadge', '强制更新', 'Required Update');
   }
 
   public static updateLater(): string {
-    return EntryStrings.isEn() ? 'Later' : '稍后再说';
+    return AppStrings.getOr('entry.updateLater', '稍后再说', 'Later');
   }
 
   public static updateDownload(): string {
-    return EntryStrings.isEn() ? 'Download Package' : '下载安装包';
+    return AppStrings.getOr('entry.updateDownload', '下载安装包', 'Download Package');
   }
 
   public static updateDownloading(pct: number): string {
-    return EntryStrings.isEn() ? `Downloading ${pct}%` : `正在下载 ${pct}%`;
+    return AppStrings.formatOr('entry.updateDownloading_tpl0', '正在下载 {0}%', 'Downloading {0}%', pct);
   }
 
   public static updateReadyInstall(): string {
-    return EntryStrings.isEn() ? 'Save / Install Update' : '导出并安装更新';
+    return AppStrings.getOr('entry.updateReadyInstall', '导出并安装更新', 'Save / Install Update');
   }
 
   public static updateCancel(): string {
-    return EntryStrings.isEn() ? 'Cancel' : '取消下载';
+    return AppStrings.getOr('entry.updateCancel', '取消下载', 'Cancel');
   }
 
   public static updateUpToDate(): string {
-    return EntryStrings.isEn() ? 'You are up to date' : '当前已是最新版本';
+    return AppStrings.getOr('entry.updateUpToDate', '当前已是最新版本', 'You are up to date');
   }
 
   public static guestPrefix(): string {
-    return EntryStrings.isEn() ? 'Guest-' : '访客-';
+    return AppStrings.getOr('entry.guestPrefix', '访客-', 'Guest-');
   }
 
   public static guestAuthRequired(): string {
-    return EntryStrings.isEn()
-      ? 'Please sign in or register an account before joining.'
-      : '请先登录或注册正式账号后再加入会议。';
+    return AppStrings.getOr('entry.guestAuthRequired', '请先登录或注册正式账号后再加入会议。', 'Please sign in or register an account before joining.');
   }
 
   public static biometricPromptTitle(): string {
-    return EntryStrings.isEn() ? 'Unlock Saved Session' : '生物识别解锁登录';
+    return AppStrings.getOr('entry.biometricPromptTitle', '生物识别解锁登录', 'Unlock Saved Session');
   }
 
   public static biometricEnrollTitle(): string {
-    return EntryStrings.isEn() ? 'Enable Biometric Quick Sign-In?' : '开启指纹 / 面容快捷登录？';
+    return AppStrings.getOr('entry.biometricEnrollTitle', '开启指纹 / 面容快捷登录？', 'Enable Biometric Quick Sign-In?');
   }
 
   public static biometricEnrollBody(): string {
-    return EntryStrings.isEn()
-      ? 'Unlock your account quickly using device biometrics. Credentials stay protected by the hardware keystore, and you can toggle this anytime in Security Settings.'
-      : '开启后可通过本机生物识别快速解锁账号，凭证受硬件密钥库保护；你也可以随时在安全设置中开关。';
+    return AppStrings.getOr('entry.biometricEnrollBody', '开启后可通过本机生物识别快速解锁账号，凭证受硬件密钥库保护；你也可以随时在安全设置中开关。', 'Unlock your account quickly using device biometrics. Credentials stay protected by the hardware keystore, and you can toggle this anytime in Security Settings.');
   }
 
   public static biometricEnrollConfirm(): string {
-    return EntryStrings.isEn() ? 'Enable Now' : '立即开启';
+    return AppStrings.getOr('entry.biometricEnrollConfirm', '立即开启', 'Enable Now');
   }
 
   public static biometricEnrollLater(): string {
-    return EntryStrings.isEn() ? 'Not Now' : '暂不开启';
+    return AppStrings.getOr('entry.biometricEnrollLater', '暂不开启', 'Not Now');
   }
 
   public static biometricEnabledToast(): string {
-    return EntryStrings.isEn() ? 'Biometric quick sign-in enabled' : '已开启指纹 / 面容登录';
+    return AppStrings.getOr('entry.biometricEnabledToast', '已开启指纹 / 面容登录', 'Biometric quick sign-in enabled');
   }
 
   public static biometricDisabledToast(): string {
-    return EntryStrings.isEn() ? 'Biometric quick sign-in disabled' : '已关闭指纹 / 面容登录';
+    return AppStrings.getOr('entry.biometricDisabledToast', '已关闭指纹 / 面容登录', 'Biometric quick sign-in disabled');
   }
 
   public static biometricEnableVerifyTitle(): string {
-    return EntryStrings.isEn() ? 'Verify identity to enable biometric sign-in' : '验证身份以开启指纹 / 面容登录';
+    return AppStrings.getOr('entry.biometricEnableVerifyTitle', '验证身份以开启指纹 / 面容登录', 'Verify identity to enable biometric sign-in');
   }
 
   public static biometricUnavailableToast(): string {
-    return EntryStrings.isEn()
-      ? 'No fingerprint or face enrolled on this device.'
-      : '当前设备尚未录入指纹或面容，请先在系统设置中录入';
+    return AppStrings.getOr('entry.biometricUnavailableToast', '当前设备尚未录入指纹或面容，请先在系统设置中录入', 'No fingerprint or face enrolled on this device.');
   }
 
   public static biometricInvalidatedBanner(): string {
-    return EntryStrings.isEn()
-      ? 'No system fingerprint or face detected. Quick sign-in has been disabled; please sign in with your password.'
-      : '未检测到系统指纹或面容，已停用快捷登录，请输入密码登录';
+    return AppStrings.getOr('entry.biometricInvalidatedBanner', '未检测到系统指纹或面容，已停用快捷登录，请输入密码登录', 'No system fingerprint or face detected. Quick sign-in has been disabled; please sign in with your password.');
   }
 
   public static biometricLockedKeepInfo(): string {
-    return EntryStrings.isEn()
-      ? 'Signed out and kept biometric quick sign-in'
-      : '已锁定退出并保留指纹 / 面容快捷登录';
+    return AppStrings.getOr('entry.biometricLockedKeepInfo', '已锁定退出并保留指纹 / 面容快捷登录', 'Signed out and kept biometric quick sign-in');
   }
 
   public static shareNotificationTitle(): string {
-    return EntryStrings.isEn() ? 'Screen Sharing Active' : '正在共享屏幕';
+    return AppStrings.getOr('entry.shareNotificationTitle', '正在共享屏幕', 'Screen Sharing Active');
   }
 
   public static shareNotificationBody(elapsedText: string, systemAudioOn: boolean): string {
@@ -253,7 +241,7 @@ export class EntryStrings {
   }
 
   public static shareReturn(): string {
-    return EntryStrings.isEn() ? 'Return' : '返回会议';
+    return AppStrings.getOr('entry.shareReturn', '返回会议', 'Return');
   }
 
   public static shareAudioBtn(on: boolean): string {
@@ -264,39 +252,31 @@ export class EntryStrings {
   }
 
   public static shareStopBtn(): string {
-    return EntryStrings.isEn() ? 'Stop Share' : '停止共享';
+    return AppStrings.getOr('entry.shareStopBtn', '停止共享', 'Stop Share');
   }
 
   public static disconnectNoticeTitle(): string {
-    return EntryStrings.isEn() ? 'Disconnected from Meeting' : '会议连接已断开';
+    return AppStrings.getOr('entry.disconnectNoticeTitle', '会议连接已断开', 'Disconnected from Meeting');
   }
 
   public static disconnectNoticeConfirm(): string {
-    return EntryStrings.isEn() ? 'Got It' : '知道了';
+    return AppStrings.getOr('entry.disconnectNoticeConfirm', '知道了', 'Got It');
   }
 
   public static updateBlockedInMeeting(): string {
-    return EntryStrings.isEn()
-      ? 'Leave the active meeting or call before installing an update.'
-      : '当前处于会议或通话中，请先结束后再安装更新';
+    return AppStrings.getOr('entry.updateBlockedInMeeting', '当前处于会议或通话中，请先结束后再安装更新', 'Leave the active meeting or call before installing an update.');
   }
 
   public static updateHapExportedHint(): string {
-    return EntryStrings.isEn()
-      ? 'Verified update package exported. Open it from Files to complete installation.'
-      : '已完成验签并导出安装包，请在文件管理中打开完成安装';
+    return AppStrings.getOr('entry.updateHapExportedHint', '已完成验签并导出安装包，请在文件管理中打开完成安装', 'Verified update package exported. Open it from Files to complete installation.');
   }
 
   public static diagnosticsExported(): string {
-    return EntryStrings.isEn()
-      ? 'Redacted diagnostics report exported'
-      : '脱敏诊断报告已导出';
+    return AppStrings.getOr('entry.diagnosticsExported', '脱敏诊断报告已导出', 'Redacted diagnostics report exported');
   }
 
   public static diagnosticsSavedCacheFallback(): string {
-    return EntryStrings.isEn()
-      ? 'Redacted diagnostics saved to local cache and copied to clipboard'
-      : '脱敏诊断报告已保存至本地缓存并复制到剪贴板';
+    return AppStrings.getOr('entry.diagnosticsSavedCacheFallback', '脱敏诊断报告已保存至本地缓存并复制到剪贴板', 'Redacted diagnostics saved to local cache and copied to clipboard');
   }
 
   public static pipParticipantLabel(name: string, isLocal: boolean): string {
@@ -305,26 +285,26 @@ export class EntryStrings {
     if (!isLocal) {
       return base;
     }
-    return EntryStrings.isEn() ? `${base} (You)` : `${base} (我)`;
+    return AppStrings.formatOr('entry.pipParticipantLabel_tpl0', '{0} (我)', '{0} (You)', base);
   }
 
   public static pipStatusCameraOff(): string {
-    return EntryStrings.isEn() ? 'Camera off' : '摄像头已关闭';
+    return AppStrings.getOr('entry.pipStatusCameraOff', '摄像头已关闭', 'Camera off');
   }
 
   public static pipStatusVoiceOnly(): string {
-    return EntryStrings.isEn() ? 'Voice only' : '仅语音模式';
+    return AppStrings.getOr('entry.pipStatusVoiceOnly', '仅语音模式', 'Voice only');
   }
 
   public static pipStatusSpeaking(): string {
-    return EntryStrings.isEn() ? 'Speaking' : '正在发言';
+    return AppStrings.getOr('entry.pipStatusSpeaking', '正在发言', 'Speaking');
   }
 
   public static pipStatusSharing(): string {
-    return EntryStrings.isEn() ? 'Sharing screen' : '正在共享屏幕';
+    return AppStrings.getOr('entry.pipStatusSharing', '正在共享屏幕', 'Sharing screen');
   }
 
   public static pipStatusConnectingVideo(): string {
-    return EntryStrings.isEn() ? 'Loading video...' : '画面加载中...';
+    return AppStrings.getOr('entry.pipStatusConnectingVideo', '画面加载中...', 'Loading video...');
   }
 }

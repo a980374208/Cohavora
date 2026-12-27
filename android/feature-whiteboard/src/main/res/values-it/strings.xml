@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Indietro</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + Sincronizzazione lavagna 16:9</string>
+    <string name="wb_demo_page2_title">Pagina 2 · Schizzo multivista orizzontale</string>
+    <string name="wb_title">Lavagna</string>
+    <string name="wb_subtitle_locked">Bloccata · Solo l\'organizzatore può sbloccare</string>
+    <string name="wb_subtitle_locked_host">Bloccata · Solo l\'organizzatore può modificare o sbloccare</string>
+    <string name="wb_subtitle_readonly">Sola lettura · %s</string>
+    <string name="wb_subtitle_local">Lavagna locale · Multipagina ed esportazione PNG</string>
+    <string name="wb_err_cannot_edit">Modifica attualmente disabilitata</string>
+    <string name="wb_undo_cd">Annulla</string>
+    <string name="wb_redo_cd">Ripeti</string>
+    <string name="wb_err_only_host_lock">Solo l\'organizzatore o l\'amministratore può bloccare la lavagna</string>
+    <string name="wb_lock_cd">Blocco collaborazione</string>
+    <string name="wb_export_success">Pagina %1$d esportata: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Esportazione non riuscita: %s</string>
+    <string name="wb_export_btn">Esporta</string>
+    <string name="wb_err_locked_edit">La lavagna è bloccata; solo l\'organizzatore può modificare</string>
+    <string name="wb_err_readonly_mode">Modalità sola lettura</string>
+    <string name="wb_err_locked_draw">La lavagna è bloccata; solo l\'organizzatore può disegnare</string>
+    <string name="wb_default_annotation_text">Nota</string>
+    <string name="wb_prev_page_cd">Pagina precedente</string>
+    <string name="wb_err_only_host_switch_page">Solo l\'organizzatore o l\'amministratore può cambiare pagina</string>
+    <string name="wb_next_page_cd">Pagina successiva</string>
+    <string name="wb_add_page_cd">Aggiungi pagina</string>
+    <string name="wb_zoom_reset">%d%% Ripristina</string>
+    <string name="wb_landscape_btn">Orizzontale</string>
+    <string name="wb_portrait_btn">Verticale</string>
+    <string name="wb_orientation_cd">Cambia orientamento schermo</string>
+    <string name="wb_paper_mode">Bianco</string>
+    <string name="wb_chalkboard_mode">Lavagna</string>
+    <string name="wb_stroke_thin">Sottile</string>
+    <string name="wb_stroke_medium">Medio</string>
+    <string name="wb_stroke_thick">Spesso</string>
+    <string name="wb_err_only_host_clear">Solo l\'organizzatore o l\'amministratore può cancellare questa pagina</string>
+    <string name="wb_cleared_toast">Pagina corrente cancellata</string>
+    <string name="wb_clear_cd">Pulisci</string>
+    <string name="wb_text_dialog_title">Inserisci annotazione di testo</string>
+    <string name="wb_text_dialog_placeholder">Inserisci il testo dell\'annotazione</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Annulla</string>
+</resources>

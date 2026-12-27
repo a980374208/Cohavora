@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Anotování</string>
+    <string name="anno_mode_annotate">Anotovat</string>
+    <string name="anno_mode_passthrough">Průchozí režim</string>
+    <string name="anno_undo_cd">Zpět</string>
+    <string name="anno_exit_btn">Ukončit</string>
+    <string name="anno_demo_badge">Přehledová prezentace · Podkladová vrstva</string>
+    <string name="anno_hint_passthrough">Klepněte na karty níže skrz překryvnou vrstvu</string>
+    <string name="anno_hint_draw">Přejeďte kdekoli po obrazovce pro přidání anotace</string>
+    <string name="anno_card1_title">1. Vykreslování Zero-Copy v Androidu a SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Dekódované snímky proudí přímo do pipeline SurfaceView GLES2; místní sdílení obrazovky posílá MediaProjection přímo do SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Oprávnění překrytí přes jiné aplikace (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Oprávnění k překrytí uděleno. Ponechte plovoucí anotační kouli aktivní nad ostatními aplikacemi.</string>
+    <string name="anno_card2_perm_missing">K anotování nad aplikacemi třetích stran je vyžadováno oprávnění k překrytí.</string>
+    <string name="anno_passthrough_test_toast">Průchozí režim zafungoval: podkladové testovací tlačítko bylo spuštěno!</string>
+    <string name="anno_test_passthrough_btn">Otestovat průchozí režim</string>
+    <string name="anno_grant_overlay_btn">Udělit oprávnění k překrytí</string>
+    <string name="anno_overlay_stopped_toast">Anotování překrytím přes aplikace bylo zastaveno</string>
+    <string name="anno_overlay_started_toast">Plovoucí anotační koule spuštěna. Přepněte do libovolné aplikace a kreslete.</string>
+    <string name="anno_stop_overlay_btn">Zastavit plovoucí kouli</string>
+    <string name="anno_start_overlay_btn">Spustit plovoucí kouli</string>
+    <string name="anno_expand_tools_cd">Rozbalit nástroje anotace</string>
+    <string name="anno_clear_cd">Vymazat</string>
+    <string name="anno_collapse_fab_cd">Sbalit do koule</string>
+    <string name="anno_color_red">Červená</string>
+    <string name="anno_color_blue">Modrá</string>
+    <string name="anno_color_cyan">Azurová</string>
+    <string name="anno_color_orange">Oranžová</string>
+    <string name="anno_color_purple">Fialová</string>
+    <string name="anno_overlay_mode_passthrough">Průchod</string>
+    <string name="anno_overlay_mode_draw">Kreslení</string>
+    <string name="anno_overlay_mode_viewers">Jen pro diváky</string>
+    <string name="anno_viewer_only_hint">Tahy a laserové ukazovátko vidí pouze diváci.</string>
+    <string name="anno_overlay_undo">Zpět</string>
+    <string name="anno_overlay_clear">Vymazat</string>
+    <string name="anno_overlay_collapse">Skrýt</string>
+    <string name="anno_overlay_close">Zavřít</string>
+</resources>

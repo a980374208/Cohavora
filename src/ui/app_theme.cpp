@@ -99,7 +99,7 @@ constexpr auto kInMeetingVisualEffectsSetting = "ui/inMeetingVisualEffectsEnable
 constexpr auto kCustomThemePathSetting = "ui/customThemePath";
 constexpr auto kCustomThemeShareSetting = "ui/customShareCode";
 constexpr auto kPendingCustomThemeSetting = "ui/pendingCustomTheme";
-VisualMode currentMode = VisualMode::Nebula;
+VisualMode currentMode = VisualMode::Simple;
 bool inMeetingVisualEffectsEnabledState = true;
 constexpr auto kThemeSetting = "ui/theme";
 
@@ -1406,7 +1406,7 @@ public:
 		writeSettingIfChanged(settings, kCustomThemePathSetting, QString());
 		writeSettingIfChanged(settings, kCustomThemeShareSetting, QString());
 		if (currentMode == VisualMode::Custom) {
-			currentMode = VisualMode::Nebula;
+			currentMode = VisualMode::Simple;
 			writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
 		}
 		apply(true, true);
@@ -1465,7 +1465,7 @@ public:
 			}
 			settings.remove(QString::fromLatin1(kPendingCustomThemeSetting));
 			if (hashMatches) {
-				currentMode = VisualMode::Nebula;
+				currentMode = VisualMode::Simple;
 				writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
 				crashFallbackTriggered_ = true;
 				savedCustomPackage_.reset();
@@ -1474,7 +1474,7 @@ public:
 		}
 		savedCustomPackage_ = std::move(loaded);
 		if (currentMode == VisualMode::Custom && !savedCustomPackage_) {
-			currentMode = VisualMode::Nebula;
+			currentMode = VisualMode::Simple;
 			writeSettingIfChanged(settings, kVisualModeSetting, visualModeId(currentMode));
 		}
 #endif
@@ -1647,14 +1647,14 @@ QColor color(ColorRole role) {
 VisualMode visualModeFromId(const QString &id) {
 	if (id == QStringLiteral("off") || id == QStringLiteral("simple")) return VisualMode::Simple;
 	// Value 2 (former "moonlight") is reserved/removed; fall back safely to Nebula.
-	if (id == QStringLiteral("moonlight")) return VisualMode::Nebula;
+	if (id == QStringLiteral("moonlight") || id == QStringLiteral("nebula")) return VisualMode::Nebula;
 	if (id == QStringLiteral("tide")) return VisualMode::Tide;
 	if (id == QStringLiteral("aurora")) return VisualMode::Aurora;
 	if (id == QStringLiteral("orbit")) return VisualMode::Orbit;
 	if (id == QStringLiteral("bokeh")) return VisualMode::Bokeh;
 	if (id == QStringLiteral("contours")) return VisualMode::Contours;
 	if (id == QStringLiteral("custom")) return VisualMode::Custom;
-	return VisualMode::Nebula;
+	return VisualMode::Simple;
 }
 
 QString visualModeId(VisualMode mode) {

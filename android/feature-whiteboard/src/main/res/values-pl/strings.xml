@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Wstecz</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + synchronizacja tablicy 16:9</string>
+    <string name="wb_demo_page2_title">Strona 2 · Szkic wielowidokowy poziomy</string>
+    <string name="wb_title">Tablica</string>
+    <string name="wb_subtitle_locked">Zablokowana · Tylko organizator może odblokować</string>
+    <string name="wb_subtitle_locked_host">Zablokowana · Tylko organizator może edytować lub odblokować</string>
+    <string name="wb_subtitle_readonly">Tylko do odczytu · %s</string>
+    <string name="wb_subtitle_local">Tablica lokalna · Wiele stron i eksport PNG</string>
+    <string name="wb_err_cannot_edit">Edycja jest obecnie wyłączona</string>
+    <string name="wb_undo_cd">Cofnij</string>
+    <string name="wb_redo_cd">Ponów</string>
+    <string name="wb_err_only_host_lock">Tylko organizator lub administrator może zablokować tablicę</string>
+    <string name="wb_lock_cd">Blokada współpracy</string>
+    <string name="wb_export_success">Wyeksportowano stronę %1$d: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Eksport nie powiódł się: %s</string>
+    <string name="wb_export_btn">Eksportuj</string>
+    <string name="wb_err_locked_edit">Tablica jest zablokowana; tylko organizator może edytować</string>
+    <string name="wb_err_readonly_mode">Tryb tylko do odczytu</string>
+    <string name="wb_err_locked_draw">Tablica jest zablokowana; tylko organizator może rysować</string>
+    <string name="wb_default_annotation_text">Notatka</string>
+    <string name="wb_prev_page_cd">Poprzednia strona</string>
+    <string name="wb_err_only_host_switch_page">Tylko organizator lub administrator może przełączać strony</string>
+    <string name="wb_next_page_cd">Następna strona</string>
+    <string name="wb_add_page_cd">Dodaj stronę</string>
+    <string name="wb_zoom_reset">%d%% Resetuj</string>
+    <string name="wb_landscape_btn">Pozioma</string>
+    <string name="wb_portrait_btn">Pionowa</string>
+    <string name="wb_orientation_cd">Zmień orientację ekranu</string>
+    <string name="wb_paper_mode">Biała</string>
+    <string name="wb_chalkboard_mode">Tablica</string>
+    <string name="wb_stroke_thin">Cienka</string>
+    <string name="wb_stroke_medium">Śred.</string>
+    <string name="wb_stroke_thick">Gruba</string>
+    <string name="wb_err_only_host_clear">Tylko organizator lub administrator może wyczyścić tę stronę</string>
+    <string name="wb_cleared_toast">Wyczyszczono bieżącą stronę</string>
+    <string name="wb_clear_cd">Wyczyść</string>
+    <string name="wb_text_dialog_title">Wstaw adnotację tekstową</string>
+    <string name="wb_text_dialog_placeholder">Wpisz tekst adnotacji</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Anuluj</string>
+</resources>

@@ -888,7 +888,7 @@ void LoginDialog::initUI() {
     _serverUrlInput->setObjectName("serverBaseUrl");
     _serverUrlInput->setMinimumHeight(34);
     Style::setSizeVariant(*_serverUrlInput, Style::SizeVariant::Normal);
-    _serverUrlInput->setPlaceholderText(QString::fromUtf8("https://api.example.com"));
+    _serverUrlInput->setPlaceholderText(QString::fromUtf8("https://cohavora.com"));
     _serverUrlInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting service"));
     _serverUrlInput->installEventFilter(this);
     advLayout->addWidget(advLabel, 0, 0);

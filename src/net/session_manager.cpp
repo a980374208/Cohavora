@@ -25,6 +25,7 @@
 
 namespace OpenMeeting {
 namespace {
+constexpr auto kDefaultServerBaseUrl = "https://cohavora.com";
 constexpr auto kRegistrationBaseUrl = "network/registrationServerBaseUrl";
 constexpr auto kRegistrationServiceBinding = "network/registrationServiceBinding";
 constexpr auto kAllowInsecureHttp = "network/allowInsecureHttp";
@@ -1456,11 +1457,15 @@ void SessionManager::loadFromSettings() {
     _savedAccount = _settings->value("auth/account", "").toString();
     _allowInsecureHttp = _settings->value(kAllowInsecureHttp, false).toBool();
     setRuntimeDebugHttpEnabled(_allowInsecureHttp);
+    const QString rawServerUrl = _settings->value("network/serverBaseUrl", QString()).toString();
+    const bool hasStoredServerUrl = !rawServerUrl.trimmed().isEmpty();
     const auto configuredEndpoint = evaluateServiceEndpoint(
-        _settings->value("network/serverBaseUrl", QString()).toString());
+        hasStoredServerUrl ? rawServerUrl : QString::fromLatin1(kDefaultServerBaseUrl));
     const bool recognizedEndpoint = configuredEndpoint.status != ServiceEndpointStatus::Unconfigured &&
         configuredEndpoint.status != ServiceEndpointStatus::InvalidUrl;
-    _serverBaseUrl = recognizedEndpoint ? configuredEndpoint.canonicalUrl : QString();
+    _serverBaseUrl = recognizedEndpoint
+        ? configuredEndpoint.canonicalUrl
+        : QString::fromLatin1(kDefaultServerBaseUrl);
 
     _mediaPrefs.enableMicrophone = _settings->value("media/enableMicrophone", true).toBool();
     _mediaPrefs.enableSpeaker = _settings->value("media/enableSpeaker", true).toBool();
@@ -1619,7 +1624,7 @@ void SessionManager::loadFromSettings() {
         _credentialStatus = CredentialStatus::Empty;
     }
 #endif
-    if (!recognizedEndpoint) {
+    if (hasStoredServerUrl && !recognizedEndpoint) {
         _settings->setValue("network/serverBaseUrl", QString());
         _settings->sync();
     }

@@ -14,6 +14,7 @@ import {
   AiSpeechProfile,
   AiSpeechSourceMode,
   AppearanceMode,
+  AppLocale,
   AppStrings,
   AuthSession,
   CallType,
@@ -1095,7 +1096,7 @@ export class CopilotSessionCoordinator {
     const speechSecret: string = isCustomSpeech
       ? this.resolveSpeechSecretForProfile(s, resolvedSpeech)
       : chatSecret;
-    const uiLangTag: string = AppStrings.currentLanguageCode() === 'zh' ? 'zh-CN' : 'en-US';
+    const uiLangTag: string = AppLocale.bcp47TagForCode(AppStrings.currentLanguageCode());
     const mState: MeetingUiState = this.host.getMeetingState();
     const inMeeting: boolean = this.host.isInMeeting();
     this.voiceInputController.start({

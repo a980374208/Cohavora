@@ -1652,7 +1652,7 @@
       const status = i === undoLayers.length ? t('history.current') : i > undoLayers.length ? t('history.future') : '';
       const day = date.toDateString() === new Date().toDateString() ? '' : (date.getMonth()+1) + '/' + date.getDate() + ' ';
       time.textContent = [day + date.toTimeString().slice(0,8), status].filter(Boolean).join(' · ');
-      button.title = title.textContent + ' · ' + date.toLocaleString();
+      button.title = title.textContent + ' · ' + date.toLocaleString(I18n.getLocale());
       info.append(title, time);
       button.append(image, info);
       row.append(button);

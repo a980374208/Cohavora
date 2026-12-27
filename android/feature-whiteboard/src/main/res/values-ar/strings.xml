@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">رجوع</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + مزامنة السبورة 16:9</string>
+    <string name="wb_demo_page2_title">الصفحة 2 · رسم تخطيطي أفقي متعدد العروض</string>
+    <string name="wb_title">السبورة البيضاء</string>
+    <string name="wb_subtitle_locked">مقفلة · يمكن للمضيف فقط فتح القفل</string>
+    <string name="wb_subtitle_locked_host">مقفلة · يمكن للمضيف فقط التعديل أو فتح القفل</string>
+    <string name="wb_subtitle_readonly">للقراءة فقط · %s</string>
+    <string name="wb_subtitle_local">سبورة محلية · متعددة الصفحات وتصدير PNG</string>
+    <string name="wb_err_cannot_edit">التعديل معطّل حالياً</string>
+    <string name="wb_undo_cd">تراجع</string>
+    <string name="wb_redo_cd">إعادة</string>
+    <string name="wb_err_only_host_lock">يمكن للمضيف أو المسؤول فقط قفل السبورة البيضاء</string>
+    <string name="wb_lock_cd">قفل التعاون</string>
+    <string name="wb_export_success">تم تصدير الصفحة %1$d: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">فشل التصدير: %s</string>
+    <string name="wb_export_btn">تصدير</string>
+    <string name="wb_err_locked_edit">السبورة البيضاء مقفلة؛ يمكن للمضيف فقط التعديل</string>
+    <string name="wb_err_readonly_mode">وضع القراءة فقط</string>
+    <string name="wb_err_locked_draw">السبورة البيضاء مقفلة؛ يمكن للمضيف فقط الرسم</string>
+    <string name="wb_default_annotation_text">ملاحظة</string>
+    <string name="wb_prev_page_cd">الصفحة السابقة</string>
+    <string name="wb_err_only_host_switch_page">يمكن للمضيف أو المسؤول فقط تبديل الصفحات</string>
+    <string name="wb_next_page_cd">الصفحة التالية</string>
+    <string name="wb_add_page_cd">إضافة صفحة</string>
+    <string name="wb_zoom_reset">%d%% إعادة تعيين</string>
+    <string name="wb_landscape_btn">أفقي</string>
+    <string name="wb_portrait_btn">عمودي</string>
+    <string name="wb_orientation_cd">تبديل اتجاه الشاشة</string>
+    <string name="wb_paper_mode">أبيض</string>
+    <string name="wb_chalkboard_mode">سبورة</string>
+    <string name="wb_stroke_thin">رفيع</string>
+    <string name="wb_stroke_medium">متوسط</string>
+    <string name="wb_stroke_thick">سميك</string>
+    <string name="wb_err_only_host_clear">يمكن للمضيف أو المسؤول فقط مسح هذه الصفحة</string>
+    <string name="wb_cleared_toast">تم مسح الصفحة الحالية</string>
+    <string name="wb_clear_cd">مسح</string>
+    <string name="wb_text_dialog_title">إدراج تعليق نصي</string>
+    <string name="wb_text_dialog_placeholder">أدخل نص التعليق التوضيحي</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">إلغاء</string>
+</resources>

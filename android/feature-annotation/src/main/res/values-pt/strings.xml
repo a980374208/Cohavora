@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Anotando</string>
+    <string name="anno_mode_annotate">Anotar</string>
+    <string name="anno_mode_passthrough">Toque direto</string>
+    <string name="anno_undo_cd">Desfazer</string>
+    <string name="anno_exit_btn">Sair</string>
+    <string name="anno_demo_badge">Apresentação de Revisão · Camada Subjacente</string>
+    <string name="anno_hint_passthrough">Toque nos cartões abaixo através da sobreposição</string>
+    <string name="anno_hint_draw">Deslize em qualquer lugar para anotar na tela</string>
+    <string name="anno_card1_title">1. Renderização Zero-Copy no Android &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Quadros decodificados fluem diretamente para o pipeline GLES2 do SurfaceView; o compartilhamento de tela local envia MediaProjection diretamente para o SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Permissão de Sobreposição Entre Apps (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Permissão de sobreposição concedida. Mantenha o orbe flutuante de anotação ativo sobre outros apps.</string>
+    <string name="anno_card2_perm_missing">A permissão de sobreposição é necessária para anotar sobre apps de terceiros.</string>
+    <string name="anno_passthrough_test_toast">O toque direto funcionou: botão de teste subjacente acionado!</string>
+    <string name="anno_test_passthrough_btn">Testar Toque Direto</string>
+    <string name="anno_grant_overlay_btn">Conceder Permissão de Sobreposição</string>
+    <string name="anno_overlay_stopped_toast">Anotação por sobreposição entre apps interrompida</string>
+    <string name="anno_overlay_started_toast">Orbe de sobreposição iniciado. Alterne para qualquer app para desenhar.</string>
+    <string name="anno_stop_overlay_btn">Parar Orbe Flutuante</string>
+    <string name="anno_start_overlay_btn">Iniciar esfera flutuante</string>
+    <string name="anno_expand_tools_cd">Expandir ferramentas de anotação</string>
+    <string name="anno_clear_cd">Limpar</string>
+    <string name="anno_collapse_fab_cd">Recolher para esfera</string>
+    <string name="anno_color_red">Vermelho</string>
+    <string name="anno_color_blue">Azul</string>
+    <string name="anno_color_cyan">Ciano</string>
+    <string name="anno_color_orange">Laranja</string>
+    <string name="anno_color_purple">Roxo</string>
+    <string name="anno_overlay_mode_passthrough">Passante</string>
+    <string name="anno_overlay_mode_draw">Desenhar</string>
+    <string name="anno_overlay_mode_viewers">Apenas espectadores</string>
+    <string name="anno_viewer_only_hint">Apenas espectadores podem ver os traços e o ponteiro laser.</string>
+    <string name="anno_overlay_undo">Desfazer</string>
+    <string name="anno_overlay_clear">Limpar</string>
+    <string name="anno_overlay_collapse">Ocultar</string>
+    <string name="anno_overlay_close">Fechar</string>
+</resources>

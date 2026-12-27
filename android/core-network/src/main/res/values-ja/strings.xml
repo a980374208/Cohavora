@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">Cohavora サーバーURLが設定されていません</string>
+    <string name="net_endpoint_invalid_url">サーバーURLの形式が無効です（認証情報を含まない http/https のみ対応）</string>
+    <string name="net_endpoint_insecure_blocked">HTTPS以外のURLはセキュリティポリシーによりブロックされました（詳細設定でデバッグ用オーバーライドを有効にしてください）</string>
+    <string name="net_err_missing_credentials">アカウントとパスワードを入力してください</string>
+    <string name="net_err_login_missing_credentials">ログイン応答に有効な認証情報がありません</string>
+    <string name="net_err_register_invalid_credentials">アカウントは空にできません。パスワードは6文字以上にしてください</string>
+    <string name="net_instant_meeting_title_format">%1$s のインスタント会議</string>
+    <string name="net_err_instant_meeting_missing_livekit">インスタント会議の応答に LiveKit 認証情報がありません</string>
+    <string name="net_err_invalid_meeting_id">有効な会議IDを入力してください</string>
+    <string name="net_err_parse_room_credentials">ルーム参加用の認証情報を解析できません</string>
+    <string name="net_agent_translator_name">Cohavora Android 翻訳</string>
+    <string name="net_agent_transcriber_name">Cohavora Android 字幕</string>
+    <string name="net_err_parse_meeting_detail">会議詳細の解析に失敗しました</string>
+    <string name="net_err_parse_booking_response">会議予約の応答の解析に失敗しました</string>
+    <string name="net_err_invalid_meeting_or_host">会議IDまたはホスト識別子が無効です</string>
+    <string name="net_err_missing_remove_targets">削除対象の有効な参加者が指定されていません</string>
+    <string name="net_err_server_remove_participants_failed">サーバーが指定された参加者を削除できませんでした</string>
+    <string name="net_err_not_logged_in">先に Cohavora にサインインしてください</string>
+    <string name="net_err_request_superseded">セッションの変更によりリクエストがキャンセルされました</string>
+    <string name="net_err_invalid_server_url">無効なサーバーURLです</string>
+    <string name="net_err_response_too_large">サーバーの応答がサイズ上限を超えています</string>
+    <string name="net_err_redirect_rejected">サーバーが禁止されたリダイレクトを返しました (%1$d)</string>
+    <string name="net_err_request_failed_code">リクエストに失敗しました (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d サービスエラー</string>
+    <string name="net_err_parse_json_response">サーバーのJSON応答を解析できません</string>
+    <string name="net_err_network_connect_failed">ネットワーク接続に失敗しました</string>
+    <string name="net_err_network_request_failed">ネットワークリクエストに失敗しました</string>
+    <string name="net_default_video_meeting_title">ビデオ会議 %1$s</string>
+    <string name="net_default_host_name">ホスト</string>
+    <string name="net_default_department_name">組織メンバー</string>
+    <string name="net_default_job_title">メンバー</string>
+    <string name="net_default_external_contact">外部連絡先</string>
+    <string name="net_default_contact_request_greeting">連絡先への追加をリクエストしました</string>
+    <string name="net_time_range_instant">インスタント会議</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d 分</string>
+    <string name="net_pwd_err_current_required">現在のパスワードを入力してください。</string>
+    <string name="net_pwd_err_length">パスワードは6〜16文字で入力してください。</string>
+    <string name="net_pwd_err_mismatch">新しいパスワードが一致しません。</string>
+    <string name="net_pwd_err_same_as_current">新しいパスワードは現在のパスワードと異なる必要があります。</string>
+</resources>

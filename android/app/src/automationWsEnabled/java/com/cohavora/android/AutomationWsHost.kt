@@ -539,7 +539,7 @@ internal class AutomationWsHost(
                             if (forceCustomMode) {
                                 next = next.copy(visualEffectMode = VisualEffectMode.Custom)
                             } else if (wantClearCustom && next.visualEffectMode == VisualEffectMode.Custom) {
-                                next = next.copy(visualEffectMode = VisualEffectMode.Nebula)
+                                next = next.copy(visualEffectMode = VisualEffectMode.Simple)
                             }
                             if (req.has("visualEffectMode")) {
                                 val rawFx = req.optString("visualEffectMode").trim().lowercase()

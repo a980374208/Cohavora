@@ -3,6 +3,7 @@
 
 package com.cohavora.core.designsystem
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -128,7 +129,7 @@ val BusinessLightPalette = CohavoraPalette(
     isDark = false
 )
 
-val LocalVisualEffectMode = staticCompositionLocalOf { VisualEffectMode.Nebula }
+val LocalVisualEffectMode = staticCompositionLocalOf { VisualEffectMode.Simple }
 val LocalCohavoraPalette = staticCompositionLocalOf { ObsidianPalette }
 val LocalPanelOpacityDelta = compositionLocalOf { 0 }
 
@@ -165,20 +166,30 @@ private val CohavoraTypography = Typography(
     labelSmall = TextStyle(fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
 )
 
-fun paletteFor(mode: AppearanceMode): CohavoraPalette = when (mode) {
-    AppearanceMode.Obsidian -> ObsidianPalette
-    AppearanceMode.Teal -> TealPalette
-    AppearanceMode.BusinessLight -> BusinessLightPalette
-}
+fun resolveBaseAppearance(mode: AppearanceMode, systemDark: Boolean): AppearanceMode =
+    if (mode == AppearanceMode.System) {
+        if (systemDark) AppearanceMode.Obsidian else AppearanceMode.BusinessLight
+    } else {
+        mode
+    }
+
+fun paletteFor(mode: AppearanceMode, systemDark: Boolean = false): CohavoraPalette =
+    when (resolveBaseAppearance(mode, systemDark)) {
+        AppearanceMode.Obsidian -> ObsidianPalette
+        AppearanceMode.Teal -> TealPalette
+        AppearanceMode.BusinessLight -> BusinessLightPalette
+        AppearanceMode.System -> if (systemDark) ObsidianPalette else BusinessLightPalette
+    }
 
 @Composable
 fun CohavoraTheme(
-    appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
-    visualEffectMode: VisualEffectMode = VisualEffectMode.Nebula,
+    appearanceMode: AppearanceMode = AppearanceMode.System,
+    visualEffectMode: VisualEffectMode = VisualEffectMode.Simple,
     panelOpacityDelta: Int = 0,
     content: @Composable () -> Unit
 ) {
-    val p = paletteFor(appearanceMode)
+    val systemDark = isSystemInDarkTheme()
+    val p = paletteFor(appearanceMode, systemDark)
     val colorScheme = if (p.isDark) {
         darkColorScheme(
             primary = p.accent,

@@ -81,13 +81,7 @@ addContactsStr('org_restricted', '无权限查看该部门成员明细', 'Restri
 
 export class ContactsStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
-    const dict: Map<string, string> = langCode === 'en' ? CONTACTS_EN : CONTACTS_ZH;
-    const val: string | undefined = dict.get(key);
-    if (val !== undefined) {
-      return val;
-    }
-    const fallback: string | undefined = CONTACTS_EN.get(key);
-    return fallback !== undefined ? fallback : key;
+    return AppStrings.getFromModule('contacts', key, CONTACTS_ZH, CONTACTS_EN, langCode);
   }
 
   public static fmt(

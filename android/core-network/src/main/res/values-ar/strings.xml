@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">عنوان URL لخادم Cohavora غير مكوّن</string>
+    <string name="net_endpoint_invalid_url">تنسيق عنوان URL للخادم غير صالح (يُدعم http/https بدون بيانات اعتماد فقط)</string>
+    <string name="net_endpoint_insecure_blocked">تم حظر عنوان URL غير HTTPS بموجب سياسة الأمان (فعّل تجاوز التصحيح في الإعدادات المتقدمة)</string>
+    <string name="net_err_missing_credentials">يُرجى إدخال الحساب وكلمة المرور</string>
+    <string name="net_err_login_missing_credentials">تفتقر استجابة تسجيل الدخول إلى بيانات اعتماد صالحة</string>
+    <string name="net_err_register_invalid_credentials">لا يمكن أن يكون الحساب فارغًا ويجب أن تتكوّن كلمة المرور من 6 أحرف على الأقل</string>
+    <string name="net_instant_meeting_title_format">الاجتماع الفوري لـ %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">تفتقر استجابة الاجتماع الفوري إلى بيانات اعتماد LiveKit</string>
+    <string name="net_err_invalid_meeting_id">يُرجى إدخال معرّف اجتماع صالح</string>
+    <string name="net_err_parse_room_credentials">تعذّر تحليل بيانات اعتماد الانضمام إلى الغرفة</string>
+    <string name="net_agent_translator_name">مترجم Cohavora Android</string>
+    <string name="net_agent_transcriber_name">الترجمة النصية لـ Cohavora Android</string>
+    <string name="net_err_parse_meeting_detail">فشل تحليل تفاصيل الاجتماع</string>
+    <string name="net_err_parse_booking_response">فشل تحليل استجابة حجز الاجتماع</string>
+    <string name="net_err_invalid_meeting_or_host">معرّف الاجتماع أو معرّف المضيف غير صالح</string>
+    <string name="net_err_missing_remove_targets">لم يتم تحديد مشاركين صالحين لإزالتهم</string>
+    <string name="net_err_server_remove_participants_failed">فشل الخادم في إزالة المشاركين المحددين</string>
+    <string name="net_err_not_logged_in">يُرجى تسجيل الدخول إلى Cohavora أولاً</string>
+    <string name="net_err_request_superseded">تم إلغاء الطلب بسبب تغيير الجلسة</string>
+    <string name="net_err_invalid_server_url">عنوان URL للخادم غير صالح</string>
+    <string name="net_err_response_too_large">تتجاوز استجابة الخادم الحد الأقصى للحجم</string>
+    <string name="net_err_redirect_rejected">أرجع الخادم إعادة توجيه محظورة (%1$d)</string>
+    <string name="net_err_request_failed_code">فشل الطلب (%1$d)</string>
+    <string name="net_err_http_service_error">خطأ خدمة HTTP %1$d</string>
+    <string name="net_err_parse_json_response">تعذّر تحليل استجابة JSON من الخادم</string>
+    <string name="net_err_network_connect_failed">فشل الاتصال بالشبكة</string>
+    <string name="net_err_network_request_failed">فشل طلب الشبكة</string>
+    <string name="net_default_video_meeting_title">اجتماع فيديو %1$s</string>
+    <string name="net_default_host_name">المضيف</string>
+    <string name="net_default_department_name">عضو المؤسسة</string>
+    <string name="net_default_job_title">عضو</string>
+    <string name="net_default_external_contact">جهة اتصال خارجية</string>
+    <string name="net_default_contact_request_greeting">طلب إضافتك كجهة اتصال</string>
+    <string name="net_time_range_instant">اجتماع فوري</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d دقيقة</string>
+    <string name="net_pwd_err_current_required">يُرجى إدخال كلمة المرور الحالية.</string>
+    <string name="net_pwd_err_length">يجب أن تحتوي كلمة المرور على 6-16 حرفًا.</string>
+    <string name="net_pwd_err_mismatch">كلمتا المرور الجديدتان غير متطابقتين.</string>
+    <string name="net_pwd_err_same_as_current">يجب أن تختلف كلمة المرور الجديدة عن كلمة المرور الحالية.</string>
+</resources>

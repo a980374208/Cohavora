@@ -5,14 +5,18 @@
 // Default preference is 'auto' (matches system language; unmatched locales fall back to 'en').
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(typeof globalThis !== 'undefined' ? globalThis : this);
   } else {
-    root.CohavoraThemeDesignerI18n = factory();
+    root.CohavoraThemeDesignerI18n = factory(root);
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
-  const SUPPORTED_LOCALES = Object.freeze(['en', 'zh-CN']);
+  const SUPPORTED_LOCALES = Object.freeze([
+    'en', 'zh-CN', 'zh-TW', 'ja', 'de', 'es', 'fr', 'it', 'ko',
+    'pt-BR', 'ru', 'tr', 'pl', 'cs', 'ar', 'vi', 'id',
+  ]);
+  const SUPPORTED_SET = new Set(SUPPORTED_LOCALES);
   const DEFAULT_FALLBACK = 'en';
   const STORAGE_KEY = 'cohavora_theme_designer_lang';
 
@@ -1336,6 +1340,60 @@
 
   const listeners = new Set();
 
+  // Merge extra 15 locale packs (loaded via <script defer> for file:// or require() in Node).
+  (function loadExtraPacks() {
+    let packs = null;
+    if (typeof module === 'object' && module.exports && typeof require === 'function') {
+      try {
+        packs = require('./i18n_packs.js');
+      } catch (_) {
+        packs = null;
+      }
+    } else if (root && root.CohavoraThemeDesignerI18nPacks) {
+      packs = root.CohavoraThemeDesignerI18nPacks;
+    }
+    if (packs && typeof packs === 'object') {
+      Object.keys(packs).forEach(function (loc) {
+        if (!Object.prototype.hasOwnProperty.call(DICTIONARIES, loc)) {
+          DICTIONARIES[loc] = packs[loc];
+        }
+      });
+    }
+  })();
+
+  function matchLocaleTag(raw) {
+    if (typeof raw !== 'string') return '';
+    const tag = raw.trim().toLowerCase().replace(/_/g, '-');
+    if (!tag) return '';
+    if (
+      tag === 'zh-tw' ||
+      tag === 'zh-hk' ||
+      tag === 'zh-mo' ||
+      tag.startsWith('zh-tw-') ||
+      tag.startsWith('zh-hk-') ||
+      tag.startsWith('zh-mo-') ||
+      tag === 'zh-hant' ||
+      tag.startsWith('zh-hant-')
+    ) return 'zh-TW';
+    if (tag === 'zh' || tag.startsWith('zh-')) return 'zh-CN';
+    if (tag === 'en' || tag.startsWith('en-')) return 'en';
+    if (tag === 'ja' || tag.startsWith('ja-')) return 'ja';
+    if (tag === 'de' || tag.startsWith('de-')) return 'de';
+    if (tag === 'es' || tag.startsWith('es-')) return 'es';
+    if (tag === 'fr' || tag.startsWith('fr-')) return 'fr';
+    if (tag === 'it' || tag.startsWith('it-')) return 'it';
+    if (tag === 'ko' || tag.startsWith('ko-')) return 'ko';
+    if (tag === 'pt' || tag.startsWith('pt-')) return 'pt-BR';
+    if (tag === 'ru' || tag.startsWith('ru-')) return 'ru';
+    if (tag === 'tr' || tag.startsWith('tr-')) return 'tr';
+    if (tag === 'pl' || tag.startsWith('pl-')) return 'pl';
+    if (tag === 'cs' || tag.startsWith('cs-')) return 'cs';
+    if (tag === 'ar' || tag.startsWith('ar-')) return 'ar';
+    if (tag === 'vi' || tag.startsWith('vi-')) return 'vi';
+    if (tag === 'id' || tag.startsWith('id-') || tag === 'in' || tag.startsWith('in-')) return 'id';
+    return '';
+  }
+
   function getBrowserLanguages() {
     if (typeof navigator === 'undefined' || !navigator) return [];
     if (Array.isArray(navigator.languages) && navigator.languages.length > 0) {
@@ -1344,25 +1402,23 @@
     return navigator.language ? [navigator.language] : [];
   }
 
+  function normalizePreference(pref) {
+    if (pref === 'auto') return 'auto';
+    if (typeof pref === 'string' && SUPPORTED_SET.has(pref)) return pref;
+    return matchLocaleTag(pref) || 'auto';
+  }
+
   function resolveLocale(pref, navLanguages) {
-    if (pref === 'zh-CN' || pref === 'en') return pref;
+    const normalized = normalizePreference(pref);
+    if (normalized !== 'auto') return normalized;
     const list = Array.isArray(navLanguages)
       ? navLanguages
       : (typeof navLanguages === 'string' ? [navLanguages] : getBrowserLanguages());
     for (let i = 0; i < list.length; ++i) {
-      const raw = list[i];
-      if (typeof raw !== 'string') continue;
-      const tag = raw.trim().toLowerCase();
-      if (!tag) continue;
-      if (tag.startsWith('zh')) return 'zh-CN';
-      if (tag.startsWith('en')) return 'en';
+      const matched = matchLocaleTag(list[i]);
+      if (matched) return matched;
     }
     return DEFAULT_FALLBACK;
-  }
-
-  function normalizePreference(pref) {
-    if (pref === 'zh-CN' || pref === 'en' || pref === 'auto') return pref;
-    return 'auto';
   }
 
   function getPreference() {
@@ -1409,7 +1465,11 @@
     if (!doc || typeof doc.querySelectorAll !== 'function') return loc;
 
     if (typeof document !== 'undefined' && doc === document) {
-      if (document.documentElement) document.documentElement.lang = loc;
+      if (document.documentElement) {
+        document.documentElement.lang = loc;
+        // Arabic keeps LTR chrome layout with BiDi text rendering.
+        document.documentElement.dir = 'ltr';
+      }
       document.title = t('app.title', undefined, loc);
     }
 
@@ -1470,6 +1530,7 @@
     DEFAULT_FALLBACK,
     STORAGE_KEY,
     DICTIONARIES,
+    matchLocaleTag,
     resolveLocale,
     getPreference,
     setPreference,

@@ -60,12 +60,6 @@ addAuthStr('footer_security', 'HUKS · AssetStore · TLS 1.3', 'HUKS · AssetSto
 
 export class AuthStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
-    const dict: Map<string, string> = langCode === 'en' ? AUTH_EN : AUTH_ZH;
-    const val: string | undefined = dict.get(key);
-    if (val !== undefined) {
-      return val;
-    }
-    const fallback: string | undefined = AUTH_EN.get(key);
-    return fallback !== undefined ? fallback : key;
+    return AppStrings.getFromModule('auth', key, AUTH_ZH, AUTH_EN, langCode);
   }
 }

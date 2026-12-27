@@ -132,7 +132,7 @@ export interface MediaEffectsSettingsStrings {
 }
 
 export function defaultMediaEffectsSettingsStrings(
-  lang: 'zh' | 'en' = AppStrings.currentLanguageCode()
+  lang: string = AppStrings.currentLanguageCode()
 ): MediaEffectsSettingsStrings {
   if (lang === 'en') {
     return {

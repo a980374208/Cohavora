@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Zpět</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + synchronizace tabule 16:9</string>
+    <string name="wb_demo_page2_title">Strana 2 · Náčrt více pohledů na šířku</string>
+    <string name="wb_title">Tabule</string>
+    <string name="wb_subtitle_locked">Zamčeno · Odemknout může pouze hostitel</string>
+    <string name="wb_subtitle_locked_host">Zamčeno · Upravovat nebo odemknout může pouze hostitel</string>
+    <string name="wb_subtitle_readonly">Pouze pro čtení · %s</string>
+    <string name="wb_subtitle_local">Místní tabule · Více stránek a export do PNG</string>
+    <string name="wb_err_cannot_edit">Úpravy jsou momentálně zakázány</string>
+    <string name="wb_undo_cd">Zpět</string>
+    <string name="wb_redo_cd">Znovu</string>
+    <string name="wb_err_only_host_lock">Tabuli může zamknout pouze hostitel nebo správce</string>
+    <string name="wb_lock_cd">Zámek spolupráce</string>
+    <string name="wb_export_success">Exportována strana %1$d: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Export se nezdařil: %s</string>
+    <string name="wb_export_btn">Exportovat</string>
+    <string name="wb_err_locked_edit">Tabule je zamčená; upravovat může pouze hostitel</string>
+    <string name="wb_err_readonly_mode">Režim pouze pro čtení</string>
+    <string name="wb_err_locked_draw">Tabule je zamčená; kreslit může pouze hostitel</string>
+    <string name="wb_default_annotation_text">Poznámka</string>
+    <string name="wb_prev_page_cd">Předchozí stránka</string>
+    <string name="wb_err_only_host_switch_page">Přepínat stránky může pouze hostitel nebo správce</string>
+    <string name="wb_next_page_cd">Další stránka</string>
+    <string name="wb_add_page_cd">Přidat stránku</string>
+    <string name="wb_zoom_reset">%d%% Obnovit</string>
+    <string name="wb_landscape_btn">Na šířku</string>
+    <string name="wb_portrait_btn">Na výšku</string>
+    <string name="wb_orientation_cd">Přepnout orientaci obrazovky</string>
+    <string name="wb_paper_mode">Bílá</string>
+    <string name="wb_chalkboard_mode">Tabule</string>
+    <string name="wb_stroke_thin">Tenká</string>
+    <string name="wb_stroke_medium">Střední</string>
+    <string name="wb_stroke_thick">Silná</string>
+    <string name="wb_err_only_host_clear">Vymazat tuto stránku může pouze hostitel nebo správce</string>
+    <string name="wb_cleared_toast">Aktuální stránka vymazána</string>
+    <string name="wb_clear_cd">Vymazat</string>
+    <string name="wb_text_dialog_title">Vložit textovou poznámku</string>
+    <string name="wb_text_dialog_placeholder">Zadejte text poznámky</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Zrušit</string>
+</resources>

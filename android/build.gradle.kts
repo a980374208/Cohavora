@@ -152,14 +152,16 @@ val verifyNoKotlinKernelFallbacks by tasks.registering {
 
 val verifyI18nResources by tasks.registering {
     group = "verification"
-    description = "Validates English/Chinese strings.xml pairs, global key uniqueness, format specifiers, and XML escaping."
+    description = "Validates multi-locale strings.xml sets, global key uniqueness, format specifiers, and XML escaping."
     val androidRoot = rootProject.projectDir
     val rulesFile = File(androidRoot.parentFile, "build/checks/android_contract_rules.json")
+    val localesFile = File(androidRoot.parentFile, "build/i18n/locales.json")
     inputs.file(rulesFile)
+    if (localesFile.isFile) inputs.file(localesFile)
     inputs.files(
         fileTree(androidRoot) {
             include("*/src/main/res/values/strings.xml")
-            include("*/src/main/res/values-zh/strings.xml")
+            include("*/src/main/res/values-*/strings.xml")
         }
     )
     doLast {
@@ -240,6 +242,15 @@ val verifyI18nResources by tasks.registering {
             return result
         }
 
+        val extraDirs: List<String> = if (localesFile.isFile) {
+            @Suppress("UNCHECKED_CAST")
+            val parsedLocales = JsonSlurper().parse(localesFile) as Map<String, Any>
+            @Suppress("UNCHECKED_CAST")
+            val list = parsedLocales["locales"] as List<Map<String, Any>>
+            list.mapNotNull { it["android_values_dir"]?.toString() }.filter { it != "values" }
+        } else {
+            listOf("values-zh")
+        }
         val moduleDirs = androidRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
         val globalKeys = mutableMapOf<String, String>()
         for (modDir in moduleDirs) {
@@ -250,16 +261,6 @@ val verifyI18nResources by tasks.registering {
                 throw GradleException("Module '${modDir.name}' must define both values/strings.xml and values-zh/strings.xml.")
             }
             val enEntries = parseStringsFile(enFile)
-            val zhEntries = parseStringsFile(zhFile)
-
-            val missingInZh = enEntries.keys - zhEntries.keys
-            val extraInZh = zhEntries.keys - enEntries.keys
-            if (missingInZh.isNotEmpty() || extraInZh.isNotEmpty()) {
-                throw GradleException(
-                    "Key mismatch in '${modDir.name}': missingInZh=$missingInZh, extraInZh=$extraInZh"
-                )
-            }
-
             for ((key, enEntry) in enEntries) {
                 val prevMod = globalKeys.putIfAbsent(key, modDir.name)
                 if (prevMod != null) {
@@ -270,24 +271,38 @@ val verifyI18nResources by tasks.registering {
                 if (hanRegex.containsMatchIn(strippedEndonyms)) {
                     throw GradleException("${modDir.name}/values/strings.xml key '$key' contains Han characters.")
                 }
-                val zhEntry = zhEntries.getValue(key)
                 if (enEntry.hasStrayPercent) {
                     throw GradleException("${modDir.name}/values/strings.xml key '$key' has unescaped '%' (use %% or formatted=\"false\").")
                 }
-                if (zhEntry.hasStrayPercent) {
-                    throw GradleException("${modDir.name}/values-zh/strings.xml key '$key' has unescaped '%' (use %% or formatted=\"false\").")
+                if (enEntry.specifiers.size >= 2 && enEntry.hasNonPositional) {
+                    throw GradleException("${modDir.name}/values/strings.xml key '$key' has >=2 placeholders without positional indices (use %1\$s, %2\$d, ...).")
                 }
-                if (enEntry.specifiers.sorted() != zhEntry.specifiers.sorted()) {
+            }
+            for (vdir in extraDirs) {
+                val locFile = File(modDir, "src/main/res/$vdir/strings.xml")
+                if (!locFile.isFile) {
+                    throw GradleException("Module '${modDir.name}' missing $vdir/strings.xml.")
+                }
+                val locEntries = parseStringsFile(locFile)
+                val missingInLoc = enEntries.keys - locEntries.keys
+                val extraInLoc = locEntries.keys - enEntries.keys
+                if (missingInLoc.isNotEmpty() || extraInLoc.isNotEmpty()) {
                     throw GradleException(
-                        "Format specifier mismatch in '${modDir.name}' key '$key': en=${enEntry.specifiers} vs zh=${zhEntry.specifiers}"
+                        "Key mismatch in '${modDir.name}/$vdir': missing=$missingInLoc, extra=$extraInLoc"
                     )
                 }
-                if (enEntry.specifiers.size >= 2) {
-                    if (enEntry.hasNonPositional) {
-                        throw GradleException("${modDir.name}/values/strings.xml key '$key' has >=2 placeholders without positional indices (use %1\$s, %2\$d, ...).")
+                for ((key, enEntry) in enEntries) {
+                    val locEntry = locEntries.getValue(key)
+                    if (locEntry.hasStrayPercent) {
+                        throw GradleException("${modDir.name}/$vdir/strings.xml key '$key' has unescaped '%' (use %% or formatted=\"false\").")
                     }
-                    if (zhEntry.hasNonPositional) {
-                        throw GradleException("${modDir.name}/values-zh/strings.xml key '$key' has >=2 placeholders without positional indices (use %1\$s, %2\$d, ...).")
+                    if (enEntry.specifiers.sorted() != locEntry.specifiers.sorted()) {
+                        throw GradleException(
+                            "Format specifier mismatch in '${modDir.name}/$vdir' key '$key': en=${enEntry.specifiers} vs $vdir=${locEntry.specifiers}"
+                        )
+                    }
+                    if (enEntry.specifiers.size >= 2 && locEntry.hasNonPositional) {
+                        throw GradleException("${modDir.name}/$vdir/strings.xml key '$key' has >=2 placeholders without positional indices (use %1\$s, %2\$d, ...).")
                     }
                 }
             }

@@ -23,7 +23,7 @@ struct ThemePackage;
 namespace MeetingUI {
 
 struct ThemeGalleryEntry {
-  AppTheme::VisualMode mode = AppTheme::VisualMode::Nebula;
+  AppTheme::VisualMode mode = AppTheme::VisualMode::Simple;
   QString id;
   QString title;
   QString subtitle;

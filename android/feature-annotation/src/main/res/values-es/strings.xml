@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Anotando</string>
+    <string name="anno_mode_annotate">Anotar</string>
+    <string name="anno_mode_passthrough">Paso directo</string>
+    <string name="anno_undo_cd">Deshacer</string>
+    <string name="anno_exit_btn">Salir</string>
+    <string name="anno_demo_badge">Presentación de revisión · Capa subyacente</string>
+    <string name="anno_hint_passthrough">Toca las tarjetas inferiores a través de la superposición</string>
+    <string name="anno_hint_draw">Desliza en cualquier parte para anotar en pantalla</string>
+    <string name="anno_card1_title">1. Renderizado sin copias de Android y SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Los fotogramas decodificados pasan directamente al pipeline GLES2 de SurfaceView; la pantalla compartida local envía MediaProjection directamente a SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Permiso de superposición entre apps (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Permiso de superposición concedido. Mantén activo el orbe flotante de anotación sobre otras apps.</string>
+    <string name="anno_card2_perm_missing">Se requiere el permiso de superposición para anotar sobre apps de terceros.</string>
+    <string name="anno_passthrough_test_toast">El paso directo funcionó: ¡botón de prueba subyacente activado!</string>
+    <string name="anno_test_passthrough_btn">Probar paso directo</string>
+    <string name="anno_grant_overlay_btn">Conceder permiso de superposición</string>
+    <string name="anno_overlay_stopped_toast">Anotación superpuesta entre apps detenida</string>
+    <string name="anno_overlay_started_toast">Orbe superpuesto iniciado. Cambia a cualquier app para dibujar.</string>
+    <string name="anno_stop_overlay_btn">Detener orbe flotante</string>
+    <string name="anno_start_overlay_btn">Iniciar esfera flotante</string>
+    <string name="anno_expand_tools_cd">Expandir herramientas de anotación</string>
+    <string name="anno_clear_cd">Limpiar</string>
+    <string name="anno_collapse_fab_cd">Contraer a esfera</string>
+    <string name="anno_color_red">Rojo</string>
+    <string name="anno_color_blue">Azul</string>
+    <string name="anno_color_cyan">Cian</string>
+    <string name="anno_color_orange">Naranja</string>
+    <string name="anno_color_purple">Morado</string>
+    <string name="anno_overlay_mode_passthrough">Pasar</string>
+    <string name="anno_overlay_mode_draw">Dibujar</string>
+    <string name="anno_overlay_mode_viewers">Solo espectadores</string>
+    <string name="anno_viewer_only_hint">Solo los espectadores pueden ver los trazos y el puntero láser.</string>
+    <string name="anno_overlay_undo">Deshacer</string>
+    <string name="anno_overlay_clear">Limpiar</string>
+    <string name="anno_overlay_collapse">Ocultar</string>
+    <string name="anno_overlay_close">Cerrar</string>
+</resources>

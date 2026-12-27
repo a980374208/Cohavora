@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">URL сервера Cohavora не настроен</string>
+    <string name="net_endpoint_invalid_url">Недопустимый формат URL сервера (поддерживаются только http/https без учётных данных)</string>
+    <string name="net_endpoint_insecure_blocked">URL без HTTPS заблокирован политикой безопасности (включите переопределение для отладки в расширенных настройках)</string>
+    <string name="net_err_missing_credentials">Введите учётную запись и пароль</string>
+    <string name="net_err_login_missing_credentials">В ответе на вход отсутствуют действительные учётные данные</string>
+    <string name="net_err_register_invalid_credentials">Учётная запись не может быть пустой, а пароль должен содержать не менее 6 символов</string>
+    <string name="net_instant_meeting_title_format">Мгновенная встреча пользователя %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">В ответе о мгновенной встрече отсутствуют учётные данные LiveKit</string>
+    <string name="net_err_invalid_meeting_id">Введите действительный ID встречи</string>
+    <string name="net_err_parse_room_credentials">Не удалось разобрать учётные данные для входа в комнату</string>
+    <string name="net_agent_translator_name">Переводчик Cohavora Android</string>
+    <string name="net_agent_transcriber_name">Субтитры Cohavora Android</string>
+    <string name="net_err_parse_meeting_detail">Не удалось разобрать сведения о встрече</string>
+    <string name="net_err_parse_booking_response">Не удалось разобрать ответ о бронировании встречи</string>
+    <string name="net_err_invalid_meeting_or_host">Недопустимый ID встречи или идентификатор организатора</string>
+    <string name="net_err_missing_remove_targets">Не указаны действительные участники для удаления</string>
+    <string name="net_err_server_remove_participants_failed">Серверу не удалось удалить указанных участников</string>
+    <string name="net_err_not_logged_in">Сначала войдите в Cohavora</string>
+    <string name="net_err_request_superseded">Запрос отменён из-за смены сеанса</string>
+    <string name="net_err_invalid_server_url">Недопустимый URL сервера</string>
+    <string name="net_err_response_too_large">Ответ сервера превышает допустимый размер</string>
+    <string name="net_err_redirect_rejected">Сервер вернул запрещённое перенаправление (%1$d)</string>
+    <string name="net_err_request_failed_code">Ошибка запроса (%1$d)</string>
+    <string name="net_err_http_service_error">Ошибка службы HTTP %1$d</string>
+    <string name="net_err_parse_json_response">Не удалось разобрать JSON-ответ сервера</string>
+    <string name="net_err_network_connect_failed">Сбой сетевого подключения</string>
+    <string name="net_err_network_request_failed">Сбой сетевого запроса</string>
+    <string name="net_default_video_meeting_title">Видеовстреча %1$s</string>
+    <string name="net_default_host_name">Организатор</string>
+    <string name="net_default_department_name">Участник организации</string>
+    <string name="net_default_job_title">Участник</string>
+    <string name="net_default_external_contact">Внешний контакт</string>
+    <string name="net_default_contact_request_greeting">Хочет добавить вас в контакты</string>
+    <string name="net_time_range_instant">Мгновенная встреча</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d мин</string>
+    <string name="net_pwd_err_current_required">Введите текущий пароль.</string>
+    <string name="net_pwd_err_length">Пароль должен содержать от 6 до 16 символов.</string>
+    <string name="net_pwd_err_mismatch">Новые пароли не совпадают.</string>
+    <string name="net_pwd_err_same_as_current">Новый пароль должен отличаться от текущего.</string>
+</resources>

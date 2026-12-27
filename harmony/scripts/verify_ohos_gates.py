@@ -196,20 +196,32 @@ def collect_ets_files(module_dir: Path) -> List[Path]:
 
 
 def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]) -> None:
+    locales_cfg = ohos_root.parent / "build" / "i18n" / "locales.json"
+    ohos_res_locales = ["zh_CN", "en_US"]
+    ohos_dyn_ids: List[str] = []
+    if locales_cfg.is_file():
+        data_cfg = json.loads(locales_cfg.read_text(encoding="utf-8"))
+        cfg_res = [str(loc["ohos_res"]) for loc in data_cfg.get("locales", []) if loc.get("ohos_res")]
+        if cfg_res:
+            ohos_res_locales = cfg_res
+        ohos_dyn_ids = [
+            str(loc["id"])
+            for loc in data_cfg.get("locales", [])
+            if loc.get("id") not in ("en_US", "zh_CN")
+        ]
     targets = [ohos_root / "AppScope"] + modules
     for mod in targets:
-        base_file = mod / "src" / "main" / "resources" / "base" / "element" / "string.json"
-        if mod.name == "AppScope":
-            base_file = mod / "resources" / "base" / "element" / "string.json"
-        zh_file = (mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources") / "zh_CN" / "element" / "string.json"
-        en_file = (mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources") / "en_US" / "element" / "string.json"
-
+        res_base = mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources"
         present: Dict[str, Path] = {}
-        for label, path in [("base", base_file), ("zh_CN", zh_file), ("en_US", en_file)]:
+        for label in ["base"] + ohos_res_locales:
+            path = res_base / label / "element" / "string.json"
             if path.is_file():
                 present[label] = path
 
         if len(present) >= 2:
+            for expected in ohos_res_locales:
+                if expected not in present:
+                    errors.append(f"[i18n-parity] harmony/{mod.name} missing {expected}/element/string.json")
             entries_by_locale: Dict[str, Dict[str, str]] = {}
             for label, path in present.items():
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -238,6 +250,16 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
                             f"[i18n-parity] {mod.name} key '{key}' placeholder mismatch "
                             f"({base_locale}={base_ph} vs {label}={other_ph})"
                         )
+
+    raw_dir = ohos_root / "entry" / "src" / "main" / "resources" / "rawfile" / "i18n"
+    for loc_id in ohos_dyn_ids:
+        raw_file = raw_dir / f"{loc_id}.json"
+        if not raw_file.is_file():
+            errors.append(f"[i18n-parity] harmony missing rawfile bundle: {raw_file}")
+            continue
+        parsed = json.loads(raw_file.read_text(encoding="utf-8"))
+        if not isinstance(parsed, list) or not parsed:
+            errors.append(f"[i18n-parity] {raw_file} must be a non-empty JSON array of [key, value] pairs.")
 
     app_strings = ohos_root / "core_model" / "src" / "main" / "ets" / "AppStrings.ets"
     if app_strings.is_file():

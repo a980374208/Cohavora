@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">Cohavora sunucu URL\'si yapılandırılmamış</string>
+    <string name="net_endpoint_invalid_url">Geçersiz sunucu URL biçimi (yalnızca kimlik bilgisi içermeyen http/https desteklenir)</string>
+    <string name="net_endpoint_insecure_blocked">HTTPS olmayan URL güvenlik politikası tarafından engellendi (Gelişmiş Ayarlar\'da hata ayıklama geçersiz kılmasını etkinleştirin)</string>
+    <string name="net_err_missing_credentials">Lütfen hesap ve parola girin</string>
+    <string name="net_err_login_missing_credentials">Giriş yanıtında geçerli kimlik bilgileri eksik</string>
+    <string name="net_err_register_invalid_credentials">Hesap boş olamaz ve parola en az 6 karakter olmalıdır</string>
+    <string name="net_instant_meeting_title_format">%1$s · Anlık Toplantı</string>
+    <string name="net_err_instant_meeting_missing_livekit">Anlık toplantı yanıtında LiveKit kimlik bilgileri eksik</string>
+    <string name="net_err_invalid_meeting_id">Lütfen geçerli bir toplantı kimliği girin</string>
+    <string name="net_err_parse_room_credentials">Odaya katılım kimlik bilgileri ayrıştırılamadı</string>
+    <string name="net_agent_translator_name">Cohavora Android Çevirmen</string>
+    <string name="net_agent_transcriber_name">Cohavora Android Altyazılar</string>
+    <string name="net_err_parse_meeting_detail">Toplantı ayrıntıları ayrıştırılamadı</string>
+    <string name="net_err_parse_booking_response">Toplantı rezervasyon yanıtı ayrıştırılamadı</string>
+    <string name="net_err_invalid_meeting_or_host">Geçersiz toplantı kimliği veya oturum sahibi tanımlayıcısı</string>
+    <string name="net_err_missing_remove_targets">Çıkarılacak geçerli katılımcı belirtilmedi</string>
+    <string name="net_err_server_remove_participants_failed">Sunucu belirtilen katılımcıları çıkaramadı</string>
+    <string name="net_err_not_logged_in">Lütfen önce Cohavora\'da oturum açın</string>
+    <string name="net_err_request_superseded">Oturum değişikliği nedeniyle istek iptal edildi</string>
+    <string name="net_err_invalid_server_url">Geçersiz sunucu URL\'si</string>
+    <string name="net_err_response_too_large">Sunucu yanıtı boyut sınırını aşıyor</string>
+    <string name="net_err_redirect_rejected">Sunucu yasaklanmış bir yönlendirme döndürdü (%1$d)</string>
+    <string name="net_err_request_failed_code">İstek başarısız oldu (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d hizmet hatası</string>
+    <string name="net_err_parse_json_response">Sunucu JSON yanıtı ayrıştırılamadı</string>
+    <string name="net_err_network_connect_failed">Ağ bağlantısı başarısız</string>
+    <string name="net_err_network_request_failed">Ağ isteği başarısız</string>
+    <string name="net_default_video_meeting_title">Görüntülü Toplantı %1$s</string>
+    <string name="net_default_host_name">Oturum Sahibi</string>
+    <string name="net_default_department_name">Kuruluş Üyesi</string>
+    <string name="net_default_job_title">Üye</string>
+    <string name="net_default_external_contact">Harici Kişi</string>
+    <string name="net_default_contact_request_greeting">Sizi kişi olarak eklemek istedi</string>
+    <string name="net_time_range_instant">Anlık Toplantı</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d dk</string>
+    <string name="net_pwd_err_current_required">Mevcut parolanızı girin.</string>
+    <string name="net_pwd_err_length">Parola 6-16 karakter içermelidir.</string>
+    <string name="net_pwd_err_mismatch">Yeni parolalar eşleşmiyor.</string>
+    <string name="net_pwd_err_same_as_current">Yeni parola mevcut parolanızdan farklı olmalıdır.</string>
+</resources>

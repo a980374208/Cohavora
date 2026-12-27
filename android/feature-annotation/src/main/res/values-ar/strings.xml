@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">قيد التعليق التوضيحي</string>
+    <string name="anno_mode_annotate">تعليق توضيحي</string>
+    <string name="anno_mode_passthrough">تمرير اللمس</string>
+    <string name="anno_undo_cd">تراجع</string>
+    <string name="anno_exit_btn">خروج</string>
+    <string name="anno_demo_badge">عرض المراجعة · الطبقة الأساسية</string>
+    <string name="anno_hint_passthrough">انقر على البطاقات أدناه عبر الطبقة العلوية</string>
+    <string name="anno_hint_draw">اسحب في أي مكان للتعليق التوضيحي على الشاشة</string>
+    <string name="anno_card1_title">1. التصيير دون نسخ لـ Android وSurfaceVideoCodec</string>
+    <string name="anno_card1_body">تتدفق الإطارات بعد فك التشفير مباشرةً إلى مسار SurfaceView GLES2؛ وتدفع مشاركة الشاشة المحلية MediaProjection مباشرةً إلى SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. صلاحية التراكب عبر التطبيقات (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">تم منح صلاحية التراكب. أبقِ كرة التعليق التوضيحي العائمة نشطة فوق التطبيقات الأخرى.</string>
+    <string name="anno_card2_perm_missing">يلزم منح صلاحية التراكب للتعليق التوضيحي فوق تطبيقات الجهات الخارجية.</string>
+    <string name="anno_passthrough_test_toast">نجح التمرير: تم تشغيل زر الاختبار الأساسي!</string>
+    <string name="anno_test_passthrough_btn">اختبار التمرير</string>
+    <string name="anno_grant_overlay_btn">منح صلاحية التراكب</string>
+    <string name="anno_overlay_stopped_toast">تم إيقاف التعليق التوضيحي العائم عبر التطبيقات</string>
+    <string name="anno_overlay_started_toast">تم تشغيل الكرة العائمة. انتقل إلى أي تطبيق للرسم.</string>
+    <string name="anno_stop_overlay_btn">إيقاف الكرة العائمة</string>
+    <string name="anno_start_overlay_btn">تشغيل الكرة العائمة</string>
+    <string name="anno_expand_tools_cd">توسيع أدوات التعليق التوضيحي</string>
+    <string name="anno_clear_cd">مسح</string>
+    <string name="anno_collapse_fab_cd">طي إلى الكرة العائمة</string>
+    <string name="anno_color_red">أحمر</string>
+    <string name="anno_color_blue">أزرق</string>
+    <string name="anno_color_cyan">سماوي</string>
+    <string name="anno_color_orange">برتقالي</string>
+    <string name="anno_color_purple">بنفسجي</string>
+    <string name="anno_overlay_mode_passthrough">تمرير</string>
+    <string name="anno_overlay_mode_draw">رسم</string>
+    <string name="anno_overlay_mode_viewers">للمشاهدين فقط</string>
+    <string name="anno_viewer_only_hint">يمكن للمشاهدين فقط رؤية الخطوط ومؤشر الليزر.</string>
+    <string name="anno_overlay_undo">تراجع</string>
+    <string name="anno_overlay_clear">مسح</string>
+    <string name="anno_overlay_collapse">إخفاء</string>
+    <string name="anno_overlay_close">إغلاق</string>
+</resources>

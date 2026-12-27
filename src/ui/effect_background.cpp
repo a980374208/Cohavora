@@ -186,7 +186,7 @@ void scheduleCustomThemeFallback() {
   QTimer::singleShot(0, qApp, [] {
     guardState().fallbackScheduled = false;
     if (AppTheme::visualMode() == Mode::Custom)
-      AppTheme::setVisualMode(Mode::Nebula);
+      AppTheme::setVisualMode(Mode::Simple);
   });
 }
 

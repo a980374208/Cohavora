@@ -1,7 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-import { AbilityConstant, bundleManager, Configuration, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, bundleManager, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { Callback, deviceInfo } from '@kit.BasicServicesKit';
 import { JSON } from '@kit.ArkTS';
@@ -219,6 +219,14 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (
+      this.context.config.colorMode !== undefined &&
+      this.context.config.colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+    ) {
+      CohavoraTheme.setSystemDarkMode(
+        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+      );
+    }
     PushRegistrationStore.onWakeSignal = (signal: PushWakeSignal): void => {
       if (EntryRuntimeBridge.hasHostListener()) {
         return;
@@ -368,5 +376,13 @@ export default class EntryAbility extends UIAbility {
       }
     }
     EntryRuntimeBridge.dispatchSystemLanguageChanged(hint);
+    if (
+      newConfig.colorMode !== undefined &&
+      newConfig.colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+    ) {
+      EntryRuntimeBridge.dispatchSystemColorModeChanged(
+        newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+      );
+    }
   }
 }

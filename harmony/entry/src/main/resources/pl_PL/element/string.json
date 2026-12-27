@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aplikacja Cohavora do spotkań i współpracy w czasie rzeczywistym"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Główny moduł Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Służy do przechwytywania dźwięku z mikrofonu podczas spotkań i rozmów 1 na 1"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Służy do przechwytywania obrazu z kamery podczas spotkań i wideorozmów 1 na 1"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Służy do wyświetlania kompaktowych pływających kontrolek udostępniania ekranu, gdy aplikacja działa w tle"
+    }
+  ]
+}

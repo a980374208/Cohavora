@@ -19,7 +19,7 @@ window.createVersionPanel = function ({t, history, storage, decodeWallpaper, ver
   const scratch = {canvas:document.createElement('canvas'), message:document.createElement('span'), request:0};
   let busy = false, frame = 0;
   const lookup = id => library.get(id) || steps.get(id);
-  const date = ms => new Date(ms).toLocaleString();
+  const date = ms => new Date(ms).toLocaleString(window.CohavoraThemeDesignerI18n?.getLocale());
 
   function load(entries) {
     for (const item of entries) {

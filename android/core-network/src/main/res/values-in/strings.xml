@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">URL server Cohavora belum dikonfigurasi</string>
+    <string name="net_endpoint_invalid_url">Format URL server tidak valid (hanya http/https tanpa kredensial yang didukung)</string>
+    <string name="net_endpoint_insecure_blocked">URL Non-HTTPS diblokir oleh kebijakan keamanan (aktifkan pengecualian debug di Pengaturan Lanjutan)</string>
+    <string name="net_err_missing_credentials">Harap masukkan akun dan kata sandi</string>
+    <string name="net_err_login_missing_credentials">Respons masuk tidak memiliki kredensial yang valid</string>
+    <string name="net_err_register_invalid_credentials">Akun tidak boleh kosong dan kata sandi harus terdiri dari minimal 6 karakter</string>
+    <string name="net_instant_meeting_title_format">Rapat Instan %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">Respons rapat instan tidak memiliki kredensial LiveKit</string>
+    <string name="net_err_invalid_meeting_id">Harap masukkan ID rapat yang valid</string>
+    <string name="net_err_parse_room_credentials">Tidak dapat mengurai kredensial bergabung ke ruang</string>
+    <string name="net_agent_translator_name">Penerjemah Android Cohavora</string>
+    <string name="net_agent_transcriber_name">Takarir Android Cohavora</string>
+    <string name="net_err_parse_meeting_detail">Gagal mengurai detail rapat</string>
+    <string name="net_err_parse_booking_response">Gagal mengurai respons pemesanan rapat</string>
+    <string name="net_err_invalid_meeting_or_host">ID rapat atau pengidentifikasi host tidak valid</string>
+    <string name="net_err_missing_remove_targets">Tidak ada peserta valid yang ditentukan untuk dikeluarkan</string>
+    <string name="net_err_server_remove_participants_failed">Server gagal mengeluarkan peserta yang ditentukan</string>
+    <string name="net_err_not_logged_in">Harap masuk ke Cohavora terlebih dahulu</string>
+    <string name="net_err_request_superseded">Permintaan dibatalkan karena perubahan sesi</string>
+    <string name="net_err_invalid_server_url">URL server tidak valid</string>
+    <string name="net_err_response_too_large">Respons server melebihi batas ukuran</string>
+    <string name="net_err_redirect_rejected">Server mengembalikan pengalihan terlarang (%1$d)</string>
+    <string name="net_err_request_failed_code">Permintaan gagal (%1$d)</string>
+    <string name="net_err_http_service_error">Kesalahan layanan HTTP %1$d</string>
+    <string name="net_err_parse_json_response">Tidak dapat mengurai respons JSON server</string>
+    <string name="net_err_network_connect_failed">Koneksi jaringan gagal</string>
+    <string name="net_err_network_request_failed">Permintaan jaringan gagal</string>
+    <string name="net_default_video_meeting_title">Rapat Video %1$s</string>
+    <string name="net_default_host_name">Host</string>
+    <string name="net_default_department_name">Anggota Organisasi</string>
+    <string name="net_default_job_title">Anggota</string>
+    <string name="net_default_external_contact">Kontak Eksternal</string>
+    <string name="net_default_contact_request_greeting">Meminta untuk menambahkan Anda sebagai kontak</string>
+    <string name="net_time_range_instant">Rapat Instan</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d mnt</string>
+    <string name="net_pwd_err_current_required">Masukkan kata sandi Anda saat ini.</string>
+    <string name="net_pwd_err_length">Kata sandi harus terdiri dari 6-16 karakter.</string>
+    <string name="net_pwd_err_mismatch">Kata sandi baru tidak cocok.</string>
+    <string name="net_pwd_err_same_as_current">Kata sandi baru harus berbeda dari kata sandi Anda saat ini.</string>
+</resources>

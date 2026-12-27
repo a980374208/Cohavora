@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aplikasi rapat dan kolaborasi waktu nyata Cohavora"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Modul utama Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Digunakan untuk menangkap audio mikrofon pada rapat dan panggilan 1 lawan 1"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Digunakan untuk menangkap video kamera pada rapat dan panggilan video 1 lawan 1"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Digunakan untuk menampilkan kontrol berbagi layar mengambang yang ringkas saat aplikasi berada di latar belakang"
+    }
+  ]
+}

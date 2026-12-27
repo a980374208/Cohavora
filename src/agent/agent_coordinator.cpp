@@ -67,13 +67,29 @@ QString defaultSystemPrompt() {
 }
 
 QString normalizeConcreteResponseLanguage(const QString &raw) {
-	const QString clean = raw.trimmed().toLower();
-	if (clean.startsWith(QStringLiteral("zh"))) {
-		return QStringLiteral("zh_CN");
+	QString clean = raw.trimmed().toLower();
+	clean.replace(QLatin1Char('-'), QLatin1Char('_'));
+	if (clean == QStringLiteral("zh_tw") || clean == QStringLiteral("zh_hant") ||
+		clean == QStringLiteral("zh_hk") || clean == QStringLiteral("zh_mo") ||
+		clean.startsWith(QStringLiteral("zh_hant_"))) {
+		return QStringLiteral("zh_TW");
 	}
-	if (clean.startsWith(QStringLiteral("en"))) {
-		return QStringLiteral("en_US");
-	}
+	if (clean.startsWith(QStringLiteral("zh"))) return QStringLiteral("zh_CN");
+	if (clean.startsWith(QStringLiteral("en"))) return QStringLiteral("en_US");
+	if (clean.startsWith(QStringLiteral("ja"))) return QStringLiteral("ja_JP");
+	if (clean.startsWith(QStringLiteral("de"))) return QStringLiteral("de_DE");
+	if (clean.startsWith(QStringLiteral("es"))) return QStringLiteral("es_ES");
+	if (clean.startsWith(QStringLiteral("fr"))) return QStringLiteral("fr_FR");
+	if (clean.startsWith(QStringLiteral("it"))) return QStringLiteral("it_IT");
+	if (clean.startsWith(QStringLiteral("ko"))) return QStringLiteral("ko_KR");
+	if (clean.startsWith(QStringLiteral("pt"))) return QStringLiteral("pt_BR");
+	if (clean.startsWith(QStringLiteral("ru"))) return QStringLiteral("ru_RU");
+	if (clean.startsWith(QStringLiteral("tr"))) return QStringLiteral("tr_TR");
+	if (clean.startsWith(QStringLiteral("pl"))) return QStringLiteral("pl_PL");
+	if (clean.startsWith(QStringLiteral("cs"))) return QStringLiteral("cs_CZ");
+	if (clean.startsWith(QStringLiteral("ar"))) return QStringLiteral("ar_SA");
+	if (clean.startsWith(QStringLiteral("vi"))) return QStringLiteral("vi_VN");
+	if (clean.startsWith(QStringLiteral("id")) || clean.startsWith(QStringLiteral("in"))) return QStringLiteral("id_ID");
 	return {};
 }
 
@@ -92,16 +108,14 @@ QString resolveEffectiveResponseLanguage(const AgentHostSettingsBridge &hostSett
 	}
 	if (auto *app = QCoreApplication::instance();
 		app && app->property("meetingUiTranslationInstalled").toBool()) {
-		return QLocale().language() == QLocale::Chinese
-			? QStringLiteral("zh_CN")
-			: QStringLiteral("en_US");
+		const QString active = normalizeConcreteResponseLanguage(QLocale().name());
+		return active.isEmpty() ? QStringLiteral("en_US") : active;
 	}
 	const QLocale systemLocale = QLocale::system();
 	const QStringList uiLanguages = systemLocale.uiLanguages();
-	const QLocale uiLocale = uiLanguages.isEmpty() ? systemLocale : QLocale(uiLanguages.front());
-	return uiLocale.language() == QLocale::Chinese
-		? QStringLiteral("zh_CN")
-		: QStringLiteral("en_US");
+	const QString primary = uiLanguages.isEmpty() ? systemLocale.name() : uiLanguages.front();
+	const QString resolved = normalizeConcreteResponseLanguage(primary);
+	return resolved.isEmpty() ? QStringLiteral("en_US") : resolved;
 }
 
 QString profileSettingsPrefix(const QString &profileId) {

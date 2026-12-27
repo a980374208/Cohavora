@@ -4,7 +4,7 @@ Independent offline WebGL 1/2 shader studio, Bake-on-Export `.cohatheme` package
 
 ## Directory Layout
 
-- `index.html`, `src/styles.css`, `src/i18n.js`, `src/app.js` — Standalone 3-column studio UI (8 active built-in modes with mode `2` retired/reserved and auto-falling back to Nebula, up to 8 composable layers, Light/Dark/Teal surface tones, 5 Cohavora UI mockup overlays including excluded central video stage in Meeting Perimeter, interactive SVG Bezier path handles, GPU budget meter, and built-in English/Simplified Chinese localization).
+- `index.html`, `src/styles.css`, `src/i18n.js`, `src/i18n_packs.js`, `src/app.js` — Standalone 3-column studio UI (8 active built-in modes with mode `2` retired/reserved and auto-falling back to Nebula, up to 8 composable layers, Light/Dark/Teal surface tones, 5 Cohavora UI mockup overlays including excluded central video stage in Meeting Perimeter, interactive SVG Bezier path handles, GPU budget meter, and built-in 17-language localization).
 - `src/generated_shaders.js` — **Auto-generated** GLSL ES2/WebGL shaders and C++ enum/schema constants extracted from `src/visual_effects/`.
 - `src/client_theme.js` — Offline snapshot of the client design tokens, custom quad and particle shaders, motion parameters and render budgets.
 - `scripts/sync_shaders.py` — Synchronizer and validator for both snapshots.
@@ -111,7 +111,7 @@ Must match `src/visual_effects/theme_package.h` / `theme_package.cpp`:
 
 ## 5. Multi-Language Support (i18n)
 
-- Module: `src/i18n.js` (`window.CohavoraThemeDesignerI18n` / CommonJS `module.exports`).
-- Supported locales: `en` (English, default fallback) and `zh-CN` (Simplified Chinese).
-- Language selector: `#lang-select` in the top-right header offers `auto` (system language), `zh-CN`, and `en`, persisted in `localStorage` under `cohavora_theme_designer_lang`.
-- Auto-detection: reads `navigator.languages` (falling back to `navigator.language`); any `zh*` tag resolves to `zh-CN`, any `en*` tag resolves to `en`, and any unmatched locale falls back to `en`.
+- Modules: `src/i18n.js` (`window.CohavoraThemeDesignerI18n` / CommonJS `module.exports`) and `src/i18n_packs.js` (15 additional locale packs loaded via classic `<script defer>` for offline `file://` compatibility and `require()` in Node).
+- Supported locales (17): `en` (English, default fallback), `zh-CN` (简体中文), `zh-TW` (繁體中文), `ja` (日本語), `de` (Deutsch), `es` (Español), `fr` (Français), `it` (Italiano), `ko` (한국어), `pt-BR` (Português (Brasil)), `ru` (Русский), `tr` (Türkçe), `pl` (Polski), `cs` (Čeština), `ar` (العربية, LTR chrome layout + BiDi text), `vi` (Tiếng Việt), and `id` (Bahasa Indonesia).
+- Language selector: `#lang-select` in the top-right header offers `auto` (system language) plus all 17 native endonyms, persisted in `localStorage` under `cohavora_theme_designer_lang`.
+- Auto-detection: reads `navigator.languages` (falling back to `navigator.language`); Traditional Chinese (`zh-TW`/`zh-HK`/`zh-MO`/`zh-Hant`) resolves to `zh-TW` before generic `zh` → `zh-CN`, `pt*` resolves to `pt-BR`, `id`/`in` resolves to `id`, and any unmatched locale falls back to `en`.

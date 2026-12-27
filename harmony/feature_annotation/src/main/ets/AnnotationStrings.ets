@@ -5,111 +5,107 @@ import { AppStrings } from 'core_model';
 
 export class AnnotationStrings {
   private static isEn(): boolean {
-    return AppStrings.currentLanguageCode() === 'en';
+    return AppStrings.currentLanguageCode() !== 'zh';
   }
 
   public static title(): string {
-    return AnnotationStrings.isEn() ? 'Screen Annotation' : '屏幕实时批注';
+    return AppStrings.getOr('annotation.title', '屏幕实时批注', 'Screen Annotation');
   }
 
   public static drawModeLabel(): string {
-    return AnnotationStrings.isEn() ? 'Draw' : '绘制中';
+    return AppStrings.getOr('annotation.drawModeLabel', '绘制中', 'Draw');
   }
 
   public static passThroughLabel(): string {
-    return AnnotationStrings.isEn() ? 'Pass-through' : '穿透操作';
+    return AppStrings.getOr('annotation.passThroughLabel', '穿透操作', 'Pass-through');
   }
 
   public static drawModeHint(): string {
-    return AnnotationStrings.isEn()
-      ? 'Draw mode active · Tap ball to pass through'
-      : '批注模式已开启 · 点击悬浮球切换穿透';
+    return AppStrings.getOr('annotation.drawModeHint', '批注模式已开启 · 点击悬浮球切换穿透', 'Draw mode active · Tap ball to pass through');
   }
 
   public static passThroughHint(): string {
-    return AnnotationStrings.isEn()
-      ? 'Pass-through active · Tap ball to resume drawing'
-      : '穿透模式 · 可直接操作共享画面';
+    return AppStrings.getOr('annotation.passThroughHint', '穿透模式 · 可直接操作共享画面', 'Pass-through active · Tap ball to resume drawing');
   }
 
   public static toolPen(): string {
-    return AnnotationStrings.isEn() ? 'Pen' : '画笔';
+    return AppStrings.getOr('annotation.toolPen', '画笔', 'Pen');
   }
 
   public static toolHighlight(): string {
-    return AnnotationStrings.isEn() ? 'Highlight' : '荧光笔';
+    return AppStrings.getOr('annotation.toolHighlight', '荧光笔', 'Highlight');
   }
 
   public static toolLine(): string {
-    return AnnotationStrings.isEn() ? 'Line' : '直线';
+    return AppStrings.getOr('annotation.toolLine', '直线', 'Line');
   }
 
   public static toolRect(): string {
-    return AnnotationStrings.isEn() ? 'Rect' : '矩形';
+    return AppStrings.getOr('annotation.toolRect', '矩形', 'Rect');
   }
 
   public static toolEllipse(): string {
-    return AnnotationStrings.isEn() ? 'Ellipse' : '椭圆';
+    return AppStrings.getOr('annotation.toolEllipse', '椭圆', 'Ellipse');
   }
 
   public static toolArrow(): string {
-    return AnnotationStrings.isEn() ? 'Arrow' : '箭头';
+    return AppStrings.getOr('annotation.toolArrow', '箭头', 'Arrow');
   }
 
   public static toolText(): string {
-    return AnnotationStrings.isEn() ? 'Text' : '文字';
+    return AppStrings.getOr('annotation.toolText', '文字', 'Text');
   }
 
   public static toolEraser(): string {
-    return AnnotationStrings.isEn() ? 'Eraser' : '橡皮';
+    return AppStrings.getOr('annotation.toolEraser', '橡皮', 'Eraser');
   }
 
   public static toolLaser(): string {
-    return AnnotationStrings.isEn() ? 'Laser' : '激光';
+    return AppStrings.getOr('annotation.toolLaser', '激光', 'Laser');
   }
 
   public static undo(): string {
-    return AnnotationStrings.isEn() ? 'Undo' : '撤销';
+    return AppStrings.getOr('annotation.undo', '撤销', 'Undo');
   }
 
   public static clear(): string {
-    return AnnotationStrings.isEn() ? 'Clear Mine' : '清除我的批注';
+    return AppStrings.getOr('annotation.clear', '清除我的批注', 'Clear Mine');
   }
 
   public static exit(): string {
-    return AnnotationStrings.isEn() ? 'Exit' : '退出';
+    return AppStrings.getOr('annotation.exit', '退出', 'Exit');
   }
 
   public static subWindowActive(): string {
-    return AnnotationStrings.isEn() ? 'SubWindow Overlay' : 'SubWindow 批注浮层';
+    return AppStrings.getOr('annotation.subWindowActive', 'SubWindow 批注浮层', 'SubWindow Overlay');
   }
 
   public static inlineActive(): string {
-    return AnnotationStrings.isEn() ? 'Inline Overlay' : '画布内嵌批注';
+    return AppStrings.getOr('annotation.inlineActive', '画布内嵌批注', 'Inline Overlay');
   }
 
   public static textDialogTitle(): string {
-    return AnnotationStrings.isEn() ? 'Add Annotation Label' : '添加屏幕批注文字';
+    return AppStrings.getOr('annotation.textDialogTitle', '添加屏幕批注文字', 'Add Annotation Label');
   }
 
   public static textPlaceholder(): string {
-    return AnnotationStrings.isEn() ? 'Enter note...' : '请输入批注内容...';
+    return AppStrings.getOr('annotation.textPlaceholder', '请输入批注内容...', 'Enter note...');
   }
 
   public static confirm(): string {
-    return AnnotationStrings.isEn() ? 'Add' : '确定';
+    return AppStrings.getOr('annotation.confirm', '确定', 'Add');
   }
 
   public static cancel(): string {
-    return AnnotationStrings.isEn() ? 'Cancel' : '取消';
+    return AppStrings.getOr('annotation.cancel', '取消', 'Cancel');
   }
 
   public static stopShare(): string {
-    return AnnotationStrings.isEn() ? 'Stop Share' : '停止共享';
+    return AppStrings.getOr('annotation.stopShare', '停止共享', 'Stop Share');
   }
 
   public static dragHandleLabel(): string {
-    return AnnotationStrings.isEn() ? 'Drag annotation toolbar' : '拖拽批注工具栏';
+    return AppStrings.getOr('annotation.dragHandleLabel', '拖拽批注工具栏', 'Drag annotation toolbar');
   }
 
   public static colorChoiceLabel(colorHex: string): string {

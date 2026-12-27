@@ -102,12 +102,12 @@ class AppSettingsStore internal constructor(
         }
 
         return AppSettingsState(
-            visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, null)),
+            visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, VisualEffectMode.Simple.key)),
             backgroundIdlePowerSave = prefs.getBoolean(KEY_BG_IDLE_POWER_SAVE, true),
             panelOpacityDelta = AppSettingsState.clampPanelOpacityDelta(
                 prefs.getInt(KEY_PANEL_OPACITY_DELTA, 0)
             ),
-            appearanceMode = AppearanceMode.fromKey(prefs.getString(KEY_APPEARANCE, AppearanceMode.Obsidian.key)),
+            appearanceMode = AppearanceMode.fromKey(prefs.getString(KEY_APPEARANCE, AppearanceMode.System.key)),
             appLanguage = AppLanguage.fromId(prefs.getString(KEY_APP_LANGUAGE, AppLanguage.System.id)),
             autoMicOnJoin = prefs.getBoolean("auto_mic", false),
             autoCamOnJoin = prefs.getBoolean("auto_cam", true),

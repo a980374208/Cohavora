@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Kembali</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + Sinkronisasi Papan Tulis 16:9</string>
+    <string name="wb_demo_page2_title">Halaman 2 · Sketsa Multi-Tampilan Lanskap</string>
+    <string name="wb_title">Papan Tulis</string>
+    <string name="wb_subtitle_locked">Terkunci · Hanya host yang dapat membuka kunci</string>
+    <string name="wb_subtitle_locked_host">Terkunci · Hanya host yang dapat mengedit atau membuka kunci</string>
+    <string name="wb_subtitle_readonly">Hanya-baca · %s</string>
+    <string name="wb_subtitle_local">Papan lokal · Multi-halaman &amp; ekspor PNG</string>
+    <string name="wb_err_cannot_edit">Pengeditan saat ini dinonaktifkan</string>
+    <string name="wb_undo_cd">Urungkan</string>
+    <string name="wb_redo_cd">Ulangi</string>
+    <string name="wb_err_only_host_lock">Hanya host atau admin yang dapat mengunci papan tulis</string>
+    <string name="wb_lock_cd">Kunci kolaborasi</string>
+    <string name="wb_export_success">Halaman %1$d diekspor: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Ekspor gagal: %s</string>
+    <string name="wb_export_btn">Ekspor</string>
+    <string name="wb_err_locked_edit">Papan tulis terkunci; hanya host yang dapat mengedit</string>
+    <string name="wb_err_readonly_mode">Mode hanya-baca</string>
+    <string name="wb_err_locked_draw">Papan tulis terkunci; hanya host yang dapat menggambar</string>
+    <string name="wb_default_annotation_text">Catatan</string>
+    <string name="wb_prev_page_cd">Halaman sebelumnya</string>
+    <string name="wb_err_only_host_switch_page">Hanya host atau admin yang dapat berpindah halaman</string>
+    <string name="wb_next_page_cd">Halaman berikutnya</string>
+    <string name="wb_add_page_cd">Tambah halaman</string>
+    <string name="wb_zoom_reset">%d%% Reset</string>
+    <string name="wb_landscape_btn">Lanskap</string>
+    <string name="wb_portrait_btn">Potret</string>
+    <string name="wb_orientation_cd">Ganti orientasi layar</string>
+    <string name="wb_paper_mode">Putih</string>
+    <string name="wb_chalkboard_mode">Papan</string>
+    <string name="wb_stroke_thin">Tipis</string>
+    <string name="wb_stroke_medium">Sedang</string>
+    <string name="wb_stroke_thick">Tebal</string>
+    <string name="wb_err_only_host_clear">Hanya host atau admin yang dapat membersihkan halaman ini</string>
+    <string name="wb_cleared_toast">Halaman saat ini telah dibersihkan</string>
+    <string name="wb_clear_cd">Bersihkan</string>
+    <string name="wb_text_dialog_title">Sisipkan Anotasi Teks</string>
+    <string name="wb_text_dialog_placeholder">Masukkan teks anotasi</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Batal</string>
+</resources>

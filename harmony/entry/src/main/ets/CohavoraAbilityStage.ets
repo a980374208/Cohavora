@@ -1,12 +1,13 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-import { AbilityStage, Configuration, errorManager } from '@kit.AbilityKit';
-import { JSON } from '@kit.ArkTS';
+import { AbilityStage, Configuration, ConfigurationConstant, errorManager } from '@kit.AbilityKit';
+import { JSON, util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
 import { hiAppEvent } from '@kit.PerformanceAnalysisKit';
 import {
   APP_LANGUAGE_STORAGE_KEY,
+  AppearanceMode,
   AppLanguage,
   AppStrings
 } from 'core_model';
@@ -34,11 +35,27 @@ export default class CohavoraAbilityStage extends AbilityStage {
   onCreate(): void {
     AppStorage.setOrCreate(COHAVORA_STARTUP_READY_KEY, false);
     AppStorage.setOrCreate(COHAVORA_APP_FOREGROUND_KEY, true);
-    CohavoraTheme.initDefaults();
+    const systemDark: boolean =
+      this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    CohavoraTheme.initDefaults(AppearanceMode.SYSTEM, 0, 0, systemDark);
     CohavoraTheme.setToneResolver((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number): number => {
       return KernelNativeBridge.resolveEffectiveTone(userTone, tonePolicy, bgRgb, meanLuma);
     });
     this.installFaultWatchers();
+    const resMgr = this.context.resourceManager;
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+    AppStrings.setRawLocaleLoader((rawFileName: string): Array<Array<string>> | null => {
+      try {
+        const bytes: Uint8Array = resMgr.getRawFileContentSync(`i18n/${rawFileName}`);
+        const text: string = decoder.decodeToString(bytes);
+        const parsed: Object | null = JSON.parse(text);
+        if (parsed !== null && Array.isArray(parsed)) {
+          return parsed as Array<Array<string>>;
+        }
+      } catch (_loadErr) {
+      }
+      return null;
+    });
     let systemLang: string = '';
     try {
       systemLang = i18n.System.getSystemLanguage();
@@ -59,7 +76,7 @@ export default class CohavoraAbilityStage extends AbilityStage {
         settings.visualEffectMode
       );
       const effectiveEffect: string =
-        settings.visualEffectMode === 'custom' && !restoredCustom ? 'nebula' : settings.visualEffectMode;
+        settings.visualEffectMode === 'custom' && !restoredCustom ? 'off' : settings.visualEffectMode;
       CohavoraTheme.setVisualEffectMode(effectiveEffect);
       CohavoraTheme.setPanelOpacityDelta(settings.panelOpacityDelta);
       try {
@@ -128,6 +145,14 @@ export default class CohavoraAbilityStage extends AbilityStage {
   onConfigurationUpdate(newConfig: Configuration): void {
     const langHint: string = newConfig.language !== undefined ? newConfig.language : '';
     EntryRuntimeBridge.dispatchSystemLanguageChanged(langHint);
+    if (
+      newConfig.colorMode !== undefined &&
+      newConfig.colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+    ) {
+      EntryRuntimeBridge.dispatchSystemColorModeChanged(
+        newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+      );
+    }
   }
 
   onDestroy(): void {

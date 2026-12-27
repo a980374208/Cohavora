@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Annotation en cours</string>
+    <string name="anno_mode_annotate">Annoter</string>
+    <string name="anno_mode_passthrough">Mode transparent</string>
+    <string name="anno_undo_cd">Annuler</string>
+    <string name="anno_exit_btn">Quitter</string>
+    <string name="anno_demo_badge">Présentation de revue · Couche sous-jacente</string>
+    <string name="anno_hint_passthrough">Touchez les cartes ci-dessous à travers la superposition</string>
+    <string name="anno_hint_draw">Balayez n\'importe où pour annoter à l\'écran</string>
+    <string name="anno_card1_title">1. Rendu zéro copie Android &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Les images décodées sont transmises directement au pipeline GLES2 de SurfaceView ; le partage d\'écran local envoie MediaProjection directement dans SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Autorisation de superposition inter-applications (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Autorisation de superposition accordée. Gardez la bulle d\'annotation flottante active par-dessus d\'autres applications.</string>
+    <string name="anno_card2_perm_missing">L\'autorisation de superposition est requise pour annoter par-dessus des applications tierces.</string>
+    <string name="anno_passthrough_test_toast">Le mode transparent a fonctionné : le bouton de test sous-jacent a été déclenché !</string>
+    <string name="anno_test_passthrough_btn">Tester le mode transparent</string>
+    <string name="anno_grant_overlay_btn">Accorder la superposition</string>
+    <string name="anno_overlay_stopped_toast">Annotation en superposition inter-applications arrêtée</string>
+    <string name="anno_overlay_started_toast">Bulle de superposition démarrée. Basculez vers n\'importe quelle application pour dessiner.</string>
+    <string name="anno_stop_overlay_btn">Arrêter la bulle flottante</string>
+    <string name="anno_start_overlay_btn">Activer la bulle flottante</string>
+    <string name="anno_expand_tools_cd">Développer les outils d\'annotation</string>
+    <string name="anno_clear_cd">Effacer</string>
+    <string name="anno_collapse_fab_cd">Réduire en bulle</string>
+    <string name="anno_color_red">Rouge</string>
+    <string name="anno_color_blue">Bleu</string>
+    <string name="anno_color_cyan">Cyan</string>
+    <string name="anno_color_orange">Orange</string>
+    <string name="anno_color_purple">Violet</string>
+    <string name="anno_overlay_mode_passthrough">Traversant</string>
+    <string name="anno_overlay_mode_draw">Annoter</string>
+    <string name="anno_overlay_mode_viewers">Spectateurs uniquement</string>
+    <string name="anno_viewer_only_hint">Seuls les spectateurs voient les tracés et le pointeur laser.</string>
+    <string name="anno_overlay_undo">Annuler</string>
+    <string name="anno_overlay_clear">Effacer</string>
+    <string name="anno_overlay_collapse">Masquer</string>
+    <string name="anno_overlay_close">Fermer</string>
+</resources>

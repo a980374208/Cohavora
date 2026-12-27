@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Annotazione attiva</string>
+    <string name="anno_mode_annotate">Annota</string>
+    <string name="anno_mode_passthrough">Tocco passante</string>
+    <string name="anno_undo_cd">Annulla</string>
+    <string name="anno_exit_btn">Esci</string>
+    <string name="anno_demo_badge">Presentazione revisione · Livello sottostante</string>
+    <string name="anno_hint_passthrough">Tocca le schede sottostanti attraverso la sovrapposizione</string>
+    <string name="anno_hint_draw">Scorri ovunque per annotare sullo schermo</string>
+    <string name="anno_card1_title">1. Rendering zero-copy Android &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">I fotogrammi decodificati fluiscono direttamente nella pipeline GLES2 di SurfaceView; la condivisione schermo locale invia MediaProjection direttamente a SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Autorizzazione sovrapposizione tra app (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Autorizzazione sovrapposizione concessa. Mantieni attiva la sfera mobile di annotazione sopra le altre app.</string>
+    <string name="anno_card2_perm_missing">È necessaria l\'autorizzazione di sovrapposizione per annotare sopra app di terze parti.</string>
+    <string name="anno_passthrough_test_toast">Tocco passante riuscito: pulsante di test sottostante attivato!</string>
+    <string name="anno_test_passthrough_btn">Testa tocco passante</string>
+    <string name="anno_grant_overlay_btn">Concedi sovrapposizione</string>
+    <string name="anno_overlay_stopped_toast">Annotazione in sovrapposizione tra app interrotta</string>
+    <string name="anno_overlay_started_toast">Sfera in sovrapposizione avviata. Passa a qualsiasi app per disegnare.</string>
+    <string name="anno_stop_overlay_btn">Ferma sfera mobile</string>
+    <string name="anno_start_overlay_btn">Avvia sfera flottante</string>
+    <string name="anno_expand_tools_cd">Espandi strumenti di annotazione</string>
+    <string name="anno_clear_cd">Pulisci</string>
+    <string name="anno_collapse_fab_cd">Comprimi in sfera</string>
+    <string name="anno_color_red">Rosso</string>
+    <string name="anno_color_blue">Blu</string>
+    <string name="anno_color_cyan">Ciano</string>
+    <string name="anno_color_orange">Arancione</string>
+    <string name="anno_color_purple">Viola</string>
+    <string name="anno_overlay_mode_passthrough">Passante</string>
+    <string name="anno_overlay_mode_draw">Disegna</string>
+    <string name="anno_overlay_mode_viewers">Solo spettatori</string>
+    <string name="anno_viewer_only_hint">Solo gli spettatori possono vedere i tratti e il puntatore laser.</string>
+    <string name="anno_overlay_undo">Annulla</string>
+    <string name="anno_overlay_clear">Pulisci</string>
+    <string name="anno_overlay_collapse">Nascondi</string>
+    <string name="anno_overlay_close">Chiudi</string>
+</resources>

@@ -390,8 +390,8 @@ class CredentialStore internal constructor(
         accountEmail = backing.getString(KEY_ACCOUNT, "linchen@cohavora.io"),
         displayName = backing.getString(KEY_DISPLAY_NAME, AppStrings.get(S.storage_default_user_name)),
         userId = backing.getString(KEY_USER_ID, ""),
-        serverUrl = backing.getString(KEY_SERVER_URL, "https://meet.cohavora.io"),
-        registrationUrl = backing.getString(KEY_REG_URL, "https://auth.cohavora.io"),
+        serverUrl = backing.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL),
+        registrationUrl = backing.getString(KEY_REG_URL, DEFAULT_SERVER_URL),
         rememberAccount = backing.getBoolean(KEY_REMEMBER, true),
         autoLogin = backing.getBoolean(KEY_AUTO_LOGIN, true),
         allowInsecureHttp = backing.getBoolean(KEY_ALLOW_INSECURE, false)
@@ -1102,28 +1102,29 @@ class CredentialStore internal constructor(
         }
     }
 
-    private companion object {
-        const val LOG_TAG = "CredentialStore"
-        const val PREFS_NAME = "cohavora_session_meta"
-        const val KEY_ACCOUNT = "account_email"
-        const val KEY_DISPLAY_NAME = "display_name"
-        const val KEY_USER_ID = "user_id"
-        const val KEY_SERVER_URL = "server_url"
-        const val KEY_REG_URL = "reg_url"
-        const val KEY_REMEMBER = "remember_account"
-        const val KEY_AUTO_LOGIN = "auto_login"
-        const val KEY_ALLOW_INSECURE = "allow_insecure_http"
-        const val KEY_ENCRYPTED_TOKEN = "encrypted_jwt_token"
-        const val KEY_LEGACY_SCOPED_SESSION_V2 = "encrypted_session_v2"
-        const val KEY_SCOPED_SESSION = "encrypted_session_v3"
-        const val KEY_BIO_SCOPED_SESSION = "encrypted_bio_session_v3"
-        const val KEY_BIOMETRIC_PROTECTED = "biometric_protected"
-        const val KEY_BIOMETRIC_MODE = "biometric_mode"
-        const val KEY_LOCKED_BY_USER = "biometric_locked_by_user"
-        const val KEY_ENROLL_PROMPT_DISMISSED_PREFIX = "biometric_enroll_dismissed_"
-        const val KEY_TOKEN_VERSION = "stored_token_version"
-        const val KEY_SESSION_ID = "stored_session_id"
-        const val KEY_STORED_SCOPE = "stored_scope"
-        const val KEY_DEVICE_ID = "device_id"
+    companion object {
+        const val DEFAULT_SERVER_URL = "https://cohavora.com"
+        private const val LOG_TAG = "CredentialStore"
+        private const val PREFS_NAME = "cohavora_session_meta"
+        private const val KEY_ACCOUNT = "account_email"
+        private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_USER_ID = "user_id"
+        private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_REG_URL = "reg_url"
+        private const val KEY_REMEMBER = "remember_account"
+        private const val KEY_AUTO_LOGIN = "auto_login"
+        private const val KEY_ALLOW_INSECURE = "allow_insecure_http"
+        private const val KEY_ENCRYPTED_TOKEN = "encrypted_jwt_token"
+        private const val KEY_LEGACY_SCOPED_SESSION_V2 = "encrypted_session_v2"
+        private const val KEY_SCOPED_SESSION = "encrypted_session_v3"
+        private const val KEY_BIO_SCOPED_SESSION = "encrypted_bio_session_v3"
+        private const val KEY_BIOMETRIC_PROTECTED = "biometric_protected"
+        private const val KEY_BIOMETRIC_MODE = "biometric_mode"
+        private const val KEY_LOCKED_BY_USER = "biometric_locked_by_user"
+        private const val KEY_ENROLL_PROMPT_DISMISSED_PREFIX = "biometric_enroll_dismissed_"
+        private const val KEY_TOKEN_VERSION = "stored_token_version"
+        private const val KEY_SESSION_ID = "stored_session_id"
+        private const val KEY_STORED_SCOPE = "stored_scope"
+        private const val KEY_DEVICE_ID = "device_id"
     }
 }

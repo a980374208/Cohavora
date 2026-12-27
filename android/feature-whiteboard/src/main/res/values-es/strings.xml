@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Atrás</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + sincronización de pizarra 16:9</string>
+    <string name="wb_demo_page2_title">Página 2 · Boceto multivista horizontal</string>
+    <string name="wb_title">Pizarra</string>
+    <string name="wb_subtitle_locked">Bloqueada · Solo el anfitrión puede desbloquearla</string>
+    <string name="wb_subtitle_locked_host">Bloqueada · Solo el anfitrión puede editarla o desbloquearla</string>
+    <string name="wb_subtitle_readonly">Solo lectura · %s</string>
+    <string name="wb_subtitle_local">Pizarra local · Multipágina y exportación PNG</string>
+    <string name="wb_err_cannot_edit">La edición está desactivada en este momento</string>
+    <string name="wb_undo_cd">Deshacer</string>
+    <string name="wb_redo_cd">Rehacer</string>
+    <string name="wb_err_only_host_lock">Solo el anfitrión o administrador puede bloquear la pizarra</string>
+    <string name="wb_lock_cd">Bloqueo de colaboración</string>
+    <string name="wb_export_success">Página %1$d exportada: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Error al exportar: %s</string>
+    <string name="wb_export_btn">Exportar</string>
+    <string name="wb_err_locked_edit">La pizarra está bloqueada; solo el anfitrión puede editar</string>
+    <string name="wb_err_readonly_mode">Modo de solo lectura</string>
+    <string name="wb_err_locked_draw">La pizarra está bloqueada; solo el anfitrión puede dibujar</string>
+    <string name="wb_default_annotation_text">Nota</string>
+    <string name="wb_prev_page_cd">Página anterior</string>
+    <string name="wb_err_only_host_switch_page">Solo el anfitrión o administrador puede cambiar de página</string>
+    <string name="wb_next_page_cd">Página siguiente</string>
+    <string name="wb_add_page_cd">Añadir página</string>
+    <string name="wb_zoom_reset">%d%% Restablecer</string>
+    <string name="wb_landscape_btn">Horizontal</string>
+    <string name="wb_portrait_btn">Vertical</string>
+    <string name="wb_orientation_cd">Cambiar orientación de pantalla</string>
+    <string name="wb_paper_mode">Blanco</string>
+    <string name="wb_chalkboard_mode">Pizarra</string>
+    <string name="wb_stroke_thin">Fino</string>
+    <string name="wb_stroke_medium">Med</string>
+    <string name="wb_stroke_thick">Grueso</string>
+    <string name="wb_err_only_host_clear">Solo el anfitrión o administrador puede borrar esta página</string>
+    <string name="wb_cleared_toast">Página actual borrada</string>
+    <string name="wb_clear_cd">Limpiar</string>
+    <string name="wb_text_dialog_title">Insertar anotación de texto</string>
+    <string name="wb_text_dialog_placeholder">Introduce el texto de la anotación</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Cancelar</string>
+</resources>

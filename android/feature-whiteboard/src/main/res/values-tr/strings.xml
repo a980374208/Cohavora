@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Geri</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + 16:9 Beyaz Tahta Eşitlemesi</string>
+    <string name="wb_demo_page2_title">Sayfa 2 · Yatay Çoklu Görünüm Taslağı</string>
+    <string name="wb_title">Beyaz Tahta</string>
+    <string name="wb_subtitle_locked">Kilitli · Yalnızca oturum sahibi kilidi açabilir</string>
+    <string name="wb_subtitle_locked_host">Kilitli · Yalnızca oturum sahibi düzenleyebilir veya kilidi açabilir</string>
+    <string name="wb_subtitle_readonly">Salt okunur · %s</string>
+    <string name="wb_subtitle_local">Yerel tahta · Çoklu sayfa ve PNG dışa aktarma</string>
+    <string name="wb_err_cannot_edit">Düzenleme şu anda devre dışı</string>
+    <string name="wb_undo_cd">Geri al</string>
+    <string name="wb_redo_cd">Yinele</string>
+    <string name="wb_err_only_host_lock">Beyaz tahtayı yalnızca oturum sahibi veya yönetici kilitleyebilir</string>
+    <string name="wb_lock_cd">Ortak çalışma kilidi</string>
+    <string name="wb_export_success">%1$d. sayfa dışa aktarıldı: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Dışa aktarma başarısız: %s</string>
+    <string name="wb_export_btn">Dışa aktar</string>
+    <string name="wb_err_locked_edit">Beyaz tahta kilitli; yalnızca oturum sahibi düzenleyebilir</string>
+    <string name="wb_err_readonly_mode">Salt okunur mod</string>
+    <string name="wb_err_locked_draw">Beyaz tahta kilitli; yalnızca oturum sahibi çizebilir</string>
+    <string name="wb_default_annotation_text">Not</string>
+    <string name="wb_prev_page_cd">Önceki sayfa</string>
+    <string name="wb_err_only_host_switch_page">Sayfaları yalnızca oturum sahibi veya yönetici değiştirebilir</string>
+    <string name="wb_next_page_cd">Sonraki sayfa</string>
+    <string name="wb_add_page_cd">Sayfa ekle</string>
+    <string name="wb_zoom_reset">%d%% Sıfırla</string>
+    <string name="wb_landscape_btn">Yatay</string>
+    <string name="wb_portrait_btn">Dikey</string>
+    <string name="wb_orientation_cd">Ekran yönünü değiştir</string>
+    <string name="wb_paper_mode">Beyaz</string>
+    <string name="wb_chalkboard_mode">Tahta</string>
+    <string name="wb_stroke_thin">İnce</string>
+    <string name="wb_stroke_medium">Orta</string>
+    <string name="wb_stroke_thick">Kalın</string>
+    <string name="wb_err_only_host_clear">Bu sayfayı yalnızca oturum sahibi veya yönetici temizleyebilir</string>
+    <string name="wb_cleared_toast">Geçerli sayfa temizlendi</string>
+    <string name="wb_clear_cd">Temizle</string>
+    <string name="wb_text_dialog_title">Metin Açıklaması Ekle</string>
+    <string name="wb_text_dialog_placeholder">Açıklama metnini girin</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">İptal</string>
+</resources>

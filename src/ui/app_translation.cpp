@@ -66,21 +66,142 @@ void applyLocale(QCoreApplication &application, const QLocale &locale,
 	state.installed = true;
 	application.setProperty("meetingUiTranslationInstalled", true);
 }
+Language languageFromLocaleTag(const QString &raw) {
+	QString norm = raw.trimmed().toLower();
+	norm.replace(QLatin1Char('-'), QLatin1Char('_'));
+	if (norm.isEmpty() || norm == QStringLiteral("system") || norm == QStringLiteral("auto") ||
+		norm == QStringLiteral("follow_system")) {
+		return Language::System;
+	}
+	if (norm == QStringLiteral("zh_tw") || norm == QStringLiteral("zh_hant") ||
+		norm == QStringLiteral("zh_hk") || norm == QStringLiteral("zh_mo") ||
+		norm.startsWith(QStringLiteral("zh_hant_"))) {
+		return Language::TraditionalChinese;
+	}
+	if (norm == QStringLiteral("zh") || norm.startsWith(QStringLiteral("zh_"))) {
+		return Language::Chinese;
+	}
+	if (norm == QStringLiteral("en") || norm.startsWith(QStringLiteral("en_"))) {
+		return Language::English;
+	}
+	if (norm == QStringLiteral("ja") || norm.startsWith(QStringLiteral("ja_"))) return Language::Japanese;
+	if (norm == QStringLiteral("de") || norm.startsWith(QStringLiteral("de_"))) return Language::German;
+	if (norm == QStringLiteral("es") || norm.startsWith(QStringLiteral("es_"))) return Language::Spanish;
+	if (norm == QStringLiteral("fr") || norm.startsWith(QStringLiteral("fr_"))) return Language::French;
+	if (norm == QStringLiteral("it") || norm.startsWith(QStringLiteral("it_"))) return Language::Italian;
+	if (norm == QStringLiteral("ko") || norm.startsWith(QStringLiteral("ko_"))) return Language::Korean;
+	if (norm == QStringLiteral("pt") || norm.startsWith(QStringLiteral("pt_"))) return Language::PortugueseBrazil;
+	if (norm == QStringLiteral("ru") || norm.startsWith(QStringLiteral("ru_"))) return Language::Russian;
+	if (norm == QStringLiteral("tr") || norm.startsWith(QStringLiteral("tr_"))) return Language::Turkish;
+	if (norm == QStringLiteral("pl") || norm.startsWith(QStringLiteral("pl_"))) return Language::Polish;
+	if (norm == QStringLiteral("cs") || norm.startsWith(QStringLiteral("cs_"))) return Language::Czech;
+	if (norm == QStringLiteral("ar") || norm.startsWith(QStringLiteral("ar_"))) return Language::Arabic;
+	if (norm == QStringLiteral("vi") || norm.startsWith(QStringLiteral("vi_"))) return Language::Vietnamese;
+	if (norm == QStringLiteral("id") || norm.startsWith(QStringLiteral("id_")) ||
+		norm == QStringLiteral("in") || norm.startsWith(QStringLiteral("in_"))) {
+		return Language::Indonesian;
+	}
+	return Language::System;
+}
+
+Language languageFromQLocale(const QLocale &locale) {
+	switch (locale.language()) {
+	case QLocale::Chinese: {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+		const auto region = locale.territory();
+#else
+		const auto region = locale.country();
+#endif
+		if (locale.script() == QLocale::TraditionalHanScript ||
+			region == QLocale::Taiwan ||
+			region == QLocale::HongKong ||
+			region == QLocale::Macau) {
+			return Language::TraditionalChinese;
+		}
+		return Language::Chinese;
+	}
+	case QLocale::Japanese: return Language::Japanese;
+	case QLocale::German: return Language::German;
+	case QLocale::Spanish: return Language::Spanish;
+	case QLocale::French: return Language::French;
+	case QLocale::Italian: return Language::Italian;
+	case QLocale::Korean: return Language::Korean;
+	case QLocale::Portuguese: return Language::PortugueseBrazil;
+	case QLocale::Russian: return Language::Russian;
+	case QLocale::Turkish: return Language::Turkish;
+	case QLocale::Polish: return Language::Polish;
+	case QLocale::Czech: return Language::Czech;
+	case QLocale::Arabic: return Language::Arabic;
+	case QLocale::Vietnamese: return Language::Vietnamese;
+	case QLocale::Indonesian: return Language::Indonesian;
+	default: return Language::English;
+	}
+}
+
+QLocale qLocaleForConcrete(Language language) {
+	switch (language) {
+	case Language::Chinese: return QLocale(QStringLiteral("zh_CN"));
+	case Language::TraditionalChinese: return QLocale(QStringLiteral("zh_TW"));
+	case Language::Japanese: return QLocale(QStringLiteral("ja_JP"));
+	case Language::German: return QLocale(QStringLiteral("de_DE"));
+	case Language::Spanish: return QLocale(QStringLiteral("es_ES"));
+	case Language::French: return QLocale(QStringLiteral("fr_FR"));
+	case Language::Italian: return QLocale(QStringLiteral("it_IT"));
+	case Language::Korean: return QLocale(QStringLiteral("ko_KR"));
+	case Language::PortugueseBrazil: return QLocale(QStringLiteral("pt_BR"));
+	case Language::Russian: return QLocale(QStringLiteral("ru_RU"));
+	case Language::Turkish: return QLocale(QStringLiteral("tr_TR"));
+	case Language::Polish: return QLocale(QStringLiteral("pl_PL"));
+	case Language::Czech: return QLocale(QStringLiteral("cs_CZ"));
+	case Language::Arabic: return QLocale(QStringLiteral("ar_SA"));
+	case Language::Vietnamese: return QLocale(QStringLiteral("vi_VN"));
+	case Language::Indonesian: return QLocale(QStringLiteral("id_ID"));
+	case Language::English:
+	case Language::System:
+	default:
+		return QLocale(QStringLiteral("en_US"));
+	}
+}
+
+} // namespace
+
+const std::vector<LanguageOption> &supportedLanguages() {
+	static const std::vector<LanguageOption> kOptions{
+		{ Language::English, "en_US", "English" },
+		{ Language::Chinese, "zh_CN", "简体中文" },
+		{ Language::TraditionalChinese, "zh_TW", "繁體中文" },
+		{ Language::Japanese, "ja_JP", "日本語" },
+		{ Language::German, "de_DE", "Deutsch" },
+		{ Language::Spanish, "es_ES", "Español" },
+		{ Language::French, "fr_FR", "Français" },
+		{ Language::Italian, "it_IT", "Italiano" },
+		{ Language::Korean, "ko_KR", "한국어" },
+		{ Language::PortugueseBrazil, "pt_BR", "Português (Brasil)" },
+		{ Language::Russian, "ru_RU", "Русский" },
+		{ Language::Turkish, "tr_TR", "Türkçe" },
+		{ Language::Polish, "pl_PL", "Polski" },
+		{ Language::Czech, "cs_CZ", "Čeština" },
+		{ Language::Arabic, "ar_SA", "العربية" },
+		{ Language::Vietnamese, "vi_VN", "Tiếng Việt" },
+		{ Language::Indonesian, "id_ID", "Bahasa Indonesia" },
+	};
+	return kOptions;
 }
 
 QString languageId(Language language) {
-	switch (language) {
-	case Language::Chinese: return QStringLiteral("zh_CN");
-	case Language::English: return QStringLiteral("en_US");
-	case Language::System: return QStringLiteral("system");
+	if (language == Language::System) {
+		return QStringLiteral("system");
+	}
+	for (const auto &opt : supportedLanguages()) {
+		if (opt.language == language) {
+			return QString::fromLatin1(opt.id);
+		}
 	}
 	return QStringLiteral("system");
 }
 
 Language languageFromId(const QString &id) {
-	if (id == QStringLiteral("zh_CN")) return Language::Chinese;
-	if (id == QStringLiteral("en_US")) return Language::English;
-	return Language::System;
+	return languageFromLocaleTag(id);
 }
 
 Language selectedLanguage() {
@@ -90,13 +211,9 @@ Language selectedLanguage() {
 Language effectiveLanguage(const QLocale &systemLocale) {
 	const auto &state = registry();
 	if (state.installed) {
-		return state.activeLocale.language() == QLocale::Chinese
-			? Language::Chinese
-			: Language::English;
+		return languageFromQLocale(state.activeLocale);
 	}
-	return localeForLanguage(selectedLanguage(), systemLocale).language() == QLocale::Chinese
-		? Language::Chinese
-		: Language::English;
+	return languageFromQLocale(localeForLanguage(selectedLanguage(), systemLocale));
 }
 
 void setLanguage(Language language) {
@@ -114,20 +231,23 @@ QLocale localeForLanguage(Language language, const QLocale &systemLocale) {
 	if (language == Language::System) {
 		// Prefer the OS display language over its regional formatting locale.
 		const auto uiLanguages = systemLocale.uiLanguages();
-		const auto uiLocale = uiLanguages.isEmpty() ? systemLocale : QLocale(uiLanguages.front());
-		language = uiLocale.language() == QLocale::Chinese ? Language::Chinese : Language::English;
+		if (!uiLanguages.isEmpty()) {
+			const auto resolved = languageFromLocaleTag(uiLanguages.front());
+			language = resolved == Language::System ? languageFromQLocale(QLocale(uiLanguages.front())) : resolved;
+		} else {
+			language = languageFromQLocale(systemLocale);
+		}
 	}
-	// All Chinese variants use the available Simplified Chinese catalog.
-	return language == Language::Chinese
-		? QLocale(QLocale::Chinese, QLocale::China)
-		: QLocale(QLocale::English, QLocale::UnitedStates);
+	return qLocaleForConcrete(language);
 }
 
 QLocale startupLocale(const QStringList &arguments, const QLocale &systemLocale) {
 	const auto overrideLocale = [&](const QString &id) {
-		if (id == QStringLiteral("system")) return localeForLanguage(Language::System, systemLocale);
-		return localeForLanguage(QLocale(id).language() == QLocale::Chinese
-			? Language::Chinese : Language::English, systemLocale);
+		const auto parsed = languageFromLocaleTag(id);
+		if (parsed == Language::System) {
+			return localeForLanguage(Language::System, systemLocale);
+		}
+		return qLocaleForConcrete(parsed);
 	};
 	for (int i = 1; i < arguments.size(); ++i) {
 		const auto &argument = arguments.at(i);

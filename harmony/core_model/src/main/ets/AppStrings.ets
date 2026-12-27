@@ -613,31 +613,133 @@ reg('effects_vbg_preset_studio_blue', '柔光影棚', 'Soft Studio');
 reg('effects_vbg_preset_warm_office', '暖色办公', 'Warm Office');
 reg('effects_vbg_preset_mint_glass', '薄荷玻璃', 'Mint Glass');
 
+export type RawLocaleLoader = (rawFileName: string) => Array<Array<string>> | null;
+
 export class AppStrings {
   private static currentPreference: AppLanguage = AppLanguage.SYSTEM;
   private static systemLocaleHint: string = '';
+  private static rawLoader: RawLocaleLoader | null = null;
+  private static activeDynamicLang: string = '';
+  private static activeDynamicMap: Map<string, string> = new Map<string, string>();
+
+  public static setRawLocaleLoader(loader: RawLocaleLoader | null): void {
+    AppStrings.rawLoader = loader;
+    AppStrings.activeDynamicLang = '';
+    AppStrings.activeDynamicMap.clear();
+    const resolved: string = AppStrings.currentLanguageCode();
+    if (resolved !== 'zh' && resolved !== 'en') {
+      AppStrings.ensureDynamicLoaded(resolved);
+    }
+  }
+
+  public static ensureDynamicLoaded(langCode: string): void {
+    if (langCode === 'zh' || langCode === 'en') {
+      if (AppStrings.activeDynamicLang.length > 0 || AppStrings.activeDynamicMap.size > 0) {
+        AppStrings.activeDynamicLang = '';
+        AppStrings.activeDynamicMap.clear();
+      }
+      return;
+    }
+    if (AppStrings.activeDynamicLang === langCode) {
+      return;
+    }
+    const nextMap: Map<string, string> = new Map<string, string>();
+    const loader: RawLocaleLoader | null = AppStrings.rawLoader;
+    if (loader !== null) {
+      const fileName: string = AppLocale.rawFileNameForCode(langCode);
+      const pairs: Array<Array<string>> | null = loader(fileName);
+      if (pairs !== null) {
+        for (let i: number = 0; i < pairs.length; i++) {
+          const entry: Array<string> = pairs[i];
+          if (entry.length >= 2) {
+            nextMap.set(entry[0], entry[1]);
+          }
+        }
+      }
+    }
+    AppStrings.activeDynamicMap = nextMap;
+    AppStrings.activeDynamicLang = langCode;
+  }
 
   public static setLanguagePreference(pref: AppLanguage, systemHint: string = ''): void {
     AppStrings.currentPreference = pref;
     if (systemHint.length > 0) {
       AppStrings.systemLocaleHint = systemHint;
     }
-    const resolved: 'zh' | 'en' = AppLocale.resolveLanguageCode(pref, AppStrings.systemLocaleHint);
+    const resolved: string = AppLocale.resolveLanguageCode(pref, AppStrings.systemLocaleHint);
+    AppStrings.ensureDynamicLoaded(resolved);
     AppStorage.setOrCreate(APP_LANGUAGE_STORAGE_KEY, resolved);
   }
 
-  public static currentLanguageCode(): 'zh' | 'en' {
+  public static currentLanguageCode(): string {
     return AppLocale.resolveLanguageCode(AppStrings.currentPreference, AppStrings.systemLocaleHint);
   }
 
   public static getForLang(key: string, lang: string): string {
-    const primary: Map<string, string> = lang === 'en' ? EN_STRINGS : ZH_STRINGS;
-    const val: string | undefined = primary.get(key);
-    if (val !== undefined) {
-      return val;
+    if (lang === 'zh') {
+      const zhVal: string | undefined = ZH_STRINGS.get(key);
+      if (zhVal !== undefined) {
+        return zhVal;
+      }
+    } else if (lang !== 'en') {
+      AppStrings.ensureDynamicLoaded(lang);
+      const dynVal: string | undefined = AppStrings.activeDynamicMap.get(key);
+      if (dynVal !== undefined) {
+        return dynVal;
+      }
     }
     const fallback: string | undefined = EN_STRINGS.get(key);
     return fallback !== undefined ? fallback : key;
+  }
+
+  public static getFromModule(
+    prefix: string,
+    key: string,
+    zhMap: Map<string, string>,
+    enMap: Map<string, string>,
+    langCode: string = AppStrings.currentLanguageCode()
+  ): string {
+    if (langCode === 'zh') {
+      const zhVal: string | undefined = zhMap.get(key);
+      if (zhVal !== undefined) {
+        return zhVal;
+      }
+    } else if (langCode !== 'en') {
+      AppStrings.ensureDynamicLoaded(langCode);
+      const dynVal: string | undefined = AppStrings.activeDynamicMap.get(`${prefix}.${key}`);
+      if (dynVal !== undefined) {
+        return dynVal;
+      }
+    }
+    const fallback: string | undefined = enMap.get(key);
+    return fallback !== undefined ? fallback : key;
+  }
+
+  public static getOr(fullKey: string, zhDefault: string, enDefault: string): string {
+    const lang: string = AppStrings.currentLanguageCode();
+    if (lang === 'zh') {
+      return zhDefault;
+    }
+    if (lang === 'en') {
+      return enDefault;
+    }
+    AppStrings.ensureDynamicLoaded(lang);
+    const dynVal: string | undefined = AppStrings.activeDynamicMap.get(fullKey);
+    return dynVal !== undefined ? dynVal : enDefault;
+  }
+
+  public static formatOr(
+    fullKey: string,
+    zhTemplate: string,
+    enTemplate: string,
+    ...args: Array<string | number>
+  ): string {
+    let text: string = AppStrings.getOr(fullKey, zhTemplate, enTemplate);
+    for (let i: number = 0; i < args.length; i++) {
+      const placeholder: string = `{${i}}`;
+      text = text.split(placeholder).join(args[i].toString());
+    }
+    return text;
   }
 
   public static get(key: string): string {

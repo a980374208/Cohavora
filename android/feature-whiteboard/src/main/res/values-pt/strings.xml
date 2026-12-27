@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Voltar</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + Sincronização de quadro branco 16:9</string>
+    <string name="wb_demo_page2_title">Página 2 · Esboço multivisualização em paisagem</string>
+    <string name="wb_title">Quadro branco</string>
+    <string name="wb_subtitle_locked">Bloqueado · Apenas o anfitrião pode desbloquear</string>
+    <string name="wb_subtitle_locked_host">Bloqueado · Apenas o anfitrião pode editar ou desbloquear</string>
+    <string name="wb_subtitle_readonly">Somente leitura · %s</string>
+    <string name="wb_subtitle_local">Quadro local · Várias páginas e exportação em PNG</string>
+    <string name="wb_err_cannot_edit">A edição está desativada no momento</string>
+    <string name="wb_undo_cd">Desfazer</string>
+    <string name="wb_redo_cd">Refazer</string>
+    <string name="wb_err_only_host_lock">Apenas o anfitrião ou administrador pode bloquear o quadro branco</string>
+    <string name="wb_lock_cd">Bloqueio de colaboração</string>
+    <string name="wb_export_success">Página %1$d exportada: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Falha na exportação: %s</string>
+    <string name="wb_export_btn">Exportar</string>
+    <string name="wb_err_locked_edit">O quadro branco está bloqueado; apenas o anfitrião pode editar</string>
+    <string name="wb_err_readonly_mode">Modo somente leitura</string>
+    <string name="wb_err_locked_draw">O quadro branco está bloqueado; apenas o anfitrião pode desenhar</string>
+    <string name="wb_default_annotation_text">Nota</string>
+    <string name="wb_prev_page_cd">Página anterior</string>
+    <string name="wb_err_only_host_switch_page">Apenas o anfitrião ou administrador pode alternar páginas</string>
+    <string name="wb_next_page_cd">Próxima página</string>
+    <string name="wb_add_page_cd">Adicionar página</string>
+    <string name="wb_zoom_reset">%d%% Redefinir</string>
+    <string name="wb_landscape_btn">Paisagem</string>
+    <string name="wb_portrait_btn">Retrato</string>
+    <string name="wb_orientation_cd">Alternar orientação da tela</string>
+    <string name="wb_paper_mode">Branco</string>
+    <string name="wb_chalkboard_mode">Lousa</string>
+    <string name="wb_stroke_thin">Fino</string>
+    <string name="wb_stroke_medium">Médio</string>
+    <string name="wb_stroke_thick">Grosso</string>
+    <string name="wb_err_only_host_clear">Apenas o anfitrião ou administrador pode limpar esta página</string>
+    <string name="wb_cleared_toast">Página atual limpa</string>
+    <string name="wb_clear_cd">Limpar</string>
+    <string name="wb_text_dialog_title">Inserir anotação de texto</string>
+    <string name="wb_text_dialog_placeholder">Digite o texto da anotação</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Cancelar</string>
+</resources>

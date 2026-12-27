@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Аннотирование</string>
+    <string name="anno_mode_annotate">Аннотировать</string>
+    <string name="anno_mode_passthrough">Сквозной режим</string>
+    <string name="anno_undo_cd">Отменить</string>
+    <string name="anno_exit_btn">Выход</string>
+    <string name="anno_demo_badge">Презентация для обзора · Нижний слой</string>
+    <string name="anno_hint_passthrough">Нажимайте на карточки ниже сквозь наложение</string>
+    <string name="anno_hint_draw">Проведите в любом месте экрана для аннотаций</string>
+    <string name="anno_card1_title">1. Рендеринг Zero-Copy на Android и SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Декодированные кадры поступают напрямую в конвейер SurfaceView GLES2; локальная демонстрация экрана передаёт MediaProjection прямо в SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Разрешение на наложение поверх приложений (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Разрешение на наложение предоставлено. Плавающая сфера аннотаций остаётся активной поверх других приложений.</string>
+    <string name="anno_card2_perm_missing">Для создания аннотаций поверх сторонних приложений требуется разрешение на наложение.</string>
+    <string name="anno_passthrough_test_toast">Сквозной режим сработал: нажата тестовая кнопка под наложением!</string>
+    <string name="anno_test_passthrough_btn">Проверить сквозной режим</string>
+    <string name="anno_grant_overlay_btn">Разрешить наложение</string>
+    <string name="anno_overlay_stopped_toast">Аннотирование поверх других приложений остановлено</string>
+    <string name="anno_overlay_started_toast">Плавающая сфера запущена. Переключитесь в любое приложение, чтобы рисовать.</string>
+    <string name="anno_stop_overlay_btn">Скрыть плавающую сферу</string>
+    <string name="anno_start_overlay_btn">Включить плавающий шар</string>
+    <string name="anno_expand_tools_cd">Развернуть инструменты аннотации</string>
+    <string name="anno_clear_cd">Очистить</string>
+    <string name="anno_collapse_fab_cd">Свернуть в шар</string>
+    <string name="anno_color_red">Красный</string>
+    <string name="anno_color_blue">Синий</string>
+    <string name="anno_color_cyan">Голубой</string>
+    <string name="anno_color_orange">Оранжевый</string>
+    <string name="anno_color_purple">Фиолетовый</string>
+    <string name="anno_overlay_mode_passthrough">Сквозной</string>
+    <string name="anno_overlay_mode_draw">Рисование</string>
+    <string name="anno_overlay_mode_viewers">Только зрителям</string>
+    <string name="anno_viewer_only_hint">Штрихи и лазерную указку видят только зрители.</string>
+    <string name="anno_overlay_undo">Отменить</string>
+    <string name="anno_overlay_clear">Очистить</string>
+    <string name="anno_overlay_collapse">Скрыть</string>
+    <string name="anno_overlay_close">Закрыть</string>
+</resources>

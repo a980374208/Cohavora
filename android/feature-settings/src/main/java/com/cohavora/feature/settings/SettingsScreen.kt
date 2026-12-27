@@ -549,6 +549,7 @@ fun SettingsScreen(
     val systemSubtitle = when (systemResolved) {
         ResolvedAppLanguage.Chinese -> tr(S.settings_language_system_sub_zh)
         ResolvedAppLanguage.English -> tr(S.settings_language_system_sub_en)
+        else -> tr(S.settings_language_system_sub_lang, systemResolved.nativeEndonym)
     }
     val context = LocalContext.current
     var kernelDiag by remember { mutableStateOf(KernelInfoProvider.probe()) }
@@ -2085,34 +2086,52 @@ fun SettingsScreen(
                                 cornerRadius = 18.dp,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    AppearanceChoiceCard(
-                                        mode = AppearanceMode.Obsidian,
-                                        primaryDot = Color(0xFF58B4FF),
-                                        bgDot = Color(0xFF0D1117),
-                                        selected = settings.appearanceMode == AppearanceMode.Obsidian,
-                                        onClick = { onSelectAppearance(AppearanceMode.Obsidian) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AppearanceChoiceCard(
-                                        mode = AppearanceMode.Teal,
-                                        primaryDot = Color(0xFF0D7A67),
-                                        bgDot = Color(0xFFEFF6F3),
-                                        selected = settings.appearanceMode == AppearanceMode.Teal,
-                                        onClick = { onSelectAppearance(AppearanceMode.Teal) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AppearanceChoiceCard(
-                                        mode = AppearanceMode.BusinessLight,
-                                        primaryDot = Color(0xFF0969DA),
-                                        bgDot = Color(0xFFF5F7FA),
-                                        selected = settings.appearanceMode == AppearanceMode.BusinessLight,
-                                        onClick = { onSelectAppearance(AppearanceMode.BusinessLight) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        AppearanceChoiceCard(
+                                            mode = AppearanceMode.System,
+                                            primaryDot = Color(0xFFF5F7FA),
+                                            bgDot = Color(0xFF0D1117),
+                                            selected = settings.appearanceMode == AppearanceMode.System,
+                                            onClick = { onSelectAppearance(AppearanceMode.System) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        AppearanceChoiceCard(
+                                            mode = AppearanceMode.Obsidian,
+                                            primaryDot = Color(0xFF58B4FF),
+                                            bgDot = Color(0xFF0D1117),
+                                            selected = settings.appearanceMode == AppearanceMode.Obsidian,
+                                            onClick = { onSelectAppearance(AppearanceMode.Obsidian) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        AppearanceChoiceCard(
+                                            mode = AppearanceMode.Teal,
+                                            primaryDot = Color(0xFF0D7A67),
+                                            bgDot = Color(0xFFEFF6F3),
+                                            selected = settings.appearanceMode == AppearanceMode.Teal,
+                                            onClick = { onSelectAppearance(AppearanceMode.Teal) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        AppearanceChoiceCard(
+                                            mode = AppearanceMode.BusinessLight,
+                                            primaryDot = Color(0xFF0969DA),
+                                            bgDot = Color(0xFFF5F7FA),
+                                            selected = settings.appearanceMode == AppearanceMode.BusinessLight,
+                                            onClick = { onSelectAppearance(AppearanceMode.BusinessLight) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2275,7 +2294,7 @@ fun SettingsScreen(
 
                         item(key = "app_language") {
                             SectionLabel(tr(S.settings_language_section))
-                            val currentLabel = tr(settings.appLanguage.displayNameRef)
+                            val currentLabel = settings.appLanguage.displayName
                             val languageSubtitle = if (settings.appLanguage == AppLanguage.System) {
                                 systemSubtitle
                             } else {
@@ -3796,15 +3815,18 @@ fun SettingsScreen(
                     }
                     SettingsPickerSheet.Language -> {
                         Text(tr(S.settings_picker_language_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        val languageOptions = listOf(
-                            Triple(AppLanguage.System, CohavoraTestTags.SETTINGS_LANGUAGE_SYSTEM, systemSubtitle),
-                            Triple(AppLanguage.Chinese, CohavoraTestTags.SETTINGS_LANGUAGE_ZH, tr(S.settings_language_zh_sub)),
-                            Triple(AppLanguage.English, CohavoraTestTags.SETTINGS_LANGUAGE_EN, tr(S.settings_language_en_sub))
-                        )
-                        languageOptions.forEach { (lang, tag, subtitle) ->
+                        AppLanguage.entries.forEach { lang ->
                             val selected = settings.appLanguage == lang
+                            val tag = CohavoraTestTags.settingsLanguageTag(lang.id)
+                            val title = lang.displayName
+                            val subtitle = when (lang) {
+                                AppLanguage.System -> systemSubtitle
+                                AppLanguage.Chinese -> tr(S.settings_language_zh_sub)
+                                AppLanguage.English -> tr(S.settings_language_en_sub)
+                                else -> tr(S.settings_language_always_use, lang.nativeEndonym)
+                            }
                             PickerOptionCard(
-                                title = tr(lang.displayNameRef),
+                                title = title,
                                 subtitle = subtitle,
                                 selected = selected,
                                 modifier = Modifier
@@ -5038,6 +5060,7 @@ private fun effectSubtitle(mode: VisualEffectMode): String = when (mode) {
 
 @Composable
 private fun appearanceDisplayName(mode: AppearanceMode): String = when (mode) {
+    AppearanceMode.System -> tr(S.settings_appearance_system)
     AppearanceMode.Obsidian -> tr(S.settings_appearance_obsidian)
     AppearanceMode.Teal -> tr(S.settings_appearance_teal)
     AppearanceMode.BusinessLight -> tr(S.settings_appearance_business_light)

@@ -196,7 +196,7 @@ internal object MeetingAssistantTools {
                     field("screen_share_fps", "integer")
                     field("all_meetings_e2ee", "boolean")
                     field("quick_meetings_e2ee", "boolean")
-                    field("theme", "string", choices = listOf("dark", "obsidian", "teal", "light", "business_light"))
+                    field("theme", "string", choices = listOf("system", "dark", "obsidian", "teal", "light", "business_light"))
                     field("visual_effect_mode", "string", choices = listOf("off", "nebula", "tide", "aurora", "orbit", "bokeh", "contours"))
                     field("panel_opacity_percent", "integer")
                     field("audio_route", "string", choices = listOf("speaker", "bluetooth", "earpiece", "system"))
@@ -682,6 +682,7 @@ internal object MeetingAssistantTools {
         if (args.has("theme") && !args.isNull("theme")) {
             val raw = (args.opt("theme") as? String ?: error("invalid theme")).trim().lowercase(Locale.ROOT)
             val mapped = when (raw) {
+                "system", "auto", "follow_system" -> "system"
                 "dark", "obsidian" -> "obsidian"
                 "teal" -> "teal"
                 "light", "business_light" -> "business_light"

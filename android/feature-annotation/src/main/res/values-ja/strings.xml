@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">注釈中</string>
+    <string name="anno_mode_annotate">注釈</string>
+    <string name="anno_mode_passthrough">パススルー</string>
+    <string name="anno_undo_cd">元に戻す</string>
+    <string name="anno_exit_btn">終了</string>
+    <string name="anno_demo_badge">レビュー資料 · 下層レイヤー</string>
+    <string name="anno_hint_passthrough">オーバーレイ越しに下のカードをタップ</string>
+    <string name="anno_hint_draw">画面上の任意の場所をスワイプして注釈を描く</string>
+    <string name="anno_card1_title">1. Android ゼロコピー描画 &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">デコード済みフレームは SurfaceView の GLES2 パイプラインへ直接ストリームされ、ローカル画面共有は MediaProjection から SurfaceVideoCodec へ直接出力されます。</string>
+    <string name="anno_card2_title">2. アプリ横断オーバーレイ権限 (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">オーバーレイ権限が付与されています。他のアプリ上でもフローティング注釈オーブを有効に保てます。</string>
+    <string name="anno_card2_perm_missing">他社製アプリ上で注釈を付けるにはオーバーレイ権限が必要です。</string>
+    <string name="anno_passthrough_test_toast">パススルー成功：下層のテストボタンが反応しました！</string>
+    <string name="anno_test_passthrough_btn">パススルーをテスト</string>
+    <string name="anno_grant_overlay_btn">オーバーレイ権限を許可</string>
+    <string name="anno_overlay_stopped_toast">アプリ横断オーバーレイ注釈を停止しました</string>
+    <string name="anno_overlay_started_toast">オーバーレイオーブを開始しました。任意のアプリに切り替えて描画できます。</string>
+    <string name="anno_stop_overlay_btn">フローティングオーブを停止</string>
+    <string name="anno_start_overlay_btn">フローティングオーブを開始</string>
+    <string name="anno_expand_tools_cd">注釈ツールを展開</string>
+    <string name="anno_clear_cd">クリア</string>
+    <string name="anno_collapse_fab_cd">オーブに折りたたむ</string>
+    <string name="anno_color_red">赤</string>
+    <string name="anno_color_blue">青</string>
+    <string name="anno_color_cyan">シアン</string>
+    <string name="anno_color_orange">オレンジ</string>
+    <string name="anno_color_purple">紫</string>
+    <string name="anno_overlay_mode_passthrough">透過中</string>
+    <string name="anno_overlay_mode_draw">描画中</string>
+    <string name="anno_overlay_mode_viewers">閲覧者のみ</string>
+    <string name="anno_viewer_only_hint">描画とレーザーポインターは閲覧者のみに表示されます。</string>
+    <string name="anno_overlay_undo">元に戻す</string>
+    <string name="anno_overlay_clear">クリア</string>
+    <string name="anno_overlay_collapse">非表示</string>
+    <string name="anno_overlay_close">閉じる</string>
+</resources>

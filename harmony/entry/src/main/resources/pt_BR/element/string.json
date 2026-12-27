@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aplicativo de reuniões e colaboração em tempo real Cohavora"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Funcionalidade principal do Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Usado para capturar áudio do microfone em reuniões e chamadas individuais"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Usado para capturar vídeo da câmera em reuniões e chamadas de vídeo individuais"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Usado para exibir controles flutuantes compactos de compartilhamento de tela quando o app está em segundo plano"
+    }
+  ]
+}

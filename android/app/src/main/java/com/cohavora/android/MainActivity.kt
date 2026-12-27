@@ -42,6 +42,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
@@ -397,18 +398,20 @@ class MainActivity : ComponentActivity() {
                         seq == CustomThemeHost.currentRequestSeq() &&
                         settingsStore.state.value.visualEffectMode == VisualEffectMode.Custom
                     ) {
-                        settingsStore.setVisualEffectMode(VisualEffectMode.Nebula)
+                        settingsStore.setVisualEffectMode(VisualEffectMode.Simple)
                     }
                 }
             }
             LaunchedEffect(settings.backgroundIdlePowerSave) {
                 EffectBridge.setMobileIdlePowerSave(settings.backgroundIdlePowerSave)
             }
+            val systemDark = isSystemInDarkTheme()
             val effectiveAppearance = CustomThemeHost.resolveEffectiveAppearance(
                 settings.appearanceMode,
-                settings.visualEffectMode
+                settings.visualEffectMode,
+                systemDark
             )
-            val palette = paletteFor(effectiveAppearance)
+            val palette = paletteFor(effectiveAppearance, systemDark)
             val systemLocale = systemLocaleState.value
             val effectiveLanguage = AppLocale.resolveEffectiveLanguage(settings.appLanguage, systemLocale)
             val effectiveLocale = AppLocale.localeFor(settings.appLanguage, systemLocale)
@@ -1345,7 +1348,7 @@ private fun CohavoraNavRoot(
                 ?: sessionController.aiAssistantApiKey.value.trim()
         }
         val customModel = curSpeech.model.trim()
-        val langTag = if (effectiveLanguage == com.cohavora.core.model.ResolvedAppLanguage.English) "en-US" else "zh-CN"
+        val langTag = effectiveLanguage.bcp47Tag
         val expectedUserId = sessionController.uiState.value.currentUser?.userId
         val expectedMode = curSettings.aiSpeechSourceMode
         val expectedEp = effectiveEp
@@ -1392,7 +1395,7 @@ private fun CohavoraNavRoot(
         if (currentVoice.target == target && currentVoice.phase == VoiceInputPhase.Listening) {
             voiceInputController.stop()
         } else if (currentVoice.phase != VoiceInputPhase.Transcribing) {
-            val langTag = if (effectiveLanguage == com.cohavora.core.model.ResolvedAppLanguage.English) "en-US" else "zh-CN"
+            val langTag = effectiveLanguage.bcp47Tag
             val curSettings = settingsStore.state.value
             val curProfile = curSettings.activeAiProfile()
             val curSpeech = curSettings.resolveSpeechProfileForRuntime()

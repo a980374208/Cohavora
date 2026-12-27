@@ -40,49 +40,42 @@ object AppStrings {
             }
         }
         val lang = AppLocale.resolveEffectiveLanguage()
-        val locale = if (lang == ResolvedAppLanguage.Chinese) Locale.SIMPLIFIED_CHINESE else Locale.US
         val template = JvmTestStringCatalog.get(ref.key, lang)
-        return String.format(locale, template, *args)
+        return String.format(lang.locale, template, *args)
     }
 }
 
 /**
- * Pure-JVM fallback catalog reading module `src/main/res/values[-zh]/strings.xml` when running
+ * Pure-JVM fallback catalog reading module `src/main/res/values[-qual]/strings.xml` when running
  * unit tests outside an Android runtime (where library R stubs equal 0).
  */
 internal object JvmTestStringCatalog {
-    private data class CatalogPair(
-        val en: Map<String, String>,
-        val zh: Map<String, String>
-    )
-
     @Volatile
-    private var cached: CatalogPair? = null
+    private var cached: Map<ResolvedAppLanguage, Map<String, String>>? = null
 
     fun get(key: String, language: ResolvedAppLanguage): String {
-        val pair = catalog()
-        val value = when (language) {
-            ResolvedAppLanguage.Chinese -> pair.zh[key] ?: pair.en[key]
-            ResolvedAppLanguage.English -> pair.en[key]
-        }
+        val all = catalog()
+        val value = all[language]?.get(key) ?: all[ResolvedAppLanguage.English]?.get(key)
         return value ?: error("Missing i18n string resource for key '$key' ($language)")
     }
 
-    private fun catalog(): CatalogPair {
+    private fun catalog(): Map<ResolvedAppLanguage, Map<String, String>> {
         cached?.let { return it }
         synchronized(this) {
             cached?.let { return it }
             val androidRoot = locateAndroidRoot()
-            val enMap = hashMapOf<String, String>()
-            val zhMap = hashMapOf<String, String>()
+            val byLang = hashMapOf<ResolvedAppLanguage, HashMap<String, String>>()
             val factory = DocumentBuilderFactory.newInstance()
-            androidRoot.listFiles()?.filter { it.isDirectory }?.forEach { modDir ->
-                loadStringsXml(factory, File(modDir, "src/main/res/values/strings.xml"), enMap)
-                loadStringsXml(factory, File(modDir, "src/main/res/values-zh/strings.xml"), zhMap)
+            val dirs = androidRoot.listFiles()?.filter { it.isDirectory }.orEmpty()
+            for (lang in ResolvedAppLanguage.entries) {
+                val map = hashMapOf<String, String>()
+                dirs.forEach { modDir ->
+                    loadStringsXml(factory, File(modDir, "src/main/res/${lang.androidValuesDir}/strings.xml"), map)
+                }
+                byLang[lang] = map
             }
-            val pair = CatalogPair(enMap, zhMap)
-            cached = pair
-            return pair
+            cached = byLang
+            return byLang
         }
     }
 

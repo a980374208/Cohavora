@@ -1000,24 +1000,73 @@ QString buildImageDataUrl(const AgentImageAttachment &img) {
 }
 
 QString formatResponseLanguagePrompt(const QString &responseLanguage) {
-	const QString norm = responseLanguage.trimmed().toLower();
-	if (norm.startsWith(QStringLiteral("zh"))) {
-		return QStringLiteral(
-			"[Response Language]\n"
-			"Current application language setting: Simplified Chinese (zh_CN).\n"
-			"Always reply in Simplified Chinese, and write any <cohavora_followups> button labels and prompts in Simplified Chinese, "
-			"regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — "
-			"unless the user explicitly asks you to reply or translate into another language.");
+	QString norm = responseLanguage.trimmed().toLower();
+	norm.replace(QLatin1Char('-'), QLatin1Char('_'));
+	QString englishName;
+	QString canonicalId;
+	if (norm == QStringLiteral("zh_tw") || norm == QStringLiteral("zh_hant") ||
+		norm == QStringLiteral("zh_hk") || norm == QStringLiteral("zh_mo") ||
+		norm.startsWith(QStringLiteral("zh_hant_"))) {
+		englishName = QStringLiteral("Traditional Chinese");
+		canonicalId = QStringLiteral("zh_TW");
+	} else if (norm.startsWith(QStringLiteral("zh"))) {
+		englishName = QStringLiteral("Simplified Chinese");
+		canonicalId = QStringLiteral("zh_CN");
+	} else if (norm.startsWith(QStringLiteral("en"))) {
+		englishName = QStringLiteral("English");
+		canonicalId = QStringLiteral("en_US");
+	} else if (norm.startsWith(QStringLiteral("ja"))) {
+		englishName = QStringLiteral("Japanese");
+		canonicalId = QStringLiteral("ja_JP");
+	} else if (norm.startsWith(QStringLiteral("de"))) {
+		englishName = QStringLiteral("German");
+		canonicalId = QStringLiteral("de_DE");
+	} else if (norm.startsWith(QStringLiteral("es"))) {
+		englishName = QStringLiteral("Spanish");
+		canonicalId = QStringLiteral("es_ES");
+	} else if (norm.startsWith(QStringLiteral("fr"))) {
+		englishName = QStringLiteral("French");
+		canonicalId = QStringLiteral("fr_FR");
+	} else if (norm.startsWith(QStringLiteral("it"))) {
+		englishName = QStringLiteral("Italian");
+		canonicalId = QStringLiteral("it_IT");
+	} else if (norm.startsWith(QStringLiteral("ko"))) {
+		englishName = QStringLiteral("Korean");
+		canonicalId = QStringLiteral("ko_KR");
+	} else if (norm.startsWith(QStringLiteral("pt"))) {
+		englishName = QStringLiteral("Portuguese (Brazil)");
+		canonicalId = QStringLiteral("pt_BR");
+	} else if (norm.startsWith(QStringLiteral("ru"))) {
+		englishName = QStringLiteral("Russian");
+		canonicalId = QStringLiteral("ru_RU");
+	} else if (norm.startsWith(QStringLiteral("tr"))) {
+		englishName = QStringLiteral("Turkish");
+		canonicalId = QStringLiteral("tr_TR");
+	} else if (norm.startsWith(QStringLiteral("pl"))) {
+		englishName = QStringLiteral("Polish");
+		canonicalId = QStringLiteral("pl_PL");
+	} else if (norm.startsWith(QStringLiteral("cs"))) {
+		englishName = QStringLiteral("Czech");
+		canonicalId = QStringLiteral("cs_CZ");
+	} else if (norm.startsWith(QStringLiteral("ar"))) {
+		englishName = QStringLiteral("Arabic");
+		canonicalId = QStringLiteral("ar_SA");
+	} else if (norm.startsWith(QStringLiteral("vi"))) {
+		englishName = QStringLiteral("Vietnamese");
+		canonicalId = QStringLiteral("vi_VN");
+	} else if (norm.startsWith(QStringLiteral("id")) || norm.startsWith(QStringLiteral("in"))) {
+		englishName = QStringLiteral("Indonesian");
+		canonicalId = QStringLiteral("id_ID");
+	} else {
+		return {};
 	}
-	if (norm.startsWith(QStringLiteral("en"))) {
-		return QStringLiteral(
-			"[Response Language]\n"
-			"Current application language setting: English (en_US).\n"
-			"Always reply in English, and write any <cohavora_followups> button labels and prompts in English, "
-			"regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — "
-			"unless the user explicitly asks you to reply or translate into another language.");
-	}
-	return {};
+	return QStringLiteral(
+		"[Response Language]\n"
+		"Current application language setting: %1 (%2).\n"
+		"Always reply in %1, and write any <cohavora_followups> button labels and prompts in %1, "
+		"regardless of the language used in earlier conversation history, user input, tool outputs, or system timezone — "
+		"unless the user explicitly asks you to reply or translate into another language.")
+		.arg(englishName, canonicalId);
 }
 
 QString buildCombinedSystemPrompt(const AgentChatRequest &req, bool includeClientUiGuide = true) {

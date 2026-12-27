@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { window } from '@kit.ArkUI';
+import { CohavoraTheme } from 'core_designsystem';
 import { MeetingWindowOrientationMode } from 'core_model';
 
 export const COHAVORA_STARTUP_READY_KEY: string = 'cohavora_startup_ready';
@@ -33,6 +34,7 @@ export interface EntryHostListener {
   onForegroundChanged: (foreground: boolean) => void;
   onWantCommand: (cmd: EntryAbilityWantCommand) => void;
   onSystemLanguageChanged: (langHint: string) => void;
+  onSystemColorModeChanged?: (isDark: boolean) => void;
   onBackPressed: () => boolean;
   onWindowStageAvailable: (stage: window.WindowStage | null) => void;
   onMainWindowVisible?: () => void;
@@ -120,6 +122,18 @@ export class EntryRuntimeBridge {
   public static dispatchSystemLanguageChanged(langHint: string): void {
     if (EntryRuntimeBridge.hostListener !== null) {
       EntryRuntimeBridge.hostListener.onSystemLanguageChanged(langHint);
+    }
+  }
+
+  public static dispatchSystemColorModeChanged(isDark: boolean): void {
+    CohavoraTheme.setSystemDarkMode(isDark);
+    if (
+      EntryRuntimeBridge.hostListener !== null &&
+      EntryRuntimeBridge.hostListener.onSystemColorModeChanged !== undefined
+    ) {
+      EntryRuntimeBridge.hostListener.onSystemColorModeChanged(isDark);
+    } else {
+      EntryRuntimeBridge.updateSystemBarAppearance(CohavoraTheme.currentPalette().isDark);
     }
   }
 

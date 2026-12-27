@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "تطبيق Cohavora للاجتماعات والتعاون في الوقت الفعلي"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "المكوّن الرئيسي لتطبيق Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "يُستخدم لالتقاط صوت الميكروفون للاجتماعات والمكالمات الفردية"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "يُستخدم لالتقاط فيديو الكاميرا للاجتماعات ومكالمات الفيديو الفردية"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "يُستخدم لعرض عناصر تحكم عائمة مصغّرة لمشاركة الشاشة عندما يكون التطبيق في الخلفية"
+    }
+  ]
+}

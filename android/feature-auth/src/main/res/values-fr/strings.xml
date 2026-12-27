@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_brand_tagline">Audio spatial et collaboration HD</string>
+    <string name="auth_tab_account_login">Se connecter</string>
+    <string name="auth_tab_register">S\'inscrire</string>
+    <string name="auth_resume_encrypted_session">Reprendre la session chiffrée · %s</string>
+    <string name="auth_resume_btn">Reprendre</string>
+    <string name="auth_account_label">E-mail / ID employé</string>
+    <string name="auth_password_label">Mot de passe</string>
+    <string name="auth_toggle_password_cd">Afficher/masquer le mot de passe</string>
+    <string name="auth_remember_session">Mémoriser la session</string>
+    <string name="auth_auto_resume_login">Connexion automatique</string>
+    <string name="auth_login_btn">Se connecter à Cohavora</string>
+    <string name="auth_biometric_login_btn">Connexion par empreinte / visage</string>
+    <string name="auth_biometric_prompt_title">Vérification biométrique</string>
+    <string name="auth_biometric_prompt_subtitle">Vérifiez votre identité pour vous connecter à Cohavora (%s)</string>
+    <string name="auth_biometric_prompt_cancel">Annuler</string>
+    <string name="auth_biometric_not_enrolled">Aucune empreinte ni visage enregistré sur cet appareil ; activez-le d\'abord dans les paramètres système</string>
+    <string name="auth_biometric_unavailable">L\'authentification biométrique est indisponible sur cet appareil ; connectez-vous avec votre mot de passe</string>
+    <string name="auth_biometric_failed">Échec de la vérification biométrique ; réessayez ou connectez-vous avec votre mot de passe</string>
+    <string name="auth_biometric_hardware_protected_badge">Protection biométrique matérielle activée</string>
+    <string name="auth_biometric_use_password">Utiliser le mot de passe</string>
+    <string name="auth_biometric_switch_account_clear">Changer de compte / Effacer les identifiants</string>
+    <string name="auth_biometric_back_to_unlock">Revenir à la connexion par empreinte / visage</string>
+    <string name="auth_reg_account_label">E-mail professionnel / Téléphone</string>
+    <string name="auth_reg_nickname_label">Nom d\'affichage</string>
+    <string name="auth_reg_password_label">Mot de passe (6 caractères minimum)</string>
+    <string name="auth_registering_btn">Création du compte…</string>
+    <string name="auth_register_btn">Créer un compte</string>
+    <string name="auth_advanced_server_settings">Paramètres serveur avancés</string>
+    <string name="auth_server_url_label">Serveur d\'application (REST / WS)</string>
+    <string name="auth_reg_server_url_label">Serveur d\'inscription et d\'authentification</string>
+    <string name="auth_allow_http_title">Autoriser HTTP non sécurisé (débogage)</string>
+    <string name="auth_allow_http_subtitle">Pour débogage local ou LAN uniquement ; laisser désactivé en production</string>
+</resources>

@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aplicación de reuniones y colaboración en tiempo real Cohavora"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Módulo principal de Cohavora"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Cohavora"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "Se usa para capturar audio del micrófono en reuniones y llamadas 1 a 1"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "Se usa para capturar vídeo de la cámara en reuniones y videollamadas 1 a 1"
+    },
+    {
+      "name": "perm_float_view_reason",
+      "value": "Se usa para mostrar controles flotantes compactos al compartir pantalla en segundo plano"
+    }
+  ]
+}

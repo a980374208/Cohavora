@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" dir="ltr" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cohavora 性能评分看板</title>
+  <script src="i18n.js"></script>
   <style>
     :root {
       --bg: #11161f;
@@ -77,7 +78,8 @@
     .pill.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
     .pill.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
     .pill.danger { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
-    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .lang-select { max-width: 156px; }
     main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 40px; }
     .tabs { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
     .tab-btn {
@@ -202,116 +204,136 @@
 <body>
   <header>
     <div class="brand">
-      <span>Cohavora 性能评分看板</span>
-      <span id="connPill" class="pill">未连接</span>
-      <span id="probePill" class="pill">探针未启用 · 客户端零开销</span>
+      <span data-i18n="header.brand">Cohavora 性能评分看板</span>
+      <span id="connPill" class="pill" data-i18n="pill.disconnected">未连接</span>
+      <span id="probePill" class="pill" data-i18n="pill.probeInactive">探针未启用 · 客户端零开销</span>
     </div>
     <div class="header-actions">
-      <select id="profileSelect" aria-label="场景配置"></select>
-      <button id="themeBtn" type="button">切换浅色/深色</button>
+      <select id="profileSelect" aria-label="场景配置" data-i18n-aria="header.profileAria"></select>
+      <select id="langSelect" class="lang-select" aria-label="语言" title="界面语言" data-i18n-aria="lang.aria" data-i18n-title="lang.title">
+        <option value="auto" data-i18n="lang.auto">跟随系统</option>
+        <option value="en">English</option>
+        <option value="zh-CN">简体中文</option>
+        <option value="zh-TW">繁體中文</option>
+        <option value="ja">日本語</option>
+        <option value="de">Deutsch</option>
+        <option value="es">Español</option>
+        <option value="fr">Français</option>
+        <option value="it">Italiano</option>
+        <option value="ko">한국어</option>
+        <option value="pt-BR">Português (Brasil)</option>
+        <option value="ru">Русский</option>
+        <option value="tr">Türkçe</option>
+        <option value="pl">Polski</option>
+        <option value="cs">Čeština</option>
+        <option value="ar">العربية</option>
+        <option value="vi">Tiếng Việt</option>
+        <option value="id">Bahasa Indonesia</option>
+      </select>
+      <button id="themeBtn" type="button" data-i18n="header.themeBtn">切换浅色/深色</button>
     </div>
   </header>
 
   <main>
     <div class="tabs" role="tablist">
-      <button id="tabLive" class="tab-btn active" type="button" role="tab" aria-selected="true">实时监控 (AutomationWS)</button>
-      <button id="tabOffline" class="tab-btn" type="button" role="tab" aria-selected="false">离线回放与 A/B 对比</button>
+      <button id="tabLive" class="tab-btn active" type="button" role="tab" aria-selected="true" data-i18n="tab.live">实时监控 (AutomationWS)</button>
+      <button id="tabOffline" class="tab-btn" type="button" role="tab" aria-selected="false" data-i18n="tab.offline">离线回放与 A/B 对比</button>
     </div>
 
     <section id="panelLive" class="panel active" role="tabpanel">
       <div class="card">
-        <h2>连接被测客户端</h2>
+        <h2 data-i18n="conn.heading">连接被测客户端</h2>
         <div class="row">
           <div class="field" style="flex:2">
-            <label for="readyFileInput">ws-ready.json 路径（可选，优先于端口）</label>
-            <input id="readyFileInput" type="text" placeholder="例如：.../out/run/ws-ready.json">
+            <label for="readyFileInput" data-i18n="conn.readyFileLabel">ws-ready.json 路径（可选，优先于端口）</label>
+            <input id="readyFileInput" type="text" placeholder="例如：.../out/run/ws-ready.json" data-i18n-placeholder="conn.readyFilePlaceholder">
           </div>
           <div class="field" style="max-width:130px">
-            <label for="portInput">Loopback 端口</label>
-            <input id="portInput" type="number" min="1" max="65535" placeholder="例如：19123">
+            <label for="portInput" data-i18n="conn.portLabel">Loopback 端口</label>
+            <input id="portInput" type="number" min="1" max="65535" placeholder="例如：19123" data-i18n-placeholder="conn.portPlaceholder">
           </div>
           <div class="field">
-            <label for="secretInput">AutomationWS Secret</label>
-            <input id="secretInput" type="password" placeholder="仅在内存用于握手">
+            <label for="secretInput" data-i18n="conn.secretLabel">AutomationWS Secret</label>
+            <input id="secretInput" type="password" placeholder="仅在内存用于握手" data-i18n-placeholder="conn.secretPlaceholder">
           </div>
         </div>
         <div class="row" style="margin-top:10px">
-          <button id="connectBtn" class="primary" type="button">连接并启用探针</button>
-          <button id="disconnectBtn" type="button" disabled>断开并关闭探针</button>
-          <button id="toggleProbeBtn" type="button" disabled>切换白盒探针</button>
-          <button id="calibrateBtn" type="button" disabled>运行硬件标定</button>
-          <button id="exportBtn" type="button" disabled>导出 JSON 快照</button>
+          <button id="connectBtn" class="primary" type="button" data-i18n="btn.connect">连接并启用探针</button>
+          <button id="disconnectBtn" type="button" disabled data-i18n="btn.disconnect">断开并关闭探针</button>
+          <button id="toggleProbeBtn" type="button" disabled data-i18n="btn.toggleProbe">切换白盒探针</button>
+          <button id="calibrateBtn" type="button" disabled data-i18n="btn.calibrate">运行硬件标定</button>
+          <button id="exportBtn" type="button" disabled data-i18n="btn.export">导出 JSON 快照</button>
         </div>
-        <div id="liveNotice" class="notice">未连接：被测客户端默认关闭 GPU 时间戳、编解码直方图与线程角色采样。</div>
+        <div id="liveNotice" class="notice" data-i18n="notice.disconnected">未连接：被测客户端默认关闭 GPU 时间戳、编解码直方图与线程角色采样。</div>
       </div>
 
       <div class="card">
         <div class="banner">
           <div id="liveGrade" class="grade-badge">N/A</div>
           <div class="summary-block">
-            <div id="liveSummary" class="summary-main">等待实时遥测样本</div>
-            <div id="liveCalInfo" class="summary-sub">标定：未标定（空闲时运行硬件标定可获得同源效率指数）</div>
+            <div id="liveSummary" class="summary-main" data-i18n="live.waitingSamples">等待实时遥测样本</div>
+            <div id="liveCalInfo" class="summary-sub" data-i18n="live.calDefault">标定：未标定（空闲时运行硬件标定可获得同源效率指数）</div>
           </div>
           <div class="kpi-grid-4" style="min-width:0; flex:1 1 420px">
-            <div class="kpi"><div class="kpi-label">进程 CPU</div><div id="kpiCpu" class="kpi-val">—</div></div>
-            <div class="kpi"><div class="kpi-label">热线程</div><div id="kpiHot" class="kpi-val">—</div></div>
-            <div class="kpi"><div class="kpi-label">私有内存</div><div id="kpiRam" class="kpi-val">—</div></div>
-            <div class="kpi"><div class="kpi-label">GPU 耗时</div><div id="kpiGpu" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label" data-i18n="kpi.cpu">进程 CPU</div><div id="kpiCpu" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label" data-i18n="kpi.hotThread">热线程</div><div id="kpiHot" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label" data-i18n="kpi.ram">私有内存</div><div id="kpiRam" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label" data-i18n="kpi.gpu">GPU 耗时</div><div id="kpiGpu" class="kpi-val">—</div></div>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <h2>PassMark 天梯基准与绝对算力消耗（单一数据源 · 2A 归一化）</h2>
+        <h2 data-i18n="pm.heading">PassMark 天梯基准与绝对算力消耗（单一数据源 · 2A 归一化）</h2>
         <div class="kpi-grid-4">
           <div class="kpi">
-            <div class="kpi-label">设备 PassMark CPU (MC / SC)</div>
+            <div class="kpi-label" data-i18n="pm.devCpuLabel">设备 PassMark CPU (MC / SC)</div>
             <div id="pmDevCpu" class="kpi-val">—</div>
-            <div id="pmDevCpuSub" class="muted" style="font-size:11px; margin-top:3px">待标定或手工覆写</div>
+            <div id="pmDevCpuSub" class="muted" style="font-size:11px; margin-top:3px" data-i18n="pm.devCpuSubDisconnected">待标定或手工覆写</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">客户端 CPU Mark 消耗 (MC / SC)</div>
+            <div class="kpi-label" data-i18n="pm.costCpuLabel">客户端 CPU Mark 消耗 (MC / SC)</div>
             <div id="pmCostCpu" class="kpi-val">—</div>
-            <div id="pmCostCpuSub" class="muted" style="font-size:11px; margin-top:3px">实时频率修正 ×1.00</div>
+            <div id="pmCostCpuSub" class="muted" style="font-size:11px; margin-top:3px" data-i18n="pm.costCpuSubDefault">实时频率修正 ×1.00</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">PassMark G3D（仅 3D 渲染）</div>
+            <div class="kpi-label" data-i18n="pm.g3dLabel">PassMark G3D（仅 3D 渲染）</div>
             <div id="pmG3d" class="kpi-val">—</div>
-            <div id="pmG3dSub" class="muted" style="font-size:11px; margin-top:3px">不含视频硬编解码</div>
+            <div id="pmG3dSub" class="muted" style="font-size:11px; margin-top:3px" data-i18n="pm.g3dSubDefault">不含视频硬编解码</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">专用显存 VRAM & 硬编解码</div>
+            <div class="kpi-label" data-i18n="pm.vramMediaLabel">专用显存 VRAM & 硬编解码</div>
             <div id="pmVramMedia" class="kpi-val">—</div>
-            <div id="pmVramMediaSub" class="muted" style="font-size:11px; margin-top:3px">DXGI 本地显存（探针开启时采集）</div>
+            <div id="pmVramMediaSub" class="muted" style="font-size:11px; margin-top:3px" data-i18n="pm.vramMediaSubDefault">DXGI 本地显存（探针开启时采集）</div>
           </div>
         </div>
         <details style="margin-top:10px">
-          <summary class="muted" style="cursor:pointer; font-size:12px">可选：手工录入本机官方 PassMark 实测分覆写</summary>
+          <summary class="muted" style="cursor:pointer; font-size:12px" data-i18n="pm.overrideSummary">可选：手工录入本机官方 PassMark 实测分覆写</summary>
           <div class="row" style="margin-top:8px">
-            <div class="field" style="max-width:160px"><label for="ovCpuMc">CPU Mark (MC)</label><input id="ovCpuMc" type="number" min="1" placeholder="例如 19500"></div>
-            <div class="field" style="max-width:160px"><label for="ovCpuSc">CPU Mark (SC)</label><input id="ovCpuSc" type="number" min="1" placeholder="例如 3550"></div>
-            <div class="field" style="max-width:160px"><label for="ovG3d">G3D Mark</label><input id="ovG3d" type="number" min="1" placeholder="例如 7850"></div>
-            <button id="applyPmOverrideBtn" type="button" disabled style="align-self:flex-end">应用覆写</button>
-            <button id="clearPmOverrideBtn" type="button" disabled style="align-self:flex-end">清除覆写</button>
+            <div class="field" style="max-width:160px"><label for="ovCpuMc">CPU Mark (MC)</label><input id="ovCpuMc" type="number" min="1" placeholder="例如 19500" data-i18n-placeholder="pm.overrideCpuMcPlaceholder"></div>
+            <div class="field" style="max-width:160px"><label for="ovCpuSc">CPU Mark (SC)</label><input id="ovCpuSc" type="number" min="1" placeholder="例如 3550" data-i18n-placeholder="pm.overrideCpuScPlaceholder"></div>
+            <div class="field" style="max-width:160px"><label for="ovG3d">G3D Mark</label><input id="ovG3d" type="number" min="1" placeholder="例如 7850" data-i18n-placeholder="pm.overrideG3dPlaceholder"></div>
+            <button id="applyPmOverrideBtn" type="button" disabled style="align-self:flex-end" data-i18n="pm.overrideApply">应用覆写</button>
+            <button id="clearPmOverrideBtn" type="button" disabled style="align-self:flex-end" data-i18n="pm.overrideClear">清除覆写</button>
           </div>
         </details>
       </div>
 
       <div class="grid-asym">
         <div class="card">
-          <h2>归一化维度评分 (5 维)</h2>
+          <h2 data-i18n="dims.heading">归一化维度评分 (5 维)</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>维度</th><th>实测值</th><th class="num">得分</th><th class="num">权重</th><th>标记</th></tr></thead>
+              <thead><tr><th data-i18n="dims.colDim">维度</th><th data-i18n="dims.colObserved">实测值</th><th class="num" data-i18n="dims.colScore">得分</th><th class="num" data-i18n="dims.colWeight">权重</th><th data-i18n="dims.colFlags">标记</th></tr></thead>
               <tbody id="liveDimsBody"></tbody>
             </table>
           </div>
         </div>
         <div class="card">
-          <h2>CPU 线程角色归因 (8 角色)</h2>
+          <h2 data-i18n="roles.heading">CPU 线程角色归因 (8 角色)</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>线程角色</th><th class="num">CPU (ms/s)</th><th>占比</th><th>状态</th></tr></thead>
+              <thead><tr><th data-i18n="roles.colRole">线程角色</th><th class="num" data-i18n="roles.colCpu">CPU (ms/s)</th><th data-i18n="roles.colShare">占比</th><th data-i18n="roles.colStatus">状态</th></tr></thead>
               <tbody id="liveRolesBody"></tbody>
             </table>
           </div>
@@ -320,12 +342,12 @@
 
       <div class="grid-2">
         <div class="card">
-          <h2>实时趋势（综合分 / 进程 CPU%）</h2>
+          <h2 data-i18n="chart.heading">实时趋势（综合分 / 进程 CPU%）</h2>
           <svg id="historyChart" class="chart-box" viewBox="0 0 600 180" preserveAspectRatio="none"></svg>
         </div>
         <div class="card">
-          <h2>Top-3 热点归因与天梯档位推荐</h2>
-          <div id="liveAttrBox" class="muted">暂无归因数据</div>
+          <h2 data-i18n="attr.heading">Top-3 热点归因与天梯档位推荐</h2>
+          <div id="liveAttrBox" class="muted" data-i18n="attr.empty">暂无归因数据</div>
           <div id="liveTierBox" class="tier-grid"></div>
         </div>
       </div>
@@ -333,25 +355,25 @@
 
     <section id="panelOffline" class="panel" role="tabpanel">
       <div class="card">
-        <h2>离线回放与 A/B 对比</h2>
+        <h2 data-i18n="off.heading">离线回放与 A/B 对比</h2>
         <div class="grid-2">
           <div class="field">
-            <label for="offReport">待评估报告 JSON（支持导出快照 / get_perf_snapshot / objective_perf）</label>
+            <label for="offReport" data-i18n="off.reportLabel">待评估报告 JSON（支持导出快照 / get_perf_snapshot / objective_perf）</label>
             <input id="offReportFile" type="file" accept=".json,application/json">
-            <textarea id="offReport" placeholder="粘贴 JSON 或选择文件"></textarea>
+            <textarea id="offReport" placeholder="粘贴 JSON 或选择文件" data-i18n-placeholder="off.reportPlaceholder"></textarea>
           </div>
           <div class="field">
-            <label for="offBaseline">可选基线报告 JSON（用于计算 A/B Δ 差值）</label>
+            <label for="offBaseline" data-i18n="off.baselineLabel">可选基线报告 JSON（用于计算 A/B Δ 差值）</label>
             <input id="offBaselineFile" type="file" accept=".json,application/json">
-            <textarea id="offBaseline" placeholder="可选：粘贴基线 JSON"></textarea>
+            <textarea id="offBaseline" placeholder="可选：粘贴基线 JSON" data-i18n-placeholder="off.baselinePlaceholder"></textarea>
           </div>
         </div>
         <div class="field" style="margin-top:10px">
-          <label for="offCal">可选独立标定回执 JSON（若报告已内嵌可留空）</label>
-          <textarea id="offCal" style="min-height:70px" placeholder="可选：粘贴 calibration receipt JSON"></textarea>
+          <label for="offCal" data-i18n="off.calLabel">可选独立标定回执 JSON（若报告已内嵌可留空）</label>
+          <textarea id="offCal" style="min-height:70px" placeholder="可选：粘贴 calibration receipt JSON" data-i18n-placeholder="off.calPlaceholder"></textarea>
         </div>
         <div class="row" style="margin-top:10px">
-          <button id="offEvalBtn" class="primary" type="button">执行离线评分</button>
+          <button id="offEvalBtn" class="primary" type="button" data-i18n="off.evalBtn">执行离线评分</button>
           <span id="offNotice" class="notice" style="margin:0"></span>
         </div>
       </div>
@@ -360,25 +382,25 @@
         <div class="banner">
           <div id="offGrade" class="grade-badge">N/A</div>
           <div class="summary-block">
-            <div id="offSummary" class="summary-main">尚未执行离线评分</div>
-            <div id="offSub" class="summary-sub">支持单报告评分及相对基线的维度差值分析</div>
+            <div id="offSummary" class="summary-main" data-i18n="off.notEvaluated">尚未执行离线评分</div>
+            <div id="offSub" class="summary-sub" data-i18n="off.defaultSub">支持单报告评分及相对基线的维度差值分析</div>
           </div>
         </div>
       </div>
 
       <div class="grid-asym">
         <div class="card">
-          <h2>维度评分（含可选 A/B Δ）</h2>
+          <h2 data-i18n="off.dimsHeading">维度评分（含可选 A/B Δ）</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>维度</th><th>实测值</th><th class="num">当前得分</th><th class="num">基线得分</th><th class="num">Δ</th></tr></thead>
+              <thead><tr><th data-i18n="dims.colDim">维度</th><th data-i18n="dims.colObserved">实测值</th><th class="num" data-i18n="off.colCurrentScore">当前得分</th><th class="num" data-i18n="off.colBaselineScore">基线得分</th><th class="num">Δ</th></tr></thead>
               <tbody id="offDimsBody"></tbody>
             </table>
           </div>
         </div>
         <div class="card">
-          <h2>天梯档位推荐与 Top-3 归因</h2>
-          <div id="offAttrBox" class="muted">暂无数据</div>
+          <h2 data-i18n="off.tierAttrHeading">天梯档位推荐与 Top-3 归因</h2>
+          <div id="offAttrBox" class="muted" data-i18n="off.noData">暂无数据</div>
           <div id="offTierBox" class="tier-grid"></div>
         </div>
       </div>
@@ -387,29 +409,10 @@
 
   <script>
     (() => {
-      const DIM_LABELS = {
-        cpu_mc: "CPU 多核",
-        cpu_sc: "CPU 单核 / UI",
-        gpu_3d: "GPU 3D 渲染",
-        media: "媒体编解码",
-        memory: "内存 / 显存",
-      };
-      const FLAG_LABELS = {
-        INVALID_DEGRADED: "交付降级无效",
-        UNEXPECTED_SW_FALLBACK: "意外软编解码回退",
-        WEAKEST_LINK_CAPPED: "短板封顶",
-        RAM_LEAK_DETECTED: "内存疑似泄漏",
-        VRAM_LEAK_DETECTED: "显存疑似泄漏",
-        LEAK_DETECTED: "泄漏告警",
-      };
-      const ANCHOR_MODE_LABELS = {
-        MANUAL_PASSMARK_OVERRIDE: "手工官方覆写",
-        CATALOG_PLUS_THROTTLE_CAL: "型号查表+降频修正",
-        COMPOSITE_V2_FIT: "v2 复合微基准拟合",
-        V1_HOMOLOGOUS_FIT: "v1 同源拟合",
-        V1_COPY_BANDWIDTH_FIT: "v1 带宽拟合",
-        UNAVAILABLE: "不可用",
-      };
+      const I18n = window.CohavoraPerfDashboardI18n;
+      const t = (key, vars) => (I18n ? I18n.t(key, vars) : key);
+
+      const DIM_KEYS = ["cpu_mc", "cpu_sc", "gpu_3d", "media", "memory"];
       const ROLES = [
         "ui_main", "session_strand", "render_owner", "video_encode",
         "video_decode", "audio_pipeline", "capture", "network_io"
@@ -417,6 +420,41 @@
       const $ = (id) => document.getElementById(id);
       let pollTimer = null;
       let noticeHoldUntil = 0;
+      let lastLiveState = null;
+      let lastOfflineResult = null;
+      let lastLiveNoticeSpec = null;
+      let lastOffNoticeSpec = null;
+
+      function dimLabel(k) {
+        return DIM_KEYS.includes(k) ? t(`dim.${k}`) : (k || "—");
+      }
+
+      function flagLabel(f) {
+        const key = `flag.${f}`;
+        const val = t(key);
+        return val === key ? f : val;
+      }
+
+      function anchorModeLabel(mode) {
+        if (!mode) return "—";
+        const key = `anchor.${mode}`;
+        const val = t(key);
+        return val === key ? mode : val;
+      }
+
+      function calStatusLabel(status) {
+        if (!status) return "";
+        const key = `cal.status.${status}`;
+        const val = t(key);
+        return val === key ? status : val;
+      }
+
+      function calConfLabel(conf) {
+        if (!conf) return "";
+        const key = `cal.conf.${conf}`;
+        const val = t(key);
+        return val === key ? conf : val;
+      }
 
       function el(tag, cls, text) {
         const node = document.createElement(tag);
@@ -433,20 +471,28 @@
       }
 
       function formatFlags(flags) {
-        if (!flags || !flags.length) return "无告警";
-        return flags.map((f) => FLAG_LABELS[f] || f).join(" · ");
+        if (!flags || !flags.length) return t("flag.none");
+        return flags.map((f) => flagLabel(f)).join(" · ");
       }
 
       function formatCal(cal) {
-        if (!cal) return "标定：未标定（空闲时运行硬件标定可获得同源效率指数）";
-        const statusMap = { OK: "已完成", PARTIAL: "部分完成", BUSY_IN_MEETING: "会中占用", FAILED: "失败" };
-        const confMap = { HIGH: "高", MEDIUM: "中", LOW: "低", DEGRADED_BATTERY: "电池降级", UNCALIBRATED: "未标定" };
+        if (!cal) return t("live.calDefault");
         const gpu = cal.gpu_shader_bench_supported
           ? `${(cal.gpu_shader_gflops || 0).toFixed(0)} GFLOPS · ${(cal.gpu_tex_gpix_per_sec || 0).toFixed(1)} GPix/s`
-          : (cal.gpu_probe_supported ? `${Math.round(cal.gpu_render_mpix_per_sec || 0)} MPix/s` : "不适用");
+          : (cal.gpu_probe_supported ? `${Math.round(cal.gpu_render_mpix_per_sec || 0)} MPix/s` : t("cal.notApplicable"));
         const algo = cal.probe_algo_version || "v1";
-        const vramTxt = cal.gpu_dedicated_vram_mib ? ` · 显存 ${cal.gpu_dedicated_vram_mib} MiB` : "";
-        return `标定 (${algo})：${statusMap[cal.status] || cal.status} · 置信度 ${confMap[cal.confidence] || cal.confidence} · CPU ${cal.cpu_model || "unknown"} · GPU ${cal.gpu_model || "unknown"}${vramTxt} · ALU/渲染 ${gpu} · 编码 ${(cal.hw_encode_max_fps_1080p || 0).toFixed(1)} fps（${cal.encode_impl || "unknown"}）`;
+        const vramTxt = cal.gpu_dedicated_vram_mib ? t("cal.vramSuffix", { vram: cal.gpu_dedicated_vram_mib }) : "";
+        return t("cal.summary", {
+          algo,
+          status: calStatusLabel(cal.status),
+          conf: calConfLabel(cal.confidence),
+          cpu: cal.cpu_model || "unknown",
+          gpu: cal.gpu_model || "unknown",
+          vram: vramTxt,
+          alu: gpu,
+          fps: (cal.hw_encode_max_fps_1080p || 0).toFixed(1),
+          enc: cal.encode_impl || "unknown",
+        });
       }
 
       function fmtNum(v, digits = 0) {
@@ -460,41 +506,80 @@
         const snap = (st.live_snapshot && st.live_snapshot.snapshot) || {};
         if (!pm) {
           $("pmDevCpu").textContent = "—";
-          $("pmDevCpuSub").textContent = st.connected ? "空闲运行硬件标定或录入官方覆写" : "待标定或手工覆写";
+          $("pmDevCpuSub").textContent = t(st.connected ? "pm.devCpuSubConnected" : "pm.devCpuSubDisconnected");
           $("pmCostCpu").textContent = "—";
-          $("pmCostCpuSub").textContent = "未标定前按原始占用率口径评分";
+          $("pmCostCpuSub").textContent = t("pm.costCpuSubUncalibrated");
           $("pmG3d").textContent = "—";
-          $("pmG3dSub").textContent = "不含视频硬编解码";
+          $("pmG3dSub").textContent = t("pm.g3dSubDefault");
         } else {
           const d = pm.device || {};
           const c = pm.client_cost || {};
           $("pmDevCpu").textContent = `${fmtNum(d.cpu_mc)} / ${fmtNum(d.cpu_sc)}`;
-          const cpuMode = ANCHOR_MODE_LABELS[d.cpu_anchor_mode] || d.cpu_anchor_mode || "—";
-          $("pmDevCpuSub").textContent = `${cpuMode} · 修正 ×${fmtNum(d.cpu_throttle_factor, 2)}${d.matched_cpu ? " · " + d.matched_cpu : ""}`;
+          const cpuMode = anchorModeLabel(d.cpu_anchor_mode);
+          const matchedSuffix = d.matched_cpu ? ` · ${d.matched_cpu}` : "";
+          $("pmDevCpuSub").textContent = t("pm.devCpuSub", {
+            mode: cpuMode,
+            throttle: fmtNum(d.cpu_throttle_factor, 2),
+            matched: matchedSuffix,
+          });
           $("pmCostCpu").textContent = `${fmtNum(c.cpu_mc, 1)} / ${fmtNum(c.cpu_sc, 1)}`;
           const freqTxt = typeof m.cpu_current_mhz === "number" ? ` · ${fmtNum(m.cpu_current_mhz)} MHz` : "";
-          $("pmCostCpuSub").textContent = `实时频率修正 ×${fmtNum(d.live_freq_scale, 2)}${freqTxt}`;
+          $("pmCostCpuSub").textContent = t("pm.costCpuSub", {
+            scale: fmtNum(d.live_freq_scale, 2),
+            freq: freqTxt,
+          });
           $("pmG3d").textContent = `${fmtNum(c.gpu_g3d, 1)} / ${fmtNum(d.g3d)}`;
-          const gpuMode = ANCHOR_MODE_LABELS[d.gpu_anchor_mode] || d.gpu_anchor_mode || "—";
-          $("pmG3dSub").textContent = `消耗/设备 · ${gpuMode} ×${fmtNum(d.gpu_throttle_factor, 2)} · 仅 3D`;
+          const gpuMode = anchorModeLabel(d.gpu_anchor_mode);
+          $("pmG3dSub").textContent = t("pm.g3dSub", {
+            mode: gpuMode,
+            throttle: fmtNum(d.gpu_throttle_factor, 2),
+          });
         }
         const vramTxt = typeof m.vram_mib === "number" ? `${m.vram_mib.toFixed(0)} MiB` : "—";
         const mediaTxt = typeof m.media_engine_util_pct === "number" ? `${m.media_engine_util_pct.toFixed(1)}%` : "—";
         $("pmVramMedia").textContent = `${vramTxt} · ${mediaTxt}`;
         const encImpl = (snap.codec_encode && snap.codec_encode.impl) || "unknown";
         const decImpl = (snap.codec_decode && snap.codec_decode.impl) || "unknown";
-        const vramReason = String(snap.gpu_vram_availability || "").toLowerCase() === "valid" ? "DXGI 有效" : (snap.gpu_vram_reason || "未启用");
-        $("pmVramMediaSub").textContent = `${vramReason} · 编 ${encImpl} / 解 ${decImpl}`;
+        const vramReason = String(snap.gpu_vram_availability || "").toLowerCase() === "valid"
+          ? t("pm.vramValid")
+          : (snap.gpu_vram_reason || t("pm.vramDisabled"));
+        $("pmVramMediaSub").textContent = t("pm.vramMediaSub", {
+          reason: vramReason,
+          enc: encImpl,
+          dec: decImpl,
+        });
       }
 
-      function setNotice(node, text, tone) {
+      function applyNoticeSpec(node, spec) {
+        if (!spec) {
+          node.textContent = "";
+          node.className = "notice";
+          return;
+        }
+        const text = spec.format === "cal" ? formatCal(spec.cal) : t(spec.key, spec.vars);
         node.textContent = text;
-        node.className = "notice" + (tone ? " " + tone : "");
+        node.className = "notice" + (spec.tone ? " " + spec.tone : "");
       }
 
-      function setHeldNotice(node, text, tone, holdMs) {
+      function setLiveNotice(key, vars, tone) {
+        lastLiveNoticeSpec = key ? { key, vars, tone: tone || "" } : null;
+        applyNoticeSpec($("liveNotice"), lastLiveNoticeSpec);
+      }
+
+      function setHeldLiveNotice(key, vars, tone, holdMs) {
         noticeHoldUntil = Date.now() + holdMs;
-        setNotice(node, text, tone);
+        setLiveNotice(key, vars, tone);
+      }
+
+      function setHeldLiveCalNotice(cal, holdMs) {
+        noticeHoldUntil = Date.now() + holdMs;
+        lastLiveNoticeSpec = { format: "cal", cal, tone: "" };
+        applyNoticeSpec($("liveNotice"), lastLiveNoticeSpec);
+      }
+
+      function setOffNotice(key, vars, tone) {
+        lastOffNoticeSpec = key ? { key, vars, tone: tone || "" } : null;
+        applyNoticeSpec($("offNotice"), lastOffNoticeSpec);
       }
 
       async function apiGet(url) {
@@ -540,7 +625,7 @@
         if (typeof d.passmark_cost === "number") {
           const unitRaw = k === "cpu_mc" ? "%" : (k === "cpu_sc" ? "ms/s" : "ms");
           td.appendChild(el("span", "obs-main", `PM ${d.passmark_cost.toFixed(1)}`));
-          td.appendChild(el("span", "obs-sub", `原始 ${d.raw_observed} ${unitRaw}`));
+          td.appendChild(el("span", "obs-sub", t("obs.raw", { value: d.raw_observed, unit: unitRaw })));
           return td;
         }
         td.appendChild(el("span", "obs-main", `${d.observed} ${d.unit}`));
@@ -550,14 +635,14 @@
       function renderTierBox(container, tier) {
         container.replaceChildren();
         if (!tier) {
-          container.appendChild(el("div", "muted", "需先完成硬件标定以反推天梯推荐档位"));
+          container.appendChild(el("div", "muted", t("tier.needCalibration")));
           return;
         }
-        const addCard = (label, data) => {
+        const addCard = (labelKey, data) => {
           const box = el("div", "kpi");
-          box.appendChild(el("div", "kpi-label", label));
-          const cpuHint = data.cpu_tier ? data.cpu_tier.model_hint : "未知";
-          const gpuHint = data.gpu_tier ? data.gpu_tier.model_hint : "无硬需求";
+          box.appendChild(el("div", "kpi-label", t(labelKey)));
+          const cpuHint = data.cpu_tier ? data.cpu_tier.model_hint : t("tier.unknown");
+          const gpuHint = data.gpu_tier ? data.gpu_tier.model_hint : t("tier.noHardReq");
           const cpuLine = el("div", "");
           cpuLine.textContent = `CPU ≥ ${cpuHint}`;
           box.appendChild(cpuLine);
@@ -577,20 +662,20 @@
           gpuLine.style.fontSize = "12px";
           gpuLine.style.marginTop = "2px";
           const gpuTxt = typeof data.required_passmark_g3d === "number"
-            ? `GPU ≥ ${gpuHint}（G3D ≥ ${Math.round(data.required_passmark_g3d)}）`
-            : `GPU ≥ ${gpuHint}`;
+            ? t("tier.gpuWithG3d", { hint: gpuHint, g3d: Math.round(data.required_passmark_g3d) })
+            : t("tier.gpuOnly", { hint: gpuHint });
           gpuLine.textContent = `${gpuTxt} · RAM ≥ ${data.min_system_ram_gb} GB`;
           box.appendChild(gpuLine);
           container.appendChild(box);
         };
-        addCard("最低流畅档位", tier.minimum);
-        addCard("推荐舒适档位", tier.recommended);
+        addCard("tier.minimum", tier.minimum);
+        addCard("tier.recommended", tier.recommended);
       }
 
       function renderAttrs(container, attrs) {
         container.replaceChildren();
         if (!attrs || !attrs.length) {
-          container.textContent = "暂无热点归因数据";
+          container.textContent = t("attr.emptyDetail");
           return;
         }
         attrs.forEach((a, i) => {
@@ -604,14 +689,14 @@
         const svg = $("historyChart");
         svg.replaceChildren();
         if (!history || history.length < 2) {
-          const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
-          t.setAttribute("x", "300");
-          t.setAttribute("y", "95");
-          t.setAttribute("text-anchor", "middle");
-          t.setAttribute("fill", "currentColor");
-          t.setAttribute("opacity", "0.5");
-          t.textContent = "采样累积中（至少 2 个点绘制曲线）";
-          svg.appendChild(t);
+          const node = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          node.setAttribute("x", "300");
+          node.setAttribute("y", "95");
+          node.setAttribute("text-anchor", "middle");
+          node.setAttribute("fill", "currentColor");
+          node.setAttribute("opacity", "0.5");
+          node.textContent = t("chart.needPoints");
+          svg.appendChild(node);
           return;
         }
         const W = 600, H = 196, padX = 16, padTop = 32, padBottom = 16;
@@ -652,22 +737,23 @@
         legend.setAttribute("font-size", "11");
         legend.setAttribute("fill", "currentColor");
         legend.setAttribute("opacity", "0.75");
-        legend.textContent = "绿线: 综合分 (0-100) · 蓝线: 进程 CPU (%)";
+        legend.textContent = t("chart.legend");
         svg.appendChild(legend);
       }
 
       function renderLiveState(st) {
+        lastLiveState = st;
         const connPill = $("connPill");
-        connPill.textContent = st.connected ? `已连接 ${st.endpoint}` : "未连接";
+        connPill.textContent = st.connected ? t("pill.connected", { endpoint: st.endpoint }) : t("pill.disconnected");
         connPill.className = "pill" + (st.connected ? " ok" : "");
 
         const probePill = $("probePill");
-        probePill.textContent = st.probe_enabled ? "探针采集中" : "探针未启用 · 客户端零开销";
+        probePill.textContent = t(st.probe_enabled ? "pill.probeActive" : "pill.probeInactive");
         probePill.className = "pill" + (st.probe_enabled ? " warn" : "");
 
         $("disconnectBtn").disabled = !st.connected;
         $("toggleProbeBtn").disabled = !st.connected;
-        $("toggleProbeBtn").textContent = st.probe_enabled ? "关闭白盒探针" : "启用白盒探针";
+        $("toggleProbeBtn").textContent = t(st.probe_enabled ? "btn.disableProbe" : "btn.enableProbe");
         $("calibrateBtn").disabled = !st.connected;
         $("exportBtn").disabled = !st.connected;
         $("applyPmOverrideBtn").disabled = !st.connected;
@@ -675,11 +761,11 @@
 
         if (!st.last_error && Date.now() >= noticeHoldUntil) {
           if (!st.connected) {
-            setNotice($("liveNotice"), "未连接：被测客户端默认关闭 GPU 时间戳、编解码直方图与线程角色采样。", "");
+            setLiveNotice("notice.disconnected", undefined, "");
           } else if (st.probe_enabled) {
-            setNotice($("liveNotice"), `已连接 ${st.endpoint}，白盒探针采集中（断开时自动归零关闭）。`, "");
+            setLiveNotice("notice.connectedProbeOn", { endpoint: st.endpoint }, "");
           } else {
-            setNotice($("liveNotice"), `已连接 ${st.endpoint}，白盒探针已关闭（客户端采集零开销）。`, "");
+            setLiveNotice("notice.connectedProbeOff", { endpoint: st.endpoint }, "");
           }
         }
 
@@ -693,10 +779,16 @@
         gNode.className = "grade-badge " + gradeClass(grade);
 
         if (exp && exp.final_score !== null && exp.final_score !== undefined) {
-          const weakLabel = DIM_LABELS[exp.weakest_dimension] || exp.weakest_dimension || "—";
-          $("liveSummary").textContent = `综合 ${exp.final_score.toFixed(1)} / 100 · 基础 ${(exp.base_score || 0).toFixed(1)} · 短板 ${(exp.weakest_score || 0).toFixed(1)}（${weakLabel}）· 标记：${formatFlags(exp.flags)}`;
+          const weakLabel = dimLabel(exp.weakest_dimension);
+          $("liveSummary").textContent = t("score.summary", {
+            final: exp.final_score.toFixed(1),
+            base: (exp.base_score || 0).toFixed(1),
+            weakest: (exp.weakest_score || 0).toFixed(1),
+            weakLabel,
+            flags: formatFlags(exp.flags),
+          });
         } else {
-          $("liveSummary").textContent = st.connected ? "已连接，等待会议或遥测样本" : "等待实时遥测样本";
+          $("liveSummary").textContent = t(st.connected ? "live.connectedWaiting" : "live.waitingSamples");
         }
 
         const m = st.metrics || {};
@@ -708,20 +800,22 @@
         const dimsBody = $("liveDimsBody");
         dimsBody.replaceChildren();
         const dims = (exp && exp.dimensions) || {};
-        ["cpu_mc", "cpu_sc", "gpu_3d", "media", "memory"].forEach((k) => {
+        DIM_KEYS.forEach((k) => {
           const d = dims[k];
           const tr = el("tr");
-          tr.appendChild(el("td", "dim-name", DIM_LABELS[k]));
+          tr.appendChild(el("td", "dim-name", dimLabel(k)));
           if (!d) {
             tr.appendChild(buildObservedCell(k, null));
             tr.appendChild(el("td", "muted num", "—"));
             tr.appendChild(el("td", "muted num", "—"));
-            tr.appendChild(el("td", "muted nowrap", st.probe_enabled ? "未采样" : "探针已关闭"));
+            tr.appendChild(el("td", "muted nowrap", t(st.probe_enabled ? "status.notSampled" : "status.probeOff")));
           } else {
             tr.appendChild(buildObservedCell(k, d));
             tr.appendChild(el("td", "num", d.score.toFixed(1)));
             tr.appendChild(el("td", "num", `${Math.round(d.weight * 100)}%`));
-            const normTag = d.normalization_mode === "PASSMARK_NORMALIZED" ? "PM归一" : (d.normalization_mode === "RAW_UNCALIBRATED" ? "原始未标定" : "有效");
+            const normTag = d.normalization_mode === "PASSMARK_NORMALIZED"
+              ? t("norm.passmark")
+              : (d.normalization_mode === "RAW_UNCALIBRATED" ? t("norm.raw") : t("status.valid"));
             tr.appendChild(el("td", "nowrap", d.flags && d.flags.length ? formatFlags(d.flags) : normTag));
           }
           dimsBody.appendChild(tr);
@@ -750,7 +844,7 @@
             pctTd.textContent = "—";
           }
           tr.appendChild(pctTd);
-          tr.appendChild(el("td", has ? "nowrap" : "muted nowrap", has ? "有效" : (st.probe_enabled ? "未采样" : "已关闭")));
+          tr.appendChild(el("td", has ? "nowrap" : "muted nowrap", t(has ? "status.valid" : (st.probe_enabled ? "status.notSampled" : "status.off"))));
           rolesBody.appendChild(tr);
         });
 
@@ -759,16 +853,92 @@
         renderTierBox($("liveTierBox"), ps ? ps.hardware_tier_recommendation : null);
       }
 
+      function renderOfflineResult(res) {
+        lastOfflineResult = res;
+        const ps = res.performance_score;
+        const exp = ps.experience_score;
+        const gNode = $("offGrade");
+        gNode.textContent = exp.grade;
+        gNode.className = "grade-badge " + gradeClass(exp.grade);
+        const weak = dimLabel(exp.weakest_dimension);
+        $("offSummary").textContent = exp.final_score !== null
+          ? t("score.summary", {
+              final: exp.final_score.toFixed(1),
+              base: (exp.base_score || 0).toFixed(1),
+              weakest: (exp.weakest_score || 0).toFixed(1),
+              weakLabel: weak,
+              flags: formatFlags(exp.flags),
+            })
+          : t("off.noDims");
+        const comp = res.comparison;
+        const offSub = $("offSub");
+        offSub.replaceChildren();
+        if (comp && comp.final_score.delta !== null) {
+          const deltaVal = comp.final_score.delta;
+          offSub.appendChild(document.createTextNode(t("off.abCompare", {
+            current: comp.grade_current,
+            baseline: comp.grade_baseline,
+          })));
+          const dCls = deltaVal > 0 ? "delta-pos" : (deltaVal < 0 ? "delta-neg" : "");
+          offSub.appendChild(el("span", dCls, t("off.totalDelta", {
+            delta: `${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(2)}`,
+          })));
+          const pmDelta = comp.passmark_cost_delta || {};
+          const pmParts = [];
+          [["CPU MC", pmDelta.cpu_mc], ["CPU SC", pmDelta.cpu_sc], ["G3D", pmDelta.gpu_g3d]].forEach(([lbl, v]) => {
+            if (typeof v === "number" && Number.isFinite(v)) {
+              pmParts.push({ lbl, v });
+            }
+          });
+          if (pmParts.length) {
+            offSub.appendChild(document.createTextNode(t("off.pmCostDeltaPrefix")));
+            pmParts.forEach((p, idx) => {
+              if (idx > 0) offSub.appendChild(document.createTextNode(" / "));
+              const cls = p.v < 0 ? "delta-pos" : (p.v > 0 ? "delta-neg" : "");
+              offSub.appendChild(el("span", cls, `${p.lbl} ${p.v >= 0 ? "+" : ""}${p.v.toFixed(1)}`));
+            });
+          }
+        } else {
+          offSub.textContent = formatCal(res.calibration);
+        }
+
+        const body = $("offDimsBody");
+        body.replaceChildren();
+        const dims = exp.dimensions || {};
+        const diffDims = (comp && comp.dimensions) || {};
+        DIM_KEYS.forEach((k) => {
+          const d = dims[k];
+          const dd = diffDims[k];
+          if (!d && !dd) return;
+          const tr = el("tr");
+          tr.appendChild(el("td", "dim-name", dimLabel(k)));
+          tr.appendChild(buildObservedCell(k, d));
+          tr.appendChild(el("td", "num", d ? d.score.toFixed(1) : "—"));
+          tr.appendChild(el("td", "num", dd && dd.baseline !== null ? dd.baseline.toFixed(1) : "—"));
+          const dTd = el("td", "num");
+          if (dd && dd.delta !== null) {
+            dTd.textContent = `${dd.delta >= 0 ? "+" : ""}${dd.delta.toFixed(2)}`;
+            dTd.className = "num " + (dd.delta > 0 ? "delta-pos" : (dd.delta < 0 ? "delta-neg" : ""));
+          } else {
+            dTd.textContent = "—";
+          }
+          tr.appendChild(dTd);
+          body.appendChild(tr);
+        });
+        renderAttrs($("offAttrBox"), ps.top_attributions);
+        renderTierBox($("offTierBox"), ps.hardware_tier_recommendation);
+      }
+
       async function refreshLive() {
         try {
           const prof = encodeURIComponent($("profileSelect").value || "");
           const st = await apiGet(`/api/live/state?profile=${prof}`);
           renderLiveState(st);
           if (st.last_error) {
-            setNotice($("liveNotice"), `采样异常：${st.last_error}`, "danger");
+            setLiveNotice("notice.sampleError", { error: st.last_error }, "danger");
           }
         } catch (err) {
-          setNotice($("liveNotice"), `读取状态失败：${err.message}`, "danger");
+          setLiveNotice("notice.stateError", { error: err.message }, "danger");
         }
       }
 
@@ -785,16 +955,40 @@
         });
       }
 
+      if (I18n) {
+        const langSelect = $("langSelect");
+        langSelect.value = I18n.getPreference();
+        I18n.applyDocument(document);
+        langSelect.addEventListener("change", () => {
+          I18n.setPreference(langSelect.value);
+        });
+        I18n.onChange(() => {
+          langSelect.value = I18n.getPreference();
+          if (lastLiveState) renderLiveState(lastLiveState);
+          else renderHistoryChart([]);
+          if (lastOfflineResult) renderOfflineResult(lastOfflineResult);
+          if (lastLiveNoticeSpec) applyNoticeSpec($("liveNotice"), lastLiveNoticeSpec);
+          if (lastOffNoticeSpec) applyNoticeSpec($("offNotice"), lastOffNoticeSpec);
+        });
+        window.addEventListener("languagechange", () => {
+          if (I18n.getPreference() === "auto") {
+            I18n.setPreference("auto");
+          }
+        });
+      }
+
       $("themeBtn").addEventListener("click", () => {
         const cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
         document.documentElement.setAttribute("data-theme", cur);
       });
       $("tabLive").addEventListener("click", () => {
         $("tabLive").classList.add("active"); $("tabOffline").classList.remove("active");
+        $("tabLive").setAttribute("aria-selected", "true"); $("tabOffline").setAttribute("aria-selected", "false");
         $("panelLive").classList.add("active"); $("panelOffline").classList.remove("active");
       });
       $("tabOffline").addEventListener("click", () => {
         $("tabOffline").classList.add("active"); $("tabLive").classList.remove("active");
+        $("tabOffline").setAttribute("aria-selected", "true"); $("tabLive").setAttribute("aria-selected", "false");
         $("panelOffline").classList.add("active"); $("panelLive").classList.remove("active");
       });
 
@@ -810,10 +1004,10 @@
             enable_probe: true,
           });
           renderLiveState(res);
-          setHeldNotice($("liveNotice"), `已连接 ${res.endpoint} 并启用白盒探针（断开时自动归零关闭）。`, "", 4000);
+          setHeldLiveNotice("notice.connectedWithProbe", { endpoint: res.endpoint }, "", 4000);
           startPolling();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `连接失败：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.connectFail", { error: err.message }, "danger", 8000);
         }
       });
 
@@ -821,38 +1015,38 @@
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         try {
           await apiPost("/api/live/disconnect", {});
-          setHeldNotice($("liveNotice"), "已断开连接，并已请求客户端关闭白盒探针。", "", 4000);
+          setHeldLiveNotice("notice.disconnectedDone", undefined, "", 4000);
           await refreshLive();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `断开异常：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.disconnectFail", { error: err.message }, "danger", 8000);
         }
       });
 
       $("toggleProbeBtn").addEventListener("click", async () => {
         try {
-          const turningOn = $("toggleProbeBtn").textContent.includes("启用");
+          const turningOn = !(lastLiveState && lastLiveState.probe_enabled);
           await apiPost("/api/live/probe", { enabled: turningOn, reset: turningOn });
-          setHeldNotice($("liveNotice"), turningOn ? "白盒探针已启用。" : "白盒探针已关闭，客户端采集恢复零开销。", "", 4000);
+          setHeldLiveNotice(turningOn ? "notice.probeEnabled" : "notice.probeDisabled", undefined, "", 4000);
           await refreshLive();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `切换探针失败：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.probeToggleFail", { error: err.message }, "danger", 8000);
         }
       });
 
       $("calibrateBtn").addEventListener("click", async () => {
-        setHeldNotice($("liveNotice"), "正在运行硬件同源微基准标定（约 1~2 秒）...", "", 4000);
+        setHeldLiveNotice("notice.calibrating", undefined, "", 4000);
         try {
           const res = await apiPost("/api/live/calibrate", { run_cpu: true, run_gpu: true, run_media: true });
           if (res.status === "BUSY_IN_MEETING") {
-            setHeldNotice($("liveNotice"), "标定已阻止：请先离开当前会议（BUSY_IN_MEETING）。", "warn", 8000);
+            setHeldLiveNotice("notice.calBusy", undefined, "warn", 8000);
           } else if (res.ok) {
-            setHeldNotice($("liveNotice"), formatCal(res.receipt), "", 4000);
+            setHeldLiveCalNotice(res.receipt, 4000);
           } else {
-            setHeldNotice($("liveNotice"), `标定状态：${res.status || res.error || "FAILED"}`, "warn", 8000);
+            setHeldLiveNotice("notice.calStatus", { status: res.status || res.error || "FAILED" }, "warn", 8000);
           }
           await refreshLive();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `标定失败：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.calFail", { error: err.message }, "danger", 8000);
         }
       });
 
@@ -866,10 +1060,10 @@
           if (sc > 0) ov.passmark_cpu_sc = sc;
           if (g3d > 0) ov.passmark_g3d = g3d;
           await apiPost("/api/live/passmark-override", { passmark_override: ov });
-          setHeldNotice($("liveNotice"), "已应用手工 PassMark 覆写分。", "", 4000);
+          setHeldLiveNotice("notice.overrideApplied", undefined, "", 4000);
           await refreshLive();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `覆写失败：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.overrideFail", { error: err.message }, "danger", 8000);
         }
       });
 
@@ -879,10 +1073,10 @@
           $("ovCpuSc").value = "";
           $("ovG3d").value = "";
           await apiPost("/api/live/passmark-override", { passmark_override: null });
-          setHeldNotice($("liveNotice"), "已清除手工 PassMark 覆写。", "", 4000);
+          setHeldLiveNotice("notice.overrideCleared", undefined, "", 4000);
           await refreshLive();
         } catch (err) {
-          setHeldNotice($("liveNotice"), `清除覆写失败：${err.message}`, "danger", 8000);
+          setHeldLiveNotice("notice.overrideClearFail", { error: err.message }, "danger", 8000);
         }
       });
 
@@ -898,7 +1092,7 @@
           a.click();
           URL.revokeObjectURL(url);
         } catch (err) {
-          setNotice($("liveNotice"), `导出失败：${err.message}`, "danger");
+          setLiveNotice("notice.exportFail", { error: err.message }, "danger");
         }
       });
 
@@ -913,70 +1107,10 @@
             calibration,
             profile: $("profileSelect").value,
           });
-          const ps = res.performance_score;
-          const exp = ps.experience_score;
-          const gNode = $("offGrade");
-          gNode.textContent = exp.grade;
-          gNode.className = "grade-badge " + gradeClass(exp.grade);
-          const weak = DIM_LABELS[exp.weakest_dimension] || exp.weakest_dimension || "—";
-          $("offSummary").textContent = exp.final_score !== null
-            ? `综合 ${exp.final_score.toFixed(1)} / 100 · 基础 ${(exp.base_score || 0).toFixed(1)} · 短板 ${(exp.weakest_score || 0).toFixed(1)}（${weak}）· 标记：${formatFlags(exp.flags)}`
-            : "无可用维度数据";
-          const comp = res.comparison;
-          const offSub = $("offSub");
-          offSub.replaceChildren();
-          if (comp && comp.final_score.delta !== null) {
-            const deltaVal = comp.final_score.delta;
-            offSub.appendChild(document.createTextNode(`A/B 对比：当前 ${comp.grade_current} vs 基线 ${comp.grade_baseline} · `));
-            const dCls = deltaVal > 0 ? "delta-pos" : (deltaVal < 0 ? "delta-neg" : "");
-            offSub.appendChild(el("span", dCls, `总分 Δ = ${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(2)}`));
-            const pmDelta = comp.passmark_cost_delta || {};
-            const pmParts = [];
-            [["CPU MC", pmDelta.cpu_mc], ["CPU SC", pmDelta.cpu_sc], ["G3D", pmDelta.gpu_g3d]].forEach(([lbl, v]) => {
-              if (typeof v === "number" && Number.isFinite(v)) {
-                pmParts.push({ lbl, v });
-              }
-            });
-            if (pmParts.length) {
-              offSub.appendChild(document.createTextNode(" · PassMark 消耗 Δ: "));
-              pmParts.forEach((p, idx) => {
-                if (idx > 0) offSub.appendChild(document.createTextNode(" / "));
-                const cls = p.v < 0 ? "delta-pos" : (p.v > 0 ? "delta-neg" : "");
-                offSub.appendChild(el("span", cls, `${p.lbl} ${p.v >= 0 ? "+" : ""}${p.v.toFixed(1)}`));
-              });
-            }
-          } else {
-            offSub.textContent = formatCal(res.calibration);
-          }
-
-          const body = $("offDimsBody");
-          body.replaceChildren();
-          const dims = exp.dimensions || {};
-          const diffDims = (comp && comp.dimensions) || {};
-          ["cpu_mc", "cpu_sc", "gpu_3d", "media", "memory"].forEach((k) => {
-            const d = dims[k];
-            const dd = diffDims[k];
-            if (!d && !dd) return;
-            const tr = el("tr");
-            tr.appendChild(el("td", "dim-name", DIM_LABELS[k]));
-            tr.appendChild(buildObservedCell(k, d));
-            tr.appendChild(el("td", "num", d ? d.score.toFixed(1) : "—"));
-            tr.appendChild(el("td", "num", dd && dd.baseline !== null ? dd.baseline.toFixed(1) : "—"));
-            const dTd = el("td", "num");
-            if (dd && dd.delta !== null) {
-              dTd.textContent = `${dd.delta >= 0 ? "+" : ""}${dd.delta.toFixed(2)}`;
-              dTd.className = "num " + (dd.delta > 0 ? "delta-pos" : (dd.delta < 0 ? "delta-neg" : ""));
-            } else {
-              dTd.textContent = "—";
-            }
-            tr.appendChild(dTd);
-            body.appendChild(tr);
-          });
-          renderAttrs($("offAttrBox"), ps.top_attributions);
-          renderTierBox($("offTierBox"), ps.hardware_tier_recommendation);
-          setNotice($("offNotice"), "离线评分完成", "");
+          renderOfflineResult(res);
+          setOffNotice("notice.offlineDone", undefined, "");
         } catch (err) {
-          setNotice($("offNotice"), `离线评分失败：${err.message}`, "danger");
+          setOffNotice("notice.offlineFail", { error: err.message }, "danger");
         }
       });
 
@@ -998,7 +1132,7 @@
           await refreshLive();
           if (meta.connected) startPolling();
         } catch (err) {
-          setNotice($("liveNotice"), `初始化失败：${err.message}`, "danger");
+          setLiveNotice("notice.initFail", { error: err.message }, "danger");
         }
       })();
     })();

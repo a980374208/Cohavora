@@ -168,11 +168,13 @@ object CustomThemeHost {
     fun resolveEffectiveAppearance(
         userSelected: AppearanceMode,
         visualEffectMode: VisualEffectMode,
+        systemDark: Boolean = false,
     ): AppearanceMode {
+        val base = resolveBaseAppearance(userSelected, systemDark)
         if (visualEffectMode != VisualEffectMode.Custom || !hasCustomThemeLoaded) {
-            return userSelected
+            return base
         }
-        val userTone = when (userSelected) {
+        val userTone = when (base) {
             AppearanceMode.Obsidian -> 1
             AppearanceMode.Teal -> 2
             else -> 0

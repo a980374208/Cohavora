@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">Cohavora-Server-URL ist nicht konfiguriert</string>
+    <string name="net_endpoint_invalid_url">Ungültiges Server-URL-Format (nur http/https ohne Anmeldedaten wird unterstützt)</string>
+    <string name="net_endpoint_insecure_blocked">Nicht-HTTPS-URL durch Sicherheitsrichtlinie blockiert (Debug-Ausnahme in den erweiterten Einstellungen aktivieren)</string>
+    <string name="net_err_missing_credentials">Bitte geben Sie Konto und Passwort ein</string>
+    <string name="net_err_login_missing_credentials">In der Anmeldeantwort fehlen gültige Anmeldedaten</string>
+    <string name="net_err_register_invalid_credentials">Das Konto darf nicht leer sein und das Passwort muss mindestens 6 Zeichen lang sein</string>
+    <string name="net_instant_meeting_title_format">Sofort-Meeting von %1$s</string>
+    <string name="net_err_instant_meeting_missing_livekit">In der Sofort-Meeting-Antwort fehlen LiveKit-Anmeldedaten</string>
+    <string name="net_err_invalid_meeting_id">Bitte geben Sie eine gültige Meeting-ID ein</string>
+    <string name="net_err_parse_room_credentials">Raum-Beitrittsdaten konnten nicht verarbeitet werden</string>
+    <string name="net_agent_translator_name">Cohavora Android-Übersetzer</string>
+    <string name="net_agent_transcriber_name">Cohavora Android-Untertitel</string>
+    <string name="net_err_parse_meeting_detail">Meeting-Details konnten nicht verarbeitet werden</string>
+    <string name="net_err_parse_booking_response">Antwort der Meeting-Buchung konnte nicht verarbeitet werden</string>
+    <string name="net_err_invalid_meeting_or_host">Ungültige Meeting-ID oder Gastgeber-Kennung</string>
+    <string name="net_err_missing_remove_targets">Keine gültigen Teilnehmer zum Entfernen angegeben</string>
+    <string name="net_err_server_remove_participants_failed">Der Server konnte die angegebenen Teilnehmer nicht entfernen</string>
+    <string name="net_err_not_logged_in">Bitte melden Sie sich zuerst bei Cohavora an</string>
+    <string name="net_err_request_superseded">Anfrage aufgrund einer Sitzungsänderung abgebrochen</string>
+    <string name="net_err_invalid_server_url">Ungültige Server-URL</string>
+    <string name="net_err_response_too_large">Die Serverantwort überschreitet das Größenlimit</string>
+    <string name="net_err_redirect_rejected">Der Server hat eine unzulässige Weiterleitung zurückgegeben (%1$d)</string>
+    <string name="net_err_request_failed_code">Anfrage fehlgeschlagen (%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d Dienstfehler</string>
+    <string name="net_err_parse_json_response">JSON-Serverantwort konnte nicht verarbeitet werden</string>
+    <string name="net_err_network_connect_failed">Netzwerkverbindung fehlgeschlagen</string>
+    <string name="net_err_network_request_failed">Netzwerkanfrage fehlgeschlagen</string>
+    <string name="net_default_video_meeting_title">Videomeeting %1$s</string>
+    <string name="net_default_host_name">Moderator</string>
+    <string name="net_default_department_name">Organisationsmitglied</string>
+    <string name="net_default_job_title">Mitglied</string>
+    <string name="net_default_external_contact">Externer Kontakt</string>
+    <string name="net_default_contact_request_greeting">Möchte Sie als Kontakt hinzufügen</string>
+    <string name="net_time_range_instant">Sofort-Meeting</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d Min.</string>
+    <string name="net_pwd_err_current_required">Geben Sie Ihr aktuelles Passwort ein.</string>
+    <string name="net_pwd_err_length">Das Passwort muss 6–16 Zeichen lang sein.</string>
+    <string name="net_pwd_err_mismatch">Die neuen Passwörter stimmen nicht überein.</string>
+    <string name="net_pwd_err_same_as_current">Das neue Passwort muss sich vom aktuellen Passwort unterscheiden.</string>
+</resources>

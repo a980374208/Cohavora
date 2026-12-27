@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Adnotowanie</string>
+    <string name="anno_mode_annotate">Adnotacje</string>
+    <string name="anno_mode_passthrough">Przepuszczanie</string>
+    <string name="anno_undo_cd">Cofnij</string>
+    <string name="anno_exit_btn">Wyjdź</string>
+    <string name="anno_demo_badge">Prezentacja · Warstwa pod spodem</string>
+    <string name="anno_hint_passthrough">Stukaj karty poniżej przez nakładkę</string>
+    <string name="anno_hint_draw">Przesuń palcem w dowolnym miejscu, aby dodać adnotacje na ekranie</string>
+    <string name="anno_card1_title">1. Renderowanie Zero-Copy na Androidzie i SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Zdekodowane klatki trafiają bezpośrednio do potoku SurfaceView GLES2; lokalne udostępnianie ekranu przesyła MediaProjection wprost do SurfaceVideoCodec.</string>
+    <string name="anno_card2_title">2. Uprawnienie nakładki między aplikacjami (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Przyznano uprawnienie nakładki. Pływający przycisk adnotacji pozostanie aktywny nad innymi aplikacjami.</string>
+    <string name="anno_card2_perm_missing">Do dodawania adnotacji nad aplikacjami innych firm wymagane jest uprawnienie nakładki.</string>
+    <string name="anno_passthrough_test_toast">Przepuszczanie zadziałało: uruchomiono przycisk testowy pod spodem!</string>
+    <string name="anno_test_passthrough_btn">Testuj przepuszczanie</string>
+    <string name="anno_grant_overlay_btn">Przyznaj uprawnienie nakładki</string>
+    <string name="anno_overlay_stopped_toast">Zatrzymano nakładkę adnotacji między aplikacjami</string>
+    <string name="anno_overlay_started_toast">Uruchomiono pływający przycisk nakładki. Przełącz się na dowolną aplikację, aby rysować.</string>
+    <string name="anno_stop_overlay_btn">Zatrzymaj pływający przycisk</string>
+    <string name="anno_start_overlay_btn">Włącz pływającą kulę</string>
+    <string name="anno_expand_tools_cd">Rozwiń narzędzia adnotacji</string>
+    <string name="anno_clear_cd">Wyczyść</string>
+    <string name="anno_collapse_fab_cd">Zwiń do kuli</string>
+    <string name="anno_color_red">Czerwony</string>
+    <string name="anno_color_blue">Niebieski</string>
+    <string name="anno_color_cyan">Cyjan</string>
+    <string name="anno_color_orange">Pomarańczowy</string>
+    <string name="anno_color_purple">Fioletowy</string>
+    <string name="anno_overlay_mode_passthrough">Przenikanie</string>
+    <string name="anno_overlay_mode_draw">Rysowanie</string>
+    <string name="anno_overlay_mode_viewers">Tylko dla widzów</string>
+    <string name="anno_viewer_only_hint">Tylko widzowie widzą rysunki i wskaźnik laserowy.</string>
+    <string name="anno_overlay_undo">Cofnij</string>
+    <string name="anno_overlay_clear">Wyczyść</string>
+    <string name="anno_overlay_collapse">Ukryj</string>
+    <string name="anno_overlay_close">Zamknij</string>
+</resources>

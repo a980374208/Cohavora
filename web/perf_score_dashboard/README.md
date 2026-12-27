@@ -7,7 +7,7 @@ Standalone, zero-dependency Python loopback web dashboard and PassMark dual-anch
 - `perf_score_dashboard.py` — Pure-stdlib `127.0.0.1` HTTP server and session controller managing on-demand `AutomationWS` attachment, live 1 Hz polling, idle v2 hardware calibration, JSON export, offline replay, and A/B comparison.
 - `perf_score_engine.py` — Single source of truth for the normalized scoring formula (PassMark `CPU Mark MC/SC` + `G3D Mark`, 2A reference-machine normalization, L1-resident `Int/SHA-256 + FP32` catalog throttle calibration, weakest-link cap, anti-cheat gates, and dual-threshold hardware tier inversion).
 - `ws_client.py` — Minimal loopback-only RFC 6455 obs-websocket v5 client (zero external dependencies).
-- `index.html` — Zero-CDN Dark/Light Chinese Web UI (live PassMark cards, manual override, 5-dimension table, 8-role CPU attribution, SVG trend chart, offline replay & A/B diff).
+- `index.html` & `i18n.js` — Zero-CDN Dark/Light Web UI with 17-language support (`auto` + 17 native endonyms persisted in `localStorage`, Arabic rendered in LTR chrome with BiDi text), live PassMark cards, manual override, 5-dimension table, 8-role CPU attribution, SVG trend chart, offline replay & A/B diff.
 - `data/perf_score_anchors.template.json` — Reference machine (`i5-12400 + GTX 1650`) PassMark and v2 micro-benchmark anchors per scenario profile.
 - `data/hardware_tier_mapping.json` — PassMark tier thresholds and representative CPU/GPU catalog (supporting PCI `vendor_id:device_id` and normalized model matching).
 

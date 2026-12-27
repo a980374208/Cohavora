@@ -33,6 +33,8 @@
     <string name="settings_language_system_sub_en">跟随系统 · 当前：English</string>
     <string name="settings_language_zh_sub">始终以简体中文显示界面</string>
     <string name="settings_language_en_sub">始终以 English 显示界面</string>
+    <string name="settings_language_always_use">始终以 %1$s 显示界面</string>
+    <string name="settings_language_system_sub_lang">跟随系统 · 当前：%1$s</string>
 
     <!-- Root & Navigation -->
     <string name="settings_account_signed_out">未登录账号</string>
@@ -75,6 +77,7 @@
 
     <!-- General & Appearance -->
     <string name="settings_appearance_section">外观主题（实时热切换）</string>
+    <string name="settings_appearance_system">跟随系统</string>
     <string name="settings_appearance_obsidian">沉浸暗夜</string>
     <string name="settings_appearance_teal">青岚 Teal</string>
     <string name="settings_appearance_business_light">商务亮色</string>

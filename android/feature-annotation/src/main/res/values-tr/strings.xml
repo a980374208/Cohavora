@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anno_status_annotating">Açıklama Ekleniyor</string>
+    <string name="anno_mode_annotate">Açıklama Ekle</string>
+    <string name="anno_mode_passthrough">Dokunma Geçişi</string>
+    <string name="anno_undo_cd">Geri al</string>
+    <string name="anno_exit_btn">Çıkış</string>
+    <string name="anno_demo_badge">İnceleme Sunumu · Alt Katman</string>
+    <string name="anno_hint_passthrough">Katman üzerinden alttaki kartlara dokunun</string>
+    <string name="anno_hint_draw">Ekranda açıklama eklemek için herhangi bir yeri kaydırın</string>
+    <string name="anno_card1_title">1. Android Sıfır Kopya İşleme &amp; SurfaceVideoCodec</string>
+    <string name="anno_card1_body">Kodu çözülen kareler doğrudan SurfaceView GLES2 hattına akar; yerel ekran paylaşımı MediaProjection akışını doğrudan SurfaceVideoCodec\'e iletir.</string>
+    <string name="anno_card2_title">2. Uygulamalar Arası Katman İzni (SYSTEM_ALERT_WINDOW)</string>
+    <string name="anno_card2_perm_granted">Katman izni verildi. Yüzen açıklama küresini diğer uygulamaların üzerinde etkin tutun.</string>
+    <string name="anno_card2_perm_missing">Üçüncü taraf uygulamaların üzerinde açıklama eklemek için katman izni gereklidir.</string>
+    <string name="anno_passthrough_test_toast">Dokunma geçişi çalıştı: alttaki test düğmesi tetiklendi!</string>
+    <string name="anno_test_passthrough_btn">Dokunma Geçişini Test Et</string>
+    <string name="anno_grant_overlay_btn">Katman İzni Ver</string>
+    <string name="anno_overlay_stopped_toast">Uygulamalar arası katman açıklaması durduruldu</string>
+    <string name="anno_overlay_started_toast">Katman küresi başlatıldı. Çizmek için herhangi bir uygulamaya geçin.</string>
+    <string name="anno_stop_overlay_btn">Yüzen Küreyi Durdur</string>
+    <string name="anno_start_overlay_btn">Kayan Küreyi Başlat</string>
+    <string name="anno_expand_tools_cd">Ek açıklama araçlarını genişlet</string>
+    <string name="anno_clear_cd">Temizle</string>
+    <string name="anno_collapse_fab_cd">Küreye daralt</string>
+    <string name="anno_color_red">Kırmızı</string>
+    <string name="anno_color_blue">Mavi</string>
+    <string name="anno_color_cyan">Camgöbeği</string>
+    <string name="anno_color_orange">Turuncu</string>
+    <string name="anno_color_purple">Mor</string>
+    <string name="anno_overlay_mode_passthrough">Geçiş</string>
+    <string name="anno_overlay_mode_draw">Çizim</string>
+    <string name="anno_overlay_mode_viewers">Yalnızca izleyiciler</string>
+    <string name="anno_viewer_only_hint">Çizimleri ve lazer işaretçiyi yalnızca izleyiciler görebilir.</string>
+    <string name="anno_overlay_undo">Geri al</string>
+    <string name="anno_overlay_clear">Temizle</string>
+    <string name="anno_overlay_collapse">Gizle</string>
+    <string name="anno_overlay_close">Kapat</string>
+</resources>

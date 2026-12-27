@@ -6,6 +6,7 @@
     <string name="model_error_format">%1$s: %2$s</string>
 
     <!-- Appearance modes -->
+    <string name="model_appearance_system">Follow system</string>
     <string name="model_appearance_obsidian">Obsidian Dark</string>
     <string name="model_appearance_teal">Qinglan Teal</string>
     <string name="model_appearance_business_light">Business Light</string>

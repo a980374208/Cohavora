@@ -197,6 +197,7 @@
     <string name="media_rc_peer_stopped_input">The peer stopped remote input</string>
     <string name="media_rc_channel_interrupted">Remote control signaling channel interrupted</string>
     <string name="media_rc_protocol_error">Remote control protocol error; disconnected</string>
+    <string name="media_rc_peer_busy">The other participant is already in another remote control session</string>
     <string name="media_rc_cannot_start">Unable to start remote control right now</string>
     <string name="media_rc_share_changed_stopped">Share source changed; remote control ended</string>
 

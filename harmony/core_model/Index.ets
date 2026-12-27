@@ -180,11 +180,14 @@ export {
 
 export {
   AppLanguage,
+  AppLanguageOption,
+  SUPPORTED_APP_LANGUAGES,
   AppLocale
 } from './src/main/ets/AppLanguage';
 
 export {
   APP_LANGUAGE_STORAGE_KEY,
+  RawLocaleLoader,
   AppStrings
 } from './src/main/ets/AppStrings';
 

@@ -600,6 +600,7 @@ SettingsDialog::SettingsDialog(
 			const auto next = AppTranslation::languageFromId(_languageCombo->itemData(index).toString());
 			if (next == AppTranslation::selectedLanguage()) return;
 			AppTranslation::setLanguage(next);
+			QApplication::setLayoutDirection(Qt::LeftToRight);
 			retranslateUi();
 			emit languageChanged();
 		});
@@ -1912,10 +1913,10 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	_languageCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Language"));
 	_languageCombo->addItem(QCoreApplication::translate("MeetingUI", "Follow system"),
 		AppTranslation::languageId(AppTranslation::Language::System));
-	_languageCombo->addItem(QStringLiteral("简体中文"),
-		AppTranslation::languageId(AppTranslation::Language::Chinese));
-	_languageCombo->addItem(QStringLiteral("English"),
-		AppTranslation::languageId(AppTranslation::Language::English));
+	for (const auto &opt : AppTranslation::supportedLanguages()) {
+		_languageCombo->addItem(QString::fromUtf8(opt.nativeName),
+			QString::fromLatin1(opt.id));
+	}
 	languageLabel->setBuddy(_languageCombo);
 	appearanceBody->addWidget(_languageCombo);
 	layout->addWidget(appearanceCard);

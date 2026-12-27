@@ -132,7 +132,7 @@ export struct CohavoraLogoMark {
 
 @Component
 export struct CohavoraCard {
-  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'off';
   @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @Prop glass: boolean = true;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
@@ -165,7 +165,7 @@ export struct CohavoraCard {
 
 @Component
 export struct CohavoraHeroCard {
-  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'off';
   @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @Prop glass: boolean = true;
   private effectInput: EffectInput = new EffectInput();
@@ -269,7 +269,7 @@ export struct CohavoraPrimaryButton {
 
 @Component
 export struct CohavoraOutlineButton {
-  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'off';
   @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
   @Prop label: string = '';
@@ -660,7 +660,7 @@ struct FloatingNavTabPill {
 @Component
 export struct FloatingGlassNavBar {
   @StorageLink(COHAVORA_THEME_MODE_KEY) themeMode: AppearanceMode = AppearanceMode.TEAL;
-  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'nebula';
+  @StorageLink(COHAVORA_EFFECT_KEY) effectMode: string = 'off';
   @StorageProp(COHAVORA_PANEL_OPACITY_DELTA_KEY) panelOpacityDelta: number = 0;
   @StorageLink(COHAVORA_BOTTOM_INSET_VP_KEY) bottomAvoidInsetVp: number = 0;
 

@@ -77,10 +77,10 @@ enum class AiVoiceInputMode {
 }
 
 data class AppSettingsState(
-    val visualEffectMode: VisualEffectMode = VisualEffectMode.Nebula,
+    val visualEffectMode: VisualEffectMode = VisualEffectMode.Simple,
     val backgroundIdlePowerSave: Boolean = true,
     val panelOpacityDelta: Int = 0,
-    val appearanceMode: AppearanceMode = AppearanceMode.Obsidian,
+    val appearanceMode: AppearanceMode = AppearanceMode.System,
     val appLanguage: AppLanguage = AppLanguage.System,
     val autoMicOnJoin: Boolean = false,
     val autoCamOnJoin: Boolean = true,

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Zurück</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + 16:9-Whiteboard-Sync</string>
+    <string name="wb_demo_page2_title">Seite 2 · Querformat-Mehrfachansicht-Skizze</string>
+    <string name="wb_title">Whiteboard</string>
+    <string name="wb_subtitle_locked">Gesperrt · Nur Host kann entsperren</string>
+    <string name="wb_subtitle_locked_host">Gesperrt · Nur der Host kann bearbeiten oder entsperren</string>
+    <string name="wb_subtitle_readonly">Schreibgeschützt · %s</string>
+    <string name="wb_subtitle_local">Lokales Board · Mehrseitig &amp; PNG-Export</string>
+    <string name="wb_err_cannot_edit">Bearbeitung ist derzeit deaktiviert</string>
+    <string name="wb_undo_cd">Rückgängig</string>
+    <string name="wb_redo_cd">Wiederholen</string>
+    <string name="wb_err_only_host_lock">Nur Host oder Admin kann das Whiteboard sperren</string>
+    <string name="wb_lock_cd">Zusammenarbeitssperre</string>
+    <string name="wb_export_success">Seite %1$d exportiert: %2$s (%3$d KB)</string>
+    <string name="wb_export_failed">Export fehlgeschlagen: %s</string>
+    <string name="wb_export_btn">Exportieren</string>
+    <string name="wb_err_locked_edit">Whiteboard ist gesperrt; nur der Host kann bearbeiten</string>
+    <string name="wb_err_readonly_mode">Schreibgeschützter Modus</string>
+    <string name="wb_err_locked_draw">Whiteboard ist gesperrt; nur der Host kann zeichnen</string>
+    <string name="wb_default_annotation_text">Notiz</string>
+    <string name="wb_prev_page_cd">Vorherige Seite</string>
+    <string name="wb_err_only_host_switch_page">Nur Host oder Admin kann Seiten wechseln</string>
+    <string name="wb_next_page_cd">Nächste Seite</string>
+    <string name="wb_add_page_cd">Seite hinzufügen</string>
+    <string name="wb_zoom_reset">%d%% Zurücksetzen</string>
+    <string name="wb_landscape_btn">Querformat</string>
+    <string name="wb_portrait_btn">Hochformat</string>
+    <string name="wb_orientation_cd">Bildschirmausrichtung wechseln</string>
+    <string name="wb_paper_mode">Weiß</string>
+    <string name="wb_chalkboard_mode">Tafel</string>
+    <string name="wb_stroke_thin">Dünn</string>
+    <string name="wb_stroke_medium">Mittel</string>
+    <string name="wb_stroke_thick">Dick</string>
+    <string name="wb_err_only_host_clear">Nur Host oder Admin kann diese Seite leeren</string>
+    <string name="wb_cleared_toast">Aktuelle Seite geleert</string>
+    <string name="wb_clear_cd">Leeren</string>
+    <string name="wb_text_dialog_title">Textanmerkung einfügen</string>
+    <string name="wb_text_dialog_placeholder">Anmerkungstext eingeben</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Abbrechen</string>
+</resources>

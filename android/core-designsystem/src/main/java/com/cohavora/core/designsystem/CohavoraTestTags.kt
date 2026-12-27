@@ -96,6 +96,13 @@ object CohavoraTestTags {
     const val SETTINGS_LANGUAGE_ZH = "cohavora_settings_language_zh"
     const val SETTINGS_LANGUAGE_EN = "cohavora_settings_language_en"
 
+    fun settingsLanguageTag(langId: String): String = when (langId) {
+        "system" -> SETTINGS_LANGUAGE_SYSTEM
+        "zh_CN" -> SETTINGS_LANGUAGE_ZH
+        "en_US" -> SETTINGS_LANGUAGE_EN
+        else -> "cohavora_settings_language_${langId.lowercase()}"
+    }
+
     // Screen-share protection bottom sheet and active-share management sheet
     const val SHARE_PROTECT_SHEET = "cohavora_share_protect_sheet"
     const val SHARE_PROTECT_CLOSE_BTN = "cohavora_share_protect_close_btn"

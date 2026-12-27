@@ -2045,6 +2045,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .direction(Direction.Ltr)
     .backgroundColor(paletteForMode(this.themeMode).bg)
     .bindSheet($$this.keyPromptVisible, this.renderKeyPrompt(), {
       height: SheetSize.FIT_CONTENT,

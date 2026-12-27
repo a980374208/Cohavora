@@ -87,11 +87,7 @@ internal class NativeRemoteControlSession(
                 6 -> AppStrings.get(S.media_rc_peer_stopped_input)
                 7 -> AppStrings.get(S.media_rc_channel_interrupted)
                 8 -> AppStrings.get(S.media_rc_protocol_error)
-                9 -> if (AppLocale.resolveEffectiveLanguage() == ResolvedAppLanguage.Chinese) {
-                    "对方当前正忙于另一场远程控制"
-                } else {
-                    "The other participant is already in another remote control session"
-                }
+                9 -> AppStrings.get(S.media_rc_peer_busy)
                 else -> AppStrings.get(S.media_rc_cannot_start)
             }
             if (shaperHandle != 0L && (mapped != RemoteControlPhase.Controlling || paused || mapped != prevPhase || inputEpoch != prevEpoch)) {

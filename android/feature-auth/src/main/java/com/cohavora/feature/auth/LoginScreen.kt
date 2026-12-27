@@ -104,8 +104,8 @@ fun LoginScreen(
         accountEmail = "",
         displayName = "",
         userId = "",
-        serverUrl = "https://meet.cohavora.io",
-        registrationUrl = "https://auth.cohavora.io",
+        serverUrl = "https://cohavora.com",
+        registrationUrl = "https://cohavora.com",
         rememberAccount = true,
         autoLogin = true,
         allowInsecureHttp = false

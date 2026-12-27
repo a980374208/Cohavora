@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="net_endpoint_unconfigured">Cohavora 서버 URL이 구성되지 않았습니다</string>
+    <string name="net_endpoint_invalid_url">잘못된 서버 URL 형식입니다(자격 증명이 없는 http/https만 지원됨)</string>
+    <string name="net_endpoint_insecure_blocked">보안 정책에 의해 비 HTTPS URL이 차단되었습니다(고급 설정에서 디버그 재정의를 활성화하세요)</string>
+    <string name="net_err_missing_credentials">계정과 비밀번호를 입력하세요</string>
+    <string name="net_err_login_missing_credentials">로그인 응답에 유효한 자격 증명이 없습니다</string>
+    <string name="net_err_register_invalid_credentials">계정은 비워 둘 수 없으며 비밀번호는 6자 이상이어야 합니다</string>
+    <string name="net_instant_meeting_title_format">%1$s의 즉시 회의</string>
+    <string name="net_err_instant_meeting_missing_livekit">즉시 회의 응답에 LiveKit 자격 증명이 없습니다</string>
+    <string name="net_err_invalid_meeting_id">유효한 회의 ID를 입력하세요</string>
+    <string name="net_err_parse_room_credentials">회의실 참가 자격 증명을 구문 분석할 수 없습니다</string>
+    <string name="net_agent_translator_name">Cohavora Android 번역기</string>
+    <string name="net_agent_transcriber_name">Cohavora Android 자막</string>
+    <string name="net_err_parse_meeting_detail">회의 세부 정보를 구문 분석하지 못했습니다</string>
+    <string name="net_err_parse_booking_response">회의 예약 응답을 구문 분석하지 못했습니다</string>
+    <string name="net_err_invalid_meeting_or_host">잘못된 회의 ID 또는 호스트 식별자입니다</string>
+    <string name="net_err_missing_remove_targets">제외할 유효한 참가자가 지정되지 않았습니다</string>
+    <string name="net_err_server_remove_participants_failed">서버가 지정된 참가자를 제외하지 못했습니다</string>
+    <string name="net_err_not_logged_in">먼저 Cohavora에 로그인하세요</string>
+    <string name="net_err_request_superseded">세션 변경으로 인해 요청이 취소되었습니다</string>
+    <string name="net_err_invalid_server_url">잘못된 서버 URL입니다</string>
+    <string name="net_err_response_too_large">서버 응답이 크기 제한을 초과했습니다</string>
+    <string name="net_err_redirect_rejected">서버가 금지된 리디렉션(%1$d)을 반환했습니다</string>
+    <string name="net_err_request_failed_code">요청 실패(%1$d)</string>
+    <string name="net_err_http_service_error">HTTP %1$d 서비스 오류</string>
+    <string name="net_err_parse_json_response">서버 JSON 응답을 구문 분석할 수 없습니다</string>
+    <string name="net_err_network_connect_failed">네트워크 연결 실패</string>
+    <string name="net_err_network_request_failed">네트워크 요청 실패</string>
+    <string name="net_default_video_meeting_title">화상 회의 %1$s</string>
+    <string name="net_default_host_name">호스트</string>
+    <string name="net_default_department_name">조직 구성원</string>
+    <string name="net_default_job_title">구성원</string>
+    <string name="net_default_external_contact">외부 연락처</string>
+    <string name="net_default_contact_request_greeting">연락처 추가를 요청했습니다</string>
+    <string name="net_time_range_instant">즉시 회의</string>
+    <string name="net_time_range_with_duration">%1$s · %2$d분</string>
+    <string name="net_pwd_err_current_required">현재 비밀번호를 입력하세요.</string>
+    <string name="net_pwd_err_length">비밀번호는 6~16자여야 합니다.</string>
+    <string name="net_pwd_err_mismatch">새 비밀번호가 일치하지 않습니다.</string>
+    <string name="net_pwd_err_same_as_current">새 비밀번호는 현재 비밀번호와 달라야 합니다.</string>
+</resources>

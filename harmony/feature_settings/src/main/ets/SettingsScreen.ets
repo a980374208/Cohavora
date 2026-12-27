@@ -64,8 +64,10 @@ import {
   APP_LANGUAGE_STORAGE_KEY,
   AppearanceMode,
   AppLanguage,
+  AppLanguageOption,
   AppLocale,
   AppStrings,
+  SUPPORTED_APP_LANGUAGES,
   AppUpdateCheckPhase,
   AppUpdateUiState,
   CohavoraLazyDataSource,
@@ -3301,18 +3303,21 @@ export struct SettingsScreen {
   }
 
   private parseLanguageChoiceId(id: string): AppLanguage {
-    if (id === 'zh_cn') {
-      return AppLanguage.ZH_CN;
+    if (id === 'system') {
+      return AppLanguage.SYSTEM;
     }
-    if (id === 'en_us') {
-      return AppLanguage.EN_US;
+    for (let i: number = 0; i < SUPPORTED_APP_LANGUAGES.length; i++) {
+      const opt: AppLanguageOption = SUPPORTED_APP_LANGUAGES[i];
+      if (opt.choiceId === id || opt.canonicalId === id || opt.ohosCode === id) {
+        return opt.value;
+      }
     }
     return AppLanguage.SYSTEM;
   }
 
   private buildLanguageChoiceItems(): Array<SettingsChoiceOptionItem> {
     const active: AppLanguage = this.settings.appLanguage;
-    return [
+    const out: Array<SettingsChoiceOptionItem> = [
       {
         id: 'system',
         title: this.t('language_system'),
@@ -3321,26 +3326,31 @@ export struct SettingsScreen {
         badgeText: '',
         badgeTone: StatusBadgeTone.NEUTRAL,
         testTag: CohavoraTestTags.SETTINGS_LANGUAGE_SYSTEM
-      },
-      {
-        id: 'zh_cn',
-        title: this.t('language_zh'),
-        subtitle: this.t('language_zh_sub'),
-        selected: active === AppLanguage.ZH_CN,
-        badgeText: '',
-        badgeTone: StatusBadgeTone.NEUTRAL,
-        testTag: CohavoraTestTags.SETTINGS_LANGUAGE_ZH
-      },
-      {
-        id: 'en_us',
-        title: this.t('language_en'),
-        subtitle: this.t('language_en_sub'),
-        selected: active === AppLanguage.EN_US,
-        badgeText: '',
-        badgeTone: StatusBadgeTone.NEUTRAL,
-        testTag: CohavoraTestTags.SETTINGS_LANGUAGE_EN
       }
     ];
+    for (let i: number = 0; i < SUPPORTED_APP_LANGUAGES.length; i++) {
+      const opt: AppLanguageOption = SUPPORTED_APP_LANGUAGES[i];
+      const tag: string = opt.value === AppLanguage.ZH_CN
+        ? CohavoraTestTags.SETTINGS_LANGUAGE_ZH
+        : (opt.value === AppLanguage.EN_US
+          ? CohavoraTestTags.SETTINGS_LANGUAGE_EN
+          : `cohavora_settings_language_${opt.choiceId}`);
+      const sub: string = opt.value === AppLanguage.ZH_CN
+        ? this.t('language_zh_sub')
+        : (opt.value === AppLanguage.EN_US
+          ? this.t('language_en_sub')
+          : opt.englishName);
+      out.push({
+        id: opt.choiceId,
+        title: opt.endonym,
+        subtitle: sub,
+        selected: active === opt.value,
+        badgeText: '',
+        badgeTone: StatusBadgeTone.NEUTRAL,
+        testTag: tag
+      });
+    }
+    return out;
   }
 
   private parseEncoderModeChoiceId(id: string): VideoEncoderMode {
@@ -4334,25 +4344,38 @@ export struct SettingsScreen {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textSub)
         CohavoraCard({ cardPadding: 12, cardRadius: 18 }) {
-          Row({ space: 8 }) {
-            this.renderAppearanceOptionCard(
-              AppearanceMode.OBSIDIAN,
-              this.t('appearance_obsidian'),
-              '#FF58B4FF',
-              '#FF0D1117'
-            )
-            this.renderAppearanceOptionCard(
-              AppearanceMode.TEAL,
-              this.t('appearance_teal'),
-              '#FF0D7A67',
-              '#FFEFF6F3'
-            )
-            this.renderAppearanceOptionCard(
-              AppearanceMode.BUSINESS_LIGHT,
-              this.t('appearance_light'),
-              '#FF0969DA',
-              '#FFF5F7FA'
-            )
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              this.renderAppearanceOptionCard(
+                AppearanceMode.SYSTEM,
+                this.t('appearance_system'),
+                '#FFF5F7FA',
+                '#FF0D1117'
+              )
+              this.renderAppearanceOptionCard(
+                AppearanceMode.OBSIDIAN,
+                this.t('appearance_obsidian'),
+                '#FF58B4FF',
+                '#FF0D1117'
+              )
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              this.renderAppearanceOptionCard(
+                AppearanceMode.TEAL,
+                this.t('appearance_teal'),
+                '#FF0D7A67',
+                '#FFEFF6F3'
+              )
+              this.renderAppearanceOptionCard(
+                AppearanceMode.BUSINESS_LIGHT,
+                this.t('appearance_light'),
+                '#FF0969DA',
+                '#FFF5F7FA'
+              )
+            }
+            .width('100%')
           }
           .width('100%')
         }
@@ -9323,6 +9346,9 @@ export struct SettingsScreen {
   }
 
   private appearanceLabel(mode: AppearanceMode): string {
+    if (mode === AppearanceMode.SYSTEM) {
+      return this.t('appearance_system');
+    }
     if (mode === AppearanceMode.OBSIDIAN) {
       return this.t('appearance_obsidian');
     }
@@ -9333,13 +9359,10 @@ export struct SettingsScreen {
   }
 
   private languageLabel(lang: AppLanguage): string {
-    if (lang === AppLanguage.ZH_CN) {
-      return this.t('language_zh');
+    if (lang === AppLanguage.SYSTEM) {
+      return this.t('language_system');
     }
-    if (lang === AppLanguage.EN_US) {
-      return this.t('language_en');
-    }
-    return this.t('language_system');
+    return AppLocale.endonymForCode(lang);
   }
 
   private languageSubtitle(lang: AppLanguage): string {
@@ -9349,7 +9372,10 @@ export struct SettingsScreen {
     if (lang === AppLanguage.EN_US) {
       return this.t('language_en_sub');
     }
-    return this.t('language_system_sub');
+    if (lang === AppLanguage.SYSTEM) {
+      return this.t('language_system_sub');
+    }
+    return AppLocale.englishNameForCode(lang);
   }
 
   private encoderModeTitle(mode: VideoEncoderMode): string {

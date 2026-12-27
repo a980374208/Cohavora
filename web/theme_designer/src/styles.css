@@ -126,7 +126,7 @@ html, body {
   padding: 4px 6px;
   font-size: var(--Caption-size);
   min-width: 82px;
-  max-width: 112px;
+  max-width: 136px;
   cursor: pointer;
 }
 
@@ -2821,7 +2821,7 @@ html[data-tone="teal"] #fx-canvas {
 
   .lang-select {
     min-width: 82px;
-    max-width: 112px;
+    max-width: 136px;
     padding: 4px 5px;
   }
 

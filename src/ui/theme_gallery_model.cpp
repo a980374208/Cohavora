@@ -203,7 +203,7 @@ int ThemeGalleryModel::rowForMode(AppTheme::VisualMode mode) const {
 
 AppTheme::VisualMode ThemeGalleryModel::modeAt(int row) const {
   if (row < 0 || row >= static_cast<int>(entries_.size())) {
-    return AppTheme::VisualMode::Nebula;
+    return AppTheme::VisualMode::Simple;
   }
   return entries_[static_cast<size_t>(row)].mode;
 }

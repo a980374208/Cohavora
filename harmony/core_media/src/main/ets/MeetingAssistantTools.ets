@@ -1627,7 +1627,7 @@ export class MeetingAssistantTools {
 
     if (MeetingAssistantTools.hasArg(args, 'theme')) {
       const rawTheme: string = MeetingAssistantTools.requireTextArg(args, 'theme', 24, false).toLowerCase();
-      if (['dark', 'obsidian', 'teal', 'light', 'business_light'].indexOf(rawTheme) < 0) {
+      if (['system', 'auto', 'follow_system', 'dark', 'obsidian', 'teal', 'light', 'business_light'].indexOf(rawTheme) < 0) {
         throw new AssistantPolicyError(AppStrings.get('tool_err_unsupported_theme'));
       }
       norm['theme'] = rawTheme;
@@ -3084,7 +3084,7 @@ export class MeetingAssistantTools {
       addField('screen_share_fps', 'integer');
       addField('all_meetings_e2ee', 'boolean');
       addField('quick_meetings_e2ee', 'boolean');
-      addField('theme', 'string', false, ['dark', 'obsidian', 'teal', 'light', 'business_light']);
+      addField('theme', 'string', false, ['system', 'dark', 'obsidian', 'teal', 'light', 'business_light']);
       addField('visual_effect_mode', 'string', false, ['off', 'nebula', 'tide', 'aurora', 'orbit', 'bokeh', 'contours']);
       addField('panel_opacity_percent', 'integer');
       addField('audio_route', 'string', false, ['speaker', 'bluetooth', 'earpiece', 'system', 'wired_headset', 'nearlink', 'usb_audio']);

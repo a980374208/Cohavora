@@ -197,6 +197,7 @@
     <string name="media_rc_peer_stopped_input">对方停止了远端输入</string>
     <string name="media_rc_channel_interrupted">远端控制信令通道中断</string>
     <string name="media_rc_protocol_error">远端控制协议异常，已断开</string>
+    <string name="media_rc_peer_busy">对方当前正忙于另一场远程控制</string>
     <string name="media_rc_cannot_start">当前无法发起远端控制</string>
     <string name="media_rc_share_changed_stopped">共享源已变化，远端控制已结束</string>
 

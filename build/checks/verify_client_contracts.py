@@ -331,6 +331,35 @@ def parse_android_strings(
     return entries
 
 
+def _configured_android_values_dirs(repo_root: Path) -> List[str]:
+    cfg = repo_root / "build" / "i18n" / "locales.json"
+    if cfg.is_file():
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        dirs = [
+            str(loc["android_values_dir"])
+            for loc in data.get("locales", [])
+            if loc.get("android_values_dir") and loc.get("android_values_dir") != "values"
+        ]
+        if dirs:
+            return dirs
+    return ["values-zh"]
+
+
+def _configured_ohos_locales(repo_root: Path) -> Tuple[List[str], List[str]]:
+    cfg = repo_root / "build" / "i18n" / "locales.json"
+    if cfg.is_file():
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        res_dirs = [str(loc["ohos_res"]) for loc in data.get("locales", []) if loc.get("ohos_res")]
+        dyn_ids = [
+            str(loc["id"])
+            for loc in data.get("locales", [])
+            if loc.get("id") not in ("en_US", "zh_CN")
+        ]
+        if res_dirs:
+            return res_dirs, dyn_ids
+    return ["zh_CN", "en_US"], []
+
+
 def check_android_i18n(
     repo_root: Path,
     errors: List[str],
@@ -340,6 +369,7 @@ def check_android_i18n(
     root = android_root if android_root is not None else (repo_root / "android")
     if not root.is_dir():
         return 0
+    locale_dirs = _configured_android_values_dirs(repo_root)
     pair_count = 0
     global_keys: Dict[str, str] = {}
     for mod_dir in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -354,19 +384,7 @@ def check_android_i18n(
             continue
         pair_count += 1
         en_rel = en_file.relative_to(repo_root) if en_file.is_relative_to(repo_root) else en_file.relative_to(root)
-        zh_rel = zh_file.relative_to(repo_root) if zh_file.is_relative_to(repo_root) else zh_file.relative_to(root)
         en_entries = parse_android_strings(en_file, en_rel, errors)
-        zh_entries = parse_android_strings(zh_file, zh_rel, errors)
-        missing_in_zh = sorted(set(en_entries) - set(zh_entries))
-        extra_in_zh = sorted(set(zh_entries) - set(en_entries))
-        if missing_in_zh:
-            errors.append(
-                f"[i18n] android/{mod_dir.name}/values-zh/strings.xml missing keys: {', '.join(missing_in_zh)}"
-            )
-        if extra_in_zh:
-            errors.append(
-                f"[i18n] android/{mod_dir.name}/values-zh/strings.xml extra keys: {', '.join(extra_in_zh)}"
-            )
         for key, (en_val, en_specs, en_has_pos, en_has_non_pos, en_stray) in en_entries.items():
             prev = global_keys.setdefault(key, mod_dir.name)
             if prev != mod_dir.name:
@@ -387,24 +405,51 @@ def check_android_i18n(
                     f"[i18n] android/{mod_dir.name}/values/strings.xml key '{key}' "
                     "has >=2 placeholders without positional indices (use %1$s, %2$d, ...)"
                 )
-            if key in zh_entries:
-                _, zh_specs, zh_has_pos, zh_has_non_pos, zh_stray = zh_entries[key]
-                if zh_stray:
+            _ = en_has_pos
+
+        for vdir in locale_dirs:
+            loc_file = mod_dir / "src" / "main" / "res" / vdir / "strings.xml"
+            if not loc_file.is_file():
+                # Only require extra non-zh dirs when running against the real repo tree
+                if android_root is None or vdir == "values-zh":
                     errors.append(
-                        f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' "
+                        f"[i18n] android/{mod_dir.name}/{vdir}/strings.xml is missing"
+                    )
+                continue
+            loc_rel = loc_file.relative_to(repo_root) if loc_file.is_relative_to(repo_root) else loc_file.relative_to(root)
+            loc_entries = parse_android_strings(loc_file, loc_rel, errors)
+            missing_in_loc = sorted(set(en_entries) - set(loc_entries))
+            extra_in_loc = sorted(set(loc_entries) - set(en_entries))
+            if missing_in_loc:
+                errors.append(
+                    f"[i18n] android/{mod_dir.name}/{vdir}/strings.xml missing keys: {', '.join(missing_in_loc[:10])}"
+                    + (f" (+{len(missing_in_loc) - 10} more)" if len(missing_in_loc) > 10 else "")
+                )
+            if extra_in_loc:
+                errors.append(
+                    f"[i18n] android/{mod_dir.name}/{vdir}/strings.xml extra keys: {', '.join(extra_in_loc[:10])}"
+                    + (f" (+{len(extra_in_loc) - 10} more)" if len(extra_in_loc) > 10 else "")
+                )
+            for key, (_, en_specs, _, _, _) in en_entries.items():
+                if key not in loc_entries:
+                    continue
+                _, loc_specs, loc_has_pos, loc_has_non_pos, loc_stray = loc_entries[key]
+                if loc_stray:
+                    errors.append(
+                        f"[i18n] android/{mod_dir.name}/{vdir}/strings.xml key '{key}' "
                         "has unescaped '%' (use %% or formatted=\"false\")"
                     )
-                if sorted(en_specs) != sorted(zh_specs):
+                if sorted(en_specs) != sorted(loc_specs):
                     errors.append(
-                        f"[i18n] android/{mod_dir.name} key '{key}' format specifier mismatch: "
-                        f"en={en_specs} vs zh={zh_specs}"
+                        f"[i18n] android/{mod_dir.name}/{vdir} key '{key}' format specifier mismatch: "
+                        f"en={en_specs} vs {vdir}={loc_specs}"
                     )
-                if (len(en_specs) >= 2 or len(zh_specs) >= 2) and zh_has_non_pos:
+                if (len(en_specs) >= 2 or len(loc_specs) >= 2) and loc_has_non_pos:
                     errors.append(
-                        f"[i18n] android/{mod_dir.name}/values-zh/strings.xml key '{key}' "
+                        f"[i18n] android/{mod_dir.name}/{vdir}/strings.xml key '{key}' "
                         "has >=2 placeholders without positional indices (use %1$s, %2$d, ...)"
                     )
-                _ = (en_has_pos, zh_has_pos)
+                _ = loc_has_pos
     return pair_count
 
 
@@ -412,6 +457,7 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
     ohos_root = repo_root / "harmony"
     if not ohos_root.is_dir():
         return 0
+    ohos_res_locales, ohos_dyn_ids = _configured_ohos_locales(repo_root)
     targets = [ohos_root / "AppScope"] + sorted(
         p for p in ohos_root.iterdir()
         if p.is_dir() and (p.name == "entry" or p.name.startswith("core_") or p.name.startswith("feature_"))
@@ -420,13 +466,18 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
     for mod in targets:
         res_base = mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources"
         locale_files: Dict[str, Path] = {}
-        for locale in ("base", "zh_CN", "en_US"):
+        for locale in ["base"] + ohos_res_locales:
             p = res_base / locale / "element" / "string.json"
             if p.is_file():
                 locale_files[locale] = p
         if len(locale_files) < 2:
             continue
         checked_modules += 1
+        for expected in ohos_res_locales:
+            if expected not in locale_files:
+                errors.append(
+                    f"[i18n] harmony/{mod.name} missing locale resource {expected}/element/string.json"
+                )
         entries_by_locale: Dict[str, Dict[str, str]] = {}
         for locale, path in locale_files.items():
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -454,6 +505,15 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
                     errors.append(
                         f"[i18n] harmony/{mod.name} key '{key}' placeholder mismatch ({base_locale}={base_ph} vs {locale}={other_ph})"
                     )
+    raw_dir = ohos_root / "entry" / "src" / "main" / "resources" / "rawfile" / "i18n"
+    for loc_id in ohos_dyn_ids:
+        raw_file = raw_dir / f"{loc_id}.json"
+        if not raw_file.is_file():
+            errors.append(f"[i18n] harmony missing rawfile locale bundle: {raw_file.relative_to(repo_root)}")
+            continue
+        parsed = json.loads(raw_file.read_text(encoding="utf-8"))
+        if not isinstance(parsed, list) or not parsed:
+            errors.append(f"[i18n] {raw_file.relative_to(repo_root)} must be a non-empty JSON array of [key, value] pairs")
     return checked_modules
 
 

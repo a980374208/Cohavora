@@ -162,7 +162,7 @@ cmake --build --preset ubuntu-meeting
 ./out/build/ubuntu/src/app/Cohavora
 ```
 
-`prepare.py` (or `build/prepare/ubuntu.sh`, which also accepts `--webrtc-only`) fetches pinned static Qt 5.15.18 (~1.04 GB) and the Ubuntu WebRTC m144 v5 dual-config SDK (~282 MB, without GPL `x265`, with isolated LGPL VAAPI runtime) into `deps/Libraries/linux64` and `deps/webrtc` per [linux-packages.json](../../build/prepare/linux-packages.json). Offline/mirror archives can be supplied via `--qt-archive` and `--webrtc-archive`.
+`prepare.py` (or `build/prepare/ubuntu.sh`, which also accepts `--webrtc-only`) fetches pinned static Qt 6.11.0 (~100 MB, including `Qt6WaylandClient`, Wayland/XCB QPA plugins, and `qsb`) and the Ubuntu WebRTC m144 v5 dual-config SDK (~282 MB, without GPL `x265`, with isolated LGPL VAAPI runtime) into `deps/Libraries/linux64` and `deps/webrtc` per [linux-packages.json](../../build/prepare/linux-packages.json). Offline/mirror archives can be supplied via `--qt-archive` and `--webrtc-archive`.
 
 ### Full UI Development Build (`ubuntu-x64`)
 
@@ -171,37 +171,34 @@ cmake --build --preset ubuntu-meeting
 ```bash
 git submodule update --init --recursive -- src/ui/tdesktop
 sudo apt-get install --no-install-recommends \
-  libwayland-dev libwayland-bin libffi-dev \
+  libwayland-dev libwayland-bin wayland-protocols libffi-dev \
   libglib2.0-dev libglib2.0-dev-bin libpcre2-dev \
   libmount-dev libblkid-dev libselinux1-dev libsepol-dev \
+  libxcb-cursor-dev libxcb-util-dev libatspi2.0-dev \
   libxtst-dev libgbm-dev libdrm-dev libpipewire-0.3-dev libspa-0.2-dev libpulse-dev \
   libsecret-1-dev
 ```
 
 Full UI supports two static Qt SDK paths (selected automatically by `cmake/CohavoraQtDependencies.cmake` based on `QT_ROOT`):
-- **Pinned static Qt 5.15.18 + QtWayland (default)**: requires a static QtWayland SDK (`Qt5WaylandClient`, Wayland QPA, `xdg-shell`, window decorations, EGL client integration) built from Qt `v5.15.18-lts-lgpl` commit `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b` matching the project Qt patches and ABI (for AT-SPI accessibility testing, enable `accessibility-atspi-bridge` in QtBase as well). **The prebuilt Ubuntu Qt package fetched by `prepare.py` does not currently include QtWayland**, so pass your static QtWayland SDK via `QT_ROOT`.
-- **Optional static Qt 6.11.0**: when `QT_ROOT` provides `lib/cmake/Qt6/Qt6Config.cmake`, CMake switches to Qt 6.11.0 with conditional `Qt6WaylandClient` compilation (loaded when present).
+- **Pinned static Qt 6.11.0 + QtWayland (default)**: Fetched automatically into `deps/Libraries/linux64` by `prepare.py` per [linux-packages.json](../../build/prepare/linux-packages.json) (includes `Qt6WaylandClient`, Wayland/XCB QPA plugins, `xdg-shell`, EGL client integration, and `qsb` for QRhi/QSB dynamic glass themes). `cmake/CohavoraQtDependencies.cmake` detects `lib/cmake/Qt6/Qt6Config.cmake` automatically with conditional `Qt6WaylandClient` compilation.
+- **Legacy compatibility: custom static Qt 5.15.18 + QtWayland**: If you pass a custom Qt 5 SDK via `QT_ROOT` / `--qt-root`, CMake falls back to Qt 5.15.18 (requires a matching static `Qt5WaylandClient` SDK built from Qt `v5.15.18-lts-lgpl` commit `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b`; enable `accessibility-atspi-bridge` in QtBase for AT-SPI accessibility testing).
 
-#### Option 1: Using `build/configure.sh` with Custom `QT_ROOT`
-
-Prepare the pinned WebRTC SDK first (`--webrtc-only`, since `--prepare-deps` cannot be combined with a custom `--qt-root`), then configure and build `out/build/ubuntu-x64`:
+#### Option 1: Using `build/configure.sh` (Recommended)
 
 ```bash
-python3 build/prepare/prepare.py --webrtc-only
-export QT_ROOT="/absolute/path/to/qt-5.15.18-with-wayland"
-./build/configure.sh -B out/build/ubuntu-x64 --qt-root "$QT_ROOT" \
+./build/configure.sh -B out/build/ubuntu-x64 --prepare-deps \
   -DCOHAVORA_LINUX_PRODUCT_UI=ON -DCOHAVORA_ENABLE_AUTOMATION_WS=ON
 cmake --build out/build/ubuntu-x64 --parallel
 ./out/build/ubuntu-x64/src/app/Cohavora
 ```
 
+To use a custom Qt SDK (for example, legacy static Qt 5.15.18), prepare WebRTC only with `python3 build/prepare/prepare.py --webrtc-only` and pass `--qt-root "$QT_ROOT"` instead of `--prepare-deps` (`--prepare-deps` cannot be combined with a custom `--qt-root`).
+
 #### Option 2: Using CMake Presets (`ubuntu-x64`)
 
 ```bash
 python3 build/prepare/prepare.py
-export QT_ROOT="/absolute/path/to/qt-5.15.18-with-wayland"
 cmake --preset ubuntu-x64 \
-  -DQT_ROOT="$QT_ROOT" \
   -DCOHAVORA_WEBRTC_PACKAGE_PROFILE="$PWD/deps/webrtc/metadata/package.json"
 cmake --build --preset ubuntu-x64
 ./out/build/ubuntu-x64/src/app/Cohavora
@@ -210,10 +207,10 @@ cmake --build --preset ubuntu-x64
 > When switching Qt SDKs on an existing build directory, pass `-U 'Qt5*_DIR' -U 'Qt6*_DIR' -DQT_ROOT="$QT_ROOT"`. [build/isolate_linux_jpeg.py](../../build/isolate_linux_jpeg.py) isolates internal Chromium JPEG symbol tables in the build directory without touching `deps/`.
 
 Key Linux full-UI platform boundaries:
-- **Wayland Screen / Window Share**: Uses ScreenCast Portal + PipeWire 1.0+ with static-frame throttling (`SPA_META_VideoDamage`; raw X11 capture is not wired yet); see [src/media/linux/README.md](../../src/media/linux/README.md).
+- **Screen / Window Share (Wayland & X11)**: Uses ScreenCast Portal + PipeWire 1.0+ on Wayland (with `SPA_META_VideoDamage` static-frame throttling; see [src/media/linux/README.md](../../src/media/linux/README.md)) and automatically falls back to native X11 capture ([src/media/linux/x11_capture.cpp](../../src/media/linux/x11_capture.cpp), dynamically loading `XShm` / `XComposite` / `XRandR`, also with static-frame throttling) outside Wayland portal sessions.
 - **System Audio Share**: PulseAudio playback monitor (`pipewire-pulse` compatible) on an independent `ScreenShareAudio` track (up to 32 mixed streams, self-process audio excluded). Enable explicitly for Release ABI with `-DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON` (kept `OFF` by default due to an upstream PulseAudio re-init reconnect limitation).
 - **Linux Hardware Video Encoding**: v5 SDK includes NVENC/CUDA, QSV/VAAPI DRM, and isolated `libcohavora_vaapi_runtime.so.1`; `COHAVORA_LINUX_HW_ENCODERS` defaults to `OFF`. See [build/prepare/README.md](../../build/prepare/README.md).
-- **Remote Control & Security**: Native Wayland supports initiating remote control (`Set1/E0` mapping); controlled-side input injection, shared annotation, local audio loopback test, and Linux E2EE Required remain disabled.
+- **Remote Control & Security**: Native Wayland supports initiating remote control (`Set1/E0` mapping; XCB controller keyboard mapping remains disabled pending verified XKB mapping); controlled-side input injection, shared annotation, local audio loopback test, and Linux E2EE Required remain disabled.
 - **Credential Storage**: Uses Secret Service (GNOME Keyring) with no plaintext fallback. Ubuntu 24.04 `gnome-keyring 46.1-2ubuntu0.2` has a known upstream crash when canceling an unlock prompt; leave "Remember login" unchecked in dev preview (see [packaging/linux/README.md](../../packaging/linux/README.md)).
 
 ---
@@ -349,7 +346,7 @@ Pass `--url` / `--token` or `LIVEKIT_URL` / `LIVEKIT_TOKEN`. `simple_room` requi
 | `src/platform/`, `src/update/` | Hardware probing, desktop shell/lock-screen/notification adapters, unified Ed25519 update manifest verification, Windows `WinVerifyTrust` Authenticode checks, and HarmonyOS bounded HAP verification |
 | `src/ui/`, `src/ui/tdesktop/` | Qt desktop UI (MVD lists/trees, theming, i18n, whiteboard, video canvas, telemetry charts) & UI toolkit submodule |
 | `src/e2ee/`, `src/rpc/`, `src/automation/` | E2EE key/frame state, RPC schemas, loopback-only automation WebSocket server |
-| `src/telemetry/` | Metrics, crash evidence / minidumps, stability ledger, log redaction, diagnostic bundle export |
+| `src/telemetry/`, `web/perf_score_dashboard/` | Metrics, default-off whitebox perf probes, crash evidence / minidumps, stability ledger, log redaction, diagnostic bundle export, and standalone loopback PassMark Perf Score Dashboard |
 | `android/` | Kotlin + Jetpack Compose multi-module Android project (`:app`, 6 `:core-*`, 7 `:feature-*`, and 3 optional `:plugin-*` modules: `:plugin-ai-litert`, `:plugin-ai-qnn`, `:plugin-asr`) |
 | `harmony/` | ArkTS / ArkUI multi-module HarmonyOS NEXT project (`entry`, 6 `core_*`, and 8 `feature_*` modules) plus `harmony/scripts/` (`stage_native_libs.py`, `verify_ohos_gates.py`, `verify_ohos_release.py`) |
 | `protos/` | LiveKit signaling, metrics, and Cohavora business Protobuf schemas |
@@ -362,7 +359,7 @@ Pass `--url` / `--token` or `LIVEKIT_URL` / `LIVEKIT_TOKEN`. `simple_room` requi
 
 - **Cannot find Visual Studio 18 2026 generator?** Ensure VS 2026 and a compatible CMake (3.28 minimum for presets, 4.3+ recommended) are installed; use a clean build directory when switching generators/architectures.
 - **Cannot find Asio, Protobuf, spdlog, yyjson, FlatBuffers, PFFFT, or mimalloc?** Verify `$env:VCPKG_ROOT` points to a bootstrapped vcpkg directory before first CMake configure so [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) installs cleanly.
-- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt SDKs (Qt 6.11.0 on Windows, and pinned Qt 5.15.18 or optional static Qt 6.11.0 on Ubuntu); standard dynamic system Qt installations cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
+- **Qt is already installed — why are dependencies still missing?** Desktop builds require the pinned static Qt SDKs (pinned static Qt 6.11.0 on both Windows and Ubuntu, with legacy custom Qt 5.15.18 compatibility on Ubuntu); standard dynamic system Qt installations cannot be substituted. Run `python build/prepare/prepare.py`, or see [build/prepare/README.md](../../build/prepare/README.md) to rebuild dependencies from source.
 - **Download failures — can I use local archives?** Yes: `python build/prepare/prepare.py --qt-archive "<path>" --webrtc-archive "<path>"`. File sizes and SHA-256 digests must match [libraries-archive.json](../../build/prepare/libraries-archive.json), [webrtc-package.json](../../build/prepare/webrtc-package.json), or [linux-packages.json](../../build/prepare/linux-packages.json).
 - **Can I configure offline?** Run `python build/configure.py --offline` once submodules, `deps/`, and vcpkg binary caches are already populated (cannot be combined with `--prepare-deps`).
 - **UI launches, but cannot join a meeting?** Confirm whether you are using direct LiveKit (`wss://...` + valid room JWT) or Cohavora business server mode (requires valid HTTPS server URL, or `--debug` for local `http://`).

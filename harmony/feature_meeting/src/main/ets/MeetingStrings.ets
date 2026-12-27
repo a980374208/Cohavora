@@ -45,120 +45,116 @@ const QOS_METRIC_LABELS_ZH: Record<string, string> = {
 
 export class MeetingStrings {
   private static isEn(): boolean {
-    return AppStrings.currentLanguageCode() === 'en';
+    return AppStrings.currentLanguageCode() !== 'zh';
   }
 
   public static noMeetingTitle(): string {
-    return MeetingStrings.isEn() ? 'No Active Meeting' : '当前暂无进行中会议';
+    return AppStrings.getOr('meeting.noMeetingTitle', '当前暂无进行中会议', 'No Active Meeting');
   }
 
   public static leave(): string {
-    return MeetingStrings.isEn() ? 'Leave' : '离开';
+    return AppStrings.getOr('meeting.leave', '离开', 'Leave');
   }
 
   public static mic(): string {
-    return MeetingStrings.isEn() ? 'Mic' : '麦克风';
+    return AppStrings.getOr('meeting.mic', '麦克风', 'Mic');
   }
 
   public static unmuted(): string {
-    return MeetingStrings.isEn() ? 'Mic On' : '解除静音';
+    return AppStrings.getOr('meeting.unmuted', '解除静音', 'Mic On');
   }
 
   public static muted(): string {
-    return MeetingStrings.isEn() ? 'Muted' : '静音';
+    return AppStrings.getOr('meeting.muted', '静音', 'Muted');
   }
 
   public static speaker(): string {
-    return MeetingStrings.isEn() ? 'Audio' : '扬声器';
+    return AppStrings.getOr('meeting.speaker', '扬声器', 'Audio');
   }
 
   public static camera(): string {
-    return MeetingStrings.isEn() ? 'Video' : '摄像头';
+    return AppStrings.getOr('meeting.camera', '摄像头', 'Video');
   }
 
   public static share(): string {
-    return MeetingStrings.isEn() ? 'Share' : '共享屏幕';
+    return AppStrings.getOr('meeting.share', '共享屏幕', 'Share');
   }
 
   public static sharing(): string {
-    return MeetingStrings.isEn() ? 'Sharing' : '共享中';
+    return AppStrings.getOr('meeting.sharing', '共享中', 'Sharing');
   }
 
   public static whiteboard(): string {
-    return MeetingStrings.isEn() ? 'Board' : '白板';
+    return AppStrings.getOr('meeting.whiteboard', '白板', 'Board');
   }
 
   public static chat(): string {
-    return MeetingStrings.isEn() ? 'Chat' : '聊天';
+    return AppStrings.getOr('meeting.chat', '聊天', 'Chat');
   }
 
   public static more(): string {
-    return MeetingStrings.isEn() ? 'More' : '更多';
+    return AppStrings.getOr('meeting.more', '更多', 'More');
   }
 
   public static participantsCount(count: number): string {
-    return MeetingStrings.isEn() ? `${count} in room` : `${count} 人参会`;
+    return AppStrings.formatOr('meeting.participantsCount_tpl0', '{0} 人参会', '{0} in room', count);
   }
 
   public static reconnecting(attempt: number): string {
-    return MeetingStrings.isEn() ? `Reconnecting (${attempt})...` : `网络重连中 (${attempt})...`;
+    return AppStrings.formatOr('meeting.reconnecting_tpl0', '网络重连中 ({0})...', 'Reconnecting ({0})...', attempt);
   }
 
   public static meetingConnecting(): string {
-    return MeetingStrings.isEn() ? 'Connecting' : '正在连接';
+    return AppStrings.getOr('meeting.meetingConnecting', '正在连接', 'Connecting');
   }
 
   public static audioOutputChanged(label: string): string {
-    return MeetingStrings.isEn() ? `Audio output: ${label}` : `音频输出：${label}`;
+    return AppStrings.formatOr('meeting.audioOutputChanged_tpl0', '音频输出：{0}', 'Audio output: {0}', label);
   }
 
   public static e2eeActive(): string {
-    return MeetingStrings.isEn() ? 'E2EE On' : '端到端加密';
+    return AppStrings.getOr('meeting.e2eeActive', '端到端加密', 'E2EE On');
   }
 
   public static localSharingStageTitle(): string {
-    return MeetingStrings.isEn() ? 'You are sharing your screen' : '你正在共享本地屏幕';
+    return AppStrings.getOr('meeting.localSharingStageTitle', '你正在共享本地屏幕', 'You are sharing your screen');
   }
 
   public static localSharePaused(): string {
-    return MeetingStrings.isEn() ? 'Screen share is paused' : '屏幕共享已暂停';
+    return AppStrings.getOr('meeting.localSharePaused', '屏幕共享已暂停', 'Screen share is paused');
   }
 
   public static remoteShareTitle(name: string): string {
-    const label: string = name.trim().length > 0 ? name : (MeetingStrings.isEn() ? 'Participant' : '参会成员');
-    return MeetingStrings.isEn() ? `${label} is sharing` : `${label} 正在共享屏幕`;
+    const label: string = name.trim().length > 0 ? name : (AppStrings.getOr('meeting.remoteShareTitle', '参会成员', 'Participant'));
+    return AppStrings.formatOr('meeting.remoteShareTitle_tpl0', '{0} 正在共享屏幕', '{0} is sharing', label);
   }
 
   public static annotateBtn(): string {
-    return MeetingStrings.isEn() ? 'Annotate' : '批注';
+    return AppStrings.getOr('meeting.annotateBtn', '批注', 'Annotate');
   }
 
   public static shareConsoleBtn(): string {
-    return MeetingStrings.isEn() ? 'Share Console' : '共享控制台';
+    return AppStrings.getOr('meeting.shareConsoleBtn', '共享控制台', 'Share Console');
   }
 
   public static rotateBtn(): string {
-    return MeetingStrings.isEn() ? 'Rotate' : '旋转';
+    return AppStrings.getOr('meeting.rotateBtn', '旋转', 'Rotate');
   }
 
   public static moreSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'More Meeting Actions' : '更多会中操作';
+    return AppStrings.getOr('meeting.moreSheetTitle', '更多会中操作', 'More Meeting Actions');
   }
 
   public static moreRendererSummary(activeSurfaces: number): string {
-    return MeetingStrings.isEn()
-      ? `GLES2 Zero-Copy Ready · ${activeSurfaces} bound surfaces`
-      : `GLES2 零拷贝就绪 · 绑定画面 ${activeSurfaces} 路`;
+    return AppStrings.formatOr('meeting.moreRendererSummary_tpl0', 'GLES2 零拷贝就绪 · 绑定画面 {0} 路', 'GLES2 Zero-Copy Ready · {0} bound surfaces', activeSurfaces);
   }
 
   public static moreRendererFrames(hwFrames: number, cpuFrames: number, droppedFrames: number): string {
-    return MeetingStrings.isEn()
-      ? `Zero-copy ${hwFrames} frames · GPU I420 ${cpuFrames} frames · Dropped ${droppedFrames}`
-      : `零拷贝 ${hwFrames} 帧 · GPU I420 ${cpuFrames} 帧 · 丢弃 ${droppedFrames} 帧`;
+    return AppStrings.formatOr('meeting.moreRendererFrames_tpl0', '零拷贝 {0} 帧 · GPU I420 {1} 帧 · 丢弃 {2} 帧', 'Zero-copy {0} frames · GPU I420 {1} frames · Dropped {2}', hwFrames, cpuFrames, droppedFrames);
   }
 
   public static moreParticipantsTile(count: number): string {
-    return MeetingStrings.isEn() ? `Participants (${count})` : `参会人 (${count})`;
+    return AppStrings.formatOr('meeting.moreParticipantsTile_tpl0', '参会人 ({0})', 'Participants ({0})', count);
   }
 
   public static moreCaptionsTile(visible: boolean): string {
@@ -176,11 +172,11 @@ export class MeetingStrings {
   }
 
   public static moreCopilotTile(): string {
-    return MeetingStrings.isEn() ? 'AI Copilot & Minutes' : 'AI 助手与纪要';
+    return AppStrings.getOr('meeting.moreCopilotTile', 'AI 助手与纪要', 'AI Copilot & Minutes');
   }
 
   public static moreAnnotationTile(): string {
-    return MeetingStrings.isEn() ? 'Screen Annotation' : '屏幕批注';
+    return AppStrings.getOr('meeting.moreAnnotationTile', '屏幕批注', 'Screen Annotation');
   }
 
   public static moreRecordingTile(active: boolean, elapsedText: string): string {
@@ -198,15 +194,15 @@ export class MeetingStrings {
   }
 
   public static moreRecordingReadySummary(): string {
-    return MeetingStrings.isEn() ? 'Local recording ready to export (.wav)' : '已完成本地录音，可导出保存 (.wav)';
+    return AppStrings.getOr('meeting.moreRecordingReadySummary', '已完成本地录音，可导出保存 (.wav)', 'Local recording ready to export (.wav)');
   }
 
   public static moreAudioOutputTile(routeLabel: string): string {
-    return MeetingStrings.isEn() ? `Audio: ${routeLabel}` : `播放：${routeLabel}`;
+    return AppStrings.formatOr('meeting.moreAudioOutputTile_tpl0', '播放：{0}', 'Audio: {0}', routeLabel);
   }
 
   public static moreTelemetryTile(): string {
-    return MeetingStrings.isEn() ? 'A/V Statistics' : '音视频统计';
+    return AppStrings.getOr('meeting.moreTelemetryTile', '音视频统计', 'A/V Statistics');
   }
 
   public static moreShareProtectionTile(sharingActive: boolean): string {
@@ -233,31 +229,31 @@ export class MeetingStrings {
   }
 
   public static moreShareConsoleTile(): string {
-    return MeetingStrings.isEn() ? 'Share Console' : '共享观看台';
+    return AppStrings.getOr('meeting.moreShareConsoleTile', '共享观看台', 'Share Console');
   }
 
   public static morePipTile(): string {
-    return MeetingStrings.isEn() ? 'Picture-in-Picture' : '画中画';
+    return AppStrings.getOr('meeting.morePipTile', '画中画', 'Picture-in-Picture');
   }
 
   public static moreSwitchCameraTile(): string {
-    return MeetingStrings.isEn() ? 'Flip Camera' : '切换镜头';
+    return AppStrings.getOr('meeting.moreSwitchCameraTile', '切换镜头', 'Flip Camera');
   }
 
   public static moreDtmfTile(): string {
-    return MeetingStrings.isEn() ? 'SIP Dialpad' : 'SIP 拨号';
+    return AppStrings.getOr('meeting.moreDtmfTile', 'SIP 拨号', 'SIP Dialpad');
   }
 
   public static moreE2eeRecoverTile(): string {
-    return MeetingStrings.isEn() ? 'Recover Key' : '重输共享密钥';
+    return AppStrings.getOr('meeting.moreE2eeRecoverTile', '重输共享密钥', 'Recover Key');
   }
 
   public static moreSettingsTile(): string {
-    return MeetingStrings.isEn() ? 'Meeting Settings' : '会中设置';
+    return AppStrings.getOr('meeting.moreSettingsTile', '会中设置', 'Meeting Settings');
   }
 
   public static remoteHandRaised(name: string, count: number): string {
-    if (count === 1) return MeetingStrings.isEn() ? `${name} raised a hand · View participants` : `${name} 举手请求发言 · 查看成员`;
+    if (count === 1) return AppStrings.formatOr('meeting.remoteHandRaised_tpl0', '{0} 举手请求发言 · 查看成员', '{0} raised a hand · View participants', name);
     return MeetingStrings.isEn() ? `${count} participants raised a hand · View participants` :
       `${name} 等 ${count} 人举手 · 查看成员`;
   }
@@ -270,31 +266,31 @@ export class MeetingStrings {
   }
 
   public static raisedHandCount(count: number): string {
-    return MeetingStrings.isEn() ? `Hands raised: ${count}` : `${count} 人举手`;
+    return AppStrings.formatOr('meeting.raisedHandCount_tpl0', '{0} 人举手', 'Hands raised: {0}', count);
   }
 
   public static handRaisedTopBadge(): string {
-    return MeetingStrings.isEn() ? 'Hand Up' : '已举手';
+    return AppStrings.getOr('meeting.handRaisedTopBadge', '已举手', 'Hand Up');
   }
 
   public static participantsTile(): string {
-    return MeetingStrings.isEn() ? 'Participants & Moderation' : '参会成员与会控';
+    return AppStrings.getOr('meeting.participantsTile', '参会成员与会控', 'Participants & Moderation');
   }
 
   public static audioRouteTile(): string {
-    return MeetingStrings.isEn() ? 'Audio Output Route' : '音频输出路由';
+    return AppStrings.getOr('meeting.audioRouteTile', '音频输出路由', 'Audio Output Route');
   }
 
   public static shareProtectionTile(): string {
-    return MeetingStrings.isEn() ? 'Share Protection & Privacy' : '共享隐私与保护设置';
+    return AppStrings.getOr('meeting.shareProtectionTile', '共享隐私与保护设置', 'Share Protection & Privacy');
   }
 
   public static shareConsoleTile(): string {
-    return MeetingStrings.isEn() ? 'Open Share Console' : '打开屏幕共享控制台';
+    return AppStrings.getOr('meeting.shareConsoleTile', '打开屏幕共享控制台', 'Open Share Console');
   }
 
   public static switchCameraTile(): string {
-    return MeetingStrings.isEn() ? 'Flip Camera' : '切换前后摄像头';
+    return AppStrings.getOr('meeting.switchCameraTile', '切换前后摄像头', 'Flip Camera');
   }
 
   public static raiseHandTile(raised: boolean): string {
@@ -319,135 +315,131 @@ export class MeetingStrings {
   }
 
   public static voiceModeBanner(): string {
-    return MeetingStrings.isEn() ? 'Voice Only Mode Active — video rendering paused' : '纯语音模式运行中 — 已暂停视频流渲染';
+    return AppStrings.getOr('meeting.voiceModeBanner', '纯语音模式运行中 — 已暂停视频流渲染', 'Voice Only Mode Active — video rendering paused');
   }
 
   public static minutesTile(): string {
-    return MeetingStrings.isEn() ? 'Live Captions & AI Minutes' : '实时字幕与 AI 纪要';
+    return AppStrings.getOr('meeting.minutesTile', '实时字幕与 AI 纪要', 'Live Captions & AI Minutes');
   }
 
   public static e2eeRecoverTile(): string {
-    return MeetingStrings.isEn() ? 'Recover E2EE Key' : '端到端加密密钥恢复';
+    return AppStrings.getOr('meeting.e2eeRecoverTile', '端到端加密密钥恢复', 'Recover E2EE Key');
   }
 
   public static audioRouteSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'Select Audio Route' : '选择音频输出设备';
+    return AppStrings.getOr('meeting.audioRouteSheetTitle', '选择音频输出设备', 'Select Audio Route');
   }
 
   public static e2eeSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'E2EE Key Recovery' : '端到端加密密钥恢复';
+    return AppStrings.getOr('meeting.e2eeSheetTitle', '端到端加密密钥恢复', 'E2EE Key Recovery');
   }
 
   public static e2eeSheetHint(): string {
-    return MeetingStrings.isEn()
-      ? 'Enter the shared meeting passphrase to re-derive frame encryption keys.'
-      : '输入会议预设口令重新派生媒体帧加密密钥，用于处理重连后的解密校验异常。';
+    return AppStrings.getOr('meeting.e2eeSheetHint', '输入会议预设口令重新派生媒体帧加密密钥，用于处理重连后的解密校验异常。', 'Enter the shared meeting passphrase to re-derive frame encryption keys.');
   }
 
   public static e2eeInputPlaceholder(): string {
-    return MeetingStrings.isEn() ? 'Passphrase...' : '输入加密口令...';
+    return AppStrings.getOr('meeting.e2eeInputPlaceholder', '输入加密口令...', 'Passphrase...');
   }
 
   public static e2eeSubmit(): string {
-    return MeetingStrings.isEn() ? 'Apply Recovery Key' : '验证并恢复密钥';
+    return AppStrings.getOr('meeting.e2eeSubmit', '验证并恢复密钥', 'Apply Recovery Key');
   }
 
   public static e2eeSuccess(): string {
-    return MeetingStrings.isEn() ? 'Key epoch refreshed' : '密钥纪元已更新';
+    return AppStrings.getOr('meeting.e2eeSuccess', '密钥纪元已更新', 'Key epoch refreshed');
   }
 
   public static e2eeFailed(): string {
-    return MeetingStrings.isEn() ? 'Empty or invalid passphrase' : '口令不能为空或密钥派生失败';
+    return AppStrings.getOr('meeting.e2eeFailed', '口令不能为空或密钥派生失败', 'Empty or invalid passphrase');
   }
 
   public static leaveSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'Leave Meeting?' : '离开或结束会议';
+    return AppStrings.getOr('meeting.leaveSheetTitle', '离开或结束会议', 'Leave Meeting?');
   }
 
   public static leaveSheetSubtitle(): string {
-    return MeetingStrings.isEn()
-      ? 'You can leave only yourself or end the room for everyone if you are host.'
-      : '你可以仅自己退出会议，或作为主持人一键结束全体成员会议。';
+    return AppStrings.getOr('meeting.leaveSheetSubtitle', '你可以仅自己退出会议，或作为主持人一键结束全体成员会议。', 'You can leave only yourself or end the room for everyone if you are host.');
   }
 
   public static leaveOnly(): string {
-    return MeetingStrings.isEn() ? 'Leave Only' : '仅自己离开';
+    return AppStrings.getOr('meeting.leaveOnly', '仅自己离开', 'Leave Only');
   }
 
   public static endForAll(): string {
-    return MeetingStrings.isEn() ? 'End Meeting for All' : '全员结束会议';
+    return AppStrings.getOr('meeting.endForAll', '全员结束会议', 'End Meeting for All');
   }
 
   public static cancel(): string {
-    return MeetingStrings.isEn() ? 'Cancel' : '取消';
+    return AppStrings.getOr('meeting.cancel', '取消', 'Cancel');
   }
 
   public static participantsTitle(): string {
-    return MeetingStrings.isEn() ? 'Participants' : '参会成员';
+    return AppStrings.getOr('meeting.participantsTitle', '参会成员', 'Participants');
   }
 
   public static muteAll(): string {
-    return MeetingStrings.isEn() ? 'Mute All' : '全体静音';
+    return AppStrings.getOr('meeting.muteAll', '全体静音', 'Mute All');
   }
 
   public static unmuteAll(): string {
-    return MeetingStrings.isEn() ? 'Unmute All' : '解除全员静音';
+    return AppStrings.getOr('meeting.unmuteAll', '解除全员静音', 'Unmute All');
   }
 
   public static hostBadge(): string {
-    return MeetingStrings.isEn() ? 'Host' : '主持人';
+    return AppStrings.getOr('meeting.hostBadge', '主持人', 'Host');
   }
 
   public static youBadge(): string {
-    return MeetingStrings.isEn() ? 'You' : '我';
+    return AppStrings.getOr('meeting.youBadge', '我', 'You');
   }
 
   public static handRaisedBadge(): string {
-    return MeetingStrings.isEn() ? 'Hand' : '举手';
+    return AppStrings.getOr('meeting.handRaisedBadge', '举手', 'Hand');
   }
 
   public static muteOne(): string {
-    return MeetingStrings.isEn() ? 'Mute' : '静音';
+    return AppStrings.getOr('meeting.muteOne', '静音', 'Mute');
   }
 
   public static spotlightOne(): string {
-    return MeetingStrings.isEn() ? 'Spotlight' : '焦点';
+    return AppStrings.getOr('meeting.spotlightOne', '焦点', 'Spotlight');
   }
 
   public static removeOne(): string {
-    return MeetingStrings.isEn() ? 'Remove' : '移除';
+    return AppStrings.getOr('meeting.removeOne', '移除', 'Remove');
   }
 
   public static chatTitle(): string {
-    return MeetingStrings.isEn() ? 'Meeting Chat' : '会议群聊';
+    return AppStrings.getOr('meeting.chatTitle', '会议群聊', 'Meeting Chat');
   }
 
   public static chatCountBadge(count: number): string {
-    return MeetingStrings.isEn() ? `${count}` : `${count} 条`;
+    return AppStrings.formatOr('meeting.chatCountBadge_tpl0', '{0} 条', '{0}', count);
   }
 
   public static chatCloseBtn(): string {
-    return MeetingStrings.isEn() ? 'Close' : '关闭';
+    return AppStrings.getOr('meeting.chatCloseBtn', '关闭', 'Close');
   }
 
   public static chatEmpty(): string {
-    return MeetingStrings.isEn() ? 'No messages yet' : '暂无聊天消息，发一条打个招呼吧';
+    return AppStrings.getOr('meeting.chatEmpty', '暂无聊天消息，发一条打个招呼吧', 'No messages yet');
   }
 
   public static chatInputPlaceholder(): string {
-    return MeetingStrings.isEn() ? 'Send message to room...' : '发送消息给参会成员...';
+    return AppStrings.getOr('meeting.chatInputPlaceholder', '发送消息给参会成员...', 'Send message to room...');
   }
 
   public static attachFile(): string {
-    return MeetingStrings.isEn() ? 'File' : '文件';
+    return AppStrings.getOr('meeting.attachFile', '文件', 'File');
   }
 
   public static send(): string {
-    return MeetingStrings.isEn() ? 'Send' : '发送';
+    return AppStrings.getOr('meeting.send', '发送', 'Send');
   }
 
   public static minutesSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'Live Captions & AI Minutes' : '实时转写与 AI 会议纪要';
+    return AppStrings.getOr('meeting.minutesSheetTitle', '实时转写与 AI 会议纪要', 'Live Captions & AI Minutes');
   }
 
   public static captionsToggle(enabled: boolean): string {
@@ -458,61 +450,61 @@ export class MeetingStrings {
   }
 
   public static generateMinutes(): string {
-    return MeetingStrings.isEn() ? 'Generate AI Minutes' : '生成 AI 会议纪要';
+    return AppStrings.getOr('meeting.generateMinutes', '生成 AI 会议纪要', 'Generate AI Minutes');
   }
 
   public static generatingMinutes(): string {
-    return MeetingStrings.isEn() ? 'Summarizing...' : '正在总结纪要...';
+    return AppStrings.getOr('meeting.generatingMinutes', '正在总结纪要...', 'Summarizing...');
   }
 
   public static transcriptsEmpty(): string {
-    return MeetingStrings.isEn() ? 'Turn on captions to stream live speech segments' : '开启实时字幕后，会议发言转写将在此实时滚动呈现';
+    return AppStrings.getOr('meeting.transcriptsEmpty', '开启实时字幕后，会议发言转写将在此实时滚动呈现', 'Turn on captions to stream live speech segments');
   }
 
   public static selectedRouteBadge(): string {
-    return MeetingStrings.isEn() ? 'Active' : '当前';
+    return AppStrings.getOr('meeting.selectedRouteBadge', '当前', 'Active');
   }
 
   public static privateBadge(): string {
-    return MeetingStrings.isEn() ? 'Private' : '私聊';
+    return AppStrings.getOr('meeting.privateBadge', '私聊', 'Private');
   }
 
   public static messageRecalled(): string {
-    return MeetingStrings.isEn() ? 'Message recalled' : '该消息已撤回';
+    return AppStrings.getOr('meeting.messageRecalled', '该消息已撤回', 'Message recalled');
   }
 
   public static recallAction(): string {
-    return MeetingStrings.isEn() ? 'Recall' : '撤回';
+    return AppStrings.getOr('meeting.recallAction', '撤回', 'Recall');
   }
 
   public static transferFailedLabel(): string {
-    return MeetingStrings.isEn() ? 'Transfer failed' : '传输失败';
+    return AppStrings.getOr('meeting.transferFailedLabel', '传输失败', 'Transfer failed');
   }
 
   public static attachmentOpenBtn(): string {
-    return MeetingStrings.isEn() ? 'Preview' : '预览';
+    return AppStrings.getOr('meeting.attachmentOpenBtn', '预览', 'Preview');
   }
 
   public static attachmentSaveBtn(): string {
-    return MeetingStrings.isEn() ? 'Save As' : '另存为';
+    return AppStrings.getOr('meeting.attachmentSaveBtn', '另存为', 'Save As');
   }
 
   public static attachmentSavedToast(name: string): string {
-    return MeetingStrings.isEn() ? `Saved: ${name}` : `已保存：${name}`;
+    return AppStrings.formatOr('meeting.attachmentSavedToast_tpl0', '已保存：{0}', 'Saved: {0}', name);
   }
 
   public static layoutLabel(mode: string): string {
     if (mode === 'pip') {
-      return MeetingStrings.isEn() ? 'PiP' : '画中画';
+      return AppStrings.getOr('meeting.layoutLabel', '画中画', 'PiP');
     }
     if (mode === 'speaker') {
-      return MeetingStrings.isEn() ? 'Speaker' : '演讲者';
+      return AppStrings.getOr('meeting.layoutLabel_1', '演讲者', 'Speaker');
     }
-    return MeetingStrings.isEn() ? 'Grid' : '宫格';
+    return AppStrings.getOr('meeting.layoutLabel_2', '宫格', 'Grid');
   }
 
   public static manualPipBtn(): string {
-    return MeetingStrings.isEn() ? 'Float' : '小窗';
+    return AppStrings.getOr('meeting.manualPipBtn', '小窗', 'Float');
   }
 
   public static landscapeBtn(locked: boolean): string {
@@ -523,7 +515,7 @@ export class MeetingStrings {
   }
 
   public static copiedMeetingIdToast(id: string): string {
-    return MeetingStrings.isEn() ? `Copied meeting ID: ${id}` : `已复制会议号：${id}`;
+    return AppStrings.formatOr('meeting.copiedMeetingIdToast_tpl0', '已复制会议号：{0}', 'Copied meeting ID: {0}', id);
   }
 
   public static recBadgeText(paused: boolean, durText: string): string {
@@ -541,23 +533,23 @@ export class MeetingStrings {
   }
 
   public static exportRecordingTile(): string {
-    return MeetingStrings.isEn() ? 'Export Local Recording (.wav)' : '导出本地会议录音 (.wav)';
+    return AppStrings.getOr('meeting.exportRecordingTile', '导出本地会议录音 (.wav)', 'Export Local Recording (.wav)');
   }
 
   public static recordingSavedToast(): string {
-    return MeetingStrings.isEn() ? 'Recording exported' : '录音已成功导出';
+    return AppStrings.getOr('meeting.recordingSavedToast', '录音已成功导出', 'Recording exported');
   }
 
   public static noRecordingAvailableToast(): string {
-    return MeetingStrings.isEn() ? 'No recorded WAV file available yet' : '暂无可导出的本地录音文件';
+    return AppStrings.getOr('meeting.noRecordingAvailableToast', '暂无可导出的本地录音文件', 'No recorded WAV file available yet');
   }
 
   public static pinBadge(): string {
-    return MeetingStrings.isEn() ? 'PIN' : '已固定';
+    return AppStrings.getOr('meeting.pinBadge', '已固定', 'PIN');
   }
 
   public static jumpPage(): string {
-    return MeetingStrings.isEn() ? 'Go to page' : '跳转到页';
+    return AppStrings.getOr('meeting.jumpPage', '跳转到页', 'Go to page');
   }
 
   public static pageAction(forward: boolean): string {
@@ -565,380 +557,353 @@ export class MeetingStrings {
   }
 
   public static pageIndicator(page: number, total: number): string {
-    return MeetingStrings.isEn() ? `Page ${page}/${total}` : `第 ${page}/${total} 页`;
+    return AppStrings.formatOr('meeting.pageIndicator_tpl0', '第 {0}/{1} 页', 'Page {0}/{1}', page, total);
   }
 
   public static chatEveryoneOption(): string {
-    return MeetingStrings.isEn() ? 'Everyone' : '所有人';
+    return AppStrings.getOr('meeting.chatEveryoneOption', '所有人', 'Everyone');
   }
 
   public static chatRecipientPrefix(name: string): string {
-    return MeetingStrings.isEn() ? `To: ${name}` : `发送给：${name}`;
+    return AppStrings.formatOr('meeting.chatRecipientPrefix_tpl0', '发送给：{0}', 'To: {0}', name);
   }
 
   public static qosDrawerTitle(): string {
-    return MeetingStrings.isEn() ? 'Network & Media Telemetry' : '网络质量与媒体遥测';
+    return AppStrings.getOr('meeting.qosDrawerTitle', '网络质量与媒体遥测', 'Network & Media Telemetry');
   }
 
   public static qosTabOverview(): string {
-    return MeetingStrings.isEn() ? 'Network' : '网络';
+    return AppStrings.getOr('meeting.qosTabOverview', '网络', 'Network');
   }
 
   public static qosTabVideo(): string {
-    return MeetingStrings.isEn() ? 'Video' : '视频详情';
+    return AppStrings.getOr('meeting.qosTabVideo', '视频详情', 'Video');
   }
 
   public static qosTabAudio(): string {
-    return MeetingStrings.isEn() ? 'Audio' : '音频详情';
+    return AppStrings.getOr('meeting.qosTabAudio', '音频详情', 'Audio');
   }
 
   public static qosTabDiagnostics(): string {
-    return MeetingStrings.isEn() ? 'Render / Diagnostics' : '渲染与诊断';
+    return AppStrings.getOr('meeting.qosTabDiagnostics', '渲染与诊断', 'Render / Diagnostics');
   }
 
   public static qosTabFrameTrace(): string {
-    return MeetingStrings.isEn() ? 'Frame Trace' : '同帧追踪';
+    return AppStrings.getOr('meeting.qosTabFrameTrace', '同帧追踪', 'Frame Trace');
   }
 
   public static ftTitle(): string {
-    return MeetingStrings.isEn() ? 'Sampled Frame Trace' : '同帧抽样追踪';
+    return AppStrings.getOr('meeting.ftTitle', '同帧抽样追踪', 'Sampled Frame Trace');
   }
 
   public static ftModeOff(): string {
-    return MeetingStrings.isEn() ? 'Off' : '关闭';
+    return AppStrings.getOr('meeting.ftModeOff', '关闭', 'Off');
   }
 
   public static ftModeNormal(): string {
-    return MeetingStrings.isEn() ? 'Normal (1 Hz)' : '常规 (1 Hz)';
+    return AppStrings.getOr('meeting.ftModeNormal', '常规 (1 Hz)', 'Normal (1 Hz)');
   }
 
   public static ftModeDiagnostic(): string {
-    return MeetingStrings.isEn() ? 'Diag (5 Hz · 30s)' : '诊断 (5 Hz · 30秒)';
+    return AppStrings.getOr('meeting.ftModeDiagnostic', '诊断 (5 Hz · 30秒)', 'Diag (5 Hz · 30s)');
   }
 
   public static ftModeDiagRem(seconds: number): string {
-    return MeetingStrings.isEn() ? `Diag ${seconds}s` : `诊断 ${seconds}秒`;
+    return AppStrings.formatOr('meeting.ftModeDiagRem_tpl0', '诊断 {0}秒', 'Diag {0}s', seconds);
   }
 
   public static ftRefresh(): string {
-    return MeetingStrings.isEn() ? 'Refresh' : '刷新';
+    return AppStrings.getOr('meeting.ftRefresh', '刷新', 'Refresh');
   }
 
   public static ftOffHint(): string {
-    return MeetingStrings.isEn()
-      ? 'Frame trace is off. No TX sampling or packet trailers run in the background.'
-      : '同帧追踪已关闭，后台零发端抽样与零包尾开销。';
+    return AppStrings.getOr('meeting.ftOffHint', '同帧追踪已关闭，后台零发端抽样与零包尾开销。', 'Frame trace is off. No TX sampling or packet trailers run in the background.');
   }
 
   public static ftPlatformHint(): string {
-    return MeetingStrings.isEn()
-      ? 'HarmonyOS 6.0.0(20) measures up to EGL submit (T01→T19); without a native display presentation timestamp API, T20 stays unavailable (never fabricated).'
-      : 'HarmonyOS 6.0.0(20) 当前实测至 EGL 提交终点 (T01→T19)；因无系统确认上屏时间戳接口，T20 保持不可用（绝不捏造）。';
+    return AppStrings.getOr('meeting.ftPlatformHint', 'HarmonyOS 6.0.0(20) 当前实测至 EGL 提交终点 (T01→T19)；因无系统确认上屏时间戳接口，T20 保持不可用（绝不捏造）。', 'HarmonyOS 6.0.0(20) measures up to EGL submit (T01→T19); without a native display presentation timestamp API, T20 stays unavailable (never fabricated).');
   }
 
   public static ftGateLabel(): string {
-    return MeetingStrings.isEn() ? 'Trailer gate' : '包尾门控';
+    return AppStrings.getOr('meeting.ftGateLabel', '包尾门控', 'Trailer gate');
   }
 
   public static ftGateText(gate: string): string {
     if (gate === 'open') {
-      return MeetingStrings.isEn() ? 'Open' : '已开启';
+      return AppStrings.getOr('meeting.ftGateText', '已开启', 'Open');
     }
     if (gate === 'open_sfu_verified') {
-      return MeetingStrings.isEn() ? 'Open (SFU verified)' : '已开启（SFU 已验证）';
+      return AppStrings.getOr('meeting.ftGateText_1', '已开启（SFU 已验证）', 'Open (SFU verified)');
     }
     if (gate === 'blocked_no_local_trailer') {
-      return MeetingStrings.isEn() ? 'Blocked: no local trailer' : '已阻断：本地包尾未开启';
+      return AppStrings.getOr('meeting.ftGateText_2', '已阻断：本地包尾未开启', 'Blocked: no local trailer');
     }
     if (gate === 'blocked_no_track_frame_id') {
-      return MeetingStrings.isEn() ? 'Blocked: no frame ID' : '已阻断：轨未启用帧标识';
+      return AppStrings.getOr('meeting.ftGateText_3', '已阻断：轨未启用帧标识', 'Blocked: no frame ID');
     }
     if (gate === 'blocked_no_capable_peer') {
-      return MeetingStrings.isEn() ? 'Blocked: no capable peer' : '已阻断：无支持的对端';
+      return AppStrings.getOr('meeting.ftGateText_4', '已阻断：无支持的对端', 'Blocked: no capable peer');
     }
     if (gate === 'blocked_mixed_client') {
-      return MeetingStrings.isEn() ? 'Blocked: mixed clients' : '已阻断：混部未验证剥离';
+      return AppStrings.getOr('meeting.ftGateText_5', '已阻断：混部未验证剥离', 'Blocked: mixed clients');
     }
-    return MeetingStrings.isEn() ? 'Disabled' : '已禁用';
+    return AppStrings.getOr('meeting.ftGateText_6', '已禁用', 'Disabled');
   }
 
   public static ftGateHint(gate: string): string {
     if (gate === 'open') {
-      return MeetingStrings.isEn()
-        ? 'Trailer gate is open; sampled frames carry cross-peer frame IDs.'
-        : '包尾门控已开启；抽样帧正在携带跨端帧标识。';
+      return AppStrings.getOr('meeting.ftGateHint', '包尾门控已开启；抽样帧正在携带跨端帧标识。', 'Trailer gate is open; sampled frames carry cross-peer frame IDs.');
     }
     if (gate === 'open_sfu_verified') {
-      return MeetingStrings.isEn()
-        ? 'Trailer gate is open (mixed-client SFU stripping verified).'
-        : '包尾门控已开启（已验证混部 SFU 剥离能力）。';
+      return AppStrings.getOr('meeting.ftGateHint_1', '包尾门控已开启（已验证混部 SFU 剥离能力）。', 'Trailer gate is open (mixed-client SFU stripping verified).');
     }
     if (gate === 'blocked_no_local_trailer') {
-      return MeetingStrings.isEn()
-        ? 'Local packet trailer was disabled when joining this room. Enable tracing and rejoin to tag TX/RX frames.'
-        : '本次入会未启用本地包尾。如需标记收发抽样帧，请在开启追踪后重新入会。';
+      return AppStrings.getOr('meeting.ftGateHint_2', '本次入会未启用本地包尾。如需标记收发抽样帧，请在开启追踪后重新入会。', 'Local packet trailer was disabled when joining this room. Enable tracing and rejoin to tag TX/RX frames.');
     }
     if (gate === 'blocked_no_track_frame_id') {
-      return MeetingStrings.isEn()
-        ? 'No unmuted local video track publishes frame_id metadata yet.'
-        : '当前无未静音且启用 frame_id 的本地视频轨。';
+      return AppStrings.getOr('meeting.ftGateHint_3', '当前无未静音且启用 frame_id 的本地视频轨。', 'No unmuted local video track publishes frame_id metadata yet.');
     }
     if (gate === 'blocked_no_capable_peer') {
-      return MeetingStrings.isEn()
-        ? 'Waiting for a peer advertising cohavora.telemetry.ft.v1 support.'
-        : '正在等待对端通告支持 cohavora.telemetry.ft.v1。';
+      return AppStrings.getOr('meeting.ftGateHint_4', '正在等待对端通告支持 cohavora.telemetry.ft.v1。', 'Waiting for a peer advertising cohavora.telemetry.ft.v1 support.');
     }
     if (gate === 'blocked_mixed_client') {
-      return MeetingStrings.isEn()
-        ? 'Mixed-client room blocked until SFU trailer stripping is verified.'
-        : '混部房间暂未验证 SFU 剥离能力，已安全阻断。';
+      return AppStrings.getOr('meeting.ftGateHint_5', '混部房间暂未验证 SFU 剥离能力，已安全阻断。', 'Mixed-client room blocked until SFU trailer stripping is verified.');
     }
-    return MeetingStrings.isEn()
-      ? 'Tracing is off; packet trailers and sampler queues are idle.'
-      : '追踪已关闭；包尾发送与抽样队列处于空闲状态。';
+    return AppStrings.getOr('meeting.ftGateHint_6', '追踪已关闭；包尾发送与抽样队列处于空闲状态。', 'Tracing is off; packet trailers and sampler queues are idle.');
   }
 
   public static ftTrailerStripped(): string {
-    return MeetingStrings.isEn()
-      ? 'Warning: SFU or forwarding path appears to strip packet trailers on this track.'
-      : '警告：检测到 SFU 或转发链路疑似剥离了该轨道的包尾。';
+    return AppStrings.getOr('meeting.ftTrailerStripped', '警告：检测到 SFU 或转发链路疑似剥离了该轨道的包尾。', 'Warning: SFU or forwarding path appears to strip packet trailers on this track.');
   }
 
   public static ftClockLabel(): string {
-    return MeetingStrings.isEn() ? 'Clock sync' : '跨端校时';
+    return AppStrings.getOr('meeting.ftClockLabel', '跨端校时', 'Clock sync');
   }
 
   public static ftClockWaiting(): string {
-    return MeetingStrings.isEn() ? 'Waiting' : '等待对端';
+    return AppStrings.getOr('meeting.ftClockWaiting', '等待对端', 'Waiting');
   }
 
   public static ftClockText(state: string): string {
     if (state === 'valid') {
-      return MeetingStrings.isEn() ? 'Valid' : '有效';
+      return AppStrings.getOr('meeting.ftClockText', '有效', 'Valid');
     }
     if (state === 'warming_up') {
-      return MeetingStrings.isEn() ? 'Warming up' : '预热中';
+      return AppStrings.getOr('meeting.ftClockText_1', '预热中', 'Warming up');
     }
     if (state === 'uncertain') {
-      return MeetingStrings.isEn() ? 'Uncertain' : '约';
+      return AppStrings.getOr('meeting.ftClockText_2', '约', 'Uncertain');
     }
     if (state === 'stale') {
-      return MeetingStrings.isEn() ? 'Stale' : '已过期';
+      return AppStrings.getOr('meeting.ftClockText_3', '已过期', 'Stale');
     }
-    return MeetingStrings.isEn() ? 'Invalid' : '无效';
+    return AppStrings.getOr('meeting.ftClockText_4', '无效', 'Invalid');
   }
 
   public static ftClockNotValidHint(stateText: string, samples: number): string {
-    return MeetingStrings.isEn()
-      ? `Clock sync is ${stateText} (${samples} samples); one-way network and E2E totals stay unavailable until Valid.`
-      : `当前跨端校时为「${stateText}」（样本 ${samples} 个）；达到「有效」前单向网络耗时与端到端总耗时保持不可用。`;
+    return AppStrings.formatOr('meeting.ftClockNotValidHint_tpl0', '当前跨端校时为「{0}」（样本 {1} 个）；达到「有效」前单向网络耗时与端到端总耗时保持不可用。', 'Clock sync is {0} ({1} samples); one-way network and E2E totals stay unavailable until Valid.', stateText, samples);
   }
 
   public static ftE2eSubmit(): string {
-    return MeetingStrings.isEn() ? 'T01→T19 Submit' : 'T01→T19 提交';
+    return AppStrings.getOr('meeting.ftE2eSubmit', 'T01→T19 提交', 'T01→T19 Submit');
   }
 
   public static ftE2eDisplay(): string {
-    return MeetingStrings.isEn() ? 'T01→T20 Display' : 'T01→T20 上屏';
+    return AppStrings.getOr('meeting.ftE2eDisplay', 'T01→T20 上屏', 'T01→T20 Display');
   }
 
   public static ftPresentDelta(): string {
-    return MeetingStrings.isEn() ? 'T19→T20 Present' : 'T19→T20 呈现';
+    return AppStrings.getOr('meeting.ftPresentDelta', 'T19→T20 呈现', 'T19→T20 Present');
   }
 
   public static ftStagesTitle(): string {
-    return MeetingStrings.isEn() ? 'Per-stage percentiles (P50 / P95 / P99)' : '分阶段百分位耗时 (P50 / P95 / P99)';
+    return AppStrings.getOr('meeting.ftStagesTitle', '分阶段百分位耗时 (P50 / P95 / P99)', 'Per-stage percentiles (P50 / P95 / P99)');
   }
 
   public static ftNoSumNote(): string {
-    return MeetingStrings.isEn()
-      ? 'Independent per-stage percentiles; do not sum stage medians or combine with rolling-window averages.'
-      : '各阶段分位数值独立统计，请勿相加，亦勿与滚动窗口平均值混算。';
+    return AppStrings.getOr('meeting.ftNoSumNote', '各阶段分位数值独立统计，请勿相加，亦勿与滚动窗口平均值混算。', 'Independent per-stage percentiles; do not sum stage medians or combine with rolling-window averages.');
   }
 
   public static qosUnavailable(): string {
-    return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+    return AppStrings.getOr('meeting.qosUnavailable', '不可用', 'Unavailable');
   }
 
   public static ftKindText(kind: string, hasSamples: boolean): string {
     if (!hasSamples) {
-      return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+      return AppStrings.getOr('meeting.ftKindText', '不可用', 'Unavailable');
     }
     if (kind === 'measured') {
-      return MeetingStrings.isEn() ? 'Measured' : '实测';
+      return AppStrings.getOr('meeting.ftKindText_1', '实测', 'Measured');
     }
     if (kind === 'estimated_native_presentation') {
-      return MeetingStrings.isEn() ? 'Native presentation est.' : '原生上屏估算';
+      return AppStrings.getOr('meeting.ftKindText_2', '原生上屏估算', 'Native presentation est.');
     }
     if (kind === 'estimated') {
-      return MeetingStrings.isEn() ? 'Estimated (clock-synced)' : '跨端校时估算';
+      return AppStrings.getOr('meeting.ftKindText_3', '跨端校时估算', 'Estimated (clock-synced)');
     }
-    return MeetingStrings.isEn() ? 'Unavailable' : '不可用';
+    return AppStrings.getOr('meeting.ftKindText_4', '不可用', 'Unavailable');
   }
 
   public static ftStageLabel(stageKey: string): string {
     if (stageKey === 'rtcPreprocessUs') {
-      return MeetingStrings.isEn() ? 'RTC preprocess (T01→T03)' : 'RTC 前处理 (T01→T03)';
+      return AppStrings.getOr('meeting.ftStageLabel', 'RTC 前处理 (T01→T03)', 'RTC preprocess (T01→T03)');
     }
     if (stageKey === 'encoderWaitUs') {
-      return MeetingStrings.isEn() ? 'Encoder wait (T03→T04)' : '编码等待 (T03→T04)';
+      return AppStrings.getOr('meeting.ftStageLabel_1', '编码等待 (T03→T04)', 'Encoder wait (T03→T04)');
     }
     if (stageKey === 'encodeUs') {
-      return MeetingStrings.isEn() ? 'Encode (T04→T05)' : '编码 (T04→T05)';
+      return AppStrings.getOr('meeting.ftStageLabel_2', '编码 (T04→T05)', 'Encode (T04→T05)');
     }
     if (stageKey === 'encodeToTrailerUs') {
-      return MeetingStrings.isEn() ? 'Encode → trailer (T05→T06)' : '编码输出→包尾 (T05→T06)';
+      return AppStrings.getOr('meeting.ftStageLabel_3', '编码输出→包尾 (T05→T06)', 'Encode → trailer (T05→T06)');
     }
     if (stageKey === 'trailerToFirstRtpUs') {
-      return MeetingStrings.isEn() ? 'Trailer → first RTP (T06→T07)' : '包尾→RTP首发 (T06→T07)';
+      return AppStrings.getOr('meeting.ftStageLabel_4', '包尾→RTP首发 (T06→T07)', 'Trailer → first RTP (T06→T07)');
     }
     if (stageKey === 'networkOneWayUs') {
-      return MeetingStrings.isEn() ? 'Network one-way (T07→T09)' : '单向网络传输 (T07→T09)';
+      return AppStrings.getOr('meeting.ftStageLabel_5', '单向网络传输 (T07→T09)', 'Network one-way (T07→T09)');
     }
     if (stageKey === 'rxSpanUs') {
-      return MeetingStrings.isEn() ? 'RX packet span (T09→T10)' : '收包跨度 (T09→T10)';
+      return AppStrings.getOr('meeting.ftStageLabel_6', '收包跨度 (T09→T10)', 'RX packet span (T09→T10)');
     }
     if (stageKey === 'lastRtpToTrailerUs') {
-      return MeetingStrings.isEn() ? 'Last RTP → trailer (T10→T11)' : '末包→解包尾 (T10→T11)';
+      return AppStrings.getOr('meeting.ftStageLabel_7', '末包→解包尾 (T10→T11)', 'Last RTP → trailer (T10→T11)');
     }
     if (stageKey === 'trailerToDecodeUs') {
-      return MeetingStrings.isEn() ? 'Trailer → decode (T11→T13)' : '解包尾→解码开始 (T11→T13)';
+      return AppStrings.getOr('meeting.ftStageLabel_8', '解包尾→解码开始 (T11→T13)', 'Trailer → decode (T11→T13)');
     }
     if (stageKey === 'decodeUs') {
-      return MeetingStrings.isEn() ? 'Decode (T13→T14)' : '解码 (T13→T14)';
+      return AppStrings.getOr('meeting.ftStageLabel_9', '解码 (T13→T14)', 'Decode (T13→T14)');
     }
     if (stageKey === 'decodeDeliveryUs') {
-      return MeetingStrings.isEn() ? 'Decode delivery (T14→T15)' : '解码交付 (T14→T15)';
+      return AppStrings.getOr('meeting.ftStageLabel_10', '解码交付 (T14→T15)', 'Decode delivery (T14→T15)');
     }
     if (stageKey === 'renderQueueUs') {
-      return MeetingStrings.isEn() ? 'Render queue (T15→T17)' : '渲染队列 (T15→T17)';
+      return AppStrings.getOr('meeting.ftStageLabel_11', '渲染队列 (T15→T17)', 'Render queue (T15→T17)');
     }
     if (stageKey === 'rxTrailerToSubmitUs') {
-      return MeetingStrings.isEn() ? 'RX trailer → submit (T11→T19)' : '收端解包尾→提交 (T11→T19)';
+      return AppStrings.getOr('meeting.ftStageLabel_12', '收端解包尾→提交 (T11→T19)', 'RX trailer → submit (T11→T19)');
     }
     if (stageKey === 'submitToDisplayUs') {
-      return MeetingStrings.isEn() ? 'Submit → display (T19→T20)' : '提交→系统上屏 (T19→T20)';
+      return AppStrings.getOr('meeting.ftStageLabel_13', '提交→系统上屏 (T19→T20)', 'Submit → display (T19→T20)');
     }
     if (stageKey === 'e2eCaptureToSubmitUs') {
-      return MeetingStrings.isEn() ? 'E2E capture → submit (T01→T19)' : '端到端 采集→提交 (T01→T19)';
+      return AppStrings.getOr('meeting.ftStageLabel_14', '端到端 采集→提交 (T01→T19)', 'E2E capture → submit (T01→T19)');
     }
     if (stageKey === 'e2eCaptureToDisplayUs') {
-      return MeetingStrings.isEn() ? 'E2E capture → display (T01→T20)' : '端到端 采集→上屏 (T01→T20)';
+      return AppStrings.getOr('meeting.ftStageLabel_15', '端到端 采集→上屏 (T01→T20)', 'E2E capture → display (T01→T20)');
     }
     return stageKey;
   }
 
   public static ftCountersTitle(): string {
-    return MeetingStrings.isEn() ? 'Counters & latest frame' : '计数统计与最新样本帧';
+    return AppStrings.getOr('meeting.ftCountersTitle', '计数统计与最新样本帧', 'Counters & latest frame');
   }
 
   public static ftTxSent(): string {
-    return MeetingStrings.isEn() ? 'TX sent' : '发端已发';
+    return AppStrings.getOr('meeting.ftTxSent', '发端已发', 'TX sent');
   }
 
   public static ftRxMatched(): string {
-    return MeetingStrings.isEn() ? 'RX matched / trailers' : '收端配对 / 包尾';
+    return AppStrings.getOr('meeting.ftRxMatched', '收端配对 / 包尾', 'RX matched / trailers');
   }
 
   public static ftMissing(): string {
-    return MeetingStrings.isEn() ? 'Missing (trailer/TX/expired)' : '缺失 (缺包尾/缺TX/超时)';
+    return AppStrings.getOr('meeting.ftMissing', '缺失 (缺包尾/缺TX/超时)', 'Missing (trailer/TX/expired)');
   }
 
   public static ftDropped(): string {
-    return MeetingStrings.isEn() ? 'Drops (ovw/cap/budget/pool)' : '丢弃 (覆盖/容量/预算/池满)';
+    return AppStrings.getOr('meeting.ftDropped', '丢弃 (覆盖/容量/预算/池满)', 'Drops (ovw/cap/budget/pool)');
   }
 
   public static ftPresCounts(): string {
-    return MeetingStrings.isEn() ? 'Presentation counts' : '上屏反馈状态计数';
+    return AppStrings.getOr('meeting.ftPresCounts', '上屏反馈状态计数', 'Presentation counts');
   }
 
   public static ftLatestFrame(): string {
-    return MeetingStrings.isEn() ? 'Latest frame' : '最新样本帧';
+    return AppStrings.getOr('meeting.ftLatestFrame', '最新样本帧', 'Latest frame');
   }
 
   public static ftPresStatusText(status: string): string {
     if (status === 'confirmed') {
-      return MeetingStrings.isEn() ? 'Confirmed' : '已确认';
+      return AppStrings.getOr('meeting.ftPresStatusText', '已确认', 'Confirmed');
     }
     if (status === 'pending') {
-      return MeetingStrings.isEn() ? 'Pending' : '待确认';
+      return AppStrings.getOr('meeting.ftPresStatusText_1', '待确认', 'Pending');
     }
     if (status === 'superseded') {
-      return MeetingStrings.isEn() ? 'Superseded' : '已覆盖';
+      return AppStrings.getOr('meeting.ftPresStatusText_2', '已覆盖', 'Superseded');
     }
     if (status === 'disjoint') {
-      return MeetingStrings.isEn() ? 'Disjoint' : '时间轴重置';
+      return AppStrings.getOr('meeting.ftPresStatusText_3', '时间轴重置', 'Disjoint');
     }
     if (status === 'occluded') {
-      return MeetingStrings.isEn() ? 'Occluded' : '被遮挡';
+      return AppStrings.getOr('meeting.ftPresStatusText_4', '被遮挡', 'Occluded');
     }
     if (status === 'timeout') {
-      return MeetingStrings.isEn() ? 'Timeout' : '超时';
+      return AppStrings.getOr('meeting.ftPresStatusText_5', '超时', 'Timeout');
     }
     if (status === 'reset') {
-      return MeetingStrings.isEn() ? 'Reset' : '重置清除';
+      return AppStrings.getOr('meeting.ftPresStatusText_6', '重置清除', 'Reset');
     }
-    return MeetingStrings.isEn() ? 'Unsupported' : '不支持';
+    return AppStrings.getOr('meeting.ftPresStatusText_7', '不支持', 'Unsupported');
   }
 
   public static ftUnavailableNote(): string {
-    return MeetingStrings.isEn()
-      ? 'Unavailable without estimation (never fabricated): camera sensor exposure, pacer/NIC egress, SFU up/down split, exclusive jitter buffer, GPU execution, display photons.'
-      : '以下环节无可用实测途径，保持空缺（绝不捏造）：摄像头传感器曝光、Pacer/网卡出线、SFU 上下行拆分、Jitter Buffer 独占耗时、GPU 实际执行、显示器发光。';
+    return AppStrings.getOr('meeting.ftUnavailableNote', '以下环节无可用实测途径，保持空缺（绝不捏造）：摄像头传感器曝光、Pacer/网卡出线、SFU 上下行拆分、Jitter Buffer 独占耗时、GPU 实际执行、显示器发光。', 'Unavailable without estimation (never fabricated): camera sensor exposure, pacer/NIC egress, SFU up/down split, exclusive jitter buffer, GPU execution, display photons.');
   }
 
   public static ftNoTracks(): string {
-    return MeetingStrings.isEn() ? 'Waiting for remote video track samples.' : '暂无远端视频轨道同帧样本。';
+    return AppStrings.getOr('meeting.ftNoTracks', '暂无远端视频轨道同帧样本。', 'Waiting for remote video track samples.');
   }
 
   public static ftTrackedSuffix(): string {
-    return MeetingStrings.isEn() ? ' (tracked)' : ' (已订阅追踪)';
+    return AppStrings.getOr('meeting.ftTrackedSuffix', ' (已订阅追踪)', ' (tracked)');
   }
 
   public static qosExportDiagnosticsBtn(): string {
-    return MeetingStrings.isEn() ? 'Export Redacted Diagnostics (.json)' : '导出脱敏诊断包 (.json)';
+    return AppStrings.getOr('meeting.qosExportDiagnosticsBtn', '导出脱敏诊断包 (.json)', 'Export Redacted Diagnostics (.json)');
   }
 
   public static qosDiagnosticsSavedToast(): string {
-    return MeetingStrings.isEn() ? 'Diagnostics JSON exported' : '诊断包已成功导出';
+    return AppStrings.getOr('meeting.qosDiagnosticsSavedToast', '诊断包已成功导出', 'Diagnostics JSON exported');
   }
 
   public static qosTrendHeader(): string {
-    return MeetingStrings.isEn() ? '60-second bitrate trend (kbps)' : '近 60 秒上下行码率趋势（kbps）';
+    return AppStrings.getOr('meeting.qosTrendHeader', '近 60 秒上下行码率趋势（kbps）', '60-second bitrate trend (kbps)');
   }
 
   public static qosRttTrendHeader(): string {
-    return MeetingStrings.isEn() ? '60-second round-trip time trend (ms)' : '近 60 秒 RTT 往返延迟趋势（ms）';
+    return AppStrings.getOr('meeting.qosRttTrendHeader', '近 60 秒 RTT 往返延迟趋势（ms）', '60-second round-trip time trend (ms)');
   }
 
   public static qosWaitingForSamples(): string {
-    return MeetingStrings.isEn() ? 'Waiting for at least two samples' : '采样积累中（至少需要 2 个点）';
+    return AppStrings.getOr('meeting.qosWaitingForSamples', '采样积累中（至少需要 2 个点）', 'Waiting for at least two samples');
   }
 
   public static qosTrendPeak(value: number, unit: string): string {
-    return MeetingStrings.isEn() ? `Peak: ${value} ${unit}` : `峰值 ${value} ${unit}`;
+    return AppStrings.formatOr('meeting.qosTrendPeak_tpl0', '峰值 {0} {1}', 'Peak: {0} {1}', value, unit);
   }
 
   public static qosSamplingHint(): string {
-    return MeetingStrings.isEn() ? 'Live samples · up to 60 seconds of history' : '实时采样 · 保留最近 60 秒趋势';
+    return AppStrings.getOr('meeting.qosSamplingHint', '实时采样 · 保留最近 60 秒趋势', 'Live samples · up to 60 seconds of history');
   }
 
   public static qosSamples(count: number): string {
-    return MeetingStrings.isEn() ? `${count} samples` : `${count} 个采样点`;
+    return AppStrings.formatOr('meeting.qosSamples_tpl0', '{0} 个采样点', '{0} samples', count);
   }
 
   public static qosQualityLabel(tier: number): string {
     if (tier < 0) {
-      return MeetingStrings.isEn() ? 'Unknown' : '未知';
+      return AppStrings.getOr('meeting.qosQualityLabel', '未知', 'Unknown');
     }
     const labels: Array<string> = MeetingStrings.isEn() ? ['Excellent', 'Good', 'Fair', 'Poor', 'Critical'] :
       ['极佳', '良好', '一般', '较差', '很差'];
-    return labels[tier] ?? (MeetingStrings.isEn() ? 'Unknown' : '未知');
+    return labels[tier] ?? (AppStrings.getOr('meeting.qosQualityLabel_1', '未知', 'Unknown'));
   }
 
   public static qosBitrateLegend(up: number, down: number): string {
-    return MeetingStrings.isEn() ? `Green: up ${up} kbps · Blue: down ${down} kbps` :
-      `绿线：上行 ${up} kbps · 蓝线：下行 ${down} kbps`;
+    return AppStrings.formatOr('meeting.qosBitrateLegend_tpl0', '绿线：上行 {0} kbps · 蓝线：下行 {1} kbps', 'Green: up {0} kbps · Blue: down {1} kbps', up, down);
   }
 
   public static pipelineTrackLabel(local: boolean, sid: string): string {
@@ -958,12 +923,12 @@ export class MeetingStrings {
 
   public static pipelineReasonLabel(reason: string): string {
     const en: boolean = MeetingStrings.isEn();
-    if (reason === 'warming_up') return en ? 'Warming up' : '预热采样中';
-    if (reason === 'no_samples') return en ? 'No samples' : '暂无样本';
-    if (reason === 'counter_reset') return en ? 'Counters reset' : '计数器已重置';
-    if (reason === 'expired') return en ? 'Expired' : '已过期';
-    if (reason === 'unsupported') return en ? 'Unsupported' : '当前不支持';
-    if (reason === 'quantized_zero') return en ? '< 1 ms (coarse)' : '< 1 ms（粗粒度归零）';
+    if (reason === 'warming_up') return AppStrings.getOr('meeting.pipelineReasonLabel', '预热采样中', 'Warming up');
+    if (reason === 'no_samples') return AppStrings.getOr('meeting.pipelineReasonLabel_1', '暂无样本', 'No samples');
+    if (reason === 'counter_reset') return AppStrings.getOr('meeting.pipelineReasonLabel_2', '计数器已重置', 'Counters reset');
+    if (reason === 'expired') return AppStrings.getOr('meeting.pipelineReasonLabel_3', '已过期', 'Expired');
+    if (reason === 'unsupported') return AppStrings.getOr('meeting.pipelineReasonLabel_4', '当前不支持', 'Unsupported');
+    if (reason === 'quantized_zero') return AppStrings.getOr('meeting.pipelineReasonLabel_5', '< 1 ms（粗粒度归零）', '< 1 ms (coarse)');
     return '—';
   }
 
@@ -979,24 +944,24 @@ export class MeetingStrings {
   }
 
   public static tabCaptionsMinutes(): string {
-    return MeetingStrings.isEn() ? 'Captions & Minutes' : '字幕与纪要';
+    return AppStrings.getOr('meeting.tabCaptionsMinutes', '字幕与纪要', 'Captions & Minutes');
   }
 
   public static tabAiCopilot(): string {
-    return MeetingStrings.isEn() ? 'AI Copilot' : 'AI 助手';
+    return AppStrings.getOr('meeting.tabAiCopilot', 'AI 助手', 'AI Copilot');
   }
 
   public static roomAgentBtn(mode: string): string {
     if (mode === 'room_agent') {
-      return MeetingStrings.isEn() ? 'Room Agent: ON' : '共享字幕代理：已开';
+      return AppStrings.getOr('meeting.roomAgentBtn', '共享字幕代理：已开', 'Room Agent: ON');
     }
     if (mode === 'conflict') {
-      return MeetingStrings.isEn() ? 'Take Over Agent' : '接管字幕代理';
+      return AppStrings.getOr('meeting.roomAgentBtn_1', '接管字幕代理', 'Take Over Agent');
     }
     if (mode === 'starting') {
-      return MeetingStrings.isEn() ? 'Starting Agent...' : '启动代理中...';
+      return AppStrings.getOr('meeting.roomAgentBtn_2', '启动代理中...', 'Starting Agent...');
     }
-    return MeetingStrings.isEn() ? 'Room Agent' : '共享字幕代理';
+    return AppStrings.getOr('meeting.roomAgentBtn_3', '共享字幕代理', 'Room Agent');
   }
 
   public static translationToggle(enabled: boolean, targetLang: string): string {
@@ -1007,98 +972,96 @@ export class MeetingStrings {
   }
 
   public static minutesSummaryLabel(): string {
-    return MeetingStrings.isEn() ? 'Summary' : '会议摘要';
+    return AppStrings.getOr('meeting.minutesSummaryLabel', '会议摘要', 'Summary');
   }
 
   public static minutesKeyPointsLabel(): string {
-    return MeetingStrings.isEn() ? 'Key Points' : '核心要点';
+    return AppStrings.getOr('meeting.minutesKeyPointsLabel', '核心要点', 'Key Points');
   }
 
   public static minutesDecisionsLabel(): string {
-    return MeetingStrings.isEn() ? 'Decisions' : '关键结论';
+    return AppStrings.getOr('meeting.minutesDecisionsLabel', '关键结论', 'Decisions');
   }
 
   public static minutesActionsLabel(): string {
-    return MeetingStrings.isEn() ? 'Action Items' : '待办事项';
+    return AppStrings.getOr('meeting.minutesActionsLabel', '待办事项', 'Action Items');
   }
 
   public static exportMinutesMdBtn(): string {
-    return MeetingStrings.isEn() ? 'Export Markdown (.md)' : '导出纪要 (.md)';
+    return AppStrings.getOr('meeting.exportMinutesMdBtn', '导出纪要 (.md)', 'Export Markdown (.md)');
   }
 
   public static minutesExportedToast(): string {
-    return MeetingStrings.isEn() ? 'Minutes Markdown saved' : '会议纪要已导出';
+    return AppStrings.getOr('meeting.minutesExportedToast', '会议纪要已导出', 'Minutes Markdown saved');
   }
 
   public static copilotEmptyHint(): string {
-    return MeetingStrings.isEn()
-      ? 'Ask Copilot to summarize discussions, inspect participants, adjust settings, or prepare meeting actions.'
-      : '向 AI 助手提问以总结会议要点、查询参会者/日程/联系人，或发起需确认的会控操作。';
+    return AppStrings.getOr('meeting.copilotEmptyHint', '向 AI 助手提问以总结会议要点、查询参会者/日程/联系人，或发起需确认的会控操作。', 'Ask Copilot to summarize discussions, inspect participants, adjust settings, or prepare meeting actions.');
   }
 
   public static copilotInputPlaceholder(): string {
-    return MeetingStrings.isEn() ? 'Ask AI Copilot anything...' : '向 AI 助手提问或下达指令...';
+    return AppStrings.getOr('meeting.copilotInputPlaceholder', '向 AI 助手提问或下达指令...', 'Ask AI Copilot anything...');
   }
 
   public static copilotSendBtn(): string {
-    return MeetingStrings.isEn() ? 'Send' : '发送';
+    return AppStrings.getOr('meeting.copilotSendBtn', '发送', 'Send');
   }
 
   public static copilotCancelBtn(): string {
-    return MeetingStrings.isEn() ? 'Stop' : '中断';
+    return AppStrings.getOr('meeting.copilotCancelBtn', '中断', 'Stop');
   }
 
   public static copilotClearBtn(): string {
-    return MeetingStrings.isEn() ? 'Clear' : '清空';
+    return AppStrings.getOr('meeting.copilotClearBtn', '清空', 'Clear');
   }
 
   public static copilotUserLabel(): string {
-    return MeetingStrings.isEn() ? 'You' : '我';
+    return AppStrings.getOr('meeting.copilotUserLabel', '我', 'You');
   }
 
   public static copilotAssistantLabel(): string {
-    return MeetingStrings.isEn() ? 'Copilot' : 'AI 助手';
+    return AppStrings.getOr('meeting.copilotAssistantLabel', 'AI 助手', 'Copilot');
   }
 
   public static copilotErrorLabel(): string {
-    return MeetingStrings.isEn() ? 'Error' : '提示';
+    return AppStrings.getOr('meeting.copilotErrorLabel', '提示', 'Error');
   }
 
   public static copilotConfirmBtn(): string {
-    return MeetingStrings.isEn() ? 'Confirm & Execute' : '确认执行';
+    return AppStrings.getOr('meeting.copilotConfirmBtn', '确认执行', 'Confirm & Execute');
   }
 
   public static copilotRejectBtn(): string {
-    return MeetingStrings.isEn() ? 'Reject' : '取消操作';
+    return AppStrings.getOr('meeting.copilotRejectBtn', '取消操作', 'Reject');
   }
 
   public static copilotActionStatusLabel(status: string): string {
     if (status === 'executed') {
-      return MeetingStrings.isEn() ? 'Executed' : '已执行';
+      return AppStrings.getOr('meeting.copilotActionStatusLabel', '已执行', 'Executed');
     }
     if (status === 'rejected') {
-      return MeetingStrings.isEn() ? 'Rejected' : '已拒绝';
+      return AppStrings.getOr('meeting.copilotActionStatusLabel_1', '已拒绝', 'Rejected');
     }
     if (status === 'failed') {
-      return MeetingStrings.isEn() ? 'Failed' : '执行失败';
+      return AppStrings.getOr('meeting.copilotActionStatusLabel_2', '执行失败', 'Failed');
     }
-    return MeetingStrings.isEn() ? 'Pending Confirmation' : '待确认';
+    return AppStrings.getOr('meeting.copilotActionStatusLabel_3', '待确认', 'Pending Confirmation');
   }
 
   public static captionDisplayLabel(): string {
-    return MeetingStrings.isEn() ? 'Mode' : '显示';
+    return AppStrings.getOr('meeting.captionDisplayLabel', '显示', 'Mode');
   }
 
   public static captionModeBilingual(): string {
-    return MeetingStrings.isEn() ? 'Bilingual' : '双语';
+    return AppStrings.getOr('meeting.captionModeBilingual', '双语', 'Bilingual');
   }
 
   public static captionModeTranslatedOnly(): string {
-    return MeetingStrings.isEn() ? 'Translated' : '仅译文';
+    return AppStrings.getOr('meeting.captionModeTranslatedOnly', '仅译文', 'Translated');
   }
 
   public static captionModeOriginalOnly(): string {
-    return MeetingStrings.isEn() ? 'Original' : '仅原文';
+    return AppStrings.getOr('meeting.captionModeOriginalOnly', '仅原文', 'Original');
   }
 
   public static shareContentHiddenBanner(): string {
@@ -1106,11 +1069,11 @@ export class MeetingStrings {
   }
 
   public static shareContentHiddenPill(): string {
-    return MeetingStrings.isEn() ? 'Hidden' : '画面已隐藏';
+    return AppStrings.getOr('meeting.shareContentHiddenPill', '画面已隐藏', 'Hidden');
   }
 
   public static shareSwitchSourceUnsupportedToast(): string {
-    return MeetingStrings.isEn() ? 'Source switching is not active right now' : '当前共享源暂不支持切换';
+    return AppStrings.getOr('meeting.shareSwitchSourceUnsupportedToast', '当前共享源暂不支持切换', 'Source switching is not active right now');
   }
 
   public static aiNotConfiguredGuide(): string {
@@ -1118,51 +1081,47 @@ export class MeetingStrings {
   }
 
   public static openAiSettingsBtn(): string {
-    return MeetingStrings.isEn() ? 'AI Settings' : 'AI 设置';
+    return AppStrings.getOr('meeting.openAiSettingsBtn', 'AI 设置', 'AI Settings');
   }
 
   public static copilotPanelTitle(): string {
-    return MeetingStrings.isEn() ? 'In-Meeting AI Copilot' : '会中 AI 助手';
+    return AppStrings.getOr('meeting.copilotPanelTitle', '会中 AI 助手', 'In-Meeting AI Copilot');
   }
 
   public static copilotExportedToast(): string {
-    return MeetingStrings.isEn() ? 'Copilot conversation copied as Markdown' : 'AI 对话已复制为 Markdown';
+    return AppStrings.getOr('meeting.copilotExportedToast', 'AI 对话已复制为 Markdown', 'Copilot conversation copied as Markdown');
   }
 
   public static dtmfTileTitle(): string {
-    return MeetingStrings.isEn() ? 'SIP Dialpad (DTMF)' : 'SIP 拨号盘 (DTMF)';
+    return AppStrings.getOr('meeting.dtmfTileTitle', 'SIP 拨号盘 (DTMF)', 'SIP Dialpad (DTMF)');
   }
 
   public static dtmfSheetTitle(): string {
-    return MeetingStrings.isEn() ? 'SIP DTMF Keypad' : 'SIP DTMF 拨号盘';
+    return AppStrings.getOr('meeting.dtmfSheetTitle', 'SIP DTMF 拨号盘', 'SIP DTMF Keypad');
   }
 
   public static dtmfE2eeBlocked(): string {
-    return MeetingStrings.isEn()
-      ? 'DTMF signaling is disabled in end-to-end encrypted meetings.'
-      : '端到端加密会议中不支持发送 DTMF 拨号信号。';
+    return AppStrings.getOr('meeting.dtmfE2eeBlocked', '端到端加密会议中不支持发送 DTMF 拨号信号。', 'DTMF signaling is disabled in end-to-end encrypted meetings.');
   }
 
   public static dtmfNoSipParticipant(): string {
-    return MeetingStrings.isEn()
-      ? 'No remote SIP phone participant in this meeting. Keypad is disabled.'
-      : '当前会议暂无远端 SIP 电话参会端，拨号按键已禁用。';
+    return AppStrings.getOr('meeting.dtmfNoSipParticipant', '当前会议暂无远端 SIP 电话参会端，拨号按键已禁用。', 'No remote SIP phone participant in this meeting. Keypad is disabled.');
   }
 
   public static dtmfBoundTargetLabel(name: string): string {
-    return MeetingStrings.isEn() ? `Target SIP endpoint: ${name}` : `目标 SIP 参会端：${name}`;
+    return AppStrings.formatOr('meeting.dtmfBoundTargetLabel_tpl0', '目标 SIP 参会端：{0}', 'Target SIP endpoint: {0}', name);
   }
 
   public static dtmfSelectTargetLabel(): string {
-    return MeetingStrings.isEn() ? 'Select Target SIP Endpoint' : '选择目标 SIP 参会端';
+    return AppStrings.getOr('meeting.dtmfSelectTargetLabel', '选择目标 SIP 参会端', 'Select Target SIP Endpoint');
   }
 
   public static dtmfSentToast(): string {
-    return MeetingStrings.isEn() ? 'DTMF tone sent' : '已发送 DTMF 按键音';
+    return AppStrings.getOr('meeting.dtmfSentToast', '已发送 DTMF 按键音', 'DTMF tone sent');
   }
 
   public static dtmfFailedToast(): string {
-    return MeetingStrings.isEn() ? 'Failed to send DTMF tone' : '发送 DTMF 按键失败';
+    return AppStrings.getOr('meeting.dtmfFailedToast', '发送 DTMF 按键失败', 'Failed to send DTMF tone');
   }
 
   public static dtmfExtendedToggle(shown: boolean): string {
@@ -1173,19 +1132,19 @@ export class MeetingStrings {
   }
 
   public static dtmfClearBtn(): string {
-    return MeetingStrings.isEn() ? 'Clear' : '清空';
+    return AppStrings.getOr('meeting.dtmfClearBtn', '清空', 'Clear');
   }
 
   public static dtmfEmptyHistory(): string {
-    return MeetingStrings.isEn() ? 'Tap keypad digits to send RFC 4733 DTMF' : '点击数字按键发送 RFC 4733 DTMF 音频信号';
+    return AppStrings.getOr('meeting.dtmfEmptyHistory', '点击数字按键发送 RFC 4733 DTMF 音频信号', 'Tap keypad digits to send RFC 4733 DTMF');
   }
 
   public static dtmfCloseBtn(): string {
-    return MeetingStrings.isEn() ? 'Done' : '完成';
+    return AppStrings.getOr('meeting.dtmfCloseBtn', '完成', 'Done');
   }
 
   public static moreDanmakuTile(): string {
-    return MeetingStrings.isEn() ? 'Danmaku' : '弹幕互动';
+    return AppStrings.getOr('meeting.moreDanmakuTile', '弹幕互动', 'Danmaku');
   }
 
   public static moreDanmakuToggleTile(visible: boolean): string {
@@ -1196,11 +1155,11 @@ export class MeetingStrings {
   }
 
   public static morePollsTile(): string {
-    return MeetingStrings.isEn() ? 'Polls' : '会议投票';
+    return AppStrings.getOr('meeting.morePollsTile', '会议投票', 'Polls');
   }
 
   public static moreVideoEffectsTile(): string {
-    return MeetingStrings.isEn() ? 'Effects' : '视频特效';
+    return AppStrings.getOr('meeting.moreVideoEffectsTile', '视频特效', 'Effects');
   }
 
   public static danmakuSendFailedToast(reasonCode: string): string {

@@ -166,7 +166,7 @@ cmake --build --preset ubuntu-meeting
 ./out/build/ubuntu/src/app/Cohavora
 ```
 
-准备脚本（也可通过 `build/prepare/ubuntu.sh` 调用，支持 `--webrtc-only` 仅准备 WebRTC 供纯内核构建使用）根据 [linux-packages.json](../../build/prepare/linux-packages.json) 下载并校验 Ubuntu 版静态 Qt 5.15.18（ZIP 约 **1.04 GB**）与 **Ubuntu WebRTC m144 v5 双配置 SDK**（tar.gz 约 **282 MB**，含 Debug/Release `libwebrtc.a`、隔离 LGPL VAAPI 运行时及 `metadata/package.json`，当前构建关闭内置 GPL `x265` 静态库），默认安装到 `deps/Libraries/linux64` 和 `deps/webrtc`，归档缓存在 `deps/.archives/`；网络受限时可用 `--qt-archive`、`--webrtc-archive` 指定本地固定归档。`ubuntu-meeting` 支持 LiveKit 入会、远端音视频接收、本地麦克风与 V4L2 摄像头（`/dev/video*`）发布、设备切换、重连提示及离会。Ubuntu 与 Windows 的 Qt／WebRTC 二进制不可混用。
+准备脚本（也可通过 `build/prepare/ubuntu.sh` 调用，支持 `--webrtc-only` 仅准备 WebRTC 供纯内核构建使用）根据 [linux-packages.json](../../build/prepare/linux-packages.json) 下载并校验 Ubuntu 版静态 Qt 6.11.0（ZIP 约 **100 MB**，已内置 `Qt6WaylandClient`、Wayland／XCB QPA 插件与 `qsb`）与 **Ubuntu WebRTC m144 v5 双配置 SDK**（tar.gz 约 **282 MB**，含 Debug/Release `libwebrtc.a`、隔离 LGPL VAAPI 运行时及 `metadata/package.json`，当前构建关闭内置 GPL `x265` 静态库），默认安装到 `deps/Libraries/linux64` 和 `deps/webrtc`，归档缓存在 `deps/.archives/`；网络受限时可用 `--qt-archive`、`--webrtc-archive` 指定本地固定归档。`ubuntu-meeting` 支持 LiveKit 入会、远端音视频接收、本地麦克风与 V4L2 摄像头（`/dev/video*`）发布、设备切换、重连提示及离会。Ubuntu 与 Windows 的 Qt／WebRTC 二进制不可混用。
 
 ### 完整 UI 开发构建（`ubuntu-x64`）
 
@@ -177,37 +177,34 @@ cmake --build --preset ubuntu-meeting
 ```bash
 git submodule update --init --recursive -- src/ui/tdesktop
 sudo apt-get install --no-install-recommends \
-  libwayland-dev libwayland-bin libffi-dev \
+  libwayland-dev libwayland-bin wayland-protocols libffi-dev \
   libglib2.0-dev libglib2.0-dev-bin libpcre2-dev \
   libmount-dev libblkid-dev libselinux1-dev libsepol-dev \
+  libxcb-cursor-dev libxcb-util-dev libatspi2.0-dev \
   libxtst-dev libgbm-dev libdrm-dev libpipewire-0.3-dev libspa-0.2-dev libpulse-dev \
   libsecret-1-dev
 ```
 
 完整 UI 支持以下两套静态 Qt SDK 路径（由 `cmake/CohavoraQtDependencies.cmake` 按 `QT_ROOT` 自动识别）：
-- **锁定静态 Qt 5.15.18 + QtWayland（默认）**：需要与本项目 Qt 5.15.18 补丁、编译器及 C++ ABI 匹配的 **静态 QtWayland SDK**，包括 `Qt5WaylandClient`、Wayland QPA、xdg-shell、窗口装饰及 EGL client integration 静态插件。QtWayland 源码应采用 Qt `v5.15.18-lts-lgpl` superproject 锁定的提交 `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b`；不能将发行版动态 QtWayland 插件混入本项目静态 Qt。需要 Linux 屏幕阅读器或 AT-SPI 桌面验收时，QtBase 还须启用 `accessibility-atspi-bridge`，并以该配置构建 QtWayland。**当前 `prepare.py` 下载的已发布 Ubuntu Qt 包尚不包含 QtWayland**，请另行传入 `QT_ROOT`。
-- **可选静态 Qt 6.11.0**：当 `QT_ROOT` 下包含 `lib/cmake/Qt6/Qt6Config.cmake` 时，CMake 会自动切换至 Qt 6.11.0，并按 `Qt6WaylandClient` 是否存在执行条件编译。
+- **锁定静态 Qt 6.11.0 + QtWayland（默认）**：由 `prepare.py` 按 [linux-packages.json](../../build/prepare/linux-packages.json) 自动下载并解压至 `deps/Libraries/linux64`，已内置 `Qt6WaylandClient`、Wayland／XCB QPA、xdg-shell、窗口装饰、EGL client integration 静态插件与 `qsb`（支持 QRhi/QSB 动态玻璃主题），无需手动指定 `QT_ROOT`。`cmake/CohavoraQtDependencies.cmake` 检测到 `lib/cmake/Qt6/Qt6Config.cmake` 后会自动启用 Qt 6.11.0 并按需链接 `Qt6WaylandClient`。
+- **旧版兼容：自定义静态 Qt 5.15.18 + QtWayland**：若显式通过 `QT_ROOT`／`--qt-root` 指向自定义 Qt 5 SDK，CMake 会自动回退至 Qt 5.15.18（需匹配本项目 Qt 5.15.18 补丁与 ABI 的静态 QtWayland SDK，源码对应 Qt `v5.15.18-lts-lgpl` 提交 `5a85cd79f9e16f9191d7187aa4b9f34b3f2c969b`；需要 Linux 屏幕阅读器或 AT-SPI 验收时，QtBase 须启用 `accessibility-atspi-bridge`）。
 
-#### 方式一：使用 `build/configure.sh` 配合自定义 `QT_ROOT`
-
-因 `--prepare-deps` 不能与自定义 `--qt-root` 同用，需先用 `--webrtc-only` 拉取固定 WebRTC SDK，再运行 `build/configure.sh` 配置与编译：
+#### 方式一：使用 `build/configure.sh` 脚本（推荐）
 
 ```bash
-python3 build/prepare/prepare.py --webrtc-only
-export QT_ROOT="/absolute/path/to/qt-5.15.18-with-wayland"
-./build/configure.sh -B out/build/ubuntu-x64 --qt-root "$QT_ROOT" \
+./build/configure.sh -B out/build/ubuntu-x64 --prepare-deps \
   -DCOHAVORA_LINUX_PRODUCT_UI=ON -DCOHAVORA_ENABLE_AUTOMATION_WS=ON
 cmake --build out/build/ubuntu-x64 --parallel
 ./out/build/ubuntu-x64/src/app/Cohavora
 ```
 
+如需使用自定义 Qt SDK（例如旧版静态 Qt 5.15.18），请先执行 `python3 build/prepare/prepare.py --webrtc-only` 仅拉取固定 WebRTC SDK，再传入 `--qt-root "$QT_ROOT"` 替代 `--prepare-deps`（`--prepare-deps` 不能与自定义 `--qt-root` 同用）。
+
 #### 方式二：使用 CMake 预设构建（`ubuntu-x64`）
 
 ```bash
 python3 build/prepare/prepare.py
-export QT_ROOT="/absolute/path/to/qt-5.15.18-with-wayland"
 cmake --preset ubuntu-x64 \
-  -DQT_ROOT="$QT_ROOT" \
   -DCOHAVORA_WEBRTC_PACKAGE_PROFILE="$PWD/deps/webrtc/metadata/package.json"
 cmake --build --preset ubuntu-x64
 ./out/build/ubuntu-x64/src/app/Cohavora
@@ -217,10 +214,10 @@ cmake --build --preset ubuntu-x64
 
 Linux 完整 UI 的关键平台边界如下：
 
-- **Wayland 屏幕／窗口共享**：需要桌面 ScreenCast Portal 后端及 PipeWire 1.0+，支持基于 `SPA_META_VideoDamage` 的静态帧降频，在会中选择分辨率与帧率后经系统选择器单次授权捕获，纯 X11 会话捕获尚未接入；详见 [Wayland capture](../../src/media/linux/README.md)。
+- **屏幕／窗口共享（Wayland 与 X11）**：原生 Wayland 会话优先使用桌面 ScreenCast Portal 后端与 PipeWire 1.0+，支持基于 `SPA_META_VideoDamage` 的静态帧降频，经系统选择器单次授权捕获（详见 [Wayland capture](../../src/media/linux/README.md)）；非 Wayland Portal 会话自动回退至原生 X11 采集后端（[src/media/linux/x11_capture.cpp](../../src/media/linux/x11_capture.cpp)，动态加载 `XShm`／`XComposite`／`XRandR`，同样支持静态帧降频）。
 - **系统音频共享**：采用 PulseAudio 播放流 monitor（兼容 `pipewire-pulse`），输出独立 `ScreenShareAudio` 轨道，排除本进程声音，最多混合 32 路。`prepare.py` 默认拉取的 Ubuntu WebRTC v5 Release 库（SHA-256 `dd1fd38aa911fdf949b309f21e23fd522f7530b791e9b29572f1d66b11a5f601`）已完成双轨音频隔离校验，可显式追加 `-DCOHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED=ON` 启用（仅限 Release 依赖 ABI；因 PulseAudio 重初始化缺陷仍阻断完整音频重连验收，该开关默认保持 `OFF`）。
 - **Linux 硬件视频编码**：v5 SDK 包含 NVENC／CUDA、QSV／VAAPI DRM 与隔离 `libcohavora_vaapi_runtime.so.1` 后端，产品开关 `COHAVORA_LINUX_HW_ENCODERS` 默认 `OFF`。显式开启时 CMake 核验 sender factory ABI 与运行时指纹，但 Linux 真实 GPU 实机互通与性能仍待独立验收；详见 [依赖准备说明](../../build/prepare/README.md)。
-- **远程控制与安全边界**：原生 Wayland 支持发起远程控制请求（严格 Set1/E0 键位映射），Linux 被控输入注入因本地输入优先与紧急停止安全能力不足而禁用；共享批注、本地麦克风／扬声器自测及 Linux E2EE Required 同样保持禁用。
+- **远程控制与安全边界**：原生 Wayland 支持发起远程控制请求（严格 Set1/E0 键位映射；XCB 控制端因需独立 XKB 校验保持禁用），Linux 被控输入注入因本地输入优先与紧急停止安全能力不足而禁用；共享批注、本地麦克风／扬声器自测及 Linux E2EE Required 同样保持禁用。
 - **凭据存储**：登录状态异步保存到 Secret Service（GNOME Keyring），密码不落盘，缺少或拒绝密钥环时仅保留当次内存会话而不回退明文文件。Ubuntu 24.04 自带 `gnome-keyring 46.1-2ubuntu0.2` 存在取消解锁提示崩溃的已知上游缺陷，开发预览可不勾选“记住登录”，详见 [Ubuntu 打包说明](../../packaging/linux/README.md)。
 
 ---
@@ -359,7 +356,7 @@ cmake --build --preset windows-x64 --target simple_room
 | `src/platform/`、`src/update/` | 系统硬件探测、桌面外壳／锁屏／通知平台封装，以及统一 Ed25519 更新清单验签、Windows `WinVerifyTrust` Authenticode 校验与鸿蒙有界 HAP 校验 |
 | `src/ui/`、`src/ui/tdesktop/` | Qt 桌面界面（MVD 列表与树组件、主题、多语言翻译、白板、视频画布、遥测图表）及 UI 基础子模块 |
 | `src/e2ee/`、`src/rpc/`、`src/automation/` | 端到端加密密钥与帧加解密状态、RPC 消息定义、仅限本地回环的自动化 WebSocket 服务 |
-| `src/telemetry/` | 性能指标统计、崩溃证据／Minidump、稳定性账本、日志脱敏与诊断报告导出 |
+| `src/telemetry/`、`web/perf_score_dashboard/` | 性能指标统计、默认关闭的白盒性能探针、崩溃证据／Minidump、稳定性账本、日志脱敏、诊断报告导出及独立零依赖本地性能评分面板 |
 | `android/` | Android Kotlin + Jetpack Compose 多模块工程（`:app`、6 个 `:core-*`、7 个 `:feature-*` 与 3 个可选 `:plugin-*` 模块：`:plugin-ai-litert`、`:plugin-ai-qnn`、`:plugin-asr`） |
 | `harmony/` | HarmonyOS NEXT ArkTS / ArkUI 多模块工程（`entry`、6 个 `core_*` 与 8 个 `feature_*` 模块）及 `harmony/scripts/`（`stage_native_libs.py`、`verify_ohos_gates.py`、`verify_ohos_release.py`） |
 | `protos/` | LiveKit 信令、指标与会议业务 Protobuf 定义，构建时生成 C++ 代码 |
@@ -376,7 +373,7 @@ cmake --build --preset windows-x64 --target simple_room
 
 **找不到 Asio、Protobuf、spdlog、yyjson、FlatBuffers、PFFFT 或 mimalloc。** 检查 `VCPKG_ROOT` 是否指向已完成 bootstrap 的 vcpkg，并确认首次配置可以安装 [build/vcpkg/vcpkg.json](../../build/vcpkg/vcpkg.json) 中的依赖。请在首次 CMake 配置前设置该环境变量。
 
-**已经安装 Qt，为什么还提示缺少依赖？** 桌面端使用固定版本的静态 Qt SDK 及配套库（Windows 为静态 Qt 6.11.0，Ubuntu 为锁定静态 Qt 5.15.18 或可选静态 Qt 6.11.0），普通动态系统 Qt 安装不能直接替代。请先运行 `python build/prepare/prepare.py`；需要从源码重编依赖或接入审查版编解码／E2EE 扩展包时参阅 [依赖构建说明](../../build/prepare/README.md)。
+**已经安装 Qt，为什么还提示缺少依赖？** 桌面端使用固定版本的静态 Qt SDK 及配套库（Windows 与 Ubuntu 默认均为锁定静态 Qt 6.11.0，Ubuntu 另兼容自定义旧版静态 Qt 5.15.18），普通动态系统 Qt 安装不能直接替代。请先运行 `python build/prepare/prepare.py`；需要从源码重编依赖或接入审查版编解码／E2EE 扩展包时参阅 [依赖构建说明](../../build/prepare/README.md)。
 
 **依赖下载失败，能使用本地压缩包吗？** 可以通过 `python build/prepare/prepare.py --qt-archive "<Qt归档路径>" --webrtc-archive "<WebRTC归档路径>"` 提供预先下载的固定归档。文件大小与 SHA-256 必须匹配对应平台的元数据（Windows 为 [libraries-archive.json](../../build/prepare/libraries-archive.json) 与 [webrtc-package.json](../../build/prepare/webrtc-package.json)，Ubuntu 为 [linux-packages.json](../../build/prepare/linux-packages.json)）；vcpkg 依赖仍需另外准备。
 

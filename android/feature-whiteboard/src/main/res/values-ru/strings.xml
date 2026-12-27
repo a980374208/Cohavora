@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wb_back_cd">Назад</string>
+    <string name="wb_demo_sync_text">E2EE FrameCryptor + синхронизация доски 16:9</string>
+    <string name="wb_demo_page2_title">Стр. 2 · Альбомный эскиз нескольких видов</string>
+    <string name="wb_title">Доска</string>
+    <string name="wb_subtitle_locked">Заблокирована · Разблокировать может только организатор</string>
+    <string name="wb_subtitle_locked_host">Заблокирована · Редактировать и разблокировать может только организатор</string>
+    <string name="wb_subtitle_readonly">Только чтение · %s</string>
+    <string name="wb_subtitle_local">Локальная доска · Несколько страниц и экспорт в PNG</string>
+    <string name="wb_err_cannot_edit">Редактирование сейчас отключено</string>
+    <string name="wb_undo_cd">Отменить</string>
+    <string name="wb_redo_cd">Повторить</string>
+    <string name="wb_err_only_host_lock">Только организатор или администратор может заблокировать доску</string>
+    <string name="wb_lock_cd">Блокировка совместной работы</string>
+    <string name="wb_export_success">Экспортирована стр. %1$d: %2$s (%3$d КБ)</string>
+    <string name="wb_export_failed">Ошибка экспорта: %s</string>
+    <string name="wb_export_btn">Экспорт</string>
+    <string name="wb_err_locked_edit">Доска заблокирована; редактировать может только организатор</string>
+    <string name="wb_err_readonly_mode">Режим только для чтения</string>
+    <string name="wb_err_locked_draw">Доска заблокирована; рисовать может только организатор</string>
+    <string name="wb_default_annotation_text">Заметка</string>
+    <string name="wb_prev_page_cd">Предыдущая страница</string>
+    <string name="wb_err_only_host_switch_page">Только организатор или администратор может переключать страницы</string>
+    <string name="wb_next_page_cd">Следующая страница</string>
+    <string name="wb_add_page_cd">Добавить страницу</string>
+    <string name="wb_zoom_reset">%d%% Сброс</string>
+    <string name="wb_landscape_btn">Альбомная</string>
+    <string name="wb_portrait_btn">Портретная</string>
+    <string name="wb_orientation_cd">Переключить ориентацию экрана</string>
+    <string name="wb_paper_mode">Белый</string>
+    <string name="wb_chalkboard_mode">Доска</string>
+    <string name="wb_stroke_thin">Тонкий</string>
+    <string name="wb_stroke_medium">Средн.</string>
+    <string name="wb_stroke_thick">Толстый</string>
+    <string name="wb_err_only_host_clear">Только организатор или администратор может очистить эту страницу</string>
+    <string name="wb_cleared_toast">Текущая страница очищена</string>
+    <string name="wb_clear_cd">Очистить</string>
+    <string name="wb_text_dialog_title">Вставить текстовую аннотацию</string>
+    <string name="wb_text_dialog_placeholder">Введите текст аннотации</string>
+    <string name="wb_confirm_btn">OK</string>
+    <string name="wb_cancel_btn">Отмена</string>
+</resources>
