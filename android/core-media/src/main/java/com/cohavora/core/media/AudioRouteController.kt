@@ -67,19 +67,21 @@ internal object AudioRoutePolicy {
 
     fun selectCommunicationDeviceType(route: AudioRoute, types: List<Int>): Int? {
         val speaker = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        val firstBluetooth = types.firstOrNull {
+            it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it == AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
+        val firstWiredOrUsb = types.firstOrNull {
+            it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it == AudioDeviceInfo.TYPE_USB_DEVICE || it == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
         return when (route) {
-            AudioRoute.BluetoothSco -> types.firstOrNull {
-                it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it == AudioDeviceInfo.TYPE_BLE_HEADSET
-            } ?: types.firstOrNull {
-                it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it == AudioDeviceInfo.TYPE_USB_DEVICE || it == AudioDeviceInfo.TYPE_USB_HEADSET
-            } ?: speaker.takeIf(types::contains)
+            AudioRoute.BluetoothSco -> firstBluetooth ?: firstWiredOrUsb ?: speaker.takeIf(types::contains)
             AudioRoute.Speaker -> speaker.takeIf(types::contains)
-            AudioRoute.Earpiece -> types.firstOrNull {
-                it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it == AudioDeviceInfo.TYPE_USB_DEVICE || it == AudioDeviceInfo.TYPE_USB_HEADSET
-            } ?: AudioDeviceInfo.TYPE_BUILTIN_EARPIECE.takeIf(types::contains)
-            AudioRoute.SystemDefault -> null
+            AudioRoute.Earpiece -> firstWiredOrUsb ?: AudioDeviceInfo.TYPE_BUILTIN_EARPIECE.takeIf(types::contains)
+            AudioRoute.SystemDefault -> firstBluetooth
+                ?: firstWiredOrUsb
+                ?: speaker.takeIf(types::contains)
+                ?: AudioDeviceInfo.TYPE_BUILTIN_EARPIECE.takeIf(types::contains)
         }
     }
 

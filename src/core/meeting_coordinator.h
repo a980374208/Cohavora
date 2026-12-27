@@ -125,6 +125,25 @@ struct InitialMediaState {
     MeetingDetail detail;
 };
 
+struct StartupMediaPublishPlan {
+    bool publishAudio = false;
+    bool publishVideo = false;
+    bool effectiveAudioMuted = true;
+    bool effectiveVideoEnabled = false;
+};
+
+inline StartupMediaPublishPlan ResolveStartupMediaPublishPlan(
+    const livekit::ParticipantPermission &permission,
+    bool initialAudioMuted,
+    bool initialVideoEnabled) noexcept {
+    StartupMediaPublishPlan plan;
+    plan.publishAudio = permission.AllowsTrackSource(livekit::TrackSource::Microphone);
+    plan.publishVideo = permission.AllowsTrackSource(livekit::TrackSource::Camera);
+    plan.effectiveAudioMuted = plan.publishAudio ? initialAudioMuted : true;
+    plan.effectiveVideoEnabled = plan.publishVideo ? initialVideoEnabled : false;
+    return plan;
+}
+
 // Qt/business projection of the authoritative native RoomInfo snapshot.
 // Keep protobuf types out of the UI layer.
 struct MeetingRoomInfo {
@@ -671,6 +690,7 @@ private:
     void stopRoomSession(std::function<void()> completion = {});
     void beginRoomSession(const QString &url, const QString &token, uint64_t admissionGeneration);
     void publishLocalTrackMute(const std::shared_ptr<livekit::Track> &track, bool muted);
+    void publishLocalTrackOnDemand(livekit::TrackSource source);
     void applyLocalAudioState();
     void applyLocalVideoState();
     void completeRoomStartupOnUiThread(uint64_t sessionGeneration,
@@ -905,6 +925,8 @@ private:
     std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
     std::shared_ptr<livekit::LocalAudioTrack> _localAudioTrack;
     std::shared_ptr<livekit::LocalVideoTrack> _localVideoTrack;
+    bool _publishingLocalAudioTrack = false;
+    bool _publishingLocalVideoTrack = false;
     std::shared_ptr<livekit::AudioSource> _localAudioSource;
     std::shared_ptr<livekit::VideoSource> _localVideoSource;
     std::shared_ptr<livekit::AudioSource::Subscription> _localAudioLevelSubscription;

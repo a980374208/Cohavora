@@ -51,6 +51,7 @@ export {
   AudioRouteKind,
   AudioRouteEndpoint,
   AudioRouteChangeListener,
+  resolveOhosDefaultOutputDevice,
   OhosAudioRouteController
 } from './src/main/ets/OhosAudioRouteController';
 export {

@@ -7397,8 +7397,9 @@ asio::awaitable<void> Room::RepublishLocalTracks(
 
     std::vector<PublishedTrackRecord> valid_records;
     std::vector<std::shared_ptr<Track>> tracks_to_publish;
+    const auto perm = local->permission();
     for (auto& record : records) {
-        if (record.track) {
+        if (record.track && perm.AllowsTrackSource(record.track->source())) {
             valid_records.push_back(record);
             tracks_to_publish.push_back(record.track);
         }

@@ -6,6 +6,7 @@ import { display } from '@kit.ArkUI';
 import { audio } from '@kit.AudioKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { camera } from '@kit.CameraKit';
+import { AudioRouteKind, resolveOhosDefaultOutputDevice } from 'core_media';
 
 export class SettingsMediaTester {
   private micCapturer: audio.AudioCapturer | null = null;
@@ -119,9 +120,43 @@ export class SettingsMediaTester {
     }
   }
 
+  private deviceSupportsEarpiece(): boolean {
+    try {
+      const routing: audio.AudioRoutingManager = audio.getAudioManager().getRoutingManager();
+      const descriptors: audio.AudioDeviceDescriptors =
+        routing.getAvailableDevices(audio.DeviceUsage.CALL_OUTPUT_DEVICES);
+      for (let i: number = 0; i < descriptors.length; i++) {
+        if (descriptors[i].deviceType === audio.DeviceType.EARPIECE) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      const dtype: string = deviceInfo.deviceType;
+      return dtype !== 'tablet' && dtype !== '2in1' && dtype !== 'pc' && dtype !== 'tv';
+    }
+  }
+
+  private async applyRendererOutputDevice(
+    renderer: audio.AudioRenderer,
+    route: AudioRouteKind,
+    preferSpeakerDefault: boolean
+  ): Promise<void> {
+    const targetDevice: audio.DeviceType = resolveOhosDefaultOutputDevice(
+      route,
+      preferSpeakerDefault,
+      this.deviceSupportsEarpiece()
+    );
+    try {
+      await renderer.setDefaultOutputDevice(targetDevice);
+    } catch (_) {}
+  }
+
   public async startSpeakerToneTest(
     onFinished: () => void,
-    onError: (msg: string) => void
+    onError: (msg: string) => void,
+    route: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT,
+    preferSpeakerDefault: boolean = true
   ): Promise<boolean> {
     await this.stopSpeakerToneTest();
     try {
@@ -182,6 +217,7 @@ export class SettingsMediaTester {
         return audio.AudioDataCallbackResult.VALID;
       });
 
+      await this.applyRendererOutputDevice(renderer, route, preferSpeakerDefault);
       await renderer.start();
       return true;
     } catch (_) {
@@ -314,7 +350,9 @@ export class SettingsMediaTester {
     context: common.Context,
     onLevel: (normalized: number) => void,
     onPhaseChanged: (phase: 'recording' | 'playing' | 'done') => void,
-    onError: (msg: string) => void
+    onError: (msg: string) => void,
+    route: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT,
+    preferSpeakerDefault: boolean = true
   ): Promise<boolean> {
     await this.stopMicLoopbackTest();
     const granted: boolean = await this.ensurePermission(context, 'ohos.permission.MICROPHONE');
@@ -363,7 +401,7 @@ export class SettingsMediaTester {
       await cap.start();
       this.loopbackStopTimerId = setTimeout(() => {
         this.loopbackStopTimerId = -1;
-        this.playCapturedLoopback(onPhaseChanged, onError).catch(() => {});
+        this.playCapturedLoopback(onPhaseChanged, onError, route, preferSpeakerDefault).catch(() => {});
       }, 3000);
       return true;
     } catch (_) {
@@ -375,7 +413,9 @@ export class SettingsMediaTester {
 
   private async playCapturedLoopback(
     onPhaseChanged: (phase: 'recording' | 'playing' | 'done') => void,
-    onError: (msg: string) => void
+    onError: (msg: string) => void,
+    route: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT,
+    preferSpeakerDefault: boolean = true
   ): Promise<void> {
     if (!this.loopbackRunning) {
       return;
@@ -431,6 +471,7 @@ export class SettingsMediaTester {
         }
         return audio.AudioDataCallbackResult.VALID;
       });
+      await this.applyRendererOutputDevice(ren, route, preferSpeakerDefault);
       await ren.start();
     } catch (_) {
       await this.stopMicLoopbackTest();

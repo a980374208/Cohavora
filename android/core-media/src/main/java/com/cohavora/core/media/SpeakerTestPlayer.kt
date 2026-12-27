@@ -57,8 +57,15 @@ internal object SpeakerRouteMatcher {
         }
     }
 
-    fun selectEndpoint(route: AudioRoute, outputs: List<AudioOutputEndpoint>): AudioOutputEndpoint? =
-        matchingEndpoints(route, outputs).firstOrNull()
+    fun selectEndpoint(route: AudioRoute, outputs: List<AudioOutputEndpoint>): AudioOutputEndpoint? {
+        val candidates = matchingEndpoints(route, outputs)
+        if (route != AudioRoute.SystemDefault) return candidates.firstOrNull()
+        return candidates.firstOrNull { isBluetoothCommunicationType(it.type) }
+            ?: candidates.firstOrNull { isWiredOrUsbOutputType(it.type) }
+            ?: candidates.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            ?: candidates.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            ?: candidates.firstOrNull()
+    }
 
     fun unavailableReason(route: AudioRoute, outputs: List<AudioOutputEndpoint>): String {
         val playable = outputs.filter { it.type != AudioDeviceInfo.TYPE_TELEPHONY }
@@ -235,14 +242,27 @@ private class AndroidSpeakerPlaybackBackend(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (route == AudioRoute.SystemDefault) {
-                val chosen = SpeakerRouteMatcher.selectEndpoint(route, outputs)
-                    ?: run {
-                        restoreState()
-                        return SpeakerSessionPrep.Failed(SpeakerRouteMatcher.unavailableReason(route, outputs))
+                val commDevices = Api31RouteHelper.availableDevices(am)
+                val chosenComm = SpeakerRouteMatcher.selectEndpoint(route, commDevices.map(::toEndpoint))
+                val chosenDevice = chosenComm?.let { ep -> commDevices.firstOrNull { it.id == ep.id } }
+                if (chosenDevice != null) {
+                    fallbackEndpointId = chosenDevice.id
+                    runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+                    if (Api31RouteHelper.setDevice(am, chosenDevice)) {
+                        targetDevice = chosenDevice
+                    } else {
+                        Api31RouteHelper.clearDevice(am)
                     }
-                fallbackEndpointId = chosen.id
-                runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
-                Api31RouteHelper.clearDevice(am)
+                } else {
+                    val chosen = SpeakerRouteMatcher.selectEndpoint(route, outputs)
+                        ?: run {
+                            restoreState()
+                            return SpeakerSessionPrep.Failed(SpeakerRouteMatcher.unavailableReason(route, outputs))
+                        }
+                    fallbackEndpointId = chosen.id
+                    runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+                    Api31RouteHelper.clearDevice(am)
+                }
             } else {
                 val commDevices = Api31RouteHelper.availableDevices(am)
                 val chosen = SpeakerRouteMatcher.selectEndpoint(route, commDevices.map(::toEndpoint))
@@ -298,7 +318,41 @@ private class AndroidSpeakerPlaybackBackend(
                         return SpeakerSessionPrep.Failed(AppStrings.get(S.media_speaker_test_sco_timeout))
                     }
                 }
-                AudioRoute.SystemDefault -> Unit
+                AudioRoute.SystemDefault -> {
+                    val hasBluetooth = rawOutputs.any { SpeakerRouteMatcher.isBluetoothCommunicationType(it.type) }
+                    val hasWired = rawOutputs.any { SpeakerRouteMatcher.isWiredOrUsbOutputType(it.type) }
+                    if (hasBluetooth) {
+                        runCatching { am.isSpeakerphoneOn = false }
+                        val connected = awaitLegacyScoConnected(am, cancelled, cancelSignal) {
+                            startedSco = true
+                        }
+                        if (cancelled.get()) {
+                            restoreState()
+                            return SpeakerSessionPrep.Failed(AppStrings.get(S.media_speaker_test_cancelled))
+                        }
+                        if (!connected) {
+                            if (startedSco && !previousScoOn) {
+                                runCatching { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
+                                startedSco = false
+                            }
+                            runCatching { am.isSpeakerphoneOn = !hasWired }
+                            val fallback = if (hasWired) {
+                                rawOutputs.firstOrNull { SpeakerRouteMatcher.isWiredOrUsbOutputType(it.type) }
+                            } else {
+                                rawOutputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                            }
+                            if (fallback != null) {
+                                targetDevice = fallback
+                                fallbackEndpointId = fallback.id
+                            }
+                        }
+                    } else {
+                        if (previousScoOn) {
+                            runCatching { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
+                        }
+                        runCatching { am.isSpeakerphoneOn = !hasWired }
+                    }
+                }
             }
         }
 
@@ -348,7 +402,7 @@ private class AndroidSpeakerPlaybackBackend(
             return SpeakerSessionPrep.Failed(AppStrings.get(S.media_speaker_test_hardware_not_ready))
         }
         val preferredDevice = targetDevice
-        if (preferredDevice != null && route != AudioRoute.SystemDefault) {
+        if (preferredDevice != null) {
             runCatching { track.setPreferredDevice(preferredDevice) }
         }
         val bufDurationMs = (bufBytes.toLong() * 1000L) / (SpeakerTestPlayer.SAMPLE_RATE.toLong() * 2L)

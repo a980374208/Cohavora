@@ -1058,6 +1058,7 @@ bool ValidateToolArgs(const MeetingToolSpec& spec,
             bool has = false;
             if (!ReadOptionalText(args, "theme", 32, has, raw, err)) return false;
             raw = ToLowerAscii(raw);
+            if (raw == "auto" || raw == "follow_system") raw = "system";
             const bool valid = (filter.platform == ToolPlatformProfile::Mobile)
                 ? (raw == "system" || raw == "dark" || raw == "obsidian" || raw == "teal" ||
                    raw == "light" || raw == "business_light")

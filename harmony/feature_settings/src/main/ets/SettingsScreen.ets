@@ -3466,6 +3466,17 @@ export struct SettingsScreen {
     return this.audioRoutesSnapshot.length > 0 ? this.audioRoutesSnapshot[0] : null;
   }
 
+  private currentTestAudioRoute(): AudioRouteKind {
+    if (this.meetingEngine !== undefined) {
+      return this.meetingEngine.getAudioRouteController().getActiveRoute();
+    }
+    if (this.fallbackRouteController !== null) {
+      return this.fallbackRouteController.getActiveRoute();
+    }
+    const selected: AudioRouteEndpoint | null = this.selectedAudioRouteEndpoint();
+    return selected !== null ? selected.kind : AudioRouteKind.SYSTEM_DEFAULT;
+  }
+
   private buildAudioRouteChoiceItems(): Array<SettingsChoiceOptionItem> {
     const routes: Array<AudioRouteEndpoint> = this.audioRoutesSnapshot.length > 0
       ? this.audioRoutesSnapshot
@@ -4596,6 +4607,12 @@ export struct SettingsScreen {
                 this.patchSettings((d: UserSettings) => {
                   d.speakerDefaultOn = v;
                 });
+                if (this.meetingEngine !== undefined) {
+                  this.meetingEngine.getAudioRouteController().setPreferredSpeakerDefault(v);
+                }
+                if (this.fallbackRouteController !== null) {
+                  this.fallbackRouteController.setPreferredSpeakerDefault(v);
+                }
               }
             })
             Divider().color(this.palette().border)
@@ -5085,7 +5102,9 @@ export struct SettingsScreen {
                         (err: string) => {
                           this.speakerTesting = false;
                           this.speakerTestMessage = err;
-                        }
+                        },
+                        this.currentTestAudioRoute(),
+                        this.settings.speakerDefaultOn
                       )
                       .catch(() => {
                         this.speakerTesting = false;
@@ -5158,7 +5177,9 @@ export struct SettingsScreen {
                           this.loopbackTesting = false;
                           this.loopbackLevel = 0;
                           this.loopbackStatusText = err;
-                        }
+                        },
+                        this.currentTestAudioRoute(),
+                        this.settings.speakerDefaultOn
                       )
                       .then((started: boolean) => {
                         if (!started) {

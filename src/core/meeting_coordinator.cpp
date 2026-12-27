@@ -3229,6 +3229,68 @@ void MeetingCoordinator::startRoomSession(const QString &url,
     });
 }
 
+namespace {
+
+std::shared_ptr<livekit::LocalAudioTrack> CreateCoordinatorLocalAudioTrack(
+    const std::shared_ptr<livekit::AudioSource> &audioSource,
+    const MediaPreferences &nativeAudioPreferences) {
+#ifdef _WIN32
+    (void)nativeAudioPreferences;
+    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", audioSource);
+#else
+    (void)audioSource;
+    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", {});
+    auto &manager = livekit::WebRTCManager::Instance();
+    auto rtcRuntime = manager.factory() ? livekit::KernelRuntime::Acquire() : nullptr;
+    const auto factory = manager.factory();
+    auto *signaling = manager.signaling_thread();
+    if (!rtcRuntime || !factory || !signaling) throw std::runtime_error("native_audio_factory_unavailable");
+    audioTrack->RetainRtcRuntime(std::move(rtcRuntime));
+    livekit::ApmConfig apmConfig;
+    apmConfig.enable_aec = nativeAudioPreferences.echoCancellation;
+    apmConfig.enable_ans = nativeAudioPreferences.noiseSuppression;
+    apmConfig.enable_agc = nativeAudioPreferences.autoGainControl;
+    apmConfig.ns_mode = nativeAudioPreferences.noiseSuppression
+        ? nativeAudioPreferences.noiseSuppressionMode
+        : livekit::NoiseSuppressionMode::Off;
+    apmConfig.ai_filter_module_id = nativeAudioPreferences.audioDenoisePluginId.toStdString();
+    apmConfig.ai_filter_options_json =
+        nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().isEmpty()
+            ? std::string("{}")
+            : nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().toStdString();
+    apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
+    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
+    signaling->BlockingCall([&] {
+        webrtc::AudioOptions options;
+        options.echo_cancellation = nativeAudioPreferences.echoCancellation;
+        options.noise_suppression = nativeAudioPreferences.noiseSuppression;
+        options.auto_gain_control = nativeAudioPreferences.autoGainControl;
+        const auto source = factory->CreateAudioSource(options);
+        audioTrack->set_rtc_track(factory->CreateAudioTrack("simple_audio", source.get()));
+    });
+    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
+#endif
+    audioTrack->set_source(livekit::TrackSource::Microphone);
+    return audioTrack;
+}
+
+std::shared_ptr<livekit::LocalVideoTrack> CreateCoordinatorLocalVideoTrack(
+    const std::shared_ptr<livekit::VideoSource> &videoSource,
+    const std::string &cameraVideoCodec,
+    bool enableFrameTraceTrailer) {
+    livekit::VideoPublishOptions vopts;
+    vopts.video_codec = cameraVideoCodec;
+    if (enableFrameTraceTrailer) {
+        livekit::FrameMetadataFeatures feat{};
+        feat.frame_id = true;
+        vopts.frame_metadata_features = feat;
+    }
+    return livekit::LocalVideoTrack::createLocalVideoTrack(
+        "camera_video", videoSource, livekit::TrackSource::Camera, vopts);
+}
+
+} // namespace
+
 void MeetingCoordinator::beginRoomSession(const QString &url,
                                           const QString &token,
                                           uint64_t admissionGeneration) {
@@ -3566,6 +3628,8 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
     auto room = _room;
     auto session = _sessionRuntime;
     const uint64_t sessionGeneration = session->generation();
+    _publishingLocalAudioTrack = false;
+    _publishingLocalVideoTrack = false;
     auto audioSource = _localAudioSource;
     auto videoSource = _localVideoSource;
     const bool audioMuted = _requestedAudioMuted;
@@ -3692,72 +3756,48 @@ void MeetingCoordinator::beginRoomSession(const QString &url,
                         throw std::runtime_error(QCoreApplication::translate("MeetingUI", "The LiveKit room connected without creating a local participant").toStdString());
                     }
 
-#ifdef _WIN32
-                    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", audioSource);
-#else
-                    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", {});
-                    auto& manager = livekit::WebRTCManager::Instance();
-                    auto rtcRuntime = manager.factory() ? livekit::KernelRuntime::Acquire() : nullptr;
-                    const auto factory = manager.factory();
-                    auto* signaling = manager.signaling_thread();
-                    if (!rtcRuntime || !factory || !signaling) throw std::runtime_error("native_audio_factory_unavailable");
-                    audioTrack->RetainRtcRuntime(std::move(rtcRuntime));
-                    livekit::ApmConfig apmConfig;
-                    apmConfig.enable_aec = nativeAudioPreferences.echoCancellation;
-                    apmConfig.enable_ans = nativeAudioPreferences.noiseSuppression;
-                    apmConfig.enable_agc = nativeAudioPreferences.autoGainControl;
-                    apmConfig.ns_mode = nativeAudioPreferences.noiseSuppression
-                        ? nativeAudioPreferences.noiseSuppressionMode
-                        : livekit::NoiseSuppressionMode::Off;
-                    apmConfig.ai_filter_module_id = nativeAudioPreferences.audioDenoisePluginId.toStdString();
-                    apmConfig.ai_filter_options_json =
-                        nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().isEmpty()
-                            ? std::string("{}")
-                            : nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().toStdString();
-                    apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
-                    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
-                    signaling->BlockingCall([&] {
-                        webrtc::AudioOptions options;
-                        options.echo_cancellation = nativeAudioPreferences.echoCancellation;
-                        options.noise_suppression = nativeAudioPreferences.noiseSuppression;
-                        options.auto_gain_control = nativeAudioPreferences.autoGainControl;
-                        const auto source = factory->CreateAudioSource(options);
-                        audioTrack->set_rtc_track(factory->CreateAudioTrack("simple_audio", source.get()));
-                    });
-                    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
-#endif
-                    audioTrack->set_source(livekit::TrackSource::Microphone);
-                    audioTrack->set_muted(effectiveAudioMuted || !audioAvailable);
+                    const auto publishPlan = ResolveStartupMediaPublishPlan(
+                        local->permission(), effectiveAudioMuted, effectiveVideoEnabled);
+                    const bool finalAudioMuted = publishPlan.effectiveAudioMuted;
+                    const bool finalVideoEnabled = publishPlan.effectiveVideoEnabled;
 
-                    livekit::VideoPublishOptions vopts;
-                    vopts.video_codec = cameraVideoCodec;
-                    if (enableFrameTraceTrailer) {
-                        livekit::FrameMetadataFeatures feat{};
-                        feat.frame_id = true;
-                        vopts.frame_metadata_features = feat;
-                    }
-                    auto videoTrack = livekit::LocalVideoTrack::createLocalVideoTrack(
-                        "camera_video", videoSource, livekit::TrackSource::Camera, vopts);
-                    videoTrack->set_muted(!effectiveVideoEnabled || !videoAvailable);
-
-                    // [Core optimization]: Bundle local audio and video for batch publishing with a single combined SDP negotiation
+                    std::shared_ptr<livekit::LocalAudioTrack> audioTrack;
+                    std::shared_ptr<livekit::LocalVideoTrack> videoTrack;
                     std::vector<std::shared_ptr<livekit::Track>> tracksToPublish;
-                    tracksToPublish.push_back(audioTrack);
-                    tracksToPublish.push_back(videoTrack);
-
-                    auto pubs = co_await local->PublishTracksBatchAsync(std::move(tracksToPublish));
-                    if (!startup.markMediaBatchPublished()) {
-                        throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media batch publication transaction state").toStdString());
+                    if (publishPlan.publishAudio) {
+                        audioTrack = CreateCoordinatorLocalAudioTrack(audioSource, nativeAudioPreferences);
+                        audioTrack->set_muted(finalAudioMuted || !audioAvailable);
+                        tracksToPublish.push_back(audioTrack);
                     }
-                    MeetingUI::LogToConsole(MeetingUI::LogCategory::Track, "PUBLISH",
-                        QCoreApplication::translate("MeetingUI", "Local audio/video published (%1 tracks, a single combined SDP negotiation)").arg(pubs.size()));
+                    if (publishPlan.publishVideo) {
+                        videoTrack = CreateCoordinatorLocalVideoTrack(
+                            videoSource, cameraVideoCodec, enableFrameTraceTrailer);
+                        videoTrack->set_muted(!finalVideoEnabled || !videoAvailable);
+                        tracksToPublish.push_back(videoTrack);
+                    }
+
+                    if (!tracksToPublish.empty()) {
+                        // [Core optimization]: Bundle allowed local tracks for batch publishing with a single combined SDP negotiation
+                        auto pubs = co_await local->PublishTracksBatchAsync(std::move(tracksToPublish));
+                        if (!startup.markMediaBatchPublished()) {
+                            throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media batch publication transaction state").toStdString());
+                        }
+                        MeetingUI::LogToConsole(MeetingUI::LogCategory::Track, "PUBLISH",
+                            QCoreApplication::translate("MeetingUI", "Local audio/video published (%1 tracks, a single combined SDP negotiation)").arg(pubs.size()));
+                    } else {
+                        if (!startup.markMediaBatchPublished()) {
+                            throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media batch publication transaction state").toStdString());
+                        }
+                        MeetingUI::LogToConsole(MeetingUI::LogCategory::Track, "PUBLISH",
+                            QStringLiteral("Local media publishing skipped (no allowed track sources)"));
+                    }
 
                     gate->Post([sessionGeneration, audioTrack = std::move(audioTrack),
                                                videoTrack = std::move(videoTrack), audioMuted, videoEnabled,
-                                               effectiveAudioMuted, effectiveVideoEnabled](MeetingCoordinator* self) mutable {
+                                               finalAudioMuted, finalVideoEnabled](MeetingCoordinator* self) mutable {
                         self->completeRoomStartupOnUiThread(
                             sessionGeneration, std::move(audioTrack), std::move(videoTrack),
-                            audioMuted, videoEnabled, effectiveAudioMuted, effectiveVideoEnabled);
+                            audioMuted, videoEnabled, finalAudioMuted, finalVideoEnabled);
                     });
                 } catch (const std::exception &) {
                     handleStartupFailure();
@@ -3833,6 +3873,12 @@ void MeetingCoordinator::completeRoomStartupOnUiThread(
     }
     // Device readiness is temporary; the join policy and explicit user intent
     // survive a capture restart so recovery cannot undo a requested mute.
+    if (!audioTrack && !canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
+        _requestedAudioMuted = true;
+    }
+    if (!videoTrack && !canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
+        _requestedVideoEnabled = false;
+    }
     _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
     _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
     _localAudioTrack = std::move(audioTrack);
@@ -3894,6 +3940,8 @@ void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
     QPointer<MeetingCoordinator> owner(this);
     _localAudioTrack.reset();
     _localVideoTrack.reset();
+    _publishingLocalAudioTrack = false;
+    _publishingLocalVideoTrack = false;
     _audioMuted = true;
     _videoEnabled = false;
     ensureLocalParticipant();
@@ -4109,6 +4157,8 @@ void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
     _ioContext.reset();
     _localAudioTrack.reset();
     _localVideoTrack.reset();
+    _publishingLocalAudioTrack = false;
+    _publishingLocalVideoTrack = false;
     _localAudioSource.reset();
     _localVideoSource.reset();
     if (!_remoteVideoTracks.empty()) {
@@ -4623,6 +4673,127 @@ void MeetingCoordinator::publishLocalTrackMute(
     }
 }
 
+void MeetingCoordinator::publishLocalTrackOnDemand(livekit::TrackSource source) {
+    const bool isAudio = (source == livekit::TrackSource::Microphone);
+    const bool isVideo = (source == livekit::TrackSource::Camera);
+    if (!isAudio && !isVideo) return;
+    if (_state != MeetingState::InMeeting || !_sessionRunning || _startupListenOnly ||
+        !_startupCommitted || !_room || !_sessionRuntime) {
+        return;
+    }
+    if (!canPublishLocalTrackSource(source)) return;
+    if (isAudio) {
+        if (_publishingLocalAudioTrack || _localAudioTrack) return;
+        if (!_localAudioSource) {
+            _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
+        }
+        _publishingLocalAudioTrack = true;
+    } else {
+        if (_publishingLocalVideoTrack || _localVideoTrack) return;
+        if (!_localVideoSource) {
+            _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
+        }
+        ensureVideoEffectPipelineAttached();
+        _publishingLocalVideoTrack = true;
+    }
+
+    auto gate = _sessionUiGate;
+    auto session = _sessionRuntime;
+    auto room = _room;
+    const uint64_t sessionGeneration = session->generation();
+    auto audioSource = _localAudioSource;
+    auto videoSource = _localVideoSource;
+    const bool initialMuted = isAudio
+        ? (_requestedAudioMuted || !_localAudioAvailable)
+        : (!_requestedVideoEnabled || !_localVideoAvailable);
+    const std::string cameraVideoCodec =
+        OpenMeeting::normalizeVideoCodecPreference(_mediaPrefs.cameraVideoCodec).toStdString();
+    const auto nativeAudioPreferences = _mediaPrefs;
+    const bool enableFrameTraceTrailer = _sessionFrameTraceTrailerEnabled;
+
+    asio::co_spawn(
+        session->strand(),
+        [gate, session, room, sessionGeneration, source, isAudio,
+         audioSource = std::move(audioSource), videoSource = std::move(videoSource),
+         initialMuted, cameraVideoCodec, nativeAudioPreferences,
+         enableFrameTraceTrailer]() mutable -> asio::awaitable<void> {
+            const auto finishFailure = [gate, sessionGeneration, isAudio](const QString &diagnostic) {
+                MeetingUI::LogToConsole(MeetingUI::LogCategory::Error, "PUBLISH", diagnostic);
+                if (!gate) return;
+                gate->Post([sessionGeneration, isAudio](MeetingCoordinator *self) {
+                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                    if (isAudio) {
+                        self->_publishingLocalAudioTrack = false;
+                        self->_requestedAudioMuted = true;
+                        self->applyLocalAudioState();
+                    } else {
+                        self->_publishingLocalVideoTrack = false;
+                        self->_requestedVideoEnabled = false;
+                        self->applyLocalVideoState();
+                    }
+                });
+            };
+            try {
+                session->assertOnStrand();
+                if (!session->acceptsDataOnStrand()) {
+                    if (gate) {
+                        gate->Post([sessionGeneration, isAudio](MeetingCoordinator *self) {
+                            if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                            if (isAudio) self->_publishingLocalAudioTrack = false;
+                            else self->_publishingLocalVideoTrack = false;
+                        });
+                    }
+                    co_return;
+                }
+                auto local = room->local_participant();
+                if (!local || !local->permission().AllowsTrackSource(source)) {
+                    finishFailure(QStringLiteral("on_demand_publish_permission_denied"));
+                    co_return;
+                }
+                std::shared_ptr<livekit::LocalAudioTrack> audioTrack;
+                std::shared_ptr<livekit::LocalVideoTrack> videoTrack;
+                std::shared_ptr<livekit::Track> track;
+                if (isAudio) {
+                    audioTrack = CreateCoordinatorLocalAudioTrack(audioSource, nativeAudioPreferences);
+                    audioTrack->set_muted(initialMuted);
+                    track = audioTrack;
+                } else {
+                    videoTrack = CreateCoordinatorLocalVideoTrack(
+                        videoSource, cameraVideoCodec, enableFrameTraceTrailer);
+                    videoTrack->set_muted(initialMuted);
+                    track = videoTrack;
+                }
+                co_await local->PublishTrackAsync(std::move(track));
+                if (gate) {
+                    gate->Post([sessionGeneration, isAudio, source,
+                                audioTrack = std::move(audioTrack),
+                                videoTrack = std::move(videoTrack)](MeetingCoordinator *self) mutable {
+                        if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
+                        if (isAudio) {
+                            self->_publishingLocalAudioTrack = false;
+                            self->_localAudioTrack = std::move(audioTrack);
+                            if (!self->canPublishLocalTrackSource(source)) {
+                                self->_requestedAudioMuted = true;
+                            }
+                            self->applyLocalAudioState();
+                        } else {
+                            self->_publishingLocalVideoTrack = false;
+                            self->_localVideoTrack = std::move(videoTrack);
+                            if (!self->canPublishLocalTrackSource(source)) {
+                                self->_requestedVideoEnabled = false;
+                            }
+                            self->applyLocalVideoState();
+                        }
+                    });
+                }
+            } catch (...) {
+                finishFailure(QString::fromStdString(
+                    livekit::secure_log::ExceptionSummary("on_demand_publish")));
+            }
+        },
+        asio::detached);
+}
+
 void MeetingCoordinator::setLocalAudioAvailable(bool available) {
     if (_localAudioAvailable == available) return;
     _localAudioAvailable = available;
@@ -4646,7 +4817,14 @@ void MeetingCoordinator::setLocalAudioMuted(bool muted) {
 }
 
 void MeetingCoordinator::applyLocalAudioState() {
-    const bool muted = _requestedAudioMuted || _startupListenOnly || !_localAudioAvailable;
+    bool muted = _requestedAudioMuted || _startupListenOnly || !_localAudioAvailable;
+    if (!muted && !_localAudioTrack && _state == MeetingState::InMeeting &&
+        _sessionRunning && _room && _sessionRuntime && _startupCommitted) {
+        if (canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
+            publishLocalTrackOnDemand(livekit::TrackSource::Microphone);
+        }
+        muted = true;
+    }
     QPointer<MeetingCoordinator> owner(this);
     const auto generation = _nextSessionGeneration;
     _audioMuted = muted;
@@ -4680,7 +4858,14 @@ void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
 }
 
 void MeetingCoordinator::applyLocalVideoState() {
-    const bool enabled = _requestedVideoEnabled && !_startupListenOnly && _localVideoAvailable;
+    bool enabled = _requestedVideoEnabled && !_startupListenOnly && _localVideoAvailable;
+    if (enabled && !_localVideoTrack && _state == MeetingState::InMeeting &&
+        _sessionRunning && _room && _sessionRuntime && _startupCommitted) {
+        if (canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
+            publishLocalTrackOnDemand(livekit::TrackSource::Camera);
+        }
+        enabled = false;
+    }
     QPointer<MeetingCoordinator> owner(this);
     const auto generation = _nextSessionGeneration;
     _videoEnabled = enabled;

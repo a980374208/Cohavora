@@ -30,6 +30,21 @@ export type AudioRouteChangeListener = (
   routes: Array<AudioRouteEndpoint>
 ) => void;
 
+export function resolveOhosDefaultOutputDevice(
+  route: AudioRouteKind,
+  preferredSpeakerDefault: boolean,
+  supportsEarpiece: boolean
+): audio.DeviceType {
+  if (route === AudioRouteKind.EARPIECE) {
+    return supportsEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER;
+  }
+  if (route === AudioRouteKind.SPEAKER) {
+    return audio.DeviceType.SPEAKER;
+  }
+  const wantEarpiece: boolean = !preferredSpeakerDefault && supportsEarpiece;
+  return wantEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER;
+}
+
 /**
  * HarmonyOS audio communication routing controller backed by @kit.AudioKit AudioSessionManager & AudioRoutingManager.
  */
@@ -98,7 +113,7 @@ export class OhosAudioRouteController {
 
       if (this.followSystem) {
         this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
-        this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+        await this.applySessionDefaultDeviceAsync(this.resolveSystemDefaultDeviceType());
         this.notify();
       } else {
         await this.setSpeakerphoneOn(defaultSpeaker);
@@ -165,7 +180,7 @@ export class OhosAudioRouteController {
       return;
     }
     if (this.followSystem) {
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
       return;
     }
@@ -186,16 +201,16 @@ export class OhosAudioRouteController {
 
     if (hasNearlink) {
       this.activeRoute = AudioRouteKind.NEARLINK;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
     } else if (hasBt) {
       this.activeRoute = AudioRouteKind.BLUETOOTH;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
     } else if (hasUsb) {
       this.activeRoute = AudioRouteKind.USB_AUDIO;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
     } else if (hasWired) {
       this.activeRoute = AudioRouteKind.WIRED_HEADSET;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
     } else if (
       this.activeRoute === AudioRouteKind.NEARLINK ||
       this.activeRoute === AudioRouteKind.BLUETOOTH ||
@@ -208,6 +223,46 @@ export class OhosAudioRouteController {
       this.applySessionDefaultDevice(wantEarpiece ? audio.DeviceType.EARPIECE : audio.DeviceType.SPEAKER);
     }
     this.notify();
+  }
+
+  private resolveSystemDefaultDeviceType(): audio.DeviceType {
+    return resolveOhosDefaultOutputDevice(
+      AudioRouteKind.SYSTEM_DEFAULT,
+      this.preferredSpeakerDefault,
+      this.deviceSupportsEarpiece()
+    );
+  }
+
+  public setPreferredSpeakerDefault(enabled: boolean): void {
+    this.preferredSpeakerDefault = enabled;
+    const isExternal: boolean =
+      this.activeRoute === AudioRouteKind.NEARLINK ||
+      this.activeRoute === AudioRouteKind.BLUETOOTH ||
+      this.activeRoute === AudioRouteKind.USB_AUDIO ||
+      this.activeRoute === AudioRouteKind.WIRED_HEADSET;
+    if (this.followSystem || isExternal) {
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
+      this.notify();
+    }
+  }
+
+  public resolvePreferredOutputDeviceType(): audio.DeviceType {
+    return resolveOhosDefaultOutputDevice(
+      this.activeRoute,
+      this.preferredSpeakerDefault,
+      this.deviceSupportsEarpiece()
+    );
+  }
+
+  private async applySessionDefaultDeviceAsync(deviceType: audio.DeviceType): Promise<void> {
+    if (this.sessionManager === null) {
+      return;
+    }
+    try {
+      await this.sessionManager.setDefaultOutputDevice(deviceType);
+    } catch (err) {
+      CohavoraLogger.debug(LOG_TAG, 'applyDefaultDevice.await', CohavoraLogger.formatSafeError(err as Object));
+    }
   }
 
   private applySessionDefaultDevice(deviceType: audio.DeviceType): void {
@@ -390,7 +445,7 @@ export class OhosAudioRouteController {
     if (kind === AudioRouteKind.SYSTEM_DEFAULT) {
       this.followSystem = true;
       this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
     } else if (kind === AudioRouteKind.SPEAKER) {
       this.setSpeakerphoneOn(true).catch((err: Object): void => {
@@ -403,7 +458,7 @@ export class OhosAudioRouteController {
     } else {
       this.followSystem = false;
       this.activeRoute = kind;
-      this.applySessionDefaultDevice(audio.DeviceType.DEFAULT);
+      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
     }
   }

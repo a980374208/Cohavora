@@ -685,6 +685,7 @@ export class MeetingRoomEngine {
     }
 
     this.settings = next;
+    this.audioRouteController.setPreferredSpeakerDefault(next.speakerDefaultOn);
 
     if (next.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT) {
       const chatEp: string = activeChat.endpointUrl.trim().length > 0

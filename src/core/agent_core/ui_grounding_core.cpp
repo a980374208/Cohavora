@@ -442,7 +442,7 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
         "Grounding Rule: When explaining how to perform an operation in Cohavora or reporting current client settings, "
         "ALWAYS quote the exact localized menu paths, tab names, button/control labels, and option names below (or in tool 'uiDetails'). "
         "NEVER invent non-existent or removed menu names (e.g., 'User Center', 'Account / Billing', or removed legacy Contacts controls such as 'Group: All', '+ Group', 'Rename Current Group...', 'Delete Current Group'). "
-        "NEVER show raw internal enum IDs (such as 'system', 'obsidian', 'business_light', 'light', 'dark', 'teal', 'zh_CN', 'en_US', 'on_hover', 'local_only', 'local_and_remote', 'nvenc', 'qsv', 'amf', 'vaapi', 'ohos_avcodec', 'H264Hardware', 'HevcPowerSave', 'Av1Fallback', 'SystemDefault', 'BluetoothSco', 'wired_headset', 'usb_audio', 'ai_enhanced', 'standard', 'offline_auto', 'core_speech', 'whisper', 'bilingual', 'translated_only', 'original_only', 'room_agent_if_available') "
+        "NEVER show raw internal enum IDs (such as 'system', 'obsidian', 'business_light', 'light', 'dark', 'teal', 'zh_CN', 'en_US', 'zh_TW', 'ja_JP', 'de_DE', 'es_ES', 'fr_FR', 'it_IT', 'ko_KR', 'pt_BR', 'ru_RU', 'tr_TR', 'pl_PL', 'cs_CZ', 'ar_SA', 'vi_VN', 'id_ID', 'on_hover', 'local_only', 'local_and_remote', 'nvenc', 'qsv', 'amf', 'vaapi', 'ohos_avcodec', 'H264Hardware', 'HevcPowerSave', 'Av1Fallback', 'SystemDefault', 'BluetoothSco', 'wired_headset', 'usb_audio', 'ai_enhanced', 'standard', 'offline_auto', 'core_speech', 'whisper', 'bilingual', 'translated_only', 'original_only', 'room_agent_if_available') "
         "as user-facing UI option labels unless the user explicitly asks for internal parameter values.");
 
     if (platform == UiGroundingPlatform::Android) {
@@ -524,7 +524,7 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             L.tr("Meeting service:"),
             L.tr("Registration service:"),
             L.tr("Allow insecure HTTP (debug)"),
-        }) + " — off by default; HTTPS is required unless explicitly checked or launched with --debug).");
+        }) + " — off by default; default server URL is https://cohavora.com; HTTPS is required unless explicitly checked or launched with --debug).");
 
     const std::string account_menu_items = BracketedList({
         L.tr("Personal Profile..."),
@@ -751,8 +751,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
     lines.push_back(
         "  * " + Bracketed(kSettings + " > " + kGeneral) + ": " +
         Bracketed(L.tr("Appearance & Language")) + " (" + Bracketed(L.tr("Theme")) + ": " +
-        L.joinChoiceLabels(kDesktopThemeChoices) + "; " +
-        Bracketed(L.tr("Background effects")) + ": " + desktop_fx_choices + ", " +
+        L.joinChoiceLabels(kDesktopThemeChoices) + " (default: " + L.tr("System") + "); " +
+        Bracketed(L.tr("Background effects")) + ": " + desktop_fx_choices + " (default: " + L.tr("fx.simple", "Simple") + "), " +
         custom_theme_actions + " [supports drag-and-drop .cohatheme/image; " +
         Bracketed(L.tr("Local Wallpaper...")) + " includes " +
         BracketedList({L.tr("Pointer repel"), L.tr("Apply Wallpaper")}) + "]; " +
@@ -924,7 +924,8 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
             " (" + Bracketed(L.tr("Simulate Scenario")) + ") chips";
     }
     lines.push_back(
-        "  * Top Bar: left status pill (network signal icon -> " +
+        "  * Top Bar: left status pill (network signal icon — falls back to local connection quality when " +
+        Bracketed(L.tr("Continuously collect WebRTC stats every second")) + " is off — -> " +
         Bracketed(L.tr("Meeting Telemetry · Live")) + " with " +
         Bracketed(L.tr("Full Metrics, Export & History...")) + " opening " +
         Bracketed(L.tr("Reports")) + "; Meeting ID click-to-copy; duration timer; E2EE shield); " +
@@ -1109,7 +1110,7 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
             L.tr("auth.server_url", "App Server (REST / WS)"),
             L.tr("auth.reg_server_url", "Registration & Auth Server"),
             L.tr("auth.allow_http", "Allow insecure HTTP (debug)"),
-        }) + " — off by default).");
+        }) + " — off by default; default server URL is https://cohavora.com).");
 
     lines.push_back(
         "- " + Bracketed(tab_meetings) + " Lobby Screen: Top bar (avatar -> " +
@@ -1178,14 +1179,33 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
 
     const std::string android_fx_choices =
         L.joinChoiceLabels(kVisualEffectBuiltInChoices) + " / " + L.tr("fx.custom", "Custom theme");
+    const std::string android_effects_overlay_desc =
+        "full-screen split-screen live effects preview (live camera top + 3-tab panel " +
+        BracketedList({
+            L.tr("meeting.effects_tab_bg", "Background"),
+            L.tr("meeting.effects_tab_beauty", "Beauty & Reshape"),
+            L.tr("meeting.effects_tab_plugins", "Plugins"),
+        }, " / ") + " bottom; " +
+        Bracketed(L.tr("effects.compare_hold", "Hold to Compare")) +
+        " [in-meeting keeps background protection: " +
+        Bracketed(L.tr("effects.compare_active_meeting", "Original preview (background kept)")) +
+        "]; clickable AI engine badge: " +
+        BracketedList({
+            L.tr("effects.ai_ready", "AI Engine Ready"),
+            L.tr("effects.ai_downloading", "Downloading models…"),
+            L.tr("effects.ai_fallback", "Basic mode (Tap to download)"),
+        }, " / ") +
+        " for on-demand LiteRT portrait/landmark model pack download; " +
+        Bracketed(L.tr("meeting.switch_cam", "Switch camera")) + " and when camera is off " +
+        Bracketed(L.tr("effects.enable_cam_preview", "Enable Camera Preview")) + ")";
     lines.push_back(
         "- " + Bracketed(tab_settings) + " Hierarchy (search bar + profile card + 3 groups / 5 pages + sign out with biometric keep/wipe dialog): "
         "1) " + Bracketed(L.tr("settings.group.meeting_prefs", "Meeting Preferences")) + " > " +
         Bracketed(L.tr("settings.general_appearance", "General & Appearance")) + " (" +
         Bracketed(L.tr("settings.theme", "Appearance Theme (Instant Switch)")) + ": " +
-        L.joinChoiceLabels(kMobileThemeChoices) + "; " +
+        L.joinChoiceLabels(kMobileThemeChoices) + " (default: " + L.tr("theme.system", "Follow system") + "); " +
         Bracketed(L.tr("settings.bg_effects", "Background effects")) + " card: " + android_fx_choices +
-        ", " + BracketedList({
+        " (default: " + L.tr("fx.simple", "Simple") + "), " + BracketedList({
             L.tr("fx.import_theme", "Import .cohatheme"),
             L.tr("fx.share_code", "Share code"),
             L.tr("fx.clear", "Clear"),
@@ -1215,7 +1235,7 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         ") | sub-tab " + Bracketed(L.tr("settings.av.video", "Video & Encoding")) + " (" +
         Bracketed(L.tr("settings.cam_preview", "Camera2 local preview check")) + ", " +
         Bracketed(L.tr("settings.beauty", "Beauty")) +
-        " [LUT filters, fine retouch, up to 2-face reshape], " +
+        " -> " + android_effects_overlay_desc + " [LUT filters, fine retouch, up to 2-face reshape], " +
         Bracketed(L.tr("settings.preview_cam", "Preview camera")) + " (" +
         L.tr("settings.cam.front", "Front") + "/" + L.tr("settings.cam.rear", "Rear") + "), " +
         Bracketed(L.tr("settings.mirror_preview", "Mirror local preview")) + ", " +
@@ -1332,12 +1352,7 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
         Bracketed(L.tr("meeting.share_shield", "Share Shield")) +
         " before share when prompt skipped — plus pause/resume, cross-app annotation, stop share; " +
         Bracketed(L.tr("meeting.effects", "Effects & Plugins")) +
-        " has 3 tabs: " +
-        BracketedList({
-            L.tr("meeting.effects_tab_bg", "Background"),
-            L.tr("meeting.effects_tab_beauty", "Beauty & Reshape"),
-            L.tr("meeting.effects_tab_plugins", "Plugins"),
-        }, " / ") + "; " +
+        " opens the same " + android_effects_overlay_desc + "; " +
         Bracketed(L.tr("meeting.qos_sheet", "Live QoS · A/V Diagnostics")) +
         " has 5 tabs: " +
         BracketedList({
@@ -1391,7 +1406,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("auth.tab_sign_in", "Sign In"),
             L.tr("auth.tab_register", "Register"),
         }, " / ") +
-        " (Guest tab is hidden/disabled in production; default server URL is empty); " +
+        " (Guest tab is hidden/disabled in production; default server URL is https://cohavora.com); " +
         BracketedList({
             L.tr("auth.remember", "Remember account"),
             L.tr("auth.auto_login", "Auto sign-in"),
@@ -1456,6 +1471,37 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
 
     const std::string harmony_fx_choices =
         L.joinChoiceLabels(kVisualEffectBuiltInChoices) + " / " + L.tr("fx.custom", "Custom theme");
+    const std::string harmony_effects_overlay_desc =
+        "full-screen split-screen live effects preview (live camera top + 4-tab panel " +
+        BracketedList({
+            L.tr("effects.tab_bg", "Background"),
+            L.tr("effects.tab_beauty", "Beauty"),
+            L.tr("effects.tab_reshape", "Reshape"),
+            L.tr("effects.tab_plugins", "Plugins"),
+        }, " / ") + " bottom; " +
+        Bracketed(L.tr("effects.tab_bg", "Background")) + " presets: " +
+        BracketedList({
+            L.tr("effects.vbg_off", "Off"),
+            L.tr("effects.vbg_blur", "Blur"),
+            L.tr("effects.vbg_studio", "Soft Studio"),
+            L.tr("effects.vbg_office", "Warm Office"),
+            L.tr("effects.vbg_mint", "Mint Glass"),
+        }, " / ") + " + custom image; LUT filters, fine retouch, 8-dim single-face reshape; " +
+        Bracketed(L.tr("effects.compare_hold", "Hold to Compare")) +
+        " [in-meeting keeps background protection: " +
+        Bracketed(L.tr("effects.compare_active_meeting", "Original preview (background kept)")) +
+        "]; clickable MindSpore Lite AI engine badge: " +
+        BracketedList({
+            L.tr("effects.ai_ready", "AI Engine Ready"),
+            L.tr("effects.ai_downloading", "Downloading models…"),
+            L.tr("effects.ai_fallback", "Basic mode (Tap to download)"),
+        }, " / ") +
+        " for on-demand vision model pack download; " +
+        Bracketed(L.tr("effects.switch_camera", "Switch Camera")) + " and when camera is off/denied " +
+        BracketedList({
+            L.tr("effects.enable_cam_preview", "Enable Camera Preview"),
+            L.tr("effects.grant_cam_preview", "Grant & Preview"),
+        }, " / ") + ")";
     lines.push_back(
         "- " + Bracketed(tab_settings) + " Hierarchy (search bar + 7 sub-pages + " +
         Bracketed(L.tr("settings.sign_out", "Sign Out (Clear Encrypted Session)")) + " with biometric keep/wipe dialog): "
@@ -1468,9 +1514,9 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
         "2) " + Bracketed(L.tr("settings.group.meeting_media", "Meeting & Media")) + " > " +
         Bracketed(L.tr("settings.general_appearance", "General & Appearance")) + " (" +
         Bracketed(L.tr("settings.theme", "Appearance (Live Hot-Swap)")) + ": " +
-        L.joinChoiceLabels(kMobileThemeChoices) + "; " +
+        L.joinChoiceLabels(kMobileThemeChoices) + " (default: " + L.tr("theme.system", "Follow system") + "); " +
         Bracketed(L.tr("settings.bg_effects", "Background effects")) + " card: " + harmony_fx_choices +
-        ", custom .cohatheme import/share code/clear, " +
+        " (default: " + L.tr("fx.simple", "Simple") + "), custom .cohatheme import/share code/clear, " +
         Bracketed(L.tr("settings.panel_opacity", "Panel Opacity")) + " 40%-100% (default 72%; disabled/fixed opaque in " +
         L.tr("fx.simple", "Simple") + " mode), " +
         Bracketed(L.tr("settings.bg_idle_power_save", "Background idle power saving")) + "; " +
@@ -1493,7 +1539,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
         }) + " [360p/540p/720p/1080p]: " + L.joinChoiceLabels(kHarmonyEncoderModeChoices) + ", " +
         Bracketed(L.tr("settings.video_codec", "Preferred Video Codec")) + ": " +
         L.joinChoiceLabels(kHarmonyCodecChoices) + ", " +
-        Bracketed(L.tr("settings.beauty", "Beauty")) + " -> 4-tab Video Effects sheet: Background/Beauty/Reshape/Plugins [filter presets, fine retouch, LiteRT model pack status]) | sub-tab " +
+        Bracketed(L.tr("settings.beauty", "Beauty")) + " -> " + harmony_effects_overlay_desc + ") | sub-tab " +
         Bracketed(L.tr("settings.av.audio", "Audio & Recorder")) + " (" +
         Bracketed(L.tr("settings.audio_route", "Audio Output Route")) + ": " +
         L.joinChoiceLabels(kHarmonyAudioRouteChoices) + ", mic level/speaker tone/3s loopback test, DSP NS/AGC/AEC, " +
@@ -1570,7 +1616,7 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("meeting.leave", "Leave"),
         }) + " [" + Bracketed(L.tr("meeting.float", "Float")) +
         " & " + Bracketed(L.tr("meeting.pip", "Picture-in-Picture")) +
-        " use ArkUI PiPWindow; tapping " + Bracketed(L.tr("meeting.leave", "Leave")) +
+        " use ArkUI PiPWindow (displays a custom avatar/name/status placeholder overlay in voice-only or camera-off mode; manual PiP backgrounds the app and returning to the main window automatically dismisses PiP); tapping " + Bracketed(L.tr("meeting.leave", "Leave")) +
         " opens " + Bracketed(L.tr("meeting.leave_title", "Leave Meeting?")) +
         ": " + BracketedList({
             L.tr("meeting.leave_only", "Leave Only"),
@@ -1613,7 +1659,8 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
             L.tr("meeting.sip_dialpad", "SIP Dialpad"),
             L.tr("meeting.recover_key", "Recover Key") + " (E2EE only)",
             L.tr("meeting.settings", "Meeting Settings"),
-        }) + "; active local share top pill opens " +
+        }) + "; " + Bracketed(L.tr("meeting.effects", "Effects")) +
+        " opens the same " + harmony_effects_overlay_desc + "; active local share top pill opens " +
         Bracketed(L.tr("share.active_sheet", "Active Screen Share")) + " (" +
         BracketedList({
             L.tr("share.pause", "Pause Share") + "/" + L.tr("share.resume", "Resume Share"),

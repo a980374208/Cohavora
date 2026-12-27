@@ -1786,7 +1786,9 @@ export class CopilotSessionCoordinator {
       }
       if (args['theme'] !== undefined) {
         const rawTheme: string = JsonFieldReader.str(args, 'theme').toLowerCase();
-        if (rawTheme === 'dark' || rawTheme === 'obsidian') {
+        if (rawTheme === 'system' || rawTheme === 'auto' || rawTheme === 'follow_system') {
+          next.appearanceMode = AppearanceMode.SYSTEM;
+        } else if (rawTheme === 'dark' || rawTheme === 'obsidian') {
           next.appearanceMode = AppearanceMode.OBSIDIAN;
         } else if (rawTheme === 'teal') {
           next.appearanceMode = AppearanceMode.TEAL;
