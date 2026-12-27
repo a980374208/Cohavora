@@ -23,7 +23,7 @@ Kendi sunucunuzda barındırılan **LiveKit** ve **[cohavora-server](https://git
 
 ## Demo ve Çoklu Platform Önizlemeleri
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Cam temaları, AI Copilot ve canlı ASR altyazıları içeren Cohavora çoklu platform çalışma alanı](../assets/preview-workspace.jpg)
 *Çoklu platform çalışma alanı önizlemesi: Android koyu cam teması, AI Copilot ve canlı konuşma transkripsiyonu içeren Windows masaüstü yıldız ışığı cam teması ve HarmonyOS NEXT ana ekranı.*

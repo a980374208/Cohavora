@@ -23,7 +23,7 @@ Dibangun untuk **LiveKit** dan **[cohavora-server](https://github.com/a980374208
 
 ## Demo & Pratinjau Multi-Platform
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Ruang kerja multi-platform Cohavora dengan tema kaca, AI Copilot, dan takarir ASR langsung](../assets/preview-workspace.jpg)
 *Pratinjau ruang kerja multi-platform: tema kaca gelap Android, tema kaca cahaya bintang desktop Windows dengan AI Copilot & transkripsi ucapan langsung, dan layar beranda HarmonyOS NEXT.*

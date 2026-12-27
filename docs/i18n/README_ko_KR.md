@@ -23,7 +23,7 @@
 
 ## 데모 및 멀티 플랫폼 미리보기
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![글래스 테마, AI Copilot 및 실시간 ASR 자막이 포함된 Cohavora 멀티 플랫폼 작업 공간](../assets/preview-workspace.jpg)
 *멀티 플랫폼 작업 공간 미리보기: Android 다크 글래스 테마, AI Copilot 및 실시간 음성 전사가 포함된 Windows 데스크톱 스타라이트 글래스 테마, HarmonyOS NEXT 홈 화면.*

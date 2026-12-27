@@ -23,7 +23,7 @@
 
 ## العرض التوضيحي ومعاينات المنصات المتعددة
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![مساحة عمل Cohavora متعددة المنصات مع سمات زجاجية وAI Copilot ونسخ صوتي مباشر عبر ASR](../assets/preview-workspace.jpg)
 *معاينة مساحة العمل متعددة المنصات: السمة الزجاجية الداكنة على Android، والسمة الزجاجية النجمية على سطح مكتب Windows مع AI Copilot والنسخ الفوري للكلام، والشاشة الرئيسية على HarmonyOS NEXT.*

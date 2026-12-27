@@ -23,7 +23,7 @@
 
 ## Demo & Bản xem trước Đa nền tảng
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Không gian làm việc đa nền tảng Cohavora với giao diện kính, AI Copilot và phụ đề ASR trực tiếp](../assets/preview-workspace.jpg)
 *Xem trước không gian làm việc đa nền tảng: giao diện kính tối trên Android, giao diện kính ánh sao trên Windows desktop với AI Copilot & chuyển giọng nói thành văn bản trực tiếp, và màn hình chính HarmonyOS NEXT.*

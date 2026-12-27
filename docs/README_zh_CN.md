@@ -23,7 +23,7 @@
 
 ## 演示视频与多端实机预览
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Cohavora 多端主界面、动态玻璃主题、AI Copilot 与实时语音听写预览](assets/preview-workspace.jpg)
 *多端工作区预览：Android 深色玻璃主题、Windows 桌面端星光玻璃主题（含 AI Copilot 与实时语音听写）以及 HarmonyOS NEXT 主页。*

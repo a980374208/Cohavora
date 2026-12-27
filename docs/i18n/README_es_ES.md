@@ -23,7 +23,7 @@ Diseñado para **LiveKit** autoalojado y **[cohavora-server](https://github.com/
 
 ## Demostración y vistas previas multiplataforma
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Espacio de trabajo multiplataforma de Cohavora con temas de cristal, AI Copilot y subtítulos ASR en vivo](../assets/preview-workspace.jpg)
 *Vista previa del espacio de trabajo multiplataforma: tema de cristal oscuro en Android, tema de cristal estelar en escritorio Windows con AI Copilot y transcripción de voz en vivo, y pantalla de inicio de HarmonyOS NEXT.*

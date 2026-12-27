@@ -23,7 +23,7 @@ Entwickelt für selbst gehostetes **LiveKit** und **[cohavora-server](https://gi
 
 ## Demo & plattformübergreifende Vorschau
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Plattformübergreifender Cohavora-Arbeitsbereich mit Glas-Themes, AI Copilot und Live-ASR-Untertiteln](../assets/preview-workspace.jpg)
 *Vorschau des plattformübergreifenden Arbeitsbereichs: dunkles Glas-Theme unter Android, Starlight-Glas-Theme unter Windows-Desktop mit AI Copilot & Live-Sprachtranskription sowie HarmonyOS NEXT-Startbildschirm.*

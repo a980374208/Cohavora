@@ -23,7 +23,7 @@ Built for self-hosted **LiveKit** and **[cohavora-server](https://github.com/a98
 
 ## Demo & Multi-Platform Previews
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Cohavora multi-platform workspace with glass themes, AI Copilot, and live ASR captions](docs/assets/preview-workspace.jpg)
 *Multi-platform workspace preview: Android dark glass theme, Windows desktop starlight glass theme with AI Copilot & live speech transcription, and HarmonyOS NEXT home screen.*

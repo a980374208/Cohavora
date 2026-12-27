@@ -23,7 +23,7 @@ Stworzony z myślą o samodzielnie hostowanym **LiveKit** oraz **[cohavora-serve
 
 ## Demo i podglądy wieloplatformowe
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Wieloplatformowa przestrzeń robocza Cohavora z motywami szklanymi, AI Copilot i napisami ASR na żywo](../assets/preview-workspace.jpg)
 *Podgląd wieloplatformowej przestrzeni roboczej: ciemny motyw szklany na Androidzie, gwiezdny motyw szklany na desktopie Windows z AI Copilot i transkrypcją mowy na żywo oraz ekran główny HarmonyOS NEXT.*

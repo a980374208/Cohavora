@@ -23,7 +23,7 @@
 
 ## デモとマルチプラットフォームプレビュー
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![ガラステーマ、AI Copilot、リアルタイム ASR 字幕を備えた Cohavora マルチプラットフォームワークスペース](../assets/preview-workspace.jpg)
 *マルチプラットフォームワークスペースのプレビュー：Android ダークガラステーマ、AI Copilot とリアルタイム音声文字起こしを備えた Windows デスクトップ向けスターライトガラステーマ、および HarmonyOS NEXT ホーム画面。*

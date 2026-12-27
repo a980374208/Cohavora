@@ -23,7 +23,7 @@ Progettato per **LiveKit** self-hosted e **[cohavora-server](https://github.com/
 
 ## Demo e anteprime multipiattaforma
 
-https://github.com/user-attachments/assets/6aff8962-56ee-42f7-82fc-5b1481c3d747
+https://github.com/user-attachments/assets/5efcf4a5-c460-4387-9d48-b630c8916b66
 
 ![Area di lavoro multipiattaforma di Cohavora con temi glass, AI Copilot e sottotitoli ASR in tempo reale](../assets/preview-workspace.jpg)
 *Anteprima dell'area di lavoro multipiattaforma: tema glass scuro su Android, tema glass luce stellare su desktop Windows con AI Copilot e trascrizione vocale in tempo reale e schermata iniziale su HarmonyOS NEXT.*
