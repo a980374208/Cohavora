@@ -90,9 +90,6 @@
 
 - 可复用测试、模板、公共模块和说明统一放在 `../Cohavora-test`。先查该仓 `AGENTS.md`、`manual_test_guide.html` 和领域导航。C++/Qt 测试放 `tests/<领域>/`，Gradle 测试放 `tests/android/`，运行工具放 `tests/runtime/tools/<领域>/`，工具自测放 `tests/runtime/selftests/`，UIA 放 `tests/uia/`，接入脚本和模板放 `integration/`。说明随工具维护并登记导航。
 - 复用 `integration/run_private.py` 和运行配置。工作根从机器配置解析，不硬编码本机路径。凭据与本机参数仅放在明确忽略的配置目录。重测只换配置和新证据目录，优先给原入口补参数，不建日期、批次或 `runXX` 包装脚本。仅新增测量能力时增加模块。历史冻结脚本和原始证据保留追溯，不作重测入口。
-- 验收计划只维护 `samples/acceptance/data/test-plan.json`。优先并入原组及子门，批次汇总、历史结果、诊断和工具自测不另计验收项。
-- 默认在 `samples/acceptance` 维护 HTML。沿用已推送版本的布局、栏目和表格。按同主题、同口径只保留最新已完成的实测值、状态、日期与来源。未执行或未完成时保留原结果。各子门独立判定，禁止拼成整组通过或改变门限、原始结论及授权例外。
-- 完全被替代的报告与同名 JSON 移入可追溯归档并更新引用。仍覆盖独立范围的报告留在原处，保留原始证据和审计材料。
 
 ## P20 长稳
 

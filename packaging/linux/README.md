@@ -73,7 +73,7 @@ earlier reviewed package intact. An explicitly requested output directory must
 be new or empty. A revision change and local package creation are preparation
 for upgrade validation, not a release approval or a signed update.
 
-The latest [scoped packaging report](../../samples/acceptance/reports/product/linux-p6-packaging-updates.html)
+The latest scoped packaging report
 also verifies the actual DEB in an official Ubuntu 24.04 userspace with its own
 loader and runtime libraries: installation, full payload, real account login,
 meeting creation, peer-observed continuous microphone audio, UI end/logout,

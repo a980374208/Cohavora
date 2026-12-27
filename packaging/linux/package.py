@@ -79,7 +79,7 @@ def source_identity(root):
             "repositories": repositories, "files": entries,
             "scope": "Build/source/packaging inputs, recursive initialized source submodules",
             "root_pathspecs": SOURCE_PATHS,
-            "excluded": ["out", "deps", ".codex", "samples/acceptance", "private configuration"]}
+            "excluded": ["out", "deps", ".codex", "private configuration"]}
 
 
 def collect_qt_notices(roots, destination):
