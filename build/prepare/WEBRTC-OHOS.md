@@ -24,6 +24,8 @@ python build/prepare/prepare.py --ohos-x86_64-webrtc-only
 
 Qt desktop meeting app builds are explicitly unsupported and fail closed on HarmonyOS (`COHAVORA_BUILD_MEETING_APP=OFF` by default; forcing `ON` emits `FATAL_ERROR`).
 
+The pinned `webrtc-m144-cohavora-bssl-dual-v5` archives are built with `enable_libaom=false` (plus `0004-ohos-gate-libaom-av1-encoder-adapter.patch` so `//BUILD.gn` gates `video_encoder_factory_template_libaom_av1_adapter` behind `enable_libaom`) to omit the CPU AV1 software encoder on mobile while keeping `dav1d` AV1 software decoding enabled (pass `--enable-libaom` when rebuilding locally to opt back in). CMake detects `enable_libaom = false` in `metadata/build/{Debug,Release}/args.gn` (failing closed on Debug/Release mismatch) and automatically defines `COHAVORA_DISABLE_LIBAOM_AV1_ENCODER=1` for `cohavora_kernel_rtc`.
+
 ## 2. Reviewed WebRTC SDK Profile Contract (`ohos-arm64` / `ohos-x86_64`)
 
 Pass `-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=<profile.json>` with musl libc + LLVM `libc++` (`cohavora_bssl` BoringSSL symbol prefix):

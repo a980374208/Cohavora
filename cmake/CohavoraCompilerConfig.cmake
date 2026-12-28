@@ -16,6 +16,59 @@ option(COHAVORA_ENABLE_BINARY_HARDENING "Enable stack protection, ASLR, DEP/NX, 
 option(COHAVORA_LINUX_PACK_RELR
     "Enable Linux DT_RELR relative relocation packing (requires glibc >= 2.36; OFF keeps Ubuntu 22.04 glibc 2.35 compatibility)"
     OFF)
+option(COHAVORA_OPTIMIZE_COLD_PATHS_FOR_SIZE
+    "Optimize non-DSP Release control, signaling, protobuf, and UI targets for binary size (-Oz/-Os or /Os /Ob1)"
+    ON)
+
+function(cohavora_optimize_target_for_size)
+    if(NOT COHAVORA_OPTIMIZE_COLD_PATHS_FOR_SIZE)
+        return()
+    endif()
+    set(_cohavora_msvc_size_opts "/Os")
+    if(CMAKE_GENERATOR MATCHES "^Visual Studio")
+        # MSBuild merges /Ob1 into <InlineFunctionExpansion> without D9025 noise;
+        # command-line Ninja builds carry explicit /Ob2 in CMAKE_CXX_FLAGS_RELEASE.
+        list(APPEND _cohavora_msvc_size_opts "/Ob1")
+    endif()
+    foreach(_cohavora_sz_target IN LISTS ARGN)
+        if(NOT TARGET ${_cohavora_sz_target})
+            message(FATAL_ERROR "cohavora_optimize_target_for_size: unknown target '${_cohavora_sz_target}'")
+        endif()
+        if(MSVC)
+            target_compile_options(${_cohavora_sz_target} PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:${_cohavora_msvc_size_opts}>")
+        elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(${_cohavora_sz_target} PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-Oz>")
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(${_cohavora_sz_target} PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-Os>")
+        endif()
+    endforeach()
+endfunction()
+
+function(cohavora_optimize_sources_for_size target)
+    if(NOT COHAVORA_OPTIMIZE_COLD_PATHS_FOR_SIZE OR CMAKE_GENERATOR STREQUAL "Xcode")
+        return()
+    endif()
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR "cohavora_optimize_sources_for_size: unknown target '${target}'")
+    endif()
+    set(_cohavora_msvc_size_opts "/Os")
+    if(CMAKE_GENERATOR MATCHES "^Visual Studio")
+        list(APPEND _cohavora_msvc_size_opts "/Ob1")
+    endif()
+    if(MSVC)
+        set_property(SOURCE ${ARGN} TARGET_DIRECTORY ${target} APPEND PROPERTY
+            COMPILE_OPTIONS "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:${_cohavora_msvc_size_opts}>")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_property(SOURCE ${ARGN} TARGET_DIRECTORY ${target} APPEND PROPERTY
+            COMPILE_OPTIONS "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-Oz>")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set_property(SOURCE ${ARGN} TARGET_DIRECTORY ${target} APPEND PROPERTY
+            COMPILE_OPTIONS "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-Os>")
+    endif()
+endfunction()
 
 if(COHAVORA_PGO_GENERATE AND COHAVORA_PGO_USE)
     message(FATAL_ERROR "COHAVORA_PGO_GENERATE and COHAVORA_PGO_USE cannot be enabled simultaneously.")

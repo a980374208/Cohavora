@@ -11,6 +11,7 @@
 #include "src/ui/active_sessions_dialog.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_translation.h"
+#include "src/ui/translation_pack_downloader.h"
 #include "src/ui/visual_mode.h"
 #include "src/update/update_service.h"
 #include "src/ui/app_icons.h"
@@ -1099,9 +1100,18 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	hostBridge.getEffectiveLanguage = []() {
 		return AppTranslation::languageId(AppTranslation::effectiveLanguage());
 	};
-	hostBridge.setLanguage = [](const QString &langId) {
-		AppTranslation::setLanguage(AppTranslation::languageFromId(langId));
+	hostBridge.setLanguage = [mainWinOwner = QPointer<MeetingMainWindow>(this)](const QString &langId) {
+		const auto lang = AppTranslation::languageFromId(langId);
+		AppTranslation::setLanguage(lang);
 		QApplication::setLayoutDirection(Qt::LeftToRight);
+		if (mainWinOwner && mainWinOwner->_translationDownloader) {
+			const auto effective = AppTranslation::effectiveLanguage();
+			if (!AppTranslation::isLanguageAvailableLocally(effective)) {
+				mainWinOwner->_translationDownloader->setServerBaseUrl(
+					OpenMeeting::SessionManager::instance().serverBaseUrl());
+				mainWinOwner->_translationDownloader->ensureLanguageAvailable(effective);
+			}
+		}
 		return true;
 	};
 	const auto ensureUpdateService = [this]() -> Cohavora::Update::UpdateService * {
@@ -2261,6 +2271,20 @@ void MeetingMainWindow::initLayout() {
 	Theme::setStyleVariant(*_centerColumn, "main-home-window");
 	syncSchedule();
 	updateContactsNavBadge();
+	_translationDownloader = new TranslationPackDownloader(
+		OpenMeeting::SessionManager::instance().serverBaseUrl(), this);
+	connect(_translationDownloader, &TranslationPackDownloader::languageReady,
+		this, [this](AppTranslation::Language, bool downloaded) {
+			if (downloaded) {
+				retranslateUi();
+			}
+		});
+	{
+		const auto effective = AppTranslation::effectiveLanguage();
+		if (!AppTranslation::isLanguageAvailableLocally(effective)) {
+			_translationDownloader->ensureLanguageAvailable(effective);
+		}
+	}
 	if (OpenMeeting::SessionManager::instance().isLoggedIn() &&
 		!OpenMeeting::SessionManager::instance().isGuestSession()) {
 		_meetingCatalog->refreshUpcoming();

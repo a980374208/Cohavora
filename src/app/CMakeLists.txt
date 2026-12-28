@@ -45,6 +45,7 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
                 Qt5::QWebpPlugin Qt5::QSvgPlugin
             INCLUDE_BY_TYPE iconengines Qt5::QSvgIconPlugin)
     endif()
+    cohavora_optimize_target_for_size(cohavora_app)
     return()
 endif()
 
@@ -88,6 +89,8 @@ add_library(cohavora_app_shell OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/camera_preview_widget.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/camera_preview_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_ui_integration.h
+    ${PROJECT_SOURCE_DIR}/src/ui/translation_pack_downloader.h
+    ${PROJECT_SOURCE_DIR}/src/ui/translation_pack_downloader.cpp
     ${PROJECT_SOURCE_DIR}/src/core/whiteboard/whiteboard_transport.h
 )
 
@@ -278,6 +281,21 @@ endif()
 livekit_deploy_renderer(cohavora_app
     GROUP app
     DESTINATION "${_cohavora_app_renderer_dest}")
+if(COHAVORA_STAGE_EXTERNAL_TRANSLATIONS AND TARGET cohavora_ui_translations)
+    get_target_property(_cohavora_ext_qm_files cohavora_ui_translations COHAVORA_EXTERNAL_QM_FILES)
+    if(_cohavora_ext_qm_files)
+        add_custom_command(TARGET cohavora_app POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:cohavora_app>/translations"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                ${_cohavora_ext_qm_files}
+                "$<TARGET_FILE_DIR:cohavora_app>/translations"
+            VERBATIM)
+    endif()
+    unset(_cohavora_ext_qm_files)
+endif()
+cohavora_optimize_target_for_size(
+    cohavora_app_shell
+    cohavora_app)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
     # Only the reviewed private runtime is deployed. Its FFmpeg symbols remain

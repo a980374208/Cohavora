@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/gui/fonts">
+    <file alias="OpenSans-Regular.ttf">../lib_ui/fonts/OpenSans-Regular.ttf</file>
+    <file alias="OpenSans-SemiBold.ttf">../lib_ui/fonts/OpenSans-SemiBold.ttf</file>
+  </qresource>
+</RCC>

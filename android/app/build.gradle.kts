@@ -41,6 +41,18 @@ val bundlePackaging = providers.gradleProperty("cohavoraBundlePackaging")
     .map { it.equals("true", ignoreCase = true) || it == "1" }
     .getOrElse(false)
 
+val minimalLocales = providers.gradleProperty("cohavoraMinimalLocales")
+    .map { raw ->
+        when (raw.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> throw org.gradle.api.GradleException(
+                "Invalid -PcohavoraMinimalLocales='$raw' (expected true/false or 1/0)"
+            )
+        }
+    }
+    .getOrElse(true)
+
 android {
     namespace = "com.cohavora.android"
     compileSdk = 35
@@ -53,6 +65,7 @@ android {
         versionName = "1.0.1"
         manifestPlaceholders["cohavoraAppLabel"] = "Cohavora"
         manifestPlaceholders["cohavoraPluginSuffix"] = ""
+        manifestPlaceholders["cohavoraLocaleConfig"] = if (minimalLocales) "@xml/locales_config_minimal" else "@xml/locales_config"
         ndk.abiFilters.add("arm64-v8a")
         buildConfigField("String", "UPDATE_PRIMARY_URL", "\"\"")
         buildConfigField("String", "UPDATE_FALLBACK_URL", "\"\"")
@@ -66,10 +79,20 @@ android {
     }
 
     androidResources {
-        localeFilters += listOf(
-            "en", "zh", "zh-rCN", "zh-rTW", "ja", "de", "es", "fr", "it",
-            "ko", "pt", "pt-rBR", "ru", "tr", "pl", "cs", "ar", "vi", "in", "id"
-        )
+        localeFilters += if (minimalLocales) {
+            listOf("en", "zh", "zh-rCN")
+        } else {
+            listOf(
+                "en", "zh", "zh-rCN", "zh-rTW", "ja", "de", "es", "fr", "it",
+                "ko", "pt", "pt-rBR", "ru", "tr", "pl", "cs", "ar", "vi", "in", "id"
+            )
+        }
+    }
+
+    bundle {
+        language { enableSplit = true }
+        density { enableSplit = true }
+        abi { enableSplit = true }
     }
 
     sourceSets {

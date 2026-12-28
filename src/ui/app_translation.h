@@ -53,5 +53,9 @@ QLocale localeForLanguage(Language language, const QLocale &systemLocale = QLoca
 QLocale startupLocale(const QStringList &arguments, const QLocale &systemLocale = QLocale::system());
 void install(QCoreApplication &application, const QLocale &locale,
 	const QString &translationDirectory = QString());
+QString userTranslationsDirectory();
+bool isLanguageAvailableLocally(Language language);
+bool installExternalCatalogAtomically(Language language, const QByteArray &qmBytes,
+	QString *errorOut = nullptr);
 
 } // namespace MeetingUI::AppTranslation

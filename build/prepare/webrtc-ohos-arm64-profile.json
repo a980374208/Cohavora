@@ -11,10 +11,10 @@
         "rtti": true,
         "stdlib": "libc++"
       },
-      "args_gn_sha256": "e7269487d6dbe9bdd403de9465ffe35a4722b66332954fa78e575b4a07706034",
+      "args_gn_sha256": "30eed7af1e64dd098a708a8f40279b0f38ee8957fd1b3e81acc21388711ef222",
       "external_static_libraries": {},
-      "library_sha256": "146f4bc41232f1212839a00c287fc18b1ee6013559722c2a080eba75bf02736b",
-      "library_size": 302188358
+      "library_sha256": "678c9c025e9d3a025d2db129d50d85fdd49616b9b24e5aa94b715b783eae3f9a",
+      "library_size": 292434750
     },
     "Release": {
       "abi": {
@@ -23,10 +23,10 @@
         "rtti": true,
         "stdlib": "libc++"
       },
-      "args_gn_sha256": "0a3ba943634c3f4c0de7ca3c87abb1f9ac1856fb9a5b7939622f5955b2235bf7",
+      "args_gn_sha256": "bd59338a5f1f62d9a9fd7325348ffb10e35a3b195bb25b88749dacc17b49ce33",
       "external_static_libraries": {},
-      "library_sha256": "b70be7a5284dd187fd7e60cb14d300c4e191aa0571c20271f78e2ecd44139fec",
-      "library_size": 50617200
+      "library_sha256": "8bdd221d4a430714f1f7f3bd30f3521a77ab6072c0272c08840aee6e2e302e28",
+      "library_size": 46627490
     }
   },
   "package_id": "webrtc-7f7e8b66d8-ohos-arm64",

@@ -52,6 +52,7 @@ class CopilotSettingsPage;
 class EffectsSchemaFormWidget;
 class SettingsNavModel;
 class ThemeGalleryModel;
+class TranslationPackDownloader;
 class VideoEffectsDialog;
 
 class SettingsDialog final : public MeetingUI::Window::AppDialog {
@@ -264,6 +265,8 @@ private:
 	QTimer *_panelOpacityPersistTimer = nullptr;
 	QLabel *_customThemeStatusLabel = nullptr;
 	QComboBox *_languageCombo = nullptr;
+	QLabel *_languageStatusLabel = nullptr;
+	TranslationPackDownloader *_translationDownloader = nullptr;
 	QComboBox *_participantNameDisplayCombo = nullptr;
 	QCheckBox *_generalCamera = nullptr;
 	QCheckBox *_generalMicrophone = nullptr;

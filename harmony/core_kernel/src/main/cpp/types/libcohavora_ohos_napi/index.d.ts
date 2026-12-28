@@ -2520,6 +2520,7 @@ export interface CohavoraOhosNapiModule {
     format: number
   ): RawNapiPollExportResult;
   roomPollRetire(room: Object): void;
+  inflateZlibUtf8(data: Uint8Array | ArrayBuffer): string;
 }
 
 declare const nativeKernel: CohavoraOhosNapiModule;

@@ -2659,6 +2659,12 @@ export class KernelNativeBridge {
       .resolveEffectiveTone(userTone, tonePolicy, bgRgb >>> 0, Number.isFinite(meanLuma) ? meanLuma : -1);
   }
 
+  public static inflateZlibUtf8(data: Uint8Array): string {
+    return KernelNativeBridge
+      .requireNativeModule('inflateZlibUtf8')
+      .inflateZlibUtf8(data);
+  }
+
   public static attachXComponentSurface(componentId: string, surfaceId: string): boolean {
     return KernelNativeBridge
       .requireNativeModule('attachXComponentSurface')

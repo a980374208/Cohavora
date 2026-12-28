@@ -60,6 +60,9 @@ set_target_properties(cohavora_desktop_shell_platform PROPERTIES AUTOMOC ON FOLD
 if(MSVC)
     target_compile_options(cohavora_desktop_shell_platform PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(
+    cohavora_share_overlay_platform
+    cohavora_desktop_shell_platform)
 
 if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
     cohavora_qt_add_resources(cohavora_ui_theme_resources app_theme.qrc)
@@ -88,6 +91,7 @@ if(UNIX AND NOT APPLE AND NOT COHAVORA_LINUX_PRODUCT_UI)
             EXCLUDE_BY_TYPE platforms
             EXCLUDE_BY_TYPE xcbglintegrations)
     endif()
+    cohavora_optimize_target_for_size(cohavora_ui_theme)
     return()
 endif()
 
@@ -260,3 +264,6 @@ set_target_properties(cohavora_whiteboard_ui PROPERTIES AUTOMOC ON FOLDER "white
 if(MSVC)
     target_compile_options(cohavora_whiteboard_ui PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(
+    cohavora_ui_theme
+    cohavora_whiteboard_ui)

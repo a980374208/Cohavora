@@ -281,6 +281,62 @@ set_target_properties(cohavora_kernel_rtc PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 
+# Optimize signaling, generated protobufs, control-plane state machines, and
+# telemetry for code size while keeping per-frame media/render/audio/frame_cryptor at -O2/-O3.
+set(_cohavora_kernel_rtc_cold_sources
+    ${PROTO_SRCS}
+    src/kernel/kernel_runtime.cpp
+    src/signal/credential_url.cpp
+    src/signal/websocket_client.cpp
+    src/signal/region_provider.cpp
+    src/signal/token_source.cpp
+    src/signal/signal_stream.cpp
+    src/signal/signal_client.cpp
+    src/core/participant.cpp
+    src/core/room.cpp
+    src/core/room_publish_negotiation.cpp
+    src/core/room_remote_subscription.cpp
+    src/core/room_data_rpc.cpp
+    src/core/room_pipeline_latency.cpp
+    src/core/room_data_track.cpp
+    src/core/local_audio_track.cpp
+    src/core/local_video_track.cpp
+    src/core/remote_track_publication.cpp
+    src/core/publication_catalog.cpp
+    src/core/video_demand_policy.cpp
+    src/core/data_stream_assembler.cpp
+    src/core/data_stream.cpp
+    src/core/data_track/dtp_packet.cpp
+    src/core/data_track.cpp
+    src/core/whiteboard/whiteboard_session_controller.cpp
+    src/core/danmaku/danmaku_session_controller.cpp
+    src/core/poll/poll_session_controller.cpp
+    src/e2ee/key_provider.cpp
+    src/e2ee/invite_key_confirmation.cpp
+    src/telemetry/crash_handler.cpp
+    src/telemetry/crash_evidence_provider.cpp
+    src/telemetry/build_identity.cpp
+    src/platform/system_hardware_info.cpp
+    src/telemetry/diagnostic_event.cpp
+    src/telemetry/diagnostic_file_sink.cpp
+    src/telemetry/diagnostic_pipeline.cpp
+    src/telemetry/diagnostic_bundle.cpp
+    src/telemetry/diagnostic_spdlog_bridge.cpp
+    src/telemetry/e2e_media_marker.cpp
+    src/telemetry/e2e_measurement.cpp
+    src/telemetry/log_redaction.cpp
+    src/telemetry/process_resource_sampler.cpp
+    src/telemetry/thread_role_metrics.cpp
+    src/telemetry/perf_calibration_probe.cpp
+    src/telemetry/stability_ledger.cpp
+    src/telemetry/stats_collector.cpp
+    src/telemetry/session_telemetry.cpp
+    src/telemetry/telemetry_checkpoint.cpp
+    src/telemetry/telemetry_operation_timeline.cpp
+    src/telemetry/telemetry_report.cpp)
+cohavora_optimize_sources_for_size(cohavora_kernel_rtc ${_cohavora_kernel_rtc_cold_sources})
+unset(_cohavora_kernel_rtc_cold_sources)
+
 if(TARGET protobuf::libprotobuf-lite)
     set(COHAVORA_PROTOBUF_TARGET protobuf::libprotobuf-lite)
 else()

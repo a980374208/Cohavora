@@ -61,6 +61,7 @@ class AppSurfaceHost;
 class ContactsPageWidget;
 class IncomingCallWindow;
 class LoginDialog;
+class TranslationPackDownloader;
 class MeetingRoomWindow;
 class OutgoingCallOverlay;
 class SettingsDialog;
@@ -385,6 +386,7 @@ private:
 	bool _minimizedToTray = false;
 	bool _trayMinimizedTipShown = false;
 	Cohavora::Update::UpdateService *_updateService = nullptr;
+	TranslationPackDownloader *_translationDownloader = nullptr;
 	QPointer<LoginDialog> _reauthLoginDialog;
 	QPointer<SettingsDialog> _settingsDialog;
 	QPointer<MeetingRoomWindow> _settingsBoundRoom;

@@ -2294,8 +2294,9 @@ fun SettingsScreen(
 
                         item(key = "app_language") {
                             SectionLabel(tr(S.settings_language_section))
-                            val currentLabel = settings.appLanguage.displayName
-                            val languageSubtitle = if (settings.appLanguage == AppLanguage.System) {
+                            val activeLanguage = AppLanguage.coerceSupported(settings.appLanguage)
+                            val currentLabel = activeLanguage.displayName
+                            val languageSubtitle = if (activeLanguage == AppLanguage.System) {
                                 systemSubtitle
                             } else {
                                 tr(S.settings_language_current, currentLabel)
@@ -3815,8 +3816,9 @@ fun SettingsScreen(
                     }
                     SettingsPickerSheet.Language -> {
                         Text(tr(S.settings_picker_language_title), color = p.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        AppLanguage.entries.forEach { lang ->
-                            val selected = settings.appLanguage == lang
+                        val activeLanguage = AppLanguage.coerceSupported(settings.appLanguage)
+                        AppLanguage.availableEntries().forEach { lang ->
+                            val selected = activeLanguage == lang
                             val tag = CohavoraTestTags.settingsLanguageTag(lang.id)
                             val title = lang.displayName
                             val subtitle = when (lang) {

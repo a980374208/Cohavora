@@ -9,6 +9,13 @@ endif()
 
 set(cohavora_linux_payload "lib/cohavora")
 install(TARGETS cohavora_app RUNTIME DESTINATION "${cohavora_linux_payload}")
+if(COHAVORA_STAGE_EXTERNAL_TRANSLATIONS AND TARGET cohavora_ui_translations)
+    get_target_property(_cohavora_ext_qm_files cohavora_ui_translations COHAVORA_EXTERNAL_QM_FILES)
+    if(_cohavora_ext_qm_files)
+        install(FILES ${_cohavora_ext_qm_files} DESTINATION "${cohavora_linux_payload}/translations")
+    endif()
+    unset(_cohavora_ext_qm_files)
+endif()
 set_target_properties(cohavora_app PROPERTIES
     INSTALL_RPATH "" INSTALL_RPATH_USE_LINK_PATH FALSE)
 option(COHAVORA_LINUX_EMBED_VAAPI_SOURCE

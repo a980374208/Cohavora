@@ -248,23 +248,33 @@ ln -s "$OUT/llvmobjdump_build_revision" "$OUT/x86_64/llvmobjdump_build_revision"
 
 
 def apply_musl_patches(distro: str, src_root: str, patches_dir: Path) -> None:
-    """Idempotently apply OHOS musl patches from build/prepare/webrtc-patches/."""
-    p_rtc = to_wsl_path(patches_dir / "0002-ohos-musl-platform-thread-types.patch")
-    p_dav1d = to_wsl_path(patches_dir / "0003-ohos-musl-dav1d-cpu.patch")
-    script = f"""
-cd "{src_root}"
-if git apply --check "{p_rtc}" 2>/dev/null; then
-  git apply "{p_rtc}"
-fi
-if git -C third_party/dav1d/libdav1d apply --check "{p_dav1d}" 2>/dev/null; then
-  git -C third_party/dav1d/libdav1d apply "{p_dav1d}"
-fi
-"""
-    wsl_run(distro, script)
-    print("[PATCH] Applied/verified OHOS musl patches", flush=True)
+    """Idempotently apply OHOS musl and libaom-gate patches from build/prepare/webrtc-patches/."""
+    patch_specs = (
+        ("0002-ohos-musl-platform-thread-types.patch", "."),
+        ("0003-ohos-musl-dav1d-cpu.patch", "third_party/dav1d/libdav1d"),
+        ("0004-ohos-gate-libaom-av1-encoder-adapter.patch", "."),
+    )
+    resolved = []
+    for name, subdir in patch_specs:
+        patch_path = patches_dir / name
+        if not patch_path.is_file():
+            raise FileNotFoundError(f"Missing required OHOS WebRTC patch: {patch_path}")
+        resolved.append((to_wsl_path(patch_path), subdir))
+
+    blocks = [f'cd "{src_root}"']
+    for wsl_patch, subdir in resolved:
+        git_cmd = "git" if subdir == "." else f'git -C "{subdir}"'
+        blocks.append(f"""if {git_cmd} apply --check "{wsl_patch}" 2>/dev/null; then
+  {git_cmd} apply "{wsl_patch}"
+elif ! {git_cmd} apply --reverse --check "{wsl_patch}" 2>/dev/null; then
+  echo "[ERROR] Patch failed to apply and is not already applied: {wsl_patch}" >&2
+  exit 1
+fi""")
+    wsl_run(distro, "\n".join(blocks) + "\n")
+    print("[PATCH] Applied/verified OHOS musl and libaom-gate patches", flush=True)
 
 
-def format_gn_args(arch: str, config: str, ndk_root: str) -> str:
+def format_gn_args(arch: str, config: str, ndk_root: str, enable_libaom: bool = False) -> str:
     """Return GN args.gn content for the requested architecture and configuration."""
     spec = ARCH_SPECS[arch]
     is_debug = "true" if config == "Debug" else "false"
@@ -289,7 +299,7 @@ def format_gn_args(arch: str, config: str, ndk_root: str) -> str:
         "rtc_use_h264 = true",
         "rtc_use_h265 = true",
         "rtc_libvpx_build_vp9 = true",
-        "enable_libaom = true",
+        f"enable_libaom = {'true' if enable_libaom else 'false'}",
         "rtc_include_pulse_audio = false",
         "rtc_use_pipewire = false",
         "rtc_use_x11 = false",
@@ -319,10 +329,12 @@ def format_gn_args(arch: str, config: str, ndk_root: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate_prefix_headers(distro: str, src_root: str, ndk_root: str, jobs: int) -> None:
+def generate_prefix_headers(
+    distro: str, src_root: str, ndk_root: str, jobs: int, enable_libaom: bool = False
+) -> None:
     """Build unprefixed BoringSSL for x86_64+arm64 and generate union cohavora_bssl prefix headers."""
-    args_x64 = format_gn_args("x86_64", "Release", ndk_root)
-    args_arm64 = format_gn_args("arm64", "Release", ndk_root)
+    args_x64 = format_gn_args("x86_64", "Release", ndk_root, enable_libaom=enable_libaom)
+    args_arm64 = format_gn_args("arm64", "Release", ndk_root, enable_libaom=enable_libaom)
     with tempfile.TemporaryDirectory(prefix="cohavora-ohos-prefix-") as tmp:
         tmp_path = Path(tmp)
         wsl_tmp = to_wsl_path(tmp_path)
@@ -384,14 +396,30 @@ def gn_out_name(arch: str, config: str) -> str:
     return f"cohavora-ohos-{arch}-{config.lower()}"
 
 
-def build_config(distro: str, src_root: str, ndk_root: str, arch: str, config: str, jobs: int, clean: bool = False) -> None:
+def build_config(
+    distro: str,
+    src_root: str,
+    ndk_root: str,
+    arch: str,
+    config: str,
+    jobs: int,
+    clean: bool = False,
+    enable_libaom: bool = False,
+) -> None:
     """Run GN gen + Ninja build + license generation for one arch/config."""
     out_name = gn_out_name(arch, config)
-    args_content = format_gn_args(arch, config, ndk_root)
+    args_content = format_gn_args(arch, config, ndk_root, enable_libaom=enable_libaom)
     clean_cmd = f'rm -rf "out/{out_name}"\n' if clean else ""
+    purge_libaom_cmd = (
+        f'rm -rf "out/{out_name}/obj/libwebrtc.a" '
+        f'"out/{out_name}/obj/third_party/libaom" '
+        f'"out/{out_name}/gen/third_party/libaom" '
+        f'"out/{out_name}/obj/modules/video_coding/codecs/av1/libaom_av1_encoder"*\n'
+        if not enable_libaom else ""
+    )
     script = f"""
 cd "{src_root}"
-{clean_cmd}mkdir -p "out/{out_name}"
+{clean_cmd}{purge_libaom_cmd}mkdir -p "out/{out_name}"
 cat > "out/{out_name}/args.gn" << 'EOF'
 {args_content.strip()}
 EOF
@@ -597,6 +625,8 @@ def parse_args():
     parser.add_argument("--skip-stage-ndk", action="store_true")
     parser.add_argument("--skip-prefix-gen", action="store_true")
     parser.add_argument("--clean", action="store_true")
+    parser.add_argument("--enable-libaom", action="store_true",
+                        help="Enable libaom software AV1 encoder (disabled by default on mobile to save ~1.5 MB; dav1d decode remains enabled)")
     parser.add_argument("--jobs", type=int, default=(os.cpu_count() or 28))
     parser.add_argument("--patches-dir", type=Path,
                         help="Directory with the OHOS musl patches (default: webrtc-patches or patches next to this script)")
@@ -628,6 +658,7 @@ def main():
         "arches": arches,
         "configs": configs,
         "step": args.step,
+        "enable_libaom": args.enable_libaom,
         "execute": args.execute,
     }
     print(json.dumps(plan, indent=2), flush=True)
@@ -640,12 +671,12 @@ def main():
         install_clang_wrapper(args.wsl_distro, src_root, ndk_root)
         apply_musl_patches(args.wsl_distro, src_root, patches_dir)
         if not args.skip_prefix_gen:
-            generate_prefix_headers(args.wsl_distro, src_root, ndk_root, args.jobs)
+            generate_prefix_headers(args.wsl_distro, src_root, ndk_root, args.jobs, enable_libaom=args.enable_libaom)
 
     if args.step in ("build", "all"):
         for arch in arches:
             for cfg in configs:
-                build_config(args.wsl_distro, src_root, ndk_root, arch, cfg, args.jobs, clean=args.clean)
+                build_config(args.wsl_distro, src_root, ndk_root, arch, cfg, args.jobs, clean=args.clean, enable_libaom=args.enable_libaom)
 
     if args.step in ("package", "all"):
         for arch in arches:

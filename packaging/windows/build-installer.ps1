@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'ConfigureIde')][switch]$ConfigureIdeSignToolOnly,
     [Parameter(ParameterSetName = 'Build')][switch]$Production,
     [Parameter(ParameterSetName = 'Build')][switch]$IncludeHevc,
+    [Parameter(ParameterSetName = 'Build')][switch]$IncludeExternalTranslations,
     [Parameter(ParameterSetName = 'Build')][switch]$ExternalRenderers,
     [Parameter(ParameterSetName = 'Build')][string]$Compression,
     [Parameter(ParameterSetName = 'Build')][string]$ChineseMessagesFile,
@@ -60,6 +61,13 @@ if (-not $ConfigureIdeSignToolOnly) {
                     (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Asset.Value) {
                 throw "Missing or mismatched HEVC packaging input: $Relative"
             }
+        }
+    }
+    if ($IncludeExternalTranslations) {
+        $ExtQmDir = Join-Path $AppBuildDir 'translations'
+        if (-not (Test-Path -LiteralPath $ExtQmDir -PathType Container) -or
+                -not (Get-ChildItem -LiteralPath $ExtQmDir -Filter 'cohavora_*.qm' -File | Select-Object -First 1)) {
+            throw "Missing external translation catalogs under: $ExtQmDir"
         }
     }
     $AppVersion = (Get-Item -LiteralPath (Join-Path $AppBuildDir 'Cohavora.exe')).VersionInfo.ProductVersion
@@ -160,6 +168,7 @@ if ($ConfigureIdeSignToolOnly) {
 }
 $IsccArguments = @("/Scohavora=$SignCommand", "/DAppBuildDir=$AppBuildDir", "/DOutputDir=$OutputDir")
 if ($IncludeHevc) { $IsccArguments += '/DIncludeHevc=1' }
+if ($IncludeExternalTranslations) { $IsccArguments += '/DIncludeExternalTranslations=1' }
 if ($ExternalRenderers) { $IsccArguments += '/DExternalRenderers=1' }
 if (-not [string]::IsNullOrWhiteSpace($Compression)) {
     $IsccArguments += "/DPackageCompression=$Compression"

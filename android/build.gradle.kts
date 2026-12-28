@@ -244,12 +244,20 @@ val verifyI18nResources by tasks.registering {
 
         val extraDirs: List<String> = if (localesFile.isFile) {
             @Suppress("UNCHECKED_CAST")
-            val parsedLocales = JsonSlurper().parse(localesFile) as Map<String, Any>
+            val parsedLocales = JsonSlurper().parse(localesFile) as? Map<String, Any>
+                ?: throw GradleException("Invalid i18n locale manifest: ${localesFile.path} must be a JSON object.")
             @Suppress("UNCHECKED_CAST")
-            val list = parsedLocales["locales"] as List<Map<String, Any>>
-            list.mapNotNull { it["android_values_dir"]?.toString() }.filter { it != "values" }
+            val list = parsedLocales["locales"] as? List<Map<String, Any>>
+                ?: throw GradleException("Invalid i18n locale manifest: ${localesFile.path} must contain a 'locales' array.")
+            val dirs = list.mapNotNull { it["android_values_dir"]?.toString() }.filter { it.isNotBlank() && it != "values" }
+            if (dirs.isEmpty()) {
+                throw GradleException("Invalid i18n locale manifest: ${localesFile.path} produced no non-default android_values_dir entries.")
+            }
+            dirs
         } else {
-            listOf("values-zh")
+            throw GradleException(
+                "Missing required i18n locale manifest: ${localesFile.path}. Ensure build/i18n/locales.json is present and tracked."
+            )
         }
         val moduleDirs = androidRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
         val globalKeys = mutableMapOf<String, String>()

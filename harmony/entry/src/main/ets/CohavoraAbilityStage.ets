@@ -45,14 +45,30 @@ export default class CohavoraAbilityStage extends AbilityStage {
     const resMgr = this.context.resourceManager;
     const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
     AppStrings.setRawLocaleLoader((rawFileName: string): Array<Array<string>> | null => {
+      let text: string = '';
       try {
-        const bytes: Uint8Array = resMgr.getRawFileContentSync(`i18n/${rawFileName}`);
-        const text: string = decoder.decodeToString(bytes);
+        const compressedBytes: Uint8Array = resMgr.getRawFileContentSync(`i18n/${rawFileName}.z`);
+        text = KernelNativeBridge.inflateZlibUtf8(compressedBytes);
+      } catch (_zErr) {
+        text = '';
+      }
+      if (text.length === 0) {
+        try {
+          const bytes: Uint8Array = resMgr.getRawFileContentSync(`i18n/${rawFileName}`);
+          text = decoder.decodeToString(bytes);
+        } catch (_loadErr) {
+          return null;
+        }
+      }
+      if (text.length === 0) {
+        return null;
+      }
+      try {
         const parsed: Object | null = JSON.parse(text);
         if (parsed !== null && Array.isArray(parsed)) {
           return parsed as Array<Array<string>>;
         }
-      } catch (_loadErr) {
+      } catch (_parseErr) {
       }
       return null;
     });

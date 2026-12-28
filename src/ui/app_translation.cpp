@@ -8,13 +8,22 @@
 #include <QtCore/QLibraryInfo>
 #include <QtCore/QList>
 #include <QtCore/QPointer>
+#include <QtCore/QSaveFile>
 #include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QTranslator>
 #include <QtCore/QVariant>
+
+#include <cstring>
 
 namespace MeetingUI::AppTranslation {
 namespace {
 constexpr auto kLanguageSetting = "ui/language";
+constexpr int kMaxExternalQmBytes = 4 * 1024 * 1024;
+constexpr unsigned char kQtQmMagic[16] = {
+	0x3C, 0xB8, 0x64, 0x18, 0xCA, 0xEF, 0x9C, 0x95,
+	0xCD, 0x21, 0x1C, 0xBF, 0x60, 0xA1, 0xBD, 0xDD
+};
 
 struct TranslatorRegistry {
 	QList<QPointer<QTranslator>> translators;
@@ -41,9 +50,18 @@ void applyLocale(QCoreApplication &application, const QLocale &locale,
 
 	QLocale::setDefault(locale);
 	state.activeLocale = locale;
-	const auto directory = translationDirectory.isEmpty()
-		? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("translations"))
-		: translationDirectory;
+	QStringList searchDirs;
+	if (translationDirectory.isEmpty()) {
+		searchDirs.push_back(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("translations")));
+		searchDirs.push_back(QStringLiteral(":/meeting-ui/translations"));
+		const auto localDataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+		if (!localDataDir.isEmpty()) {
+			searchDirs.push_back(QDir(localDataDir).filePath(QStringLiteral("translations")));
+		}
+	} else {
+		searchDirs.push_back(translationDirectory);
+		searchDirs.push_back(QStringLiteral(":/meeting-ui/translations"));
+	}
 	const auto load = [&](const QStringList &names, const QStringList &directories) {
 		auto *translator = new QTranslator(&application);
 		for (const auto &path : directories) {
@@ -58,11 +76,10 @@ void applyLocale(QCoreApplication &application, const QLocale &locale,
 		delete translator; // Missing catalogs fall back to source text.
 		return false;
 	};
-	load({ QStringLiteral("qt"), QStringLiteral("qtbase") },
-		{ directory, QStringLiteral(":/meeting-ui/translations"),
-			QLibraryInfo::location(QLibraryInfo::TranslationsPath) });
-	load({ QStringLiteral("cohavora") },
-		{ directory, QStringLiteral(":/meeting-ui/translations") });
+	QStringList qtSearchDirs = searchDirs;
+	qtSearchDirs.push_back(QLibraryInfo::location(QLibraryInfo::TranslationsPath));
+	load({ QStringLiteral("qt"), QStringLiteral("qtbase") }, qtSearchDirs);
+	load({ QStringLiteral("cohavora") }, searchDirs);
 	state.installed = true;
 	application.setProperty("meetingUiTranslationInstalled", true);
 }
@@ -267,6 +284,94 @@ void install(QCoreApplication &application, const QLocale &locale,
 	if (state.installed && application.property("meetingUiTranslationInstalled").toBool()) return;
 	state.translationDirectory = translationDirectory;
 	applyLocale(application, locale, translationDirectory);
+}
+
+QString userTranslationsDirectory() {
+	const auto localDataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+	if (localDataDir.isEmpty()) {
+		return QString();
+	}
+	return QDir(localDataDir).filePath(QStringLiteral("translations"));
+}
+
+bool isLanguageAvailableLocally(Language language) {
+	const auto resolved = language == Language::System
+		? languageFromQLocale(localeForLanguage(Language::System))
+		: language;
+	if (resolved == Language::English) {
+		return true;
+	}
+	const auto locale = qLocaleForConcrete(resolved);
+	const auto &state = registry();
+	QStringList searchDirs;
+	if (state.translationDirectory.isEmpty()) {
+		searchDirs.push_back(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("translations")));
+		searchDirs.push_back(QStringLiteral(":/meeting-ui/translations"));
+		const auto userDir = userTranslationsDirectory();
+		if (!userDir.isEmpty()) {
+			searchDirs.push_back(userDir);
+		}
+	} else {
+		searchDirs.push_back(state.translationDirectory);
+		searchDirs.push_back(QStringLiteral(":/meeting-ui/translations"));
+	}
+	QTranslator probe;
+	for (const auto &dir : searchDirs) {
+		if (probe.load(locale, QStringLiteral("cohavora"), QStringLiteral("_"), dir)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool installExternalCatalogAtomically(Language language, const QByteArray &qmBytes,
+	QString *errorOut) {
+	auto fail = [errorOut](const QString &msg) {
+		if (errorOut) *errorOut = msg;
+		return false;
+	};
+	if (language == Language::System || language == Language::English) {
+		return fail(QStringLiteral("Unsupported target language for external catalog"));
+	}
+	if (qmBytes.size() < static_cast<qsizetype>(sizeof(kQtQmMagic)) ||
+		qmBytes.size() > kMaxExternalQmBytes) {
+		return fail(QStringLiteral("Translation catalog size is invalid"));
+	}
+	if (std::memcmp(qmBytes.constData(), kQtQmMagic, sizeof(kQtQmMagic)) != 0) {
+		return fail(QStringLiteral("Translation catalog header is invalid"));
+	}
+	QTranslator validator;
+	if (!validator.load(reinterpret_cast<const uchar *>(qmBytes.constData()), qmBytes.size())) {
+		return fail(QStringLiteral("Translation catalog failed Qt validation"));
+	}
+	auto &state = registry();
+	if (!state.translationDirectory.isEmpty()) {
+		return fail(QStringLiteral("External catalog installation is disabled for custom translation directories"));
+	}
+	const auto userDirPath = userTranslationsDirectory();
+	if (userDirPath.isEmpty()) {
+		return fail(QStringLiteral("User translations directory is unavailable"));
+	}
+	QDir userDir(userDirPath);
+	if (!userDir.exists() && !userDir.mkpath(QStringLiteral("."))) {
+		return fail(QStringLiteral("Failed to create user translations directory"));
+	}
+	const auto targetFileName = QStringLiteral("cohavora_%1.qm").arg(languageId(language));
+	QSaveFile out(userDir.filePath(targetFileName));
+	if (!out.open(QIODevice::WriteOnly)) {
+		return fail(QStringLiteral("Failed to open translation catalog for writing"));
+	}
+	if (out.write(qmBytes) != qmBytes.size() || !out.commit()) {
+		out.cancelWriting();
+		return fail(QStringLiteral("Failed to commit translation catalog"));
+	}
+	if (auto *app = QCoreApplication::instance(); app && state.installed) {
+		const auto targetLocale = qLocaleForConcrete(language);
+		if (state.activeLocale.name() == targetLocale.name()) {
+			applyLocale(*app, targetLocale, state.translationDirectory);
+		}
+	}
+	return true;
 }
 
 } // namespace MeetingUI::AppTranslation

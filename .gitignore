@@ -13,12 +13,15 @@
 !/build/isolate_linux_jpeg.py
 !/build/checks/
 !/build/prepare/
+!/build/i18n/
 !/build/prompts/
 /build/prompts/*
 !/build/prompts/windows-build-assistant.txt
 !/build/vcpkg/
 /build/vcpkg/*
 !/build/vcpkg/vcpkg.json
+!/build/vcpkg/vcpkg-configuration.json
+!/build/vcpkg/overlay-ports/
 !/build/vcpkg/triplets/
 /out/
 /bin/

@@ -23,8 +23,8 @@ if(NOT COHAVORA_IS_OHOS)
 endif()
 
 option(COHAVORA_OHOS_PACK_RELR
-    "Enable DT_RELR dynamic relocation packing on OHOS after target-device loader verification"
-    OFF)
+    "Enable DT_RELR dynamic relocation packing on OHOS (verified supported by HarmonyOS NEXT SDK 6.0.0 sysroot .relr.dyn)"
+    ON)
 
 option(COHAVORA_OHOS_PRIVATE_MIMALLOC
     "Isolate libcohavora_ohos_napi allocations onto private mimalloc with static C++ STL to avoid musl mallocng fragmentation"
@@ -196,3 +196,13 @@ set_target_properties(cohavora_ohos_napi PROPERTIES
     VISIBILITY_INLINES_HIDDEN ON
     FOLDER "kernel"
 )
+cohavora_optimize_sources_for_size(cohavora_ohos_napi
+    src/kernel_ohos_napi/visual_effects_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/automation_ws_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/danmaku_poll_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/kernel_c_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/media_plugin_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/offline_asr_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/protocol_bridge_napi.cpp)

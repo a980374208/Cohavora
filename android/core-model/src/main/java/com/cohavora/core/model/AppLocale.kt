@@ -39,6 +39,9 @@ object AppLocale {
     private var testSystemLocaleOverride: Locale? = null
 
     @Volatile
+    private var minimalLocalesOverrideForTest: Boolean? = null
+
+    @Volatile
     private var cachedLocale: Locale? = null
 
     @Volatile
@@ -81,8 +84,13 @@ object AppLocale {
         return Locale.getDefault()
     }
 
+    fun isMinimalLocalesBuild(): Boolean = minimalLocalesOverrideForTest ?: BuildConfig.MINIMAL_LOCALES
+
     fun resolveFromLocale(locale: Locale): ResolvedAppLanguage {
         val lang = locale.language.lowercase(Locale.ROOT)
+        if (isMinimalLocalesBuild()) {
+            return if (lang == "zh") ResolvedAppLanguage.Chinese else ResolvedAppLanguage.English
+        }
         val script = locale.script.lowercase(Locale.ROOT)
         val country = locale.country.uppercase(Locale.ROOT)
         return when (lang) {
@@ -112,7 +120,7 @@ object AppLocale {
     fun resolveEffectiveLanguage(
         preference: AppLanguage = selectedLanguage,
         systemLocale: Locale = currentSystemLocale()
-    ): ResolvedAppLanguage = when (preference) {
+    ): ResolvedAppLanguage = when (AppLanguage.coerceSupported(preference, isMinimalLocalesBuild())) {
         AppLanguage.System -> resolveFromLocale(systemLocale)
         AppLanguage.English -> ResolvedAppLanguage.English
         AppLanguage.Chinese -> ResolvedAppLanguage.Chinese
@@ -193,10 +201,11 @@ object AppLocale {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         runCatching {
             val manager = context.getSystemService(LocaleManager::class.java) ?: return
-            val targetList = if (preference == AppLanguage.System) {
+            val coerced = AppLanguage.coerceSupported(preference, isMinimalLocalesBuild())
+            val targetList = if (coerced == AppLanguage.System) {
                 LocaleList.getEmptyLocaleList()
             } else {
-                val resolved = resolveEffectiveLanguage(preference)
+                val resolved = resolveEffectiveLanguage(coerced)
                 LocaleList.forLanguageTags(resolved.androidPerAppTag)
             }
             if (manager.applicationLocales != targetList) {
@@ -214,7 +223,12 @@ object AppLocale {
                 AppLanguage.System
             } else {
                 val primary = locales[0]
-                AppLanguage.fromId(resolveFromLocale(primary).canonicalId)
+                val parsed = AppLanguage.fromId(primary.toLanguageTag())
+                if (parsed == AppLanguage.System) {
+                    null
+                } else {
+                    parsed.takeIf { AppLanguage.isSupportedInBuild(it, isMinimalLocalesBuild()) }
+                }
             }
         }.getOrNull()
     }
@@ -225,9 +239,15 @@ object AppLocale {
         invalidateCache()
     }
 
+    fun setMinimalLocalesForTest(enabled: Boolean?) {
+        minimalLocalesOverrideForTest = enabled
+        invalidateCache()
+    }
+
     fun resetForTest() {
         selectedLanguage = AppLanguage.System
         testSystemLocaleOverride = null
+        minimalLocalesOverrideForTest = null
         invalidateCache()
     }
 

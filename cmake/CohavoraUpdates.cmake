@@ -109,3 +109,4 @@ set_target_properties(cohavora_updates PROPERTIES AUTOMOC ON FOLDER "app/updates
 if(MSVC)
     target_compile_options(cohavora_updates PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(cohavora_updates)

@@ -141,8 +141,16 @@ Source: "{#AppBuildDir}\media-codecs\avcodec-61.dll"; DestDir: "{app}\media-code
 Source: "{#AppBuildDir}\media-codecs\avutil-59.dll"; DestDir: "{app}\media-codecs"; Flags: ignoreversion
 Source: "{#AppBuildDir}\media-codecs\licenses\ffmpeg\COPYING.LGPLv2.1"; DestDir: "{app}\media-codecs\licenses\ffmpeg"; Flags: ignoreversion
 #endif
+#ifdef IncludeExternalTranslations
+Source: "{#AppBuildDir}\translations\cohavora_*.qm"; DestDir: "{app}\translations"; Flags: ignoreversion
+#endif
 
 [InstallDelete]
+#ifndef IncludeExternalTranslations
+; Remove stale external translation catalogs when upgrading to an embedded or on-demand build.
+Type: files; Name: "{app}\translations\cohavora_*.qm"
+Type: dirifempty; Name: "{app}\translations"
+#endif
 #ifndef ExternalRenderers
 ; Remove legacy standalone renderer DLLs when upgrading to statically linked backends.
 Type: files; Name: "{app}\renderers\cohavora-render-dx11.dll"

@@ -6,12 +6,29 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+val minimalLocales = providers.gradleProperty("cohavoraMinimalLocales")
+    .map { raw ->
+        when (raw.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> throw org.gradle.api.GradleException(
+                "Invalid -PcohavoraMinimalLocales='$raw' (expected true/false or 1/0)"
+            )
+        }
+    }
+    .getOrElse(true)
+
 android {
     namespace = "com.cohavora.core.model"
     compileSdk = 35
 
     defaultConfig {
         minSdk = 24
+        buildConfigField("boolean", "MINIMAL_LOCALES", minimalLocales.toString())
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

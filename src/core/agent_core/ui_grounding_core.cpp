@@ -14,6 +14,34 @@
 #include <string_view>
 #include <vector>
 
+#if !defined(COHAVORA_UI_GROUNDING_ENABLE_DESKTOP) && \
+    !defined(COHAVORA_UI_GROUNDING_ENABLE_ANDROID) && \
+    !defined(COHAVORA_UI_GROUNDING_ENABLE_HARMONY)
+#if defined(__ANDROID__)
+#define COHAVORA_UI_GROUNDING_ENABLE_DESKTOP 0
+#define COHAVORA_UI_GROUNDING_ENABLE_ANDROID 1
+#define COHAVORA_UI_GROUNDING_ENABLE_HARMONY 0
+#elif defined(__OHOS__)
+#define COHAVORA_UI_GROUNDING_ENABLE_DESKTOP 0
+#define COHAVORA_UI_GROUNDING_ENABLE_ANDROID 0
+#define COHAVORA_UI_GROUNDING_ENABLE_HARMONY 1
+#else
+#define COHAVORA_UI_GROUNDING_ENABLE_DESKTOP 1
+#define COHAVORA_UI_GROUNDING_ENABLE_ANDROID 1
+#define COHAVORA_UI_GROUNDING_ENABLE_HARMONY 1
+#endif
+#endif
+
+#ifndef COHAVORA_UI_GROUNDING_ENABLE_DESKTOP
+#define COHAVORA_UI_GROUNDING_ENABLE_DESKTOP 1
+#endif
+#ifndef COHAVORA_UI_GROUNDING_ENABLE_ANDROID
+#define COHAVORA_UI_GROUNDING_ENABLE_ANDROID 1
+#endif
+#ifndef COHAVORA_UI_GROUNDING_ENABLE_HARMONY
+#define COHAVORA_UI_GROUNDING_ENABLE_HARMONY 1
+#endif
+
 namespace cohavora::agent_core {
 namespace {
 
@@ -26,14 +54,14 @@ struct ChoiceEntry {
     bool fixed_literal = false;
 };
 
-constexpr std::array<ChoiceEntry, 4> kDesktopThemeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 4> kDesktopThemeChoices{{
     {"system", "System", "System", false},
     {"light", "Light", "Light", false},
     {"dark", "Dark", "Dark", false},
     {"teal", "Teal", "Teal", false},
 }};
 
-constexpr std::array<ChoiceEntry, 18> kDesktopLanguageChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 18> kDesktopLanguageChoices{{
     {"system", "Follow system", "Follow system", false},
     {"zh_CN", "简体中文", "简体中文", true},
     {"en_US", "English", "English", true},
@@ -54,26 +82,26 @@ constexpr std::array<ChoiceEntry, 18> kDesktopLanguageChoices{{
     {"id_ID", "Bahasa Indonesia", "Bahasa Indonesia", true},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kNameDisplayChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kNameDisplayChoices{{
     {"auto", "Auto (default)", "Auto (default)", false},
     {"always", "Always show", "Always show", false},
     {"on_hover", "Show on hover", "Show on hover", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kDesktopMirrorChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kDesktopMirrorChoices{{
     {"off", "Disabled", "Disabled", false},
     {"local_only", "Mirror only my preview", "Mirror only my preview", false},
     {"local_and_remote", "Mirror for all participants", "Mirror for all participants", false},
 }};
 
-constexpr std::array<ChoiceEntry, 4> kReceiveMatchChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 4> kReceiveMatchChoices{{
     {"auto", "Auto (follow layout)", "Auto (follow layout)", false},
     {"up", "Match up (prefer clarity)", "Match up (prefer clarity)", false},
     {"down", "Match down (save bandwidth)", "Match down (save bandwidth)", false},
     {"nearest", "Nearest resolution", "Nearest resolution", false},
 }};
 
-constexpr std::array<ChoiceEntry, 6> kDesktopVideoEncoderChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 6> kDesktopVideoEncoderChoices{{
     {"auto", "Auto (prefer hardware)", "Auto (prefer hardware)", false},
     {"software", "Software", "Software", false},
     {"nvenc", "NVIDIA NVENC", "NVIDIA NVENC", true},
@@ -82,7 +110,7 @@ constexpr std::array<ChoiceEntry, 6> kDesktopVideoEncoderChoices{{
     {"vaapi", "VAAPI", "VAAPI", true},
 }};
 
-constexpr std::array<ChoiceEntry, 6> kDesktopVideoCodecChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 6> kDesktopVideoCodecChoices{{
     {"auto", "Auto (prefer hardware H.264)", "Auto (prefer hardware H.264)", false},
     {"vp8", "VP8", "VP8", true},
     {"h264", "H.264", "H.264", true},
@@ -91,7 +119,7 @@ constexpr std::array<ChoiceEntry, 6> kDesktopVideoCodecChoices{{
     {"h265", "H.265", "H.265", true},
 }};
 
-constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareCodecChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareCodecChoices{{
     {"auto", "Auto (prefer hardware H.264 / VP9)", "Auto (prefer hardware H.264 / VP9)", false},
     {"vp8", "VP8", "VP8", true},
     {"h264", "H.264", "H.264", true},
@@ -100,7 +128,7 @@ constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareCodecChoices{{
     {"h265", "H.265", "H.265", true},
 }};
 
-constexpr std::array<ChoiceEntry, 7> kVisualEffectBuiltInChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 7> kVisualEffectBuiltInChoices{{
     {"off", "fx.simple", "Simple", false},
     {"nebula", "fx.nebula", "Nebula", false},
     {"tide", "fx.tide", "Tide", false},
@@ -110,13 +138,13 @@ constexpr std::array<ChoiceEntry, 7> kVisualEffectBuiltInChoices{{
     {"contours", "fx.contours", "Contours", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kDesktopNoiseSuppressionModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kDesktopNoiseSuppressionModeChoices{{
     {"off", "Disabled", "Disabled", false},
     {"standard", "Standard (WebRTC APM High)", "Standard (WebRTC APM High)", false},
     {"ai_enhanced", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)", "AI Enhanced (Plugin first, WebRTC VeryHigh fallback)", false},
 }};
 
-constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareResChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareResChoices{{
     {"auto", "Auto (up to 2K)", "Auto (up to 2K)", false},
     {"720p", "720p", "720p", false},
     {"1080p", "1080p", "1080p", false},
@@ -125,44 +153,44 @@ constexpr std::array<ChoiceEntry, 6> kDesktopScreenShareResChoices{{
     {"native", "Native (up to 4K)", "Native (up to 4K)", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kScreenSharePresentationModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kScreenSharePresentationModeChoices{{
     {"smart", "Smart (Minimize on Shared Monitor)", "Smart (Minimize on Shared Monitor)", false},
     {"floating", "Always Minimize & Float Controls", "Always Minimize & Float Controls", false},
     {"keep", "Keep Main Window", "Keep Main Window", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kScreenShareFloatingVideoModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kScreenShareFloatingVideoModeChoices{{
     {"thumbnail", "Thumbnail Strip", "Thumbnail Strip", false},
     {"speaker", "Active Speaker Only", "Active Speaker Only", false},
     {"hidden", "Hidden", "Hidden", false},
 }};
 
-constexpr std::array<ChoiceEntry, 4> kMobileThemeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 4> kMobileThemeChoices{{
     {"system", "theme.system", "Follow system", false},
     {"obsidian", "theme.obsidian", "Obsidian", false},
     {"teal", "theme.teal", "Teal", false},
     {"business_light", "theme.business_light", "Business Light", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kAndroidCodecChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kAndroidCodecChoices{{
     {"h264", "android.codec.h264", "MediaCodec H.264 Hardware First", false},
     {"h265", "android.codec.h265", "HEVC (H.265) Power-Saving First", false},
     {"av1", "android.codec.av1", "AV1 / Software Self-Healing Fallback", false},
 }};
 
-constexpr std::array<ChoiceEntry, 4> kAndroidAudioRouteChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 4> kAndroidAudioRouteChoices{{
     {"system", "audio_route.system", "Follow system", false},
     {"speaker", "audio_route.speaker", "Speaker", false},
     {"bluetooth", "audio_route.bluetooth", "Bluetooth headset first", false},
     {"earpiece", "audio_route.earpiece", "Earpiece", false},
 }};
 
-constexpr std::array<ChoiceEntry, 2> kMobileShareQualityChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 2> kMobileShareQualityChoices{{
     {"1080p", "share.quality.smooth", "Smooth (1080p 30fps)", false},
     {"1440p", "share.quality.clarity", "Clarity HD (1440p 20fps)", false},
 }};
 
-constexpr std::array<ChoiceEntry, 6> kHarmonyCodecChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 6> kHarmonyCodecChoices{{
     {"auto", "harmony.codec.auto", "Auto", false},
     {"h264", "H.264 (AVC)", "H.264 (AVC)", true},
     {"h265", "H.265 (HEVC)", "H.265 (HEVC)", true},
@@ -171,35 +199,35 @@ constexpr std::array<ChoiceEntry, 6> kHarmonyCodecChoices{{
     {"av1", "harmony.codec.av1", "AV1", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kHarmonyAsrEngineModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kHarmonyAsrEngineModeChoices{{
     {"offline_auto", "harmony.asr.offline", "Offline Multi-Speaker", false},
     {"core_speech", "harmony.asr.system", "System CoreSpeech", false},
     {"whisper", "harmony.asr.whisper", "Whisper HTTP", false},
 }};
 
-constexpr std::array<ChoiceEntry, 2> kHarmonyAiChatModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 2> kHarmonyAiChatModeChoices{{
     {"agent", "harmony.chat_mode.agent", "Agent Mode", false},
     {"ask", "harmony.chat_mode.ask", "Ask Mode", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kHarmonyCaptionDisplayModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kHarmonyCaptionDisplayModeChoices{{
     {"bilingual", "harmony.caption.bilingual", "Bilingual", false},
     {"translated_only", "harmony.caption.translated", "Translated Only", false},
     {"original_only", "harmony.caption.original", "Original Only", false},
 }};
 
-constexpr std::array<ChoiceEntry, 2> kHarmonyTranslationWorkingModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 2> kHarmonyTranslationWorkingModeChoices{{
     {"room_agent_if_available", "harmony.trans_mode.room", "Room Agent Preferred", false},
     {"local_only", "harmony.trans_mode.local", "Local Translation Only", false},
 }};
 
-constexpr std::array<ChoiceEntry, 3> kHarmonyEncoderModeChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 3> kHarmonyEncoderModeChoices{{
     {"auto", "harmony.encoder.auto", "Auto", false},
     {"software", "harmony.encoder.software", "Software", false},
     {"ohos_avcodec", "harmony.encoder.ohos_avcodec", "Hardware Only", false},
 }};
 
-constexpr std::array<ChoiceEntry, 7> kHarmonyAudioRouteChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 7> kHarmonyAudioRouteChoices{{
     {"system", "audio_route.system", "Follow System", false},
     {"speaker", "audio_route.speaker", "Speaker", false},
     {"earpiece", "audio_route.earpiece", "Earpiece", false},
@@ -209,7 +237,7 @@ constexpr std::array<ChoiceEntry, 7> kHarmonyAudioRouteChoices{{
     {"usb_audio", "audio_route.usb", "USB Audio", false},
 }};
 
-constexpr std::array<ChoiceEntry, 18> kHarmonyLanguageChoices{{
+[[maybe_unused]] constexpr std::array<ChoiceEntry, 18> kHarmonyLanguageChoices{{
     {"system", "Follow System", "Follow System", false},
     {"zh_CN", "简体中文", "简体中文", true},
     {"en_US", "English", "English", true},
@@ -331,7 +359,7 @@ private:
     Json labels_ = Json::object();
 };
 
-std::string JoinWith(std::initializer_list<std::string> items, std::string_view sep) {
+[[maybe_unused]] std::string JoinWith(std::initializer_list<std::string> items, std::string_view sep) {
     std::string out;
     bool first = true;
     for (const auto& item : items) {
@@ -387,7 +415,7 @@ std::string BracketedList(std::initializer_list<std::string> items,
     return out;
 }
 
-std::string ReplaceAll(std::string text, std::string_view from, std::string_view to) {
+[[maybe_unused]] std::string ReplaceAll(std::string text, std::string_view from, std::string_view to) {
     if (from.empty()) {
         return text;
     }
@@ -419,7 +447,7 @@ Json MakeDetailEntry(std::string_view ui_path,
     return obj;
 }
 
-Json MakeReadOnlyDetailEntry(std::string_view ui_path,
+[[maybe_unused]] Json MakeReadOnlyDetailEntry(std::string_view ui_path,
                              std::string_view current_label) {
     return MakeDetailEntry(ui_path, current_label, "");
 }
@@ -438,6 +466,8 @@ std::string JoinLines(const std::vector<std::string>& lines) {
 void AppendSharedBaseRules(std::vector<std::string>& lines,
                            const LabelResolver& L,
                            UiGroundingPlatform platform) {
+    (void)L;
+    (void)platform;
     lines.push_back(
         "Grounding Rule: When explaining how to perform an operation in Cohavora or reporting current client settings, "
         "ALWAYS quote the exact localized menu paths, tab names, button/control labels, and option names below (or in tool 'uiDetails'). "
@@ -445,6 +475,7 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
         "NEVER show raw internal enum IDs (such as 'system', 'obsidian', 'business_light', 'light', 'dark', 'teal', 'zh_CN', 'en_US', 'zh_TW', 'ja_JP', 'de_DE', 'es_ES', 'fr_FR', 'it_IT', 'ko_KR', 'pt_BR', 'ru_RU', 'tr_TR', 'pl_PL', 'cs_CZ', 'ar_SA', 'vi_VN', 'id_ID', 'on_hover', 'local_only', 'local_and_remote', 'nvenc', 'qsv', 'amf', 'vaapi', 'ohos_avcodec', 'H264Hardware', 'HevcPowerSave', 'Av1Fallback', 'SystemDefault', 'BluetoothSco', 'wired_headset', 'usb_audio', 'ai_enhanced', 'standard', 'offline_auto', 'core_speech', 'whisper', 'bilingual', 'translated_only', 'original_only', 'room_agent_if_available') "
         "as user-facing UI option labels unless the user explicitly asks for internal parameter values.");
 
+#if COHAVORA_UI_GROUNDING_ENABLE_ANDROID
     if (platform == UiGroundingPlatform::Android) {
         lines.push_back(
             "- Shared Copilot Interaction & Security Rules: "
@@ -461,7 +492,10 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
             "Cloud ASR is always disabled during E2EE meetings (Auto mode falls back to system/offline voice). "
             "Supports image attachments and voice dictation (" +
             Bracketed(L.tr("copilot.voice_input", "Voice Input")) + ").");
-    } else if (platform == UiGroundingPlatform::HarmonyOS) {
+    }
+#endif
+#if COHAVORA_UI_GROUNDING_ENABLE_HARMONY
+    if (platform == UiGroundingPlatform::HarmonyOS) {
         lines.push_back(
             "- Shared Copilot Interaction & Security Rules: "
             "Modes: " + BracketedList({L.tr("copilot.mode.agent", "Agent"), L.tr("copilot.mode.ask", "Ask")}, " vs ") +
@@ -478,6 +512,7 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
             "Supports image attachments and voice dictation (" +
             Bracketed(L.tr("copilot.voice_input", "Voice Input")) + ").");
     }
+#endif
 
     lines.push_back(
         "- Shared Contacts & Organization Semantics: "
@@ -494,6 +529,7 @@ void AppendSharedBaseRules(std::vector<std::string>& lines,
         "The Web console department tree also starts collapsed; filtering reveals matching branches.");
 }
 
+#if COHAVORA_UI_GROUNDING_ENABLE_DESKTOP
 std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) {
     const std::string kSettings = L.tr("Settings");
     const std::string kGeneral = L.tr("General");
@@ -1077,7 +1113,9 @@ std::string BuildDesktopGuide(const LabelResolver& L, bool show_console_button) 
 
     return JoinLines(lines);
 }
+#endif
 
+#if COHAVORA_UI_GROUNDING_ENABLE_ANDROID
 std::string BuildAndroidGuide(const LabelResolver& L) {
     const std::string tab_meetings = L.tr("nav.meetings", "Meetings");
     const std::string tab_contacts = L.tr("nav.contacts", "Contacts");
@@ -1384,7 +1422,9 @@ std::string BuildAndroidGuide(const LabelResolver& L) {
 
     return JoinLines(lines);
 }
+#endif
 
+#if COHAVORA_UI_GROUNDING_ENABLE_HARMONY
 std::string BuildHarmonyGuide(const LabelResolver& L) {
     const std::string tab_home = L.tr("nav.home", "Home");
     const std::string tab_contacts = L.tr("nav.contacts", "Contacts");
@@ -1691,19 +1731,20 @@ std::string BuildHarmonyGuide(const LabelResolver& L) {
 
     return JoinLines(lines);
 }
+#endif
 
-std::string BoolLabel(const LabelResolver& L, bool enabled) {
+[[maybe_unused]] std::string BoolLabel(const LabelResolver& L, bool enabled) {
     return L.tr(enabled ? "Enabled" : "Disabled");
 }
 
-Json BoolOptions(const LabelResolver& L) {
+[[maybe_unused]] Json BoolOptions(const LabelResolver& L) {
     return Json::array({
         Json{{"label", L.tr("Enabled")}, {"paramValue", true}},
         Json{{"label", L.tr("Disabled")}, {"paramValue", false}},
     });
 }
 
-std::string NormalizeMobileThemeParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeMobileThemeParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "system") || EqualsIgnoreCase(raw, "auto") ||
         EqualsIgnoreCase(raw, "follow_system")) {
         return "system";
@@ -1720,7 +1761,7 @@ std::string NormalizeMobileThemeParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string NormalizeAndroidCodecParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeAndroidCodecParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "H264Hardware") || EqualsIgnoreCase(raw, "h264") ||
         EqualsIgnoreCase(raw, "h.264") || EqualsIgnoreCase(raw, "avc") ||
         EqualsIgnoreCase(raw, "auto")) {
@@ -1736,7 +1777,7 @@ std::string NormalizeAndroidCodecParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string NormalizeAndroidAudioRouteParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeAndroidAudioRouteParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "SystemDefault") || EqualsIgnoreCase(raw, "system") ||
         EqualsIgnoreCase(raw, "system_default")) {
         return "system";
@@ -1754,7 +1795,7 @@ std::string NormalizeAndroidAudioRouteParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string NormalizeHarmonyAudioRouteParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeHarmonyAudioRouteParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "system_default") || EqualsIgnoreCase(raw, "system")) {
         return "system";
     }
@@ -1770,7 +1811,7 @@ std::string NormalizeHarmonyAudioRouteParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string NormalizeShareQualityParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeShareQualityParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "Clarity") || EqualsIgnoreCase(raw, "clarity") ||
         EqualsIgnoreCase(raw, "high") || EqualsIgnoreCase(raw, "1440p")) {
         return "1440p";
@@ -1782,7 +1823,7 @@ std::string NormalizeShareQualityParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string NormalizeVisualEffectModeParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeVisualEffectModeParam(std::string_view raw) {
     if (EqualsIgnoreCase(raw, "simple") || EqualsIgnoreCase(raw, "off")) {
         return "off";
     }
@@ -1794,7 +1835,7 @@ std::string NormalizeVisualEffectModeParam(std::string_view raw) {
     return std::string(raw);
 }
 
-std::string LookupVisualEffectLabel(const LabelResolver& L, std::string_view raw) {
+[[maybe_unused]] std::string LookupVisualEffectLabel(const LabelResolver& L, std::string_view raw) {
     const std::string norm = NormalizeVisualEffectModeParam(raw);
     if (EqualsIgnoreCase(norm, "custom")) {
         return L.tr("fx.custom", "Custom");
@@ -1802,7 +1843,7 @@ std::string LookupVisualEffectLabel(const LabelResolver& L, std::string_view raw
     return L.lookupChoiceLabel(kVisualEffectBuiltInChoices, norm);
 }
 
-std::string NormalizeHarmonyLanguageParam(std::string_view raw) {
+[[maybe_unused]] std::string NormalizeHarmonyLanguageParam(std::string_view raw) {
     const std::string t = Trim(raw);
     std::string lower;
     lower.reserve(t.size());
@@ -1830,7 +1871,7 @@ std::string NormalizeHarmonyLanguageParam(std::string_view raw) {
     return t;
 }
 
-std::string LookupTranslateTargetLanguageLabel(std::string_view raw) {
+[[maybe_unused]] std::string LookupTranslateTargetLanguageLabel(std::string_view raw) {
     const std::string norm = Trim(raw);
     if (EqualsIgnoreCase(norm, "zh")) return "中文";
     if (EqualsIgnoreCase(norm, "zh-cn") || EqualsIgnoreCase(norm, "zh_cn")) return "简体中文";
@@ -1853,7 +1894,7 @@ std::string LookupTranslateTargetLanguageLabel(std::string_view raw) {
     return norm;
 }
 
-std::string NormalizeHarmonyEncoderModeParam(const Json& val) {
+[[maybe_unused]] std::string NormalizeHarmonyEncoderModeParam(const Json& val) {
     if (val.is_number_integer()) {
         switch (val.get<int>()) {
         case 0: return "auto";
@@ -1877,6 +1918,7 @@ std::string NormalizeHarmonyEncoderModeParam(const Json& val) {
     return raw;
 }
 
+#if COHAVORA_UI_GROUNDING_ENABLE_DESKTOP
 Json BuildDesktopPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     const std::string kSettings = L.tr("Settings");
     const std::string kGeneral = L.tr("General");
@@ -2077,7 +2119,9 @@ Json BuildDesktopPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     }
     return details;
 }
+#endif
 
+#if COHAVORA_UI_GROUNDING_ENABLE_ANDROID
 Json BuildAndroidPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     const std::string kSettings = L.tr("nav.settings", "Settings");
     const std::string kGeneral = L.tr("settings.general_appearance", "General & Appearance");
@@ -2185,7 +2229,9 @@ Json BuildAndroidPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     insertToggle("copilotAutoMinutes", MakeUiPath({kSettings, kAi, kAiCopilot, L.tr("settings.ai.auto_minutes", "Auto-extract minutes & action items")}), "copilot_auto_minutes");
     return details;
 }
+#endif
 
+#if COHAVORA_UI_GROUNDING_ENABLE_HARMONY
 Json BuildHarmonyPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     const std::string kSettings = L.tr("nav.settings", "Settings");
     const std::string kGeneral = L.tr("settings.general_appearance", "General & Appearance");
@@ -2348,6 +2394,7 @@ Json BuildHarmonyPrefsUiDetails(const Json& payload, const LabelResolver& L) {
     }
     return details;
 }
+#endif
 
 } // namespace
 
@@ -2369,15 +2416,28 @@ std::string BuildUiNavigationGuidePrompt(
     UiGroundingPlatform platform,
     std::string_view labels_json,
     bool show_console_button) {
+    (void)show_console_button;
     const LabelResolver resolver(labels_json);
     switch (platform) {
     case UiGroundingPlatform::Android:
+#if COHAVORA_UI_GROUNDING_ENABLE_ANDROID
         return BuildAndroidGuide(resolver);
+#else
+        return {};
+#endif
     case UiGroundingPlatform::HarmonyOS:
+#if COHAVORA_UI_GROUNDING_ENABLE_HARMONY
         return BuildHarmonyGuide(resolver);
+#else
+        return {};
+#endif
     case UiGroundingPlatform::Desktop:
     default:
+#if COHAVORA_UI_GROUNDING_ENABLE_DESKTOP
         return BuildDesktopGuide(resolver, show_console_button);
+#else
+        return {};
+#endif
     }
 }
 
@@ -2390,17 +2450,23 @@ std::string BuildClientPreferencesUiDetailsJson(
         return "{}";
     }
     const LabelResolver resolver(labels_json);
-    Json details;
+    Json details = Json::object();
     switch (platform) {
     case UiGroundingPlatform::Android:
+#if COHAVORA_UI_GROUNDING_ENABLE_ANDROID
         details = BuildAndroidPrefsUiDetails(payload, resolver);
+#endif
         break;
     case UiGroundingPlatform::HarmonyOS:
+#if COHAVORA_UI_GROUNDING_ENABLE_HARMONY
         details = BuildHarmonyPrefsUiDetails(payload, resolver);
+#endif
         break;
     case UiGroundingPlatform::Desktop:
     default:
+#if COHAVORA_UI_GROUNDING_ENABLE_DESKTOP
         details = BuildDesktopPrefsUiDetails(payload, resolver);
+#endif
         break;
     }
     return details.dump(-1, ' ', false, Json::error_handler_t::replace);

@@ -102,3 +102,12 @@ set_target_properties(cohavora_business_core PROPERTIES
 if(MSVC)
     target_compile_options(cohavora_business_core PRIVATE /utf-8)
 endif()
+if(COHAVORA_BUILD_MEETING_APP
+        AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR
+        AND NOT COHAVORA_BUILD_JNI
+        AND NOT COHAVORA_ENABLE_AUTOMATION_WS
+        AND NOT COHAVORA_ENABLE_DEBUG_OPTIONS)
+    target_compile_definitions(cohavora_business_core PRIVATE
+        "$<$<CONFIG:Release>:COHAVORA_UI_GROUNDING_ENABLE_DESKTOP=1;COHAVORA_UI_GROUNDING_ENABLE_ANDROID=0;COHAVORA_UI_GROUNDING_ENABLE_HARMONY=0>")
+endif()
+cohavora_optimize_target_for_size(cohavora_business_core)

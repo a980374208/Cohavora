@@ -11,6 +11,16 @@ set(COHAVORA_QT_ZH_CN_TRANSLATION "" CACHE FILEPATH
     "Explicit qtbase_zh_CN.qm; empty uses the selected Qt SDK")
 option(COHAVORA_REQUIRE_UI_TRANSLATIONS
     "Require matching Linguist tools and embedded UI/Qt catalogs" OFF)
+option(COHAVORA_STAGE_EXTERNAL_TRANSLATIONS
+    "Copy external .qm catalogs alongside executable and package outputs in BILINGUAL builds" OFF)
+set(COHAVORA_EMBEDDED_TRANSLATION_LOCALES "ALL" CACHE STRING
+    "Catalogs embedded into executable QRC: ALL (all 16 .ts) or BILINGUAL (zh_CN + qt_zh_CN only; extra .qm emitted alongside build)")
+set_property(CACHE COHAVORA_EMBEDDED_TRANSLATION_LOCALES PROPERTY STRINGS ALL BILINGUAL)
+if(NOT COHAVORA_EMBEDDED_TRANSLATION_LOCALES STREQUAL "ALL"
+        AND NOT COHAVORA_EMBEDDED_TRANSLATION_LOCALES STREQUAL "BILINGUAL")
+    message(FATAL_ERROR
+        "COHAVORA_EMBEDDED_TRANSLATION_LOCALES must be ALL or BILINGUAL, got '${COHAVORA_EMBEDDED_TRANSLATION_LOCALES}'")
+endif()
 mark_as_advanced(
     COHAVORA_LUPDATE_EXECUTABLE
     COHAVORA_LRELEASE_EXECUTABLE
@@ -167,14 +177,20 @@ function(livekit_add_ui_translations target)
         else()
             message(WARNING "Qt Chinese catalog not found; standard controls will use source text")
         endif()
+        set(ui_translation_extra_qms)
         foreach(catalog IN LISTS ui_translation_catalogs)
             get_filename_component(name "${catalog}" NAME_WE)
             set(qm "${CMAKE_CURRENT_BINARY_DIR}/translations/${name}.qm")
             add_custom_command(OUTPUT "${qm}"
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/translations"
-                COMMAND "${lrelease_executable}" "${catalog}" -qm "${qm}"
+                COMMAND "${lrelease_executable}" -removeidentical "${catalog}" -qm "${qm}"
                 DEPENDS "${catalog}" "${lrelease_executable}"
                 VERBATIM)
+            if(COHAVORA_EMBEDDED_TRANSLATION_LOCALES STREQUAL "BILINGUAL"
+                    AND NOT name STREQUAL "cohavora_zh_CN")
+                list(APPEND ui_translation_extra_qms "${qm}")
+                continue()
+            endif()
             cohavora_xml_escape(name_xml "${name}.qm")
             cohavora_xml_escape(qm_xml "${qm}")
             string(APPEND ui_translation_resource
@@ -188,6 +204,9 @@ function(livekit_add_ui_translations target)
             @ONLY)
         cohavora_qt_add_resources(ui_translation_resources "${ui_translation_qrc}")
         list(APPEND translation_sources ${ui_translation_resources})
+        if(ui_translation_extra_qms)
+            list(APPEND translation_sources ${ui_translation_extra_qms})
+        endif()
         set(has_embedded_translations TRUE)
     elseif(COHAVORA_REQUIRE_UI_TRANSLATIONS)
         message(FATAL_ERROR
@@ -204,5 +223,8 @@ function(livekit_add_ui_translations target)
     set_target_properties(${target} PROPERTIES
         AUTOMOC OFF
         COHAVORA_HAS_EMBEDDED_TRANSLATIONS "${has_embedded_translations}"
+        COHAVORA_EXTERNAL_QM_FILES "${ui_translation_extra_qms}"
+        COHAVORA_EXTERNAL_QM_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations"
         FOLDER "resources")
+    cohavora_optimize_target_for_size(${target})
 endfunction()

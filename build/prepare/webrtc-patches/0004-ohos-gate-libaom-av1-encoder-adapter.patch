@@ -1,0 +1,24 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -604,7 +604,6 @@ if (!build_with_chromium) {
+       "api/video_codecs:video_decoder_factory_template_libvpx_vp9_adapter",
+       "api/video_codecs:video_decoder_factory_template_open_h264_adapter",
+       "api/video_codecs:video_encoder_factory_template",
+-      "api/video_codecs:video_encoder_factory_template_libaom_av1_adapter",
+       "api/video_codecs:video_encoder_factory_template_libvpx_vp8_adapter",
+       "api/video_codecs:video_encoder_factory_template_libvpx_vp9_adapter",
+       "api/video_codecs:video_encoder_factory_template_open_h264_adapter",
+@@ -630,6 +629,12 @@ if (!build_with_chromium) {
+         "api/audio_codecs:builtin_audio_encoder_factory",
+       ]
+     }
++
++    if (enable_libaom) {
++      deps += [
++        "api/video_codecs:video_encoder_factory_template_libaom_av1_adapter",
++      ]
++    }
+ 
+     if (rtc_use_linux_nvenc) {
+       # Explicit hardware-only API; no new probing in the default factory.

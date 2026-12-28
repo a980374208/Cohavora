@@ -45,3 +45,4 @@ set_target_properties(cohavora_kernel_c PROPERTIES
 if(MSVC)
     target_compile_options(cohavora_kernel_c PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(cohavora_kernel_c)

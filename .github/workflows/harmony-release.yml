@@ -480,7 +480,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
             .cache_keys
-          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
           restore-keys: |
             ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-
             ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-
@@ -532,7 +532,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
             .cache_keys
-          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
+          key: ohos-arm64-${{ steps.config.outputs.vcpkg_triplet }}-${{ steps.config.outputs.cli_sha256 }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/vcpkg/triplets/*.cmake', 'build/prepare/webrtc-ohos-arm64-package.json', 'build/prepare/webrtc-ohos-arm64-profile.json') }}
 
       - name: Restore ccache
         if: steps.config.outputs.use_ccache == 'true'

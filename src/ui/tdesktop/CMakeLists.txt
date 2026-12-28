@@ -231,7 +231,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Qt Resources (fonts and windows theme icons)
-set(UI_RESOURCES lib_ui/fonts/fonts.qrc)
+set(UI_RESOURCES overrides/fonts.qrc)
 if(WIN32)
     list(APPEND UI_RESOURCES lib_ui/qt_conf/win.qrc)
 endif()

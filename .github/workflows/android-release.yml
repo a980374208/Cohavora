@@ -21,6 +21,11 @@ on:
         required: false
         default: true
         type: boolean
+      minimal_locales:
+        description: Package minimal bilingual locales (en/zh-CN) in APKs; set false to pass -PcohavoraMinimalLocales=false for all 18 locales (Play AAB always builds full locales)
+        required: false
+        default: true
+        type: boolean
       publish_draft_release:
         description: Create or update a GitHub Draft Release (release/direct-release only)
         required: false
@@ -54,6 +59,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_BUILD_MODE: ${{ inputs.build_mode }}
           INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
+          INPUT_MINIMAL_LOCALES: ${{ inputs.minimal_locales }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           SECRET_KEYSTORE_B64: ${{ secrets.COHAVORA_ANDROID_KEYSTORE_BASE64 }}
@@ -68,14 +74,24 @@ jobs:
           if [ "$EVENT_NAME" = "push" ]; then
             build_mode="release"
             use_ccache="true"
+            minimal_locales="true"
             publish_draft="true"
             release_tag="$REF_NAME"
           else
             build_mode="${INPUT_BUILD_MODE:-local-release}"
             use_ccache="${INPUT_USE_CCACHE:-true}"
+            minimal_locales="${INPUT_MINIMAL_LOCALES:-true}"
             publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
             release_tag="${INPUT_RELEASE_TAG:-}"
           fi
+
+          case "$minimal_locales" in
+            true|false) ;;
+            *)
+              echo "::error::Unsupported minimal_locales: '$minimal_locales' (expected 'true' or 'false')." >&2
+              exit 1
+              ;;
+          esac
 
           case "$build_mode" in
             debug)
@@ -144,6 +160,7 @@ jobs:
             echo "kernel_preset=$kernel_preset"
             echo "artifact_name=cohavora-android-arm64-$build_mode"
             echo "use_ccache=$use_ccache"
+            echo "minimal_locales=$minimal_locales"
             echo "publish_draft_release=$publish_draft"
             echo "release_tag=$release_tag"
           } >> "$GITHUB_OUTPUT"
@@ -361,7 +378,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
             .cache_keys
-          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
           restore-keys: |
             android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-
 
@@ -410,7 +427,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vcpkg-bincache
             .cache_keys
-          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
+          key: android-arm64-ndk-${{ steps.android-env.outputs.ndk_version }}-deps-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/prepare/webrtc-android-arm64-package.json', 'build/prepare/webrtc-android-arm64-profile.json') }}
 
       - name: Restore ccache
         if: steps.config.outputs.use_ccache == 'true'
@@ -486,6 +503,7 @@ jobs:
         shell: bash
         env:
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
+          MINIMAL_LOCALES: ${{ steps.config.outputs.minimal_locales }}
           COHAVORA_KEYSTORE_PASSWORD: ${{ secrets.COHAVORA_KEYSTORE_PASSWORD }}
           COHAVORA_KEY_ALIAS: ${{ secrets.COHAVORA_KEY_ALIAS }}
           COHAVORA_KEY_PASSWORD: ${{ secrets.COHAVORA_KEY_PASSWORD }}
@@ -511,17 +529,17 @@ jobs:
 
           case "$BUILD_MODE" in
             debug)
-              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDebug "${gradle_common[@]}"
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDebug "-PcohavoraMinimalLocales=${MINIMAL_LOCALES}" "${gradle_common[@]}"
               ;;
             local-release)
-              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleLocalRelease "${gradle_common[@]}"
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleLocalRelease "-PcohavoraMinimalLocales=${MINIMAL_LOCALES}" "${gradle_common[@]}"
               ;;
             release)
-              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleRelease "${gradle_common[@]}"
-              ./android/gradlew -p android :app:bundleRelease -PcohavoraBundlePackaging=true "${gradle_common[@]}"
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleRelease "-PcohavoraMinimalLocales=${MINIMAL_LOCALES}" "${gradle_common[@]}"
+              ./android/gradlew -p android :app:bundleRelease -PcohavoraBundlePackaging=true -PcohavoraMinimalLocales=false "${gradle_common[@]}"
               ;;
             direct-release)
-              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDirectRelease "${gradle_common[@]}"
+              ./android/gradlew -p android verifyNoKotlinKernelFallbacks verifyI18nResources :app:assembleDirectRelease "-PcohavoraMinimalLocales=${MINIMAL_LOCALES}" "${gradle_common[@]}"
               ;;
           esac
 

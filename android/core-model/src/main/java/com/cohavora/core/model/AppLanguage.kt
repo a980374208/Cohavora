@@ -47,6 +47,21 @@ enum class AppLanguage(
         get() = if (this == System) AppStrings.get(S.model_lang_follow_system) else nativeEndonym
 
     companion object {
+        val minimalEntries: List<AppLanguage> = listOf(System, English, Chinese)
+
+        fun availableEntries(minimalOnly: Boolean = BuildConfig.MINIMAL_LOCALES): List<AppLanguage> =
+            if (minimalOnly) minimalEntries else entries
+
+        fun isSupportedInBuild(
+            language: AppLanguage,
+            minimalOnly: Boolean = BuildConfig.MINIMAL_LOCALES
+        ): Boolean = !minimalOnly || language in minimalEntries
+
+        fun coerceSupported(
+            language: AppLanguage,
+            minimalOnly: Boolean = BuildConfig.MINIMAL_LOCALES
+        ): AppLanguage = if (isSupportedInBuild(language, minimalOnly)) language else System
+
         fun fromId(id: String?): AppLanguage {
             val norm = id?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_') ?: return System
             if (norm.isEmpty() || norm == "system" || norm == "auto" || norm == "follow_system") return System

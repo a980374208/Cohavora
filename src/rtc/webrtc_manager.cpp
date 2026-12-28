@@ -69,8 +69,10 @@
 #include "modules/video_coding/codecs/vp9/include/vp9.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/codecs/av1/dav1d_decoder.h"
+#if !defined(COHAVORA_DISABLE_LIBAOM_AV1_ENCODER)
 #include "modules/video_coding/codecs/av1/av1_svc_config.h"
 #include "modules/video_coding/codecs/av1/libaom_av1_encoder.h"
+#endif
 #include "modules/video_coding/svc/scalability_mode_util.h"
 #include "media/engine/simulcast_encoder_adapter.h"
 #if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
@@ -1518,6 +1520,7 @@ public:
             fallback_vp9.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
             formats.push_back(std::move(fallback_vp9));
         }
+#if !defined(COHAVORA_DISABLE_LIBAOM_AV1_ENCODER)
         // SetParameters validates an explicit mode against the advertised RTP
         // capability. Keep it consistent with QueryCodecSupport and libaom.
         // Avoid crossing the webrtc.lib ABI boundary with absl::InlinedVector
@@ -1529,6 +1532,13 @@ public:
             }
         }
         formats.push_back(std::move(av1));
+#else
+        if (detail::HasActivePreEncodedCodec("av1") && !HasFormatNamed(formats, "AV1")) {
+            auto av1 = webrtc::SdpVideoFormat::AV1Profile0();
+            av1.scalability_modes.push_back(webrtc::ScalabilityMode::kL1T1);
+            formats.push_back(std::move(av1));
+        }
+#endif
         return formats;
     }
 
@@ -1578,6 +1588,7 @@ public:
             return {.is_supported = parsed_mode.has_value() &&
                 webrtc::VP9Encoder::SupportsScalabilityMode(*parsed_mode)};
         }
+#if !defined(COHAVORA_DISABLE_LIBAOM_AV1_ENCODER)
         if (CodecNameEquals(format, "AV1")) {
             const std::vector<webrtc::SdpVideoFormat> supported{
                 webrtc::SdpVideoFormat::AV1Profile0()};
@@ -1587,6 +1598,7 @@ public:
             return {.is_supported = parsed_mode.has_value() &&
                 webrtc::LibaomAv1EncoderSupportsScalabilityMode(*parsed_mode)};
         }
+#endif
         return {};
     }
 
@@ -1778,12 +1790,14 @@ private:
             }
             return encoder;
         }
+#if !defined(COHAVORA_DISABLE_LIBAOM_AV1_ENCODER)
         if (CodecNameEquals(format, "AV1")) {
             const std::vector<webrtc::SdpVideoFormat> supported{
                 webrtc::SdpVideoFormat::AV1Profile0()};
             if (!format.IsCodecInList(supported)) return nullptr;
             return webrtc::CreateLibaomAv1Encoder(env);
         }
+#endif
         if (CodecNameEquals(format, "VP9")) {
             if (!simulcast_factory) return nullptr;
             const auto supported_formats = webrtc::SupportedVP9Codecs(false);

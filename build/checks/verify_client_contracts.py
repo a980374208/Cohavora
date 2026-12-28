@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
@@ -331,33 +332,69 @@ def parse_android_strings(
     return entries
 
 
-def _configured_android_values_dirs(repo_root: Path) -> List[str]:
+def _configured_android_values_dirs(repo_root: Path, errors: List[str]) -> List[str]:
     cfg = repo_root / "build" / "i18n" / "locales.json"
-    if cfg.is_file():
+    if not cfg.is_file():
+        errors.append(
+            f"[i18n] missing required locale manifest: build/i18n/locales.json ({cfg})"
+        )
+        return []
+    try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
+        locales = data.get("locales") if isinstance(data, dict) else None
+        if not isinstance(locales, list) or not locales:
+            raise ValueError("'locales' must be a non-empty list")
         dirs = [
             str(loc["android_values_dir"])
-            for loc in data.get("locales", [])
-            if loc.get("android_values_dir") and loc.get("android_values_dir") != "values"
+            for loc in locales
+            if isinstance(loc, dict) and loc.get("android_values_dir") and loc.get("android_values_dir") != "values"
         ]
-        if dirs:
-            return dirs
-    return ["values-zh"]
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        errors.append(
+            f"[i18n] invalid required locale manifest: build/i18n/locales.json ({exc})"
+        )
+        return []
+    if not dirs:
+        errors.append(
+            "[i18n] invalid required locale manifest: build/i18n/locales.json produced no non-default android_values_dir entries"
+        )
+        return []
+    return dirs
 
 
-def _configured_ohos_locales(repo_root: Path) -> Tuple[List[str], List[str]]:
+def _configured_ohos_locales(repo_root: Path, errors: List[str]) -> Tuple[List[str], List[str]]:
     cfg = repo_root / "build" / "i18n" / "locales.json"
-    if cfg.is_file():
+    if not cfg.is_file():
+        errors.append(
+            f"[i18n] missing required locale manifest: build/i18n/locales.json ({cfg})"
+        )
+        return [], []
+    try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
-        res_dirs = [str(loc["ohos_res"]) for loc in data.get("locales", []) if loc.get("ohos_res")]
+        locales = data.get("locales") if isinstance(data, dict) else None
+        if not isinstance(locales, list) or not locales:
+            raise ValueError("'locales' must be a non-empty list")
+        res_dirs = [
+            str(loc["ohos_res"])
+            for loc in locales
+            if isinstance(loc, dict) and loc.get("ohos_res")
+        ]
         dyn_ids = [
             str(loc["id"])
-            for loc in data.get("locales", [])
-            if loc.get("id") not in ("en_US", "zh_CN")
+            for loc in locales
+            if isinstance(loc, dict) and loc.get("id") and loc.get("id") not in ("en_US", "zh_CN")
         ]
-        if res_dirs:
-            return res_dirs, dyn_ids
-    return ["zh_CN", "en_US"], []
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        errors.append(
+            f"[i18n] invalid required locale manifest: build/i18n/locales.json ({exc})"
+        )
+        return [], []
+    if not res_dirs or not dyn_ids:
+        errors.append(
+            "[i18n] invalid required locale manifest: build/i18n/locales.json must define ohos_res and dynamic locale ids"
+        )
+        return [], []
+    return res_dirs, dyn_ids
 
 
 def check_android_i18n(
@@ -369,7 +406,9 @@ def check_android_i18n(
     root = android_root if android_root is not None else (repo_root / "android")
     if not root.is_dir():
         return 0
-    locale_dirs = _configured_android_values_dirs(repo_root)
+    locale_dirs = _configured_android_values_dirs(repo_root, errors)
+    if not locale_dirs:
+        return 0
     pair_count = 0
     global_keys: Dict[str, str] = {}
     for mod_dir in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -457,7 +496,9 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
     ohos_root = repo_root / "harmony"
     if not ohos_root.is_dir():
         return 0
-    ohos_res_locales, ohos_dyn_ids = _configured_ohos_locales(repo_root)
+    ohos_res_locales, ohos_dyn_ids = _configured_ohos_locales(repo_root, errors)
+    if not ohos_res_locales or not ohos_dyn_ids:
+        return 0
     targets = [ohos_root / "AppScope"] + sorted(
         p for p in ohos_root.iterdir()
         if p.is_dir() and (p.name == "entry" or p.name.startswith("core_") or p.name.startswith("feature_"))
@@ -506,14 +547,31 @@ def check_harmony_i18n(repo_root: Path, errors: List[str]) -> int:
                         f"[i18n] harmony/{mod.name} key '{key}' placeholder mismatch ({base_locale}={base_ph} vs {locale}={other_ph})"
                     )
     raw_dir = ohos_root / "entry" / "src" / "main" / "resources" / "rawfile" / "i18n"
+    if raw_dir.is_dir():
+        for legacy_raw_file in sorted(raw_dir.glob("*.json")):
+            errors.append(
+                f"[i18n] harmony stale uncompressed rawfile locale bundle must be removed: {legacy_raw_file.relative_to(repo_root)}"
+            )
     for loc_id in ohos_dyn_ids:
-        raw_file = raw_dir / f"{loc_id}.json"
-        if not raw_file.is_file():
-            errors.append(f"[i18n] harmony missing rawfile locale bundle: {raw_file.relative_to(repo_root)}")
+        raw_z_file = raw_dir / f"{loc_id}.json.z"
+        if not raw_z_file.is_file():
+            errors.append(f"[i18n] harmony missing compressed rawfile locale bundle: {raw_z_file.relative_to(repo_root)}")
             continue
-        parsed = json.loads(raw_file.read_text(encoding="utf-8"))
-        if not isinstance(parsed, list) or not parsed:
-            errors.append(f"[i18n] {raw_file.relative_to(repo_root)} must be a non-empty JSON array of [key, value] pairs")
+        try:
+            decoded = zlib.decompress(raw_z_file.read_bytes()).decode("utf-8")
+            parsed = json.loads(decoded)
+        except (zlib.error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"[i18n] {raw_z_file.relative_to(repo_root)} failed zlib/JSON decode: {exc}")
+            continue
+        if (
+            not isinstance(parsed, list)
+            or not parsed
+            or not all(
+                isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)
+                for item in parsed
+            )
+        ):
+            errors.append(f"[i18n] {raw_z_file.relative_to(repo_root)} must decompress to a non-empty JSON array of [str, str] pairs")
     return checked_modules
 
 

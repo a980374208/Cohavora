@@ -10,6 +10,7 @@ import argparse
 import json
 import re
 import sys
+import zlib
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -197,18 +198,28 @@ def collect_ets_files(module_dir: Path) -> List[Path]:
 
 def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]) -> None:
     locales_cfg = ohos_root.parent / "build" / "i18n" / "locales.json"
-    ohos_res_locales = ["zh_CN", "en_US"]
-    ohos_dyn_ids: List[str] = []
-    if locales_cfg.is_file():
+    if not locales_cfg.is_file():
+        errors.append(f"[i18n-parity] missing required locale manifest: {locales_cfg}")
+        return
+    try:
         data_cfg = json.loads(locales_cfg.read_text(encoding="utf-8"))
-        cfg_res = [str(loc["ohos_res"]) for loc in data_cfg.get("locales", []) if loc.get("ohos_res")]
-        if cfg_res:
-            ohos_res_locales = cfg_res
+        locales = data_cfg["locales"] if isinstance(data_cfg, dict) else None
+        if not isinstance(locales, list) or not locales:
+            raise ValueError("'locales' must be a non-empty list")
+        ohos_res_locales = [str(loc["ohos_res"]) for loc in locales if isinstance(loc, dict) and loc.get("ohos_res")]
         ohos_dyn_ids = [
             str(loc["id"])
-            for loc in data_cfg.get("locales", [])
-            if loc.get("id") not in ("en_US", "zh_CN")
+            for loc in locales
+            if isinstance(loc, dict) and loc.get("id") and loc.get("id") not in ("en_US", "zh_CN")
         ]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        errors.append(f"[i18n-parity] invalid required locale manifest {locales_cfg}: {exc}")
+        return
+    if not ohos_res_locales or not ohos_dyn_ids:
+        errors.append(
+            f"[i18n-parity] invalid required locale manifest {locales_cfg}: must define non-empty ohos_res and dynamic locale ids"
+        )
+        return
     targets = [ohos_root / "AppScope"] + modules
     for mod in targets:
         res_base = mod / "resources" if mod.name == "AppScope" else mod / "src" / "main" / "resources"
@@ -252,14 +263,31 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
                         )
 
     raw_dir = ohos_root / "entry" / "src" / "main" / "resources" / "rawfile" / "i18n"
+    if raw_dir.is_dir():
+        for legacy_raw_file in sorted(raw_dir.glob("*.json")):
+            errors.append(
+                f"[i18n-parity] harmony stale uncompressed rawfile bundle must be removed: {legacy_raw_file}"
+            )
     for loc_id in ohos_dyn_ids:
-        raw_file = raw_dir / f"{loc_id}.json"
-        if not raw_file.is_file():
-            errors.append(f"[i18n-parity] harmony missing rawfile bundle: {raw_file}")
+        raw_z_file = raw_dir / f"{loc_id}.json.z"
+        if not raw_z_file.is_file():
+            errors.append(f"[i18n-parity] harmony missing compressed rawfile bundle: {raw_z_file}")
             continue
-        parsed = json.loads(raw_file.read_text(encoding="utf-8"))
-        if not isinstance(parsed, list) or not parsed:
-            errors.append(f"[i18n-parity] {raw_file} must be a non-empty JSON array of [key, value] pairs.")
+        try:
+            decoded = zlib.decompress(raw_z_file.read_bytes()).decode("utf-8")
+            parsed = json.loads(decoded)
+        except (zlib.error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"[i18n-parity] {raw_z_file} failed zlib/JSON decode: {exc}")
+            continue
+        if (
+            not isinstance(parsed, list)
+            or not parsed
+            or not all(
+                isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)
+                for item in parsed
+            )
+        ):
+            errors.append(f"[i18n-parity] {raw_z_file} must decompress to a non-empty JSON array of [str, str] pairs.")
 
     app_strings = ohos_root / "core_model" / "src" / "main" / "ets" / "AppStrings.ets"
     if app_strings.is_file():

@@ -7,6 +7,9 @@
 
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
+#if defined(COHAVORA_FX_HAS_ZLIB) && COHAVORA_FX_HAS_ZLIB
+#include <zlib.h>
+#endif
 
 #include <atomic>
 #include <cerrno>
@@ -54,7 +57,7 @@ std::vector<const char*> ToCStrPtrs(const std::vector<std::string>& strs) {
 }
 
 // =========================================================================
-// 0. ABI
+// 0. ABI & Compression Helpers
 // =========================================================================
 napi_value NapiBusinessAbiVersion(napi_env env, napi_callback_info) {
     return MakeUint32(env, cohavora_business_abi_version());
@@ -62,6 +65,73 @@ napi_value NapiBusinessAbiVersion(napi_env env, napi_callback_info) {
 
 napi_value NapiBusinessAbiTag(napi_env env, napi_callback_info) {
     return MakeString(env, cohavora_business_abi_tag());
+}
+
+napi_value NapiInflateZlibUtf8(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    const uint8_t* ptr = nullptr;
+    size_t bytes = 0;
+    if (argc < 1 || !BorrowByteSpan(env, argv[0], &ptr, &bytes) || !ptr || bytes == 0) {
+        return MakeString(env, "");
+    }
+    constexpr size_t kMaxInflatedBytes = 4 * 1024 * 1024;
+    if (ptr[0] == 0x5Bu /* '[' */ || ptr[0] == 0x7Bu /* '{' */) {
+        if (bytes > kMaxInflatedBytes) {
+            return MakeString(env, "");
+        }
+        return MakeStringView(
+            env, std::string_view(reinterpret_cast<const char*>(ptr), bytes));
+    }
+
+#if defined(COHAVORA_FX_HAS_ZLIB) && COHAVORA_FX_HAS_ZLIB
+    constexpr size_t kChunkBytes = 16 * 1024;
+    z_stream strm{};
+    strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(ptr));
+    strm.avail_in = static_cast<uInt>(bytes);
+    if (static_cast<size_t>(strm.avail_in) != bytes) {
+        return MakeString(env, "");
+    }
+    if (inflateInit(&strm) != Z_OK) {
+        return MakeString(env, "");
+    }
+
+    std::string out;
+    out.reserve(bytes * 4 < kMaxInflatedBytes ? bytes * 4 : kMaxInflatedBytes);
+    char chunk[kChunkBytes];
+    int ret = Z_OK;
+    do {
+        strm.next_out = reinterpret_cast<Bytef*>(chunk);
+        strm.avail_out = static_cast<uInt>(sizeof(chunk));
+        ret = inflate(&strm, Z_NO_FLUSH);
+        if (ret != Z_OK && ret != Z_STREAM_END) {
+            inflateEnd(&strm);
+            return MakeString(env, "");
+        }
+        const size_t produced = sizeof(chunk) - static_cast<size_t>(strm.avail_out);
+        if (ret == Z_OK && strm.avail_in == 0 && produced == 0) {
+            inflateEnd(&strm);
+            return MakeString(env, "");
+        }
+        if (produced > 0) {
+            if (out.size() + produced > kMaxInflatedBytes) {
+                inflateEnd(&strm);
+                return MakeString(env, "");
+            }
+            out.append(chunk, produced);
+        }
+    } while (ret != Z_STREAM_END);
+
+    const bool has_trailing = strm.avail_in != 0;
+    inflateEnd(&strm);
+    if (has_trailing) {
+        return MakeString(env, "");
+    }
+    return MakeStringView(env, out);
+#else
+    return MakeString(env, "");
+#endif
 }
 
 // =========================================================================
@@ -5228,6 +5298,7 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("updateAuthenticateOhosManifest", &NapiUpdateAuthenticateOhosManifest));
     out.push_back(MakeMethod("updateVerifyHapArchive", &NapiUpdateVerifyHapArchive));
     out.push_back(MakeMethod("moderationClassifyDisconnectJson", &NapiModerationClassifyDisconnectJson));
+    out.push_back(MakeMethod("inflateZlibUtf8", &NapiInflateZlibUtf8));
 }
 
 } // namespace cohavora::ohos_napi

@@ -192,3 +192,8 @@ target_compile_definitions(cohavora_agent PRIVATE
 if(MSVC)
     target_compile_options(cohavora_agent PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(
+    cohavora_meeting_network
+    cohavora_remote_control
+    cohavora_meeting_runtime
+    cohavora_agent)

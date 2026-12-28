@@ -7,6 +7,7 @@
 #include "src/ui/app_branding.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/app_translation.h"
+#include "src/ui/translation_pack_downloader.h"
 #include "src/ui/app_icons.h"
 #include "src/ui/settings_dialog.h"
 #include "src/platform/share_overlay_support.h"
@@ -594,6 +595,28 @@ SettingsDialog::SettingsDialog(
 	}
 	_languageCombo->setCurrentIndex(_languageCombo->findData(
 		AppTranslation::languageId(AppTranslation::selectedLanguage())));
+	_translationDownloader = new TranslationPackDownloader(_session.serverBaseUrl(), this);
+	connect(_translationDownloader, &TranslationPackDownloader::languageReady,
+		this, [this](AppTranslation::Language, bool downloaded) {
+			if (_closed) return;
+			if (_languageStatusLabel) {
+				_languageStatusLabel->clear();
+				_languageStatusLabel->setVisible(false);
+			}
+			if (downloaded) {
+				retranslateUi();
+				emit languageChanged();
+			}
+		});
+	connect(_translationDownloader, &TranslationPackDownloader::downloadFailed,
+		this, [this](AppTranslation::Language, const QString &) {
+			if (_closed) return;
+			if (_languageStatusLabel) {
+				_languageStatusLabel->setText(QCoreApplication::translate(
+					"MeetingUI", "Language pack download failed; using fallback language."));
+				_languageStatusLabel->setVisible(true);
+			}
+		});
 	connect(_languageCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 		this, [this](int index) {
 			if (index < 0 || _updatingUi || _retranslating) return;
@@ -603,6 +626,22 @@ SettingsDialog::SettingsDialog(
 			QApplication::setLayoutDirection(Qt::LeftToRight);
 			retranslateUi();
 			emit languageChanged();
+			const auto effective = AppTranslation::effectiveLanguage();
+			if (!AppTranslation::isLanguageAvailableLocally(effective)) {
+				if (_languageStatusLabel) {
+					_languageStatusLabel->setText(QCoreApplication::translate(
+						"MeetingUI", "Downloading language pack…"));
+					_languageStatusLabel->setVisible(true);
+				}
+				_translationDownloader->setServerBaseUrl(_session.serverBaseUrl());
+				_translationDownloader->ensureLanguageAvailable(effective);
+			} else {
+				_translationDownloader->cancel();
+				if (_languageStatusLabel) {
+					_languageStatusLabel->clear();
+					_languageStatusLabel->setVisible(false);
+				}
+			}
 		});
 	setPreferences(_session.mediaPreferences());
 	syncSecurityControls();
@@ -1919,6 +1958,11 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	}
 	languageLabel->setBuddy(_languageCombo);
 	appearanceBody->addWidget(_languageCombo);
+	_languageStatusLabel = new QLabel(appearanceCard);
+	_languageStatusLabel->setObjectName(QStringLiteral("settingsLanguageStatusLabel"));
+	_languageStatusLabel->setWordWrap(true);
+	_languageStatusLabel->setVisible(false);
+	appearanceBody->addWidget(_languageStatusLabel);
 	layout->addWidget(appearanceCard);
 
 	// Card 2: Default Join Preferences

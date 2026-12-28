@@ -16,6 +16,14 @@ on:
         required: false
         default: false
         type: boolean
+      embedded_translation_locales:
+        description: Embedded UI translation catalogs (-DCOHAVORA_EMBEDDED_TRANSLATION_LOCALES; BILINGUAL embeds zh_CN+en and downloads others on demand)
+        required: false
+        default: BILINGUAL
+        type: choice
+        options:
+          - BILINGUAL
+          - ALL
       debian_revision:
         description: Positive integer Debian package revision (-DCPACK_DEBIAN_PACKAGE_RELEASE)
         required: false
@@ -59,6 +67,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_INCLUDE_HEVC: ${{ inputs.include_hevc }}
           INPUT_EXTERNAL_RENDERERS: ${{ inputs.external_renderers }}
+          INPUT_EMBEDDED_TRANSLATION_LOCALES: ${{ inputs.embedded_translation_locales }}
           INPUT_DEBIAN_REVISION: ${{ inputs.debian_revision }}
           INPUT_USE_CCACHE: ${{ inputs.use_ccache }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
@@ -71,6 +80,7 @@ jobs:
           if [ "$EVENT_NAME" = "push" ]; then
             include_hevc="false"
             external_renderers="false"
+            embedded_translation_locales="BILINGUAL"
             debian_revision="1"
             use_ccache="true"
             publish_draft="true"
@@ -78,11 +88,21 @@ jobs:
           else
             include_hevc="${INPUT_INCLUDE_HEVC:-false}"
             external_renderers="${INPUT_EXTERNAL_RENDERERS:-false}"
+            embedded_translation_locales="${INPUT_EMBEDDED_TRANSLATION_LOCALES:-BILINGUAL}"
             debian_revision="${INPUT_DEBIAN_REVISION:-1}"
             use_ccache="${INPUT_USE_CCACHE:-true}"
             publish_draft="${INPUT_PUBLISH_DRAFT:-false}"
             release_tag="${INPUT_RELEASE_TAG:-}"
           fi
+
+          embedded_translation_locales="$(printf '%s' "$embedded_translation_locales" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          case "$embedded_translation_locales" in
+            BILINGUAL|ALL) ;;
+            *)
+              echo "::error::Unsupported embedded_translation_locales: '$embedded_translation_locales' (expected 'BILINGUAL' or 'ALL')." >&2
+              exit 1
+              ;;
+          esac
 
           if [[ ! "$debian_revision" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::debian_revision must be a positive integer, got '$debian_revision'." >&2
@@ -131,6 +151,7 @@ jobs:
           {
             echo "include_hevc=$include_hevc"
             echo "external_renderers=$external_renderers"
+            echo "embedded_translation_locales=$embedded_translation_locales"
             echo "debian_revision=$debian_revision"
             echo "use_ccache=$use_ccache"
             echo "publish_draft_release=$publish_draft"
@@ -225,7 +246,7 @@ jobs:
             ${{ runner.temp }}/vcpkg-bincache
             deps/.archives
             ${{ runner.temp }}/cmake-3.31.6
-          key: linux-ubuntu2204-x64-deps-cmake3316-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/linux-packages.json', 'build/prepare/h265-runtime-linux-profile.json') }}
+          key: linux-ubuntu2204-x64-deps-cmake3316-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/prepare/linux-packages.json', 'build/prepare/h265-runtime-linux-profile.json') }}
           restore-keys: |
             linux-ubuntu2204-x64-deps-cmake3316-
 
@@ -290,6 +311,7 @@ jobs:
         env:
           INCLUDE_HEVC: ${{ steps.config.outputs.include_hevc }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          EMBEDDED_TRANSLATION_LOCALES: ${{ steps.config.outputs.embedded_translation_locales }}
           DEBIAN_REVISION: ${{ steps.config.outputs.debian_revision }}
           USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
           PUBLISH_DRAFT: ${{ steps.config.outputs.publish_draft_release }}
@@ -342,6 +364,7 @@ jobs:
             --preset ubuntu-x64-release
             -DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF
             -DCOHAVORA_REQUIRE_UI_TRANSLATIONS=ON
+            "-DCOHAVORA_EMBEDDED_TRANSLATION_LOCALES=$EMBEDDED_TRANSLATION_LOCALES"
             "-DCOHAVORA_WEBRTC_PACKAGE_PROFILE=$PWD/deps/webrtc/metadata/package.json"
             "-DCPACK_DEBIAN_PACKAGE_RELEASE=$DEBIAN_REVISION"
           )
@@ -478,6 +501,7 @@ jobs:
             -e PYTHONPYCACHEPREFIX \
             -e INCLUDE_HEVC \
             -e EXTERNAL_RENDERERS \
+            -e EMBEDDED_TRANSLATION_LOCALES \
             -e DEBIAN_REVISION \
             -e LINUX_FINAL_DIR \
             -e LINUX_DBGSYM_DIR \

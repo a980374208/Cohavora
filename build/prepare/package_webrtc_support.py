@@ -468,7 +468,8 @@ in this package's `licenses` directory.
             add_file("ohos/build_webrtc_ohos.py", project / "build/prepare/build_webrtc_ohos.py")
             add_file("ohos/WEBRTC-OHOS.md", project / "build/prepare/WEBRTC-OHOS.md")
             for patch in ("0002-ohos-musl-platform-thread-types.patch",
-                          "0003-ohos-musl-dav1d-cpu.patch"):
+                          "0003-ohos-musl-dav1d-cpu.patch",
+                          "0004-ohos-gate-libaom-av1-encoder-adapter.patch"):
                 add_file("ohos/patches/" + patch, project / "build/prepare/webrtc-patches" / patch)
             add_mobile("ohos-arm64", args.ohos_arm64_sdk_root, args.ohos_arm64_sdk_metadata,
                        args.ohos_arm64_profile, "ohos/arm64")

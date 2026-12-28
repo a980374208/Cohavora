@@ -231,3 +231,7 @@ target_link_libraries(cohavora_meeting_window_ui PRIVATE
     cohavora_meeting_widgets
     cohavora_qt_video_render
     cohavora_whiteboard_ui)
+cohavora_optimize_target_for_size(
+    cohavora_device_discovery
+    cohavora_meeting_widgets
+    cohavora_meeting_window_ui)

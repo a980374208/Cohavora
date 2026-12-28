@@ -12,6 +12,7 @@ set(COHAVORA_WEBRTC_HAS_LINUX_NVENC OFF)
 set(COHAVORA_WEBRTC_HAS_LINUX_QSV OFF)
 set(COHAVORA_WEBRTC_HAS_LINUX_VAAPI OFF)
 set(COHAVORA_WEBRTC_LINUX_VAAPI_RUNTIME "")
+set(COHAVORA_WEBRTC_DISABLE_LIBAOM_AV1_ENCODER OFF)
 set(cohavora_webrtc_has_x265 OFF)
 set(cohavora_webrtc_Debug_has_x265 OFF)
 set(cohavora_webrtc_Release_has_x265 OFF)
@@ -44,12 +45,12 @@ if(NOT cohavora_effective_webrtc_profile AND NOT CMAKE_SCRIPT_MODE_FILE)
             AND EXISTS "${WEBRTC_ROOT}/metadata/package.json")
         set(cohavora_effective_webrtc_profile "${WEBRTC_ROOT}/metadata/package.json")
     elseif(cohavora_webrtc_is_ohos
-            AND retained_vp8_sdk_hash STREQUAL "b70be7a5284dd187fd7e60cb14d300c4e191aa0571c20271f78e2ecd44139fec"
+            AND retained_vp8_sdk_hash STREQUAL "8bdd221d4a430714f1f7f3bd30f3521a77ab6072c0272c08840aee6e2e302e28"
             AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-arm64-profile.json")
         set(cohavora_effective_webrtc_profile
             "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-arm64-profile.json")
     elseif(cohavora_webrtc_is_ohos
-            AND retained_vp8_sdk_hash STREQUAL "ec11ab8617ff2da02522d73a315bf105872c1dab09d23bd4bb1c05afaeb3962d"
+            AND retained_vp8_sdk_hash STREQUAL "f4cb3e17323bd4c3f1464dd1b5a4d07a42817ccf83d9b05fa901555749eaccc6"
             AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-x86_64-profile.json")
         set(cohavora_effective_webrtc_profile
             "${CMAKE_CURRENT_LIST_DIR}/../build/prepare/webrtc-ohos-x86_64-profile.json")
@@ -323,6 +324,51 @@ if(NOT cohavora_webrtc_Debug_has_x265 STREQUAL cohavora_webrtc_Release_has_x265)
     message(FATAL_ERROR "Reviewed WebRTC Debug and Release profiles must agree on optional x265 presence")
 endif()
 
+if(cohavora_webrtc_is_ohos)
+    set(cohavora_ohos_debug_args "${WEBRTC_ROOT}/metadata/build/Debug/args.gn")
+    set(cohavora_ohos_release_args "${WEBRTC_ROOT}/metadata/build/Release/args.gn")
+    set(cohavora_ohos_has_debug_args FALSE)
+    set(cohavora_ohos_has_release_args FALSE)
+    if(EXISTS "${cohavora_ohos_debug_args}")
+        set(cohavora_ohos_has_debug_args TRUE)
+    endif()
+    if(EXISTS "${cohavora_ohos_release_args}")
+        set(cohavora_ohos_has_release_args TRUE)
+    endif()
+    if(NOT cohavora_ohos_has_debug_args STREQUAL cohavora_ohos_has_release_args)
+        message(FATAL_ERROR "Reviewed OHOS WebRTC SDK must provide both Debug and Release args.gn")
+    endif()
+    if(cohavora_ohos_has_debug_args AND cohavora_ohos_has_release_args)
+        if(NOT CMAKE_SCRIPT_MODE_FILE)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                "${cohavora_ohos_debug_args}"
+                "${cohavora_ohos_release_args}")
+        endif()
+        foreach(cohavora_ohos_cfg Debug Release)
+            if(cohavora_ohos_cfg STREQUAL "Debug")
+                set(cohavora_ohos_cfg_args "${cohavora_ohos_debug_args}")
+            else()
+                set(cohavora_ohos_cfg_args "${cohavora_ohos_release_args}")
+            endif()
+            file(STRINGS "${cohavora_ohos_cfg_args}" cohavora_ohos_args_lines)
+            set(cohavora_ohos_${cohavora_ohos_cfg}_no_libaom OFF)
+            foreach(cohavora_ohos_line IN LISTS cohavora_ohos_args_lines)
+                if(cohavora_ohos_line MATCHES "^[ \t]*enable_libaom[ \t]*=[ \t]*false([ \t]*#.*)?$")
+                    set(cohavora_ohos_${cohavora_ohos_cfg}_no_libaom ON)
+                elseif(cohavora_ohos_line MATCHES "^[ \t]*enable_libaom[ \t]*=[ \t]*true([ \t]*#.*)?$")
+                    set(cohavora_ohos_${cohavora_ohos_cfg}_no_libaom OFF)
+                endif()
+            endforeach()
+        endforeach()
+        if(NOT cohavora_ohos_Debug_no_libaom STREQUAL cohavora_ohos_Release_no_libaom)
+            message(FATAL_ERROR "Reviewed OHOS WebRTC Debug and Release args.gn must agree on enable_libaom")
+        endif()
+        if(cohavora_ohos_Release_no_libaom)
+            set(COHAVORA_WEBRTC_DISABLE_LIBAOM_AV1_ENCODER ON)
+        endif()
+    endif()
+endif()
+
 # Linux driver execution is an SDK contract, not a consumer definition inferred
 # from the presence of a header. Older synchronous candidates remain usable with
 # hardware disabled, but cannot enter the product hardware selection path.
@@ -446,6 +492,9 @@ if(TARGET cohavora_webrtc_sdk)
         # Core exposes WebRTC headers publicly but links the SDK privately.
         # Carry only this header ABI requirement to application/test users.
         target_compile_definitions(cohavora_kernel_rtc PUBLIC ${cohavora_webrtc_public_definitions})
+        if(COHAVORA_WEBRTC_DISABLE_LIBAOM_AV1_ENCODER)
+            target_compile_definitions(cohavora_kernel_rtc PRIVATE COHAVORA_DISABLE_LIBAOM_AV1_ENCODER=1)
+        endif()
         if(NOT COHAVORA_BUILD_KERNEL_ONLY)
             if(cohavora_webrtc_is_windows)
                 target_compile_definitions(cohavora_kernel_rtc PUBLIC COHAVORA_HAS_BACKEND_ENCODERS=1)

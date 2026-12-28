@@ -13,12 +13,12 @@
         "rtti": true,
         "stdlib": "libc++"
       },
-      "args_gn_sha256": "e3bb6c6d806077eff07e2e441bc141eb302f43cf009dc294b0a588602d4c2690",
+      "args_gn_sha256": "09896f8a50c054d7b650de025afee226ca4080e2078f28a594630dccb6b21308",
       "external_static_libraries": {},
       "is_debug": true,
-      "library_sha256": "146f4bc41232f1212839a00c287fc18b1ee6013559722c2a080eba75bf02736b",
-      "library_size": 302188358,
-      "original_args_gn_sha256": "e7269487d6dbe9bdd403de9465ffe35a4722b66332954fa78e575b4a07706034",
+      "library_sha256": "678c9c025e9d3a025d2db129d50d85fdd49616b9b24e5aa94b715b783eae3f9a",
+      "library_size": 292434750,
+      "original_args_gn_sha256": "30eed7af1e64dd098a708a8f40279b0f38ee8957fd1b3e81acc21388711ef222",
       "symbol_level": 0
     },
     "Release": {
@@ -28,18 +28,18 @@
         "rtti": true,
         "stdlib": "libc++"
       },
-      "args_gn_sha256": "ebbf181d34aa18f16c22d53ab1196b71d962606e999fd45b6d23f078b9b441c3",
+      "args_gn_sha256": "960c3e7f28264d83fc92c7be1cc3cdd394f10ca602627ba2ae3d233bc35e4fa1",
       "external_static_libraries": {},
       "is_debug": false,
-      "library_sha256": "b70be7a5284dd187fd7e60cb14d300c4e191aa0571c20271f78e2ecd44139fec",
-      "library_size": 50617200,
-      "original_args_gn_sha256": "0a3ba943634c3f4c0de7ca3c87abb1f9ac1856fb9a5b7939622f5955b2235bf7",
+      "library_sha256": "8bdd221d4a430714f1f7f3bd30f3521a77ab6072c0272c08840aee6e2e302e28",
+      "library_size": 46627490,
+      "original_args_gn_sha256": "bd59338a5f1f62d9a9fd7325348ffb10e35a3b195bb25b88749dacc17b49ce33",
       "symbol_level": 0
     }
   },
   "download_url": "https://github.com/a980374208/cohavora-archive/releases/download/webrtc-m144-cohavora-bssl-dual-v5/cohavora-webrtc-ohos-arm64-7f7e8b6-cohavora-bssl-dual-v5.zip",
   "file_count": 36752,
-  "manifest_sha256": "3df5ba1820a87f34a68d727889938910c9e507d49ebc1bde4e86ffaf5d568fae",
+  "manifest_sha256": "7429ffc8da4afd53da965e25c6428cc6ebd718791c8948a25668ccda3a791875",
   "package_id": "webrtc-7f7e8b66d8-ohos-arm64",
   "platform": "ohos-arm64",
   "required_files": [
@@ -65,10 +65,10 @@
     "metadata/evidence/Release/verification.json",
     "licenses/Release/LICENSE.md"
   ],
-  "required_files_sha256": "9a0cc5db2305c46e37e777db1b293ae3414981f5c59ceb5ab720a96b69c8af8a",
+  "required_files_sha256": "b9abd135d29f15d097bc3bcf77ad64cbded71c1e7240a1bedcdaf8fd0a172975",
   "schema_version": 1,
-  "sha256": "d1723594f29c0ab62aefb7f1450b531ce23c9f136bae554f46b8f1d18ef0e678",
-  "size": 159691647,
+  "sha256": "84e590f149030b89ad12c5e9d99dcec1abdd5e1dbf2383a65d15bd2d4ce1fab3",
+  "size": 154986565,
   "source": {
     "boringssl": "b94d71f87ff943a617d77f3ff029f9a01a1ec6bc",
     "branch": "m_144_hard_encoder",

@@ -25,6 +25,14 @@ on:
         required: false
         default: false
         type: boolean
+      embedded_translation_locales:
+        description: Embedded UI translation catalogs (-DCOHAVORA_EMBEDDED_TRANSLATION_LOCALES; BILINGUAL embeds zh_CN+en and downloads others on demand)
+        required: false
+        default: BILINGUAL
+        type: choice
+        options:
+          - BILINGUAL
+          - ALL
       dry_run_self_signed:
         description: Dry-run cloud build & two-pass packaging with an ephemeral runner self-signed cert (skips SignPath; cannot publish Release)
         required: false
@@ -77,6 +85,7 @@ jobs:
           INPUT_POLICY: ${{ inputs.signing_policy }}
           INPUT_INCLUDE_HEVC: ${{ inputs.include_hevc }}
           INPUT_EXTERNAL_RENDERERS: ${{ inputs.external_renderers }}
+          INPUT_EMBEDDED_TRANSLATION_LOCALES: ${{ inputs.embedded_translation_locales }}
           INPUT_WAIT_TIMEOUT: ${{ inputs.wait_timeout_seconds }}
           INPUT_PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
@@ -107,6 +116,10 @@ jobs:
           }
           $includeHevc = if ($isTagPush) { 'false' } else { $env:INPUT_INCLUDE_HEVC }
           $externalRenderers = if ($isTagPush) { 'false' } else { $env:INPUT_EXTERNAL_RENDERERS }
+          $embeddedTranslationLocales = if ($isTagPush -or [string]::IsNullOrWhiteSpace($env:INPUT_EMBEDDED_TRANSLATION_LOCALES)) { 'BILINGUAL' } else { $env:INPUT_EMBEDDED_TRANSLATION_LOCALES.Trim().ToUpperInvariant() }
+          if ($embeddedTranslationLocales -notin @('BILINGUAL', 'ALL')) {
+            throw "Unsupported embedded_translation_locales: '$embeddedTranslationLocales' (expected 'BILINGUAL' or 'ALL')."
+          }
           $publishDraft = if ($isTagPush) { 'true' } else { $env:INPUT_PUBLISH_DRAFT }
           $releaseTag = if ($isTagPush) { $env:REF_NAME } else { $env:INPUT_RELEASE_TAG }
           $waitTimeout = if ($isTagPush -or [string]::IsNullOrWhiteSpace($env:INPUT_WAIT_TIMEOUT)) { '1800' } else { $env:INPUT_WAIT_TIMEOUT }
@@ -153,6 +166,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "artifact_name=$artifactName"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "include_hevc=$includeHevc"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "external_renderers=$externalRenderers"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "embedded_translation_locales=$embeddedTranslationLocales"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "use_ccache=$useCcache"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "wait_timeout_seconds=$waitTimeout"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "publish_draft_release=$publishDraft"
@@ -366,7 +380,7 @@ jobs:
           path: |
             ${{ runner.temp }}\vcpkg-bincache
             .cache_keys
-          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
+          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
           restore-keys: |
             win-x64-deps-${{ env.MSVC_CACHE_KEY }}-
             win-x64-deps-
@@ -495,12 +509,14 @@ jobs:
         env:
           TRUSTED_PUBLISHER: ${{ steps.config.outputs.trusted_publisher_name }}
           EXTERNAL_RENDERERS: ${{ steps.config.outputs.external_renderers }}
+          EMBEDDED_TRANSLATION_LOCALES: ${{ steps.config.outputs.embedded_translation_locales }}
           USE_CCACHE: ${{ steps.config.outputs.use_ccache }}
         run: |
           $ErrorActionPreference = 'Stop'
           $configureArgs = @(
             '--preset', 'windows-clion-release',
             '-DCOHAVORA_ENABLE_DEBUG_OPTIONS=OFF',
+            "-DCOHAVORA_EMBEDDED_TRANSLATION_LOCALES=$($env:EMBEDDED_TRANSLATION_LOCALES)",
             "-DCOHAVORA_UPDATE_TRUSTED_PUBLISHER_NAMES=$($env:TRUSTED_PUBLISHER)"
           )
           if ($env:EXTERNAL_RENDERERS -eq 'true') {
@@ -549,7 +565,7 @@ jobs:
           path: |
             ${{ runner.temp }}\vcpkg-bincache
             .cache_keys
-          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
+          key: win-x64-deps-${{ env.MSVC_CACHE_KEY }}-${{ hashFiles('build/vcpkg/vcpkg.json', 'build/vcpkg/vcpkg-configuration.json', 'build/vcpkg/overlay-ports/**', 'build/prepare/webrtc-package.json', 'build/prepare/libraries-archive.json', 'build/prepare/h265-runtime-package.json') }}
 
       - name: Stage 1 - Prepare payload and pre-signed uninstaller stub
         id: stage1-prepare

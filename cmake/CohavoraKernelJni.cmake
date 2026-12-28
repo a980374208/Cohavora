@@ -97,6 +97,25 @@ set_target_properties(cohavora_kernel_jni PROPERTIES
     VISIBILITY_INLINES_HIDDEN ON
     FOLDER "kernel"
 )
+cohavora_optimize_sources_for_size(cohavora_kernel_jni
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/account_scope_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/auth_request_policy_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/automation_ws_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/chat_attachment_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/cohavora_kernel_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/danmaku_poll_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/kernel_v1_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_plugin_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/offline_asr_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/orchestration_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/protocol_bridge_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/remote_control_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/session_lifecycle_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/update_manifest_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/user_event_retry_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/visual_effects_jni.cpp)
 
 if(ANDROID)
     find_library(COHAVORA_ANDROID_LOG_LIB log REQUIRED)

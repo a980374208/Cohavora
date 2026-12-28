@@ -103,12 +103,12 @@ class CohavoraApplication : Application() {
         CrashEvidenceStore.installAndCollect(this, appVersion)
         settingsStore = AppSettingsStore(this)
         if (!settingsStore.hasStoredAppLanguage()) {
-            val platformLang = AppLocale.readPlatformPerAppLocale(this)
+            val platformLang = AppLocale.readPlatformPerAppLocale(this)?.let { AppLanguage.coerceSupported(it) }
             if (platformLang != null && platformLang != AppLanguage.System) {
                 settingsStore.setAppLanguage(platformLang)
             }
         }
-        val initialLang = settingsStore.state.value.appLanguage
+        val initialLang = AppLanguage.coerceSupported(settingsStore.state.value.appLanguage)
         AppLocale.init(this, initialLang)
         AppLocale.syncPlatformPerAppLocale(this, initialLang)
         lastSyncedPlatformLanguage = initialLang
@@ -163,7 +163,7 @@ class CohavoraApplication : Application() {
 
     fun syncExternalPlatformLocale() {
         AppLocale.refreshSystemLocale()
-        val platformLang = AppLocale.readPlatformPerAppLocale(this)
+        val platformLang = AppLocale.readPlatformPerAppLocale(this)?.let { AppLanguage.coerceSupported(it) }
         if (platformLang != null &&
             platformLang != lastSyncedPlatformLanguage &&
             platformLang != settingsStore.state.value.appLanguage

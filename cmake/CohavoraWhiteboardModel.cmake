@@ -30,3 +30,4 @@ set_target_properties(cohavora_whiteboard_model PROPERTIES
 if(MSVC)
     target_compile_options(cohavora_whiteboard_model PRIVATE /utf-8)
 endif()
+cohavora_optimize_target_for_size(cohavora_whiteboard_model)
