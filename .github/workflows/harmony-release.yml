@@ -295,10 +295,27 @@ jobs:
 
           if [ -n "${SDK_GH_REPO// /}" ] && [ -n "${SDK_GH_TAG// /}" ] && [ -n "${SDK_GH_ASSET// /}" ] && [ -n "${SDK_GH_TOKEN// /}" ]; then
             echo "Downloading HarmonyOS Command Line Tools from private GitHub Release ($SDK_GH_REPO @ $SDK_GH_TAG)..."
-            GH_TOKEN="$SDK_GH_TOKEN" gh release download "$SDK_GH_TAG" \
-              --repo "$SDK_GH_REPO" \
-              --pattern "$SDK_GH_ASSET" \
-              --dir "$dl_dir"
+            dl_ok="false"
+            for attempt in 1 2 3; do
+              rm -rf "${dl_dir:?}"/*
+              if GH_TOKEN="$SDK_GH_TOKEN" gh release download "$SDK_GH_TAG" \
+                --repo "$SDK_GH_REPO" \
+                --pattern "$SDK_GH_ASSET" \
+                --dir "$dl_dir" \
+                --clobber; then
+                dl_ok="true"
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                delay="$((attempt * 5))"
+                echo "::warning::gh release download failed on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+                sleep "$delay"
+              fi
+            done
+            if [ "$dl_ok" != "true" ]; then
+              echo "::error::Failed to download HarmonyOS Command Line Tools from private GitHub Release after 3 attempts." >&2
+              exit 1
+            fi
             archive_path="$(find "$dl_dir" -maxdepth 1 -type f | sort | head -n 1 || true)"
           else
             echo "Downloading HarmonyOS Command Line Tools from private HTTPS/OSS storage..."

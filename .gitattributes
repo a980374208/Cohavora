@@ -5,3 +5,4 @@
 *.sh text eol=lf
 *.bat text eol=crlf
 *.py text eol=lf
+/build/vcpkg/overlay-ports/openssl/unix/configure text eol=lf
