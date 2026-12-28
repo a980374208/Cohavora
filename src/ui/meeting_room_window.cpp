@@ -3778,6 +3778,7 @@ void MeetingRoomWindow::setupVideoPagingControls() {
 		_speakerLayout = layout;
 		_videoPage = 0;
 		saveVideoLayoutPreferences();
+		_peekVideoPagerOnNextPlan = true;
 		scheduleViewportIntent(true);
 	};
 	_layoutPopup->gridCapacitySelected = [this](uint32_t capacity) {
@@ -3789,6 +3790,7 @@ void MeetingRoomWindow::setupVideoPagingControls() {
 		_videoPageSize = capacity;
 		_videoPage = 0;
 		saveVideoLayoutPreferences();
+		_peekVideoPagerOnNextPlan = true;
 		scheduleViewportIntent(true);
 	};
 	_layoutPopup->speakingOnlyChanged = [this](bool enabled) {
@@ -6001,6 +6003,13 @@ void MeetingRoomWindow::applyAcceptedVideoDemandPlan(
 		std::max<uint32_t>(1, _acceptedVideoPlan.page_count));
 	const auto previousStageSize = _stageContainer->size();
 	updateStageGeometry();
+	if (_peekVideoPagerOnNextPlan &&
+		(!_lastViewportIntent || _acceptedVideoPlan.view_revision >= _lastViewportIntent->view_revision)) {
+		_peekVideoPagerOnNextPlan = false;
+		if (_videoPagingControls && _acceptedVideoPlan.page_count > 1) {
+			_videoPagingControls->peek();
+		}
+	}
 	if (previousStageSize != _stageContainer->size()) scheduleViewportIntent(false);
 	syncVisibleRemoteTiles();
 	// Presentations can arrive before the accepted plan creates their tiles.

@@ -130,6 +130,7 @@ private:
     void observeTarget();
     void unobserveTarget();
     void ensureScreenConnected();
+    bool isOverlayTargetReady() const;
     bool isPointInHotZone(const QPoint &globalPos) const;
     bool isPointInPager(const QPoint &globalPos) const;
     bool isPointInJumpPopup(const QPoint &globalPos) const;
@@ -148,6 +149,8 @@ private:
     bool retired_ = false;
     bool excludeFromCapture_ = false;
     bool peekActive_ = false;
+    bool pendingPeek_ = false;
+    int pendingPeekDurationMs_ = 2000;
     bool hasInitializedPage_ = false;
     int bottomOffsetPx_ = 12;
     double targetOpacity_ = 0.0;

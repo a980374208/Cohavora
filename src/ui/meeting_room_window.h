@@ -514,6 +514,7 @@ private:
 	bool _speakingOnly = false;
 	bool _persistVideoLayoutPreferences = false;
 	bool _logicalWindowVisible = true;
+	bool _peekVideoPagerOnNextPlan = false;
 	QTimer *_viewportIntentTimer = nullptr;
 	MeetingVideoPager *_videoPagingControls = nullptr;
 	MeetingLayoutPopup *_layoutPopup = nullptr;

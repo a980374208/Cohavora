@@ -792,6 +792,7 @@ void MeetingVideoPager::setOverlayActive(bool active) {
         }
     } else {
         peekActive_ = false;
+        pendingPeek_ = false;
         if (hideTimer_) hideTimer_->stop();
         if (fadeAnim_) fadeAnim_->stop();
         targetOpacity_ = 0.0;
@@ -839,19 +840,7 @@ void MeetingVideoPager::applyPlatformWindowStyle() {
 
 void MeetingVideoPager::syncOverlayGeometry() {
     if (!floatingOverlay_ || retired_) return;
-    if (!overlayActive_ || !anchorWidget_ || !anchorWidget_->isVisible() ||
-        anchorWidget_->width() <= 0 || anchorWidget_->height() <= 0) {
-        if (isVisible()) {
-            peekActive_ = false;
-            if (hideTimer_) hideTimer_->stop();
-            if (fadeAnim_) fadeAnim_->stop();
-            targetOpacity_ = 0.0;
-            if (jumpPopup_) jumpPopup_->hide();
-            QWidget::hide();
-        }
-        return;
-    }
-    if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) {
+    if (!isOverlayTargetReady()) {
         if (isVisible()) {
             peekActive_ = false;
             if (hideTimer_) hideTimer_->stop();
@@ -893,6 +882,10 @@ void MeetingVideoPager::syncOverlayGeometry() {
     }
     if (isVisible()) {
         syncOverlayZOrder();
+    } else if (pendingPeek_ && count_ > 1) {
+        const int durationMs = pendingPeekDurationMs_;
+        pendingPeek_ = false;
+        peek(durationMs);
     }
 }
 
@@ -906,6 +899,12 @@ void MeetingVideoPager::syncOverlayZOrder() {
 
 void MeetingVideoPager::peek(int durationMs) {
     if (!floatingOverlay_ || retired_ || !overlayActive_ || count_ <= 1) return;
+    if (!isOverlayTargetReady()) {
+        pendingPeek_ = true;
+        pendingPeekDurationMs_ = durationMs > 0 ? durationMs : 2000;
+        return;
+    }
+    pendingPeek_ = false;
     if (shouldStayVisible(QCursor::pos())) {
         peekActive_ = false;
         if (hideTimer_) hideTimer_->stop();
@@ -920,6 +919,7 @@ void MeetingVideoPager::retire() {
     retired_ = true;
     overlayActive_ = false;
     peekActive_ = false;
+    pendingPeek_ = false;
     targetOpacity_ = 0.0;
     if (hideTimer_) hideTimer_->stop();
     if (fadeAnim_) fadeAnim_->stop();
@@ -982,6 +982,18 @@ void MeetingVideoPager::ensureScreenConnected() {
     });
 }
 
+bool MeetingVideoPager::isOverlayTargetReady() const {
+    if (!floatingOverlay_ || retired_ || !overlayActive_) return false;
+    if (!anchorWidget_ || !anchorWidget_->isVisible() ||
+        anchorWidget_->width() <= 0 || anchorWidget_->height() <= 0) {
+        return false;
+    }
+    if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) {
+        return false;
+    }
+    return true;
+}
+
 bool MeetingVideoPager::isPointInHotZone(const QPoint &globalPos) const {
     if (!anchorWidget_ || !anchorWidget_->isVisible()) return false;
     if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) return false;
@@ -1019,6 +1031,12 @@ bool MeetingVideoPager::shouldStayVisible(const QPoint &globalPos) const {
 
 void MeetingVideoPager::reveal(bool fromPeek, int peekDurationMs) {
     if (!floatingOverlay_ || retired_ || !overlayActive_ || count_ <= 1) return;
+    if (!isOverlayTargetReady()) {
+        pendingPeek_ = true;
+        pendingPeekDurationMs_ = (fromPeek && peekDurationMs > 0) ? peekDurationMs : 2000;
+        return;
+    }
+    pendingPeek_ = false;
     if (fromPeek) {
         peekActive_ = true;
         if (hideTimer_ && peekDurationMs > 0) {
@@ -1044,8 +1062,7 @@ void MeetingVideoPager::startFade(double targetOpacity, int durationMs) {
     targetOpacity = std::clamp(targetOpacity, 0.0, 1.0);
     if (targetOpacity > 0.001) {
         syncOverlayGeometry();
-        if (!overlayActive_ || !anchorWidget_ || !anchorWidget_->isVisible()) return;
-        if (ownerWindow_ && (!ownerWindow_->isVisible() || ownerWindow_->isMinimized())) return;
+        if (!isOverlayTargetReady()) return;
         if (!isVisible()) {
             setWindowOpacity(AppTheme::animationsEnabled() ? 0.0 : targetOpacity);
             QWidget::show();
@@ -1256,6 +1273,7 @@ void MeetingVideoPager::setPage(uint32_t page, uint32_t count) {
     // Membership/layout updates refresh only the range, never the draft.
     if (jumpRange_) jumpRange_->setText(layoutText("Page 1 to %1").arg(count_));
     if (count_ == 1 && jumpPopup_) jumpPopup_->hide();
+    if (count_ <= 1) pendingPeek_ = false;
     if (floatingOverlay_) {
         adjustSize();
         if (overlayActive_) {
