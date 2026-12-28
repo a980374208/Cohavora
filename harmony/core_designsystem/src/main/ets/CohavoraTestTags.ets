@@ -16,6 +16,8 @@ export class CohavoraTestTags {
   public static readonly LOGIN_SCREEN: string = 'cohavora_login_screen';
   public static readonly LOGIN_TAB_ACCOUNT: string = 'cohavora_login_tab_account';
   public static readonly LOGIN_TAB_REGISTER: string = 'cohavora_login_tab_register';
+  public static readonly LOGIN_TAB_GUEST: string = 'cohavora_login_tab_guest';
+  public static readonly LOGIN_GUEST_NICKNAME_INPUT: string = 'cohavora_login_guest_nickname_input';
   public static readonly LOGIN_ACCOUNT_INPUT: string = 'cohavora_login_account_input';
   public static readonly LOGIN_PASSWORD_INPUT: string = 'cohavora_login_password_input';
   public static readonly LOGIN_SUBMIT_BTN: string = 'cohavora_login_submit_btn';
@@ -42,6 +44,9 @@ export class CohavoraTestTags {
   public static readonly HOME_JOIN_CAM_SWITCH: string = 'cohavora_home_join_cam_switch';
   public static readonly HOME_JOIN_E2EE_SWITCH: string = 'cohavora_home_join_e2ee_switch';
   public static readonly HOME_JOIN_E2EE_KEY_INPUT: string = 'cohavora_home_join_e2ee_key_input';
+  public static readonly HOME_JOIN_DIRECT_TOGGLE: string = 'cohavora_home_join_direct_toggle';
+  public static readonly HOME_JOIN_DIRECT_URL_INPUT: string = 'cohavora_home_join_direct_url_input';
+  public static readonly HOME_JOIN_DIRECT_TOKEN_INPUT: string = 'cohavora_home_join_direct_token_input';
   public static readonly HOME_JOIN_SUBMIT_BTN: string = 'cohavora_home_join_submit_btn';
 
   // In-meeting main screen

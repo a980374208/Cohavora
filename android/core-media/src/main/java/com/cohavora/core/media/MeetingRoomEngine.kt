@@ -1875,7 +1875,16 @@ class MeetingRoomEngine internal constructor(
             }
             return
         }
-        if (st.micEnabled == enabled) {
+        if (enabled && st.micEnabled && audioPublished && micTrackSid.isNotEmpty()) {
+            val activeSid = runCatchingLogged(E2E_LOG_TAG, "verify_mic_sid") {
+                api.resolveLocalTrackSid(roomHandle, micTrackSid)?.trim()
+            }.getOrNull()
+            if (activeSid.isNullOrEmpty()) {
+                audioPublished = false
+                micTrackSid = ""
+            }
+        }
+        if (st.micEnabled == enabled && (!enabled || audioPublished)) {
             pendingMicDesiredAfterBusy = null
             if (fromStartup && !startupAudioResolved) {
                 reportTrackStartupResultLocked(
@@ -1943,29 +1952,64 @@ class MeetingRoomEngine internal constructor(
         }
 
         if (audioPublished) {
-            val res = api.setLocalAudioMuted(roomHandle, audioSource, !enabled) { status, detail ->
-                forEpoch(epoch) {
-                    if (rev != micRevision) return@forEpoch
-                    if (status == 0 && enabled) {
-                        startMicCaptureLocked(epoch, rev, fromStartup && rev == startupAudioOpRev && !startupAudioResolved)
-                    } else if (status == 0) {
-                        finishMicUpdate(on = false, error = null)
-                    } else {
-                        val err = detail ?: AppStrings.get(S.media_mic_toggle_failed, status)
-                        finishMicUpdate(on = false, error = err)
-                        if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
-                            reportTrackStartupResultLocked(
-                                epoch,
-                                LifecycleTrackKind.Audio,
-                                TrackStartupState.Failed,
-                                err,
-                                fatalEncryptionError = isFatalEncryptionError(status, detail)
-                            )
+            val attemptedRoom = roomHandle
+            val attemptedSid = micTrackSid
+            val res = try {
+                api.setLocalAudioMuted(roomHandle, audioSource, !enabled) { status, detail ->
+                    forEpoch(epoch) {
+                        if (isLocalTrackNotFound(status, detail)) {
+                            if (roomHandle == attemptedRoom && micTrackSid == attemptedSid) {
+                                audioPublished = false
+                                micTrackSid = ""
+                            }
+                            if (rev != micRevision) return@forEpoch
+                            if (enabled && roomHandle != 0L && !startupRollbackInFlight &&
+                                mutableUiState.value.connectionState == RoomConnectionBannerState.Connected
+                            ) {
+                                publishMicrophoneTrackLocked(epoch, rev, fromStartup)
+                            } else {
+                                finishMicUpdate(on = false, error = null)
+                            }
+                            return@forEpoch
+                        }
+                        if (rev != micRevision) return@forEpoch
+                        if (status == 0 && enabled) {
+                            startMicCaptureLocked(epoch, rev, fromStartup && rev == startupAudioOpRev && !startupAudioResolved)
+                        } else if (status == 0) {
+                            finishMicUpdate(on = false, error = null)
+                        } else {
+                            val err = detail ?: AppStrings.get(S.media_mic_toggle_failed, status)
+                            finishMicUpdate(on = false, error = err)
+                            if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
+                                reportTrackStartupResultLocked(
+                                    epoch,
+                                    LifecycleTrackKind.Audio,
+                                    TrackStartupState.Failed,
+                                    err,
+                                    fatalEncryptionError = isFatalEncryptionError(status, detail)
+                                )
+                            }
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                if (isLocalTrackNotFoundError(t)) {
+                    MediaEffectsController.COHAVORA_STATUS_NOT_FOUND
+                } else {
+                    throw t
+                }
             }
             if (res != 0) {
+                if (isLocalTrackNotFound(res)) {
+                    audioPublished = false
+                    micTrackSid = ""
+                    if (enabled) {
+                        publishMicrophoneTrackLocked(epoch, rev, fromStartup)
+                    } else {
+                        finishMicUpdate(on = false, error = null)
+                    }
+                    return
+                }
                 val err = AppStrings.get(S.media_mic_toggle_failed, res)
                 finishMicUpdate(on = false, error = err)
                 if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
@@ -1973,90 +2017,98 @@ class MeetingRoomEngine internal constructor(
                 }
             }
         } else if (enabled) {
-            if (audioSource == 0L) {
-                audioSource = api.createAudioSource(runtimeHandle, MicrophoneCapturer.SAMPLE_RATE, 1, 80)
-                if (api === NativeKernelRoomApi && audioSource != 0L) {
-                    mediaEffectsController.bindAudioSource(audioSource, applyCurrentMode = true)
-                }
-            }
-            if (audioSource == 0L) {
-                finishMicUpdate(on = false, error = AppStrings.get(S.media_mic_create_source_failed))
-                if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
-                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Failed, AppStrings.get(S.media_mic_create_source_failed))
-                }
-                return
-            }
-            api.muteAudioOnReconnect(audioSource)
-            val capturedRoom = roomHandle
-            val capturedSource = audioSource
-            val res = api.publishAudio(
-                roomHandle = capturedRoom,
-                sourceHandle = capturedSource,
-                kind = TRACK_SOURCE_MICROPHONE,
-                name = "microphone",
-                codec = "opus",
-                bitrate = 0,
-                dtx = true,
-                red = false
-            ) { status, sid, detail ->
-                val delivery: () -> Unit = {
-                    val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
-                        mutableUiState.value.connectionState == RoomConnectionBannerState.Connected)
-                    val isStartupPending = fromStartup && rev == startupAudioOpRev && !startupAudioResolved
-                    if (status == 0 && !sid.isNullOrEmpty()) {
-                        if (isSameSession) {
-                            audioPublished = true
-                            micTrackSid = sid
-                            if (rev == micRevision) {
-                                startMicCaptureLocked(epoch, rev, isStartupPending)
-                            } else {
-                                mutePublishedAudioQuietly()
-                                finishMicUpdate(on = false, error = null)
-                                if (isStartupPending) {
-                                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Ready)
-                                }
-                            }
-                        } else if (fromStartup) {
-                            reportTrackStartupResultLocked(
-                                expectedEpoch = epoch,
-                                track = LifecycleTrackKind.Audio,
-                                result = TrackStartupState.Ready,
-                                liveRoomToCleanup = capturedRoom,
-                                liveAudioSrcToCleanup = capturedSource,
-                                liveTrackSidToCleanup = sid
-                            )
-                        }
-                    } else {
-                        val err = detail ?: AppStrings.get(S.media_mic_publish_failed, status)
-                        if (isSameSession && rev == micRevision) {
-                            finishMicUpdate(on = false, error = err)
-                        }
-                        if (isStartupPending) {
-                            reportTrackStartupResultLocked(
-                                expectedEpoch = epoch,
-                                track = LifecycleTrackKind.Audio,
-                                result = TrackStartupState.Failed,
-                                failureReason = err,
-                                fatalEncryptionError = isFatalEncryptionError(status, detail)
-                            )
-                        }
-                    }
-                }
-                if (fromStartup) {
-                    post(delivery)
-                } else {
-                    forEpoch(epoch, delivery)
-                }
-            }
-            if (res != 0) {
-                val err = AppStrings.get(S.media_mic_publish_failed, res)
-                finishMicUpdate(on = false, error = err)
-                if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
-                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Failed, err)
-                }
-            }
+            publishMicrophoneTrackLocked(epoch, rev, fromStartup)
         } else {
             finishMicUpdate(on = false, error = null)
+        }
+    }
+
+    private fun publishMicrophoneTrackLocked(
+        epoch: Long,
+        rev: Long,
+        fromStartup: Boolean
+    ) {
+        if (audioSource == 0L) {
+            audioSource = api.createAudioSource(runtimeHandle, MicrophoneCapturer.SAMPLE_RATE, 1, 80)
+            if (api === NativeKernelRoomApi && audioSource != 0L) {
+                mediaEffectsController.bindAudioSource(audioSource, applyCurrentMode = true)
+            }
+        }
+        if (audioSource == 0L) {
+            finishMicUpdate(on = false, error = AppStrings.get(S.media_mic_create_source_failed))
+            if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
+                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Failed, AppStrings.get(S.media_mic_create_source_failed))
+            }
+            return
+        }
+        api.muteAudioOnReconnect(audioSource)
+        val capturedRoom = roomHandle
+        val capturedSource = audioSource
+        val res = api.publishAudio(
+            roomHandle = capturedRoom,
+            sourceHandle = capturedSource,
+            kind = TRACK_SOURCE_MICROPHONE,
+            name = "microphone",
+            codec = "opus",
+            bitrate = 0,
+            dtx = true,
+            red = false
+        ) { status, sid, detail ->
+            val delivery: () -> Unit = {
+                val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
+                    mutableUiState.value.connectionState == RoomConnectionBannerState.Connected)
+                val isStartupPending = fromStartup && rev == startupAudioOpRev && !startupAudioResolved
+                if (status == 0 && !sid.isNullOrEmpty()) {
+                    if (isSameSession) {
+                        audioPublished = true
+                        micTrackSid = sid
+                        if (rev == micRevision) {
+                            startMicCaptureLocked(epoch, rev, isStartupPending)
+                        } else {
+                            mutePublishedAudioQuietly()
+                            finishMicUpdate(on = false, error = null)
+                            if (isStartupPending) {
+                                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Ready)
+                            }
+                        }
+                    } else if (fromStartup) {
+                        reportTrackStartupResultLocked(
+                            expectedEpoch = epoch,
+                            track = LifecycleTrackKind.Audio,
+                            result = TrackStartupState.Ready,
+                            liveRoomToCleanup = capturedRoom,
+                            liveAudioSrcToCleanup = capturedSource,
+                            liveTrackSidToCleanup = sid
+                        )
+                    }
+                } else {
+                    val err = detail ?: AppStrings.get(S.media_mic_publish_failed, status)
+                    if (isSameSession && rev == micRevision) {
+                        finishMicUpdate(on = false, error = err)
+                    }
+                    if (isStartupPending) {
+                        reportTrackStartupResultLocked(
+                            expectedEpoch = epoch,
+                            track = LifecycleTrackKind.Audio,
+                            result = TrackStartupState.Failed,
+                            failureReason = err,
+                            fatalEncryptionError = isFatalEncryptionError(status, detail)
+                        )
+                    }
+                }
+            }
+            if (fromStartup) {
+                post(delivery)
+            } else {
+                forEpoch(epoch, delivery)
+            }
+        }
+        if (res != 0) {
+            val err = AppStrings.get(S.media_mic_publish_failed, res)
+            finishMicUpdate(on = false, error = err)
+            if (fromStartup && rev == startupAudioOpRev && !startupAudioResolved) {
+                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Audio, TrackStartupState.Failed, err)
+            }
         }
     }
 
@@ -2144,7 +2196,16 @@ class MeetingRoomEngine internal constructor(
             }
             return
         }
-        if (st.camEnabled == enabled) {
+        if (enabled && st.camEnabled && videoPublished && videoTrackSid.isNotEmpty()) {
+            val activeSid = runCatchingLogged(E2E_LOG_TAG, "verify_video_sid") {
+                api.resolveLocalTrackSid(roomHandle, videoTrackSid)?.trim()
+            }.getOrNull()
+            if (activeSid.isNullOrEmpty()) {
+                videoPublished = false
+                videoTrackSid = ""
+            }
+        }
+        if (st.camEnabled == enabled && (!enabled || videoPublished)) {
             pendingCamDesiredAfterBusy = null
             if (fromStartup && !startupVideoResolved) {
                 reportTrackStartupResultLocked(
@@ -2205,8 +2266,25 @@ class MeetingRoomEngine internal constructor(
         }
 
         if (videoPublished && (videoSource != 0L || videoTrackSid.isNotEmpty())) {
+            val attemptedRoom = roomHandle
+            val attemptedSid = videoTrackSid
             val muteCallback: (Int, String?) -> Unit = { status, detail ->
                 forEpoch(epoch) {
+                    if (isLocalTrackNotFound(status, detail)) {
+                        if (roomHandle == attemptedRoom && videoTrackSid == attemptedSid) {
+                            videoPublished = false
+                            videoTrackSid = ""
+                        }
+                        if (rev != camRevision) return@forEpoch
+                        if (enabled && roomHandle != 0L && !startupRollbackInFlight &&
+                            mutableUiState.value.connectionState == RoomConnectionBannerState.Connected
+                        ) {
+                            publishCameraTrackLocked(epoch, rev, fromStartup)
+                        } else {
+                            finishCamUpdate(on = false, error = null)
+                        }
+                        return@forEpoch
+                    }
                     if (rev != camRevision) return@forEpoch
                     if (status == 0 && enabled) {
                         startCamCaptureLocked(epoch, rev, fromStartup && rev == startupVideoOpRev && !startupVideoResolved)
@@ -2227,12 +2305,30 @@ class MeetingRoomEngine internal constructor(
                     }
                 }
             }
-            val res = if (videoSource != 0L) {
-                api.setLocalVideoMuted(roomHandle, videoSource, !enabled, muteCallback)
-            } else {
-                api.setLocalTrackMuted(roomHandle, videoTrackSid, !enabled, muteCallback)
+            val res = try {
+                if (videoSource != 0L) {
+                    api.setLocalVideoMuted(roomHandle, videoSource, !enabled, muteCallback)
+                } else {
+                    api.setLocalTrackMuted(roomHandle, videoTrackSid, !enabled, muteCallback)
+                }
+            } catch (t: Throwable) {
+                if (isLocalTrackNotFoundError(t)) {
+                    MediaEffectsController.COHAVORA_STATUS_NOT_FOUND
+                } else {
+                    throw t
+                }
             }
             if (res != 0) {
+                if (isLocalTrackNotFound(res)) {
+                    videoPublished = false
+                    videoTrackSid = ""
+                    if (enabled) {
+                        publishCameraTrackLocked(epoch, rev, fromStartup)
+                    } else {
+                        finishCamUpdate(on = false, error = null)
+                    }
+                    return
+                }
                 val err = AppStrings.get(S.media_cam_toggle_failed, res)
                 finishCamUpdate(on = false, error = err)
                 if (fromStartup && rev == startupVideoOpRev && !startupVideoResolved) {
@@ -2240,90 +2336,98 @@ class MeetingRoomEngine internal constructor(
                 }
             }
         } else if (enabled) {
-            if (videoSource == 0L) {
-                videoSource = api.createVideoSource(runtimeHandle, activeCameraPreset.width, activeCameraPreset.height)
-                if (api === NativeKernelRoomApi && videoSource != 0L) {
-                    mediaEffectsController.attachVideoSource(videoSource)
-                }
-            }
-            if (videoSource == 0L) {
-                finishCamUpdate(on = false, error = AppStrings.get(S.media_cam_create_source_failed))
-                if (fromStartup && rev == startupVideoOpRev && !startupVideoResolved) {
-                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Failed, AppStrings.get(S.media_cam_create_source_failed))
-                }
-                return
-            }
-            api.muteVideoOnReconnect(videoSource)
-            val codecName = resolveVideoCodecName(activeCodecPref)
-            val capturedRoom = roomHandle
-            val capturedSource = videoSource
-            val res = api.publishVideoEx(
-                roomHandle = capturedRoom,
-                sourceHandle = capturedSource,
-                kind = TRACK_SOURCE_CAMERA,
-                name = "camera",
-                codec = codecName,
-                simulcast = true,
-                frameMetadataFlags = if (frameTraceEnablePacketTrailer && !mutableUiState.value.e2eeEnabled) 2 else 0
-            ) { status, sid, detail ->
-                val delivery: () -> Unit = {
-                    val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
-                        mutableUiState.value.connectionState == RoomConnectionBannerState.Connected)
-                    val isStartupPending = fromStartup && rev == startupVideoOpRev && !startupVideoResolved
-                    if (status == 0 && !sid.isNullOrEmpty()) {
-                        if (isSameSession) {
-                            videoPublished = true
-                            videoTrackSid = sid
-                            if (rev == camRevision) {
-                                startCamCaptureLocked(epoch, rev, isStartupPending)
-                            } else {
-                                mutePublishedVideoQuietly()
-                                finishCamUpdate(on = false, error = null)
-                                if (isStartupPending) {
-                                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Ready)
-                                }
-                            }
-                        } else if (fromStartup) {
-                            reportTrackStartupResultLocked(
-                                expectedEpoch = epoch,
-                                track = LifecycleTrackKind.Video,
-                                result = TrackStartupState.Ready,
-                                liveRoomToCleanup = capturedRoom,
-                                liveVideoSrcToCleanup = capturedSource,
-                                liveTrackSidToCleanup = sid
-                            )
-                        }
-                    } else {
-                        val err = detail ?: AppStrings.get(S.media_cam_publish_failed, status)
-                        if (isSameSession && rev == camRevision) {
-                            finishCamUpdate(on = false, error = err)
-                        }
-                        if (isStartupPending) {
-                            reportTrackStartupResultLocked(
-                                expectedEpoch = epoch,
-                                track = LifecycleTrackKind.Video,
-                                result = TrackStartupState.Failed,
-                                failureReason = err,
-                                fatalEncryptionError = isFatalEncryptionError(status, detail)
-                            )
-                        }
-                    }
-                }
-                if (fromStartup) {
-                    post(delivery)
-                } else {
-                    forEpoch(epoch, delivery)
-                }
-            }
-            if (res != 0) {
-                val err = AppStrings.get(S.media_cam_publish_failed, res)
-                finishCamUpdate(on = false, error = err)
-                if (fromStartup && rev == startupVideoOpRev && !startupVideoResolved) {
-                    reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Failed, err)
-                }
-            }
+            publishCameraTrackLocked(epoch, rev, fromStartup)
         } else {
             finishCamUpdate(on = false, error = null)
+        }
+    }
+
+    private fun publishCameraTrackLocked(
+        epoch: Long,
+        rev: Long,
+        fromStartup: Boolean
+    ) {
+        if (videoSource == 0L) {
+            videoSource = api.createVideoSource(runtimeHandle, activeCameraPreset.width, activeCameraPreset.height)
+            if (api === NativeKernelRoomApi && videoSource != 0L) {
+                mediaEffectsController.attachVideoSource(videoSource)
+            }
+        }
+        if (videoSource == 0L) {
+            finishCamUpdate(on = false, error = AppStrings.get(S.media_cam_create_source_failed))
+            if (fromStartup && rev == startupVideoOpRev && !startupVideoResolved) {
+                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Failed, AppStrings.get(S.media_cam_create_source_failed))
+            }
+            return
+        }
+        api.muteVideoOnReconnect(videoSource)
+        val codecName = resolveVideoCodecName(activeCodecPref)
+        val capturedRoom = roomHandle
+        val capturedSource = videoSource
+        val res = api.publishVideoEx(
+            roomHandle = capturedRoom,
+            sourceHandle = capturedSource,
+            kind = TRACK_SOURCE_CAMERA,
+            name = "camera",
+            codec = codecName,
+            simulcast = true,
+            frameMetadataFlags = if (frameTraceEnablePacketTrailer && !mutableUiState.value.e2eeEnabled) 2 else 0
+        ) { status, sid, detail ->
+            val delivery: () -> Unit = {
+                val isSameSession = (generation == epoch && roomHandle == capturedRoom && roomHandle != 0L &&
+                    mutableUiState.value.connectionState == RoomConnectionBannerState.Connected)
+                val isStartupPending = fromStartup && rev == startupVideoOpRev && !startupVideoResolved
+                if (status == 0 && !sid.isNullOrEmpty()) {
+                    if (isSameSession) {
+                        videoPublished = true
+                        videoTrackSid = sid
+                        if (rev == camRevision) {
+                            startCamCaptureLocked(epoch, rev, isStartupPending)
+                        } else {
+                            mutePublishedVideoQuietly()
+                            finishCamUpdate(on = false, error = null)
+                            if (isStartupPending) {
+                                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Ready)
+                            }
+                        }
+                    } else if (fromStartup) {
+                        reportTrackStartupResultLocked(
+                            expectedEpoch = epoch,
+                            track = LifecycleTrackKind.Video,
+                            result = TrackStartupState.Ready,
+                            liveRoomToCleanup = capturedRoom,
+                            liveVideoSrcToCleanup = capturedSource,
+                            liveTrackSidToCleanup = sid
+                        )
+                    }
+                } else {
+                    val err = detail ?: AppStrings.get(S.media_cam_publish_failed, status)
+                    if (isSameSession && rev == camRevision) {
+                        finishCamUpdate(on = false, error = err)
+                    }
+                    if (isStartupPending) {
+                        reportTrackStartupResultLocked(
+                            expectedEpoch = epoch,
+                            track = LifecycleTrackKind.Video,
+                            result = TrackStartupState.Failed,
+                            failureReason = err,
+                            fatalEncryptionError = isFatalEncryptionError(status, detail)
+                        )
+                    }
+                }
+            }
+            if (fromStartup) {
+                post(delivery)
+            } else {
+                forEpoch(epoch, delivery)
+            }
+        }
+        if (res != 0) {
+            val err = AppStrings.get(S.media_cam_publish_failed, res)
+            finishCamUpdate(on = false, error = err)
+            if (fromStartup && rev == startupVideoOpRev && !startupVideoResolved) {
+                reportTrackStartupResultLocked(epoch, LifecycleTrackKind.Video, TrackStartupState.Failed, err)
+            }
         }
     }
 
@@ -5393,17 +5497,53 @@ class MeetingRoomEngine internal constructor(
         }
     }
 
+    private fun isLocalTrackNotFound(status: Int, detail: String? = null): Boolean =
+        status == MediaEffectsController.COHAVORA_STATUS_NOT_FOUND ||
+            detail?.contains("local_track_not_found", ignoreCase = true) == true
+
+    private fun isLocalTrackNotFoundError(t: Throwable): Boolean =
+        t.message?.contains("local_track_not_found", ignoreCase = true) == true
+
     private fun syncLocalTrackSidsAfterReconnect(room: Long) {
-        if (micTrackSid.isNotEmpty()) {
-            micTrackSid = runCatchingLogged(E2E_LOG_TAG, "resolve_mic_sid") { api.resolveLocalTrackSid(room, micTrackSid).orEmpty() }.getOrDefault("")
+        if (audioPublished || micTrackSid.isNotEmpty()) {
+            val resolved = if (micTrackSid.isNotEmpty()) {
+                runCatchingLogged(E2E_LOG_TAG, "resolve_mic_sid") {
+                    api.resolveLocalTrackSid(room, micTrackSid)?.trim()
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (!resolved.isNullOrEmpty()) {
+                micTrackSid = resolved
+            } else {
+                audioPublished = false
+                micTrackSid = ""
+                stopMicCaptureOnly()
+                if (mutableUiState.value.micEnabled) {
+                    localSpeaking = false
+                    mutableUiState.update { it.copy(micEnabled = false) }
+                    rebuildParticipants()
+                }
+            }
         }
-        if (videoPublished && videoTrackSid.isNotEmpty()) {
-            val resolved = runCatchingLogged(E2E_LOG_TAG, "resolve_video_sid") { api.resolveLocalTrackSid(room, videoTrackSid)?.trim() }.getOrNull()
+        if (videoPublished || videoTrackSid.isNotEmpty()) {
+            val resolved = if (videoTrackSid.isNotEmpty()) {
+                runCatchingLogged(E2E_LOG_TAG, "resolve_video_sid") {
+                    api.resolveLocalTrackSid(room, videoTrackSid)?.trim()
+                }.getOrNull()
+            } else {
+                null
+            }
             if (!resolved.isNullOrEmpty()) {
                 videoTrackSid = resolved
             } else {
                 videoPublished = false
                 videoTrackSid = ""
+                stopCamCaptureOnly()
+                if (mutableUiState.value.camEnabled) {
+                    mutableUiState.update { it.copy(camEnabled = false) }
+                    rebuildParticipants()
+                }
             }
         }
         if (screenVideoPublishedSid.isNotEmpty()) {

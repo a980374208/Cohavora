@@ -18,23 +18,15 @@
 
 namespace {
 
+using cohavora::jni::AcquireLiveRuntime;
 using cohavora::jni::ClearPendingJavaException;
 using cohavora::jni::JniBoundary;
-using cohavora::jni::JniRuntimeWrapper;
 using cohavora::jni::JStringToUtf8;
 using cohavora::jni::SafeNewStringUtf;
+using cohavora::jni::ScopedRuntimeAccess;
 
-cohavora_kernel_runtime* UnwrapRuntime(jlong handle) noexcept {
-    auto* wrapper = cohavora::jni::UnwrapCheckedRuntime(handle);
-    return wrapper ? wrapper->runtime : nullptr;
-}
-
-cohavora_video_source* UnwrapVideoSource(jlong handle) noexcept {
-    return reinterpret_cast<cohavora_video_source*>(static_cast<uintptr_t>(handle));
-}
-
-cohavora_audio_source* UnwrapAudioSource(jlong handle) noexcept {
-    return reinterpret_cast<cohavora_audio_source*>(static_cast<uintptr_t>(handle));
+ScopedRuntimeAccess AcquireRuntime(jlong handle) noexcept {
+    return AcquireLiveRuntime(handle);
 }
 
 template <typename Fn>
@@ -288,10 +280,10 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_registerPackDir(
         JNIEnv* env, jclass, jlong runtime_handle, jstring dir_path) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !dir_path) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string path = JStringToUtf8(env, dir_path);
-        return static_cast<jint>(cohavora_media_plugin_register_pack_dir(rt, path.c_str()));
+        return static_cast<jint>(cohavora_media_plugin_register_pack_dir(rt.raw_runtime(), path.c_str()));
     });
 }
 
@@ -300,12 +292,12 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_importChvpack(
         JNIEnv* env, jclass, jlong runtime_handle, jstring chvpack_path,
         jboolean require_e2ee_signature) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !chvpack_path) return nullptr;
         const std::string path = JStringToUtf8(env, chvpack_path);
         char pack_id[256] = {};
         const cohavora_status st = cohavora_media_plugin_import_chvpack(
-            rt,
+            rt.raw_runtime(),
             path.c_str(),
             require_e2ee_signature == JNI_TRUE ? 1u : 0u,
             pack_id,
@@ -321,11 +313,11 @@ JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_listCatalogJson(
         JNIEnv* env, jclass, jlong runtime_handle) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return nullptr;
         std::string out;
         if (!FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
-                return cohavora_media_plugin_list_catalog_json(rt, buf, cap, out_len);
+                return cohavora_media_plugin_list_catalog_json(rt.raw_runtime(), buf, cap, out_len);
             }, out)) {
             return nullptr;
         }
@@ -337,12 +329,12 @@ JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_getSchemaJson(
         JNIEnv* env, jclass, jlong runtime_handle, jstring plugin_id) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !plugin_id) return nullptr;
         const std::string pid = JStringToUtf8(env, plugin_id);
         std::string out;
         if (!FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
-                return cohavora_media_plugin_get_schema_json(rt, pid.c_str(), buf, cap, out_len);
+                return cohavora_media_plugin_get_schema_json(rt.raw_runtime(), pid.c_str(), buf, cap, out_len);
             }, out)) {
             return nullptr;
         }
@@ -355,11 +347,11 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setPluginActive(
         JNIEnv* env, jclass, jlong runtime_handle, jstring plugin_id,
         jboolean active, jboolean e2ee_required) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !plugin_id) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string pid = JStringToUtf8(env, plugin_id);
         return static_cast<jint>(cohavora_media_plugin_set_active(
-            rt,
+            rt.raw_runtime(),
             pid.c_str(),
             active == JNI_TRUE ? 1u : 0u,
             e2ee_required == JNI_TRUE ? 1u : 0u));
@@ -370,10 +362,10 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_setE2eeRequired(
         JNIEnv* env, jclass, jlong runtime_handle, jboolean e2ee_required) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_media_plugin_set_e2ee_required(
-            rt, e2ee_required == JNI_TRUE ? 1u : 0u));
+            rt.raw_runtime(), e2ee_required == JNI_TRUE ? 1u : 0u));
     });
 }
 
@@ -381,10 +373,10 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectConfigJson(
         JNIEnv* env, jclass, jlong runtime_handle, jstring config_json) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !config_json) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string json = JStringToUtf8(env, config_json);
-        return static_cast<jint>(cohavora_video_effect_set_config_json(rt, json.c_str()));
+        return static_cast<jint>(cohavora_video_effect_set_config_json(rt.raw_runtime(), json.c_str()));
     });
 }
 
@@ -392,11 +384,11 @@ JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_getVideoEffectConfigJson(
         JNIEnv* env, jclass, jlong runtime_handle) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return nullptr;
         std::string out;
         if (!FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
-                return cohavora_video_effect_get_config_json(rt, buf, cap, out_len);
+                return cohavora_video_effect_get_config_json(rt.raw_runtime(), buf, cap, out_len);
             }, out)) {
             return nullptr;
         }
@@ -408,10 +400,10 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_attachVideoEffectSource(
         JNIEnv* env, jclass, jlong runtime_handle, jlong video_source_handle) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         auto src = cohavora::jni::AcquireLiveVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
-        return static_cast<jint>(cohavora_video_effect_attach_source(rt, src.get()));
+        return static_cast<jint>(cohavora_video_effect_attach_source(rt.raw_runtime(), src.get()));
     });
 }
 
@@ -419,10 +411,10 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_detachVideoEffectSource(
         JNIEnv* env, jclass, jlong runtime_handle, jlong video_source_handle) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         auto src = cohavora::jni::AcquireLiveVideoSource(video_source_handle);
         if (!rt || !src) return COHAVORA_STATUS_INVALID_ARGUMENT;
-        return static_cast<jint>(cohavora_video_effect_detach_source(rt, src.get()));
+        return static_cast<jint>(cohavora_video_effect_detach_source(rt.raw_runtime(), src.get()));
     });
 }
 
@@ -516,13 +508,13 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_configurePackDownload(
         JNIEnv* env, jclass, jlong runtime_handle, jstring pack_id,
         jstring download_url, jstring dest_chvpack_path) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt || !dest_chvpack_path) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string pid = pack_id ? JStringToUtf8(env, pack_id) : std::string{};
         const std::string url = download_url ? JStringToUtf8(env, download_url) : std::string{};
         const std::string dest = JStringToUtf8(env, dest_chvpack_path);
         return static_cast<jint>(cohavora_media_plugin_configure_pack_download(
-            rt,
+            rt.raw_runtime(),
             pid.empty() ? nullptr : pid.c_str(),
             url.empty() ? nullptr : url.c_str(),
             dest.c_str()));
@@ -533,11 +525,11 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_triggerPackDownload(
         JNIEnv* env, jclass, jlong runtime_handle, jstring pack_id) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string pid = pack_id ? JStringToUtf8(env, pack_id) : std::string{};
         return static_cast<jint>(cohavora_media_plugin_trigger_pack_download(
-            rt, pid.empty() ? nullptr : pid.c_str()));
+            rt.raw_runtime(), pid.empty() ? nullptr : pid.c_str()));
     });
 }
 
@@ -546,11 +538,11 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectBackgroundRgba(
         JNIEnv* env, jclass, jlong runtime_handle, jbyteArray rgba,
         jint width, jint height, jint stride_bytes, jstring source_key) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
         if (!rgba || width == 0 || height == 0) {
             return static_cast<jint>(cohavora_video_effect_set_background_rgba(
-                rt, nullptr, 0, 0, 0, nullptr));
+                rt.raw_runtime(), nullptr, 0, 0, 0, nullptr));
         }
         if (width < 0 || height < 0 || stride_bytes < 0 || width > 8192 || height > 8192) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -575,7 +567,7 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectBackgroundRgba(
             return COHAVORA_STATUS_INTERNAL_ERROR;
         }
         const cohavora_status st = cohavora_video_effect_set_background_rgba(
-            rt,
+            rt.raw_runtime(),
             reinterpret_cast<const uint8_t*>(raw),
             w,
             h,
@@ -591,11 +583,11 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectLutRgba(
         JNIEnv* env, jclass, jlong runtime_handle, jbyteArray rgba,
         jint width, jint height, jint stride_bytes) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
         if (!rgba || width == 0 || height == 0) {
             return static_cast<jint>(cohavora_video_effect_set_lut_rgba(
-                rt, nullptr, 0, 0, 0));
+                rt.raw_runtime(), nullptr, 0, 0, 0));
         }
         if (width < 0 || height < 0 || stride_bytes < 0 || width > 4096 || height > 4096) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
@@ -619,7 +611,7 @@ Java_com_cohavora_kernel_MediaEffectPluginNative_setVideoEffectLutRgba(
             return COHAVORA_STATUS_INTERNAL_ERROR;
         }
         const cohavora_status st = cohavora_video_effect_set_lut_rgba(
-            rt,
+            rt.raw_runtime(),
             reinterpret_cast<const uint8_t*>(raw),
             w,
             h,
@@ -633,11 +625,11 @@ JNIEXPORT jstring JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_getVideoEffectDiagnosticsJson(
         JNIEnv* env, jclass, jlong runtime_handle) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return nullptr;
         std::string out;
         if (!FetchKernelString([&](char* buf, size_t cap, size_t* out_len) {
-                return cohavora_video_effect_get_diagnostics_json(rt, buf, cap, out_len);
+                return cohavora_video_effect_get_diagnostics_json(rt.raw_runtime(), buf, cap, out_len);
             }, out)) {
             return nullptr;
         }
@@ -649,11 +641,11 @@ JNIEXPORT jint JNICALL
 Java_com_cohavora_kernel_MediaEffectPluginNative_setInferenceRuntimeDirs(
         JNIEnv* env, jclass, jlong runtime_handle, jstring search_dirs) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto* rt = UnwrapRuntime(runtime_handle);
+        auto rt = AcquireRuntime(runtime_handle);
         if (!rt) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string dirs = search_dirs ? JStringToUtf8(env, search_dirs) : std::string{};
         return static_cast<jint>(cohavora_video_effect_set_inference_runtime_dirs(
-            rt, dirs.c_str()));
+            rt.raw_runtime(), dirs.c_str()));
     });
 }
 

@@ -223,6 +223,7 @@ private:
 	void refreshThemeVisuals();
 	void syncHeaderDate();
 	void syncAccountBadge();
+	void syncGuestWorkspaceMode();
 	void syncJoinPresets();
 	void showAccountMenu();
 	void triggerInlineJoin();

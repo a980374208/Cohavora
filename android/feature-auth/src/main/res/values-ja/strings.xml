@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">登録・認証サーバー</string>
     <string name="auth_allow_http_title">安全でない HTTP を許可（デバッグ）</string>
     <string name="auth_allow_http_subtitle">localhost または LAN デバッグ専用です。本番環境ではオフにしてください</string>
+    <string name="auth_tab_guest_login">ゲスト</string>
+    <string name="auth_guest_hint">アカウント登録なしでゲストとして会議への参加やクイック会議の開始ができます。</string>
+    <string name="auth_guest_nickname_label">ゲスト表示名</string>
+    <string name="auth_guest_nickname_placeholder">表示名を入力（例: Alice）</string>
+    <string name="auth_guest_submit_btn">ゲストとして続行</string>
+    <string name="auth_guest_signing_in_btn">ゲストセッションを開始中…</string>
 </resources>

@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Lütfen toplantı parolasını girin</string>
     <string name="home_schedule_pwd_join_btn">Katıl</string>
     <string name="home_schedule_pwd_cancel_btn">İptal</string>
+    <string name="home_join_direct_toggle">Gelişmiş Doğrudan LiveKit Bağlantısı (URL + Token)</string>
+    <string name="home_join_direct_url_label">LiveKit Sunucu URL\'si</string>
+    <string name="home_join_direct_url_placeholder">örn. ws://127.0.0.1:7880 veya wss://...</string>
+    <string name="home_join_direct_token_label">Özel LiveKit Token</string>
+    <string name="home_join_direct_token_placeholder">Doğrudan bağlantı için LiveKit JWT girin</string>
+    <string name="home_err_direct_url_empty">Lütfen bir LiveKit Sunucu URL\'si (ws:// veya wss://) girin.</string>
+    <string name="home_err_offline_guest_requires_token">Çevrimdışı misafir modu: aşağıya LiveKit Sunucu URL\'si ve Token girin veya sunucuya yeniden bağlanın.</string>
+    <string name="home_guest_schedule_requires_account">Misafir oturumları toplantıya katılabilir veya hızlı toplantı başlatabilir. Planlama için hesapla giriş yapın.</string>
 </resources>

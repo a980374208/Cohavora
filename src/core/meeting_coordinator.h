@@ -314,6 +314,8 @@ public:
             livekit::DesktopCaptureSupported() &&
             canPublishLocalTrackSource(livekit::TrackSource::ScreenShareVideo);
     }
+    bool canPublishMicrophone() const;
+    bool canPublishCamera() const;
     void requestScreenShareSources();
     void startScreenShare(livekit::DesktopSource source, std::optional<int> fps = std::nullopt);
     void startScreenShare(livekit::DesktopSource source, livekit::ScreenShareQuality quality,
@@ -693,6 +695,8 @@ private:
     void publishLocalTrackOnDemand(livekit::TrackSource source);
     void applyLocalAudioState();
     void applyLocalVideoState();
+    bool isLocalTrackCurrentlyPublished(const std::shared_ptr<livekit::Track> &track) const;
+    void reconcileLocalPublishedTracksOnUiThread();
     void completeRoomStartupOnUiThread(uint64_t sessionGeneration,
                                        std::shared_ptr<livekit::LocalAudioTrack> audioTrack,
                                        std::shared_ptr<livekit::LocalVideoTrack> videoTrack,
@@ -847,6 +851,7 @@ private:
     bool _sessionInvalidated = false;
     bool _hostTransferPending = false;
     bool _endMeetingPending = false;
+    bool _isDirectLiveKitConnection = false;
     uint64_t _meetingHostRevision = 0;
 
     std::map<QString, ParticipantInfo> _participants;

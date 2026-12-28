@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Please enter the meeting password</string>
     <string name="home_schedule_pwd_join_btn">Join</string>
     <string name="home_schedule_pwd_cancel_btn">Cancel</string>
+    <string name="home_join_direct_toggle">Advanced LiveKit Connection (URL + Token)</string>
+    <string name="home_join_direct_url_label">LiveKit Server URL</string>
+    <string name="home_join_direct_url_placeholder">e.g. ws://127.0.0.1:7880 or wss://...</string>
+    <string name="home_join_direct_token_label">Custom LiveKit Token</string>
+    <string name="home_join_direct_token_placeholder">Enter LiveKit JWT for direct connection</string>
+    <string name="home_err_direct_url_empty">Enter a LiveKit Server URL (ws:// or wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Offline guest mode: enter a LiveKit Server URL and Token below, or reconnect when the business server is reachable.</string>
+    <string name="home_guest_schedule_requires_account">Guest sessions can join meetings or start Quick Meetings. Sign in with an account to schedule.</string>
 </resources>

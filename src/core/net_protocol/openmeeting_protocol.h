@@ -100,7 +100,20 @@ struct HttpRouteSpec {
     bool allow_stale_response = false;
 };
 
-// Looks up one of the 35 canonical Cohavora business POST routes (+ /call/active = 36 total).
+inline constexpr std::string_view kGuestUserIdPrefix = "guest_";
+inline constexpr std::string_view kLocalGuestTokenPrefix = "guest_token_";
+
+constexpr bool IsGuestUserId(std::string_view user_id) noexcept {
+    return user_id.size() > kGuestUserIdPrefix.size() &&
+        user_id.substr(0, kGuestUserIdPrefix.size()) == kGuestUserIdPrefix;
+}
+
+constexpr bool IsLocalOnlyGuestToken(std::string_view token) noexcept {
+    return token.size() >= kLocalGuestTokenPrefix.size() &&
+        token.substr(0, kLocalGuestTokenPrefix.size()) == kLocalGuestTokenPrefix;
+}
+
+// Looks up one of the canonical Cohavora business POST routes (incl. /user/guest_login & /call/active).
 std::optional<HttpRouteSpec> FindHttpRouteSpec(std::string_view path) noexcept;
 
 // Aligns 100% with Desktop server_error_messages.h + cohavora-server error table.

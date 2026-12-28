@@ -418,6 +418,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	MeetingUI::AppTheme::setStyleVariant(*this, "meeting-main-window-this");
 
 	_closeBtn = findChild<QPushButton *>(QStringLiteral("appDialogCloseButton"));
+	if (_closeBtn) _closeBtn->setAutoDefault(false);
 	auto *container = contentWidget();
 	auto *mainLayout = contentLayout();
 	mainLayout->setContentsMargins(28, 12, 28, 20);
@@ -566,7 +567,11 @@ JoinMeetingDialog::JoinMeetingDialog(
 	connect(_session, &OpenMeeting::SessionManager::authenticationReset, this, [this] { reject(); });
 
 	// Collapsible manual/advanced direct connection settings
-	_manualToggleBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "⚙ Advanced LiveKit Connection ▾"), container);
+	const bool forceDirectManual = _session && _session->isLocalOnlyGuestSession();
+	_manualToggleBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI",
+			forceDirectManual ? "⚙ Advanced LiveKit Connection ▴" : "⚙ Advanced LiveKit Connection ▾"),
+		container);
 	_manualToggleBtn->setObjectName("linkBtn");
 	_manualToggleBtn->setAutoDefault(false);
 	_manualToggleBtn->setAccessibleName(QCoreApplication::translate("MeetingUI", "Advanced LiveKit Connection"));
@@ -575,7 +580,7 @@ JoinMeetingDialog::JoinMeetingDialog(
 	Style::setTypographyRole(*_manualToggleBtn, Style::TypographyRole::Caption);
 	connect(_manualToggleBtn, &QPushButton::clicked, this, &JoinMeetingDialog::toggleManualServer);
 	mainLayout->addWidget(_manualToggleBtn);
-	_manualToggleBtn->setVisible(initialMeetingId.trimmed().isEmpty());
+	_manualToggleBtn->setVisible(forceDirectManual || initialMeetingId.trimmed().isEmpty());
 
 	_manualWidget = new QWidget(container);
 	Style::setSurfaceRole(*_manualWidget, Style::SurfaceRole::ContentTransparent);
@@ -593,11 +598,12 @@ JoinMeetingDialog::JoinMeetingDialog(
 	_tokenInput = new QLineEdit(_manualWidget);
 	_tokenInput->setObjectName(QStringLiteral("joinToken"));
 	_tokenInput->setAccessibleName(QCoreApplication::translate("MeetingUI", "Custom LiveKit Token"));
-	_tokenInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Custom LiveKit Token (Optional)"));
+	_tokenInput->setPlaceholderText(QCoreApplication::translate("MeetingUI",
+		forceDirectManual ? "Custom LiveKit Token" : "Custom LiveKit Token (Optional)"));
 
 	manLayout->addWidget(_serverUrlInput);
 	manLayout->addWidget(_tokenInput);
-	_manualWidget->setVisible(false);
+	_manualWidget->setVisible(forceDirectManual);
 	mainLayout->addWidget(_manualWidget);
 	updateEncryptionDefaults();
 
@@ -627,8 +633,6 @@ JoinMeetingDialog::JoinMeetingDialog(
 
 	connect(_cancelBtn, &QPushButton::clicked, this, &MeetingUI::Window::AppDialog::reject);
 	connect(_joinBtn, &QPushButton::clicked, this, &JoinMeetingDialog::onJoinClicked);
-	connect(_meetingIdInput, &QLineEdit::returnPressed, this, &JoinMeetingDialog::onJoinClicked);
-	connect(_encryptionKeyInput, &QLineEdit::returnPressed, this, &JoinMeetingDialog::onJoinClicked);
 }
 
 JoinMeetingDialog::~JoinMeetingDialog() {
@@ -639,11 +643,16 @@ JoinMeetingDialog::~JoinMeetingDialog() {
 }
 
 void JoinMeetingDialog::showEvent(QShowEvent *e) {
-	if (!_initialFitDone && (!e || !e->spontaneous())) {
+	const bool firstExplicitShow = !_initialFitDone && (!e || !e->spontaneous());
+	if (firstExplicitShow) {
 		_initialFitDone = true;
 		fitFormToScreen();
 	}
 	MeetingUI::Window::AppDialog::showEvent(e);
+	if (firstExplicitShow && _session && _session->isLocalOnlyGuestSession() &&
+		_tokenInput && _tokenInput->isVisible()) {
+		_tokenInput->setFocus();
+	}
 	scheduleFormFit();
 }
 
@@ -894,6 +903,16 @@ void JoinMeetingDialog::onJoinClicked() {
 		if (!prepareEncryptionRequest()) return;
 		persistMediaPreferences();
 		accept();
+		return;
+	}
+
+	if (_session && _session->isLocalOnlyGuestSession()) {
+		if (_manualWidget && !_manualWidget->isVisible()) {
+			toggleManualServer();
+		}
+		showError(QCoreApplication::translate("MeetingUI",
+			"Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable."));
+		if (_tokenInput) _tokenInput->setFocus();
 		return;
 	}
 
@@ -1247,17 +1266,22 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncActiveMeetingBanner();
 			syncMultiDeviceBanner();
+			syncGuestWorkspaceMode();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
 		});
 	connect(&session, &OpenMeeting::SessionManager::loggedIn,
 		this, [this](const OpenMeeting::UserInfo &) {
+			const auto &sess = OpenMeeting::SessionManager::instance();
+			syncGuestWorkspaceMode();
 			syncAccountBadge();
 			syncJoinPresets();
 			syncMultiDeviceBanner();
-			startEventStreamForSession();
-			if (_contactCatalog) _contactCatalog->refreshAll();
+			if (!sess.isGuestSession()) {
+				startEventStreamForSession();
+				if (_contactCatalog) _contactCatalog->refreshAll();
+			}
 		});
 	connect(&session, &OpenMeeting::SessionManager::activeSessionsChanged,
 		this, [this](const QList<OpenMeeting::ActiveSessionInfo> &) {
@@ -1277,6 +1301,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 			if (_presenceWatch) _presenceWatch->setLocalInMeeting(false);
 			syncActiveMeetingBanner();
 			syncMultiDeviceBanner();
+			syncGuestWorkspaceMode();
 			syncAccountBadge();
 			syncJoinPresets();
 			updateContactsNavBadge();
@@ -1499,6 +1524,11 @@ QJsonObject MeetingMainWindow::startLobbyJoinMeeting(
 		res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before joining a meeting."));
 		return res;
 	}
+	if (sess.isLocalOnlyGuestSession()) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable."));
+		return res;
+	}
 	const QString cleanId = meetingId.trimmed();
 	if (cleanId.isEmpty()) {
 		res.insert(QStringLiteral("ok"), false);
@@ -1587,6 +1617,11 @@ QJsonObject MeetingMainWindow::startLobbyQuickMeeting(
 		res.insert(QStringLiteral("error"), QStringLiteral("Please sign in before starting a quick meeting."));
 		return res;
 	}
+	if (sess.isLocalOnlyGuestSession()) {
+		res.insert(QStringLiteral("ok"), false);
+		res.insert(QStringLiteral("error"), QStringLiteral("Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable."));
+		return res;
+	}
 	auto reservation = _meetingEntryGuard.tryAcquire();
 	if (!reservation) {
 		res.insert(QStringLiteral("ok"), false);
@@ -1659,6 +1694,7 @@ void MeetingMainWindow::showEvent(QShowEvent *e) {
 	}
 	setupNativeWindow();
 	syncHeaderDate();
+	syncGuestWorkspaceMode();
 	syncAccountBadge();
 	syncJoinPresets();
 }
@@ -2203,7 +2239,8 @@ void MeetingMainWindow::initLayout() {
 	}, lifetime());
 
 	_scheduleWidget->refreshClicked() | rpl::on_next([this] {
-		if (!_meetingCatalog->upcomingState().refreshing) {
+		if (!OpenMeeting::SessionManager::instance().isGuestSession() &&
+			!_meetingCatalog->upcomingState().refreshing) {
 			_meetingCatalog->refreshUpcoming();
 		}
 	}, lifetime());
@@ -2216,6 +2253,7 @@ void MeetingMainWindow::initLayout() {
 		this, [this] { syncSchedule(); });
 
 	syncHeaderDate();
+	syncGuestWorkspaceMode();
 	syncAccountBadge();
 	syncJoinPresets();
 	refreshThemeVisuals();
@@ -2223,7 +2261,8 @@ void MeetingMainWindow::initLayout() {
 	Theme::setStyleVariant(*_centerColumn, "main-home-window");
 	syncSchedule();
 	updateContactsNavBadge();
-	if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
+	if (OpenMeeting::SessionManager::instance().isLoggedIn() &&
+		!OpenMeeting::SessionManager::instance().isGuestSession()) {
 		_meetingCatalog->refreshUpcoming();
 		startEventStreamForSession();
 		if (_contactCatalog) _contactCatalog->refreshAll();
@@ -2780,6 +2819,17 @@ void MeetingMainWindow::syncAccountBadge() {
 	_accountButton->setIcon(_cachedAvatarIcon);
 }
 
+void MeetingMainWindow::syncGuestWorkspaceMode() {
+	const auto &session = OpenMeeting::SessionManager::instance();
+	const bool hideContactsForGuest = session.isLoggedIn() && session.isGuestSession();
+	if (hideContactsForGuest && _showingContactsTab) {
+		switchMainTab(false);
+	}
+	if (_navContactsButton) {
+		_navContactsButton->setVisible(!hideContactsForGuest);
+	}
+}
+
 void MeetingMainWindow::syncJoinPresets() {
 	const auto &session = OpenMeeting::SessionManager::instance();
 	const auto &media = session.mediaPreferences();
@@ -2990,13 +3040,18 @@ void MeetingMainWindow::showAccountMenu() {
 		: QString();
 	const QString nick = session.nickname().trimmed();
 	const QString displayName = nick.isEmpty() ? accountOrId : nick;
-	QString statusStr = session.isLoggedIn()
-		? QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(displayName, accountOrId)
-		: QCoreApplication::translate("MeetingUI", "Not Signed In");
+	QString statusStr;
+	if (!session.isLoggedIn()) {
+		statusStr = QCoreApplication::translate("MeetingUI", "Not Signed In");
+	} else if (session.isLocalOnlyGuestSession()) {
+		statusStr = QCoreApplication::translate("MeetingUI", "Current User: %1 (Offline Direct-Token Guest)").arg(displayName);
+	} else {
+		statusStr = QCoreApplication::translate("MeetingUI", "Current User: %1 (%2)").arg(displayName, accountOrId);
+	}
 	menu->addAction(statusStr)->setEnabled(false);
 	menu->addSeparator();
 
-	if (session.isLoggedIn() && _contactCatalog) {
+	if (session.isLoggedIn() && !session.isGuestSession() && _contactCatalog) {
 		auto *profileAction = menu->addAction(QCoreApplication::translate("MeetingUI", "Personal Profile..."));
 		profileAction->setObjectName(QStringLiteral("mainPersonalProfile"));
 		connect(profileAction, &QAction::triggered, this, [this] {
@@ -3004,17 +3059,15 @@ void MeetingMainWindow::showAccountMenu() {
 			MeetingUI::UserProfileDialog dlg(*_contactCatalog, OpenMeeting::SessionManager::instance(), this);
 			dlg.exec();
 		}, Qt::QueuedConnection);
-		if (!session.isGuestSession()) {
-			const int count = session.activeSessions().size();
-			auto *devicesAction = menu->addAction(
-				count > 0
-					? QCoreApplication::translate("MeetingUI", "Signed-in Devices (%1)...").arg(count)
-					: QCoreApplication::translate("MeetingUI", "Signed-in Devices..."));
-			devicesAction->setObjectName(QStringLiteral("mainSignedInDevices"));
-			connect(devicesAction, &QAction::triggered, this, [this] {
-				openActiveSessionsDialog();
-			}, Qt::QueuedConnection);
-		}
+		const int count = session.activeSessions().size();
+		auto *devicesAction = menu->addAction(
+			count > 0
+				? QCoreApplication::translate("MeetingUI", "Signed-in Devices (%1)...").arg(count)
+				: QCoreApplication::translate("MeetingUI", "Signed-in Devices..."));
+		devicesAction->setObjectName(QStringLiteral("mainSignedInDevices"));
+		connect(devicesAction, &QAction::triggered, this, [this] {
+			openActiveSessionsDialog();
+		}, Qt::QueuedConnection);
 		menu->addSeparator();
 	}
 
@@ -3164,11 +3217,16 @@ void MeetingMainWindow::showLoginDialog() {
 	closeSettingsDialog();
 	hide();
 	if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
+		syncGuestWorkspaceMode();
 		syncAccountBadge();
 		syncJoinPresets();
-		if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
-		startEventStreamForSession();
-		if (_contactCatalog) _contactCatalog->refreshAll();
+		if (!OpenMeeting::SessionManager::instance().isGuestSession()) {
+			if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
+			startEventStreamForSession();
+			if (_contactCatalog) _contactCatalog->refreshAll();
+		} else {
+			syncSchedule();
+		}
 		show();
 		raise();
 		activateWindow();
@@ -3187,11 +3245,16 @@ void MeetingMainWindow::showLoginDialog() {
 	connect(loginDlg, &QDialog::accepted, this, [this] {
 		_reauthLoginDialog = nullptr;
 		if (OpenMeeting::SessionManager::instance().isLoggedIn()) {
+			syncGuestWorkspaceMode();
 			syncAccountBadge();
 			syncJoinPresets();
-			if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
-			startEventStreamForSession();
-			if (_contactCatalog) _contactCatalog->refreshAll();
+			if (!OpenMeeting::SessionManager::instance().isGuestSession()) {
+				if (_meetingCatalog) _meetingCatalog->refreshUpcoming();
+				startEventStreamForSession();
+				if (_contactCatalog) _contactCatalog->refreshAll();
+			} else {
+				syncSchedule();
+			}
 			show();
 			raise();
 			activateWindow();
@@ -3335,6 +3398,14 @@ void MeetingMainWindow::openQuickMeeting(
 				QCoreApplication::translate("MeetingUI", "Your sign-in session could not be established. Please sign in again."));
 			return;
 		}
+	}
+	if (session.isLocalOnlyGuestSession()) {
+		QMessageBox::information(
+			this,
+			QCoreApplication::translate("MeetingUI", "Business Server Offline"),
+			QCoreApplication::translate("MeetingUI",
+				"The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting > Advanced LiveKit Connection with a token."));
+		return;
 	}
 
 	livekit::MeetingEncryptionRequest encryption;
@@ -3536,6 +3607,11 @@ void MeetingMainWindow::showBookingDialog(const QStringList &preselectedInvitees
 			QCoreApplication::translate("MeetingUI", "Sign in to schedule a meeting."));
 		return;
 	}
+	if (session.isGuestSession()) {
+		QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Account Required"),
+			QCoreApplication::translate("MeetingUI", "Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings."));
+		return;
+	}
 	MeetingBookingDialog dialog(*_meetingCatalog, session, this, _contactCatalog, _presenceWatch);
 	if (!preselectedInvitees.isEmpty()) {
 		dialog.setPreselectedInvitees(preselectedInvitees);
@@ -3548,6 +3624,11 @@ void MeetingMainWindow::showMeetingListDialog() {
 	if (!session.isLoggedIn()) {
 		QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Sign-In Required"),
 			QCoreApplication::translate("MeetingUI", "Sign in to view the meeting list."));
+		return;
+	}
+	if (session.isGuestSession()) {
+		QMessageBox::information(this, QCoreApplication::translate("MeetingUI", "Account Required"),
+			QCoreApplication::translate("MeetingUI", "Meeting schedule history requires a signed-in account."));
 		return;
 	}
 	MeetingListDialog dialog(*_meetingCatalog, session, this);
@@ -3700,7 +3781,8 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	const auto active = std::make_shared<std::optional<MeetingRecord>>();
 	const auto currentAccount = [authGeneration, userId, service] {
 		const auto &session = SessionManager::instance();
-		return session.isLoggedIn() && session.authGeneration() == authGeneration &&
+		return session.isLoggedIn() && !session.isGuestSession() &&
+			session.authGeneration() == authGeneration &&
 			session.userId() == userId && session.serverBaseUrl() == service;
 	};
 	const auto project = [catalog, presence, owner, active, currentAccount] {
@@ -3998,7 +4080,7 @@ void MeetingMainWindow::setupContactsAndCallRuntime() {
 
 void MeetingMainWindow::startEventStreamForSession() {
 	auto &session = OpenMeeting::SessionManager::instance();
-	if (!_eventStream || !session.isLoggedIn()) return;
+	if (!_eventStream || !session.isLoggedIn() || session.isGuestSession()) return;
 	if (_contactCatalog) {
 		_eventStream->setInitialSinceSeq(_contactCatalog->syncSeq());
 	}
@@ -4006,6 +4088,12 @@ void MeetingMainWindow::startEventStreamForSession() {
 }
 
 void MeetingMainWindow::switchMainTab(bool showContacts) {
+	if (showContacts && OpenMeeting::SessionManager::instance().isLoggedIn() &&
+		OpenMeeting::SessionManager::instance().isGuestSession()) {
+		if (_navMeetingsButton) _navMeetingsButton->setChecked(true);
+		if (_navContactsButton) _navContactsButton->setChecked(false);
+		return;
+	}
 	if (_showingContactsTab == showContacts) return;
 	_showingContactsTab = showContacts;
 	if (showContacts) {
@@ -4267,7 +4355,9 @@ void MeetingMainWindow::toggleCopilotDrawer(std::optional<bool> visible) {
 			_copilotVisible ? Theme::ColorRole::OnAccent : Theme::ColorRole::Accent));
 	}
 	animateCopilotWidthTo(_copilotVisible ? copilotDrawerWidth(contentsRect().width()) : 0);
-	if (_copilotVisible && _meetingCatalog && OpenMeeting::SessionManager::instance().isLoggedIn() &&
+	if (_copilotVisible && _meetingCatalog &&
+		OpenMeeting::SessionManager::instance().isLoggedIn() &&
+		!OpenMeeting::SessionManager::instance().isGuestSession() &&
 		!_meetingCatalog->upcomingState().hasSnapshot && !_meetingCatalog->upcomingState().refreshing) {
 		_meetingCatalog->refreshUpcoming();
 	}

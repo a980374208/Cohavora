@@ -882,9 +882,11 @@ void MeetingRoomWindow::dismissOwnedPopupsAndModals() {
 
 void MeetingRoomWindow::scheduleDeferredSelfDelete(int delayMs) {
 	if (_deferredSelfDeletePending) return;
+	auto *app = QCoreApplication::instance();
+	if (!app) return;
 	_deferredSelfDeletePending = true;
 	QPointer<MeetingRoomWindow> self(this);
-	QTimer::singleShot(delayMs, qApp, [self] {
+	QTimer::singleShot(delayMs, app, [self] {
 		if (!self) return;
 		self->_deferredSelfDeletePending = false;
 		if (QThread::currentThread()->loopLevel() > 1 || self->hasActiveOwnedModalOrPopup()) {
@@ -892,7 +894,10 @@ void MeetingRoomWindow::scheduleDeferredSelfDelete(int delayMs) {
 			self->scheduleDeferredSelfDelete(10);
 			return;
 		}
-		self->deleteLater();
+		// A filtered DeferredDelete leaves Qt's internal deleteLater flag set,
+		// so a subsequent deleteLater() can be silently dropped; delete directly
+		// on this fresh top-level GUI turn once no nested loop or child modal remains.
+		delete self.data();
 	});
 }
 
@@ -3797,6 +3802,7 @@ void MeetingRoomWindow::setupVideoPagingControls() {
 		_speakingOnly = enabled;
 		_videoPage = 0;
 		saveVideoLayoutPreferences();
+		_peekVideoPagerOnNextPlan = true;
 		scheduleViewportIntent(true);
 	};
 	connect(_topBar, &RoomTopBarWidget::layoutMenuRequested, this, [this] {
@@ -3809,6 +3815,14 @@ void MeetingRoomWindow::setupVideoPagingControls() {
 	_viewportIntentTimer->setSingleShot(true);
 	connect(_viewportIntentTimer, &QTimer::timeout,
 		this, &MeetingRoomWindow::submitViewportIntent);
+}
+
+void MeetingRoomWindow::peekActiveVideoPager() {
+	if (isFloatingStripModeActive() && _floatingListWindow) {
+		_floatingListWindow->peekPager();
+	} else if (_videoPagingControls) {
+		_videoPagingControls->peek();
+	}
 }
 
 void MeetingRoomWindow::saveVideoLayoutPreferences() {
@@ -4069,7 +4083,10 @@ void MeetingRoomWindow::scheduleViewportIntent(bool immediate) {
 void MeetingRoomWindow::submitViewportIntent() {
 	if (_topBar) _topBar->setLayoutSelection(_viewMode, _speakerLayout);
 	syncFloatingListWindowVisibility();
-	if (!_coordinator || !_stageContainer || _closeRequested) return;
+	if (!_coordinator || !_stageContainer || _closeRequested) {
+		_peekVideoPagerOnNextPlan = false;
+		return;
+	}
 	livekit::ViewportIntent intent;
 	if (_cameraSessionManager) {
 		intent.resolution_match = _cameraSessionManager->mediaPreferences().receiveResolutionMatch;
@@ -4126,6 +4143,10 @@ void MeetingRoomWindow::submitViewportIntent() {
     }
 	if (_lastViewportIntent &&
 		SameViewportIntentContent(*_lastViewportIntent, intent)) {
+		const bool shouldPeek = std::exchange(_peekVideoPagerOnNextPlan, false);
+		if (shouldPeek && _acceptedVideoPlan.page_count > 1) {
+			peekActiveVideoPager();
+		}
 		return;
 	}
 	intent.view_revision = ++_viewportRevision;
@@ -6006,8 +6027,8 @@ void MeetingRoomWindow::applyAcceptedVideoDemandPlan(
 	if (_peekVideoPagerOnNextPlan &&
 		(!_lastViewportIntent || _acceptedVideoPlan.view_revision >= _lastViewportIntent->view_revision)) {
 		_peekVideoPagerOnNextPlan = false;
-		if (_videoPagingControls && _acceptedVideoPlan.page_count > 1) {
-			_videoPagingControls->peek();
+		if (_acceptedVideoPlan.page_count > 1) {
+			peekActiveVideoPager();
 		}
 	}
 	if (previousStageSize != _stageContainer->size()) scheduleViewportIntent(false);

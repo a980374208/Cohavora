@@ -683,6 +683,72 @@ void OpenMeetingHttpClient::requestLogin(const QString &account,
     }, false);
 }
 
+void OpenMeetingHttpClient::guestLogin(const QString &nickname, ResultCallback<UserInfo> callback) {
+    const auto revision = ++_authRevision;
+    const QPointer<OpenMeetingHttpClient> self(this);
+    requestGuestLogin(nickname, LoginClientMetadata{}, [self, revision, callback](bool ok, const UserInfo &user, const HttpError &err) {
+        auto superseded = [&] {
+            auto error = err;
+            error.code = static_cast<int>(ErrorCode::UnknownError);
+            error.message = QCoreApplication::translate("MeetingUI", "This sign-in attempt was canceled. Please sign in again.");
+            if (callback) callback(false, UserInfo{}, error);
+        };
+        if (!self || self->_authRevision != revision) {
+            superseded();
+            return;
+        }
+        if (!ok) {
+            if (callback) callback(false, UserInfo{}, err);
+            return;
+        }
+        self->setCurrentUser(user);
+        const auto committedRevision = self->_authRevision;
+        emit self->userLoggedIn(user);
+        if (!self || self->_authRevision != committedRevision) {
+            superseded();
+            return;
+        }
+        if (callback) callback(true, user, err);
+    });
+}
+
+void OpenMeetingHttpClient::requestGuestLogin(const QString &nickname,
+                                              const LoginClientMetadata &metadata,
+                                              ResultCallback<UserInfo> callback) {
+    QJsonObject body;
+    const QString trimmedNick = nickname.trimmed();
+    body["nickname"] = trimmedNick.isEmpty() ? QStringLiteral("Guest") : trimmedNick;
+    if (metadata.deviceId.trimmed().isEmpty() && _standaloneDeviceId.isEmpty()) {
+        _standaloneDeviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    body["deviceID"] = metadata.deviceId.trimmed().isEmpty() ? _standaloneDeviceId : metadata.deviceId;
+    body["platform"] = metadata.platform.trimmed().isEmpty()
+        ? LoginClientMetadata::desktopPlatformName() : metadata.platform;
+    if (!metadata.deviceName.isEmpty()) body["deviceName"] = metadata.deviceName;
+    if (!metadata.appVersion.isEmpty()) body["appVersion"] = metadata.appVersion;
+
+    sendPost("/user/guest_login", body, [callback](bool ok, const QJsonValue &data, const HttpError &err) {
+        if (!ok) {
+            if (callback) callback(false, UserInfo{}, err);
+            return;
+        }
+        if (!data.isObject()) {
+            auto error = parseError(err, QCoreApplication::translate(
+                "MeetingUI", "The sign-in response contains invalid data."));
+            if (callback) callback(false, UserInfo{}, error);
+            return;
+        }
+        const auto user = UserInfo::fromJson(data.toObject());
+        if (user.token.trimmed().isEmpty() || user.userId.trimmed().isEmpty() ||
+            user.refreshToken.trimmed().isEmpty() || user.sessionId.trimmed().isEmpty()) {
+            if (callback) callback(false, UserInfo{}, parseError(err, QCoreApplication::translate(
+                "MeetingUI", "The sign-in response is missing required credentials.")));
+            return;
+        }
+        if (callback) callback(true, user, err);
+    }, false);
+}
+
 void OpenMeetingHttpClient::registerUser(const QString &account, const QString &password,
         const QString &nickname, ResultCallback<UserInfo> callback, const QString &registrationBaseUrl) {
     if (rejectInvalidCredentials(this, account, password, callback)) return;
@@ -1108,7 +1174,6 @@ void OpenMeetingHttpClient::setMeetingHost(const QString &meetingId, const QStri
     body["meetingID"] = meetingId;
     body["userID"] = _currentUser.userId;
     body["hostUserID"] = hostUserId;
-    body["coHostUserIDs"] = QJsonArray{};
     sendPost("/meeting/set_meeting_host_info", body,
         [callback](bool ok, const QJsonValue &, const HttpError &err) {
             if (callback) callback(ok, ok, err);

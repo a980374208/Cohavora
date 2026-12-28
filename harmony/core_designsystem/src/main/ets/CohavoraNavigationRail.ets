@@ -113,6 +113,7 @@ export struct CohavoraNavigationRail {
 
   @Prop activeTabId: string = 'home';
   @Prop inMeeting: boolean = false;
+  @Prop showContactsTab: boolean = true;
   @Prop homeLabel: string = 'Home';
   @Prop contactsLabel: string = 'Contacts';
   @Prop meetingLabel: string = 'Meetings';
@@ -146,20 +147,22 @@ export struct CohavoraNavigationRail {
           }
         })
 
-        RailTabButton({
-          tabId: 'contacts',
-          label: this.contactsLabel,
-          symbolRes: $r('sys.symbol.person_2_fill'),
-          active: this.activeTabId === 'contacts',
-          badgeCount: this.contactsBadgeCount,
-          tag: CohavoraTestTags.NAV_TAB_CONTACTS,
-          accessibilityLabel: this.contactsAccessibilityLabel.length > 0
-            ? this.contactsAccessibilityLabel
-            : AppStrings.get('a11y_nav_contacts'),
-          onTap: () => {
-            this.onSelectTab('contacts');
-          }
-        })
+        if (this.showContactsTab) {
+          RailTabButton({
+            tabId: 'contacts',
+            label: this.contactsLabel,
+            symbolRes: $r('sys.symbol.person_2_fill'),
+            active: this.activeTabId === 'contacts',
+            badgeCount: this.contactsBadgeCount,
+            tag: CohavoraTestTags.NAV_TAB_CONTACTS,
+            accessibilityLabel: this.contactsAccessibilityLabel.length > 0
+              ? this.contactsAccessibilityLabel
+              : AppStrings.get('a11y_nav_contacts'),
+            onTap: () => {
+              this.onSelectTab('contacts');
+            }
+          })
+        }
 
         if (this.inMeeting) {
           RailTabButton({

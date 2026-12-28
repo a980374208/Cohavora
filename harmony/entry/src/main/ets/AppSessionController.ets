@@ -25,6 +25,8 @@ import {
   AppStrings,
   AppUpdateUiState,
   AuthSession,
+  isGuestAuthSession,
+  isLocalOnlyGuestAuthSession,
   CallPhase,
   CallSession,
   CallType,
@@ -436,6 +438,7 @@ export class AppSessionController
   private meetingVoiceOnlyMode: boolean = false;
   private meetingJoinOpGen: number = 0;
   private pendingAdmissionMeetingId: string = '';
+  private activeMeetingIsDirectLiveKit: boolean = false;
   private lastMeetingPipBindingSig: string = '';
   private catalogGeneration: number = 0;
   private catalogCoordinator: MeetingCatalogCoordinatorBridge | null = null;
@@ -932,9 +935,14 @@ export class AppSessionController
             ? this.meetingEngine.getState().meetingId
             : (this.snapshot.callSession !== null ? this.snapshot.callSession.roomName : ''));
         const currentSession: AuthSession | null = this.snapshot.session;
-        if (MeetingDisconnectNotice.shouldSendBestEffortLeave(
-          MeetingDisconnectNotice.classify(0, reasonCode || '')
-        )) {
+        const wasDirectLiveKit: boolean = this.activeMeetingIsDirectLiveKit;
+        this.activeMeetingIsDirectLiveKit = false;
+        if (
+          !wasDirectLiveKit &&
+          MeetingDisconnectNotice.shouldSendBestEffortLeave(
+            MeetingDisconnectNotice.classify(0, reasonCode || '')
+          )
+        ) {
           this.notifyLeaveMeetingBestEffort(currentSession, currentMeetingId);
         }
         const endedCallId: string = this.callCoord.handleEngineDisconnectForCall();
@@ -1795,8 +1803,12 @@ export class AppSessionController
       }
       if (s.session !== null && s.session.imToken.length > 0) {
         this.httpClient.evictIdleConnections();
+        const isGuest: boolean = isGuestAuthSession(s.session);
+        const isLocalOnlyGuest: boolean = isLocalOnlyGuestAuthSession(s.session);
         const refreshDelayMs: number = (
-          (s.session.refreshToken ?? '').length > 0 && (s.session.accessTokenExpiresAtMs ?? 0) > 0
+          !isLocalOnlyGuest &&
+          (s.session.refreshToken ?? '').length > 0 &&
+          (s.session.accessTokenExpiresAtMs ?? 0) > 0
         )
           ? AuthRequestPolicy.nextProactiveRefreshDelayMs(
               Date.now(),
@@ -1808,25 +1820,31 @@ export class AppSessionController
           : -1;
         if (refreshDelayMs >= 0 && refreshDelayMs <= 60000) {
           this.refreshAccessTokenSingleFlight('').then(() => {
-            this.eventStream.reconnectNow(true);
+            if (!isGuest) {
+              this.eventStream.reconnectNow(true);
+            }
           }).catch((err: Object) => {
             CohavoraLogger.warn(LOG_TAG, 'foreground.proactiveRefresh', err);
-            this.eventStream.reconnectNow(true);
+            if (!isGuest) {
+              this.eventStream.reconnectNow(true);
+            }
           });
-        } else {
+        } else if (!isGuest) {
           this.eventStream.reconnectNow(true);
         }
-        this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'foreground.checkActiveCall', err);
-        });
-        this.pushStore.syncToServer(this.httpClient, s.session.userId, s.session.serverBaseUrl).then((synced: boolean) => {
-          if (!synced) {
-            return this.pushStore.refreshTokenAndRegister(this.httpClient, s.session!.userId, s.session!.serverBaseUrl);
-          }
-          return '';
-        }).catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'foreground.syncPush', err);
-        });
+        if (!isGuest) {
+          this.callCoord.checkActiveIncomingCall().catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'foreground.checkActiveCall', err);
+          });
+          this.pushStore.syncToServer(this.httpClient, s.session.userId, s.session.serverBaseUrl).then((synced: boolean) => {
+            if (!synced) {
+              return this.pushStore.refreshTokenAndRegister(this.httpClient, s.session!.userId, s.session!.serverBaseUrl);
+            }
+            return '';
+          }).catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'foreground.syncPush', err);
+          });
+        }
       }
     } else {
       this.pipAndSubWindow.notifyHostBackgrounded();
@@ -2238,10 +2256,102 @@ export class AppSessionController
     return this.login(account, password, serverUrl, regUrl, allowHttp);
   }
 
-  public async guestLogin(_nickname: string, _serverUrl: string, _allowHttp: boolean): Promise<void> {
+  public async guestLogin(nickname: string, serverUrl: string, allowHttp: boolean): Promise<void> {
+    const cleanNick: string = nickname.trim().length > 0
+      ? nickname.trim()
+      : `${EntryStrings.guestPrefix()}${Math.floor(1000 + (Date.now() % 9000))}`;
+    const trimmedServer: string = serverUrl.trim();
+    if (trimmedServer.length === 0) {
+      const offlineSession: AuthSession = {
+        serverBaseUrl: this.snapshot.settings.serverUrl,
+        userId: `guest_local_${Math.floor(100000 + (Date.now() % 900000))}`,
+        account: '',
+        imToken: '',
+        chatToken: '',
+        nickname: cleanNick,
+        faceUrl: '',
+        expiresAtMs: 0,
+        allowHttpCleartext: allowHttp,
+        isGuest: true,
+        isLocalOnlyGuest: true
+      };
+      await this.completeAuthenticatedLogin(offlineSession, false, false, false);
+      this.patchSnapshot({ statusBannerText: EntryStrings.guestOfflineDirectModeInfo() });
+      return;
+    }
+
+    const evalRes: ServiceEndpointEvaluation = ServiceEndpointPolicy.evaluate(trimmedServer, allowHttp);
+    if (!evalRes.isRequestAllowed()) {
+      this.patchSnapshot({ authBusy: false, authError: evalRes.getReason() });
+      return;
+    }
+    const canonicalServer: string = evalRes.canonicalUrl;
+    const updatedSettings: UserSettings = copyUserSettings(this.snapshot.settings);
+    updatedSettings.serverUrl = canonicalServer;
+    updatedSettings.allowHttpCleartext = allowHttp;
+    await this.settingsStore.save(updatedSettings);
+    this.httpClient.configureEndpoint(canonicalServer, allowHttp);
+
+    this.patchSnapshot({
+      settings: updatedSettings,
+      authBusy: true,
+      authError: '',
+      authInfo: ''
+    });
+
+    const body: Record<string, Object> = {};
+    body['nickname'] = cleanNick;
+    body['deviceID'] = this.credentialStore.getOrCreateDeviceId();
+    body['platform'] = 'harmonyos';
+    const resolvedDevName: string = (deviceInfo.marketName && deviceInfo.marketName.length > 0)
+      ? deviceInfo.marketName
+      : ((deviceInfo.productModel && deviceInfo.productModel.length > 0)
+          ? deviceInfo.productModel
+          : (deviceInfo.brand && deviceInfo.brand.length > 0 ? deviceInfo.brand : 'HarmonyOS'));
+    body['deviceName'] = resolvedDevName;
+    body['appVersion'] = this.runtimeVersionName;
+
+    const res = await this.httpClient.postJson<AuthSession>(
+      OpenMeetingEndpoints.GUEST_LOGIN,
+      body,
+      (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseAuthSession(rec, canonicalServer, allowHttp, ''),
+      canonicalServer
+    );
+    if (res.ok && res.data !== null) {
+      res.data.isGuest = true;
+      res.data.isLocalOnlyGuest = false;
+      this.exitedFromError = false;
+      this.isColdStartLogin = false;
+      await this.completeAuthenticatedLogin(res.data, false, false, false);
+      return;
+    }
+
+    const serverUnreachable: boolean =
+      res.httpStatus === 0 || res.httpStatus === 404 || res.httpStatus >= 500 || res.errCode < 0;
+    if (serverUnreachable) {
+      const fallbackSession: AuthSession = {
+        serverBaseUrl: canonicalServer,
+        userId: `guest_local_${Math.floor(100000 + (Date.now() % 900000))}`,
+        account: '',
+        imToken: '',
+        chatToken: '',
+        nickname: cleanNick,
+        faceUrl: '',
+        expiresAtMs: 0,
+        allowHttpCleartext: allowHttp,
+        isGuest: true,
+        isLocalOnlyGuest: true
+      };
+      this.exitedFromError = false;
+      this.isColdStartLogin = false;
+      await this.completeAuthenticatedLogin(fallbackSession, false, false, false);
+      this.patchSnapshot({ statusBannerText: EntryStrings.guestOfflineDirectModeInfo() });
+      return;
+    }
+
     this.patchSnapshot({
       authBusy: false,
-      authError: EntryStrings.guestAuthRequired()
+      authError: res.errMsg.length > 0 ? res.errMsg : AppStrings.get('error_network_unavailable')
     });
   }
 
@@ -2370,7 +2480,7 @@ export class AppSessionController
       return;
     }
     const sess: AuthSession | null = this.snapshot.session;
-    if (sess === null || sess.imToken.length === 0) {
+    if (sess === null || sess.imToken.length === 0 || isGuestAuthSession(sess)) {
       return;
     }
     if (enabled) {
@@ -2544,7 +2654,9 @@ export class AppSessionController
     this.httpClient.configureEndpoint(session.serverBaseUrl, session.allowHttpCleartext);
     this.httpClient.setTrustUserCa(this.snapshot.settings.trustUserCa);
     this.httpClient.setSession(session);
-    if (persistToken && session.imToken.length > 0) {
+    const isGuest: boolean = isGuestAuthSession(session);
+    const isLocalGuest: boolean = isLocalOnlyGuestAuthSession(session);
+    if (persistToken && !isGuest && session.imToken.length > 0) {
       await this.credentialStore.saveSession(
         session,
         protectWithBiometricOverride !== undefined
@@ -2576,18 +2688,18 @@ export class AppSessionController
 
     const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
     const bioProtected: boolean = this.credentialStore.isBiometricProtected();
-    const enrollDismissed: boolean = session.imToken.length > 0
+    const enrollDismissed: boolean = (!isGuest && session.imToken.length > 0)
       ? this.credentialStore.isEnrollPromptDismissed(session.serverBaseUrl, session.userId)
       : true;
     const policyDecision = BusinessNativeBridge.biometricPolicyEvaluate({
-      hasSavedToken: persistToken ? session.imToken.length > 0 : this.snapshot.hasSavedToken,
+      hasSavedToken: !isGuest && persistToken ? session.imToken.length > 0 : this.snapshot.hasSavedToken,
       biometricProtected: bioProtected,
       deviceBiometricReady: bioAvailable,
       lockedByUser: false,
       exitedFromError: false,
       rememberAccount: this.snapshot.rememberAccount,
       enrollPromptDismissed: enrollDismissed,
-      isGuest: session.imToken.length === 0,
+      isGuest: isGuest,
       isColdStart: false,
       biometricPromptActive: this.biometricPromptActive
     });
@@ -2595,7 +2707,7 @@ export class AppSessionController
     this.runSnapshotBatch(() => {
       this.patchSnapshot({
         session: session,
-        hasSavedToken: session.imToken.length > 0 && (persistToken || this.snapshot.hasSavedToken),
+        hasSavedToken: (!isGuest && session.imToken.length > 0 && persistToken) || this.snapshot.hasSavedToken,
         biometricAvailable: bioAvailable,
         biometricProtected: bioProtected,
         biometricLoginMode: policyDecision.loginMode,
@@ -2646,7 +2758,7 @@ export class AppSessionController
     authEvt['userId'] = session.userId;
     this.automationHost.publishEvent(AUTOMATION_SUB_AUTH, 'AuthStateChanged', JSON.stringify(authEvt));
 
-    if (session.imToken.length > 0) {
+    if (!isGuest && !isLocalGuest && session.imToken.length > 0) {
       this.eventStream.start(
         session.serverBaseUrl,
         session.imToken,
@@ -2696,7 +2808,10 @@ export class AppSessionController
   }
 
   private handleCredentialRejectedV2(authRev: number, rejectionV2: CredentialRejectionV2): void {
-    if (authRev !== this.httpClient.currentAuthRevision()) {
+    if (
+      authRev !== this.httpClient.currentAuthRevision() ||
+      isLocalOnlyGuestAuthSession(this.snapshot.session)
+    ) {
       return;
     }
     const effect = BusinessNativeBridge.biometricPolicyOnServerRejection(rejectionV2);
@@ -2813,11 +2928,15 @@ export class AppSessionController
             accessTokenExpiresAtMs: nextAccessExp,
             refreshTokenExpiresAtMs: nextRefreshExp,
             serverClockOffsetMs: nextClockOffset,
-            initialActiveSessions: latest.initialActiveSessions
+            initialActiveSessions: latest.initialActiveSessions,
+            isGuest: latest.isGuest,
+            isLocalOnlyGuest: latest.isLocalOnlyGuest
           };
           this.httpClient.updateRefreshedSession(updated);
-          this.eventStream.updateToken(updated.imToken);
-          if (this.snapshot.rememberAccount) {
+          if (!isGuestAuthSession(updated)) {
+            this.eventStream.updateToken(updated.imToken);
+          }
+          if (this.snapshot.rememberAccount && !isGuestAuthSession(updated)) {
             try {
               await this.credentialStore.saveSession(updated);
             } catch (saveErr) {
@@ -2912,6 +3031,13 @@ export class AppSessionController
     this.copilotCoord.clearCallerBeforeAiSettings();
     this.callCoord.unregisterDeclineReceiver();
     const oldSession: AuthSession | null = this.snapshot.session;
+    const wasGuest: boolean = isGuestAuthSession(oldSession);
+    const effectiveClearSaved: boolean = !wasGuest && clearSavedCredentials;
+    const effectiveClearBio: boolean = !wasGuest && clearBiometricBinding;
+    const effectiveLockedByUser: boolean = !wasGuest && setLockedByUser;
+    const effectiveUnbindPush: boolean = !wasGuest && unbindPush;
+    const effectiveNotifyServer: boolean = notifyServer && !isLocalOnlyGuestAuthSession(oldSession);
+    this.activeMeetingIsDirectLiveKit = false;
     this.networkBoost.deactivate();
     this.eventStream.stop();
     await this.meetingEngine.leaveMeeting('logout');
@@ -2920,7 +3046,7 @@ export class AppSessionController
     await this.pipAndSubWindow.cleanupAll();
     await this.shareFloatingController.hide();
 
-    if (oldSession !== null && unbindPush) {
+    if (oldSession !== null && effectiveUnbindPush) {
       this.pushStore.unregisterDetached(
         this.httpClient,
         oldSession.serverBaseUrl,
@@ -2930,7 +3056,7 @@ export class AppSessionController
     }
 
     if (oldSession !== null && oldSession.imToken.length > 0) {
-      if (notifyServer) {
+      if (effectiveNotifyServer) {
         const body: Record<string, Object> = {};
         body['userID'] = oldSession.userId;
         this.httpClient.postJson<boolean>(
@@ -2942,7 +3068,7 @@ export class AppSessionController
           CohavoraLogger.debug(LOG_TAG, 'logout.notifyServer', CohavoraLogger.formatSafeError(err));
         });
       }
-      if (clearSavedCredentials || clearBiometricBinding) {
+      if (effectiveClearSaved || effectiveClearBio) {
         await this.credentialStore.clearSession(oldSession.serverBaseUrl, oldSession.userId);
         try {
           await this.contactsCache.clearScope(AccountScope.create(oldSession.serverBaseUrl, oldSession.userId));
@@ -2950,7 +3076,7 @@ export class AppSessionController
           CohavoraLogger.warn(LOG_TAG, 'logout.clearContactsScope', clearErr as Object);
         }
       }
-    } else if (clearSavedCredentials || clearBiometricBinding) {
+    } else if (effectiveClearSaved || effectiveClearBio) {
       await this.credentialStore.clearActiveSession();
       const savedAcct: string = this.snapshot.savedAccount.trim();
       const serverBase: string = this.snapshot.settings.serverUrl.trim();
@@ -2962,7 +3088,12 @@ export class AppSessionController
         }
       }
     }
-    await this.credentialStore.setLockedByUser(setLockedByUser);
+    if (!wasGuest) {
+      await this.credentialStore.setLockedByUser(effectiveLockedByUser);
+    }
+    const evaluatedLockedByUser: boolean = wasGuest
+      ? this.credentialStore.isLockedByUser()
+      : effectiveLockedByUser;
     this.httpClient.setSession(null);
 
     this.callCoord.closeForLogout();
@@ -2988,13 +3119,13 @@ export class AppSessionController
     this.copilotCoord.setE2eeAuthorized(false);
 
     const bioAvailable: boolean = AuthBiometricHelper.isDeviceBiometricReady();
-    const bioProtected: boolean = !clearBiometricBinding && this.credentialStore.isBiometricProtected();
-    const hasSaved: boolean = !clearSavedCredentials && await this.credentialStore.hasSavedSessionAvailable();
+    const bioProtected: boolean = !effectiveClearBio && this.credentialStore.isBiometricProtected();
+    const hasSaved: boolean = !effectiveClearSaved && await this.credentialStore.hasSavedSessionAvailable();
     const decision = BusinessNativeBridge.biometricPolicyEvaluate({
       hasSavedToken: hasSaved,
       biometricProtected: bioProtected,
       deviceBiometricReady: bioAvailable,
-      lockedByUser: setLockedByUser,
+      lockedByUser: evaluatedLockedByUser,
       exitedFromError: this.exitedFromError,
       rememberAccount: this.snapshot.rememberAccount,
       enrollPromptDismissed: false,
@@ -3077,6 +3208,20 @@ export class AppSessionController
         this.joinMeeting(code, password, micOn, camOn, e2eeEnabled, e2eeKey).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'homeCb.joinMeeting', err);
         });
+      },
+      onJoinDirectLiveKit: (
+        livekitUrl: string,
+        livekitToken: string,
+        roomLabel: string,
+        micOn: boolean,
+        camOn: boolean,
+        e2eeEnabled: boolean,
+        e2eeKey: string
+      ) => {
+        this.joinDirectLiveKit(livekitUrl, livekitToken, roomLabel, micOn, camOn, e2eeEnabled, e2eeKey)
+          .catch((err: Object) => {
+            CohavoraLogger.warn(LOG_TAG, 'homeCb.joinDirectLiveKit', err);
+          });
       },
       onScheduleMeeting: (
         title: string,
@@ -3308,7 +3453,7 @@ export class AppSessionController
 
   private async refreshProfileAndCatalog(rev: number): Promise<void> {
     const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0) {
+    if (session === null || session.imToken.length === 0 || isGuestAuthSession(session)) {
       return;
     }
     const bridge = this.catalogCoordinator;
@@ -3457,6 +3602,11 @@ export class AppSessionController
     if (session === null) {
       return false;
     }
+    if (isLocalOnlyGuestAuthSession(session)) {
+      this.patchSnapshot({ statusBannerText: EntryStrings.guestOfflineQuickMeetingBlocked() });
+      return false;
+    }
+    this.activeMeetingIsDirectLiveKit = false;
     this.meetingJoinOpGen += 1;
     const opGen: number = this.meetingJoinOpGen;
     this.pendingAdmissionMeetingId = '';
@@ -3521,9 +3671,11 @@ export class AppSessionController
         resolvedKey,
         opGen
       );
-      this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
-        CohavoraLogger.warn(LOG_TAG, 'createImmediate.refreshCatalog', err);
-      });
+      if (!isGuestAuthSession(session)) {
+        this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'createImmediate.refreshCatalog', err);
+        });
+      }
       return entered;
     } finally {
       if (opGen === this.meetingJoinOpGen) {
@@ -3545,6 +3697,11 @@ export class AppSessionController
     if (session === null || cleanCode.length === 0) {
       return false;
     }
+    if (isLocalOnlyGuestAuthSession(session)) {
+      this.patchSnapshot({ statusBannerText: EntryStrings.guestOfflineQuickMeetingBlocked() });
+      return false;
+    }
+    this.activeMeetingIsDirectLiveKit = false;
     this.meetingJoinOpGen += 1;
     const opGen: number = this.meetingJoinOpGen;
     this.pendingAdmissionMeetingId = cleanCode;
@@ -3618,6 +3775,56 @@ export class AppSessionController
     } finally {
       if (opGen === this.meetingJoinOpGen) {
         this.pendingAdmissionMeetingId = '';
+        this.patchSnapshot({ actionBusy: false });
+      }
+    }
+  }
+
+  public async joinDirectLiveKit(
+    livekitUrl: string,
+    livekitToken: string,
+    roomLabel: string,
+    micOn: boolean,
+    camOn: boolean,
+    e2eeEnabled: boolean,
+    e2eeKey: string
+  ): Promise<boolean> {
+    const session: AuthSession | null = this.snapshot.session;
+    const cleanUrl: string = livekitUrl.trim();
+    const cleanToken: string = livekitToken.trim();
+    if (session === null || cleanUrl.length === 0 || cleanToken.length === 0) {
+      return false;
+    }
+    const cleanRoom: string = roomLabel.trim().length > 0 ? roomLabel.trim() : 'livekit_room';
+    this.meetingJoinOpGen += 1;
+    const opGen: number = this.meetingJoinOpGen;
+    this.pendingAdmissionMeetingId = '';
+    this.activeMeetingIsDirectLiveKit = true;
+    this.patchSnapshot({ actionBusy: true });
+    try {
+      const creds: LiveKitJoinCredentials = {
+        meetingId: cleanRoom,
+        meetingNumber: cleanRoom,
+        title: cleanRoom,
+        hostUserId: '',
+        livekitUrl: cleanUrl,
+        livekitToken: cleanToken,
+        e2eeRequired: e2eeEnabled
+      };
+      const entered: boolean = await this.enterMeetingWithCredentials(
+        creds,
+        micOn,
+        camOn,
+        e2eeEnabled,
+        e2eeKey.trim(),
+        opGen
+      );
+      if (!entered && opGen === this.meetingJoinOpGen) {
+        this.activeMeetingIsDirectLiveKit = false;
+      }
+      return entered;
+    } finally {
+      if (opGen === this.meetingJoinOpGen) {
         this.patchSnapshot({ actionBusy: false });
       }
     }
@@ -3757,7 +3964,13 @@ export class AppSessionController
 
   private notifyLeaveMeetingBestEffort(session: AuthSession | null, meetingId: string): void {
     const cleanId: string = meetingId.trim();
-    if (session === null || session.imToken.length === 0 || cleanId.length === 0) {
+    if (
+      this.activeMeetingIsDirectLiveKit ||
+      session === null ||
+      isLocalOnlyGuestAuthSession(session) ||
+      session.imToken.length === 0 ||
+      cleanId.length === 0
+    ) {
       return;
     }
     const leaveBody: Record<string, Object> = {};
@@ -3794,7 +4007,15 @@ export class AppSessionController
     await this.shareFloatingController.hide();
     await this.meetingEngine.leaveMeeting(endAllForRoom ? 'host_ended' : 'user_left');
 
-    if (session !== null && session.imToken.length > 0 && currentId.length > 0) {
+    const wasDirectLiveKit: boolean = this.activeMeetingIsDirectLiveKit;
+    this.activeMeetingIsDirectLiveKit = false;
+    if (
+      !wasDirectLiveKit &&
+      session !== null &&
+      !isLocalOnlyGuestAuthSession(session) &&
+      session.imToken.length > 0 &&
+      currentId.length > 0
+    ) {
       if (endAllForRoom) {
         const endBody: Record<string, Object> = {};
         endBody['meetingID'] = currentId;
@@ -3815,9 +4036,11 @@ export class AppSessionController
           (_r: Record<string, Object>) => true
         );
       }
-      this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
-        CohavoraLogger.warn(LOG_TAG, 'leaveOrEnd.refreshCatalog', err);
-      });
+      if (!isGuestAuthSession(session)) {
+        this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'leaveOrEnd.refreshCatalog', err);
+        });
+      }
     }
 
     await this.continuousTask.stop();
@@ -3854,6 +4077,10 @@ export class AppSessionController
   ): Promise<Record<string, Object> | null> {
     const session: AuthSession | null = this.snapshot.session;
     if (session === null) {
+      return null;
+    }
+    if (isGuestAuthSession(session)) {
+      this.patchSnapshot({ statusBannerText: EntryStrings.guestScheduleBlocked() });
       return null;
     }
     const cleanRepeat: string = repeatType.trim().length > 0 ? repeatType.trim() : 'None';
@@ -3962,7 +4189,7 @@ export class AppSessionController
     signature: string
   ): Promise<boolean> {
     const session: AuthSession | null = this.snapshot.session;
-    if (session === null || session.imToken.length === 0) {
+    if (session === null || session.imToken.length === 0 || isGuestAuthSession(session)) {
       return false;
     }
     const body: Record<string, Object> = {};
@@ -4145,7 +4372,11 @@ export class AppSessionController
   private startMeetingHostRefresh(meetingId: string): void {
     this.stopMeetingHostRefresh();
     const cleanId: string = meetingId.trim();
-    if (cleanId.length === 0) {
+    if (
+      cleanId.length === 0 ||
+      this.activeMeetingIsDirectLiveKit ||
+      isLocalOnlyGuestAuthSession(this.snapshot.session)
+    ) {
       return;
     }
     const pollGen: number = this.hostRefreshGeneration;
@@ -4154,7 +4385,12 @@ export class AppSessionController
         return;
       }
       const session: AuthSession | null = this.snapshot.session;
-      if (session === null || session.imToken.length === 0) {
+      if (
+        session === null ||
+        session.imToken.length === 0 ||
+        this.activeMeetingIsDirectLiveKit ||
+        isLocalOnlyGuestAuthSession(session)
+      ) {
         return;
       }
       if (this.snapshot.meetingState.meetingId !== cleanId && this.meetingEngine.getState().meetingId !== cleanId) {
@@ -6850,7 +7086,11 @@ export class AppSessionController
   }
 
   public areAccountToolsAllowed(): boolean {
-    return this.snapshot.settings.copilotAllowAccountTools && this.snapshot.session !== null;
+    return (
+      this.snapshot.settings.copilotAllowAccountTools &&
+      this.snapshot.session !== null &&
+      !isGuestAuthSession(this.snapshot.session)
+    );
   }
 
   public getMeetingState(): MeetingUiState {

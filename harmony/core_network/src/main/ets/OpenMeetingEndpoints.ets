@@ -5,6 +5,7 @@ import { BusinessNativeBridge } from 'core_kernel';
 
 export class OpenMeetingEndpoints {
   public static readonly LOGIN: string = '/user/login';
+  public static readonly GUEST_LOGIN: string = '/user/guest_login';
   public static readonly LOGOUT: string = '/user/logout';
   public static readonly REGISTER: string = '/admin/user/register';
   public static readonly USER_GET_PROFILE: string = '/user/get_profile';

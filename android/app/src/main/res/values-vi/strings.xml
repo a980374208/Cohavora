@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Chú thích</string>
     <string name="app_overlay_annotation_viewers_only">Chú thích\nChỉ người xem thấy</string>
     <string name="app_unsupported_call">Loại cuộc gọi không được hỗ trợ</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Không thể kết nối máy chủ; đã vào chế độ khách ngoại tuyến (hỗ trợ vào trực tiếp bằng LiveKit URL + Token).</string>
+    <string name="app_guest_offline_quick_blocked">Máy chủ ngoại tuyến: dùng Tham gia &gt; Kết nối LiveKit trực tiếp nâng cao (URL + Token) hoặc đăng nhập lại.</string>
+    <string name="app_guest_schedule_requires_account">Phiên khách có thể tham gia hoặc tạo cuộc họp nhanh. Hãy đăng nhập tài khoản để đặt lịch.</string>
 </resources>

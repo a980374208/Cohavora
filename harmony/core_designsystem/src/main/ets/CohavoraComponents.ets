@@ -666,6 +666,7 @@ export struct FloatingGlassNavBar {
 
   @Prop activeTabId: string = 'home';
   @Prop inMeeting: boolean = false;
+  @Prop showContactsTab: boolean = true;
   @Prop homeLabel: string = 'Meetings';
   @Prop contactsLabel: string = 'Contacts';
   @Prop meetingLabel: string = 'In Meeting';
@@ -679,18 +680,25 @@ export struct FloatingGlassNavBar {
   onSelectTab: (tabId: string) => void = (_tabId: string) => {};
 
   private tabCount(): number {
-    return this.inMeeting ? 4 : 3;
+    let count: number = 2; // home + settings
+    if (this.showContactsTab) {
+      count += 1;
+    }
+    if (this.inMeeting) {
+      count += 1;
+    }
+    return count;
   }
 
   private resolveActiveIndex(): number {
-    if (this.activeTabId === 'contacts') {
+    if (this.activeTabId === 'contacts' && this.showContactsTab) {
       return 1;
     }
-    if (this.activeTabId === 'meeting') {
-      return this.inMeeting ? 2 : 0;
+    if (this.activeTabId === 'meeting' && this.inMeeting) {
+      return this.showContactsTab ? 2 : 1;
     }
     if (this.activeTabId === 'settings') {
-      return this.inMeeting ? 3 : 2;
+      return this.tabCount() - 1;
     }
     return 0;
   }
@@ -733,21 +741,23 @@ export struct FloatingGlassNavBar {
             })
             .layoutWeight(1)
 
-            FloatingNavTabPill({
-              tabId: 'contacts',
-              active: this.activeTabId === 'contacts',
-              fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'contacts',
-              label: this.contactsLabel,
-              tag: CohavoraTestTags.NAV_TAB_CONTACTS,
-              badgeCount: this.contactsBadgeCount,
-              accessibilityLabel: this.contactsAccessibilityLabel.length > 0
-                ? this.contactsAccessibilityLabel
-                : AppStrings.get('a11y_nav_contacts'),
-              onTap: () => {
-                this.onSelectTab('contacts');
-              }
-            })
-            .layoutWeight(1)
+            if (this.showContactsTab) {
+              FloatingNavTabPill({
+                tabId: 'contacts',
+                active: this.activeTabId === 'contacts',
+                fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'contacts',
+                label: this.contactsLabel,
+                tag: CohavoraTestTags.NAV_TAB_CONTACTS,
+                badgeCount: this.contactsBadgeCount,
+                accessibilityLabel: this.contactsAccessibilityLabel.length > 0
+                  ? this.contactsAccessibilityLabel
+                  : AppStrings.get('a11y_nav_contacts'),
+                onTap: () => {
+                  this.onSelectTab('contacts');
+                }
+              })
+              .layoutWeight(1)
+            }
 
             if (this.inMeeting) {
               FloatingNavTabPill({

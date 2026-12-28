@@ -268,6 +268,8 @@ export struct HomeScreen {
   @Prop @Watch('onActiveSessionsPropChanged') activeSessions: Array<ActiveSessionInfo> = [];
   @Prop activeSessionsLoading: boolean = false;
   @Prop revokingSessionId: string = '';
+  @Prop isGuestSession: boolean = false;
+  @Prop isLocalOnlyGuest: boolean = false;
   callbacks: HomeCallbacks = createDefaultHomeCallbacks();
 
   onJoinMeetingAndShare: (
@@ -335,6 +337,9 @@ export struct HomeScreen {
   @State joinCamOn: boolean = false;
   @State joinE2eeOn: boolean = false;
   @State joinE2eeKeyDraft: string = '';
+  @State joinDirectExpanded: boolean = false;
+  @State joinDirectUrlDraft: string = 'ws://127.0.0.1:7880';
+  @State joinDirectTokenDraft: string = '';
   @State joinErrorText: string = '';
 
   @State wsCodeDraft: string = '';
@@ -491,6 +496,9 @@ export struct HomeScreen {
   }
 
   private openActiveSessionsSheet(): void {
+    if (this.isGuestSession) {
+      return;
+    }
     this.syncActiveSessionsDataSource();
     this.activeSheet = HomeActiveSheet.ACTIVE_SESSIONS;
     this.sheetVisible = true;
@@ -642,6 +650,8 @@ export struct HomeScreen {
     this.joinCamOn = this.userSettings.defaultCameraOn;
     this.joinE2eeOn = this.userSettings.e2eeEnabled;
     this.joinE2eeKeyDraft = this.userSettings.e2eeEnabled ? this.savedE2eeKey : '';
+    this.joinDirectExpanded = this.isLocalOnlyGuest;
+    this.joinDirectTokenDraft = '';
     this.joinErrorText = '';
     this.activeSheet = HomeActiveSheet.JOIN;
     this.sheetVisible = true;
@@ -654,6 +664,8 @@ export struct HomeScreen {
     this.joinCamOn = false;
     this.joinE2eeOn = this.userSettings.e2eeEnabled;
     this.joinE2eeKeyDraft = this.userSettings.e2eeEnabled ? this.savedE2eeKey : '';
+    this.joinDirectExpanded = this.isLocalOnlyGuest;
+    this.joinDirectTokenDraft = '';
     this.joinErrorText = '';
     this.activeSheet = HomeActiveSheet.JOIN;
     this.sheetVisible = true;
@@ -756,6 +768,10 @@ export struct HomeScreen {
   }
 
   private openScheduleSheet(): void {
+    if (this.isGuestSession) {
+      this.toastText = this.t('guest_schedule_requires_account');
+      return;
+    }
     this.editingMeetingId = '';
     this.editingScheduleE2eeConfirmed = null;
     this.scheduleTitleDraft = this.t('schedule_default_title');
@@ -822,6 +838,9 @@ export struct HomeScreen {
   }
 
   private openEditProfileSheet(): void {
+    if (this.isGuestSession) {
+      return;
+    }
     this.profileNickDraft = this.displayName;
     this.profileEmailDraft = this.profileEmail;
     this.profilePhoneDraft = this.profilePhone;
@@ -960,12 +979,48 @@ export struct HomeScreen {
   private async submitJoinMeeting(): Promise<void> {
     const cleanCode: string = normalizeMeetingCodeInput(this.joinCodeDraft);
     const trimmedKey: string = this.joinE2eeKeyDraft.trim();
-    if (cleanCode.length === 0) {
-      this.joinErrorText = this.t('err_invalid_code');
-      return;
-    }
+    const directToken: string = this.joinDirectTokenDraft.trim();
+    const directUrl: string = this.joinDirectUrlDraft.trim();
+    const useDirectLiveKit: boolean = this.joinDirectExpanded && directToken.length > 0;
     if (this.joinE2eeOn && !isValidE2eeAsciiKey(trimmedKey)) {
       this.joinErrorText = this.t('err_e2ee_key_invalid');
+      return;
+    }
+    if (useDirectLiveKit) {
+      if (directUrl.length === 0) {
+        this.joinErrorText = this.t('err_direct_url_empty');
+        return;
+      }
+      const micOnDirect: boolean = this.joinMicOn;
+      const camOnDirect: boolean = this.joinCamOn;
+      const e2eeOnDirect: boolean = this.joinE2eeOn;
+      const roomLabel: string = cleanCode.length > 0 ? cleanCode : 'livekit_room';
+      const okPermDirect: boolean = await this.requestPrejoinPermissions(micOnDirect, camOnDirect);
+      if (!okPermDirect) {
+        this.toastText = this.t('err_media_permission_denied');
+      }
+      this.joinErrorText = '';
+      this.closeSheet();
+      if (this.callbacks.onJoinDirectLiveKit !== undefined) {
+        this.callbacks.onJoinDirectLiveKit(
+          directUrl,
+          directToken,
+          roomLabel,
+          micOnDirect && okPermDirect,
+          camOnDirect && okPermDirect,
+          e2eeOnDirect,
+          trimmedKey
+        );
+      }
+      return;
+    }
+    if (this.isLocalOnlyGuest) {
+      this.joinDirectExpanded = true;
+      this.joinErrorText = this.t('err_offline_guest_requires_token');
+      return;
+    }
+    if (cleanCode.length === 0) {
+      this.joinErrorText = this.t('err_invalid_code');
       return;
     }
     const pwd: string = this.joinPasswordDraft;
@@ -1056,10 +1111,12 @@ export struct HomeScreen {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: 160 })
-            SymbolGlyph($r('sys.symbol.square_and_pencil'))
-              .fontSize(13)
-              .fontColor([this.palette().textSub])
-              .accessibilityLevel('no')
+            if (!this.isGuestSession) {
+              SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                .fontSize(13)
+                .fontColor([this.palette().textSub])
+                .accessibilityLevel('no')
+            }
           }
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
@@ -1457,6 +1514,72 @@ export struct HomeScreen {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
+      }
+
+      Row() {
+        Text(
+          this.joinDirectExpanded
+            ? this.t('join_direct_toggle_expanded')
+            : this.t('join_direct_toggle_collapsed')
+        )
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().accent)
+      }
+      .id(CohavoraTestTags.HOME_JOIN_DIRECT_TOGGLE)
+      .width('100%')
+      .padding({ top: 4, bottom: 4 })
+      .accessibilityText(
+        this.joinDirectExpanded
+          ? this.t('join_direct_toggle_expanded')
+          : this.t('join_direct_toggle_collapsed')
+      )
+      .onClick(() => {
+        this.joinDirectExpanded = !this.joinDirectExpanded;
+        this.joinErrorText = '';
+      })
+
+      if (this.joinDirectExpanded) {
+        Column({ space: 8 }) {
+          Column({ space: 4 }) {
+            Text(this.t('join_direct_url_label'))
+              .fontSize(12)
+              .fontColor(this.palette().textSub)
+            TextInput({ text: this.joinDirectUrlDraft, placeholder: this.t('join_direct_url_placeholder') })
+              .id(CohavoraTestTags.HOME_JOIN_DIRECT_URL_INPUT)
+              .width('100%')
+              .height(44)
+              .borderRadius(14)
+              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().text)
+              .onChange((val: string) => {
+                this.joinDirectUrlDraft = val;
+                this.joinErrorText = '';
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 4 }) {
+            Text(this.t('join_direct_token_label'))
+              .fontSize(12)
+              .fontColor(this.palette().textSub)
+            TextInput({ text: this.joinDirectTokenDraft, placeholder: this.t('join_direct_token_placeholder') })
+              .id(CohavoraTestTags.HOME_JOIN_DIRECT_TOKEN_INPUT)
+              .width('100%')
+              .height(44)
+              .borderRadius(14)
+              .backgroundColor(this.palette().surfaceAlt)
+              .fontColor(this.palette().text)
+              .onChange((val: string) => {
+                this.joinDirectTokenDraft = val;
+                this.joinErrorText = '';
+              })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
       }
 
       if (this.joinErrorText.length > 0) {

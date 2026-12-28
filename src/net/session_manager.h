@@ -191,8 +191,8 @@ public:
 
     // Persisted login and network configuration
     QString savedAccount() const { return _savedAccount; }
-    bool isRememberSession() const { return _rememberSession; }
-    bool isAutoLogin() const { return _autoLogin; }
+    bool isRememberSession() const { return _rememberSession && (!isLoggedIn() || !isGuestSession()); }
+    bool isAutoLogin() const { return _autoLogin && (!isLoggedIn() || !isGuestSession()); }
     QString serverBaseUrl() const { return _serverBaseUrl; }
     QString registrationServerBaseUrl(const QString &serviceUrl = {}) const;
     bool allowInsecureHttp() const { return _allowInsecureHttp; }
@@ -294,9 +294,14 @@ public:
                       std::function<void(bool success, const QString &errMsg, const UserInfo &user)> callback);
 
     bool isGuestSession() const;
+    bool isLocalOnlyGuestSession() const;
     void updateUserPassword(const QString &currentPassword,
                             const QString &newPassword,
                             std::function<void(bool success, const QString &errMsg)> callback);
+
+    // Server-backed ephemeral guest session with automatic local-only direct-LiveKit fallback when server is unreachable
+    void loginWithGuestSession(const QString &nickname,
+                               std::function<void(bool success, bool localOnlyFallback, const QString &errMsg)> callback);
 
     // Guest / offline debug join mode
     void loginAsGuest(const QString &nickname, const QString &customUserId = QString());
@@ -362,6 +367,7 @@ private:
     QString _savedAccount;
     bool _rememberSession = false;
     bool _autoLogin = false;
+    bool _isGuestSession = false;
     bool _sessionInvalidating = false;
     bool _settingsLoaded = false;
     bool _loginPending = false;

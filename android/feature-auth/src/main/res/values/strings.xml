@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Registration &amp; Auth Server</string>
     <string name="auth_allow_http_title">Allow insecure HTTP (debug)</string>
     <string name="auth_allow_http_subtitle">For localhost or LAN debugging only; keep off in production</string>
+    <string name="auth_tab_guest_login">Guest</string>
+    <string name="auth_guest_hint">Join meetings or start a Quick Meeting as a guest without creating an account.</string>
+    <string name="auth_guest_nickname_label">Guest Display Name</string>
+    <string name="auth_guest_nickname_placeholder">Enter display name (e.g. Alice)</string>
+    <string name="auth_guest_submit_btn">Continue as Guest</string>
+    <string name="auth_guest_signing_in_btn">Starting guest session…</string>
 </resources>

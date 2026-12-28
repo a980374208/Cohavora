@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">註冊與驗證伺服器</string>
     <string name="auth_allow_http_title">允許不安全的 HTTP（偵錯）</string>
     <string name="auth_allow_http_subtitle">僅供本機或區域網路除錯使用，正式環境請保持關閉</string>
+    <string name="auth_tab_guest_login">訪客存取</string>
+    <string name="auth_guest_hint">無需註冊帳號，輸入顯示暱稱即可作為訪客加入會議或發起快速會議。</string>
+    <string name="auth_guest_nickname_label">訪客暱稱</string>
+    <string name="auth_guest_nickname_placeholder">請輸入參會顯示名稱（如 Alice）</string>
+    <string name="auth_guest_submit_btn">以訪客身分繼續</string>
+    <string name="auth_guest_signing_in_btn">正在進入訪客工作階段…</string>
 </resources>

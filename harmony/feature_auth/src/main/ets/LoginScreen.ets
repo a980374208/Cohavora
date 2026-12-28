@@ -763,7 +763,7 @@ export struct LoginScreen {
                 this.renderSegmentTab(AuthMode.Account, this.t('tab_account'), CohavoraTestTags.LOGIN_TAB_ACCOUNT)
                 this.renderSegmentTab(AuthMode.Register, this.t('tab_register'), CohavoraTestTags.LOGIN_TAB_REGISTER)
                 if (this.showGuestTab) {
-                  this.renderSegmentTab(AuthMode.Guest, this.t('tab_guest'), 'cohavora_login_tab_guest')
+                  this.renderSegmentTab(AuthMode.Guest, this.t('tab_guest'), CohavoraTestTags.LOGIN_TAB_GUEST)
                 }
               }
               .width('100%')

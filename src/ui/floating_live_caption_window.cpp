@@ -11,6 +11,7 @@
 #include "src/ui/style/style_primitives.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QMouseEvent>
@@ -87,7 +88,7 @@ FloatingLiveCaptionWindow::FloatingLiveCaptionWindow(QWidget *parent)
     _closeButton->setFixedSize(22, 22);
     _closeButton->setFocusPolicy(Qt::NoFocus);
     _closeButton->setCursor(Qt::PointingHandCursor);
-    _closeButton->setToolTip(QCoreApplication::translate("MeetingUI", "Hide"));
+    refreshUiText();
     connect(_closeButton, &QToolButton::clicked, this, &FloatingLiveCaptionWindow::hideRequested);
     row->addWidget(_closeButton);
 
@@ -176,6 +177,22 @@ void FloatingLiveCaptionWindow::repositionOnScreen() {
     move(xPos, yPos);
 }
 
+void FloatingLiveCaptionWindow::refreshUiText() {
+    const QString windowName = QCoreApplication::translate("MeetingUI", "Live Translation");
+    if (accessibleName() != windowName) {
+        setAccessibleName(windowName);
+    }
+    if (_closeButton) {
+        const QString hideTip = QCoreApplication::translate("MeetingUI", "Hide");
+        if (_closeButton->toolTip() != hideTip) {
+            _closeButton->setToolTip(hideTip);
+        }
+        if (_closeButton->accessibleName() != _closeButton->toolTip()) {
+            _closeButton->setAccessibleName(_closeButton->toolTip());
+        }
+    }
+}
+
 void FloatingLiveCaptionWindow::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
     Platform::ApplyFloatingOverlayWindowStyle(winId(), /*noActivate=*/true, /*topMost=*/true);
@@ -183,6 +200,13 @@ void FloatingLiveCaptionWindow::showEvent(QShowEvent *event) {
     repositionOnScreen();
     if (event && !event->spontaneous()) {
         AppTheme::startWindowFadeIn(*this, 140);
+    }
+}
+
+void FloatingLiveCaptionWindow::changeEvent(QEvent *event) {
+    QWidget::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        refreshUiText();
     }
 }
 

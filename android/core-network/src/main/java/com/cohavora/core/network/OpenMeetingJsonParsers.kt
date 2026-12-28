@@ -147,7 +147,9 @@ object OpenMeetingJsonParsers {
             accessTokenExpiresAtMs = data.safeLong("accessTokenExpiresAtMs", 0L),
             refreshTokenExpiresAtMs = data.safeLong("refreshTokenExpiresAtMs", 0L),
             serverClockOffsetMs = clockOffsetMs,
-            initialActiveSessions = parseActiveSessionArray(data.optJSONArray("activeSessions"))
+            initialActiveSessions = parseActiveSessionArray(data.optJSONArray("activeSessions")),
+            isGuest = (data.opt("isGuest") as? Boolean == true) || userId.startsWith("guest_"),
+            isLocalOnlyGuest = false
         )
     }
 

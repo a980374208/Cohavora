@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Server Registrasi &amp; Autentikasi</string>
     <string name="auth_allow_http_title">Izinkan HTTP tidak aman (debug)</string>
     <string name="auth_allow_http_subtitle">Hanya untuk debugging localhost atau LAN; biarkan nonaktif di produksi</string>
+    <string name="auth_tab_guest_login">Tamu</string>
+    <string name="auth_guest_hint">Gabung rapat atau mulai Rapat Cepat sebagai tamu tanpa membuat akun.</string>
+    <string name="auth_guest_nickname_label">Nama Tampilan Tamu</string>
+    <string name="auth_guest_nickname_placeholder">Masukkan nama tampilan (mis. Alice)</string>
+    <string name="auth_guest_submit_btn">Lanjutkan sebagai Tamu</string>
+    <string name="auth_guest_signing_in_btn">Memulai sesi tamu…</string>
 </resources>

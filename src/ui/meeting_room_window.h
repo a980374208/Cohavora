@@ -300,6 +300,7 @@ private:
     bool _sharedReturnPending = false;
     bool _receiveRemoteVideo = true;
 	void setupVideoPagingControls();
+	void peekActiveVideoPager();
 	void setupLiveCaptionBanner();
 	void onMeetingTranscriptionReceived(const OpenMeeting::MeetingTranscriptItem &item);
 	void clearLiveCaption();

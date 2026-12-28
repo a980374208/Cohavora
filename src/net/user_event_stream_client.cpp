@@ -653,7 +653,8 @@ void UserEventStreamClient::setManualPresenceStatus(PresenceStatus status) {
 
 void UserEventStreamClient::start() {
     _started = true;
-    if (!_session.isLoggedIn() || _session.token().isEmpty() || _session.serverBaseUrl().isEmpty()) {
+    if (!_session.isLoggedIn() || _session.isGuestSession() ||
+        _session.token().isEmpty() || _session.serverBaseUrl().isEmpty()) {
         return;
     }
     const auto authGen = _session.authGeneration();

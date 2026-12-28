@@ -507,7 +507,7 @@ void MeetingCatalogController::handleAccountChange(bool reload) {
     emit detailChanged();
     if (!self) return;
     emit writeStateChanged();
-    if (!self || !reload || !_session.isLoggedIn()) return;
+    if (!self || !reload || !_session.isLoggedIn() || _session.isGuestSession()) return;
     refreshUpcoming();
     if (self && _session.isLoggedIn()) refreshHistory();
 }

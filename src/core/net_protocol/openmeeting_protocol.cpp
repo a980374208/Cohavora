@@ -127,9 +127,10 @@ BusinessErrorKey ErrorKeyForBusinessCode(int32_t code) noexcept {
     }
 }
 
-constexpr std::array<HttpRouteSpec, 38> kRoutes = {{
+constexpr std::array<HttpRouteSpec, 39> kRoutes = {{
     // Auth / User
     {"/user/login", false, false, false, false},
+    {"/user/guest_login", false, false, false, false},
     {"/user/refresh_token", false, false, false, false},
     {"/user/sessions", true, true, false, false},
     {"/user/revoke_session", true, false, false, false},

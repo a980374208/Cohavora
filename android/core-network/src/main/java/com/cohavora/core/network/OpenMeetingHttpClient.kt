@@ -202,6 +202,49 @@ class OpenMeetingHttpClient internal constructor(
         }
     }
 
+    suspend fun guestLogin(
+        nickname: String,
+        deviceId: String = "",
+        deviceName: String = "",
+        appVersion: String = ""
+    ): ApiResult<AuthUserSession> {
+        val trimmedNick = nickname.trim().ifBlank { "Guest" }
+        val (rev, endpoint, insecure) = synchronized(this) {
+            Triple(authRevisionCounter.incrementAndGet(), baseUrl, allowInsecureHttp)
+        }
+        val body = JSONObject()
+            .put("nickname", trimmedNick)
+            .put("platform", "android")
+            .put("deviceID", deviceId.ifBlank { standaloneDeviceId })
+        if (deviceName.isNotBlank()) body.put("deviceName", deviceName)
+        if (appVersion.isNotBlank()) body.put("appVersion", appVersion)
+
+        return when (val res = sendPost(endpoint, OpenMeetingEndpoints.GUEST_LOGIN, body, authenticated = false, capturedRev = rev)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> {
+                if (authRevisionCounter.get() != rev) return supersededFailure()
+                val parsed = OpenMeetingJsonParsers.parseLoginSession(
+                    data = res.data,
+                    accountInput = "",
+                    serverBaseUrl = endpoint,
+                    registrationBaseUrl = endpoint,
+                    allowInsecureHttp = insecure
+                )?.copy(isGuest = true, isLocalOnlyGuest = false) ?: return ApiResult.Failure(
+                    ApiError(
+                        code = OpenMeetingErrorCodes.PARSE_ERROR,
+                        message = AppStrings.get(S.net_err_login_missing_credentials),
+                        layer = ApiFailureLayer.Parse
+                    )
+                )
+                synchronized(this) {
+                    if (authRevisionCounter.get() != rev) return supersededFailure()
+                    setSession(parsed)
+                }
+                ApiResult.Success(parsed)
+            }
+        }
+    }
+
     suspend fun refreshToken(
         refreshToken: String,
         deviceId: String,
@@ -1193,6 +1236,7 @@ class OpenMeetingHttpClient internal constructor(
                             } else {
                                 val legacyRejection = AuthRequestPolicy.rejection(errCode)
                                 if (!detachedTokenRevocation && authenticated &&
+                                    effectiveSession?.effectiveIsLocalOnlyGuest != true &&
                                     rejV2 != CredentialRejectionV2.None &&
                                     rejV2 != CredentialRejectionV2.TransientBackendUnavailable &&
                                     currentAuthToken.isNotEmpty() &&

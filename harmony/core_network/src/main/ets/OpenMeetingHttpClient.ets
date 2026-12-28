@@ -7,7 +7,13 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
-import { ActiveSessionInfo, AuthSession, OpenMeetingErrorFormatter, RefreshTokenResult } from 'core_model';
+import {
+  ActiveSessionInfo,
+  AuthSession,
+  OpenMeetingErrorFormatter,
+  RefreshTokenResult,
+  isLocalOnlyGuestAuthSession
+} from 'core_model';
 import { AuthRequestPolicy, CredentialRejection, CredentialRejectionV2 } from './AuthRequestPolicy';
 import { AgentStatusResult, AgentTokenResult, JsonFieldReader, OpenMeetingJsonParsers } from './OpenMeetingJsonParsers';
 import { OpenMeetingEndpoints } from './OpenMeetingEndpoints';
@@ -1342,7 +1348,11 @@ export class OpenMeetingHttpClient {
     errCode: number,
     errMsg: string
   ): void {
-    if (requestRevision !== this.authRevision || this.rejectedAtRevision === requestRevision) {
+    if (
+      requestRevision !== this.authRevision ||
+      this.rejectedAtRevision === requestRevision ||
+      isLocalOnlyGuestAuthSession(this.session)
+    ) {
       return;
     }
     const rejectionV2: CredentialRejectionV2 = AuthRequestPolicy.classifyRejectionV2(

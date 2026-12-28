@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">주석</string>
     <string name="app_overlay_annotation_viewers_only">주석\n시청자 전용</string>
     <string name="app_unsupported_call">지원하지 않는 통화 유형입니다</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">비즈니스 서버에 연결할 수 없어 오프라인 게스트 모드로 전환되었습니다 (LiveKit URL + Token 직접 참여 가능).</string>
+    <string name="app_guest_offline_quick_blocked">비즈니스 서버 오프라인: 회의 참여 &gt; 고급 LiveKit 직접 연결(URL + Token)을 사용하거나 다시 로그인하세요.</string>
+    <string name="app_guest_schedule_requires_account">게스트는 회의 참여 및 빠른 회의만 가능하며 예약은 계정 로그인이 필요합니다.</string>
 </resources>

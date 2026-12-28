@@ -1978,6 +1978,31 @@ export class MeetingRoomEngine {
       requiresPermissionPrompt: false
     };
     const nextRun: Promise<void> = this.micToggleChain.then(async (): Promise<void> => {
+      if (requestedGeneration !== this.currentRoomGeneration) return;
+      if (
+        this.roomHandle > 0 &&
+        this.state.connected &&
+        this.micTrackSid.length > 0 &&
+        !this.micTrackSid.startsWith('pending_')
+      ) {
+        const resolvedMicSid: string = KernelNativeBridge.roomResolveLocalTrackSid(
+          this.roomHandle,
+          this.micTrackSid
+        );
+        if (resolvedMicSid.length === 0) {
+          this.micTrackSid = '';
+          await this.stopMicrophonePublish();
+          if (this.state.micEnabled) {
+            this.state.micEnabled = false;
+            this.audioFocusController.notifyMuteHint(true);
+            this.updateLocalAudioLevelFromNative();
+            this.updateLocalParticipantFlags();
+            this.notifyState();
+          }
+        } else {
+          this.micTrackSid = resolvedMicSid;
+        }
+      }
       if (requestedGeneration !== this.currentRoomGeneration || (closeOnly && !this.state.micEnabled)) return;
       const desired: boolean = !closeOnly && !this.state.micEnabled;
       const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
@@ -2021,6 +2046,35 @@ export class MeetingRoomEngine {
           ) {
             throw new Error('Microphone track publish was not confirmed for active room');
           }
+          let muteRc: number = await KernelNativeBridge.roomSetTrackMutedAsync(
+            this.roomHandle,
+            this.micTrackSid,
+            false
+          );
+          if (muteRc === 15) {
+            this.micTrackSid = '';
+            await this.stopMicrophonePublish();
+            if (gen !== this.currentRoomGeneration || this.roomHandle !== room || !this.state.connected) {
+              throw new Error('Room invalidated while recovering unpublished microphone track');
+            }
+            await this.ensureMicPublished();
+            if (
+              gen !== this.currentRoomGeneration ||
+              this.roomHandle !== room ||
+              this.roomHandle <= 0 ||
+              this.micTrackSid.length === 0
+            ) {
+              throw new Error('Microphone track republish was not confirmed for active room');
+            }
+            muteRc = await KernelNativeBridge.roomSetTrackMutedAsync(
+              this.roomHandle,
+              this.micTrackSid,
+              false
+            );
+          }
+          if (muteRc !== 0) {
+            throw new Error(`Microphone track unmute rejected: status=${muteRc}`);
+          }
         } catch (err) {
           CohavoraLogger.warn(LOG_TAG, 'toggleMicrophonePublish', err as Object);
           await this.stopMicrophonePublish();
@@ -2042,14 +2096,28 @@ export class MeetingRoomEngine {
           };
           return;
         }
-        KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, false);
         if (this.micCaptureHandle > 0) {
           try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, false); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'micUnmuteCapture', err as Object); }
         }
         this.audioFocusController.notifyMuteHint(false);
       } else {
         if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
-          KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, true);
+          try {
+            const muteOffRc: number = await KernelNativeBridge.roomSetTrackMutedAsync(
+              this.roomHandle,
+              this.micTrackSid,
+              true
+            );
+            if (muteOffRc === 15 && requestedGeneration === this.currentRoomGeneration) {
+              this.micTrackSid = '';
+              await this.stopMicrophonePublish();
+            }
+          } catch (err) {
+            CohavoraLogger.warn(LOG_TAG, 'micMuteTrackAsync', err as Object);
+          }
+        }
+        if (requestedGeneration !== this.currentRoomGeneration) {
+          return;
         }
         if (this.micCaptureHandle > 0) {
           try { KernelNativeBridge.micCaptureSetMuted(this.micCaptureHandle, true); } catch (err) { CohavoraLogger.warn(LOG_TAG, 'micMuteCapture', err as Object); }
@@ -2057,6 +2125,9 @@ export class MeetingRoomEngine {
         this.audioFocusController.notifyMuteHint(true);
       }
 
+      if (requestedGeneration !== this.currentRoomGeneration) {
+        return;
+      }
       this.state.micEnabled = outcome.effectiveValue;
       if (!outcome.effectiveValue) {
         this.updateLocalAudioLevelFromNative();
@@ -2082,6 +2153,30 @@ export class MeetingRoomEngine {
       requiresPermissionPrompt: false
     };
     const nextRun: Promise<void> = this.camToggleChain.then(async (): Promise<void> => {
+      if (requestedGeneration !== this.currentRoomGeneration) return;
+      if (
+        this.roomHandle > 0 &&
+        this.state.connected &&
+        (this.state.cameraEnabled || this.cameraCapturer.isActive())
+      ) {
+        const currentCamSid: string = this.cameraCapturer.getPublishedTrackSid();
+        const resolvedCamSid: string = (currentCamSid.length > 0 && !currentCamSid.startsWith('pending_'))
+          ? KernelNativeBridge.roomResolveLocalTrackSid(this.roomHandle, currentCamSid)
+          : currentCamSid;
+        if (resolvedCamSid.length === 0) {
+          this.detachLocalCameraEffectsSource();
+          this.cameraCapturer.clearPublishedTrackSid();
+          await this.cameraCapturer.stopCapture(0);
+          if (this.state.cameraEnabled) {
+            this.state.cameraEnabled = false;
+            this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+            this.updateLocalParticipantFlags();
+            this.notifyState();
+          }
+        } else if (!resolvedCamSid.startsWith('pending_')) {
+          this.cameraCapturer.updatePublishedTrackSid(resolvedCamSid);
+        }
+      }
       if (requestedGeneration !== this.currentRoomGeneration || (closeOnly && !this.state.cameraEnabled)) return;
       const desired: boolean = !closeOnly && !this.state.cameraEnabled;
       const outcome: MediaIntentOutcome = NativeMediaIntentDriver.evaluate(
@@ -2142,6 +2237,44 @@ export class MeetingRoomEngine {
             this.detachLocalCameraEffectsSource();
             await this.cameraCapturer.stopCapture(room);
             throw new Error('Camera track publish was not confirmed for active room');
+          }
+          let camMuteRc: number = await KernelNativeBridge.roomSetTrackMutedAsync(
+            room,
+            this.cameraCapturer.getPublishedTrackSid(),
+            false
+          );
+          if (camMuteRc === 15) {
+            this.detachLocalCameraEffectsSource();
+            this.cameraCapturer.clearPublishedTrackSid();
+            await this.cameraCapturer.stopCapture(0);
+            if (gen !== this.currentRoomGeneration || this.roomHandle !== room || !this.state.connected) {
+              throw new Error('Room invalidated while recovering unpublished camera track');
+            }
+            await this.cameraCapturer.startCaptureAndPublish(
+              room,
+              this.state.frontCamera,
+              this.settings.videoQuality,
+              videoCodec
+            );
+            if (
+              gen !== this.currentRoomGeneration ||
+              this.roomHandle !== room ||
+              !this.state.connected ||
+              !this.cameraCapturer.isActive() ||
+              this.cameraCapturer.getPublishedTrackSid().length === 0
+            ) {
+              this.detachLocalCameraEffectsSource();
+              await this.cameraCapturer.stopCapture(room);
+              throw new Error('Camera track republish was not confirmed for active room');
+            }
+            camMuteRc = await KernelNativeBridge.roomSetTrackMutedAsync(
+              room,
+              this.cameraCapturer.getPublishedTrackSid(),
+              false
+            );
+          }
+          if (camMuteRc !== 0) {
+            throw new Error(`Camera track unmute failed (status=${camMuteRc})`);
           }
           this.attachLocalCameraEffectsSource();
         } catch (err) {
@@ -3932,6 +4065,85 @@ export class MeetingRoomEngine {
             } catch (_miRecErr) {
             }
           }
+          if (recovered && this.roomHandle > 0) {
+            let localMediaReset: boolean = false;
+            if (this.micTrackSid.length > 0 || this.audioSourceHandle > 0) {
+              const resolvedMicSid: string = this.micTrackSid.length > 0
+                ? KernelNativeBridge.roomResolveLocalTrackSid(this.roomHandle, this.micTrackSid)
+                : '';
+              if (resolvedMicSid.length > 0) {
+                this.micTrackSid = resolvedMicSid;
+              } else {
+                this.micTrackSid = '';
+                this.stopMicrophonePublish().catch((micStopErr: Object): void => {
+                  CohavoraLogger.warn(LOG_TAG, 'reconnectedResetStaleMic', micStopErr);
+                });
+                if (this.state.micEnabled) {
+                  this.state.micEnabled = false;
+                  if (this.mediaIntentDriver !== null) {
+                    try {
+                      this.mediaIntentDriver.setUserMicDesired(gen, false);
+                    } catch (_miResetMicErr) {
+                    }
+                  }
+                }
+                this.audioFocusController.notifyMuteHint(true);
+                this.updateLocalAudioLevelFromNative();
+                localMediaReset = true;
+              }
+            }
+            const prevCamSid: string = this.cameraCapturer.getPublishedTrackSid();
+            if (this.cameraCapturer.isActive() || prevCamSid.length > 0) {
+              const resolvedCamSid: string = prevCamSid.length > 0
+                ? KernelNativeBridge.roomResolveLocalTrackSid(this.roomHandle, prevCamSid)
+                : '';
+              if (resolvedCamSid.length > 0) {
+                this.cameraCapturer.updatePublishedTrackSid(resolvedCamSid);
+              } else {
+                this.detachLocalCameraEffectsSource();
+                this.cameraCapturer.clearPublishedTrackSid();
+                this.camToggleChain = this.camToggleChain
+                  .then(async (): Promise<void> => {
+                    if (gen !== this.currentRoomGeneration) return;
+                    if (!this.cameraCapturer.isActive() && this.cameraCapturer.getVideoSourceHandle() <= 0) {
+                      await this.cameraCapturer.stopCapture(0);
+                      return;
+                    }
+                    const liveCheckSid: string = this.cameraCapturer.getPublishedTrackSid();
+                    if (
+                      liveCheckSid.length === 0 ||
+                      (this.roomHandle > 0 &&
+                        !liveCheckSid.startsWith('pending_') &&
+                        KernelNativeBridge.roomResolveLocalTrackSid(this.roomHandle, liveCheckSid).length === 0)
+                    ) {
+                      await this.cameraCapturer.stopCapture(0);
+                    }
+                  })
+                  .catch((camStopErr: Object): void => {
+                    CohavoraLogger.warn(LOG_TAG, 'reconnectedResetStaleCamera', camStopErr);
+                  });
+                if (this.state.cameraEnabled) {
+                  this.state.cameraEnabled = false;
+                  if (this.mediaIntentDriver !== null) {
+                    try {
+                      this.mediaIntentDriver.setUserCamDesired(
+                        gen,
+                        false,
+                        this.state.frontCamera ? 'front' : 'back'
+                      );
+                    } catch (_miResetCamErr) {
+                    }
+                  }
+                }
+                this.state.frontCamera = this.cameraCapturer.isFrontCamera();
+                localMediaReset = true;
+              }
+            }
+            if (localMediaReset) {
+              this.updateLocalParticipantFlags();
+              this.notifyState();
+            }
+          }
           this.applyCurrentViewportMediaPlan(true);
           this.recorder.rebindRoom(this.roomHandle);
           if (!recovered && this.frameTraceMode !== FrameTraceModeUi.OFF && this.roomHandle > 0) {
@@ -3953,8 +4165,26 @@ export class MeetingRoomEngine {
                 if (gen !== this.currentRoomGeneration) return;
                 const shouldMute: boolean = !this.state.micEnabled;
                 if (this.roomHandle > 0 && this.micTrackSid.length > 0) {
+                  const syncedSid: string = this.micTrackSid;
                   try {
-                    KernelNativeBridge.roomSetTrackMuted(this.roomHandle, this.micTrackSid, shouldMute);
+                    KernelNativeBridge.roomSetTrackMuted(
+                      this.roomHandle,
+                      syncedSid,
+                      shouldMute,
+                      (st: number, _detail: string): void => {
+                        if (st === 15 && gen === this.currentRoomGeneration && this.micTrackSid === syncedSid) {
+                          this.micTrackSid = '';
+                          this.stopMicrophonePublish().finally((): void => {
+                            if (gen !== this.currentRoomGeneration) return;
+                            this.state.micEnabled = false;
+                            this.audioFocusController.notifyMuteHint(true);
+                            this.updateLocalAudioLevelFromNative();
+                            this.updateLocalParticipantFlags();
+                            this.notifyState();
+                          });
+                        }
+                      }
+                    );
                   } catch (err) {
                     CohavoraLogger.warn(LOG_TAG, 'connectedSyncMicTrackMuted', err as Object);
                   }
@@ -4061,21 +4291,6 @@ export class MeetingRoomEngine {
           this.state.connected = false;
           this.state.reconnecting = true;
           this.invalidateQosSamples();
-          const camSrcHandle: number = this.cameraCapturer.getVideoSourceHandle();
-          if (camSrcHandle > 0) {
-            try {
-              KernelNativeBridge.videoSourceMuteOnReconnect(camSrcHandle);
-            } catch (vErr) {
-              CohavoraLogger.warn(LOG_TAG, 'videoSourceMuteOnReconnect', vErr as Object);
-            }
-          }
-          if (this.audioSourceHandle > 0) {
-            try {
-              KernelNativeBridge.audioSourceMuteOnReconnect(this.audioSourceHandle);
-            } catch (aErr) {
-              CohavoraLogger.warn(LOG_TAG, 'audioSourceMuteOnReconnect', aErr as Object);
-            }
-          }
           if (this.lifecycleDriver !== null) {
             try {
               this.lifecycleDriver.onReconnecting(gen);

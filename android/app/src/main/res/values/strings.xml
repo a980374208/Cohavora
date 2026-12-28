@@ -252,4 +252,8 @@
     <string name="app_overlay_annotation">Markup</string>
     <string name="app_overlay_annotation_viewers_only">Markup\nViewers only</string>
     <string name="app_unsupported_call">Unsupported call type</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Business server unreachable; entered offline guest mode (direct LiveKit URL + Token join available).</string>
+    <string name="app_guest_offline_quick_blocked">Business server offline: use Join Meeting &gt; Advanced LiveKit Connection (URL + Token), or reconnect and sign in again.</string>
+    <string name="app_guest_schedule_requires_account">Guest sessions can join meetings or start Quick Meetings. Sign in with an account to schedule.</string>
 </resources>

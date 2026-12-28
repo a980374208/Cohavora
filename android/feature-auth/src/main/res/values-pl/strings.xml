@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Serwer rejestracji i uwierzytelniania</string>
     <string name="auth_allow_http_title">Zezwalaj na niezabezpieczone HTTP (debugowanie)</string>
     <string name="auth_allow_http_subtitle">Tylko do debugowania na localhost lub w sieci LAN; wyłącz na produkcji</string>
+    <string name="auth_tab_guest_login">Gość</string>
+    <string name="auth_guest_hint">Dołączaj do spotkań lub rozpoczynaj szybkie spotkanie jako gość bez zakładania konta.</string>
+    <string name="auth_guest_nickname_label">Nazwa wyświetlana gościa</string>
+    <string name="auth_guest_nickname_placeholder">Wpisz nazwę wyświetlaną (np. Alice)</string>
+    <string name="auth_guest_submit_btn">Kontynuuj jako gość</string>
+    <string name="auth_guest_signing_in_btn">Uruchamianie sesji gościa…</string>
 </resources>

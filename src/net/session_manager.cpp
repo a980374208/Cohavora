@@ -182,7 +182,7 @@ SessionManager::SessionManager(std::unique_ptr<QSettings> settings,
 
     _proactiveRefreshTimer.setSingleShot(true);
     connect(&_proactiveRefreshTimer, &QTimer::timeout, this, [this]() {
-        if (!isLoggedIn() || isGuestSession() || _refreshToken.isEmpty()) {
+        if (!isLoggedIn() || isLocalOnlyGuestSession() || _refreshToken.isEmpty()) {
             return;
         }
         requestAccessTokenRefresh(QString(), nullptr);
@@ -196,7 +196,7 @@ SessionManager::SessionManager(std::unique_ptr<QSettings> settings,
 
     // Listen for token-invalidation signals from the HTTP client
     connect(&httpClient(), &OpenMeetingHttpClient::credentialRejected, this, [this](int businessCode) {
-        if (!isLoggedIn() && httpClient().token().isEmpty()) {
+        if ((!isLoggedIn() && httpClient().token().isEmpty()) || isLocalOnlyGuestSession()) {
             return;
         }
         const auto rejection = cohavora::auth::ClassifyCredentialRejectionV2(0, businessCode, {});
@@ -546,6 +546,7 @@ void SessionManager::resetAuthentication() {
     invalidateCredentialOperation();
 #endif
     _loginPending = false;
+    _isGuestSession = false;
     _currentUser = {};
     _sessionId.clear();
     _refreshToken.clear();
@@ -619,7 +620,7 @@ StoredSession SessionManager::buildStoredSessionRecord(bool autoLoginFlag) const
 }
 
 void SessionManager::persistUpdatedSessionAfterRefresh(quint64 authGeneration) {
-    if (!_rememberSession || !canPersistSession() || _authGeneration != authGeneration) {
+    if (!_rememberSession || isGuestSession() || !canPersistSession() || _authGeneration != authGeneration) {
         return;
     }
     StoredSession record = buildStoredSessionRecord(_autoLogin);
@@ -634,7 +635,7 @@ void SessionManager::persistUpdatedSessionAfterRefresh(quint64 authGeneration) {
 }
 
 void SessionManager::scheduleProactiveRefresh(std::optional<qint64> overrideDelayMs) {
-    if (!isLoggedIn() || isGuestSession() || _refreshToken.isEmpty() || _sessionInvalidating) {
+    if (!isLoggedIn() || isLocalOnlyGuestSession() || _refreshToken.isEmpty() || _sessionInvalidating) {
         _proactiveRefreshTimer.stop();
         return;
     }
@@ -762,7 +763,7 @@ void SessionManager::revokeRemoteSession(
 void SessionManager::requestAccessTokenRefresh(
     const QString &failedToken,
     std::function<void(OpenMeetingHttpClient::TokenRefreshStatus status, const QString &newToken)> callback) {
-    if (!isLoggedIn() || isGuestSession() || _sessionInvalidating) {
+    if (!isLoggedIn() || isLocalOnlyGuestSession() || _sessionInvalidating) {
         if (callback) callback(OpenMeetingHttpClient::TokenRefreshStatus::TerminalFailure, QString());
         return;
     }
@@ -1351,7 +1352,13 @@ void SessionManager::registerUser(const QString &account,
 
 bool SessionManager::isGuestSession() const {
     return !isLoggedIn() ||
+        _isGuestSession ||
         _currentUser.userId.startsWith(QStringLiteral("guest_")) ||
+        _currentUser.token.startsWith(QStringLiteral("guest_token_"));
+}
+
+bool SessionManager::isLocalOnlyGuestSession() const {
+    return isLoggedIn() &&
         _currentUser.token.startsWith(QStringLiteral("guest_token_"));
 }
 
@@ -1394,13 +1401,92 @@ void SessionManager::updateUserPassword(const QString &currentPassword,
         });
 }
 
+void SessionManager::loginWithGuestSession(
+    const QString &nickname,
+    std::function<void(bool success, bool localOnlyFallback, const QString &errMsg)> callback) {
+#ifdef Q_OS_LINUX
+    if (_credentialShutdown) {
+        if (callback) callback(false, false, QString());
+        return;
+    }
+#endif
+    const QString trimmedNick = nickname.trimmed().isEmpty()
+        ? QCoreApplication::translate("MeetingUI", "Guest User")
+        : nickname.trimmed();
+    const auto service = _serverBaseUrl.trimmed();
+    const auto endpoint = evaluateServiceEndpoint(service);
+    if (service.isEmpty() || !endpoint.requestAllowed()) {
+        loginAsGuest(trimmedNick);
+        if (callback) callback(true, true, QString());
+        return;
+    }
+
+    resetAuthentication();
+    const auto generation = _authGeneration;
+    ensureDeviceId();
+    _loginPending = true;
+    const QPointer<SessionManager> self(this);
+    const auto httpRevision = httpClient().authRevision();
+    LoginClientMetadata metadata;
+    metadata.deviceId = _deviceId;
+    metadata.platform = LoginClientMetadata::desktopPlatformName();
+    metadata.deviceName = desktopDeviceName();
+    metadata.appVersion = desktopAppVersion();
+    httpClient().requestGuestLogin(trimmedNick, metadata,
+        [self, generation, httpRevision, service, trimmedNick, callback]
+        (bool ok, const UserInfo &info, const HttpError &err) {
+            const auto superseded = QCoreApplication::translate(
+                "MeetingUI", "This sign-in attempt was canceled. Please sign in again.");
+            if (!self || self->_authGeneration != generation || !self->_loginPending ||
+                self->_serverBaseUrl != service || self->httpClient().authRevision() != httpRevision ||
+                self->httpClient().baseUrl() != service) {
+                if (callback) callback(false, false, superseded);
+                return;
+            }
+            if (!ok || info.token.isEmpty() || info.userId.isEmpty()) {
+                self->_loginPending = false;
+                const bool serverUnreachable = !ok && (
+                    err.failureLayer == HttpFailureLayer::Network ||
+                    err.failureLayer == HttpFailureLayer::Http ||
+                    err.httpStatus == 404 ||
+                    err.httpStatus >= 500);
+                if (serverUnreachable) {
+                    qWarning() << "[SessionManager] Business server unreachable for /user/guest_login; falling back to local direct-token guest mode.";
+                    self->loginAsGuest(trimmedNick);
+                    if (callback) callback(true, true, QString());
+                    return;
+                }
+                if (callback) {
+                    callback(false, false, ok
+                        ? QCoreApplication::translate("MeetingUI", "The sign-in response is missing required credentials.")
+                        : localizedServerErrorMessage(err));
+                }
+                return;
+            }
+            self->_loginPending = false;
+            self->_sessionInvalidating = false;
+            self->_isGuestSession = true;
+            self->_currentUser = info;
+            if (self->_currentUser.nickname.trimmed().isEmpty()) {
+                self->_currentUser.nickname = trimmedNick;
+            }
+            self->applyAuthenticatedSessionMetadata(self->_currentUser, QDateTime::currentMSecsSinceEpoch());
+            self->httpClient().setCurrentUser(self->_currentUser);
+            const bool committed = self->announceLogin(generation);
+            if (committed) {
+                self->scheduleProactiveRefresh();
+            }
+            if (callback) callback(committed, false, committed ? QString() : superseded);
+        });
+}
+
 void SessionManager::loginAsGuest(const QString &nickname, const QString &customUserId) {
 #ifdef Q_OS_LINUX
     if (_credentialShutdown) return;
 #endif
     resetAuthentication();
-    forgetSavedSession();
     _sessionInvalidating = false;
+    _isGuestSession = true;
     _currentUser.userId = customUserId.isEmpty()
         ? QString("guest_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8))
         : customUserId;
@@ -1413,12 +1499,15 @@ void SessionManager::loginAsGuest(const QString &nickname, const QString &custom
 }
 
 void SessionManager::logout(bool notifyServer) {
-    if (notifyServer && isLoggedIn()) {
+    const bool wasGuest = isLoggedIn() && isGuestSession();
+    if (notifyServer && isLoggedIn() && !isLocalOnlyGuestSession()) {
         httpClient().requestLogout();
     }
 
     resetAuthentication();
-    forgetSavedSession();
+    if (!wasGuest) {
+        forgetSavedSession();
+    }
     const auto generation = _authGeneration;
     const QPointer<SessionManager> self(this);
     emit httpClient().userLoggedOut();

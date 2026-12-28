@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Bitte Meeting-Passwort eingeben</string>
     <string name="home_schedule_pwd_join_btn">Beitreten</string>
     <string name="home_schedule_pwd_cancel_btn">Abbrechen</string>
+    <string name="home_join_direct_toggle">Erweiterte LiveKit-Direktverbindung (URL + Token)</string>
+    <string name="home_join_direct_url_label">LiveKit-Server-URL</string>
+    <string name="home_join_direct_url_placeholder">z. B. ws://127.0.0.1:7880 oder wss://...</string>
+    <string name="home_join_direct_token_label">Benutzerdefiniertes LiveKit-Token</string>
+    <string name="home_join_direct_token_placeholder">LiveKit-JWT für Direktverbindung eingeben</string>
+    <string name="home_err_direct_url_empty">Bitte eine LiveKit-Server-URL (ws:// oder wss://) eingeben.</string>
+    <string name="home_err_offline_guest_requires_token">Offline-Gastmodus: Geben Sie unten LiveKit-Server-URL und Token ein oder verbinden Sie sich erneut mit dem Server.</string>
+    <string name="home_guest_schedule_requires_account">Gäste können Meetings beitreten oder Sofortmeetings starten. Zum Planen bitte mit einem Konto anmelden.</string>
 </resources>

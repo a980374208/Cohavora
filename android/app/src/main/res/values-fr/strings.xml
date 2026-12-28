@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Annotations</string>
     <string name="app_overlay_annotation_viewers_only">Annotations\nSpectateurs uniquement</string>
     <string name="app_unsupported_call">Type d\'appel non pris en charge</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Serveur injoignable ; mode invité hors ligne activé (connexion directe LiveKit URL + jeton disponible).</string>
+    <string name="app_guest_offline_quick_blocked">Serveur hors ligne : utilisez Rejoindre &gt; Connexion directe LiveKit avancée (URL + Jeton) ou reconnectez-vous.</string>
+    <string name="app_guest_schedule_requires_account">Les invités peuvent rejoindre ou démarrer des réunions rapides. Connectez-vous avec un compte pour planifier.</string>
 </resources>

@@ -176,6 +176,8 @@ fun HomeScreen(
     defaultCamOnJoin: Boolean = true,
     defaultE2eeEnabled: Boolean = false,
     hasMeetingKey: Boolean = false,
+    isGuestSession: Boolean = false,
+    isLocalOnlyGuest: Boolean = false,
     meetings: List<MeetingScheduleItem> = emptyList(),
     contacts: List<ContactUi> = emptyList(),
     meetingsLoading: Boolean = false,
@@ -191,6 +193,15 @@ fun HomeScreen(
         enableE2ee: Boolean?,
         e2eeKey: String?
     ) -> Unit = { _, _, _, _, _, _ -> },
+    onJoinDirectLiveKit: (
+        url: String,
+        token: String,
+        roomLabel: String,
+        micOn: Boolean?,
+        camOn: Boolean?,
+        enableE2ee: Boolean?,
+        e2eeKey: String?
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onBookMeeting: (
         title: String,
         delayMinutes: Int,
@@ -300,6 +311,9 @@ fun HomeScreen(
     var joinCamOn by rememberSaveable { mutableStateOf(defaultCamOnJoin) }
     var joinE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
     var joinE2eeKey by rememberSaveable { mutableStateOf("") }
+    var joinDirectExpanded by rememberSaveable(isLocalOnlyGuest) { mutableStateOf(isLocalOnlyGuest) }
+    var joinDirectUrl by rememberSaveable { mutableStateOf("ws://127.0.0.1:7880") }
+    var joinDirectToken by rememberSaveable { mutableStateOf("") }
     var joinSheetError by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPasswordMeeting by remember { mutableStateOf<MeetingScheduleItem?>(null) }
     var pendingMeetingPassword by rememberSaveable { mutableStateOf("") }
@@ -401,16 +415,20 @@ fun HomeScreen(
     }
 
     val openCreateScheduleSheet: () -> Unit = {
-        editingMeetingId = null
-        scheduleTitle = AppStrings.get(S.home_default_schedule_title)
-        scheduleDelayMin = "30"
-        scheduleDurationMin = "45"
-        schedulePwd = ""
-        scheduleRepeatType = "None"
-        scheduleInviteeIds = emptyList()
-        scheduleE2ee = defaultE2eeEnabled
-        showInviteePicker = false
-        activeSheet = HomeSheet.Schedule
+        if (isGuestSession) {
+            showLocalToast(AppStrings.get(S.home_guest_schedule_requires_account))
+        } else {
+            editingMeetingId = null
+            scheduleTitle = AppStrings.get(S.home_default_schedule_title)
+            scheduleDelayMin = "30"
+            scheduleDurationMin = "45"
+            schedulePwd = ""
+            scheduleRepeatType = "None"
+            scheduleInviteeIds = emptyList()
+            scheduleE2ee = defaultE2eeEnabled
+            showInviteePicker = false
+            activeSheet = HomeSheet.Schedule
+        }
     }
 
     val openEditScheduleSheet: (MeetingScheduleItem) -> Unit = { item ->
@@ -430,11 +448,13 @@ fun HomeScreen(
     }
 
     val openProfileSheet: () -> Unit = {
-        profileNick = userProfile.nickname.ifBlank { userName }
-        profileSig = userProfile.signature
-        profileEmail = userProfile.email
-        profilePhone = userProfile.phone
-        activeSheet = HomeSheet.ProfileEdit
+        if (!isGuestSession) {
+            profileNick = userProfile.nickname.ifBlank { userName }
+            profileSig = userProfile.signature
+            profileEmail = userProfile.email
+            profilePhone = userProfile.phone
+            activeSheet = HomeSheet.ProfileEdit
+        }
     }
 
     val openJoinSheet: () -> Unit = {
@@ -854,6 +874,61 @@ fun HomeScreen(
                                 shape = RoundedCornerShape(14.dp)
                             )
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.HOME_JOIN_DIRECT_TOGGLE)
+                                .clickable {
+                                    joinDirectExpanded = !joinDirectExpanded
+                                    joinSheetError = null
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = tr(S.home_join_direct_toggle),
+                                color = p.accent,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Icon(
+                                imageVector = if (joinDirectExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = p.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (joinDirectExpanded) {
+                            OutlinedTextField(
+                                value = joinDirectUrl,
+                                onValueChange = {
+                                    joinDirectUrl = it
+                                    joinSheetError = null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(CohavoraTestTags.HOME_JOIN_DIRECT_URL_INPUT),
+                                label = { Text(tr(S.home_join_direct_url_label)) },
+                                placeholder = { Text(tr(S.home_join_direct_url_placeholder)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            OutlinedTextField(
+                                value = joinDirectToken,
+                                onValueChange = {
+                                    joinDirectToken = it
+                                    joinSheetError = null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(CohavoraTestTags.HOME_JOIN_DIRECT_TOKEN_INPUT),
+                                label = { Text(tr(S.home_join_direct_token_label)) },
+                                placeholder = { Text(tr(S.home_join_direct_token_placeholder)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
                         if (!joinSheetError.isNullOrBlank()) {
                             Text(
                                 text = joinSheetError!!,
@@ -867,16 +942,41 @@ fun HomeScreen(
                             onClick = {
                                 val clean = normalizeMeetingId(joinCode)
                                 val trimmedKey = joinE2eeKey.trim()
+                                val trimmedDirectUrl = joinDirectUrl.trim()
+                                val trimmedDirectToken = joinDirectToken.trim()
+                                val useDirectLiveKit = joinDirectExpanded && trimmedDirectToken.isNotEmpty()
                                 when {
-                                    clean.isEmpty() -> {
-                                        joinSheetError = AppStrings.get(S.home_err_invalid_meeting_code)
-                                    }
                                     joinE2ee && trimmedKey.isEmpty() && !hasMeetingKey -> {
                                         joinSheetError = AppStrings.get(S.home_err_e2ee_key_required)
                                     }
                                     trimmedKey.isNotEmpty() &&
                                         (trimmedKey.length > 4096 || trimmedKey.any { it.code !in 0x20..0x7e }) -> {
                                         joinSheetError = AppStrings.get(S.home_err_e2ee_key_format)
+                                    }
+                                    useDirectLiveKit -> {
+                                        if (trimmedDirectUrl.isEmpty()) {
+                                            joinSheetError = AppStrings.get(S.home_err_direct_url_empty)
+                                        } else {
+                                            joinSheetError = null
+                                            joinDirectToken = ""
+                                            activeSheet = null
+                                            onJoinDirectLiveKit(
+                                                trimmedDirectUrl,
+                                                trimmedDirectToken,
+                                                clean.ifEmpty { "livekit_room" },
+                                                joinMicOn,
+                                                joinCamOn,
+                                                joinE2ee,
+                                                trimmedKey.ifEmpty { null }
+                                            )
+                                        }
+                                    }
+                                    isLocalOnlyGuest -> {
+                                        joinDirectExpanded = true
+                                        joinSheetError = AppStrings.get(S.home_err_offline_guest_requires_token)
+                                    }
+                                    clean.isEmpty() -> {
+                                        joinSheetError = AppStrings.get(S.home_err_invalid_meeting_code)
                                     }
                                     else -> {
                                         joinSheetError = null

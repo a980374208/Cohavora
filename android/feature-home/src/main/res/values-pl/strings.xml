@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Wpisz hasło spotkania</string>
     <string name="home_schedule_pwd_join_btn">Dołącz</string>
     <string name="home_schedule_pwd_cancel_btn">Anuluj</string>
+    <string name="home_join_direct_toggle">Zaawansowane połączenie bezpośrednie LiveKit (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL serwera LiveKit</string>
+    <string name="home_join_direct_url_placeholder">np. ws://127.0.0.1:7880 lub wss://...</string>
+    <string name="home_join_direct_token_label">Niestandardowy token LiveKit</string>
+    <string name="home_join_direct_token_placeholder">Wpisz JWT LiveKit do połączenia bezpośredniego</string>
+    <string name="home_err_direct_url_empty">Podaj adres URL serwera LiveKit (ws:// lub wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Tryb gościa offline: wpisz poniżej URL serwera i token LiveKit lub połącz się ponownie z serwerem.</string>
+    <string name="home_guest_schedule_requires_account">Goście mogą dołączać do spotkań lub rozpoczynać szybkie spotkania. Zaloguj się na konto, aby zaplanować.</string>
 </resources>

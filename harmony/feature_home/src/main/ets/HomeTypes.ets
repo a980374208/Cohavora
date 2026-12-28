@@ -20,6 +20,15 @@ export interface HomeCallbacks {
     e2eeEnabled: boolean,
     e2eeKey: string
   ) => void;
+  onJoinDirectLiveKit?: (
+    livekitUrl: string,
+    livekitToken: string,
+    roomLabel: string,
+    micOn: boolean,
+    camOn: boolean,
+    e2eeEnabled: boolean,
+    e2eeKey: string
+  ) => void;
   onScheduleMeeting: (
     title: string,
     startTimeMs: number,

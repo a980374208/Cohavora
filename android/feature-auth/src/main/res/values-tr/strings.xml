@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Kayıt ve Kimlik Doğrulama Sunucusu</string>
     <string name="auth_allow_http_title">Güvenli olmayan HTTP\'ye izin ver (hata ayıklama)</string>
     <string name="auth_allow_http_subtitle">Yalnızca localhost veya LAN hata ayıklaması içindir; üretimde kapalı tutun</string>
+    <string name="auth_tab_guest_login">Misafir</string>
+    <string name="auth_guest_hint">Hesap oluşturmadan misafir olarak toplantılara katılın veya hızlı toplantı başlatın.</string>
+    <string name="auth_guest_nickname_label">Misafir Görünen Adı</string>
+    <string name="auth_guest_nickname_placeholder">Görünen ad girin (örn. Alice)</string>
+    <string name="auth_guest_submit_btn">Misafir Olarak Devam Et</string>
+    <string name="auth_guest_signing_in_btn">Misafir oturumu başlatılıyor…</string>
 </resources>

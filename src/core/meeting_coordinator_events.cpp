@@ -374,6 +374,14 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
             owner->_nativeRoomGeneration != nativeGeneration ||
             owner->_state != MeetingState::InMeeting) return;
+        owner->reconcileLocalPublishedTracksOnUiThread();
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
+            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_state != MeetingState::InMeeting) return;
+        emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
+            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_state != MeetingState::InMeeting) return;
         MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "RECONNECTED",
                                 QCoreApplication::translate("MeetingUI", "Audio/video connection restored. Waiting for state projection to restore remote tracks."));
     });
@@ -580,6 +588,91 @@ void MeetingCoordinator::CoordinatorRoomListener::OnLocalTrackPublished(
     _uiGate->Post([generation, trackSid, trackName, isVideo](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         emit coordinator->localTrackPublished(trackSid, trackName, isVideo);
+    });
+}
+
+void MeetingCoordinator::CoordinatorRoomListener::OnLocalTrackUnpublished(
+    std::shared_ptr<livekit::TrackPublication> publication) {
+    if (!publication || !_uiGate || !_uiGate->active() || _generation == 0) return;
+    const auto generation = _generation;
+    const auto unpublishedTrack = publication->track();
+    const auto snapshot = publication->SnapshotState();
+    const std::string trackSid = snapshot.sid;
+    const auto trackSource = snapshot.source;
+    const auto trackKind = snapshot.kind;
+    _uiGate->Post([generation, unpublishedTrack, trackSid, trackSource, trackKind](
+        MeetingCoordinator* coordinator) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        QPointer<MeetingCoordinator> owner(coordinator);
+
+        if (trackSource == livekit::TrackSource::ScreenShareVideo ||
+            trackSource == livekit::TrackSource::ScreenShareAudio) {
+            return;
+        }
+
+        const bool matchesAudio = coordinator->_localAudioTrack && (
+            (unpublishedTrack && coordinator->_localAudioTrack == unpublishedTrack) ||
+            (!trackSid.empty() && coordinator->_localAudioTrack->sid() == trackSid) ||
+            ((trackSource == livekit::TrackSource::Microphone ||
+              (trackSource == livekit::TrackSource::Unknown &&
+               trackKind == livekit::TrackKind::Audio)) &&
+             !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localAudioTrack)));
+        if (matchesAudio) {
+            coordinator->_localAudioTrack.reset();
+            if (!coordinator->_requestedAudioMuted) {
+                coordinator->_requestedAudioMuted = true;
+                ++coordinator->_requestedAudioMuteRevision;
+            }
+            if (!coordinator->_audioMuted) {
+                coordinator->_audioMuted = true;
+                for (auto &[id, p] : coordinator->_participants) {
+                    if (p.isLocal) {
+                        p.isAudioMuted = true;
+                        break;
+                    }
+                }
+                coordinator->updateParticipantListAndNotify();
+                if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+                coordinator->_lastLocalAudioLevelEmitNs = 0;
+                if (std::exchange(coordinator->_localAudioLevel, 0.0f) != 0.0f) {
+                    emit owner->localAudioLevelChanged(0.0f);
+                    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+                }
+                if (owner->_audioMuted) {
+                    emit owner->localAudioMuteChanged(true);
+                }
+            }
+            return;
+        }
+
+        const bool matchesVideo = coordinator->_localVideoTrack && (
+            (unpublishedTrack && coordinator->_localVideoTrack == unpublishedTrack) ||
+            (!trackSid.empty() && coordinator->_localVideoTrack->sid() == trackSid) ||
+            ((trackSource == livekit::TrackSource::Camera ||
+              (trackSource == livekit::TrackSource::Unknown &&
+               trackKind == livekit::TrackKind::Video)) &&
+             !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localVideoTrack)));
+        if (matchesVideo) {
+            coordinator->_localVideoTrack.reset();
+            if (coordinator->_requestedVideoEnabled) {
+                coordinator->_requestedVideoEnabled = false;
+                ++coordinator->_requestedVideoMuteRevision;
+            }
+            if (coordinator->_videoEnabled) {
+                coordinator->_videoEnabled = false;
+                for (auto &[id, p] : coordinator->_participants) {
+                    if (p.isLocal) {
+                        p.isVideoEnabled = false;
+                        break;
+                    }
+                }
+                coordinator->updateParticipantListAndNotify();
+                if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
+                if (!owner->_videoEnabled) {
+                    emit owner->localVideoEnableChanged(false);
+                }
+            }
+        }
     });
 }
 

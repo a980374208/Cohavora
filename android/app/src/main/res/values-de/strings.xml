@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Markierung</string>
     <string name="app_overlay_annotation_viewers_only">Markierung\nNur für Zuschauer</string>
     <string name="app_unsupported_call">Nicht unterstützter Anruftyp</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Server nicht erreichbar; Offline-Gastmodus aktiv (Direktbeitritt per LiveKit-URL + Token verfügbar).</string>
+    <string name="app_guest_offline_quick_blocked">Server offline: Nutzen Sie Meeting beitreten &gt; Erweiterte LiveKit-Direktverbindung (URL + Token) oder melden Sie sich erneut an.</string>
+    <string name="app_guest_schedule_requires_account">Gäste können Meetings beitreten oder Sofortmeetings starten. Zum Planen bitte mit einem Konto anmelden.</string>
 </resources>

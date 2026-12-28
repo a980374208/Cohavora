@@ -412,9 +412,14 @@ private data class NavBarItemSpec(
     val testTag: String
 )
 
-private fun buildNavBarItems(showMeetingTab: Boolean): List<NavBarItemSpec> = buildList {
+private fun buildNavBarItems(
+    showMeetingTab: Boolean,
+    showContactsTab: Boolean = true
+): List<NavBarItemSpec> = buildList {
     add(NavBarItemSpec(MainNavTab.Home, Icons.Rounded.CalendarMonth, CohavoraTestTags.NAV_TAB_HOME))
-    add(NavBarItemSpec(MainNavTab.Contacts, Icons.Rounded.Contacts, CohavoraTestTags.NAV_TAB_CONTACTS))
+    if (showContactsTab) {
+        add(NavBarItemSpec(MainNavTab.Contacts, Icons.Rounded.Contacts, CohavoraTestTags.NAV_TAB_CONTACTS))
+    }
     if (showMeetingTab) {
         add(NavBarItemSpec(MainNavTab.Meeting, Icons.Rounded.Videocam, CohavoraTestTags.NAV_TAB_MEETING))
     }
@@ -507,13 +512,16 @@ fun FloatingGlassNavBar(
     currentTab: MainNavTab,
     onSelectTab: (MainNavTab) -> Unit,
     showMeetingTab: Boolean = false,
+    showContactsTab: Boolean = true,
     contactsBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
     val haptic = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotionEnabled()
-    val items = remember(showMeetingTab) { buildNavBarItems(showMeetingTab) }
+    val items = remember(showMeetingTab, showContactsTab) {
+        buildNavBarItems(showMeetingTab = showMeetingTab, showContactsTab = showContactsTab)
+    }
     val selectedIndex = items.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
@@ -598,13 +606,16 @@ fun CohavoraNavigationRail(
     currentTab: MainNavTab,
     onSelectTab: (MainNavTab) -> Unit,
     showMeetingTab: Boolean = false,
+    showContactsTab: Boolean = true,
     contactsBadgeCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
     val haptic = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotionEnabled()
-    val items = remember(showMeetingTab) { buildNavBarItems(showMeetingTab) }
+    val items = remember(showMeetingTab, showContactsTab) {
+        buildNavBarItems(showMeetingTab = showMeetingTab, showContactsTab = showContactsTab)
+    }
     val selectedIndex = items.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
     val slotTopsPx = remember { FloatArray(4) { -1f } }
     val itemTopPadPx = with(LocalDensity.current) { 6.dp.toPx() }

@@ -32,6 +32,8 @@ object CohavoraTestTags {
     const val LOGIN_SCREEN = "cohavora_login_screen"
     const val LOGIN_TAB_ACCOUNT = "cohavora_login_tab_account"
     const val LOGIN_TAB_REGISTER = "cohavora_login_tab_register"
+    const val LOGIN_TAB_GUEST = "cohavora_login_tab_guest"
+    const val LOGIN_GUEST_NICKNAME_INPUT = "cohavora_login_guest_nickname_input"
     const val LOGIN_ACCOUNT_INPUT = "cohavora_login_account_input"
     const val LOGIN_PASSWORD_INPUT = "cohavora_login_password_input"
     const val LOGIN_SUBMIT_BTN = "cohavora_login_submit_btn"
@@ -57,6 +59,9 @@ object CohavoraTestTags {
     const val HOME_JOIN_CAM_SWITCH = "cohavora_home_join_cam_switch"
     const val HOME_JOIN_E2EE_SWITCH = "cohavora_home_join_e2ee_switch"
     const val HOME_JOIN_E2EE_KEY_INPUT = "cohavora_home_join_e2ee_key_input"
+    const val HOME_JOIN_DIRECT_TOGGLE = "cohavora_home_join_direct_toggle"
+    const val HOME_JOIN_DIRECT_URL_INPUT = "cohavora_home_join_direct_url_input"
+    const val HOME_JOIN_DIRECT_TOKEN_INPUT = "cohavora_home_join_direct_token_input"
     const val HOME_JOIN_SUBMIT_BTN = "cohavora_home_join_submit_btn"
 
     // In-meeting main screen

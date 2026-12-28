@@ -7396,12 +7396,58 @@ asio::awaitable<void> Room::RepublishLocalTracks(
     if (!local) co_return;
 
     std::vector<PublishedTrackRecord> valid_records;
+    std::vector<PublishedTrackRecord> skipped_records;
     std::vector<std::shared_ptr<Track>> tracks_to_publish;
     const auto perm = local->permission();
     for (auto& record : records) {
-        if (record.track && perm.AllowsTrackSource(record.track->source())) {
+        if (!record.track) {
+            skipped_records.push_back(record);
+            continue;
+        }
+        if (perm.AllowsTrackSource(record.track->source())) {
             valid_records.push_back(record);
             tracks_to_publish.push_back(record.track);
+        } else {
+            skipped_records.push_back(record);
+        }
+    }
+    if (!skipped_records.empty()) {
+        std::vector<std::shared_ptr<Track>> tracks_to_clear_sid;
+        {
+            std::lock_guard lock(room_mutex_);
+            if (!IsNativeGenerationCurrentLocked(generation)) co_return;
+            published_track_records_.erase(
+                std::remove_if(
+                    published_track_records_.begin(),
+                    published_track_records_.end(),
+                    [&skipped_records](const PublishedTrackRecord& existing) {
+                        return std::any_of(
+                            skipped_records.begin(),
+                            skipped_records.end(),
+                            [&existing](const PublishedTrackRecord& skipped) {
+                                return (skipped.track && existing.track == skipped.track) ||
+                                    (!skipped.previous_sid.empty() &&
+                                     existing.previous_sid == skipped.previous_sid);
+                            });
+                    }),
+                published_track_records_.end());
+            for (const auto& skipped : skipped_records) {
+                if (skipped.track) {
+                    tracks_to_clear_sid.push_back(skipped.track);
+                }
+            }
+        }
+        for (const auto& skipped_track : tracks_to_clear_sid) {
+            bool still_published = false;
+            for (const auto& [sid, pub] : local->tracks()) {
+                if (!sid.empty() && pub && pub->track() == skipped_track) {
+                    still_published = true;
+                    break;
+                }
+            }
+            if (!still_published) {
+                skipped_track->set_sid("");
+            }
         }
     }
     if (tracks_to_publish.empty()) co_return;

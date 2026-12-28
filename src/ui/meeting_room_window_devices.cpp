@@ -431,6 +431,30 @@ void MeetingRoomWindow::requestLocalMicrophone(bool muted) {
 	if (muted && _pushToTalkActive) {
 		_pushToTalkActive = false;
 	}
+	if (!muted && _coordinator && !_coordinator->canPublishMicrophone()) {
+		if (_pushToTalkActive) {
+			_pushToTalkActive = false;
+		}
+		if (_mediaIntentGeneration != 0) {
+			_mediaIntent.OnPermissionDenied(_mediaIntentGeneration, /*is_video=*/false);
+		}
+		_config.audioMuted = true;
+		if (_localRecorderMicMuted) {
+			_localRecorderMicMuted->store(true, std::memory_order_release);
+		}
+		if (_bottomBar) _bottomBar->setAudioMuted(true);
+		if (_localTile) _localTile->setAudioMuted(true);
+		syncShareToolbarMediaState();
+		if (!_applyingSystemMediaIntent) {
+			setMediaPreparationError(QCoreApplication::translate(
+				"MeetingUI",
+				"You do not have permission to unmute your microphone in this meeting."));
+			updateRecoveryStateUi(
+				_coordinator ? _coordinator->state() : OpenMeeting::MeetingState::InMeeting,
+				{});
+		}
+		return;
+	}
 	if (!_applyingSystemMediaIntent && !_pushToTalkActive) {
 		if (_mediaIntentGeneration == 0) beginMediaIntentSession();
 		const auto intentResult = _mediaIntent.SetUserMicDesired(_mediaIntentGeneration, !muted);
@@ -478,6 +502,24 @@ void MeetingRoomWindow::requestLocalMicrophone(bool muted) {
 
 void MeetingRoomWindow::requestLocalCamera(bool enabled) {
 	if (!_sessionRunning || _closeRequested || _closingForSessionInvalidation) return;
+	if (enabled && _coordinator && !_coordinator->canPublishCamera()) {
+		if (_mediaIntentGeneration != 0) {
+			_mediaIntent.OnPermissionDenied(_mediaIntentGeneration, /*is_video=*/true);
+		}
+		_config.videoEnabled = false;
+		if (_bottomBar) _bottomBar->setVideoEnabled(false);
+		if (_localTile) _localTile->setVideoActive(false);
+		syncShareToolbarMediaState();
+		if (!_applyingSystemMediaIntent) {
+			setMediaPreparationError(QCoreApplication::translate(
+				"MeetingUI",
+				"You do not have permission to turn on your camera in this meeting."));
+			updateRecoveryStateUi(
+				_coordinator ? _coordinator->state() : OpenMeeting::MeetingState::InMeeting,
+				{});
+		}
+		return;
+	}
 	if (!_applyingSystemMediaIntent) {
 		if (_mediaIntentGeneration == 0) beginMediaIntentSession();
 		const auto camPref = _currentCameraPath.isEmpty()

@@ -93,6 +93,16 @@ export class OhosCameraCapturer {
     return this.publishedTrackSid;
   }
 
+  public updatePublishedTrackSid(sid: string): void {
+    if (this.active && sid.trim().length > 0) {
+      this.publishedTrackSid = sid.trim();
+    }
+  }
+
+  public clearPublishedTrackSid(): void {
+    this.publishedTrackSid = '';
+  }
+
   public setFrameMetadataFlags(flags: number): void {
     this.frameMetadataFlags = flags > 0 ? (flags & 0xFF) : 0;
   }
@@ -266,26 +276,25 @@ export class OhosCameraCapturer {
   public async stopCapture(roomHandle: number = 0): Promise<void> {
     this.active = false;
     const targetRoom: number = roomHandle > 0 ? roomHandle : this.boundRoomHandle;
+    const sidToUnpublish: string = this.publishedTrackSid;
+    const sourceToDestroy: number = this.videoSourceHandle;
+    this.publishedTrackSid = '';
+    this.boundRoomHandle = 0;
+    this.videoSourceHandle = 0;
 
     await this.stopCameraPipeline();
 
-    if (targetRoom > 0 && this.publishedTrackSid.length > 0) {
-      const sid: string = this.publishedTrackSid;
-      this.publishedTrackSid = '';
+    if (targetRoom > 0 && sidToUnpublish.length > 0) {
       try {
-        KernelNativeBridge.roomUnpublishTrack(targetRoom, sid);
+        KernelNativeBridge.roomUnpublishTrack(targetRoom, sidToUnpublish);
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'stopCapture.unpublish', CohavoraLogger.formatSafeError(err as Object));
       }
     }
-    this.publishedTrackSid = '';
-    this.boundRoomHandle = 0;
 
-    if (this.videoSourceHandle > 0) {
-      const handle: number = this.videoSourceHandle;
-      this.videoSourceHandle = 0;
+    if (sourceToDestroy > 0) {
       try {
-        KernelNativeBridge.videoSourceDestroy(handle);
+        KernelNativeBridge.videoSourceDestroy(sourceToDestroy);
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'stopCapture.destroySource', CohavoraLogger.formatSafeError(err as Object));
       }

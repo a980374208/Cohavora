@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Anotasi</string>
     <string name="app_overlay_annotation_viewers_only">Anotasi\nHanya penonton</string>
     <string name="app_unsupported_call">Jenis panggilan tidak didukung</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Server tidak terjangkau; masuk ke mode tamu offline (gabung langsung via URL + Token LiveKit tersedia).</string>
+    <string name="app_guest_offline_quick_blocked">Server offline: gunakan Gabung Rapat &gt; Koneksi Langsung LiveKit Lanjutan (URL + Token) atau masuk kembali.</string>
+    <string name="app_guest_schedule_requires_account">Sesi tamu dapat bergabung atau memulai Rapat Cepat. Masuk dengan akun untuk menjadwalkan.</string>
 </resources>

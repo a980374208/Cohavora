@@ -207,7 +207,9 @@ export class OpenMeetingJsonParsers {
       accessTokenExpiresAtMs: accessExpMs,
       refreshTokenExpiresAtMs: JsonFieldReader.num(data, 'refreshTokenExpiresAtMs', 0),
       serverClockOffsetMs: serverTimeMs > 0 ? serverTimeMs - nowMs : 0,
-      initialActiveSessions: initialSessions
+      initialActiveSessions: initialSessions,
+      isGuest: JsonFieldReader.optBool(data, 'isGuest') === true || userId.startsWith('guest_'),
+      isLocalOnlyGuest: false
     };
   }
 

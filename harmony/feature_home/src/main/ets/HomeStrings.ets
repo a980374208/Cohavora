@@ -57,7 +57,16 @@ addHomeStr('join_e2ee', '端到端加密 (E2EE)', 'End-to-End Encryption (E2EE)'
 addHomeStr('join_e2ee_key_label', '会议共享密钥', 'Shared E2EE Passphrase');
 addHomeStr('join_e2ee_key_placeholder', '1 至 4096 位可打印 ASCII 字符', '1 to 4096 printable ASCII characters');
 addHomeStr('join_submit_btn', '立即加入会议', 'Join Now');
+addHomeStr('join_direct_toggle_collapsed', '高级 LiveKit 直连（URL + Token）▾', 'Advanced LiveKit Connection (URL + Token) ▾');
+addHomeStr('join_direct_toggle_expanded', '高级 LiveKit 直连（URL + Token）▴', 'Advanced LiveKit Connection (URL + Token) ▴');
+addHomeStr('join_direct_url_label', 'LiveKit 服务器地址', 'LiveKit Server URL');
+addHomeStr('join_direct_url_placeholder', '例如 ws://127.0.0.1:7880 或 wss://...', 'e.g. ws://127.0.0.1:7880 or wss://...');
+addHomeStr('join_direct_token_label', '自定义 LiveKit Token', 'Custom LiveKit Token');
+addHomeStr('join_direct_token_placeholder', '填写后将直接连接 LiveKit 入会', 'Enter LiveKit JWT for direct connection');
 addHomeStr('err_invalid_code', '请输入有效的会议号', 'Please enter a valid meeting code.');
+addHomeStr('err_direct_url_empty', '请输入 LiveKit 服务器地址（ws:// 或 wss://）', 'Please enter a LiveKit Server URL (ws:// or wss://).');
+addHomeStr('err_offline_guest_requires_token', '离线直连访客模式：请填写下方 LiveKit 服务器地址与 Token 直连入会，或待业务服恢复后重新以访客登录', 'Offline guest mode: enter a LiveKit Server URL and Token below, or reconnect when the business server is reachable.');
+addHomeStr('guest_schedule_requires_account', '访客模式支持加入会议与发起快速会议，预约会议请登录正式账号', 'Guest mode supports joining meetings and starting Quick Meetings. Sign in with an account to schedule.');
 addHomeStr('err_e2ee_key_invalid', '会议共享密钥须为 1 至 4096 个可打印 ASCII 字符', 'E2EE key must be 1 to 4096 printable ASCII characters.');
 addHomeStr('schedule_sheet_title', '预约会议', 'Schedule Meeting');
 addHomeStr('schedule_default_title', 'Cohavora 协同评审会', 'Cohavora Sync Meeting');

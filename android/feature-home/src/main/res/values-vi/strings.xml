@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Vui lòng nhập mật khẩu cuộc họp</string>
     <string name="home_schedule_pwd_join_btn">Tham gia</string>
     <string name="home_schedule_pwd_cancel_btn">Hủy</string>
+    <string name="home_join_direct_toggle">Kết nối LiveKit trực tiếp nâng cao (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL máy chủ LiveKit</string>
+    <string name="home_join_direct_url_placeholder">vd: ws://127.0.0.1:7880 hoặc wss://...</string>
+    <string name="home_join_direct_token_label">Token LiveKit tùy chỉnh</string>
+    <string name="home_join_direct_token_placeholder">Nhập JWT LiveKit để kết nối trực tiếp</string>
+    <string name="home_err_direct_url_empty">Vui lòng nhập URL máy chủ LiveKit (ws:// hoặc wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Chế độ khách ngoại tuyến: nhập URL máy chủ và Token LiveKit bên dưới hoặc kết nối lại máy chủ.</string>
+    <string name="home_guest_schedule_requires_account">Phiên khách có thể tham gia hoặc tạo cuộc họp nhanh. Hãy đăng nhập tài khoản để đặt lịch.</string>
 </resources>

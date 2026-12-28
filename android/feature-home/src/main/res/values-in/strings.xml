@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Masukkan kata sandi rapat</string>
     <string name="home_schedule_pwd_join_btn">Gabung</string>
     <string name="home_schedule_pwd_cancel_btn">Batal</string>
+    <string name="home_join_direct_toggle">Koneksi Langsung LiveKit Lanjutan (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL Server LiveKit</string>
+    <string name="home_join_direct_url_placeholder">mis. ws://127.0.0.1:7880 atau wss://...</string>
+    <string name="home_join_direct_token_label">Token LiveKit Kustom</string>
+    <string name="home_join_direct_token_placeholder">Masukkan JWT LiveKit untuk koneksi langsung</string>
+    <string name="home_err_direct_url_empty">Masukkan URL Server LiveKit (ws:// atau wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Mode tamu offline: masukkan URL Server dan Token LiveKit di bawah atau hubungkan ulang ke server.</string>
+    <string name="home_guest_schedule_requires_account">Sesi tamu dapat bergabung atau memulai Rapat Cepat. Masuk dengan akun untuk menjadwalkan.</string>
 </resources>

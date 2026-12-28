@@ -1356,6 +1356,14 @@ public:
         if (!ticket) return;
         if (owner->native_room) {
             if (auto local = owner->native_room->local_participant()) {
+                const auto active_tracks = local->tracks();
+                {
+                    std::lock_guard lock(owner->state_mutex);
+                    std::erase_if(owner->republished_track_sids, [&active_tracks](const auto& entry) {
+                        const auto it = active_tracks.find(entry.second);
+                        return it == active_tracks.end() || !it->second || !it->second->track();
+                    });
+                }
                 BindPendingRpcsToLocalParticipant(*owner, local);
             }
         }
@@ -1382,6 +1390,20 @@ public:
             }
         }
         owner->republished_track_sids[previous_sid] = new_sid;
+    }
+
+    void OnLocalTrackUnpublished(
+        std::shared_ptr<livekit::TrackPublication> publication) override {
+        auto owner = state_.lock();
+        if (!owner || !publication) return;
+        auto ticket = owner->gate->TryEnter();
+        if (!ticket) return;
+        const std::string unpublished_sid = publication->sid();
+        if (unpublished_sid.empty()) return;
+        std::lock_guard lock(owner->state_mutex);
+        std::erase_if(owner->republished_track_sids, [&](const auto& entry) {
+            return entry.first == unpublished_sid || entry.second == unpublished_sid;
+        });
     }
 
     void OnTrackSubscribed(
@@ -3403,24 +3425,37 @@ cohavora_status cohavora_room_resolve_local_track_sid(
         if (!room || !room->state || IsNullOrEmpty(track_sid) || !out_buf || out_cap == 0) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
+        out_buf[0] = '\0';
         const auto state = room->state;
         std::shared_ptr<livekit::Room> native;
+        const std::string query_sid(track_sid);
         std::string mapped_sid;
         {
             std::lock_guard lock(state->state_mutex);
             if (state->destroyed || state->disconnect_in_flight) return COHAVORA_STATUS_INVALID_STATE;
             native = state->native_room;
-            mapped_sid = ResolveCurrentLocalTrackSidLocked(*state, track_sid);
+            mapped_sid = ResolveCurrentLocalTrackSidLocked(*state, query_sid);
         }
         auto ticket = state->gate->TryEnter();
         if (!native || !ticket) return COHAVORA_STATUS_INVALID_STATE;
         const auto local = native->local_participant();
         if (!local) return COHAVORA_STATUS_INVALID_STATE;
         auto pub = local->get_publication(mapped_sid);
-        if (!pub && mapped_sid != track_sid) {
-            pub = local->get_publication(track_sid);
+        if ((!pub || !pub->track()) && mapped_sid != query_sid) {
+            pub = local->get_publication(query_sid);
         }
-        if (!pub) return COHAVORA_STATUS_NOT_FOUND;
+        if (!pub || !pub->track() || pub->sid().empty()) {
+            if (native->connection_state() == livekit::ConnectionState::Connected) {
+                std::lock_guard lock(state->state_mutex);
+                if (!state->destroyed && state->native_room == native) {
+                    std::erase_if(state->republished_track_sids, [&](const auto& entry) {
+                        return entry.first == query_sid || entry.second == query_sid ||
+                            entry.first == mapped_sid || entry.second == mapped_sid;
+                    });
+                }
+            }
+            return COHAVORA_STATUS_NOT_FOUND;
+        }
         const std::string current_sid = pub->sid();
         if (current_sid.size() + 1 > out_cap) return COHAVORA_STATUS_BUFFER_TOO_SMALL;
         std::memcpy(out_buf, current_sid.c_str(), current_sid.size() + 1);

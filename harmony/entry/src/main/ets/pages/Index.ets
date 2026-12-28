@@ -17,7 +17,9 @@ import {
   FriendRequestStatus,
   UserSettings,
   VoiceInputTarget,
-  copyUserSettings
+  copyUserSettings,
+  isGuestAuthSession,
+  isLocalOnlyGuestAuthSession
 } from 'core_model';
 import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import {
@@ -695,6 +697,9 @@ struct Index {
 
   private effectiveActiveTab(snap: SessionUiSnapshot): string {
     if (!snap.inMeeting && snap.activeTab === 'meeting') {
+      return 'home';
+    }
+    if (snap.activeTab === 'contacts' && isGuestAuthSession(snap.session)) {
       return 'home';
     }
     return snap.activeTab;
@@ -1577,6 +1582,8 @@ struct Index {
             activeSessions: this.snapshot.activeSessions,
             activeSessionsLoading: this.snapshot.activeSessionsLoading,
             revokingSessionId: this.snapshot.revokingSessionId,
+            isGuestSession: isGuestAuthSession(this.snapshot.session),
+            isLocalOnlyGuest: isLocalOnlyGuestAuthSession(this.snapshot.session),
             callbacks: this.controller.getHomeCallbacks(),
             onJoinMeetingAndShare: this.handleJoinMeetingAndShare,
             onStartInstantShareMeeting: this.handleStartInstantShareMeeting,
@@ -1644,7 +1651,10 @@ struct Index {
                   ? this.snapshot.profile.signature
                   : '',
               userId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
-              canChangePassword: this.snapshot.session !== null && this.snapshot.session.imToken.length > 0,
+              canChangePassword:
+                this.snapshot.session !== null &&
+                this.snapshot.session.imToken.length > 0 &&
+                !isGuestAuthSession(this.snapshot.session),
               meetingEngine: this.controller.getMeetingEngine(),
               navRequest: this.snapshot.settingsNavRequest ?? undefined,
               resetToRootNonce: this.snapshot.settingsResetToRootNonce,
@@ -1689,6 +1699,7 @@ struct Index {
       if (this.snapshot !== null && this.controller !== null) {
         if (this.snapshot.session === null) {
           LoginScreen({
+            showGuestTab: true,
             savedAccount: this.snapshot.savedAccount,
             hasSavedToken: this.snapshot.hasSavedToken,
             biometricAvailable: this.snapshot.biometricAvailable,
@@ -1722,6 +1733,7 @@ struct Index {
               CohavoraNavigationRail({
                 activeTabId: this.effectiveActiveTab(this.snapshot),
                 inMeeting: this.snapshot.inMeeting,
+                showContactsTab: !isGuestAuthSession(this.snapshot.session),
                 homeLabel: EntryStrings.tabHome(),
                 contactsLabel: EntryStrings.tabContacts(),
                 meetingLabel: EntryStrings.tabMeeting(),
@@ -1756,6 +1768,7 @@ struct Index {
             FloatingGlassNavBar({
               activeTabId: this.effectiveActiveTab(this.snapshot),
               inMeeting: this.snapshot.inMeeting,
+              showContactsTab: !isGuestAuthSession(this.snapshot.session),
               homeLabel: EntryStrings.tabHome(),
               contactsLabel: EntryStrings.tabContacts(),
               meetingLabel: EntryStrings.tabMeeting(),

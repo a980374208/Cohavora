@@ -802,6 +802,7 @@ void LoginDialog::initUI() {
     guestLayout->addWidget(guestDesc);
 
     _guestNicknameInput = new QLineEdit(guestTab);
+    _guestNicknameInput->setObjectName(QStringLiteral("guestNickname"));
     _guestNicknameInput->setMinimumHeight(44);
     Style::setSizeVariant(*_guestNicknameInput, Style::SizeVariant::Large);
     _guestNicknameInput->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Display name (e.g. Alice)"));
@@ -1427,6 +1428,7 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
     _resumeBtn->setEnabled(!loading && !_session.credentialOperationPending());
     _loginBtn->setEnabled(!loading);
     _guestBtn->setEnabled(!loading);
+    if (_guestNicknameInput) _guestNicknameInput->setEnabled(!loading);
     _accountInput->setEnabled(!loading);
     _passwordInput->setEnabled(!loading);
     if (_togglePwdBtn) _togglePwdBtn->setEnabled(!loading);
@@ -1445,19 +1447,26 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
             _errorShakeAnim->stop();
             _errorLabel->move(_errorShakeBaseX, _errorLabel->y());
         }
-        const bool onRegisterTab = _tabWidget && _tabWidget->currentIndex() == 1;
+        const int currentTab = _tabWidget ? _tabWidget->currentIndex() : 0;
+        const bool onRegisterTab = currentTab == 1;
+        const bool onGuestTab = currentTab == 2;
         if (!text.isEmpty()) {
             if (onRegisterTab) {
                 if (_registerBtn) _registerBtn->setText(text);
+            } else if (onGuestTab) {
+                if (_guestBtn) _guestBtn->setText(text);
             } else {
                 _loginBtn->setText(text);
             }
         } else {
             _loginBtn->setText(QCoreApplication::translate("MeetingUI", "Signing in..."));
             if (_registerBtn) _registerBtn->setText(QCoreApplication::translate("MeetingUI", "Creating account..."));
+            if (_guestBtn && onGuestTab) {
+                _guestBtn->setText(QCoreApplication::translate("MeetingUI", "Starting guest session..."));
+            }
         }
         updateButtonSpinnerLayout();
-        if (auto *s = static_cast<LoginSpinnerBadge *>(_loginSpinner)) s->setActive(!onRegisterTab);
+        if (auto *s = static_cast<LoginSpinnerBadge *>(_loginSpinner)) s->setActive(!onRegisterTab && !onGuestTab);
         if (auto *s = static_cast<LoginSpinnerBadge *>(_registerSpinner)) s->setActive(onRegisterTab);
         _endpointErrorInput = nullptr;
         _errorLabel->setVisible(false);
@@ -1466,6 +1475,7 @@ void LoginDialog::setLoading(bool loading, const QString &text) {
         if (auto *s = static_cast<LoginSpinnerBadge *>(_registerSpinner)) s->setActive(false);
         _loginBtn->setText(QCoreApplication::translate("MeetingUI", "Sign In"));
         if (_registerBtn) _registerBtn->setText(QCoreApplication::translate("MeetingUI", "Sign Up"));
+        if (_guestBtn) _guestBtn->setText(QCoreApplication::translate("MeetingUI", "Continue as Guest"));
     }
 }
 
@@ -1618,16 +1628,48 @@ void LoginDialog::onLoginClicked() {
 }
 
 void LoginDialog::onGuestLoginClicked() {
-    QString nickname = _guestNicknameInput->text().trimmed();
+    if (_loginInFlight) return;
+    QString nickname = _guestNicknameInput ? _guestNicknameInput->text().trimmed() : QString();
     if (nickname.isEmpty()) {
         nickname = QCoreApplication::translate("MeetingUI", "Guest User");
     }
 
+    const QString serverUrl = _serverUrlInput ? _serverUrlInput->text().trimmed() : QString();
     const bool allowHttp = effectiveAllowInsecureHttp();
+    const QPointer<LoginDialog> self(this);
     auto &session = _session;
     session.setAllowInsecureHttp(allowHttp);
-    session.loginAsGuest(nickname);
-    accept();
+    if (serverUrl.isEmpty()) {
+        session.loginAsGuest(nickname);
+        if (self) self->accept();
+        return;
+    }
+    const bool endpointAccepted = session.setServerBaseUrl(serverUrl);
+    if (!self) return;
+    if (!endpointAccepted) {
+        showError(OpenMeeting::serviceEndpointErrorMessage(
+            OpenMeeting::evaluateServiceEndpoint(serverUrl, allowHttp).status), _serverUrlInput);
+        return;
+    }
+
+    setLoading(true, QCoreApplication::translate("MeetingUI", "Starting guest session..."));
+    _loginInFlight = true;
+    const auto expectedGeneration = session.authGeneration() + 1;
+    _loginGeneration = expectedGeneration;
+    session.loginWithGuestSession(nickname,
+        [self, expectedGeneration](bool success, bool /*localOnlyFallback*/, const QString &errMsg) {
+            if (!self || !self->_loginInFlight || self->_loginGeneration != expectedGeneration) return;
+            self->_loginInFlight = false;
+            self->setLoading(false);
+            if (success) {
+                self->accept();
+            } else {
+                self->showError(errMsg.isEmpty()
+                    ? QCoreApplication::translate("MeetingUI", "Unable to start guest session. Check your server connection.")
+                    : errMsg);
+            }
+        });
+    if (self && self->_loginInFlight) _loginGeneration = session.authGeneration();
 }
 
 void LoginDialog::mousePressEvent(QMouseEvent *e) {

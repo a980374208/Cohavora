@@ -76,6 +76,7 @@ public:
     // 1. Login: commits current user, emits userLoggedIn, then invokes callback.
     // Logins superseded by subsequent auth actions, configuration changes, or signal re-entrancy fail.
     void login(const QString &account, const QString &password, ResultCallback<UserInfo> callback);
+    void guestLogin(const QString &nickname, ResultCallback<UserInfo> callback);
 
     // Account registration uses the separate account service (or a shared gateway).
     // Success does not authenticate the client; the service may return null data.
@@ -199,6 +200,9 @@ private:
                       const QString &password,
                       const LoginClientMetadata &metadata,
                       ResultCallback<UserInfo> callback);
+    void requestGuestLogin(const QString &nickname,
+                           const LoginClientMetadata &metadata,
+                           ResultCallback<UserInfo> callback);
     void requestLogout(ResultCallback<bool> callback = nullptr);
     void commitCurrentUser(const UserInfo &user);
     void updateRefreshedToken(const QString &newToken);

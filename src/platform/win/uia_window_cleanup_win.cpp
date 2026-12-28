@@ -306,10 +306,11 @@ public:
 		if (!::GetModuleHandleW(L"uiautomationcore.dll") || !QAccessible::isActive()) {
 			_deferredRoots.clear();
 			_deferredTargets.clear();
-			_deferredDeleteWidgets.clear();
-			_deferredDeleteRetries.clear();
 			_pendingIdleSweep = false;
-			return;
+			if (_deferredDeleteWidgets.empty()) {
+				_deferredDeleteRetries.clear();
+				return;
+			}
 		}
 		_idleTimer.start(delayMs);
 	}
@@ -425,60 +426,94 @@ public:
 			return;
 		}
 		const HMODULE uiaModule = ::GetModuleHandleW(L"uiautomationcore.dll");
-		if (!uiaModule || !QAccessible::isActive()) {
+		const bool uiaActive = uiaModule != nullptr && QAccessible::isActive();
+		const auto disconnectProvider = uiaActive
+			? reinterpret_cast<UiaDisconnectProviderFn>(
+				::GetProcAddress(uiaModule, "UiaDisconnectProvider"))
+			: nullptr;
+		if (!uiaActive || !disconnectProvider) {
 			_deferredRoots.clear();
 			_deferredTargets.clear();
-			_deferredDeleteWidgets.clear();
-			_deferredDeleteRetries.clear();
 			_pendingIdleSweep = false;
-			return;
+			if (_deferredDeleteWidgets.empty()) {
+				_deferredDeleteRetries.clear();
+				return;
+			}
 		}
 		if (IsInInboundSendMessage()) {
 			scheduleDeferredFlush(25);
 			return;
 		}
-		const auto disconnectProvider = reinterpret_cast<UiaDisconnectProviderFn>(
-			::GetProcAddress(uiaModule, "UiaDisconnectProvider"));
-		if (!disconnectProvider) {
-			_deferredRoots.clear();
-			_deferredTargets.clear();
-			_deferredDeleteWidgets.clear();
-			_deferredDeleteRetries.clear();
-			_pendingIdleSweep = false;
-			return;
-		}
 		QScopedValueRollback<bool> flushGuard(_flushing, true);
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-		std::vector<QPointer<QObject>> deleteBatch;
-		deleteBatch.swap(_deferredDeleteWidgets);
-		const bool hadDeferredDeletes = !deleteBatch.empty();
-		for (const auto &ptr : deleteBatch) {
-			if (QObject *obj = ptr.data()) {
-				disconnectWidgetTree(obj, /*pruneTreeCells=*/true);
-				eraseDeferredDeleteRetry(obj);
-				obj->deleteLater();
+		bool hadDeferredDeletes = false;
+		if (!_deferredDeleteWidgets.empty()) {
+			const auto *currentThread = QThread::currentThread();
+			if (currentThread && currentThread->loopLevel() > 1) {
+				scheduleDeferredFlush(25);
+			} else {
+				std::vector<QPointer<QObject>> deleteBatch;
+				deleteBatch.swap(_deferredDeleteWidgets);
+				for (const auto &ptr : deleteBatch) {
+					QObject *obj = ptr.data();
+					if (!obj) {
+						continue;
+					}
+					const auto *iterThread = QThread::currentThread();
+					if (IsInInboundSendMessage() || (iterThread && iterThread->loopLevel() > 1)) {
+						enqueueDeferredDeleteWidget(obj);
+						continue;
+					}
+					if (uiaActive && disconnectProvider &&
+							!disconnectWidgetTree(obj, /*pruneTreeCells=*/true)) {
+						if (IsInInboundSendMessage()) {
+							enqueueDeferredDeleteWidget(obj);
+							continue;
+						}
+						int &retries = retryCountFor(obj);
+						if (retries < kMaxDeferredDeleteRetries) {
+							++retries;
+							enqueueDeferredDeleteWidget(obj);
+							continue;
+						}
+					}
+					eraseDeferredDeleteRetry(obj);
+					if (obj->inherits("QDialog") ||
+							obj->inherits("MeetingUI::MeetingRoomWindow")) {
+						_pendingIdleSweep = true;
+					}
+					// A filtered QEvent::DeferredDelete leaves Qt's internal
+					// deleteLaterCalled latch set, so a second deleteLater()
+					// would be silently dropped. Delete directly once at a
+					// safe top-level turn; QPointer entries in deleteBatch
+					// auto-null if deleting a parent destroys queued children.
+					delete obj;
+					hadDeferredDeletes = true;
+				}
 			}
 		}
 
-		std::vector<QPointer<QObject>> roots;
-		roots.swap(_deferredRoots);
-		std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> batch;
-		batch.swap(_deferredTargets);
+		if (uiaActive && disconnectProvider && !IsInInboundSendMessage()) {
+			std::vector<QPointer<QObject>> roots;
+			roots.swap(_deferredRoots);
+			std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> batch;
+			batch.swap(_deferredTargets);
 
-		if (!roots.empty()) {
-			if (auto *cache = QWindowsUiaProviderCache::instance()) {
-				std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> all;
-				if (VerifyMirrorTable(cache, &all)) {
-					for (const auto &rootPtr : roots) {
-						if (const QObject *rootObj = rootPtr.data()) {
-							for (const auto &entry : all) {
-								if (IsAccessibleInSubtree(entry.first, rootObj)) {
-									const bool exists = std::any_of(
-										batch.begin(),
-										batch.end(),
-										[id = entry.first](const auto &item) { return item.first == id; });
-									if (!exists) {
-										batch.push_back(entry);
+			if (!roots.empty()) {
+				if (auto *cache = QWindowsUiaProviderCache::instance()) {
+					std::vector<std::pair<QAccessible::Id, QPointer<QWindowsUiaBaseProvider>>> all;
+					if (VerifyMirrorTable(cache, &all)) {
+						for (const auto &rootPtr : roots) {
+							if (const QObject *rootObj = rootPtr.data()) {
+								for (const auto &entry : all) {
+									if (IsAccessibleInSubtree(entry.first, rootObj)) {
+										const bool exists = std::any_of(
+											batch.begin(),
+											batch.end(),
+											[id = entry.first](const auto &item) { return item.first == id; });
+										if (!exists) {
+											batch.push_back(entry);
+										}
 									}
 								}
 							}
@@ -486,9 +521,9 @@ public:
 					}
 				}
 			}
-		}
-		if (!batch.empty()) {
-			disconnectTargetBatch(disconnectProvider, batch, /*pruneTreeCells=*/false);
+			if (!batch.empty()) {
+				disconnectTargetBatch(disconnectProvider, batch, /*pruneTreeCells=*/false);
+			}
 		}
 #else
 		const bool hadDeferredDeletes = false;
@@ -498,12 +533,14 @@ public:
 		_deferredDeleteRetries.clear();
 		Q_UNUSED(disconnectProvider);
 #endif
-		if (_pendingIdleSweep) {
-			if (hadDeferredDeletes || !_deferredDeleteWidgets.empty()) {
+		if (!_deferredDeleteWidgets.empty() || !_deferredRoots.empty() || !_deferredTargets.empty()) {
+			scheduleDeferredFlush(25);
+		} else if (_pendingIdleSweep) {
+			if (hadDeferredDeletes) {
 				_idleTimer.start(100);
 			} else {
 				_pendingIdleSweep = false;
-				if (IsSafeForIdleDisconnectAll()) {
+				if (uiaActive && IsSafeForIdleDisconnectAll()) {
 					const auto disconnectAll = reinterpret_cast<UiaDisconnectAllProvidersFn>(
 						::GetProcAddress(uiaModule, "UiaDisconnectAllProviders"));
 					if (disconnectAll) {

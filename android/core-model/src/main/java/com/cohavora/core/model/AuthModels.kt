@@ -85,8 +85,17 @@ data class AuthUserSession(
     val accessTokenExpiresAtMs: Long = 0L,
     val refreshTokenExpiresAtMs: Long = 0L,
     val serverClockOffsetMs: Long = 0L,
-    val initialActiveSessions: List<ActiveSessionInfo> = emptyList()
+    val initialActiveSessions: List<ActiveSessionInfo> = emptyList(),
+    val isGuest: Boolean = false,
+    val isLocalOnlyGuest: Boolean = false
 ) {
+    val effectiveIsGuest: Boolean
+        get() = isGuest || isLocalOnlyGuest || userId.startsWith("guest_") ||
+            token.isEmpty() || token.startsWith("guest_token_")
+
+    val effectiveIsLocalOnlyGuest: Boolean
+        get() = isLocalOnlyGuest || token.isEmpty() || token.startsWith("guest_token_")
+
     val displayName: String
         get() = nickname.trim().ifEmpty { account.trim().ifEmpty { userId } }
 

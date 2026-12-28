@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Registrierungs- &amp; Auth-Server</string>
     <string name="auth_allow_http_title">Unsicheres HTTP zulassen (Debug)</string>
     <string name="auth_allow_http_subtitle">Nur für Localhost- oder LAN-Debugging; im Produktivbetrieb deaktiviert lassen</string>
+    <string name="auth_tab_guest_login">Gast</string>
+    <string name="auth_guest_hint">Treten Sie Besprechungen bei oder starten Sie ein Sofortmeeting als Gast ohne Konto.</string>
+    <string name="auth_guest_nickname_label">Gast-Anzeigename</string>
+    <string name="auth_guest_nickname_placeholder">Anzeigename eingeben (z. B. Alice)</string>
+    <string name="auth_guest_submit_btn">Als Gast fortfahren</string>
+    <string name="auth_guest_signing_in_btn">Gastsitzung wird gestartet…</string>
 </resources>

@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Máy chủ đăng ký &amp; xác thực</string>
     <string name="auth_allow_http_title">Cho phép HTTP không bảo mật (gỡ lỗi)</string>
     <string name="auth_allow_http_subtitle">Chỉ dùng để gỡ lỗi localhost hoặc LAN; hãy tắt trong môi trường chính thức</string>
+    <string name="auth_tab_guest_login">Khách</string>
+    <string name="auth_guest_hint">Tham gia cuộc họp hoặc bắt đầu cuộc họp nhanh với tư cách khách mà không cần tạo tài khoản.</string>
+    <string name="auth_guest_nickname_label">Tên hiển thị khách</string>
+    <string name="auth_guest_nickname_placeholder">Nhập tên hiển thị (vd: Alice)</string>
+    <string name="auth_guest_submit_btn">Tiếp tục với tư cách khách</string>
+    <string name="auth_guest_signing_in_btn">Đang khởi tạo phiên khách…</string>
 </resources>

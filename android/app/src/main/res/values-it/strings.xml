@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Annotazioni</string>
     <string name="app_overlay_annotation_viewers_only">Annotazioni\nSolo spettatori</string>
     <string name="app_unsupported_call">Tipo di chiamata non supportato</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Server non raggiungibile; modalità ospite offline attiva (accesso diretto LiveKit URL + Token disponibile).</string>
+    <string name="app_guest_offline_quick_blocked">Server offline: usa Partecipa &gt; Connessione diretta LiveKit avanzata (URL + Token) oppure accedi di nuovo.</string>
+    <string name="app_guest_schedule_requires_account">Gli ospiti possono partecipare o avviare riunioni rapide. Accedi con un account per pianificare.</string>
 </resources>

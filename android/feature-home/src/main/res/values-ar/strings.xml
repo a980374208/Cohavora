@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">يُرجى إدخال كلمة مرور الاجتماع</string>
     <string name="home_schedule_pwd_join_btn">انضمام</string>
     <string name="home_schedule_pwd_cancel_btn">إلغاء</string>
+    <string name="home_join_direct_toggle">اتصال LiveKit مباشر متقدم (URL + Token)</string>
+    <string name="home_join_direct_url_label">عنوان خادم LiveKit</string>
+    <string name="home_join_direct_url_placeholder">مثال ws://127.0.0.1:7880 أو wss://...</string>
+    <string name="home_join_direct_token_label">رمز LiveKit مخصص</string>
+    <string name="home_join_direct_token_placeholder">أدخل رمز JWT الخاص بـ LiveKit للاتصال المباشر</string>
+    <string name="home_err_direct_url_empty">يرجى إدخال عنوان خادم LiveKit (ws:// أو wss://).</string>
+    <string name="home_err_offline_guest_requires_token">وضع الضيف دون اتصال: أدخل عنوان الخادم ورمز LiveKit أدناه أو أعد الاتصال بالخادم.</string>
+    <string name="home_guest_schedule_requires_account">يمكن للضيوف الانضمام للاجتماعات أو بدء اجتماع سريع. سجّل الدخول بحساب لجدولة الاجتماعات.</string>
 </resources>

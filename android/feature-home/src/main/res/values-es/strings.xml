@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Introduce la contraseña de la reunión</string>
     <string name="home_schedule_pwd_join_btn">Unirse</string>
     <string name="home_schedule_pwd_cancel_btn">Cancelar</string>
+    <string name="home_join_direct_toggle">Conexión directa avanzada LiveKit (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL del servidor LiveKit</string>
+    <string name="home_join_direct_url_placeholder">ej. ws://127.0.0.1:7880 o wss://...</string>
+    <string name="home_join_direct_token_label">Token LiveKit personalizado</string>
+    <string name="home_join_direct_token_placeholder">Ingrese JWT de LiveKit para conexión directa</string>
+    <string name="home_err_direct_url_empty">Ingrese una URL de servidor LiveKit (ws:// o wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Modo invitado sin conexión: ingrese abajo la URL y el Token de LiveKit o reconéctese al servidor.</string>
+    <string name="home_guest_schedule_requires_account">Los invitados pueden unirse o iniciar reuniones rápidas. Inicie sesión con una cuenta para programar.</string>
 </resources>

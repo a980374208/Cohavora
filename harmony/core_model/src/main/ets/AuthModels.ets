@@ -55,6 +55,28 @@ export interface AuthSession {
   refreshTokenExpiresAtMs?: number;
   serverClockOffsetMs?: number;
   initialActiveSessions?: Array<ActiveSessionInfo>;
+  isGuest?: boolean;
+  isLocalOnlyGuest?: boolean;
+}
+
+export function isGuestAuthSession(session: AuthSession | null | undefined): boolean {
+  if (session === null || session === undefined) {
+    return false;
+  }
+  return session.isGuest === true ||
+    session.isLocalOnlyGuest === true ||
+    session.userId.startsWith('guest_') ||
+    session.imToken.length === 0 ||
+    session.imToken.startsWith('guest_token_');
+}
+
+export function isLocalOnlyGuestAuthSession(session: AuthSession | null | undefined): boolean {
+  if (session === null || session === undefined) {
+    return false;
+  }
+  return session.isLocalOnlyGuest === true ||
+    session.imToken.length === 0 ||
+    session.imToken.startsWith('guest_token_');
 }
 
 export interface CaptchaChallenge {

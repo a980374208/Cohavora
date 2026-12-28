@@ -21,13 +21,11 @@ namespace {
 constexpr uint32_t kMaxInFlightDataTrackFrames = 64u;
 
 template <typename T> T *pointer(jlong handle) { return reinterpret_cast<T *>(handle); }
-cohavora_room *room(jlong handle) {
-    auto *wrapper = UnwrapCheckedRoom(handle);
-    return wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+ScopedRoomAccess room(jlong handle) noexcept {
+    return AcquireLiveRoom(handle);
 }
-cohavora_kernel_runtime *runtime(jlong handle) {
-    auto *wrapper = UnwrapCheckedRuntime(handle);
-    return wrapper ? wrapper->runtime : nullptr;
+ScopedRuntimeAccess runtime(jlong handle) noexcept {
+    return AcquireLiveRuntime(handle);
 }
 jbyteArray bytes(JNIEnv *env, const void *data, size_t length) {
     if (!env || length > INT32_MAX || (length && !data))
@@ -784,9 +782,10 @@ void remoteMediaPlanApplied(const cohavora_remote_media_plan_result *res, void *
     e->PopLocalFrame(nullptr);
 }
 
-template <class F> jint async(JNIEnv *e, jlong handle, jobject callback, F submit) {
-    auto *owner = UnwrapCheckedRoom(handle);
-    auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+template <class F>
+jint asyncWithRoom(JNIEnv *e, const ScopedRoomAccess &room_access, jobject callback, F submit) {
+    auto *owner = room_access.get();
+    auto *r = room_access.raw_room();
     if (!owner || !r || !callback)
         return COHAVORA_STATUS_INVALID_ARGUMENT;
     auto cls = e->GetObjectClass(callback);
@@ -811,6 +810,11 @@ template <class F> jint async(JNIEnv *e, jlong handle, jobject callback, F submi
     if (status != COHAVORA_STATUS_OK)
         ReleaseRoomCompletion(ctx, e);
     return status;
+}
+
+template <class F> jint async(JNIEnv *e, jlong handle, jobject callback, F submit) {
+    auto room_access = AcquireLiveRoom(handle);
+    return asyncWithRoom(e, room_access, callback, std::move(submit));
 }
 
 bool ReadPipelineLatencyV2Json(cohavora_room *r, std::string &out_json) {
@@ -946,8 +950,9 @@ extern "C" JNIEXPORT jint JNICALL Java_com_cohavora_kernel_DeviceCheckNative_eva
 }
 ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *owner = UnwrapCheckedRoom(h);
-        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        auto room_access = AcquireLiveRoom(h);
+        auto *owner = room_access.get();
+        auto *r = room_access.raw_room();
         if (!owner || !r || !listener || owner->events)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         jclass cls = e->GetObjectClass(listener);
@@ -1027,14 +1032,16 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
 }
 ENTRY(jint, connectionState)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INVALID_ARGUMENT, [&]() -> jint {
-        return cohavora_room_connection_state(room(h));
+        auto r = room(h);
+        return cohavora_room_connection_state(r.raw_room());
     });
 }
 ENTRY(jobjectArray, roomParticipants)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jobjectArray>(e, nullptr, [&]() -> jobjectArray {
         struct Participant { std::string identity; std::string name; bool local; int32_t kind; std::string sid; };
         std::vector<Participant> participants;
-        if (cohavora_room_visit_participants_v3(room(h), [](const char* identity, const char* name,
+        auto r = room(h);
+        if (!r || cohavora_room_visit_participants_v3(r.raw_room(), [](const char* identity, const char* name,
                 uint8_t is_local, int32_t kind, const char* sid, void* user_data) {
             static_cast<std::vector<Participant>*>(user_data)->push_back(
                 {identity ? identity : "", name ? name : "", is_local != 0, kind, sid ? sid : ""});
@@ -1089,14 +1096,18 @@ ENTRY(jobjectArray, roomParticipants)(JNIEnv *e, jclass, jlong h) {
 }
 ENTRY(jstring, roomSid)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
+        auto r = room(h);
         char sid[256]{};
-        return cohavora_room_get_sid(room(h), sid, sizeof(sid)) == COHAVORA_STATUS_OK
+        return r && cohavora_room_get_sid(r.raw_room(), sid, sizeof(sid)) == COHAVORA_STATUS_OK
             ? SafeNewStringUtf(e, sid) : nullptr;
     });
 }
 ENTRY(jlong, createInviteKey)(JNIEnv* e, jclass, jlong h, jbyteArray localKey) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
-        if (h) return reinterpret_cast<jlong>(livekit::CreateRoomInviteKey(room(h)).release());
+        if (h) {
+            auto r = room(h);
+            return r ? reinterpret_cast<jlong>(livekit::CreateRoomInviteKey(r.raw_room()).release()) : 0;
+        }
         const SensitiveKeyInput key(e, localKey);
         if (!key.ok() || !key.size()) return 0;
         auto result = std::make_unique<JniInviteKey>();
@@ -1147,12 +1158,12 @@ ENTRY(jboolean, inviteKeyVerify)(JNIEnv* e, jclass, jlong h, jobjectArray fields
 }
 ENTRY(jstring, roomMetadata)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
-        cohavora_room* r = room(h);
+        auto r = room(h);
         if (!r) return nullptr;
         size_t cap = 4096;
         while (cap <= 65536) {
             std::string buf(cap, '\0');
-            const cohavora_status st = cohavora_room_get_metadata(r, buf.data(), buf.size());
+            const cohavora_status st = cohavora_room_get_metadata(r.raw_room(), buf.data(), buf.size());
             if (st == COHAVORA_STATUS_OK) {
                 return buf[0] != '\0' ? SafeNewStringUtf(e, buf.c_str()) : nullptr;
             }
@@ -1166,8 +1177,9 @@ ENTRY(jstring, roomMetadata)(JNIEnv *e, jclass, jlong h) {
 }
 ENTRY(jlong, roomSessionGeneration)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        auto r = room(h);
         uint64_t generation = 0;
-        if (cohavora_room_get_session_generation(room(h), &generation) != COHAVORA_STATUS_OK ||
+        if (!r || cohavora_room_get_session_generation(r.raw_room(), &generation) != COHAVORA_STATUS_OK ||
             generation > static_cast<uint64_t>(INT64_MAX)) {
             return 0;
         }
@@ -1178,25 +1190,28 @@ ENTRY(jstring, resolveLocalTrackSid)(JNIEnv *e, jclass, jlong h, jstring sid) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
         char resolved[256]{};
         const auto id = JStringToUtf8(e, sid);
-        return !id.empty() && cohavora_room_resolve_local_track_sid(room(h), id.c_str(), resolved, sizeof(resolved)) ==
-                                  COHAVORA_STATUS_OK
+        if (id.empty()) return nullptr;
+        auto r = room(h);
+        return r && cohavora_room_resolve_local_track_sid(r.raw_room(), id.c_str(), resolved, sizeof(resolved)) ==
+                        COHAVORA_STATUS_OK
                    ? SafeNewStringUtf(e, resolved)
                    : nullptr;
     });
 }
 ENTRY(jlong, reliableBufferedAmount)(JNIEnv *, jclass, jlong h) {
+    auto r = room(h);
     uint64_t bytes = 0;
-    return cohavora_room_get_reliable_buffered_amount(room(h), &bytes) == COHAVORA_STATUS_OK
+    return r && cohavora_room_get_reliable_buffered_amount(r.raw_room(), &bytes) == COHAVORA_STATUS_OK
         ? static_cast<jlong>(bytes) : -1;
 }
 ENTRY(jstring, roomStatsJson)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
-        auto *r = room(h);
+        auto r = room(h);
         if (!r)
             return nullptr;
         cohavora_room_stats_snapshot_v2 snapV2{};
         snapV2.struct_size = sizeof(snapV2);
-        if (cohavora_room_get_stats_snapshot_v2(r, &snapV2) != COHAVORA_STATUS_OK)
+        if (cohavora_room_get_stats_snapshot_v2(r.raw_room(), &snapV2) != COHAVORA_STATUS_OK)
             return nullptr;
         const auto &snap = snapV2.base;
         std::ostringstream os;
@@ -1257,7 +1272,7 @@ ENTRY(jstring, roomStatsJson)(JNIEnv *e, jclass, jlong h) {
         os << ",\"transportProtocol\":";
         AppendJsonEscaped(os, snap.transport_protocol);
         std::string pipelineV2;
-        if (ReadPipelineLatencyV2Json(r, pipelineV2) && !pipelineV2.empty() && pipelineV2.front() == '[') {
+        if (ReadPipelineLatencyV2Json(r.raw_room(), pipelineV2) && !pipelineV2.empty() && pipelineV2.front() == '[') {
             os << ",\"pipelineLatencyV2\":" << pipelineV2;
         }
         os << '}';
@@ -1276,7 +1291,7 @@ ENTRY(jint, setFrameTraceConfig)(JNIEnv *e, jclass, jlong h, jint mode,
         if (sample_interval_ms < 0 || diagnostic_duration_ms < 0 || max_bytes_per_sec < 0) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
-        auto *r = room(h);
+        auto r = room(h);
         if (!r) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
@@ -1313,19 +1328,19 @@ ENTRY(jint, setFrameTraceConfig)(JNIEnv *e, jclass, jlong h, jint mode,
         cfg.sfu_trailer_strip_verified = (sfu_trailer_strip_verified == JNI_TRUE) ? 1u : 0u;
         cfg.target_track_count = static_cast<uint8_t>(sid_ptrs.size());
         cfg.target_track_sids = sid_ptrs.empty() ? nullptr : sid_ptrs.data();
-        return cohavora_room_set_frame_trace_config_v1(r, &cfg);
+        return cohavora_room_set_frame_trace_config_v1(r.raw_room(), &cfg);
     });
 }
 ENTRY(jstring, frameTraceSnapshotJson)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jstring>(e, nullptr, [&]() -> jstring {
-        auto *r = room(h);
+        auto r = room(h);
         if (!r) {
             return nullptr;
         }
         char stack_buf[32768]{};
         size_t required = 0;
         cohavora_status st = cohavora_room_get_frame_trace_snapshot_v1(
-            r, stack_buf, sizeof(stack_buf), &required);
+            r.raw_room(), stack_buf, sizeof(stack_buf), &required);
         if (st == COHAVORA_STATUS_OK) {
             return SafeNewStringUtf(e, stack_buf);
         }
@@ -1333,7 +1348,7 @@ ENTRY(jstring, frameTraceSnapshotJson)(JNIEnv *e, jclass, jlong h) {
             std::string buf(required, '\0');
             size_t actual_required = 0;
             if (cohavora_room_get_frame_trace_snapshot_v1(
-                    r, buf.data(), buf.size(), &actual_required) == COHAVORA_STATUS_OK) {
+                    r.raw_room(), buf.data(), buf.size(), &actual_required) == COHAVORA_STATUS_OK) {
                 buf.resize(std::strlen(buf.c_str()));
                 return SafeNewStringUtf(e, buf);
             }
@@ -1359,7 +1374,7 @@ ENTRY(jint, reportFramePresentation)(
     jlong presentId, jint presentRefreshCount, jint syncRefreshCount,
     jlong presentedAtSteadyUs, jstring trackSid) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INVALID_ARGUMENT, [&]() -> jint {
-        auto *r = room(h);
+        auto r = room(h);
         if (!r || frameId <= 0 || frameId > 0xFFFFFFFFLL ||
             presentId < 0 || presentId > 0xFFFFFFFFLL ||
             presentRefreshCount < 0 || syncRefreshCount < 0) {
@@ -1376,7 +1391,7 @@ ENTRY(jint, reportFramePresentation)(
         pres.sync_refresh_count = static_cast<uint32_t>(syncRefreshCount);
         pres.presented_at_steady_us = static_cast<int64_t>(presentedAtSteadyUs);
         pres.track_sid = sid.empty() ? nullptr : sid.c_str();
-        return cohavora_room_report_frame_presentation_v1(r, &pres);
+        return cohavora_room_report_frame_presentation_v1(r.raw_room(), &pres);
     });
 }
 ENTRY(jint, setEncoder)(JNIEnv *e, jclass, jstring name) {
@@ -1411,7 +1426,8 @@ ENTRY(jint, enableE2ee)(JNIEnv *e, jclass, jlong h, jint type, jbyteArray key, j
         opt.key_index = index;
         opt.key_ring_size = ring;
         opt.shared_key_mode = shared;
-        return cohavora_room_e2ee_enable(room(h), &opt);
+        auto r = room(h);
+        return cohavora_room_e2ee_enable(r.raw_room(), &opt);
     });
 }
 ENTRY(jint, setKey)(JNIEnv *e, jclass, jlong h, jbyteArray key, jint index) {
@@ -1419,7 +1435,8 @@ ENTRY(jint, setKey)(JNIEnv *e, jclass, jlong h, jbyteArray key, jint index) {
         SensitiveKeyInput input(e, key);
         if (!input.ok())
             return COHAVORA_STATUS_INTERNAL_ERROR;
-        return cohavora_room_e2ee_set_shared_key(room(h), input.raw(), input.size(), index);
+        auto r = room(h);
+        return cohavora_room_e2ee_set_shared_key(r.raw_room(), input.raw(), input.size(), index);
     });
 }
 ENTRY(jint, recoverSharedKey)(JNIEnv *e, jclass, jlong h, jbyteArray key, jlong expectedGeneration) {
@@ -1431,8 +1448,9 @@ ENTRY(jint, recoverSharedKey)(JNIEnv *e, jclass, jlong h, jbyteArray key, jlong 
         SensitiveKeyInput input(e, key);
         if (!input.ok())
             return COHAVORA_STATUS_INTERNAL_ERROR;
+        auto r = room(h);
         return cohavora_room_e2ee_recover_shared_key(
-            room(h), input.raw(), input.size(), static_cast<uint64_t>(expectedGeneration));
+            r.raw_room(), input.raw(), input.size(), static_cast<uint64_t>(expectedGeneration));
     });
 }
 ENTRY(jint, ratchetKey)(JNIEnv *e, jclass, jlong h, jint index, jbyteArray output) {
@@ -1451,7 +1469,8 @@ ENTRY(jint, ratchetKey)(JNIEnv *e, jclass, jlong h, jint index, jbyteArray outpu
             ~WipeGuard() { SecureZeroBytes(buf, len); }
         } wipe{key, sizeof(key)};
         size_t size = 0;
-        auto status = cohavora_room_e2ee_ratchet_shared_key(room(h), index, key, sizeof(key), &size);
+        auto r = room(h);
+        auto status = cohavora_room_e2ee_ratchet_shared_key(r.raw_room(), index, key, sizeof(key), &size);
         if (status == COHAVORA_STATUS_OK) {
             e->SetByteArrayRegion(output, 0, static_cast<jsize>(size), reinterpret_cast<jbyte *>(key));
             if (e->ExceptionCheck()) {
@@ -1466,7 +1485,8 @@ ENTRY(jlongArray, encryptionStatus)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jlongArray>(e, nullptr, [&]() -> jlongArray {
         cohavora_e2ee_status status{};
         status.struct_size = sizeof(status);
-        if (cohavora_room_e2ee_get_status(room(h), &status) != COHAVORA_STATUS_OK)
+        auto r = room(h);
+        if (!r || cohavora_room_e2ee_get_status(r.raw_room(), &status) != COHAVORA_STATUS_OK)
             return nullptr;
         return longs(e, {status.backend_available, status.enabled, status.encryption_type,
                          jlong(status.policy_revision), jlong(status.install_epoch), status.active_track_count,
@@ -1475,8 +1495,9 @@ ENTRY(jlongArray, encryptionStatus)(JNIEnv *e, jclass, jlong h) {
 }
 ENTRY(jlong, createVideo)(JNIEnv *e, jclass, jlong h, jint width, jint height) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        auto rt = runtime(h);
         cohavora_video_source *source = nullptr;
-        if (cohavora_video_source_create(runtime(h), width, height, &source) != COHAVORA_STATUS_OK ||
+        if (!rt || cohavora_video_source_create(rt.raw_runtime(), width, height, &source) != COHAVORA_STATUS_OK ||
             !source) {
             return 0;
         }
@@ -1486,8 +1507,9 @@ ENTRY(jlong, createVideo)(JNIEnv *e, jclass, jlong h, jint width, jint height) {
 }
 ENTRY(jlong, createAudio)(JNIEnv *e, jclass, jlong h, jint rate, jint channels, jint queue) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        auto rt = runtime(h);
         cohavora_audio_source *source = nullptr;
-        if (cohavora_audio_source_create(runtime(h), rate, channels, queue, &source) != COHAVORA_STATUS_OK ||
+        if (!rt || cohavora_audio_source_create(rt.raw_runtime(), rate, channels, queue, &source) != COHAVORA_STATUS_OK ||
             !source) {
             return 0;
         }
@@ -1681,8 +1703,10 @@ ENTRY(jint, pushVideoWithMetadata)(JNIEnv *e, jclass, jlong h, jint format, jint
 ENTRY(jlong, createEncodedVideo)(JNIEnv *e, jclass, jlong rt, jint width, jint height, jstring codec) {
     return JniBoundary<jlong>(e, 0, [&]() -> jlong {
         const auto codec_str = JStringToUtf8(e, codec);
+        auto rt_access = runtime(rt);
         cohavora_video_source *source = nullptr;
-        if (cohavora_encoded_video_source_create(runtime(rt), width, height, codec_str.c_str(),
+        if (!rt_access ||
+            cohavora_encoded_video_source_create(rt_access.raw_runtime(), width, height, codec_str.c_str(),
                                                  &source) != COHAVORA_STATUS_OK ||
             !source) {
             return 0;
@@ -1838,13 +1862,15 @@ ENTRY(jint, setLocalVideoMuted)(JNIEnv *e, jclass, jlong h, jlong source, jboole
 }
 ENTRY(jint, setAudioOutputMuted)(JNIEnv *e, jclass, jlong h, jboolean muted) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        return cohavora_room_set_audio_output_muted(room(h), muted != JNI_FALSE ? 1 : 0);
+        auto r = room(h);
+        return cohavora_room_set_audio_output_muted(r.raw_room(), muted != JNI_FALSE ? 1 : 0);
     });
 }
 ENTRY(jboolean, isAudioOutputMuted)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jboolean>(e, JNI_FALSE, [&]() -> jboolean {
+        auto r = room(h);
         uint8_t out = 0;
-        if (cohavora_room_is_audio_output_muted(room(h), &out) != COHAVORA_STATUS_OK) {
+        if (!r || cohavora_room_is_audio_output_muted(r.raw_room(), &out) != COHAVORA_STATUS_OK) {
             return JNI_FALSE;
         }
         return out != 0 ? JNI_TRUE : JNI_FALSE;
@@ -1986,7 +2012,8 @@ ENTRY(jint, sendPacket)(JNIEnv *e, jclass, jlong h, jstring topic, jbyteArray pa
             refs[i] = ids[i].c_str();
         }
         cohavora_data_publish_options opt{sizeof(opt), channel.c_str(), refs.data(), refs.size(), reliable, {}};
-        return cohavora_room_publish_data(room(h), &opt, data.raw(), data.size);
+        auto r = room(h);
+        return cohavora_room_publish_data(r.raw_room(), &opt, data.raw(), data.size);
     });
 }
 ENTRY(jint, sendText)(JNIEnv *e, jclass, jlong h, jstring topic, jbyteArray payload) {
@@ -1994,17 +2021,21 @@ ENTRY(jint, sendText)(JNIEnv *e, jclass, jlong h, jstring topic, jbyteArray payl
         Input data(e, payload);
         if (!data.ok())
             return COHAVORA_STATUS_INTERNAL_ERROR;
-        return cohavora_room_send_text(room(h), JStringToUtf8(e, topic).c_str(), data.chars(), data.size);
+        const auto topic_str = JStringToUtf8(e, topic);
+        auto r = room(h);
+        return cohavora_room_send_text(r.raw_room(), topic_str.c_str(), data.chars(), data.size);
     });
 }
 ENTRY(jint, prepareCaptionAgent)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        return cohavora_room_prepare_caption_agent(room(h));
+        auto r = room(h);
+        return cohavora_room_prepare_caption_agent(r.raw_room());
     });
 }
 ENTRY(jint, setRemoteAudioPcmEnabled)(JNIEnv *e, jclass, jlong h, jboolean enabled) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        return cohavora_room_set_remote_audio_pcm_enabled(room(h), enabled == JNI_TRUE ? 1u : 0u);
+        auto r = room(h);
+        return cohavora_room_set_remote_audio_pcm_enabled(r.raw_room(), enabled == JNI_TRUE ? 1u : 0u);
     });
 }
 ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring speaker, jstring track,
@@ -2018,8 +2049,9 @@ ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring s
         const auto lang = JStringToUtf8(e, language);
         const auto src = JStringToUtf8(e, sourceText);
         const auto srcLang = JStringToUtf8(e, sourceLanguage);
+        auto r = room(h);
         return cohavora_room_publish_agent_caption_ex(
-            room(h), who.c_str(), sid.c_str(), id.c_str(), body.c_str(), lang.c_str(),
+            r.raw_room(), who.c_str(), sid.c_str(), id.c_str(), body.c_str(), lang.c_str(),
             final == JNI_TRUE, translated == JNI_TRUE, src.c_str(), srcLang.c_str());
     });
 }
@@ -2041,8 +2073,9 @@ ENTRY(jint, publishDtmf)(JNIEnv *e, jclass, jlong h, jint code, jstring digit, j
                 dest_ptrs.push_back(s.c_str());
             }
         }
+        auto r = room(h);
         return cohavora_room_publish_dtmf(
-            room(h),
+            r.raw_room(),
             static_cast<uint32_t>(code),
             digit ? d_str.c_str() : nullptr,
             dest_ptrs.empty() ? nullptr : dest_ptrs.data(),
@@ -2093,8 +2126,9 @@ ENTRY(jint, subscribeDataTrack)(JNIEnv *e, jclass, jlong h, jstring sid, jint bu
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         if (buffer_size < 0 || max_partial_frames < 0)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
-        auto *owner = UnwrapCheckedRoom(h);
-        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        auto room_access = AcquireLiveRoom(h);
+        auto *owner = room_access.get();
+        auto *r = room_access.raw_room();
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
         auto track_sid = JStringToUtf8(e, sid);
@@ -2104,7 +2138,7 @@ ENTRY(jint, subscribeDataTrack)(JNIEnv *e, jclass, jlong h, jstring sid, jint bu
         opt.has_target_fps = (has_target_fps == JNI_TRUE) ? 1u : 0u;
         opt.max_partial_frames = static_cast<uint32_t>(max_partial_frames > 0 ? max_partial_frames : static_cast<jint>(kMaxInFlightDataTrackFrames));
         opt.target_fps = target_fps;
-        return async(e, h, cb, [&](auto *room_ptr, auto *ctx) {
+        return asyncWithRoom(e, room_access, cb, [&](auto *room_ptr, auto *ctx) {
             return cohavora_room_subscribe_data_track_async(
                 room_ptr, track_sid.c_str(), &opt,
                 &remoteDataTrackFrame, &remoteDataTrackClosed, owner,
@@ -2133,16 +2167,20 @@ ENTRY(void, destroyRemoteDataTrack)(JNIEnv *e, jclass, jlong stream_h) {
 }
 ENTRY(jint, registerRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *owner = UnwrapCheckedRoom(h);
-        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        auto room_access = AcquireLiveRoom(h);
+        auto *owner = room_access.get();
+        auto *r = room_access.raw_room();
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
-        return cohavora_room_register_rpc_method_v2(r, JStringToUtf8(e, name).c_str(), rpc, owner);
+        const auto method_name = JStringToUtf8(e, name);
+        return cohavora_room_register_rpc_method_v2(r, method_name.c_str(), rpc, owner);
     });
 }
 ENTRY(jint, unregisterRpc)(JNIEnv *e, jclass, jlong h, jstring name) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        return cohavora_room_unregister_rpc_method(room(h), JStringToUtf8(e, name).c_str());
+        const auto method_name = JStringToUtf8(e, name);
+        auto r = room(h);
+        return cohavora_room_unregister_rpc_method(r.raw_room(), method_name.c_str());
     });
 }
 ENTRY(jint, performRpcV2)(JNIEnv *e, jclass, jlong h, jstring who, jstring name, jbyteArray payload,
@@ -2150,8 +2188,9 @@ ENTRY(jint, performRpcV2)(JNIEnv *e, jclass, jlong h, jstring who, jstring name,
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
         if (timeout < 0)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
-        auto *owner = UnwrapCheckedRoom(h);
-        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        auto room_access = AcquireLiveRoom(h);
+        auto *owner = room_access.get();
+        auto *r = room_access.raw_room();
         if (!owner || !r || !cb)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto destination = JStringToUtf8(e, who);
@@ -2209,8 +2248,9 @@ jint SubmitConnectAsync(JNIEnv *e, jlong h, jstring url, jstring token, jint tim
                         jboolean auto_subscribe, jboolean allow_insecure, jboolean signaling_only,
                         bool has_extended, jboolean adaptive_stream, jboolean auto_subscribe_data_track,
                         jboolean enable_packet_trailer, jobject rtc_config_obj, jobject completion) {
-    auto *wrapper = UnwrapCheckedRoom(h);
-    auto *r = wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+    auto room_access = AcquireLiveRoom(h);
+    auto *wrapper = room_access.get();
+    auto *r = room_access.raw_room();
     if (!wrapper || !r) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
     const std::string url_str = JStringToUtf8(e, url);
@@ -2393,8 +2433,9 @@ ENTRY(jint, configureRemoteMediaPlan)(JNIEnv *e, jclass, jlong h, jint video_bud
                                       jint default_grid_page_size, jint sidebar_limit,
                                       jint coalesce_window_ms) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *owner = UnwrapCheckedRoom(h);
-        auto *r = owner ? owner->room.load(std::memory_order_acquire) : nullptr;
+        auto room_access = AcquireLiveRoom(h);
+        auto *owner = room_access.get();
+        auto *r = room_access.raw_room();
         if (!owner || !r || !owner->events)
             return COHAVORA_STATUS_INVALID_STATE;
         if (!ensureRemoteMediaJniCache(e))
@@ -2420,8 +2461,9 @@ ENTRY(jint, updateRemoteMediaPlanBudget)(JNIEnv *e, jclass, jlong h, jint video_
         if (video_budget <= 0 || default_grid_page_size <= 0 || sidebar_limit <= 0) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
+        auto r = room(h);
         return cohavora_room_update_remote_media_plan_budget(
-            room(h),
+            r.raw_room(),
             static_cast<uint32_t>(video_budget),
             static_cast<uint32_t>(default_grid_page_size),
             static_cast<uint32_t>(sidebar_limit));
@@ -2481,7 +2523,8 @@ ENTRY(jint, submitViewportIntent)(
         intent.detached_share.track.participant_identity = ds_id.empty() ? nullptr : ds_id.c_str();
         intent.detached_share.track.publication_sid = ds_sid.empty() ? nullptr : ds_sid.c_str();
         intent.detached_share.track.preferred_source = COHAVORA_TRACK_SOURCE_SCREEN_SHARE_VIDEO;
-        return cohavora_room_submit_viewport_intent(room(h), &intent);
+        auto r = room(h);
+        return cohavora_room_submit_viewport_intent(r.raw_room(), &intent);
     });
 }
 
@@ -2565,21 +2608,25 @@ ENTRY(jlong, createEndpointTokenSource)(JNIEnv *e, jclass, jlong rt, jstring url
         opts.cache_refresh_margin_s = static_cast<uint32_t>(cache_refresh_margin_s);
         opts.allow_insecure_transport = (allow_insecure == JNI_TRUE) ? 1u : 0u;
 
+        auto rt_access = runtime(rt);
         cohavora_token_source *src = nullptr;
-        if (cohavora_token_source_create_endpoint(runtime(rt), &opts, &src) != COHAVORA_STATUS_OK ||
+        if (!rt_access ||
+            cohavora_token_source_create_endpoint(rt_access.raw_runtime(), &opts, &src) != COHAVORA_STATUS_OK ||
             !src) {
             return 0;
         }
         auto *wrapper = new JniTokenSourceWrapper();
-        wrapper->source = src;
+        wrapper->source.store(src, std::memory_order_release);
         RegisterLiveTokenSourceWrapper(wrapper);
         return reinterpret_cast<jlong>(wrapper);
     });
 }
 ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options_json, jobject cb) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *wrapper = UnwrapCheckedTokenSource(h);
-        if (!wrapper || !wrapper->source || !cb)
+        auto ts_access = AcquireLiveTokenSource(h);
+        auto *wrapper = ts_access.get();
+        auto *raw_source = ts_access.raw_source();
+        if (!wrapper || !raw_source || !cb)
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         auto cls = e->GetObjectClass(cb);
         auto mid = (cls && !e->ExceptionCheck())
@@ -2602,7 +2649,7 @@ ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options
         }
         const auto req_str = JStringToUtf8(e, request_options_json);
         const cohavora_status st = cohavora_token_source_fetch_async(
-            wrapper->source,
+            raw_source,
             request_options_json ? req_str.c_str() : nullptr,
             &TokenFetchCompleteStatic,
             ctx);
@@ -2614,29 +2661,12 @@ ENTRY(jint, fetchTokenAsync)(JNIEnv *e, jclass, jlong h, jstring request_options
 }
 ENTRY(jint, invalidateTokenSource)(JNIEnv *e, jclass, jlong h) {
     return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        auto *wrapper = UnwrapCheckedTokenSource(h);
-        return cohavora_token_source_invalidate(wrapper ? wrapper->source : nullptr);
+        auto ts_access = AcquireLiveTokenSource(h);
+        return cohavora_token_source_invalidate(ts_access.raw_source());
     });
 }
 ENTRY(void, destroyTokenSource)(JNIEnv *e, jclass, jlong h) {
     JniBoundaryVoid(e, [&]() {
-        auto *wrapper = UnwrapCheckedTokenSource(h);
-        if (!wrapper) return;
-        wrapper->magic.store(kJniMagicDestroyed, std::memory_order_release);
-        UnregisterLiveTokenSourceWrapper(wrapper);
-        cohavora_token_source_destroy(wrapper->source);
-        wrapper->source = nullptr;
-        std::vector<TokenFetchContext *> leftover;
-        {
-            std::lock_guard lock(wrapper->fetches_mutex);
-            leftover.swap(wrapper->pending_fetches);
-        }
-        for (auto *ctx : leftover) {
-            if (ctx->callback_ref && e) {
-                e->DeleteGlobalRef(ctx->callback_ref);
-            }
-            delete ctx;
-        }
-        delete wrapper;
+        RetireLiveTokenSource(h, e);
     });
 }

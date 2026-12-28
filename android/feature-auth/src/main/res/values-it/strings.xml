@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Server di registrazione e autenticazione</string>
     <string name="auth_allow_http_title">Consenti HTTP non sicuro (debug)</string>
     <string name="auth_allow_http_subtitle">Solo per debug localhost o LAN; tenere disattivato in produzione</string>
+    <string name="auth_tab_guest_login">Ospite</string>
+    <string name="auth_guest_hint">Partecipa alle riunioni o avvia una riunione rapida come ospite senza creare un account.</string>
+    <string name="auth_guest_nickname_label">Nome visualizzato ospite</string>
+    <string name="auth_guest_nickname_placeholder">Inserisci nome visualizzato (es. Alice)</string>
+    <string name="auth_guest_submit_btn">Continua come ospite</string>
+    <string name="auth_guest_signing_in_btn">Avvio sessione ospite…</string>
 </resources>

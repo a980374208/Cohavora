@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Marcado</string>
     <string name="app_overlay_annotation_viewers_only">Marcado\nSolo espectadores</string>
     <string name="app_unsupported_call">Tipo de llamada no compatible</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Servidor no disponible; modo invitado sin conexión activo (unión directa por URL + Token de LiveKit disponible).</string>
+    <string name="app_guest_offline_quick_blocked">Servidor sin conexión: use Unirse &gt; Conexión directa avanzada LiveKit (URL + Token) o vuelva a iniciar sesión.</string>
+    <string name="app_guest_schedule_requires_account">Los invitados pueden unirse o iniciar reuniones rápidas. Inicie sesión con una cuenta para programar.</string>
 </resources>

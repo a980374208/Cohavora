@@ -918,6 +918,8 @@ class AppSessionController(
     private var connectivityManagerRef: ConnectivityManager? = null
     @Volatile
     private var lastObservedNetworkHandle: Long? = null
+    @Volatile
+    private var activeMeetingIsDirectLiveKit: Boolean = false
 
     init {
         meetingEngine.setAssistantChatMode(settingsStore.state.value.aiChatMode)
@@ -1174,6 +1176,134 @@ class AppSessionController(
         }
     }
 
+    fun guestLogin(
+        nickname: String,
+        serverUrl: String,
+        allowInsecureHttp: Boolean
+    ) {
+        if (mutableUiState.value.authBusy) return
+        val cleanNick = nickname.trim().ifEmpty {
+            AppStrings.get(
+                S.app_guest_default_nickname_fmt,
+                (1000 + (System.currentTimeMillis() % 9000L)).toInt()
+            )
+        }
+        val trimmedServer = serverUrl.trim()
+        if (trimmedServer.isEmpty()) {
+            val localGuest = AuthUserSession(
+                userId = "guest_local_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}",
+                account = "",
+                nickname = cleanNick,
+                faceUrl = "",
+                token = "guest_token_${java.util.UUID.randomUUID().toString().replace("-", "")}",
+                serverBaseUrl = mutableUiState.value.savedMeta.serverUrl,
+                allowInsecureHttp = allowInsecureHttp,
+                isGuest = true,
+                isLocalOnlyGuest = true
+            )
+            httpClient.setSession(localGuest)
+            completeAuthenticatedLogin(
+                session = localGuest,
+                rememberAccount = false,
+                autoLogin = false,
+                persistSession = false,
+                fromExplicitPasswordLogin = false
+            )
+            mutableUiState.update {
+                it.copy(
+                    statusMessage = AppStrings.get(S.app_guest_offline_direct_mode_info),
+                    statusIsError = false
+                )
+            }
+            return
+        }
+
+        val endpointEval = httpClient.configureEndpoint(trimmedServer, allowInsecureHttp)
+        if (!endpointEval.requestAllowed) {
+            mutableUiState.update {
+                it.copy(authError = endpointEval.reason.ifBlank { AppStrings.get(S.app_auth_err_invalid_server) })
+            }
+            return
+        }
+
+        mutableUiState.update {
+            it.copy(authBusy = true, authError = null, kickedNotice = null, statusMessage = null, statusIsError = false)
+        }
+
+        sessionScope.launch {
+            val deviceId = credentialStore.getOrCreateDeviceId()
+            val deviceName = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(" ")
+                .ifBlank { "Android" }
+            val appVersion = runCatchingLogged(E2E_LOG_TAG, "build_version_name") { BuildConfig.VERSION_NAME }.getOrDefault("1.0.0")
+            when (val result = httpClient.guestLogin(
+                nickname = cleanNick,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                appVersion = appVersion
+            )) {
+                is ApiResult.Success -> {
+                    CohavoraLog.i(E2E_LOG_TAG, "Auth", "guestLogin success")
+                    completeAuthenticatedLogin(
+                        session = result.data.copy(isGuest = true, isLocalOnlyGuest = false),
+                        rememberAccount = false,
+                        autoLogin = false,
+                        persistSession = false,
+                        fromExplicitPasswordLogin = false
+                    )
+                }
+                is ApiResult.Failure -> {
+                    val err = result.error
+                    val serverUnreachable =
+                        err.layer == ApiFailureLayer.Network ||
+                            err.layer == ApiFailureLayer.Http ||
+                            err.httpStatus == 404 ||
+                            err.httpStatus >= 500 ||
+                            err.code < 0
+                    if (serverUnreachable) {
+                        CohavoraLog.warn(E2E_LOG_TAG, "Auth", "guestLogin server unreachable; falling back to local direct-token guest mode")
+                        val fallbackSession = AuthUserSession(
+                            userId = "guest_local_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}",
+                            account = "",
+                            nickname = cleanNick,
+                            faceUrl = "",
+                            token = "guest_token_${java.util.UUID.randomUUID().toString().replace("-", "")}",
+                            serverBaseUrl = endpointEval.canonicalUrl,
+                            allowInsecureHttp = allowInsecureHttp,
+                            isGuest = true,
+                            isLocalOnlyGuest = true
+                        )
+                        httpClient.setSession(fallbackSession)
+                        completeAuthenticatedLogin(
+                            session = fallbackSession,
+                            rememberAccount = false,
+                            autoLogin = false,
+                            persistSession = false,
+                            fromExplicitPasswordLogin = false
+                        )
+                        mutableUiState.update {
+                            it.copy(
+                                statusMessage = AppStrings.get(S.app_guest_offline_direct_mode_info),
+                                statusIsError = false
+                            )
+                        }
+                    } else {
+                        CohavoraLog.warn(E2E_LOG_TAG, "Auth", "guestLogin failed code=${err.code} layer=${err.layer}")
+                        mutableUiState.update {
+                            it.copy(
+                                authBusy = false,
+                                authError = formatApiError(AppStrings.get(S.app_err_prefix_login), err)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun registerUser(
         account: String,
         password: String,
@@ -1392,7 +1522,7 @@ class AppSessionController(
     ) {
         val st = mutableUiState.value
         val user = st.currentUser
-        if (!st.isAuthenticated || user == null) {
+        if (!st.isAuthenticated || user == null || user.effectiveIsGuest) {
             onFinished(false, AppStrings.get(S.app_password_unauthenticated))
             return
         }
@@ -1572,6 +1702,7 @@ class AppSessionController(
     fun logoutWithChoice(keepBiometric: Boolean) {
         val currentAccount = mutableUiState.value.currentUser
         val leavingSession = httpClient.currentSession()
+        val wasGuest = currentAccount?.effectiveIsGuest == true || leavingSession?.effectiveIsGuest == true
         val bioProtected = credentialStore.isBiometricProtected()
         val choice = if (keepBiometric) {
             AuthRequestPolicyNative.BIO_CHOICE_LOCK_KEEP_BIOMETRIC
@@ -1584,7 +1715,7 @@ class AppSessionController(
         activeBiometricCancel?.cancel()
         activeBiometricCancel = null
         retireAccountWork()
-        if (effect.shouldUnbindPushToken) {
+        if (!wasGuest && effect.shouldUnbindPushToken) {
             pushRegistrationStore.clearSyncedFingerprints()
         }
         meetingEngine.leaveRoom()
@@ -1592,16 +1723,18 @@ class AppSessionController(
         if (effect.shouldStopEventStream) {
             eventStream.stop()
         }
-        if (effect.shouldSetLockedByUser) {
+        if (!wasGuest && effect.shouldSetLockedByUser) {
             credentialStore.setLockedByUser(true)
             lockedByUserThisSession = true
             coldStartAutoPromptConsumed = true
             exitedFromError = false
-        } else {
+        } else if (!wasGuest) {
             lockedByUserThisSession = false
             exitedFromError = false
+        } else {
+            exitedFromError = false
         }
-        if (effect.shouldClearSavedCredentials || effect.shouldClearBiometricBinding) {
+        if (!wasGuest && (effect.shouldClearSavedCredentials || effect.shouldClearBiometricBinding)) {
             credentialStore.clearSessionToken()
         }
         httpClient.setSession(null)
@@ -1620,12 +1753,12 @@ class AppSessionController(
 
         val serverUrl = currentAccount?.serverBaseUrl ?: leavingSession?.serverBaseUrl
         val userId = currentAccount?.userId ?: leavingSession?.userId
-        if (!effect.shouldSetLockedByUser && !serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
+        if (!wasGuest && !effect.shouldSetLockedByUser && !serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
             contactsOrgCoordinator.clearAccountCache(serverUrl, userId)
         }
         if (leavingSession != null) {
             scope.launch {
-                if (effect.shouldUnbindPushToken) {
+                if (effect.shouldUnbindPushToken && !leavingSession.effectiveIsGuest) {
                     for (provider in pushProviders) {
                         runSuspendCatching("unregister_push_logout") {
                             httpClient.unregisterDetachedPushToken(
@@ -1636,7 +1769,7 @@ class AppSessionController(
                         }
                     }
                 }
-                if (effect.shouldRevokeServerToken) {
+                if (effect.shouldRevokeServerToken && !leavingSession.effectiveIsLocalOnlyGuest) {
                     runSuspendCatching("revoke_session_logout") { httpClient.revokeDetachedSession(leavingSession) }
                 }
             }
@@ -1726,6 +1859,26 @@ class AppSessionController(
         fun intList(key: String): List<Int> {
             val arr = args.optJSONArray(key) ?: return emptyList()
             return (0 until arr.length()).map { arr.optInt(it) }
+        }
+
+        val currentUser = st.currentUser
+        if (command.toolId == "join_or_start_meeting" && currentUser?.effectiveIsLocalOnlyGuest == true) {
+            complete(false, AppStrings.get(S.app_guest_offline_quick_blocked))
+            return
+        }
+        if (currentUser?.effectiveIsGuest == true && command.toolId in setOf(
+                "schedule_meeting",
+                "update_scheduled_meeting",
+                "cancel_scheduled_meeting",
+                "manage_contact_group",
+                "update_contact_relation",
+                "manage_contact_request",
+                "update_my_profile",
+                "call_contact",
+            )
+        ) {
+            complete(false, AppStrings.get(S.app_guest_schedule_requires_account))
+            return
         }
 
         sessionScope.launch {
@@ -1983,7 +2136,7 @@ class AppSessionController(
 
     fun refreshMeetings() {
         val st = mutableUiState.value
-        if (!st.isAuthenticated) return
+        if (!st.isAuthenticated || st.currentUser?.effectiveIsGuest == true) return
 
         val authRev = httpClient.currentAuthRevision()
         val listGen = catalogCoordinator.beginUpcomingRefresh(authRev) ?: return
@@ -2087,10 +2240,17 @@ class AppSessionController(
         onOutcome: ((Boolean, String) -> Unit)? = null,
     ) {
         val st = mutableUiState.value
+        if (st.currentUser?.effectiveIsLocalOnlyGuest == true) {
+            val msg = AppStrings.get(S.app_guest_offline_quick_blocked)
+            mutableUiState.update { it.copy(statusMessage = msg, statusIsError = true) }
+            onOutcome?.invoke(false, msg)
+            return
+        }
         if (st.actionBusy) {
             onOutcome?.invoke(false, AppStrings.get(S.app_meeting_op_busy))
             return
         }
+        activeMeetingIsDirectLiveKit = false
         if (meetingEngine.uiState.value.hasActiveMeeting) {
             val msg = AppStrings.get(S.app_meeting_already_in_short)
             mutableUiState.update { it.copy(statusMessage = msg, statusIsError = true) }
@@ -2226,6 +2386,13 @@ class AppSessionController(
             return
         }
         val st = mutableUiState.value
+        if (st.currentUser?.effectiveIsLocalOnlyGuest == true) {
+            val msg = AppStrings.get(S.app_guest_offline_quick_blocked)
+            mutableUiState.update { it.copy(statusMessage = msg, statusIsError = true) }
+            onOutcome?.invoke(false, msg)
+            return
+        }
+        activeMeetingIsDirectLiveKit = false
         val existing = st.meetings.firstOrNull {
             normalizeMeetingId(it.id) == cleanedId || normalizeMeetingId(it.meetingCode) == cleanedId
         }
@@ -2368,6 +2535,80 @@ class AppSessionController(
         }
     }
 
+    fun joinDirectLiveKit(
+        url: String,
+        token: String,
+        roomLabel: String,
+        micOn: Boolean? = null,
+        camOn: Boolean? = null,
+        enableE2ee: Boolean? = null,
+        e2eeKey: String? = null
+    ) {
+        val cleanUrl = url.trim()
+        val cleanToken = token.trim()
+        if (cleanUrl.isEmpty() || cleanToken.isEmpty()) return
+        val st = mutableUiState.value
+        if (st.actionBusy) return
+        if (meetingEngine.uiState.value.hasActiveMeeting) {
+            mutableUiState.update {
+                it.copy(statusMessage = AppStrings.get(S.app_meeting_other_in_progress), statusIsError = true)
+            }
+            return
+        }
+        val trimmedKey = e2eeKey?.trim()
+        if (!trimmedKey.isNullOrEmpty() && !validMeetingKey(trimmedKey)) {
+            mutableUiState.update {
+                it.copy(statusMessage = AppStrings.get(S.app_meeting_key_invalid_ascii), statusIsError = true)
+            }
+            return
+        }
+        val effectiveE2ee = enableE2ee == true
+        val keyBytes = when {
+            !trimmedKey.isNullOrEmpty() -> trimmedKey.toByteArray(Charsets.US_ASCII)
+            effectiveE2ee -> meetingKey?.copyOf()
+            else -> null
+        }
+        if (effectiveE2ee && (keyBytes == null || keyBytes.isEmpty())) {
+            mutableUiState.update {
+                it.copy(statusMessage = AppStrings.get(S.app_meeting_e2ee_key_required), statusIsError = true)
+            }
+            return
+        }
+        val cleanRoom = roomLabel.trim().ifEmpty { "livekit_room" }
+        val creds = LiveKitAuthCredentials(
+            url = cleanUrl,
+            token = cleanToken,
+            meetingId = cleanRoom,
+            e2eeRequired = effectiveE2ee
+        )
+        activeMeetingIsDirectLiveKit = true
+        mutableUiState.update {
+            it.copy(
+                activeLiveKit = creds,
+                activeMeetingId = cleanRoom,
+                activeMeetingCode = cleanRoom,
+                activeMeetingTitle = cleanRoom,
+                isActiveMeetingHost = false,
+                isActiveDirectCall = false,
+                statusMessage = null,
+                statusIsError = false
+            )
+        }
+        val err = startRealMeetingWithCredentials(
+            credentials = creds,
+            title = cleanRoom,
+            code = cleanRoom,
+            encryptionRequired = effectiveE2ee,
+            autoMicOverride = micOn,
+            autoCamOverride = camOn,
+            enableE2eeOverride = effectiveE2ee,
+            e2eeKeyOverride = keyBytes
+        )
+        if (err != null) {
+            activeMeetingIsDirectLiveKit = false
+        }
+    }
+
     fun bookMeeting(
         title: String,
         delayMinutes: Int,
@@ -2378,6 +2619,15 @@ class AppSessionController(
         e2eeRequired: Boolean = settingsStore.state.value.e2eeDefault
     ) {
         val st = mutableUiState.value
+        if (st.currentUser?.effectiveIsGuest == true) {
+            mutableUiState.update {
+                it.copy(
+                    statusMessage = AppStrings.get(S.app_guest_schedule_requires_account),
+                    statusIsError = true
+                )
+            }
+            return
+        }
         if (st.actionBusy) return
         val finalTitle = title.trim().ifBlank {
             AppStrings.get(
@@ -2593,11 +2843,13 @@ class AppSessionController(
                 endingMeetingBusy = false
             )
         }
+        val wasDirectLiveKit = activeMeetingIsDirectLiveKit
+        activeMeetingIsDirectLiveKit = false
         if (!st.isAuthenticated) {
             mutableNavEvents.tryEmit(AppNavEvent.NavigateLogin)
             return
         }
-        if (meetingId.isNotEmpty()) {
+        if (meetingId.isNotEmpty() && !wasDirectLiveKit && st.currentUser?.effectiveIsLocalOnlyGuest != true) {
             sessionScope.launch {
                 runSuspendCatching("leave_meeting_http") { httpClient.leaveMeeting(meetingId) }
                 if (authRev == httpClient.currentAuthRevision()) refreshMeetings()
@@ -2692,7 +2944,9 @@ class AppSessionController(
 
     private fun refreshActiveMeetingHostRole(meetingId: String) {
         stopHostRefresh()
-        val selfId = mutableUiState.value.currentUser?.userId.orEmpty()
+        val user = mutableUiState.value.currentUser
+        if (activeMeetingIsDirectLiveKit || user?.effectiveIsLocalOnlyGuest == true) return
+        val selfId = user?.userId.orEmpty()
         if (meetingId.isBlank() || selfId.isBlank()) return
         val pollGen = hostRefreshGeneration
         val authRev = httpClient.currentAuthRevision()
@@ -2787,7 +3041,7 @@ class AppSessionController(
 
     fun refreshMyProfile() {
         val st = mutableUiState.value
-        if (!st.isAuthenticated) return
+        if (!st.isAuthenticated || st.currentUser?.effectiveIsGuest == true) return
         val targetId = st.currentUser?.userId.orEmpty()
         if (targetId.isBlank()) return
         sessionScope.launch {
@@ -2820,6 +3074,13 @@ class AppSessionController(
     }
 
     fun updateMyProfile(nickname: String, signature: String, email: String, phone: String) {
+        val st = mutableUiState.value
+        if (st.currentUser?.effectiveIsGuest == true) {
+            mutableUiState.update {
+                it.copy(statusMessage = AppStrings.get(S.app_guest_schedule_requires_account), statusIsError = true)
+            }
+            return
+        }
         val cleanNick = nickname.trim()
         if (cleanNick.isEmpty()) {
             mutableUiState.update {
@@ -2830,7 +3091,6 @@ class AppSessionController(
         val cleanSig = signature.trim()
         val cleanEmail = email.trim()
         val cleanPhone = phone.trim()
-        val st = mutableUiState.value
         if (st.actionBusy) return
         mutableUiState.update { it.copy(actionBusy = true, statusMessage = null, statusIsError = false) }
         sessionScope.launch {
@@ -2973,10 +3233,16 @@ class AppSessionController(
         exitedFromError = false
         isColdStartLaunch = false
         coldStartAutoPromptConsumed = true
-        if (persistSession) {
+        val isGuest = session.effectiveIsGuest
+        val isLocalGuest = session.effectiveIsLocalOnlyGuest
+        if (persistSession && !isGuest) {
             credentialStore.saveAuthenticatedSession(session, rememberAccount, autoLogin)
         }
-        val (cachedSnap, cachedTree, savedSeq) = contactsOrgCoordinator.loadCachedState(session.serverBaseUrl, session.userId)
+        val (cachedSnap, cachedTree, savedSeq) = if (isGuest) {
+            Triple(null, null, 0L)
+        } else {
+            contactsOrgCoordinator.loadCachedState(session.serverBaseUrl, session.userId)
+        }
         eventStream.setInitialSinceSeq(savedSeq)
 
         mutableUiState.update {
@@ -3019,18 +3285,21 @@ class AppSessionController(
         }
         startHistoryWrites(historyScopeKey)
 
-        eventStream.start(
-            authGeneration = httpClient.currentAuthRevision(),
-            httpBaseUrl = session.serverBaseUrl,
-            token = session.token,
-            sinceSeq = savedSeq
-        )
-        scheduleProactiveRefresh(session)
-
-        refreshMyProfile()
-        refreshMeetings()
-        refreshContacts(includeRequests = true)
-        refreshOrgTree(force = cachedTree == null)
+        if (!isLocalGuest && session.refreshToken.isNotBlank()) {
+            scheduleProactiveRefresh(session)
+        }
+        if (!isGuest) {
+            eventStream.start(
+                authGeneration = httpClient.currentAuthRevision(),
+                httpBaseUrl = session.serverBaseUrl,
+                token = session.token,
+                sinceSeq = savedSeq
+            )
+            refreshMyProfile()
+            refreshMeetings()
+            refreshContacts(includeRequests = true)
+            refreshOrgTree(force = cachedTree == null)
+        }
         syncPushTokenIfAuthenticated()
         evaluateAndApplyBiometricPolicy(showEnrollPromptAfterPasswordLogin = fromExplicitPasswordLogin)
         mutableNavEvents.tryEmit(AppNavEvent.NavigateHome)
@@ -3139,7 +3408,7 @@ class AppSessionController(
         sessionScope.launch(mainDispatcher) {
             val st = mutableUiState.value
             val user = st.currentUser ?: return@launch
-            if (!st.isAuthenticated) return@launch
+            if (!st.isAuthenticated || user.effectiveIsGuest) return@launch
             val provider = resolveTargetPushProvider(targetProvider) ?: return@launch
             val token = pushRegistrationStore.loadLocalToken(provider) ?: return@launch
             if (!pushRegistrationStore.needsServerSync(user.userId, user.serverBaseUrl, provider, token)) {
@@ -3202,7 +3471,11 @@ class AppSessionController(
 
     private fun notifyBackendLeaveBestEffort(meetingId: String) {
         val cleanId = meetingId.trim()
-        if (cleanId.isEmpty() || !mutableUiState.value.isAuthenticated) return
+        val st = mutableUiState.value
+        if (cleanId.isEmpty() || !st.isAuthenticated ||
+            activeMeetingIsDirectLiveKit ||
+            st.currentUser?.effectiveIsLocalOnlyGuest == true
+        ) return
         sessionScope.launch {
             runSuspendCatching("leave_meeting_http_rollback") { httpClient.leaveMeeting(cleanId) }
         }
@@ -3217,11 +3490,14 @@ class AppSessionController(
                 if (normEnded.isEmpty() || normEnded == normActive) {
                     if (normActive.isNotEmpty() &&
                         st.isAuthenticated &&
+                        !activeMeetingIsDirectLiveKit &&
+                        st.currentUser?.effectiveIsLocalOnlyGuest != true &&
                         !st.endingMeetingBusy &&
                         MeetingDisconnectNoticeFormatter.shouldSendBestEffortLeave(0, reason)
                     ) {
                         notifyBackendLeaveBestEffort(normActive)
                     }
+                    activeMeetingIsDirectLiveKit = false
                     stopHostRefresh()
                     mutablePendingWirelessShareNonce.value = 0L
                     val notice = if (st.endingMeetingBusy) {
@@ -3428,7 +3704,8 @@ class AppSessionController(
     }
 
     fun refreshActiveSessions() {
-        if (!mutableUiState.value.isAuthenticated) return
+        val st = mutableUiState.value
+        if (!st.isAuthenticated || st.currentUser?.effectiveIsGuest == true) return
         mutableUiState.update { it.copy(activeSessionsLoading = true) }
         sessionScope.launch {
             when (val res = httpClient.listUserSessions()) {
@@ -3450,7 +3727,8 @@ class AppSessionController(
 
     fun revokeRemoteSession(sessionId: String) {
         val cleanId = sessionId.trim()
-        if (cleanId.isEmpty() || !mutableUiState.value.isAuthenticated) return
+        val st = mutableUiState.value
+        if (cleanId.isEmpty() || !st.isAuthenticated || st.currentUser?.effectiveIsGuest == true) return
         mutableUiState.update { it.copy(revokingSessionId = cleanId) }
         sessionScope.launch {
             when (val res = httpClient.revokeSession(cleanId)) {
@@ -3570,9 +3848,11 @@ class AppSessionController(
                             serverClockOffsetMs = clockOffset
                         )
                         httpClient.updateRefreshedSession(updated)
-                        eventStream.updateToken(updated.token)
+                        if (!updated.effectiveIsGuest) {
+                            eventStream.updateToken(updated.token)
+                        }
                         val meta = credentialStore.loadSavedMetadata()
-                        if (meta.rememberAccount) {
+                        if (meta.rememberAccount && !updated.effectiveIsGuest) {
                             credentialStore.saveAuthenticatedSession(updated, meta.rememberAccount, meta.autoLogin)
                         }
                         mutableUiState.update { it.copy(currentUser = updated) }
@@ -3636,6 +3916,11 @@ class AppSessionController(
 
     private fun handleCredentialRejectedV2(revision: Long, rejection: CredentialRejectionV2) {
         if (revision != httpClient.currentAuthRevision()) return
+        if (httpClient.currentSession()?.effectiveIsLocalOnlyGuest == true ||
+            mutableUiState.value.currentUser?.effectiveIsLocalOnlyGuest == true
+        ) {
+            return
+        }
         val effect = AuthRequestPolicyNative.resolveServerRejection(rejection.ordinal)
         if (!effect.shouldClearSavedCredentials && !effect.shouldClearBiometricBinding) return
         forceKickToLogin(localizedRejectionNotice(rejection))
@@ -3643,6 +3928,11 @@ class AppSessionController(
 
     private fun handleCredentialRejected(revision: Long, rejection: CredentialRejection) {
         if (revision != httpClient.currentAuthRevision()) return
+        if (httpClient.currentSession()?.effectiveIsLocalOnlyGuest == true ||
+            mutableUiState.value.currentUser?.effectiveIsLocalOnlyGuest == true
+        ) {
+            return
+        }
         val notice = AppStrings.get(
             when (rejection) {
                 CredentialRejection.Expired -> S.app_session_cred_expired
@@ -3657,30 +3947,37 @@ class AppSessionController(
     private fun forceKickToLogin(reason: String) {
         val currentAccount = mutableUiState.value.currentUser
         val leavingSession = httpClient.currentSession()
+        val wasGuest = currentAccount?.effectiveIsGuest == true || leavingSession?.effectiveIsGuest == true
         val leavingServerUrl = currentAccount?.serverBaseUrl ?: leavingSession?.serverBaseUrl
         val leavingUserId = currentAccount?.userId ?: leavingSession?.userId
         val pushDeviceId = pushRegistrationStore.getOrCreateDeviceId()
         val pushProviders = collectProvidersForUnregister()
         activeBiometricCancel?.cancel()
         activeBiometricCancel = null
-        lockedByUserThisSession = false
+        if (!wasGuest) {
+            lockedByUserThisSession = false
+        }
         exitedFromError = true
         coldStartAutoPromptConsumed = true
         retireAccountWork()
-        pushRegistrationStore.clearSyncedFingerprints()
+        if (!wasGuest) {
+            pushRegistrationStore.clearSyncedFingerprints()
+        }
         CohavoraLog.warn(E2E_LOG_TAG, "Auth", "forceKickToLogin")
         meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
         eventStream.stop()
-        credentialStore.clearSessionToken()
+        if (!wasGuest) {
+            credentialStore.clearSessionToken()
+        }
         httpClient.setSession(null)
         syncCoordinatorsAuthGeneration()
         teardownLocalSession(kickedNotice = reason)
-        if (!leavingServerUrl.isNullOrBlank() && !leavingUserId.isNullOrBlank()) {
+        if (!wasGuest && !leavingServerUrl.isNullOrBlank() && !leavingUserId.isNullOrBlank()) {
             contactsOrgCoordinator.clearAccountCache(leavingServerUrl, leavingUserId)
         }
         aiSecretStore.clearMemorySecrets()
-        if (leavingSession != null && pushProviders.isNotEmpty()) {
+        if (!wasGuest && leavingSession != null && pushProviders.isNotEmpty()) {
             scope.launch {
                 for (provider in pushProviders) {
                     runSuspendCatching("unregister_push_kicked") {

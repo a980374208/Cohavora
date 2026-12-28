@@ -554,6 +554,12 @@ void FloatingMemberListWindow::setPage(uint32_t page, uint32_t pageCount) {
     }
 }
 
+void FloatingMemberListWindow::peekPager() {
+    if (_pager) {
+        _pager->peek();
+    }
+}
+
 void FloatingMemberListWindow::setCollapsed(bool collapsed) {
     if (_collapsed == collapsed) return;
     if (collapsed && !isMinimized() && height() >= kMinExpandedHeight) {

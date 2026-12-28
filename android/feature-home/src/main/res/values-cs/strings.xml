@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Zadejte prosím heslo schůzky</string>
     <string name="home_schedule_pwd_join_btn">Připojit</string>
     <string name="home_schedule_pwd_cancel_btn">Zrušit</string>
+    <string name="home_join_direct_toggle">Pokročilé přímé připojení LiveKit (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL serveru LiveKit</string>
+    <string name="home_join_direct_url_placeholder">např. ws://127.0.0.1:7880 nebo wss://...</string>
+    <string name="home_join_direct_token_label">Vlastní LiveKit token</string>
+    <string name="home_join_direct_token_placeholder">Zadejte LiveKit JWT pro přímé připojení</string>
+    <string name="home_err_direct_url_empty">Zadejte URL serveru LiveKit (ws:// nebo wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Offline režim hosta: níže zadejte URL serveru a token LiveKit nebo se znovu připojte k serveru.</string>
+    <string name="home_guest_schedule_requires_account">Hosté se mohou připojit nebo spustit rychlou schůzku. Pro plánování se přihlaste účtem.</string>
 </resources>

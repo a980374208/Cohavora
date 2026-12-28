@@ -45,6 +45,29 @@ QString shareUiText(const char *source) {
     return QCoreApplication::translate("MeetingUI", source);
 }
 
+QString shareKeyboardControlHint() {
+    return QCoreApplication::translate(
+        "MeetingUI",
+        "Floating screen share toolbar does not take focus while sharing; restore the main meeting window via the taskbar or Alt+Tab for full keyboard control.");
+}
+
+void syncToolTipAndAccessible(
+        QWidget *widget,
+        const QString &accessibleName,
+        const QString &toolTip = {},
+        const QString &accessibleDescription = {}) {
+    if (!widget) return;
+    if (!toolTip.isNull() && widget->toolTip() != toolTip) {
+        widget->setToolTip(toolTip);
+    }
+    if (widget->accessibleName() != accessibleName) {
+        widget->setAccessibleName(accessibleName);
+    }
+    if (!accessibleDescription.isNull() && widget->accessibleDescription() != accessibleDescription) {
+        widget->setAccessibleDescription(accessibleDescription);
+    }
+}
+
 QToolButton *makeToolbarButton(const char *objectName, QWidget *parent) {
     auto *btn = new QToolButton(parent);
     btn->setObjectName(QString::fromLatin1(objectName));
@@ -489,6 +512,11 @@ void ScreenShareToolbarWindow::repolishCapsule() {
 }
 
 void ScreenShareToolbarWindow::refreshStatusUi() {
+    const QString toolbarName = shareUiText("Screen Share Controls");
+    const QString keyboardHint = shareKeyboardControlHint();
+    syncToolTipAndAccessible(this, toolbarName, QString(), keyboardHint);
+    syncToolTipAndAccessible(_capsule, toolbarName, QString(), keyboardHint);
+
     if (_statusLabel) {
         if (_switching) {
             _statusLabel->setText(shareUiText("Switching..."));
@@ -497,12 +525,16 @@ void ScreenShareToolbarWindow::refreshStatusUi() {
         } else {
             _statusLabel->setText(shareUiText("You are sharing"));
         }
+        syncToolTipAndAccessible(_statusPill, _statusLabel->text(), QString(), keyboardHint);
     }
     if (_encryptIcon) {
         _encryptIcon->setVisible(_encrypted);
         if (_encrypted) {
+            const QString encText = shareUiText("End-to-end encrypted");
             _encryptIcon->setPixmap(AppTheme::icon(AppTheme::Icon::Shield).pixmap(14, 14));
-            _encryptIcon->setToolTip(shareUiText("End-to-end encrypted"));
+            syncToolTipAndAccessible(_encryptIcon, encText, encText);
+        } else {
+            syncToolTipAndAccessible(_encryptIcon, QString(), QStringLiteral(""));
         }
     }
 }
@@ -529,39 +561,58 @@ void ScreenShareToolbarWindow::refreshElapsedTime() {
 }
 
 void ScreenShareToolbarWindow::refreshControlsUi() {
+    const QString keyboardHint = shareKeyboardControlHint();
+
     if (_audioButton) {
         _audioButton->setEnabled(_audioAvailable);
         _audioButton->setIcon(AppTheme::icon(
             _audioMuted ? AppTheme::Icon::MicrophoneOff : AppTheme::Icon::Microphone,
             _audioMuted ? AppTheme::ColorRole::Danger : AppTheme::ColorRole::Text));
-        _audioButton->setText(_audioMuted ? shareUiText("Unmute") : shareUiText("Mute"));
+        const QString audioLabel = _audioMuted ? shareUiText("Unmute") : shareUiText("Mute");
+        _audioButton->setText(audioLabel);
+        syncToolTipAndAccessible(_audioButton, audioLabel, audioLabel);
         _audioButton->setProperty("dangerState", _audioMuted);
         _audioButton->style()->unpolish(_audioButton);
         _audioButton->style()->polish(_audioButton);
     }
-    if (_audioChevron) _audioChevron->setEnabled(_audioAvailable);
+    if (_audioChevron) {
+        _audioChevron->setEnabled(_audioAvailable);
+        const QString audioDeviceTip = shareUiText("Select microphone or speaker");
+        syncToolTipAndAccessible(_audioChevron, audioDeviceTip, audioDeviceTip);
+    }
 
     if (_videoButton) {
         _videoButton->setEnabled(_videoAvailable);
         _videoButton->setIcon(AppTheme::icon(
             _videoEnabled ? AppTheme::Icon::Video : AppTheme::Icon::VideoOff,
             _videoEnabled ? AppTheme::ColorRole::Text : AppTheme::ColorRole::Danger));
-        _videoButton->setText(_videoEnabled ? shareUiText("Stop Video") : shareUiText("Start Video"));
+        const QString videoLabel = _videoEnabled ? shareUiText("Stop Video") : shareUiText("Start Video");
+        _videoButton->setText(videoLabel);
+        syncToolTipAndAccessible(_videoButton, videoLabel, videoLabel);
     }
-    if (_videoChevron) _videoChevron->setEnabled(_videoAvailable);
+    if (_videoChevron) {
+        _videoChevron->setEnabled(_videoAvailable);
+        const QString videoDeviceTip = shareUiText("Select camera");
+        syncToolTipAndAccessible(_videoChevron, videoDeviceTip, videoDeviceTip);
+    }
 
     if (_pauseButton) {
         _pauseButton->setEnabled(!_switching);
         _pauseButton->setIcon(AppTheme::icon(
             _paused ? AppTheme::Icon::Play : AppTheme::Icon::Pause));
-        _pauseButton->setText(_paused ? shareUiText("Resume") : shareUiText("Pause"));
+        const QString pauseLabel = _paused ? shareUiText("Resume") : shareUiText("Pause");
+        const QString pauseDesc = _paused ? shareUiText("Resume screen sharing") : shareUiText("Pause screen sharing");
+        _pauseButton->setText(pauseLabel);
         _pauseButton->setChecked(_paused);
+        syncToolTipAndAccessible(_pauseButton, pauseLabel, pauseDesc, pauseDesc);
     }
 
     if (_switchButton) {
         _switchButton->setEnabled(!_switching);
         _switchButton->setIcon(AppTheme::icon(AppTheme::Icon::SwitchScreen));
-        _switchButton->setText(shareUiText("New Share"));
+        const QString switchLabel = shareUiText("New Share");
+        _switchButton->setText(switchLabel);
+        syncToolTipAndAccessible(_switchButton, switchLabel, switchLabel);
     }
 
     if (_annotateButton) {
@@ -569,30 +620,39 @@ void ScreenShareToolbarWindow::refreshControlsUi() {
         _annotateButton->setChecked(_annotationActive);
         _annotateButton->setIcon(AppTheme::icon(AppTheme::Icon::Annotate,
             _annotationActive ? AppTheme::ColorRole::Accent : AppTheme::ColorRole::Text));
-        _annotateButton->setText(shareUiText("Annotate"));
+        const QString annotateLabel = shareUiText("Annotate");
+        const QString annotateDesc = shareUiText("Annotate the shared screen");
+        _annotateButton->setText(annotateLabel);
+        syncToolTipAndAccessible(_annotateButton, annotateLabel, annotateDesc, annotateDesc);
     }
 
     if (_participantsButton) {
         _participantsButton->setChecked(_activeSidebar == 1);
         _participantsButton->setIcon(AppTheme::icon(AppTheme::Icon::Details));
-        _participantsButton->setText(_raisedHandCount > 0
+        const QString participantsLabel = _raisedHandCount > 0
             ? QCoreApplication::translate("MeetingUI", "Hands raised: %1").arg(_raisedHandCount)
             : _participantCount > 0
             ? QStringLiteral("%1 (%2)").arg(shareUiText("Participants")).arg(_participantCount)
-            : shareUiText("Participants"));
+            : shareUiText("Participants");
+        _participantsButton->setText(participantsLabel);
+        syncToolTipAndAccessible(_participantsButton, participantsLabel, participantsLabel);
     }
 
     if (_chatButton) {
         _chatButton->setChecked(_activeSidebar == 2);
         _chatButton->setIcon(AppTheme::icon(AppTheme::Icon::ChatMode));
-        _chatButton->setText(_chatUnreadCount > 0
+        const QString chatLabel = _chatUnreadCount > 0
             ? QStringLiteral("%1 (%2)").arg(shareUiText("Chat")).arg(_chatUnreadCount)
-            : shareUiText("Chat"));
+            : shareUiText("Chat");
+        _chatButton->setText(chatLabel);
+        syncToolTipAndAccessible(_chatButton, chatLabel, chatLabel);
     }
 
     if (_moreButton) {
         _moreButton->setIcon(AppTheme::icon(AppTheme::Icon::MoreHorizontal));
-        _moreButton->setText(shareUiText("More"));
+        const QString moreLabel = shareUiText("More");
+        _moreButton->setText(moreLabel);
+        syncToolTipAndAccessible(_moreButton, moreLabel, moreLabel);
     }
 
     if (_pinButton) {
@@ -600,14 +660,20 @@ void ScreenShareToolbarWindow::refreshControlsUi() {
         _pinButton->setChecked(_pinned);
         _pinButton->setIcon(AppTheme::icon(AppTheme::Icon::Pin,
             _pinned ? AppTheme::ColorRole::Accent : AppTheme::ColorRole::Text));
-        _pinButton->setText(_pinned ? shareUiText("Pinned") : shareUiText("Pin"));
+        const QString pinLabel = _pinned ? shareUiText("Pinned") : shareUiText("Pin");
+        const QString pinDesc = shareUiText("Auto-collapse floating toolbar when idle");
+        _pinButton->setText(pinLabel);
+        syncToolTipAndAccessible(_pinButton, pinLabel, pinLabel, pinDesc);
     }
 
     if (_stopButton) {
-        _stopButton->setText(shareUiText("End Share"));
+        const QString stopLabel = shareUiText("End Share");
+        _stopButton->setText(stopLabel);
+        syncToolTipAndAccessible(_stopButton, stopLabel, stopLabel, keyboardHint);
     }
     if (_collapsedChevron) {
         _collapsedChevron->setPixmap(AppTheme::icon(AppTheme::Icon::ChevronDown).pixmap(12, 12));
+        syncToolTipAndAccessible(_collapsedChevron, shareUiText("Screen Share Controls"));
     }
 
     adjustSize();

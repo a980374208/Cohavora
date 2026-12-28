@@ -10,7 +10,9 @@ export {
   PasswordPolicy,
   RegisterAccountRequest,
   AccountInfoUpdateRequest,
-  createEmptyUserProfile
+  createEmptyUserProfile,
+  isGuestAuthSession,
+  isLocalOnlyGuestAuthSession
 } from './src/main/ets/AuthModels';
 
 export {

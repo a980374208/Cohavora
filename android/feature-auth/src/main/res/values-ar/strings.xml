@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">خادم التسجيل والمصادقة</string>
     <string name="auth_allow_http_title">السماح بـ HTTP غير الآمن (للتصحيح)</string>
     <string name="auth_allow_http_subtitle">لتصحيح الأخطاء على localhost أو الشبكة المحلية فقط؛ أبقِه متوقفاً في بيئة الإنتاج</string>
+    <string name="auth_tab_guest_login">ضيف</string>
+    <string name="auth_guest_hint">انضم إلى الاجتماعات أو ابدأ اجتماعاً سريعاً كضيف دون إنشاء حساب.</string>
+    <string name="auth_guest_nickname_label">اسم عرض الضيف</string>
+    <string name="auth_guest_nickname_placeholder">أدخل اسم العرض (مثل Alice)</string>
+    <string name="auth_guest_submit_btn">المتابعة كضيف</string>
+    <string name="auth_guest_signing_in_btn">جارٍ بدء جلسة الضيف…</string>
 </resources>

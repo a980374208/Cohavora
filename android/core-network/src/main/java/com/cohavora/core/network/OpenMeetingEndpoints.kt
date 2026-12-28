@@ -10,6 +10,7 @@ import com.cohavora.kernel.ProtocolNative
  */
 object OpenMeetingEndpoints {
     const val LOGIN = "/user/login"
+    const val GUEST_LOGIN = "/user/guest_login"
     const val LOGOUT = "/user/logout"
     const val REFRESH_TOKEN = "/user/refresh_token"
     const val USER_SESSIONS = "/user/sessions"

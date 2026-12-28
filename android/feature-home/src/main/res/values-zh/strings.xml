@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">请输入会议密码</string>
     <string name="home_schedule_pwd_join_btn">加入</string>
     <string name="home_schedule_pwd_cancel_btn">取消</string>
+    <string name="home_join_direct_toggle">高级 LiveKit 直连（URL + Token）</string>
+    <string name="home_join_direct_url_label">LiveKit 服务器地址</string>
+    <string name="home_join_direct_url_placeholder">例如 ws://127.0.0.1:7880 或 wss://...</string>
+    <string name="home_join_direct_token_label">自定义 LiveKit Token</string>
+    <string name="home_join_direct_token_placeholder">填写后将使用 Token 直接连接 LiveKit</string>
+    <string name="home_err_direct_url_empty">请输入 LiveKit 服务器地址（ws:// 或 wss://）</string>
+    <string name="home_err_offline_guest_requires_token">离线直连访客模式：请填写下方 LiveKit 服务器地址与 Token 直连入会，或待业务服恢复后重新登录</string>
+    <string name="home_guest_schedule_requires_account">访客模式支持加入会议与发起快速会议，预约会议请登录正式账号</string>
 </resources>

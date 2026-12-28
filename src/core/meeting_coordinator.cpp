@@ -1745,6 +1745,10 @@ MeetingCoordinator::AdmissionBackend MeetingCoordinator::makeDefaultAdmissionBac
     };
     backend.leaveMeeting = [&sessionManager](const QString &meetingId,
                                              ResultCallback<bool> callback) {
+        if (sessionManager.isLocalOnlyGuestSession()) {
+            if (callback) callback(true, true, {});
+            return;
+        }
         sessionManager.httpClient().leaveMeeting(meetingId, std::move(callback));
     };
     backend.endMeeting = [&sessionManager](const QString &meetingId,
@@ -1768,6 +1772,10 @@ MeetingCoordinator::AdmissionBackend MeetingCoordinator::makeDefaultAdmissionBac
     };
     backend.leaveMeetingWithContext = [&sessionManager](const QString &meetingId,
         ResultCallback<bool> callback, HttpRequestContext context) {
+        if (sessionManager.isLocalOnlyGuestSession()) {
+            if (callback) callback(true, true, {});
+            return;
+        }
         sessionManager.httpClient().leaveMeeting(meetingId,
             std::move(callback), std::move(context));
     };
@@ -1979,10 +1987,11 @@ bool MeetingCoordinator::canModerateParticipant(const QString &targetUserId) con
 }
 
 bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source) const {
-    if (_room && _room->local_participant()) {
-        if (!_room->local_participant()->permission().AllowsTrackSource(source)) {
-            return false;
-        }
+    if (!_room || !_room->local_participant()) {
+        return true;
+    }
+    if (!_room->local_participant()->permission().AllowsTrackSource(source)) {
+        return false;
     }
     for (const auto &[_, info] : _participants) {
         if (info.isLocal) {
@@ -1992,7 +2001,9 @@ bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source)
             break;
         }
     }
-    if (!_meetingDetail.meetingId.isEmpty() && !isHostOrCoHost()) {
+    if (!_meetingDetail.meetingId.isEmpty() &&
+        (_currentMeetingId.isEmpty() || _meetingDetail.meetingId == _currentMeetingId) &&
+        !isHostOrCoHost()) {
         switch (source) {
         case livekit::TrackSource::Camera:
             return _meetingDetail.canParticipantsEnableCamera;
@@ -2006,6 +2017,14 @@ bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source)
         }
     }
     return true;
+}
+
+bool MeetingCoordinator::canPublishMicrophone() const {
+    return canPublishLocalTrackSource(livekit::TrackSource::Microphone);
+}
+
+bool MeetingCoordinator::canPublishCamera() const {
+    return canPublishLocalTrackSource(livekit::TrackSource::Camera);
 }
 
 bool MeetingCoordinator::authorizeInboundModerationOnUiThread(
@@ -2402,6 +2421,7 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         return;
     }
     const uint64_t generation = beginAdmission(AdmissionStage::Joining);
+    _isDirectLiveKitConnection = false;
     _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
 
@@ -2642,6 +2662,7 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
         return;
     }
     const uint64_t generation = beginAdmission(AdmissionStage::Creating);
+    _isDirectLiveKitConnection = false;
     _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
 
@@ -2779,6 +2800,7 @@ void MeetingCoordinator::connectDirectlyAsync(const QString &url,
         return;
     }
     const uint64_t generation = beginAdmission(AdmissionStage::ReadyToStart);
+    _isDirectLiveKitConnection = true;
     _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
     _currentMeetingId = meetingId;
@@ -2942,7 +2964,8 @@ void MeetingCoordinator::leaveMeetingAsync(bool endMeetingForAll, ResultCallback
     }
     // The server transaction outlives local departure. Its result belongs to
     // the requesting account, not the Room/window that is being retired.
-    if (_endMeetingPending || _hostTransferPending || !isHost() ||
+    if (_endMeetingPending || _hostTransferPending || _isDirectLiveKitConnection ||
+        _sessionManager.isLocalOnlyGuestSession() || !isHost() ||
         (_state != MeetingState::InMeeting && _state != MeetingState::Reconnecting) ||
         _currentMeetingId.isEmpty() || !_sessionManager.isLoggedIn()) {
         if (endResult && !_sessionInvalidated && _sessionManager.isLoggedIn())
@@ -3006,7 +3029,8 @@ void MeetingCoordinator::notifyBackendLeaveBestEffort(
     const QString &meetingId,
     const HttpRequestContext &context,
     uint64_t sessionGeneration) {
-    if (meetingId.isEmpty() || _sessionInvalidated ||
+    if (_isDirectLiveKitConnection || _sessionManager.isLocalOnlyGuestSession() ||
+        meetingId.isEmpty() || _sessionInvalidated ||
         !_sessionManager.isLoggedIn() || _sessionManager.isSessionInvalidating()) {
         return;
     }
@@ -3048,8 +3072,10 @@ void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
         return;
     }
 
+    const bool wasDirectLiveKit = std::exchange(_isDirectLiveKitConnection, false);
     const QString meetingId = _currentMeetingId;
-    const bool notifyBackend = !endedForAll && !meetingId.isEmpty() && _sessionManager.isLoggedIn();
+    const bool notifyBackend = !wasDirectLiveKit && !_sessionManager.isLocalOnlyGuestSession() &&
+        !endedForAll && !meetingId.isEmpty() && _sessionManager.isLoggedIn();
     const bool shouldEndMeeting = endedForAll;
     auto backendRequest = shouldEndMeeting
         ? _admissionBackend.endMeeting : _admissionBackend.leaveMeeting;
@@ -4816,7 +4842,56 @@ void MeetingCoordinator::setLocalAudioMuted(bool muted) {
     applyLocalAudioState();
 }
 
+bool MeetingCoordinator::isLocalTrackCurrentlyPublished(
+    const std::shared_ptr<livekit::Track> &track) const {
+    if (!track || !_room) return false;
+    const auto local = _room->local_participant();
+    if (!local) return false;
+    const std::string trackSid = track->sid();
+    if (!trackSid.empty()) {
+        if (const auto pub = local->get_publication(trackSid)) {
+            if (pub->track() == track) {
+                return true;
+            }
+        }
+    }
+    for (const auto &[sid, pub] : local->tracks()) {
+        if (!sid.empty() && pub && pub->track() == track) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MeetingCoordinator::reconcileLocalPublishedTracksOnUiThread() {
+    QPointer<MeetingCoordinator> owner(this);
+    const auto generation = _nextSessionGeneration;
+    if (_localAudioTrack && !isLocalTrackCurrentlyPublished(_localAudioTrack)) {
+        _localAudioTrack.reset();
+        if (!canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
+            _requestedAudioMuted = true;
+            ++_requestedAudioMuteRevision;
+        }
+        applyLocalAudioState();
+        if (!owner || owner->_nextSessionGeneration != generation) return;
+    }
+    if (_localVideoTrack && !isLocalTrackCurrentlyPublished(_localVideoTrack)) {
+        _localVideoTrack.reset();
+        if (!canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
+            _requestedVideoEnabled = false;
+            ++_requestedVideoMuteRevision;
+        }
+        applyLocalVideoState();
+        if (!owner || owner->_nextSessionGeneration != generation) return;
+    }
+}
+
 void MeetingCoordinator::applyLocalAudioState() {
+    if (_localAudioTrack && _state == MeetingState::InMeeting &&
+        _sessionRunning && _room && _startupCommitted &&
+        !isLocalTrackCurrentlyPublished(_localAudioTrack)) {
+        _localAudioTrack.reset();
+    }
     bool muted = _requestedAudioMuted || _startupListenOnly || !_localAudioAvailable;
     if (!muted && !_localAudioTrack && _state == MeetingState::InMeeting &&
         _sessionRunning && _room && _sessionRuntime && _startupCommitted) {
@@ -4858,6 +4933,11 @@ void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
 }
 
 void MeetingCoordinator::applyLocalVideoState() {
+    if (_localVideoTrack && _state == MeetingState::InMeeting &&
+        _sessionRunning && _room && _startupCommitted &&
+        !isLocalTrackCurrentlyPublished(_localVideoTrack)) {
+        _localVideoTrack.reset();
+    }
     bool enabled = _requestedVideoEnabled && !_startupListenOnly && _localVideoAvailable;
     if (enabled && !_localVideoTrack && _state == MeetingState::InMeeting &&
         _sessionRunning && _room && _sessionRuntime && _startupCommitted) {

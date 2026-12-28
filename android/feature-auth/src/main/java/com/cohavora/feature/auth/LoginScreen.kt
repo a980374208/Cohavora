@@ -122,6 +122,7 @@ fun LoginScreen(
     kickedNotice: String? = null,
     onLogin: (account: String, password: String, serverUrl: String, regUrl: String, allowInsecureHttp: Boolean, remember: Boolean, autoLogin: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
     onRegister: (account: String, password: String, nickname: String, serverUrl: String, regUrl: String, allowInsecureHttp: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onGuestLogin: (nickname: String, serverUrl: String, allowInsecureHttp: Boolean) -> Unit = { _, _, _ -> },
     onResumeSavedSession: () -> Unit = {},
     onBiometricLoginVerified: () -> Unit = onResumeSavedSession,
     onBiometricDeviceAvailabilityChanged: (Boolean) -> Unit = {},
@@ -227,6 +228,7 @@ fun LoginScreen(
     var regAccount by rememberSaveable { mutableStateOf("") }
     var regNickname by rememberSaveable { mutableStateOf("") }
     var regPassword by rememberSaveable { mutableStateOf("") }
+    var guestNickname by rememberSaveable { mutableStateOf("") }
 
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var serverUrl by rememberSaveable(savedMeta.serverUrl) { mutableStateOf(savedMeta.serverUrl) }
@@ -468,7 +470,7 @@ fun LoginScreen(
                             }
                         }
                     }
-                val activeTab = if (selectedTab == 1) 1 else 0
+                val activeTab = selectedTab.coerceIn(0, 2)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -479,13 +481,14 @@ fun LoginScreen(
                 ) {
                     listOf(
                         tr(S.auth_tab_account_login),
-                        tr(S.auth_tab_register)
+                        tr(S.auth_tab_register),
+                        tr(S.auth_tab_guest_login)
                     ).forEachIndexed { idx, label ->
                         val active = activeTab == idx
-                        val tabTag = if (idx == 0) {
-                            CohavoraTestTags.LOGIN_TAB_ACCOUNT
-                        } else {
-                            CohavoraTestTags.LOGIN_TAB_REGISTER
+                        val tabTag = when (idx) {
+                            0 -> CohavoraTestTags.LOGIN_TAB_ACCOUNT
+                            1 -> CohavoraTestTags.LOGIN_TAB_REGISTER
+                            else -> CohavoraTestTags.LOGIN_TAB_GUEST
                         }
                         Box(
                             modifier = Modifier
@@ -724,6 +727,47 @@ fun LoginScreen(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    2 -> {
+                        Text(
+                            text = tr(S.auth_guest_hint),
+                            color = p.textSub,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = guestNickname,
+                            onValueChange = { guestNickname = it.take(64) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.LOGIN_GUEST_NICKNAME_INPUT),
+                            label = { Text(tr(S.auth_guest_nickname_label)) },
+                            placeholder = { Text(tr(S.auth_guest_nickname_placeholder)) },
+                            singleLine = true,
+                            enabled = !lockedBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = p.accent,
+                                unfocusedBorderColor = p.border,
+                                focusedContainerColor = p.inputGlass,
+                                unfocusedContainerColor = p.inputGlass
+                            )
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        CohavoraPrimaryButton(
+                            text = if (lockedBusy) tr(S.auth_guest_signing_in_btn) else tr(S.auth_guest_submit_btn),
+                            onClick = {
+                                if (!lockedBusy) {
+                                    dismissKeyboard()
+                                    onGuestLogin(guestNickname, serverUrl, allowInsecureHttp)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(CohavoraTestTags.LOGIN_SUBMIT_BTN)
                         )
                     }
                 }

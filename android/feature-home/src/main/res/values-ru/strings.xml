@@ -150,4 +150,12 @@
     <string name="home_schedule_pwd_empty_err">Введите пароль встречи</string>
     <string name="home_schedule_pwd_join_btn">Войти</string>
     <string name="home_schedule_pwd_cancel_btn">Отмена</string>
+    <string name="home_join_direct_toggle">Прямое подключение LiveKit (URL + Token)</string>
+    <string name="home_join_direct_url_label">URL сервера LiveKit</string>
+    <string name="home_join_direct_url_placeholder">напр. ws://127.0.0.1:7880 или wss://...</string>
+    <string name="home_join_direct_token_label">Пользовательский токен LiveKit</string>
+    <string name="home_join_direct_token_placeholder">Введите JWT LiveKit для прямого подключения</string>
+    <string name="home_err_direct_url_empty">Введите URL сервера LiveKit (ws:// или wss://).</string>
+    <string name="home_err_offline_guest_requires_token">Автономный гостевой режим: укажите ниже URL и токен LiveKit или переподключитесь к серверу.</string>
+    <string name="home_guest_schedule_requires_account">Гостям доступны вход и быстрые встречи. Для планирования войдите в аккаунт.</string>
 </resources>

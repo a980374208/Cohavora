@@ -240,6 +240,7 @@ private fun <T> StateFlow<T>.collectWithLifecycle(): State<T> =
 
 private data class NavRootSessionSlice(
     val isAuthenticated: Boolean,
+    val isGuestSession: Boolean,
     val userId: String,
     val incomingCall: CallSessionUi?,
     val outgoingCall: CallSessionUi?,
@@ -250,6 +251,7 @@ private data class NavRootSessionSlice(
     companion object {
         fun from(state: AppSessionUiState) = NavRootSessionSlice(
             isAuthenticated = state.isAuthenticated,
+            isGuestSession = state.currentUser?.effectiveIsGuest == true,
             userId = state.currentUser?.userId.orEmpty(),
             incomingCall = state.incomingCall,
             outgoingCall = state.outgoingCall,
@@ -1920,10 +1922,11 @@ private fun CohavoraNavRoot(
 
     val onSelectMainTab: (MainNavTab) -> Unit = { tab ->
         settingsReturnTarget = null
-        when (tab) {
-            MainNavTab.Meeting -> {
+        when {
+            tab == MainNavTab.Meeting -> {
                 if (rootRoom.hasActiveMeeting) navigateMeetingOnce()
             }
+            tab == MainNavTab.Contacts && rootSession.isGuestSession -> Unit
             else -> navController.navigate(tab.route) {
                 popUpTo(Routes.Home) { saveState = true }
                 launchSingleTop = true
@@ -2000,6 +2003,7 @@ private fun CohavoraNavRoot(
                 CohavoraNavigationRail(
                     currentTab = currentMainTab ?: lastMainTab,
                     showMeetingTab = rootRoom.hasActiveMeeting,
+                    showContactsTab = !rootSession.isGuestSession,
                     contactsBadgeCount = rootSession.pendingContactRequestCount,
                     onSelectTab = onSelectMainTab
                 )
@@ -2098,6 +2102,7 @@ private fun CohavoraNavRoot(
                     kickedNotice = sessionState.kickedNotice,
                     onLogin = sessionController::login,
                     onRegister = sessionController::registerUser,
+                    onGuestLogin = sessionController::guestLogin,
                     onResumeSavedSession = sessionController::resumeSavedSession,
                     onBiometricLoginVerified = sessionController::resumeSavedSessionAfterBiometric,
                     onBiometricDeviceAvailabilityChanged = sessionController::onLoginScreenBiometricAvailabilityChanged,
@@ -2135,6 +2140,8 @@ private fun CohavoraNavRoot(
                     defaultCamOnJoin = settings.autoCamOnJoin,
                     defaultE2eeEnabled = settings.e2eeDefault,
                     hasMeetingKey = sessionState.hasMeetingKey,
+                    isGuestSession = currentUser?.effectiveIsGuest == true,
+                    isLocalOnlyGuest = currentUser?.effectiveIsLocalOnlyGuest == true,
                     meetings = sessionState.meetings,
                     contacts = sessionState.contacts,
                     meetingsLoading = sessionState.meetingsLoading,
@@ -2143,6 +2150,7 @@ private fun CohavoraNavRoot(
                     onRefreshMeetings = sessionController::refreshMeetings,
                     onCreateImmediateMeeting = sessionController::createImmediateMeeting,
                     onJoinMeeting = sessionController::joinMeeting,
+                    onJoinDirectLiveKit = sessionController::joinDirectLiveKit,
                     onStartWirelessShareQuickMeeting = sessionController::startWirelessShareQuickMeeting,
                     onJoinMeetingAndWirelessShare = sessionController::joinMeetingAndWirelessShare,
                     onBookMeeting = sessionController::bookMeeting,
@@ -3127,12 +3135,14 @@ private fun CohavoraNavRoot(
                     onExportDiagnostics = exportDiagnosticsCallback,
                     onCopyDiagnosticSummary = copyDiagnosticSummaryCallback,
                     onUpdateProfile = sessionController::updateMyProfile,
-                    canChangePassword = sessionState.isAuthenticated,
+                    canChangePassword = sessionState.isAuthenticated && sessionState.currentUser?.effectiveIsGuest != true,
                     onChangePassword = sessionController::updateMyPassword,
                     biometricProtected = sessionState.biometricProtected,
                     biometricDeviceReady = sessionState.biometricDeviceReady,
                     biometricStrongCrypto = sessionState.biometricStrongCrypto,
-                    biometricCanEnable = sessionState.isAuthenticated && sessionState.savedMeta.rememberAccount,
+                    biometricCanEnable = sessionState.isAuthenticated &&
+                        sessionState.currentUser?.effectiveIsGuest != true &&
+                        sessionState.savedMeta.rememberAccount,
                     onToggleBiometric = { enable, onFinished ->
                         sessionController.setBiometricProtectionEnabled(
                             activity = context.findActivity(),
@@ -3470,6 +3480,7 @@ private fun CohavoraNavRoot(
             FloatingGlassNavBar(
                 currentTab = currentMainTab ?: lastMainTab,
                 showMeetingTab = rootRoom.hasActiveMeeting,
+                showContactsTab = !rootSession.isGuestSession,
                 contactsBadgeCount = rootSession.pendingContactRequestCount,
                 onSelectTab = onSelectMainTab
             )

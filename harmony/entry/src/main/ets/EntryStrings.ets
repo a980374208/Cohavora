@@ -181,6 +181,18 @@ export class EntryStrings {
     return AppStrings.getOr('entry.guestAuthRequired', '请先登录或注册正式账号后再加入会议。', 'Please sign in or register an account before joining.');
   }
 
+  public static guestScheduleBlocked(): string {
+    return AppStrings.getOr('entry.guestScheduleBlocked', '访客模式支持加入会议与发起快速会议，预约会议请登录正式账号。', 'Guest sessions can join meetings or start Quick Meetings. Sign in with an account to schedule.');
+  }
+
+  public static guestOfflineQuickMeetingBlocked(): string {
+    return AppStrings.getOr('entry.guestOfflineQuickMeetingBlocked', '业务服务器未连接（离线直连访客模式），请使用「加入会议 > 高级 LiveKit 直连（URL + Token）」，或联网后重新登录。', 'Business server offline: use Join Meeting > Advanced LiveKit Connection (URL + Token), or reconnect and sign in again.');
+  }
+
+  public static guestOfflineDirectModeInfo(): string {
+    return AppStrings.getOr('entry.guestOfflineDirectModeInfo', '业务服务器不可达，已进入离线直连访客模式（可使用 LiveKit URL + Token 直连入会）。', 'Business server unreachable; entered offline guest mode (direct LiveKit URL + Token join available).');
+  }
+
   public static biometricPromptTitle(): string {
     return AppStrings.getOr('entry.biometricPromptTitle', '生物识别解锁登录', 'Unlock Saved Session');
   }

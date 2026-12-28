@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">Разметка</string>
     <string name="app_overlay_annotation_viewers_only">Разметка\nТолько для зрителей</string>
     <string name="app_unsupported_call">Неподдерживаемый тип звонка</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">Сервер недоступен; включен автономный гостевой режим (доступен прямой вход по LiveKit URL + Token).</string>
+    <string name="app_guest_offline_quick_blocked">Сервер недоступен: используйте Войти во встречу &gt; Прямое подключение LiveKit (URL + Token) или войдите снова.</string>
+    <string name="app_guest_schedule_requires_account">Гостям доступны вход и быстрые встречи. Для планирования войдите в аккаунт.</string>
 </resources>

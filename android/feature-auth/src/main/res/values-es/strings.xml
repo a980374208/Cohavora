@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Servidor de registro y autenticación</string>
     <string name="auth_allow_http_title">Permitir HTTP no seguro (depuración)</string>
     <string name="auth_allow_http_subtitle">Solo para depuración en localhost o LAN; mantenlo desactivado en producción</string>
+    <string name="auth_tab_guest_login">Invitado</string>
+    <string name="auth_guest_hint">Únase a reuniones o inicie una reunión rápida como invitado sin crear una cuenta.</string>
+    <string name="auth_guest_nickname_label">Nombre de invitado</string>
+    <string name="auth_guest_nickname_placeholder">Ingrese nombre visible (ej. Alice)</string>
+    <string name="auth_guest_submit_btn">Continuar como invitado</string>
+    <string name="auth_guest_signing_in_btn">Iniciando sesión de invitado…</string>
 </resources>

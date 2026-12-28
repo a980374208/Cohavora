@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Registrační a ověřovací server</string>
     <string name="auth_allow_http_title">Povolit nezabezpečené HTTP (ladění)</string>
     <string name="auth_allow_http_subtitle">Pouze pro ladění na localhostu nebo v LAN; v produkci ponechte vypnuté</string>
+    <string name="auth_tab_guest_login">Host</string>
+    <string name="auth_guest_hint">Připojte se ke schůzkám nebo spusťte rychlou schůzku jako host bez vytvoření účtu.</string>
+    <string name="auth_guest_nickname_label">Zobrazované jméno hosta</string>
+    <string name="auth_guest_nickname_placeholder">Zadejte zobrazované jméno (např. Alice)</string>
+    <string name="auth_guest_submit_btn">Pokračovat jako host</string>
+    <string name="auth_guest_signing_in_btn">Spouštění relace hosta…</string>
 </resources>

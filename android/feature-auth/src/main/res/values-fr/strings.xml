@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Serveur d\'inscription et d\'authentification</string>
     <string name="auth_allow_http_title">Autoriser HTTP non sécurisé (débogage)</string>
     <string name="auth_allow_http_subtitle">Pour débogage local ou LAN uniquement ; laisser désactivé en production</string>
+    <string name="auth_tab_guest_login">Invité</string>
+    <string name="auth_guest_hint">Rejoignez des réunions ou lancez une réunion rapide en tant qu\'invité sans créer de compte.</string>
+    <string name="auth_guest_nickname_label">Nom d\'affichage invité</string>
+    <string name="auth_guest_nickname_placeholder">Entrez un nom d\'affichage (ex. Alice)</string>
+    <string name="auth_guest_submit_btn">Continuer en tant qu\'invité</string>
+    <string name="auth_guest_signing_in_btn">Démarrage de la session invité…</string>
 </resources>

@@ -17,9 +17,8 @@
 namespace cohavora::jni {
 namespace {
 
-cohavora_room* ExtractRawRoom(jlong room_handle) noexcept {
-    auto* wrapper = UnwrapCheckedRoom(room_handle);
-    return wrapper ? wrapper->room.load(std::memory_order_acquire) : nullptr;
+ScopedRoomAccess AcquireRoomAccess(jlong room_handle) noexcept {
+    return AcquireLiveRoom(room_handle);
 }
 
 struct DanmakuListenerCtx {
@@ -435,7 +434,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeConfigureDanmaku(
     jstring host_identity,
     jobject listener) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
         const std::string local_id_str = JStringToUtf8(env, local_identity);
@@ -528,7 +528,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeUpdateDanmakuViewport(
     jint safe_top_inset_px,
     jint duration_ms) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || width_px <= 0 || height_px <= 0) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
@@ -553,7 +554,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeSendDanmaku(
     jint size_tier,
     jstring text) {
     return JniBoundary<jintArray>(env, nullptr, [&]() -> jintArray {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         int32_t retry_after_ms = 0;
         cohavora_status st = COHAVORA_STATUS_INVALID_ARGUMENT;
         if (raw_room && text) {
@@ -591,7 +593,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeSetDanmakuPolicy(
     jboolean enabled,
     jboolean host_only) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_room_danmaku_set_policy(
             raw_room,
@@ -607,7 +610,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeSetDanmakuLocalVisible(
     jlong room_handle,
     jboolean visible) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         return static_cast<jint>(cohavora_room_danmaku_set_local_visible(
             raw_room, visible == JNI_TRUE ? 1u : 0u));
@@ -622,7 +626,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeOnLocalPublicChat(
     jstring message_id,
     jstring text) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !text) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string msg_id_str = JStringToUtf8(env, message_id);
         const std::string text_str = JStringToUtf8(env, text);
@@ -639,7 +644,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeSetDanmakuAuthority(
     jstring host_identity,
     jboolean local_is_cohost) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string host_str = JStringToUtf8(env, host_identity);
         return static_cast<jint>(cohavora_room_danmaku_set_authority(
@@ -655,7 +661,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeRetireDanmaku(
     jclass /*cls*/,
     jlong room_handle) {
     JniBoundaryVoid(env, [&] {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return;
         cohavora_room_danmaku_retire(raw_room);
         EraseDanmakuListenersForRoom(raw_room);
@@ -674,7 +681,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeConfigurePoll(
     jstring host_identity,
     jobject listener) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
 
         const std::string sid_str = JStringToUtf8(env, room_sid);
@@ -761,7 +769,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeSetPollAuthority(
     jstring host_identity,
     jboolean local_is_cohost) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string host_str = JStringToUtf8(env, host_identity);
         return static_cast<jint>(cohavora_room_poll_set_authority(
@@ -779,7 +788,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeCreatePollAsync(
     jstring create_json,
     jobject callback) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !create_json) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string json_str = JStringToUtf8(env, create_json);
         auto [req_id, ctx] = RegisterPollActionCallback(env, raw_room, callback);
@@ -807,7 +817,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeCastPollVoteAsync(
     jintArray option_indices,
     jobject callback) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !poll_id || !option_indices) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
@@ -852,7 +863,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeManagePollAsync(
     jint action_kind,
     jobject callback) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !poll_id) return COHAVORA_STATUS_INVALID_ARGUMENT;
         const std::string poll_id_str = JStringToUtf8(env, poll_id);
 
@@ -882,7 +894,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeRequestPollDetailAsync(
     jlong offset,
     jobject callback) {
     return JniBoundary<jint>(env, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !poll_id || offset < 0 || offset > UINT32_MAX) {
             return COHAVORA_STATUS_INVALID_ARGUMENT;
         }
@@ -939,7 +952,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeExportPollSnapshot(
     jstring poll_id,
     jint format) {
     return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room || !poll_id) return nullptr;
         const std::string poll_id_str = JStringToUtf8(env, poll_id);
 
@@ -978,7 +992,8 @@ Java_com_cohavora_kernel_DanmakuPollNative_nativeRetirePoll(
     jclass /*cls*/,
     jlong room_handle) {
     JniBoundaryVoid(env, [&] {
-        cohavora_room* raw_room = ExtractRawRoom(room_handle);
+        auto room_access = AcquireRoomAccess(room_handle);
+        cohavora_room* raw_room = room_access.raw_room();
         if (!raw_room) return;
         cohavora_room_poll_retire(raw_room);
         ErasePollStateForRoom(raw_room, true, true);

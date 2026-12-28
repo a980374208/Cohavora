@@ -1016,14 +1016,64 @@ export class KernelNativeBridge {
     KernelNativeBridge.assertStatus('roomUnpublishTrackAsync', rc);
   }
 
-  public static roomSetTrackMuted(roomHandle: number, trackSid: string, muted: boolean): void {
+  public static roomResolveLocalTrackSid(roomHandle: number, trackSid: string): string {
+    if (roomHandle <= 0 || trackSid.trim().length === 0 || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
+      return '';
+    }
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomResolveLocalTrackSid', roomHandle);
+    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
+    let candidateSid: string = trackSid.trim();
+    let pendingSrcHandle: number = 0;
+    if (candidateSid.startsWith('pending_audio:')) {
+      pendingSrcHandle = Number(candidateSid.substring('pending_audio:'.length));
+      candidateSid = (rec !== undefined && rec.publishedSidsBySource.has(pendingSrcHandle))
+        ? (rec.publishedSidsBySource.get(pendingSrcHandle) ?? '')
+        : '';
+    } else if (candidateSid.startsWith('pending_video:')) {
+      pendingSrcHandle = Number(candidateSid.substring('pending_video:'.length));
+      candidateSid = (rec !== undefined && rec.publishedSidsBySource.has(pendingSrcHandle))
+        ? (rec.publishedSidsBySource.get(pendingSrcHandle) ?? '')
+        : '';
+    }
+    if (candidateSid.length === 0) {
+      return '';
+    }
+    const resolved = KernelNativeBridge
+      .requireNativeModule('roomResolveLocalTrackSid')
+      .roomResolveLocalTrackSid(roomExt, candidateSid);
+    if (resolved.status === 0 && resolved.trackSid.trim().length > 0) {
+      const liveSid: string = resolved.trackSid.trim();
+      if (rec !== undefined && liveSid !== candidateSid) {
+        const boundSrc: number | undefined = rec.sourceBySid.get(candidateSid);
+        if (boundSrc !== undefined) {
+          rec.sourceBySid.delete(candidateSid);
+          rec.sourceBySid.set(liveSid, boundSrc);
+          rec.publishedSidsBySource.set(boundSrc, liveSid);
+        } else if (pendingSrcHandle > 0) {
+          rec.publishedSidsBySource.set(pendingSrcHandle, liveSid);
+        }
+      }
+      return liveSid;
+    }
+    return '';
+  }
+
+  public static roomSetTrackMuted(
+    roomHandle: number,
+    trackSid: string,
+    muted: boolean,
+    onComplete?: (status: number, detail: string) => void
+  ): void {
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetTrackMuted', roomHandle);
     const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomSetLocalTrackMutedAsync');
+    const done = (s: number, d: string): void => {
+      onComplete?.(s, d);
+    };
     if (trackSid.startsWith('pending_audio:')) {
       const srcHandle: number = Number(trackSid.substring('pending_audio:'.length));
       if (srcHandle > 0 && KernelNativeBridge.handleRegistry.has(srcHandle)) {
         const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetLocalAudioMutedAsync', srcHandle);
-        const rc: number = mod.roomSetLocalAudioMutedAsync(roomExt, srcExt, muted, (_s: number, _d: string): void => {});
+        const rc: number = mod.roomSetLocalAudioMutedAsync(roomExt, srcExt, muted, done);
         KernelNativeBridge.assertStatus('roomSetLocalAudioMutedAsync', rc);
         return;
       }
@@ -1032,17 +1082,39 @@ export class KernelNativeBridge {
       const srcHandle: number = Number(trackSid.substring('pending_video:'.length));
       if (srcHandle > 0 && KernelNativeBridge.handleRegistry.has(srcHandle)) {
         const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetLocalVideoMutedAsync', srcHandle);
-        const rc: number = mod.roomSetLocalVideoMutedAsync(roomExt, srcExt, muted, (_s: number, _d: string): void => {});
+        const rc: number = mod.roomSetLocalVideoMutedAsync(roomExt, srcExt, muted, done);
         KernelNativeBridge.assertStatus('roomSetLocalVideoMutedAsync', rc);
         return;
       }
     }
     const resolvedSid: string = KernelNativeBridge.resolveSidToken(roomHandle, roomExt, trackSid);
     if (resolvedSid.length === 0) {
+      done(15, 'local_track_not_found');
       return;
     }
-    const rc: number = mod.roomSetLocalTrackMutedAsync(roomExt, resolvedSid, muted, (_s: number, _d: string): void => {});
+    const rc: number = mod.roomSetLocalTrackMutedAsync(roomExt, resolvedSid, muted, done);
     KernelNativeBridge.assertStatus('roomSetLocalTrackMutedAsync', rc);
+  }
+
+  public static roomSetTrackMutedAsync(
+    roomHandle: number,
+    trackSid: string,
+    muted: boolean
+  ): Promise<number> {
+    return new Promise<number>((resolve, reject) => {
+      try {
+        KernelNativeBridge.roomSetTrackMuted(
+          roomHandle,
+          trackSid,
+          muted,
+          (status: number, _detail: string): void => {
+            resolve(status);
+          }
+        );
+      } catch (err) {
+        reject(err as Error);
+      }
+    });
   }
 
   public static roomPublishDataPacket(

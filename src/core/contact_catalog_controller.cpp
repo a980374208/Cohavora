@@ -134,7 +134,7 @@ void ContactCatalogController::handleAccountChange(bool loggedIn) {
     _loading = false;
     _lastError.clear();
 
-    if (loggedIn && _session.isLoggedIn()) {
+    if (loggedIn && _session.isLoggedIn() && !_session.isGuestSession()) {
         const QString key = ContactSnapshotStore::accountScopeKey(true, _session.userId(), _session.serverBaseUrl());
         if (!_activeAccountScopeKey.isEmpty() && _activeAccountScopeKey != key) {
             _store.clear(_activeAccountScopeKey);
@@ -162,7 +162,7 @@ void ContactCatalogController::handleAccountChange(bool loggedIn) {
     emit selfProfileChanged();
     emit loadingStateChanged(false);
 
-    if (loggedIn && _session.isLoggedIn()) {
+    if (loggedIn && _session.isLoggedIn() && !_session.isGuestSession()) {
         refreshAll();
     }
 }

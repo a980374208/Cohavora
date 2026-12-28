@@ -32,4 +32,10 @@
     <string name="auth_reg_server_url_label">Сервер регистрации и авторизации</string>
     <string name="auth_allow_http_title">Разрешить незащищённый HTTP (отладка)</string>
     <string name="auth_allow_http_subtitle">Только для отладки на localhost или в локальной сети; в продакшене отключите</string>
+    <string name="auth_tab_guest_login">Гость</string>
+    <string name="auth_guest_hint">Подключайтесь к встречам или начинайте быструю встречу как гость без регистрации аккаунта.</string>
+    <string name="auth_guest_nickname_label">Имя гостя</string>
+    <string name="auth_guest_nickname_placeholder">Введите отображаемое имя (напр., Alice)</string>
+    <string name="auth_guest_submit_btn">Продолжить как гость</string>
+    <string name="auth_guest_signing_in_btn">Запуск гостевой сессии…</string>
 </resources>

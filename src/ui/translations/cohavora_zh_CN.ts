@@ -1136,6 +1136,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>访客体验</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>正在进入访客会话...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>无法进入访客会话，请检查服务器连接。</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>离线直连访客模式：请填写 LiveKit 服务器地址与自定义 LiveKit Token，或待业务服务器恢复后重新登录。</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>当前用户: %1 (离线 Token 直连访客)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>业务服务器未连接</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>进入访客模式时业务服务器不可达。如需发起快速会议，请从「切换账号 / 登录」重新连接业务服务器，或使用「加入会议 &gt; 高级 LiveKit 直连设置」填写 Token 直连。</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>访客会话不支持修改账号密码。</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>需要正式账号</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>访客会话支持加入会议或发起快速会议，预约会议请登录正式账号。</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>查看会议日程与历史列表需要登录正式账号。</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ 服务器设置 ▾</translation>
     </message>
@@ -5069,7 +5109,7 @@ Do you confirm broadcasting captions to the room?</source>
     </message>
     <message>
         <source>Advanced LiveKit Connection</source>
-        <translation>高级 LiveKit 连接</translation>
+        <translation>高级 LiveKit 直连设置</translation>
     </message>
     <message>
         <source>Server URL</source>

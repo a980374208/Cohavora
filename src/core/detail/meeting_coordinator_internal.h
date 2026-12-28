@@ -140,6 +140,8 @@ public:
 
     void OnLocalTrackPublished(
         std::shared_ptr<livekit::TrackPublication> publication) override;
+    void OnLocalTrackUnpublished(
+        std::shared_ptr<livekit::TrackPublication> publication) override;
     void OnTrackSubscriptionFailed(
         const std::string &trackSid,
         livekit::TrackPublication::SubscriptionError error,

@@ -243,4 +243,8 @@
     <string name="app_overlay_annotation">تأشير</string>
     <string name="app_overlay_annotation_viewers_only">تأشير\nللمشاهدين فقط</string>
     <string name="app_unsupported_call">نوع مكالمة غير مدعوم</string>
+    <string name="app_guest_default_nickname_fmt">Guest_%d</string>
+    <string name="app_guest_offline_direct_mode_info">يتعذر الوصول إلى الخادم؛ تم الدخول في وضع الضيف دون اتصال (الانضمام المباشر عبر LiveKit URL + Token متاح).</string>
+    <string name="app_guest_offline_quick_blocked">الخادم غير متصل: استخدم الانضمام لاجتماع &gt; اتصال LiveKit مباشر متقدم (URL + Token) أو سجّل الدخول مجدداً.</string>
+    <string name="app_guest_schedule_requires_account">يمكن للضيوف الانضمام للاجتماعات أو بدء اجتماع سريع. سجّل الدخول بحساب لجدولة الاجتماعات.</string>
 </resources>

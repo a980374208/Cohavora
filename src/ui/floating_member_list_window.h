@@ -66,6 +66,7 @@ public:
     void setSlots(std::vector<FloatingMemberSlot> memberSlots, const QString& emptyHint = {});
     void setMemberCount(int count);
     void setPage(uint32_t page, uint32_t pageCount);
+    void peekPager();
     void setCollapsed(bool collapsed);
     void setAlwaysOnTop(bool enabled);
     void setShareSessionMode(bool active);

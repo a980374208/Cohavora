@@ -388,6 +388,10 @@ void MeetingDetailDialog::populate(
 
 void MeetingDetailDialog::handleWriteState() {
 	if (!_cancelling) return;
+	if (!_session.isLoggedIn() || _session.authGeneration() != _authGeneration) {
+		_cancelling = false;
+		return;
+	}
 	const auto &result = _controller.lastWriteResult();
 	if (result.kind != OpenMeeting::MeetingWriteKind::Cancel || result.meetingId != _meetingId) return;
 	if (result.inFlight) return;
@@ -403,12 +407,21 @@ void MeetingDetailDialog::handleWriteState() {
 
 void MeetingDetailDialog::editMeeting() {
 	if (!_detail || !_editButton->isEnabled()) return;
+	if (!_session.isLoggedIn() || _session.authGeneration() != _authGeneration) return;
 	MeetingBookingDialog dialog(_controller, _session, *_detail, this, _contacts, _presence);
+	const auto resetConn = QObject::connect(
+		&_session, &OpenMeeting::SessionManager::authenticationReset,
+		&dialog, &QDialog::reject);
 	dialog.exec();
+	QObject::disconnect(resetConn);
 }
 
 void MeetingDetailDialog::cancelMeeting() {
 	if (!_detail || _cancelling || !_cancelMeetingButton->isEnabled()) return;
+	const quint64 expectedAuthGeneration = _authGeneration;
+	if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+		return;
+	}
 	const auto when = MeetingListModel::scheduledDateTime(_detail->record);
 	QMessageBox confirm(QMessageBox::Question,
 		QCoreApplication::translate("MeetingUI", "Cancel Meeting"),
@@ -420,7 +433,18 @@ void MeetingDetailDialog::cancelMeeting() {
 		QMessageBox::Yes | QMessageBox::No,
 		this);
 	confirm.setTextFormat(Qt::PlainText);
-	if (confirm.exec() != QMessageBox::Yes) return;
+	const auto resetConn = QObject::connect(
+		&_session, &OpenMeeting::SessionManager::authenticationReset,
+		&confirm, &QDialog::reject);
+	const int confirmResult = confirm.exec();
+	QObject::disconnect(resetConn);
+	if (confirmResult != QMessageBox::Yes) return;
+	if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+		return;
+	}
+	if (!_detail || _cancelling) {
+		return;
+	}
 
 	_cancelling = true;
 	setActionsEnabled(false);
@@ -440,6 +464,10 @@ void MeetingDetailDialog::copyMeetingId() {
 }
 
 void MeetingDetailDialog::openChatHistory() {
+	const quint64 expectedAuthGeneration = _authGeneration;
+	if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+		return;
+	}
 	const auto &detailState = _controller.detailState();
 	if (detailState.meetingId == _meetingId &&
 		(detailState.state == OpenMeeting::MeetingCatalogLoadState::Loading || detailState.refreshing)) {
@@ -517,21 +545,55 @@ void MeetingDetailDialog::openChatHistory() {
 	exportBtn->setObjectName(QStringLiteral("secondary"));
 	exportBtn->setEnabled(!messages.isEmpty());
 	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
-		const QString savePath = QFileDialog::getSaveFileName(
+		if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
+		QFileDialog exportDialog(
 			&dialog,
-			QCoreApplication::translate("MeetingUI", "Export Chat History"),
-			QStringLiteral("meeting_chat_%1.md").arg(_meetingId),
-			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
-			nullptr,
-			QFileDialog::DontUseNativeDialog);
+			QCoreApplication::translate("MeetingUI", "Export Chat History"));
+		exportDialog.setOption(QFileDialog::DontUseNativeDialog, true);
+		exportDialog.setAcceptMode(QFileDialog::AcceptSave);
+		exportDialog.setFileMode(QFileDialog::AnyFile);
+		exportDialog.setNameFilter(
+			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"));
+		exportDialog.setDefaultSuffix(QStringLiteral("md"));
+		exportDialog.selectFile(QStringLiteral("meeting_chat_%1.md").arg(_meetingId));
+		const auto exportTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+			? AppTheme::Tone::Dark
+			: AppTheme::Tone::Light;
+		AppTheme::setTone(exportDialog, exportTone);
+		AppTheme::styleChoiceControls(exportDialog, exportTone);
+		const auto exportResetConn = QObject::connect(
+			&_session, &OpenMeeting::SessionManager::authenticationReset,
+			&exportDialog, &QDialog::reject);
+		const int exportResult = exportDialog.exec();
+		QObject::disconnect(exportResetConn);
+		if (exportResult != QDialog::Accepted ||
+			!_session.isLoggedIn() ||
+			_session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
+		const QStringList selectedFiles = exportDialog.selectedFiles();
+		const QString savePath = selectedFiles.isEmpty() ? QString() : selectedFiles.front();
 		if (savePath.isEmpty()) return;
-		const QString md = OpenMeeting::MeetingChatStore::exportToMarkdown(title, _meetingId, messages);
+		const QByteArray payload =
+			OpenMeeting::MeetingChatStore::exportToMarkdown(title, _meetingId, messages).toUtf8();
 		QSaveFile out(savePath);
-		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
-			QMessageBox::critical(
-				&dialog,
+		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+			out.write(payload) != payload.size() ||
+			!out.commit()) {
+			QMessageBox errBox(
+				QMessageBox::Critical,
 				QCoreApplication::translate("MeetingUI", "Export Failed"),
-				QCoreApplication::translate("MeetingUI", "Unable to write chat history to the selected file."));
+				QCoreApplication::translate("MeetingUI", "Unable to write chat history to the selected file."),
+				QMessageBox::Ok,
+				&dialog);
+			errBox.setTextFormat(Qt::PlainText);
+			const auto errResetConn = QObject::connect(
+				&_session, &OpenMeeting::SessionManager::authenticationReset,
+				&errBox, &QDialog::reject);
+			errBox.exec();
+			QObject::disconnect(errResetConn);
 		}
 	});
 
@@ -541,10 +603,18 @@ void MeetingDetailDialog::openChatHistory() {
 		false);
 	closeBtn->setObjectName(QStringLiteral("secondary"));
 	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+	const auto resetConn = QObject::connect(
+		&_session, &OpenMeeting::SessionManager::authenticationReset,
+		&dialog, &QDialog::reject);
 	dialog.exec();
+	QObject::disconnect(resetConn);
 }
 
 void MeetingDetailDialog::openTranscriptAndMinutes() {
+	const quint64 expectedAuthGeneration = _authGeneration;
+	if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+		return;
+	}
 	const auto &detailState = _controller.detailState();
 	if (detailState.meetingId == _meetingId &&
 		(detailState.state == OpenMeeting::MeetingCatalogLoadState::Loading || detailState.refreshing)) {
@@ -675,6 +745,9 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	refreshMinutes();
 
 	connect(editBtn, &QPushButton::clicked, &dialog, [&]() {
+		if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
 		if (!editing) {
 			editing = true;
 			minutesEditor->setPlainText(archive.minutes.isEmpty() ? QString() : archive.minutes.toMarkdown());
@@ -701,6 +774,9 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	});
 	connect(minutesService, &OpenMeeting::MeetingMinutesService::minutesGenerated, &dialog,
 		[&](const OpenMeeting::MeetingMinutesDocument &doc) {
+			if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+				return;
+			}
 			setEffectState(minutesTab, doc.isAiGenerated ? EffectState::Completed : EffectState::Idle);
 			archive.minutes = doc;
 			if (!archiveWritable || !store.saveMinutes(scope, _meetingId, archive.minutes)) {
@@ -716,6 +792,9 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 			minutesMeta->setText(err);
 		});
 	connect(regenBtn, &QPushButton::clicked, &dialog, [&]() {
+		if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
 		const std::optional<bool> effectiveE2ee = resolveHistoryE2eeState(
 			archive.e2eeRequired, _detail ? _detail->record.e2eeRequired : std::nullopt);
 		const auto policy = !effectiveE2ee.has_value()
@@ -788,21 +867,55 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	exportBtn->setObjectName(QStringLiteral("secondary"));
 	exportBtn->setEnabled(!archive.isEmpty());
 	connect(exportBtn, &QPushButton::clicked, &dialog, [&]() {
-		const QString savePath = QFileDialog::getSaveFileName(
+		if (!_session.isLoggedIn() || _session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
+		QFileDialog exportDialog(
 			&dialog,
-			QCoreApplication::translate("MeetingUI", "Export Meeting Archive"),
-			QStringLiteral("meeting_minutes_%1.md").arg(_meetingId),
-			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"),
-			nullptr,
-			QFileDialog::DontUseNativeDialog);
+			QCoreApplication::translate("MeetingUI", "Export Meeting Archive"));
+		exportDialog.setOption(QFileDialog::DontUseNativeDialog, true);
+		exportDialog.setAcceptMode(QFileDialog::AcceptSave);
+		exportDialog.setFileMode(QFileDialog::AnyFile);
+		exportDialog.setNameFilter(
+			QCoreApplication::translate("MeetingUI", "Markdown Files (*.md);;All Files (*.*)"));
+		exportDialog.setDefaultSuffix(QStringLiteral("md"));
+		exportDialog.selectFile(QStringLiteral("meeting_minutes_%1.md").arg(_meetingId));
+		const auto exportTone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+			? AppTheme::Tone::Dark
+			: AppTheme::Tone::Light;
+		AppTheme::setTone(exportDialog, exportTone);
+		AppTheme::styleChoiceControls(exportDialog, exportTone);
+		const auto exportResetConn = QObject::connect(
+			&_session, &OpenMeeting::SessionManager::authenticationReset,
+			&exportDialog, &QDialog::reject);
+		const int exportResult = exportDialog.exec();
+		QObject::disconnect(exportResetConn);
+		if (exportResult != QDialog::Accepted ||
+			!_session.isLoggedIn() ||
+			_session.authGeneration() != expectedAuthGeneration) {
+			return;
+		}
+		const QStringList selectedFiles = exportDialog.selectedFiles();
+		const QString savePath = selectedFiles.isEmpty() ? QString() : selectedFiles.front();
 		if (savePath.isEmpty()) return;
-		const QString md = OpenMeeting::MeetingTranscriptStore::exportFullArchiveMarkdown(archive);
+		const QByteArray payload =
+			OpenMeeting::MeetingTranscriptStore::exportFullArchiveMarkdown(archive).toUtf8();
 		QSaveFile out(savePath);
-		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(md.toUtf8()) < 0 || !out.commit()) {
-			QMessageBox::critical(
-				&dialog,
+		if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+			out.write(payload) != payload.size() ||
+			!out.commit()) {
+			QMessageBox errBox(
+				QMessageBox::Critical,
 				QCoreApplication::translate("MeetingUI", "Export Failed"),
-				QCoreApplication::translate("MeetingUI", "Unable to write archive to the selected file."));
+				QCoreApplication::translate("MeetingUI", "Unable to write archive to the selected file."),
+				QMessageBox::Ok,
+				&dialog);
+			errBox.setTextFormat(Qt::PlainText);
+			const auto errResetConn = QObject::connect(
+				&_session, &OpenMeeting::SessionManager::authenticationReset,
+				&errBox, &QDialog::reject);
+			errBox.exec();
+			QObject::disconnect(errResetConn);
 		}
 	});
 
@@ -813,7 +926,11 @@ void MeetingDetailDialog::openTranscriptAndMinutes() {
 	closeBtn->setObjectName(QStringLiteral("secondary"));
 	connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
 
+	const auto resetConn = QObject::connect(
+		&_session, &OpenMeeting::SessionManager::authenticationReset,
+		&dialog, &QDialog::reject);
 	dialog.exec();
+	QObject::disconnect(resetConn);
 }
 
 void MeetingDetailDialog::requestJoin() {
