@@ -34,6 +34,7 @@
 #include <QtGui/QImageReader>
 #include <QtGui/QPaintEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
@@ -694,6 +695,30 @@ protected:
 	void paintEvent(QPaintEvent *event) override {
 		Q_UNUSED(event);
 		QPainter p(this);
+		const bool nativeOpaque = !dialog_
+			|| dialog_->property("nativeOpaqueFrameless").toBool()
+			|| !dialog_->testAttribute(Qt::WA_TranslucentBackground);
+		const bool squareBorder = dialog_ && dialog_->property("framelessSquareBorder").toBool()
+			&& !dialog_->isMaximized() && !dialog_->isFullScreen();
+		const int topRadius = (nativeOpaque || squareBorder || !dialog_
+			|| dialog_->isMaximized() || dialog_->isFullScreen())
+			? 0
+			: 12;
+		if (topRadius > 0) {
+			p.setRenderHint(QPainter::Antialiasing, true);
+			QPainterPath clipPath;
+			const qreal w = width();
+			const qreal h = height();
+			const qreal r = std::min<qreal>(topRadius, std::min(w * 0.5, h));
+			clipPath.moveTo(0.0, h);
+			clipPath.lineTo(0.0, r);
+			clipPath.arcTo(QRectF(0.0, 0.0, 2.0 * r, 2.0 * r), 180.0, -90.0);
+			clipPath.lineTo(w - r, 0.0);
+			clipPath.arcTo(QRectF(w - 2.0 * r, 0.0, 2.0 * r, 2.0 * r), 90.0, -90.0);
+			clipPath.lineTo(w, h);
+			clipPath.closeSubpath();
+			p.setClipPath(clipPath);
+		}
 		p.fillRect(rect(), color(ColorRole::Surface));
 		p.setPen(QPen(color(ColorRole::Border), 1.0));
 		p.drawLine(0, height() - 1, width(), height() - 1);
@@ -726,6 +751,20 @@ protected:
 			const QString elided = QFontMetrics(font).elidedText(title, Qt::ElideRight, rightLimit - textLeft);
 			p.drawText(QRect(textLeft, 0, rightLimit - textLeft, height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
 		}
+		if (topRadius > 0 && dialog_) {
+			const auto *cornerOverlay = dialog_->findChild<QWidget *>(
+				QStringLiteral("linuxWindowCornerOverlay"),
+				Qt::FindDirectChildrenOnly);
+			if (!cornerOverlay || !cornerOverlay->isVisible()) {
+				p.setRenderHint(QPainter::Antialiasing, true);
+				QColor borderCol = color(ColorRole::Border);
+				borderCol.setAlpha(dialog_->isActiveWindow() ? 180 : 140);
+				p.setPen(QPen(borderCol, 1.0));
+				p.setBrush(Qt::NoBrush);
+				const QRectF dialogStroke = QRectF(dialog_->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+				p.drawRoundedRect(dialogStroke, topRadius - 0.5, topRadius - 0.5);
+			}
+		}
 	}
 
 private:
@@ -749,13 +788,28 @@ private:
 	QPointer<DialogChromeButton> closeBtn_;
 };
 
+#if !defined(Q_OS_WIN)
+struct WidgetNativeSurfaceAccess : QWidget {
+	static void destroyTopLevel(QWidget &widget) {
+		(widget.*(&WidgetNativeSurfaceAccess::destroy))(true, false);
+	}
+	static void createTopLevel(QWidget &widget) {
+		(widget.*(&WidgetNativeSurfaceAccess::create))(0, true, true);
+	}
+};
+#endif
+
 class DialogChromeController final : public QObject {
 public:
 	explicit DialogChromeController(QDialog &dialog)
 		: QObject(&dialog)
 		, dialog_(&dialog)
-		, isProgress_(qobject_cast<QProgressDialog *>(&dialog) != nullptr) {
+		, isProgress_(qobject_cast<QProgressDialog *>(&dialog) != nullptr)
+		, isStdDialog_((qobject_cast<QMessageBox *>(&dialog) != nullptr)
+			|| (qobject_cast<QInputDialog *>(&dialog) != nullptr)
+			|| isProgress_) {
 		setObjectName(QStringLiteral("meetingUiDialogChromeController"));
+		dialog.setProperty(kAutoChromeProperty, true);
 
 		const Qt::WindowFlags initialFlags = dialog.windowFlags();
 		const bool hadMin = initialFlags.testFlag(Qt::WindowMinimizeButtonHint);
@@ -766,15 +820,19 @@ public:
 		Qt::WindowFlags updatedFlags = initialFlags;
 		updatedFlags &= ~Qt::WindowContextHelpButtonHint;
 		updatedFlags |= Qt::FramelessWindowHint;
-		if (!dialog.testAttribute(Qt::WA_WState_Created)) {
+#if !defined(Q_OS_WIN)
+		const bool recreateNativeSurface =
+			dialog.testAttribute(Qt::WA_WState_Created) && !dialog.isVisible();
+		if (recreateNativeSurface) {
+			WidgetNativeSurfaceAccess::destroyTopLevel(dialog);
+		}
+#endif
+		if (!dialog.testAttribute(Qt::WA_WState_Created) || !dialog.isVisible()) {
 			dialog.overrideWindowFlags(updatedFlags);
 		}
 		dialog.setSizeGripEnabled(false);
-		dialog.setProperty(kAutoChromeProperty, true);
 
-		const bool isFixedDialogKind = (qobject_cast<QMessageBox *>(&dialog) != nullptr)
-			|| (qobject_cast<QInputDialog *>(&dialog) != nullptr)
-			|| isProgress_;
+		const bool isFixedDialogKind = isStdDialog_;
 		if (!isProgress_) {
 			const QMargins m = dialog.contentsMargins();
 			dialog.setContentsMargins(m.left(), m.top() + kAutoTitleBarHeight, m.right(), m.bottom());
@@ -808,11 +866,19 @@ public:
 			return titleBarGuard->isCaptionPoint(local);
 		};
 		MeetingUI::installFramelessDialogFrame(dialog, std::move(frameOptions));
+#if !defined(Q_OS_WIN)
+		if (recreateNativeSurface && !dialog.testAttribute(Qt::WA_WState_Created)) {
+			WidgetNativeSurfaceAccess::createTopLevel(dialog);
+		}
+#endif
 
 		dialog.installEventFilter(this);
 		observeChanges(*this, [this] {
 			if (titleBar_) {
 				titleBar_->syncState();
+			}
+			if (dialog_) {
+				dialog_->update();
 			}
 		});
 		syncTitleBarGeometry();
@@ -822,6 +888,9 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override {
 		if (watched == dialog_ && dialog_ && titleBar_) {
 			switch (event->type()) {
+			case QEvent::Paint:
+				paintDialogSurface();
+				break;
 			case QEvent::Show:
 				syncTitleBarGeometry();
 				if (isProgress_) {
@@ -839,7 +908,7 @@ protected:
 				if (isProgress_) {
 					scheduleProgressSync();
 				}
-				titleBar_->raise();
+				raiseTitleBarBelowOverlay();
 				break;
 			case QEvent::WindowTitleChange:
 			case QEvent::WindowIconChange:
@@ -847,8 +916,11 @@ protected:
 				break;
 			case QEvent::DynamicPropertyChange: {
 				const auto *propEvent = static_cast<QDynamicPropertyChangeEvent *>(event);
-				if (propEvent && propEvent->propertyName() == "framelessSquareBorder") {
+				if (propEvent &&
+					(propEvent->propertyName() == "framelessSquareBorder" ||
+					 propEvent->propertyName() == "nativeOpaqueFrameless")) {
 					syncTitleBarGeometry();
+					dialog_->update();
 				}
 				break;
 			}
@@ -860,6 +932,74 @@ protected:
 	}
 
 private:
+	void raiseTitleBarBelowOverlay() {
+		if (!dialog_ || !titleBar_) {
+			return;
+		}
+		titleBar_->raise();
+		if (auto *cornerOverlay = dialog_->findChild<QWidget *>(
+				QStringLiteral("linuxWindowCornerOverlay"),
+				Qt::FindDirectChildrenOnly)) {
+			cornerOverlay->raise();
+		}
+	}
+
+	void paintDialogSurface() {
+		if (!dialog_) {
+			return;
+		}
+		const QRect bounds = dialog_->rect();
+		if (bounds.isEmpty()) {
+			return;
+		}
+		const bool nativeOpaque = dialog_->property("nativeOpaqueFrameless").toBool()
+			|| !dialog_->testAttribute(Qt::WA_TranslucentBackground);
+		const bool squareBorder = dialog_->property("framelessSquareBorder").toBool()
+			&& !dialog_->isMaximized() && !dialog_->isFullScreen();
+		const auto *cornerOverlay = dialog_->findChild<QWidget *>(
+			QStringLiteral("linuxWindowCornerOverlay"),
+			Qt::FindDirectChildrenOnly);
+		const bool needFallbackBorder = squareBorder
+			|| (!nativeOpaque && !dialog_->isMaximized() && !dialog_->isFullScreen()
+				&& (!cornerOverlay || !cornerOverlay->isVisible()));
+		if (nativeOpaque && !needFallbackBorder) {
+			return;
+		}
+
+		QPainter p(dialog_);
+		const int radius = (nativeOpaque || squareBorder || dialog_->isMaximized() || dialog_->isFullScreen())
+			? 0
+			: 12;
+		if (!nativeOpaque) {
+			const QColor fill = (isStdDialog_ || dialog_->property(kSurfacePaletteProperty).toBool())
+				? color(ColorRole::Surface)
+				: color(ColorRole::Window);
+			if (radius > 0) {
+				p.setRenderHint(QPainter::Antialiasing, true);
+				QPainterPath path;
+				path.addRoundedRect(QRectF(bounds), radius, radius);
+				p.fillPath(path, fill);
+			} else {
+				p.fillRect(bounds, fill);
+			}
+		}
+		if (needFallbackBorder) {
+			const QRectF strokeRect = QRectF(bounds).adjusted(0.5, 0.5, -0.5, -0.5);
+			p.setBrush(Qt::NoBrush);
+			if (radius > 0) {
+				p.setRenderHint(QPainter::Antialiasing, true);
+				QColor borderCol = color(ColorRole::Border);
+				borderCol.setAlpha(dialog_->isActiveWindow() ? 180 : 140);
+				p.setPen(QPen(borderCol, 1.0));
+				p.drawRoundedRect(strokeRect, radius - 0.5, radius - 0.5);
+			} else {
+				p.setRenderHint(QPainter::Antialiasing, false);
+				p.setPen(QPen(color(ColorRole::Border), 1.0));
+				p.drawRect(strokeRect);
+			}
+		}
+	}
+
 	void syncTitleBarGeometry() {
 		if (!dialog_ || !titleBar_) {
 			return;
@@ -868,7 +1008,7 @@ private:
 		const int w = std::max(0, dialog_->width() - inset * 2);
 		const int h = std::max(0, kAutoTitleBarHeight - inset);
 		titleBar_->setGeometry(inset, inset, w, h);
-		titleBar_->raise();
+		raiseTitleBarBelowOverlay();
 		titleBar_->show();
 		titleBar_->syncState();
 	}
@@ -920,6 +1060,7 @@ private:
 	QPointer<QDialog> dialog_;
 	QPointer<DialogChromeTitleBar> titleBar_;
 	bool isProgress_ = false;
+	bool isStdDialog_ = false;
 	bool progressSyncQueued_ = false;
 };
 

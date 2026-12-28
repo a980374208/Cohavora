@@ -15,6 +15,7 @@ class QBoxLayout;
 class QEvent;
 class QHBoxLayout;
 class QLabel;
+class QPaintEvent;
 class QPushButton;
 class QVBoxLayout;
 class QWidget;
@@ -57,6 +58,7 @@ protected:
   virtual void retranslateUi();
   void changeEvent(QEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
+  void paintEvent(QPaintEvent *event) override;
   void showEvent(QShowEvent *event) override;
   void hideEvent(QHideEvent *event) override;
 

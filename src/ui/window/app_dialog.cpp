@@ -15,7 +15,9 @@
 #include <QtGui/QHideEvent>
 #include <QtGui/QIconEngine>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QPaintEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtGui/QShowEvent>
@@ -411,6 +413,36 @@ void AppDialog::keyPressEvent(QKeyEvent *event) {
     return;
   }
   QDialog::keyPressEvent(event);
+}
+
+void AppDialog::paintEvent(QPaintEvent *event) {
+  Q_UNUSED(event);
+  const QRect body = contentsRect();
+  if (body.isEmpty())
+    return;
+  QPainter p(this);
+  const bool squareFallback = property("framelessSquareBorder").toBool();
+  const bool nativeOpaque = property("nativeOpaqueFrameless").toBool() ||
+                            !testAttribute(Qt::WA_TranslucentBackground);
+  const int radius =
+      (isMaximized() || isFullScreen() || squareFallback || nativeOpaque)
+          ? 0
+          : std::max(0, options_.cornerRadius);
+  const Style::GlassPalette gp = Style::resolveGlassPalette();
+  if (radius > 0) {
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath windowPath;
+    windowPath.addRoundedRect(QRectF(body), radius, radius);
+    p.fillPath(windowPath, gp.windowRoot);
+  } else {
+    p.fillRect(body, gp.windowRoot);
+  }
+  if (squareFallback && !isMaximized() && !isFullScreen()) {
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(QPen(gp.border, 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
+  }
 }
 
 void AppDialog::showEvent(QShowEvent *event) {
