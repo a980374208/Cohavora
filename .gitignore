@@ -8,6 +8,7 @@
 # Build outputs & caches
 /build-*/
 /build/*
+!/build/bump_version.py
 !/build/configure.py
 !/build/isolate_linux_jpeg.py
 !/build/checks/
