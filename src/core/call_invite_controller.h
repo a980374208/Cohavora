@@ -8,7 +8,6 @@
 #include "src/net/call_types.h"
 #include "src/net/http_types.h"
 
-#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 
@@ -16,7 +15,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace livekit { class Room; class MeetingSecretHandle; }
 
@@ -122,7 +123,24 @@ private:
     void submitInviteKeyConfirmWithRetry(const std::shared_ptr<InviteHandshake>& handshake,
                                          QJsonObject payload,
                                          int attempt);
-    using TerminalEvent = std::variant<std::monostate, CallEndReason, CallAcceptedEvent>;
+    struct UnconfirmedTerminal {};
+    using TerminalEvent = std::variant<std::monostate, CallEndReason, CallAcceptedEvent, UnconfirmedTerminal>;
+    struct EarlyTerminals {
+        struct Record {
+            QString id;
+            qint64 createdAtMs;
+            TerminalEvent event;
+        };
+        struct Summary {
+            QString id;
+            qint64 createdAtMs;
+            std::optional<CallEndReason> reason;
+        };
+        std::vector<Record> recent;
+        std::vector<Summary> evicted;
+        qint64 discardedThroughMs = 0;
+        bool discardedWithoutTime = false;
+    };
 
     static Backend defaultBackend(SessionManager &session);
     void handleIncomingCallEvent(const CallSession &session);
@@ -135,6 +153,7 @@ private:
                                          const QString &handledSessionId);
     void finishOutgoingCancellation(const QString &callId, quint64 authGen, quint64 callGen);
     void rememberEarlyTerminalEvent(const CallSession &session, TerminalEvent event);
+    TerminalEvent takeEarlyTerminalEvent(const CallSession &session);
     void handleCallEndedEvent(const CallSession &session, CallEndReason reason);
     void handleCountdownTimer();
     void resetForAuthChange();
@@ -150,7 +169,7 @@ private:
 
     CallControllerState _state = CallControllerState::Idle;
     std::optional<CallSession> _activeCall;
-    QHash<QString, TerminalEvent> _earlyTerminalEvents;
+    EarlyTerminals _earlyTerminalEvents;
     std::unique_ptr<QObject> _entryReservation;
     cohavora::call::CallInviteCoordinator _coordinator;
     quint64 _callGeneration = 0;

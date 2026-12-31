@@ -59,6 +59,15 @@ ContactCatalogController::Backend ContactCatalogController::defaultBackend(Sessi
             ResultCallback<UserProfile> cb) {
         session.httpClient().updateUserProfile(nickname, signature, email, phone, std::move(cb));
     };
+    b.updateUserProfileWithAvatar = [&session](
+            const std::optional<QString> &nickname,
+            const std::optional<QString> &signature,
+            const std::optional<QString> &email,
+            const std::optional<QString> &phone,
+            const std::optional<QString> &avatarUrl,
+            ResultCallback<UserProfile> cb) {
+        session.httpClient().updateUserProfile(nickname, signature, email, phone, avatarUrl, std::move(cb));
+    };
     return b;
 }
 
@@ -123,6 +132,7 @@ void ContactCatalogController::handleAccountChange(bool loggedIn) {
     _nextDeptMemberOffsets.clear();
     _orgMemberVisibility = QStringLiteral("all");
     _requests.clear();
+    if (!loggedIn) _handlingRequests.clear();
     _searchResults.clear();
     _profileIndex.clear();
     _selfProfile.reset();
@@ -589,11 +599,17 @@ bool ContactCatalogController::sendContactRequest(
 bool ContactCatalogController::handleContactRequest(
         const QString &requestId, bool accept, ResultCallback<HandleContactRequestResponse> callback) {
     const auto ctx = captureContext();
-    if (!ctx || !_backend.handleRequest) return false;
+    if (!ctx || !_backend.handleRequest || requestId.isEmpty() || _handlingRequests.contains(requestId)) return false;
+    const auto token = ++_nextHandlingToken;
+    _handlingRequests.insert(requestId, token);
     const QPointer<ContactCatalogController> self(this);
-    _backend.handleRequest(requestId, accept, [self, ctx = *ctx, cb = std::move(callback)](
+    _backend.handleRequest(requestId, accept, [self, ctx = *ctx, requestId, token, cb = std::move(callback)](
             bool ok, const HandleContactRequestResponse &resp, const HttpError &err) {
-        if (!self || !self->isContextCurrent(ctx)) return;
+        // A retry or a new account can already own this ID when a late or
+        // duplicate completion arrives. Only release the original operation.
+        if (!self || self->_handlingRequests.value(requestId) != token) return;
+        self->_handlingRequests.remove(requestId);
+        if (!self->isContextCurrent(ctx)) return;
         if (ok) {
             for (auto &r : self->_requests) {
                 if (r.requestId == resp.request.requestId) {
@@ -688,26 +704,42 @@ bool ContactCatalogController::updateSelfProfile(
         const std::optional<QString> &email,
         const std::optional<QString> &phone,
         ResultCallback<UserProfile> callback) {
+    return updateSelfProfile(nickname, signature, email, phone, std::nullopt, std::move(callback));
+}
+
+bool ContactCatalogController::updateSelfProfile(
+        const std::optional<QString> &nickname,
+        const std::optional<QString> &signature,
+        const std::optional<QString> &email,
+        const std::optional<QString> &phone,
+        const std::optional<QString> &avatarUrl,
+        ResultCallback<UserProfile> callback) {
     const auto ctx = captureContext();
-    if (!ctx || !_backend.updateUserProfile) return false;
+    if (!ctx) return false;
     const QPointer<ContactCatalogController> self(this);
-    _backend.updateUserProfile(nickname, signature, email, phone,
-        [self, ctx = *ctx, cb = std::move(callback)](
-                bool ok, const UserProfile &profile, const HttpError &err) {
-            if (!self || !self->isContextCurrent(ctx)) return;
-            if (ok && !profile.userId.isEmpty()) {
-                self->cacheProfile(profile);
-                self->_selfProfile = profile;
-                if (!profile.nickname.trimmed().isEmpty()) {
-                    self->_session.updateCurrentUserNickname(profile.nickname);
-                }
-                self->persistSnapshot();
-                emit self->selfProfileChanged();
-                emit self->userProfileUpdated(profile.userId);
-                emit self->contactsChanged();
+    auto onDone = [self, ctx = *ctx, cb = std::move(callback)](
+                      bool ok, const UserProfile &profile, const HttpError &err) {
+        if (!self || !self->isContextCurrent(ctx)) return;
+        if (ok && !profile.userId.isEmpty()) {
+            self->cacheProfile(profile);
+            self->_selfProfile = profile;
+            if (!profile.nickname.trimmed().isEmpty()) {
+                self->_session.updateCurrentUserNickname(profile.nickname);
             }
-            if (cb) cb(ok, profile, err);
-        });
+            self->persistSnapshot();
+            emit self->selfProfileChanged();
+            emit self->userProfileUpdated(profile.userId);
+            emit self->contactsChanged();
+        }
+        if (cb) cb(ok, profile, err);
+    };
+    if (avatarUrl.has_value() && _backend.updateUserProfileWithAvatar) {
+        _backend.updateUserProfileWithAvatar(
+            nickname, signature, email, phone, avatarUrl, std::move(onDone));
+        return true;
+    }
+    if (!_backend.updateUserProfile) return false;
+    _backend.updateUserProfile(nickname, signature, email, phone, std::move(onDone));
     return true;
 }
 

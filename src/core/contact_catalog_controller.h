@@ -35,6 +35,7 @@ public:
         std::function<void(qint64, ResultCallback<ContactRequestsResponse>)> listRequests;
         std::function<void(const QString &, ResultCallback<UserProfileResponse>)> getUserProfile;
         std::function<void(const std::optional<QString> &, const std::optional<QString> &, const std::optional<QString> &, const std::optional<QString> &, ResultCallback<UserProfile>)> updateUserProfile;
+        std::function<void(const std::optional<QString> &, const std::optional<QString> &, const std::optional<QString> &, const std::optional<QString> &, const std::optional<QString> &, ResultCallback<UserProfile>)> updateUserProfileWithAvatar;
     };
 
     explicit ContactCatalogController(SessionManager &session, QObject *parent = nullptr);
@@ -93,6 +94,13 @@ public:
         const std::optional<QString> &email,
         const std::optional<QString> &phone,
         ResultCallback<UserProfile> callback = {});
+    bool updateSelfProfile(
+        const std::optional<QString> &nickname,
+        const std::optional<QString> &signature,
+        const std::optional<QString> &email,
+        const std::optional<QString> &phone,
+        const std::optional<QString> &avatarUrl,
+        ResultCallback<UserProfile> callback = {});
 
     // Incremental event stream hooks
     void advanceSyncSeq(qint64 seq);
@@ -148,6 +156,8 @@ private:
     QHash<QString, qint64> _nextDeptMemberOffsets;
     QString _orgMemberVisibility = QStringLiteral("all");
     std::vector<ContactRequest> _requests;
+    QHash<QString, quint64> _handlingRequests;
+    quint64 _nextHandlingToken = 0;
     std::vector<UserProfile> _searchResults;
     QHash<QString, UserProfile> _profileIndex;
     std::optional<UserProfile> _selfProfile;

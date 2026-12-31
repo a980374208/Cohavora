@@ -8,7 +8,7 @@
 #include "src/core/whiteboard/whiteboard_protocol.h"
 #include "src/core/remote_control/share_annotation.h"
 #include "src/core/whiteboard/whiteboard_session_controller.h"
-#include "src/core/moderation/meeting_moderation_codec.h"
+#include "src/core/detail/meeting_participant_data.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QPointer>
@@ -168,7 +168,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnected() {
     _uiGate->Post([generation](MeetingCoordinator* coordinator) {
         QPointer<MeetingCoordinator> owner(coordinator);
         if (!owner->isCurrentSessionGenerationOnUiThread(generation)) return;
-        const auto nativeGeneration = owner->_nativeRoomGeneration;
+        const auto nativeGeneration = owner->_roster.nativeRoomGeneration;
 
         // ConnectAsync only establishes the Room transport.  The startup
         // transaction publishes required local tracks before it reports a
@@ -176,12 +176,13 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnected() {
         // Read the unified native Room snapshot. Both JoinResponse and subsequent RoomUpdate
         // events are committed here so the UI never reads stale protobuf copies.
         if (owner->_room) {
+            owner->applyRemoteAudioOverridesToRoom();
             const auto native_room_info = owner->_room->room_info();
             const auto info = ToMeetingRoomInfo(native_room_info);
             owner->_roomInfo = info;
             emit owner->roomInfoUpdated(info);
             if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-                owner->_nativeRoomGeneration != nativeGeneration) return;
+                owner->_roster.nativeRoomGeneration != nativeGeneration) return;
             owner->parseRoomMetadata(native_room_info.metadata);
 
         }
@@ -209,10 +210,10 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
     _uiGate->Post([generation, reason, qDetail](MeetingCoordinator* coordinator) {
         QPointer<MeetingCoordinator> owner(coordinator);
         if (!owner->isCurrentSessionGenerationOnUiThread(generation)) return;
-        const auto nativeGeneration = owner->_nativeRoomGeneration;
+        const auto nativeGeneration = owner->_roster.nativeRoomGeneration;
         const auto current = [&] {
             return owner && owner->isCurrentSessionGenerationOnUiThread(generation) &&
-                owner->_nativeRoomGeneration == nativeGeneration;
+                owner->_roster.nativeRoomGeneration == nativeGeneration;
         };
         MeetingUI::LogToConsole(
             MeetingUI::LogCategory::Connection,
@@ -226,8 +227,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnDisconnected(livekit::RoomDi
         }
         if (owner->_state != MeetingState::Leaving) {
             owner->_sessionLifecycle.OnDisconnected(generation);
-            owner->syncLifecycleFlagsOnUiThread();
-            owner->_screenShareSnapshot = {};
+            owner->_screenShare.retire();
             emit owner->screenShareChanged({});
             if (!current()) return;
             const auto admissionGeneration = owner->_admissionGeneration;
@@ -298,21 +298,19 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnecting() {
                 return;
             }
         }
-        const auto nativeGeneration = owner->_nativeRoomGeneration;
+        const auto nativeGeneration = owner->_roster.nativeRoomGeneration;
         MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "RECONNECTING",
                                 QCoreApplication::translate("MeetingUI", "Network interrupted. Restoring the audio/video connection."));
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_roster.nativeRoomGeneration != nativeGeneration ||
             owner->_state == MeetingState::Leaving || owner->_state == MeetingState::Idle) return;
         const auto tr = owner->_sessionLifecycle.OnReconnecting(generation);
         if (!tr.accepted) {
             return;
         }
-        owner->syncLifecycleFlagsOnUiThread();
-        owner->_mediaReconnectGeneration = owner->_nativeRoomGeneration;
-        owner->_mediaReconnectPeers.clear();
-        for (const auto &[identity, participant] : owner->_participants)
-            if (!participant.isLocal) owner->_mediaReconnectPeers.emplace(identity, participant.participantKey);
+        owner->_localPublicationRequests.revokeRollbacks();
+        owner->_screenShare.cancelDiscovery();
+        owner->_roster.beginRecovery();
         owner->setState(MeetingState::Reconnecting,
                               QCoreApplication::translate("MeetingUI", "Network interrupted. Reconnecting..."));
     });
@@ -336,7 +334,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
             owner->_state == MeetingState::Idle) {
             return;
         }
-        const auto nativeGeneration = owner->_nativeRoomGeneration;
+        const auto nativeGeneration = owner->_roster.nativeRoomGeneration;
         if (owner->_room && !owner->_businessRoomSid.isEmpty()) {
             const auto info = owner->_room->room_info();
             if (!info.sid.empty() && QString::fromStdString(info.sid) != owner->_businessRoomSid &&
@@ -358,13 +356,13 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
         if (!tr.accepted) {
             return;
         }
-        owner->syncLifecycleFlagsOnUiThread();
-        owner->processMediaRecovery(true);
+        owner->applyRemoteAudioOverridesToRoom();
+        owner->_attachments.recover(true);
         if (!owner->tryCommitOperationalStateOnUiThread(
                 generation, QCoreApplication::translate("MeetingUI", "Audio/video connection restored"))) {
             return;
         }
-        if (!owner->_startupCommitted) {
+        if (!tr.snapshot.startup_committed) {
             MeetingUI::LogToConsole(
                 MeetingUI::LogCategory::Connection,
                 "RECONNECTED_DURING_STARTUP",
@@ -372,15 +370,15 @@ void MeetingCoordinator::CoordinatorRoomListener::OnReconnected() {
             return;
         }
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_roster.nativeRoomGeneration != nativeGeneration ||
             owner->_state != MeetingState::InMeeting) return;
         owner->reconcileLocalPublishedTracksOnUiThread();
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_roster.nativeRoomGeneration != nativeGeneration ||
             owner->_state != MeetingState::InMeeting) return;
         emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
         if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-            owner->_nativeRoomGeneration != nativeGeneration ||
+            owner->_roster.nativeRoomGeneration != nativeGeneration ||
             owner->_state != MeetingState::InMeeting) return;
         MeetingUI::LogToConsole(MeetingUI::LogCategory::Connection, "RECONNECTED",
                                 QCoreApplication::translate("MeetingUI", "Audio/video connection restored. Waiting for state projection to restore remote tracks."));
@@ -470,8 +468,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnConnectionQualityChanged(std
     _uiGate->Post([generation, identity, quality, score](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         QPointer<MeetingCoordinator> owner(coordinator);
-        const auto it = coordinator->_participants.find(identity);
-        if (it == coordinator->_participants.end()) return;
+        const auto it = coordinator->_roster.participants.find(identity);
+        if (it == coordinator->_roster.participants.end()) return;
         if (it->second.connectionQuality == quality &&
             it->second.connectionQualityScore == score) {
             return;
@@ -521,8 +519,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackStreamStateChanged(
                                audioPaused, videoPaused](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         QPointer<MeetingCoordinator> owner(coordinator);
-        const auto it = coordinator->_participants.find(identity);
-        if (it == coordinator->_participants.end()) return;
+        const auto it = coordinator->_roster.participants.find(identity);
+        if (it == coordinator->_roster.participants.end()) return;
         const bool aggregate_changed =
             it->second.isAudioStreamPaused != audioPaused ||
             it->second.isVideoStreamPaused != videoPaused;
@@ -550,8 +548,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantPermissionsChange
     _uiGate->Post([generation, identity, newPermission](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         QPointer<MeetingCoordinator> owner(coordinator);
-        const auto it = coordinator->_participants.find(identity);
-        if (it == coordinator->_participants.end()) return;
+        const auto it = coordinator->_roster.participants.find(identity);
+        if (it == coordinator->_roster.participants.end()) return;
         const bool isLocal = it->second.isLocal;
         it->second.permissions = newPermission;
         coordinator->updateParticipantListAndNotify();
@@ -562,16 +560,19 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantPermissionsChange
             emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
             if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
             if (!newPermission.AllowsTrackSource(livekit::TrackSource::ScreenShareVideo) &&
-                owner->_screenShareSnapshot.state != livekit::ScreenShareState::Idle) {
+                owner->_screenShare.snapshot.state != livekit::ScreenShareState::Idle) {
                 owner->stopScreenShare();
+                if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
             }
             if (!newPermission.AllowsTrackSource(livekit::TrackSource::Microphone) &&
                 !owner->_audioMuted) {
                 owner->setLocalAudioMuted(true);
+                if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
             }
             if (!newPermission.AllowsTrackSource(livekit::TrackSource::Camera) &&
-                owner->_videoEnabled) {
-                owner->setLocalVideoEnabled(false);
+                (owner->_videoEnabled || owner->_requestedVideoEnabled) && !owner->canPublishCamera()) {
+                if (owner->isMeetingReady()) owner->applyLocalVideoState(true);
+                else if (owner->_videoEnabled) owner->setLocalVideoEnabled(false);
             }
         }
     });
@@ -595,37 +596,28 @@ void MeetingCoordinator::CoordinatorRoomListener::OnLocalTrackUnpublished(
     std::shared_ptr<livekit::TrackPublication> publication) {
     if (!publication || !_uiGate || !_uiGate->active() || _generation == 0) return;
     const auto generation = _generation;
-    const auto unpublishedTrack = publication->track();
     const auto snapshot = publication->SnapshotState();
-    const std::string trackSid = snapshot.sid;
-    const auto trackSource = snapshot.source;
-    const auto trackKind = snapshot.kind;
-    _uiGate->Post([generation, unpublishedTrack, trackSid, trackSource, trackKind](
+    if (!snapshot.track || snapshot.source == livekit::TrackSource::ScreenShareVideo ||
+        snapshot.source == livekit::TrackSource::ScreenShareAudio) return;
+    _uiGate->Post([generation, unpublished = std::weak_ptr(snapshot.track)](
         MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         QPointer<MeetingCoordinator> owner(coordinator);
-
-        if (trackSource == livekit::TrackSource::ScreenShareVideo ||
-            trackSource == livekit::TrackSource::ScreenShareAudio) {
-            return;
-        }
-
-        const bool matchesAudio = coordinator->_localAudioTrack && (
-            (unpublishedTrack && coordinator->_localAudioTrack == unpublishedTrack) ||
-            (!trackSid.empty() && coordinator->_localAudioTrack->sid() == trackSid) ||
-            ((trackSource == livekit::TrackSource::Microphone ||
-              (trackSource == livekit::TrackSource::Unknown &&
-               trackKind == livekit::TrackKind::Audio)) &&
-             !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localAudioTrack)));
+        // SID and source can both be reused. Reconnect can even republish the
+        // same object before this queued callback reaches the coordinator.
+        const bool matchesAudio = coordinator->_localAudioTrack &&
+            coordinator->_localAudioTrack == unpublished.lock() &&
+            !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localAudioTrack);
         if (matchesAudio) {
-            coordinator->_localAudioTrack.reset();
+            if (coordinator->_sessionLifecycle.snapshot().reconnect_pending) return;
+            coordinator->retireLocalTrackOnUiThread(livekit::TrackSource::Microphone);
             if (!coordinator->_requestedAudioMuted) {
                 coordinator->_requestedAudioMuted = true;
                 ++coordinator->_requestedAudioMuteRevision;
             }
             if (!coordinator->_audioMuted) {
                 coordinator->_audioMuted = true;
-                for (auto &[id, p] : coordinator->_participants) {
+                for (auto &[id, p] : coordinator->_roster.participants) {
                     if (p.isLocal) {
                         p.isAudioMuted = true;
                         break;
@@ -645,22 +637,21 @@ void MeetingCoordinator::CoordinatorRoomListener::OnLocalTrackUnpublished(
             return;
         }
 
-        const bool matchesVideo = coordinator->_localVideoTrack && (
-            (unpublishedTrack && coordinator->_localVideoTrack == unpublishedTrack) ||
-            (!trackSid.empty() && coordinator->_localVideoTrack->sid() == trackSid) ||
-            ((trackSource == livekit::TrackSource::Camera ||
-              (trackSource == livekit::TrackSource::Unknown &&
-               trackKind == livekit::TrackKind::Video)) &&
-             !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localVideoTrack)));
+        // A committed camera resize still owns the intent. Its exact receipt
+        // decides whether this track may be published again.
+        const bool matchesVideo = !coordinator->cameraUnpublishPending() && coordinator->_localVideoTrack &&
+            coordinator->_localVideoTrack == unpublished.lock() &&
+            !coordinator->isLocalTrackCurrentlyPublished(coordinator->_localVideoTrack);
         if (matchesVideo) {
-            coordinator->_localVideoTrack.reset();
+            if (coordinator->_sessionLifecycle.snapshot().reconnect_pending) return;
+            coordinator->retireLocalTrackOnUiThread(livekit::TrackSource::Camera);
             if (coordinator->_requestedVideoEnabled) {
                 coordinator->_requestedVideoEnabled = false;
                 ++coordinator->_requestedVideoMuteRevision;
             }
             if (coordinator->_videoEnabled) {
                 coordinator->_videoEnabled = false;
-                for (auto &[id, p] : coordinator->_participants) {
+                for (auto &[id, p] : coordinator->_roster.participants) {
                     if (p.isLocal) {
                         p.isVideoEnabled = false;
                         break;
@@ -688,8 +679,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantEncryptionStatusC
     _uiGate->Post([generation, identity, isEncrypted](MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
         QPointer<MeetingCoordinator> owner(coordinator);
-        const auto it = coordinator->_participants.find(identity);
-        if (it != coordinator->_participants.end() && it->second.isEncrypted != isEncrypted) {
+        const auto it = coordinator->_roster.participants.find(identity);
+        if (it != coordinator->_roster.participants.end() && it->second.isEncrypted != isEncrypted) {
             it->second.isEncrypted = isEncrypted;
             coordinator->updateParticipantListAndNotify();
         }
@@ -710,8 +701,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnMediaEncryptionStateChanged(
     _uiGate->Post([generation, participantIdentity, trackId, state, nativeGen](
         MeetingCoordinator* coordinator) {
         if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
-        if (nativeGen != 0 && coordinator->_nativeRoomGeneration != 0 &&
-            coordinator->_nativeRoomGeneration != nativeGen) {
+        if (nativeGen != 0 && coordinator->_roster.nativeRoomGeneration != 0 &&
+            coordinator->_roster.nativeRoomGeneration != nativeGen) {
             return;
         }
         QPointer<MeetingCoordinator> owner(coordinator);
@@ -769,7 +760,8 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantConnected(std::sh
     QString id = QString::fromStdString(p->identity());
     QString realNick = ResolveParticipantNickname(p);
     _uiGate->Post([generation, id, realNick, p](MeetingCoordinator* coordinator) {
-        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+            coordinator->_roster.nativeRoomGeneration) return;
         ParticipantInfo info;
         info.identity = id;
         info.name = realNick;
@@ -783,7 +775,7 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantConnected(std::sh
             id == coordinator->_ignoredTranscriptionSenderIdentity) {
             info.isAgent = true;
         }
-        coordinator->_participants[id] = info;
+        coordinator->_roster.participants[id] = info;
         coordinator->updateParticipantListAndNotify();
         if (!info.isAgent) {
             MeetingUI::LogToConsole(MeetingUI::LogCategory::Participant, "REMOTE_JOIN", QCoreApplication::translate("MeetingUI", "Participant joined: %1 (display name: %2)").arg(id).arg(realNick));
@@ -800,11 +792,12 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantMetadataChanged(s
     QString id = QString::fromStdString(p->identity());
     QString realNick = ResolveParticipantNickname(p);
     _uiGate->Post([generation, id, realNick](MeetingCoordinator* coordinator) {
-        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+            coordinator->_roster.nativeRoomGeneration) return;
         MeetingUI::LogToConsole(MeetingUI::LogCategory::Participant, "METADATA_CHANGED",
                                 QCoreApplication::translate("MeetingUI", "Participant [%1] metadata updated. Display name: %2").arg(id).arg(realNick));
-        auto it = coordinator->_participants.find(id);
-        if (it != coordinator->_participants.end()) {
+        auto it = coordinator->_roster.participants.find(id);
+        if (it != coordinator->_roster.participants.end()) {
             if (!it->second.isLocal) {
                 it->second.name = realNick;
             }
@@ -824,12 +817,13 @@ void MeetingCoordinator::CoordinatorRoomListener::OnParticipantDisconnected(std:
     const auto generation = _generation;
     QString id = QString::fromStdString(p->identity());
     _uiGate->Post([generation, id](MeetingCoordinator* coordinator) {
-        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
-        const auto it = coordinator->_participants.find(id);
-        const bool wasAgent = (it != coordinator->_participants.end() && it->second.isAgent) ||
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+            coordinator->_roster.nativeRoomGeneration) return;
+        const auto it = coordinator->_roster.participants.find(id);
+        const bool wasAgent = (it != coordinator->_roster.participants.end() && it->second.isAgent) ||
             (!coordinator->_ignoredTranscriptionSenderIdentity.isEmpty() &&
              id == coordinator->_ignoredTranscriptionSenderIdentity);
-        coordinator->_participants.erase(id);
+        coordinator->_roster.participants.erase(id);
         coordinator->updateParticipantListAndNotify();
         if (!wasAgent) {
             MeetingUI::LogToConsole(MeetingUI::LogCategory::Participant, "REMOTE_LEFT", QCoreApplication::translate("MeetingUI", "Participant left: %1").arg(id));
@@ -847,8 +841,15 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackSubscribed(std::shared_
 
     if (track->kind() == livekit::TrackKind::Video) {
         _uiGate->Post([generation, track, identity](MeetingCoordinator* coordinator) {
-            if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+            if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+                coordinator->_roster.nativeRoomGeneration) return;
             emit coordinator->remoteVideoTrackAvailable(QString::fromStdString(identity), track);
+        });
+    } else if (track->kind() == livekit::TrackKind::Audio) {
+        _uiGate->Post([generation, identity](MeetingCoordinator* coordinator) {
+            if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+                coordinator->_roster.nativeRoomGeneration) return;
+            coordinator->applyRemoteAudioOverridesForParticipant(QString::fromStdString(identity));
         });
     }
 }
@@ -864,12 +865,13 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackUnsubscribed(std::share
         IsMicrophoneSource(track->source());
     const std::string track_sid = track->sid();
     _uiGate->Post([generation, id, isVideo, isMicrophone, track_sid](MeetingCoordinator* coordinator) {
-        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+            coordinator->_roster.nativeRoomGeneration) return;
         if (isVideo) {
             emit coordinator->remoteVideoTrackUnavailable(id, QString::fromStdString(track_sid));
         }
-        auto it = coordinator->_participants.find(id);
-        if (it != coordinator->_participants.end()) {
+        auto it = coordinator->_roster.participants.find(id);
+        if (it != coordinator->_roster.participants.end()) {
             if (isVideo) {
                 it->second.isVideoEnabled = false;
             } else if (isMicrophone) {
@@ -892,9 +894,10 @@ void MeetingCoordinator::CoordinatorRoomListener::OnTrackMuted(std::shared_ptr<l
     const bool isMicrophone = publication->track()->kind() == livekit::TrackKind::Audio &&
         IsMicrophoneSource(publication->track()->source());
     _uiGate->Post([generation, id, isVideo, isMicrophone, muted](MeetingCoordinator* coordinator) {
-        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation)) return;
-        auto it = coordinator->_participants.find(id);
-        if (it != coordinator->_participants.end()) {
+        if (!coordinator->isCurrentSessionGenerationOnUiThread(generation) ||
+            coordinator->_roster.nativeRoomGeneration) return;
+        auto it = coordinator->_roster.participants.find(id);
+        if (it != coordinator->_roster.participants.end()) {
             if (isVideo) {
                 it->second.isVideoEnabled = !muted;
             } else if (isMicrophone) {
@@ -1037,6 +1040,225 @@ std::shared_ptr<livekit::RoomListener> MeetingCoordinator::participantEventListe
     return listener;
 }
 
+void MeetingCoordinator::ParticipantRoster::clearMembership() {
+    participants.clear();
+    eventSequences.clear();
+    audioTracks.clear();
+    if (!videoTracks.empty()) {
+        videoTracks.clear();
+        ++videoTracksRevision;
+    }
+}
+
+void MeetingCoordinator::ParticipantRoster::resetSession() {
+    clearMembership();
+    nativeRoomGeneration = 0;
+    interruptedGeneration = 0;
+    interruptedPeers.clear();
+}
+
+void MeetingCoordinator::ParticipantRoster::beginRecovery() {
+    interruptedGeneration = nativeRoomGeneration;
+    interruptedPeers.clear();
+    for (const auto& [identity, info] : participants) {
+        if (!info.isLocal && info.participantKey.native_room_generation == interruptedGeneration)
+            interruptedPeers.emplace(identity, info.participantKey);
+    }
+}
+
+MeetingCoordinator::ParticipantRoster::GenerationChange
+MeetingCoordinator::ParticipantRoster::advanceGeneration(uint64_t generation) {
+    GenerationChange change;
+    if (generation <= nativeRoomGeneration) return change;
+    for (const auto& [identity, info] : participants) {
+        if (!info.isLocal && !info.isAgent) change.departed.push_back(identity);
+        const auto peer = interruptedPeers.find(identity);
+        if (!interruptedGeneration || generation <= interruptedGeneration ||
+            peer == interruptedPeers.end() || peer->second != info.participantKey) {
+            change.cancelTransfers.push_back(info.participantKey);
+        }
+    }
+    nativeRoomGeneration = generation;
+    clearMembership();
+    return change;
+}
+
+std::optional<livekit::ParticipantKey> MeetingCoordinator::ParticipantRoster::recoveryPeer(
+    const livekit::ParticipantKey& key) const {
+    if (!interruptedGeneration || key.native_room_generation <= interruptedGeneration ||
+        key.native_room_generation != nativeRoomGeneration || key.sid.empty() || key.identity.empty())
+        return std::nullopt;
+    const auto identity = QString::fromStdString(key.identity);
+    const auto previous = interruptedPeers.find(identity);
+    if (previous == interruptedPeers.end() || previous->second.sid != key.sid || !contains(identity, key))
+        return std::nullopt;
+    return previous->second;
+}
+
+bool MeetingCoordinator::ParticipantRoster::acceptEvent(
+    const QString& identity, const livekit::ParticipantEvent& event) {
+    using Kind = livekit::ParticipantEventKind;
+    const auto& key = event.participant.key;
+    if (!key.incarnation)
+        return event.kind != Kind::TrackAvailable && event.kind != Kind::TrackUnavailable &&
+            event.kind != Kind::DataTrackUnpublished && event.kind != Kind::Departure;
+    if (event.kind == Kind::TrackUnavailable || event.kind == Kind::DataTrackUnpublished ||
+        event.kind == Kind::TrackAvailable) {
+        if (!contains(identity, key)) return false;
+    }
+    if (event.kind == Kind::TrackAvailable || event.kind == Kind::TrackUnavailable) {
+        if (event.track_key.participant != key ||
+            (event.media_binding_key.serial && event.media_binding_key.track != event.track_key)) return false;
+    }
+    if (event.kind == Kind::TrackAvailable &&
+        (!livekit::IsTrackTicketActive(event.track_ticket, event.track_key) ||
+         !livekit::IsMediaBindingTicketActive(event.media_binding_ticket, event.media_binding_key) ||
+         !event.publication.track)) return false;
+    const auto peer = participants.find(identity);
+    if (event.kind != Kind::Departure && peer != participants.end() &&
+        peer->second.participantKey != key &&
+        peer->second.participantKey.incarnation >= key.incarnation) return false;
+    auto& last = eventSequences[ParticipantKeyToken(key)];
+    if (event.event_sequence <= last) return false;
+    last = event.event_sequence;
+    return true;
+}
+
+bool MeetingCoordinator::ParticipantRoster::isLatest(
+    const livekit::ParticipantKey& key, uint64_t sequence) const {
+    const auto last = eventSequences.find(ParticipantKeyToken(key));
+    return last != eventSequences.end() && last->second == sequence;
+}
+
+bool MeetingCoordinator::ParticipantRoster::contains(
+    const QString& identity, const livekit::ParticipantKey& key) const {
+    const auto current = participants.find(identity);
+    return current != participants.end() && current->second.participantKey == key;
+}
+
+void MeetingCoordinator::ParticipantRoster::retireParticipant(
+    const QString& identity, const livekit::ParticipantKey& key) {
+    eventSequences.erase(ParticipantKeyToken(key));
+    if (const auto peer = interruptedPeers.find(identity);
+        peer != interruptedPeers.end() && peer->second == key) interruptedPeers.erase(peer);
+    if (!contains(identity, key)) return;
+    participants.erase(identity);
+    std::erase_if(audioTracks, [&](const auto& item) { return item.second.speakerIdentity == identity; });
+    if (videoTracks.erase(identity)) ++videoTracksRevision;
+}
+
+bool MeetingCoordinator::ParticipantRoster::retireMedia(
+    const QString& identity, const QString& sid, const livekit::ParticipantEvent& event) {
+    // Room can retire a publication after clearing its binding. A serial-less
+    // cleanup must never unlink the live replacement of an earlier binding.
+    const auto matches = [&](const auto& current) {
+        const auto& binding = current.mediaBindingKey;
+        if (!binding.serial) return event.publication.track && current.track == event.publication.track;
+        if (binding.track != event.track_key) return false;
+        if (event.media_binding_key.serial) return binding == event.media_binding_key;
+        return !livekit::IsMediaBindingTicketActive(current.mediaBindingTicket, binding);
+    };
+    if (const auto audio = audioTracks.find(sid);
+        audio != audioTracks.end() && audio->second.speakerIdentity == identity && matches(audio->second))
+        audioTracks.erase(audio);
+    const auto peer = videoTracks.find(identity);
+    if (peer == videoTracks.end()) return false;
+    const auto current = peer->second.find(sid);
+    if (current == peer->second.end() || current->second.key != event.track_key ||
+        !matches(current->second)) return false;
+    peer->second.erase(current);
+    if (peer->second.empty()) videoTracks.erase(peer);
+    ++videoTracksRevision;
+    return true;
+}
+
+bool MeetingCoordinator::ParticipantRoster::installVideo(
+    const QString& identity, const QString& sid, const livekit::ParticipantEvent& event) {
+    auto& tracks = videoTracks[identity];
+    if (const auto current = tracks.find(sid);
+        current != tracks.end() && current->second.key == event.track_key &&
+        current->second.mediaBindingKey == event.media_binding_key &&
+        current->second.track == event.publication.track) return false;
+    tracks[sid] = {event.track_key, event.track_ticket, event.media_binding_key,
+                   event.media_binding_ticket, event.publication.track, event.publication.muted,
+                   event.publication.stream_state != livekit::TrackPublication::StreamState::Active};
+    ++videoTracksRevision;
+    return true;
+}
+
+ParticipantInfo MeetingCoordinator::ParticipantRoster::applySnapshot(
+    const QString& identity, const livekit::ParticipantEvent& event, const MeetingCoordinator& meeting) {
+    const auto& key = event.participant.key;
+    ParticipantInfo info;
+    if (const auto current = participants.find(identity);
+        current != participants.end()) {
+        info = current->second;
+    }
+    info.identity = identity;
+    info.name = ResolveParticipantNickname(event.participant.state);
+    info.isLocal = event.participant.is_local;
+    info.isHost = meeting._meetingDetail.isHostUser(identity);
+    info.isCoHost = meeting._meetingDetail.isCoHostUser(identity);
+    if (info.isLocal) info.isHandRaised = meeting._localHandRaised;
+    info.isAudioMuted = info.isLocal ? meeting._audioMuted : true;
+    info.hasScreenShareAudio = false;
+    info.isScreenShareAudioMuted = true;
+    info.isScreenShareAudioStreamPaused = false;
+    info.isVideoEnabled = info.isLocal ? meeting._videoEnabled : false;
+    info.hasPublishedScreenShare = false;
+    info.hasPublishedCamera = false;
+    info.isSpeaking = event.participant.state.speaking;
+    info.audioLevel = event.participant.state.audio_level;
+    info.participantKey = key;
+    info.participantTicket = event.participant.ticket;
+    info.lastEventSequence = event.event_sequence;
+    CopyParticipantState(event.participant.state, &info);
+    if (!meeting._ignoredTranscriptionSenderIdentity.isEmpty() &&
+        identity == meeting._ignoredTranscriptionSenderIdentity) {
+        info.isAgent = true;
+    }
+    // Local effective state includes device readiness and newer UI intent.
+    // An older publication snapshot must not re-enable a failed device.
+    for (const auto &publication : event.participant.state.publications) {
+        if (publication.kind == livekit::TrackKind::Audio) {
+            if (!info.isLocal && IsMicrophoneSource(publication.source))
+                info.isAudioMuted = info.isAudioMuted && publication.muted;
+            if (publication.source == livekit::TrackSource::ScreenShareAudio) {
+                info.hasScreenShareAudio = true;
+                info.isScreenShareAudioMuted = info.isScreenShareAudioMuted && publication.muted;
+                info.isScreenShareAudioStreamPaused = info.isScreenShareAudioStreamPaused ||
+                    publication.stream_state != livekit::TrackPublication::StreamState::Active;
+            }
+        } else if (publication.kind == livekit::TrackKind::Video) {
+            if (!info.isLocal && !publication.sid.empty() && !publication.muted) {
+                if (publication.source == livekit::TrackSource::ScreenShareVideo) {
+                    info.hasPublishedScreenShare = true;
+                } else if (publication.source == livekit::TrackSource::Camera) {
+                    info.hasPublishedCamera = true;
+                }
+            }
+            if (publication.track) {
+                if (!info.isLocal) info.isVideoEnabled = info.isVideoEnabled || !publication.muted;
+                const auto participantTracks = videoTracks.find(identity);
+                if (participantTracks != videoTracks.end()) {
+                    const auto video = participantTracks->second.find(QString::fromStdString(publication.sid));
+                    if (video != participantTracks->second.end() &&
+                        video->second.key.participant == key && video->second.track == publication.track) {
+                        const bool paused = publication.stream_state != livekit::TrackPublication::StreamState::Active;
+                        if (video->second.muted != publication.muted || video->second.paused != paused) {
+                            video->second.muted = publication.muted;
+                            video->second.paused = paused;
+                            ++videoTracksRevision;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    participants[identity] = info;
+    return info;
+}
+
 void MeetingCoordinator::applyParticipantEventOnUiThread(
     uint64_t coordinatorGeneration,
     const livekit::ParticipantEvent &event) {
@@ -1046,11 +1268,20 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
     // replacement roster. Establish the weak owner before the first effect.
     QPointer<MeetingCoordinator> owner(this);
     const auto eventRoomGeneration = event.participant.key.native_room_generation;
+    if (event.native_room_generation && event.native_room_generation < _roster.nativeRoomGeneration) return;
+    if (eventRoomGeneration && event.native_room_generation &&
+        eventRoomGeneration != event.native_room_generation) return;
+    if (event.kind == livekit::ParticipantEventKind::DataReceived ||
+        event.kind == livekit::ParticipantEventKind::TextStreamOpened ||
+        event.kind == livekit::ParticipantEventKind::ByteStreamOpened) {
+        ParticipantDataDelivery(*this, coordinatorGeneration, event).deliver();
+        return;
+    }
     auto sessionStillCurrent = [&]() {
         return owner &&
             owner->isCurrentSessionGenerationOnUiThread(coordinatorGeneration) &&
             (eventRoomGeneration == 0 ||
-             owner->_nativeRoomGeneration == eventRoomGeneration);
+             owner->_roster.nativeRoomGeneration == eventRoomGeneration);
     };
 
     const bool participantCleanup =
@@ -1060,7 +1291,6 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         event.kind == livekit::ParticipantEventKind::DataTrackUnpublished;
     const bool requiresParticipantTicket =
         event.kind != livekit::ParticipantEventKind::ActiveSpeakers &&
-        event.kind != livekit::ParticipantEventKind::DataReceived &&
         event.kind != livekit::ParticipantEventKind::TranscriptionReceived &&
         !participantCleanup &&
         !trackCleanup;
@@ -1073,32 +1303,20 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
 
     if (!participantCleanup && !trackCleanup &&
         event.participant.key.native_room_generation != 0) {
-        if (_nativeRoomGeneration != 0 &&
-            eventRoomGeneration < _nativeRoomGeneration) {
+        if (_roster.nativeRoomGeneration != 0 &&
+            eventRoomGeneration < _roster.nativeRoomGeneration) {
             return;
         }
-        if (_nativeRoomGeneration == 0 ||
-            eventRoomGeneration > _nativeRoomGeneration) {
-            std::vector<QString> oldRemoteIdentities;
-            for (const auto &[identity, info] : _participants) {
-                if (!info.isLocal && !info.isAgent) oldRemoteIdentities.push_back(identity);
-                if (_mediaReconnectGeneration == 0 ||
-                    eventRoomGeneration <= _mediaReconnectGeneration ||
-                    info.participantKey.native_room_generation > _mediaReconnectGeneration)
-                    cancelInboundTransfersForParticipant(info.participantKey);
-            }
-            _nativeRoomGeneration = eventRoomGeneration;
-            _participants.clear();
-            if (!_remoteVideoTracks.empty()) {
-                _remoteVideoTracks.clear();
-                ++_remoteVideoTracksRevision;
-            }
-            _participantEventSequences.clear();
+        if (_roster.nativeRoomGeneration == 0 ||
+            eventRoomGeneration > _roster.nativeRoomGeneration) {
+            const auto change = _roster.advanceGeneration(eventRoomGeneration);
+            for (const auto& retired : change.cancelTransfers)
+                _attachments.retirePeer(retired);
             updateParticipantListAndNotify();
             if (!sessionStillCurrent()) return;
-            for (const auto &identity : oldRemoteIdentities) {
+            for (const auto &identity : change.departed) {
                 // A reentrant roster may already have installed its successor.
-                if (owner->_participants.find(identity) != owner->_participants.end()) continue;
+                if (owner->_roster.participants.find(identity) != owner->_roster.participants.end()) continue;
                 emit participantLeft(identity);
                 if (!sessionStillCurrent()) return;
             }
@@ -1108,65 +1326,51 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
     const auto key = event.participant.key;
     const QString identity = QString::fromStdString(
         key.identity.empty() ? key.sid : key.identity);
-    const QString sequenceKey = ParticipantKeyToken(key);
-    if (!sequenceKey.isEmpty() && key.incarnation != 0) {
-        auto &last = _participantEventSequences[sequenceKey];
-        if (event.event_sequence <= last) return;
-        last = event.event_sequence;
-    }
+    if (!_roster.acceptEvent(identity, event)) return;
 
     auto participantStillCurrent = [&]() {
-        if (!sessionStillCurrent()) return false;
-        const auto it = owner->_participants.find(identity);
-        return it != owner->_participants.end() &&
-            it->second.participantKey == key;
+        return sessionStillCurrent() && owner->_roster.contains(identity, key);
     };
     auto valueStillCurrent = [&]() {
         if (!sessionStillCurrent() ||
             !livekit::IsParticipantTicketActive(event.participant.ticket, key)) return false;
-        const auto sequence = owner->_participantEventSequences.find(sequenceKey);
-        return sequence != owner->_participantEventSequences.end() &&
-            sequence->second == event.event_sequence;
+        return owner->_roster.isLatest(key, event.event_sequence);
     };
 
     if (event.kind == livekit::ParticipantEventKind::Departure) {
         // Resource cancellation belongs to the retired key and must be queued
         // before any UI effect can replace the session or delete this owner.
-        cancelInboundTransfersForParticipant(key);
-        if (const auto reconnectPeer = _mediaReconnectPeers.find(identity);
-            reconnectPeer != _mediaReconnectPeers.end() && reconnectPeer->second == key)
-            _mediaReconnectPeers.erase(reconnectPeer);
-        _participantEventSequences.erase(sequenceKey);
+        _attachments.retirePeer(key);
+        if (!participantStillCurrent()) {
+            _roster.retireParticipant(identity, key);
+            return;
+        }
         std::vector<QString> trackSids;
-        const auto tracks = _remoteVideoTracks.find(identity);
-        if (tracks != _remoteVideoTracks.end()) {
+        const auto tracks = _roster.videoTracks.find(identity);
+        if (tracks != _roster.videoTracks.end()) {
             for (const auto &[sid, value] : tracks->second) {
                 if (value.key.participant == key) trackSids.push_back(sid);
             }
         }
         if (participantStillCurrent()) {
-            const auto existing = _participants.find(identity);
-            const bool wasAgent = (existing != _participants.end() && existing->second.isAgent) ||
+            const auto existing = _roster.participants.find(identity);
+            const bool wasAgent = (existing != _roster.participants.end() && existing->second.isAgent) ||
                 (!_ignoredTranscriptionSenderIdentity.isEmpty() &&
                  identity == _ignoredTranscriptionSenderIdentity);
-            _participants.erase(identity);
-            removeRemoteAudioTracksForParticipant(identity);
-            if (_remoteVideoTracks.erase(identity) > 0) {
-                ++_remoteVideoTracksRevision;
-            }
+            _roster.retireParticipant(identity, key);
             updateParticipantListAndNotify();
             if (!sessionStillCurrent()) return;
             for (const auto &trackSid : trackSids) {
-                if (owner->_participants.find(identity) != owner->_participants.end()) return;
+                if (owner->_roster.participants.find(identity) != owner->_roster.participants.end()) return;
                 emit remoteVideoTrackUnavailable(identity, trackSid);
                 if (!sessionStillCurrent()) return;
             }
-            if (owner->_participants.find(identity) != owner->_participants.end()) return;
+            if (owner->_roster.participants.find(identity) != owner->_roster.participants.end()) return;
             if (!wasAgent) {
                 emit participantLeft(identity);
             }
             if (!wasAgent && sessionStillCurrent() &&
-                owner->_participants.find(identity) == owner->_participants.end()) {
+                owner->_roster.participants.find(identity) == owner->_roster.participants.end()) {
                 emit participantDisconnected(identity, event.participant.state.disconnect_reason);
             }
         }
@@ -1174,7 +1378,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
     }
 
     if (event.kind == livekit::ParticipantEventKind::ActiveSpeakers) {
-        for (auto &[id, participant] : _participants) {
+        for (auto &[id, participant] : _roster.participants) {
             participant.isSpeaking = false;
             participant.audioLevel = 0.0f;
         }
@@ -1183,8 +1387,8 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
             if (!livekit::IsParticipantTicketActive(speaker.ticket, speaker.key)) continue;
             const QString speakerIdentity = QString::fromStdString(
                 speaker.key.identity.empty() ? speaker.key.sid : speaker.key.identity);
-            const auto it = _participants.find(speakerIdentity);
-            if (it == _participants.end() ||
+            const auto it = _roster.participants.find(speakerIdentity);
+            if (it == _roster.participants.end() ||
                 it->second.participantKey != speaker.key) {
                 continue;
             }
@@ -1195,6 +1399,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                 if (std::abs(_localAudioLevel - lvl) > 0.005f) {
                     _localAudioLevel = lvl;
                     emit localAudioLevelChanged(lvl);
+                    if (!sessionStillCurrent()) return;
                 }
             }
             accepted.push_back(speaker);
@@ -1205,142 +1410,11 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
             if (!livekit::IsParticipantTicketActive(speaker.ticket, speaker.key)) return true;
             const QString id = QString::fromStdString(
                 speaker.key.identity.empty() ? speaker.key.sid : speaker.key.identity);
-            const auto current = owner->_participants.find(id);
-            return current == owner->_participants.end() ||
+            const auto current = owner->_roster.participants.find(id);
+            return current == owner->_roster.participants.end() ||
                 current->second.participantKey != speaker.key;
         }), accepted.end());
         emit activeSpeakersChanged(accepted);
-        return;
-    }
-
-    if (event.kind == livekit::ParticipantEventKind::DataReceived) {
-        const bool serverOrigin = event.sender.origin == livekit::SenderOrigin::Server;
-        if (event.topic == cohavora::annotation::Topic) {
-            if (event.sender.origin == livekit::SenderOrigin::Remote &&
-                event.data.size() <= cohavora::annotation::MaxPacketBytes &&
-                event.sender.encryptionCurrent() &&
-                event.sender.key.native_room_generation == _nativeRoomGeneration &&
-                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
-                emit shareAnnotationReceived(QString::fromStdString(event.sender.key.identity),
-                    QByteArray(reinterpret_cast<const char *>(event.data.data()), qsizetype(event.data.size())));
-            }
-            return;
-        }
-        if (event.topic == cohavora::moderation::TopicHandControl) {
-            if (!serverOrigin &&
-                event.sender.origin == livekit::SenderOrigin::Remote &&
-                event.data.size() <= cohavora::moderation::kMaxPayloadBytes &&
-                event.sender.encryptionCurrent() &&
-                event.sender.key.native_room_generation == _nativeRoomGeneration &&
-                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
-                const std::string_view rawJson(
-                    reinterpret_cast<const char *>(event.data.data()), event.data.size());
-                if (const auto raised = cohavora::moderation::DecodeHandControlJson(rawJson)) {
-                    const QString senderId = QString::fromStdString(event.sender.key.identity);
-                    if (!senderId.isEmpty()) {
-                        if (const auto it = _participants.find(senderId); it != _participants.end()) {
-                            it->second.isHandRaised = *raised;
-                        }
-                        updateParticipantListAndNotify();
-                        emit participantHandRaisedChanged(senderId, *raised);
-                    }
-                }
-            }
-            return;
-        }
-        if (event.topic == cohavora::moderation::TopicModerationJson) {
-            if (!serverOrigin &&
-                event.sender.origin == livekit::SenderOrigin::Remote &&
-                event.data.size() <= cohavora::moderation::kMaxPayloadBytes &&
-                event.sender.encryptionCurrent() &&
-                event.sender.key.native_room_generation == _nativeRoomGeneration &&
-                livekit::IsParticipantTicketActive(event.sender.ticket, event.sender.key)) {
-                const std::string_view rawJson(
-                    reinterpret_cast<const char *>(event.data.data()), event.data.size());
-                if (const auto pkt = cohavora::moderation::DecodeModerationJson(rawJson)) {
-                    const QString senderId = QString::fromStdString(event.sender.key.identity).trimmed();
-                    const QString claimedSender = QString::fromStdString(pkt->sender_identity).trimmed();
-                    if (!claimedSender.isEmpty() && claimedSender != senderId) {
-                        return;
-                    }
-                    if (pkt->command == cohavora::moderation::ModerationJsonCommand::RaiseHand) {
-                        if (!senderId.isEmpty()) {
-                            if (const auto it = _participants.find(senderId); it != _participants.end()) {
-                                it->second.isHandRaised = pkt->value_bool;
-                            }
-                            updateParticipantListAndNotify();
-                            emit participantHandRaisedChanged(senderId, pkt->value_bool);
-                        }
-                    } else if (pkt->command == cohavora::moderation::ModerationJsonCommand::LowerHand) {
-                        const QString targetId = QString::fromStdString(pkt->target_identity).trimmed();
-                        if (authorizeInboundModerationOnUiThread(
-                                false,
-                                senderId,
-                                claimedSender,
-                                targetId,
-                                static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand))) {
-                            QString localId = _sessionManager.userId();
-                            if (localId.isEmpty() && _room && _room->local_participant()) {
-                                localId = QString::fromStdString(_room->local_participant()->identity());
-                            }
-                            if (targetId.isEmpty()) {
-                                QStringList changedIds;
-                                for (auto &[id, info] : _participants) {
-                                    if (info.isHandRaised &&
-                                        (id == senderId || authorizeInboundModerationOnUiThread(
-                                            false,
-                                            senderId,
-                                            claimedSender,
-                                            id,
-                                            static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand)))) {
-                                        info.isHandRaised = false;
-                                        changedIds.push_back(id);
-                                    }
-                                }
-                                const bool localAuthorized =
-                                    localId == senderId || authorizeInboundModerationOnUiThread(
-                                        false,
-                                        senderId,
-                                        claimedSender,
-                                        localId,
-                                        static_cast<int>(cohavora::moderation::ModerationActionKind::LowerHand));
-                                const bool localCleared = localAuthorized && std::exchange(_localHandRaised, false);
-                                if (!changedIds.isEmpty() || localCleared) {
-                                    updateParticipantListAndNotify();
-                                }
-                                if (localCleared) {
-                                    emit localHandRaisedChanged(false);
-                                }
-                                for (const auto &id : changedIds) {
-                                    emit participantHandRaisedChanged(id, false);
-                                }
-                            } else {
-                                if (targetId == localId && std::exchange(_localHandRaised, false)) {
-                                    emit localHandRaisedChanged(false);
-                                }
-                                if (const auto it = _participants.find(targetId); it != _participants.end()) {
-                                    it->second.isHandRaised = false;
-                                }
-                                updateParticipantListAndNotify();
-                                emit participantHandRaisedChanged(targetId, false);
-                            }
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        // Named application/stream channels must not fall through to the
-        // legacy text-chat parser. Empty topic retains the existing protocol;
-        // server-origin control notifications keep their separate trust path.
-        if (!serverOrigin && !event.topic.empty() && event.topic != "chat") return;
-        if (!serverOrigin &&
-            !livekit::IsParticipantTicketActive(
-                event.sender.ticket, event.sender.key)) {
-            return;
-        }
-        auto session = _sessionRuntime;
-        if (session) enqueueDataReceived(session, event.data, event.sender);
         return;
     }
 
@@ -1369,7 +1443,7 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
                 : tr.sender_identity);
         QString speakerName = speakerIdentity;
         bool isLocalSpeaker = (!speakerIdentity.isEmpty() && speakerIdentity == _sessionManager.userId());
-        if (const auto pit = _participants.find(speakerIdentity); pit != _participants.end()) {
+        if (const auto pit = _roster.participants.find(speakerIdentity); pit != _roster.participants.end()) {
             isLocalSpeaker = pit->second.isLocal;
             if (!pit->second.name.trimmed().isEmpty()) {
                 speakerName = pit->second.name.trimmed();
@@ -1433,55 +1507,15 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         return;
     }
 
-    if (event.kind == livekit::ParticipantEventKind::TextStreamOpened ||
-        event.kind == livekit::ParticipantEventKind::ByteStreamOpened) {
-        if (!livekit::IsParticipantTicketActive(
-                event.sender.ticket, event.sender.key)) {
-            return;
-        }
-        const QString senderIdentity = QString::fromStdString(
-            event.sender.key.identity.empty()
-                ? event.sender.key.sid
-                : event.sender.key.identity);
-        if (event.kind == livekit::ParticipantEventKind::TextStreamOpened &&
-            event.text_reader) {
-            emit textStreamReceived(event.text_reader, senderIdentity);
-        } else if (event.byte_reader) {
-            emit byteStreamReceived(event.byte_reader, senderIdentity);
-        }
-        return;
-    }
-
     if (event.kind == livekit::ParticipantEventKind::TrackUnavailable) {
-        const QString trackSid = QString::fromStdString(
-            event.track_key.publication_sid);
-        if (const auto audioIt = _remoteAudioTracks.find(trackSid);
-            audioIt != _remoteAudioTracks.end()) {
-            _remoteAudioTracks.erase(audioIt);
-        }
-        auto participantTracks = _remoteVideoTracks.find(identity);
-        if (participantTracks == _remoteVideoTracks.end()) return;
-        const auto track = participantTracks->second.find(trackSid);
-        if (track == participantTracks->second.end() ||
-            track->second.key != event.track_key ||
-            (event.media_binding_key.serial != 0 &&
-             track->second.mediaBindingKey != event.media_binding_key)) {
-            return;
-        }
-        participantTracks->second.erase(track);
-        if (participantTracks->second.empty()) {
-            _remoteVideoTracks.erase(participantTracks);
-        }
-        ++_remoteVideoTracksRevision;
+        const QString trackSid = QString::fromStdString(event.track_key.publication_sid);
+        if (!_roster.retireMedia(identity, trackSid, event)) return;
         emit remoteVideoTrackUnavailable(identity, trackSid);
         return;
     }
 
     if (event.kind == livekit::ParticipantEventKind::DataTrackUnpublished) {
-        if (_nativeRoomGeneration != 0 && eventRoomGeneration != 0 &&
-            eventRoomGeneration < _nativeRoomGeneration) {
-            return;
-        }
+        if (!participantStillCurrent()) return;
         const QString trackSid = QString::fromStdString(event.data_track_sid);
         if (!identity.isEmpty() && !trackSid.isEmpty()) {
             emit dataTrackUnpublished(identity, trackSid);
@@ -1507,87 +1541,39 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
         event.kind == livekit::ParticipantEventKind::TrackStreamState ||
         event.kind == livekit::ParticipantEventKind::TrackSubscriptionPermission ||
         event.kind == livekit::ParticipantEventKind::TrackSubscriptionError) {
-        const auto existing = _participants.find(identity);
-        const bool replacing = existing != _participants.end() &&
+        const auto existing = _roster.participants.find(identity);
+        const bool replacing = existing != _roster.participants.end() &&
             existing->second.participantKey != key;
-        const bool prevWasAgent = (existing != _participants.end() && !replacing)
+        const bool prevWasAgent = (existing != _roster.participants.end() && !replacing)
             ? existing->second.isAgent : false;
         const bool replacedWasAgent = replacing && existing->second.isAgent;
-        const bool isNew = existing == _participants.end() || replacing;
+        const bool isNew = existing == _roster.participants.end() || replacing;
         if (replacing) {
             const auto oldKey = existing->second.participantKey;
-            _participants.erase(existing);
-            if (_remoteVideoTracks.erase(identity) > 0) {
-                ++_remoteVideoTracksRevision;
-            }
-            cancelInboundTransfersForParticipant(oldKey);
+            _roster.retireParticipant(identity, oldKey);
+            _attachments.retirePeer(oldKey);
             updateParticipantListAndNotify();
-            if (!valueStillCurrent() || owner->_participants.find(identity) != owner->_participants.end()) return;
+            if (!valueStillCurrent() || owner->_roster.participants.find(identity) != owner->_roster.participants.end()) return;
             if (!replacedWasAgent) {
                 emit participantLeft(identity);
-                if (!valueStillCurrent() || owner->_participants.find(identity) != owner->_participants.end()) return;
+                if (!valueStillCurrent() || owner->_roster.participants.find(identity) != owner->_roster.participants.end()) return;
             }
         }
 
-        ParticipantInfo info;
-        if (const auto current = _participants.find(identity);
-            current != _participants.end()) {
-            info = current->second;
-        }
-        info.identity = identity;
-        info.name = ResolveParticipantNickname(event.participant.state);
-        info.isLocal = event.participant.is_local;
-        info.isHost = _meetingDetail.isHostUser(identity);
-        info.isCoHost = _meetingDetail.isCoHostUser(identity);
-        if (info.isLocal) info.isHandRaised = _localHandRaised;
-        info.isAudioMuted = info.isLocal ? _audioMuted : true;
-        info.hasScreenShareAudio = false;
-        info.isScreenShareAudioMuted = true;
-        info.isScreenShareAudioStreamPaused = false;
-        info.isVideoEnabled = info.isLocal ? _videoEnabled : false;
-        info.isSpeaking = event.participant.state.speaking;
-        info.audioLevel = event.participant.state.audio_level;
-        info.participantKey = key;
-        info.participantTicket = event.participant.ticket;
-        info.lastEventSequence = event.event_sequence;
-        CopyParticipantState(event.participant.state, &info);
-        if (!_ignoredTranscriptionSenderIdentity.isEmpty() &&
-            identity == _ignoredTranscriptionSenderIdentity) {
-            info.isAgent = true;
-        }
-        // Local effective state includes device readiness and newer UI intent.
-        // An older publication snapshot must not re-enable a failed device.
-        for (const auto &publication : event.participant.state.publications) {
-            if (publication.kind == livekit::TrackKind::Audio) {
-                if (!info.isLocal && IsMicrophoneSource(publication.source))
-                    info.isAudioMuted = info.isAudioMuted && publication.muted;
-                if (publication.source == livekit::TrackSource::ScreenShareAudio) {
-                    info.hasScreenShareAudio = true;
-                    info.isScreenShareAudioMuted = info.isScreenShareAudioMuted && publication.muted;
-                    info.isScreenShareAudioStreamPaused = info.isScreenShareAudioStreamPaused ||
-                        publication.stream_state != livekit::TrackPublication::StreamState::Active;
-                }
-            } else if (publication.track && publication.kind == livekit::TrackKind::Video) {
-                if (!info.isLocal) info.isVideoEnabled = !publication.muted;
-                const auto participantTracks = _remoteVideoTracks.find(identity);
-                if (participantTracks != _remoteVideoTracks.end()) {
-                    const auto video = participantTracks->second.find(QString::fromStdString(publication.sid));
-                    if (video != participantTracks->second.end() &&
-                        video->second.key.participant == key && video->second.track == publication.track) {
-                        const bool paused = publication.stream_state != livekit::TrackPublication::StreamState::Active;
-                        if (video->second.muted != publication.muted || video->second.paused != paused) {
-                            video->second.muted = publication.muted;
-                            video->second.paused = paused;
-                            ++_remoteVideoTracksRevision;
-                        }
-                    }
+        const auto info = _roster.applySnapshot(identity, event, *this);
+        if (!info.isLocal && !isNew && (event.kind == livekit::ParticipantEventKind::Upsert || prevWasAgent != info.isAgent)) {
+            const auto name = info.name.trimmed().isEmpty() ? identity : info.name.trimmed();
+            for (auto& [_, entry] : _roster.audioTracks) {
+                if (entry.mediaBindingKey.track.participant != key) continue;
+                if (info.isAgent || entry.speakerName != name || prevWasAgent) {
+                    entry.subscription.reset();
+                    entry.speakerName = name;
+                    if (!info.isAgent) _remoteAudio->bind(entry);
                 }
             }
         }
-        _participants[identity] = info;
-        if (_mediaReconnectGeneration != 0 && !info.isLocal &&
-            key.native_room_generation > _mediaReconnectGeneration)
-            restoreInboundTransfersForParticipant(key, event.participant.ticket);
+        if (!info.isLocal)
+            _attachments.restorePeer(key, event.participant.ticket);
         updateParticipantListAndNotify();
         if (!valueStillCurrent() || !participantStillCurrent()) return;
 
@@ -1640,61 +1626,39 @@ void MeetingCoordinator::applyParticipantEventOnUiThread(
     }
 
     if (event.kind == livekit::ParticipantEventKind::TrackAvailable) {
-        if (!participantStillCurrent() ||
-            !livekit::IsTrackTicketActive(
-                event.track_ticket, event.track_key) ||
-            !livekit::IsMediaBindingTicketActive(
-                event.media_binding_ticket, event.media_binding_key) ||
-            !event.publication.track) {
-            return;
-        }
+        if (!participantStillCurrent()) return;
         const QString trackSid = QString::fromStdString(
             event.track_key.publication_sid);
         if (event.publication.kind == livekit::TrackKind::Audio) {
+            if (!event.participant.is_local) {
+                applyRemoteAudioOverridesForParticipant(identity);
+            }
             const bool isMic = IsMicrophoneSource(event.publication.source);
             const bool isShareAudio = (event.publication.source == livekit::TrackSource::ScreenShareAudio);
             if (!event.participant.is_local && (isMic || isShareAudio)) {
-                const auto pit = _participants.find(identity);
-                const bool isAgent = (pit != _participants.end() && pit->second.isAgent);
-                if (!isAgent) {
-                    QString speakerName = identity;
-                    if (pit != _participants.end() && !pit->second.name.trimmed().isEmpty()) {
-                        speakerName = pit->second.name.trimmed();
-                    }
-                    auto &entry = _remoteAudioTracks[trackSid];
-                    entry.subscription.reset();
-                    entry.speakerIdentity = identity;
-                    entry.speakerName = speakerName;
-                    entry.trackSid = trackSid;
-                    entry.isScreenShareAudio = isShareAudio;
-                    entry.track = event.publication.track;
-                    bindRemoteAudioTrackSubscription(entry);
+                const auto pit = _roster.participants.find(identity);
+                const bool isAgent = (pit != _roster.participants.end() && pit->second.isAgent);
+                QString speakerName = identity;
+                if (pit != _roster.participants.end() && !pit->second.name.trimmed().isEmpty()) {
+                    speakerName = pit->second.name.trimmed();
                 }
+                auto &entry = _roster.audioTracks[trackSid];
+                entry.subscription.reset();
+                entry.speakerIdentity = identity;
+                entry.speakerName = speakerName;
+                entry.trackSid = trackSid;
+                entry.mediaBindingKey = event.media_binding_key;
+                entry.mediaBindingTicket = event.media_binding_ticket;
+                entry.isScreenShareAudio = isShareAudio;
+                entry.track = event.publication.track;
+                if (!isAgent) _remoteAudio->bind(entry);
             }
             return;
         }
         if (event.publication.kind != livekit::TrackKind::Video) {
             return;
         }
-        const auto participantTracks = _remoteVideoTracks.find(identity);
-        if (participantTracks != _remoteVideoTracks.end()) {
-            const auto existing = participantTracks->second.find(trackSid);
-            if (existing != participantTracks->second.end() &&
-                existing->second.key == event.track_key &&
-                existing->second.mediaBindingKey == event.media_binding_key &&
-                existing->second.track == event.publication.track) {
-                return;
-            }
-        }
-        _remoteVideoTracks[identity][trackSid] = {
-            event.track_key,
-            event.track_ticket,
-            event.media_binding_key,
-            event.media_binding_ticket,
-            event.publication.track,
-            event.publication.muted,
-            event.publication.stream_state != livekit::TrackPublication::StreamState::Active};
-        ++_remoteVideoTracksRevision;
+        if (!_roster.installVideo(identity, trackSid, event)) return;
         emit remoteVideoTrackAvailable(identity, event.publication.track);
     }
 }

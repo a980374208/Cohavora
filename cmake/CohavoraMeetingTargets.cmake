@@ -9,6 +9,8 @@ add_library(cohavora_meeting_network STATIC
     ${PROJECT_SOURCE_DIR}/src/net/contact_types.cpp
     ${PROJECT_SOURCE_DIR}/src/net/call_types.h
     ${PROJECT_SOURCE_DIR}/src/net/call_types.cpp
+    ${PROJECT_SOURCE_DIR}/src/net/guild_types.h
+    ${PROJECT_SOURCE_DIR}/src/net/guild_types.cpp
     ${PROJECT_SOURCE_DIR}/src/net/openmeeting_http_client.h
     ${PROJECT_SOURCE_DIR}/src/net/openmeeting_http_client.cpp
     ${PROJECT_SOURCE_DIR}/src/net/user_event_stream_client.h
@@ -80,7 +82,14 @@ add_library(cohavora_meeting_runtime STATIC
     ${PROJECT_SOURCE_DIR}/src/core/meeting_transcript_store.h
     ${PROJECT_SOURCE_DIR}/src/core/meeting_transcript_store.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_metadata.h
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_metadata.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_collaboration.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_screen_share.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_remote_audio.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_session.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_telemetry.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_events.cpp
     ${PROJECT_SOURCE_DIR}/src/core/meeting_coordinator_media_transfer.cpp
     ${PROJECT_SOURCE_DIR}/src/core/contact_snapshot_store.h
@@ -91,6 +100,14 @@ add_library(cohavora_meeting_runtime STATIC
     ${PROJECT_SOURCE_DIR}/src/core/presence_watch_controller.cpp
     ${PROJECT_SOURCE_DIR}/src/core/call_invite_controller.h
     ${PROJECT_SOURCE_DIR}/src/core/call_invite_controller.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/guild_catalog_controller.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/guild_catalog_controller.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/channel_chat_controller.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/channel_chat_controller.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/channel_voice_session_controller.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/channel_voice_session_controller.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/dm/direct_message_controller.h
+    ${PROJECT_SOURCE_DIR}/src/core/dm/direct_message_controller.cpp
     ${PROJECT_SOURCE_DIR}/src/media/ringtone_player.h)
 if(WIN32)
     target_sources(cohavora_meeting_runtime PRIVATE
@@ -133,6 +150,8 @@ add_library(cohavora_agent STATIC
     ${PROJECT_SOURCE_DIR}/src/agent/agent_types.h
     ${PROJECT_SOURCE_DIR}/src/agent/agent_model_capabilities.h
     ${PROJECT_SOURCE_DIR}/src/agent/agent_model_capabilities.cpp
+    ${PROJECT_SOURCE_DIR}/src/agent/detail/agent_speech_catalog.cpp
+    ${PROJECT_SOURCE_DIR}/src/agent/detail/agent_speech_catalog.h
     ${PROJECT_SOURCE_DIR}/src/agent/agent_image_attachment.h
     ${PROJECT_SOURCE_DIR}/src/agent/agent_secret_store.h
     ${PROJECT_SOURCE_DIR}/src/agent/agent_secret_store.cpp

@@ -70,6 +70,9 @@ struct AgentToolExecuteContext {
 	AgentCoordinator *agentCoordinator = nullptr;
 	const AgentHostSettingsBridge *hostSettings = nullptr;
 	std::function<void(const ToolExecutionOutcome &finalOutcome)> completeAsync;
+	// Revalidate the approving action before an asynchronous lookup starts
+	// a separate write. Standalone callers may omit this for one-shot tools.
+	std::function<bool()> canContinueAction;
 };
 
 struct PreparedPendingAction {

@@ -104,6 +104,12 @@ private:
 		QString targetLanguage;
 	};
 
+	struct ActiveTranslation {
+		PendingTranslateJob job;
+		QPointer<AgentRequestHandle> handle;
+		QString accumulated;
+	};
+
 	struct SpeakerVadSlot {
 		DictationVadSegmenter vad;
 	};
@@ -114,6 +120,37 @@ private:
 		std::atomic<qint64> lastSpeechAudioMs{0};
 		bool wakePending = false;
 		std::shared_ptr<IStreamingAsrSession> activeSession;
+	};
+
+	// A delivery may outlive unsubscription. Only this generation's state
+	// and the revocable Qt gate are visible on the audio threads.
+	struct AudioState {
+		AudioState(quint64 id, bool stream, const std::shared_ptr<QtCallbackGate<MeetingTranslatorService>> &target)
+			: generation(id), streaming(stream), gate(target) {}
+
+		[[nodiscard]] bool accepts(bool local) const {
+			return active.load(std::memory_order_acquire) && gate && gate->active() &&
+				(!local || !localMuted.load(std::memory_order_acquire));
+		}
+		void handleAudioFrame(const QString &speakerIdentity, const QString &speakerName,
+			const QString &trackSid, bool isLocalSpeaker, const livekit::AudioFrame &frame);
+		void handleResampled(const QString &speakerIdentity, const QString &speakerName,
+			const QString &trackSid, bool isLocalSpeaker, const std::vector<int16_t> &pcm16k);
+		void handleStreamingAudioFrame(const std::string &key, const QString &speakerIdentity,
+			const QString &speakerName, const QString &trackSid, bool isLocalSpeaker,
+			const std::vector<int16_t> &pcm16k);
+
+		const quint64 generation;
+		const bool streaming;
+		const std::shared_ptr<QtCallbackGate<MeetingTranslatorService>> gate;
+		std::atomic<bool> active{true};
+		std::atomic<bool> localMuted{true};
+		std::atomic<float> vadThresholdDb{-42.0f};
+		std::atomic<int> vadSilenceCommitMs{600};
+		std::mutex vadMutex;
+		std::unordered_map<std::string, std::unique_ptr<SpeakerVadSlot>> speakerVads;
+		std::mutex streamMutex;
+		std::unordered_map<std::string, std::shared_ptr<SpeakerAudioStreamSlot>> speakerAudioSlots;
 	};
 
 	struct ActiveSpeakerStream {
@@ -141,21 +178,6 @@ private:
 	void updateActivityState();
 	void bindLocalMicSubscription();
 	void unbindAudioSources();
-	void handleAudioFrame(
-		quint64 generation,
-		const QString &speakerIdentity,
-		const QString &speakerName,
-		const QString &trackSid,
-		bool isLocalSpeaker,
-		const livekit::AudioFrame &frame);
-	void handleStreamingAudioFrame(
-		quint64 generation,
-		const std::string &key,
-		const QString &speakerIdentity,
-		const QString &speakerName,
-		const QString &trackSid,
-		bool isLocalSpeaker,
-		const std::vector<int16_t> &pcm16k);
 	void wakeSpeakerStream(
 		quint64 generation,
 		const std::string &key,
@@ -182,6 +204,10 @@ private:
 	void pumpSttQueue();
 	void enqueueTranslateJob(PendingTranslateJob job);
 	void pumpTranslateQueue();
+	void finishTranslation(const QString &segmentId, bool success, const QString &safeError, bool cancel = false);
+	void publishTranslationResult(PendingTranslateJob job, const QString &translated = {});
+	[[nodiscard]] bool isCurrentMeeting() const;
+	void stopWithState(MeetingTranslatorState terminalState);
 	void cancelInFlightRequests();
 	void noteAuthOrFatalFailure(const QString &safeError);
 	void emitTranscript(const MeetingTranscriptItem &item);
@@ -200,6 +226,8 @@ private:
 	QMetaObject::Connection _agentProfileConn;
 	QString _activeSpeechConfigSignature;
 	QPointer<MeetingCoordinator> _meetingCoordinator;
+	QString _meetingId;
+	std::weak_ptr<livekit::Room> _meetingRoom;
 	std::unique_ptr<IAgentSpeechTransport> _speechTransport;
 	std::unique_ptr<IAgentTransport> _chatTransport;
 	StreamingAsrFactory _streamingAsrFactory;
@@ -213,19 +241,12 @@ private:
 	MeetingTranslatorConfig _config;
 	QString _lastError;
 	std::atomic<quint64> _generation{0};
-	std::atomic<float> _vadThresholdDb{-42.0f};
-	std::atomic<int> _vadSilenceCommitMs{600};
 	quint64 _segmentSeq = 0;
 	quint64 _drainSeq = 0;
 	int _consecutiveFailures = 0;
 	bool _lastBusyEmitted = false;
-	std::atomic<bool> _streamingMode{false};
+	std::shared_ptr<AudioState> _audio;
 
-	std::mutex _vadMutex;
-	std::unordered_map<std::string, std::unique_ptr<SpeakerVadSlot>> _speakerVads;
-
-	std::mutex _streamAudioMutex;
-	std::unordered_map<std::string, std::shared_ptr<SpeakerAudioStreamSlot>> _speakerAudioSlots;
 	std::unordered_map<std::string, ActiveSpeakerStream> _speakerPool;
 	QHash<quint64, DrainingSpeakerStream> _drainingSessions;
 	QTimer _idleReapTimer;
@@ -233,7 +254,7 @@ private:
 	std::deque<PendingSttJob> _sttQueue;
 	std::deque<PendingTranslateJob> _translateQueue;
 	QVector<QPointer<AgentSpeechRequestHandle>> _inFlightStt;
-	QVector<QPointer<AgentRequestHandle>> _inFlightTranslate;
+	QHash<QString, ActiveTranslation> _inFlightTranslate;
 };
 
 } // namespace OpenMeeting

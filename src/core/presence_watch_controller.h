@@ -64,8 +64,8 @@ private:
     std::vector<ViewportSource> _viewports;
     cohavora::presence::PresenceWatchCoordinator _watchCore;
     QTimer _viewportThrottleTimer;
+    qint64 _lastRemoteSelfUpdatedAtMs = 0;
     bool _localInMeeting = false;
-    QString _localMeetingId;
 };
 
 } // namespace OpenMeeting

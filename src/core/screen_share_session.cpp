@@ -674,7 +674,8 @@ asio::awaitable<void> ScreenShareSession::DriveAudio(std::shared_ptr<ScreenShare
             }
             notify();
             const std::weak_ptr<Run> weak = run;
-            const bool started = run->audio_capture->Start({run->audio_options.output_id},
+            const bool started = run->audio_capture->Start(
+                {run->audio_options.output_id, run->audio_options.target_process_id},
                 [weak, audio_epoch](const AudioFrame& frame) {
                     if (auto run = weak.lock()) {
                         std::lock_guard lock(run->audio_delivery);
@@ -823,8 +824,10 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                     run->source->captureFrame(frame, capture_opts);
                     const bool had_first_frame =
                         run->first_frame.load(std::memory_order_acquire);
+                    const bool refresh_requested =
+                        run->preview->ConsumePreviewRefreshRequest(run->id);
                     const bool skip_repeat_preview =
-                        frame.isRepeatFrame() && had_first_frame;
+                        frame.isRepeatFrame() && had_first_frame && !refresh_requested;
                     bool preview_accepted = had_first_frame;
                     if (!skip_repeat_preview) {
                         if (frame.hasNativeBuffer()) {
@@ -838,6 +841,9 @@ asio::awaitable<void> ScreenShareSession::Drive(std::shared_ptr<ScreenShareSessi
                             });
                         } else {
                             preview_accepted = run->preview->SubmitPreview("screen", run->id, render::VideoRenderFrame::FromScreenPixels(frame));
+                        }
+                        if (!preview_accepted && refresh_requested) {
+                            run->preview->RequestPreviewRefresh(run->id);
                         }
                     }
                     if (preview_accepted) {

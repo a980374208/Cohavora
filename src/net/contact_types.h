@@ -113,6 +113,7 @@ struct ContactRelation {
     QString targetUserId;
     QString remark;
     bool isFavorite = false;
+    bool isIntimate = false;
     bool isBlocked = false;
     QStringList groupIds;
     ContactSourceType sourceType = ContactSourceType::OrgColleague;
@@ -183,6 +184,7 @@ struct UpsertContactRelationRequest {
     QString targetUserId;
     std::optional<QString> remark;
     std::optional<bool> isFavorite;
+    std::optional<bool> isIntimate;
     std::optional<bool> isBlocked;
     std::optional<QStringList> groupIds;
 };

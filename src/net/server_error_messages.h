@@ -95,6 +95,22 @@ inline QString localizedMessageForErrorKey(cohavora::net_protocol::BusinessError
         return QCoreApplication::translate("MeetingUI", "Invalid server data. Please try again later.");
     case BusinessErrorKey::ParseFailed:
         return QCoreApplication::translate("MeetingUI", "Unable to parse the server response.");
+    case BusinessErrorKey::GuildNotFound:
+        return QCoreApplication::translate("MeetingUI", "Server not found or no longer exists.");
+    case BusinessErrorKey::GuildInviteInvalid:
+        return QCoreApplication::translate("MeetingUI", "The invite code is invalid or has expired.");
+    case BusinessErrorKey::GuildPermissionDenied:
+        return QCoreApplication::translate("MeetingUI", "You do not have permission to perform this action in this server.");
+    case BusinessErrorKey::ChannelNotFound:
+        return QCoreApplication::translate("MeetingUI", "Channel not found or has been deleted.");
+    case BusinessErrorKey::VoiceChannelFull:
+        return QCoreApplication::translate("MeetingUI", "This voice channel is full.");
+    case BusinessErrorKey::DmBlockedByPrivacy:
+        return QCoreApplication::translate("MeetingUI", "This user does not accept direct messages from you.");
+    case BusinessErrorKey::GuildOwnerCannotLeave:
+        return QCoreApplication::translate("MeetingUI", "The server owner cannot leave the server.");
+    case BusinessErrorKey::ChannelPassword:
+        return QCoreApplication::translate("MeetingUI", "Incorrect channel password.");
     case BusinessErrorKey::None:
     case BusinessErrorKey::PolicyBlocked:
     case BusinessErrorKey::Unknown:

@@ -8,6 +8,7 @@
 #include <QtCore/QList>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonArray>
+#include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -18,6 +19,7 @@
 #include "meeting_types.h"
 #include "contact_types.h"
 #include "call_types.h"
+#include "guild_types.h"
 
 namespace OpenMeeting {
 
@@ -154,6 +156,12 @@ public:
                            const std::optional<QString> &email,
                            const std::optional<QString> &phone,
                            ResultCallback<UserProfile> callback);
+    void updateUserProfile(const std::optional<QString> &nickname,
+                           const std::optional<QString> &signature,
+                           const std::optional<QString> &email,
+                           const std::optional<QString> &phone,
+                           const std::optional<QString> &avatarUrl,
+                           ResultCallback<UserProfile> callback);
     void updateUserPassword(const QString &currentPassword,
                             const QString &newPassword,
                             ResultCallback<bool> callback);
@@ -181,6 +189,82 @@ public:
     void advanceInviteKey(const QString &callId, QJsonObject step, ResultCallback<AcceptCallResponse> callback);
     void rejectCall(const QString &callId, const QString &reason, ResultCallback<QString> callback);
     void cancelCall(const QString &callId, const QString &reason, ResultCallback<QString> callback);
+
+    // 12. Guild / Channel / Voice / DM APIs (Oopz Channel Mode)
+    void listJoinedGuilds(ResultCallback<std::vector<GuildSnapshot>> callback);
+    void createGuild(const CreateGuildRequest &request, ResultCallback<GuildSnapshot> callback);
+    void updateGuild(const UpdateGuildRequest &request, ResultCallback<GuildSnapshot> callback);
+    void deleteGuild(const QString &guildId, ResultCallback<bool> callback);
+    void joinGuildByInvite(const QString &inviteCode, ResultCallback<GuildSnapshot> callback);
+    void leaveGuild(const QString &guildId, ResultCallback<bool> callback);
+    void kickGuildMember(const KickGuildMemberRequest &request, ResultCallback<bool> callback);
+    void createGuildInvite(const CreateGuildInviteRequest &request,
+                           ResultCallback<GuildInviteResponse> callback);
+    void listGuildMembers(const GuildListMembersRequest &request,
+                          ResultCallback<GuildListMembersResponse> callback);
+    void updateGuildMemberRoles(const UpdateGuildMemberRolesRequest &request,
+                                ResultCallback<GuildMember> callback);
+    void upsertGuildRole(const UpsertGuildRoleRequest &request,
+                         ResultCallback<UpsertGuildRoleResponse> callback);
+    void deleteGuildRole(const DeleteGuildRoleRequest &request,
+                         ResultCallback<DeleteGuildRoleResponse> callback);
+    void listGuildBans(const ListGuildBansRequest &request,
+                       ResultCallback<ListGuildBansResponse> callback);
+    void banGuildMember(const BanGuildMemberRequest &request,
+                        ResultCallback<GuildBan> callback);
+    void unbanGuildMember(const UnbanGuildMemberRequest &request,
+                          ResultCallback<bool> callback);
+    void kickGuildVoiceMember(const KickVoiceMemberRequest &request,
+                              ResultCallback<bool> callback);
+    void createGuildChannel(const CreateGuildChannelRequest &request,
+                            ResultCallback<GuildChannel> callback);
+    void updateGuildChannel(const UpdateGuildChannelRequest &request,
+                            ResultCallback<GuildChannel> callback);
+    void deleteGuildChannel(const QString &guildId,
+                            const QString &channelId,
+                            ResultCallback<bool> callback);
+    void setGuildPreference(const SetGuildPrefRequest &request,
+                            ResultCallback<bool> callback);
+    void joinGuildVoice(const JoinGuildVoiceRequest &request,
+                        ResultCallback<JoinGuildVoiceResponse> callback);
+    void updateGuildVoiceState(const UpdateGuildVoiceStateRequest &request,
+                               ResultCallback<VoiceMemberState> callback);
+    void leaveGuildVoice(const QString &guildId,
+                         const QString &channelId,
+                         ResultCallback<bool> callback = nullptr,
+                         HttpRequestContext context = {});
+
+    void getChannelMessageHistory(const ChannelMessageHistoryRequest &request,
+                                  ResultCallback<ChannelMessageHistoryResponse> callback);
+    void searchChannelMessages(const ChannelMessageSearchRequest &request,
+                               ResultCallback<ChannelMessageSearchResponse> callback);
+    void sendChannelMessage(const SendChannelMessageRequest &request,
+                            ResultCallback<ChannelMessage> callback);
+    void reactChannelMessage(const ReactChannelMessageRequest &request,
+                             ResultCallback<ChannelMessage> callback);
+    void pinChannelMessage(const PinChannelMessageRequest &request,
+                           ResultCallback<ChannelMessage> callback);
+    void deleteChannelMessage(const DeleteChannelMessageRequest &request,
+                              ResultCallback<bool> callback);
+
+    void listDmThreads(ResultCallback<std::vector<DmThread>> callback);
+    void openDmThread(const QString &peerUserId, ResultCallback<DmThread> callback);
+    void openDmThread(const QString &peerUserId,
+                      std::optional<qint64> markReadSeq,
+                      ResultCallback<DmThread> callback);
+    void getDmHistory(const DmHistoryRequest &request, ResultCallback<DmHistoryResponse> callback);
+    void sendDmMessage(const SendDmMessageRequest &request, ResultCallback<DmMessage> callback);
+    void sendDmMessageWithThread(const SendDmMessageRequest &request,
+                                 ResultCallback<SendDmMessageResponse> callback);
+
+    // 13. Media Upload / Download APIs (Images & Avatars)
+    void uploadMedia(const QByteArray &rawBytes,
+                     const QString &mimeType,
+                     int width,
+                     int height,
+                     ResultCallback<UploadedMediaInfo> callback);
+    void downloadMediaBytes(const QString &urlOrPath,
+                            ResultCallback<QByteArray> callback);
 
 signals:
     void credentialRejected(int businessCode);
@@ -227,6 +311,10 @@ private:
     void sendPostAttempt(const std::shared_ptr<PostAttemptContext> &attemptContext,
                          int attempt);
 
+    using ExternalHostResolver = std::function<void(
+        const QString &host,
+        std::function<void(bool ok, const QList<QHostAddress> &addresses)>)>;
+
     QString _baseUrl;
     QString _standaloneDeviceId;
     QString _token;
@@ -236,6 +324,7 @@ private:
     std::optional<quint64> _lastRejectedStateRevision;
     QString _lastRejectedService;
     TokenRefreshHandler _tokenRefreshHandler;
+    ExternalHostResolver _externalHostResolver;
     std::unique_ptr<QNetworkAccessManager> _nam;
     int _transferTimeoutMs = 12000;
     int _idleConnectionCacheMaxAgeMs = 25000;

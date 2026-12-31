@@ -4,22 +4,18 @@
 #include <QtCore/QCoreApplication>
 #include "src/core/meeting_coordinator.h"
 #include "src/core/detail/meeting_coordinator_internal.h"
-#include "src/media/audio_vad.h"
-#include "src/rtc/webrtc_manager.h"
-#include "kernel/kernel_runtime.h"
 #include "src/net/service_endpoint_policy.h"
 #include "src/ui/meeting_log_console.h"
 #include "src/telemetry/log_redaction.h"
-#include "src/telemetry/process_resource_sampler.h"
 #include "src/telemetry/stability_ledger.h"
 #include "src/telemetry/telemetry_report.h"
 #include "src/core/meeting_session_generation.h"
 #include "src/telemetry/diagnostic_pipeline.h"
 #include "src/core/whiteboard/whiteboard_protocol.h"
 #include "src/core/whiteboard/whiteboard_session_controller.h"
-#include "src/core/danmaku/danmaku_session_controller.h"
-#include "src/core/poll/poll_session_controller.h"
 #include "src/core/moderation/meeting_moderation_codec.h"
+#include "src/core/detail/meeting_participant_policy.h"
+#include "src/core/detail/meeting_video_effect_diagnostics.h"
 #include "src/plugin/plugin_host.h"
 #include "src/plugin/plugin_safe_mode.h"
 #include "src/media/video_effect_frame_interceptor.h"
@@ -30,15 +26,11 @@
 #include "api/video/video_frame.h"
 #include "media/desktop_media_providers.h"
 
-#include "src/telemetry/pipeline_latency.h"
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
-#include <QtCore/QJsonObject>
-#include <QtCore/QJsonDocument>
-#include <QtCore/QMetaMethod>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QStandardPaths>
@@ -49,60 +41,15 @@
 
 #include <algorithm>
 #include <exception>
-#include <future>
-#include <limits>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace OpenMeeting {
 using namespace mc_detail;
 
 namespace {
-std::optional<MediaPreferences> ResolveEncryptionMediaPreferences(
-        const MediaPreferences& requested, const livekit::MeetingEncryptionRequest& encryption) {
-    auto effective = requested;
-    if (encryption.mode != livekit::MeetingEncryptionMode::Required) return effective;
-    const auto resolve = [](QString& codec) {
-        codec = codec.trimmed().toLower();
-        return codec == QStringLiteral("auto") ||
-            codec == QStringLiteral("vp8") || codec == QStringLiteral("h264");
-    };
-    if (!resolve(effective.cameraVideoCodec) || !resolve(effective.screenShareVideoCodec)) return std::nullopt;
-    return effective;
-}
-
-livekit::diagnostic::Outcome DiagnosticOutcome(
-    livekit::telemetry::OperationOutcome outcome) noexcept {
-    using Source = livekit::telemetry::OperationOutcome;
-    using Target = livekit::diagnostic::Outcome;
-    switch (outcome) {
-    case Source::Success: return Target::Success;
-    case Source::DegradedSuccess: return Target::DegradedSuccess;
-    case Source::Timeout: return Target::Timeout;
-    case Source::Cancelled: return Target::Cancelled;
-    default: return Target::Failure;
-    }
-}
-
-const char *VideoEffectBackendKindToString(cohavora::plugin::InferenceBackendKind kind) noexcept {
-    switch (kind) {
-    case cohavora::plugin::InferenceBackendKind::Ort:
-        return "ort";
-    case cohavora::plugin::InferenceBackendKind::LiteRt:
-        return "litert";
-    case cohavora::plugin::InferenceBackendKind::MindSporeLite:
-        return "mslite";
-    case cohavora::plugin::InferenceBackendKind::CoreMl:
-        return "coreml";
-    case cohavora::plugin::InferenceBackendKind::Fallback:
-        return "fallback";
-    case cohavora::plugin::InferenceBackendKind::Unknown:
-    default:
-        return "unknown";
-    }
-}
-
 livekit::diagnostic::ErrorLayer DiagnosticLayer(HttpFailureLayer layer) noexcept {
     using Target = livekit::diagnostic::ErrorLayer;
     switch (layer) {
@@ -148,1568 +95,10 @@ livekit::SignalOptions ProductionMeetingSignalOptions(
     return options;
 }
 
-QVariantMap ProjectPipelineLatency(
-    const livekit::telemetry::Snapshot &snapshot,
-    std::chrono::steady_clock::time_point presentedAt) {
-    QVariantMap result;
-    result.insert(QStringLiteral("enabled"), snapshot.stats_sampling_enabled);
-    result.insert(QStringLiteral("revision"), QVariant::fromValue<qulonglong>(snapshot.revision));
-    result.insert(QStringLiteral("presentCount"), QVariant::fromValue<qulonglong>(snapshot.render_present_block_samples));
-    result.insert(QStringLiteral("presentUs"), QVariant::fromValue<qlonglong>(snapshot.render_present_block_total_us));
-    if (snapshot.stats_sampling_enabled && snapshot.pipeline_latency) {
-        const auto &window = *snapshot.pipeline_latency;
-        const auto json = livekit::telemetry::PipelineLatencyJson(window);
-        const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(json));
-        if (!document.isArray() || window.sampled_at == std::chrono::steady_clock::time_point{} ||
-                presentedAt < window.sampled_at) {
-            result.insert(QStringLiteral("invalid"), true);
-        } else {
-            result.insert(QStringLiteral("rows"), document.array().toVariantList());
-            result.insert(QStringLiteral("ageMs"), QVariant::fromValue<qlonglong>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(presentedAt - window.sampled_at).count()));
-        }
-    }
-    return result;
-}
-
-QVariantMap ProjectTelemetrySnapshot(
-    const livekit::telemetry::Snapshot &snapshot) {
-    QVariantMap result;
-    result.insert(QStringLiteral("sessionGeneration"),
-                  QVariant::fromValue<qulonglong>(snapshot.session_generation));
-    result.insert(QStringLiteral("schemaVersion"),
-                  livekit::telemetry::kTelemetryReportSchemaVersion);
-    result.insert(QStringLiteral("definitionVersion"),
-                  livekit::telemetry::kTelemetryDefinitionVersion);
-    result.insert(QStringLiteral("revision"),
-                  QVariant::fromValue<qulonglong>(snapshot.revision));
-    result.insert(QStringLiteral("sessionComplete"), snapshot.session_complete);
-    result.insert(QStringLiteral("availability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.availability)));
-    result.insert(QStringLiteral("reason"), QString::fromStdString(snapshot.reason));
-    result.insert(QStringLiteral("sampleAgeMs"), QVariant::fromValue<qlonglong>(snapshot.sample_age_ms));
-    result.insert(QStringLiteral("coverage"), snapshot.coverage);
-    result.insert(QStringLiteral("sessionDurationAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.session_duration_availability)));
-    result.insert(QStringLiteral("sessionDurationReason"),
-                  QString::fromStdString(snapshot.session_duration_reason));
-    result.insert(QStringLiteral("sessionDurationMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.session_duration_measurement_point));
-    result.insert(QStringLiteral("sessionDurationMs"), QVariant::fromValue<qlonglong>(snapshot.session_duration_ms));
-    result.insert(QStringLiteral("usableDurationAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.usable_duration_availability)));
-    result.insert(QStringLiteral("usableDurationReason"),
-                  QString::fromStdString(snapshot.usable_duration_reason));
-    result.insert(QStringLiteral("usableDurationMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.usable_duration_measurement_point));
-    result.insert(QStringLiteral("usableDurationMs"), QVariant::fromValue<qlonglong>(snapshot.usable_duration_ms));
-    result.insert(QStringLiteral("admissionToUsableAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.admission_to_usable_availability)));
-    result.insert(QStringLiteral("admissionToUsableReason"),
-                  QString::fromStdString(snapshot.admission_to_usable_reason));
-    result.insert(QStringLiteral("admissionToUsableMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.admission_to_usable_ms));
-    result.insert(QStringLiteral("queueCapacity"),
-                  QVariant::fromValue<qulonglong>(snapshot.queue_capacity));
-    result.insert(QStringLiteral("queueDepth"),
-                  QVariant::fromValue<qulonglong>(snapshot.queue_depth));
-    result.insert(QStringLiteral("queueHighWater"),
-                  QVariant::fromValue<qulonglong>(snapshot.queue_high_water));
-    result.insert(QStringLiteral("capacityDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.capacity_drops));
-    result.insert(QStringLiteral("stoppedDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stopped_drops));
-    result.insert(QStringLiteral("staleGenerationDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stale_generation_drops));
-    result.insert(QStringLiteral("outOfOrderDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.out_of_order_drops));
-    result.insert(QStringLiteral("lateCallbacks"),
-                  QVariant::fromValue<qulonglong>(snapshot.late_callbacks));
-    result.insert(QStringLiteral("mappingFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.mapping_failures));
-    result.insert(QStringLiteral("counterResets"),
-                  QVariant::fromValue<qulonglong>(snapshot.counter_resets));
-    result.insert(QStringLiteral("validSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.valid_samples));
-    result.insert(QStringLiteral("unavailableSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.unavailable_samples));
-    result.insert(QStringLiteral("eventQueueLagAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.event_queue_lag_availability)));
-    result.insert(QStringLiteral("eventQueueLagReason"),
-                  QString::fromStdString(snapshot.event_queue_lag_reason));
-    result.insert(QStringLiteral("eventQueueLagSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.event_queue_lag_samples));
-    result.insert(QStringLiteral("lastEventQueueLagMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_event_queue_lag_ms));
-    result.insert(QStringLiteral("maximumEventQueueLagMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.maximum_event_queue_lag_ms));
-    result.insert(QStringLiteral("resourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.resource_availability)));
-    result.insert(QStringLiteral("resourceReason"),
-                  QString::fromStdString(snapshot.resource_reason));
-    result.insert(QStringLiteral("resourceSampleAgeMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.resource_sample_age_ms));
-    result.insert(QStringLiteral("resourceSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.resource_samples));
-    result.insert(QStringLiteral("resourceSampleFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.resource_sample_failures));
-    result.insert(QStringLiteral("lastResourceSampleUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_resource_sample_us));
-    result.insert(QStringLiteral("cpuAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.cpu_availability)));
-    result.insert(QStringLiteral("cpuReason"),
-                  QString::fromStdString(snapshot.cpu_reason));
-    result.insert(QStringLiteral("processCpuPercent"),
-                  snapshot.process_cpu_percent);
-    result.insert(QStringLiteral("logicalProcessorCount"),
-                  snapshot.logical_processor_count);
-    result.insert(QStringLiteral("memoryAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.memory_availability)));
-    result.insert(QStringLiteral("memoryReason"),
-                  QString::fromStdString(snapshot.memory_reason));
-    result.insert(QStringLiteral("workingSetBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.working_set_bytes));
-    result.insert(QStringLiteral("peakWorkingSetBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.peak_working_set_bytes));
-    result.insert(QStringLiteral("privateBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.private_bytes));
-    result.insert(QStringLiteral("threadCountAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.thread_count_availability)));
-    result.insert(QStringLiteral("threadCountReason"),
-                  QString::fromStdString(snapshot.thread_count_reason));
-    result.insert(QStringLiteral("processThreadCount"),
-                  snapshot.process_thread_count);
-    result.insert(QStringLiteral("threadCountSampleAgeMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.thread_count_sample_age_ms));
-    result.insert(QStringLiteral("handleCountAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.handle_count_availability)));
-    result.insert(QStringLiteral("handleCountReason"),
-                  QString::fromStdString(snapshot.handle_count_reason));
-    result.insert(QStringLiteral("processHandleCount"),
-                  snapshot.process_handle_count);
-    result.insert(QStringLiteral("gpuResourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.gpu_resource_availability)));
-    result.insert(QStringLiteral("gpuResourceReason"),
-                  QString::fromStdString(snapshot.gpu_resource_reason));
-    result.insert(QStringLiteral("resourceTrendAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.resource_trend_availability)));
-    result.insert(QStringLiteral("resourceTrendReason"),
-                  QString::fromStdString(snapshot.resource_trend_reason));
-    result.insert(QStringLiteral("resourceTrendSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.resource_trend_samples));
-    result.insert(QStringLiteral("resourceTrendSpanMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.resource_trend_span_ms));
-    result.insert(QStringLiteral("resourceTrendCoverage"),
-                  snapshot.resource_trend_coverage);
-    result.insert(QStringLiteral("minimumWorkingSetBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.minimum_working_set_bytes));
-    result.insert(QStringLiteral("maximumWorkingSetBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.maximum_working_set_bytes));
-    result.insert(QStringLiteral("minimumPrivateBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.minimum_private_bytes));
-    result.insert(QStringLiteral("maximumPrivateBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.maximum_private_bytes));
-    result.insert(QStringLiteral("minimumThreadCount"),
-                  snapshot.minimum_thread_count);
-    result.insert(QStringLiteral("maximumThreadCount"),
-                  snapshot.maximum_thread_count);
-    result.insert(QStringLiteral("minimumHandleCount"),
-                  snapshot.minimum_handle_count);
-    result.insert(QStringLiteral("maximumHandleCount"),
-                  snapshot.maximum_handle_count);
-    result.insert(QStringLiteral("privateBytesGrowthMibPerMinute"),
-                  snapshot.private_bytes_growth_mib_per_minute);
-    result.insert(QStringLiteral("threadGrowthPerHour"),
-                  snapshot.thread_growth_per_hour);
-    result.insert(QStringLiteral("handleGrowthPerHour"),
-                  snapshot.handle_growth_per_hour);
-    result.insert(QStringLiteral("resourceSessionDeltaAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.resource_session_delta_availability)));
-    result.insert(QStringLiteral("resourceSessionDeltaReason"),
-                  QString::fromStdString(snapshot.resource_session_delta_reason));
-    result.insert(QStringLiteral("workingSetDeltaBytes"),
-                  QVariant::fromValue<qlonglong>(snapshot.working_set_delta_bytes));
-    result.insert(QStringLiteral("privateBytesDelta"),
-                  QVariant::fromValue<qlonglong>(snapshot.private_bytes_delta));
-    result.insert(QStringLiteral("threadCountDelta"),
-                  QVariant::fromValue<qlonglong>(snapshot.thread_count_delta));
-    result.insert(QStringLiteral("handleCountDelta"),
-                  QVariant::fromValue<qlonglong>(snapshot.handle_count_delta));
-    result.insert(QStringLiteral("resourceFinalDeltaAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.resource_final_delta_availability)));
-    result.insert(QStringLiteral("resourceFinalDeltaReason"),
-                  QString::fromStdString(snapshot.resource_final_delta_reason));
-    result.insert(QStringLiteral("resourceReturnAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.resource_return_availability)));
-    result.insert(QStringLiteral("resourceReturnReason"),
-                  QString::fromStdString(snapshot.resource_return_reason));
-    result.insert(QStringLiteral("internalResourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.internal_resource_availability)));
-    result.insert(QStringLiteral("internalResourceReason"),
-                  QString::fromStdString(snapshot.internal_resource_reason));
-    result.insert(QStringLiteral("activeNativeBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.active_native_bindings));
-    result.insert(QStringLiteral("activeLocalMediaStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.active_local_media_streams));
-    result.insert(QStringLiteral("activeRouterSlots"),
-                  QVariant::fromValue<qulonglong>(snapshot.active_router_slots));
-    result.insert(QStringLiteral("routerQueueAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.router_queue_availability)));
-    result.insert(QStringLiteral("routerQueueReason"),
-                  QString::fromStdString(snapshot.router_queue_reason));
-    result.insert(QStringLiteral("routerFramesSubmitted"),
-                  QVariant::fromValue<qulonglong>(snapshot.router_frames_submitted));
-    result.insert(QStringLiteral("routerFramesReplaced"),
-                  QVariant::fromValue<qulonglong>(snapshot.router_frames_replaced));
-    result.insert(QStringLiteral("routerCapacityDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.router_capacity_drops));
-    result.insert(QStringLiteral("exportQueueAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.export_queue_availability)));
-    result.insert(QStringLiteral("exportQueueReason"),
-                  QString::fromStdString(snapshot.export_queue_reason));
-    result.insert(QStringLiteral("telemetryCostAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.telemetry_cost_availability)));
-    result.insert(QStringLiteral("telemetryCostReason"),
-                  QString::fromStdString(snapshot.telemetry_cost_reason));
-    result.insert(QStringLiteral("telemetrySnapshotPublications"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.telemetry_snapshot_publications));
-    result.insert(QStringLiteral("totalResourceSampleUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.total_resource_sample_us));
-    result.insert(QStringLiteral("maximumResourceSampleUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.maximum_resource_sample_us));
-    result.insert(QStringLiteral("averageResourceSampleUs"),
-                  snapshot.average_resource_sample_us);
-    result.insert(QStringLiteral("lastSnapshotBuildUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_snapshot_build_us));
-    result.insert(QStringLiteral("maximumSnapshotBuildUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.maximum_snapshot_build_us));
-    result.insert(QStringLiteral("totalSnapshotBuildUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.total_snapshot_build_us));
-    result.insert(QStringLiteral("lastSnapshotCallbackUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_snapshot_callback_us));
-    result.insert(QStringLiteral("maximumSnapshotCallbackUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.maximum_snapshot_callback_us));
-    result.insert(QStringLiteral("totalSnapshotCallbackUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.total_snapshot_callback_us));
-    result.insert(QStringLiteral("telemetryObservedCostRatio"),
-                  snapshot.telemetry_observed_cost_ratio);
-    result.insert(QStringLiteral("telemetryAbAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.telemetry_ab_availability)));
-    result.insert(QStringLiteral("telemetryAbReason"),
-                  QString::fromStdString(snapshot.telemetry_ab_reason));
-    if (const auto ledger = livekit::telemetry::InstalledStabilityLedger()) {
-        const auto stability = ledger->Summary();
-        result.insert(QStringLiteral("stabilityLedgerAvailability"),
-                      QString::fromStdString(stability.ledger_availability));
-        result.insert(QStringLiteral("stabilityLedgerReason"),
-                      QString::fromStdString(stability.ledger_reason));
-        result.insert(QStringLiteral("confirmedCrashAvailability"),
-                      QString::fromStdString(
-                          stability.confirmed_crash_availability));
-        result.insert(QStringLiteral("confirmedCrashReason"),
-                      QString::fromStdString(stability.confirmed_crash_reason));
-        result.insert(QStringLiteral("unknownTerminationAvailability"),
-                      QString::fromStdString(
-                          stability.unknown_termination_availability));
-        result.insert(QStringLiteral("unknownTerminationReason"),
-                      QString::fromStdString(
-                          stability.unknown_termination_reason));
-        result.insert(QStringLiteral("processRunsStarted"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.process_runs_started));
-        result.insert(QStringLiteral("processRunsTerminal"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.process_runs_terminal));
-        result.insert(QStringLiteral("cleanProcessExits"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.clean_process_exits));
-        result.insert(QStringLiteral("unknownProcessTerminations"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.unknown_process_terminations));
-        result.insert(QStringLiteral("confirmedProcessCrashes"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.confirmed_process_crashes));
-        result.insert(QStringLiteral("sessionsStarted"),
-                      QVariant::fromValue<qulonglong>(stability.sessions_started));
-        result.insert(QStringLiteral("sessionsTerminal"),
-                      QVariant::fromValue<qulonglong>(stability.sessions_terminal));
-        result.insert(QStringLiteral("unknownSessionTerminations"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.unknown_session_terminations));
-        result.insert(QStringLiteral("stabilityCorruptInputs"),
-                      QVariant::fromValue<qulonglong>(stability.corrupt_inputs));
-        result.insert(QStringLiteral("stabilityWriteFailures"),
-                      QVariant::fromValue<qulonglong>(stability.write_failures));
-        result.insert(QStringLiteral("stabilityDuplicateTerminals"),
-                      QVariant::fromValue<qulonglong>(
-                          stability.duplicate_terminals));
-        result.insert(QStringLiteral("unknownProcessTerminationRatio"),
-                      stability.unknown_process_termination_ratio);
-        result.insert(QStringLiteral("confirmedProcessCrashRatio"),
-                      stability.confirmed_process_crash_ratio);
-    } else {
-        result.insert(QStringLiteral("stabilityLedgerAvailability"),
-                      QStringLiteral("UNSUPPORTED"));
-        result.insert(QStringLiteral("stabilityLedgerReason"),
-                      QStringLiteral("process_ledger_not_installed"));
-        result.insert(QStringLiteral("confirmedCrashAvailability"),
-                      QStringLiteral("UNSUPPORTED"));
-        result.insert(QStringLiteral("confirmedCrashReason"),
-                      QStringLiteral("crash_evidence_provider_not_configured"));
-        result.insert(QStringLiteral("unknownTerminationAvailability"),
-                      QStringLiteral("UNKNOWN"));
-        result.insert(QStringLiteral("unknownTerminationReason"),
-                      QStringLiteral("process_ledger_not_installed"));
-    }
-    result.insert(QStringLiteral("strandLagAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.strand_lag_availability)));
-    result.insert(QStringLiteral("strandLagReason"),
-                  QString::fromStdString(snapshot.strand_lag_reason));
-    result.insert(QStringLiteral("strandLagSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.strand_lag_samples));
-    result.insert(QStringLiteral("lastStrandLagMs"), QVariant::fromValue<qlonglong>(snapshot.last_strand_lag_ms));
-    result.insert(QStringLiteral("maximumStrandLagMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.maximum_strand_lag_ms));
-    result.insert(QStringLiteral("uiLagAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.ui_lag_availability)));
-    result.insert(QStringLiteral("uiLagReason"),
-                  QString::fromStdString(snapshot.ui_lag_reason));
-    result.insert(QStringLiteral("uiLagSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.ui_lag_samples));
-    result.insert(QStringLiteral("lastUiLagMs"), QVariant::fromValue<qlonglong>(snapshot.last_ui_lag_ms));
-    result.insert(QStringLiteral("maximumUiLagMs"), QVariant::fromValue<qlonglong>(snapshot.maximum_ui_lag_ms));
-    result.insert(QStringLiteral("uiProbeTimeouts"),
-                  QVariant::fromValue<qulonglong>(snapshot.ui_probe_timeouts));
-    result.insert(QStringLiteral("uiProbeSkipped"),
-                  QVariant::fromValue<qulonglong>(snapshot.ui_probe_skipped));
-    result.insert(QStringLiteral("uiProbeLateCallbacks"),
-                  QVariant::fromValue<qulonglong>(snapshot.ui_probe_late_callbacks));
-    result.insert(QStringLiteral("uiProbeInFlight"), snapshot.ui_probe_in_flight);
-    result.insert(QStringLiteral("statsSamplingEnabled"), snapshot.stats_sampling_enabled);
-    result.insert(QStringLiteral("statsInFlight"), snapshot.stats_in_flight);
-    result.insert(QStringLiteral("actualPcCount"), snapshot.actual_pc_count);
-    result.insert(QStringLiteral("successfulPcCount"), snapshot.successful_pc_count);
-    result.insert(QStringLiteral("statsRequestsStarted"),
-                  QVariant::fromValue<qulonglong>(snapshot.stats_requests_started));
-    result.insert(QStringLiteral("statsRequestsCompleted"),
-                  QVariant::fromValue<qulonglong>(snapshot.stats_requests_completed));
-    result.insert(QStringLiteral("statsRequestTimeouts"),
-                  QVariant::fromValue<qulonglong>(snapshot.stats_request_timeouts));
-    result.insert(QStringLiteral("statsRequestRejections"),
-                  QVariant::fromValue<qulonglong>(snapshot.stats_request_rejections));
-    result.insert(QStringLiteral("statsRequestsSkipped"),
-                  QVariant::fromValue<qulonglong>(snapshot.stats_requests_skipped));
-    result.insert(QStringLiteral("lastStatsRequestMs"), QVariant::fromValue<qlonglong>(snapshot.last_stats_request_ms));
-    result.insert(QStringLiteral("operationsStarted"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_started));
-    result.insert(QStringLiteral("operationsTerminal"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_terminal));
-    result.insert(QStringLiteral("operationsInflight"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_inflight));
-    result.insert(QStringLiteral("operationsMissingStart"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_missing_start));
-    result.insert(QStringLiteral("operationsDuplicateTerminal"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_duplicate_terminal));
-    result.insert(QStringLiteral("operationsKindMismatch"),
-                  QVariant::fromValue<qulonglong>(snapshot.operations_kind_mismatch));
-    QVariantList operationSummaries;
-    operationSummaries.reserve(static_cast<qsizetype>(snapshot.operation_summaries.size()));
-    for (const auto &summary : snapshot.operation_summaries) {
-        QVariantMap item;
-        item.insert(QStringLiteral("kind"), QString::fromLatin1(
-            livekit::telemetry::OperationKindName(summary.kind)));
-        item.insert(QStringLiteral("started"),
-                    QVariant::fromValue<qulonglong>(summary.started));
-        item.insert(QStringLiteral("terminal"),
-                    QVariant::fromValue<qulonglong>(summary.terminal));
-        item.insert(QStringLiteral("success"),
-                    QVariant::fromValue<qulonglong>(summary.success));
-        item.insert(QStringLiteral("degradedSuccess"),
-                    QVariant::fromValue<qulonglong>(summary.degraded_success));
-        item.insert(QStringLiteral("failure"),
-                    QVariant::fromValue<qulonglong>(summary.failure));
-        item.insert(QStringLiteral("timeout"),
-                    QVariant::fromValue<qulonglong>(summary.timeout));
-        item.insert(QStringLiteral("cancelled"),
-                    QVariant::fromValue<qulonglong>(summary.cancelled));
-        item.insert(QStringLiteral("inflight"),
-                    QVariant::fromValue<qulonglong>(summary.inflight));
-        item.insert(QStringLiteral("lastDurationMs"), QVariant::fromValue<qlonglong>(summary.last_duration_ms));
-        operationSummaries.push_back(std::move(item));
-    }
-    result.insert(QStringLiteral("operationSummaries"), operationSummaries);
-    QVariantList productChains;
-    productChains.reserve(
-        static_cast<qsizetype>(snapshot.metric_product_chains.size()));
-    for (const auto &capability : snapshot.metric_product_chains) {
-        QVariantMap item;
-        item.insert(QStringLiteral("metricId"),
-                    QString::fromStdString(capability.metric_id));
-        item.insert(QStringLiteral("status"), QString::fromLatin1(
-            livekit::telemetry::ProductChainStatusName(capability.status)));
-        item.insert(QStringLiteral("reason"),
-                    QString::fromStdString(capability.reason));
-        productChains.push_back(std::move(item));
-    }
-    result.insert(QStringLiteral("metricProductChains"), productChains);
-    result.insert(QStringLiteral("localPublishMediaAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.local_publish_media_availability)));
-    result.insert(QStringLiteral("localPublishMediaReason"),
-                  QString::fromStdString(snapshot.local_publish_media_reason));
-    result.insert(QStringLiteral("localPublishMediaAlgorithm"),
-                  QString::fromStdString(snapshot.local_publish_media_algorithm));
-    result.insert(QStringLiteral("localPublications"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_publications));
-    result.insert(QStringLiteral("activeLocalPublications"),
-                  QVariant::fromValue<qulonglong>(snapshot.active_local_publications));
-    result.insert(QStringLiteral("expectedLocalPublications"),
-                  QVariant::fromValue<qulonglong>(snapshot.expected_local_publications));
-    result.insert(QStringLiteral("localPublishNoMedia"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_publish_no_media));
-    result.insert(QStringLiteral("staleLocalPublicationDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stale_local_publication_drops));
-    result.insert(QStringLiteral("localVideoInjectionAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.local_video_injection_availability)));
-    result.insert(QStringLiteral("localVideoInjectionReason"),
-                  QString::fromStdString(snapshot.local_video_injection_reason));
-    result.insert(QStringLiteral("localVideoInjectionMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.local_video_injection_measurement_point));
-    result.insert(QStringLiteral("localVideoFirstInjections"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_video_first_injections));
-    result.insert(QStringLiteral("lastPublishToVideoInjectionMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_publish_to_video_injection_ms));
-    result.insert(QStringLiteral("localVideoEncodeAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.local_video_encode_availability)));
-    result.insert(QStringLiteral("localVideoEncodeReason"),
-                  QString::fromStdString(snapshot.local_video_encode_reason));
-    result.insert(QStringLiteral("localVideoEncodeMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.local_video_encode_measurement_point));
-    result.insert(QStringLiteral("localVideoFirstEncodes"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_video_first_encodes));
-    result.insert(QStringLiteral("lastPublishToVideoEncodeMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_publish_to_video_encode_ms));
-    result.insert(QStringLiteral("localRtpSendAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.local_rtp_send_availability)));
-    result.insert(QStringLiteral("localRtpSendReason"),
-                  QString::fromStdString(snapshot.local_rtp_send_reason));
-    result.insert(QStringLiteral("localRtpSendMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.local_rtp_send_measurement_point));
-    result.insert(QStringLiteral("localFirstRtpSends"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_first_rtp_sends));
-    result.insert(QStringLiteral("lastPublishToRtpSendMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_publish_to_rtp_send_ms));
-    result.insert(QStringLiteral("localPublishStatsUncertaintyMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.local_publish_stats_uncertainty_ms));
-    result.insert(QStringLiteral("subscriptionMediaAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.subscription_media_availability)));
-    result.insert(QStringLiteral("subscriptionMediaReason"),
-                  QString::fromStdString(snapshot.subscription_media_reason));
-    result.insert(QStringLiteral("expectedRemoteSubscriptions"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.expected_remote_subscriptions));
-    result.insert(QStringLiteral("deliveredRemoteSubscriptions"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.delivered_remote_subscriptions));
-    result.insert(QStringLiteral("remoteSubscriptionNoMedia"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.remote_subscription_no_media));
-    result.insert(QStringLiteral("longestSubscriptionMediaWaitMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.longest_subscription_media_wait_ms));
-    result.insert(QStringLiteral("inboundRtpTrafficAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.inbound_rtp_traffic_availability)));
-    result.insert(QStringLiteral("inboundRtpTrafficReason"),
-                  QString::fromStdString(snapshot.inbound_rtp_traffic_reason));
-    result.insert(QStringLiteral("outboundRtpTrafficAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.outbound_rtp_traffic_availability)));
-    result.insert(QStringLiteral("outboundRtpTrafficReason"),
-                  QString::fromStdString(snapshot.outbound_rtp_traffic_reason));
-    result.insert(QStringLiteral("inboundRtpBitrateBps"),
-                  snapshot.inbound_rtp_bitrate_bps);
-    result.insert(QStringLiteral("outboundRtpBitrateBps"),
-                  snapshot.outbound_rtp_bitrate_bps);
-    result.insert(QStringLiteral("windowInboundRtpBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_rtp_bytes));
-    result.insert(QStringLiteral("windowOutboundRtpBytes"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_rtp_bytes));
-    result.insert(QStringLiteral("inboundPacketLossAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.inbound_packet_loss_availability)));
-    result.insert(QStringLiteral("inboundPacketLossReason"),
-                  QString::fromStdString(snapshot.inbound_packet_loss_reason));
-    result.insert(QStringLiteral("inboundPacketsLost"),
-                  QVariant::fromValue<qlonglong>(snapshot.inbound_packets_lost));
-    result.insert(QStringLiteral("windowInboundPacketsLost"),
-                  QVariant::fromValue<qlonglong>(snapshot.window_inbound_packets_lost));
-    result.insert(QStringLiteral("inboundPacketLossRatio"),
-                  snapshot.inbound_packet_loss_ratio);
-    result.insert(QStringLiteral("inboundJitterAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.inbound_jitter_availability)));
-    result.insert(QStringLiteral("inboundJitterReason"),
-                  QString::fromStdString(snapshot.inbound_jitter_reason));
-    result.insert(QStringLiteral("inboundJitterMaxMs"),
-                  snapshot.inbound_jitter_max_ms);
-    result.insert(QStringLiteral("remoteRtcpAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.remote_rtcp_availability)));
-    result.insert(QStringLiteral("remoteRtcpReason"),
-                  QString::fromStdString(snapshot.remote_rtcp_reason));
-    result.insert(QStringLiteral("remoteRtcpCurrentRttMaxMs"),
-                  snapshot.remote_rtcp_current_rtt_max_ms);
-    result.insert(QStringLiteral("remoteRtcpWindowAverageRttMs"),
-                  snapshot.remote_rtcp_window_average_rtt_ms);
-    result.insert(QStringLiteral("remoteRtcpFractionLostMax"),
-                  snapshot.remote_rtcp_fraction_lost_max);
-    result.insert(QStringLiteral("remoteOutboundRtcpAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.remote_outbound_rtcp_availability)));
-    result.insert(QStringLiteral("remoteOutboundRtcpReason"),
-                  QString::fromStdString(snapshot.remote_outbound_rtcp_reason));
-    result.insert(QStringLiteral("remoteOutboundRtcpStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_outbound_rtcp_streams));
-    result.insert(QStringLiteral("remoteOutboundRtcpReportsSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_outbound_rtcp_reports_sent));
-    result.insert(QStringLiteral("remoteOutboundRtcpRttMaxMs"),
-                  snapshot.remote_outbound_rtcp_rtt_max_ms);
-    result.insert(QStringLiteral("remoteOutboundRtcpWindowAverageRttMs"),
-                  snapshot.remote_outbound_rtcp_window_average_rtt_ms);
-    result.insert(QStringLiteral("dataChannelAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.data_channel_availability)));
-    result.insert(QStringLiteral("dataChannelReason"),
-                  QString::fromStdString(snapshot.data_channel_reason));
-    result.insert(QStringLiteral("dataChannelCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_count));
-    result.insert(QStringLiteral("dataChannelOpenCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_open_count));
-    result.insert(QStringLiteral("dataChannelLabels"),
-                  QString::fromStdString(snapshot.data_channel_labels));
-    result.insert(QStringLiteral("dataChannelStates"),
-                  QString::fromStdString(snapshot.data_channel_states));
-    result.insert(QStringLiteral("dataChannelMessagesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_messages_sent));
-    result.insert(QStringLiteral("dataChannelMessagesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_messages_received));
-    result.insert(QStringLiteral("dataChannelBytesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_bytes_sent));
-    result.insert(QStringLiteral("dataChannelBytesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.data_channel_bytes_received));
-    result.insert(QStringLiteral("windowDataChannelMessagesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_messages_sent));
-    result.insert(QStringLiteral("windowDataChannelMessagesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_messages_received));
-    result.insert(QStringLiteral("windowDataChannelBytesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_bytes_sent));
-    result.insert(QStringLiteral("windowDataChannelBytesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_data_channel_bytes_received));
-    result.insert(QStringLiteral("dataChannelTxBitrateBps"),
-                  snapshot.data_channel_tx_bitrate_bps);
-    result.insert(QStringLiteral("dataChannelRxBitrateBps"),
-                  snapshot.data_channel_rx_bitrate_bps);
-    result.insert(QStringLiteral("dataChannelMessageRate"),
-                  snapshot.data_channel_message_rate);
-    result.insert(QStringLiteral("networkRecoveryAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.network_recovery_availability)));
-    result.insert(QStringLiteral("networkRecoveryReason"),
-                  QString::fromStdString(snapshot.network_recovery_reason));
-    result.insert(QStringLiteral("networkRecoveryMeasurementPoint"),
-                  QString::fromStdString(snapshot.network_recovery_measurement_point));
-    result.insert(QStringLiteral("networkRetransmitRatioDenominator"),
-                  QString::fromStdString(snapshot.network_retransmit_ratio_denominator));
-    result.insert(QStringLiteral("inboundRetransmissionAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.inbound_retransmission_availability)));
-    result.insert(QStringLiteral("inboundRetransmissionReason"),
-                  QString::fromStdString(snapshot.inbound_retransmission_reason));
-    result.insert(QStringLiteral("inboundFecAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.inbound_fec_availability)));
-    result.insert(QStringLiteral("inboundFecReason"),
-                  QString::fromStdString(snapshot.inbound_fec_reason));
-    result.insert(QStringLiteral("inboundFeedbackAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.inbound_feedback_availability)));
-    result.insert(QStringLiteral("inboundFeedbackReason"),
-                  QString::fromStdString(snapshot.inbound_feedback_reason));
-    result.insert(QStringLiteral("outboundRetransmissionAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.outbound_retransmission_availability)));
-    result.insert(QStringLiteral("outboundRetransmissionReason"),
-                  QString::fromStdString(snapshot.outbound_retransmission_reason));
-    result.insert(QStringLiteral("outboundFeedbackAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.outbound_feedback_availability)));
-    result.insert(QStringLiteral("outboundFeedbackReason"),
-                  QString::fromStdString(snapshot.outbound_feedback_reason));
-    result.insert(QStringLiteral("networkRecoveryStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.network_recovery_streams));
-    result.insert(QStringLiteral("inboundRetransmittedPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_retransmitted_packets));
-    result.insert(QStringLiteral("inboundFecPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_fec_packets));
-    result.insert(QStringLiteral("inboundNackCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_nack_count));
-    result.insert(QStringLiteral("inboundPliCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_pli_count));
-    result.insert(QStringLiteral("inboundFirCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_fir_count));
-    result.insert(QStringLiteral("outboundRetransmittedPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_retransmitted_packets));
-    result.insert(QStringLiteral("outboundNackCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_nack_count));
-    result.insert(QStringLiteral("outboundPliCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_pli_count));
-    result.insert(QStringLiteral("outboundFirCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_fir_count));
-    result.insert(QStringLiteral("windowInboundPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_packets));
-    result.insert(QStringLiteral("windowInboundRetransmittedPackets"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_inbound_retransmitted_packets));
-    result.insert(QStringLiteral("windowInboundFecPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_fec_packets));
-    result.insert(QStringLiteral("windowInboundNackCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_nack_count));
-    result.insert(QStringLiteral("windowInboundPliCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_pli_count));
-    result.insert(QStringLiteral("windowInboundFirCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_fir_count));
-    result.insert(QStringLiteral("windowOutboundNackCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_nack_count));
-    result.insert(QStringLiteral("windowOutboundPliCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_pli_count));
-    result.insert(QStringLiteral("windowOutboundFirCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_fir_count));
-    result.insert(QStringLiteral("windowOutboundPackets"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_packets));
-    result.insert(QStringLiteral("windowOutboundRetransmittedPackets"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_outbound_retransmitted_packets));
-    result.insert(QStringLiteral("inboundRetransmittedPacketRatio"),
-                  snapshot.inbound_retransmitted_packet_ratio);
-    result.insert(QStringLiteral("outboundRetransmittedPacketRatio"),
-                  snapshot.outbound_retransmitted_packet_ratio);
-    result.insert(QStringLiteral("mediaPathAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.media_path_availability)));
-    result.insert(QStringLiteral("mediaPathReason"),
-                  QString::fromStdString(snapshot.media_path_reason));
-    result.insert(QStringLiteral("mediaPathMeasurementPoint"),
-                  QString::fromStdString(snapshot.media_path_measurement_point));
-    result.insert(QStringLiteral("selectedMediaTransports"),
-                  QVariant::fromValue<qulonglong>(snapshot.selected_media_transports));
-    result.insert(QStringLiteral("mediaPathSwitches"),
-                  QVariant::fromValue<qulonglong>(snapshot.media_path_switches));
-    result.insert(QStringLiteral("localCandidateTypes"),
-                  QString::fromStdString(snapshot.local_candidate_types));
-    result.insert(QStringLiteral("remoteCandidateTypes"),
-                  QString::fromStdString(snapshot.remote_candidate_types));
-    result.insert(QStringLiteral("localNetworkTypes"),
-                  QString::fromStdString(snapshot.local_network_types));
-    result.insert(QStringLiteral("mediaProtocols"),
-                  QString::fromStdString(snapshot.media_protocols));
-    result.insert(QStringLiteral("relayProtocols"),
-                  QString::fromStdString(snapshot.relay_protocols));
-    result.insert(QStringLiteral("tcpTypes"),
-                  QString::fromStdString(snapshot.tcp_types));
-    result.insert(QStringLiteral("mediaPathRttAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.media_path_rtt_availability)));
-    result.insert(QStringLiteral("mediaPathRttReason"),
-                  QString::fromStdString(snapshot.media_path_rtt_reason));
-    result.insert(QStringLiteral("mediaPathRttMaxMs"),
-                  snapshot.media_path_rtt_max_ms);
-    result.insert(QStringLiteral("mediaBandwidthAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.media_bandwidth_availability)));
-    result.insert(QStringLiteral("mediaBandwidthReason"),
-                  QString::fromStdString(snapshot.media_bandwidth_reason));
-    result.insert(QStringLiteral("mediaAvailableOutgoingBitrateBps"),
-                  snapshot.media_available_outgoing_bitrate_bps);
-    result.insert(QStringLiteral("mediaAvailableIncomingBitrateBps"),
-                  snapshot.media_available_incoming_bitrate_bps);
-    result.insert(QStringLiteral("transportTrafficAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.transport_traffic_availability)));
-    result.insert(QStringLiteral("transportTrafficReason"),
-                  QString::fromStdString(snapshot.transport_traffic_reason));
-    result.insert(QStringLiteral("windowTransportBytesSent"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_transport_bytes_sent));
-    result.insert(QStringLiteral("windowTransportBytesReceived"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_transport_bytes_received));
-    result.insert(QStringLiteral("windowTransportPacketsSent"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_transport_packets_sent));
-    result.insert(QStringLiteral("windowTransportPacketsReceived"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.window_transport_packets_received));
-    result.insert(QStringLiteral("transportStateAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.transport_state_availability)));
-    result.insert(QStringLiteral("transportStateReason"),
-                  QString::fromStdString(snapshot.transport_state_reason));
-    result.insert(QStringLiteral("transportDtlsStates"),
-                  QString::fromStdString(snapshot.transport_dtls_states));
-    result.insert(QStringLiteral("transportConnectivityStates"),
-                  QString::fromStdString(snapshot.transport_connectivity_states));
-    result.insert(QStringLiteral("transportRoles"),
-                  QString::fromStdString(snapshot.transport_roles));
-    result.insert(QStringLiteral("localDeviceContinuityAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.local_device_continuity_availability)));
-    result.insert(QStringLiteral("localDeviceContinuityReason"),
-                  QString::fromStdString(snapshot.local_device_continuity_reason));
-    result.insert(QStringLiteral("localDeviceContinuityAlgorithm"),
-                  QString::fromStdString(snapshot.local_device_continuity_algorithm));
-    result.insert(QStringLiteral("expectedLocalDeviceStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.expected_local_device_streams));
-    result.insert(QStringLiteral("activeLocalDeviceStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.active_local_device_streams));
-    result.insert(QStringLiteral("localDeviceUnexpectedStops"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_device_unexpected_stops));
-    result.insert(QStringLiteral("localDeviceInterruptionDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.local_device_interruption_duration_ms));
-    result.insert(QStringLiteral("localDeviceFormatChanges"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_device_format_changes));
-    result.insert(QStringLiteral("localDeviceClockResets"),
-                  QVariant::fromValue<qulonglong>(snapshot.local_device_clock_resets));
-    result.insert(QStringLiteral("deviceOpenAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.device_open_availability)));
-    result.insert(QStringLiteral("deviceOpenReason"),
-                  QString::fromStdString(snapshot.device_open_reason));
-    result.insert(QStringLiteral("deviceHotplugAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.device_hotplug_availability)));
-    result.insert(QStringLiteral("deviceHotplugReason"),
-                  QString::fromStdString(snapshot.device_hotplug_reason));
-    result.insert(QStringLiteral("deviceFailureAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.device_failure_availability)));
-    result.insert(QStringLiteral("deviceFailureReason"),
-                  QString::fromStdString(snapshot.device_failure_reason));
-    result.insert(QStringLiteral("deviceSwitchAttempts"),
-                  QVariant::fromValue<qulonglong>(snapshot.device_switch_attempts));
-    result.insert(QStringLiteral("deviceSwitchSuccesses"),
-                  QVariant::fromValue<qulonglong>(snapshot.device_switch_successes));
-    result.insert(QStringLiteral("deviceSwitchFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.device_switch_failures));
-    result.insert(QStringLiteral("deviceSwitchTimeouts"),
-                  QVariant::fromValue<qulonglong>(snapshot.device_switch_timeouts));
-    result.insert(QStringLiteral("deviceStateAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.device_state_availability)));
-    result.insert(QStringLiteral("deviceStateReason"),
-                  QString::fromStdString(snapshot.device_state_reason));
-    result.insert(QStringLiteral("microphoneRequested"), snapshot.microphone_requested);
-    result.insert(QStringLiteral("microphoneEffective"), snapshot.microphone_effective);
-    result.insert(QStringLiteral("cameraRequested"), snapshot.camera_requested);
-    result.insert(QStringLiteral("cameraEffective"), snapshot.camera_effective);
-    result.insert(QStringLiteral("cameraSourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.camera_source_availability)));
-    result.insert(QStringLiteral("cameraRtcAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.camera_rtc_availability)));
-    result.insert(QStringLiteral("cameraPipelineActive"), snapshot.camera_pipeline_active);
-    result.insert(QStringLiteral("cameraRoomGeneration"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_room_generation));
-    result.insert(QStringLiteral("cameraPublicationEpoch"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_publication_epoch));
-    result.insert(QStringLiteral("cameraSourceFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_source_frames));
-    result.insert(QStringLiteral("cameraRtcInputFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_rtc_input_frames));
-    result.insert(QStringLiteral("cameraRtcOutputFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_rtc_output_frames));
-    result.insert(QStringLiteral("cameraRtcDroppedFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.camera_rtc_dropped_frames));
-    result.insert(QStringLiteral("actualCaptureWidth"), snapshot.actual_capture_width);
-    result.insert(QStringLiteral("actualCaptureHeight"), snapshot.actual_capture_height);
-    result.insert(QStringLiteral("actualCaptureSampleRate"),
-                  snapshot.actual_capture_sample_rate);
-    result.insert(QStringLiteral("actualCaptureChannels"),
-                  snapshot.actual_capture_channels);
-    result.insert(QStringLiteral("firstVideoAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.remote_video_first_frame_availability)));
-    result.insert(QStringLiteral("firstVideoReason"),
-                  QString::fromStdString(snapshot.remote_video_first_frame_reason));
-    result.insert(QStringLiteral("firstVideoMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.remote_video_first_frame_measurement_point));
-    result.insert(QStringLiteral("remoteVideoBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_video_bindings));
-    result.insert(QStringLiteral("remoteVideoFirstFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_video_first_frames));
-    result.insert(QStringLiteral("staleBindingFrameDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stale_binding_frame_drops));
-    result.insert(QStringLiteral("roomConnectToFirstDecodedMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.room_connect_to_first_decoded_ms));
-    result.insert(QStringLiteral("lastConnectToFirstDecodedMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_connect_to_first_decoded_ms));
-    result.insert(QStringLiteral("lastSubscribeToFirstDecodedMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_subscribe_to_first_decoded_ms));
-    result.insert(QStringLiteral("firstSubscribeToFirstDecodedMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.first_subscribe_to_first_decoded_ms));
-    result.insert(QStringLiteral("lastDecodedWidth"), snapshot.last_decoded_width);
-    result.insert(QStringLiteral("lastDecodedHeight"), snapshot.last_decoded_height);
-    result.insert(QStringLiteral("nativeVideoFreezeAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.native_video_freeze_availability)));
-    result.insert(QStringLiteral("nativeVideoFreezeReason"),
-                  QString::fromStdString(snapshot.native_video_freeze_reason));
-    result.insert(QStringLiteral("nativeVideoFreezeMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.native_video_freeze_measurement_point));
-    result.insert(QStringLiteral("nativeVideoStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.native_video_streams));
-    result.insert(QStringLiteral("nativeVideoFreezeCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.native_video_freeze_count));
-    result.insert(QStringLiteral("nativeVideoFreezeDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.native_video_freeze_duration_ms));
-    result.insert(QStringLiteral("videoQualityLimitationAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.video_quality_limitation_availability)));
-    result.insert(QStringLiteral("videoQualityLimitationReason"),
-                  QString::fromStdString(snapshot.video_quality_limitation_reason));
-    result.insert(QStringLiteral("videoQualityLimitationCurrent"),
-                  QString::fromStdString(snapshot.video_quality_limitation_current));
-    result.insert(QStringLiteral("videoQualityNoneDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.video_quality_none_duration_ms));
-    result.insert(QStringLiteral("videoQualityCpuDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.video_quality_cpu_duration_ms));
-    result.insert(QStringLiteral("videoQualityBandwidthDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.video_quality_bandwidth_duration_ms));
-    result.insert(QStringLiteral("videoQualityOtherDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.video_quality_other_duration_ms));
-    result.insert(QStringLiteral("windowVideoQualityCpuDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.window_video_quality_cpu_duration_ms));
-    result.insert(QStringLiteral("windowVideoQualityBandwidthDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.window_video_quality_bandwidth_duration_ms));
-    result.insert(QStringLiteral("videoQualityResolutionChanges"),
-                  QVariant::fromValue<qlonglong>(snapshot.video_quality_resolution_changes));
-    result.insert(QStringLiteral("windowVideoQualityResolutionChanges"),
-                  QVariant::fromValue<qlonglong>(snapshot.window_video_quality_resolution_changes));
-    result.insert(QStringLiteral("outboundVideoWidth"), snapshot.outbound_video_width);
-    result.insert(QStringLiteral("outboundVideoHeight"), snapshot.outbound_video_height);
-    result.insert(QStringLiteral("outboundVideoFps"), snapshot.outbound_video_fps);
-    result.insert(QStringLiteral("videoPipelineAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.video_pipeline_availability)));
-    result.insert(QStringLiteral("videoPipelineReason"),
-                  QString::fromStdString(snapshot.video_pipeline_reason));
-    result.insert(QStringLiteral("inboundVideoFramesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_video_frames_received));
-    result.insert(QStringLiteral("inboundVideoFramesDecoded"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_video_frames_decoded));
-    result.insert(QStringLiteral("inboundVideoFramesDropped"),
-                  QVariant::fromValue<qulonglong>(snapshot.inbound_video_frames_dropped));
-    result.insert(QStringLiteral("outboundVideoFramesEncoded"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_video_frames_encoded));
-    result.insert(QStringLiteral("outboundVideoFramesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.outbound_video_frames_sent));
-    result.insert(QStringLiteral("windowInboundVideoFramesReceived"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_video_frames_received));
-    result.insert(QStringLiteral("windowInboundVideoFramesDecoded"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_video_frames_decoded));
-    result.insert(QStringLiteral("windowInboundVideoFramesDropped"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_inbound_video_frames_dropped));
-    result.insert(QStringLiteral("windowOutboundVideoFramesEncoded"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_video_frames_encoded));
-    result.insert(QStringLiteral("windowOutboundVideoFramesSent"),
-                  QVariant::fromValue<qulonglong>(snapshot.window_outbound_video_frames_sent));
-    result.insert(QStringLiteral("inboundVideoFrameDropRatio"),
-                  snapshot.inbound_video_frame_drop_ratio);
-    result.insert(QStringLiteral("inboundVideoWidth"), snapshot.inbound_video_width);
-    result.insert(QStringLiteral("inboundVideoHeight"), snapshot.inbound_video_height);
-    result.insert(QStringLiteral("inboundVideoFps"), snapshot.inbound_video_fps);
-    result.insert(QStringLiteral("videoSourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.video_source_availability)));
-    result.insert(QStringLiteral("videoSourceReason"),
-                  QString::fromStdString(snapshot.video_source_reason));
-    result.insert(QStringLiteral("videoSourceStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_source_streams));
-    result.insert(QStringLiteral("videoSourceWidth"), snapshot.video_source_width);
-    result.insert(QStringLiteral("videoSourceHeight"), snapshot.video_source_height);
-    result.insert(QStringLiteral("videoSourceFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_source_frames));
-    result.insert(QStringLiteral("videoSourceFps"), snapshot.video_source_fps);
-    result.insert(QStringLiteral("videoSourceVsEncodedFpsDelta"),
-                  snapshot.video_source_vs_encoded_fps_delta_available
-                      ? QVariant(snapshot.video_source_vs_encoded_fps_delta)
-                      : QVariant());
-    result.insert(QStringLiteral("videoCodecAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.video_codec_availability)));
-    result.insert(QStringLiteral("videoCodecReason"),
-                  QString::fromStdString(snapshot.video_codec_reason));
-    result.insert(QStringLiteral("inboundVideoCodecs"),
-                  QString::fromStdString(snapshot.inbound_video_codecs));
-    result.insert(QStringLiteral("outboundVideoCodecs"),
-                  QString::fromStdString(snapshot.outbound_video_codecs));
-    result.insert(QStringLiteral("decoderImplementations"),
-                  QString::fromStdString(snapshot.decoder_implementations));
-    result.insert(QStringLiteral("encoderImplementations"),
-                  QString::fromStdString(snapshot.encoder_implementations));
-    result.insert(QStringLiteral("decoderPowerEfficiency"),
-                  QString::fromStdString(snapshot.decoder_power_efficiency));
-    result.insert(QStringLiteral("encoderPowerEfficiency"),
-                  QString::fromStdString(snapshot.encoder_power_efficiency));
-    result.insert(QStringLiteral("outboundVideoLayers"),
-                  QString::fromStdString(snapshot.outbound_video_layers));
-    result.insert(QStringLiteral("videoPublishPlanAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.video_publish_plan_availability)));
-    result.insert(QStringLiteral("videoPublishPlanReason"),
-                  QString::fromStdString(snapshot.video_publish_plan_reason));
-    result.insert(QStringLiteral("videoPublishRequestedCodecs"),
-                  QString::fromStdString(snapshot.video_publish_requested_codecs));
-    result.insert(QStringLiteral("videoPublishEffectiveCodecs"),
-                  QString::fromStdString(snapshot.video_publish_effective_codecs));
-    result.insert(QStringLiteral("videoPublishObservedCodecs"),
-                  QString::fromStdString(snapshot.video_publish_observed_codecs));
-    result.insert(QStringLiteral("videoPublishFallbackReasons"),
-                  QString::fromStdString(snapshot.video_publish_fallback_reasons));
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-    QVariantList linux_encoders;
-    for (std::size_t index = 0; index < snapshot.linux_video_encoders.row_count; ++index) {
-        const auto& observation = snapshot.linux_video_encoders.rows[index];
-        const auto text = [](std::string_view value) {
-            return QString::fromLatin1(value.data(), static_cast<int>(value.size()));
-        };
-        QVariantMap encoder;
-        encoder.insert(QStringLiteral("source"), observation.source == livekit::telemetry::CodecSenderSource::Camera
-            ? QStringLiteral("camera") : (observation.source == livekit::telemetry::CodecSenderSource::ScreenShare
-                ? QStringLiteral("screen") : QStringLiteral("unknown")));
-        encoder.insert(QStringLiteral("requestedBackend"), text(
-            livekit::telemetry::LinuxVideoEncoderBackendText(observation.requested_backend)));
-        encoder.insert(QStringLiteral("encoder"), text(
-            livekit::telemetry::CodecSenderEncoderText(observation.encoder)));
-        encoder.insert(QStringLiteral("state"), text(
-            livekit::telemetry::LinuxVideoEncoderStateText(observation.state)));
-        encoder.insert(QStringLiteral("capabilityReason"), text(
-            livekit::LinuxEncoderCapabilityReasonText(observation.capability_reason)));
-        linux_encoders.push_back(encoder);
-    }
-    result.insert(QStringLiteral("linuxVideoEncoders"), linux_encoders);
-    result.insert(QStringLiteral("linuxVideoEncodersOverflow"), snapshot.linux_video_encoders.overflow);
-#endif
-    result.insert(QStringLiteral("videoPublishSources"),
-                  QString::fromStdString(snapshot.video_publish_sources));
-    result.insert(QStringLiteral("videoPublishDirection"),
-                  QString::fromStdString(snapshot.video_publish_direction));
-    result.insert(QStringLiteral("videoPublishGenerations"),
-                  QString::fromStdString(snapshot.video_publish_generations));
-    result.insert(QStringLiteral("videoPublishModes"),
-                  QString::fromStdString(snapshot.video_publish_modes));
-    result.insert(QStringLiteral("videoPublishResolvedProfiles"),
-                  QString::fromStdString(snapshot.video_publish_resolved_profiles));
-    result.insert(QStringLiteral("videoPublishObservedProfiles"),
-                  QString::fromStdString(snapshot.video_publish_observed_profiles));
-    result.insert(QStringLiteral("videoPublishEncoderImplementations"),
-                  QString::fromStdString(
-                      snapshot.video_publish_encoder_implementations));
-    result.insert(QStringLiteral("videoPublishResolvedScalability"),
-                  QString::fromStdString(
-                      snapshot.video_publish_resolved_scalability));
-    result.insert(QStringLiteral("videoPublishObservedScalability"),
-                  QString::fromStdString(
-                      snapshot.video_publish_observed_scalability));
-    result.insert(QStringLiteral("videoProcessingAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.video_processing_availability)));
-    result.insert(QStringLiteral("videoProcessingReason"),
-                  QString::fromStdString(snapshot.video_processing_reason));
-    result.insert(QStringLiteral("videoDecodeMsPerFrame"),
-                  snapshot.video_decode_ms_per_frame);
-    result.insert(QStringLiteral("videoSendQueueMsPerPacket"),
-                  snapshot.video_send_queue_ms_per_packet >= 0.0 ? QVariant(snapshot.video_send_queue_ms_per_packet) : QVariant());
-    result.insert(QStringLiteral("videoAssemblyMsPerFrame"),
-                  snapshot.video_assembly_ms_per_frame >= 0.0 ? QVariant(snapshot.video_assembly_ms_per_frame) : QVariant());
-    result.insert(QStringLiteral("videoJitterBufferMsPerFrame"),
-                  snapshot.video_jitter_buffer_ms_per_frame >= 0.0 ? QVariant(snapshot.video_jitter_buffer_ms_per_frame) : QVariant());
-    result.insert(QStringLiteral("videoEncodeMsPerFrame"),
-                  snapshot.video_encode_ms_per_frame);
-    result.insert(QStringLiteral("reconnectVideoAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.reconnect_video_availability)));
-    result.insert(QStringLiteral("reconnectVideoReason"),
-                  QString::fromStdString(snapshot.reconnect_video_reason));
-    result.insert(QStringLiteral("reconnectVideoMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.reconnect_video_measurement_point));
-    result.insert(QStringLiteral("reconnectVideoExpected"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_video_expected));
-    result.insert(QStringLiteral("reconnectVideoRecovered"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_video_recovered));
-    result.insert(QStringLiteral("reconnectExpectationChanges"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_expectation_changes));
-    result.insert(QStringLiteral("reconnectMediaTimeouts"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_media_timeouts));
-    result.insert(QStringLiteral("lastReconnectSignalingMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_signaling_ms));
-    result.insert(QStringLiteral("lastReconnectFirstVideoMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_first_video_ms));
-    result.insert(QStringLiteral("lastReconnectStableVideoMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_stable_video_ms));
-    result.insert(QStringLiteral("lastReconnectMediaInterruptionMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_media_interruption_ms));
-    result.insert(QStringLiteral("firstAudioAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.remote_audio_first_frame_availability)));
-    result.insert(QStringLiteral("firstAudioReason"),
-                  QString::fromStdString(snapshot.remote_audio_first_frame_reason));
-    result.insert(QStringLiteral("firstAudioMeasurementPoint"),
-                  QString::fromStdString(
-                      snapshot.remote_audio_first_frame_measurement_point));
-    result.insert(QStringLiteral("remoteAudioBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_audio_bindings));
-    result.insert(QStringLiteral("remoteAudioFirstFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.remote_audio_first_frames));
-    result.insert(QStringLiteral("staleAudioBindingDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stale_audio_binding_drops));
-    result.insert(QStringLiteral("lastSubscribeToFirstPcmMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_subscribe_to_first_pcm_ms));
-    result.insert(QStringLiteral("firstSubscribeToFirstPcmMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.first_subscribe_to_first_pcm_ms));
-    result.insert(QStringLiteral("lastAudioSampleRate"), snapshot.last_audio_sample_rate);
-    result.insert(QStringLiteral("lastAudioChannels"), snapshot.last_audio_channels);
-    result.insert(QStringLiteral("audioQualityAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.audio_quality_availability)));
-    result.insert(QStringLiteral("audioQualityReason"),
-                  QString::fromStdString(snapshot.audio_quality_reason));
-    result.insert(QStringLiteral("audioQualityMeasurementPoint"),
-                  QString::fromStdString(snapshot.audio_quality_measurement_point));
-    result.insert(QStringLiteral("audioConcealmentAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.audio_concealment_availability)));
-    result.insert(QStringLiteral("audioConcealmentReason"),
-                  QString::fromStdString(snapshot.audio_concealment_reason));
-    result.insert(QStringLiteral("audioJitterBufferAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.audio_jitter_buffer_availability)));
-    result.insert(QStringLiteral("audioJitterBufferReason"),
-                  QString::fromStdString(snapshot.audio_jitter_buffer_reason));
-    result.insert(QStringLiteral("audioTimeStretchAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.audio_time_stretch_availability)));
-    result.insert(QStringLiteral("audioTimeStretchReason"),
-                  QString::fromStdString(snapshot.audio_time_stretch_reason));
-    result.insert(QStringLiteral("audioStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_streams));
-    result.insert(QStringLiteral("audioWindowSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_window_samples));
-    result.insert(QStringLiteral("audioWindowConcealedSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_window_concealed_samples));
-    result.insert(QStringLiteral("audioWindowSilentConcealedSamples"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.audio_window_silent_concealed_samples));
-    result.insert(QStringLiteral("audioWindowConcealmentEvents"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.audio_window_concealment_events));
-    result.insert(QStringLiteral("audioConcealedRatio"), snapshot.audio_concealed_ratio);
-    result.insert(QStringLiteral("audioNonSilentConcealedRatio"),
-                  snapshot.audio_non_silent_concealed_ratio);
-    result.insert(QStringLiteral("audioJitterBufferDelayMs"),
-                  snapshot.audio_jitter_buffer_delay_ms);
-    result.insert(QStringLiteral("audioJitterBufferTargetDelayMs"),
-                  snapshot.audio_jitter_buffer_target_delay_ms);
-    result.insert(QStringLiteral("audioJitterBufferMinimumDelayMs"),
-                  snapshot.audio_jitter_buffer_minimum_delay_ms);
-    result.insert(QStringLiteral("audioInsertedSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_inserted_samples));
-    result.insert(QStringLiteral("audioRemovedSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_removed_samples));
-    result.insert(QStringLiteral("audioInsertedRatio"), snapshot.audio_inserted_ratio);
-    result.insert(QStringLiteral("audioRemovedRatio"), snapshot.audio_removed_ratio);
-    result.insert(QStringLiteral("audioSourceAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.audio_source_availability)));
-    result.insert(QStringLiteral("audioSourceReason"),
-                  QString::fromStdString(snapshot.audio_source_reason));
-    result.insert(QStringLiteral("audioEchoAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.audio_echo_availability)));
-    result.insert(QStringLiteral("audioEchoReason"),
-                  QString::fromStdString(snapshot.audio_echo_reason));
-    result.insert(QStringLiteral("audioSourceStreams"),
-                  QVariant::fromValue<qulonglong>(snapshot.audio_source_streams));
-    result.insert(QStringLiteral("audioSourceLevel"), snapshot.audio_source_level);
-    result.insert(QStringLiteral("audioSourceEchoReturnLossDb"),
-                  snapshot.audio_echo_return_loss_available
-                      ? QVariant(snapshot.audio_echo_return_loss_db)
-                      : QVariant());
-    result.insert(QStringLiteral("audioSourceEchoReturnLossEnhancementDb"),
-                  snapshot.audio_echo_return_loss_enhancement_available
-                      ? QVariant(snapshot.audio_echo_return_loss_enhancement_db)
-                      : QVariant());
-    result.insert(QStringLiteral("reconnectAudioAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.reconnect_audio_availability)));
-    result.insert(QStringLiteral("reconnectAudioReason"),
-                  QString::fromStdString(snapshot.reconnect_audio_reason));
-    result.insert(QStringLiteral("reconnectAudioExpected"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_audio_expected));
-    result.insert(QStringLiteral("reconnectAudioRecovered"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_audio_recovered));
-    result.insert(QStringLiteral("lastReconnectFirstAudioMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_first_audio_ms));
-    result.insert(QStringLiteral("lastReconnectStableAudioMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_stable_audio_ms));
-    result.insert(QStringLiteral("lastReconnectAudioInterruptionMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_audio_interruption_ms));
-    result.insert(QStringLiteral("renderFirstFrameAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.render_first_frame_availability)));
-    result.insert(QStringLiteral("renderFirstFrameReason"),
-                  QString::fromStdString(snapshot.render_first_frame_reason));
-    result.insert(QStringLiteral("renderMeasurementPoint"),
-                  QString::fromStdString(snapshot.render_first_frame_measurement_point));
-    result.insert(QStringLiteral("renderBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_bindings));
-    result.insert(QStringLiteral("uniqueRenderSubmits"),
-                  QVariant::fromValue<qulonglong>(snapshot.unique_render_submits));
-    result.insert(QStringLiteral("staleRenderBindingDrops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stale_render_binding_drops));
-    result.insert(QStringLiteral("lastDecodeToRenderMs"), QVariant::fromValue<qlonglong>(snapshot.last_decode_to_render_ms));
-    result.insert(QStringLiteral("lastSubscribeToFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_subscribe_to_first_render_ms));
-    result.insert(QStringLiteral("lastConnectToFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_connect_to_first_render_ms));
-    result.insert(QStringLiteral("lastAdmissionToFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_admission_to_first_render_ms));
-    result.insert(QStringLiteral("firstAdmissionToFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.first_admission_to_first_render_ms));
-    result.insert(QStringLiteral("firstSubscribeToFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.first_subscribe_to_first_render_ms));
-    result.insert(QStringLiteral("renderAverageIntervalMs"),
-                  snapshot.render_average_interval_ms);
-    result.insert(QStringLiteral("renderMaximumIntervalMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_maximum_interval_ms));
-    result.insert(QStringLiteral("renderIntervalP50Ms"), snapshot.render_interval_p50_ms);
-    result.insert(QStringLiteral("renderIntervalP95Ms"), snapshot.render_interval_p95_ms);
-    result.insert(QStringLiteral("renderIntervalP99Ms"), snapshot.render_interval_p99_ms);
-    result.insert(QStringLiteral("renderSubmitFps"), snapshot.render_submit_fps);
-    result.insert(QStringLiteral("renderFrameAgeAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.render_frame_age_availability)));
-    result.insert(QStringLiteral("renderFrameAgeReason"),
-                  QString::fromStdString(snapshot.render_frame_age_reason));
-    result.insert(QStringLiteral("renderAverageFrameAgeMs"),
-                  snapshot.render_average_frame_age_ms);
-    result.insert(QStringLiteral("renderMaximumFrameAgeMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_maximum_frame_age_ms));
-    result.insert(QStringLiteral("renderTargetIntervalMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_target_interval_ms));
-    result.insert(QStringLiteral("renderExpectedBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_expected_bindings));
-    result.insert(QStringLiteral("renderHiddenBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_hidden_bindings));
-    result.insert(QStringLiteral("renderMinimizedBindings"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_minimized_bindings));
-    result.insert(QStringLiteral("renderPolicySkippedFrames"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_policy_skipped_frames));
-    result.insert(QStringLiteral("renderStallAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.render_stall_availability)));
-    result.insert(QStringLiteral("renderStallReason"),
-                  QString::fromStdString(snapshot.render_stall_reason));
-    result.insert(QStringLiteral("renderStallAlgorithm"),
-                  QString::fromStdString(snapshot.render_stall_algorithm));
-    result.insert(QStringLiteral("renderStallCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_stall_count));
-    result.insert(QStringLiteral("renderStallDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_stall_duration_ms));
-    result.insert(QStringLiteral("renderLongestStallMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_longest_stall_ms));
-    result.insert(QStringLiteral("renderExpectedDurationMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_expected_duration_ms));
-    result.insert(QStringLiteral("renderStallRatio"), snapshot.render_stall_ratio);
-    result.insert(QStringLiteral("renderStallActive"), snapshot.render_stall_active);
-    result.insert(QStringLiteral("renderStageAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.render_stage_availability)));
-    result.insert(QStringLiteral("renderStageReason"),
-                  QString::fromStdString(snapshot.render_stage_reason));
-    result.insert(QStringLiteral("renderConvertSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_convert_samples));
-    result.insert(QStringLiteral("renderConvertTotalUs"), QVariant::fromValue<qlonglong>(snapshot.render_convert_total_us));
-    result.insert(QStringLiteral("renderConvertMaxUs"), QVariant::fromValue<qlonglong>(snapshot.render_convert_max_us));
-    result.insert(QStringLiteral("renderUploadSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_upload_samples));
-    result.insert(QStringLiteral("renderUploadTotalUs"), QVariant::fromValue<qlonglong>(snapshot.render_upload_total_us));
-    result.insert(QStringLiteral("renderUploadMaxUs"), QVariant::fromValue<qlonglong>(snapshot.render_upload_max_us));
-    result.insert(QStringLiteral("renderDrawSamples"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_draw_samples));
-    result.insert(QStringLiteral("renderDrawTotalUs"), QVariant::fromValue<qlonglong>(snapshot.render_draw_total_us));
-    result.insert(QStringLiteral("renderDrawMaxUs"), QVariant::fromValue<qlonglong>(snapshot.render_draw_max_us));
-    result.insert(QStringLiteral("renderPresentBlockSamples"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.render_present_block_samples));
-    result.insert(QStringLiteral("renderPresentBlockTotalUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_present_block_total_us));
-    result.insert(QStringLiteral("renderPresentBlockMaxUs"),
-                  QVariant::fromValue<qlonglong>(snapshot.render_present_block_max_us));
-    result.insert(QStringLiteral("renderGpuExecutionAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.render_gpu_execution_availability)));
-    result.insert(QStringLiteral("renderGpuExecutionReason"),
-                  QString::fromStdString(snapshot.render_gpu_execution_reason));
-    result.insert(QStringLiteral("renderPipelineAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.render_pipeline_availability)));
-    result.insert(QStringLiteral("renderPipelineReason"),
-                  QString::fromStdString(snapshot.render_pipeline_reason));
-    result.insert(QStringLiteral("renderRouterSubmitted"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_submitted));
-    result.insert(QStringLiteral("renderRouterReplaced"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_replaced));
-    result.insert(QStringLiteral("renderRouterRejectedGeneration"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_rejected_generation));
-    result.insert(QStringLiteral("renderRouterRejectedBinding"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_rejected_binding));
-    result.insert(QStringLiteral("renderRouterDroppedInvalid"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_dropped_invalid));
-    result.insert(QStringLiteral("renderRouterDroppedCapacity"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_router_dropped_capacity));
-    result.insert(QStringLiteral("renderQtConversionFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_qt_conversion_failures));
-    result.insert(QStringLiteral("renderDeliveredToGpu"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_delivered_to_gpu));
-    result.insert(QStringLiteral("renderDeliveredToQtCpu"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_delivered_to_qt_cpu));
-    result.insert(QStringLiteral("renderRejectedTrackAttachments"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.render_rejected_track_attachments));
-    result.insert(QStringLiteral("renderAttachedTrackCount"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_attached_track_count));
-    result.insert(QStringLiteral("renderRequestedBackend"),
-                  QString::fromStdString(snapshot.render_requested_backend));
-    result.insert(QStringLiteral("renderActualBackend"),
-                  QString::fromStdString(snapshot.render_actual_backend));
-    result.insert(QStringLiteral("renderGpuFailure"),
-                  QString::fromStdString(snapshot.render_gpu_failure));
-    result.insert(QStringLiteral("renderFallbackReason"),
-                  QString::fromStdString(snapshot.render_fallback_reason));
-    result.insert(QStringLiteral("renderBackendFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_backend_failures));
-    result.insert(QStringLiteral("renderBackendFallbacks"),
-                  QVariant::fromValue<qulonglong>(snapshot.render_backend_fallbacks));
-    result.insert(QStringLiteral("videoPolicyAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.video_policy_availability)));
-    result.insert(QStringLiteral("videoPolicyReason"),
-                  QString::fromStdString(snapshot.video_policy_reason));
-    result.insert(QStringLiteral("videoPolicyCoordinatorSession"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_coordinator_session));
-    result.insert(QStringLiteral("videoPolicyNativeRoomGeneration"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_native_room_generation));
-    result.insert(QStringLiteral("videoPolicyCatalogRevision"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_catalog_revision));
-    result.insert(QStringLiteral("videoPolicyRevision"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_policy_revision));
-    result.insert(QStringLiteral("videoPolicyStageContent"),
-                  QString::fromStdString(snapshot.video_policy_stage_content));
-    result.insert(QStringLiteral("videoPolicySelectionReason"),
-                  QString::fromStdString(snapshot.video_policy_selection_reason));
-    result.insert(QStringLiteral("videoPolicyRetired"),
-                  snapshot.video_policy_retired);
-    result.insert(QStringLiteral("videoPolicyRequested"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_policy_requested));
-    result.insert(QStringLiteral("videoPolicySelected"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_policy_selected));
-    result.insert(QStringLiteral("videoPolicyActual"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_policy_actual));
-    result.insert(QStringLiteral("videoPolicyBound"),
-                  QVariant::fromValue<qulonglong>(snapshot.video_policy_bound));
-    result.insert(QStringLiteral("videoPolicySelectedNotRequested"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_selected_not_requested));
-    result.insert(QStringLiteral("videoPolicySelectedNotActual"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_selected_not_actual));
-    result.insert(QStringLiteral("videoPolicyActualNotSelected"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_actual_not_selected));
-    result.insert(QStringLiteral("videoPolicySelectedNotBound"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_selected_not_bound));
-    result.insert(QStringLiteral("videoPolicyBoundNotSelected"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_bound_not_selected));
-    result.insert(QStringLiteral("videoPolicyStaleUpdates"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.video_policy_stale_updates));
-    result.insert(QStringLiteral("reconnectRenderAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(snapshot.reconnect_render_availability)));
-    result.insert(QStringLiteral("reconnectRenderReason"),
-                  QString::fromStdString(snapshot.reconnect_render_reason));
-    result.insert(QStringLiteral("reconnectRenderExpected"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_render_expected));
-    result.insert(QStringLiteral("reconnectRenderRecovered"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_render_recovered));
-    result.insert(QStringLiteral("lastReconnectFirstRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_first_render_ms));
-    result.insert(QStringLiteral("lastReconnectStableRenderMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_stable_render_ms));
-    result.insert(QStringLiteral("lastReconnectRenderInterruptionMs"),
-                  QVariant::fromValue<qlonglong>(snapshot.last_reconnect_render_interruption_ms));
-    result.insert(QStringLiteral("reconnectDensityAvailability"), QString::fromLatin1(
-        livekit::telemetry::AvailabilityName(
-            snapshot.reconnect_density_availability)));
-    result.insert(QStringLiteral("reconnectDensityReason"),
-                  QString::fromStdString(snapshot.reconnect_density_reason));
-    result.insert(QStringLiteral("reconnectEpisodes"),
-                  QVariant::fromValue<qulonglong>(snapshot.reconnect_episodes));
-    result.insert(QStringLiteral("reconnectEpisodesPerHour"),
-                  snapshot.reconnect_episodes_per_hour);
-    result.insert(QStringLiteral("stabilityAnomalyDensityAvailability"),
-                  QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                      snapshot.stability_anomaly_density_availability)));
-    result.insert(QStringLiteral("stabilityAnomalyDensityReason"),
-                  QString::fromStdString(
-                      snapshot.stability_anomaly_density_reason));
-    result.insert(QStringLiteral("stabilityAnomalyDensityAlgorithm"),
-                  QString::fromStdString(
-                      snapshot.stability_anomaly_density_algorithm));
-    result.insert(QStringLiteral("stabilityOperationFailures"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.stability_operation_failures));
-    result.insert(QStringLiteral("stabilitySamplerInterruptions"),
-                  QVariant::fromValue<qulonglong>(
-                      snapshot.stability_sampler_interruptions));
-    result.insert(QStringLiteral("stabilityDeviceStops"),
-                  QVariant::fromValue<qulonglong>(snapshot.stability_device_stops));
-    result.insert(QStringLiteral("stabilityMediaFailures"),
-                  QVariant::fromValue<qulonglong>(snapshot.stability_media_failures));
-    result.insert(QStringLiteral("stabilityAnomalies"),
-                  QVariant::fromValue<qulonglong>(snapshot.stability_anomalies));
-    result.insert(QStringLiteral("stabilityAnomaliesPerHour"),
-                  snapshot.stability_anomalies_per_hour);
-    if (const auto store = livekit::telemetry::InstalledTelemetryHistoryStore()) {
-        const auto status = store->Status();
-        result.insert(QStringLiteral("telemetryStorageAvailability"),
-                      QString::fromLatin1(livekit::telemetry::AvailabilityName(
-                          status->availability)));
-        result.insert(QStringLiteral("telemetryStorageReason"),
-                      QString::fromStdString(status->reason));
-        result.insert(QStringLiteral("telemetryHistoryEnabled"),
-                      status->history_enabled);
-        result.insert(QStringLiteral("telemetryHistoryRecords"),
-                      QVariant::fromValue<qulonglong>(status->reports.size()));
-        result.insert(QStringLiteral("telemetryHistoryMemoryBuckets"),
-                      QVariant::fromValue<qulonglong>(status->memory_records));
-        result.insert(QStringLiteral("telemetryHistoryQueueDrops"),
-                      QVariant::fromValue<qulonglong>(status->queue_drops));
-        result.insert(QStringLiteral("telemetryHistoryWriteFailures"),
-                      QVariant::fromValue<qulonglong>(status->write_failures));
-        result.insert(QStringLiteral("telemetryHistoryCorruptReports"),
-                      QVariant::fromValue<qulonglong>(status->corrupt_reports));
-    } else {
-        result.insert(QStringLiteral("telemetryStorageAvailability"),
-                      QStringLiteral("UNSUPPORTED"));
-        result.insert(QStringLiteral("telemetryStorageReason"),
-                      QStringLiteral("history_store_not_installed"));
-        result.insert(QStringLiteral("telemetryHistoryEnabled"), false);
-    }
-    return result;
-}
-
-TopBarTelemetrySummary ProjectTopBarTelemetrySummary(
-    const livekit::telemetry::Snapshot &snapshot) noexcept {
-    TopBarTelemetrySummary out;
-    out.sessionGeneration = snapshot.session_generation;
-    out.revision = snapshot.revision;
-    out.availability = snapshot.availability;
-    out.coverage = snapshot.coverage;
-    out.sampleAgeMs = snapshot.sample_age_ms;
-    out.statsSamplingEnabled = snapshot.stats_sampling_enabled;
-    out.reconnectVideoAvailability = snapshot.reconnect_video_availability;
-    out.reconnectVideoRecovered = snapshot.reconnect_video_recovered;
-    out.reconnectVideoExpected = snapshot.reconnect_video_expected;
-    out.hasData = true;
-    return out;
-}
-
-QVariantMap MeetingCoordinator::currentTelemetrySnapshotProjection() const {
-    if (_latestTelemetrySnapshot) {
-        return ProjectTelemetrySnapshot(*_latestTelemetrySnapshot);
-    }
-    return _detachedPreRoomTelemetryProjection;
-}
-
-enum class OpenMeetingMetadataState {
-    Absent,
-    Valid,
-    Invalid,
-};
-
-struct ParsedOpenMeetingMetadata {
-    OpenMeetingMetadataState state = OpenMeetingMetadataState::Absent;
-    MeetingDetail detail;
-};
-
-static bool ReadOptionalString(
-        const QJsonObject &object, const char *key, QString *value) {
-    if (!object.contains(key)) return true;
-    const auto candidate = object.value(key);
-    if (!candidate.isString()) return false;
-    *value = candidate.toString();
-    return true;
-}
-
-static bool ReadOptionalInt64(
-        const QJsonObject &object, const char *key, int64_t *value) {
-    if (!object.contains(key)) return true;
-    const auto candidate = object.value(key);
-    if (candidate.isDouble()) {
-        *value = candidate.toVariant().toLongLong();
-        return true;
-    }
-    if (candidate.isString()) {
-        bool ok = false;
-        const auto parsed = candidate.toString().toLongLong(&ok);
-        if (ok) {
-            *value = parsed;
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool ReadOptionalBool(
-        const QJsonObject &object, const char *key, bool *value) {
-    if (!object.contains(key)) return true;
-    const auto candidate = object.value(key);
-    if (!candidate.isBool()) return false;
-    *value = candidate.toBool();
-    return true;
-}
-
-static bool ReadOptionalObject(
-        const QJsonObject &object, const char *key, QJsonObject *value) {
-    if (!object.contains(key)) return true;
-    const auto candidate = object.value(key);
-    if (!candidate.isObject()) return false;
-    *value = candidate.toObject();
-    return true;
-}
-
-static ParsedOpenMeetingMetadata ParseOpenMeetingMetadata(const std::string &metadata) {
-    ParsedOpenMeetingMetadata result;
-    if (metadata.empty()) return result;
-
-    QJsonParseError error;
-    const auto document = QJsonDocument::fromJson(
-        QByteArray::fromRawData(metadata.data(), static_cast<int>(metadata.size())), &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject()) return result;
-
-    const auto root = document.object();
-    if (!root.contains(QStringLiteral("detail"))) return result;
-    result.state = OpenMeetingMetadataState::Invalid;
-    if (!root.value(QStringLiteral("detail")).isObject()) return result;
-
-    const auto detailObject = root.value(QStringLiteral("detail")).toObject();
-    QJsonObject info;
-    QJsonObject setting;
-    QJsonObject systemGenerated;
-    QJsonObject creatorDefined;
-    if (!ReadOptionalObject(detailObject, "info", &info) ||
-        !ReadOptionalObject(detailObject, "setting", &setting) ||
-        !ReadOptionalObject(info, "systemGenerated", &systemGenerated) ||
-        !ReadOptionalObject(info, "creatorDefinedMeeting", &creatorDefined)) {
-        return result;
-    }
-
-    auto parsed = MeetingDetail{};
-    parsed.canJoinEarly = false;
-    int64_t scheduledTime = 0;
-    int64_t duration = 0;
-    if (!ReadOptionalString(systemGenerated, "meetingID", &parsed.meetingId) ||
-        !ReadOptionalString(systemGenerated, "creatorUserID", &parsed.creatorUserId) ||
-        !ReadOptionalInt64(systemGenerated, "startTime", &parsed.startTime) ||
-        !ReadOptionalString(creatorDefined, "title", &parsed.meetingName) ||
-        !ReadOptionalString(creatorDefined, "hostUserID", &parsed.hostUserId) ||
-        !ReadOptionalInt64(creatorDefined, "scheduledTime", &scheduledTime) ||
-        !ReadOptionalInt64(creatorDefined, "meetingDuration", &duration)) {
-        return result;
-    }
-
-    if (parsed.startTime == 0) parsed.startTime = scheduledTime;
-    if (parsed.endTime == 0 && parsed.startTime > 0 && duration > 0 &&
-        duration <= std::numeric_limits<int64_t>::max() - parsed.startTime) {
-        parsed.endTime = parsed.startTime + duration;
-    }
-    if (parsed.hostUserId.isEmpty()) parsed.hostUserId = parsed.creatorUserId;
-
-    if (!ReadOptionalBool(setting, "disableMicrophoneOnJoin", &parsed.disableMicrophoneOnJoin) ||
-        !ReadOptionalBool(setting, "disableCameraOnJoin", &parsed.disableCameraOnJoin) ||
-        !ReadOptionalBool(setting, "lockMeeting", &parsed.lockMeeting) ||
-        !ReadOptionalBool(setting, "canParticipantJoinMeetingEarly", &parsed.canJoinEarly)) {
-        return result;
-    }
-
-    const auto authority = cohavora::moderation::ParseRoomAuthorityMetadata(metadata);
-    if (authority.valid) {
-        parsed.coHostUserIds.clear();
-        for (const auto &cid : authority.cohost_user_ids) {
-            const QString qcid = QString::fromStdString(cid);
-            if (!qcid.isEmpty() && qcid != parsed.effectiveHostUserId() &&
-                !parsed.coHostUserIds.contains(qcid)) {
-                parsed.coHostUserIds.push_back(qcid);
-            }
-        }
-        parsed.canParticipantsEnableCamera = authority.can_participants_enable_camera;
-        parsed.canParticipantsUnmuteMicrophone = authority.can_participants_unmute_microphone;
-        parsed.canParticipantsShareScreen = authority.can_participants_share_screen;
-    }
-
-    result.state = OpenMeetingMetadataState::Valid;
-    result.detail = std::move(parsed);
-    return result;
-}
-
 InitialMediaState MeetingCoordinator::resolveInitialMediaState(
         const std::string &metadata,
         const MediaPreferences &preferences) {
-    InitialMediaState result;
-    result.microphoneEnabled = preferences.enableMicrophone;
-    result.videoEnabled = preferences.enableVideo;
-
-    const auto parsed = ParseOpenMeetingMetadata(metadata);
-    result.hasOpenMeetingDetail = parsed.state != OpenMeetingMetadataState::Absent;
-    result.metadataValid = parsed.state != OpenMeetingMetadataState::Invalid;
-    if (parsed.state == OpenMeetingMetadataState::Invalid) {
-        result.microphoneEnabled = false;
-        result.videoEnabled = false;
-        return result;
-    }
-    if (parsed.state == OpenMeetingMetadataState::Valid) {
-        result.detail = parsed.detail;
-        result.microphoneEnabled = preferences.enableMicrophone &&
-            !parsed.detail.disableMicrophoneOnJoin;
-        result.videoEnabled = preferences.enableVideo &&
-            !parsed.detail.disableCameraOnJoin;
-    }
-    return result;
-}
-
-static std::vector<livekit::SystemAudioOutput> DiscoverScreenShareAudioOutputs() {
-    std::vector<livekit::SystemAudioOutput> outputs;
-#if defined(WEBRTC_LINUX) || defined(WEBRTC_WIN)
-    const auto caps = livekit::QuerySystemAudioCapabilities();
-    if (caps.available && caps.supports_output_selection) {
-        try { outputs = livekit::EnumerateSystemAudioOutputs(); } catch (...) {}
-    }
-#endif
-    return outputs;
+    return mc_detail::ResolveInitialMediaState(metadata, preferences);
 }
 
 // ----------------------------------------------------
@@ -1882,12 +271,7 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
     _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
     ensureVideoEffectPipelineAttached();
 
-    _mediaSendTimer = new QTimer(this);
-    connect(_mediaSendTimer, &QTimer::timeout, this, &MeetingCoordinator::processNextMediaSendChunk);
-    _mediaRecoveryTimer = new QTimer(this);
-    _mediaRecoveryTimer->setInterval(1000);
-    connect(_mediaRecoveryTimer, &QTimer::timeout, this, [this] { processMediaRecovery(); });
-    _mediaRecoveryTimer->start();
+    _attachments.initialize();
 
     // Global account state is adjudicated uniformly by SessionManager. Do not emit meetingLeft here
     // so MeetingRoomWindow does not continue calling business HTTP APIs via the normal leave flow.
@@ -1930,11 +314,7 @@ MeetingCoordinator::MeetingCoordinator(SessionManager &sessionManager,
 MeetingCoordinator::~MeetingCoordinator() {
     _uiGate->Revoke();
     _sessionUiGate->Revoke();
-    _remoteAudioObserverList.clear();
-    if (_remoteAudioObservers) {
-        std::lock_guard<std::mutex> lock(_remoteAudioObservers->mutex);
-        _remoteAudioObservers->snapshot.reset();
-    }
+    _remoteAudio->retire();
     invalidateAdmission();
     stopRoomSession();
 }
@@ -1967,33 +347,16 @@ bool MeetingCoordinator::isCoHost() const {
 }
 
 bool MeetingCoordinator::canModerateParticipant(const QString &targetUserId) const {
-    const QString myUserId = _sessionManager.userId().trimmed();
-    const QString target = targetUserId.trimmed();
-    if (myUserId.isEmpty() || target.isEmpty() || target == myUserId) return false;
-    if (target.startsWith(QStringLiteral("lk-agent-"))) return false;
-    std::vector<std::string> cohosts;
-    cohosts.reserve(static_cast<size_t>(_meetingDetail.coHostUserIds.size()));
-    for (const auto &cid : _meetingDetail.coHostUserIds) {
-        cohosts.push_back(cid.toStdString());
-    }
-    return cohavora::moderation::AuthorizeModerationAction(
-        false,
-        myUserId.toStdString(),
-        myUserId.toStdString(),
-        target.toStdString(),
-        _meetingDetail.effectiveHostUserId().toStdString(),
-        cohosts,
-        cohavora::moderation::ModerationActionKind::StreamOperate);
+    return mc_detail::CanModerateParticipant(_meetingDetail, _sessionManager.userId(), targetUserId);
 }
 
 bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source) const {
-    if (!_room || !_room->local_participant()) {
-        return true;
-    }
-    if (!_room->local_participant()->permission().AllowsTrackSource(source)) {
+    const auto local = _room ? _room->local_participant() : nullptr;
+    if (!local) return true;
+    if (!local->permission().AllowsTrackSource(source)) {
         return false;
     }
-    for (const auto &[_, info] : _participants) {
+    for (const auto &[_, info] : _roster.participants) {
         if (info.isLocal) {
             if (!info.permissions.AllowsTrackSource(source)) {
                 return false;
@@ -2001,22 +364,8 @@ bool MeetingCoordinator::canPublishLocalTrackSource(livekit::TrackSource source)
             break;
         }
     }
-    if (!_meetingDetail.meetingId.isEmpty() &&
-        (_currentMeetingId.isEmpty() || _meetingDetail.meetingId == _currentMeetingId) &&
-        !isHostOrCoHost()) {
-        switch (source) {
-        case livekit::TrackSource::Camera:
-            return _meetingDetail.canParticipantsEnableCamera;
-        case livekit::TrackSource::Microphone:
-            return _meetingDetail.canParticipantsUnmuteMicrophone;
-        case livekit::TrackSource::ScreenShareVideo:
-        case livekit::TrackSource::ScreenShareAudio:
-            return _meetingDetail.canParticipantsShareScreen;
-        case livekit::TrackSource::Unknown:
-            break;
-        }
-    }
-    return true;
+    return mc_detail::MetadataAllowsPublication(
+        _meetingDetail, _currentMeetingId, _sessionManager.userId(), source);
 }
 
 bool MeetingCoordinator::canPublishMicrophone() const {
@@ -2033,30 +382,18 @@ bool MeetingCoordinator::authorizeInboundModerationOnUiThread(
     const QString &claimedOperatorId,
     const QString &targetIdentity,
     int actionKind) const {
-    if (actionKind < static_cast<int>(cohavora::moderation::ModerationActionKind::KickOffNotify) ||
-        actionKind > static_cast<int>(cohavora::moderation::ModerationActionKind::Spotlight)) {
-        return false;
-    }
-    std::vector<std::string> cohosts;
-    cohosts.reserve(static_cast<size_t>(_meetingDetail.coHostUserIds.size()));
-    for (const auto &cid : _meetingDetail.coHostUserIds) {
-        cohosts.push_back(cid.toStdString());
-    }
-    return cohavora::moderation::AuthorizeModerationAction(
-        originIsServer,
-        senderIdentity.toStdString(),
-        claimedOperatorId.toStdString(),
-        targetIdentity.toStdString(),
-        _meetingDetail.effectiveHostUserId().toStdString(),
-        cohosts,
-        static_cast<cohavora::moderation::ModerationActionKind>(actionKind));
+    return mc_detail::AuthorizeMeetingAction(_meetingDetail, originIsServer,
+        senderIdentity, claimedOperatorId, targetIdentity, actionKind);
 }
 
 uint64_t MeetingCoordinator::beginAdmission(AdmissionStage stage) {
     if (!_admissionTelemetry.terminal) {
+        const QPointer<MeetingCoordinator> owner(this);
+        const auto previous = _admissionGeneration;
         finishAdmissionTelemetry(
             _admissionTelemetry.generation,
             livekit::telemetry::OperationOutcome::Cancelled);
+        if (!owner || owner->_admissionGeneration != previous) return 0;
     }
     ++_admissionGeneration;
     _admissionStage = stage;
@@ -2100,8 +437,9 @@ uint64_t MeetingCoordinator::beginAdmission(AdmissionStage stage) {
         : stage == AdmissionStage::Creating
             ? livekit::diagnostic::Stage::Creating
             : livekit::diagnostic::Stage::StartingRoom;
+    const auto generation = _admissionGeneration;
     livekit::diagnostic::EmitBusinessEvent(event);
-    return _admissionGeneration;
+    return generation;
 }
 
 HttpRequestContext MeetingCoordinator::admissionHttpContext() const {
@@ -2127,224 +465,16 @@ uint64_t MeetingCoordinator::invalidateAdmission() {
     cancelEncryptionRecovery();
     _admissionEncryption.Revoke();
     if (!_admissionTelemetry.terminal) {
+        const QPointer<MeetingCoordinator> owner(this);
+        const auto previous = _admissionGeneration;
         finishAdmissionTelemetry(
             _admissionTelemetry.generation,
             livekit::telemetry::OperationOutcome::Cancelled);
+        if (!owner || owner->_admissionGeneration != previous) return 0;
     }
     ++_admissionGeneration;
     _admissionStage = AdmissionStage::None;
     return _admissionGeneration;
-}
-
-void MeetingCoordinator::attachAdmissionTelemetry(
-    const std::shared_ptr<livekit::telemetry::SessionTelemetry> &telemetry) {
-    if (!telemetry || _admissionTelemetry.terminal ||
-        _admissionTelemetry.generation != _admissionGeneration) {
-        return;
-    }
-    _admissionTelemetry.telemetry = telemetry;
-    _admissionTelemetry.operationId = telemetry->StartOperation(
-        livekit::telemetry::OperationKind::Admission,
-        "admission",
-        _admissionTelemetry.startedAt,
-        _admissionTelemetry.diagnosticOperationId.toStdString());
-}
-
-void MeetingCoordinator::finishAdmissionTelemetry(
-    uint64_t admissionGeneration,
-    livekit::telemetry::OperationOutcome outcome) {
-    if (_admissionTelemetry.terminal ||
-        _admissionTelemetry.generation != admissionGeneration) {
-        return;
-    }
-    if (_joinTiming && outcome != livekit::telemetry::OperationOutcome::Success &&
-        outcome != livekit::telemetry::OperationOutcome::DegradedSuccess)
-        _joinTiming->Finish(DiagnosticOutcome(outcome));
-    _admissionEncryption.Revoke();
-    const auto finishedAt = std::chrono::steady_clock::now();
-    _admissionTelemetry.terminal = true;
-    livekit::diagnostic::Event event;
-    event.kind = livekit::diagnostic::EventKind::AdmissionTerminal;
-    event.thread_role = livekit::diagnostic::ThreadRole::Ui;
-    event.context.operation_id.Assign(
-        _admissionTelemetry.diagnosticOperationId.toStdString());
-    event.context.anonymous_session_id.Assign(
-        _admissionTelemetry.anonymousSessionId.toStdString());
-    event.context.session_generation = _admissionTelemetry.sessionGeneration;
-    event.context.has_session_generation = true;
-    event.outcome = DiagnosticOutcome(outcome);
-    event.duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        finishedAt - _admissionTelemetry.startedAt).count();
-    livekit::diagnostic::EmitBusinessEvent(event);
-    if (const auto telemetry = _admissionTelemetry.telemetry.lock();
-        telemetry && !_admissionTelemetry.operationId.empty()) {
-        telemetry->FinishOperation(
-            _admissionTelemetry.operationId,
-            livekit::telemetry::OperationKind::Admission,
-            outcome,
-            finishedAt);
-    } else {
-        publishDetachedAdmissionTelemetry(outcome, finishedAt);
-    }
-    auto stability = _admissionTelemetry.stabilityLedger;
-    auto stabilitySessionId = std::move(
-        _admissionTelemetry.stabilitySessionId);
-    _admissionTelemetry.stabilityLedger.reset();
-    if (stability && !stabilitySessionId.empty()) {
-        if (outcome == livekit::telemetry::OperationOutcome::Success ||
-            outcome == livekit::telemetry::OperationOutcome::DegradedSuccess) {
-            if (!_activeStabilitySessionId.empty()) {
-                finishActiveStabilitySession();
-            }
-            _activeStabilityLedger = std::move(stability);
-            _activeStabilitySessionId = std::move(stabilitySessionId);
-        } else {
-            using Terminal = livekit::telemetry::StabilitySessionTerminal;
-            const auto terminal = outcome == livekit::telemetry::OperationOutcome::Timeout
-                ? Terminal::Timeout
-                : outcome == livekit::telemetry::OperationOutcome::Cancelled
-                    ? Terminal::Cancelled
-                    : Terminal::AdmissionFailure;
-            SessionShutdownService::Instance().SubmitCleanup(
-                [stability = std::move(stability), stabilitySessionId = std::move(stabilitySessionId), terminal] {
-                    stability->FinishSession(stabilitySessionId, terminal);
-                });
-        }
-    }
-}
-
-void MeetingCoordinator::finishActiveStabilitySession() {
-    auto stability = std::move(_activeStabilityLedger);
-    auto id = std::exchange(_activeStabilitySessionId, {});
-    if (stability && !id.empty()) {
-        SessionShutdownService::Instance().SubmitCleanup(
-            [stability = std::move(stability), id = std::move(id)] {
-                stability->FinishSession(id, livekit::telemetry::StabilitySessionTerminal::Stopped);
-            });
-    }
-}
-
-void MeetingCoordinator::finishStartupTelemetry(
-    livekit::telemetry::OperationOutcome outcome) {
-    if (_joinTiming && outcome != livekit::telemetry::OperationOutcome::Success &&
-        outcome != livekit::telemetry::OperationOutcome::DegradedSuccess) {
-        _joinTiming->Finish(DiagnosticOutcome(outcome));
-    }
-    if (_startupTelemetryOperationId.empty()) return;
-    livekit::diagnostic::Event event;
-    event.kind = livekit::diagnostic::EventKind::StartupTerminal;
-    event.thread_role = livekit::diagnostic::ThreadRole::Ui;
-    event.context.anonymous_session_id.Assign(
-        _admissionTelemetry.anonymousSessionId.toStdString());
-    event.context.operation_id.Assign(_startupTelemetryOperationId);
-    event.context.parent_operation_id.Assign(
-        _admissionTelemetry.diagnosticOperationId.toStdString());
-    event.context.session_generation = _nextSessionGeneration;
-    event.context.has_session_generation = true;
-    event.stage = livekit::diagnostic::Stage::StartingMedia;
-    event.outcome = DiagnosticOutcome(outcome);
-    livekit::diagnostic::EmitBusinessEvent(event);
-    if (const auto telemetry = _startupTelemetry.lock()) {
-        telemetry->FinishOperation(
-            _startupTelemetryOperationId,
-            livekit::telemetry::OperationKind::Startup,
-            outcome);
-    }
-    _startupTelemetryOperationId.clear();
-    _startupTelemetry.reset();
-}
-
-void MeetingCoordinator::applyContinuousStatsSamplingPreference(bool enabled) {
-    auto session = _sessionRuntime;
-    auto room = _room;
-    if (!session || !room || !_sessionRunning.load(std::memory_order_acquire)) {
-        return;
-    }
-    session->post([session, room, enabled] {
-        auto telemetry = session->telemetry();
-        if (!telemetry) {
-            return;
-        }
-        if (enabled) {
-            if (!telemetry->IsStatsSamplingEnabledOnStrand()) {
-                telemetry->StartStatsSamplingOnStrand(
-                    [weak_room = std::weak_ptr<livekit::Room>(room)](
-                        livekit::telemetry::SessionTelemetry::LateCompletion late_completion)
-                        -> asio::awaitable<livekit::RoomStatsReport> {
-                        if (auto current = weak_room.lock()) {
-                            co_return co_await current->GetStats(std::move(late_completion));
-                        }
-                        co_return livekit::RoomStatsReport{};
-                    });
-            }
-        } else if (telemetry->IsStatsSamplingEnabledOnStrand()) {
-            telemetry->StopStatsSamplingOnStrand();
-            room->ResetPipelineSampling();
-        }
-    });
-}
-
-void MeetingCoordinator::publishDetachedAdmissionTelemetry(
-    livekit::telemetry::OperationOutcome outcome,
-    std::chrono::steady_clock::time_point finishedAt) {
-    const auto durationMs = (std::max)(qint64{0},
-        static_cast<qint64>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            finishedAt - _admissionTelemetry.startedAt).count()));
-    QVariantMap summary;
-    summary.insert(QStringLiteral("kind"), QStringLiteral("admission"));
-    summary.insert(QStringLiteral("started"), QVariant::fromValue<qulonglong>(1));
-    summary.insert(QStringLiteral("terminal"), QVariant::fromValue<qulonglong>(1));
-    summary.insert(QStringLiteral("success"), QVariant::fromValue<qulonglong>(
-        outcome == livekit::telemetry::OperationOutcome::Success ? 1 : 0));
-    summary.insert(QStringLiteral("degradedSuccess"), QVariant::fromValue<qulonglong>(
-        outcome == livekit::telemetry::OperationOutcome::DegradedSuccess ? 1 : 0));
-    summary.insert(QStringLiteral("failure"), QVariant::fromValue<qulonglong>(
-        outcome == livekit::telemetry::OperationOutcome::Failure ? 1 : 0));
-    summary.insert(QStringLiteral("timeout"), QVariant::fromValue<qulonglong>(
-        outcome == livekit::telemetry::OperationOutcome::Timeout ? 1 : 0));
-    summary.insert(QStringLiteral("cancelled"), QVariant::fromValue<qulonglong>(
-        outcome == livekit::telemetry::OperationOutcome::Cancelled ? 1 : 0));
-    summary.insert(QStringLiteral("inflight"), QVariant::fromValue<qulonglong>(0));
-    summary.insert(QStringLiteral("lastDurationMs"), durationMs);
-
-    QVariantMap projection;
-    projection.insert(QStringLiteral("sessionGeneration"),
-                      QVariant::fromValue<qulonglong>(0));
-    projection.insert(QStringLiteral("revision"),
-                      QVariant::fromValue<qulonglong>(++_detachedTelemetryRevision));
-    projection.insert(QStringLiteral("availability"), QStringLiteral("UNKNOWN"));
-    projection.insert(QStringLiteral("reason"), QStringLiteral("admission_pre_room_terminal"));
-    projection.insert(QStringLiteral("sampleAgeMs"), -1);
-    projection.insert(QStringLiteral("coverage"), 0.0);
-    projection.insert(QStringLiteral("operationsStarted"),
-                      QVariant::fromValue<qulonglong>(1));
-    projection.insert(QStringLiteral("operationsTerminal"),
-                      QVariant::fromValue<qulonglong>(1));
-    projection.insert(QStringLiteral("operationsInflight"),
-                      QVariant::fromValue<qulonglong>(0));
-    projection.insert(QStringLiteral("operationsMissingStart"),
-                      QVariant::fromValue<qulonglong>(0));
-    projection.insert(QStringLiteral("operationsDuplicateTerminal"),
-                      QVariant::fromValue<qulonglong>(0));
-    projection.insert(QStringLiteral("operationsKindMismatch"),
-                      QVariant::fromValue<qulonglong>(0));
-    projection.insert(QStringLiteral("operationSummaries"),
-                      QVariantList{summary});
-    _latestTelemetrySnapshot.reset();
-    _detachedPreRoomTelemetryProjection = projection;
-    TopBarTelemetrySummary topBarSummary;
-    topBarSummary.sessionGeneration = 0;
-    topBarSummary.revision = _detachedTelemetryRevision;
-    topBarSummary.availability = livekit::telemetry::Availability::Unknown;
-    topBarSummary.coverage = 0.0;
-    topBarSummary.sampleAgeMs = -1;
-    topBarSummary.hasData = true;
-    emit topBarTelemetryChanged(topBarSummary);
-    static const QMetaMethod kFullSnapshotSignal =
-        QMetaMethod::fromSignal(&MeetingCoordinator::telemetrySnapshotChanged);
-    if (isSignalConnected(kFullSnapshotSignal)) {
-        emit telemetrySnapshotChanged(projection);
-    }
 }
 
 bool MeetingCoordinator::canBeginAdmission() const {
@@ -2406,40 +536,16 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
     const QString requestedMeetingId = meetingId;
     const QString requestedPassword = password;
     const QString requestedDisplayName = displayName;
-    try { encryption.Validate(); }
-    catch (const livekit::EncryptionRequestException&) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "A valid encryption key is required. Enter the key again."));
-        return;
-    }
-    const auto effectivePrefs = ResolveEncryptionMediaPreferences(prefs, encryption);
-    if (!effectivePrefs) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "Encrypted meetings support VP8 and H264. Select a supported camera and screen-sharing codec in Settings."));
-        return;
-    }
-    const uint64_t generation = beginAdmission(AdmissionStage::Joining);
+    const uint64_t generation = prepareAdmission(AdmissionStage::Joining, prefs, encryption);
+    if (!generation) return;
     _isDirectLiveKitConnection = false;
-    _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
 
     _currentMeetingId = requestedMeetingId;
     _currentPassword = requestedPassword;
     _currentDisplayName = requestedDisplayName.isEmpty() ? _sessionManager.nickname() : requestedDisplayName;
-    _mediaPrefs = *effectivePrefs;
-    _requestedAudioMuted = !prefs.enableMicrophone;
-    _requestedVideoEnabled = prefs.enableVideo;
-    ++_requestedAudioMuteRevision;
-    ++_requestedVideoMuteRevision;
-    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
-    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
-    _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
-    _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
-    _localHandRaised = false;
 
-    _participants.clear();
+    _roster.participants.clear();
     ensureLocalParticipant();
     updateParticipantListAndNotify();
     if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Joining)) {
@@ -2455,9 +561,10 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
         const QString detail = err.message;
         const QString message = detail.isEmpty()
             ? QCoreApplication::translate("MeetingUI", "The meeting does not exist or the password is incorrect") : detail;
+        owner->_admissionStage = AdmissionStage::None;
         owner->finishAdmissionTelemetry(
             generation, livekit::telemetry::OperationOutcome::Failure);
-        owner->_admissionStage = AdmissionStage::None;
+        if (!owner || owner->_admissionGeneration != generation) return;
         owner->setState(MeetingState::Failed, detail);
         if (!owner || owner->_admissionGeneration != generation ||
             owner->_admissionStage != AdmissionStage::None) {
@@ -2473,8 +580,10 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
                 : owner->_currentMeetingId;
             owner->notifyBackendLeaveBestEffort(
                 leaveMeetingId, owner->admissionHttpContext(), owner->_nextSessionGeneration);
-            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            if (!owner || owner->_admissionGeneration != generation) return;
             owner->_admissionStage = AdmissionStage::None;
+            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            if (!owner || owner->_admissionGeneration != generation) return;
             owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
                 "Unable to confirm encryption policy or obtain the required meeting key."));
             return;
@@ -2532,9 +641,10 @@ void MeetingCoordinator::joinMeetingAsync(const QString &meetingId,
                 const QString detail = tokenErr.message;
                 const QString message = detail.isEmpty()
                     ? QCoreApplication::translate("MeetingUI", "Unable to obtain LiveKit room credentials") : detail;
+                owner->_admissionStage = AdmissionStage::None;
                 owner->finishAdmissionTelemetry(
                     generation, livekit::telemetry::OperationOutcome::Failure);
-                owner->_admissionStage = AdmissionStage::None;
+                if (!owner || owner->_admissionGeneration != generation) return;
                 owner->setState(MeetingState::Failed, detail);
                 if (!owner || owner->_admissionGeneration != generation ||
                     owner->_admissionStage != AdmissionStage::None) {
@@ -2647,38 +757,14 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
 
     const QString requestedTitle = title;
     const int requestedDurationSeconds = durationSeconds;
-    try { encryption.Validate(); }
-    catch (const livekit::EncryptionRequestException&) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "A valid encryption key is required. Enter the key again."));
-        return;
-    }
-    const auto effectivePrefs = ResolveEncryptionMediaPreferences(prefs, encryption);
-    if (!effectivePrefs) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "Encrypted meetings support VP8 and H264. Select a supported camera and screen-sharing codec in Settings."));
-        return;
-    }
-    const uint64_t generation = beginAdmission(AdmissionStage::Creating);
+    const uint64_t generation = prepareAdmission(AdmissionStage::Creating, prefs, encryption);
+    if (!generation) return;
     _isDirectLiveKitConnection = false;
-    _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
 
     _currentDisplayName = _sessionManager.nickname();
-    _mediaPrefs = *effectivePrefs;
-    _requestedAudioMuted = !prefs.enableMicrophone;
-    _requestedVideoEnabled = prefs.enableVideo;
-    ++_requestedAudioMuteRevision;
-    ++_requestedVideoMuteRevision;
-    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
-    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
-    _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
-    _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
-    _localHandRaised = false;
 
-    _participants.clear();
+    _roster.participants.clear();
     ensureLocalParticipant();
     updateParticipantListAndNotify();
     if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::Creating)) {
@@ -2716,9 +802,10 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
             const QString detail = err.message;
             const QString message = detail.isEmpty()
                 ? QCoreApplication::translate("MeetingUI", "The server could not allocate a meeting room") : detail;
+            owner->_admissionStage = AdmissionStage::None;
             owner->finishAdmissionTelemetry(
                 generation, livekit::telemetry::OperationOutcome::Failure);
-            owner->_admissionStage = AdmissionStage::None;
+            if (!owner || owner->_admissionGeneration != generation) return;
             owner->setState(MeetingState::Failed, detail);
             if (!owner || owner->_admissionGeneration != generation ||
                 owner->_admissionStage != AdmissionStage::None) {
@@ -2731,8 +818,10 @@ void MeetingCoordinator::createAndJoinQuickMeetingAsync(const QString &title,
         if (!owner->_sessionManager.applyRoomEncryptionPolicy(auth.e2eeRequired, owner->_admissionEncryption)) {
             owner->notifyBackendLeaveBestEffort(
                 auth.meetingId, owner->admissionHttpContext(), owner->_nextSessionGeneration);
-            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            if (!owner || owner->_admissionGeneration != generation) return;
             owner->_admissionStage = AdmissionStage::None;
+            owner->finishAdmissionTelemetry(generation, livekit::telemetry::OperationOutcome::Failure);
+            if (!owner || owner->_admissionGeneration != generation) return;
             owner->setState(MeetingState::Failed, QCoreApplication::translate("MeetingUI",
                 "Unable to confirm encryption policy or obtain the required meeting key."));
             return;
@@ -2778,45 +867,21 @@ void MeetingCoordinator::connectDirectlyAsync(const QString &url,
         if (!encryptionOwner || encryption.secret != encryptionOwner->_admissionEncryption.secret)
             encryption.Revoke();
     });
-    invalidateAdmission();
+    if (!invalidateAdmission()) return;
     if (_sessionInvalidated || _sessionManager.isSessionInvalidating()) {
         qInfo() << "[Coordinator] Ignore direct-connect request after session invalidation.";
         return;
     }
     const QString requestedUrl = url;
     const QString requestedToken = token;
-    try { encryption.Validate(); }
-    catch (const livekit::EncryptionRequestException&) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "A valid encryption key is required. Enter the key again."));
-        return;
-    }
-    const auto effectivePrefs = ResolveEncryptionMediaPreferences(prefs, encryption);
-    if (!effectivePrefs) {
-        encryption.Revoke();
-        failEncryptionAdmission(
-            QCoreApplication::translate("MeetingUI", "Encrypted meetings support VP8 and H264. Select a supported camera and screen-sharing codec in Settings."));
-        return;
-    }
-    const uint64_t generation = beginAdmission(AdmissionStage::ReadyToStart);
+    const uint64_t generation = prepareAdmission(AdmissionStage::ReadyToStart, prefs, encryption);
+    if (!generation) return;
     _isDirectLiveKitConnection = true;
-    _admissionEncryption = std::move(encryption);
     QPointer<MeetingCoordinator> owner(this);
     _currentMeetingId = meetingId;
     _currentDisplayName = displayName;
-    _mediaPrefs = *effectivePrefs;
-    _requestedAudioMuted = !prefs.enableMicrophone;
-    _requestedVideoEnabled = prefs.enableVideo;
-    ++_requestedAudioMuteRevision;
-    ++_requestedVideoMuteRevision;
-    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
-    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
-    _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
-    _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
-    _localHandRaised = false;
 
-    _participants.clear();
+    _roster.participants.clear();
     ensureLocalParticipant();
     updateParticipantListAndNotify();
     if (!owner || !owner->isAdmissionCurrent(generation, AdmissionStage::ReadyToStart)) {
@@ -2829,7 +894,7 @@ void MeetingCoordinator::connectDirectlyAsync(const QString &url,
 bool MeetingCoordinator::canRecoverEncryptionKey() const {
     return !_sessionInvalidated && !_sessionManager.isSessionInvalidating() &&
         _state == MeetingState::InMeeting && _sessionRunning && _sessionRuntime &&
-        _room && _nativeRoomGeneration != 0 &&
+        _room && _roster.nativeRoomGeneration != 0 &&
         _admissionEncryption.mode == livekit::MeetingEncryptionMode::Required &&
         !_pendingEncryptionRecovery;
 }
@@ -2846,7 +911,7 @@ void MeetingCoordinator::refreshEncryptionMediaStatus() {
     const auto request = ++_nextEncryptionStatusRequest;
     _pendingEncryptionStatusRequest = request;
     const auto operation = _encryptionRecoveryOperation;
-    const auto nativeGeneration = _nativeRoomGeneration;
+    const auto nativeGeneration = _roster.nativeRoomGeneration;
     const auto session = _sessionRuntime;
     const auto generation = session->generation();
     const bool queued = session->post([gate = _sessionUiGate, session, room = _room,
@@ -2859,7 +924,7 @@ void MeetingCoordinator::refreshEncryptionMediaStatus() {
             if (self->_pendingEncryptionStatusRequest != request) return;
             self->_pendingEncryptionStatusRequest = 0;
             if (!status || !self->isCurrentSessionGenerationOnUiThread(generation) ||
-                self->_nativeRoomGeneration != nativeGeneration ||
+                self->_roster.nativeRoomGeneration != nativeGeneration ||
                 self->_encryptionRecoveryOperation != operation ||
                 self->_state != MeetingState::InMeeting) return;
             emit self->encryptionMediaStatusChanged(*status);
@@ -2873,7 +938,7 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
     // A duplicate alias must not revoke the already queued operation.
     if (secret && secret == _pendingEncryptionRecovery) return;
     if (!secret || !secret->available() || _state != MeetingState::InMeeting ||
-        !_sessionRunning || !_sessionRuntime || !_room || !_nativeRoomGeneration ||
+        !_sessionRunning || !_sessionRuntime || !_room || !_roster.nativeRoomGeneration ||
         _sessionInvalidated || _sessionManager.isSessionInvalidating() ||
         _admissionEncryption.mode != livekit::MeetingEncryptionMode::Required) {
         if (secret) secret->Revoke();
@@ -2885,9 +950,7 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
     const auto operation = _encryptionRecoveryOperation;
     // Stop UI-owned chunk production before the strand installs a new key.
     // No fragment from an already started transfer may be sent under that key.
-    if (_mediaSendTimer) _mediaSendTimer->stop();
-    const auto cancelledTransfers = _outboundAttachmentQueue.ClearAll();
-    _outboundReplaySenders.clear();
+    const auto cancelledTransfers = _attachments.retireOutbound();
     QPointer<MeetingCoordinator> recoveryOwner(this);
     for (const auto& task : cancelledTransfers) {
         EmitTransferTerminal(diagnosticContext(), QString::fromStdString(task.media_type),
@@ -2900,7 +963,7 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
         if (!recoveryOwner || _encryptionRecoveryOperation != operation ||
             _pendingEncryptionRecovery != secret || !_sessionRuntime) return;
     }
-    const auto nativeGeneration = _nativeRoomGeneration;
+    const auto nativeGeneration = _roster.nativeRoomGeneration;
     const auto session = _sessionRuntime;
     const auto generation = session->generation();
     const auto room = _room;
@@ -2912,39 +975,26 @@ void MeetingCoordinator::recoverEncryptionKey(std::shared_ptr<livekit::MeetingSe
             try { installed = room->RecoverE2eeSharedKey(secret, nativeGeneration); }
             catch (...) { secret->Revoke(); }
         } else secret->Revoke();
-        std::vector<QString> cancelledInbound;
         if (installed) {
             if (auto control = session->remoteControlOnStrand()) control->stop();
-            const auto cancelled = session->inboundAssemblerOnStrand().OnEncryptionChanged();
+            session->inboundAssemblerOnStrand().OnEncryptionChanged();
             session->inboundTransferTicketsOnStrand().clear();
             session->inboundTextDedupOnStrand().clearAndShrink();
-            cancelledInbound.reserve(cancelled.size());
-            for (const auto& item : cancelled) {
-                cancelledInbound.push_back(QString::fromStdString(item.ui_transfer_id));
-            }
             if (auto board = session->whiteboardController())
                 board->OnEncryptionChanged();
         }
-        gate->Post([operation, generation, nativeGeneration, installed,
-            cancelledInbound = std::move(cancelledInbound)](MeetingCoordinator* self) mutable {
+        gate->Post([operation, generation, nativeGeneration, installed](MeetingCoordinator* self) {
             if (!self->isCurrentSessionGenerationOnUiThread(generation) ||
-                self->_nativeRoomGeneration != nativeGeneration ||
+                self->_roster.nativeRoomGeneration != nativeGeneration ||
                 self->_encryptionRecoveryOperation != operation ||
                 self->_state != MeetingState::InMeeting) return;
             self->_pendingEncryptionRecovery.reset();
             QPointer<MeetingCoordinator> owner(self);
-            if (installed) {
-                // Completed assembly can already be queued for UI delivery and
-                // absent from the strand map. Retire its unfinished placeholder too.
-                for (const auto& [id, entry] : self->_inboundTransferLedger)
-                    if (!entry.second && std::find(cancelledInbound.begin(), cancelledInbound.end(), id) == cancelledInbound.end())
-                        cancelledInbound.push_back(id);
-            }
+            const auto cancelledInbound = installed ? self->_attachments.retireInbound() : std::vector<QString>{};
             for (const auto& id : cancelledInbound) {
-                self->_inboundTransferLedger.erase(id);
                 emit self->chatMediaReceivingFailed(id, tr("Encryption changed; request the file again"));
                 if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) ||
-                    owner->_nativeRoomGeneration != nativeGeneration ||
+                    owner->_roster.nativeRoomGeneration != nativeGeneration ||
                     owner->_encryptionRecoveryOperation != operation ||
                     owner->_state != MeetingState::InMeeting) return;
             }
@@ -3018,13 +1068,6 @@ void MeetingCoordinator::leaveMeetingAsync(bool endMeetingForAll, ResultCallback
         owner->_nextSessionGeneration == sessionGeneration) owner->finishLeavingMeeting(true);
 }
 
-void MeetingCoordinator::syncLifecycleFlagsOnUiThread() {
-    const auto snap = _sessionLifecycle.snapshot();
-    _startupCommitted = snap.startup_committed;
-    _startupReconnectPending = snap.reconnect_pending;
-    _startupListenOnly = snap.listen_only && snap.startup_committed;
-}
-
 void MeetingCoordinator::notifyBackendLeaveBestEffort(
     const QString &meetingId,
     const HttpRequestContext &context,
@@ -3067,7 +1110,7 @@ void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
     if (_state == MeetingState::Leaving) return;
     const auto leaveContext = admissionHttpContext();
     const auto leavingGeneration = _nextSessionGeneration;
-    invalidateAdmission();
+    if (!invalidateAdmission()) return;
     if (_state == MeetingState::Idle || _state == MeetingState::Leaving) {
         return;
     }
@@ -3168,6 +1211,7 @@ void MeetingCoordinator::finishLeavingMeeting(bool endedForAll) {
 
 void MeetingCoordinator::handleDuplicateIdentityKickOff(const QString &detail) {
     const uint64_t generation = invalidateAdmission();
+    if (!generation) return;
     if (_state == MeetingState::Leaving || _state == MeetingState::Idle) {
         return;
     }
@@ -3202,7 +1246,7 @@ void MeetingCoordinator::handleDuplicateIdentityKickOff(const QString &detail) {
 }
 
 void MeetingCoordinator::handleSessionInvalidated(SessionInvalidationReason reason) {
-    invalidateAdmission();
+    if (!invalidateAdmission()) return;
     if (_sessionInvalidated) {
         return;
     }
@@ -3235,1601 +1279,63 @@ void MeetingCoordinator::handleSessionInvalidated(SessionInvalidationReason reas
     });
 }
 
-void MeetingCoordinator::startRoomSession(const QString &url,
-                                          const QString &token,
-                                          uint64_t admissionGeneration) {
-    if (!isAdmissionCurrent(admissionGeneration, AdmissionStage::ReadyToStart)) {
-        qInfo() << "[Coordinator] Refuse to start room after session invalidation.";
-        return;
-    }
-    _admissionStage = AdmissionStage::Starting;
-    if (!_sessionOwner && !_sessionRuntime && !_sessionRunning && !_stopPending) {
-        // A fresh window has already bound capture to these sources. There is
-        // no previous session to retire; keep that binding for initial publish.
-        beginRoomSession(url, token, admissionGeneration);
-        return;
-    }
-    QPointer<MeetingCoordinator> owner(this);
-    stopRoomSession([owner, url, token, admissionGeneration] {
-        if (owner) owner->beginRoomSession(url, token, admissionGeneration);
-    });
-}
-
-namespace {
-
-std::shared_ptr<livekit::LocalAudioTrack> CreateCoordinatorLocalAudioTrack(
-    const std::shared_ptr<livekit::AudioSource> &audioSource,
-    const MediaPreferences &nativeAudioPreferences) {
-#ifdef _WIN32
-    (void)nativeAudioPreferences;
-    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", audioSource);
-#else
-    (void)audioSource;
-    auto audioTrack = livekit::LocalAudioTrack::createLocalAudioTrack("simple_audio", {});
-    auto &manager = livekit::WebRTCManager::Instance();
-    auto rtcRuntime = manager.factory() ? livekit::KernelRuntime::Acquire() : nullptr;
-    const auto factory = manager.factory();
-    auto *signaling = manager.signaling_thread();
-    if (!rtcRuntime || !factory || !signaling) throw std::runtime_error("native_audio_factory_unavailable");
-    audioTrack->RetainRtcRuntime(std::move(rtcRuntime));
-    livekit::ApmConfig apmConfig;
-    apmConfig.enable_aec = nativeAudioPreferences.echoCancellation;
-    apmConfig.enable_ans = nativeAudioPreferences.noiseSuppression;
-    apmConfig.enable_agc = nativeAudioPreferences.autoGainControl;
-    apmConfig.ns_mode = nativeAudioPreferences.noiseSuppression
-        ? nativeAudioPreferences.noiseSuppressionMode
-        : livekit::NoiseSuppressionMode::Off;
-    apmConfig.ai_filter_module_id = nativeAudioPreferences.audioDenoisePluginId.toStdString();
-    apmConfig.ai_filter_options_json =
-        nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().isEmpty()
-            ? std::string("{}")
-            : nativeAudioPreferences.audioDenoiseOptionsJson.trimmed().toStdString();
-    apmConfig.ai_filter_library_path = nativeAudioPreferences.aiNoiseFilterPluginPath.toStdString();
-    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
-    signaling->BlockingCall([&] {
-        webrtc::AudioOptions options;
-        options.echo_cancellation = nativeAudioPreferences.echoCancellation;
-        options.noise_suppression = nativeAudioPreferences.noiseSuppression;
-        options.auto_gain_control = nativeAudioPreferences.autoGainControl;
-        const auto source = factory->CreateAudioSource(options);
-        audioTrack->set_rtc_track(factory->CreateAudioTrack("simple_audio", source.get()));
-    });
-    manager.ConfigureNativeUplinkAudioProcessing(apmConfig);
-#endif
-    audioTrack->set_source(livekit::TrackSource::Microphone);
-    return audioTrack;
-}
-
-std::shared_ptr<livekit::LocalVideoTrack> CreateCoordinatorLocalVideoTrack(
-    const std::shared_ptr<livekit::VideoSource> &videoSource,
-    const std::string &cameraVideoCodec,
-    bool enableFrameTraceTrailer) {
-    livekit::VideoPublishOptions vopts;
-    vopts.video_codec = cameraVideoCodec;
-    if (enableFrameTraceTrailer) {
-        livekit::FrameMetadataFeatures feat{};
-        feat.frame_id = true;
-        vopts.frame_metadata_features = feat;
-    }
-    return livekit::LocalVideoTrack::createLocalVideoTrack(
-        "camera_video", videoSource, livekit::TrackSource::Camera, vopts);
-}
-
-} // namespace
-
-void MeetingCoordinator::beginRoomSession(const QString &url,
-                                          const QString &token,
-                                          uint64_t admissionGeneration) {
-    QPointer<MeetingCoordinator> owner(this);
-    if (!owner || !owner->isAdmissionCurrent(admissionGeneration, AdmissionStage::Starting)) {
-        return;
-    }
-
-    owner->setState(MeetingState::ConnectingRoom, QCoreApplication::translate("MeetingUI", "Establishing a WebRTC connection..."));
-    if (!owner || !owner->isAdmissionCurrent(admissionGeneration, AdmissionStage::Starting)) {
-        return;
-    }
-    owner->_admissionStage = AdmissionStage::Consumed;
-    livekit::diagnostic::Event stageEvent;
-    stageEvent.kind = livekit::diagnostic::EventKind::AdmissionStageChanged;
-    stageEvent.thread_role = livekit::diagnostic::ThreadRole::Ui;
-    stageEvent.context.operation_id.Assign(
-        owner->_admissionTelemetry.diagnosticOperationId.toStdString());
-    stageEvent.context.anonymous_session_id.Assign(
-        owner->_admissionTelemetry.anonymousSessionId.toStdString());
-    stageEvent.stage = livekit::diagnostic::Stage::ConnectingRoom;
-    livekit::diagnostic::EmitBusinessEvent(stageEvent);
-    owner->_startupCommitted = false;
-    owner->_startupReconnectPending = false;
-    owner->_startupListenOnly = false;
-    owner->_businessRoomSid.clear();
-    auto roomStartHook = owner->_roomStartHook;
-    if (roomStartHook) {
-        roomStartHook(url, token);
-        return;
-    }
-
-    _sessionRunning = true;
-    _sessionUiGate = QtCallbackGate<MeetingCoordinator>::Create(this);
-    _sessionOwner = std::make_shared<MeetingSessionOwner>();
-    _ioContext = _sessionOwner->context;
-    _sessionRuntime = std::make_shared<MeetingSessionRuntime>(
-        *_ioContext,
-        (_nextSessionGeneration = _admissionTelemetry.sessionGeneration
-            ? _admissionTelemetry.sessionGeneration : NextMeetingSessionGeneration()),
-        _sessionManager.userId(), _ioContext,
-        _admissionTelemetry.anonymousSessionId.toStdString());
-    _sessionOwner->runtime = _sessionRuntime;
-    {
-        cohavora::session::SessionStartConfig lifecycleConfig;
-        lifecycleConfig.session_generation = _sessionRuntime->generation();
-        lifecycleConfig.startup_mode = cohavora::session::StartupMode::BatchAllOrNothing;
-        lifecycleConfig.reconnect_policy = cohavora::session::ReconnectMediaPolicy::PreserveIntent;
-        lifecycleConfig.encryption_required =
-            (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
-        lifecycleConfig.audio_requirement = cohavora::session::TrackStartupRequirement::Optional;
-        lifecycleConfig.video_requirement = cohavora::session::TrackStartupRequirement::Optional;
-        _sessionLifecycle.BeginSession(lifecycleConfig);
-        syncLifecycleFlagsOnUiThread();
-    }
-    if (auto board = _sessionRuntime->whiteboardController()) {
-        const auto generation = _sessionRuntime->generation();
-        board->SetCommandRejectedCallback(
-            [gate = _sessionUiGate, generation](const std::string& commandId) {
-                gate->Post([generation, id = QString::fromStdString(commandId)](MeetingCoordinator *self) {
-                    if (self->isCurrentSessionGenerationOnUiThread(generation))
-                        emit self->whiteboardCommandRejected(id);
-                });
-            });
-    }
-
-    _room = livekit::Room::Create(_ioContext->get_executor(), _ioContext);
-    if (_roomCreatedHookForInspection) _roomCreatedHookForInspection(*_room);
-    livekit::diagnostic::Context roomDiagnosticContext;
-    roomDiagnosticContext.anonymous_session_id.Assign(
-        _admissionTelemetry.anonymousSessionId.toStdString());
-    roomDiagnosticContext.parent_operation_id.Assign(
-        _admissionTelemetry.diagnosticOperationId.toStdString());
-    roomDiagnosticContext.session_generation = _nextSessionGeneration;
-    roomDiagnosticContext.has_session_generation = true;
-    _room->SetDiagnosticContext(roomDiagnosticContext);
-    _sessionOwner->room = _room;
-    configureRemoteControlRuntimeOnUiThread();
-    // Queue the snapshot sink before Admission/Startup can post their first
-    // drain. The same strand then persists revision 1 instead of starting at 2.
-    {
-        auto session = _sessionRuntime;
-        const auto generation = session->generation();
-        const auto diagnosticSessionId =
-            _admissionTelemetry.anonymousSessionId.toStdString();
-        session->post([gate = _sessionUiGate, session, generation, diagnosticSessionId] {
-            auto telemetry = session->telemetry();
-            // The history worker still receives every revision. Only the Qt
-            // projection is conflated, with one pending delivery per session.
-            using SnapshotPtr = livekit::telemetry::SessionTelemetry::SnapshotPtr;
-            auto latest = std::make_shared<std::atomic<SnapshotPtr>>();
-            telemetry->SetSnapshotCallbackOnStrand(
-                [gate, generation, diagnosticSessionId, latest](
-                    livekit::telemetry::SessionTelemetry::SnapshotPtr snapshot) {
-                    if (const auto store =
-                            livekit::telemetry::InstalledTelemetryHistoryStore()) {
-                        const auto ledger =
-                            livekit::telemetry::InstalledStabilityLedger();
-                        const bool accepted = store->SubmitSnapshot(
-                            snapshot, ledger ? ledger->Summary()
-                                             : livekit::telemetry::StabilitySummary{},
-                            diagnosticSessionId);
-                        if (!accepted && snapshot->session_complete) {
-                            auto event = livekit::diagnostic::Event::Issue(
-                                livekit::diagnostic::IssueCode::FinalSnapshotNotQueued);
-                            event.thread_role = livekit::diagnostic::ThreadRole::Session;
-                            event.context.session_generation = generation;
-                            event.context.has_session_generation = true;
-                            livekit::diagnostic::EmitBusinessEvent(event);
-                        }
-                    }
-                    if (latest->exchange(std::move(snapshot))) return;
-                    if (!gate->Post([generation, latest](MeetingCoordinator* self) {
-                        const auto current = latest->exchange(nullptr);
-                        if (!current || !self->isCurrentSessionGenerationOnUiThread(generation)) return;
-                        self->_detachedPreRoomTelemetryProjection.clear();
-                        self->_latestTelemetrySnapshot = current;
-                        emit self->topBarTelemetryChanged(ProjectTopBarTelemetrySummary(*current));
-                        static const QMetaMethod kFullSnapshotSignal =
-                            QMetaMethod::fromSignal(&MeetingCoordinator::telemetrySnapshotChanged);
-                        if (self->isSignalConnected(kFullSnapshotSignal)) {
-                            emit self->telemetrySnapshotChanged(ProjectTelemetrySnapshot(*current));
-                        }
-                    })) latest->store(nullptr);
-                });
-        });
-    }
-    attachAdmissionTelemetry(_sessionRuntime->telemetry());
-    _startupTelemetry = _sessionRuntime->telemetry();
-    _startupTelemetryOperationId = _sessionRuntime->telemetry()->StartOperation(
-        livekit::telemetry::OperationKind::Startup);
-    _room->SetSessionTelemetry(_sessionRuntime->telemetry());
-    _room->SetRemoteMediaRecoveryHandler(
-        [weak_session = std::weak_ptr<MeetingSessionRuntime>(_sessionRuntime),
-         weak_room = std::weak_ptr<livekit::Room>(_room)](
-            const livekit::RemoteMediaRecoveryRequest& request) {
-            const auto session = weak_session.lock();
-            if (!session) return;
-            session->post([session, weak_room, request] {
-                const auto recovery_session =
-                    std::weak_ptr<MeetingSessionRuntime>(session);
-                session->requestRemoteMediaRecoveryOnStrand(
-                    request,
-                    [weak_room, recovery_session](livekit::RemoteMediaPlan plan) {
-                        if (const auto room = weak_room.lock()) {
-                            const auto result = room->ApplyRemoteMediaPlan(plan);
-                            if (result.accepted) {
-                                if (const auto current = recovery_session.lock()) {
-                                    current->recordAcceptedVideoDemandOnStrand(
-                                        current->videoDemandPlanOnStrand(),
-                                        result.native_room_generation);
-                                }
-                            }
-                        }
-                    });
-            });
-        });
-    {
-        auto session = _sessionRuntime;
-        auto room = _room;
-        const auto generation = session->generation();
-        const bool continuousStatsEnabled =
-            _sessionManager.mediaPreferences().enableContinuousStatsSampling;
-        session->post([gate = _sessionUiGate, session, room, generation, continuousStatsEnabled] {
-            auto telemetry = session->telemetry();
-            if (continuousStatsEnabled) {
-                telemetry->StartStatsSamplingOnStrand(
-                    [weak_room = std::weak_ptr<livekit::Room>(room)](
-                        livekit::telemetry::SessionTelemetry::LateCompletion late_completion)
-                        -> asio::awaitable<livekit::RoomStatsReport> {
-                        if (auto current = weak_room.lock()) {
-                            co_return co_await current->GetStats(std::move(late_completion));
-                        }
-                        co_return livekit::RoomStatsReport{};
-                    });
-            }
-            auto process_resource_sampler =
-                std::make_shared<livekit::telemetry::ProcessResourceSampler>();
-            telemetry->StartRuntimeSamplingOnStrand(
-                [process_resource_sampler] {
-                    return process_resource_sampler->Sample();
-                },
-                [gate, weak_telemetry =
-                           std::weak_ptr<livekit::telemetry::SessionTelemetry>(telemetry)](
-                    std::uint64_t telemetry_generation,
-                    std::uint64_t probe_id,
-                    livekit::telemetry::SessionTelemetry::Clock::time_point) {
-                    gate->Post([weak_telemetry, telemetry_generation, probe_id](MeetingCoordinator* self) {
-                            if (!self->isCurrentSessionGenerationOnUiThread(
-                                    telemetry_generation)) {
-                                return;
-                            }
-                            if (const auto current = weak_telemetry.lock()) {
-                                current->CompleteUiLagProbe(
-                                    telemetry_generation, probe_id);
-                            }
-                        });
-                });
-            auto shareBackend = livekit::ScreenShareSession::ForRoom(room);
-            shareBackend.dispatch_cleanup = [](std::function<void()> job) {
-                SessionShutdownService::Instance().SubmitCleanup(std::move(job));
-            };
-            session->screenShareOnStrand() = std::make_shared<livekit::ScreenShareSession>(
-                session->strand(), std::move(shareBackend),
-                [gate, generation](livekit::ScreenShareSnapshot snapshot) {
-                    gate->Post([generation, snapshot](MeetingCoordinator* self) {
-                        self->applyScreenShareSnapshotOnUiThread(generation, snapshot);
-                    });
-                }, session->executorLifetime());
-        });
-    }
-    _room->SetLogHandler([](const std::string &cat, const std::string &tag, const std::string &msg) {
-        MeetingUI::LogCategory c = MeetingUI::LogCategory::General;
-        if (cat == "WEBRTC") c = MeetingUI::LogCategory::WebRTC;
-        else if (cat == "SIGNAL") c = MeetingUI::LogCategory::Signal;
-        else if (cat == "TRACK") c = MeetingUI::LogCategory::Track;
-        else if (cat == "ERROR") c = MeetingUI::LogCategory::Error;
-        else if (cat == "MEDIA") c = MeetingUI::LogCategory::Media;
-        MeetingUI::LogToConsole(c, QString::fromStdString(tag), QString::fromStdString(msg));
-    });
-
-    _roomListener = std::make_shared<CoordinatorRoomListener>(this, _sessionRuntime);
-    _sessionOwner->listener = _roomListener;
-    _room->AddListener(_roomListener);
-
-    _danmakuController = std::make_shared<livekit::danmaku::DanmakuSessionController>(
-        _sessionRuntime->strand(), _sessionRuntime->executorLifetime());
-    _danmakuListener = std::make_shared<livekit::danmaku::RoomDanmakuListener>(_danmakuController);
-    _room->AddListener(_danmakuListener);
-
-    _pollController = std::make_shared<livekit::poll::PollSessionController>(
-        _sessionRuntime->strand(), _sessionRuntime->executorLifetime());
-    _pollListener = std::make_shared<livekit::poll::RoomPollListener>(_pollController);
-    _room->AddListener(_pollListener);
-    _danmakuPollConfiguredForRoom = false;
-    _pollConfiguredWithLocalParticipant = false;
-    _configuredPollRoomSid.clear();
-    _configuredDanmakuPollHost.clear();
-    _danmakuPolicyEnabled = true;
-    _danmakuHostOnly = false;
-    _latestPollStateJson.clear();
-    _latestPollStateRevision = 0;
-
-    replayLatestViewportIntentForCurrentSession();
-
-    // Ensure local audio and video sources are ready (reuse existing instances to avoid recreating them and breaking device capture bindings)
-    if (!_localAudioSource) {
-        _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
-    }
-    if (_localAudioSource) {
-        const auto &curPrefs = _sessionManager.mediaPreferences();
-        const auto nsMode = curPrefs.noiseSuppression
-            ? curPrefs.noiseSuppressionMode
-            : livekit::NoiseSuppressionMode::Off;
-        const std::string nsOptions = curPrefs.audioDenoiseOptionsJson.trimmed().isEmpty()
-            ? std::string("{}")
-            : curPrefs.audioDenoiseOptionsJson.trimmed().toStdString();
-        _lastAppliedNoiseSuppression = curPrefs.noiseSuppression;
-        _lastAppliedNoiseSuppressionMode = curPrefs.noiseSuppressionMode;
-        _lastAppliedAudioDenoisePluginId = curPrefs.audioDenoisePluginId;
-        _lastAppliedAudioDenoiseOptionsJson = curPrefs.audioDenoiseOptionsJson;
-        _localAudioSource->ConfigureNoiseSuppression(
-            nsMode,
-            curPrefs.audioDenoisePluginId.toStdString(),
-            nsOptions,
-            _admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
-    }
-    _roomHasLocalTranscription = false;
-    _recentTranscripts.clear();
-    _localAudioLevel = 0.0f;
-    _lastLocalAudioLevelEmitNs.store(0, std::memory_order_release);
-    if (_localAudioLevelSubscription) {
-        _localAudioLevelSubscription->disconnect();
-        _localAudioLevelSubscription.reset();
-    }
-#ifdef _WIN32
-    {
-        auto gate = _sessionUiGate;
-        const auto sessionGeneration = _sessionRuntime ? _sessionRuntime->generation() : 0;
-        auto *lastNsPtr = &_lastLocalAudioLevelEmitNs;
-        _localAudioLevelSubscription = _localAudioSource->subscribe(
-            [gate, sessionGeneration, lastNsPtr](const livekit::AudioFrame &frame) {
-                if (!gate || !gate->active() || sessionGeneration == 0) return;
-                const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count();
-                auto prevNs = lastNsPtr->load(std::memory_order_relaxed);
-                constexpr int64_t kIntervalNs = 33LL * 1000LL * 1000LL;
-                if (prevNs != 0 && nowNs - prevNs < kIntervalNs) return;
-                if (!lastNsPtr->compare_exchange_strong(
-                        prevNs, nowNs, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                    return;
-                }
-                const auto &pcm = frame.data();
-                const float rms = livekit::AudioVad::CalculateRmsPcm16(pcm.data(), pcm.size());
-                const float level = livekit::AudioVad::RmsToAudioLevel(rms);
-                gate->Post([sessionGeneration, level](MeetingCoordinator *self) {
-                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
-                    const float effective = self->_audioMuted ? 0.0f : level;
-                    self->_localAudioLevel = effective;
-                    emit self->localAudioLevelChanged(effective);
-                });
-            });
-    }
-#endif
-    if (!_localVideoSource) {
-        _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
-    }
-    ensureVideoEffectPipelineAttached();
-    if (_videoEffectPipeline) {
-        const bool e2eeReq = (_admissionEncryption.mode == livekit::MeetingEncryptionMode::Required);
-        _videoEffectPipeline->SetE2eeRequired(e2eeReq);
-        if (e2eeReq && _videoEffectController) {
-            const auto cfg = _videoEffectController->GetConfig();
-            if (cfg.external_plugin.active && !cfg.external_plugin.active_plugin_id.empty()) {
-                bool isSigned = false;
-                for (const auto &entry : cohavora::plugin::PluginHost::Instance().ListCatalog()) {
-                    if (entry.plugin_id == cfg.external_plugin.active_plugin_id) {
-                        isSigned = entry.is_builtin || entry.is_signed_verified;
-                        break;
-                    }
-                }
-                if (!isSigned) {
-                    std::string err;
-                    _videoEffectController->SetActiveExternalPlugin(
-                        cfg.external_plugin.active_plugin_id, false, true, false, &err);
-                    emit videoEffectConfigChanged(QString::fromStdString(_videoEffectController->GetConfigJson()));
-                }
-            }
-        }
-    }
-
-    const std::string urlStr = url.toStdString();
-    const std::string tokenStr = token.toStdString();
-    auto *ioContext = _ioContext.get();
-    auto room = _room;
-    auto session = _sessionRuntime;
-    const uint64_t sessionGeneration = session->generation();
-    _publishingLocalAudioTrack = false;
-    _publishingLocalVideoTrack = false;
-    auto audioSource = _localAudioSource;
-    auto videoSource = _localVideoSource;
-    const bool audioMuted = _requestedAudioMuted;
-    const bool videoEnabled = _requestedVideoEnabled;
-    _appliedAudioMuteRevision = _requestedAudioMuteRevision;
-    _appliedVideoMuteRevision = _requestedVideoMuteRevision;
-    const bool audioAvailable = _localAudioAvailable;
-    const bool videoAvailable = _localVideoAvailable;
-    const std::string cameraVideoCodec =
-        OpenMeeting::normalizeVideoCodecPreference(
-            _mediaPrefs.cameraVideoCodec).toStdString();
-    const bool allowInsecureTransport = isDebugHttpTransportEnabled();
-    const auto nativeAudioPreferences = _mediaPrefs;
-    const auto encryption = _admissionEncryption;
-    const bool enableFrameTraceTrailer = FrameTracePacketTrailerEnabledForNextSession();
-    _sessionFrameTraceTrailerEnabled = enableFrameTraceTrailer;
-
-    const auto startThread = [&] {
-        _sessionOwner->thread = std::thread([gate = _sessionUiGate, ioContext, room = std::move(room), session = std::move(session),
-                                 audioSource = std::move(audioSource), videoSource = std::move(videoSource),
-                                 audioMuted, videoEnabled, audioAvailable, videoAvailable,
-                                 cameraVideoCodec, allowInsecureTransport, encryption, nativeAudioPreferences,
-                                 enableFrameTraceTrailer, urlStr, tokenStr, sessionGeneration] {
-            auto opts = ProductionMeetingSignalOptions(
-                allowInsecureTransport);
-            if (enableFrameTraceTrailer) {
-                opts.enable_packet_trailer = true;
-            }
-
-            const auto startupExecutor = session->strand();
-            asio::co_spawn(startupExecutor,
-                            [gate, room = std::move(room), session = std::move(session),
-                             audioSource = std::move(audioSource), videoSource = std::move(videoSource),
-                             audioMuted, videoEnabled, audioAvailable, videoAvailable,
-                             cameraVideoCodec, encryption, nativeAudioPreferences,
-                             enableFrameTraceTrailer, urlStr, tokenStr, opts, sessionGeneration]() mutable -> asio::awaitable<void> {
-                MeetingStartupTransaction startup;
-                const auto handleStartupFailure = [&] {
-                    const QString diagnostic = QString::fromStdString(
-                        livekit::secure_log::ExceptionSummary("meeting_startup"));
-                    const bool mediaBegan = startup.mediaStartupBegan();
-                    const bool degradedJoin =
-                        mediaBegan && encryption.mode == livekit::MeetingEncryptionMode::Off;
-                    const QString err = degradedJoin
-                        ? QCoreApplication::translate("MeetingUI", "Local audio and video could not be started")
-                        : (mediaBegan
-                            ? QCoreApplication::translate("MeetingUI", "Local audio and video could not be started. Please leave the meeting and try joining again.")
-                            : diagnostic);
-                    const QString title = mediaBegan
-                        ? QCoreApplication::translate("MeetingUI", "Local Media Startup Failed")
-                        : QCoreApplication::translate("MeetingUI", "Room Connection Failed");
-                    if (startup.beginRollback()) {
-                        startup.completeRollback();
-                    }
-                    MeetingUI::LogToConsole(MeetingUI::LogCategory::Error, "STARTUP_TRANSACTION",
-                                            QString("%1: %2").arg(title, diagnostic));
-                    if (degradedJoin) {
-                        // Room connection itself succeeded and only local media hardware publishing failed: degrade to media-free participation instead of forcing a disconnect
-                        gate->Post([sessionGeneration, title, err](MeetingCoordinator* self) {
-                            self->completeRoomStartupDegradedOnUiThread(sessionGeneration, title, err);
-                        });
-                    } else {
-                        // Connecting to the room itself failed: roll back and clean up
-                        gate->Post([sessionGeneration, title, err](MeetingCoordinator* self) {
-                            self->failRoomStartupOnUiThread(sessionGeneration, title, err);
-                        });
-                    }
-                };
-                try {
-                    if (urlStr.empty() || tokenStr.empty()) {
-                        throw std::runtime_error(QCoreApplication::translate("MeetingUI", "The LiveKit URL or access token is empty").toStdString());
-                    }
-
-                    session->assertOnStrand();
-                    encryption.Validate();
-                    if (encryption.mode == livekit::MeetingEncryptionMode::Required) {
-                        auto provider = encryption.secret->ConsumeProvider();
-                        room->EnableE2ee({livekit::EncryptionType::GCM, std::move(provider)});
-                    }
-                    co_await room->ConnectAsync(urlStr, tokenStr, opts);
-                    if (!startup.markRoomConnected()) {
-                        throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media startup transaction state").toStdString());
-                    }
-                    MediaPreferences requestedPreferences;
-                    requestedPreferences.enableMicrophone = !audioMuted;
-                    requestedPreferences.enableVideo = videoEnabled;
-                    const auto initialMedia = resolveInitialMediaState(
-                        room->room_info().metadata, requestedPreferences);
-                    const bool effectiveAudioMuted = !initialMedia.microphoneEnabled;
-                    const bool effectiveVideoEnabled = initialMedia.videoEnabled;
-                    MeetingUI::LogToConsole(
-                        MeetingUI::LogCategory::Media,
-                        "INITIAL_MEDIA_POLICY",
-                        QString("metadata=%1 valid=%2 microphone=%3 camera=%4")
-                            .arg(initialMedia.hasOpenMeetingDetail ? QStringLiteral("openmeeting")
-                                                                  : QStringLiteral("none"))
-                            .arg(initialMedia.metadataValid ? QStringLiteral("true")
-                                                            : QStringLiteral("false"))
-                            .arg(initialMedia.microphoneEnabled ? QStringLiteral("enabled")
-                                                                : QStringLiteral("disabled"))
-                            .arg(initialMedia.videoEnabled ? QStringLiteral("enabled")
-                                                           : QStringLiteral("disabled")));
-                    gate->Post([sessionGeneration](MeetingCoordinator* self) {
-                        if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-                            return;
-                        }
-                        const auto tr = self->_sessionLifecycle.OnRoomConnected(
-                            sessionGeneration, self->_nativeRoomGeneration);
-                        if (!tr.accepted) {
-                            return;
-                        }
-                        self->syncLifecycleFlagsOnUiThread();
-                        QPointer<MeetingCoordinator> owner(self);
-                        // Underlying room signaling and downstream channels are ready; enter InMeeting immediately for sub-second remote video presentation
-                        self->setState(MeetingState::InMeeting,
-                                 QCoreApplication::translate("MeetingUI", "Connected to the meeting room. Starting local audio and video..."));
-                        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                            owner->_state != MeetingState::InMeeting) return;
-                        emit owner->meetingJoinedSuccessfully(owner->_currentMeetingId);
-                    });
-
-                    auto local = room->local_participant();
-                    if (!local) {
-                        throw std::runtime_error(QCoreApplication::translate("MeetingUI", "The LiveKit room connected without creating a local participant").toStdString());
-                    }
-
-                    const auto publishPlan = ResolveStartupMediaPublishPlan(
-                        local->permission(), effectiveAudioMuted, effectiveVideoEnabled);
-                    const bool finalAudioMuted = publishPlan.effectiveAudioMuted;
-                    const bool finalVideoEnabled = publishPlan.effectiveVideoEnabled;
-
-                    std::shared_ptr<livekit::LocalAudioTrack> audioTrack;
-                    std::shared_ptr<livekit::LocalVideoTrack> videoTrack;
-                    std::vector<std::shared_ptr<livekit::Track>> tracksToPublish;
-                    if (publishPlan.publishAudio) {
-                        audioTrack = CreateCoordinatorLocalAudioTrack(audioSource, nativeAudioPreferences);
-                        audioTrack->set_muted(finalAudioMuted || !audioAvailable);
-                        tracksToPublish.push_back(audioTrack);
-                    }
-                    if (publishPlan.publishVideo) {
-                        videoTrack = CreateCoordinatorLocalVideoTrack(
-                            videoSource, cameraVideoCodec, enableFrameTraceTrailer);
-                        videoTrack->set_muted(!finalVideoEnabled || !videoAvailable);
-                        tracksToPublish.push_back(videoTrack);
-                    }
-
-                    if (!tracksToPublish.empty()) {
-                        // [Core optimization]: Bundle allowed local tracks for batch publishing with a single combined SDP negotiation
-                        auto pubs = co_await local->PublishTracksBatchAsync(std::move(tracksToPublish));
-                        if (!startup.markMediaBatchPublished()) {
-                            throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media batch publication transaction state").toStdString());
-                        }
-                        MeetingUI::LogToConsole(MeetingUI::LogCategory::Track, "PUBLISH",
-                            QCoreApplication::translate("MeetingUI", "Local audio/video published (%1 tracks, a single combined SDP negotiation)").arg(pubs.size()));
-                    } else {
-                        if (!startup.markMediaBatchPublished()) {
-                            throw std::runtime_error(QCoreApplication::translate("MeetingUI", "Invalid local media batch publication transaction state").toStdString());
-                        }
-                        MeetingUI::LogToConsole(MeetingUI::LogCategory::Track, "PUBLISH",
-                            QStringLiteral("Local media publishing skipped (no allowed track sources)"));
-                    }
-
-                    gate->Post([sessionGeneration, audioTrack = std::move(audioTrack),
-                                               videoTrack = std::move(videoTrack), audioMuted, videoEnabled,
-                                               finalAudioMuted, finalVideoEnabled](MeetingCoordinator* self) mutable {
-                        self->completeRoomStartupOnUiThread(
-                            sessionGeneration, std::move(audioTrack), std::move(videoTrack),
-                            audioMuted, videoEnabled, finalAudioMuted, finalVideoEnabled);
-                    });
-                } catch (const std::exception &) {
-                    handleStartupFailure();
-                } catch (...) {
-                    handleStartupFailure();
-                }
-            }, asio::detached);
-
-            // An exceptional handler must not strand the shutdown barriers. ASIO
-            // permits run() to resume after an exception without restart().
-            for (;;) {
-                try {
-                    ioContext->run();
-                    break;
-                } catch (...) {
-                    auto event = livekit::diagnostic::Event::Issue(
-                        livekit::diagnostic::IssueCode::SessionHandlerFailed);
-                    event.thread_role = livekit::diagnostic::ThreadRole::Session;
-                    livekit::diagnostic::EmitBusinessEvent(event);
-                }
-            }
-        });
-    };
-    try {
-        startThread();
-    } catch (...) {
-        const QString diagnostic = QString::fromStdString(
-            livekit::secure_log::ExceptionSummary("meeting_startup_thread"));
-        auto event = livekit::diagnostic::Event::Issue(
-            livekit::diagnostic::IssueCode::SessionHandlerFailed);
-        event.thread_role = livekit::diagnostic::ThreadRole::Ui;
-        livekit::diagnostic::EmitBusinessEvent(event);
-        MeetingUI::LogToConsole(MeetingUI::LogCategory::Error, "STARTUP_THREAD", diagnostic);
-        failRoomStartupOnUiThread(
-            sessionGeneration,
-            QCoreApplication::translate("MeetingUI", "Room Connection Failed"),
-            QCoreApplication::translate("MeetingUI", "Unable to start the meeting connection worker. Please try again."));
-        return;
-    }
-}
-
-void MeetingCoordinator::completeRoomStartupOnUiThread(
-    uint64_t sessionGeneration,
-    std::shared_ptr<livekit::LocalAudioTrack> audioTrack,
-    std::shared_ptr<livekit::LocalVideoTrack> videoTrack,
-    bool requestedAudioMuted,
-    bool requestedVideoEnabled,
-    bool effectiveAudioMuted,
-    bool effectiveVideoEnabled) {
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    const auto lifecycleResult = _sessionLifecycle.OnBatchMediaPublished(sessionGeneration);
-    if (!lifecycleResult.accepted) {
-        return;
-    }
-    syncLifecycleFlagsOnUiThread();
-
-    QPointer<MeetingCoordinator> owner(this);
-    if (_requestedAudioMuteRevision == _appliedAudioMuteRevision &&
-        _requestedAudioMuted == requestedAudioMuted) {
-        _requestedAudioMuted = effectiveAudioMuted;
-        if (_requestedAudioMuted != requestedAudioMuted) {
-            ++_requestedAudioMuteRevision;
-        }
-    }
-    if (_requestedVideoMuteRevision == _appliedVideoMuteRevision &&
-        _requestedVideoEnabled == requestedVideoEnabled) {
-        _requestedVideoEnabled = effectiveVideoEnabled;
-        if (_requestedVideoEnabled != requestedVideoEnabled) {
-            ++_requestedVideoMuteRevision;
-        }
-    }
-    // Device readiness is temporary; the join policy and explicit user intent
-    // survive a capture restart so recovery cannot undo a requested mute.
-    if (!audioTrack && !canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
-        _requestedAudioMuted = true;
-    }
-    if (!videoTrack && !canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
-        _requestedVideoEnabled = false;
-    }
-    _audioMuted = _requestedAudioMuted || !_localAudioAvailable;
-    _videoEnabled = _requestedVideoEnabled && _localVideoAvailable;
-    _localAudioTrack = std::move(audioTrack);
-    _localVideoTrack = std::move(videoTrack);
-    // AddTrack carries the initial state. A device failure or user action may
-    // have changed it while publication was pending; send the final state too.
-    publishLocalTrackMute(_localAudioTrack, _audioMuted);
-    publishLocalTrackMute(_localVideoTrack, !_videoEnabled);
-    finishStartupTelemetry(livekit::telemetry::OperationOutcome::Success);
-    finishAdmissionTelemetry(
-        _admissionGeneration, livekit::telemetry::OperationOutcome::Success);
-    ensureLocalParticipant();
-    for (auto &[_, participant] : _participants) {
-        if (!participant.isLocal) continue;
-        participant.isAudioMuted = _audioMuted;
-        participant.isVideoEnabled = _videoEnabled;
-        break;
-    }
-    if (!tryCommitOperationalStateOnUiThread(
-            sessionGeneration, QCoreApplication::translate("MeetingUI", "Local audio and video are ready. Connected to the meeting room."))) {
-        return;
-    }
-    configureDanmakuAndPollOnUiThread();
-    updateParticipantListAndNotify();
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    emit owner->localAudioMuteChanged(owner->_audioMuted);
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    emit owner->localVideoEnableChanged(owner->_videoEnabled);
-    if (owner && owner->_joinTiming && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        owner->_joinTiming->Media(!requestedAudioMuted, requestedVideoEnabled,
-            owner->_localAudioAvailable && bool(owner->_localAudioTrack),
-            owner->_localVideoAvailable && bool(owner->_localVideoTrack));
-        owner->_joinTiming->businessOutcome =
-            (!requestedAudioMuted && (!owner->_localAudioAvailable || !owner->_localAudioTrack)) ||
-            (requestedVideoEnabled && (!owner->_localVideoAvailable || !owner->_localVideoTrack))
-            ? livekit::diagnostic::Outcome::DegradedSuccess : livekit::diagnostic::Outcome::Success;
-        owner->_joinTiming->businessReady = true;
-    }
-}
-
-void MeetingCoordinator::completeRoomStartupDegradedOnUiThread(
-    uint64_t sessionGeneration,
-    const QString &title,
-    const QString &detail) {
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    const auto lifecycleResult = _sessionLifecycle.OnBatchMediaFailed(sessionGeneration);
-    if (!lifecycleResult.accepted ||
-        (lifecycleResult.actions & cohavora::session::kActionNotifyDegraded) == 0u) {
-        return;
-    }
-    syncLifecycleFlagsOnUiThread();
-
-    QPointer<MeetingCoordinator> owner(this);
-    _localAudioTrack.reset();
-    _localVideoTrack.reset();
-    _publishingLocalAudioTrack = false;
-    _publishingLocalVideoTrack = false;
-    _audioMuted = true;
-    _videoEnabled = false;
-    ensureLocalParticipant();
-    for (auto &[_, participant] : _participants) {
-        if (!participant.isLocal) continue;
-        participant.isAudioMuted = true;
-        participant.isVideoEnabled = false;
-        break;
-    }
-    finishStartupTelemetry(
-        livekit::telemetry::OperationOutcome::DegradedSuccess);
-    finishAdmissionTelemetry(
-        _admissionGeneration,
-        livekit::telemetry::OperationOutcome::DegradedSuccess);
-    if (!tryCommitOperationalStateOnUiThread(
-            sessionGeneration, QCoreApplication::translate("MeetingUI", "Local media is unavailable. Switched to receive-only mode."))) {
-        return;
-    }
-    configureDanmakuAndPollOnUiThread();
-
-    updateParticipantListAndNotify();
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    emit owner->localAudioMuteChanged(true);
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    emit owner->localVideoEnableChanged(false);
-    if (owner && owner->_joinTiming && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        owner->_joinTiming->businessOutcome = livekit::diagnostic::Outcome::DegradedSuccess;
-        owner->_joinTiming->businessReady = true;
-    }
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-    emit owner->errorOccurred(
-        title, QCoreApplication::translate("MeetingUI", "%1 (automatically switched to receive-only mode)").arg(detail));
-}
-
-bool MeetingCoordinator::tryCommitOperationalStateOnUiThread(
-    uint64_t sessionGeneration,
-    const QString &detail) {
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-        _state == MeetingState::Leaving || _state == MeetingState::Idle) {
-        return false;
-    }
-    if (!_startupCommitted || _startupReconnectPending) {
-        return true;
-    }
-
-    QPointer<MeetingCoordinator> owner(this);
-    setState(MeetingState::InMeeting, detail);
-    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-        owner->_state != MeetingState::InMeeting) return false;
-    // InMeeting may already expose remote media while local publication is
-    // pending. Publish command readiness even when the state enum is unchanged.
-    emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
-    return owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) &&
-        owner->_state == MeetingState::InMeeting;
-}
-
-void MeetingCoordinator::failRoomStartupOnUiThread(
-    uint64_t sessionGeneration,
-    const QString &title,
-    const QString &detail) {
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-        return;
-    }
-
-    if (_sessionLifecycle.snapshot().phase == cohavora::session::SessionPhase::ConnectingRoom) {
-        _sessionLifecycle.OnConnectFailed(sessionGeneration);
-    } else {
-        _sessionLifecycle.OnBatchMediaFailed(sessionGeneration);
-    }
-    syncLifecycleFlagsOnUiThread();
-
-    finishStartupTelemetry(livekit::telemetry::OperationOutcome::Failure);
-    finishAdmissionTelemetry(
-        _admissionGeneration, livekit::telemetry::OperationOutcome::Failure);
-
-    // The target protocol has no local media-Unpublish request.  A full Room
-    // disconnect is therefore the only server-visible rollback that cannot
-    // leave an audio-only or video-only startup publication behind.
-    QPointer<MeetingCoordinator> owner(this);
-    const auto admission = _admissionGeneration;
-    const QString meetingId = _currentMeetingId;
-    const auto leaveContext = admissionHttpContext();
-    setState(MeetingState::Leaving, QCoreApplication::translate("MeetingUI", "Local media startup failed. Rolling back the room session..."));
-    if (!owner || owner->_admissionGeneration != admission) return;
-    owner->notifyBackendLeaveBestEffort(meetingId, leaveContext, sessionGeneration);
-    if (!owner || owner->_admissionGeneration != admission) return;
-    stopRoomSession([owner, admission, title, detail] {
-        if (!owner || owner->_admissionGeneration != admission || owner->_sessionInvalidated) return;
-        owner->setState(MeetingState::Failed, detail);
-        if (owner && owner->_admissionGeneration == admission && owner->_state == MeetingState::Failed)
-            emit owner->errorOccurred(title, detail);
-    });
-}
-
-std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> MeetingCoordinator::beginLeaveTiming() {
-    using namespace livekit::diagnostic;
-    if (_leaveTiming && !_leaveTiming->terminal()) return _leaveTiming;
-    _leaveTiming = std::make_shared<UiTimingMeasurement>(TimingMetric::LeaveComplete, TimingScene::Meeting);
-    _leaveTiming->Bind(diagnosticContext());
-    return _leaveTiming;
-}
-
-void MeetingCoordinator::stopRoomSession(std::function<void()> completion) {
-    stopRemoteControl();
-    cancelEncryptionRecovery();
-    Q_ASSERT(QThread::currentThread() == thread());
-    if (completion) _stopCompletion = std::move(completion);
-    if (_stopPending) return;
-    finishStartupTelemetry(livekit::telemetry::OperationOutcome::Cancelled);
-    ++_screenSourceRequest;
-    _screenShareSnapshot = {};
-    _sessionLifecycle.OnCancelOrLeave(_nextSessionGeneration);
-    syncLifecycleFlagsOnUiThread();
-    _startupCommitted = false;
-    _startupReconnectPending = false;
-    _startupListenOnly = false;
-    _sessionFrameTraceTrailerEnabled = false;
-    const bool wasRunning = _sessionRunning.exchange(false, std::memory_order_acq_rel);
-    _sessionUiGate->Revoke();
-    if (_sessionRuntime) _sessionRuntime->revokeCallbacks();
-
-    auto resources = std::move(_sessionOwner);
-    const auto generation = _nextSessionGeneration;
-    const auto serial = ++_stopSerial;
-    std::vector<QString> failedOutbound;
-    std::vector<QString> failedInbound;
-    if (_mediaSendTimer) _mediaSendTimer->stop();
-    if (_postShareHeapTimer) _postShareHeapTimer->stop();
-    const auto cancelledOutbound = _outboundAttachmentQueue.ClearAll();
-    _outboundReplaySenders.clear();
-    for (const auto& task : cancelledOutbound) {
-        EmitTransferTerminal(diagnosticContext(), QString::fromStdString(task.media_type),
-            livekit::diagnostic::TransferDirection::Send,
-            livekit::diagnostic::Outcome::Cancelled,
-            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, task.total_size)));
-        if (!task.message_id.empty()) {
-            failedOutbound.push_back(QString::fromStdString(task.message_id));
-        }
-    }
-    for (const auto& [id, entry] : _inboundTransferLedger) {
-        if (!entry.second) {
-            failedInbound.push_back(id);
-            EmitTransferTerminal(diagnosticContext(), {},
-                livekit::diagnostic::TransferDirection::Receive,
-                livekit::diagnostic::Outcome::Cancelled, 0);
-        }
-    }
-    _inboundTransferLedger.clear();
-    _mediaReconnectGeneration = 0;
-    _mediaReconnectPeers.clear();
-
-    auto audioCapture = std::move(_wasapiCap);
-    auto videoCapture = std::move(_dshowCap);
-    auto stability = std::move(_activeStabilityLedger);
-    auto stabilityId = std::exchange(_activeStabilitySessionId, {});
-    auto retiredVideoSource = _localVideoSource;
-    if (retiredVideoSource) {
-        // Close new-frame admission immediately on UI thread without blocking or freeing
-        // in-use pipeline staging buffers while an active capture callback is mid-flight.
-        retiredVideoSource->DisableFrameInterceptor();
-    }
-    auto retiredEffectPipeline = std::move(_videoEffectPipeline);
-    _videoEffectPipeline = std::make_shared<cohavora::plugin::VideoEffectPipeline>(_videoEffectController);
-    _videoEffectPipeline->SetRenderer(std::make_shared<cohavora::plugin::DesktopGpuEffectRendererAdapter>());
-
-    const bool hasHeavyCleanup =
-        resources || audioCapture || videoCapture || (stability && !stabilityId.empty()) ||
-        (retiredVideoSource && retiredVideoSource->HasInFlightInterceptor()) ||
-        (retiredEffectPipeline && retiredEffectPipeline->NeedsAsyncShutdown());
-    if (!hasHeavyCleanup) {
-        if (retiredVideoSource) {
-            retiredVideoSource->ClearFrameInterceptor();
-            retiredVideoSource->SwapOnStop();
-            retiredVideoSource.reset();
-        }
-        if (retiredEffectPipeline) {
-            retiredEffectPipeline->SetE2eeRequired(false);
-            retiredEffectPipeline->Stop();
-            retiredEffectPipeline.reset();
-        }
-    }
-
-    _stopPending = hasHeavyCleanup;
-    if (resources) {
-        resources->retiredMedia = {
-            _localAudioTrack, _localVideoTrack, _localAudioSource, _localVideoSource};
-        for (const auto& [_, tracks] : _remoteVideoTracks)
-            for (const auto& [trackId, presentation] : tracks)
-                resources->retiredMedia.push_back(presentation.track);
-    }
-    _roomListener.reset();
-    retireDanmakuAndPollOnUiThread();
-    if (_localAudioLevelSubscription) {
-        _localAudioLevelSubscription->disconnect();
-        _localAudioLevelSubscription.reset();
-    }
-    _localAudioLevel = 0.0f;
-    if (std::exchange(_localHandRaised, false)) {
-        emit localHandRaisedChanged(false);
-    }
-    _roomHasLocalTranscription = false;
-    _recentTranscripts.clear();
-    _ignoredTranscriptionSenderIdentity.clear();
-    clearRemoteAudioTracks();
-    _room.reset();
-    _sessionRuntime.reset();
-    _ioContext.reset();
-    _localAudioTrack.reset();
-    _localVideoTrack.reset();
-    _publishingLocalAudioTrack = false;
-    _publishingLocalVideoTrack = false;
-    _localAudioSource.reset();
-    _localVideoSource.reset();
-    if (!_remoteVideoTracks.empty()) {
-        _remoteVideoTracks.clear();
-        ++_remoteVideoTracksRevision;
-    }
-    _acceptedVideoDemandPlan = {};
-    _participantEventSequences.clear();
-    _nativeRoomGeneration = 0;
-    _whiteboardSnapshot.clear();
-    _whiteboardSequence = 0;
-    _whiteboardState = static_cast<int>(livekit::whiteboard::CollaborationState::Retired);
-    _whiteboardAuthority.clear();
-    _whiteboardLocalActor.clear();
-    _whiteboardLocked = false;
-    _whiteboardWritersOpen = true;
-    _whiteboardCanEdit = false;
-    _whiteboardCanAdmin = false;
-    _whiteboardAssets.clear();
-    _whiteboardStatus.clear();
-    if (std::exchange(_whiteboardHasContent, false)) emit whiteboardContentChanged(false);
-
-    // Revoke UI producers before enqueuing native shutdown. Their managed
-    // capture retirement jobs precede this session's cleanup on the same worker.
-    QPointer<MeetingCoordinator> owner(this);
-    const auto gate = _uiGate;
-    if (resources && gate->active()) emit sessionStopping();
-
-    auto deliver = [serial, generation, hadSession = wasRunning || bool(resources),
-                    failedOutbound = std::move(failedOutbound),
-                    failedInbound = std::move(failedInbound)](MeetingCoordinator* self) {
-            QPointer<MeetingCoordinator> owner(self);
-            if (self->_stopSerial != serial) return;
-            self->_stopPending = false;
-            auto continuation = std::move(self->_stopCompletion);
-            const auto current = [&] {
-                return owner && owner->_stopSerial == serial &&
-                    owner->_nextSessionGeneration == generation && !owner->_sessionRunning;
-            };
-            for (const auto& id : failedOutbound) {
-                emit owner->chatMessageSendFailed(id, QCoreApplication::translate("MeetingUI", "Meeting Left"));
-                if (!current()) return;
-            }
-            for (const auto& id : failedInbound) {
-                emit owner->chatMediaReceivingFailed(id, QCoreApplication::translate("MeetingUI", "You have left the meeting"));
-                if (!current()) return;
-            }
-            if (current()) {
-                self->_sessionLifecycle.CompleteTeardown(generation);
-                self->syncLifecycleFlagsOnUiThread();
-            }
-            if (hadSession) emit owner->sessionShutdownFinished();
-            if (current() && continuation) continuation();
-    };
-    auto finish = [gate, deliver] {
-        gate->Post(deliver);
-    };
-
-    if (owner && owner->_stopPending) {
-        QTimer::singleShot(500, owner, [owner, serial] {
-            if (!owner || !owner->_stopPending || owner->_stopSerial != serial) return;
-            qInfo() << "[Coordinator] Session cleanup is still draining.";
-            emit owner->sessionShutdownSlow();
-        });
-    }
-    auto failed = [gate, serial](std::exception_ptr failure) {
-        if (!failure) return;
-        gate->Post([serial](MeetingCoordinator* self) {
-            if (self->_stopSerial != serial) return;
-            // The service retains failed native owners and keeps drain pending.
-            // Do not report Idle or admit a replacement over unsafe resources.
-            emit self->errorOccurred(
-                QCoreApplication::translate("MeetingUI", "Meeting Shutdown Failed"),
-                QCoreApplication::translate("MeetingUI", "Media cleanup failed. The session remains closed while its resources are retained."));
-        });
-    };
-    const auto leaveTiming = _leaveTiming;
-    auto completed = [finish, failed, leaveTiming, owner](std::exception_ptr failure) {
-        if (failure) failed(failure);
-        else finish();
-        if (leaveTiming) {
-            // Enqueue after the normal SessionStopped continuation. If its UI
-            // owner was already deleted, the drained native shutdown itself is
-            // the value-only closing terminal; never retain a retired owner.
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [leaveTiming, failure, owner] {
-                if (failure) leaveTiming->Finish(livekit::diagnostic::Outcome::Failure);
-                else if (!owner) {
-                    leaveTiming->businessOutcome = livekit::diagnostic::Outcome::Success;
-                    leaveTiming->businessReady = true;
-                }
-            }, Qt::QueuedConnection);
-        }
-    };
-
-    if (!resources) {
-        if (audioCapture || videoCapture || retiredVideoSource || retiredEffectPipeline ||
-            (stability && !stabilityId.empty())) {
-            SessionShutdownService::Instance().SubmitCleanup(
-                [audioCapture, videoCapture, retiredVideoSource, retiredEffectPipeline,
-                 stability, stabilityId] {
-                    if (audioCapture) audioCapture->Stop();
-                    if (videoCapture) videoCapture->Stop();
-                    if (retiredVideoSource) {
-                        retiredVideoSource->ClearFrameInterceptor();
-                        retiredVideoSource->SwapOnStop();
-                    }
-                    if (retiredEffectPipeline) {
-                        retiredEffectPipeline->SetE2eeRequired(false);
-                        retiredEffectPipeline->Stop();
-                    }
-                    if (stability && !stabilityId.empty())
-                        stability->FinishSession(stabilityId, livekit::telemetry::StabilitySessionTerminal::Stopped);
-                }, completed);
-            return;
-        }
-        // No owned executor exists (including admission-only sessions).
-        // Preserve the synchronous no-resource completion, not a fake join.
-        if (owner && gate->active()) {
-            deliver(owner);
-        }
-        return;
-    }
-
-    SessionShutdownService::Instance().SubmitSessionCleanup(
-        [resources, audioCapture, videoCapture, retiredVideoSource, retiredEffectPipeline,
-         stability, stabilityId] {
-            const auto runtime = resources->runtime;
-            // This wait runs only on the cleanup worker. The I/O executor keeps
-            // running and no completion below depends on a Qt callback.
-            auto quiesced = std::make_shared<std::promise<livekit::ScreenShareCaptureResources>>();
-            auto captureReady = quiesced->get_future();
-            asio::post(runtime->strand(), [runtime, quiesced] {
-                try {
-                runtime->stopAcceptingDataOnStrand();
-                runtime->remoteControlTimerOnStrand().cancel();
-                if (auto control = std::exchange(runtime->remoteControlOnStrand(), {})) control->stop();
-                runtime->stopVideoDemandOnStrand();
-                livekit::ScreenShareCaptureResources capture;
-                if (auto share = std::exchange(runtime->screenShareOnStrand(), {}))
-                    capture = share->TakeCapturesForShutdown();
-                if (auto board = runtime->whiteboardController()) board->RetireOnStrand();
-                runtime->inboundAssemblerOnStrand().ClearAll();
-                runtime->inboundTransferTicketsOnStrand().clear();
-                runtime->inboundTextDedupOnStrand().clearAndShrink();
-                quiesced->set_value(std::move(capture));
-                } catch (...) {
-                    quiesced->set_exception(std::current_exception());
-                }
-            });
-            auto captures = captureReady.get();
-            if (captures.desktop) captures.desktop->Stop();
-            if (captures.system_audio) captures.system_audio->Stop();
-            captures.desktop.reset();
-            captures.system_audio.reset();
-            if (audioCapture) audioCapture->Stop();
-            if (videoCapture) videoCapture->Stop();
-            if (retiredVideoSource) {
-                retiredVideoSource->ClearFrameInterceptor();
-                retiredVideoSource->SwapOnStop();
-            }
-            if (retiredEffectPipeline) {
-                retiredEffectPipeline->SetE2eeRequired(false);
-                retiredEffectPipeline->Stop();
-            }
-            if (resources->room) {
-                if (resources->listener) resources->room->RemoveListener(resources->listener);
-                resources->room->Retire();
-            }
-            // Complete the stability ledger before the final history snapshot.
-            if (stability && !stabilityId.empty())
-                stability->FinishSession(stabilityId, livekit::telemetry::StabilitySessionTerminal::Stopped);
-            auto stopped = std::make_shared<std::promise<void>>();
-            auto stoppedFuture = stopped->get_future();
-            asio::post(runtime->strand(), [runtime, stopped] {
-                try {
-                    runtime->stopTelemetryOnStrand([stopped] { stopped->set_value(); });
-                } catch (...) {
-                    stopped->set_exception(std::current_exception());
-                }
-            });
-            stoppedFuture.get();
-            resources->work->reset();
-            // Natural drain also completes cancelled startup/share coroutines.
-            if (resources->thread.joinable()) resources->thread.join();
-            resources->retiredMedia.clear();
-            resources->listener.reset();
-            resources->runtime.reset();
-            resources->room.reset();
-            resources->work.reset();
-            // External retired Room/runtime/telemetry owners retain their lease.
-        }, completed);
-}
-
-void MeetingCoordinator::applyScreenShareSnapshotOnUiThread(uint64_t generation, livekit::ScreenShareSnapshot snapshot) {
-    if (!isCurrentSessionGenerationOnUiThread(generation) ||
-        (_state != MeetingState::InMeeting && _state != MeetingState::Reconnecting)) return;
-    const auto previousState = _screenShareSnapshot.state;
-    const bool wasSharing =
-        previousState == livekit::ScreenShareState::Starting ||
-        previousState == livekit::ScreenShareState::Active ||
-        previousState == livekit::ScreenShareState::Stopping ||
-        previousState == livekit::ScreenShareState::AwaitingPermission;
-    _screenShareSnapshot = snapshot;
-    if (snapshot.state == livekit::ScreenShareState::Starting ||
-        snapshot.state == livekit::ScreenShareState::Active ||
-        snapshot.state == livekit::ScreenShareState::Stopping ||
-        snapshot.state == livekit::ScreenShareState::AwaitingPermission) {
-        if (_postShareHeapTimer) _postShareHeapTimer->stop();
-    } else if (wasSharing &&
-        (snapshot.state == livekit::ScreenShareState::Idle ||
-         snapshot.state == livekit::ScreenShareState::Failed)) {
-        if (!_postShareHeapTimer) {
-            _postShareHeapTimer = new QTimer(this);
-            _postShareHeapTimer->setSingleShot(true);
-            connect(_postShareHeapTimer, &QTimer::timeout, this, [this] {
-                if (_state != MeetingState::InMeeting) return;
-                if (_screenShareSnapshot.state != livekit::ScreenShareState::Idle &&
-                    _screenShareSnapshot.state != livekit::ScreenShareState::Failed) {
-                    return;
-                }
-                SessionShutdownService::Instance().RequestHeapMaintenance();
-            });
-        }
-        _postShareHeapTimer->start(2000);
-    }
-    if (snapshot.state == livekit::ScreenShareState::Active && snapshot.applied_quality &&
-        snapshot.quality_status == livekit::ScreenShareQualityStatus::Applied) {
-        const auto quality = snapshot.requested_quality;
-        auto prefs = _sessionManager.mediaPreferences();
-        if (prefs.screenShareResolution != static_cast<int>(quality.resolution) || prefs.screenShareFps != quality.fps) {
-            prefs.screenShareResolution = static_cast<int>(quality.resolution);
-            prefs.screenShareFps = quality.fps;
-            _mediaPrefs.screenShareResolution = prefs.screenShareResolution;
-            _mediaPrefs.screenShareFps = prefs.screenShareFps;
-            _sessionManager.setMediaPreferences(prefs);
-        }
-    }
-    emit screenShareChanged(snapshot);
-}
-
-void MeetingCoordinator::requestScreenShareSources() {
-    if (!canStartScreenShare()) {
-        emit errorOccurred(QCoreApplication::translate("MeetingUI", "Screen Sharing"), QCoreApplication::translate("MeetingUI", "Wait for the connection and local media setup to complete"));
-        return;
-    }
-    const auto request = ++_screenSourceRequest;
-    _screenShareAudioOutputs.clear();
-    auto session = _sessionRuntime;
-    const auto generation = session->generation();
-    const bool posted = session->post( [gate = _sessionUiGate, session, generation, request] {
-        if (!session->acceptsDataOnStrand()) return;
-        std::vector<livekit::DesktopSource> sources;
-        try { sources = livekit::EnumerateDesktopSources(); } catch (...) {}
-        auto deliver = [gate, generation, request, sources = std::move(sources)](
-                std::vector<livekit::SystemAudioOutput> outputs) mutable {
-            gate->Post([generation, request, sources = std::move(sources), outputs = std::move(outputs)](MeetingCoordinator* self) {
-                if (!self->isCurrentSessionGenerationOnUiThread(generation) || request != self->_screenSourceRequest ||
-                    self->_state != MeetingState::InMeeting) return;
-                self->_screenShareAudioOutputs = std::move(outputs);
-                emit self->screenShareSourcesReady(sources);
-            });
-        };
-#ifdef Q_OS_LINUX
-        SessionShutdownService::Instance().SubmitCleanup([deliver = std::move(deliver)]() mutable {
-            deliver(DiscoverScreenShareAudioOutputs());
-        });
-#else
-        deliver({});
-#endif
-    });
-    if (!posted) {
-        ++_screenSourceRequest;
-        emit screenShareSourcesReady({});
-    }
-}
-
-void MeetingCoordinator::startScreenShare(livekit::DesktopSource source, std::optional<int> fps) {
-    startScreenShare(std::move(source), livekit::ScreenShareQuality{
-        static_cast<livekit::ScreenShareResolution>(_mediaPrefs.screenShareResolution),
-        fps.value_or(_mediaPrefs.screenShareFps)});
-}
-
-void MeetingCoordinator::startScreenShare(livekit::DesktopSource source, livekit::ScreenShareQuality quality,
-                                        livekit::ScreenShareAudioOptions audio) {
-    if (!quality.valid()) return;
-    if (!canStartScreenShare()) return;
-    auto session = _sessionRuntime;
-    livekit::VideoPublishOptions options;
-    options.source = livekit::TrackSource::ScreenShareVideo;
-    options.video_codec = OpenMeeting::normalizeVideoCodecPreference(
-        _mediaPrefs.screenShareVideoCodec).toStdString();
-    if (_sessionFrameTraceTrailerEnabled) {
-        livekit::FrameMetadataFeatures feat{};
-        feat.frame_id = true;
-        options.frame_metadata_features = feat;
-    }
-    session->post( [session, quality, source = std::move(source), options = std::move(options), audio = std::move(audio)] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) {
-            share->Start(source, options, quality, audio);
-        }
-    });
-}
-
-livekit::ScreenShareQualityConstraint MeetingCoordinator::evaluateScreenShareCodecCeiling(int fps) const {
-    const auto codec = OpenMeeting::normalizeVideoCodecPreference(
-        _mediaPrefs.screenShareVideoCodec).toStdString();
-    const auto encoder = OpenMeeting::normalizeVideoEncoderPreference(
-        _mediaPrefs.videoEncoderPreference).toStdString();
-    std::vector<std::string> serverCodecs;
-    bool encrypted = false;
-    if (_room) {
-        serverCodecs = _room->enabled_publish_codecs();
-        const auto e2ee = _room->e2ee_manager();
-        encrypted = e2ee && e2ee->enabled();
-    }
-    return livekit::EvaluateScreenShareCodecCeiling(codec, encoder, fps, serverCodecs, encrypted);
-}
-
-livekit::ScreenShareQualityConstraint MeetingCoordinator::evaluateActiveScreenShareCodecCeiling(int fps) const {
-    const auto& active = _screenShareSnapshot.quality_constraint;
-    if (active.reason != livekit::ScreenShareConstraintReason::None) {
-        return livekit::RecomputeScreenShareConstraintForFps(active, fps);
-    }
-    if (!active.codec.empty()) {
-        return active;
-    }
-    return evaluateScreenShareCodecCeiling(fps);
-}
-
-uint64_t MeetingCoordinator::requestScreenShareAudioOutputs(uint64_t expectedRun, uint64_t expectedAudioEpoch) {
-    if (!_sessionRuntime || !isMeetingReady() || !systemAudioSharingAvailable() ||
-        _screenShareSnapshot.state != livekit::ScreenShareState::Active ||
-        _screenShareSnapshot.run_id != expectedRun || _screenShareSnapshot.audio_epoch != expectedAudioEpoch) return 0;
-    const auto request = ++_screenAudioOutputRequest;
-    auto session = _sessionRuntime;
-    const auto generation = session->generation();
-    const bool posted = session->post([gate = _sessionUiGate, session, generation, request, expectedRun, expectedAudioEpoch] {
-        if (!session->acceptsDataOnStrand()) return;
-        const auto share = session->screenShareOnStrand();
-        if (!share) return;
-        const auto current = share->snapshot();
-        if (current.state != livekit::ScreenShareState::Active ||
-            current.run_id != expectedRun || current.audio_epoch != expectedAudioEpoch) return;
-        SessionShutdownService::Instance().SubmitCleanup([gate, generation, request, expectedRun, expectedAudioEpoch] {
-            ScreenShareAudioOutputsSnapshot snapshot;
-            snapshot.request_id = request;
-            snapshot.run_id = expectedRun;
-            snapshot.audio_epoch = expectedAudioEpoch;
-            snapshot.outputs = DiscoverScreenShareAudioOutputs();
-            gate->Post([generation, snapshot = std::move(snapshot)](MeetingCoordinator* self) {
-                if (!self->isCurrentSessionGenerationOnUiThread(generation) ||
-                    snapshot.request_id != self->_screenAudioOutputRequest ||
-                    self->_state != MeetingState::InMeeting ||
-                    self->_screenShareSnapshot.state != livekit::ScreenShareState::Active ||
-                    self->_screenShareSnapshot.run_id != snapshot.run_id ||
-                    self->_screenShareSnapshot.audio_epoch != snapshot.audio_epoch) return;
-                self->_screenShareAudioOutputs = snapshot.outputs;
-                emit self->screenShareAudioOutputsReady(snapshot);
-            });
-        });
-    });
-    if (!posted) {
-        return 0;
-    }
-    return request;
-}
-
-void MeetingCoordinator::startScreenShareAudio(livekit::ScreenShareAudioOptions audio, uint64_t expectedRun,
-                                              std::optional<uint64_t> expectedAudioEpoch) {
-    if (!_sessionRuntime || !isMeetingReady() || !systemAudioSharingAvailable()) return;
-    auto session = _sessionRuntime;
-    session->post([session, audio = std::move(audio), expectedRun, expectedAudioEpoch] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) share->StartAudio(audio, expectedRun, expectedAudioEpoch);
-    });
-}
-
-void MeetingCoordinator::setScreenShareAudioMuted(bool muted, uint64_t expectedRun,
-                                                std::optional<uint64_t> expectedAudioEpoch) {
-    if (!_sessionRuntime || _state != MeetingState::InMeeting) return;
-    auto session = _sessionRuntime;
-    session->post([session, muted, expectedRun, expectedAudioEpoch] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) share->SetAudioMuted(muted, expectedRun, expectedAudioEpoch);
-    });
-}
-
-void MeetingCoordinator::stopScreenShareAudio(uint64_t expectedRun,
-                                            std::optional<uint64_t> expectedAudioEpoch) {
-    if (!_sessionRuntime || !_sessionRunning) return;
-    auto session = _sessionRuntime;
-    session->post([session, expectedRun, expectedAudioEpoch] {
-        if (auto share = session->screenShareOnStrand()) share->StopAudio(expectedRun, expectedAudioEpoch);
-    });
-}
-
-void MeetingCoordinator::setScreenShareQuality(livekit::ScreenShareQuality quality) {
-    if (!quality.valid() || !_sessionRuntime || _state != MeetingState::InMeeting) return;
-    auto session = _sessionRuntime;
-    session->post([session, quality] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) share->SetQuality(quality);
-    });
-}
-
-void MeetingCoordinator::setScreenSharePaused(bool paused) {
-    if (!_sessionRuntime || _state != MeetingState::InMeeting) return;
-    auto session = _sessionRuntime;
-    const auto run = _screenShareSnapshot.run_id;
-    if (!run) return;
-    session->post([session, paused, run] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) {
-            share->SetPaused(paused, run);
-            // Revalidate the host surface and retire its native input lease on this strand.
-            if (paused) {
-                if (auto control = session->remoteControlOnStrand())
-                    control->tick(livekit::remote_control::NowMs());
-            }
-        }
-    });
-}
-
-void MeetingCoordinator::switchScreenShare(uint64_t expectedRun, livekit::DesktopSource source,
-                                             livekit::ScreenShareQuality quality,
-                                             livekit::ScreenShareAudioOptions audio) {
-    if (!quality.valid()) return;
-    if (!canStartScreenShare()) return;
-    auto session = _sessionRuntime;
-    livekit::VideoPublishOptions options;
-    options.source = livekit::TrackSource::ScreenShareVideo;
-    options.video_codec = OpenMeeting::normalizeVideoCodecPreference(
-        _mediaPrefs.screenShareVideoCodec).toStdString();
-    if (_sessionFrameTraceTrailerEnabled) {
-        livekit::FrameMetadataFeatures feat{};
-        feat.frame_id = true;
-        options.frame_metadata_features = feat;
-    }
-    session->post([session, expectedRun, quality, source = std::move(source), options = std::move(options), audio = std::move(audio)] {
-        if (!session->acceptsDataOnStrand()) return;
-        if (auto share = session->screenShareOnStrand()) {
-            share->SwitchSource(expectedRun, source, options, quality, audio);
-        }
-    });
-}
-
-void MeetingCoordinator::stopScreenShare() {
-    stopRemoteControl();
-    ++_screenSourceRequest;
-    ++_screenAudioOutputRequest;
-    if (!_sessionRuntime || !_sessionRunning) return;
-    auto session = _sessionRuntime;
-    session->post( [session] {
-        if (auto share = session->screenShareOnStrand()) share->Stop();
-    });
-}
-
 uint64_t MeetingCoordinator::nextChatDisplayOrder() {
     return ++_chatDisplayOrderCounter;
-}
-
-void MeetingCoordinator::publishLocalTrackMute(
-    const std::shared_ptr<livekit::Track> &track, bool muted) {
-    const bool isAudio = (track && track == _localAudioTrack);
-    const bool isVideo = (track && track == _localVideoTrack);
-    if (!track || !_sessionRuntime || !_sessionRunning || !_room) return;
-    auto session = _sessionRuntime;
-    auto room = _room;
-    auto local = room->local_participant();
-    if (!local) return;
-    const uint64_t generation = _nextSessionGeneration;
-    const uint64_t revision = isAudio
-        ? _requestedAudioMuteRevision
-        : (isVideo ? _requestedVideoMuteRevision : 0);
-    const bool posted = session->post([gate = _sessionUiGate, session, room, local, track, muted,
-                                       generation, isAudio, isVideo, revision] {
-        if (!session->acceptsDataOnStrand() || room->local_participant() != local) return;
-        // Resolve the SID from the live publication, never from a track CID or
-        // a retired session. SetMuted applies native state and informs the SFU.
-        bool applied = false;
-        for (const auto &[sid, publication] : local->tracks()) {
-            if (!sid.empty() && publication && publication->track() == track) {
-                local->SetMuted(sid, muted);
-                applied = true;
-                break;
-            }
-        }
-        if (applied && revision != 0 && gate) {
-            gate->Post([generation, isAudio, isVideo, revision](MeetingCoordinator *self) {
-                if (!self->isCurrentSessionGenerationOnUiThread(generation)) return;
-                if (isAudio) {
-                    if (revision > self->_appliedAudioMuteRevision &&
-                        revision <= self->_requestedAudioMuteRevision) {
-                        self->_appliedAudioMuteRevision = revision;
-                    }
-                } else if (isVideo) {
-                    if (revision > self->_appliedVideoMuteRevision &&
-                        revision <= self->_requestedVideoMuteRevision) {
-                        self->_appliedVideoMuteRevision = revision;
-                    }
-                }
-            });
-        }
-    });
-    if (!posted && revision != 0) {
-        if (isAudio && revision > _appliedAudioMuteRevision) {
-            _appliedAudioMuteRevision = revision;
-        } else if (isVideo && revision > _appliedVideoMuteRevision) {
-            _appliedVideoMuteRevision = revision;
-        }
-    }
-}
-
-void MeetingCoordinator::publishLocalTrackOnDemand(livekit::TrackSource source) {
-    const bool isAudio = (source == livekit::TrackSource::Microphone);
-    const bool isVideo = (source == livekit::TrackSource::Camera);
-    if (!isAudio && !isVideo) return;
-    if (_state != MeetingState::InMeeting || !_sessionRunning || _startupListenOnly ||
-        !_startupCommitted || !_room || !_sessionRuntime) {
-        return;
-    }
-    if (!canPublishLocalTrackSource(source)) return;
-    if (isAudio) {
-        if (_publishingLocalAudioTrack || _localAudioTrack) return;
-        if (!_localAudioSource) {
-            _localAudioSource = std::make_shared<livekit::AudioSource>(48000, 2);
-        }
-        _publishingLocalAudioTrack = true;
-    } else {
-        if (_publishingLocalVideoTrack || _localVideoTrack) return;
-        if (!_localVideoSource) {
-            _localVideoSource = std::make_shared<livekit::VideoSource>(1280, 720);
-        }
-        ensureVideoEffectPipelineAttached();
-        _publishingLocalVideoTrack = true;
-    }
-
-    auto gate = _sessionUiGate;
-    auto session = _sessionRuntime;
-    auto room = _room;
-    const uint64_t sessionGeneration = session->generation();
-    auto audioSource = _localAudioSource;
-    auto videoSource = _localVideoSource;
-    const bool initialMuted = isAudio
-        ? (_requestedAudioMuted || !_localAudioAvailable)
-        : (!_requestedVideoEnabled || !_localVideoAvailable);
-    const std::string cameraVideoCodec =
-        OpenMeeting::normalizeVideoCodecPreference(_mediaPrefs.cameraVideoCodec).toStdString();
-    const auto nativeAudioPreferences = _mediaPrefs;
-    const bool enableFrameTraceTrailer = _sessionFrameTraceTrailerEnabled;
-
-    asio::co_spawn(
-        session->strand(),
-        [gate, session, room, sessionGeneration, source, isAudio,
-         audioSource = std::move(audioSource), videoSource = std::move(videoSource),
-         initialMuted, cameraVideoCodec, nativeAudioPreferences,
-         enableFrameTraceTrailer]() mutable -> asio::awaitable<void> {
-            const auto finishFailure = [gate, sessionGeneration, isAudio](const QString &diagnostic) {
-                MeetingUI::LogToConsole(MeetingUI::LogCategory::Error, "PUBLISH", diagnostic);
-                if (!gate) return;
-                gate->Post([sessionGeneration, isAudio](MeetingCoordinator *self) {
-                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
-                    if (isAudio) {
-                        self->_publishingLocalAudioTrack = false;
-                        self->_requestedAudioMuted = true;
-                        self->applyLocalAudioState();
-                    } else {
-                        self->_publishingLocalVideoTrack = false;
-                        self->_requestedVideoEnabled = false;
-                        self->applyLocalVideoState();
-                    }
-                });
-            };
-            try {
-                session->assertOnStrand();
-                if (!session->acceptsDataOnStrand()) {
-                    if (gate) {
-                        gate->Post([sessionGeneration, isAudio](MeetingCoordinator *self) {
-                            if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
-                            if (isAudio) self->_publishingLocalAudioTrack = false;
-                            else self->_publishingLocalVideoTrack = false;
-                        });
-                    }
-                    co_return;
-                }
-                auto local = room->local_participant();
-                if (!local || !local->permission().AllowsTrackSource(source)) {
-                    finishFailure(QStringLiteral("on_demand_publish_permission_denied"));
-                    co_return;
-                }
-                std::shared_ptr<livekit::LocalAudioTrack> audioTrack;
-                std::shared_ptr<livekit::LocalVideoTrack> videoTrack;
-                std::shared_ptr<livekit::Track> track;
-                if (isAudio) {
-                    audioTrack = CreateCoordinatorLocalAudioTrack(audioSource, nativeAudioPreferences);
-                    audioTrack->set_muted(initialMuted);
-                    track = audioTrack;
-                } else {
-                    videoTrack = CreateCoordinatorLocalVideoTrack(
-                        videoSource, cameraVideoCodec, enableFrameTraceTrailer);
-                    videoTrack->set_muted(initialMuted);
-                    track = videoTrack;
-                }
-                co_await local->PublishTrackAsync(std::move(track));
-                if (gate) {
-                    gate->Post([sessionGeneration, isAudio, source,
-                                audioTrack = std::move(audioTrack),
-                                videoTrack = std::move(videoTrack)](MeetingCoordinator *self) mutable {
-                        if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
-                        if (isAudio) {
-                            self->_publishingLocalAudioTrack = false;
-                            self->_localAudioTrack = std::move(audioTrack);
-                            if (!self->canPublishLocalTrackSource(source)) {
-                                self->_requestedAudioMuted = true;
-                            }
-                            self->applyLocalAudioState();
-                        } else {
-                            self->_publishingLocalVideoTrack = false;
-                            self->_localVideoTrack = std::move(videoTrack);
-                            if (!self->canPublishLocalTrackSource(source)) {
-                                self->_requestedVideoEnabled = false;
-                            }
-                            self->applyLocalVideoState();
-                        }
-                    });
-                }
-            } catch (...) {
-                finishFailure(QString::fromStdString(
-                    livekit::secure_log::ExceptionSummary("on_demand_publish")));
-            }
-        },
-        asio::detached);
 }
 
 void MeetingCoordinator::setLocalAudioAvailable(bool available) {
     if (_localAudioAvailable == available) return;
     _localAudioAvailable = available;
+    _localPublicationRequests.revokeRollback(livekit::TrackSource::Microphone);
     applyLocalAudioState();
 }
 
 void MeetingCoordinator::setLocalVideoAvailable(bool available) {
     if (_localVideoAvailable == available) return;
     _localVideoAvailable = available;
+    _localPublicationRequests.revokeRollback(livekit::TrackSource::Camera);
     applyLocalVideoState();
+}
+
+void MeetingCoordinator::localCameraReconfigured(const std::shared_ptr<livekit::VideoSource>& source) {
+    Q_ASSERT(thread() == QThread::currentThread());
+    if (!source || source != _localVideoSource || !source->captured_frame_count()) return;
+    // The capture owner has committed a first frame. A settings choice alone
+    // cannot tell us the dimensions the driver actually delivered.
+    if (!isMeetingReady() || _localPublicationRequests.pending(livekit::TrackSource::Camera)) {
+        _cameraGeometryDirty = true;
+        return;
+    }
+    _cameraGeometryDirty = cameraGeometryChanged();
+    if (_cameraGeometryDirty && _localVideoAvailable && _requestedVideoEnabled) {
+        applyLocalVideoState();
+    }
+}
+
+bool MeetingCoordinator::cameraGeometryChanged() const {
+    if (!_localVideoTrack || !_localVideoSource || _localVideoTrack->source() != _localVideoSource)
+        return false;
+    // A failed SDP exchange can leave the publication mapped after its
+    // sender is gone. Only that publication needs the Room withdrawal retry.
+    if (const auto uncertain = _uncertainCameraWithdrawal.lock()) {
+        const auto local = _room ? _room->local_participant() : nullptr;
+        if (local && local->get_publication(uncertain->sid()) == uncertain &&
+            uncertain->track() == _localVideoTrack) return true;
+    }
+    const auto [width, height] = _localVideoSource->dimensions();
+    const auto committed = _localVideoTrack->committed_camera_dimensions();
+    if (committed.first && committed.second) return committed != std::pair{width, height};
+    // Signaling-only participants may not have a native sender snapshot.
+    const auto options = _localVideoTrack->publish_options();
+    // The original camera encoding is full-size even for single-stream/SVC.
+    // Do not compare with receiver requests or a negotiated hardware ceiling.
+    return width > 0 && height > 0 && !options.layers.empty() &&
+        (options.layers.front().width != width || options.layers.front().height != height);
+}
+
+bool MeetingCoordinator::cameraUnpublishPending() const {
+    return _cameraGeometryDirty && _localVideoTrack &&
+        _localPublicationRequests.pending(livekit::TrackSource::Camera);
 }
 
 void MeetingCoordinator::setLocalAudioMuted(bool muted) {
@@ -4847,14 +1353,8 @@ bool MeetingCoordinator::isLocalTrackCurrentlyPublished(
     if (!track || !_room) return false;
     const auto local = _room->local_participant();
     if (!local) return false;
-    const std::string trackSid = track->sid();
-    if (!trackSid.empty()) {
-        if (const auto pub = local->get_publication(trackSid)) {
-            if (pub->track() == track) {
-                return true;
-            }
-        }
-    }
+    // Track::sid can be rewritten by a concurrent room handoff. Use the
+    // participant's synchronized publication snapshot and exact track object.
     for (const auto &[sid, pub] : local->tracks()) {
         if (!sid.empty() && pub && pub->track() == track) {
             return true;
@@ -4866,35 +1366,29 @@ bool MeetingCoordinator::isLocalTrackCurrentlyPublished(
 void MeetingCoordinator::reconcileLocalPublishedTracksOnUiThread() {
     QPointer<MeetingCoordinator> owner(this);
     const auto generation = _nextSessionGeneration;
-    if (_localAudioTrack && !isLocalTrackCurrentlyPublished(_localAudioTrack)) {
-        _localAudioTrack.reset();
+    if (!isMeetingReady() || startupListenOnly()) return;
+
+    const bool needsAudio = !_requestedAudioMuted && _localAudioAvailable;
+    if (_localAudioTrack || (needsAudio && _audioMuted)) {
         if (!canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
-            _requestedAudioMuted = true;
-            ++_requestedAudioMuteRevision;
+            if (!std::exchange(_requestedAudioMuted, true)) ++_requestedAudioMuteRevision;
         }
         applyLocalAudioState();
-        if (!owner || owner->_nextSessionGeneration != generation) return;
+        if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation) || !owner->isMeetingReady()) return;
     }
-    if (_localVideoTrack && !isLocalTrackCurrentlyPublished(_localVideoTrack)) {
-        _localVideoTrack.reset();
-        if (!canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
-            _requestedVideoEnabled = false;
-            ++_requestedVideoMuteRevision;
-        }
+    const bool needsVideo = _requestedVideoEnabled && _localVideoAvailable;
+    if (_localVideoTrack || (needsVideo && !_videoEnabled)) {
         applyLocalVideoState();
-        if (!owner || owner->_nextSessionGeneration != generation) return;
     }
 }
 
 void MeetingCoordinator::applyLocalAudioState() {
-    if (_localAudioTrack && _state == MeetingState::InMeeting &&
-        _sessionRunning && _room && _startupCommitted &&
-        !isLocalTrackCurrentlyPublished(_localAudioTrack)) {
-        _localAudioTrack.reset();
+    if (_localAudioTrack && isMeetingReady() && _room && !isLocalTrackCurrentlyPublished(_localAudioTrack)) {
+        retireLocalTrackOnUiThread(livekit::TrackSource::Microphone);
     }
-    bool muted = _requestedAudioMuted || _startupListenOnly || !_localAudioAvailable;
-    if (!muted && !_localAudioTrack && _state == MeetingState::InMeeting &&
-        _sessionRunning && _room && _sessionRuntime && _startupCommitted) {
+    bool muted = _requestedAudioMuted || startupListenOnly() || !_localAudioAvailable ||
+        (!_localAudioTrack && _sessionLifecycle.snapshot().reconnect_pending);
+    if (!muted && !_localAudioTrack && _room && isMeetingReady()) {
         if (canPublishLocalTrackSource(livekit::TrackSource::Microphone)) {
             publishLocalTrackOnDemand(livekit::TrackSource::Microphone);
         }
@@ -4904,7 +1398,7 @@ void MeetingCoordinator::applyLocalAudioState() {
     const auto generation = _nextSessionGeneration;
     _audioMuted = muted;
     publishLocalTrackMute(_localAudioTrack, muted);
-    for (auto &[id, p] : _participants) {
+    for (auto &[id, p] : _roster.participants) {
         if (p.isLocal) {
             p.isAudioMuted = muted;
             break;
@@ -4923,7 +1417,7 @@ void MeetingCoordinator::applyLocalAudioState() {
 }
 
 void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
-    if (enabled && _state == MeetingState::InMeeting &&
+    if (enabled && _state == MeetingState::InMeeting && !isMeetingReady() &&
         !canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
         enabled = false;
     }
@@ -4932,25 +1426,51 @@ void MeetingCoordinator::setLocalVideoEnabled(bool enabled) {
     applyLocalVideoState();
 }
 
-void MeetingCoordinator::applyLocalVideoState() {
-    if (_localVideoTrack && _state == MeetingState::InMeeting &&
-        _sessionRunning && _room && _startupCommitted &&
+void MeetingCoordinator::applyLocalVideoState(bool publicationFailed) {
+    bool unpublishing = cameraUnpublishPending();
+    if (!unpublishing && _localVideoTrack && isMeetingReady() && _room &&
         !isLocalTrackCurrentlyPublished(_localVideoTrack)) {
-        _localVideoTrack.reset();
+        retireLocalTrackOnUiThread(livekit::TrackSource::Camera);
     }
-    bool enabled = _requestedVideoEnabled && !_startupListenOnly && _localVideoAvailable;
-    if (enabled && !_localVideoTrack && _state == MeetingState::InMeeting &&
-        _sessionRunning && _room && _sessionRuntime && _startupCommitted) {
-        if (canPublishLocalTrackSource(livekit::TrackSource::Camera)) {
-            publishLocalTrackOnDemand(livekit::TrackSource::Camera);
+    bool enabled = !unpublishing && _requestedVideoEnabled && !startupListenOnly() && _localVideoAvailable &&
+        (_localVideoTrack || !_sessionLifecycle.snapshot().reconnect_pending);
+    // A failed transport attempt can only reject its own revision. Current
+    // permissions, however, govern the latest intent even after a switch.
+    if (_requestedVideoEnabled && isMeetingReady() && !publicationFailed) {
+        if (enabled && !_localVideoTrack && _room) {
+            // Use the decision at admission. A second unsignalled permission
+            // check could otherwise leave an intent without a pending slot.
+            publicationFailed = !publishLocalTrackOnDemand(livekit::TrackSource::Camera);
+            enabled = false;
+        } else {
+            publicationFailed = !canPublishCamera();
+            if (enabled && !publicationFailed && _cameraGeometryDirty && _room) {
+                _cameraGeometryDirty = cameraGeometryChanged();
+                if (_cameraGeometryDirty) {
+                    unpublishCameraForResize();
+                    unpublishing = cameraUnpublishPending();
+                    publicationFailed = !unpublishing;
+                    enabled = false;
+                }
+            }
         }
+    }
+    if (_requestedVideoEnabled && publicationFailed) {
+        const auto generation = _nextSessionGeneration;
+        const auto rejected = _requestedVideoMuteRevision;
         enabled = false;
+        _requestedVideoEnabled = false;
+        const auto revision = ++_requestedVideoMuteRevision;
+        const QPointer<MeetingCoordinator> owner(this);
+        emit localVideoPublicationFailed(generation, rejected);
+        if (!owner || !isCurrentSessionGenerationOnUiThread(generation) ||
+            revision != _requestedVideoMuteRevision || !isMeetingReady()) return;
     }
     QPointer<MeetingCoordinator> owner(this);
     const auto generation = _nextSessionGeneration;
     _videoEnabled = enabled;
-    publishLocalTrackMute(_localVideoTrack, !enabled);
-    for (auto &[id, p] : _participants) {
+    if (!unpublishing) publishLocalTrackMute(_localVideoTrack, !enabled);
+    for (auto &[id, p] : _roster.participants) {
         if (p.isLocal) {
             p.isVideoEnabled = enabled;
             break;
@@ -4993,7 +1513,7 @@ void MeetingCoordinator::muteAllParticipants(bool muteMic, bool /*allowSelfUnmut
     notify.set_operatoruserid(_sessionManager.userId().toStdString());
 
     auto *streamOp = notify.mutable_streamoperatedata();
-    for (const auto &[uid, info] : _participants) {
+    for (const auto &[uid, info] : _roster.participants) {
         if (!info.isLocal && !info.isAgent && canModerateParticipant(uid)) {
             auto *op = streamOp->add_operation();
             op->set_userid(uid.toStdString());
@@ -5050,7 +1570,7 @@ void MeetingCoordinator::applyMeetingHost(const QString &userId, const QString &
     _whiteboardCanAdmin = _whiteboardCanEdit = false;
     _meetingDetail.hostUserId = userId;
     _meetingDetail.coHostUserIds.removeAll(userId);
-    for (auto &[id, participant] : _participants) {
+    for (auto &[id, participant] : _roster.participants) {
         participant.isHost = (id == userId);
         participant.isCoHost = _meetingDetail.isCoHostUser(id);
     }
@@ -5086,7 +1606,7 @@ void MeetingCoordinator::applyMeetingCoHostChangeOnUiThread(const QString &userI
         }
     }
     if (!changed) return;
-    for (auto &[id, participant] : _participants) {
+    for (auto &[id, participant] : _roster.participants) {
         participant.isHost = _meetingDetail.isHostUser(id);
         participant.isCoHost = _meetingDetail.isCoHostUser(id);
     }
@@ -5130,7 +1650,7 @@ void MeetingCoordinator::kickParticipant(const QString &targetUserId, const QStr
 }
 
 bool MeetingCoordinator::hasSipParticipants() const {
-    for (const auto &[_, info] : _participants) {
+    for (const auto &[_, info] : _roster.participants) {
         if (info.kind == livekit::ParticipantKind::Sip) {
             return true;
         }
@@ -5148,7 +1668,7 @@ void MeetingCoordinator::setLocalHandRaised(bool raised) {
 
     const bool changed = (_localHandRaised != raised);
     _localHandRaised = raised;
-    if (const auto it = _participants.find(localId); it != _participants.end()) {
+    if (const auto it = _roster.participants.find(localId); it != _roster.participants.end()) {
         it->second.isHandRaised = raised;
     }
     updateParticipantListAndNotify();
@@ -5201,7 +1721,7 @@ void MeetingCoordinator::lowerParticipantHand(const QString &targetUserId) {
     }
     if (!isHost()) return;
 
-    if (const auto it = _participants.find(target); it != _participants.end()) {
+    if (const auto it = _roster.participants.find(target); it != _roster.participants.end()) {
         it->second.isHandRaised = false;
     }
     updateParticipantListAndNotify();
@@ -5234,7 +1754,7 @@ void MeetingCoordinator::lowerAllHands() {
     }
 
     QStringList changedIds;
-    for (auto &[id, info] : _participants) {
+    for (auto &[id, info] : _roster.participants) {
         if (info.isHandRaised) {
             info.isHandRaised = false;
             changedIds.push_back(id);
@@ -5333,71 +1853,64 @@ void MeetingCoordinator::ensureLocalParticipant() {
     }
 
     // Clear any pre-existing local entry to avoid duplicates
-    for (auto it = _participants.begin(); it != _participants.end();) {
+    for (auto it = _roster.participants.begin(); it != _roster.participants.end();) {
         if (it->second.isLocal) {
-            it = _participants.erase(it);
+            it = _roster.participants.erase(it);
         } else {
             ++it;
         }
     }
-    _participants[myId] = localInfo;
+    _roster.participants[myId] = localInfo;
 }
 
 std::vector<ParticipantInfo> MeetingCoordinator::participants() const {
     std::vector<ParticipantInfo> list;
-    list.reserve(_participants.size());
-    for (const auto &[_, info] : _participants) {
+    list.reserve(_roster.participants.size());
+    for (const auto &[_, info] : _roster.participants) {
         list.push_back(info);
     }
     return list;
 }
 
 std::optional<ParticipantInfo> MeetingCoordinator::participantInfo(const QString &identity) const {
-    const auto it = _participants.find(identity);
-    if (it == _participants.end()) return std::nullopt;
+    const auto it = _roster.participants.find(identity);
+    if (it == _roster.participants.end()) return std::nullopt;
     return it->second;
 }
 
 std::vector<ParticipantPresentation> MeetingCoordinator::participantPresentations() const {
     Q_ASSERT(QThread::currentThread() == thread());
     std::vector<ParticipantPresentation> result;
-    result.reserve(_participants.size());
-    for (const auto &[identity, info] : _participants) {
-        if (info.isAgent) continue;
-        ParticipantPresentation presentation;
-        presentation.participant = info;
-        presentation.coordinatorSession = _nextSessionGeneration;
-        if (!isParticipantPresentationCurrent(presentation)) continue;
-        const auto tracks = _remoteVideoTracks.find(identity);
-        if (tracks != _remoteVideoTracks.end()) {
-            for (const auto &[trackSid, value] : tracks->second) {
-                if (isParticipantPresentationCurrent(presentation, &value)) {
-                    presentation.videoTracks.push_back(value);
-                }
-            }
-        }
-        result.push_back(std::move(presentation));
+    if (_state == MeetingState::Idle || _state == MeetingState::Leaving || _state == MeetingState::Failed ||
+        !isCurrentSessionGenerationOnUiThread(_nextSessionGeneration)) return result;
+    result.reserve(_roster.participants.size());
+    for (const auto &[identity, info] : _roster.participants) {
+        if (auto current = _roster.presentation(info, _nextSessionGeneration))
+            result.push_back(std::move(*current));
     }
     return result;
 }
 
 std::optional<ParticipantPresentation> MeetingCoordinator::participantPresentation(const QString &identity) const {
     Q_ASSERT(QThread::currentThread() == thread());
-    const auto it = _participants.find(identity);
-    if (it == _participants.end() || it->second.isAgent) return std::nullopt;
-    ParticipantPresentation presentation;
-    presentation.participant = it->second;
-    presentation.coordinatorSession = _nextSessionGeneration;
-    if (!isParticipantPresentationCurrent(presentation)) return std::nullopt;
-    const auto tracks = _remoteVideoTracks.find(identity);
-    if (tracks != _remoteVideoTracks.end()) {
-        for (const auto &[trackSid, value] : tracks->second) {
-            if (isParticipantPresentationCurrent(presentation, &value)) {
-                presentation.videoTracks.push_back(value);
-            }
-        }
+    const auto it = _roster.participants.find(identity);
+    if (it == _roster.participants.end() || _state == MeetingState::Idle ||
+        _state == MeetingState::Leaving || _state == MeetingState::Failed ||
+        !isCurrentSessionGenerationOnUiThread(_nextSessionGeneration)) return std::nullopt;
+    return _roster.presentation(it->second, _nextSessionGeneration);
+}
+
+std::optional<ParticipantPresentation> MeetingCoordinator::ParticipantRoster::presentation(
+    const ParticipantInfo& info, uint64_t session) const {
+    if (info.isAgent || !isCurrent(info, nullptr)) return std::nullopt;
+    ParticipantPresentation result;
+    result.participant = info;
+    result.coordinatorSession = session;
+    if (const auto found = videoTracks.find(info.identity); found != videoTracks.end()) {
+        for (const auto& [sid, track] : found->second)
+            if (isCurrent(info, &track)) result.videoTracks.push_back(track);
     }
-    return presentation;
+    return result;
 }
 
 void MeetingCoordinator::submitViewportIntent(livekit::ViewportIntent intent) {
@@ -5434,7 +1947,7 @@ void MeetingCoordinator::reportVideoRenderSelection(
         observation.coordinator_session != session->generation()) {
         return;
     }
-    observation.native_room_generation = _nativeRoomGeneration;
+    observation.native_room_generation = _roster.nativeRoomGeneration;
     session->post([session, observation = std::move(observation)]() mutable {
         (void)session->recordVideoRenderSelectionOnStrand(
             std::move(observation));
@@ -5455,7 +1968,10 @@ void MeetingCoordinator::applyRemoteMediaDemandOnStrand(
         session->publicationCatalogOnStrand().native_room_generation;
     if (nativeGeneration == 0) return;
     auto demand = session->reconcileVideoDemandOnStrand();
-    auto media = session->buildRemoteMediaPlanOnStrand();
+    // A second reconciliation could cross a decode deadline between the
+    // accepted UI revision and the settings submitted to Room.
+    auto media = livekit::BuildRemoteMediaPlan(
+        session->generation(), session->publicationCatalogOnStrand(), demand);
     session->scheduleVideoDemandReconcileOnStrand(
         [gate, weakSession = std::weak_ptr<MeetingSessionRuntime>(session), room] {
             if (auto current = weakSession.lock()) {
@@ -5501,24 +2017,25 @@ bool MeetingCoordinator::isParticipantPresentationCurrent(
     const ParticipantPresentation &presentation,
     const RemoteVideoTrackPresentation *track) const {
     Q_ASSERT(QThread::currentThread() == thread());
-    const auto &info = presentation.participant;
-    if (!isCurrentSessionGenerationOnUiThread(presentation.coordinatorSession) ||
-        _state == MeetingState::Idle || _state == MeetingState::Leaving ||
-        _state == MeetingState::Failed ||
-        info.participantKey.native_room_generation != _nativeRoomGeneration ||
-        !livekit::IsParticipantTicketActive(info.participantTicket, info.participantKey)) {
-        return false;
-    }
-    const auto current = _participants.find(info.identity);
-    if (current == _participants.end() || current->second.participantKey != info.participantKey ||
+    return isCurrentSessionGenerationOnUiThread(presentation.coordinatorSession) &&
+        _state != MeetingState::Idle && _state != MeetingState::Leaving && _state != MeetingState::Failed &&
+        _roster.isCurrent(presentation.participant, track);
+}
+
+bool MeetingCoordinator::ParticipantRoster::isCurrent(
+    const ParticipantInfo& info, const RemoteVideoTrackPresentation* track) const {
+    if (info.participantKey.native_room_generation != nativeRoomGeneration ||
+        !livekit::IsParticipantTicketActive(info.participantTicket, info.participantKey)) return false;
+    const auto current = participants.find(info.identity);
+    if (current == participants.end() || current->second.participantKey != info.participantKey ||
         current->second.lastEventSequence != info.lastEventSequence) return false;
     if (!track) return true;
     if (!track->track || track->key.participant != info.participantKey ||
         !livekit::IsTrackTicketActive(track->ticket, track->key) ||
         !livekit::IsMediaBindingTicketActive(
             track->mediaBindingTicket, track->mediaBindingKey)) return false;
-    const auto tracks = _remoteVideoTracks.find(info.identity);
-    if (tracks == _remoteVideoTracks.end()) return false;
+    const auto tracks = videoTracks.find(info.identity);
+    if (tracks == videoTracks.end()) return false;
     const auto currentTrack = tracks->second.find(QString::fromStdString(track->key.publication_sid));
     return currentTrack != tracks->second.end() && currentTrack->second.key == track->key &&
         currentTrack->second.mediaBindingKey == track->mediaBindingKey &&
@@ -5533,16 +2050,16 @@ void MeetingCoordinator::updateParticipantListAndNotify() {
 void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
     QPointer<MeetingCoordinator> owner(this);
     const auto sessionGeneration = _nextSessionGeneration;
-    const auto nativeGeneration = _nativeRoomGeneration;
+    const auto nativeGeneration = _roster.nativeRoomGeneration;
     const auto current = [&] {
         return owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) &&
-            owner->_nativeRoomGeneration == nativeGeneration;
+            owner->_roster.nativeRoomGeneration == nativeGeneration;
     };
     if (metadata.empty()) {
         ++_meetingHostRevision;
         _whiteboardCanAdmin = _whiteboardCanEdit = false;
         _meetingDetail = MeetingDetail{};
-        for (auto &[identity, participant] : _participants) {
+        for (auto &[identity, participant] : _roster.participants) {
             participant.isHost = false;
             participant.isCoHost = false;
         }
@@ -5566,7 +2083,7 @@ void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
         _whiteboardCanAdmin = _whiteboardCanEdit = false;
     }
 
-    for (auto &[identity, participant] : _participants) {
+    for (auto &[identity, participant] : _roster.participants) {
         participant.isHost = _meetingDetail.isHostUser(identity);
         participant.isCoHost = _meetingDetail.isCoHostUser(identity);
     }
@@ -5579,7 +2096,7 @@ void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
     emit owner->screenShareAvailabilityChanged(owner->canStartScreenShare());
     if (owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
         if (!owner->canPublishLocalTrackSource(livekit::TrackSource::ScreenShareVideo) &&
-            owner->_screenShareSnapshot.state != livekit::ScreenShareState::Idle) {
+            owner->_screenShare.snapshot.state != livekit::ScreenShareState::Idle) {
             owner->stopScreenShare();
         }
         owner->configureWhiteboardRuntimeOnUiThread();
@@ -5588,171 +2105,6 @@ void MeetingCoordinator::parseRoomMetadata(const std::string &metadata) {
         previousHost != owner->_meetingDetail.effectiveHostUserId()) {
         emit owner->hostRoleChanged(owner->_meetingDetail.effectiveHostUserId(), {});
     }
-}
-
-void MeetingCoordinator::configureWhiteboardRuntimeOnUiThread() {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto room = _room;
-    if (!session || !room || !_sessionRunning.load(std::memory_order_acquire)) return;
-    const auto controller = session->whiteboardController();
-    if (!controller || controller->retired()) return;
-    const QString authority = _meetingDetail.effectiveHostUserId();
-    QString localIdentity = session->localUserId();
-    if (localIdentity.isEmpty() && room->local_participant())
-        localIdentity = QString::fromStdString(room->local_participant()->identity());
-    if (authority.isEmpty() || localIdentity.isEmpty() || _roomInfo.sid.isEmpty()) {
-        configureDanmakuAndPollOnUiThread();
-        return;
-    }
-    const auto generation = session->generation();
-    if (_whiteboardProjectionSession != generation || !_whiteboardProjectionRevision) {
-        _whiteboardProjectionSession = generation;
-        _whiteboardProjectionRevision = std::make_shared<uint64_t>(0);
-    }
-    const auto projectionRevision = _whiteboardProjectionRevision;
-    const auto hostRevision = _meetingHostRevision;
-    livekit::whiteboard::SessionConfig controllerConfig;
-    controllerConfig.documentId = livekit::whiteboard::deriveDocumentId(
-        _currentMeetingId.toStdString(), _roomInfo.sid.toStdString());
-    controllerConfig.localIdentity = localIdentity.toStdString();
-    controllerConfig.authorityIdentity = authority.toStdString();
-    controllerConfig.initialPeers.reserve(_participants.size());
-    for (const auto &[identity, participant] : _participants) {
-        if (participant.participantKey.incarnation == 0) continue;
-        controllerConfig.initialPeers.push_back({identity.toStdString(),
-            participant.participantKey.native_room_generation,
-            participant.participantKey.incarnation});
-    }
-    session->post([gate = _sessionUiGate, session, controller, room, generation,
-                   projectionRevision, hostRevision,
-                   controllerConfig = std::move(controllerConfig)]() mutable {
-        if (!session->acceptsDataOnStrand() || controller->retired()) return;
-        *projectionRevision = hostRevision;
-        auto projectedAssetIds = std::make_shared<std::set<std::string>>();
-        auto project = [gate, generation, projectionRevision, assetRevision = hostRevision,
-                        projectedAssetIds](livekit::whiteboard::Projection value) mutable {
-            if (assetRevision != *projectionRevision) {
-                assetRevision = *projectionRevision;
-                projectedAssetIds->clear();
-            }
-            QByteArray snapshot(value.snapshot.data(), static_cast<int>(value.snapshot.size()));
-            const auto sequence = static_cast<quint64>(value.sequence);
-            const auto state = static_cast<int>(value.state);
-            QString authorityIdentity = QString::fromStdString(value.authorityIdentity);
-            QString localActor = QString::fromStdString(value.localIdentity);
-            QString status = QString::fromStdString(value.status);
-            QString rejectedCommandId = QString::fromStdString(value.rejectedCommandId);
-            QVariantMap assets;
-            for (const auto &asset : value.assets) {
-                if (!asset || !projectedAssetIds->insert(asset->id).second) continue;
-                assets.insert(QString::fromStdString(asset->id),
-                    QByteArray(asset->bytes.data(), static_cast<int>(asset->bytes.size())));
-            }
-            gate->Post([generation, hostRevision = *projectionRevision, snapshot = std::move(snapshot), sequence, state,
-                 authorityIdentity = std::move(authorityIdentity), localActor = std::move(localActor),
-                 locked = value.locked, writersOpen = value.writersOpen,
-                 canEdit = value.canEdit, canAdmin = value.canAdmin,
-                 assets = std::move(assets),
-                 status = std::move(status), hasContent = value.hasContent,
-                 rejectedCommandId = std::move(rejectedCommandId)](MeetingCoordinator* self) mutable {
-                    if (self->_meetingHostRevision != hostRevision) return;
-                    self->projectWhiteboardOnUiThread(generation, std::move(snapshot), sequence, state,
-                        std::move(authorityIdentity), std::move(localActor), locked, writersOpen,
-                        canEdit, canAdmin, std::move(assets), std::move(status), hasContent,
-                        std::move(rejectedCommandId));
-                });
-        };
-        auto onRejected = [gate, generation](const std::string& commandId) {
-            gate->Post([generation, id = QString::fromStdString(commandId)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation))
-                    emit self->whiteboardCommandRejected(id);
-            });
-        };
-        controller->ConfigureForRoomOnStrand(
-            std::move(controllerConfig), room, std::move(project), std::move(onRejected));
-    });
-    configureDanmakuAndPollOnUiThread();
-}
-
-void MeetingCoordinator::activateWhiteboard() {
-    Q_ASSERT(QThread::currentThread() == thread());
-    configureWhiteboardRuntimeOnUiThread();
-    if (_whiteboardSnapshot.isEmpty()) return;
-    emit whiteboardProjectionChanged(_whiteboardSnapshot, _whiteboardSequence, _whiteboardState,
-        _whiteboardAuthority, _whiteboardLocalActor, _whiteboardLocked, _whiteboardWritersOpen,
-        _whiteboardCanEdit, _whiteboardCanAdmin, _whiteboardAssets, _whiteboardStatus);
-}
-
-void MeetingCoordinator::submitWhiteboardCommand(const livekit::whiteboard::Command &command) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto board = session ? session->whiteboardController() : nullptr;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board || board->retired()) {
-        emit whiteboardCommandRejected(QString::fromStdString(command.id));
-        return;
-    }
-    board->Propose(command);
-}
-
-void MeetingCoordinator::submitWhiteboardImage(
-    const QByteArray &png, const QString &assetId, int width, int height,
-    const QString &pageId, bool replaceCurrent) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto board = session ? session->whiteboardController() : nullptr;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board || png.isEmpty()) return;
-    livekit::whiteboard::Asset asset;
-    asset.id = assetId.toStdString();
-    asset.mime = "image/png";
-    asset.width = static_cast<std::uint32_t>(std::max(0, width));
-    asset.height = static_cast<std::uint32_t>(std::max(0, height));
-    asset.bytes.assign(png.constData(), static_cast<std::size_t>(png.size()));
-    const auto commandId = "image-op-" + asset.id.substr(0, 16) + "-" + pageId.toStdString();
-    board->ImportImage(std::move(asset), commandId, pageId.toStdString(), replaceCurrent);
-}
-
-void MeetingCoordinator::setWhiteboardLocked(bool locked) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto board = session ? session->whiteboardController() : nullptr;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board) return;
-    board->SetLocked(locked);
-}
-
-void MeetingCoordinator::setWhiteboardWritersOpen(bool open) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto board = session ? session->whiteboardController() : nullptr;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire) || !board) return;
-    board->SetWriters(open, {});
-}
-
-void MeetingCoordinator::projectWhiteboardOnUiThread(
-    uint64_t sessionGeneration, QByteArray snapshot, quint64 sequence,
-    int collaborationState, QString authorityIdentity, QString localActor,
-    bool locked, bool writersOpen, bool canEdit, bool canAdmin,
-    QVariantMap assets, QString status, bool hasContent, QString rejectedCommandId) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    if (!isCurrentSessionGenerationOnUiThread(sessionGeneration)) return;
-    _whiteboardSnapshot = std::move(snapshot);
-    _whiteboardSequence = sequence;
-    _whiteboardState = collaborationState;
-    _whiteboardAuthority = std::move(authorityIdentity);
-    _whiteboardLocalActor = std::move(localActor);
-    _whiteboardLocked = locked;
-    _whiteboardWritersOpen = writersOpen;
-    _whiteboardCanEdit = canEdit;
-    _whiteboardCanAdmin = canAdmin;
-    for (auto it = assets.begin(); it != assets.end(); ++it)
-        _whiteboardAssets.insert(it.key(), it.value());
-    _whiteboardStatus = std::move(status);
-    if (std::exchange(_whiteboardHasContent, hasContent) != hasContent)
-        emit whiteboardContentChanged(hasContent);
-    emit whiteboardProjectionChanged(_whiteboardSnapshot, _whiteboardSequence, _whiteboardState,
-        _whiteboardAuthority, _whiteboardLocalActor, _whiteboardLocked, _whiteboardWritersOpen,
-        _whiteboardCanEdit, _whiteboardCanAdmin, _whiteboardAssets, _whiteboardStatus);
-    if (!rejectedCommandId.isEmpty()) emit whiteboardCommandRejected(rejectedCommandId);
 }
 
 bool MeetingCoordinator::isCurrentSessionGenerationOnUiThread(uint64_t sessionGeneration) const {
@@ -5783,15 +2135,20 @@ bool MeetingCoordinator::isSenderContextCurrentOnUiThread(
     if (!sender.encryptionCurrent()) return false;
     if (sender.origin == livekit::SenderOrigin::Server) return true;
     if (sender.origin == livekit::SenderOrigin::Unresolved ||
+        (!sender.transport_sid.empty() && sender.transport_sid != sender.key.sid) ||
+        (!sender.transport_identity.empty() && sender.transport_identity != sender.key.identity) ||
+        (sender.key.native_room_generation && _roster.nativeRoomGeneration &&
+         sender.key.native_room_generation != _roster.nativeRoomGeneration) ||
         !livekit::IsParticipantTicketActive(sender.ticket, sender.key)) {
         return false;
     }
     if (sender.origin == livekit::SenderOrigin::Local) return true;
     const QString identity = QString::fromStdString(
         sender.key.identity.empty() ? sender.key.sid : sender.key.identity);
-    const auto participant = _participants.find(identity);
-    return participant != _participants.end() &&
-        participant->second.participantKey == sender.key;
+    const auto participant = _roster.participants.find(identity);
+    return participant != _roster.participants.end() &&
+        participant->second.participantKey == sender.key &&
+        participant->second.participantTicket.lock() == sender.ticket.lock();
 }
 
 std::shared_ptr<livekit::TextStreamWriter> MeetingCoordinator::createTextStreamWriter(
@@ -5826,12 +2183,18 @@ void MeetingCoordinator::setIgnoredTranscriptionSenderIdentity(const QString &se
     if (_ignoredTranscriptionSenderIdentity.isEmpty()) {
         return;
     }
-    auto it = _participants.find(_ignoredTranscriptionSenderIdentity);
-    if (it != _participants.end() && !it->second.isAgent) {
+    auto it = _roster.participants.find(_ignoredTranscriptionSenderIdentity);
+    if (it != _roster.participants.end() && !it->second.isAgent) {
         it->second.isAgent = true;
+        _remoteAudio->refresh(_roster);
         const QString agentIdentity = it->first;
+        const auto key = it->second.participantKey;
+        QPointer<MeetingCoordinator> owner(this);
         updateParticipantListAndNotify();
-        emit participantLeft(agentIdentity);
+        if (!owner || !owner->_roster.contains(agentIdentity, key)) return;
+        const auto current = owner->_roster.participants.find(agentIdentity);
+        if (current != owner->_roster.participants.end() && current->second.isAgent)
+            emit owner->participantLeft(agentIdentity);
     }
 }
 
@@ -5860,162 +2223,6 @@ void MeetingCoordinator::ingestLocalTranscriptItem(const MeetingTranscriptItem &
         }
     }
     emit transcriptionReceived(item);
-}
-
-void MeetingCoordinator::bindRemoteAudioTrackSubscription(RemoteAudioTrackEntry &entry) {
-    const bool hasMatchingObserver = std::any_of(
-        _remoteAudioObserverList.begin(),
-        _remoteAudioObserverList.end(),
-        [&entry](const RemoteAudioObserverEntry &obs) {
-            return obs.callback && (!entry.isScreenShareAudio || obs.includeScreenShareAudio);
-        });
-    if (!hasMatchingObserver || !entry.track) {
-        entry.subscription.reset();
-        return;
-    }
-    if (entry.subscription.active()) {
-        return;
-    }
-    auto registry = _remoteAudioObservers;
-    const QString speakerId = entry.speakerIdentity;
-    const QString speakerName = entry.speakerName;
-    const QString trackSid = entry.trackSid;
-    const bool isScreenShareAudio = entry.isScreenShareAudio;
-    entry.subscription = entry.track->subscribeAudioFrames(
-        [registry, speakerId, speakerName, trackSid, isScreenShareAudio](const livekit::AudioFrame &frame) {
-            std::shared_ptr<const std::vector<RemoteAudioObserverEntry>> snapshot;
-            {
-                std::lock_guard<std::mutex> lock(registry->mutex);
-                snapshot = registry->snapshot;
-            }
-            if (!snapshot) {
-                return;
-            }
-            for (const auto &obs : *snapshot) {
-                if (obs.callback && (!isScreenShareAudio || obs.includeScreenShareAudio)) {
-                    obs.callback(speakerId, speakerName, trackSid, frame);
-                }
-            }
-        });
-}
-
-void MeetingCoordinator::refreshRemoteAudioTrackSubscriptions() {
-    if (_remoteAudioObservers) {
-        std::lock_guard<std::mutex> lock(_remoteAudioObservers->mutex);
-        if (_remoteAudioObserverList.empty()) {
-            _remoteAudioObservers->snapshot.reset();
-        } else {
-            _remoteAudioObservers->snapshot =
-                std::make_shared<std::vector<RemoteAudioObserverEntry>>(_remoteAudioObserverList);
-        }
-    }
-    if (_remoteAudioObserverList.empty()) {
-        for (auto &[sid, entry] : _remoteAudioTracks) {
-            entry.subscription.reset();
-        }
-        return;
-    }
-    // Re-scan currently connected remote participants so tracks that arrived before
-    // adding a translator or local recorder observer are picked up immediately.
-    if (_room) {
-        for (const auto &[pSid, remote] : _room->remote_participants()) {
-            if (!remote) continue;
-            if (livekit::IsRoomAgentParticipant(remote->SnapshotState())) continue;
-            const QString identity = QString::fromStdString(remote->identity());
-            QString speakerName = QString::fromStdString(remote->name()).trimmed();
-            if (speakerName.isEmpty()) {
-                if (const auto pit = _participants.find(identity);
-                    pit != _participants.end() && !pit->second.name.trimmed().isEmpty()) {
-                    speakerName = pit->second.name.trimmed();
-                } else {
-                    speakerName = identity;
-                }
-            }
-            for (const auto &[tSid, pub] : remote->tracks()) {
-                if (!pub || !pub->track()) continue;
-                auto track = pub->track();
-                if (track->kind() != livekit::TrackKind::Audio) {
-                    continue;
-                }
-                const bool isMic = IsMicrophoneSource(track->source());
-                const bool isShareAudio = (track->source() == livekit::TrackSource::ScreenShareAudio);
-                if (!isMic && !isShareAudio) {
-                    continue;
-                }
-                const QString qTrackSid = QString::fromStdString(tSid);
-                auto &entry = _remoteAudioTracks[qTrackSid];
-                const bool trackChanged = (entry.track != track ||
-                    entry.speakerIdentity != identity ||
-                    entry.speakerName != speakerName ||
-                    entry.isScreenShareAudio != isShareAudio);
-                if (trackChanged) {
-                    entry.subscription.reset();
-                    entry.speakerIdentity = identity;
-                    entry.speakerName = speakerName;
-                    entry.trackSid = qTrackSid;
-                    entry.isScreenShareAudio = isShareAudio;
-                    entry.track = track;
-                }
-            }
-        }
-    }
-    for (auto &[sid, entry] : _remoteAudioTracks) {
-        bindRemoteAudioTrackSubscription(entry);
-    }
-}
-
-void MeetingCoordinator::clearRemoteAudioTracks() {
-    for (auto &[sid, entry] : _remoteAudioTracks) {
-        entry.subscription.reset();
-    }
-    _remoteAudioTracks.clear();
-}
-
-void MeetingCoordinator::removeRemoteAudioTracksForParticipant(const QString &identity) {
-    for (auto it = _remoteAudioTracks.begin(); it != _remoteAudioTracks.end();) {
-        if (it->second.speakerIdentity == identity) {
-            it->second.subscription.reset();
-            it = _remoteAudioTracks.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-MeetingCoordinator::RemoteAudioObserverId MeetingCoordinator::addRemoteAudioFrameObserver(
-    RemoteAudioFrameCallback callback,
-    bool includeScreenShareAudio) {
-    if (!callback) {
-        return 0;
-    }
-    RemoteAudioObserverId id = _nextRemoteAudioObserverId++;
-    if (id == 0) {
-        id = _nextRemoteAudioObserverId++;
-    }
-    _remoteAudioObserverList.push_back(RemoteAudioObserverEntry{
-        id,
-        includeScreenShareAudio,
-        std::move(callback),
-    });
-    refreshRemoteAudioTrackSubscriptions();
-    return id;
-}
-
-void MeetingCoordinator::removeRemoteAudioFrameObserver(RemoteAudioObserverId observerId) {
-    if (observerId == 0) {
-        return;
-    }
-    const auto it = std::remove_if(
-        _remoteAudioObserverList.begin(),
-        _remoteAudioObserverList.end(),
-        [observerId](const RemoteAudioObserverEntry &entry) {
-            return entry.id == observerId;
-        });
-    if (it == _remoteAudioObserverList.end()) {
-        return;
-    }
-    _remoteAudioObserverList.erase(it, _remoteAudioObserverList.end());
-    refreshRemoteAudioTrackSubscriptions();
 }
 
 void MeetingCoordinator::ensureVideoEffectPipelineAttached() {
@@ -6121,24 +2328,7 @@ QString MeetingCoordinator::videoEffectDiagnosticsJson() const {
     if (_videoEffectPipeline) {
         diag = _videoEffectPipeline->GetDiagnostics();
     }
-    QJsonObject obj;
-    obj.insert(QStringLiteral("activation_mode"),
-        QString::fromUtf8(cohavora::plugin::InferenceActivationModeToString(diag.activation_mode)));
-    obj.insert(QStringLiteral("backend_kind"),
-        QString::fromUtf8(VideoEffectBackendKindToString(diag.backend_kind)));
-    obj.insert(QStringLiteral("hardware_accelerated"), diag.hardware_accelerated);
-    obj.insert(QStringLiteral("pack_downloading"), diag.pack_downloading);
-    obj.insert(QStringLiteral("real_model_active"), diag.real_model_active);
-    obj.insert(QStringLiteral("frames_processed"), static_cast<qint64>(diag.frames_processed));
-    obj.insert(QStringLiteral("frames_effect_rendered"), static_cast<qint64>(diag.frames_effect_rendered));
-    obj.insert(QStringLiteral("privacy_shield_frames"), static_cast<qint64>(diag.privacy_shield_frames));
-    obj.insert(QStringLiteral("last_inference_us"), static_cast<qint64>(diag.last_inference_us));
-    obj.insert(QStringLiteral("last_render_us"), static_cast<qint64>(diag.last_render_us));
-    obj.insert(QStringLiteral("throttled_to_15fps"), diag.throttled_to_15fps);
-    obj.insert(QStringLiteral("circuit_broken"), diag.circuit_broken);
-    obj.insert(QStringLiteral("backlight_lift"), static_cast<double>(diag.backlight_lift));
-    obj.insert(QStringLiteral("estimated_noise"), static_cast<double>(diag.estimated_noise));
-    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    return VideoEffectDiagnosticsJson(diag);
 }
 
 QString MeetingCoordinator::listMediaPluginsJson() const {
@@ -6244,7 +2434,7 @@ QString MeetingCoordinator::audioSourceDiagnosticsSummary() const {
     const auto directive = _localAudioSource->GetPlatform3aDirective();
     return QCoreApplication::translate(
         "MeetingUI",
-        "Backend: %1 · Frames: %2 (bypassed %3) · P50/P99/Max: %4/%5/%6 us · 3A: AEC=%7 OS_NS=%8")
+        "Backend: %1 路 Frames: %2 (bypassed %3) 路 P50/P99/Max: %4/%5/%6 us 路 3A: AEC=%7 OS_NS=%8")
         .arg(QString::fromLatin1(livekit::ToString(snap.ns_status.active_backend)))
         .arg(snap.frames_processed)
         .arg(snap.frames_bypassed)
@@ -6253,307 +2443,6 @@ QString MeetingCoordinator::audioSourceDiagnosticsSummary() const {
         .arg(snap.frame_time_max_us)
         .arg(directive.keep_platform_aec ? QStringLiteral("on") : QStringLiteral("off"))
         .arg(directive.disable_platform_ns ? QStringLiteral("off") : QStringLiteral("on"));
-}
-
-void MeetingCoordinator::configureDanmakuAndPollOnUiThread() {
-    Q_ASSERT(QThread::currentThread() == thread());
-    auto session = _sessionRuntime;
-    auto room = _room;
-    if (!session || !room || !_sessionRunning.load(std::memory_order_acquire)) {
-        return;
-    }
-    QString localIdentity = session->localUserId();
-    if (localIdentity.isEmpty() && room->local_participant()) {
-        localIdentity = QString::fromStdString(room->local_participant()->identity());
-    }
-    if (localIdentity.isEmpty()) {
-        return;
-    }
-    const QString hostIdentity = _meetingDetail.effectiveHostUserId();
-    QString roomSid = _roomInfo.sid;
-    if (roomSid.isEmpty()) {
-        roomSid = !_businessRoomSid.isEmpty() ? _businessRoomSid : _currentMeetingId;
-    }
-    const bool hasLocalParticipant = static_cast<bool>(room->local_participant());
-    const bool localIsHost = !hostIdentity.isEmpty() && hostIdentity == localIdentity;
-    const auto generation = session->generation();
-    const auto gate = _sessionUiGate;
-
-    if (_danmakuController) {
-        if (!_danmakuPollConfiguredForRoom) {
-            livekit::danmaku::SessionConfig dCfg;
-            dCfg.localIdentity = localIdentity.toStdString();
-            dCfg.localDisplayName = _currentDisplayName.trimmed().isEmpty()
-                ? localIdentity.toStdString()
-                : _currentDisplayName.trimmed().toStdString();
-            dCfg.hostIdentity = hostIdentity.toStdString();
-            dCfg.localIsHost = localIsHost;
-            dCfg.localVisible = _sessionManager.mediaPreferences().showDanmaku;
-            if (_hasLastDanmakuViewport) {
-                dCfg.viewport = _lastDanmakuViewport;
-            }
-            _danmakuController->ConfigureForRoom(
-                std::move(dCfg),
-                room,
-                [gate, generation](const cohavora::danmaku::DanmakuLaunchedItem &item) {
-                    gate->Post([generation, item](MeetingCoordinator *self) {
-                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                            emit self->danmakuItemLaunched(item);
-                        }
-                    });
-                },
-                [gate, generation](const cohavora::danmaku::DanmakuPolicyState &policy) {
-                    gate->Post([generation, enabled = policy.enabled, hostOnly = policy.host_only](MeetingCoordinator *self) {
-                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                            self->_danmakuPolicyEnabled = enabled;
-                            self->_danmakuHostOnly = hostOnly;
-                            emit self->danmakuPolicyChanged(enabled, hostOnly);
-                        }
-                    });
-                });
-        } else if (_configuredDanmakuPollHost != hostIdentity) {
-            _danmakuController->SetAuthority(hostIdentity.toStdString(), false, {});
-        }
-    }
-
-    if (_pollController) {
-        const bool needPollReconfigure = !_danmakuPollConfiguredForRoom ||
-            _configuredPollRoomSid != roomSid ||
-            (hasLocalParticipant && !_pollConfiguredWithLocalParticipant);
-        if (needPollReconfigure) {
-            livekit::poll::SessionConfig pCfg;
-            pCfg.roomSid = roomSid.toStdString();
-            pCfg.localIdentity = localIdentity.toStdString();
-            pCfg.hostIdentity = hostIdentity.toStdString();
-            pCfg.localIsHost = localIsHost;
-            _pollController->ConfigureForRoom(
-                std::move(pCfg),
-                room,
-                [gate, generation](std::string stateJson, std::uint64_t revision) {
-                    gate->Post([generation, json = QString::fromStdString(stateJson), rev = static_cast<quint64>(revision)](MeetingCoordinator *self) {
-                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                            self->_latestPollStateJson = json;
-                            self->_latestPollStateRevision = rev;
-                            emit self->pollStateJsonChanged(json, rev);
-                        }
-                    });
-                },
-                [gate, generation](std::string hostId, bool localIsAuth) {
-                    gate->Post([generation, host = QString::fromStdString(hostId), localIsAuth](MeetingCoordinator *self) {
-                        if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                            emit self->pollAuthorityChanged(host, localIsAuth);
-                        }
-                    });
-                });
-            _pollConfiguredWithLocalParticipant = hasLocalParticipant;
-        } else if (_configuredDanmakuPollHost != hostIdentity) {
-            _pollController->SetAuthority(hostIdentity.toStdString(), false, {});
-        }
-    }
-
-    _danmakuPollConfiguredForRoom = true;
-    _configuredPollRoomSid = roomSid;
-    _configuredDanmakuPollHost = hostIdentity;
-}
-
-void MeetingCoordinator::retireDanmakuAndPollOnUiThread() {
-    if (_danmakuController) {
-        _danmakuController->Retire();
-        _danmakuController.reset();
-    }
-    _danmakuListener.reset();
-    if (_pollController) {
-        _pollController->Retire();
-        _pollController.reset();
-    }
-    _pollListener.reset();
-    _danmakuPollConfiguredForRoom = false;
-    _pollConfiguredWithLocalParticipant = false;
-    _configuredPollRoomSid.clear();
-    _configuredDanmakuPollHost.clear();
-    _danmakuPolicyEnabled = true;
-    _danmakuHostOnly = false;
-    _latestPollStateJson.clear();
-    _latestPollStateRevision = 0;
-}
-
-void MeetingCoordinator::updateDanmakuViewport(const cohavora::danmaku::DanmakuViewport &viewport) {
-    _lastDanmakuViewport = viewport;
-    _hasLastDanmakuViewport = true;
-    if (_danmakuController) {
-        _danmakuController->UpdateViewport(viewport);
-    }
-}
-
-void MeetingCoordinator::sendDanmaku(const cohavora::danmaku::DanmakuSendInput &input) {
-    if (!_danmakuController) {
-        emit danmakuSendFeedback(static_cast<int>(cohavora::danmaku::DanmakuSendStatus::PolicyDisabled), 0);
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    _danmakuController->SendWithDetails(
-        input,
-        [gate, generation](cohavora::danmaku::DanmakuSendStatus status,
-                           std::int32_t retryAfterMs,
-                           std::string itemId,
-                           std::string sanitizedText) {
-            if (!gate) return;
-            gate->Post([generation,
-                        st = static_cast<int>(status),
-                        retryAfterMs,
-                        msgId = QString::fromStdString(itemId),
-                        text = QString::fromStdString(sanitizedText)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    if (st == static_cast<int>(cohavora::danmaku::DanmakuSendStatus::Ok) &&
-                        !text.isEmpty()) {
-                        emit self->danmakuSentToChat(msgId, text);
-                    }
-                    emit self->danmakuSendFeedback(st, retryAfterMs);
-                }
-            });
-        });
-}
-
-void MeetingCoordinator::setDanmakuPolicy(bool enabled, bool hostOnly) {
-    if (_danmakuController) {
-        _danmakuController->SetPolicy(enabled, hostOnly);
-    }
-}
-
-void MeetingCoordinator::setDanmakuLocalVisible(bool visible) {
-    _sessionManager.setShowDanmaku(visible);
-    if (_danmakuController) {
-        _danmakuController->SetLocalVisible(visible);
-    }
-}
-
-void MeetingCoordinator::createPoll(const QString &createSpecJson) {
-    if (!_pollController) {
-        emit pollActionResult(false, QStringLiteral("poll_unavailable"), {});
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    _pollController->CreatePoll(
-        createSpecJson.toStdString(),
-        [gate, generation](livekit::poll::PollActionOutcome out) {
-            if (!gate) return;
-            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    emit self->pollActionResult(
-                        out.ok,
-                        QString::fromStdString(out.errorCode),
-                        QString::fromStdString(out.pollId));
-                }
-            });
-        });
-}
-
-void MeetingCoordinator::castPollVote(
-    const QString &pollId,
-    const std::vector<std::int32_t> &optionIndices) {
-    if (!_pollController) {
-        emit pollActionResult(false, QStringLiteral("poll_unavailable"), pollId);
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    _pollController->CastVote(
-        pollId.toStdString(),
-        optionIndices,
-        [gate, generation](livekit::poll::PollActionOutcome out) {
-            if (!gate) return;
-            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    emit self->pollActionResult(
-                        out.ok,
-                        QString::fromStdString(out.errorCode),
-                        QString::fromStdString(out.pollId));
-                }
-            });
-        });
-}
-
-void MeetingCoordinator::managePoll(const QString &pollId, cohavora::poll::PollManageAction action) {
-    if (!_pollController) {
-        emit pollActionResult(false, QStringLiteral("poll_unavailable"), pollId);
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    _pollController->ManagePoll(
-        pollId.toStdString(),
-        action,
-        [gate, generation](livekit::poll::PollActionOutcome out) {
-            if (!gate) return;
-            gate->Post([generation, out = std::move(out)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    emit self->pollActionResult(
-                        out.ok,
-                        QString::fromStdString(out.errorCode),
-                        QString::fromStdString(out.pollId));
-                }
-            });
-        });
-}
-
-void MeetingCoordinator::requestPollDetail(const QString &pollId, std::uint32_t offset, quint64 requestId) {
-    if (!_pollController) {
-        emit pollDetailResult(requestId, false, pollId, {}, QStringLiteral("poll_unavailable"));
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    const bool queued = _pollController->RequestDetail(
-        pollId.toStdString(),
-        offset,
-        [gate, generation, requestId](livekit::poll::PollDetailOutcome out) {
-            if (!gate) return;
-            gate->Post([generation, requestId, out = std::move(out)](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    emit self->pollDetailResult(
-                        requestId,
-                        out.ok,
-                        QString::fromStdString(out.pollId),
-                        QString::fromStdString(out.detailJson),
-                        QString::fromStdString(out.errorCode));
-                }
-            });
-        });
-    if (!queued) {
-        emit pollDetailResult(requestId, false, pollId, {}, QStringLiteral("poll_unavailable"));
-    }
-}
-
-void MeetingCoordinator::exportPollSnapshot(
-    const QString &pollId,
-    cohavora::poll::PollExportFormat format,
-    std::function<void(std::optional<QString>)> onDone) {
-    if (!_pollController) {
-        if (onDone) {
-            onDone(std::nullopt);
-        }
-        return;
-    }
-    const auto generation = _sessionRuntime ? _sessionRuntime->generation() : 0;
-    const auto gate = _sessionUiGate;
-    _pollController->ExportSnapshot(
-        pollId.toStdString(),
-        format,
-        [gate, generation, onDone = std::move(onDone)](std::optional<std::string> payload) mutable {
-            if (!gate) return;
-            gate->Post([generation, payload = std::move(payload), onDone = std::move(onDone)](MeetingCoordinator *self) mutable {
-                if (!self->isCurrentSessionGenerationOnUiThread(generation)) {
-                    return;
-                }
-                if (onDone) {
-                    onDone(payload.has_value()
-                        ? std::optional<QString>(QString::fromStdString(*payload))
-                        : std::nullopt);
-                }
-            });
-        });
 }
 
 } // namespace OpenMeeting

@@ -29,6 +29,7 @@ struct ScreenShareAudioOptions {
     bool enabled = false;
     std::string output_id;
     std::string output_name;
+    std::uint32_t target_process_id = 0;
 };
 struct ScreenShareCaptureResources {
     std::unique_ptr<IDesktopCapture> desktop;

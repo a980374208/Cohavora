@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QtCore/QByteArray>
+#include <QtCore/QHash>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QUrl>
@@ -92,6 +93,10 @@ enum class AgentSpeechSourceMode;
 	const QString &modelId,
 	const QString &endpointHost = QString(),
 	const AgentModelCapabilities &caps = {});
+[[nodiscard]] QString pickDefaultSpeechModelFromCatalog(
+		const QStringList &catalog,
+		const QString &hostLower,
+		const QHash<QString, AgentModelCapabilities> &caps);
 [[nodiscard]] bool isSpeechSttAgentModelId(
 	const QString &modelId,
 	const QString &endpointHost = QString());

@@ -121,12 +121,11 @@ void PresenceWatchController::removeViewport(const QObject *source) {
 
 void PresenceWatchController::setLocalInMeeting(bool inMeeting, const QString &meetingId) {
     _localInMeeting = inMeeting;
-    _localMeetingId = inMeeting ? meetingId : QString();
     const QString me = _session.userId();
     if (me.isEmpty()) return;
     UserPresence rec = _presences.value(me);
     rec.userId = me;
-    rec.meetingId = _localMeetingId;
+    rec.meetingId = inMeeting ? meetingId : QString();
     rec.status = inMeeting ? PresenceStatus::InMeeting
                            : (_stream.state() == EventStreamState::Connected ? PresenceStatus::Online : PresenceStatus::Offline);
     rec.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
@@ -179,13 +178,18 @@ void PresenceWatchController::handlePresenceBatch(const std::vector<UserPresence
     const QString me = _session.userId();
     for (auto rec : items) {
         if (rec.userId.isEmpty()) continue;
-        // Preserve authoritative local meeting state while active.
-        if (rec.userId == me && _localInMeeting) {
-            rec.status = PresenceStatus::InMeeting;
-            rec.meetingId = _localMeetingId;
-        }
         const auto prev = _presences.constFind(rec.userId);
-        if (prev != _presences.constEnd() && rec.userId != me && rec.updatedAtMs < prev->updatedAtMs) continue;
+        if (rec.userId == me) {
+            // Local entry/exit timestamps are on the device clock. Only compare server timestamps,
+            // including updates hidden by the authoritative local meeting.
+            // Legacy updates without a timestamp are usable only before the first positive version.
+            if (rec.updatedAtMs < 0 ||
+                (_lastRemoteSelfUpdatedAtMs > 0 && rec.updatedAtMs <= _lastRemoteSelfUpdatedAtMs)) continue;
+            _lastRemoteSelfUpdatedAtMs = rec.updatedAtMs;
+            if (_localInMeeting) continue;
+        } else if (prev != _presences.constEnd() && rec.updatedAtMs < prev->updatedAtMs) {
+            continue;
+        }
         const bool visibleChange = prev == _presences.constEnd() || prev->status != rec.status ||
             prev->meetingId != rec.meetingId;
         _presences.insert(rec.userId, rec);
@@ -203,8 +207,8 @@ void PresenceWatchController::clearAll() {
     _presences.clear();
     _viewports.clear();
     _watchCore.Reset(_session.authGeneration());
+    _lastRemoteSelfUpdatedAtMs = 0;
     _localInMeeting = false;
-    _localMeetingId.clear();
     emit presencesUpdated({});
     emit viewportWatchesReset();
 }

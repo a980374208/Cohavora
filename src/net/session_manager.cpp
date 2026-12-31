@@ -34,6 +34,7 @@ constexpr auto kScreenShareE2ee = "security/screenShareE2ee";
 constexpr auto kMeetingDetailsE2ee = "security/meetingDetailsE2ee";
 constexpr auto kAllMeetingsE2ee = "security/allMeetingsE2ee";
 constexpr auto kPersistEncryptedMeetingHistory = "security/persistEncryptedMeetingHistory";
+constexpr auto kWorkspaceModeKey = "general/workspaceMode";
 #if defined(__linux__)
 constexpr auto kVideoEncoderPreferencePlatform = VideoEncoderPreferencePlatform::Linux;
 #else
@@ -367,6 +368,17 @@ void SessionManager::setShowDanmaku(bool show) {
         saveToSettings();
         emit preferencesChanged(_mediaPrefs);
     }
+}
+
+void SessionManager::setConfiguredWorkspaceMode(WorkspaceMode mode) {
+    const WorkspaceMode normalized =
+        cohavora::guild::NormalizeWorkspaceMode(static_cast<int32_t>(mode));
+    if (_configuredWorkspaceMode == normalized) {
+        return;
+    }
+    _configuredWorkspaceMode = normalized;
+    saveToSettings();
+    emit workspaceModeConfigurationChanged();
 }
 
 void SessionManager::setAudioDenoiseSelection(
@@ -1543,6 +1555,15 @@ void SessionManager::loadFromSettings() {
     _settingsLoaded = true;
 
     ensureDeviceId();
+    const QString rawWorkspaceMode =
+        _settings->value(kWorkspaceModeKey, QStringLiteral("meeting")).toString();
+    const WorkspaceMode parsedWorkspaceMode =
+        cohavora::guild::WorkspaceModeFromString(rawWorkspaceMode.toUtf8().toStdString());
+    _configuredWorkspaceMode = parsedWorkspaceMode;
+    if (!_activeWorkspaceModeLocked) {
+        _activeWorkspaceMode = parsedWorkspaceMode;
+        _activeWorkspaceModeLocked = true;
+    }
     _savedAccount = _settings->value("auth/account", "").toString();
     _allowInsecureHttp = _settings->value(kAllowInsecureHttp, false).toBool();
     setRuntimeDebugHttpEnabled(_allowInsecureHttp);
@@ -1559,6 +1580,7 @@ void SessionManager::loadFromSettings() {
     _mediaPrefs.enableMicrophone = _settings->value("media/enableMicrophone", true).toBool();
     _mediaPrefs.enableSpeaker = _settings->value("media/enableSpeaker", true).toBool();
     _mediaPrefs.enableVideo = _settings->value("media/enableVideo", false).toBool();
+    _mediaPrefs.showChannelCameraButton = _settings->value("channel/showCameraButton", false).toBool();
     const auto mirrorValue = _settings->value(
         "media/videoMirrorMode",
         static_cast<int>(VideoMirrorMode::Off)).toInt();
@@ -1722,6 +1744,7 @@ void SessionManager::loadFromSettings() {
         _savedAccount,
         _serverBaseUrl,
         _allowInsecureHttp,
+        _configuredWorkspaceMode,
         _mediaPrefs,
         _meetingSecurityPrefs,
     };
@@ -1735,6 +1758,7 @@ void SessionManager::saveToSettings() {
         _savedAccount,
         _serverBaseUrl,
         _allowInsecureHttp,
+        _configuredWorkspaceMode,
         _mediaPrefs,
         _meetingSecurityPrefs,
     };
@@ -1742,6 +1766,10 @@ void SessionManager::saveToSettings() {
         return;
     }
 
+    const auto modeSv = cohavora::guild::WorkspaceModeToString(_configuredWorkspaceMode);
+    _settings->setValue(
+        kWorkspaceModeKey,
+        QString::fromLatin1(modeSv.data(), static_cast<int>(modeSv.size())));
     _settings->setValue("auth/account", _savedAccount);
     _settings->setValue("network/serverBaseUrl", _serverBaseUrl);
     _settings->setValue(kAllowInsecureHttp, _allowInsecureHttp);
@@ -1749,6 +1777,7 @@ void SessionManager::saveToSettings() {
     _settings->setValue("media/enableMicrophone", _mediaPrefs.enableMicrophone);
     _settings->setValue("media/enableSpeaker", _mediaPrefs.enableSpeaker);
     _settings->setValue("media/enableVideo", _mediaPrefs.enableVideo);
+    _settings->setValue("channel/showCameraButton", _mediaPrefs.showChannelCameraButton);
     _settings->setValue("media/videoMirrorMode", static_cast<int>(_mediaPrefs.mirrorMode));
     _settings->setValue("general/quitOnMainWindowClose", _mediaPrefs.quitOnMainWindowClose);
     _settings->setValue("general/showActiveSpeaker", _mediaPrefs.showActiveSpeaker);

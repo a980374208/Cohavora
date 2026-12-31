@@ -1092,6 +1092,118 @@ AgentSpeechModelInfo classifySpeechModel(
 	return info;
 }
 
+static QString fallbackDefaultSpeechModelForHost(const QString &hostLower) {
+	if (isDeepgramAgentHost(hostLower)) {
+		return QStringLiteral("nova-3");
+	}
+	if (isAssemblyAiStreamingHost(hostLower)) {
+		return QStringLiteral("assemblyai-stt-3-7-realtime");
+	}
+	if (isVolcengineSpeechHost(hostLower)) {
+		return QStringLiteral("bigmodel");
+	}
+	if (isVolcengineArkHost(hostLower)) {
+		return QStringLiteral("doubao-seed-2-1-lite-260915");
+	}
+	if (isElevenLabsAgentHost(hostLower)) {
+		return QStringLiteral("scribe_v3");
+	}
+	if (isXaiAgentHost(hostLower)) {
+		return QStringLiteral("grok-voice-transcribe-2.0");
+	}
+	if (isGoogleGeminiAgentHost(hostLower)) {
+		return QStringLiteral("gemini-3.5-transcribe");
+	}
+	if (isGroqAgentHost(hostLower)) {
+		return QStringLiteral("whisper-large-v3-turbo");
+	}
+	if (isOpenAiAgentHost(hostLower)) {
+		return QStringLiteral("gpt-transcribe");
+	}
+	if (isSiliconFlowAgentHost(hostLower)) {
+		return QStringLiteral("FunAudioLLM/SenseVoiceSmall");
+	}
+	if (isDashScopeAgentHost(hostLower)) {
+		return QStringLiteral("qwen3-asr-flash");
+	}
+	return QStringLiteral("whisper-1");
+}
+
+QString pickDefaultSpeechModelFromCatalog(
+		const QStringList &catalog,
+		const QString &hostLower,
+		const QHash<QString, AgentModelCapabilities> &caps) {
+	if (catalog.isEmpty()) return fallbackDefaultSpeechModelForHost(hostLower);
+	const QStringList preferred = [&]() -> QStringList {
+		if (isGroqAgentHost(hostLower)) {
+			return {
+				QStringLiteral("whisper-large-v3-turbo"),
+				QStringLiteral("whisper-large-v3"),
+			};
+		}
+		if (isSiliconFlowAgentHost(hostLower)) {
+			return {
+				QStringLiteral("FunAudioLLM/SenseVoiceSmall"),
+				QStringLiteral("TeleAI/TeleSpeechASR"),
+			};
+		}
+		if (isDashScopeAgentHost(hostLower)) {
+			return {
+				QStringLiteral("qwen3-asr-flash"),
+			};
+		}
+		if (isVolcengineArkHost(hostLower)) {
+			return {
+				QStringLiteral("doubao-seed-2-1-lite-260915"),
+				QStringLiteral("doubao-seed-2-0-lite-260428"),
+				QStringLiteral("doubao-seed-2-0-mini-260428"),
+			};
+		}
+		if (isXaiAgentHost(hostLower)) {
+			return {
+				QStringLiteral("grok-voice-transcribe-2.0"),
+				QStringLiteral("grok-stt-2.0"),
+				QStringLiteral("grok-stt"),
+			};
+		}
+		if (isGoogleGeminiAgentHost(hostLower)) {
+			return {
+				QStringLiteral("gemini-3.5-transcribe"),
+			};
+		}
+		return {
+			QStringLiteral("gpt-transcribe"),
+			QStringLiteral("gpt-4o-mini-transcribe"),
+			QStringLiteral("gpt-4o-transcribe"),
+			QStringLiteral("whisper-1"),
+			QStringLiteral("whisper-large-v3-turbo"),
+		};
+	}();
+	for (const QString &p : preferred) {
+		for (const QString &m : catalog) {
+			if (m.compare(p, Qt::CaseInsensitive) == 0 &&
+				classifySpeechModel(m, hostLower, caps.value(m)).usableForDictation) {
+				return m;
+			}
+		}
+	}
+	// Prefer dedicated synchronous recognition models; realtime streaming, async file transcription, and audio-understanding-only families are uniformly excluded by classifySpeechModel.
+	for (const QString &m : catalog) {
+		const AgentSpeechModelInfo info = classifySpeechModel(m, hostLower, caps.value(m));
+		if (info.dedicatedAsr && info.usableForDictation) {
+			return m;
+		}
+	}
+	for (const QString &m : catalog) {
+		const AgentSpeechModelInfo info = classifySpeechModel(m, hostLower, caps.value(m));
+		if (info.catalogMember && info.usableForDictation) {
+			return m;
+		}
+	}
+	// When no usable synchronous dictation model exists in the catalog, never blindly pick the first item; fall back to a safe endpoint-specific default instead.
+	return fallbackDefaultSpeechModelForHost(hostLower);
+}
+
 bool isSpeechSttAgentModelId(
 		const QString &modelId,
 		const QString &endpointHost) {

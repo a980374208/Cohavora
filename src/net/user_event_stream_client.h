@@ -78,6 +78,7 @@ public:
 
     void sendPresenceWatch(const std::optional<QStringList> &fixedUserIds,
                            const std::optional<QStringList> &viewportUserIds);
+    void sendGuildWatch(const QStringList &guildIds);
 
     // Exposed for deterministic testing without live sockets.
     void ingestRawTextFrameForTesting(const QString &text, quint64 expectedAuthGeneration);
@@ -105,6 +106,17 @@ signals:
     void callCancelled(const OpenMeeting::CallSession &session);
     void callTimeout(const OpenMeeting::CallSession &session);
 
+    // Guild / Channel / DM real-time events (Oopz Channel Mode)
+    void guildJoined(const QJsonObject &payload);
+    void guildLeft(const QJsonObject &payload);
+    void guildStructureUpdated(const QJsonObject &payload);
+    void guildMemberRoleUpdated(const QJsonObject &payload);
+    void guildVoiceStateUpdated(const QJsonObject &payload);
+    void channelMessageCreated(const QJsonObject &payload);
+    void channelMessageUpdated(const QJsonObject &payload);
+    void channelMessageDeleted(const QJsonObject &payload);
+    void dmMessageCreated(const QJsonObject &payload);
+
 private:
     friend class UserEventStreamInspectionAccess;
     struct TransportImpl;
@@ -120,6 +132,7 @@ private:
     void dispatchSingleEvent(const ParsedEventFrame &frame, quint64 authGen);
     void deliverEvent(const ParsedEventFrame &frame);
     void sendJsonFrame(const QJsonObject &frame);
+    void sendCachedGuildWatchIfConnected();
 
     SessionManager &_session;
     std::shared_ptr<TransportImpl> _transport;
@@ -128,8 +141,10 @@ private:
     PresenceStatus _manualStatus = PresenceStatus::Online;
     QStringList _cachedFixedWatch;
     QStringList _cachedViewportWatch;
+    QStringList _cachedGuildWatch;
     bool _hasFixedWatch = false;
     bool _hasViewportWatch = false;
+    bool _hasGuildWatch = false;
     bool _started = false;
     quint64 _startedAuthGen = 0;
 };

@@ -75,6 +75,9 @@ UserProfile parseUserProfile(const QJsonObject &obj) {
     p.jobTitle = obj.value(QStringLiteral("jobTitle")).toString();
     p.signature = obj.value(QStringLiteral("signature")).toString();
     p.avatarUrl = obj.value(QStringLiteral("avatarURL")).toString();
+    if (p.avatarUrl.isEmpty()) {
+        p.avatarUrl = obj.value(QStringLiteral("avatarUrl")).toString();
+    }
     p.primaryDeptIds = readStringList(obj.value(QStringLiteral("primaryDeptIDs")));
     p.departmentNames = readStringList(obj.value(QStringLiteral("departmentNames")));
     p.inOrgDirectory = obj.value(QStringLiteral("inOrgDirectory")).toBool(!p.primaryDeptIds.isEmpty());
@@ -154,6 +157,7 @@ ContactRelation parseContactRelation(const QJsonObject &obj) {
     rel.targetUserId = obj.value(QStringLiteral("targetUserID")).toString();
     rel.remark = obj.value(QStringLiteral("remark")).toString();
     rel.isFavorite = obj.value(QStringLiteral("isFavorite")).toBool(false);
+    rel.isIntimate = obj.value(QStringLiteral("isIntimate")).toBool(false);
     rel.isBlocked = obj.value(QStringLiteral("isBlocked")).toBool(false);
     rel.groupIds = readStringList(obj.value(QStringLiteral("groupIDs")));
     const int src = obj.value(QStringLiteral("sourceType")).toInt(1);
@@ -172,6 +176,7 @@ QJsonObject serializeContactRelation(const ContactRelation &relation) {
     obj.insert(QStringLiteral("targetUserID"), relation.targetUserId);
     obj.insert(QStringLiteral("remark"), relation.remark);
     obj.insert(QStringLiteral("isFavorite"), relation.isFavorite);
+    obj.insert(QStringLiteral("isIntimate"), relation.isIntimate);
     obj.insert(QStringLiteral("isBlocked"), relation.isBlocked);
     obj.insert(QStringLiteral("groupIDs"), toJsonArray(relation.groupIds));
     obj.insert(QStringLiteral("sourceType"), static_cast<int>(relation.sourceType));

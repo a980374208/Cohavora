@@ -17,6 +17,7 @@
 #include <optional>
 #include <vector>
 #include "src/net/credential_store.h"
+#include "src/core/guild/workspace_mode_policy.h"
 #include "src/core/video_resolution_match.h"
 #include "src/core/prejoin_device_check.h"
 #include "src/media/uplink_noise_suppressor.h"
@@ -29,6 +30,8 @@ struct MeetingEncryptionRequest;
 }
 
 namespace OpenMeeting {
+
+using WorkspaceMode = cohavora::guild::WorkspaceMode;
 
 enum class VideoMirrorMode {
     Off = 0,
@@ -73,6 +76,7 @@ struct MediaPreferences {
     bool enableMicrophone = true;
     bool enableSpeaker = true;
     bool enableVideo = false;
+    bool showChannelCameraButton = false;
     VideoMirrorMode mirrorMode = VideoMirrorMode::Off;
     bool quitOnMainWindowClose = true;
     bool showActiveSpeaker = true;
@@ -318,6 +322,15 @@ public:
     void loadFromSettings();
     void saveToSettings();
 
+    // Dual workspace mode (locked at startup for the lifetime of the running process)
+    WorkspaceMode activeWorkspaceMode() const noexcept { return _activeWorkspaceMode; }
+    WorkspaceMode configuredWorkspaceMode() const noexcept { return _configuredWorkspaceMode; }
+    void setConfiguredWorkspaceMode(WorkspaceMode mode);
+    bool isWorkspaceModeRestartPending() const noexcept {
+        return cohavora::guild::NeedsWorkspaceModeRestart(
+            _activeWorkspaceMode, _configuredWorkspaceMode);
+    }
+
 signals:
     // Emitted immediately after credentials and the HTTP identity are cleared,
     // including service changes and the beginning of a replacement login.
@@ -332,6 +345,7 @@ signals:
     void meetingSecurityPreferencesChanged();
     // A single Qt-owner projection for saved/remember/auto-login/status/pending.
     void persistenceStateChanged();
+    void workspaceModeConfigurationChanged();
 
 private:
     // The inspection friend may construct instances. Production retains singleton
@@ -370,6 +384,9 @@ private:
     bool _isGuestSession = false;
     bool _sessionInvalidating = false;
     bool _settingsLoaded = false;
+    bool _activeWorkspaceModeLocked = false;
+    WorkspaceMode _activeWorkspaceMode = WorkspaceMode::Meeting;
+    WorkspaceMode _configuredWorkspaceMode = WorkspaceMode::Meeting;
     bool _loginPending = false;
     quint64 _authGeneration = 0;
 #ifdef Q_OS_LINUX
@@ -406,6 +423,7 @@ private:
         QString savedAccount;
         QString serverBaseUrl;
         bool allowInsecureHttp = false;
+        WorkspaceMode configuredWorkspaceMode = WorkspaceMode::Meeting;
         MediaPreferences mediaPrefs;
         MeetingSecurityPreferences securityPrefs;
 

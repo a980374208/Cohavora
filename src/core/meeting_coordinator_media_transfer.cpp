@@ -149,8 +149,8 @@ void MeetingCoordinator::sendChatMessage(
             : livekit::diagnostic::Outcome::Failure,
             static_cast<std::uint64_t>(content.toUtf8().size()));
         if (ok) {
-            if (targetUtf8.empty() && _danmakuController) {
-                _danmakuController->OnLocalPublicChat(
+            if (targetUtf8.empty() && _collaboration.danmaku) {
+                _collaboration.danmaku->OnLocalPublicChat(
                     messageId.toStdString(),
                     content.toStdString());
             }
@@ -183,7 +183,8 @@ void MeetingCoordinator::sendChatMessage(
     }
 }
 
-bool MeetingCoordinator::recallChatMessage(const QString &messageId, const QString &recipientIdentity) {
+bool MeetingCoordinator::recallChatMessage(const QString &messageId, const QString &recipientIdentity,
+                                           const QString &localAttachmentId) {
     const QString cleanId = messageId.trimmed();
     if (cleanId.isEmpty() || _pendingEncryptionRecovery || !_room || _state != MeetingState::InMeeting) {
         return false;
@@ -198,8 +199,19 @@ bool MeetingCoordinator::recallChatMessage(const QString &messageId, const QStri
     if (!targetUtf8.empty()) {
         destinations.push_back(targetUtf8);
     }
+    // Only the interoperable attachment-seq/<seq> goes on the wire. Freeze the local
+    // queue's attempt before PublishData can synchronously trigger a new send.
+    const auto wireId = _attachments.outbound.ResolveRecallTransferId(localAttachmentId.toStdString(), targetUtf8);
+    QPointer<MeetingCoordinator> owner(this);
+    const auto generation = _nextSessionGeneration;
+    const auto room = _room;
     try {
-        return _room->PublishData(ToBytes(json), true, destinations, "chat");
+        if (!room->PublishData(ToBytes(json), true, destinations, "chat")) return false;
+        if (wireId && owner && owner->isCurrentSessionGenerationOnUiThread(generation)) {
+            owner->_attachments.outbound.RecallByTransferId(*wireId);
+            owner->_attachments.privateRecipients.erase(*wireId);
+        }
+        return true;
     } catch (...) {
         return false;
     }
@@ -212,42 +224,147 @@ void MeetingCoordinator::sendChatMediaMessage(
     const QByteArray &data,
     int64_t seq,
     const QString &recipientIdentity) {
-    if (_pendingEncryptionRecovery) {
-        emit chatMessageSendFailed(messageId, tr("Encryption recovery in progress; send the file again"));
+    _attachments.send(messageId, mediaType, fileName, data, seq, recipientIdentity);
+}
+
+void MeetingCoordinator::AttachmentTransfers::initialize() {
+    sendTimer = new QTimer(&meeting);
+    QObject::connect(sendTimer, &QTimer::timeout, &meeting, [this] { dispatchNext(); });
+    auto *recovery = new QTimer(&meeting);
+    QObject::connect(recovery, &QTimer::timeout, &meeting, [this] { recover(); });
+    recovery->start(1000);
+}
+
+void MeetingCoordinator::AttachmentTransfers::scheduleSend() {
+    if (!outbound.empty() && !sendTimer->isActive()) sendTimer->start(20);
+}
+
+std::vector<cohavora::chat::OutboundCancelledItem>
+MeetingCoordinator::AttachmentTransfers::retireOutbound() {
+    sendTimer->stop();
+    replaySenders.clear();
+    privateRecipients.clear();
+    return outbound.ClearAll();
+}
+
+void MeetingCoordinator::AttachmentTransfers::retirePrivate(const std::string &transferId) {
+    const auto recipient = privateRecipients.find(transferId);
+    if (recipient == privateRecipients.end()) return;
+    const auto cancelled = outbound.RecallByTransferId(transferId);
+    const bool pending = recipient->second.cacheUntil == 0;
+    const auto identity = std::move(recipient->second.key.identity);
+    privateRecipients.erase(recipient);
+    if (!pending || !cancelled) return;
+
+    EmitTransferTerminal(meeting.diagnosticContext(), QString::fromStdString(cancelled->media_type),
+        livekit::diagnostic::TransferDirection::Send, livekit::diagnostic::Outcome::Failure,
+        static_cast<std::uint64_t>((std::max)(std::int64_t{0}, cancelled->total_size)));
+    // Peer retirement runs inside roster mutation. Deliver failure after that mutation,
+    // unless the user already retried the same message against a new recipient.
+    if (cancelled->message_id.empty()) return;
+    meeting._sessionUiGate->Post([generation = meeting._nextSessionGeneration, identity,
+                                  id = cancelled->message_id](MeetingCoordinator *self) {
+        if (!self->isCurrentSessionGenerationOnUiThread(generation) ||
+            self->_attachments.outbound.ResolveRecallTransferId(id, identity)) return;
+        emit self->chatMessageSendFailed(QString::fromStdString(id),
+            QCoreApplication::translate("MeetingUI", "The recipient has left the meeting"));
+    });
+}
+
+void MeetingCoordinator::AttachmentTransfers::pruneCache(qint64 now) {
+    outbound.PruneCache(now);
+    std::erase_if(privateRecipients, [&](const auto &item) {
+        const auto expiry = item.second.cacheUntil;
+        return expiry && (expiry <= now || !outbound.cacheCount());
+    });
+    // Shared cache eviction may also be size-based. Keep at most one binding per
+    // possible queued or cached transfer and evict the oldest cached attempt first.
+    while (privateRecipients.size() > outbound.pendingCount() + outbound.cacheCount()) {
+        auto oldest = privateRecipients.end();
+        for (auto it = privateRecipients.begin(); it != privateRecipients.end(); ++it) {
+            if (!it->second.cacheUntil) continue;
+            if (oldest == privateRecipients.end() || it->second.cacheUntil < oldest->second.cacheUntil)
+                oldest = it;
+        }
+        if (oldest == privateRecipients.end()) break;
+        retirePrivate(oldest->first);
+    }
+}
+
+std::vector<QString> MeetingCoordinator::AttachmentTransfers::retireInbound() {
+    std::vector<QString> pending;
+    for (const auto &[id, entry] : inbound) {
+        if (!entry.second) pending.push_back(id);
+    }
+    inbound.clear();
+    return pending;
+}
+
+bool MeetingCoordinator::AttachmentTransfers::matches(
+    const QString &uiId, const InboundTransferKey &key, bool terminal) const {
+    const auto it = inbound.find(uiId);
+    return it != inbound.end() && it->second.second == terminal &&
+        !(it->second.first < key) && !(key < it->second.first);
+}
+
+void MeetingCoordinator::AttachmentTransfers::send(
+    const QString &messageId,
+    const QString &mediaType,
+    const QString &fileName,
+    const QByteArray &data,
+    int64_t seq,
+    const QString &recipientIdentity) {
+    if (meeting._pendingEncryptionRecovery) {
+        emit meeting.chatMessageSendFailed(messageId, tr("Encryption recovery in progress; send the file again"));
         return;
     }
     if (data.isEmpty()) {
-        EmitTransferTerminal(diagnosticContext(), mediaType,
+        EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
             livekit::diagnostic::TransferDirection::Send,
             livekit::diagnostic::Outcome::Failure, 0);
         if (!messageId.isEmpty()) {
-            emit chatMessageSendFailed(messageId, QCoreApplication::translate("MeetingUI", "No data to send"));
+            emit meeting.chatMessageSendFailed(messageId, QCoreApplication::translate("MeetingUI", "No data to send"));
         }
         return;
     }
-    if (!_room || _state != MeetingState::InMeeting) {
-        EmitTransferTerminal(diagnosticContext(), mediaType,
+    if (!meeting._room || meeting._state != MeetingState::InMeeting) {
+        EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
             livekit::diagnostic::TransferDirection::Send,
             livekit::diagnostic::Outcome::Failure,
             static_cast<std::uint64_t>(data.size()));
         if (!messageId.isEmpty()) {
-            emit chatMessageSendFailed(messageId, QCoreApplication::translate("MeetingUI", "Not connected to a meeting room"));
+            emit meeting.chatMessageSendFailed(messageId, QCoreApplication::translate("MeetingUI", "Not connected to a meeting room"));
         }
         return;
     }
     if (seq <= 0) {
-        seq = nextSequenceNumber();
+        seq = meeting.nextSequenceNumber();
     }
 
     const QString target = recipientIdentity.trimmed();
     const std::string targetUtf8 = target.toStdString();
     std::vector<std::string> destinations;
     std::set<std::string> authorizedRecipients;
+    livekit::ParticipantKey recipientKey;
+    livekit::ParticipantTicket recipientTicket;
     if (!targetUtf8.empty()) {
+        const auto peer = meeting._roster.participants.find(target);
+        if (peer == meeting._roster.participants.end() || peer->second.isLocal ||
+            peer->second.participantKey.identity != targetUtf8 || peer->second.participantKey.sid.empty() ||
+            !livekit::IsParticipantTicketActive(peer->second.participantTicket, peer->second.participantKey)) {
+            EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
+                livekit::diagnostic::TransferDirection::Send, livekit::diagnostic::Outcome::Failure,
+                static_cast<std::uint64_t>(data.size()));
+            if (!messageId.isEmpty()) emit meeting.chatMessageSendFailed(messageId,
+                QCoreApplication::translate("MeetingUI", "The recipient has left the meeting"));
+            return;
+        }
+        recipientKey = peer->second.participantKey;
+        recipientTicket = peer->second.participantTicket;
         destinations.push_back(targetUtf8);
         authorizedRecipients.insert(targetUtf8);
     } else {
-        for (const auto &[identity, participant] : _participants) {
+        for (const auto &[identity, participant] : meeting._roster.participants) {
             if (!participant.isLocal && !identity.isEmpty() &&
                 livekit::IsParticipantTicketActive(participant.participantTicket, participant.participantKey)) {
                 authorizedRecipients.insert(identity.toStdString());
@@ -256,7 +373,7 @@ void MeetingCoordinator::sendChatMediaMessage(
     }
 
     const auto nowMs = QDateTime::currentMSecsSinceEpoch();
-    const auto enq = _outboundAttachmentQueue.Enqueue(
+    const auto enq = outbound.Enqueue(
         messageId.toStdString(),
         mediaType.toStdString(),
         fileName.toStdString(),
@@ -267,12 +384,12 @@ void MeetingCoordinator::sendChatMediaMessage(
         std::move(authorizedRecipients),
         nowMs);
     if (!enq.accepted) {
-        EmitTransferTerminal(diagnosticContext(), mediaType,
+        EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
             livekit::diagnostic::TransferDirection::Send,
             livekit::diagnostic::Outcome::Failure,
             static_cast<std::uint64_t>(data.size()));
         if (!messageId.isEmpty()) {
-            emit chatMessageSendFailed(
+            emit meeting.chatMessageSendFailed(
                 messageId,
                 enq.error_code == "queue_full"
                     ? QCoreApplication::translate("MeetingUI", "Attachment queue is full. Try again later.")
@@ -280,195 +397,169 @@ void MeetingCoordinator::sendChatMediaMessage(
         }
         return;
     }
-
-    // Send lightweight media_start placeholder immediately.
+    if (!targetUtf8.empty()) {
+        privateRecipients.emplace(enq.transfer_id, PrivateRecipient{recipientKey});
+        // Encoding can outlast the participant ticket. Even the start packet contains private metadata.
+        const auto native = meeting._room->remote_participant(recipientKey.identity);
+        if (!native || native->sid() != recipientKey.sid ||
+            !livekit::IsParticipantTicketActive(recipientTicket, recipientKey)) {
+            retirePrivate(enq.transfer_id);
+            return;
+        }
+    }
+    QPointer<MeetingCoordinator> owner(&meeting);
+    const auto room = meeting._room;
     try {
-        _room->PublishData(ToBytes(enq.start_packet_json), true, destinations, "chat");
+        room->PublishData(ToBytes(enq.start_packet_json), true, destinations, "chat");
     } catch (...) {
         // First chunk still establishes receiver state if start packet drops.
     }
-
-    if (_mediaSendTimer && !_mediaSendTimer->isActive()) {
-        _mediaSendTimer->start(20);
-    }
+    if (owner && owner->_room == room) scheduleSend();
 }
 
-void MeetingCoordinator::processNextMediaSendChunk() {
-    if (_mediaSendDispatchInProgress) return;
-    QPointer<MeetingCoordinator> dispatchOwner(this);
-    _mediaSendDispatchInProgress = true;
+void MeetingCoordinator::AttachmentTransfers::dispatchNext() {
+    if (dispatching) return;
+    QPointer<MeetingCoordinator> owner(&meeting);
+    dispatching = true;
     struct DispatchReset {
         QPointer<MeetingCoordinator> owner;
         ~DispatchReset() {
-            if (owner) owner->_mediaSendDispatchInProgress = false;
+            if (owner) owner->_attachments.dispatching = false;
         }
-    } dispatchReset{dispatchOwner};
+    } dispatchReset{owner};
 
-    if (_room && (_state == MeetingState::Reconnecting || _startupReconnectPending)) return;
-    if (_outboundAttachmentQueue.empty()) {
-        _outboundReplaySenders.clear();
-        if (_mediaSendTimer && _mediaSendTimer->isActive()) {
-            _mediaSendTimer->stop();
-        }
+    const auto room = meeting._room;
+    const auto generation = meeting._nextSessionGeneration;
+    if (room && (meeting._state == MeetingState::Reconnecting ||
+                 meeting._sessionLifecycle.snapshot().reconnect_pending)) return;
+    if (outbound.empty()) {
+        replaySenders.clear();
+        sendTimer->stop();
         return;
     }
-
-    if (!_room || _state != MeetingState::InMeeting) {
-        const auto cancelled = _outboundAttachmentQueue.ClearAll();
-        _outboundReplaySenders.clear();
-        QPointer<MeetingCoordinator> owner(this);
-        for (const auto &task : cancelled) {
-            EmitTransferTerminal(diagnosticContext(), QString::fromStdString(task.media_type),
+    if (!room || meeting._state != MeetingState::InMeeting) {
+        for (const auto &task : retireOutbound()) {
+            EmitTransferTerminal(meeting.diagnosticContext(), QString::fromStdString(task.media_type),
                 livekit::diagnostic::TransferDirection::Send,
                 livekit::diagnostic::Outcome::Failure,
                 static_cast<std::uint64_t>((std::max)(std::int64_t{0}, task.total_size)));
             if (!task.message_id.empty()) {
-                emit chatMessageSendFailed(
+                emit meeting.chatMessageSendFailed(
                     QString::fromStdString(task.message_id),
                     QCoreApplication::translate("MeetingUI", "Network disconnected"));
-                if (!owner) return;
+                if (!owner || owner->_nextSessionGeneration != generation) return;
             }
-        }
-        if (_mediaSendTimer && _mediaSendTimer->isActive()) {
-            _mediaSendTimer->stop();
         }
         return;
     }
 
     std::set<std::string> activePeers;
-    for (const auto &[identity, participant] : _participants) {
-        if (participant.isLocal || identity.isEmpty() ||
-            !livekit::IsParticipantTicketActive(participant.participantTicket, participant.participantKey)) {
-            continue;
+    for (auto it = replaySenders.begin(); it != replaySenders.end();) {
+        if (!meeting.isSenderContextCurrentOnUiThread(it->second)) {
+            outbound.ClearPeerReplays(it->first);
+            it = replaySenders.erase(it);
+        } else {
+            activePeers.insert(it->first);
+            ++it;
         }
-        const std::string peerId = identity.toStdString();
-        if (const auto replayIt = _outboundReplaySenders.find(peerId);
-            replayIt != _outboundReplaySenders.end() &&
-            !isSenderContextCurrentOnUiThread(replayIt->second)) {
-            _outboundReplaySenders.erase(replayIt);
-            continue;
-        }
-        activePeers.insert(peerId);
-    }
-
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const std::uint64_t buffered = _room->GetDataChannelBufferedAmount(true);
-    const auto step = _outboundAttachmentQueue.PollNextPacket(now, buffered, activePeers);
-
-    using Action = cohavora::chat::OutboundSendStep::Action;
-    if (step.action == Action::Idle) {
-        if (_outboundAttachmentQueue.empty()) {
-            _outboundReplaySenders.clear();
-            if (_mediaSendTimer && _mediaSendTimer->isActive()) {
-                _mediaSendTimer->stop();
-            }
-        }
-        return;
-    }
-    if (step.action == Action::WaitBackpressure) {
-        return;
-    }
-    if (step.action == Action::SendReplayPacket) {
-        bool accepted = false;
-        try {
-            accepted = _room->PublishData(ToBytes(step.packet_json), true, step.destinations, "chat");
-        } catch (...) { /* The receiver retries the bounded missing set. */ }
-        if (accepted) {
-            _outboundAttachmentQueue.MarkCurrentPacketSent(now);
-        }
-        return;
-    }
-
-    // Action::SendPrimaryPacket
-    const QString msgId = QString::fromStdString(step.message_id);
-    const QString mediaType = QString::fromStdString(step.media_type);
-    bool ok = false;
-    try {
-        ok = _room->PublishData(ToBytes(step.packet_json), true, step.destinations, "chat");
-    } catch (const std::exception &) {
-        _outboundAttachmentQueue.CancelById(step.transfer_id);
-        EmitTransferTerminal(diagnosticContext(), mediaType,
-            livekit::diagnostic::TransferDirection::Send,
-            livekit::diagnostic::Outcome::Failure,
-            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, step.total_size)));
-        if (!msgId.isEmpty()) {
-            emit chatMessageSendFailed(
-                msgId,
-                QString::fromStdString(livekit::secure_log::ExceptionSummary("data_packet_send")));
-        }
-        return;
-    } catch (...) {
-        _outboundAttachmentQueue.CancelById(step.transfer_id);
-        EmitTransferTerminal(diagnosticContext(), mediaType,
-            livekit::diagnostic::TransferDirection::Send,
-            livekit::diagnostic::Outcome::Failure,
-            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, step.total_size)));
-        if (!msgId.isEmpty()) {
-            emit chatMessageSendFailed(
-                msgId,
-                QCoreApplication::translate("MeetingUI", "An unknown error occurred while delivering the packet"));
-        }
-        return;
-    }
-
-    if (!ok) {
-        return;
-    }
-
-    if (!step.completed) {
-        _outboundAttachmentQueue.MarkCurrentPacketSent(now);
-        if (!msgId.isEmpty()) {
-            emit chatMessageSendProgress(msgId, step.progress);
-        }
-        return;
-    }
-
-    // Keep the final chunk pending during progress(100) in case a nested event loop cancels or leaves.
-    QPointer<MeetingCoordinator> owner(this);
-    const auto generation = _nextSessionGeneration;
-    if (!msgId.isEmpty()) {
-        emit chatMessageSendProgress(msgId, step.progress);
-    }
-    if (!owner || owner->_nextSessionGeneration != generation || !owner->_sessionRunning) {
-        return;
-    }
-    if (!owner->_outboundAttachmentQueue.HasPendingPrimaryCommit(step.transfer_id)) {
-        return;
-    }
-    owner->_outboundAttachmentQueue.MarkCurrentPacketSent(QDateTime::currentMSecsSinceEpoch());
-    EmitTransferTerminal(owner->diagnosticContext(), mediaType,
-        livekit::diagnostic::TransferDirection::Send,
-        livekit::diagnostic::Outcome::Success,
-        static_cast<std::uint64_t>((std::max)(std::int64_t{0}, step.total_size)));
-    if (!msgId.isEmpty()) {
-        emit owner->chatMessageSendSuccess(msgId);
-    }
-}
-
-void MeetingCoordinator::pruneMediaSendCache(qint64 now) {
-    _outboundAttachmentQueue.PruneCache(now);
-}
-
-void MeetingCoordinator::handleMediaResumeRequest(
-    const cohavora::chat::ParsedChatPacket &packet,
-    const livekit::SenderContext &sender) {
-    if (!_room || _state != MeetingState::InMeeting || _pendingEncryptionRecovery ||
-        sender.origin != livekit::SenderOrigin::Remote || sender.key.identity.empty() ||
-        !isSenderContextCurrentOnUiThread(sender)) {
-        return;
-    }
-
-    if (const auto existingSender = _outboundReplaySenders.find(sender.key.identity);
-        existingSender != _outboundReplaySenders.end() &&
-        existingSender->second.key != sender.key) {
-        _outboundAttachmentQueue.ClearPeerReplays(sender.key.identity);
     }
 
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    const auto res = _outboundAttachmentQueue.HandleResumeRequest(sender.key.identity, packet, now);
+    const auto step = outbound.PollNextPacket(now, room->GetDataChannelBufferedAmount(true), activePeers);
+    using Action = cohavora::chat::OutboundSendStep::Action;
+    if (step.action == Action::Idle || step.action == Action::WaitBackpressure) return;
+
+    const bool primary = step.action == Action::SendPrimaryPacket;
+    if (const auto binding = privateRecipients.find(step.transfer_id); binding != privateRecipients.end()) {
+        const auto &key = binding->second.key;
+        const auto peer = meeting._roster.participants.find(QString::fromStdString(key.identity));
+        const auto native = room->remote_participant(key.identity);
+        if (!native || native->sid() != key.sid) {
+            retirePrivate(step.transfer_id);
+            return;
+        }
+        if (peer == meeting._roster.participants.end() || peer->second.participantKey != key ||
+            !livekit::IsParticipantTicketActive(peer->second.participantTicket, key)) {
+            // A full restart may install the same PA in Room before its new ticket reaches the UI.
+            return;
+        }
+    }
+    const auto current = [&] {
+        return owner && owner->isCurrentSessionGenerationOnUiThread(generation) && owner->_room == room &&
+            (!primary || owner->_attachments.outbound.HasPendingPrimaryCommit(step.transfer_id));
+    };
+    bool accepted = false;
+    QString failure;
+    try {
+        accepted = room->PublishData(ToBytes(step.packet_json), true, step.destinations, "chat");
+    } catch (const std::exception &) {
+        failure = QString::fromStdString(livekit::secure_log::ExceptionSummary("data_packet_send"));
+    } catch (...) {
+        failure = QCoreApplication::translate("MeetingUI", "An unknown error occurred while delivering the packet");
+    }
+    // PublishData and progress signals can synchronously cancel, replace the session, or destroy us.
+    if (!current()) return;
+    if (!primary) {
+        if (accepted) outbound.MarkCurrentPacketSent(now);
+        return;
+    }
+
+    const QString msgId = QString::fromStdString(step.message_id);
+    const QString mediaType = QString::fromStdString(step.media_type);
+    if (!failure.isEmpty()) {
+        outbound.RecallByTransferId(step.transfer_id);
+        privateRecipients.erase(step.transfer_id);
+        EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
+            livekit::diagnostic::TransferDirection::Send,
+            livekit::diagnostic::Outcome::Failure,
+            static_cast<std::uint64_t>((std::max)(std::int64_t{0}, step.total_size)));
+        if (!msgId.isEmpty()) emit meeting.chatMessageSendFailed(msgId, failure);
+        return;
+    }
+    if (!accepted) return;
+    if (!step.completed) outbound.MarkCurrentPacketSent(now);
+    if (!msgId.isEmpty()) emit meeting.chatMessageSendProgress(msgId, step.progress);
+    if (!step.completed || !current()) return;
+
+    const auto committedAt = QDateTime::currentMSecsSinceEpoch();
+    outbound.MarkCurrentPacketSent(committedAt);
+    if (auto bound = privateRecipients.find(step.transfer_id); bound != privateRecipients.end())
+        bound->second.cacheUntil = committedAt + cohavora::chat::kRecoveryCacheLifetimeMs;
+    if (privateRecipients.size() > outbound.pendingCount() + outbound.cacheCount()) pruneCache(committedAt);
+    EmitTransferTerminal(meeting.diagnosticContext(), mediaType,
+        livekit::diagnostic::TransferDirection::Send,
+        livekit::diagnostic::Outcome::Success,
+        static_cast<std::uint64_t>((std::max)(std::int64_t{0}, step.total_size)));
+    if (!msgId.isEmpty()) emit meeting.chatMessageSendSuccess(msgId);
+}
+
+void MeetingCoordinator::AttachmentTransfers::resume(
+    const cohavora::chat::ParsedChatPacket &packet,
+    const livekit::SenderContext &sender) {
+    if (!meeting._room || meeting._state != MeetingState::InMeeting || meeting._pendingEncryptionRecovery ||
+        sender.origin != livekit::SenderOrigin::Remote || sender.key.identity.empty() ||
+        !meeting.isSenderContextCurrentOnUiThread(sender)) {
+        return;
+    }
+
+    if (const auto binding = privateRecipients.find(packet.transfer_id); binding != privateRecipients.end()) {
+        if (binding->second.key.identity != sender.key.identity) return;
+        if (binding->second.key != sender.key) {
+            retirePrivate(packet.transfer_id);
+            return;
+        }
+    }
+    if (const auto existingSender = replaySenders.find(sender.key.identity);
+        existingSender != replaySenders.end() &&
+        existingSender->second.key != sender.key) {
+        outbound.ClearPeerReplays(sender.key.identity);
+    }
+
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto res = outbound.HandleResumeRequest(sender.key.identity, packet, now);
     if (res.emit_unavailable) {
         try {
-            _room->PublishData(
+            meeting._room->PublishData(
                 ToBytes(res.unavailable_packet_json),
                 true,
                 {res.destination_identity},
@@ -477,10 +568,8 @@ void MeetingCoordinator::handleMediaResumeRequest(
         return;
     }
     if (res.queued_replay) {
-        _outboundReplaySenders[sender.key.identity] = sender;
-        if (_mediaSendTimer && !_mediaSendTimer->isActive()) {
-            _mediaSendTimer->start(20);
-        }
+        replaySenders[sender.key.identity] = sender;
+        scheduleSend();
     }
 }
 
@@ -497,20 +586,25 @@ void MeetingCoordinator::enqueueDataReceived(const std::shared_ptr<MeetingSessio
 }
 
 bool MeetingCoordinator::cancelChatMediaMessage(const QString &messageId) {
+    return _attachments.cancelSend(messageId);
+}
+
+bool MeetingCoordinator::AttachmentTransfers::cancelSend(const QString &messageId) {
     if (messageId.isEmpty()) return false;
-    const auto cancelled = _outboundAttachmentQueue.CancelById(messageId.toStdString());
+    const auto cancelled = outbound.CancelById(messageId.toStdString());
     if (!cancelled) {
         return false;
     }
-    EmitTransferTerminal(diagnosticContext(), QString::fromStdString(cancelled->media_type),
+    privateRecipients.erase(cancelled->transfer_id);
+    EmitTransferTerminal(meeting.diagnosticContext(), QString::fromStdString(cancelled->media_type),
         livekit::diagnostic::TransferDirection::Send,
         livekit::diagnostic::Outcome::Cancelled,
         static_cast<std::uint64_t>((std::max)(std::int64_t{0}, cancelled->total_size)));
-    emit chatMessageSendFailed(messageId, QCoreApplication::translate("MeetingUI", "Transfer cancelled"));
+    emit meeting.chatMessageSendFailed(QString::fromStdString(cancelled->message_id), QCoreApplication::translate("MeetingUI", "Transfer cancelled"));
     return true;
 }
 
-void MeetingCoordinator::postInboundFailureToUi(
+void MeetingCoordinator::AttachmentTransfers::postInboundFailureToUi(
     const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
     uint64_t generation,
     const InboundTransferKey &key,
@@ -520,12 +614,8 @@ void MeetingCoordinator::postInboundFailureToUi(
     const QString &reason) {
     gate->Post([generation, key, uiId, mediaType, size, reason](MeetingCoordinator *self) {
         if (!self->isCurrentSessionGenerationOnUiThread(generation)) return;
-        const auto ledger = self->_inboundTransferLedger.find(uiId);
-        if (ledger == self->_inboundTransferLedger.end() || ledger->second.second ||
-            ledger->second.first < key || key < ledger->second.first) {
-            return;
-        }
-        self->_inboundTransferLedger.erase(ledger);
+        if (!self->_attachments.matches(uiId, key)) return;
+        self->_attachments.inbound.erase(uiId);
         EmitTransferTerminal(self->diagnosticContext(), mediaType,
             livekit::diagnostic::TransferDirection::Receive,
             livekit::diagnostic::Outcome::Failure,
@@ -535,51 +625,50 @@ void MeetingCoordinator::postInboundFailureToUi(
 }
 
 void MeetingCoordinator::cancelChatMediaReceiving(const QString &uiTransferId) {
-    if (uiTransferId.isEmpty()) return;
-    const auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire)) return;
-    const bool posted = session->post([gate = _sessionUiGate, session, uiTransferId] {
-        if (!session->acceptsDataOnStrand()) return;
-        const auto now = QDateTime::currentMSecsSinceEpoch();
-        const auto cancelled = session->inboundAssemblerOnStrand().CancelTransfer(
-            uiTransferId.toStdString(), now);
-        if (cancelled.status != cohavora::chat::InboundStatus::Failed) return;
-        session->inboundTransferTicketsOnStrand().erase(cancelled.key);
-        postInboundFailureToUi(
-            gate,
-            session->generation(),
-            cancelled.key,
-            QString::fromStdString(cancelled.ui_transfer_id),
-            QString::fromStdString(cancelled.media_type),
-            cancelled.total_size,
-            InboundFailureReason(cancelled.failure_code));
-    });
-    if (!posted) {
-        const auto ledger = _inboundTransferLedger.find(uiTransferId);
-        if (ledger != _inboundTransferLedger.end() && !ledger->second.second) {
-            _inboundTransferLedger.erase(ledger);
-            EmitTransferTerminal(diagnosticContext(), {},
-                livekit::diagnostic::TransferDirection::Receive,
-                livekit::diagnostic::Outcome::Cancelled, 0);
-            emit chatMediaReceivingFailed(
-                uiTransferId,
-                QCoreApplication::translate("MeetingUI", "The transfer was cancelled"));
-        }
-    }
+    _attachments.cancelReceive(uiTransferId);
 }
 
-void MeetingCoordinator::restoreInboundTransfersForParticipant(
+void MeetingCoordinator::AttachmentTransfers::cancelReceive(const QString &uiId) {
+    const auto session = meeting._sessionRuntime;
+    if (!session || !meeting._sessionRunning || uiId.isEmpty()) return;
+    const auto it = inbound.find(uiId);
+    if (it == inbound.end() || it->second.second) return;
+
+    // Retain a terminal receipt until the strand has drained prior start/restore events.
+    // The stable UI id follows this transfer across a same-sender reconnect.
+    const auto key = it->second.first;
+    it->second.second = true;
+    const bool posted = session->post([gate = meeting._sessionUiGate, session, uiId, key] {
+        if (!session->acceptsDataOnStrand()) return;
+        const auto cancelled = session->inboundAssemblerOnStrand().CancelTransfer(
+            uiId.toStdString(), QDateTime::currentMSecsSinceEpoch());
+        if (cancelled.status == cohavora::chat::InboundStatus::Failed)
+            session->inboundTransferTicketsOnStrand().erase(cancelled.key);
+        gate->Post([generation = session->generation(), uiId, key](MeetingCoordinator *self) {
+            if (self->isCurrentSessionGenerationOnUiThread(generation) &&
+                self->_attachments.matches(uiId, key, true)) self->_attachments.inbound.erase(uiId);
+        });
+    });
+    if (!posted) inbound.erase(it);
+    EmitTransferTerminal(meeting.diagnosticContext(), {},
+        livekit::diagnostic::TransferDirection::Receive, livekit::diagnostic::Outcome::Cancelled, 0);
+    emit meeting.chatMediaReceivingFailed(uiId, InboundFailureReason(cohavora::chat::InboundFailureCode::Cancelled));
+}
+
+void MeetingCoordinator::AttachmentTransfers::restorePeer(
     const livekit::ParticipantKey &participantKey, const livekit::ParticipantTicket &ticket) {
-    const auto session = _sessionRuntime;
-    if (!session || !_sessionRunning || participantKey.sid.empty() || participantKey.identity.empty()) return;
-    const auto interruptedGeneration = _mediaReconnectGeneration;
-    const auto previous = _mediaReconnectPeers.find(QString::fromStdString(participantKey.identity));
-    if (previous == _mediaReconnectPeers.end() || previous->second.sid != participantKey.sid ||
-        previous->second.native_room_generation > interruptedGeneration ||
-        participantKey.native_room_generation <= interruptedGeneration) return;
-    const auto previousKey = previous->second;
-    session->post([gate = _sessionUiGate, session, participantKey, ticket, interruptedGeneration, previousKey] {
-        if (!session->acceptsDataOnStrand() || interruptedGeneration == 0 ||
+    const auto session = meeting._sessionRuntime;
+    const auto previous = meeting._roster.recoveryPeer(participantKey);
+    for (auto it = privateRecipients.begin(); it != privateRecipients.end();) {
+        auto current = it++;
+        auto &key = current->second.key;
+        if (key.identity != participantKey.identity || key == participantKey) continue;
+        if (previous && key == *previous) key = participantKey;
+        else retirePrivate(current->first);
+    }
+    if (!session || !meeting._sessionRunning || !previous) return;
+    session->post([gate = meeting._sessionUiGate, session, participantKey, ticket, previousKey = *previous] {
+        if (!session->acceptsDataOnStrand() ||
             !livekit::IsParticipantTicketActive(ticket, participantKey)) return;
         const auto now = QDateTime::currentMSecsSinceEpoch();
         const auto restored = session->inboundAssemblerOnStrand().RestoreParticipantTransfers(
@@ -606,37 +695,44 @@ void MeetingCoordinator::restoreInboundTransfersForParticipant(
                         fileName, totalSize, seq, isPrivate, recipientIdentity](MeetingCoordinator *self) {
                 if (!self->isCurrentSessionGenerationOnUiThread(generation) ||
                     self->_pendingEncryptionRecovery ||
+                    !self->_roster.contains(senderIdentity, participantKey) ||
                     !livekit::IsParticipantTicketActive(ticket, participantKey)) return;
-                const auto ledger = self->_inboundTransferLedger.find(uiId);
-                if (ledger != self->_inboundTransferLedger.end() && !ledger->second.second &&
-                    !(oldKey < ledger->second.first) && !(ledger->second.first < oldKey)) {
-                    ledger->second.first = newKey;
-                }
-                if (ledger == self->_inboundTransferLedger.end()) {
-                    self->_inboundTransferLedger[uiId] = {newKey, false};
+                auto &receipts = self->_attachments;
+                if (receipts.matches(uiId, oldKey)) {
+                    receipts.inbound.at(uiId).first = newKey;
+                } else if (!receipts.inbound.count(uiId)) {
+                    receipts.inbound[uiId] = {newKey, false};
                     QPointer<MeetingCoordinator> owner(self);
                     emit self->chatMediaReceivingStarted(uiId, senderIdentity, senderName,
                         mediaType, fileName, totalSize, seq, isPrivate, recipientIdentity);
                     if (!owner || !owner->isCurrentSessionGenerationOnUiThread(generation)) return;
                 }
-                self->processMediaRecovery(true);
+                if (receipts.matches(uiId, newKey)) receipts.recover(true);
             });
         }
     });
 }
 
-void MeetingCoordinator::processMediaRecovery(bool force) {
+void MeetingCoordinator::AttachmentTransfers::recover(bool force) {
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    pruneMediaSendCache(now);
-    const auto session = _sessionRuntime;
-    if (!session || !_room || !_sessionRunning || _pendingEncryptionRecovery ||
-        (!force && (_state != MeetingState::InMeeting || _startupReconnectPending)) ||
-        (force && _state != MeetingState::InMeeting && _state != MeetingState::Reconnecting)) return;
+    pruneCache(now);
+    const auto session = meeting._sessionRuntime;
+    if (!session || !meeting._room || !meeting._sessionRunning || meeting._pendingEncryptionRecovery ||
+        (!force && (meeting._state != MeetingState::InMeeting || meeting._sessionLifecycle.snapshot().reconnect_pending)) ||
+        (force && meeting._state != MeetingState::InMeeting && meeting._state != MeetingState::Reconnecting)) return;
     std::map<std::string, std::string> nativePeers;
-    for (const auto &[_, participant] : _room->remote_participants()) {
+    for (const auto &[_, participant] : meeting._room->remote_participants()) {
         if (participant) nativePeers[participant->identity()] = participant->sid();
     }
-    session->post([gate = _sessionUiGate, session, force, now, nativePeers = std::move(nativePeers)] {
+    if (force) {
+        for (auto it = privateRecipients.begin(); it != privateRecipients.end();) {
+            const auto current = it++;
+            const auto &key = current->second.key;
+            const auto native = nativePeers.find(key.identity);
+            if (native == nativePeers.end() || native->second != key.sid) retirePrivate(current->first);
+        }
+    }
+    session->post([gate = meeting._sessionUiGate, session, force, now, nativePeers = std::move(nativePeers)] {
         if (!session->acceptsDataOnStrand()) return;
         auto &assembler = session->inboundAssemblerOnStrand();
         auto &tickets = session->inboundTransferTicketsOnStrand();
@@ -675,11 +771,8 @@ void MeetingCoordinator::processMediaRecovery(bool force) {
                 if (!self->isCurrentSessionGenerationOnUiThread(generation) || !self->_room ||
                     self->_state != MeetingState::InMeeting || self->_pendingEncryptionRecovery ||
                     !livekit::IsParticipantTicketActive(ticket, senderKey)) return;
-                const auto ledger = self->_inboundTransferLedger.find(uiId);
-                if (ledger == self->_inboundTransferLedger.end() || ledger->second.second ||
-                    ledger->second.first < key || key < ledger->second.first) return;
-                const auto participant = self->_participants.find(QString::fromStdString(senderKey.identity));
-                if (participant == self->_participants.end() || participant->second.participantKey != senderKey) return;
+                if (!self->_attachments.matches(uiId, key) ||
+                    !self->_roster.contains(QString::fromStdString(senderKey.identity), senderKey)) return;
                 try { self->_room->PublishData(payload, true, {senderKey.identity}, "chat"); }
                 catch (...) { /* Retried by the recovery timer. */ }
             });
@@ -687,15 +780,24 @@ void MeetingCoordinator::processMediaRecovery(bool force) {
     });
 }
 
-void MeetingCoordinator::cancelInboundTransfersForParticipant(
+void MeetingCoordinator::AttachmentTransfers::retirePeer(
     const livekit::ParticipantKey &participantKey) {
-    auto session = _sessionRuntime;
-    if (!session || !_sessionRunning.load(std::memory_order_acquire)) {
+    for (auto it = privateRecipients.begin(); it != privateRecipients.end();) {
+        const auto current = it++;
+        if (current->second.key == participantKey) retirePrivate(current->first);
+    }
+    if (const auto replay = replaySenders.find(participantKey.identity);
+        replay != replaySenders.end() && replay->second.key == participantKey) {
+        outbound.ClearPeerReplays(participantKey.identity);
+        replaySenders.erase(replay);
+    }
+    auto session = meeting._sessionRuntime;
+    if (!session || !meeting._sessionRunning.load(std::memory_order_acquire)) {
         return;
     }
     const uint64_t sessionGeneration = session->generation();
 
-    session->post([gate = _sessionUiGate, session, sessionGeneration, participantKey]() {
+    session->post([gate = meeting._sessionUiGate, session, sessionGeneration, participantKey]() {
         if (!session->acceptsDataOnStrand()) {
             return;
         }
@@ -721,13 +823,13 @@ void MeetingCoordinator::cancelInboundTransfersForParticipant(
             }
             QPointer<MeetingCoordinator> owner(self);
             std::vector<QString> failedTransfers;
-            for (auto it = self->_inboundTransferLedger.begin();
-                 it != self->_inboundTransferLedger.end();) {
+            for (auto it = self->_attachments.inbound.begin();
+                 it != self->_attachments.inbound.end();) {
                 if (it->second.first.native_room_generation == participantKey.native_room_generation &&
                     it->second.first.participant_incarnation == participantKey.incarnation &&
                     it->second.first.coordinator_session == sessionGeneration) {
                     if (!it->second.second) failedTransfers.push_back(it->first);
-                    it = self->_inboundTransferLedger.erase(it);
+                    it = self->_attachments.inbound.erase(it);
                 } else {
                     ++it;
                 }
@@ -744,6 +846,209 @@ void MeetingCoordinator::cancelInboundTransfersForParticipant(
             }
         });
     });
+}
+
+void MeetingCoordinator::AttachmentTransfers::applyPacketOnStrand(
+    const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
+    const std::shared_ptr<MeetingSessionRuntime> &session,
+    const livekit::SenderContext &sender, const cohavora::chat::ParsedChatPacket &packet,
+    const QString &id, const QString &name) {
+    session->assertOnStrand();
+    const auto sessionGeneration = session->generation();
+    using Kind = cohavora::chat::ChatPacketKind;
+    switch (packet.kind) {
+    case Kind::MediaResume: {
+        gate->Post([sessionGeneration, sender, packet](MeetingCoordinator *self) {
+            if (self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
+                self->_attachments.resume(packet, sender);
+            }
+        });
+        return;
+    }
+    case Kind::MediaUnavailable: {
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        const auto res = session->inboundAssemblerOnStrand().OnMediaUnavailable(
+            sessionGeneration,
+            sender.encryption_revision,
+            ToCoreParticipantKey(sender.key),
+            packet.transfer_id,
+            now);
+        if (res.status == cohavora::chat::InboundStatus::Failed) {
+            session->inboundTransferTicketsOnStrand().erase(res.key);
+            postInboundFailureToUi(
+                gate,
+                sessionGeneration,
+                res.key,
+                QString::fromStdString(res.ui_transfer_id),
+                QString::fromStdString(res.media_type),
+                res.total_size,
+                InboundFailureReason(res.failure_code));
+        }
+        return;
+    }
+    case Kind::MediaStart:
+    case Kind::MediaChunk: {
+        const InboundTransferKey expectedKey{
+            sessionGeneration,
+            sender.key.native_room_generation,
+            sender.key.incarnation,
+            sender.encryption_revision,
+            packet.transfer_id};
+        auto &tickets = session->inboundTransferTicketsOnStrand();
+        if (const auto tIt = tickets.find(expectedKey);
+            tIt != tickets.end() && !livekit::IsParticipantTicketActive(tIt->second, sender.key)) {
+            return;
+        }
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto res = session->inboundAssemblerOnStrand().OnMediaPacket(
+            sessionGeneration,
+            sender.encryption_revision,
+            ToCoreParticipantKey(sender.key),
+            name.toStdString(),
+            packet,
+            now);
+        using Status = cohavora::chat::InboundStatus;
+        if (res.status == Status::Ignored) {
+            return;
+        }
+        if (res.started_now) {
+            tickets[res.key] = sender.ticket;
+        }
+        if (res.status == Status::Failed) {
+            tickets.erase(res.key);
+            const QString uiId = QString::fromStdString(res.ui_transfer_id);
+            const QString mType = QString::fromStdString(res.media_type);
+            const QString reason = InboundFailureReason(res.failure_code);
+            if (!res.had_active_transfer) {
+                const qint64 size = res.total_size;
+                gate->Post([sessionGeneration, sender, uiId, mType, size, reason](MeetingCoordinator *self) {
+                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                        !self->isSenderContextCurrentOnUiThread(sender)) return;
+                    EmitTransferTerminal(self->diagnosticContext(), mType,
+                        livekit::diagnostic::TransferDirection::Receive,
+                        livekit::diagnostic::Outcome::Failure,
+                        static_cast<std::uint64_t>((std::max)(qint64{0}, size)));
+                    emit self->chatMediaReceivingFailed(uiId, reason);
+                });
+                return;
+            }
+            if (res.started_now) {
+                const QString fName = QString::fromStdString(res.file_name);
+                gate->Post([sessionGeneration, sender, transferKey = res.key, uiId,
+                            id, name, mType, fName, totalSize = res.total_size,
+                            seq = res.seq, isPrivate = res.is_private,
+                            recipientId = QString::fromStdString(res.recipient_identity)](MeetingCoordinator *self) {
+                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                        !self->isSenderContextCurrentOnUiThread(sender)) return;
+                    if (self->_attachments.inbound.count(uiId)) return;
+                    self->_attachments.inbound[uiId] = {transferKey, false};
+                    emit self->chatMediaReceivingStarted(
+                        uiId, id, name, mType, fName, totalSize, seq, isPrivate, recipientId);
+                });
+            }
+            postInboundFailureToUi(gate, sessionGeneration, res.key, uiId, mType, res.total_size, reason);
+            return;
+        }
+
+        const QString uiTransferId = QString::fromStdString(res.ui_transfer_id);
+        const QString mType = QString::fromStdString(res.media_type);
+        const QString fName = QString::fromStdString(res.file_name);
+        const qint64 totalSize = res.total_size;
+        const int64_t seq = res.seq;
+        const bool isPrivateMedia = res.is_private;
+        const QString recipientMediaId = QString::fromStdString(res.recipient_identity);
+        const InboundTransferKey transferKey = res.key;
+
+        // Ensure UI placeholder exists even if an earlier start event was revoked across reconnect.
+        gate->Post([sessionGeneration, sender, transferKey, uiTransferId,
+                    id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId](MeetingCoordinator *self) {
+            if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                !self->isSenderContextCurrentOnUiThread(sender)) return;
+            if (self->_attachments.inbound.count(uiTransferId)) return;
+            self->_attachments.inbound[uiTransferId] = {transferKey, false};
+            emit self->chatMediaReceivingStarted(
+                uiTransferId, id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId);
+        });
+
+        if (res.status == Status::Started) {
+            return;
+        }
+
+        if (res.status == Status::Progress) {
+            const int progress = res.progress;
+            gate->Post([sessionGeneration, sender, transferKey, uiTransferId, progress](MeetingCoordinator *self) {
+                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                    !self->isSenderContextCurrentOnUiThread(sender)) return;
+                if (!self->_attachments.matches(uiTransferId, transferKey)) return;
+                emit self->chatMediaReceivingProgress(uiTransferId, progress);
+            });
+            return;
+        }
+
+        // Status::Completed
+        // Emit pre-completion 99% progress so UI/reentry observers see the
+        // same Started -> Progress(99) -> Progress(100) -> Completed contract.
+        gate->Post([sessionGeneration, sender, transferKey, uiTransferId](MeetingCoordinator *self) {
+            if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                !self->isSenderContextCurrentOnUiThread(sender)) return;
+            if (!self->_attachments.matches(uiTransferId, transferKey)) return;
+            emit self->chatMediaReceivingProgress(uiTransferId, 99);
+        });
+        const QByteArray completeData(
+            reinterpret_cast<const char *>(res.completed_bytes.data()),
+            static_cast<int>(res.completed_bytes.size()));
+        std::vector<std::uint8_t>{}.swap(res.completed_bytes);
+
+        gate->Post([gate, weakSession = std::weak_ptr<MeetingSessionRuntime>(session),
+                    sessionGeneration, sender, transferKey, uiTransferId,
+                    id, name, mType, fName, completeData, isPrivateMedia](MeetingCoordinator *self) {
+            QPointer<MeetingCoordinator> owner(self);
+            auto valid = [&](bool terminal) {
+                if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
+                    !owner->isSenderContextCurrentOnUiThread(sender)) return false;
+                return owner->_attachments.matches(uiTransferId, transferKey, terminal);
+            };
+            const auto retryDelivery = [&] {
+                if (auto runtime = weakSession.lock()) {
+                    runtime->post([runtime, transferKey] {
+                        if (!runtime->acceptsDataOnStrand()) return;
+                        runtime->inboundAssemblerOnStrand().ResetCompletionQueued(transferKey);
+                    });
+                }
+            };
+            if (!valid(false)) { retryDelivery(); return; }
+            emit owner->chatMediaReceivingProgress(uiTransferId, 100);
+            if (!valid(false)) { retryDelivery(); return; }
+            owner->_attachments.inbound.at(uiTransferId).second = true;
+            if (auto runtime = weakSession.lock()) {
+                const bool committed = runtime->post([gate, runtime, transferKey, uiTransferId] {
+                    if (!runtime->acceptsDataOnStrand()) return;
+                    runtime->inboundTransferTicketsOnStrand().erase(transferKey);
+                    runtime->inboundAssemblerOnStrand().CommitCompletedTransfer(
+                        transferKey, QDateTime::currentMSecsSinceEpoch());
+                    gate->Post([generation = runtime->generation(), transferKey, uiTransferId](MeetingCoordinator *current) {
+                        if (!current->isCurrentSessionGenerationOnUiThread(generation)) return;
+                        if (current->_attachments.matches(uiTransferId, transferKey, true))
+                            current->_attachments.inbound.erase(uiTransferId);
+                    });
+                });
+                if (!committed) {
+                    if (owner->_attachments.matches(uiTransferId, transferKey, true))
+                        owner->_attachments.inbound.erase(uiTransferId);
+                }
+            }
+            EmitTransferTerminal(owner->diagnosticContext(), mType,
+                livekit::diagnostic::TransferDirection::Receive, livekit::diagnostic::Outcome::Success,
+                static_cast<std::uint64_t>(completeData.size()));
+            emit owner->chatMediaReceivingCompleted(uiTransferId, id, name, mType, fName, completeData);
+            if (isPrivateMedia || !valid(true)) return;
+            emit owner->chatMediaMessageReceived(id, name, mType, fName, completeData);
+        });
+        return;
+    }
+    default:
+        return;
+    }
 }
 
 void MeetingCoordinator::handleDataReceivedOnSessionStrand(
@@ -820,9 +1125,11 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             gate->Post([sessionGeneration, sender, msgId, id, name, text, seq, isPrivate, toIdentity](MeetingCoordinator* self) {
                 if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
                     !self->isSenderContextCurrentOnUiThread(sender)) return;
+                QPointer<MeetingCoordinator> owner(self);
                 emit self->chatTextEnvelopeReceived(msgId, id, name, text, seq, isPrivate, toIdentity);
-                if (!isPrivate) {
-                    emit self->chatMessageReceived(id, name, text, seq);
+                if (!isPrivate && owner && owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) &&
+                    owner->isSenderContextCurrentOnUiThread(sender)) {
+                    emit owner->chatMessageReceived(id, name, text, seq);
                 }
             });
             return;
@@ -838,207 +1145,12 @@ void MeetingCoordinator::handleDataReceivedOnSessionStrand(
             });
             return;
         }
-        case Kind::MediaResume: {
-            gate->Post([sessionGeneration, sender, packet](MeetingCoordinator *self) {
-                if (self->isCurrentSessionGenerationOnUiThread(sessionGeneration)) {
-                    self->handleMediaResumeRequest(packet, sender);
-                }
-            });
-            return;
-        }
-        case Kind::MediaUnavailable: {
-            const auto now = QDateTime::currentMSecsSinceEpoch();
-            const auto res = session->inboundAssemblerOnStrand().OnMediaUnavailable(
-                sessionGeneration,
-                sender.encryption_revision,
-                ToCoreParticipantKey(sender.key),
-                packet.transfer_id,
-                now);
-            if (res.status == cohavora::chat::InboundStatus::Failed) {
-                session->inboundTransferTicketsOnStrand().erase(res.key);
-                postInboundFailureToUi(
-                    gate,
-                    sessionGeneration,
-                    res.key,
-                    QString::fromStdString(res.ui_transfer_id),
-                    QString::fromStdString(res.media_type),
-                    res.total_size,
-                    InboundFailureReason(res.failure_code));
-            }
-            return;
-        }
+        case Kind::MediaResume:
+        case Kind::MediaUnavailable:
         case Kind::MediaStart:
-        case Kind::MediaChunk: {
-            const InboundTransferKey expectedKey{
-                sessionGeneration,
-                sender.key.native_room_generation,
-                sender.key.incarnation,
-                sender.encryption_revision,
-                packet.transfer_id};
-            auto &tickets = session->inboundTransferTicketsOnStrand();
-            if (const auto tIt = tickets.find(expectedKey);
-                tIt != tickets.end() && !livekit::IsParticipantTicketActive(tIt->second, sender.key)) {
-                return;
-            }
-            const auto now = QDateTime::currentMSecsSinceEpoch();
-            auto res = session->inboundAssemblerOnStrand().OnMediaPacket(
-                sessionGeneration,
-                sender.encryption_revision,
-                ToCoreParticipantKey(sender.key),
-                name.toStdString(),
-                packet,
-                now);
-            using Status = cohavora::chat::InboundStatus;
-            if (res.status == Status::Ignored) {
-                return;
-            }
-            if (res.started_now) {
-                tickets[res.key] = sender.ticket;
-            }
-            if (res.status == Status::Failed) {
-                tickets.erase(res.key);
-                const QString uiId = QString::fromStdString(res.ui_transfer_id);
-                const QString mType = QString::fromStdString(res.media_type);
-                const QString reason = InboundFailureReason(res.failure_code);
-                if (!res.had_active_transfer) {
-                    const qint64 size = res.total_size;
-                    gate->Post([sessionGeneration, sender, uiId, mType, size, reason](MeetingCoordinator *self) {
-                        if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                            !self->isSenderContextCurrentOnUiThread(sender)) return;
-                        EmitTransferTerminal(self->diagnosticContext(), mType,
-                            livekit::diagnostic::TransferDirection::Receive,
-                            livekit::diagnostic::Outcome::Failure,
-                            static_cast<std::uint64_t>((std::max)(qint64{0}, size)));
-                        emit self->chatMediaReceivingFailed(uiId, reason);
-                    });
-                    return;
-                }
-                if (res.started_now) {
-                    const QString fName = QString::fromStdString(res.file_name);
-                    gate->Post([sessionGeneration, sender, transferKey = res.key, uiId,
-                                id, name, mType, fName, totalSize = res.total_size,
-                                seq = res.seq, isPrivate = res.is_private,
-                                recipientId = QString::fromStdString(res.recipient_identity)](MeetingCoordinator *self) {
-                        if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                            !self->isSenderContextCurrentOnUiThread(sender)) return;
-                        if (self->_inboundTransferLedger.count(uiId)) return;
-                        self->_inboundTransferLedger[uiId] = {transferKey, false};
-                        emit self->chatMediaReceivingStarted(
-                            uiId, id, name, mType, fName, totalSize, seq, isPrivate, recipientId);
-                    });
-                }
-                postInboundFailureToUi(gate, sessionGeneration, res.key, uiId, mType, res.total_size, reason);
-                return;
-            }
-
-            const QString uiTransferId = QString::fromStdString(res.ui_transfer_id);
-            const QString mType = QString::fromStdString(res.media_type);
-            const QString fName = QString::fromStdString(res.file_name);
-            const qint64 totalSize = res.total_size;
-            const int64_t seq = res.seq;
-            const bool isPrivateMedia = res.is_private;
-            const QString recipientMediaId = QString::fromStdString(res.recipient_identity);
-            const InboundTransferKey transferKey = res.key;
-
-            // Ensure UI placeholder exists even if an earlier start event was revoked across reconnect.
-            gate->Post([sessionGeneration, sender, transferKey, uiTransferId,
-                        id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId](MeetingCoordinator *self) {
-                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                    !self->isSenderContextCurrentOnUiThread(sender)) return;
-                if (self->_inboundTransferLedger.count(uiTransferId)) return;
-                self->_inboundTransferLedger[uiTransferId] = {transferKey, false};
-                emit self->chatMediaReceivingStarted(
-                    uiTransferId, id, name, mType, fName, totalSize, seq, isPrivateMedia, recipientMediaId);
-            });
-
-            if (res.status == Status::Started) {
-                return;
-            }
-
-            if (res.status == Status::Progress) {
-                const int progress = res.progress;
-                gate->Post([sessionGeneration, sender, transferKey, uiTransferId, progress](MeetingCoordinator *self) {
-                    if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                        !self->isSenderContextCurrentOnUiThread(sender)) return;
-                    const auto ledger = self->_inboundTransferLedger.find(uiTransferId);
-                    if (ledger == self->_inboundTransferLedger.end() || ledger->second.second ||
-                        ledger->second.first < transferKey || transferKey < ledger->second.first) return;
-                    emit self->chatMediaReceivingProgress(uiTransferId, progress);
-                });
-                return;
-            }
-
-            // Status::Completed
-            // Emit pre-completion 99% progress so UI/reentry observers see the
-            // same Started -> Progress(99) -> Progress(100) -> Completed contract.
-            gate->Post([sessionGeneration, sender, transferKey, uiTransferId](MeetingCoordinator *self) {
-                if (!self->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                    !self->isSenderContextCurrentOnUiThread(sender)) return;
-                const auto ledger = self->_inboundTransferLedger.find(uiTransferId);
-                if (ledger == self->_inboundTransferLedger.end() || ledger->second.second ||
-                    ledger->second.first < transferKey || transferKey < ledger->second.first) return;
-                emit self->chatMediaReceivingProgress(uiTransferId, 99);
-            });
-            const QByteArray completeData(
-                reinterpret_cast<const char *>(res.completed_bytes.data()),
-                static_cast<int>(res.completed_bytes.size()));
-            std::vector<std::uint8_t>{}.swap(res.completed_bytes);
-
-            gate->Post([gate, weakSession = std::weak_ptr<MeetingSessionRuntime>(session),
-                        sessionGeneration, sender, transferKey, uiTransferId,
-                        id, name, mType, fName, completeData](MeetingCoordinator *self) {
-                QPointer<MeetingCoordinator> owner(self);
-                auto valid = [&](bool terminal) {
-                    if (!owner || !owner->isCurrentSessionGenerationOnUiThread(sessionGeneration) ||
-                        !owner->isSenderContextCurrentOnUiThread(sender)) return false;
-                    const auto ledger = owner->_inboundTransferLedger.find(uiTransferId);
-                    return ledger != owner->_inboundTransferLedger.end() &&
-                        !(ledger->second.first < transferKey) && !(transferKey < ledger->second.first) &&
-                        ledger->second.second == terminal;
-                };
-                const auto retryDelivery = [&] {
-                    if (auto runtime = weakSession.lock()) {
-                        runtime->post([runtime, transferKey] {
-                            if (!runtime->acceptsDataOnStrand()) return;
-                            runtime->inboundAssemblerOnStrand().ResetCompletionQueued(transferKey);
-                        });
-                    }
-                };
-                if (!valid(false)) { retryDelivery(); return; }
-                emit owner->chatMediaReceivingProgress(uiTransferId, 100);
-                if (!valid(false)) { retryDelivery(); return; }
-                owner->_inboundTransferLedger.at(uiTransferId).second = true;
-                if (auto runtime = weakSession.lock()) {
-                    const bool committed = runtime->post([gate, runtime, transferKey, uiTransferId] {
-                        if (!runtime->acceptsDataOnStrand()) return;
-                        runtime->inboundTransferTicketsOnStrand().erase(transferKey);
-                        runtime->inboundAssemblerOnStrand().CommitCompletedTransfer(
-                            transferKey, QDateTime::currentMSecsSinceEpoch());
-                        gate->Post([generation = runtime->generation(), transferKey, uiTransferId](MeetingCoordinator *current) {
-                            if (!current->isCurrentSessionGenerationOnUiThread(generation)) return;
-                            const auto ledger = current->_inboundTransferLedger.find(uiTransferId);
-                            if (ledger != current->_inboundTransferLedger.end() && ledger->second.second &&
-                                !(ledger->second.first < transferKey) && !(transferKey < ledger->second.first))
-                                current->_inboundTransferLedger.erase(ledger);
-                        });
-                    });
-                    if (!committed) {
-                        const auto ledger = owner->_inboundTransferLedger.find(uiTransferId);
-                        if (ledger != owner->_inboundTransferLedger.end() && ledger->second.second &&
-                            !(ledger->second.first < transferKey) && !(transferKey < ledger->second.first)) {
-                            owner->_inboundTransferLedger.erase(ledger);
-                        }
-                    }
-                }
-                EmitTransferTerminal(owner->diagnosticContext(), mType,
-                    livekit::diagnostic::TransferDirection::Receive, livekit::diagnostic::Outcome::Success,
-                    static_cast<std::uint64_t>(completeData.size()));
-                emit owner->chatMediaReceivingCompleted(uiTransferId, id, name, mType, fName, completeData);
-                if (!valid(true)) return;
-                emit owner->chatMediaMessageReceived(id, name, mType, fName, completeData);
-            });
+        case Kind::MediaChunk:
+            AttachmentTransfers::applyPacketOnStrand(gate, session, sender, packet, id, name);
             return;
-        }
         }
         return;
     }

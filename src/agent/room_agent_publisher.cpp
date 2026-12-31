@@ -13,17 +13,10 @@
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
 
+#include <algorithm>
 #include <map>
 
 namespace OpenMeeting {
-
-struct RoomAgentPublisher::AgentConnectionHolder {
-	std::shared_ptr<asio::io_context> ioContext;
-	std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> workGuard;
-	std::thread ioThread;
-	std::shared_ptr<livekit::Room> room;
-	std::shared_ptr<livekit::RoomListener> listener;
-};
 
 class RoomAgentPublisher::AgentRoomListener final : public livekit::RoomListener {
 public:
@@ -126,6 +119,14 @@ RoomAgentPublisher::RoomAgentPublisher(
 	, _httpClient(httpClient ? httpClient : &OpenMeetingHttpClient::instance())
 	, _tokenRequester(std::move(customTokenRequester))
 	, _callbackGate(QtCallbackGate<RoomAgentPublisher>::Create(this)) {
+	if (_meetingCoordinator) {
+		connect(_meetingCoordinator, &MeetingCoordinator::stateChanged, this, [this] {
+			if (!isCurrentMeeting()) {
+				disableAgentRole();
+			}
+		});
+		connect(_meetingCoordinator, &QObject::destroyed, this, &RoomAgentPublisher::disableAgentRole);
+	}
 	_stateResetTimer.setSingleShot(true);
 	_stateResetTimer.setInterval(1200);
 	connect(&_stateResetTimer, &QTimer::timeout, this, [this] {
@@ -154,6 +155,7 @@ void RoomAgentPublisher::setState(RoomAgentRoleState next) {
 
 void RoomAgentPublisher::enableAgentRole(const RoomAgentRoleConfig &config, bool forceTakeover) {
 	_config = config;
+	_meetingRoom = _meetingCoordinator ? _meetingCoordinator->room() : nullptr;
 	_lastError.clear();
 	_conflictAgent = {};
 
@@ -249,7 +251,6 @@ void RoomAgentPublisher::startAgentRoomConnection(
 	setState(RoomAgentRoleState::Connecting);
 
 	auto holder = std::make_shared<AgentConnectionHolder>();
-	holder->ioContext = std::make_shared<asio::io_context>();
 	holder->workGuard = std::make_unique<asio::executor_work_guard<asio::io_context::executor_type>>(
 		asio::make_work_guard(*holder->ioContext));
 	holder->room = livekit::Room::Create(holder->ioContext->get_executor(), holder->ioContext);
@@ -320,8 +321,43 @@ void RoomAgentPublisher::disableAgentRole() {
 	setState(RoomAgentRoleState::Inactive);
 }
 
+bool RoomAgentPublisher::isCurrentMeeting() const {
+	if (!_meetingCoordinator || _meetingCoordinator->currentMeetingId() != _config.meetingId) {
+		return false;
+	}
+	const auto state = _meetingCoordinator->state();
+	const auto current = _meetingCoordinator->room();
+	return (state == MeetingState::InMeeting || state == MeetingState::Reconnecting) &&
+		!_meetingRoom.owner_before(current) && !current.owner_before(_meetingRoom);
+}
+
+void RoomAgentPublisher::disableAgentRoleAfterTranscripts() {
+	if (_state == RoomAgentRoleState::Disconnecting) return;
+	if (!isActive() || !_connection || !isCurrentMeeting()) {
+		disableAgentRole();
+		return;
+	}
+	// Reject new submissions and listener callbacks, then retire on the
+	// shutdown worker only after preceding Write/Close calls have returned.
+	// A hard stop or re-enable can supersede this barrier at any time.
+	_stateResetTimer.stop();
+	const auto gen = _opGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+	asio::post(_connection->transcriptStrand, [gate = _callbackGate, gen] {
+		gate->Post([gen](RoomAgentPublisher *self) {
+			if (self->_opGeneration.load(std::memory_order_acquire) == gen &&
+					self->_state == RoomAgentRoleState::Disconnecting) {
+				self->disableAgentRole();
+			}
+		});
+	});
+	setState(RoomAgentRoleState::Disconnecting);
+}
+
 void RoomAgentPublisher::teardownConnection(bool notifyDisconnecting) {
 	_stateResetTimer.stop();
+	if (_connection) {
+		_connection->cancelled.store(true, std::memory_order_release);
+	}
 	if (notifyDisconnecting && _connection) {
 		setState(RoomAgentRoleState::Disconnecting);
 	}
@@ -350,14 +386,15 @@ void RoomAgentPublisher::teardownConnection(bool notifyDisconnecting) {
 		if (holder->ioThread.joinable()) {
 			holder->ioThread.join();
 		}
-		holder->ioContext.reset();
 	});
 }
 
 void RoomAgentPublisher::publishTranscript(const MeetingTranscriptItem &item) {
-	if (_state != RoomAgentRoleState::Active || !_connection || !_connection->room || !_connection->ioContext) {
+	if (!isActive() || !_connection || !_connection->room || !isCurrentMeeting()) {
 		return;
 	}
+	const bool reconnecting = _meetingCoordinator->state() == MeetingState::Reconnecting;
+	if (reconnecting && !item.isFinal) return;
 	const QString cleanText = item.text.trimmed();
 	if (cleanText.isEmpty()) {
 		return;
@@ -371,10 +408,21 @@ void RoomAgentPublisher::publishTranscript(const MeetingTranscriptItem &item) {
 
 	const std::string utf8Text = cleanText.toUtf8().toStdString();
 	auto room = _connection->room;
-	asio::post(*_connection->ioContext, [room, utf8Text, attrs = std::move(attrs)]() {
-		if (!room || room->retired() || room->connection_state() != livekit::ConnectionState::Connected) {
+	const auto generation = room->session_generation();
+	const AgentConnectionHolder::CaptionKey key{generation, item.speakerIdentity, item.segmentId};
+	const std::weak_ptr<AgentConnectionHolder> owner = _connection;
+	asio::post(_connection->transcriptStrand, [owner, room, generation, utf8Text, attrs = std::move(attrs),
+			key, reconnecting, isFinal = item.isFinal]() {
+		const auto holder = owner.lock();
+		if (!holder || holder->cancelled.load(std::memory_order_acquire) ||
+				room->retired() || room->session_generation() != generation ||
+				room->connection_state() != livekit::ConnectionState::Connected) {
 			return;
 		}
+		// The independent agent room may still be connected while the main
+		// meeting reconnects. Only finish captions opened on this connection.
+		auto &open = holder->openCaptions;
+		if (reconnecting && std::find(open.begin(), open.end(), key) == open.end()) return;
 		try {
 			auto writer = room->CreateTextStreamWriter(
 				"lk.transcription",
@@ -384,14 +432,23 @@ void RoomAgentPublisher::publishTranscript(const MeetingTranscriptItem &item) {
 			if (writer) {
 				writer->Write(utf8Text);
 				writer->Close();
+				std::erase(open, key);
+				if (!isFinal && !std::get<2>(key).isEmpty()) {
+					// Mirror Room's active segment bound even if ASR drops a final.
+					constexpr size_t kMaxOpenCaptions = 128;
+					if (open.size() >= kMaxOpenCaptions) open.erase(open.begin());
+					open.push_back(key);
+				}
 			}
 		} catch (...) {
 			// Drop transient DataChannel send errors cleanly without crashing media loop.
 		}
 	});
 
-	setAgentActivityState(QStringLiteral("speaking"));
-	_stateResetTimer.start();
+	if (!reconnecting) {
+		setAgentActivityState(QStringLiteral("speaking"));
+		_stateResetTimer.start();
+	}
 }
 
 void RoomAgentPublisher::setAgentActivityState(const QString &state) {

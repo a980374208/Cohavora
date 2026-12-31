@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/agent/meeting_tool_registry.h"
+#include "src/agent/detail/agent_action_receipt.h"
 #include "src/agent/detail/meeting_tool_helpers.h"
 
 #include "src/agent/agent_coordinator.h"
@@ -1159,9 +1160,8 @@ void MeetingToolRegistry::registerCatalogTools() {
 							name,
 							res.value(QStringLiteral("error")).toString(QStringLiteral("Failed to join meeting."))));
 					}
-					return makeSimpleOutcome(
-						makeOkResult(name, res),
-						QCoreApplication::translate("MeetingUI", "Executed."));
+					return detail::AgentActionReceipt::submitted(name, res,
+						QCoreApplication::translate("MeetingUI", "Join request submitted. Connection is unconfirmed."));
 				}
 				if (!ctx.meeting) {
 					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting coordinator is unavailable.")));
@@ -1185,9 +1185,8 @@ void MeetingToolRegistry::registerCatalogTools() {
 							name,
 							res.value(QStringLiteral("error")).toString(QStringLiteral("Failed to start quick meeting."))));
 					}
-					return makeSimpleOutcome(
-						makeOkResult(name, res),
-						QCoreApplication::translate("MeetingUI", "Executed."));
+					return detail::AgentActionReceipt::submitted(name, res,
+						QCoreApplication::translate("MeetingUI", "Quick meeting requested. Creation is unconfirmed."));
 				}
 				if (!ctx.meeting) {
 					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting coordinator is unavailable.")));
@@ -1205,9 +1204,9 @@ void MeetingToolRegistry::registerCatalogTools() {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unsupported meeting mode.")));
 			}
 
-			return makeSimpleOutcome(
-				makeOkResult(name, payload),
-				QCoreApplication::translate("MeetingUI", "Executed."));
+			return detail::AgentActionReceipt::submitted(name, payload, mode == QStringLiteral("join")
+				? QCoreApplication::translate("MeetingUI", "Join request submitted. Connection is unconfirmed.")
+				: QCoreApplication::translate("MeetingUI", "Quick meeting requested. Creation is unconfirmed."));
 		};
 		registerTool(std::move(t));
 	}
@@ -2000,10 +1999,9 @@ void MeetingToolRegistry::registerContactTools() {
 			req.sortOrder = args.value(QStringLiteral("sort_order")).toInt(0);
 			const QString oldName = args.value(QStringLiteral("old_name")).toString().trimmed();
 
-			auto syncOutcome = std::make_shared<std::optional<ToolExecutionOutcome>>();
-			auto completeAsync = ctx.completeAsync;
+			const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
 			const bool started = ctx.contacts->manageGroup(req,
-				[name, req, oldName, syncOutcome, completeAsync](
+				[name, req, oldName, receipt](
 						bool ok, const ManageContactGroupResponse &resp, const HttpError &err) {
 					ToolExecutionOutcome finalOut;
 					if (!ok) {
@@ -2044,26 +2042,15 @@ void MeetingToolRegistry::registerContactTools() {
 						}
 						finalOut = makeSimpleOutcome(makeOkResult(name, payload), uiStatus, followup);
 					}
-					*syncOutcome = finalOut;
-					if (completeAsync) {
-						completeAsync(finalOut);
-					}
+					receipt->complete(std::move(finalOut));
 				});
 
 			if (!started) {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unable to submit contact group request.")));
 			}
-			if (syncOutcome->has_value()) {
-				return **syncOutcome;
-			}
 			QJsonObject pendingPayload;
 			pendingPayload.insert(QStringLiteral("action"), req.action);
-			pendingPayload.insert(QStringLiteral("inFlight"), true);
-			ToolExecutionOutcome outcome;
-			outcome.toolResult = makeOkResult(name, pendingPayload);
-			outcome.asyncInFlight = true;
-			outcome.uiStatusMessage = QCoreApplication::translate("MeetingUI", "Submitting request...");
-			return outcome;
+			return receipt->started(name, std::move(pendingPayload));
 		};
 		registerTool(std::move(t));
 	}
@@ -2276,12 +2263,11 @@ void MeetingToolRegistry::registerContactTools() {
 				? ctx.contacts->displayNameForUser(targetId)
 				: args.value(QStringLiteral("display_name")).toString().trimmed();
 
-			auto syncOutcome = std::make_shared<std::optional<ToolExecutionOutcome>>();
-			auto completeAsync = ctx.completeAsync;
+			const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
 
 			if (action == QStringLiteral("remove")) {
 				const bool started = ctx.contacts->removeRelation(targetId,
-					[name, targetId, displayName, syncOutcome, completeAsync](
+					[name, targetId, displayName, receipt](
 							bool ok, const bool &removed, const HttpError &err) {
 						ToolExecutionOutcome finalOut;
 						if (!ok || !removed) {
@@ -2299,10 +2285,7 @@ void MeetingToolRegistry::registerContactTools() {
 								QCoreApplication::translate("MeetingUI", "Removed %1 from contacts.").arg(displayName),
 								QCoreApplication::translate("MeetingUI", "%1 has been removed from your contacts.").arg(displayName));
 						}
-						*syncOutcome = finalOut;
-						if (completeAsync) {
-							completeAsync(finalOut);
-						}
+						receipt->complete(std::move(finalOut));
 					});
 				if (!started) {
 					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unable to submit remove contact request.")));
@@ -2330,7 +2313,7 @@ void MeetingToolRegistry::registerContactTools() {
 					req.groupIds = gids;
 				}
 				const bool started = ctx.contacts->upsertRelation(req,
-					[name, targetId, displayName, syncOutcome, completeAsync](
+					[name, targetId, displayName, receipt](
 							bool ok, const ContactRelation &rel, const HttpError &err) {
 						ToolExecutionOutcome finalOut;
 						if (!ok) {
@@ -2355,28 +2338,17 @@ void MeetingToolRegistry::registerContactTools() {
 								QCoreApplication::translate("MeetingUI", "Updated %1.").arg(displayName),
 								QCoreApplication::translate("MeetingUI", "Contact settings for %1 have been updated.").arg(displayName));
 						}
-						*syncOutcome = finalOut;
-						if (completeAsync) {
-							completeAsync(finalOut);
-						}
+						receipt->complete(std::move(finalOut));
 					});
 				if (!started) {
 					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unable to submit contact update request.")));
 				}
 			}
 
-			if (syncOutcome->has_value()) {
-				return **syncOutcome;
-			}
 			QJsonObject pendingPayload;
 			pendingPayload.insert(QStringLiteral("action"), action);
 			pendingPayload.insert(QStringLiteral("targetUserId"), targetId);
-			pendingPayload.insert(QStringLiteral("inFlight"), true);
-			ToolExecutionOutcome outcome;
-			outcome.toolResult = makeOkResult(name, pendingPayload);
-			outcome.asyncInFlight = true;
-			outcome.uiStatusMessage = QCoreApplication::translate("MeetingUI", "Submitting request...");
-			return outcome;
+			return receipt->started(name, std::move(pendingPayload));
 		};
 		registerTool(std::move(t));
 	}
@@ -2521,13 +2493,9 @@ void MeetingToolRegistry::registerContactTools() {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Contacts directory is unavailable.")));
 			}
 			const QString action = args.value(QStringLiteral("action")).toString().trimmed().toLower();
-			auto syncOutcome = std::make_shared<std::optional<ToolExecutionOutcome>>();
-			auto completeAsync = ctx.completeAsync;
-			const auto finish = [syncOutcome, completeAsync](const ToolExecutionOutcome &finalOut) {
-				*syncOutcome = finalOut;
-				if (completeAsync) {
-					completeAsync(finalOut);
-				}
+			const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
+			const auto finish = [receipt](ToolExecutionOutcome result) {
+				receipt->complete(std::move(result));
 			};
 
 			if (action == QStringLiteral("send")) {
@@ -2574,8 +2542,9 @@ void MeetingToolRegistry::registerContactTools() {
 					started = sendToTarget(targetId, displayName);
 				} else {
 					started = ctx.contacts->lookupContactRequestRecipient(keyword,
-						[name, contactsPtr, sendToTarget, finish](
+						[name, contactsPtr, sendToTarget, finish, receipt, current = ctx.canContinueAction](
 								bool ok, const std::optional<UserProfile> &recipient, const HttpError &err) {
+							if (!receipt->claimContinuation(name, current)) return;
 							if (!ok) {
 								const QString msg = err.message.isEmpty()
 									? QCoreApplication::translate("MeetingUI", "Directory lookup failed.")
@@ -2638,17 +2607,9 @@ void MeetingToolRegistry::registerContactTools() {
 				}
 			}
 
-			if (syncOutcome->has_value()) {
-				return **syncOutcome;
-			}
 			QJsonObject pendingPayload;
 			pendingPayload.insert(QStringLiteral("action"), action);
-			pendingPayload.insert(QStringLiteral("inFlight"), true);
-			ToolExecutionOutcome outcome;
-			outcome.toolResult = makeOkResult(name, pendingPayload);
-			outcome.asyncInFlight = true;
-			outcome.uiStatusMessage = QCoreApplication::translate("MeetingUI", "Submitting request...");
-			return outcome;
+			return receipt->started(name, std::move(pendingPayload));
 		};
 		registerTool(std::move(t));
 	}
@@ -2742,10 +2703,9 @@ void MeetingToolRegistry::registerContactTools() {
 					return makeSimpleOutcome(makeErrorResult(
 						name, QCoreApplication::translate("MeetingUI", "No active meeting to invite into.")));
 				}
-				auto syncOutcome = std::make_shared<std::optional<ToolExecutionOutcome>>();
-				auto completeAsync = ctx.completeAsync;
+				const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
 				const bool started = ctx.callInvite->inviteToActiveMeeting(targetId,
-					[name, targetId, displayName, syncOutcome, completeAsync](
+					[name, targetId, displayName, receipt](
 							bool ok, const CallSession &sess, const HttpError &err) {
 						ToolExecutionOutcome finalOut;
 						if (!ok) {
@@ -2768,26 +2728,16 @@ void MeetingToolRegistry::registerContactTools() {
 							const QString msg = QCoreApplication::translate("MeetingUI", "Sent meeting invitation to %1.").arg(displayName);
 							finalOut = makeSimpleOutcome(makeOkResult(name, payload), msg, msg);
 						}
-						*syncOutcome = finalOut;
-						if (completeAsync) {
-							completeAsync(finalOut);
-						}
+						receipt->complete(std::move(finalOut));
 					});
 				if (!started) {
 					return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unable to send meeting invitation right now.")));
 				}
-				if (syncOutcome->has_value()) {
-					return **syncOutcome;
-				}
 				QJsonObject pendingPayload;
 				pendingPayload.insert(QStringLiteral("targetUserId"), targetId);
 				pendingPayload.insert(QStringLiteral("mode"), QStringLiteral("meeting_invite"));
-				pendingPayload.insert(QStringLiteral("inFlight"), true);
-				ToolExecutionOutcome outcome;
-				outcome.toolResult = makeOkResult(name, pendingPayload);
-				outcome.asyncInFlight = true;
-				outcome.uiStatusMessage = QCoreApplication::translate("MeetingUI", "Sending meeting invitation...");
-				return outcome;
+				return receipt->started(name, std::move(pendingPayload),
+					QCoreApplication::translate("MeetingUI", "Sending meeting invitation..."));
 			}
 
 			if (inMeetingNow) {
@@ -2807,14 +2757,9 @@ void MeetingToolRegistry::registerContactTools() {
 			payload.insert(QStringLiteral("targetUserId"), targetId);
 			payload.insert(QStringLiteral("mode"), QStringLiteral("direct_call"));
 			payload.insert(QStringLiteral("mediaType"), mediaWire);
-			payload.insert(QStringLiteral("status"), QStringLiteral("ringing"));
-			const QString followup = (media == CallMediaType::Audio)
-				? QCoreApplication::translate("MeetingUI", "Started voice call with %1.").arg(displayName)
-				: QCoreApplication::translate("MeetingUI", "Started video call with %1.").arg(displayName);
-			return makeSimpleOutcome(
-				makeOkResult(name, payload),
-				QCoreApplication::translate("MeetingUI", "Calling contact..."),
-				followup);
+			return detail::AgentActionReceipt::submitted(name, payload, media == CallMediaType::Audio
+				? QCoreApplication::translate("MeetingUI", "Voice call requested for %1. Ringing is unconfirmed.").arg(displayName)
+				: QCoreApplication::translate("MeetingUI", "Video call requested for %1. Ringing is unconfirmed.").arg(displayName));
 		};
 		registerTool(std::move(t));
 	}
@@ -3071,10 +3016,9 @@ void MeetingToolRegistry::registerContactTools() {
 				phone = args.value(QStringLiteral("phone")).toString().trimmed();
 			}
 
-			auto syncOutcome = std::make_shared<std::optional<ToolExecutionOutcome>>();
-			auto completeAsync = ctx.completeAsync;
+			const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
 			const bool started = ctx.contacts->updateSelfProfile(nickname, signature, email, phone,
-				[name, syncOutcome, completeAsync](bool ok, const UserProfile &prof, const HttpError &err) {
+				[name, receipt](bool ok, const UserProfile &prof, const HttpError &err) {
 					ToolExecutionOutcome finalOut;
 					if (!ok) {
 						const QString msg = err.message.isEmpty()
@@ -3095,24 +3039,12 @@ void MeetingToolRegistry::registerContactTools() {
 							QCoreApplication::translate("MeetingUI", "Personal profile saved."),
 							QCoreApplication::translate("MeetingUI", "Your personal profile has been updated."));
 					}
-					*syncOutcome = finalOut;
-					if (completeAsync) {
-						completeAsync(finalOut);
-					}
+					receipt->complete(std::move(finalOut));
 				});
 			if (!started) {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Unable to submit personal profile update.")));
 			}
-			if (syncOutcome->has_value()) {
-				return **syncOutcome;
-			}
-			QJsonObject pendingPayload;
-			pendingPayload.insert(QStringLiteral("inFlight"), true);
-			ToolExecutionOutcome outcome;
-			outcome.toolResult = makeOkResult(name, pendingPayload);
-			outcome.asyncInFlight = true;
-			outcome.uiStatusMessage = QCoreApplication::translate("MeetingUI", "Submitting request...");
-			return outcome;
+			return receipt->started(name);
 		};
 		registerTool(std::move(t));
 	}

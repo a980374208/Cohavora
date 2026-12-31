@@ -79,6 +79,17 @@ MeetingTranslatorService::MeetingTranslatorService(
 			this,
 			&MeetingTranslatorService::handleAgentConfigChanged);
 	}
+	if (_meetingCoordinator) {
+		connect(_meetingCoordinator, &QObject::destroyed, this, [this] { stop(); });
+		connect(_meetingCoordinator, &MeetingCoordinator::localAudioMuteChanged, this, [this](bool muted) {
+			if (_audio) _audio->localMuted.store(muted, std::memory_order_release);
+		});
+		connect(_meetingCoordinator, &MeetingCoordinator::stateChanged, this, [this] {
+			if (_state == MeetingTranslatorState::Running && !isCurrentMeeting()) {
+				stop();
+			}
+		});
+	}
 }
 
 MeetingTranslatorService::~MeetingTranslatorService() {
@@ -86,11 +97,9 @@ MeetingTranslatorService::~MeetingTranslatorService() {
 		disconnect(_agentProfileConn);
 		_agentProfileConn = {};
 	}
+	if (_callbackGate) _callbackGate->Revoke();
 	_idleReapTimer.stop();
 	stop();
-	if (_callbackGate) {
-		_callbackGate->Revoke();
-	}
 }
 
 QString MeetingTranslatorService::buildSpeechConfigSignature() const {
@@ -115,19 +124,20 @@ QString MeetingTranslatorService::buildSpeechConfigSignature() const {
 }
 
 void MeetingTranslatorService::syncVadConfigFromCoordinator(bool resetSpeakerVads) {
-	const float prevDb = _vadThresholdDb.load(std::memory_order_acquire);
-	const int prevSilence = _vadSilenceCommitMs.load(std::memory_order_acquire);
+	if (!_audio) return;
+	const float prevDb = _audio->vadThresholdDb.load(std::memory_order_acquire);
+	const int prevSilence = _audio->vadSilenceCommitMs.load(std::memory_order_acquire);
 	const float nextDb = _agentCoordinator
 		? static_cast<float>(std::clamp(_agentCoordinator->dictationVadThresholdDb(), -60, -15))
 		: -42.0f;
 	const int nextSilence = _agentCoordinator
 		? std::clamp(_agentCoordinator->dictationVadSilenceCommitMs(), 200, 3000)
 		: 600;
-	_vadThresholdDb.store(nextDb, std::memory_order_release);
-	_vadSilenceCommitMs.store(nextSilence, std::memory_order_release);
+	_audio->vadThresholdDb.store(nextDb, std::memory_order_release);
+	_audio->vadSilenceCommitMs.store(nextSilence, std::memory_order_release);
 	if (resetSpeakerVads && (prevDb != nextDb || prevSilence != nextSilence)) {
-		std::lock_guard<std::mutex> lock(_vadMutex);
-		_speakerVads.clear();
+		std::lock_guard<std::mutex> lock(_audio->vadMutex);
+		_audio->speakerVads.clear();
 	}
 }
 
@@ -141,7 +151,7 @@ void MeetingTranslatorService::handleAgentConfigChanged() {
 		return;
 	}
 	const bool wantStreaming = isStreamingSpeechProtocol(_agentCoordinator->effectiveDictationSpeechProtocol());
-	const bool curStreaming = _streamingMode.load(std::memory_order_acquire);
+	const bool curStreaming = (_audio && _audio->streaming);
 	if (wantStreaming != curStreaming) {
 		start(_config);
 	} else if (curStreaming) {
@@ -186,19 +196,24 @@ void MeetingTranslatorService::setLocalAudioSource(std::shared_ptr<livekit::Audi
 }
 
 bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
+	if (_state == MeetingTranslatorState::Stopping || _state == MeetingTranslatorState::Starting) {
+		return false;
+	}
+	const QPointer<MeetingTranslatorService> self(this);
 	_config = config;
 	_config.maxConcurrentStreamingAsr = std::clamp(_config.maxConcurrentStreamingAsr, 1, 8);
 	_config.streamingIdleReleaseMs = std::clamp(_config.streamingIdleReleaseMs, 3000, 120000);
 	_lastError.clear();
 	_consecutiveFailures = 0;
 
-	const auto failStart = [this](const QString &message) {
-		if (_remoteObserverId != 0) {
-			unbindAudioSources();
-		}
+	const auto failStart = [this, self](const QString &message) {
 		_lastError = message;
-		setState(MeetingTranslatorState::Error);
-		emit errorOccurred(_lastError);
+		if (_state == MeetingTranslatorState::Running) {
+			stopWithState(MeetingTranslatorState::Error);
+		} else {
+			setState(MeetingTranslatorState::Error);
+		}
+		if (self && _state == MeetingTranslatorState::Error) emit errorOccurred(message);
 		return false;
 	};
 
@@ -243,43 +258,42 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 		}
 	}
 
-	syncVadConfigFromCoordinator(true);
-	if (_state == MeetingTranslatorState::Running &&
-		_streamingMode.load(std::memory_order_acquire) == wantStreaming) {
+	if (_state == MeetingTranslatorState::Running && isCurrentMeeting() &&
+		_audio && _audio->streaming == wantStreaming) {
+		syncVadConfigFromCoordinator(true);
 		_activeSpeechConfigSignature = buildSpeechConfigSignature();
 		if (wantStreaming) {
 			evictOldestSpeakerStreamsIfNeeded(_config.maxConcurrentStreamingAsr);
 		}
+		if (!self || _state != MeetingTranslatorState::Running) return false;
 		bindLocalMicSubscription();
 		return true;
 	}
 	if (_state == MeetingTranslatorState::Running) {
 		stop();
+		if (!self || _state != MeetingTranslatorState::Stopped || !_meetingCoordinator) return false;
 	}
 
-	_streamingMode.store(wantStreaming, std::memory_order_release);
+	_meetingId = _meetingCoordinator->currentMeetingId();
+	_meetingRoom = _meetingCoordinator->room();
 	setState(MeetingTranslatorState::Starting);
+	if (!self || _state != MeetingTranslatorState::Starting || !_meetingCoordinator) return false;
 	const quint64 gen = _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-	{
-		std::lock_guard<std::mutex> lock(_vadMutex);
-		_speakerVads.clear();
-	}
+	_audio = std::make_shared<AudioState>(gen, wantStreaming, _callbackGate);
+	syncVadConfigFromCoordinator(false);
 	stopAllStreamingSessions();
 	_sttQueue.clear();
-	_translateQueue.clear();
 
 	unbindAudioSources();
-	const auto gate = _callbackGate;
 	_remoteObserverId = _meetingCoordinator->addRemoteAudioFrameObserver(
-		[this, gate, gen](
+		[weak = std::weak_ptr<AudioState>(_audio)](
 				const QString &speakerIdentity,
 				const QString &speakerName,
 				const QString &trackSid,
 				const livekit::AudioFrame &frame) {
-			if (!gate || !gate->active() || _generation.load(std::memory_order_acquire) != gen) {
-				return;
+			if (auto audio = weak.lock()) {
+				audio->handleAudioFrame(speakerIdentity, speakerName, trackSid, false, frame);
 			}
-			handleAudioFrame(gen, speakerIdentity, speakerName, trackSid, false, frame);
 		});
 
 	bindLocalMicSubscription();
@@ -294,31 +308,55 @@ bool MeetingTranslatorService::start(const MeetingTranslatorConfig &config) {
 }
 
 void MeetingTranslatorService::stop() {
+	stopWithState(MeetingTranslatorState::Stopped);
+}
+
+bool MeetingTranslatorService::isCurrentMeeting() const {
+	if (!_meetingCoordinator || _meetingCoordinator->currentMeetingId() != _meetingId) {
+		return false;
+	}
+	const auto state = _meetingCoordinator->state();
+	const auto current = _meetingCoordinator->room();
+	// Rejoining the same meeting ID creates a different room owner.
+	return (state == MeetingState::InMeeting || state == MeetingState::Reconnecting) &&
+		!_meetingRoom.owner_before(current) && !current.owner_before(_meetingRoom);
+}
+
+void MeetingTranslatorService::stopWithState(MeetingTranslatorState terminalState) {
+	if (_state == MeetingTranslatorState::Stopping) {
+		return;
+	}
 	if (_state == MeetingTranslatorState::Stopped &&
 		!_localMicSubscription &&
 		_remoteObserverId == 0 &&
 		_inFlightStt.isEmpty() &&
 		_inFlightTranslate.isEmpty() &&
+		_translateQueue.empty() &&
 		_speakerPool.empty() &&
 		_drainingSessions.isEmpty()) {
 		return;
 	}
-	setState(MeetingTranslatorState::Stopping);
-	_idleReapTimer.stop();
+	const QPointer<MeetingTranslatorService> self(this);
+	// Close admission before cleanup. A direct Stopping receiver can delete
+	// the service, so detach the sources and release work before notifying it.
+	_state = MeetingTranslatorState::Stopping;
+	if (_audio) _audio->active.store(false, std::memory_order_release);
 	_generation.fetch_add(1, std::memory_order_acq_rel);
+	_idleReapTimer.stop();
 	unbindAudioSources();
-	cancelInFlightRequests();
 	stopAllStreamingSessions();
+	if (!self) return;
+	cancelInFlightRequests();
+	if (!self) return;
 	_sttQueue.clear();
-	_translateQueue.clear();
-	{
-		std::lock_guard<std::mutex> lock(_vadMutex);
-		_speakerVads.clear();
-	}
-	_streamingMode.store(false, std::memory_order_release);
+	_audio.reset();
 	_activeSpeechConfigSignature.clear();
+	_meetingId.clear();
+	_meetingRoom.reset();
+	emit stateChanged(MeetingTranslatorState::Stopping);
+	if (!self) return;
 	updateActivityState();
-	setState(MeetingTranslatorState::Stopped);
+	if (self) setState(terminalState);
 }
 
 void MeetingTranslatorService::updateConfig(const MeetingTranslatorConfig &config) {
@@ -327,7 +365,7 @@ void MeetingTranslatorService::updateConfig(const MeetingTranslatorConfig &confi
 	_config.maxConcurrentStreamingAsr = std::clamp(_config.maxConcurrentStreamingAsr, 1, 8);
 	_config.streamingIdleReleaseMs = std::clamp(_config.streamingIdleReleaseMs, 3000, 120000);
 	if (_state == MeetingTranslatorState::Running) {
-		const bool streamingNow = _streamingMode.load(std::memory_order_acquire);
+		const bool streamingNow = (_audio && _audio->streaming);
 		if (micChanged) {
 			bindLocalMicSubscription();
 			if (!_config.includeLocalMic && streamingNow && _meetingCoordinator) {
@@ -351,30 +389,23 @@ void MeetingTranslatorService::setState(MeetingTranslatorState next) {
 }
 
 void MeetingTranslatorService::bindLocalMicSubscription() {
+	if (_audio) _audio->localMuted.store(true, std::memory_order_release);
 	if (_localMicSubscription) {
 		_localMicSubscription->disconnect();
 		_localMicSubscription.reset();
 	}
-	if (!_config.includeLocalMic || !_localAudioSource || !_meetingCoordinator) {
-		return;
-	}
-	const quint64 gen = _generation.load(std::memory_order_acquire);
-	const auto gate = _callbackGate;
-	const QPointer<MeetingCoordinator> coordinator = _meetingCoordinator;
+	if (!_audio || !_config.includeLocalMic || !_localAudioSource || !_meetingCoordinator) return;
+	_audio->localMuted.store(_meetingCoordinator->isLocalAudioMuted(), std::memory_order_release);
 	const QString localId = SessionManager::instance().userId();
 	const QString localName = SessionManager::instance().nickname().trimmed().isEmpty()
 		? localId
 		: SessionManager::instance().nickname().trimmed();
 
 	_localMicSubscription = _localAudioSource->subscribe(
-		[this, gate, gen, coordinator, localId, localName](const livekit::AudioFrame &frame) {
-			if (!gate || !gate->active() || _generation.load(std::memory_order_acquire) != gen) {
-				return;
+		[weak = std::weak_ptr<AudioState>(_audio), localId, localName](const livekit::AudioFrame &frame) {
+			if (auto audio = weak.lock()) {
+				audio->handleAudioFrame(localId, localName, QString(), true, frame);
 			}
-			if (!coordinator || coordinator->isLocalAudioMuted()) {
-				return;
-			}
-			handleAudioFrame(gen, localId, localName, QString(), true, frame);
 		});
 }
 
@@ -416,14 +447,13 @@ std::vector<int16_t> MeetingTranslatorService::resampleTo16kMono(
 		mono.data(), mono.size(), sampleRate, kTargetSampleRate, 1);
 }
 
-void MeetingTranslatorService::handleAudioFrame(
-		quint64 generation,
+void MeetingTranslatorService::AudioState::handleAudioFrame(
 		const QString &speakerIdentity,
 		const QString &speakerName,
 		const QString &trackSid,
 		bool isLocalSpeaker,
 		const livekit::AudioFrame &frame) {
-	if (frame.data().empty() || frame.sampleRate() <= 0 || frame.numChannels() <= 0 ||
+	if (!accepts(isLocalSpeaker) || frame.data().empty() || frame.sampleRate() <= 0 || frame.numChannels() <= 0 ||
 		frame.samplesPerChannel() <= 0) {
 		return;
 	}
@@ -432,28 +462,36 @@ void MeetingTranslatorService::handleAudioFrame(
 		frame.sampleRate(),
 		frame.numChannels(),
 		frame.samplesPerChannel());
-	if (pcm16k.empty()) {
+	handleResampled(speakerIdentity, speakerName, trackSid, isLocalSpeaker, pcm16k);
+}
+
+void MeetingTranslatorService::AudioState::handleResampled(
+		const QString &speakerIdentity,
+		const QString &speakerName,
+		const QString &trackSid,
+		bool isLocalSpeaker,
+		const std::vector<int16_t> &pcm16k) {
+	if (pcm16k.empty() || !accepts(isLocalSpeaker)) {
 		return;
 	}
 
 	const std::string key = (isLocalSpeaker ? std::string("local:") : std::string("remote:")) +
 		speakerIdentity.toStdString();
 
-	if (_streamingMode.load(std::memory_order_acquire)) {
-		handleStreamingAudioFrame(
-			generation, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker, pcm16k);
+	if (streaming) {
+		handleStreamingAudioFrame(key, speakerIdentity, speakerName, trackSid, isLocalSpeaker, pcm16k);
 		return;
 	}
 
 	std::optional<QByteArray> completedWav;
 	{
-		const float vadDb = _vadThresholdDb.load(std::memory_order_acquire);
-		const int vadSilenceMs = _vadSilenceCommitMs.load(std::memory_order_acquire);
-		std::lock_guard<std::mutex> lock(_vadMutex);
-		if (_generation.load(std::memory_order_acquire) != generation) {
+		const float vadDb = vadThresholdDb.load(std::memory_order_acquire);
+		const int vadSilenceMs = vadSilenceCommitMs.load(std::memory_order_acquire);
+		std::lock_guard<std::mutex> lock(vadMutex);
+		if (!accepts(isLocalSpeaker)) {
 			return;
 		}
-		auto &slot = _speakerVads[key];
+		auto &slot = speakerVads[key];
 		if (!slot) {
 			slot = std::make_unique<SpeakerVadSlot>(
 				SpeakerVadSlot{ DictationVadSegmenter(makeMeetingVadConfig(vadDb, vadSilenceMs)) });
@@ -476,7 +514,7 @@ void MeetingTranslatorService::handleAudioFrame(
 	job.isLocalSpeaker = isLocalSpeaker;
 	job.wavBytes = std::move(*completedWav);
 
-	_callbackGate->Post([job = std::move(job)](MeetingTranslatorService *self) mutable {
+	gate->Post([job = std::move(job)](MeetingTranslatorService *self) mutable {
 		if (self->_state != MeetingTranslatorState::Running ||
 			self->_generation.load(std::memory_order_acquire) != job.generation) {
 			return;
@@ -488,8 +526,7 @@ void MeetingTranslatorService::handleAudioFrame(
 	});
 }
 
-void MeetingTranslatorService::handleStreamingAudioFrame(
-		quint64 generation,
+void MeetingTranslatorService::AudioState::handleStreamingAudioFrame(
 		const std::string &key,
 		const QString &speakerIdentity,
 		const QString &speakerName,
@@ -497,18 +534,18 @@ void MeetingTranslatorService::handleStreamingAudioFrame(
 		bool isLocalSpeaker,
 		const std::vector<int16_t> &pcm16k) {
 	const float rms = livekit::AudioVad::CalculateRmsPcm16(pcm16k.data(), pcm16k.size());
-	const float wakeDb = _vadThresholdDb.load(std::memory_order_acquire);
+	const float wakeDb = vadThresholdDb.load(std::memory_order_acquire);
 	const bool speaking = livekit::AudioVad(wakeDb).IsSpeaking(rms);
 	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
 	std::shared_ptr<IStreamingAsrSession> activeSession;
 	bool shouldWake = false;
 	{
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
-		if (_generation.load(std::memory_order_acquire) != generation) {
+		std::lock_guard<std::mutex> lock(streamMutex);
+		if (!accepts(isLocalSpeaker)) {
 			return;
 		}
-		auto &slot = _speakerAudioSlots[key];
+		auto &slot = speakerAudioSlots[key];
 		if (!slot) {
 			slot = std::make_shared<SpeakerAudioStreamSlot>();
 		}
@@ -537,14 +574,17 @@ void MeetingTranslatorService::handleStreamingAudioFrame(
 	}
 
 	if (activeSession) {
+		if (!accepts(isLocalSpeaker)) return;
 		activeSession->pushPcm16(pcm16k.data(), pcm16k.size(), kTargetSampleRate);
 		return;
 	}
-	if (shouldWake && _callbackGate && _callbackGate->active()) {
-		_callbackGate->Post([generation, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker](
+	// Once reserved, the wake must reach Qt even if the mic just muted.
+	// The owner rejects muted wakes and releases wakePending for the next frame.
+	if (shouldWake) {
+		gate->Post([id = generation, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker](
 				MeetingTranslatorService *self) {
 			self->wakeSpeakerStream(
-				generation, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker);
+				id, key, speakerIdentity, speakerName, trackSid, isLocalSpeaker);
 		});
 	}
 }
@@ -556,17 +596,22 @@ void MeetingTranslatorService::wakeSpeakerStream(
 		const QString &speakerName,
 		const QString &trackSid,
 		bool isLocalSpeaker) {
+	// A queued wake from an older generation must not clear the new slot.
+	const auto audio = _audio;
+	if (!audio || audio->generation != generation || !audio->active.load(std::memory_order_acquire)) return;
+	const QPointer<MeetingTranslatorService> selfPtr(this);
+	const auto current = [&] { return selfPtr && _audio == audio && _state == MeetingTranslatorState::Running; };
 	const auto clearWakePending = [&] {
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
-		const auto it = _speakerAudioSlots.find(key);
-		if (it != _speakerAudioSlots.end() && it->second) {
+		std::lock_guard<std::mutex> lock(audio->streamMutex);
+		const auto it = audio->speakerAudioSlots.find(key);
+		if (it != audio->speakerAudioSlots.end() && it->second) {
 			it->second->wakePending = false;
 			it->second->consecutiveSpeechSamples = 0;
 		}
 	};
 
-	if (_state != MeetingTranslatorState::Running || !_streamingMode.load(std::memory_order_acquire) ||
-		_generation.load(std::memory_order_acquire) != generation || !_agentCoordinator) {
+	if (_state != MeetingTranslatorState::Running || !audio->streaming ||
+		!audio->accepts(isLocalSpeaker) || !_agentCoordinator) {
 		clearWakePending();
 		return;
 	}
@@ -577,6 +622,7 @@ void MeetingTranslatorService::wakeSpeakerStream(
 
 	const int maxAllowed = std::clamp(_config.maxConcurrentStreamingAsr, 1, 8);
 	evictOldestSpeakerStreamsIfNeeded(std::max(0, maxAllowed - 1), key);
+	if (!current() || !_agentCoordinator) return;
 
 	QString cfgErr;
 	const StreamingAsrConfig streamCfg = _agentCoordinator->buildStreamingAsrConfig(&cfgErr);
@@ -589,6 +635,7 @@ void MeetingTranslatorService::wakeSpeakerStream(
 	std::shared_ptr<IStreamingAsrSession> session = _streamingAsrFactory
 		? _streamingAsrFactory(streamCfg)
 		: createStreamingAsrSession(streamCfg);
+	if (!current()) return;
 	if (!session) {
 		clearWakePending();
 		emit errorOccurred(QCoreApplication::translate(
@@ -642,12 +689,13 @@ void MeetingTranslatorService::wakeSpeakerStream(
 	};
 
 	session->start(std::move(cbs));
+	if (!current()) return;
 
 	std::vector<int16_t> preRollVec;
 	{
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
+		std::lock_guard<std::mutex> lock(audio->streamMutex);
 		if (_generation.load(std::memory_order_acquire) == generation) {
-			auto &slot = _speakerAudioSlots[key];
+			auto &slot = audio->speakerAudioSlots[key];
 			if (!slot) {
 				slot = std::make_shared<SpeakerAudioStreamSlot>();
 			}
@@ -662,7 +710,7 @@ void MeetingTranslatorService::wakeSpeakerStream(
 	if (!preRollVec.empty()) {
 		session->pushPcm16(preRollVec.data(), preRollVec.size(), kTargetSampleRate);
 	}
-	updateActivityState();
+	if (current()) updateActivityState();
 }
 
 void MeetingTranslatorService::retireSpeakerStream(const std::string &key) {
@@ -674,9 +722,9 @@ void MeetingTranslatorService::retireSpeakerStream(const std::string &key) {
 	_speakerPool.erase(it);
 
 	{
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
-		const auto audioIt = _speakerAudioSlots.find(key);
-		if (audioIt != _speakerAudioSlots.end() && audioIt->second) {
+		std::lock_guard<std::mutex> lock(_audio->streamMutex);
+		const auto audioIt = _audio->speakerAudioSlots.find(key);
+		if (audioIt != _audio->speakerAudioSlots.end() && audioIt->second) {
 			audioIt->second->activeSession.reset();
 			audioIt->second->wakePending = false;
 			audioIt->second->consecutiveSpeechSamples = 0;
@@ -730,9 +778,9 @@ void MeetingTranslatorService::evictOldestSpeakerStreamsIfNeeded(
 			}
 			qint64 lastMs = pair.second.lastSpeechActivityMs;
 			{
-				std::lock_guard<std::mutex> lock(_streamAudioMutex);
-				const auto aIt = _speakerAudioSlots.find(pair.first);
-				if (aIt != _speakerAudioSlots.end() && aIt->second) {
+				std::lock_guard<std::mutex> lock(_audio->streamMutex);
+				const auto aIt = _audio->speakerAudioSlots.find(pair.first);
+				if (aIt != _audio->speakerAudioSlots.end() && aIt->second) {
 					lastMs = std::max(lastMs, aIt->second->lastSpeechAudioMs.load(std::memory_order_acquire));
 				}
 			}
@@ -749,7 +797,7 @@ void MeetingTranslatorService::evictOldestSpeakerStreamsIfNeeded(
 }
 
 void MeetingTranslatorService::reapIdleStreamingSessions() {
-	if (_state != MeetingTranslatorState::Running || !_streamingMode.load(std::memory_order_acquire)) {
+	if (_state != MeetingTranslatorState::Running || !_audio || !_audio->streaming) {
 		return;
 	}
 	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -758,9 +806,9 @@ void MeetingTranslatorService::reapIdleStreamingSessions() {
 	for (auto &pair : _speakerPool) {
 		qint64 lastMs = pair.second.lastSpeechActivityMs;
 		{
-			std::lock_guard<std::mutex> lock(_streamAudioMutex);
-			const auto aIt = _speakerAudioSlots.find(pair.first);
-			if (aIt != _speakerAudioSlots.end() && aIt->second) {
+			std::lock_guard<std::mutex> lock(_audio->streamMutex);
+			const auto aIt = _audio->speakerAudioSlots.find(pair.first);
+			if (aIt != _audio->speakerAudioSlots.end() && aIt->second) {
 				lastMs = std::max(lastMs, aIt->second->lastSpeechAudioMs.load(std::memory_order_acquire));
 			}
 		}
@@ -866,13 +914,10 @@ void MeetingTranslatorService::handleStreamingResult(
 	item.isTranslated = false;
 	item.isLocalTranslator = true;
 
-	emitTranscript(item);
 	if (shouldTranslate) {
-		PendingTranslateJob tJob;
-		tJob.generation = generation;
-		tJob.interimItem = item;
-		tJob.targetLanguage = _config.targetLanguage.trimmed();
-		enqueueTranslateJob(std::move(tJob));
+		enqueueTranslateJob({generation, std::move(item), _config.targetLanguage.trimmed()});
+	} else {
+		emitTranscript(item);
 	}
 }
 
@@ -890,9 +935,9 @@ void MeetingTranslatorService::handleStreamingTerminal(
 	if (activeIt != _speakerPool.end() && activeIt->second.session == sourceSession) {
 		_speakerPool.erase(activeIt);
 		removedFromActive = true;
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
-		const auto audioIt = _speakerAudioSlots.find(speakerKey);
-		if (audioIt != _speakerAudioSlots.end() && audioIt->second) {
+		std::lock_guard<std::mutex> lock(_audio->streamMutex);
+		const auto audioIt = _audio->speakerAudioSlots.find(speakerKey);
+		if (audioIt != _audio->speakerAudioSlots.end() && audioIt->second) {
 			audioIt->second->activeSession.reset();
 			audioIt->second->wakePending = false;
 			audioIt->second->consecutiveSpeechSamples = 0;
@@ -911,7 +956,9 @@ void MeetingTranslatorService::handleStreamingTerminal(
 			noteAuthOrFatalFailure(safeError);
 			return;
 		}
+		const QPointer<MeetingTranslatorService> self(this);
 		emit errorOccurred(safeError);
+		if (!self || generation != _generation.load(std::memory_order_acquire)) return;
 	}
 	updateActivityState();
 }
@@ -922,9 +969,9 @@ void MeetingTranslatorService::stopAllStreamingSessions() {
 	QHash<quint64, DrainingSpeakerStream> draining;
 	draining.swap(_drainingSessions);
 
-	{
-		std::lock_guard<std::mutex> lock(_streamAudioMutex);
-		_speakerAudioSlots.clear();
+	if (_audio) {
+		std::lock_guard<std::mutex> lock(_audio->streamMutex);
+		_audio->speakerAudioSlots.clear();
 	}
 
 	for (auto &pair : pool) {
@@ -948,13 +995,14 @@ void MeetingTranslatorService::enqueueSttJob(PendingSttJob job) {
 }
 
 void MeetingTranslatorService::pumpSttQueue() {
-	if (_state != MeetingTranslatorState::Running || !_agentCoordinator || !_speechTransport) {
-		return;
-	}
-	while (_inFlightStt.size() < kMaxInFlightStt && !_sttQueue.empty()) {
+	const QPointer<MeetingTranslatorService> owner(this);
+	const auto generation = _generation.load(std::memory_order_acquire);
+	while (owner && generation == _generation.load(std::memory_order_acquire) &&
+			_state == MeetingTranslatorState::Running && _agentCoordinator && _speechTransport &&
+			_inFlightStt.size() < kMaxInFlightStt && !_sttQueue.empty()) {
 		PendingSttJob job = std::move(_sttQueue.front());
 		_sttQueue.pop_front();
-		if (job.generation != _generation.load(std::memory_order_acquire)) {
+		if (job.generation != generation) {
 			continue;
 		}
 
@@ -981,22 +1029,18 @@ void MeetingTranslatorService::pumpSttQueue() {
 			continue;
 		}
 		_inFlightStt.push_back(handle);
-		if (!_lastBusyEmitted) {
-			_lastBusyEmitted = true;
-			emit activityChanged(true);
-		}
-
 		connect(handle, &AgentSpeechRequestHandle::finished, this,
 			[this, job, handle](bool success, const QString &text, const QString &safeError) {
 				_inFlightStt.removeAll(handle);
 				if (handle) {
 					handle->deleteLater();
 				}
-				const bool stale = (_state != MeetingTranslatorState::Running) ||
-					(job.generation != _generation.load(std::memory_order_acquire));
-				if (stale) {
-					return;
-				}
+				// A direct caption or error receiver can stop, restart or destroy us.
+				const auto current = [self = QPointer<MeetingTranslatorService>(this), id = job.generation] {
+					return self && self->_generation.load(std::memory_order_acquire) == id &&
+						self->_state == MeetingTranslatorState::Running;
+				};
+				if (!current()) return;
 				if (!success) {
 					if (isLikelyAuthError(safeError)) {
 						noteAuthOrFatalFailure(safeError);
@@ -1031,28 +1075,42 @@ void MeetingTranslatorService::pumpSttQueue() {
 						item.isTranslated = false;
 						item.isLocalTranslator = true;
 
-						emitTranscript(item);
 						if (shouldTranslate) {
-							PendingTranslateJob tJob;
-							tJob.generation = job.generation;
-							tJob.interimItem = item;
-							tJob.targetLanguage = _config.targetLanguage.trimmed();
-							enqueueTranslateJob(std::move(tJob));
+							enqueueTranslateJob({job.generation, std::move(item), _config.targetLanguage.trimmed()});
+						} else {
+							emitTranscript(item);
 						}
 					}
 				}
+				if (!current()) return;
 				pumpSttQueue();
-				updateActivityState();
+				if (current()) updateActivityState();
 			});
+		// A direct busy receiver may stop the service or finish this request.
+		updateActivityState();
 	}
 }
 
 void MeetingTranslatorService::enqueueTranslateJob(PendingTranslateJob job) {
+	const QPointer<MeetingTranslatorService> self(this);
+	const auto generation = job.generation;
+	const auto interim = job.interimItem;
+	if (!isCurrentMeeting()) {
+		return;
+	}
+	// An interim signal can synchronously stop the service. Record its owner
+	// first, and never retain a queue reference across a signal.
 	while (_translateQueue.size() >= kMaxQueuedTranslateJobs) {
+		auto evicted = std::move(_translateQueue.front());
 		_translateQueue.pop_front();
+		publishTranslationResult(std::move(evicted));
+		if (!self || generation != _generation.load(std::memory_order_acquire)) return;
 	}
 	_translateQueue.push_back(std::move(job));
-	pumpTranslateQueue();
+	emitTranscript(interim);
+	if (self && generation == _generation.load(std::memory_order_acquire)) {
+		pumpTranslateQueue();
+	}
 }
 
 QString MeetingTranslatorService::languageDisplayName(const QString &langCode) {
@@ -1099,31 +1157,30 @@ QString MeetingTranslatorService::buildTranslationSystemPrompt(
 }
 
 void MeetingTranslatorService::pumpTranslateQueue() {
-	if (_state != MeetingTranslatorState::Running || !_agentCoordinator || !_chatTransport) {
-		return;
-	}
-	while (_inFlightTranslate.size() < kMaxInFlightTranslate && !_translateQueue.empty()) {
+	const QPointer<MeetingTranslatorService> self(this);
+	const auto generation = _generation.load(std::memory_order_acquire);
+	while (self && generation == _generation.load(std::memory_order_acquire) &&
+			_state == MeetingTranslatorState::Running && isCurrentMeeting() &&
+			_inFlightTranslate.size() < kMaxInFlightTranslate && !_translateQueue.empty()) {
 		PendingTranslateJob job = std::move(_translateQueue.front());
 		_translateQueue.pop_front();
-		if (job.generation != _generation.load(std::memory_order_acquire)) {
+		if (job.generation != generation) {
 			continue;
 		}
 
 		AgentProfile resolvedProfile;
 		QString apiKey;
 		QString keyErr;
-		if (!_agentCoordinator->resolveTranslationChatTarget(
+		if (!_agentCoordinator || !_chatTransport || !_agentCoordinator->resolveTranslationChatTarget(
 				_config.translationProfileId,
 				_config.translationModelOverride,
 				&resolvedProfile,
 				&apiKey,
 				&keyErr)) {
-			if (!keyErr.isEmpty()) {
+			publishTranslationResult(std::move(job));
+			if (self && generation == _generation.load(std::memory_order_acquire) && !keyErr.isEmpty()) {
 				emit errorOccurred(keyErr);
 			}
-			MeetingTranscriptItem fallback = job.interimItem;
-			fallback.isFinal = true;
-			emitTranscript(fallback);
 			continue;
 		}
 
@@ -1145,122 +1202,146 @@ void MeetingTranslatorService::pumpTranslateQueue() {
 
 		QPointer<AgentRequestHandle> handle = _chatTransport->sendChat(req, this);
 		if (!handle) {
-			MeetingTranscriptItem fallback = job.interimItem;
-			fallback.isFinal = true;
-			emitTranscript(fallback);
+			publishTranslationResult(std::move(job));
 			continue;
 		}
-		_inFlightTranslate.push_back(handle);
-		if (!_lastBusyEmitted) {
-			_lastBusyEmitted = true;
-			emit activityChanged(true);
-		}
-
-		constexpr qsizetype kMaxStreamingAccumulatedChars = 2 * 1024 * 1024;
-		auto accumulated = std::make_shared<QString>();
-		auto overflowed = std::make_shared<bool>(false);
-		auto completed = std::make_shared<bool>(false);
-		const QPointer<MeetingTranslatorService> self(this);
-		auto finishTranslate = [self, job, handle, accumulated, overflowed, completed](
-				bool success, const QString &safeError) {
-			if (*completed) {
-				return;
-			}
-			*completed = true;
-			if (!self) {
-				return;
-			}
-			self->_inFlightTranslate.removeAll(handle);
-			if (handle) {
-				handle->deleteLater();
-			}
-			const bool stale = (self->_state != MeetingTranslatorState::Running) ||
-				(job.generation != self->_generation.load(std::memory_order_acquire));
-			if (stale) {
-				return;
-			}
-			MeetingTranscriptItem finalItem = job.interimItem;
-			finalItem.isFinal = true;
-			finalItem.timestampMs = QDateTime::currentMSecsSinceEpoch();
-			const QString translated = accumulated->trimmed();
-			if (success && !*overflowed && !translated.isEmpty()) {
-				finalItem.text = translated;
-				finalItem.language = job.targetLanguage;
-				finalItem.isTranslated = (translated != finalItem.sourceText);
-			} else if (*overflowed) {
-				emit self->errorOccurred(QCoreApplication::translate(
-					"MeetingUI", "AI translation response exceeded the 2 MiB streaming size limit."));
-			} else if (!safeError.isEmpty()) {
-				emit self->errorOccurred(safeError);
-			}
-			self->emitTranscript(finalItem);
-			self->pumpTranslateQueue();
-			self->updateActivityState();
-		};
+		// The segment key includes generation and a monotonic sequence. Queued
+		// callbacks cannot settle a later request even if Qt reuses a handle.
+		const QString id = job.interimItem.segmentId;
+		_inFlightTranslate.insert(id, ActiveTranslation{std::move(job), handle, {}});
 		connect(handle, &AgentRequestHandle::deltaReceived, this,
-			[handle, accumulated, overflowed, completed, finishTranslate, kMaxStreamingAccumulatedChars](
-				const AgentStreamDelta &delta) {
-				if (*overflowed || *completed || delta.textDelta.isEmpty()) {
+			[this, id](const AgentStreamDelta &delta) {
+				auto it = _inFlightTranslate.find(id);
+				if (it == _inFlightTranslate.end() || delta.textDelta.isEmpty()) {
 					return;
 				}
-				if (delta.textDelta.size() > kMaxStreamingAccumulatedChars - accumulated->size()) {
-					*overflowed = true;
-					QString{}.swap(*accumulated);
-					if (handle) {
-						handle->cancel();
-					}
-					if (!*completed) {
-						finishTranslate(false, QString());
-					}
+				constexpr qsizetype kMaxStreamingAccumulatedChars = 2 * 1024 * 1024;
+				if (delta.textDelta.size() > kMaxStreamingAccumulatedChars - it->accumulated.size()) {
+					finishTranslation(id, false, QCoreApplication::translate(
+						"MeetingUI", "AI translation response exceeded the 2 MiB streaming size limit."), true);
 					return;
 				}
-				accumulated->append(delta.textDelta);
+				it->accumulated.append(delta.textDelta);
 			});
-		connect(handle, &AgentRequestHandle::finished, this, finishTranslate);
+		connect(handle, &AgentRequestHandle::finished, this, [this, id](bool success, const QString &safeError) {
+			finishTranslation(id, success, safeError);
+		});
+		connect(handle, &QObject::destroyed, this, [this, id] {
+			finishTranslation(id, false, {});
+		});
+		// Network idle timers reset on every byte, even non-text keepalives.
+		// A live caption also needs an absolute limit if a stream never closes.
+		auto *deadline = new QTimer(handle);
+		deadline->setSingleShot(true);
+		connect(deadline, &QTimer::timeout, this, [this, id] {
+			finishTranslation(id, false, QStringLiteral("Agent translation timed out."), true);
+		});
+		deadline->start(std::clamp(req.profile.connectTimeoutMs, 2000, 60000) +
+			std::clamp(req.profile.idleTimeoutMs, 3000, 180000));
+		updateActivityState();
 	}
 }
 
+void MeetingTranslatorService::finishTranslation(
+		const QString &segmentId, bool success, const QString &safeError, bool cancel) {
+	auto it = _inFlightTranslate.find(segmentId);
+	if (it == _inFlightTranslate.end() || _state != MeetingTranslatorState::Running ||
+			it->job.generation != _generation.load(std::memory_order_acquire)) {
+		return;
+	}
+	// Claim before cancellation or any signal. A transport may finish inline
+	// from cancel(), or have a second completion already queued.
+	ActiveTranslation active = std::move(it.value());
+	_inFlightTranslate.erase(it);
+	const auto generation = active.job.generation;
+	const QPointer<MeetingTranslatorService> self(this);
+	if (active.handle) {
+		active.handle->disconnect(this);
+		active.handle->deleteLater();
+		if (cancel) {
+			active.handle->cancel();
+			if (!self || generation != _generation.load(std::memory_order_acquire)) return;
+		}
+	}
+	publishTranslationResult(std::move(active.job), success ? active.accumulated.trimmed() : QString());
+	if (!self || generation != _generation.load(std::memory_order_acquire)) return;
+	if (!safeError.isEmpty() && isCurrentMeeting()) {
+		emit errorOccurred(safeError);
+	}
+	if (self && generation == _generation.load(std::memory_order_acquire)) {
+		pumpTranslateQueue();
+		if (self && generation == _generation.load(std::memory_order_acquire)) updateActivityState();
+	}
+}
+
+void MeetingTranslatorService::publishTranslationResult(PendingTranslateJob job, const QString &translated) {
+	auto &item = job.interimItem;
+	item.isFinal = true;
+	item.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	// Both display modes and lk.transcription need non-empty text. Keep the
+	// original text and language on failure; never advertise it as a translation.
+	if (!translated.isEmpty()) {
+		item.text = translated;
+		item.language = job.targetLanguage;
+		item.isTranslated = translated != item.sourceText;
+	}
+	emitTranscript(item);
+}
+
 void MeetingTranslatorService::cancelInFlightRequests() {
-	for (const auto &h : _inFlightStt) {
+	const QPointer<MeetingTranslatorService> self(this);
+	decltype(_inFlightStt) speech;
+	speech.swap(_inFlightStt);
+	for (const auto &h : speech) {
 		if (h) {
 			h->disconnect(this);
-			h->cancel();
 			h->deleteLater();
+			h->cancel();
+			if (!self) return;
 		}
 	}
-	_inFlightStt.clear();
-	for (const auto &h : _inFlightTranslate) {
-		if (h) {
-			h->disconnect(this);
-			h->cancel();
-			h->deleteLater();
+	decltype(_inFlightTranslate) active;
+	decltype(_translateQueue) queued;
+	active.swap(_inFlightTranslate);
+	queued.swap(_translateQueue);
+	for (auto &translation : active) {
+		if (auto handle = translation.handle) {
+			handle->disconnect(this);
+			handle->deleteLater();
+			handle->cancel();
+			if (!self) return;
 		}
 	}
-	_inFlightTranslate.clear();
+	for (auto &translation : active) {
+		publishTranslationResult(std::move(translation.job));
+		if (!self) return;
+	}
+	for (auto &job : queued) {
+		publishTranslationResult(std::move(job));
+		if (!self) return;
+	}
 }
 
 void MeetingTranslatorService::noteAuthOrFatalFailure(const QString &safeError) {
 	_lastError = safeError;
 	++_consecutiveFailures;
+	const auto generation = _generation.load(std::memory_order_acquire);
+	const QPointer<MeetingTranslatorService> self(this);
 	emit errorOccurred(safeError);
-	if (_consecutiveFailures >= kMaxConsecutiveAuthFailures) {
-		_idleReapTimer.stop();
-		_generation.fetch_add(1, std::memory_order_acq_rel);
-		unbindAudioSources();
-		cancelInFlightRequests();
-		stopAllStreamingSessions();
-		_sttQueue.clear();
-		_translateQueue.clear();
-		updateActivityState();
-		setState(MeetingTranslatorState::Error);
+	if (self && generation == _generation.load(std::memory_order_acquire) &&
+			_consecutiveFailures >= kMaxConsecutiveAuthFailures) {
+		stopWithState(MeetingTranslatorState::Error);
 	}
 }
 
 void MeetingTranslatorService::emitTranscript(const MeetingTranscriptItem &item) {
-	if (_meetingCoordinator) {
-		_meetingCoordinator->ingestLocalTranscriptItem(item);
+	if (!isCurrentMeeting()) return;
+	const auto generation = _generation.load(std::memory_order_acquire);
+	const QPointer<MeetingTranslatorService> self(this);
+	_meetingCoordinator->ingestLocalTranscriptItem(item);
+	if (self && generation == _generation.load(std::memory_order_acquire) && isCurrentMeeting()) {
+		emit transcriptProduced(item);
 	}
-	emit transcriptProduced(item);
 }
 
 } // namespace OpenMeeting

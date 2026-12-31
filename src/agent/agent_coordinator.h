@@ -8,8 +8,8 @@
 #include "src/agent/agent_speech_service.h"
 #include "src/agent/agent_transport.h"
 #include "src/agent/agent_types.h"
-#include "src/core/agent_core/followup_engine.h"
-#include "src/core/agent_core/followup_stream_filter.h"
+#include "src/agent/detail/agent_tool_dispatch.h"
+#include "src/core/agent_core/meeting_tool_specs.h"
 #include "src/agent/meeting_tool_registry.h"
 #include "src/agent/streaming_asr_session.h"
 
@@ -22,10 +22,18 @@
 #include <QtCore/QVector>
 
 #include <memory>
-#include <future>
 #include <optional>
 
 namespace OpenMeeting {
+
+namespace detail {
+class AgentChatSessions;
+class AgentEndpointRequests;
+class AgentFollowupSession;
+class AgentHistoryPersistence;
+class AgentMeetingContextOwner;
+class AgentResponseStream;
+}
 
 class CallInviteController;
 class ContactCatalogController;
@@ -107,11 +115,9 @@ public:
 	void setChatMode(AgentChatMode mode);
 	[[nodiscard]] AgentPermissionMode permissionMode() const { return _permissionMode; }
 	void setPermissionMode(AgentPermissionMode mode);
-	[[nodiscard]] const QStringList &cachedModels() const { return _cachedModels; }
-	[[nodiscard]] const QStringList &cachedSpeechModels() const { return _cachedSpeechModels; }
-	[[nodiscard]] const QHash<QString, AgentModelCapabilities> &cachedModelCapabilities() const {
-		return _modelCapabilities;
-	}
+	[[nodiscard]] const QStringList &cachedModels() const;
+	[[nodiscard]] const QStringList &cachedSpeechModels() const;
+	[[nodiscard]] const QHash<QString, AgentModelCapabilities> &cachedModelCapabilities() const;
 	[[nodiscard]] QStringList cachedExternalSpeechModelsForUrl(const QString &sttBaseUrl) const;
 	[[nodiscard]] QHash<QString, AgentModelCapabilities> cachedExternalSpeechCapabilitiesForUrl(
 		const QString &sttBaseUrl) const;
@@ -195,8 +201,8 @@ public:
 	[[nodiscard]] AgentMeetingContext buildCurrentMeetingContext() const;
 	[[nodiscard]] QString buildExplicitContextBlock(const QVector<AgentContextChip> &chips) const;
 
-	[[nodiscard]] const QVector<AgentChatMessage> &messages() const { return _messages; }
-	[[nodiscard]] QString activeSessionId() const { return _activeSessionId; }
+	[[nodiscard]] const QVector<AgentChatMessage> &messages() const;
+	[[nodiscard]] QString activeSessionId() const;
 	[[nodiscard]] QVector<AgentChatSessionSummary> sessionSummaries() const;
 	QString createNewSession();
 	bool switchSession(const QString &sessionId);
@@ -204,25 +210,32 @@ public:
 	bool renameSession(const QString &sessionId, const QString &newTitle);
 	bool clearAllSavedSessions();
 	enum class HistoryError { None, Save, Remove };
-	HistoryError historyError() const { return _historyError; }
+	HistoryError historyError() const;
 	void retryHistoryStorage();
 	[[nodiscard]] QString exportSessionMarkdown(const QString &sessionId = QString()) const;
 
-	[[nodiscard]] const QVector<AgentPendingToolAction> &pendingActions() const { return _pendingActions; }
+	[[nodiscard]] const QVector<AgentPendingToolAction> &pendingActions() const;
 	[[nodiscard]] const MeetingToolRegistry &toolRegistry() const { return _toolRegistry; }
-	[[nodiscard]] bool isStreaming() const { return _activeHandle != nullptr || _catalogPrefetch.has_value(); }
-	[[nodiscard]] bool isProbing() const { return _probeHandle != nullptr; }
+	[[nodiscard]] bool isStreaming() const { return _chatRequest.active(); }
+	[[nodiscard]] bool isProbing() const;
 	[[nodiscard]] bool isSpeechProbing() const {
 		return _speechProbePending || _speechProbeHandle != nullptr || _speechProbeStreamSession != nullptr;
 	}
-	[[nodiscard]] bool isFetchingModels() const { return _modelsHandle != nullptr; }
-	[[nodiscard]] bool isFetchingSpeechModels() const { return _sttModelsHandle != nullptr; }
+	[[nodiscard]] bool isFetchingModels() const;
+	[[nodiscard]] bool isFetchingSpeechModels() const;
 	[[nodiscard]] bool canRetryLastTurn() const;
 
 	void sendUserMessage(
 		const QString &text,
 		const QVector<AgentImageAttachment> &images = {},
 		const QVector<AgentContextChip> &contextChips = {});
+	// Returns the committed user message ID. A later transport failure does not
+	// undo the submission. Images on an edit are additions to that message.
+	[[nodiscard]] QString submitUserMessage(
+		const QString &text,
+		const QVector<AgentImageAttachment> &images,
+		const QVector<AgentContextChip> &contextChips,
+		const QString &editingUserId = {});
 	[[nodiscard]] bool validateAndRecordFollowupClick(const AgentFollowupSuggestion &suggestion);
 	bool sendFollowupMessage(const AgentFollowupSuggestion &suggestion);
 	bool retryLastTurn();
@@ -238,7 +251,7 @@ public:
 	bool rejectPendingAction(const QString &actionId);
 	void recordMeetingChatMessage(const QString &senderName, const QString &message, bool isLocal = false);
 	void recordMeetingTranscript(const AgentMeetingTranscriptEntry &entry);
-	[[nodiscard]] const QVector<AgentMeetingTranscriptEntry> &recentTranscripts() const { return _recentTranscripts; }
+	[[nodiscard]] const QVector<AgentMeetingTranscriptEntry> &recentTranscripts() const;
 	void updateTelemetrySnapshot(const QVariantMap &snapshot);
 
 	void setSpeechTransport(std::unique_ptr<IAgentSpeechTransport> transport);
@@ -254,7 +267,7 @@ public:
 		const QString &chatBaseUrl = QString());
 	[[nodiscard]] AgentModelCapabilities resolveModelCapabilities(const QString &modelId) const;
 	[[nodiscard]] AgentModelCapabilities resolveSpeechModelCapabilities(const QString &modelId) const;
-	[[nodiscard]] int lastFilteredNonChatModelCount() const { return _lastFilteredNonChatModelCount; }
+	[[nodiscard]] int lastFilteredNonChatModelCount() const;
 
 	[[nodiscard]] SessionGenerationToken currentGenerationToken() const;
 	[[nodiscard]] bool isGenerationCurrent(const SessionGenerationToken &token) const;
@@ -285,53 +298,17 @@ signals:
 	void pendingActionUpdated(const OpenMeeting::AgentPendingToolAction &action);
 
 private:
-	struct CatalogPrefetchWait {
-		QMetaObject::Connection connection;
-		QString assistantMessageId;
-		QMetaObject::Connection historyConnection;
-	};
-
-	struct ChatBinding {
-		QString key;
-		uint64_t revision = 0;
-		QSet<QByteArray> reads;
-		QSet<QByteArray> writes;
-	};
+	using ChatBinding = detail::AgentToolDispatch::ChatBinding;
 	uint64_t _chatRevision = 0;
-	void invalidateChatBinding();
-
-	struct PendingToolRoundState {
-		uint64_t turnNonce = 0;
-		SessionGenerationToken token;
-		ChatBinding binding;
-		int toolRound = 0;
-		bool hasReadOnlyResults = false;
-		bool hadFailureOrRejection = false;
-		bool hadApprovedAction = false;
-		bool allApprovedHaveLocalSummary = true;
-		bool hasMeetingTransitionSuccess = false;
-		QSet<QString> pendingActionIds;
-		QStringList localSummaries;
-
-		void reset() {
-			turnNonce = 0;
-			token = SessionGenerationToken{};
-			binding = {};
-			toolRound = 0;
-			hasReadOnlyResults = false;
-			hadFailureOrRejection = false;
-			hadApprovedAction = false;
-			allApprovedHaveLocalSummary = true;
-			hasMeetingTransitionSuccess = false;
-			pendingActionIds.clear();
-			localSummaries.clear();
-		}
-	};
+	bool invalidateChatBinding();
 
 	void loadProfileFromSettings();
 	void saveProfileToSettings() const;
 	void saveSpeechProfilesToSettings() const;
-	void resetExternalSpeechModelCacheIfNeeded(const QString &nextSttBaseUrl);
+	[[nodiscard]] bool resetProfileRequests(const QString &previousBaseUrl,
+		bool connectionChanged = true, bool modelsChanged = true, bool speechSharedConfigChanged = true);
+	[[nodiscard]] bool resetExternalSpeechModelCacheIfNeeded(const QString &nextSttBaseUrl);
+	[[nodiscard]] QString resolveDraftApiKey(const AgentProfile &draftProfile, const QString &draftApiKey);
 	void promoteFollowChatToCustomIfNeeded();
 	[[nodiscard]] QString dictationSecretId() const;
 	[[nodiscard]] QString dictationAppKeySecretId() const;
@@ -340,12 +317,7 @@ private:
 		const QString &nextId,
 		KeyStoragePolicy previousPolicy,
 		KeyStoragePolicy nextPolicy);
-	[[nodiscard]] AgentToolViewContext buildToolViewContext() const;
-	void trimStoredMessagesToLimit();
-	[[nodiscard]] QVector<AgentChatMessage> buildContextMessages(
-		int maxContextMessages,
-		int toolRound,
-		QVector<bool> *outFollowedByFailedTurn = nullptr) const;
+	[[nodiscard]] AgentToolViewContext buildToolViewContext(bool includeMeeting = true) const;
 	void dispatchChatRequest(const SessionGenerationToken &token, ChatBinding binding, int toolRound);
 	void handleCompletedToolCalls(
 		const SessionGenerationToken &token,
@@ -361,121 +333,91 @@ private:
 		const QString &localSummaryMessage);
 	void expireAllPendingActions(const QString &reason, bool meetingScopedOnly = false);
 	void expireActionsByIds(const QStringList &actionIds, const QString &reason);
+	struct ToolActionChange {
+		AgentPendingToolAction action;
+		QString toolId;
+		QString hostId;
+	};
+	[[nodiscard]] bool acceptsActionReceipt(const AgentPendingToolAction &action) const;
+	[[nodiscard]] QStringList pendingActionIds(bool meetingScopedOnly = false) const;
+	[[nodiscard]] QVector<ToolActionChange> commitExpiredActions(
+		const QStringList &ids, const QString &reason, bool revoked = false);
+	void publishToolActionChanges(const QVector<ToolActionChange> &changes);
 	[[nodiscard]] static bool isCrossDomainAccountScope(AgentToolScope scope);
 	void revokeAccountDataAuthorization(const QString &expireReason = QString());
 	void onCatalogWriteStateChanged();
-	void finalizeCatalogAction(AgentPendingToolAction &action);
+	bool finalizeCatalogAction(const QString &actionId);
 	bool finalizeActionOutcome(const QString &actionId, const ToolExecutionOutcome &outcome);
-	void updateToolMessageForAction(const QString &actionId, const QString &statusJson);
-	void finalizeThinkingForMessage(AgentChatMessage &message);
-	void updateToolInvocationPartForAction(
-		const QString &actionId,
-		AgentResponsePart::ToolState state,
-		const QString &pastTenseMessage,
-		const QString &resultSummary);
-	[[nodiscard]] QVector<AgentFollowupSuggestion> generateFollowupSuggestions(
-		int assistantMessageIndex);
+	void projectToolAction(AgentPendingToolAction action, const QString &statusJson,
+		AgentResponsePart::ToolState state, const QString &pastTenseMessage,
+		QVector<ToolActionChange> *batch = nullptr);
 	[[nodiscard]] cohavora::agent_core::MeetingToolFilter buildFollowupToolFilter() const;
-	[[nodiscard]] cohavora::agent_core::FollowupGenerationStamp currentFollowupStamp(
-		const QString &assistantMessageId = QString()) const;
-	void invalidateFollowups(bool bumpMeetingGen, bool bumpAuthGen, bool clearMemory);
+	void publishFollowupChanges(const QStringList &changed);
 	void flushPendingDeltas();
-	void resetStreamingBuffers();
 	void cancelActiveRequestWithReason(AgentChatMessage::Status terminalStatus, const QString &reason);
-	void onMeetingEnded();
+	void replaceMeeting(MeetingCoordinator *coordinator, bool ended);
 	void onAuthSessionChanged();
 	void loadAccountSessionsFromDisk();
-	void syncActiveSessionSnapshot(bool updateTimestamp = true) const;
-	void schedulePersistSessions();
-	void flushPersistSessions();
-	void finishHistoryWrite(quint64 revision);
-	void drainHistoryWrites();
-	bool removeSavedHistory();
+	[[nodiscard]] bool prepareSessionChange(const QString &reason, bool revokeAccess);
+	bool commitActiveSession(AgentChatMode previousMode, bool clearStored = false);
+	void saveSessionMetadata();
 	void historyPolicyChanged(bool previousPersist);
-	void setHistoryError(HistoryError error);
-	int indexOfSession(const QString &sessionId) const;
 	[[nodiscard]] bool validateE2eeForAttachments(
 		const QVector<AgentImageAttachment> &images,
 		const QVector<AgentContextChip> &chips);
+	QString appendUserMessage(const QString &text,
+		const QVector<AgentImageAttachment> &images,
+		const QVector<AgentContextChip> &contextChips);
 	bool restartFromUserIndex(
 		int userIndex,
 		const QString *editedText,
-		const QVector<AgentContextChip> *editedChips);
+		const QVector<AgentContextChip> *editedChips,
+		const QVector<AgentImageAttachment> *editedImages = nullptr,
+		QString *committedId = nullptr);
 	int indexOfMessage(const QString &id) const;
 	int indexOfPendingAction(const QString &actionId) const;
 
 	SessionManager &_sessionManager;
 	std::unique_ptr<QSettings> _settings;
 	AgentSecretStore _secretStore;
-	AgentSessionStore _sessionStore;
 	std::unique_ptr<IAgentTransport> _transport;
 	std::unique_ptr<IAgentSpeechTransport> _speechTransport;
 
 	AgentProfile _profile;
 	QVector<AgentProfile> _profiles;
 	AgentSecretStore::Status _lastSecretStatus = AgentSecretStore::Status::Empty;
-	QString _currentAccountKey;
-	QString _activeSessionId;
-	mutable QVector<AgentChatSessionData> _sessions;
-	QTimer _persistTimer;
-	std::future<bool> _historyWrite;
-	quint64 _historyRevision = 0;
-	bool _historyWriteQueued = false;
-	HistoryError _historyError = HistoryError::None;
-	bool _historyWritable = true;
-	// Retain a failed account's latest intent until it is selected and can retry.
-	struct UnsavedHistory {
-		AgentSessionStore::LoadedSessions snapshot;
-		HistoryError error = HistoryError::None;
-	};
-	QHash<QString, UnsavedHistory> _unsavedHistory;
-	QPointer<MeetingCoordinator> _meeting;
-	QVector<QMetaObject::Connection> _meetingConnections;
+	AgentChatMode _chatMode = AgentChatMode::Agent;
+	QVector<AgentChatMessage> _messages;
+	std::unique_ptr<detail::AgentChatSessions> _sessions;
+	std::unique_ptr<detail::AgentHistoryPersistence> _history;
+	std::unique_ptr<detail::AgentMeetingContextOwner> _meetingContext;
 	QPointer<MeetingCatalogController> _catalog;
 	QVector<QMetaObject::Connection> _catalogConnections;
-	std::optional<CatalogPrefetchWait> _catalogPrefetch;
 	QPointer<ContactCatalogController> _contacts;
 	QPointer<PresenceWatchController> _presence;
 	QPointer<CallInviteController> _callInvite;
 	QVector<QMetaObject::Connection> _contactConnections;
 	AgentHostSettingsBridge _hostSettings;
-	QHash<int, QString> _inFlightActionByGroup;
 
 	bool _sendMeetingContext = false;
-	AgentChatMode _chatMode = AgentChatMode::Agent;
 	AgentPermissionMode _permissionMode = AgentPermissionMode::Manual;
-	bool _e2eeAuthorized = false;
-	QString _e2eeAuthorizedMeetingId;
-	uint64_t _e2eeAuthorizedSession = 0;
 	bool _accountDataAuthorized = false;
 	QString _accountDataAuthorizedSessionId;
 	QString _accountDataAuthorizedOrigin;
 	uint64_t _accountDataAuthorizedAuthGen = 0;
 	uint64_t _accountDataAuthNonce = 0;
 
-	QVector<AgentChatMessage> _messages;
 	QVector<AgentPendingToolAction> _pendingActions;
-	QVector<AgentMeetingChatEntry> _recentMeetingChat;
-	QVector<AgentMeetingTranscriptEntry> _recentTranscripts;
-	QVariantMap _latestTelemetrySnapshot;
 	MeetingToolRegistry _toolRegistry;
-	QPointer<AgentRequestHandle> _activeHandle;
-	QPointer<AgentRequestHandle> _probeHandle;
+	detail::AgentChatRequestOwner _chatRequest{this};
+	detail::AgentToolDispatch _toolDispatch;
+	std::unique_ptr<detail::AgentEndpointRequests> _endpoints;
 	QPointer<AgentSpeechRequestHandle> _speechProbeHandle;
 	std::unique_ptr<IStreamingAsrSession> _speechProbeStreamSession;
 	QTimer _speechProbeTimer;
 	StreamingAsrFactory _speechStreamFactory;
 	uint64_t _speechProbeNonce = 0;
 	bool _speechProbePending = false;
-	QPointer<AgentModelListHandle> _modelsHandle;
-	QPointer<AgentModelListHandle> _sttModelsHandle;
-	QStringList _cachedModels;
-	QStringList _cachedSpeechModels;
-	QHash<QString, AgentModelCapabilities> _modelCapabilities;
-	QString _cachedExternalSpeechKey;
-	QStringList _cachedExternalSpeechModels;
-	QHash<QString, AgentModelCapabilities> _externalSttModelCapabilities;
-	int _lastFilteredNonChatModelCount = 0;
 	AgentSpeechSourceMode _speechSourceMode = AgentSpeechSourceMode::FollowChat;
 	AgentSpeechProtocolMode _followChatSpeechProtocol = AgentSpeechProtocolMode::Auto;
 	QString _followChatSpeechModel;
@@ -487,25 +429,11 @@ private:
 	int _dictationVadThresholdDb = -42;
 	int _dictationVadSilenceCommitMs = 600;
 	QString _dictationDeviceId;
-	QString _streamingMessageId;
-	QString _pendingDeltaBuffer;
-	QString _pendingReasoningBuffer;
-	qint64 _thinkingStartMs = 0;
-	QVector<AgentToolCall> _pendingToolCalls;
-	QVector<AgentThinkingBlock> _pendingThinkingBlocks;
+	std::unique_ptr<detail::AgentResponseStream> _responseStream;
 	QTimer _deltaFlushTimer;
 
-	uint64_t _meetingAttachmentGeneration = 0;
-	uint64_t _requestNonce = 0;
 	uint64_t _conversationNonce = 0;
-	uint64_t _followupMeetingGen = 1;
-	uint64_t _followupAuthGen = 1;
-	cohavora::agent_core::FollowupEngine _followupEngine;
-	cohavora::agent_core::FollowupTagStreamFilter _fallbackFollowupFilter;
-	bool _streamFollowupFilteredByTransport = false;
-	cohavora::agent_core::FollowupParseResult _pendingModelFollowups;
-	SessionGenerationToken _activeRequestToken;
-	PendingToolRoundState _activeToolRound;
+	std::unique_ptr<detail::AgentFollowupSession> _followups;
 };
 
 } // namespace OpenMeeting

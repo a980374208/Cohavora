@@ -20,6 +20,10 @@ namespace OpenMeeting {
 
 namespace mc_detail {
 
+void SetStatsSamplingOnStrand(livekit::telemetry::SessionTelemetry &telemetry,
+                               const std::shared_ptr<livekit::Room> &room,
+                               bool enabled);
+
 inline void EmitTransferTerminal(livekit::diagnostic::Context context,
                                  const QString &mediaType,
                                  livekit::diagnostic::TransferDirection direction,
@@ -98,6 +102,10 @@ class MeetingCoordinator::CoordinatorRoomListener : public livekit::detail::Serv
 public:
     CoordinatorRoomListener(MeetingCoordinator *c,
                             const std::shared_ptr<MeetingSessionRuntime> &session);
+
+    static void deliverTelemetryOnUiThread(
+        MeetingCoordinator* self, uint64_t generation,
+        livekit::telemetry::SessionTelemetry::SnapshotPtr current);
 
     bool ConsumesParticipantEvents() const override;
     void OnServerControlAccepted(const livekit::SenderContext &sender,

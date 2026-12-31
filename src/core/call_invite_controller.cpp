@@ -292,7 +292,7 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
         if (!startRes.send_cancel_call_id.empty()) {
             const QString cancelId = QString::fromStdString(startRes.send_cancel_call_id);
             self->_activeCall = sess;
-            const auto early = self->_earlyTerminalEvents.take(cancelId);
+            const auto early = self->takeEarlyTerminalEvent(sess);
             if (const auto *reason = std::get_if<CallEndReason>(&early)) {
                 self->transitionToIdle(cancelId, *reason);
                 return;
@@ -313,14 +313,21 @@ bool CallInviteController::startDirectCall(const QString &calleeUserId, CallMedi
         self->_activeCall = sess;
         self->_state = toQtCallState(startRes.phase);
         // The event stream and the start response can arrive in either order.
-        auto early = self->_earlyTerminalEvents.take(sess.callId);
-        self->_earlyTerminalEvents.clear();
+        auto early = self->takeEarlyTerminalEvent(sess);
         if (const auto *accepted = std::get_if<CallAcceptedEvent>(&early)) {
             self->handleCallAcceptedEvent(*accepted);
             return;
         }
         if (const auto *reason = std::get_if<CallEndReason>(&early)) {
             self->transitionToIdle(sess.callId, *reason);
+            return;
+        }
+        if (std::holds_alternative<UnconfirmedTerminal>(early)) {
+            self->cancelOutgoingCall();
+            if (self && self->_session.authGeneration() == authGen &&
+                (self->_callGeneration == callGen || self->_state == CallControllerState::Idle)) {
+                emit self->errorMessage(QCoreApplication::translate("MeetingUI", "Could not confirm call status."));
+            }
             return;
         }
         self->startCountdown(resolveClampedTimeoutMs(sess, startRes.timeout_ms));
@@ -827,10 +834,61 @@ void CallInviteController::handleCallTimeoutEvent(const CallSession &session) {
 void CallInviteController::rememberEarlyTerminalEvent(const CallSession &session, TerminalEvent event) {
     if (!_activeCall || session.callId.isEmpty() || session.mode != CallMode::Direct ||
         session.callerUserId != _activeCall->callerUserId || session.calleeUserId != _activeCall->calleeUserId) return;
-    constexpr qsizetype kMaxEarlyTerminalEvents = 16;
-    if (_earlyTerminalEvents.size() < kMaxEarlyTerminalEvents && !_earlyTerminalEvents.contains(session.callId)) {
-        _earlyTerminalEvents.insert(session.callId, std::move(event));
+    constexpr std::size_t kMaxPerTier = 16;
+    auto &buffer = _earlyTerminalEvents;
+    const auto matches = [&](const auto &item) { return item.id == session.callId; };
+    if (std::any_of(buffer.recent.begin(), buffer.recent.end(), matches) ||
+        std::any_of(buffer.evicted.begin(), buffer.evicted.end(), matches)) return;
+
+    // A rejection is lossless in the compact tier. Preserve the only usable join
+    // credentials first, then prefer newer server creation times, with FIFO ties.
+    EarlyTerminals::Record incoming{session.callId, session.createdAtMs, std::move(event)};
+    if (buffer.recent.size() < kMaxPerTier) {
+        buffer.recent.push_back(std::move(incoming));
+        return;
     }
+    const auto priority = [](const EarlyTerminals::Record &item) {
+        const auto *accepted = std::get_if<CallAcceptedEvent>(&item.event);
+        const bool canJoin = accepted && accepted->liveKit &&
+            !accepted->liveKit->url.isEmpty() && !accepted->liveKit->token.isEmpty();
+        return std::pair{canJoin, item.createdAtMs};
+    };
+    auto displaced = std::min_element(buffer.recent.begin(), buffer.recent.end(),
+        [&](const auto &a, const auto &b) { return priority(a) < priority(b); });
+    if (priority(*displaced) <= priority(incoming)) {
+        std::swap(incoming, *displaced);
+        std::rotate(displaced, displaced + 1, buffer.recent.end());
+    }
+
+    // Keep only an ID, timestamp and end reason for displaced calls, never extra credentials.
+    // Beyond this second bound track whether a response can still be proven unrelated.
+    if (buffer.evicted.size() == kMaxPerTier) {
+        const auto lost = buffer.evicted.front().createdAtMs;
+        if (lost <= 0) buffer.discardedWithoutTime = true;
+        else buffer.discardedThroughMs = std::max(buffer.discardedThroughMs, lost);
+        buffer.evicted.erase(buffer.evicted.begin());
+    }
+    const auto *reason = std::get_if<CallEndReason>(&incoming.event);
+    buffer.evicted.push_back({std::move(incoming.id), incoming.createdAtMs,
+                              reason ? std::optional(*reason) : std::nullopt});
+}
+
+CallInviteController::TerminalEvent CallInviteController::takeEarlyTerminalEvent(const CallSession &session) {
+    // The start response resolves the only pending call. Discard all unrelated outcomes.
+    auto events = std::exchange(_earlyTerminalEvents, {});
+    for (auto &item : events.recent) {
+        if (item.id == session.callId) return std::move(item.event);
+    }
+    for (const auto &item : events.evicted) {
+        if (item.id != session.callId) continue;
+        if (item.reason) return *item.reason;
+        return UnconfirmedTerminal{};
+    }
+    if (events.discardedWithoutTime ||
+        (events.discardedThroughMs > 0 && session.createdAtMs <= events.discardedThroughMs)) {
+        return UnconfirmedTerminal{};
+    }
+    return {};
 }
 
 void CallInviteController::handleCallEndedEvent(const CallSession &session, CallEndReason reason) {
@@ -891,7 +949,7 @@ void CallInviteController::handleCountdownTimer() {
 void CallInviteController::resetForAuthChange() {
     const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
     _callGeneration = resetRes.call_generation;
-    _earlyTerminalEvents.clear();
+    _earlyTerminalEvents = {};
     _ringtone.stop();
     stopCountdown();
     _entryReservation.reset();
@@ -908,7 +966,7 @@ void CallInviteController::transitionToIdle(const QString &endedCallId, CallEndR
     const QString endedId = endedCallId;
     const auto resetRes = _coordinator.SetAuthGeneration(_session.authGeneration());
     _callGeneration = resetRes.call_generation;
-    _earlyTerminalEvents.clear();
+    _earlyTerminalEvents = {};
     _ringtone.stop();
     stopCountdown();
     _entryReservation.reset();

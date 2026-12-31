@@ -706,6 +706,37 @@ void UserEventStreamClient::sendPresenceWatch(
     sendJsonFrame(frame);
 }
 
+void UserEventStreamClient::sendGuildWatch(const QStringList &guildIds) {
+    QStringList deduped;
+    deduped.reserve(std::min<int>(guildIds.size(), static_cast<int>(cohavora::net_protocol::kMaxGuildWatchIds)));
+    for (const auto &raw : guildIds) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty() || deduped.contains(trimmed)) continue;
+        deduped.push_back(trimmed);
+        if (static_cast<size_t>(deduped.size()) >= cohavora::net_protocol::kMaxGuildWatchIds) {
+            break;
+        }
+    }
+    _cachedGuildWatch = std::move(deduped);
+    _hasGuildWatch = true;
+    sendCachedGuildWatchIfConnected();
+}
+
+void UserEventStreamClient::sendCachedGuildWatchIfConnected() {
+    if (!_hasGuildWatch || _state != EventStreamState::Connected) {
+        return;
+    }
+    std::vector<std::string> stdIds;
+    stdIds.reserve(static_cast<size_t>(_cachedGuildWatch.size()));
+    for (const auto &id : _cachedGuildWatch) {
+        stdIds.push_back(id.toUtf8().toStdString());
+    }
+    const std::string payload = cohavora::net_protocol::BuildGuildWatchFrameJson(stdIds);
+    if (!payload.empty()) {
+        _transport->sendText(payload);
+    }
+}
+
 void UserEventStreamClient::ingestRawTextFrameForTesting(const QString &text, quint64 expectedAuthGeneration) {
     dispatchFrameOnUiThread(text, expectedAuthGeneration);
 }
@@ -715,8 +746,10 @@ void UserEventStreamClient::handleSessionReset() {
     _startedAuthGen = 0;
     _hasFixedWatch = false;
     _hasViewportWatch = false;
+    _hasGuildWatch = false;
     _cachedFixedWatch.clear();
     _cachedViewportWatch.clear();
+    _cachedGuildWatch.clear();
     _transport->updateSinceSeq(0, /*forceReset=*/true);
     _transport->stopConnection();
     setState(EventStreamState::Disconnected);
@@ -811,6 +844,7 @@ void UserEventStreamClient::dispatchSingleEvent(const ParsedEventFrame &frame, q
         }
         emit helloReceived(hello);
         if (!current()) return;
+        sendCachedGuildWatchIfConnected();
         if (!hello.syncResetRequired) {
             for (size_t i = 0; i < hello.missedEvents.size(); ++i) {
                 const auto &missedObj = hello.missedEvents[i];
@@ -953,6 +987,42 @@ void UserEventStreamClient::deliverEvent(const ParsedEventFrame &frame) {
     }
     if (t == QStringLiteral("call.timeout")) {
         emit callTimeout(parseCallSession(frame.payload));
+        return;
+    }
+    if (t == QStringLiteral("guild.joined")) {
+        emit guildJoined(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("guild.left")) {
+        emit guildLeft(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("guild.structure_updated")) {
+        emit guildStructureUpdated(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("guild.member_role_updated")) {
+        emit guildMemberRoleUpdated(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("guild.voice_state_updated")) {
+        emit guildVoiceStateUpdated(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("channel.message_created")) {
+        emit channelMessageCreated(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("channel.message_updated")) {
+        emit channelMessageUpdated(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("channel.message_deleted")) {
+        emit channelMessageDeleted(frame.payload);
+        return;
+    }
+    if (t == QStringLiteral("dm.message_created")) {
+        emit dmMessageCreated(frame.payload);
         return;
     }
 }

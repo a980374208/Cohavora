@@ -2,11 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/agent/agent_coordinator.h"
-#include "assistant_prompt.h"
 
 #include "src/core/local_archive_cipher.h"
 
 #include "src/agent/agent_speech_probe_audio.h"
+#include "src/agent/detail/agent_speech_catalog.h"
+#include "src/agent/detail/agent_action_receipt.h"
+#include "src/agent/detail/agent_chat_sessions.h"
+#include "src/agent/detail/agent_endpoint_requests.h"
+#include "src/agent/detail/agent_followup_session.h"
+#include "src/agent/detail/agent_history_persistence.h"
+#include "src/agent/detail/agent_meeting_context_owner.h"
+#include "src/agent/detail/agent_request_history.h"
+#include "src/agent/detail/agent_response_stream.h"
+#include "src/agent/detail/agent_speech_probe.h"
+#include "src/agent/detail/agent_translation_target.h"
 #include "src/agent/openai_compatible_transport.h"
 #include "src/core/call_invite_controller.h"
 #include "src/core/contact_catalog_controller.h"
@@ -39,10 +49,7 @@ constexpr auto kSpeechProfilesIdsKey = "agent/speech/profiles/ids";
 constexpr auto kSpeechProfilesActiveIdKey = "agent/speech/profiles/activeId";
 constexpr auto kDefaultSpeechResourceId = "volc.seedasr.sauc.duration";
 constexpr int kDeltaCoalesceIntervalMs = 40;
-constexpr int kMaxStoredMessages = 100;
-constexpr int kMaxStoredChatEntries = 50;
-constexpr int kMaxStoredTranscriptEntries = 100;
-constexpr int kMaxToolRounds = 4;
+constexpr int kMaxToolRounds = detail::AgentToolDispatch::maxRounds;
 
 std::unique_ptr<QSettings> makeDefaultAgentSettings() {
 	auto settings = std::make_unique<QSettings>();
@@ -318,281 +325,13 @@ QString extractToolResultSummary(const QString &jsonText, int maxLen = 120) {
 	return (trimmed.size() > maxLen) ? (trimmed.left(maxLen - 3) + QStringLiteral("...")) : trimmed;
 }
 
-QString endpointHostLower(const QString &baseUrl) {
-	const AgentEndpointDecision ep = evaluateAgentSpeechEndpoint(baseUrl);
-	return ep.allowed ? ep.normalizedUrl.host().toLower() : QString();
-}
+using speech_catalog::isStandardDashScopeHost;
 
-bool isStandardDashScopeHost(const QUrl &url) {
-	return isDashScopeAgentHost(url) && !isBailianPlanAgentHost(url);
-}
-
-QString defaultModelForProtocol(AgentSpeechProtocolMode proto) {
-	switch (proto) {
-	case AgentSpeechProtocolMode::OpenAiRealtimeWs:
-		return QStringLiteral("gpt-live-transcribe");
-	case AgentSpeechProtocolMode::DashScopeInferenceWs:
-		return QStringLiteral("paraformer-realtime-v2");
-	case AgentSpeechProtocolMode::DashScopeQwenRealtimeWs:
-		return QStringLiteral("qwen3-asr-flash-realtime");
-	case AgentSpeechProtocolMode::DeepgramWs:
-		return QStringLiteral("nova-3");
-	case AgentSpeechProtocolMode::AssemblyAiV3Ws:
-		return QStringLiteral("assemblyai-stt-3-7-realtime");
-	case AgentSpeechProtocolMode::VolcengineBigModelWs:
-		return QStringLiteral("bigmodel");
-	case AgentSpeechProtocolMode::ElevenLabsScribeWs:
-		return QStringLiteral("scribe_v3_live");
-	case AgentSpeechProtocolMode::XaiSttWs:
-		return QStringLiteral("grok-voice-transcribe-2.0");
-	case AgentSpeechProtocolMode::GeminiLiveWs:
-		return QStringLiteral("gemini-3.5-transcribe-live");
-	default:
-		return {};
-	}
-}
-
-QStringList suggestedModelsForStreamingProtocol(AgentSpeechProtocolMode proto) {
-	switch (proto) {
-	case AgentSpeechProtocolMode::OpenAiRealtimeWs:
-		return {
-			QStringLiteral("gpt-live-transcribe"),
-			QStringLiteral("gpt-realtime-whisper"),
-			QStringLiteral("gpt-4o-transcribe"),
-			QStringLiteral("gpt-4o-mini-transcribe"),
-			QStringLiteral("whisper-1"),
-		};
-	case AgentSpeechProtocolMode::DashScopeInferenceWs:
-		return {
-			QStringLiteral("paraformer-realtime-v2"),
-			QStringLiteral("fun-asr-realtime"),
-			QStringLiteral("paraformer-realtime-8k-v2"),
-		};
-	case AgentSpeechProtocolMode::DashScopeQwenRealtimeWs:
-		return {
-			QStringLiteral("qwen3-asr-flash-realtime"),
-		};
-	case AgentSpeechProtocolMode::DeepgramWs:
-		return {
-			QStringLiteral("nova-3"),
-			QStringLiteral("nova-2"),
-		};
-	case AgentSpeechProtocolMode::AssemblyAiV3Ws:
-		return {
-			QStringLiteral("assemblyai-stt-3-7-realtime"),
-			QStringLiteral("assemblyai-stt-3-7-realtime-agent"),
-			QStringLiteral("universal-3-6-pro"),
-			QStringLiteral("u3-rt-pro"),
-			QStringLiteral("universal-streaming-multilingual"),
-		};
-	case AgentSpeechProtocolMode::VolcengineBigModelWs:
-		return {
-			QStringLiteral("bigmodel"),
-		};
-	case AgentSpeechProtocolMode::ElevenLabsScribeWs:
-		return {
-			QStringLiteral("scribe_v3_live"),
-			QStringLiteral("scribe_v2_realtime"),
-		};
-	case AgentSpeechProtocolMode::XaiSttWs:
-		return {
-			QStringLiteral("grok-voice-transcribe-2.0"),
-		};
-	case AgentSpeechProtocolMode::GeminiLiveWs:
-		return {
-			QStringLiteral("gemini-3.5-transcribe-live"),
-		};
-	default:
-		return {};
-	}
-}
-
-bool modelMatchesStreamingProtocol(const QString &modelId, AgentSpeechProtocolMode proto) {
-	QString model = modelId.trimmed().toLower();
-	if (model.isEmpty()) {
-		return false;
-	}
-	const int slash = model.lastIndexOf(QLatin1Char('/'));
-	if (slash >= 0 && slash + 1 < model.size()) {
-		model = model.mid(slash + 1);
-	}
-	const bool dashInf = model.startsWith(QStringLiteral("paraformer-realtime")) ||
-		model.startsWith(QStringLiteral("fun-asr-realtime")) ||
-		model.startsWith(QStringLiteral("gummy-realtime")) ||
-		(model.contains(QStringLiteral("qwen")) &&
-		 model.contains(QStringLiteral("asr")) &&
-		 (model.contains(QStringLiteral("stream")) ||
-		  model.endsWith(QStringLiteral("-message"))));
-	const bool dashQwen = model.contains(QStringLiteral("qwen")) &&
-		model.contains(QStringLiteral("asr")) &&
-		model.contains(QStringLiteral("realtime"));
-	switch (proto) {
-	case AgentSpeechProtocolMode::DashScopeInferenceWs:
-		return dashInf;
-	case AgentSpeechProtocolMode::DashScopeQwenRealtimeWs:
-		return dashQwen;
-	case AgentSpeechProtocolMode::OpenAiRealtimeWs: {
-		if (!model.contains(QStringLiteral("-diarize")) &&
-			(model == QStringLiteral("gpt-4o-transcribe") ||
-			 model.startsWith(QStringLiteral("gpt-4o-transcribe-")) ||
-			 model == QStringLiteral("gpt-4o-mini-transcribe") ||
-			 model.startsWith(QStringLiteral("gpt-4o-mini-transcribe-")) ||
-			 model.contains(QStringLiteral("-live-transcribe")) ||
-			 model.contains(QStringLiteral("-realtime-whisper")) ||
-			 model == QStringLiteral("whisper-1"))) {
-			return true;
-		}
-		if (!dashInf && !dashQwen &&
-			!isElevenLabsScribeRealtimeModelId(model) &&
-			!isGeminiLiveTranscribeModelId(model)) {
-			const AgentSpeechModelInfo info = classifySpeechModel(modelId);
-			return info.kind == AgentSpeechModelKind::RealtimeStream && info.dedicatedAsr;
-		}
-		return false;
-	}
-	case AgentSpeechProtocolMode::DeepgramWs:
-		return model.startsWith(QStringLiteral("nova-")) ||
-			model == QStringLiteral("nova") ||
-			model == QStringLiteral("enhanced") ||
-			model.startsWith(QStringLiteral("enhanced-")) ||
-			model == QStringLiteral("base") ||
-			model.startsWith(QStringLiteral("base-"));
-	case AgentSpeechProtocolMode::AssemblyAiV3Ws:
-		return model.startsWith(QStringLiteral("assemblyai-stt-")) ||
-			model.startsWith(QStringLiteral("universal-")) ||
-			model.startsWith(QStringLiteral("u3-")) ||
-			model.startsWith(QStringLiteral("whisper-rt"));
-	case AgentSpeechProtocolMode::VolcengineBigModelWs:
-		return model.contains(QStringLiteral("bigmodel")) ||
-			model.contains(QStringLiteral("seedasr"));
-	case AgentSpeechProtocolMode::ElevenLabsScribeWs:
-		return model.startsWith(QStringLiteral("scribe")) &&
-			(model.contains(QStringLiteral("realtime")) ||
-			 model.contains(QStringLiteral("live")));
-	case AgentSpeechProtocolMode::XaiSttWs:
-		return model == QStringLiteral("grok-stt") ||
-			model.startsWith(QStringLiteral("grok-stt-")) ||
-			model.startsWith(QStringLiteral("grok-voice-transcribe"));
-	case AgentSpeechProtocolMode::GeminiLiveWs:
-		return isGeminiLiveTranscribeModelId(model) ||
-			model.startsWith(QStringLiteral("gemini-live")) ||
-			(model.startsWith(QStringLiteral("gemini-")) &&
-			 (model.endsWith(QStringLiteral("-live")) ||
-			  model.contains(QStringLiteral("-live-"))));
-	default:
-		return false;
-	}
-}
-
-QString fallbackDefaultSpeechModelForHost(const QString &hostLower) {
-	if (isDeepgramAgentHost(hostLower)) {
-		return QStringLiteral("nova-3");
-	}
-	if (isAssemblyAiStreamingHost(hostLower)) {
-		return QStringLiteral("assemblyai-stt-3-7-realtime");
-	}
-	if (isVolcengineSpeechHost(hostLower)) {
-		return QStringLiteral("bigmodel");
-	}
-	if (isVolcengineArkHost(hostLower)) {
-		return QStringLiteral("doubao-seed-2-1-lite-260915");
-	}
-	if (isElevenLabsAgentHost(hostLower)) {
-		return QStringLiteral("scribe_v3");
-	}
-	if (isXaiAgentHost(hostLower)) {
-		return QStringLiteral("grok-voice-transcribe-2.0");
-	}
-	if (isGoogleGeminiAgentHost(hostLower)) {
-		return QStringLiteral("gemini-3.5-transcribe");
-	}
-	if (isGroqAgentHost(hostLower)) {
-		return QStringLiteral("whisper-large-v3-turbo");
-	}
-	if (isOpenAiAgentHost(hostLower)) {
-		return QStringLiteral("gpt-transcribe");
-	}
-	if (isSiliconFlowAgentHost(hostLower)) {
-		return QStringLiteral("FunAudioLLM/SenseVoiceSmall");
-	}
-	if (isDashScopeAgentHost(hostLower)) {
-		return QStringLiteral("qwen3-asr-flash");
-	}
-	return QStringLiteral("whisper-1");
-}
-
-QString pickDefaultSpeechModelFromCatalog(
-		const QStringList &catalog,
-		const QString &hostLower,
-		const QHash<QString, AgentModelCapabilities> &caps) {
-	const QStringList preferred = [&]() -> QStringList {
-		if (isGroqAgentHost(hostLower)) {
-			return {
-				QStringLiteral("whisper-large-v3-turbo"),
-				QStringLiteral("whisper-large-v3"),
-			};
-		}
-		if (isSiliconFlowAgentHost(hostLower)) {
-			return {
-				QStringLiteral("FunAudioLLM/SenseVoiceSmall"),
-				QStringLiteral("TeleAI/TeleSpeechASR"),
-			};
-		}
-		if (isDashScopeAgentHost(hostLower)) {
-			return {
-				QStringLiteral("qwen3-asr-flash"),
-			};
-		}
-		if (isVolcengineArkHost(hostLower)) {
-			return {
-				QStringLiteral("doubao-seed-2-1-lite-260915"),
-				QStringLiteral("doubao-seed-2-0-lite-260428"),
-				QStringLiteral("doubao-seed-2-0-mini-260428"),
-			};
-		}
-		if (isXaiAgentHost(hostLower)) {
-			return {
-				QStringLiteral("grok-voice-transcribe-2.0"),
-				QStringLiteral("grok-stt-2.0"),
-				QStringLiteral("grok-stt"),
-			};
-		}
-		if (isGoogleGeminiAgentHost(hostLower)) {
-			return {
-				QStringLiteral("gemini-3.5-transcribe"),
-			};
-		}
-		return {
-			QStringLiteral("gpt-transcribe"),
-			QStringLiteral("gpt-4o-mini-transcribe"),
-			QStringLiteral("gpt-4o-transcribe"),
-			QStringLiteral("whisper-1"),
-			QStringLiteral("whisper-large-v3-turbo"),
-		};
-	}();
-	for (const QString &p : preferred) {
-		for (const QString &m : catalog) {
-			if (m.compare(p, Qt::CaseInsensitive) == 0 &&
-				classifySpeechModel(m, hostLower, caps.value(m)).usableForDictation) {
-				return m;
-			}
-		}
-	}
-	// Prefer dedicated synchronous recognition models; realtime streaming, async file transcription, and audio-understanding-only families are uniformly excluded by classifySpeechModel.
-	for (const QString &m : catalog) {
-		const AgentSpeechModelInfo info = classifySpeechModel(m, hostLower, caps.value(m));
-		if (info.dedicatedAsr && info.usableForDictation) {
-			return m;
-		}
-	}
-	for (const QString &m : catalog) {
-		const AgentSpeechModelInfo info = classifySpeechModel(m, hostLower, caps.value(m));
-		if (info.catalogMember && info.usableForDictation) {
-			return m;
-		}
-	}
-	// When no usable synchronous dictation model exists in the catalog, never blindly pick the first item; fall back to a safe endpoint-specific default instead.
-	return fallbackDefaultSpeechModelForHost(hostLower);
+// A transport may synchronously dispose of the coordinator from cancel/abort.
+[[nodiscard]] bool cancelSpeechProbeBeforeChange(AgentCoordinator *coordinator) {
+	const QPointer<AgentCoordinator> self(coordinator);
+	coordinator->cancelSpeechProbe();
+	return !self.isNull();
 }
 
 QByteArray buildSpeechProbeWav() {
@@ -614,35 +353,22 @@ AgentCoordinator::AgentCoordinator(
 	, _sessionManager(sessionManager)
 	, _settings(settings ? std::move(settings) : makeDefaultAgentSettings())
 	, _secretStore(*_settings)
-	, _sessionStore(AgentSessionStore::resolveBaseDirectory(*_settings))
-	, _transport(transport ? std::move(transport) : std::make_unique<OpenAiCompatibleTransport>()) {
+	, _transport(transport ? std::move(transport) : std::make_unique<OpenAiCompatibleTransport>())
+	, _sessions(std::make_unique<detail::AgentChatSessions>(_messages, _chatMode))
+	, _history(std::make_unique<detail::AgentHistoryPersistence>(*_settings, _profile,
+		[this] { return _sessions->snapshot(); },
+		[this] { emit historyStorageChanged(); }))
+	, _meetingContext(std::make_unique<detail::AgentMeetingContextOwner>())
+	, _endpoints(std::make_unique<detail::AgentEndpointRequests>(this, sessionManager, *_transport))
+	, _followups(std::make_unique<detail::AgentFollowupSession>(
+		_sessions->activeId(), _conversationNonce, _messages, _pendingActions)) {
 	_settings->setFallbacksEnabled(false);
 
 	_deltaFlushTimer.setSingleShot(true);
 	_deltaFlushTimer.setInterval(kDeltaCoalesceIntervalMs);
-	connect(&_deltaFlushTimer, &QTimer::timeout, this, &AgentCoordinator::flushPendingDeltas);
-
-	_persistTimer.setSingleShot(true);
-	_persistTimer.setInterval(250);
-	connect(&_persistTimer, &QTimer::timeout, this, &AgentCoordinator::flushPersistSessions);
-
-	_speechProbeTimer.setSingleShot(true);
-	_speechProbeTimer.setInterval(10000);
-	connect(&_speechProbeTimer, &QTimer::timeout, this, [this] {
-		if (!_speechProbeStreamSession && !_speechProbePending) {
-			return;
-		}
-		cancelSpeechProbe();
-		emit speechProbeFinished(
-			false,
-			QCoreApplication::translate("MeetingUI", "WebSocket speech connection test timed out."));
-	});
+	connect(&_deltaFlushTimer, &QTimer::timeout, this, [this] { flushPendingDeltas(); });
 
 	loadProfileFromSettings();
-	_currentAccountKey = AgentSessionStore::accountScopeKey(
-		_sessionManager.isLoggedIn(),
-		_sessionManager.userId(),
-		_sessionManager.serverBaseUrl());
 	loadAccountSessionsFromDisk();
 
 	connect(&_sessionManager, &SessionManager::authenticationReset,
@@ -655,27 +381,12 @@ AgentCoordinator::AgentCoordinator(
 
 AgentCoordinator::~AgentCoordinator() {
 	_deltaFlushTimer.stop();
-	_persistTimer.stop();
-	_activeToolRound.reset();
-	if (_catalogPrefetch) {
-		disconnect(_catalogPrefetch->historyConnection);
-		disconnect(_catalogPrefetch->connection);
-	}
-	if (_activeHandle) {
-		_activeHandle->disconnect(this);
-		_activeHandle->cancel();
-	}
-	drainHistoryWrites();
-	cancelProbe();
+	if (_chatRequest.active()) _history->schedule();
+	_toolDispatch.reset();
+	_chatRequest.cancel();
+	_history->retire(false);
+	_endpoints->reset();
 	cancelSpeechProbe();
-	if (_modelsHandle) {
-		_modelsHandle->disconnect(this);
-		_modelsHandle->cancel();
-	}
-	if (_sttModelsHandle) {
-		_sttModelsHandle->disconnect(this);
-		_sttModelsHandle->cancel();
-	}
 }
 
 void AgentCoordinator::loadProfileFromSettings() {
@@ -804,6 +515,18 @@ void AgentCoordinator::saveSpeechProfilesToSettings() const {
 	_settings->sync();
 }
 
+bool AgentCoordinator::resetProfileRequests(const QString &previousBaseUrl,
+		bool connectionChanged, bool modelsChanged, bool speechSharedConfigChanged) {
+	const QPointer<AgentCoordinator> self(this);
+	const QString effectiveSttUrl = dictationSttBaseUrl();
+	const bool cancelSharedSpeech = speechSharedConfigChanged && (effectiveSttUrl.isEmpty() ||
+		isSameSpeechOrigin(effectiveSttUrl, previousBaseUrl) ||
+		isSameSpeechOrigin(effectiveSttUrl, _profile.baseUrl));
+	_endpoints->resetChat(connectionChanged, modelsChanged);
+	if (self && cancelSharedSpeech) cancelSpeechProbe();
+	return !self.isNull();
+}
+
 void AgentCoordinator::setProfile(const AgentProfile &profile) {
 	const KeyStoragePolicy previousPolicy = _profile.keyStorage;
 	const bool previousPersist = _profile.persistChatHistory;
@@ -848,41 +571,21 @@ void AgentCoordinator::setProfile(const AgentProfile &profile) {
 		_profile.id != next.id ||
 		_profile.baseUrl != next.baseUrl ||
 		_profile.customHeaders != next.customHeaders;
-	const QString effectiveSttUrl = dictationSttBaseUrl();
-	const bool speechUsesChatHost =
-		effectiveSttUrl.isEmpty() ||
-		isSameSpeechOrigin(effectiveSttUrl, previousBaseUrl) ||
-		isSameSpeechOrigin(effectiveSttUrl, next.baseUrl);
 	const bool listMetaChanged =
 		(previousId != next.id) ||
 		(previousName != next.name) ||
 		(previousCount != _profiles.size());
 	_profile = next;
 	if (connectionChanged) {
-		invalidateChatBinding();
+		if (!invalidateChatBinding()) return;
 	}
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		const QPointer<AgentCoordinator> self(this);
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+		if (!self) return;
 	}
-	if (connectionChanged) {
-		cancelProbe();
-	}
-	if (speechSharedConfigChanged && speechUsesChatHost) {
-		cancelSpeechProbe();
-	}
-	if (endpointOrProtocolChanged) {
-		if (_modelsHandle) {
-			_modelsHandle->disconnect(this);
-			_modelsHandle->cancel();
-			_modelsHandle->deleteLater();
-			_modelsHandle.clear();
-		}
-		_cachedModels.clear();
-		_cachedSpeechModels.clear();
-		_modelCapabilities.clear();
-		_lastFilteredNonChatModelCount = 0;
-	}
+	if (!resetProfileRequests(previousBaseUrl, connectionChanged, endpointOrProtocolChanged, speechSharedConfigChanged)) return;
 
 	// If switching from EncryptedStore to MemoryOnly while a key exists, purge disk blob
 	// while keeping the in-session memory secret (Chat key for the edited profile, and speech profile keys
@@ -966,30 +669,16 @@ QString AgentCoordinator::createProfile(const QString &displayName, const AgentP
 	_profiles.push_back(created);
 	const bool previousPersist = _profile.persistChatHistory;
 	_profile = created;
-	invalidateChatBinding();
+	if (!invalidateChatBinding()) return {};
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		const QPointer<AgentCoordinator> self(this);
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+		if (!self) return {};
 	}
 
-	cancelProbe();
-	const QString effectiveSttUrl = dictationSttBaseUrl();
-	if (effectiveSttUrl.isEmpty() ||
-		isSameSpeechOrigin(effectiveSttUrl, previousBaseUrl) ||
-		isSameSpeechOrigin(effectiveSttUrl, _profile.baseUrl)) {
-		cancelSpeechProbe();
-	}
-	if (_modelsHandle) {
-		_modelsHandle->disconnect(this);
-		_modelsHandle->cancel();
-		_modelsHandle->deleteLater();
-		_modelsHandle.clear();
-	}
-	_cachedModels.clear();
-	_cachedSpeechModels.clear();
-	_modelCapabilities.clear();
-	_lastFilteredNonChatModelCount = 0;
+	if (!resetProfileRequests(previousBaseUrl)) return {};
 
 	_lastSecretStatus = _secretStore.loadApiKey(_profile.id, _profile.keyStorage).status;
 	saveProfileToSettings();
@@ -1012,30 +701,16 @@ bool AgentCoordinator::switchProfile(const QString &profileId) {
 	const AgentProfile next = normalizeProfileValues(*targetOpt, targetOpt->id);
 	const bool previousPersist = _profile.persistChatHistory;
 	_profile = next;
-	invalidateChatBinding();
+	if (!invalidateChatBinding()) return false;
 	historyPolicyChanged(previousPersist);
 	_sendMeetingContext = _profile.sendMeetingContextByDefault;
 	if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+		const QPointer<AgentCoordinator> self(this);
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+		if (!self) return false;
 	}
 
-	cancelProbe();
-	const QString effectiveSttUrl = dictationSttBaseUrl();
-	if (effectiveSttUrl.isEmpty() ||
-		isSameSpeechOrigin(effectiveSttUrl, previousBaseUrl) ||
-		isSameSpeechOrigin(effectiveSttUrl, _profile.baseUrl)) {
-		cancelSpeechProbe();
-	}
-	if (_modelsHandle) {
-		_modelsHandle->disconnect(this);
-		_modelsHandle->cancel();
-		_modelsHandle->deleteLater();
-		_modelsHandle.clear();
-	}
-	_cachedModels.clear();
-	_cachedSpeechModels.clear();
-	_modelCapabilities.clear();
-	_lastFilteredNonChatModelCount = 0;
+	if (!resetProfileRequests(previousBaseUrl)) return false;
 
 	_lastSecretStatus = _secretStore.loadApiKey(_profile.id, _profile.keyStorage).status;
 	saveProfileToSettings();
@@ -1069,29 +744,15 @@ bool AgentCoordinator::deleteProfile(const QString &profileId) {
 	if (deletingActive) {
 		const bool previousPersist = _profile.persistChatHistory;
 		_profile = normalizeProfileValues(_profiles.front(), _profiles.front().id);
-		invalidateChatBinding();
+		if (!invalidateChatBinding()) return false;
 		historyPolicyChanged(previousPersist);
 		_sendMeetingContext = _profile.sendMeetingContextByDefault;
 		if (!previousBaseUrl.trimmed().isEmpty() && !isSameAgentOrigin(previousBaseUrl, _profile.baseUrl)) {
+			const QPointer<AgentCoordinator> self(this);
 			revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Copilot service endpoint changed."));
+			if (!self) return false;
 		}
-		cancelProbe();
-		const QString effectiveSttUrl = dictationSttBaseUrl();
-		if (effectiveSttUrl.isEmpty() ||
-			isSameSpeechOrigin(effectiveSttUrl, previousBaseUrl) ||
-			isSameSpeechOrigin(effectiveSttUrl, _profile.baseUrl)) {
-			cancelSpeechProbe();
-		}
-		if (_modelsHandle) {
-			_modelsHandle->disconnect(this);
-			_modelsHandle->cancel();
-			_modelsHandle->deleteLater();
-			_modelsHandle.clear();
-		}
-		_cachedModels.clear();
-		_cachedSpeechModels.clear();
-		_modelCapabilities.clear();
-		_lastFilteredNonChatModelCount = 0;
+		if (!resetProfileRequests(previousBaseUrl)) return false;
 		_lastSecretStatus = _secretStore.loadApiKey(_profile.id, _profile.keyStorage).status;
 	}
 
@@ -1107,16 +768,8 @@ bool AgentCoordinator::deleteProfile(const QString &profileId) {
 bool AgentCoordinator::isTranslationTargetConfigured(
 		const QString &profileIdOverride,
 		const QString &modelOverride) const {
-	AgentProfile target = _profile;
-	if (!profileIdOverride.trimmed().isEmpty()) {
-		if (const auto found = findProfile(profileIdOverride)) {
-			target = *found;
-		}
-	}
-	const QString effectiveModel = modelOverride.trimmed().isEmpty()
-		? target.model.trimmed()
-		: modelOverride.trimmed();
-	return !effectiveModel.isEmpty() && evaluateAgentEndpoint(target.baseUrl).allowed;
+	return detail::selectTranslationTarget(
+		_profile, findProfile(profileIdOverride), modelOverride).has_value();
 }
 
 bool AgentCoordinator::resolveTranslationChatTarget(
@@ -1128,23 +781,16 @@ bool AgentCoordinator::resolveTranslationChatTarget(
 	if (outError) {
 		outError->clear();
 	}
-	AgentProfile target = _profile;
-	if (!profileIdOverride.trimmed().isEmpty()) {
-		if (const auto found = findProfile(profileIdOverride)) {
-			target = *found;
-		}
-	}
-	if (!modelOverride.trimmed().isEmpty()) {
-		target.model = modelOverride.trimmed();
-	}
-	if (target.model.trimmed().isEmpty() || !evaluateAgentEndpoint(target.baseUrl).allowed) {
+	auto target = detail::selectTranslationTarget(
+		_profile, findProfile(profileIdOverride), modelOverride);
+	if (!target) {
 		if (outError) {
 			*outError = QCoreApplication::translate(
 				"MeetingUI", "Configure Copilot Base URL and Model in Settings to enable translation.");
 		}
 		return false;
 	}
-	const auto loaded = _secretStore.loadApiKey(target.id, target.keyStorage);
+	const auto loaded = _secretStore.loadApiKey(target->id, target->keyStorage);
 	if (loaded.status == AgentSecretStore::Status::Corrupted) {
 		if (outError) {
 			*outError = QCoreApplication::translate(
@@ -1162,7 +808,7 @@ bool AgentCoordinator::resolveTranslationChatTarget(
 		return false;
 	}
 	if (outProfile) {
-		*outProfile = std::move(target);
+		*outProfile = std::move(*target);
 	}
 	if (outApiKey) {
 		*outApiKey = loaded.apiKey.trimmed();
@@ -1184,33 +830,41 @@ bool AgentCoordinator::isApiKeyPersisted() const {
 }
 
 AgentSecretStore::Status AgentCoordinator::saveApiKey(const QString &apiKey) {
+	const QPointer<AgentCoordinator> self(this);
 	cancelProbe();
+	if (!self) return AgentSecretStore::Status::SaveFailed;
 	const QString effectiveSttUrl = dictationSttBaseUrl();
 	if (!hasDictationApiKey() &&
 		(effectiveSttUrl.isEmpty() || isSameAgentOrigin(effectiveSttUrl, _profile.baseUrl))) {
 		cancelSpeechProbe();
+		if (!self) return AgentSecretStore::Status::SaveFailed;
 	}
 	_lastSecretStatus = _secretStore.saveApiKey(_profile.id, apiKey, _profile.keyStorage);
+	const auto status = _lastSecretStatus;
 	invalidateChatBinding();
-	emit profileChanged();
-	return _lastSecretStatus;
+	if (self) emit profileChanged();
+	return status;
 }
 
 AgentSecretStore::Status AgentCoordinator::clearApiKey() {
+	const QPointer<AgentCoordinator> self(this);
 	cancelProbe();
+	if (!self) return AgentSecretStore::Status::SaveFailed;
 	const QString effectiveSttUrl = dictationSttBaseUrl();
 	if (!hasDictationApiKey() &&
 		(effectiveSttUrl.isEmpty() || isSameAgentOrigin(effectiveSttUrl, _profile.baseUrl))) {
 		cancelSpeechProbe();
+		if (!self) return AgentSecretStore::Status::SaveFailed;
 	}
 	_lastSecretStatus = _secretStore.clearApiKey(_profile.id);
+	const auto status = _lastSecretStatus;
 	invalidateChatBinding();
-	emit profileChanged();
-	return _lastSecretStatus;
+	if (self) emit profileChanged();
+	return status;
 }
 
 MeetingCoordinator *AgentCoordinator::attachedMeeting() const {
-	return _meeting;
+	return _meetingContext->meeting();
 }
 
 MeetingCatalogController *AgentCoordinator::attachedCatalog() const {
@@ -1240,7 +894,7 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 	if (_catalog == catalog) {
 		return;
 	}
-	if (_catalogPrefetch) {
+	if (_chatRequest.waiting()) {
 		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 			QStringLiteral("Meeting catalog changed."));
 	}
@@ -1250,7 +904,7 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 	_catalogConnections.clear();
 	const QStringList toExpire = collectApprovedActionIds(
 		_pendingActions, AgentConcurrencyGroup::CatalogWrite, true);
-	_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::CatalogWrite));
+
 	_catalog = catalog;
 
 	if (_catalog) {
@@ -1259,8 +913,8 @@ void AgentCoordinator::attachCatalog(MeetingCatalogController *catalog) {
 		_catalogConnections.push_back(connect(_catalog, &QObject::destroyed,
 			this, [this] {
 				_catalog.clear();
-				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::CatalogWrite));
-				if (_catalogPrefetch) {
+
+				if (_chatRequest.waiting()) {
 					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 						QStringLiteral("Meeting catalog is unavailable."));
 				}
@@ -1285,7 +939,7 @@ void AgentCoordinator::attachContacts(
 	_contactConnections.clear();
 	const QStringList toExpire = collectApprovedActionIds(
 		_pendingActions, AgentConcurrencyGroup::ContactWrite);
-	_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
+
 	_contacts = contacts;
 	_presence = presence;
 	_callInvite = callInvite;
@@ -1294,7 +948,7 @@ void AgentCoordinator::attachContacts(
 		_contactConnections.push_back(connect(_contacts, &QObject::destroyed,
 			this, [this] {
 				_contacts.clear();
-				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
+
 				expireActionsByIds(
 					collectApprovedActionIds(_pendingActions, AgentConcurrencyGroup::ContactWrite),
 					QCoreApplication::translate("MeetingUI", "Contacts service is unavailable."));
@@ -1310,7 +964,7 @@ void AgentCoordinator::attachContacts(
 		_contactConnections.push_back(connect(_callInvite, &QObject::destroyed,
 			this, [this] {
 				_callInvite.clear();
-				_inFlightActionByGroup.remove(static_cast<int>(AgentConcurrencyGroup::ContactWrite));
+
 				expireActionsByIds(
 					collectApprovedActionIds(_pendingActions, AgentConcurrencyGroup::ContactWrite),
 					QCoreApplication::translate("MeetingUI", "Call service is unavailable."));
@@ -1320,105 +974,50 @@ void AgentCoordinator::attachContacts(
 }
 
 void AgentCoordinator::attachMeeting(MeetingCoordinator *coordinator) {
-	if (_meeting == coordinator) {
-		return;
-	}
+	if (attachedMeeting() != coordinator) replaceMeeting(coordinator, false);
+}
 
-	for (const auto &conn : _meetingConnections) {
-		disconnect(conn);
+void AgentCoordinator::replaceMeeting(MeetingCoordinator *coordinator, bool ended) {
+	// Publish the new binding before cancellation: a direct slot may issue
+	// a new request, approve an old card, or replace the meeting again.
+	const QPointer<AgentCoordinator> self(this);
+	_meetingContext->bind(coordinator, this, [this] { replaceMeeting(nullptr, true); },
+		[this] { emit contextStateChanged(); });
+	const auto attachment = _meetingContext->attachment();
+	const auto current = [&] { return self && attachment == _meetingContext->attachment(); };
+	_followups->replaceMeeting();
+	_toolDispatch.cancelContinuation();
+	if (_chatRequest.meetingScoped()) {
+		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled, ended
+			? QStringLiteral("Meeting ended before response completed.")
+			: QStringLiteral("Meeting context changed."));
+		if (!current()) return;
 	}
-	_meetingConnections.clear();
-
-	if (isStreaming() && _activeRequestToken.coordinatorSession != 0) {
-		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
-			QStringLiteral("Meeting context changed."));
-	}
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Meeting session changed."), true);
-
-	++_meetingAttachmentGeneration;
-	_meeting = coordinator;
-	_e2eeAuthorized = false;
-	_e2eeAuthorizedMeetingId.clear();
-	_e2eeAuthorizedSession = 0;
-	_recentMeetingChat.clear();
-	_recentTranscripts.clear();
-	_latestTelemetrySnapshot.clear();
-	invalidateFollowups(true, false, false);
-
-	if (_meeting) {
-		for (const auto &t : _meeting->recentTranscripts()) {
-			AgentMeetingTranscriptEntry entry;
-			entry.segmentId = t.segmentId;
-			entry.speakerIdentity = t.speakerIdentity;
-			entry.speakerName = t.speakerName;
-			entry.text = t.text;
-			entry.language = t.language;
-			entry.timestampMs = t.timestampMs;
-			entry.isFinal = t.isFinal;
-			entry.isLocalSpeaker = t.isLocalSpeaker;
-			entry.isAgentGenerated = t.isAgentGenerated;
-			recordMeetingTranscript(entry);
-		}
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::sessionStopping,
-			this, &AgentCoordinator::onMeetingEnded));
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::meetingLeft,
-			this, &AgentCoordinator::onMeetingEnded));
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::stateChanged,
-			this, [this] { emit contextStateChanged(); }));
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::chatMessageReceived,
-			this, [this](const QString &, const QString &senderName, const QString &message, int64_t) {
-				recordMeetingChatMessage(senderName, message, false);
-			}));
-		_meetingConnections.push_back(connect(_meeting, &MeetingCoordinator::transcriptionReceived,
-			this, [this](const MeetingTranscriptItem &t) {
-				AgentMeetingTranscriptEntry entry;
-				entry.segmentId = t.segmentId;
-				entry.speakerIdentity = t.speakerIdentity;
-				entry.speakerName = t.speakerName;
-				entry.text = t.text;
-				entry.language = t.language;
-				entry.timestampMs = t.timestampMs;
-				entry.isFinal = t.isFinal;
-				entry.isLocalSpeaker = t.isLocalSpeaker;
-				entry.isAgentGenerated = t.isAgentGenerated;
-				recordMeetingTranscript(entry);
-			}));
-		_meetingConnections.push_back(connect(_meeting, &QObject::destroyed,
-			this, &AgentCoordinator::onMeetingEnded));
-	}
-	emit contextStateChanged();
+	expireAllPendingActions(ended
+		? QCoreApplication::translate("MeetingUI", "Meeting ended.")
+		: QCoreApplication::translate("MeetingUI", "Meeting session changed."), true);
+	if (!current()) return;
+	publishFollowupChanges(_followups->clearSuggestions());
+	if (current()) emit contextStateChanged();
 }
 
 bool AgentCoordinator::isInMeeting() const {
-	return _meeting && _meeting->state() != MeetingState::Idle;
+	return _meetingContext->active();
 }
 
 bool AgentCoordinator::isEncryptedMeeting() const {
-	return isInMeeting() && _meeting->requiresEncryption();
+	return _meetingContext->encrypted();
 }
 
 bool AgentCoordinator::isE2eeContextAuthorized() const {
-	if (!isEncryptedMeeting()) {
-		return true;
-	}
-	return _e2eeAuthorized &&
-		_e2eeAuthorizedSession == _meetingAttachmentGeneration &&
-		_e2eeAuthorizedMeetingId == _meeting->currentMeetingId();
+	return _meetingContext->authorized();
 }
 
 void AgentCoordinator::authorizeE2eeContextForCurrentMeeting(bool authorized) {
-	if (!_meeting) {
-		_e2eeAuthorized = false;
-		_e2eeAuthorizedMeetingId.clear();
-		_e2eeAuthorizedSession = 0;
-		emit contextStateChanged();
-		return;
-	}
-	_e2eeAuthorized = authorized;
-	_e2eeAuthorizedSession = authorized ? _meetingAttachmentGeneration : 0;
-	_e2eeAuthorizedMeetingId = authorized ? _meeting->currentMeetingId() : QString();
-	invalidateFollowups(false, true, false);
-	emit contextStateChanged();
+	_meetingContext->authorize(authorized);
+	const QPointer<AgentCoordinator> self(this);
+	if (attachedMeeting()) publishFollowupChanges(_followups->authorizationChanged());
+	if (self) emit contextStateChanged();
 }
 
 bool AgentCoordinator::isCrossDomainAccountScope(AgentToolScope scope) {
@@ -1436,7 +1035,7 @@ bool AgentCoordinator::isAccountDataAuthorized() const {
 	if (_accountDataAuthorizedAuthGen != _sessionManager.authGeneration()) {
 		return false;
 	}
-	if (_activeSessionId.isEmpty() || _accountDataAuthorizedSessionId != _activeSessionId) {
+	if (!_sessions->available() || _accountDataAuthorizedSessionId != _sessions->activeId()) {
 		return false;
 	}
 	if (_accountDataAuthorizedOrigin.isEmpty() || !isSameAgentOrigin(_accountDataAuthorizedOrigin, _profile.baseUrl)) {
@@ -1446,7 +1045,7 @@ bool AgentCoordinator::isAccountDataAuthorized() const {
 }
 
 void AgentCoordinator::authorizeAccountDataForCurrentSession(bool authorized) {
-	if (!authorized || !_sessionManager.isLoggedIn() || _activeSessionId.isEmpty() ||
+	if (!authorized || !_sessionManager.isLoggedIn() || !_sessions->available() ||
 		!evaluateAgentEndpoint(_profile.baseUrl).allowed) {
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
 		return;
@@ -1455,22 +1054,25 @@ void AgentCoordinator::authorizeAccountDataForCurrentSession(bool authorized) {
 	if (isAccountDataAuthorized()) {
 		return;
 	}
-	++_accountDataAuthNonce;
+	const QPointer<AgentCoordinator> self(this);
+	const auto grant = ++_accountDataAuthNonce;
 	_accountDataAuthorized = true;
-	_accountDataAuthorizedSessionId = _activeSessionId;
+	_accountDataAuthorizedSessionId = _sessions->activeId();
 	_accountDataAuthorizedOrigin = _profile.baseUrl;
 	_accountDataAuthorizedAuthGen = _sessionManager.authGeneration();
-	invalidateFollowups(false, true, false);
-	emit contextStateChanged();
+	publishFollowupChanges(_followups->authorizationChanged());
+	if (self && grant == _accountDataAuthNonce) emit contextStateChanged();
 }
 
 void AgentCoordinator::revokeAccountDataAuthorization(const QString &expireReason) {
 	const bool wasAuthorized = _accountDataAuthorized || !_accountDataAuthorizedSessionId.isEmpty();
-	++_accountDataAuthNonce;
+	const QPointer<AgentCoordinator> self(this);
+	const auto revocation = ++_accountDataAuthNonce;
 	_accountDataAuthorized = false;
 	_accountDataAuthorizedSessionId.clear();
 	_accountDataAuthorizedOrigin.clear();
 	_accountDataAuthorizedAuthGen = 0;
+	const auto changed = wasAuthorized ? _followups->authorizationChanged() : QStringList{};
 
 	if (!expireReason.isEmpty()) {
 		QStringList toExpire;
@@ -1488,38 +1090,13 @@ void AgentCoordinator::revokeAccountDataAuthorization(const QString &expireReaso
 			}
 			toExpire.push_back(action.actionId);
 		}
-		for (const QString &actionId : toExpire) {
-			const int idx = indexOfPendingAction(actionId);
-			if (idx < 0) {
-				continue;
-			}
-			AgentPendingToolAction &action = _pendingActions[idx];
-			if (action.status != AgentPendingActionStatus::Pending &&
-				action.status != AgentPendingActionStatus::Approved) {
-				continue;
-			}
-			action.status = AgentPendingActionStatus::Expired;
-			action.resultMessage = expireReason;
-			QJsonObject statusObj;
-			statusObj.insert(QStringLiteral("ok"), false);
-			statusObj.insert(QStringLiteral("status"), QStringLiteral("revoked"));
-			statusObj.insert(QStringLiteral("error"), expireReason);
-			updateToolMessageForAction(action.actionId,
-				QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
-			const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-			updateToolInvocationPartForAction(
-				action.actionId,
-				AgentResponsePart::ToolState::Failed,
-				pres.pastTenseMessage,
-				action.resultMessage);
-			emit pendingActionUpdated(action);
-			resolvePendingActionInRound(action.actionId, false, false, false, {});
-		}
+		publishToolActionChanges(commitExpiredActions(toExpire, expireReason, true));
+		if (!self) return;
 	}
 
 	if (wasAuthorized) {
-		invalidateFollowups(false, true, false);
-		emit contextStateChanged();
+		publishFollowupChanges(changed);
+		if (self && revocation == _accountDataAuthNonce) emit contextStateChanged();
 	}
 }
 
@@ -1537,13 +1114,13 @@ void AgentCoordinator::setChatMode(AgentChatMode mode) {
 	}
 	_chatMode = mode;
 	_settings->setValue(QStringLiteral("agent/chatMode"), static_cast<int>(_chatMode));
-	invalidateFollowups(false, true, false);
-	const int activeIdx = indexOfSession(_activeSessionId);
-	if (activeIdx >= 0) {
-		_sessions[activeIdx].summary.chatMode = _chatMode;
-		schedulePersistSessions();
+	if (_sessions->available()) {
+		_sessions->sync(false);
+		_history->schedule();
 	}
-	emit chatModeChanged(_chatMode);
+	const QPointer<AgentCoordinator> self(this);
+	publishFollowupChanges(_followups->authorizationChanged());
+	if (self && _chatMode == mode) emit chatModeChanged(mode);
 }
 
 void AgentCoordinator::setPermissionMode(AgentPermissionMode mode) {
@@ -1553,7 +1130,9 @@ void AgentCoordinator::setPermissionMode(AgentPermissionMode mode) {
 	_permissionMode = mode;
 	_settings->setValue(QStringLiteral("agent/permissionMode"), static_cast<int>(_permissionMode));
 	if (_permissionMode == AgentPermissionMode::ConfirmAll) {
+		const QPointer<AgentCoordinator> self(this);
 		revokeAccountDataAuthorization(QCoreApplication::translate("MeetingUI", "Permission mode changed."));
+		if (!self || _permissionMode != mode) return;
 	}
 	emit permissionModeChanged(_permissionMode);
 }
@@ -1581,22 +1160,7 @@ bool AgentCoordinator::isSameAgentOrigin(const QString &baseUrlA, const QString 
 }
 
 bool AgentCoordinator::isSameSpeechOrigin(const QString &urlA, const QString &urlB) {
-	const AgentEndpointDecision epA = evaluateAgentSpeechEndpoint(urlA);
-	const AgentEndpointDecision epB = evaluateAgentSpeechEndpoint(urlB);
-	if (!epA.allowed || !epB.allowed) {
-		return false;
-	}
-	auto schemeSecure = [](const QUrl &u) {
-		const QString s = u.scheme().toLower();
-		return s == QStringLiteral("https") || s == QStringLiteral("wss");
-	};
-	auto effectivePort = [&](const QUrl &u) {
-		const int p = u.port(-1);
-		return (p > 0) ? p : (schemeSecure(u) ? 443 : 80);
-	};
-	return schemeSecure(epA.normalizedUrl) == schemeSecure(epB.normalizedUrl) &&
-		epA.normalizedUrl.host().compare(epB.normalizedUrl.host(), Qt::CaseInsensitive) == 0 &&
-		effectivePort(epA.normalizedUrl) == effectivePort(epB.normalizedUrl);
+	return speech_catalog::isSameSpeechOrigin(urlA, urlB);
 }
 
 QString AgentCoordinator::canonicalSpeechEndpointKey(const QString &baseUrl) {
@@ -1630,21 +1194,32 @@ QString AgentCoordinator::canonicalSpeechEndpointKey(const QString &baseUrl) {
 	return key;
 }
 
+const QStringList &AgentCoordinator::cachedModels() const {
+	return _endpoints->chat().models;
+}
+
+const QStringList &AgentCoordinator::cachedSpeechModels() const {
+	return _endpoints->chat().speechModels;
+}
+
+const QHash<QString, AgentModelCapabilities> &AgentCoordinator::cachedModelCapabilities() const {
+	return _endpoints->chat().capabilities;
+}
+
+int AgentCoordinator::lastFilteredNonChatModelCount() const {
+	return _endpoints->chat().filtered;
+}
+
 QStringList AgentCoordinator::cachedExternalSpeechModelsForUrl(const QString &sttBaseUrl) const {
-	const QString key = canonicalSpeechEndpointKey(sttBaseUrl);
-	if (key.isEmpty() || key != _cachedExternalSpeechKey) {
-		return {};
-	}
-	return _cachedExternalSpeechModels;
+	const auto *cache = _endpoints->speech({dictationSecretId(), canonicalSpeechEndpointKey(sttBaseUrl)});
+	return cache ? cache->speechModels : QStringList{};
 }
 
 QHash<QString, AgentModelCapabilities> AgentCoordinator::cachedExternalSpeechCapabilitiesForUrl(
 		const QString &sttBaseUrl) const {
-	const QString key = canonicalSpeechEndpointKey(sttBaseUrl);
-	if (key.isEmpty() || key != _cachedExternalSpeechKey) {
-		return {};
-	}
-	return _externalSttModelCapabilities;
+	const auto *cache = _endpoints->speech({dictationSecretId(), canonicalSpeechEndpointKey(sttBaseUrl)});
+	if (!cache) return {};
+	return cache->capabilities;
 }
 
 QStringList AgentCoordinator::suggestedSpeechModelsForEndpoint(
@@ -1653,157 +1228,9 @@ QStringList AgentCoordinator::suggestedSpeechModelsForEndpoint(
 		const QStringList &chatCachedSpeechModels,
 		const QStringList &externalCachedSpeechModels,
 		AgentSpeechProtocolMode protocolMode) {
-	const QString cleanStt = sttBaseUrl.trimmed();
-	const QString cleanChat = chatBaseUrl.trimmed();
-	const AgentSpeechProtocolMode urlAutoProto = resolveEffectiveSpeechProtocol(
-		AgentSpeechProtocolMode::Auto, cleanStt, cleanChat, QString());
-	const AgentSpeechProtocolMode effectiveStreamingProto = isStreamingSpeechProtocol(protocolMode)
-		? protocolMode
-		: ((protocolMode == AgentSpeechProtocolMode::Auto && isStreamingSpeechProtocol(urlAutoProto))
-			? urlAutoProto
-			: AgentSpeechProtocolMode::Auto);
-
-	QString effectiveUrl = cleanStt.isEmpty() ? cleanChat : cleanStt;
-	if (cleanStt.isEmpty() && isStreamingSpeechProtocol(effectiveStreamingProto)) {
-		if (effectiveStreamingProto == AgentSpeechProtocolMode::DashScopeInferenceWs ||
-			effectiveStreamingProto == AgentSpeechProtocolMode::DashScopeQwenRealtimeWs) {
-			effectiveUrl = isStandardDashScopeHost(QUrl(cleanChat))
-				? cleanChat
-				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
-		} else if (effectiveStreamingProto == AgentSpeechProtocolMode::XaiSttWs) {
-			effectiveUrl = isXaiAgentHost(QUrl(cleanChat))
-				? cleanChat
-				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
-		} else if (effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
-			const QUrl parsedChat(cleanChat);
-			effectiveUrl = (isGoogleGeminiAgentHost(parsedChat) || isAgentLoopbackHost(parsedChat.host()))
-				? cleanChat
-				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
-		} else if (effectiveStreamingProto == AgentSpeechProtocolMode::OpenAiRealtimeWs) {
-			effectiveUrl = !cleanChat.isEmpty()
-				? cleanChat
-				: defaultStreamingSpeechEndpoint(effectiveStreamingProto);
-		} else {
-			effectiveUrl = defaultStreamingSpeechEndpoint(effectiveStreamingProto);
-		}
-	}
-
-	const bool externalEndpoint = !cleanStt.isEmpty()
-		? !isSameSpeechOrigin(cleanStt, cleanChat)
-		: (isStreamingSpeechProtocol(effectiveStreamingProto) &&
-			(effectiveUrl.isEmpty() || !isSameSpeechOrigin(effectiveUrl, cleanChat)));
-	const QStringList &discovered = externalEndpoint
-		? externalCachedSpeechModels
-		: chatCachedSpeechModels;
-	const QString host = endpointHostLower(effectiveUrl);
-
-	if (isStreamingSpeechProtocol(effectiveStreamingProto)) {
-		QStringList filtered;
-		for (const QString &m : discovered) {
-			if (modelMatchesStreamingProtocol(m, effectiveStreamingProto)) {
-				filtered.push_back(m);
-			}
-		}
-		if (protocolMode == AgentSpeechProtocolMode::Auto &&
-			effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
-			for (const QString &m : discovered) {
-				if (isGeminiBatchTranscribeModelId(m) && !filtered.contains(m)) {
-					filtered.push_back(m);
-				}
-			}
-		}
-		if (!filtered.isEmpty()) {
-			return filtered;
-		}
-		if (protocolMode == AgentSpeechProtocolMode::Auto &&
-			effectiveStreamingProto == AgentSpeechProtocolMode::GeminiLiveWs) {
-			return {
-				QStringLiteral("gemini-3.5-transcribe-live"),
-				QStringLiteral("gemini-3.5-transcribe"),
-			};
-		}
-		const QStringList protoModels = suggestedModelsForStreamingProtocol(effectiveStreamingProto);
-		if (!protoModels.isEmpty()) {
-			return protoModels;
-		}
-	} else if (protocolMode != AgentSpeechProtocolMode::Auto) {
-		QStringList filtered;
-		for (const QString &m : discovered) {
-			if (classifySpeechModel(m, host).usableForDictation) {
-				filtered.push_back(m);
-			}
-		}
-		if (!discovered.isEmpty()) {
-			return filtered;
-		}
-		if (!externalEndpoint && host.isEmpty()) {
-			return {};
-		}
-	} else {
-		if (!discovered.isEmpty()) {
-			return discovered;
-		}
-		if (!externalEndpoint && host.isEmpty()) {
-			return {};
-		}
-	}
-
-	if (isGroqAgentHost(host)) {
-		return {
-			QStringLiteral("whisper-large-v3-turbo"),
-			QStringLiteral("whisper-large-v3"),
-		};
-	}
-	if (isOpenAiAgentHost(host)) {
-		return {
-			QStringLiteral("gpt-transcribe"),
-			QStringLiteral("gpt-live-transcribe"),
-			QStringLiteral("gpt-4o-mini-transcribe"),
-			QStringLiteral("gpt-4o-transcribe"),
-			QStringLiteral("whisper-1"),
-		};
-	}
-	if (isSiliconFlowAgentHost(host)) {
-		return {
-			QStringLiteral("FunAudioLLM/SenseVoiceSmall"),
-			QStringLiteral("TeleAI/TeleSpeechASR"),
-		};
-	}
-	if (isDashScopeAgentHost(host)) {
-		return {
-			QStringLiteral("qwen3-asr-flash"),
-		};
-	}
-	if (isVolcengineArkHost(host)) {
-		return {
-			QStringLiteral("doubao-seed-2-1-lite-260915"),
-			QStringLiteral("doubao-seed-2-0-lite-260428"),
-			QStringLiteral("doubao-seed-2-0-mini-260428"),
-		};
-	}
-	if (isXaiAgentHost(host)) {
-		return {
-			QStringLiteral("grok-voice-transcribe-2.0"),
-		};
-	}
-	if (isElevenLabsAgentHost(host)) {
-		return {
-			QStringLiteral("scribe_v3"),
-			QStringLiteral("scribe_v2"),
-		};
-	}
-	if (isGoogleGeminiAgentHost(host)) {
-		return {
-			QStringLiteral("gemini-3.5-transcribe"),
-		};
-	}
-	return {
-		QStringLiteral("whisper-1"),
-		QStringLiteral("gpt-transcribe"),
-		QStringLiteral("whisper-large-v3-turbo"),
-		QStringLiteral("gpt-4o-mini-transcribe"),
-		QStringLiteral("gpt-4o-transcribe"),
-	};
+	return speech_catalog::suggestedSpeechModelsForEndpoint(
+		sttBaseUrl, chatBaseUrl, chatCachedSpeechModels,
+		externalCachedSpeechModels, protocolMode);
 }
 
 QString AgentCoordinator::resolveDefaultSpeechModelForEndpoint(
@@ -1814,33 +1241,9 @@ QString AgentCoordinator::resolveDefaultSpeechModelForEndpoint(
 		const QStringList &externalCachedSpeechModels,
 		const QHash<QString, AgentModelCapabilities> &externalModelCaps,
 		AgentSpeechProtocolMode protocolMode) {
-	if (isStreamingSpeechProtocol(protocolMode)) {
-		const QString protoDefault = defaultModelForProtocol(protocolMode);
-		if (!protoDefault.isEmpty()) {
-			return protoDefault;
-		}
-	}
-	const QString cleanStt = sttBaseUrl.trimmed();
-	if (protocolMode == AgentSpeechProtocolMode::Auto) {
-		const AgentSpeechProtocolMode urlAutoProto = resolveEffectiveSpeechProtocol(
-			AgentSpeechProtocolMode::Auto, cleanStt, chatBaseUrl, QString());
-		if (isStreamingSpeechProtocol(urlAutoProto)) {
-			const QString protoDefault = defaultModelForProtocol(urlAutoProto);
-			if (!protoDefault.isEmpty()) {
-				return protoDefault;
-			}
-		}
-	}
-	if (!cleanStt.isEmpty() && !isSameSpeechOrigin(cleanStt, chatBaseUrl)) {
-		const QString sttHost = endpointHostLower(cleanStt);
-		if (!externalCachedSpeechModels.isEmpty()) {
-			return pickDefaultSpeechModelFromCatalog(
-				externalCachedSpeechModels, sttHost, externalModelCaps);
-		}
-		return fallbackDefaultSpeechModelForHost(sttHost);
-	}
-	return pickDefaultSpeechModelFromCatalog(
-		chatCachedSpeechModels, endpointHostLower(chatBaseUrl), modelCaps);
+	return speech_catalog::resolveDefaultSpeechModelForEndpoint(
+		sttBaseUrl, chatBaseUrl, chatCachedSpeechModels,
+		modelCaps, externalCachedSpeechModels, externalModelCaps, protocolMode);
 }
 
 QString AgentCoordinator::dictationSttBaseUrl() const {
@@ -1876,19 +1279,10 @@ QString AgentCoordinator::dictationSttWorkspace() const {
 		: _speechProfile.workspaceId;
 }
 
-void AgentCoordinator::resetExternalSpeechModelCacheIfNeeded(const QString &nextSttBaseUrl) {
-	const QString nextKey = canonicalSpeechEndpointKey(nextSttBaseUrl.trimmed());
-	if (_cachedExternalSpeechKey != nextKey) {
-		_cachedExternalSpeechKey.clear();
-		_cachedExternalSpeechModels.clear();
-		_externalSttModelCapabilities.clear();
-		if (_sttModelsHandle) {
-			_sttModelsHandle->disconnect(this);
-			_sttModelsHandle->cancel();
-			_sttModelsHandle->deleteLater();
-			_sttModelsHandle.clear();
-		}
-	}
+bool AgentCoordinator::resetExternalSpeechModelCacheIfNeeded(const QString &nextSttBaseUrl) {
+	const QPointer<AgentCoordinator> self(this);
+	_endpoints->speechTargetChanged({dictationSecretId(), canonicalSpeechEndpointKey(nextSttBaseUrl.trimmed())});
+	return !self.isNull();
 }
 
 void AgentCoordinator::promoteFollowChatToCustomIfNeeded() {
@@ -1918,9 +1312,9 @@ void AgentCoordinator::setSpeechSourceMode(AgentSpeechSourceMode mode) {
 	if (_speechSourceMode == mode) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_speechSourceMode = mode;
-	resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
+	if (!resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return;
 	saveSpeechProfilesToSettings();
 	emit profileChanged();
 }
@@ -1972,9 +1366,10 @@ void AgentCoordinator::setSpeechProfile(const AgentSpeechProfile &profile) {
 		(previousCount != _speechProfiles.size());
 	_speechProfile = next;
 	if (connectionChanged) {
+		const QPointer<AgentCoordinator> self(this);
 		cancelSpeechProbe();
+		if (!self || !resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return;
 	}
-	resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
 	saveSpeechProfilesToSettings();
 	if (listMetaChanged) {
 		emit speechProfilesChanged();
@@ -2015,8 +1410,8 @@ QString AgentCoordinator::createSpeechProfile(
 	_speechProfiles.push_back(created);
 	_speechProfile = created;
 	_speechSourceMode = AgentSpeechSourceMode::CustomProfile;
-	cancelSpeechProbe();
-	resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
+	if (!cancelSpeechProbeBeforeChange(this)) return {};
+	if (!resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return {};
 	saveSpeechProfilesToSettings();
 	emit speechProfilesChanged();
 	emit profileChanged();
@@ -2032,8 +1427,8 @@ bool AgentCoordinator::switchSpeechProfile(const QString &profileId) {
 		return true;
 	}
 	_speechProfile = normalizeSpeechProfileValues(*targetOpt, targetOpt->id);
-	cancelSpeechProbe();
-	resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
+	if (!cancelSpeechProbeBeforeChange(this)) return false;
+	if (!resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return false;
 	saveSpeechProfilesToSettings();
 	emit profileChanged();
 	return true;
@@ -2063,8 +1458,8 @@ bool AgentCoordinator::deleteSpeechProfile(const QString &profileId) {
 
 	if (deletingActive) {
 		_speechProfile = normalizeSpeechProfileValues(_speechProfiles.front(), _speechProfiles.front().id);
-		cancelSpeechProbe();
-		resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
+		if (!cancelSpeechProbeBeforeChange(this)) return false;
+		if (!resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return false;
 	}
 
 	saveSpeechProfilesToSettings();
@@ -2084,8 +1479,8 @@ QString AgentCoordinator::resolvedSpeechModel() const {
 	return resolveDefaultSpeechModelForEndpoint(
 		sttUrl,
 		_profile.baseUrl,
-		_cachedSpeechModels,
-		_modelCapabilities,
+		cachedSpeechModels(),
+		cachedModelCapabilities(),
 		cachedExternalSpeechModelsForUrl(sttUrl),
 		cachedExternalSpeechCapabilitiesForUrl(sttUrl),
 		dictationSpeechProtocol());
@@ -2105,7 +1500,7 @@ void AgentCoordinator::setDictationSttBaseUrl(const QString &baseUrl) {
 	if (!needPromote && _speechProfile.baseUrl == clean) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	if (needPromote) {
 		promoteFollowChatToCustomIfNeeded();
 	}
@@ -2116,7 +1511,7 @@ void AgentCoordinator::setDictationSttBaseUrl(const QString &baseUrl) {
 			break;
 		}
 	}
-	resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl());
+	if (!resetExternalSpeechModelCacheIfNeeded(dictationSttBaseUrl())) return;
 	saveSpeechProfilesToSettings();
 	emit profileChanged();
 }
@@ -2126,13 +1521,13 @@ void AgentCoordinator::setDictationSpeechProtocol(AgentSpeechProtocolMode mode) 
 		if (_followChatSpeechProtocol == mode) {
 			return;
 		}
-		cancelSpeechProbe();
+		if (!cancelSpeechProbeBeforeChange(this)) return;
 		_followChatSpeechProtocol = mode;
 	} else {
 		if (_speechProfile.protocol == mode) {
 			return;
 		}
-		cancelSpeechProbe();
+		if (!cancelSpeechProbeBeforeChange(this)) return;
 		_speechProfile.protocol = mode;
 		for (int i = 0; i < _speechProfiles.size(); ++i) {
 			if (_speechProfiles[i].id == _speechProfile.id) {
@@ -2151,13 +1546,13 @@ void AgentCoordinator::setDictationSttModel(const QString &model) {
 		if (_followChatSpeechModel == clean) {
 			return;
 		}
-		cancelSpeechProbe();
+		if (!cancelSpeechProbeBeforeChange(this)) return;
 		_followChatSpeechModel = clean;
 	} else {
 		if (_speechProfile.model == clean) {
 			return;
 		}
-		cancelSpeechProbe();
+		if (!cancelSpeechProbeBeforeChange(this)) return;
 		_speechProfile.model = clean;
 		for (int i = 0; i < _speechProfiles.size(); ++i) {
 			if (_speechProfiles[i].id == _speechProfile.id) {
@@ -2175,7 +1570,7 @@ void AgentCoordinator::setDictationLanguage(const QString &language) {
 	if (_dictationLanguage == clean) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_dictationLanguage = clean;
 	_settings->setValue(QStringLiteral("agent/dictationLanguage"), _dictationLanguage);
 	_settings->sync();
@@ -2187,7 +1582,7 @@ void AgentCoordinator::setDictationPrompt(const QString &prompt) {
 	if (_dictationPrompt == clean) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_dictationPrompt = clean;
 	_settings->setValue(QStringLiteral("agent/dictationPrompt"), _dictationPrompt);
 	_settings->sync();
@@ -2243,7 +1638,7 @@ void AgentCoordinator::setDictationSttResourceId(const QString &resourceId) {
 	if (_speechProfile.resourceId == clean) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_speechProfile.resourceId = clean;
 	for (int i = 0; i < _speechProfiles.size(); ++i) {
 		if (_speechProfiles[i].id == _speechProfile.id) {
@@ -2260,7 +1655,7 @@ void AgentCoordinator::setDictationSttWorkspace(const QString &workspace) {
 	if (_speechProfile.workspaceId == clean) {
 		return;
 	}
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_speechProfile.workspaceId = clean;
 	for (int i = 0; i < _speechProfiles.size(); ++i) {
 		if (_speechProfiles[i].id == _speechProfile.id) {
@@ -2371,7 +1766,7 @@ AgentKeyEndpointMismatch AgentCoordinator::speechKeyEndpointCompatibility(
 }
 
 AgentSecretStore::Status AgentCoordinator::saveDictationApiKey(const QString &apiKey) {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return AgentSecretStore::Status::SaveFailed;
 	const bool needPromote = !apiKey.trimmed().isEmpty() && (_speechSourceMode == AgentSpeechSourceMode::FollowChat);
 	if (needPromote) {
 		promoteFollowChatToCustomIfNeeded();
@@ -2383,7 +1778,7 @@ AgentSecretStore::Status AgentCoordinator::saveDictationApiKey(const QString &ap
 }
 
 AgentSecretStore::Status AgentCoordinator::clearDictationApiKey() {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return AgentSecretStore::Status::SaveFailed;
 	const auto st = _secretStore.clearApiKey(dictationSecretId());
 	emit profileChanged();
 	return st;
@@ -2398,14 +1793,14 @@ bool AgentCoordinator::isDictationAppKeyPersisted() const {
 }
 
 AgentSecretStore::Status AgentCoordinator::saveDictationAppKey(const QString &appKey) {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return AgentSecretStore::Status::SaveFailed;
 	const auto st = _secretStore.saveApiKey(dictationAppKeySecretId(), appKey, _profile.keyStorage);
 	emit profileChanged();
 	return st;
 }
 
 AgentSecretStore::Status AgentCoordinator::clearDictationAppKey() {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return AgentSecretStore::Status::SaveFailed;
 	const auto st = _secretStore.clearApiKey(dictationAppKeySecretId());
 	emit profileChanged();
 	return st;
@@ -2693,73 +2088,24 @@ QString AgentCoordinator::buildExplicitContextBlock(const QVector<AgentContextCh
 }
 
 AgentMeetingContext AgentCoordinator::buildCurrentMeetingContext() const {
-	AgentMeetingContext ctx;
-	if (!_meeting || _meeting->state() == MeetingState::Idle) {
-		ctx.inMeeting = false;
-		return ctx;
-	}
-	ctx.inMeeting = true;
-	ctx.meetingId = _meeting->currentMeetingId();
-	ctx.meetingName = _meeting->meetingDetail().meetingName;
-	ctx.encryptedMeeting = _meeting->requiresEncryption();
-	ctx.e2eeContextAuthorized = isE2eeContextAuthorized();
-	int visibleParticipants = 0;
-	for (const auto &p : _meeting->participants()) {
-		if (!p.isAgent) {
-			++visibleParticipants;
-		}
-	}
-	ctx.participantCount = visibleParticipants;
-	ctx.micMuted = _meeting->isLocalAudioMuted();
-	ctx.cameraEnabled = _meeting->isLocalVideoEnabled();
-	ctx.screenSharing = (_meeting->screenShareSnapshot().state == livekit::ScreenShareState::Active);
-	return ctx;
+	return _meetingContext->overview();
 }
 
 SessionGenerationToken AgentCoordinator::currentGenerationToken() const {
-	SessionGenerationToken token;
-	token.authGeneration = _sessionManager.authGeneration();
-	if (_meeting && _meeting->state() != MeetingState::Idle) {
-		token.coordinatorSession = _meetingAttachmentGeneration;
-		const auto list = _meeting->participants();
-		if (!list.empty()) {
-			token.nativeRoomGeneration = list.front().participantKey.native_room_generation;
-		}
-	}
-	return token;
+	return _meetingContext->token(_sessionManager.authGeneration());
 }
 
 bool AgentCoordinator::isGenerationCurrent(const SessionGenerationToken &token) const {
-	if (token.authGeneration != _sessionManager.authGeneration()) {
-		return false;
-	}
-	if (token.coordinatorSession != 0) {
-		if (!_meeting || _meeting->state() == MeetingState::Idle) {
-			return false;
-		}
-		if (token.coordinatorSession != _meetingAttachmentGeneration) {
-			return false;
-		}
-		if (token.nativeRoomGeneration != 0) {
-			const auto list = _meeting->participants();
-			if (!list.empty() && list.front().participantKey.native_room_generation != 0 &&
-				list.front().participantKey.native_room_generation != token.nativeRoomGeneration) {
-				return false;
-			}
-		}
-	}
-	return true;
+	return _meetingContext->current(token, _sessionManager.authGeneration());
 }
 
 bool AgentCoordinator::isGenerationCurrentForScope(
 		const SessionGenerationToken &token,
 		AgentToolScope scope) const {
-	if (scope == AgentToolScope::ClientGlobal ||
-		scope == AgentToolScope::AccountCatalog ||
-		scope == AgentToolScope::AccountContacts) {
+	if (!detail::AgentMeetingContextOwner::meetingScope(scope)) {
 		return token.authGeneration == _sessionManager.authGeneration();
 	}
-	return isGenerationCurrent(token);
+	return token.coordinatorSession != 0 && isGenerationCurrent(token);
 }
 
 int AgentCoordinator::indexOfMessage(const QString &id) const {
@@ -2781,55 +2127,19 @@ int AgentCoordinator::indexOfPendingAction(const QString &actionId) const {
 }
 
 void AgentCoordinator::recordMeetingChatMessage(const QString &senderName, const QString &message, bool isLocal) {
-	if (message.trimmed().isEmpty()) {
-		return;
-	}
-	AgentMeetingChatEntry entry;
-	entry.senderName = senderName.trimmed().isEmpty() ? QStringLiteral("Participant") : senderName.trimmed();
-	entry.text = message;
-	entry.isLocal = isLocal;
-	entry.timestamp = QDateTime::currentDateTime();
-	_recentMeetingChat.push_back(std::move(entry));
-	while (_recentMeetingChat.size() > kMaxStoredChatEntries) {
-		_recentMeetingChat.removeFirst();
-	}
+	_meetingContext->recordChat(senderName, message, isLocal);
 }
 
 void AgentCoordinator::recordMeetingTranscript(const AgentMeetingTranscriptEntry &entry) {
-	if (entry.text.trimmed().isEmpty()) {
-		return;
-	}
-	AgentMeetingTranscriptEntry stored = entry;
-	if (stored.speakerName.trimmed().isEmpty()) {
-		stored.speakerName = stored.speakerIdentity.trimmed().isEmpty()
-			? QStringLiteral("Participant")
-			: stored.speakerIdentity.trimmed();
-	}
-	if (stored.timestampMs <= 0) {
-		stored.timestampMs = QDateTime::currentMSecsSinceEpoch();
-	}
-	int existingIdx = -1;
-	if (!stored.segmentId.isEmpty()) {
-		for (int i = _recentTranscripts.size() - 1; i >= 0; --i) {
-			if (_recentTranscripts[i].segmentId == stored.segmentId &&
-				_recentTranscripts[i].speakerIdentity == stored.speakerIdentity) {
-				existingIdx = i;
-				break;
-			}
-		}
-	}
-	if (existingIdx >= 0) {
-		_recentTranscripts[existingIdx] = std::move(stored);
-	} else {
-		_recentTranscripts.push_back(std::move(stored));
-		while (_recentTranscripts.size() > kMaxStoredTranscriptEntries) {
-			_recentTranscripts.removeFirst();
-		}
-	}
+	_meetingContext->recordTranscript(entry);
+}
+
+const QVector<AgentMeetingTranscriptEntry> &AgentCoordinator::recentTranscripts() const {
+	return _meetingContext->transcripts();
 }
 
 void AgentCoordinator::updateTelemetrySnapshot(const QVariantMap &snapshot) {
-	_latestTelemetrySnapshot = snapshot;
+	_meetingContext->updateTelemetry(snapshot);
 }
 
 bool AgentCoordinator::validateE2eeForAttachments(
@@ -2864,6 +2174,52 @@ void AgentCoordinator::sendUserMessage(
 		const QString &text,
 		const QVector<AgentImageAttachment> &images,
 		const QVector<AgentContextChip> &contextChips) {
+	appendUserMessage(text, images, contextChips);
+}
+
+QString AgentCoordinator::submitUserMessage(
+		const QString &text,
+		const QVector<AgentImageAttachment> &images,
+		const QVector<AgentContextChip> &contextChips,
+		const QString &editingUserId) {
+	if (!_sessions->available()) return {};
+	const int index = editingUserId.isEmpty() ? -1 : indexOfMessage(editingUserId);
+	if (!editingUserId.isEmpty() &&
+		(index < 0 || _messages.at(index).role != AgentChatMessage::Role::User)) return {};
+
+	// Composer submissions are all-or-nothing. The legacy send path still
+	// accepts a filtered subset for its existing callers.
+	QVector<AgentImageAttachment> combined;
+	if (index >= 0) combined = _messages.at(index).images;
+	if (!images.isEmpty()) {
+		if (combined.size() + images.size() > kMaxAgentImagesPerMessage) {
+			emit requestFailed(QCoreApplication::translate(
+				"MeetingUI", "Up to %1 images can be attached per message.").arg(kMaxAgentImagesPerMessage));
+			return {};
+		}
+		qint64 remaining = detail::AgentRequestHistory::maxImageBytes;
+		for (const auto &image : combined) remaining -= image.encodedBytes.size();
+		for (const auto &image : images) {
+			if (!image.isValid() || image.encodedBytes.size() > remaining) {
+				emit requestFailed(QCoreApplication::translate(
+					"MeetingUI", "Check the selected images. The total size limit is 8 MiB."));
+				return {};
+			}
+			remaining -= image.encodedBytes.size();
+			combined.push_back(image);
+		}
+	}
+	if (index < 0) return appendUserMessage(text, images, contextChips);
+	QString committedId;
+	restartFromUserIndex(index, &text, &contextChips, &combined, &committedId);
+	return committedId;
+}
+
+QString AgentCoordinator::appendUserMessage(
+		const QString &text,
+		const QVector<AgentImageAttachment> &images,
+		const QVector<AgentContextChip> &contextChips) {
+	if (!_sessions->available()) return {};
 	const QString trimmed = text.trimmed();
 	QVector<AgentImageAttachment> validImages;
 	validImages.reserve(std::min(static_cast<int>(images.size()), kMaxAgentImagesPerMessage));
@@ -2889,7 +2245,7 @@ void AgentCoordinator::sendUserMessage(
 	}
 
 	if (trimmed.isEmpty() && validImages.isEmpty() && validChips.isEmpty()) {
-		return;
+		return {};
 	}
 
 	if (!isConfigured()) {
@@ -2898,27 +2254,44 @@ void AgentCoordinator::sendUserMessage(
 			? decision.reason
 			: QStringLiteral("Model name is required.");
 		emit requestFailed(err);
-		return;
+		return {};
 	}
 
 	if (!validateE2eeForAttachments(validImages, validChips)) {
-		return;
+		return {};
 	}
 
+	const QPointer<AgentCoordinator> self(this);
+	const auto turn = ++_conversationNonce;
+	const auto revision = _chatRevision;
+	const auto session = _sessions->activeId();
+	const auto token = currentGenerationToken();
+	const auto attachment = _meetingContext->attachment();
+	const auto permission = permissionMode();
+	const bool sharing = isE2eeContextAuthorized();
+	const bool account = isAccountDataAuthorized();
+	// Cancellation, follow-up changes and user-message publication all run
+	// direct slots. Never let a replacement binding inherit this submission.
+	const auto current = [&] {
+		return self && turn == _conversationNonce && revision == _chatRevision &&
+			session == _sessions->activeId() && attachment == _meetingContext->attachment() &&
+			token == currentGenerationToken() && sharing == isE2eeContextAuthorized() &&
+			account == isAccountDataAuthorized() && permission == permissionMode();
+	};
+	_toolDispatch.cancelContinuation();
 	if (isStreaming()) {
 		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 			QStringLiteral("Replaced by a newer request."));
+		if (!current()) return {};
 	}
-	++_conversationNonce;
-	_activeToolRound.reset();
-	invalidateFollowups(false, false, false);
+	publishFollowupChanges(_followups->clearSuggestions());
+	if (!current()) return {};
 
-	const auto revision = _chatRevision;
 	const auto secret = _secretStore.loadApiKey(_profile.id, _profile.keyStorage);
 	if (secret.status == AgentSecretStore::Status::Corrupted) {
 		const QString err = QStringLiteral("Saved API key could not be decrypted. Please re-enter it in Settings > Copilot.");
 		emit requestFailed(err);
-		return;
+		return {};
 	}
 
 	AgentChatMessage userMsg;
@@ -2930,7 +2303,7 @@ void AgentCoordinator::sendUserMessage(
 	userMsg.status = AgentChatMessage::Status::Complete;
 	userMsg.timestamp = QDateTime::currentDateTime();
 	_messages.push_back(userMsg);
-	trimStoredMessagesToLimit();
+	_sessions->trimMessages();
 
 	constexpr int kMaxRetainedFullImageMessages = 10;
 	int retainedImageMsgCount = 0;
@@ -2941,47 +2314,26 @@ void AgentCoordinator::sendUserMessage(
 		++retainedImageMsgCount;
 		if (retainedImageMsgCount > kMaxRetainedFullImageMessages) {
 			for (auto &att : _messages[i].images) {
-				att.encodedBytes.clear();
+				QByteArray{}.swap(att.encodedBytes);
 			}
 		}
 	}
 
-	syncActiveSessionSnapshot(true);
-	schedulePersistSessions();
-	emit messageAdded(_messages.last());
+	_sessions->sync(true);
+	_history->schedule();
+	emit messageAdded(userMsg);
+	if (!current()) return userMsg.id;
 
-	const SessionGenerationToken token = currentGenerationToken();
 	dispatchChatRequest(token, ChatBinding{secret.apiKey, revision, {}, {}}, 0);
+	return userMsg.id;
 }
 
 bool AgentCoordinator::validateAndRecordFollowupClick(const AgentFollowupSuggestion &suggestion) {
-	if (suggestion.prompt.trimmed().isEmpty()) {
-		return false;
-	}
-	cohavora::agent_core::FollowupClickValidationRequest req;
-	req.item_stamp.session_id = suggestion.sessionId.toStdString();
-	req.item_stamp.assistant_message_id = suggestion.assistantMessageId.toStdString();
-	req.item_stamp.turn_generation = suggestion.turnGen;
-	req.item_stamp.meeting_generation = suggestion.meetingGen;
-	req.item_stamp.auth_generation = suggestion.authGen;
-	req.target_tool_id = suggestion.targetToolId.toStdString();
-	req.required_args_json = suggestion.requiredArgsJson.toStdString();
-	req.context_source = suggestion.contextSource.toStdString();
-	req.canonical_intent = suggestion.intent.toStdString();
-	req.effect = static_cast<cohavora::agent_core::FollowupEffect>(static_cast<int>(suggestion.effect));
-	req.current_stamp = currentFollowupStamp(suggestion.assistantMessageId);
-
-	const bool ok = _followupEngine.ValidateClick(req, buildFollowupToolFilter());
-	if (!ok) {
-		invalidateFollowups(false, false, false);
-		return false;
-	}
-	if (!suggestion.id.isEmpty()) {
-		_followupEngine.RecordInteraction(
-			suggestion.id.toStdString(),
-			cohavora::agent_core::FollowupInteractionEvent::Clicked);
-	}
-	return true;
+	if (!_sessions->available()) return false;
+	using Click = detail::AgentFollowupSession::Click;
+	const auto result = _followups->recordClick(suggestion, buildFollowupToolFilter());
+	if (result == Click::Denied) publishFollowupChanges(_followups->clearSuggestions());
+	return result == Click::Accepted;
 }
 
 bool AgentCoordinator::sendFollowupMessage(const AgentFollowupSuggestion &suggestion) {
@@ -2996,7 +2348,7 @@ bool AgentCoordinator::sendFollowupMessage(const AgentFollowupSuggestion &sugges
 }
 
 bool AgentCoordinator::canRetryLastTurn() const {
-	if (isStreaming() || !isConfigured() || _messages.isEmpty()) {
+	if (!_sessions->available() || isStreaming() || !isConfigured() || _messages.isEmpty()) {
 		return false;
 	}
 	int lastUserIdx = -1;
@@ -3020,8 +2372,10 @@ bool AgentCoordinator::canRetryLastTurn() const {
 bool AgentCoordinator::restartFromUserIndex(
 		int userIndex,
 		const QString *editedText,
-		const QVector<AgentContextChip> *editedChips) {
-	if (isStreaming() || !isConfigured() ||
+		const QVector<AgentContextChip> *editedChips,
+		const QVector<AgentImageAttachment> *editedImages,
+		QString *committedId) {
+	if (!_sessions->available() || isStreaming() || !isConfigured() ||
 		userIndex < 0 || userIndex >= _messages.size() ||
 		_messages[userIndex].role != AgentChatMessage::Role::User) {
 		return false;
@@ -3041,11 +2395,12 @@ bool AgentCoordinator::restartFromUserIndex(
 	}
 
 	const QString nextContent = editedText ? editedText->trimmed() : _messages[userIndex].content;
-	if (nextContent.isEmpty() && _messages[userIndex].images.isEmpty() && dedupedChips.isEmpty()) {
+	const auto nextImages = editedImages ? *editedImages : _messages.at(userIndex).images;
+	if (nextContent.isEmpty() && nextImages.isEmpty() && dedupedChips.isEmpty()) {
 		return false;
 	}
 
-	if (!validateE2eeForAttachments(_messages[userIndex].images, dedupedChips)) {
+	if (!validateE2eeForAttachments(nextImages, dedupedChips)) {
 		return false;
 	}
 
@@ -3056,35 +2411,52 @@ bool AgentCoordinator::restartFromUserIndex(
 		return false;
 	}
 
-	++_conversationNonce;
-	_activeToolRound.reset();
-	invalidateFollowups(false, false, false);
+	const QPointer<AgentCoordinator> self(this);
+	const auto turn = ++_conversationNonce;
+	const auto session = _sessions->activeId();
+	const auto token = currentGenerationToken();
+	const auto attachment = _meetingContext->attachment();
+	const auto permission = permissionMode();
+	const bool sharing = isE2eeContextAuthorized();
+	const bool account = isAccountDataAuthorized();
+	const auto userId = _messages.at(userIndex).id;
+	const bool editing = editedText || editedChips;
+	// A direct slot can replace the conversation, start a different turn or
+	// destroy the coordinator at every publication below.
+	const auto sameMessage = [&] {
+		return self && session == _sessions->activeId() &&
+			userIndex < _messages.size() && _messages.at(userIndex).id == userId;
+	};
+	const auto current = [&] {
+		return sameMessage() && turn == _conversationNonce && revision == _chatRevision &&
+			attachment == _meetingContext->attachment() && token == currentGenerationToken() &&
+			sharing == isE2eeContextAuthorized() && account == isAccountDataAuthorized() &&
+			permission == permissionMode();
+	};
+	_toolDispatch.cancelContinuation();
+	publishFollowupChanges(_followups->clearSuggestions());
+	if (!current()) return false;
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Turn retried."));
+	if (!current()) return false;
 
-	if (editedText || editedChips) {
-		const QString prevDerived = AgentSessionStore::deriveSessionTitle(_messages);
-		_messages[userIndex].content = nextContent;
-		_messages[userIndex].contextChips = dedupedChips;
-		_messages[userIndex].timestamp = QDateTime::currentDateTime();
-		const int activeIdx = indexOfSession(_activeSessionId);
-		if (activeIdx >= 0 && _sessions[activeIdx].summary.title == prevDerived) {
-			_sessions[activeIdx].summary.title = AgentSessionStore::deriveSessionTitle(_messages);
-		}
-		emit messageUpdated(_messages[userIndex]);
+	const auto removedIds = _sessions->restart(userIndex, editing, nextContent, dedupedChips, nextImages);
+	if (committedId) *committedId = userId;
+	_history->schedule();
+
+	// A configuration or meeting change cancels the request, but the same
+	// conversation still needs all notifications for the committed removals.
+	if (editing) {
+		const auto snapshot = _messages.at(userIndex);
+		emit messageUpdated(snapshot);
+		if (!sameMessage()) return false;
 	}
-
-	while (_messages.size() - 1 > userIndex) {
-		const QString removedId = _messages.last().id;
-		_messages.removeLast();
+	for (const auto &removedId : removedIds) {
 		emit messageRemoved(removedId);
+		if (!sameMessage()) return false;
 	}
 
-	_streamingMessageId.clear();
-	resetStreamingBuffers();
-
-	syncActiveSessionSnapshot(true);
-	schedulePersistSessions();
-	dispatchChatRequest(currentGenerationToken(), ChatBinding{secret.apiKey, revision, {}, {}}, 0);
+	if (!current()) return false;
+	dispatchChatRequest(token, ChatBinding{secret.apiKey, revision, {}, {}}, 0);
 	return true;
 }
 
@@ -3134,164 +2506,9 @@ bool AgentCoordinator::editAndResendUserMessage(
 	return restartFromUserIndex(userIdx, &newText, overrideChips);
 }
 
-void AgentCoordinator::trimStoredMessagesToLimit() {
-	while (_messages.size() > kMaxStoredMessages) {
-		_messages.removeFirst();
-	}
-	// Never leave an orphaned Role::Tool message at the front after trimming.
-	while (!_messages.isEmpty() && _messages.front().role == AgentChatMessage::Role::Tool) {
-		_messages.removeFirst();
-	}
-}
-
-QVector<AgentChatMessage> AgentCoordinator::buildContextMessages(
-		int maxContextMessages,
-		int toolRound,
-		QVector<bool> *outFollowedByFailedTurn) const {
-	if (outFollowedByFailedTurn) {
-		outFollowedByFailedTurn->clear();
-	}
-
-	QVector<AgentChatMessage> validated;
-	QVector<bool> validatedFailed;
-	validated.reserve(_messages.size());
-	validatedFailed.reserve(_messages.size());
-
-	for (int i = 0; i < _messages.size(); ++i) {
-		const auto &msg = _messages.at(i);
-		if (msg.status != AgentChatMessage::Status::Complete) {
-			continue;
-		}
-		if (msg.role == AgentChatMessage::Role::Tool) {
-			// Skip orphaned Role::Tool messages that lack a preceding validated Assistant(toolCalls).
-			continue;
-		}
-		const bool followedByFailed = (i + 1 < _messages.size() &&
-			_messages[i + 1].role == AgentChatMessage::Role::Assistant &&
-			_messages[i + 1].status != AgentChatMessage::Status::Complete);
-		if (msg.role == AgentChatMessage::Role::User &&
-			!msg.images.isEmpty() &&
-			followedByFailed &&
-			msg.content.trimmed().isEmpty()) {
-			continue;
-		}
-		if (msg.role == AgentChatMessage::Role::Assistant && !msg.toolCalls.isEmpty()) {
-			QSet<QString> expectedIds;
-			for (const auto &tc : msg.toolCalls) {
-				if (!tc.id.trimmed().isEmpty()) {
-					expectedIds.insert(tc.id);
-				}
-			}
-			if (expectedIds.isEmpty()) {
-				if (!msg.content.trimmed().isEmpty()) {
-					AgentChatMessage plain = msg;
-					plain.toolCalls.clear();
-					validated.push_back(std::move(plain));
-					validatedFailed.push_back(followedByFailed);
-				}
-				continue;
-			}
-			QVector<AgentChatMessage> matchedTools;
-			QSet<QString> seenIds;
-			int j = i + 1;
-			for (; j < _messages.size(); ++j) {
-				const auto &next = _messages.at(j);
-				if (next.status != AgentChatMessage::Status::Complete) {
-					continue;
-				}
-				if (next.role != AgentChatMessage::Role::Tool) {
-					break;
-				}
-				if (expectedIds.contains(next.toolCallId) && !seenIds.contains(next.toolCallId)) {
-					seenIds.insert(next.toolCallId);
-					matchedTools.push_back(next);
-				}
-			}
-			if (seenIds.size() == expectedIds.size()) {
-				validated.push_back(msg);
-				validatedFailed.push_back(false);
-				for (auto &t : matchedTools) {
-					validated.push_back(std::move(t));
-					validatedFailed.push_back(false);
-				}
-			} else if (!msg.content.trimmed().isEmpty()) {
-				AgentChatMessage plain = msg;
-				plain.toolCalls.clear();
-				validated.push_back(std::move(plain));
-				validatedFailed.push_back(followedByFailed);
-			}
-			i = j - 1;
-			continue;
-		}
-		validated.push_back(msg);
-		validatedFailed.push_back(followedByFailed);
-	}
-
-	if (validated.isEmpty()) {
-		return {};
-	}
-
-	struct AtomicUnit {
-		int start = 0;
-		int count = 0;
-		bool isUser = false;
-	};
-	QVector<AtomicUnit> units;
-	units.reserve(validated.size());
-	for (int i = 0; i < validated.size();) {
-		const auto &m = validated.at(i);
-		if (m.role == AgentChatMessage::Role::Assistant && !m.toolCalls.isEmpty()) {
-			int end = i + 1;
-			while (end < validated.size() && validated.at(end).role == AgentChatMessage::Role::Tool) {
-				++end;
-			}
-			units.push_back({i, end - i, false});
-			i = end;
-		} else {
-			units.push_back({i, 1, m.role == AgentChatMessage::Role::User});
-			++i;
-		}
-	}
-
-	int lastUserUnitIdx = -1;
-	for (int u = units.size() - 1; u >= 0; --u) {
-		if (units.at(u).isUser) {
-			lastUserUnitIdx = u;
-			break;
-		}
-	}
-
-	int firstUnitIdx = units.size() - 1;
-	int keptCount = units.back().count;
-	for (int u = units.size() - 2; u >= 0; --u) {
-		if (keptCount + units.at(u).count > maxContextMessages) {
-			break;
-		}
-		keptCount += units.at(u).count;
-		firstUnitIdx = u;
-	}
-
-	// Preserve the entire active user turn while inside a multi-round tool loop.
-	if (toolRound > 0 && lastUserUnitIdx >= 0 && firstUnitIdx > lastUserUnitIdx) {
-		firstUnitIdx = lastUserUnitIdx;
-	}
-
-	const int startMsgIdx = units.at(firstUnitIdx).start;
-	QVector<AgentChatMessage> out;
-	out.reserve(validated.size() - startMsgIdx);
-	for (int i = startMsgIdx; i < validated.size(); ++i) {
-		out.push_back(validated.at(i));
-		if (outFollowedByFailedTurn) {
-			outFollowedByFailedTurn->push_back(validatedFailed.at(i));
-		}
-	}
-	return out;
-}
-
-AgentToolViewContext AgentCoordinator::buildToolViewContext() const {
+AgentToolViewContext AgentCoordinator::buildToolViewContext(bool includeMeeting) const {
 	AgentToolViewContext ctx;
-	ctx.meetingOverview = buildCurrentMeetingContext();
-	ctx.meeting = _meeting.data();
+	if (includeMeeting) _meetingContext->project(ctx);
 	ctx.catalog = _catalog.data();
 	ctx.contacts = _contacts.data();
 	ctx.presence = _presence.data();
@@ -3299,22 +2516,23 @@ AgentToolViewContext AgentCoordinator::buildToolViewContext() const {
 	ctx.sessionManager = &_sessionManager;
 	ctx.agentCoordinator = this;
 	ctx.hostSettings = &_hostSettings;
-	ctx.recentChat = &_recentMeetingChat;
-	ctx.recentTranscripts = &_recentTranscripts;
-	ctx.telemetrySnapshot = &_latestTelemetrySnapshot;
-	ctx.canShareMeetingData = isInMeeting() && (!isEncryptedMeeting() || isE2eeContextAuthorized());
 	ctx.canUseCatalogTools = _sessionManager.isLoggedIn() && (_catalog != nullptr);
 	ctx.canUseContactTools = _sessionManager.isLoggedIn() && (_contacts != nullptr || _callInvite != nullptr);
 	ctx.canUseClientPrefTools = true;
 	return ctx;
 }
 
-void AgentCoordinator::invalidateChatBinding() {
-	++_chatRevision;
-	_activeToolRound.reset();
+bool AgentCoordinator::invalidateChatBinding() {
+	const QPointer<AgentCoordinator> self(this);
+	const auto revision = ++_chatRevision;
+	_toolDispatch.cancelContinuation();
 	const auto reason = QCoreApplication::translate("MeetingUI", "Copilot service configuration changed.");
+	// cancel() may synchronously complete an old lookup or submit a new
+	// request under this profile. Revoke only the actions present now.
+	const auto changes = commitExpiredActions(pendingActionIds(), reason);
 	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled, reason);
-	expireAllPendingActions(reason);
+	if (self) publishToolActionChanges(changes);
+	return self && revision == _chatRevision;
 }
 
 static QByteArray toolSignature(const QString &name, const QJsonObject &args) {
@@ -3322,15 +2540,19 @@ static QByteArray toolSignature(const QString &name, const QJsonObject &args) {
 }
 
 void AgentCoordinator::dispatchChatRequest(
-		const SessionGenerationToken &token,
+		const SessionGenerationToken &origin,
 		ChatBinding binding,
 		int toolRound) {
-	if (binding.revision != _chatRevision) {
+	if (binding.revision != _chatRevision || _chatRequest.active()) {
 		return;
 	}
-	if (!isGenerationCurrent(token)) {
+	if (!isGenerationCurrent(origin)) {
 		return;
 	}
+	// A continuation may be the first request built with meeting context.
+	// Never replace a meeting generation already bound to this turn.
+	const auto token = toolRound > 0 && origin.coordinatorSession == 0
+		? currentGenerationToken() : origin;
 
 	AgentChatRequest req;
 	req.profile = _profile;
@@ -3341,93 +2563,26 @@ void AgentCoordinator::dispatchChatRequest(
 	req.responseLanguage = resolveEffectiveResponseLanguage(_hostSettings);
 	req.includeLocalTimeContext = true;
 
-	const int maxMsgs = qBound(2, _profile.maxContextMessages, 64);
-	QVector<bool> msgFollowedByFailedTurn;
-	req.messages = buildContextMessages(maxMsgs, toolRound, &msgFollowedByFailedTurn);
-
-	const AgentModelCapabilities currentCaps = resolveModelCapabilities(_profile.model);
-	int lastUserIndex = -1;
-	for (int k = req.messages.size() - 1; k >= 0; --k) {
-		if (req.messages[k].role == AgentChatMessage::Role::User) {
-			lastUserIndex = k;
-			break;
-		}
-	}
-	const bool simplePrompt = lastUserIndex >= 0 && req.messages[lastUserIndex].images.isEmpty() &&
-		req.messages[lastUserIndex].contextChips.isEmpty() &&
-		assistantLocalOnlyPrompt(req.messages[lastUserIndex].content);
+	const auto caps = resolveModelCapabilities(_profile.model);
+	auto history = detail::AgentRequestHistory::plan(
+		_messages, qBound(2, _profile.maxContextMessages, 64), toolRound, caps.supportsVision);
+	req.messages = std::move(history.messages);
+	const bool simplePrompt = history.simplePrompt;
 	const bool allowToolCalls = !simplePrompt && toolRound < kMaxToolRounds;
 	req.finalAnswerOnly = !allowToolCalls;
 	req.toolBudgetExhausted = !simplePrompt && toolRound >= kMaxToolRounds;
-	if (lastUserIndex >= 0 && !req.messages[lastUserIndex].contextChips.isEmpty()) {
-		req.explicitContextPrompt = buildExplicitContextBlock(req.messages[lastUserIndex].contextChips);
-	}
-
-	constexpr int kMaxImageTurnsInRequest = 3;
-	constexpr int kMaxTotalImagesInRequest = 6;
-	constexpr qint64 kMaxTotalImageBytesInRequest = 8LL * 1024 * 1024;
-	int keptImageTurns = 0;
-	int keptImageCount = 0;
-	qint64 keptImageBytes = 0;
-	for (int i = req.messages.size() - 1; i >= 0; --i) {
-		auto &msg = req.messages[i];
-		if (msg.role != AgentChatMessage::Role::User || msg.images.isEmpty()) {
-			continue;
-		}
-		const bool isHistoricalUserMsg = (i < lastUserIndex);
-		const bool failedTurn = (i < msgFollowedByFailedTurn.size() && msgFollowedByFailedTurn[i]);
-		const bool blockedByNonVisionHistory = (isHistoricalUserMsg && !currentCaps.supportsVision);
-		const bool turnAllowed = !failedTurn && !blockedByNonVisionHistory &&
-			(keptImageTurns < kMaxImageTurnsInRequest);
-		QVector<AgentImageAttachment> keptForMsg;
-		QStringList omittedNotes;
-		for (const auto &att : msg.images) {
-			const qint64 attBytes = att.encodedBytes.size();
-			if (turnAllowed &&
-				att.isValid() &&
-				keptImageCount < kMaxTotalImagesInRequest &&
-				(keptImageBytes + attBytes <= kMaxTotalImageBytesInRequest)) {
-				keptForMsg.push_back(att);
-				++keptImageCount;
-				keptImageBytes += attBytes;
-			} else {
-				const QString displayName = att.fileName.isEmpty()
-					? QStringLiteral("image")
-					: att.fileName;
-				omittedNotes.push_back(
-					QStringLiteral("[Historical image attachment omitted: %1 (%2x%3)]")
-						.arg(displayName)
-						.arg(att.width)
-						.arg(att.height));
-			}
-		}
-		if (!keptForMsg.isEmpty()) {
-			++keptImageTurns;
-		}
-		msg.images = std::move(keptForMsg);
-		if (!omittedNotes.isEmpty()) {
-			if (!msg.content.trimmed().isEmpty()) {
-				msg.content.append(QLatin1Char('\n'));
-			}
-			msg.content.append(omittedNotes.join(QLatin1Char('\n')));
-		}
+	if (!history.contextChips.isEmpty()) {
+		req.explicitContextPrompt = buildExplicitContextBlock(history.contextChips);
 	}
 
 	const AgentToolViewContext viewCtx = buildToolViewContext();
 	if (!simplePrompt && _sendMeetingContext && viewCtx.canShareMeetingData) {
 		req.meetingContext = viewCtx.meetingOverview;
 	}
-	const bool hasTypedToolHistory = std::any_of(
-		req.messages.cbegin(),
-		req.messages.cend(),
-		[](const AgentChatMessage &m) {
-			return m.role == AgentChatMessage::Role::Tool ||
-				(m.role == AgentChatMessage::Role::Assistant && !m.toolCalls.isEmpty());
-		});
 	// Claude requires tool definitions whenever messages contain tool_use/tool_result blocks;
 	// omit them on fresh simple prompts and disable new calls via tool_choice: none when retained.
 	const bool needsToolDefinitions = allowToolCalls ||
-		(_profile.protocol == AgentProtocolDialect::AnthropicMessagesSse && hasTypedToolHistory);
+		(_profile.protocol == AgentProtocolDialect::AnthropicMessagesSse && history.hasTypedTools);
 	if (needsToolDefinitions && (viewCtx.canShareMeetingData || viewCtx.canUseCatalogTools ||
 			viewCtx.canUseContactTools || viewCtx.canUseClientPrefTools) &&
 		(_profile.protocol == AgentProtocolDialect::OpenAiChatCompletionsSse ||
@@ -3450,166 +2605,110 @@ void AgentCoordinator::dispatchChatRequest(
 	assistantMsg.status = AgentChatMessage::Status::Streaming;
 	assistantMsg.timestamp = QDateTime::currentDateTime();
 	_messages.push_back(assistantMsg);
-	_streamingMessageId = assistantMsg.id;
-	resetStreamingBuffers();
-	emit messageAdded(_messages.last());
-
-	if (binding.revision != _chatRevision) {
+	const auto nonce = _chatRequest.start(assistantMsg.id, token.coordinatorSession != 0);
+	const QPointer<AgentCoordinator> self(this);
+	_responseStream = std::make_unique<detail::AgentResponseStream>(
+		token, allowToolCalls, _profile.enableSemanticFollowups);
+	emit messageAdded(assistantMsg);
+	if (!self || !_chatRequest.owns(nonce)) return;
+	if (binding.revision != _chatRevision || !isGenerationCurrent(token)) {
+		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+			QStringLiteral("Session changed before completion."));
 		return;
 	}
-	const uint64_t nonce = ++_requestNonce;
-	_activeRequestToken = token;
 
-	_activeHandle = _transport->sendChat(req, this);
-	emit streamingStateChanged(true);
+	auto *handle = _transport->sendChat(req, this);
+	if (!self || !_chatRequest.owns(nonce)) {
+		if (handle) {
+			handle->deleteLater();
+			handle->cancel();
+		}
+		return;
+	}
+	_chatRequest.attach(handle);
+	const auto receive = [this, nonce](const AgentStreamDelta &delta) {
+		if (!_chatRequest.receiving(nonce) || !_responseStream || !isGenerationCurrent(_responseStream->token())) return;
+		if (_responseStream->append(delta) && !_deltaFlushTimer.isActive()) _deltaFlushTimer.start();
+	};
 
-	connect(_activeHandle, &AgentRequestHandle::deltaReceived, this,
-		[this, nonce, token, allowToolCalls](const AgentStreamDelta &delta) {
-			if (nonce != _requestNonce || !isGenerationCurrent(token)) {
-				return;
-			}
-			if (!delta.reasoningDelta.isEmpty()) {
-				if (_thinkingStartMs == 0) {
-					_thinkingStartMs = QDateTime::currentMSecsSinceEpoch();
-				}
-				_pendingReasoningBuffer.append(delta.reasoningDelta);
-				if (!_deltaFlushTimer.isActive()) {
-					_deltaFlushTimer.start();
-				}
-			}
-			if (!delta.textDelta.isEmpty()) {
-				if (delta.followupFiltered) {
-					_streamFollowupFilteredByTransport = true;
-					_pendingDeltaBuffer.append(delta.textDelta);
-				} else if (_profile.enableSemanticFollowups) {
-					const QByteArray utf8 = delta.textDelta.toUtf8();
-					std::string cleanOut;
-					_fallbackFollowupFilter.Feed(
-						std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())),
-						cleanOut);
-					if (!cleanOut.empty()) {
-						_pendingDeltaBuffer.append(QString::fromUtf8(cleanOut.data(), static_cast<int>(cleanOut.size())));
-					}
-				} else {
-					_pendingDeltaBuffer.append(delta.textDelta);
-				}
-				if (!_deltaFlushTimer.isActive()) {
-					_deltaFlushTimer.start();
-				}
-			}
-			if (delta.followupFiltered) {
-				_streamFollowupFilteredByTransport = true;
-				const auto st = static_cast<cohavora::agent_core::FollowupParseStatus>(delta.followupParseStatus);
-				if (st == cohavora::agent_core::FollowupParseStatus::ValidList && !delta.followupPayloadJson.isEmpty()) {
-					_pendingModelFollowups = cohavora::agent_core::ParseFollowupPayloadJson(
-						delta.followupPayloadJson.toStdString());
-				} else {
-					_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
-					_pendingModelFollowups.status = st;
-				}
-			}
-			if (allowToolCalls && !delta.toolCalls.isEmpty()) {
-				for (const auto &tc : delta.toolCalls) {
-					_pendingToolCalls.push_back(tc);
-				}
-			}
-			if (!delta.thinkingBlocks.isEmpty()) {
-				for (const auto &tb : delta.thinkingBlocks) {
-					_pendingThinkingBlocks.push_back(tb);
-				}
-			}
-		});
-
-	connect(_activeHandle, &AgentRequestHandle::finished, this,
-		[this, nonce, token, binding, toolRound](bool success, const QString &safeError) {
-			if (nonce != _requestNonce || binding.revision != _chatRevision) {
-				return;
-			}
-			const auto handle = _activeHandle;
-			_activeHandle.clear();
-			if (handle) {
-				handle->deleteLater();
-			}
-
-			if (!_streamFollowupFilteredByTransport && _profile.enableSemanticFollowups) {
-				std::string tailClean;
-				cohavora::agent_core::FollowupParseResult parsed;
-				_fallbackFollowupFilter.Flush(tailClean, parsed);
-				if (!tailClean.empty()) {
-					_pendingDeltaBuffer.append(QString::fromUtf8(tailClean.data(), static_cast<int>(tailClean.size())));
-				}
-				_pendingModelFollowups = std::move(parsed);
-			}
+	const auto finish =
+		[this, self, nonce, token, binding, toolRound](bool success, QString safeError) {
+			if (!_chatRequest.finishTransport(nonce)) return;
+			if (!self || !_chatRequest.owns(nonce) || !_responseStream) return;
+			_deltaFlushTimer.stop();
+			_responseStream->finishText();
 			flushPendingDeltas();
-
-			const int idx = indexOfMessage(_streamingMessageId);
-			if (!isGenerationCurrent(token)) {
-				if (idx >= 0) {
-					finalizeThinkingForMessage(_messages[idx]);
-					if (_messages[idx].status == AgentChatMessage::Status::Streaming) {
-						_messages[idx].status = AgentChatMessage::Status::Cancelled;
-						_messages[idx].errorMessage = QStringLiteral("Session changed before completion.");
-					}
-					emit messageUpdated(_messages[idx]);
-				}
-				_streamingMessageId.clear();
-				resetStreamingBuffers();
-				emit streamingStateChanged(false);
+			if (!self || !_chatRequest.owns(nonce)) return;
+			const int idx = indexOfMessage(_chatRequest.messageId());
+			if (!isGenerationCurrent(token) || binding.revision != _chatRevision) {
+				cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+					QStringLiteral("Session changed before completion."));
 				return;
 			}
 
-			QVector<AgentToolCall> completedCalls = _pendingToolCalls;
-			QVector<AgentThinkingBlock> completedThinkingBlocks = _pendingThinkingBlocks;
-			cohavora::agent_core::FollowupParseResult completedModelFollowups = std::move(_pendingModelFollowups);
-			resetStreamingBuffers();
-			_pendingModelFollowups = std::move(completedModelFollowups);
-			for (auto &tc : completedCalls) {
-				if (tc.id.trimmed().isEmpty()) {
-					tc.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			auto stream = std::move(_responseStream);
+			auto result = stream->takeResult();
+			// Validate the whole response before publishing any declaration or
+			// dispatching a valid prefix of a conflicting batch.
+			if (success && result.calls.size() > 1) {
+				auto batch = detail::collectToolCalls(result.calls);
+				if (batch) {
+					result.calls = std::move(batch->calls);
+				} else {
+					success = false;
+					safeError = QCoreApplication::translate("MeetingUI", "Request failed");
 				}
 			}
+			const auto &completedCalls = result.calls;
 
 			if (idx >= 0) {
-				finalizeThinkingForMessage(_messages[idx]);
+				stream->finishThinking(_messages[idx]);
 				if (success && completedCalls.isEmpty() && _messages[idx].content.trimmed().isEmpty()) {
 					_messages[idx].status = AgentChatMessage::Status::Failed;
 					_messages[idx].errorMessage = QCoreApplication::translate(
 						"MeetingUI", "The model returned an empty response.");
 				} else if (success) {
 					_messages[idx].status = AgentChatMessage::Status::Complete;
-					if (!completedThinkingBlocks.isEmpty()) {
-						_messages[idx].thinkingBlocks = std::move(completedThinkingBlocks);
+					if (!result.thinking.isEmpty()) {
+						_messages[idx].thinkingBlocks = std::move(result.thinking);
 					}
 					if (!completedCalls.isEmpty()) {
 						_messages[idx].toolCalls = completedCalls;
 					} else {
-						_messages[idx].followups = generateFollowupSuggestions(idx);
+						_messages[idx].followups = _followups->generate(
+							idx, std::move(result.followups), buildFollowupToolFilter());
 					}
 				} else {
 					_messages[idx].status = AgentChatMessage::Status::Failed;
 					_messages[idx].errorMessage = safeError;
 				}
-				emit messageUpdated(_messages[idx]);
+				const auto snapshot = _messages.at(idx);
+				emit messageUpdated(snapshot);
+				if (!self || !_chatRequest.owns(nonce)) return;
 			}
-			_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
-			_thinkingStartMs = 0;
-			_streamingMessageId.clear();
-			syncActiveSessionSnapshot(true);
-			schedulePersistSessions();
-
-			if (nonce != _requestNonce || binding.revision != _chatRevision) {
-				return;
-			}
+			_sessions->sync(true);
+			_history->schedule();
 			if (success && !completedCalls.isEmpty()) {
 				handleCompletedToolCalls(token, binding, toolRound, completedCalls);
 				return;
 			}
 
+			_chatRequest.complete();
 			emit streamingStateChanged(false);
-			if (!success && !safeError.isEmpty()) {
+			if (self && nonce == _chatRequest.nonce() && !success && !safeError.isEmpty()) {
 				emit requestFailed(safeError);
 			}
-		});
+		};
+	if (!handle) {
+		finish(false, QStringLiteral("Failed to create network request."));
+		return;
+	}
+	connect(handle, &AgentRequestHandle::deltaReceived, this, receive);
+	connect(handle, &AgentRequestHandle::finished, this, finish);
+	connect(handle, &QObject::destroyed, this, [finish] {
+		finish(false, QStringLiteral("Agent request ended before completion."));
+	});
+	emit streamingStateChanged(true);
 }
 
 static bool waitingOnSchedule(const MeetingCatalogController &catalog, bool history) {
@@ -3632,38 +2731,18 @@ void AgentCoordinator::handleCompletedToolCalls(
 		int toolRound,
 		const QVector<AgentToolCall> &toolCalls,
 		bool allowCatalogPrefetch) {
-	bool hasMeetingScopedCall = false;
-	bool hasKnownToolCall = false;
-	for (const auto &call : toolCalls) {
-		if (const auto def = _toolRegistry.findTool(call.name); def.has_value()) {
-			hasKnownToolCall = true;
-			if (def->scope == AgentToolScope::ActiveMeeting ||
-				def->scope == AgentToolScope::MeetingHost) {
-				hasMeetingScopedCall = true;
-				break;
-			}
-		}
-	}
-	SessionGenerationToken roundToken = token;
-	if (hasKnownToolCall && !hasMeetingScopedCall) {
-		roundToken.coordinatorSession = 0;
-		roundToken.nativeRoomGeneration = 0;
-	}
-	if (binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
-		emit streamingStateChanged(false);
-		return;
-	}
-
-	QString hostAssistantId;
-	for (int i = _messages.size() - 1; i >= 0; --i) {
-		if (_messages[i].role == AgentChatMessage::Role::Assistant) {
-			hostAssistantId = _messages[i].id;
-			break;
-		}
-		if (_messages[i].role == AgentChatMessage::Role::User) {
-			break;
-		}
-	}
+	const auto nonce = _chatRequest.nonce();
+	const auto turn = _conversationNonce;
+	const QPointer<AgentCoordinator> self(this);
+	const auto current = [&] {
+		if (!self || !_chatRequest.owns(nonce)) return false;
+		if (turn == _conversationNonce && binding.revision == _chatRevision && isGenerationCurrent(token)) return true;
+		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+			QStringLiteral("Session changed before completion."));
+		return false;
+	};
+	if (!current()) return;
+	const auto hostAssistantId = _chatRequest.messageId();
 
 	const bool canAutoPrefetchCatalog = allowCatalogPrefetch &&
 		(_permissionMode != AgentPermissionMode::ConfirmAll) && isAccountDataAuthorized();
@@ -3682,56 +2761,42 @@ void AgentCoordinator::handleCompletedToolCalls(
 		}
 		if (needsSchedule && (!_catalog->upcomingState().hasSnapshot ||
 				(history && !_catalog->historyState().hasSnapshot))) {
-			const uint64_t waitNonce = _requestNonce;
 			const QPointer<MeetingCatalogController> catalog = _catalog;
 			refreshMissingSchedule(catalog, history);
-			if (waitNonce != _requestNonce || binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
-				return;
-			}
+			if (!current()) return;
 			if (!catalog || catalog != _catalog) {
-				handleCompletedToolCalls(roundToken, binding, toolRound, toolCalls, false);
+				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
 				return;
 			}
-			const auto resume = [this, catalog, waitNonce, roundToken, binding, toolRound, toolCalls, history] {
-				if (waitNonce != _requestNonce || !_catalogPrefetch ||
-					!catalog || waitingOnSchedule(*catalog, history)) {
+			const auto resume = [this, catalog, nonce, token, binding, toolRound, toolCalls, history] {
+				if (!_chatRequest.owns(nonce) || !catalog || _catalog != catalog ||
+					waitingOnSchedule(*catalog, history) || !_chatRequest.resumeSchedule(nonce)) {
 					return;
 				}
-				if (!isGenerationCurrent(roundToken)) {
-					cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
-						QStringLiteral("Session changed before completion."));
-					return;
-				}
-				disconnect(_catalogPrefetch->historyConnection);
-				disconnect(_catalogPrefetch->connection);
-				_catalogPrefetch.reset();
-				// The tool reports an error if the refresh failed or was invalidated.
-				handleCompletedToolCalls(roundToken, binding, toolRound, toolCalls, false);
+				// The tool reports an error if refresh failed or was invalidated.
+				handleCompletedToolCalls(token, binding, toolRound, toolCalls, false);
 			};
-			_catalogPrefetch = CatalogPrefetchWait{
+			_chatRequest.waitForSchedule({
 				connect(catalog, &MeetingCatalogController::upcomingChanged, this, resume),
-				hostAssistantId,
 				connect(catalog, &MeetingCatalogController::historyChanged, this, resume),
-			};
+			});
 			resume();
 			return;
 		}
 	}
 
 	bool executedReadOnly = false;
-	bool queuedConfirmation = false;
-	QSet<QString> roundActionIds;
+	QStringList roundActionIds;
 	QSet<QByteArray> roundSeen;
-	const AgentToolViewContext viewCtx = buildToolViewContext();
 
 	QVector<AgentResponsePart> toolParts;
+	QVector<AgentChatMessage> toolMessages;
+	QVector<AgentPendingToolAction> pending;
 	toolParts.reserve(toolCalls.size());
+	toolMessages.reserve(toolCalls.size());
 
 	for (const auto &rawCall : toolCalls) {
-		if (binding.revision != _chatRevision || !isGenerationCurrent(roundToken)) {
-			emit streamingStateChanged(false);
-			return;
-		}
+		if (!current()) return;
 		const QString callId = rawCall.id.trimmed().isEmpty()
 			? QUuid::createUuid().toString(QUuid::WithoutBraces)
 			: rawCall.id;
@@ -3747,7 +2812,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 		const auto def = _toolRegistry.findTool(rawCall.name);
 		if (!def.has_value()) {
 			toolMsg.content = QStringLiteral("{\"ok\":false,\"error\":\"Unknown meeting tool.\"}");
-			_messages.push_back(toolMsg);
+			toolMessages.push_back(std::move(toolMsg));
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, {}, false);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3767,7 +2832,9 @@ void AgentCoordinator::handleCompletedToolCalls(
 		QJsonObject args;
 		QString argErr;
 		QByteArray signature;
-		if (MeetingToolRegistry::parseToolArguments(rawCall.argumentsJson, args, argErr)) {
+		if (!_meetingContext->permitsCall(token, *def)) {
+			argErr = QStringLiteral("Meeting tool unavailable for a request sent outside a meeting.");
+		} else if (MeetingToolRegistry::parseToolArguments(rawCall.argumentsJson, args, argErr)) {
 			signature = toolSignature(rawCall.name, args);
 			const auto &calls = def->risk == AgentToolRisk::ReadOnly ? binding.reads : binding.writes;
 			if (calls.contains(signature) || roundSeen.contains(signature)) {
@@ -3781,12 +2848,11 @@ void AgentCoordinator::handleCompletedToolCalls(
 			errObj.insert(QStringLiteral("ok"), false);
 			errObj.insert(QStringLiteral("error"), argErr);
 			toolMsg.content = QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
-			_messages.push_back(toolMsg);
-			_followupEngine.RecordToolResult(
-				_conversationNonce,
-				rawCall.name.toStdString(),
+			toolMessages.push_back(std::move(toolMsg));
+			_followups->recordToolResult(
+				rawCall.name,
 				rawCall.argumentsJson.toStdString(),
-				toolMsg.content.toStdString());
+				toolMessages.last().content);
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, {}, false);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3808,17 +2874,18 @@ void AgentCoordinator::handleCompletedToolCalls(
 		if (def->risk == AgentToolRisk::ReadOnly &&
 			_permissionMode != AgentPermissionMode::ConfirmAll &&
 			!requiresCrossDomainAuth) {
-			const AgentToolResult res = _toolRegistry.executeReadOnly(rawCall.name, args, viewCtx);
+			const AgentToolResult res = _toolRegistry.executeReadOnly(rawCall.name, args,
+				buildToolViewContext(token.coordinatorSession != 0 && isE2eeContextAuthorized()));
+			if (!current()) return;
 			if (res.success) {
 				binding.reads.insert(signature);
 			}
 			toolMsg.content = res.content;
-			_messages.push_back(toolMsg);
-			_followupEngine.RecordToolResult(
-				_conversationNonce,
-				rawCall.name.toStdString(),
+			toolMessages.push_back(std::move(toolMsg));
+			_followups->recordToolResult(
+				rawCall.name,
 				QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString(),
-				res.content.toStdString());
+				res.content);
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, args, res.success);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3858,17 +2925,17 @@ void AgentCoordinator::handleCompletedToolCalls(
 					: argsCompact;
 			}
 			prepared.normalizedArgs = args;
-		} else if (!_toolRegistry.preparePendingAction(rawCall.name, args, viewCtx, prepared, descErr)) {
+		} else if (!_toolRegistry.preparePendingAction(rawCall.name, args, buildToolViewContext(), prepared, descErr)) {
+			if (!current()) return;
 			QJsonObject errObj;
 			errObj.insert(QStringLiteral("ok"), false);
 			errObj.insert(QStringLiteral("error"), descErr);
 			toolMsg.content = QString::fromUtf8(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
-			_messages.push_back(toolMsg);
-			_followupEngine.RecordToolResult(
-				_conversationNonce,
-				rawCall.name.toStdString(),
+			toolMessages.push_back(std::move(toolMsg));
+			_followups->recordToolResult(
+				rawCall.name,
 				rawCall.argumentsJson.toStdString(),
-				toolMsg.content.toStdString());
+				toolMessages.last().content);
 			const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, args, false);
 			AgentResponsePart part;
 			part.type = AgentResponsePart::Type::ToolInvocation;
@@ -3895,9 +2962,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 		action.scope = def->scope;
 		action.concurrencyGroup = def->concurrencyGroup;
 		action.generationToken = token;
-		if (def->scope == AgentToolScope::ClientGlobal ||
-			def->scope == AgentToolScope::AccountCatalog ||
-			def->scope == AgentToolScope::AccountContacts) {
+		if (!detail::AgentMeetingContextOwner::bindsMeeting(action)) {
 			action.generationToken.coordinatorSession = 0;
 			action.generationToken.nativeRoomGeneration = 0;
 		}
@@ -3907,7 +2972,7 @@ void AgentCoordinator::handleCompletedToolCalls(
 		toolMsg.pendingActionId = action.actionId;
 		toolMsg.content = QStringLiteral("{\"ok\":true,\"status\":\"awaiting_user_confirmation\",\"actionId\":\"%1\"}")
 			.arg(action.actionId);
-		_messages.push_back(toolMsg);
+		toolMessages.push_back(std::move(toolMsg));
 
 		const auto pres = MeetingToolRegistry::describeToolInvocation(rawCall.name, prepared.normalizedArgs, true);
 		AgentResponsePart part;
@@ -3923,62 +2988,49 @@ void AgentCoordinator::handleCompletedToolCalls(
 		part.toolState = AgentResponsePart::ToolState::WaitingForConfirmation;
 		toolParts.push_back(std::move(part));
 
-		_pendingActions.push_back(action);
-		roundActionIds.insert(action.actionId);
-		emit pendingActionAdded(_pendingActions.last());
-		queuedConfirmation = true;
+		roundActionIds.push_back(action.actionId);
+		pending.push_back(std::move(action));
 	}
 
-	trimStoredMessagesToLimit();
+	if (!current()) return;
+	// Commit all messages, cards and continuation state before any direct Qt
+	// slot can synchronously approve, cancel or start a different request.
+	_messages += toolMessages;
+	_pendingActions += pending;
+	_sessions->trimMessages();
+	const int hostIdx = indexOfMessage(hostAssistantId);
+	if (hostIdx >= 0) _messages[hostIdx].parts += toolParts;
+	if (!pending.isEmpty()) {
+		_toolDispatch.beginRound(turn, token, binding, toolRound, executedReadOnly, roundActionIds);
+	}
+	_chatRequest.complete();
+	_sessions->sync(true);
+	_history->schedule();
 
-	if (!hostAssistantId.isEmpty() && !toolParts.isEmpty()) {
-		const int hostIdx = indexOfMessage(hostAssistantId);
-		if (hostIdx >= 0) {
-			for (const auto &tp : toolParts) {
-				_messages[hostIdx].parts.push_back(tp);
-			}
-			emit messageUpdated(_messages[hostIdx]);
+	const auto sameTurn = [&] {
+		return self && turn == _conversationNonce && nonce == _chatRequest.nonce() &&
+			binding.revision == _chatRevision;
+	};
+	if (hostIdx >= 0 && !toolParts.isEmpty()) {
+		const auto snapshot = _messages.at(hostIdx);
+		emit messageUpdated(snapshot);
+	}
+	// A direct slot may stop the turn after complete() has released the request.
+	// Only a replacement request takes over responsibility for the streaming state.
+	if (!self || nonce != _chatRequest.nonce()) return;
+	if (!pending.isEmpty() || !sameTurn()) emit streamingStateChanged(false);
+	for (const auto &action : pending) {
+		if (!sameTurn()) return;
+		const auto index = indexOfPendingAction(action.actionId);
+		if (index >= 0 && _pendingActions[index].status == AgentPendingActionStatus::Pending) {
+			emit pendingActionAdded(action);
 		}
 	}
-	syncActiveSessionSnapshot(true);
-	schedulePersistSessions();
-
-	if (binding.revision != _chatRevision) {
-		return;
-	}
-	if (queuedConfirmation) {
-		_activeToolRound.reset();
-		_activeToolRound.turnNonce = _conversationNonce;
-		_activeToolRound.token = roundToken;
-		_activeToolRound.binding = binding;
-		_activeToolRound.toolRound = toolRound;
-		_activeToolRound.hasReadOnlyResults = executedReadOnly;
-		_activeToolRound.pendingActionIds = std::move(roundActionIds);
+	if (!sameTurn() || !pending.isEmpty()) return;
+	if (executedReadOnly && toolRound < kMaxToolRounds && isGenerationCurrent(token)) {
+		dispatchChatRequest(token, std::move(binding), toolRound + 1);
+	} else {
 		emit streamingStateChanged(false);
-		return;
-	}
-
-	if (executedReadOnly && toolRound < kMaxToolRounds && isGenerationCurrent(roundToken)) {
-		const SessionGenerationToken nextToken =
-			(roundToken.coordinatorSession == 0) ? currentGenerationToken() : roundToken;
-		dispatchChatRequest(nextToken, binding, toolRound + 1);
-		return;
-	}
-
-	emit streamingStateChanged(false);
-}
-
-void AgentCoordinator::updateToolMessageForAction(const QString &actionId, const QString &statusJson) {
-	if (actionId.isEmpty() || statusJson.isEmpty()) {
-		return;
-	}
-	for (int i = _messages.size() - 1; i >= 0; --i) {
-		if (_messages[i].role == AgentChatMessage::Role::Tool &&
-			_messages[i].pendingActionId == actionId) {
-			_messages[i].content = statusJson;
-			emit messageUpdated(_messages[i]);
-			return;
-		}
 	}
 }
 
@@ -3988,497 +3040,228 @@ void AgentCoordinator::resolvePendingActionInRound(
 		bool succeeded,
 		bool isMeetingTransitionSuccess,
 		const QString &localSummaryMessage) {
-	const auto appendLocalSummaries = [this](const QStringList &summaries) {
-		for (const QString &summary : summaries) {
-			if (summary.isEmpty()) {
-				continue;
-			}
-			AgentChatMessage doneMsg;
-			doneMsg.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-			doneMsg.role = AgentChatMessage::Role::Assistant;
-			doneMsg.content = summary;
-			AgentResponsePart mdPart;
-			mdPart.type = AgentResponsePart::Type::Markdown;
-			mdPart.text = summary;
-			doneMsg.parts.push_back(std::move(mdPart));
-			doneMsg.status = AgentChatMessage::Status::Complete;
-			doneMsg.timestamp = QDateTime::currentDateTime();
-			_messages.push_back(doneMsg);
-			trimStoredMessagesToLimit();
-			const int insertedIdx = _messages.size() - 1;
-			_messages[insertedIdx].followups = generateFollowupSuggestions(insertedIdx);
-			syncActiveSessionSnapshot(true);
-			schedulePersistSessions();
-			emit messageAdded(_messages.last());
-		}
-	};
-
-	if (_activeToolRound.turnNonce != _conversationNonce ||
-		!_activeToolRound.pendingActionIds.remove(actionId)) {
-		if (approved && succeeded && !localSummaryMessage.isEmpty()) {
-			appendLocalSummaries({localSummaryMessage});
-		}
+	const auto idx = indexOfPendingAction(actionId);
+	if (idx < 0 || !_toolDispatch.belongsToRound(actionId)) return;
+	const auto &action = _pendingActions.at(idx);
+	auto decision = _toolDispatch.settle(_conversationNonce, actionId, approved, succeeded,
+		isMeetingTransitionSuccess, _toolRegistry.isReadOnlyTool(action.toolName),
+		toolSignature(action.toolName, action.arguments), localSummaryMessage);
+	if (!decision || decision->binding.revision != _chatRevision || !isGenerationCurrent(decision->token)) return;
+	if (decision->nextRound) {
+		dispatchChatRequest(decision->token, std::move(decision->binding), decision->nextRound);
 		return;
 	}
 
-	if (approved) {
-		_activeToolRound.hadApprovedAction = true;
-		if (!succeeded) {
-			_activeToolRound.hadFailureOrRejection = true;
-			_activeToolRound.allApprovedHaveLocalSummary = false;
-		} else {
-			const int idx = indexOfPendingAction(actionId);
-			if (idx >= 0) {
-				const auto def = _toolRegistry.findTool(_pendingActions[idx].toolName);
-				const QByteArray sig = toolSignature(_pendingActions[idx].toolName, _pendingActions[idx].arguments);
-				if (def && def->risk == AgentToolRisk::ReadOnly) {
-					_activeToolRound.binding.reads.insert(sig);
-				} else if (def) {
-					_activeToolRound.binding.writes.insert(sig);
-					_activeToolRound.binding.reads.clear();
-				}
-			}
-			if (localSummaryMessage.isEmpty()) {
-				_activeToolRound.allApprovedHaveLocalSummary = false;
-			} else {
-				_activeToolRound.localSummaries.push_back(localSummaryMessage);
-			}
-			if (isMeetingTransitionSuccess) {
-				_activeToolRound.hasMeetingTransitionSuccess = true;
-			}
-		}
-	} else {
-		const int idx = indexOfPendingAction(actionId);
-		if (idx >= 0) {
-			const auto def = _toolRegistry.findTool(_pendingActions[idx].toolName);
-			if (def && def->risk != AgentToolRisk::ReadOnly) {
-				_activeToolRound.binding.writes.insert(
-					toolSignature(_pendingActions[idx].toolName, _pendingActions[idx].arguments));
-			}
-		}
-		_activeToolRound.hadFailureOrRejection = true;
+	const auto turn = _conversationNonce;
+	const QPointer<AgentCoordinator> self(this);
+	for (const auto &summary : decision->summaries) {
+		if (!self || turn != _conversationNonce || decision->binding.revision != _chatRevision ||
+				!isGenerationCurrent(decision->token)) return;
+		AgentChatMessage done;
+		done.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		done.role = AgentChatMessage::Role::Assistant;
+		done.content = summary;
+		AgentResponsePart part;
+		part.type = AgentResponsePart::Type::Markdown;
+		part.text = summary;
+		done.parts.push_back(std::move(part));
+		done.status = AgentChatMessage::Status::Complete;
+		done.timestamp = QDateTime::currentDateTime();
+		_messages.push_back(std::move(done));
+		_sessions->trimMessages();
+		_messages.last().followups = _followups->generate(_messages.size() - 1, {}, buildFollowupToolFilter());
+		_sessions->sync(true);
+		_history->schedule();
+		const auto snapshot = _messages.last();
+		emit messageAdded(snapshot);
 	}
-
-	if (!_activeToolRound.pendingActionIds.isEmpty()) {
-		return;
-	}
-
-	const bool shouldContinueLlm =
-		_activeToolRound.hadApprovedAction &&
-		!_activeToolRound.hasMeetingTransitionSuccess &&
-		_activeToolRound.toolRound < kMaxToolRounds &&
-		isGenerationCurrent(_activeToolRound.token) &&
-		(_activeToolRound.hasReadOnlyResults ||
-		 _activeToolRound.hadFailureOrRejection ||
-		 !_activeToolRound.allApprovedHaveLocalSummary);
-
-	if (shouldContinueLlm) {
-		const SessionGenerationToken token = (_activeToolRound.token.coordinatorSession == 0)
-			? currentGenerationToken()
-			: _activeToolRound.token;
-		const ChatBinding binding = _activeToolRound.binding;
-		const int nextRound = _activeToolRound.toolRound + 1;
-		_activeToolRound.reset();
-		dispatchChatRequest(token, binding, nextRound);
-		return;
-	}
-
-	if (!_activeToolRound.hadFailureOrRejection && _activeToolRound.hadApprovedAction) {
-		appendLocalSummaries(_activeToolRound.localSummaries);
-	}
-	_activeToolRound.reset();
 }
 
 bool AgentCoordinator::approvePendingAction(const QString &actionId) {
+	if (!_sessions->available()) return false;
 	const int idx = indexOfPendingAction(actionId);
-	if (idx < 0) {
-		return false;
-	}
-	AgentPendingToolAction &action = _pendingActions[idx];
-	if (action.status != AgentPendingActionStatus::Pending) {
-		return false;
-	}
+	if (idx < 0 || _pendingActions[idx].status != AgentPendingActionStatus::Pending) return false;
 
-	if (!isGenerationCurrentForScope(action.generationToken, action.scope)) {
-		action.status = AgentPendingActionStatus::Expired;
-		action.resultMessage = QCoreApplication::translate(
-			"MeetingUI", "Action expired because the meeting or account session changed.");
-		QJsonObject statusObj;
-		statusObj.insert(QStringLiteral("ok"), false);
-		statusObj.insert(QStringLiteral("status"), QStringLiteral("expired"));
-		statusObj.insert(QStringLiteral("error"), action.resultMessage);
-		updateToolMessageForAction(action.actionId,
-			QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
-		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-		updateToolInvocationPartForAction(
-			action.actionId,
-			AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			action.resultMessage);
-		emit pendingActionUpdated(action);
-		resolvePendingActionInRound(action.actionId, false, false, false, {});
+	// A host bridge, backend or direct signal can replace the entire conversation.
+	// Do not hold a vector reference (including the caller's actionId) across it.
+	auto action = _pendingActions.at(idx);
+	const auto id = action.actionId;
+	const QPointer<AgentCoordinator> self(this);
+	if (!_meetingContext->accepts(action, _sessionManager.authGeneration())) {
+		expireActionsByIds({id}, QCoreApplication::translate(
+			"MeetingUI", "Action expired because the meeting or account session changed."));
 		return false;
 	}
-
 	if (!_toolRegistry.isToolAvailable(action.toolName, buildToolViewContext())) {
 		action.status = AgentPendingActionStatus::Failed;
 		action.resultMessage = QCoreApplication::translate(
 			"MeetingUI", "Action is no longer available in the current meeting or permission state.");
-		QJsonObject statusObj;
-		statusObj.insert(QStringLiteral("ok"), false);
-		statusObj.insert(QStringLiteral("status"), QStringLiteral("failed"));
-		statusObj.insert(QStringLiteral("error"), action.resultMessage);
-		updateToolMessageForAction(action.actionId,
-			QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
+		const QJsonObject status{{QStringLiteral("ok"), false}, {QStringLiteral("status"), QStringLiteral("failed")},
+			{QStringLiteral("error"), action.resultMessage}};
 		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-		updateToolInvocationPartForAction(
-			action.actionId,
-			AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			action.resultMessage);
-		emit pendingActionUpdated(action);
-		resolvePendingActionInRound(action.actionId, false, false, false, {});
+		projectToolAction(action, QString::fromUtf8(QJsonDocument(status).toJson(QJsonDocument::Compact)),
+			AgentResponsePart::ToolState::Failed, pres.pastTenseMessage);
+		if (self) resolvePendingActionInRound(id, false, false, false, {});
 		return false;
 	}
 
-	const int groupKey = static_cast<int>(action.concurrencyGroup);
-	if (action.concurrencyGroup != AgentConcurrencyGroup::None &&
-		_inFlightActionByGroup.contains(groupKey)) {
-		return false;
-	}
-
+	if (!_toolDispatch.reserve(action, _sessions->activeId())) return false;
 	action.status = AgentPendingActionStatus::Approved;
-	const auto toolDef = _toolRegistry.findTool(action.toolName);
-	struct AsyncCompletionBridge {
-		bool returned = false;
-		bool completedSync = false;
-		ToolExecutionOutcome syncOutcome;
+	_pendingActions[idx].status = action.status;
+	const auto stillOwned = [&] { return self && _toolDispatch.owns(id, _sessions->activeId()); };
+	const auto showRunning = [&](const QString &text) {
+		action.resultMessage = text;
+		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, true);
+		projectToolAction(action, {}, AgentResponsePart::ToolState::Running, pres.invocationMessage);
 	};
-	auto asyncBridge = std::make_shared<AsyncCompletionBridge>();
-	const QString actionIdCopy = action.actionId;
-	const QString toolNameCopy = action.toolName;
-	const QJsonObject argsCopy = action.arguments;
-	const SessionGenerationToken expectedToken = action.generationToken;
-	const AgentToolScope actionScope = action.scope;
-	const uint64_t expectedConversationNonce = _conversationNonce;
-
-	ToolExecutionOutcome outcome;
-	if (toolDef.has_value() && toolDef->risk == AgentToolRisk::ReadOnly) {
-		const bool isCrossDomain = isCrossDomainAccountScope(toolDef->scope);
-		const bool grantSessionAuth = isCrossDomain && (_permissionMode != AgentPermissionMode::ConfirmAll);
+	if (_toolRegistry.isReadOnlyTool(action.toolName)) {
+		const bool grantSessionAuth = isCrossDomainAccountScope(action.scope) &&
+			_permissionMode != AgentPermissionMode::ConfirmAll;
 		if (grantSessionAuth) {
 			authorizeAccountDataForCurrentSession(true);
+			if (!stillOwned() || !isAccountDataAuthorized()) return false;
 		}
-		if (toolNameCopy == QStringLiteral("list_scheduled_meetings") && _catalog) {
-			const bool history = argsCopy.value(QStringLiteral("include_history")).toBool();
-			refreshMissingSchedule(_catalog, history);
-			if (_catalog && waitingOnSchedule(*_catalog, history)) {
-				const int curIdx = indexOfPendingAction(actionIdCopy);
-				if (curIdx < 0 || _pendingActions[curIdx].status != AgentPendingActionStatus::Approved) {
-					return false;
-				}
-				const uint64_t expectedAuthNonce = _accountDataAuthNonce;
-				const uint64_t expectedRevision = _chatRevision;
-				const QPointer<MeetingCatalogController> expectedCatalog(_catalog);
-				_pendingActions[curIdx].resultMessage = QCoreApplication::translate(
-					"MeetingUI", "Loading scheduled meetings...");
-				const auto pres = MeetingToolRegistry::describeToolInvocation(toolNameCopy, argsCopy, true);
-				updateToolInvocationPartForAction(
-					actionIdCopy,
-					AgentResponsePart::ToolState::Running,
-					pres.invocationMessage,
-					_pendingActions[curIdx].resultMessage);
-				emit pendingActionUpdated(_pendingActions[curIdx]);
-
-				const QPointer<AgentCoordinator> self(this);
-				auto connections = std::make_shared<QVector<QMetaObject::Connection>>();
-				const auto resume = [self, connections, history, actionIdCopy, toolNameCopy, argsCopy,
-						expectedToken, actionScope, expectedConversationNonce, expectedAuthNonce, expectedRevision,
-						expectedCatalog, grantSessionAuth]() {
-						if (!self) {
-							return;
-						}
-						const bool catalogStillValid = expectedCatalog && self->_catalog == expectedCatalog;
-						if (catalogStillValid && waitingOnSchedule(*expectedCatalog, history)) {
-							return;
-						}
-						for (const auto &connection : *connections) {
-							disconnect(connection);
-						}
-						if (self->_conversationNonce != expectedConversationNonce) {
-							return;
-						}
-						const int idxNow = self->indexOfPendingAction(actionIdCopy);
-						if (idxNow < 0 || self->_pendingActions[idxNow].status != AgentPendingActionStatus::Approved) {
-							return;
-						}
-						const bool genCurrent = self->isGenerationCurrentForScope(expectedToken, actionScope);
-						if (self->_chatRevision != expectedRevision || !genCurrent) {
-							const QString reason = !genCurrent
-								? QCoreApplication::translate("MeetingUI", "Action expired because the meeting or account session changed.")
-								: QCoreApplication::translate("MeetingUI", "Copilot service configuration changed.");
-							self->expireActionsByIds({actionIdCopy}, reason);
-							return;
-						}
-						if (grantSessionAuth &&
-							(self->_accountDataAuthNonce != expectedAuthNonce || !self->isAccountDataAuthorized())) {
-							self->expireActionsByIds({actionIdCopy},
-								QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
-							return;
-						}
-						if (!catalogStillValid) {
-							ToolExecutionOutcome cancelledOutcome;
-							cancelledOutcome.toolResult.toolName = toolNameCopy;
-							cancelledOutcome.toolResult.success = false;
-							cancelledOutcome.toolResult.errorMessage = QStringLiteral("Meeting catalog changed.");
-							cancelledOutcome.toolResult.content = QStringLiteral("{\"ok\":false,\"error\":\"Meeting catalog changed.\"}");
-							cancelledOutcome.uiStatusMessage = cancelledOutcome.toolResult.errorMessage;
-							self->finalizeActionOutcome(actionIdCopy, cancelledOutcome);
-							return;
-						}
-						ToolExecutionOutcome asyncOutcome;
-						asyncOutcome.toolResult = self->_toolRegistry.executeReadOnly(
-							toolNameCopy,
-							argsCopy,
-							self->buildToolViewContext());
-						asyncOutcome.uiStatusMessage = asyncOutcome.toolResult.success
-							? extractToolResultSummary(asyncOutcome.toolResult.content)
-							: asyncOutcome.toolResult.errorMessage;
-						self->finalizeActionOutcome(actionIdCopy, asyncOutcome);
-					};
-				connections->push_back(connect(_catalog, &MeetingCatalogController::upcomingChanged, this, resume));
-				connections->push_back(connect(_catalog, &MeetingCatalogController::historyChanged, this, resume));
-				resume();
+		const auto grant = _accountDataAuthNonce;
+		const auto catalog = _catalog;
+		const bool history = action.arguments.value(QStringLiteral("include_history")).toBool();
+		const bool loadSchedule = action.toolName == QStringLiteral("list_scheduled_meetings") && catalog;
+		const auto read = [self, action, grant, grantSessionAuth, catalog, history, loadSchedule]() {
+			const auto &id = action.actionId;
+			if (!self || !self->_toolDispatch.owns(id, self->_sessions->activeId())) return false;
+			if (grantSessionAuth && (grant != self->_accountDataAuthNonce || !self->isAccountDataAuthorized())) {
+				self->expireActionsByIds({id}, QCoreApplication::translate("MeetingUI", "Account data access was revoked."));
+				return false;
+			}
+			if (loadSchedule && (!catalog || self->_catalog != catalog || waitingOnSchedule(*catalog, history))) {
+				return false;
+			}
+			if (!self->_meetingContext->accepts(action, self->_sessionManager.authGeneration())) {
+				self->expireActionsByIds({id}, QCoreApplication::translate(
+					"MeetingUI", "Action expired because the meeting or account session changed."));
+				return false;
+			}
+			ToolExecutionOutcome outcome;
+			outcome.toolResult = self->_toolRegistry.executeReadOnly(
+				action.toolName, action.arguments, self->buildToolViewContext(
+					action.generationToken.coordinatorSession != 0 && self->isE2eeContextAuthorized()));
+			outcome.uiStatusMessage = outcome.toolResult.success
+				? extractToolResultSummary(outcome.toolResult.content)
+				: outcome.toolResult.errorMessage;
+			return self && self->finalizeActionOutcome(id, outcome);
+		};
+		if (loadSchedule) {
+			refreshMissingSchedule(catalog, history);
+			if (!stillOwned() || !catalog || _catalog != catalog) return false;
+			if (waitingOnSchedule(*catalog, history)) {
+				_toolDispatch.waitForSchedule(id, {
+					connect(catalog, &MeetingCatalogController::upcomingChanged, this, read),
+					connect(catalog, &MeetingCatalogController::historyChanged, this, read),
+				});
+				showRunning(QCoreApplication::translate("MeetingUI", "Loading scheduled meetings..."));
 				return true;
 			}
 		}
-		const int curIdx = indexOfPendingAction(actionIdCopy);
-		if (curIdx < 0 || _pendingActions[curIdx].status != AgentPendingActionStatus::Approved) {
-			return false;
-		}
-		outcome.toolResult = _toolRegistry.executeReadOnly(
-			toolNameCopy,
-			argsCopy,
-			buildToolViewContext());
-		outcome.uiStatusMessage = outcome.toolResult.success
-			? extractToolResultSummary(outcome.toolResult.content)
-			: outcome.toolResult.errorMessage;
-	} else {
-		AgentToolExecuteContext execCtx;
-		execCtx.meeting = _meeting.data();
-		execCtx.catalog = _catalog.data();
-		execCtx.contacts = _contacts.data();
-		execCtx.callInvite = _callInvite.data();
-		execCtx.sessionManager = &_sessionManager;
-		execCtx.agentCoordinator = this;
-		execCtx.hostSettings = &_hostSettings;
-		const QPointer<AgentCoordinator> self(this);
-		execCtx.completeAsync = [self, asyncBridge, actionIdCopy, groupKey, expectedToken, actionScope, expectedConversationNonce](
-				const ToolExecutionOutcome &finalOutcome) {
-			if (!asyncBridge->returned) {
-				asyncBridge->syncOutcome = finalOutcome;
-				asyncBridge->syncOutcome.asyncInFlight = false;
-				asyncBridge->completedSync = true;
-				return;
-			}
-			if (!self) {
-				return;
-			}
-			if (groupKey != static_cast<int>(AgentConcurrencyGroup::None)) {
-				if (self->_inFlightActionByGroup.value(groupKey) != actionIdCopy) {
-					return;
-				}
-				self->_inFlightActionByGroup.remove(groupKey);
-			}
-			if (self->_conversationNonce != expectedConversationNonce) {
-				return;
-			}
-			if (!self->isGenerationCurrentForScope(expectedToken, actionScope)) {
-				self->expireActionsByIds(
-					{actionIdCopy},
-					QCoreApplication::translate(
-						"MeetingUI", "Action expired because the meeting or account session changed."));
-				return;
-			}
-			self->finalizeActionOutcome(actionIdCopy, finalOutcome);
-		};
-		outcome = _toolRegistry.executeConfirmedActionWithOutcome(
-			action.toolName,
-			action.arguments,
-			execCtx);
-	}
-	asyncBridge->returned = true;
-	if (asyncBridge->completedSync) {
-		outcome = std::move(asyncBridge->syncOutcome);
-		outcome.asyncInFlight = false;
-	}
-	const AgentToolResult &res = outcome.toolResult;
-
-	if (action.concurrencyGroup == AgentConcurrencyGroup::CatalogWrite) {
-		if (!res.success) {
-			action.status = AgentPendingActionStatus::Failed;
-			action.resultMessage = res.errorMessage;
-			updateToolMessageForAction(action.actionId, res.content);
-			const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-			updateToolInvocationPartForAction(
-				action.actionId,
-				AgentResponsePart::ToolState::Failed,
-				pres.pastTenseMessage,
-				action.resultMessage);
-			emit pendingActionUpdated(action);
-			resolvePendingActionInRound(action.actionId, true, false, false, {});
-			return false;
-		}
-		if (outcome.asyncInFlight && _catalog && _catalog->lastWriteResult().inFlight) {
-			_inFlightActionByGroup.insert(groupKey, action.actionId);
-			action.resultMessage = QCoreApplication::translate("MeetingUI", "Submitting request...");
-			const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, true);
-			updateToolInvocationPartForAction(
-				action.actionId,
-				AgentResponsePart::ToolState::Running,
-				pres.invocationMessage,
-				action.resultMessage);
-			emit pendingActionUpdated(action);
-			return true;
-		}
-		finalizeCatalogAction(action);
-		return action.status == AgentPendingActionStatus::Executed;
+		return read();
 	}
 
-	if (outcome.asyncInFlight && res.success) {
-		if (action.concurrencyGroup != AgentConcurrencyGroup::None) {
-			_inFlightActionByGroup.insert(groupKey, action.actionId);
+	AgentToolExecuteContext execCtx;
+	execCtx.meeting = attachedMeeting();
+	execCtx.catalog = _catalog.data();
+	execCtx.contacts = _contacts.data();
+	execCtx.callInvite = _callInvite.data();
+	execCtx.sessionManager = &_sessionManager;
+	execCtx.agentCoordinator = this;
+	execCtx.hostSettings = &_hostSettings;
+	execCtx.completeAsync = [self, id](const ToolExecutionOutcome &result) {
+		if (self) self->finalizeActionOutcome(id, result);
+	};
+	execCtx.canContinueAction = [self, id, session = _sessions->activeId(), revision = _chatRevision,
+			auth = _sessionManager.authGeneration(), contacts = _contacts] {
+		return self && self->_sessions->available() && self->_sessions->activeId() == session &&
+			self->_chatRevision == revision && self->_sessionManager.authGeneration() == auth &&
+			contacts && self->_contacts == contacts &&
+			self->_toolDispatch.owns(id, session);
+	};
+	const auto outcome = _toolRegistry.executeConfirmedActionWithOutcome(action.toolName, action.arguments, execCtx);
+	if (!stillOwned()) return false;
+	if (action.concurrencyGroup == AgentConcurrencyGroup::CatalogWrite && outcome.toolResult.success) {
+		if (!outcome.asyncInFlight || !_catalog || !_catalog->lastWriteResult().inFlight) {
+			return finalizeCatalogAction(id);
 		}
-		action.resultMessage = outcome.uiStatusMessage.isEmpty()
-			? QCoreApplication::translate("MeetingUI", "Submitting request...")
-			: outcome.uiStatusMessage;
-		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, true);
-		updateToolInvocationPartForAction(
-			action.actionId,
-			AgentResponsePart::ToolState::Running,
-			pres.invocationMessage,
-			action.resultMessage);
-		emit pendingActionUpdated(action);
+		_toolDispatch.awaitCatalogWrite(id);
+	}
+	if (outcome.asyncInFlight && outcome.toolResult.success) {
+		showRunning(outcome.uiStatusMessage.isEmpty()
+			? QCoreApplication::translate("MeetingUI", "Submitting request...") : outcome.uiStatusMessage);
 		return true;
 	}
+	return finalizeActionOutcome(id, outcome);
+}
 
-	return finalizeActionOutcome(actionIdCopy, outcome);
+bool AgentCoordinator::acceptsActionReceipt(const AgentPendingToolAction &action) const {
+	const auto auth = _sessionManager.authGeneration();
+	if (_meetingContext->accepts(action, auth)) return true;
+	// A locally submitted leave/end request itself retires the meeting.
+	// Its receipt belongs to the original account and chat, and cannot
+	// approve an unsubmitted card or resume the old meeting's conversation.
+	return action.status == AgentPendingActionStatus::Approved &&
+		action.toolName == QStringLiteral("leave_meeting") &&
+		action.generationToken.authGeneration == auth && _sessions->available() &&
+		_toolDispatch.owns(action.actionId, _sessions->activeId());
 }
 
 bool AgentCoordinator::finalizeActionOutcome(const QString &actionId, const ToolExecutionOutcome &outcome) {
+	if (!_toolDispatch.owns(actionId, _sessions->activeId())) return false;
 	const int idx = indexOfPendingAction(actionId);
-	if (idx < 0) {
+	if (idx < 0 || _pendingActions[idx].status != AgentPendingActionStatus::Approved) return false;
+	auto action = _pendingActions.at(idx);
+	if (!acceptsActionReceipt(action)) {
+		expireActionsByIds({action.actionId}, QCoreApplication::translate(
+			"MeetingUI", "Action expired because the meeting or account session changed."));
 		return false;
 	}
-	AgentPendingToolAction &action = _pendingActions[idx];
-	if (action.status != AgentPendingActionStatus::Approved) {
-		return false;
-	}
-	const AgentToolResult &res = outcome.toolResult;
-	if (res.success) {
-		action.status = AgentPendingActionStatus::Executed;
-		action.resultMessage = outcome.uiStatusMessage.isEmpty()
-			? QCoreApplication::translate("MeetingUI", "Executed.")
-			: outcome.uiStatusMessage;
-	} else {
-		action.status = AgentPendingActionStatus::Failed;
-		action.resultMessage = res.errorMessage.isEmpty()
-			? QCoreApplication::translate("MeetingUI", "Operation failed.")
-			: res.errorMessage;
-	}
-	const bool isMeetingTransition =
-		(action.concurrencyGroup == AgentConcurrencyGroup::MeetingTransition) && res.success;
-	const QString executedActionId = action.actionId;
-	updateToolMessageForAction(executedActionId, res.content);
-	_followupEngine.RecordToolResult(
-		_conversationNonce,
-		action.toolName.toStdString(),
-		QJsonDocument(action.arguments).toJson(QJsonDocument::Compact).toStdString(),
-		res.content.toStdString());
-	{
-		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, res.success);
-		updateToolInvocationPartForAction(
-			executedActionId,
-			res.success ? AgentResponsePart::ToolState::Completed : AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			action.resultMessage);
-	}
-	emit pendingActionUpdated(action);
 
-	resolvePendingActionInRound(
-		executedActionId,
-		true,
-		res.success,
-		isMeetingTransition,
-		res.success ? outcome.assistantFollowupMessage : QString());
+	const auto &res = outcome.toolResult;
+	const auto projection = detail::AgentActionReceipt::project(action, outcome);
+	if (!projection.submittedOnly && _toolDispatch.belongsToRound(action.actionId)) {
+		_followups->recordToolResult(
+			action.toolName,
+			QJsonDocument(action.arguments).toJson(QJsonDocument::Compact).toStdString(),
+			res.content);
+	}
+	const QPointer<AgentCoordinator> self(this);
+	projectToolAction(action, res.content, projection.state, projection.pastTenseMessage);
+	if (self) {
+		resolvePendingActionInRound(action.actionId, true, res.success,
+			action.concurrencyGroup == AgentConcurrencyGroup::MeetingTransition && res.success,
+			res.success ? outcome.assistantFollowupMessage : QString());
+	}
 	return res.success;
 }
 
 void AgentCoordinator::onCatalogWriteStateChanged() {
-	const int groupKey = static_cast<int>(AgentConcurrencyGroup::CatalogWrite);
-	const QString actionId = _inFlightActionByGroup.value(groupKey);
-	if (!_catalog || _catalog->lastWriteResult().inFlight || actionId.isEmpty()) {
-		return;
-	}
-	_inFlightActionByGroup.remove(groupKey);
-
-	const int idx = indexOfPendingAction(actionId);
-	if (idx < 0) {
-		return;
-	}
-	finalizeCatalogAction(_pendingActions[idx]);
+	const auto id = _toolDispatch.catalogWrite();
+	if (_catalog && !_catalog->lastWriteResult().inFlight && !id.isEmpty()) finalizeCatalogAction(id);
 }
 
-void AgentCoordinator::finalizeCatalogAction(AgentPendingToolAction &action) {
-	if (action.status != AgentPendingActionStatus::Approved) {
-		return;
+bool AgentCoordinator::finalizeCatalogAction(const QString &actionId) {
+	const int idx = indexOfPendingAction(actionId);
+	if (idx < 0 || !_toolDispatch.owns(actionId, _sessions->activeId())) return false;
+	auto action = _pendingActions.at(idx);
+	ToolExecutionOutcome outcome;
+	outcome.toolResult.toolName = action.toolName;
+	if (!_catalog || !_catalog->lastWriteResult().success) {
+		auto error = _catalog ? _catalog->lastWriteResult().error.message
+			: QCoreApplication::translate("MeetingUI", "Meeting catalog is unavailable.");
+		if (error.isEmpty()) error = QCoreApplication::translate("MeetingUI", "Operation failed.");
+		const QJsonObject status{{QStringLiteral("ok"), false}, {QStringLiteral("status"), QStringLiteral("failed")},
+			{QStringLiteral("error"), error}};
+		outcome.toolResult.success = false;
+		outcome.toolResult.content = QString::fromUtf8(QJsonDocument(status).toJson(QJsonDocument::Compact));
+		outcome.toolResult.errorMessage = error;
+		return finalizeActionOutcome(actionId, outcome);
 	}
-	if (!_catalog) {
-		action.status = AgentPendingActionStatus::Failed;
-		action.resultMessage = QCoreApplication::translate("MeetingUI", "Meeting catalog is unavailable.");
-		QJsonObject statusObj;
-		statusObj.insert(QStringLiteral("ok"), false);
-		statusObj.insert(QStringLiteral("status"), QStringLiteral("failed"));
-		statusObj.insert(QStringLiteral("error"), action.resultMessage);
-		const QString actionIdCopy = action.actionId;
-		updateToolMessageForAction(actionIdCopy,
-			QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
-		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-		updateToolInvocationPartForAction(
-			actionIdCopy,
-			AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			action.resultMessage);
-		emit pendingActionUpdated(action);
-		resolvePendingActionInRound(actionIdCopy, true, false, false, {});
-		return;
-	}
-
 	const auto &writeRes = _catalog->lastWriteResult();
-	if (!writeRes.success) {
-		action.status = AgentPendingActionStatus::Failed;
-		action.resultMessage = writeRes.error.message.isEmpty()
-			? QCoreApplication::translate("MeetingUI", "Operation failed.")
-			: writeRes.error.message;
-		QJsonObject statusObj;
-		statusObj.insert(QStringLiteral("ok"), false);
-		statusObj.insert(QStringLiteral("status"), QStringLiteral("failed"));
-		statusObj.insert(QStringLiteral("error"), action.resultMessage);
-		const QString actionIdCopy = action.actionId;
-		updateToolMessageForAction(actionIdCopy,
-			QString::fromUtf8(QJsonDocument(statusObj).toJson(QJsonDocument::Compact)));
-		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
-		updateToolInvocationPartForAction(
-			actionIdCopy,
-			AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			action.resultMessage);
-		emit pendingActionUpdated(action);
-		resolvePendingActionInRound(actionIdCopy, true, false, false, {});
-		return;
-	}
-
-	action.status = AgentPendingActionStatus::Executed;
 	QString assistantSummary;
 	if (action.toolName == QStringLiteral("schedule_meeting")) {
 		action.resultMessage = QCoreApplication::translate("MeetingUI", "Scheduled (ID: %1).").arg(writeRes.meetingId);
@@ -4508,151 +3291,145 @@ void AgentCoordinator::finalizeCatalogAction(AgentPendingToolAction &action) {
 		okObj.insert(QStringLiteral("meetingId"), writeRes.meetingId);
 	}
 	okObj.insert(QStringLiteral("summary"), action.resultMessage);
-	const QString actionIdCopy = action.actionId;
-	updateToolMessageForAction(actionIdCopy,
-		QString::fromUtf8(QJsonDocument(okObj).toJson(QJsonDocument::Compact)));
-	const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, true);
-	updateToolInvocationPartForAction(
-		actionIdCopy,
-		AgentResponsePart::ToolState::Completed,
-		pres.pastTenseMessage,
-		action.resultMessage);
-	emit pendingActionUpdated(action);
-
-	resolvePendingActionInRound(actionIdCopy, true, true, false, assistantSummary);
+	outcome.toolResult.success = true;
+	outcome.toolResult.content = QString::fromUtf8(QJsonDocument(okObj).toJson(QJsonDocument::Compact));
+	outcome.uiStatusMessage = action.resultMessage;
+	outcome.assistantFollowupMessage = assistantSummary;
+	return finalizeActionOutcome(actionId, outcome);
 }
 
 bool AgentCoordinator::rejectPendingAction(const QString &actionId) {
+	if (!_sessions->available()) return false;
 	const int idx = indexOfPendingAction(actionId);
-	if (idx < 0) {
-		return false;
-	}
-	AgentPendingToolAction &action = _pendingActions[idx];
-	if (action.status != AgentPendingActionStatus::Pending) {
-		return false;
-	}
+	if (idx < 0 || _pendingActions[idx].status != AgentPendingActionStatus::Pending) return false;
+	auto action = _pendingActions.at(idx);
 	action.status = AgentPendingActionStatus::Rejected;
 	action.resultMessage = QCoreApplication::translate("MeetingUI", "Cancelled by user.");
-	const QString actionIdCopy = action.actionId;
-	updateToolMessageForAction(actionIdCopy,
-		QStringLiteral("{\"ok\":false,\"status\":\"rejected_by_user\"}"));
-	updateToolInvocationPartForAction(
-		actionIdCopy,
+	const QPointer<AgentCoordinator> self(this);
+	projectToolAction(action, QStringLiteral("{\"ok\":false,\"status\":\"rejected_by_user\"}"),
 		AgentResponsePart::ToolState::Rejected,
-		QCoreApplication::translate("MeetingUI", "Cancelled: %1").arg(action.title),
-		action.resultMessage);
-	emit pendingActionUpdated(action);
-	resolvePendingActionInRound(actionIdCopy, false, false, false, {});
+		QCoreApplication::translate("MeetingUI", "Cancelled: %1").arg(action.title));
+	if (self) resolvePendingActionInRound(action.actionId, false, false, false, {});
 	return true;
 }
 
 void AgentCoordinator::expireActionsByIds(const QStringList &actionIds, const QString &reason) {
-	if (actionIds.isEmpty()) {
-		return;
-	}
-	for (const QString &actionId : actionIds) {
-		const int idx = indexOfPendingAction(actionId);
-		if (idx < 0) {
-			continue;
-		}
-		AgentPendingToolAction &action = _pendingActions[idx];
-		if (action.status != AgentPendingActionStatus::Pending &&
-			action.status != AgentPendingActionStatus::Approved) {
-			continue;
-		}
-		const QString actionIdCopy = action.actionId;
-		const QString toolNameCopy = action.toolName;
-		const QJsonObject argsCopy = action.arguments;
-		if (action.concurrencyGroup != AgentConcurrencyGroup::None) {
-			const int gk = static_cast<int>(action.concurrencyGroup);
-			if (_inFlightActionByGroup.value(gk) == actionIdCopy) {
-				_inFlightActionByGroup.remove(gk);
-			}
-		}
-		action.status = AgentPendingActionStatus::Expired;
-		action.resultMessage = reason;
-		QJsonObject expObj;
-		expObj.insert(QStringLiteral("ok"), false);
-		expObj.insert(QStringLiteral("status"), QStringLiteral("expired"));
-		expObj.insert(QStringLiteral("reason"), reason);
-		updateToolMessageForAction(actionIdCopy,
-			QString::fromUtf8(QJsonDocument(expObj).toJson(QJsonDocument::Compact)));
-		const auto pres = MeetingToolRegistry::describeToolInvocation(toolNameCopy, argsCopy, false);
-		updateToolInvocationPartForAction(
-			actionIdCopy,
-			AgentResponsePart::ToolState::Failed,
-			pres.pastTenseMessage,
-			reason);
-		const int emitIdx = indexOfPendingAction(actionIdCopy);
-		if (emitIdx >= 0) {
-			const AgentPendingToolAction snapshot = _pendingActions[emitIdx];
-			emit pendingActionUpdated(snapshot);
-		}
-		_activeToolRound.pendingActionIds.remove(actionIdCopy);
-	}
-	if (_activeToolRound.pendingActionIds.isEmpty()) {
-		_activeToolRound.reset();
-	}
+	publishToolActionChanges(commitExpiredActions(actionIds, reason));
 }
 
-void AgentCoordinator::expireAllPendingActions(const QString &reason, bool meetingScopedOnly) {
+QVector<AgentCoordinator::ToolActionChange> AgentCoordinator::commitExpiredActions(
+		const QStringList &actionIds, const QString &reason, bool revoked) {
+	QVector<ToolActionChange> changes;
+	if (actionIds.isEmpty()) return changes;
+	const QJsonObject status{{QStringLiteral("ok"), false},
+		{QStringLiteral("status"), revoked ? QStringLiteral("revoked") : QStringLiteral("expired")},
+		{revoked ? QStringLiteral("error") : QStringLiteral("reason"), reason}};
+	const auto json = QString::fromUtf8(QJsonDocument(status).toJson(QJsonDocument::Compact));
+	// Commit the entire set before a direct slot can approve a sibling card
+	// or save a half-expired conversation during a session switch.
+	for (const auto &id : actionIds) {
+		_toolDispatch.expire(id);
+		const int idx = indexOfPendingAction(id);
+		if (idx < 0) continue;
+		auto action = _pendingActions.at(idx);
+		if (action.status != AgentPendingActionStatus::Pending &&
+			action.status != AgentPendingActionStatus::Approved) continue;
+		action.status = AgentPendingActionStatus::Expired;
+		action.resultMessage = reason;
+		const auto pres = MeetingToolRegistry::describeToolInvocation(action.toolName, action.arguments, false);
+		projectToolAction(action, json, AgentResponsePart::ToolState::Failed, pres.pastTenseMessage, &changes);
+	}
+	if (!changes.isEmpty()) {
+		_sessions->sync(false);
+		_history->schedule();
+	}
+	return changes;
+}
+
+QStringList AgentCoordinator::pendingActionIds(bool meetingScopedOnly) const {
 	QStringList toExpire;
 	for (const auto &action : _pendingActions) {
 		if (action.status != AgentPendingActionStatus::Pending &&
 			action.status != AgentPendingActionStatus::Approved) {
 			continue;
 		}
-		if (meetingScopedOnly &&
-			action.scope != AgentToolScope::ActiveMeeting &&
-			action.scope != AgentToolScope::MeetingHost) {
+		if (meetingScopedOnly && (!detail::AgentMeetingContextOwner::bindsMeeting(action) ||
+			acceptsActionReceipt(action))) {
 			continue;
 		}
 		toExpire.push_back(action.actionId);
 	}
-	expireActionsByIds(toExpire, reason);
-	if (_activeToolRound.pendingActionIds.isEmpty()) {
-		_activeToolRound.reset();
-	}
+	return toExpire;
 }
 
-void AgentCoordinator::finalizeThinkingForMessage(AgentChatMessage &message) {
-	message.isThinkingActive = false;
-	if (!message.reasoningContent.isEmpty() && message.thinkingDurationMs <= 0 && _thinkingStartMs > 0) {
-		message.thinkingDurationMs = qMax<qint64>(1, QDateTime::currentMSecsSinceEpoch() - _thinkingStartMs);
-	}
-	for (auto &part : message.parts) {
-		if (part.type == AgentResponsePart::Type::Thinking) {
-			part.active = false;
-			part.durationMs = message.thinkingDurationMs;
-		}
-	}
+void AgentCoordinator::expireAllPendingActions(const QString &reason, bool meetingScopedOnly) {
+	expireActionsByIds(pendingActionIds(meetingScopedOnly), reason);
 }
 
-void AgentCoordinator::updateToolInvocationPartForAction(
-		const QString &actionId,
+void AgentCoordinator::projectToolAction(
+		AgentPendingToolAction action,
+		const QString &statusJson,
 		AgentResponsePart::ToolState state,
 		const QString &pastTenseMessage,
-		const QString &resultSummary) {
-	if (actionId.isEmpty()) {
+		QVector<ToolActionChange> *batch) {
+	const auto index = indexOfPendingAction(action.actionId);
+	if (index < 0) return;
+	if (action.status != AgentPendingActionStatus::Approved) _toolDispatch.release(action.actionId);
+	_pendingActions[index] = action;
+
+	// Both projections must agree before a direct slot can stop, switch
+	// conversations, or finish the asynchronous operation.
+	QString toolId;
+	QString hostId;
+	for (int i = _messages.size() - 1; i >= 0; --i) {
+		auto &message = _messages[i];
+		if (message.role == AgentChatMessage::Role::Tool &&
+				message.pendingActionId == action.actionId && !statusJson.isEmpty()) {
+			message.content = statusJson;
+			toolId = message.id;
+		}
+		if (message.role != AgentChatMessage::Role::Assistant) continue;
+		for (auto &part : message.parts) {
+			if (part.type != AgentResponsePart::Type::ToolInvocation || part.actionId != action.actionId) continue;
+			part.toolState = state;
+			if (!pastTenseMessage.isEmpty()) part.pastTenseMessage = pastTenseMessage;
+			if (!action.resultMessage.isEmpty()) part.resultSummary = action.resultMessage;
+			hostId = message.id;
+			break;
+		}
+		if (!hostId.isEmpty()) break;
+	}
+	if (batch) {
+		batch->push_back({std::move(action), std::move(toolId), std::move(hostId)});
 		return;
 	}
-	for (int i = _messages.size() - 1; i >= 0; --i) {
-		if (_messages[i].role != AgentChatMessage::Role::Assistant) {
-			continue;
+	_sessions->sync(false);
+	_history->schedule();
+	publishToolActionChanges({{std::move(action), std::move(toolId), std::move(hostId)}});
+}
+
+void AgentCoordinator::publishToolActionChanges(const QVector<ToolActionChange> &changes) {
+	// Save the terminal action, but never project retired account data to
+	// the canvas while the next account is being installed.
+	if (!_sessions->available()) return;
+	const QPointer<AgentCoordinator> self(this);
+	for (const auto &change : changes) {
+		const auto &action = change.action;
+		const auto current = [&] {
+			if (!self || !_sessions->available()) return false;
+			const auto index = indexOfPendingAction(action.actionId);
+			return index >= 0 && _pendingActions.at(index).status == action.status;
+		};
+		if (!current()) return;
+		for (const auto &id : {change.toolId, change.hostId}) {
+			if (id.isEmpty()) continue;
+			const auto idx = indexOfMessage(id);
+			if (idx < 0) continue;
+			const auto snapshot = _messages.at(idx);
+			emit messageUpdated(snapshot);
+			if (!current()) return;
 		}
-		for (auto &part : _messages[i].parts) {
-			if (part.type == AgentResponsePart::Type::ToolInvocation && part.actionId == actionId) {
-				part.toolState = state;
-				if (!pastTenseMessage.isEmpty()) {
-					part.pastTenseMessage = pastTenseMessage;
-				}
-				if (!resultSummary.isEmpty()) {
-					part.resultSummary = resultSummary;
-				}
-				emit messageUpdated(_messages[i]);
-				return;
-			}
-		}
+		emit pendingActionUpdated(action);
 	}
 }
 
@@ -4662,7 +3439,7 @@ cohavora::agent_core::MeetingToolFilter AgentCoordinator::buildFollowupToolFilte
 	f.in_meeting = isInMeeting();
 	f.allow_in_meeting_tools = true;
 	f.writes_enabled = (_chatMode == AgentChatMode::Agent);
-	f.is_host = (_meeting && _meeting->state() == MeetingState::InMeeting && _meeting->isHost());
+	f.is_host = _meetingContext->host();
 	f.account_directory_allowed = (_sessionManager.isLoggedIn() && _catalog != nullptr);
 	f.client_prefs_allowed = true;
 	f.encrypted_meeting = isEncryptedMeeting();
@@ -4670,974 +3447,318 @@ cohavora::agent_core::MeetingToolFilter AgentCoordinator::buildFollowupToolFilte
 	return f;
 }
 
-cohavora::agent_core::FollowupGenerationStamp AgentCoordinator::currentFollowupStamp(
-		const QString &assistantMessageId) const {
-	cohavora::agent_core::FollowupGenerationStamp st;
-	st.session_id = _activeSessionId.toStdString();
-	st.assistant_message_id = assistantMessageId.toStdString();
-	st.turn_generation = _conversationNonce;
-	st.meeting_generation = _followupMeetingGen;
-	st.auth_generation = _followupAuthGen;
-	return st;
-}
-
-void AgentCoordinator::invalidateFollowups(bool bumpMeetingGen, bool bumpAuthGen, bool clearMemory) {
-	if (bumpMeetingGen) {
-		++_followupMeetingGen;
+void AgentCoordinator::publishFollowupChanges(const QStringList &changed) {
+	if (!_sessions->available()) return;
+	const QPointer<AgentCoordinator> self(this);
+	const auto turn = _conversationNonce;
+	const auto session = _sessions->activeId();
+	for (const auto &id : changed) {
+		const auto index = indexOfMessage(id);
+		if (index < 0) continue;
+		const auto snapshot = _messages.at(index);
+		emit messageUpdated(snapshot);
+		if (!self || turn != _conversationNonce || session != _sessions->activeId()) return;
 	}
-	if (bumpAuthGen) {
-		++_followupAuthGen;
-	}
-	if (clearMemory) {
-		_followupEngine.ClearSession();
-	}
-	for (int i = _messages.size() - 1; i >= 0; --i) {
-		if (!_messages[i].followups.isEmpty()) {
-			_messages[i].followups.clear();
-			emit messageUpdated(_messages[i]);
-		}
-	}
-}
-
-namespace {
-
-std::pair<QString, QString> localizeFollowupTemplate(const QString &templateId, const QString &arg) {
-	if (templateId == QStringLiteral("tpl_continue_confirm")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Confirm & continue"),
-			QCoreApplication::translate("MeetingUI", "Yes, please proceed with the action.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_continue_modify_details")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Modify details"),
-			QCoreApplication::translate("MeetingUI", "Please adjust the details before proceeding: ")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_recover_retry_tool")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Retry query"),
-			QCoreApplication::translate("MeetingUI", "Please retry the previous query.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_recover_e2ee_help")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "How to authorize E2EE"),
-			QCoreApplication::translate("MeetingUI", "Explain how to authorize AI context sharing in an encrypted meeting.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_recover_load_more_schedule")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Show more meetings"),
-			QCoreApplication::translate("MeetingUI", "List more of my upcoming scheduled meetings.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_view_conflicts")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Inspect conflicts"),
-			arg.isEmpty()
-				? QCoreApplication::translate("MeetingUI", "Show details of the conflicting meetings in my schedule.")
-				: QCoreApplication::translate("MeetingUI", "Show details of the %1 conflicting meeting overlap(s) in my schedule.").arg(arg)
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_find_free_slot")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Find free slots"),
-			QCoreApplication::translate("MeetingUI", "Find available free time slots in my schedule.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_draft_reschedule")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Draft reschedule notice"),
-			QCoreApplication::translate("MeetingUI", "Draft a reschedule notice for the conflicting meeting, proposing to move it to: ")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_book_meeting")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Schedule a meeting"),
-			QCoreApplication::translate("MeetingUI", "Schedule a new meeting titled: ")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_view_week")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "View week schedule"),
-			QCoreApplication::translate("MeetingUI", "List all my scheduled meetings for this week.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_check_after_tomorrow")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Check next few days"),
-			QCoreApplication::translate("MeetingUI", "Check my scheduled meetings for the next three days.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_schedule_summarize_priorities")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Summarize schedule priorities"),
-			QCoreApplication::translate("MeetingUI", "Summarize the key priorities and preparation needed for my upcoming meetings.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_net_mitigate_loss")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "How to reduce packet loss"),
-			QCoreApplication::translate("MeetingUI", "Based on the current telemetry, what concrete steps can I take to reduce packet loss and video stutter?")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_net_check_av_settings")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Check A/V settings"),
-			QCoreApplication::translate("MeetingUI", "Show my current audio/video and encoder settings.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_net_recheck_telemetry")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Recheck network"),
-			QCoreApplication::translate("MeetingUI", "Recheck current audio/video telemetry and network quality.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_net_check_participants_media")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Check participants media"),
-			QCoreApplication::translate("MeetingUI", "List current meeting participants and their audio/video status.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_net_explain_metrics")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Explain metrics"),
-			QCoreApplication::translate("MeetingUI", "Explain what the current RTT, jitter, and bitrate metrics mean for call quality.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_transcript_extract_actions")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Extract action items"),
-			QCoreApplication::translate("MeetingUI", "Extract the key decisions and action items from the spoken meeting transcripts.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_transcript_group_by_owner")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Group tasks by owner"),
-			QCoreApplication::translate("MeetingUI", "Organize the tasks discussed in the spoken transcripts by owner.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_transcript_open_questions")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "List open questions"),
-			QCoreApplication::translate("MeetingUI", "List unresolved questions from the spoken meeting transcripts.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_chat_extract_actions")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Extract chat action items"),
-			QCoreApplication::translate("MeetingUI", "Extract key decisions and action items from the meeting chat messages.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_chat_unresolved_questions")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "List unresolved chat topics"),
-			QCoreApplication::translate("MeetingUI", "List unanswered questions or open items from the meeting chat.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_tasks_prioritize")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Prioritize action items"),
-			QCoreApplication::translate("MeetingUI", "Sort the extracted action items by priority and impact.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_tasks_deadlines")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Organize deadlines"),
-			QCoreApplication::translate("MeetingUI", "Organize the action items with owners and target deadlines.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_tasks_group_by_owner")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Group by owner"),
-			QCoreApplication::translate("MeetingUI", "Group the extracted action items by responsible person.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_tasks_draft_notice")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Draft follow-up notice"),
-			QCoreApplication::translate("MeetingUI", "Draft a concise post-meeting follow-up notice summarizing decisions and tasks for: ")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_prefs_explain_options")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Explain preference options"),
-			QCoreApplication::translate("MeetingUI", "Explain how my current client and join-media preferences affect meetings.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_prefs_adjust_join_media")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Adjust join media defaults"),
-			QCoreApplication::translate("MeetingUI", "Update my join-media preferences to: ")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_participants_diagnose_av")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Diagnose A/V quality"),
-			QCoreApplication::translate("MeetingUI", "Check current audio/video telemetry and network quality.")
-		};
-	}
-	if (templateId == QStringLiteral("tpl_participants_summarize_chat")) {
-		return {
-			QCoreApplication::translate("MeetingUI", "Summarize meeting chat"),
-			QCoreApplication::translate("MeetingUI", "Summarize the recent meeting chat messages.")
-		};
-	}
-	return {};
-}
-
-} // namespace
-
-QVector<AgentFollowupSuggestion> AgentCoordinator::generateFollowupSuggestions(
-		int assistantMessageIndex) {
-	if (assistantMessageIndex < 0 || assistantMessageIndex >= _messages.size()) {
-		return {};
-	}
-	const AgentChatMessage &msg = _messages[assistantMessageIndex];
-	if (msg.role != AgentChatMessage::Role::Assistant ||
-		msg.status != AgentChatMessage::Status::Complete ||
-		msg.content.trimmed().isEmpty()) {
-		return {};
-	}
-
-	QString lastUserPrompt;
-	for (int i = assistantMessageIndex; i >= 0; --i) {
-		if (_messages[i].role == AgentChatMessage::Role::User) {
-			lastUserPrompt = _messages[i].content.trimmed();
-			break;
-		}
-	}
-
-	bool hasPending = false;
-	for (const auto &pa : _pendingActions) {
-		if (pa.status == AgentPendingActionStatus::Pending) {
-			hasPending = true;
-			break;
-		}
-	}
-
-	cohavora::agent_core::FollowupEvaluateRequest evalReq;
-	evalReq.user_prompt = lastUserPrompt.toStdString();
-	evalReq.assistant_content = msg.content.toStdString();
-	evalReq.has_pending_confirmation = hasPending;
-	evalReq.model_parse = _pendingModelFollowups;
-	evalReq.stamp = currentFollowupStamp(msg.id);
-
-	const auto evaluated = _followupEngine.Evaluate(evalReq, buildFollowupToolFilter());
-	QVector<AgentFollowupSuggestion> out;
-	out.reserve(static_cast<int>(evaluated.size()));
-	for (const auto &d : evaluated) {
-		QString label = QString::fromUtf8(d.label.data(), static_cast<int>(d.label.size()));
-		QString prompt = QString::fromUtf8(d.prompt.data(), static_cast<int>(d.prompt.size()));
-		if (d.origin == cohavora::agent_core::FollowupOrigin::RuleTemplate) {
-			const auto loc = localizeFollowupTemplate(
-				QString::fromUtf8(d.template_id.data(), static_cast<int>(d.template_id.size())),
-				QString::fromUtf8(d.template_arg.data(), static_cast<int>(d.template_arg.size())));
-			label = loc.first;
-			prompt = loc.second;
-		}
-		if (label.trimmed().isEmpty() || prompt.trimmed().isEmpty()) {
-			continue;
-		}
-		AgentFollowupSuggestion sug;
-		sug.label = label.trimmed();
-		sug.prompt = prompt;
-		sug.id = QString::fromUtf8(d.id.data(), static_cast<int>(d.id.size()));
-		sug.intent = QString::fromUtf8(d.canonical_intent.data(), static_cast<int>(d.canonical_intent.size()));
-		sug.category = static_cast<int>(d.category);
-		sug.submitMode = static_cast<AgentFollowupSubmitMode>(static_cast<int>(d.submit_mode));
-		sug.effect = static_cast<AgentFollowupEffect>(static_cast<int>(d.effect));
-		sug.primary = d.primary;
-		sug.targetToolId = QString::fromUtf8(d.target_tool_id.data(), static_cast<int>(d.target_tool_id.size()));
-		sug.requiredArgsJson = QString::fromUtf8(d.required_args_json.data(), static_cast<int>(d.required_args_json.size()));
-		sug.contextSource = QString::fromUtf8(d.context_source.data(), static_cast<int>(d.context_source.size()));
-		sug.sessionId = QString::fromUtf8(d.stamp.session_id.data(), static_cast<int>(d.stamp.session_id.size()));
-		sug.assistantMessageId = QString::fromUtf8(d.stamp.assistant_message_id.data(), static_cast<int>(d.stamp.assistant_message_id.size()));
-		sug.turnGen = d.stamp.turn_generation;
-		sug.meetingGen = d.stamp.meeting_generation;
-		sug.authGen = d.stamp.auth_generation;
-		out.push_back(std::move(sug));
-	}
-	return out;
 }
 
 void AgentCoordinator::flushPendingDeltas() {
-	if ((_pendingDeltaBuffer.isEmpty() && _pendingReasoningBuffer.isEmpty()) ||
-		_streamingMessageId.isEmpty()) {
-		_pendingDeltaBuffer.clear();
-		_pendingReasoningBuffer.clear();
+	if (!_responseStream || !_chatRequest.active()) return;
+	// The room generation can change while a coalesced delta waits on the Qt thread.
+	if (!isGenerationCurrent(_responseStream->token())) {
+		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
+			QStringLiteral("Session changed before completion."));
 		return;
 	}
-	const int idx = indexOfMessage(_streamingMessageId);
-	if (idx >= 0) {
-		AgentChatMessage &msg = _messages[idx];
-		if (!_pendingReasoningBuffer.isEmpty()) {
-			msg.reasoningContent.append(_pendingReasoningBuffer);
-			msg.isThinkingActive = true;
-			int thinkingIdx = -1;
-			for (int i = msg.parts.size() - 1; i >= 0; --i) {
-				if (msg.parts[i].type == AgentResponsePart::Type::Thinking) {
-					thinkingIdx = i;
-					break;
-				}
-			}
-			if (thinkingIdx < 0) {
-				AgentResponsePart part;
-				part.type = AgentResponsePart::Type::Thinking;
-				part.active = true;
-				part.text = _pendingReasoningBuffer;
-				msg.parts.push_back(std::move(part));
-			} else {
-				msg.parts[thinkingIdx].text.append(_pendingReasoningBuffer);
-				msg.parts[thinkingIdx].active = true;
-			}
-			_pendingReasoningBuffer.clear();
-		}
-		if (!_pendingDeltaBuffer.isEmpty()) {
-			if (msg.isThinkingActive) {
-				finalizeThinkingForMessage(msg);
-			}
-			msg.content.append(_pendingDeltaBuffer);
-			if (!msg.parts.isEmpty() && msg.parts.last().type == AgentResponsePart::Type::Markdown) {
-				msg.parts.last().text.append(_pendingDeltaBuffer);
-			} else {
-				AgentResponsePart part;
-				part.type = AgentResponsePart::Type::Markdown;
-				part.text = _pendingDeltaBuffer;
-				msg.parts.push_back(std::move(part));
-			}
-			_pendingDeltaBuffer.clear();
-		}
-		emit messageUpdated(_messages[idx]);
-	} else {
-		_pendingDeltaBuffer.clear();
-		_pendingReasoningBuffer.clear();
+	const int idx = indexOfMessage(_chatRequest.messageId());
+	if (idx >= 0 && _responseStream->flush(_messages[idx])) {
+		const auto snapshot = _messages.at(idx);
+		emit messageUpdated(snapshot);
 	}
-}
-
-void AgentCoordinator::resetStreamingBuffers() {
-	_pendingDeltaBuffer.clear();
-	_pendingReasoningBuffer.clear();
-	_thinkingStartMs = 0;
-	_pendingToolCalls.clear();
-	_pendingThinkingBlocks.clear();
-	_fallbackFollowupFilter.Reset();
-	_streamFollowupFilteredByTransport = false;
-	_pendingModelFollowups = cohavora::agent_core::FollowupParseResult{};
 }
 
 void AgentCoordinator::cancelActiveRequestWithReason(
 		AgentChatMessage::Status terminalStatus,
 		const QString &reason) {
+	if (!_chatRequest.active()) return;
+	const QPointer<AgentCoordinator> self(this);
+	const auto nonce = _chatRequest.nonce();
+	const auto assistantMessageId = _chatRequest.messageId();
+	const bool waiting = _chatRequest.waiting();
 	_deltaFlushTimer.stop();
-	flushPendingDeltas();
-
-	if (!isStreaming() && _streamingMessageId.isEmpty()) {
-		_thinkingStartMs = 0;
-		return;
-	}
-
-	++_requestNonce;
-	const bool waitingOnCatalog = _catalogPrefetch.has_value();
-	const QString assistantMessageId = waitingOnCatalog ? _catalogPrefetch->assistantMessageId : _streamingMessageId;
-	if (waitingOnCatalog) {
-		disconnect(_catalogPrefetch->historyConnection);
-		disconnect(_catalogPrefetch->connection);
-		_catalogPrefetch.reset();
-	}
-	const auto handle = _activeHandle;
-	_activeHandle.clear();
-	if (handle) {
-		handle->disconnect(this);
-		handle->cancel();
-		handle->deleteLater();
-	}
-
+	auto stream = std::move(_responseStream);
 	const int idx = indexOfMessage(assistantMessageId);
 	if (idx >= 0) {
-		finalizeThinkingForMessage(_messages[idx]);
-		if (waitingOnCatalog || _messages[idx].status == AgentChatMessage::Status::Streaming) {
+		if (stream) {
+			if (isGenerationCurrent(stream->token())) stream->flush(_messages[idx]);
+			stream->finishThinking(_messages[idx]);
+		}
+		if (waiting || _messages[idx].status == AgentChatMessage::Status::Streaming) {
 			_messages[idx].status = terminalStatus;
 			_messages[idx].errorMessage = reason;
 		}
-		emit messageUpdated(_messages[idx]);
 	}
-	_streamingMessageId.clear();
-	resetStreamingBuffers();
-	_activeRequestToken = SessionGenerationToken{};
-	syncActiveSessionSnapshot(true);
-	schedulePersistSessions();
-	emit streamingStateChanged(false);
+	_chatRequest.cancel();
+	if (!self || nonce != _chatRequest.nonce()) return;
+	_sessions->sync(true);
+	_history->schedule();
+	const auto current = indexOfMessage(assistantMessageId);
+	if (_sessions->available() && current >= 0) {
+		const auto snapshot = _messages.at(current);
+		emit messageUpdated(snapshot);
+	}
+	if (self && nonce == _chatRequest.nonce()) emit streamingStateChanged(false);
 }
 
 void AgentCoordinator::stopActiveRequest() {
-	++_conversationNonce;
-	_activeToolRound.reset();
-	invalidateFollowups(false, false, false);
-	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
-		QStringLiteral("Stopped by user."));
+	const auto turn = ++_conversationNonce;
+	const auto ids = _toolDispatch.pendingIds();
+	_toolDispatch.cancelContinuation();
+	const QPointer<AgentCoordinator> self(this);
+	const auto reason = QStringLiteral("Stopped by user.");
+	const auto changes = commitExpiredActions(ids, reason);
+	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled, reason);
+	if (self && turn == _conversationNonce) publishFollowupChanges(_followups->clearSuggestions());
+	if (self) publishToolActionChanges(changes);
+}
+
+bool AgentCoordinator::prepareSessionChange(const QString &reason, bool revokeAccess) {
+	if (!_sessions->available()) return false;
+	const QPointer<AgentCoordinator> self(this);
+	const auto session = _sessions->activeId();
+	const auto auth = _sessionManager.authGeneration();
+	const auto turn = _conversationNonce + 1;
+	const auto current = [&] {
+		return self && auth == _sessionManager.authGeneration() &&
+			session == _sessions->activeId() && turn == _conversationNonce;
+	};
+	// stopActiveRequest advances the turn before notifying direct slots.
+	// A replacement turn or account owns its own tools and must not be reset.
+	// Older turns can also have pending contact lookups in this conversation.
+	const auto changes = commitExpiredActions(pendingActionIds(), reason);
+	stopActiveRequest();
+	if (self) publishToolActionChanges(changes);
+	if (!current()) return false;
+	if (revokeAccess) {
+		revokeAccountDataAuthorization();
+		if (!current()) return false;
+	}
+	_toolDispatch.reset();
+	_pendingActions.clear();
+	return true;
+}
+
+bool AgentCoordinator::commitActiveSession(AgentChatMode previousMode, bool clearStored) {
+	const QPointer<AgentCoordinator> self(this);
+	const auto session = _sessions->activeId();
+	const auto auth = _sessionManager.authGeneration();
+	const auto current = [&] {
+		return self && auth == _sessionManager.authGeneration() && session == _sessions->activeId();
+	};
+	_followups->resetSession();
+	bool saved = true;
+	if (clearStored) saved = _history->remove(detail::AgentHistoryPersistence::Removal::ClearSessions);
+	else _history->flush();
+
+	if (current() && previousMode != _chatMode) emit chatModeChanged(_chatMode);
+	if (current()) emit historyCleared();
+	if (current()) emit sessionsChanged();
+	return saved;
+}
+
+void AgentCoordinator::saveSessionMetadata() {
+	const QPointer<AgentCoordinator> self(this);
+	_history->flush();
+	if (self) emit sessionsChanged();
 }
 
 void AgentCoordinator::clearHistory() {
-	stopActiveRequest();
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Conversation cleared."));
-	_activeToolRound.reset();
-	_inFlightActionByGroup.clear();
-	_pendingActions.clear();
-	_messages.clear();
-	_followupEngine.ClearSession();
-	resetStreamingBuffers();
-
-	const int activeIdx = indexOfSession(_activeSessionId);
-	if (activeIdx >= 0) {
-		_sessions[activeIdx].messages.clear();
-		_sessions[activeIdx].summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-		_sessions[activeIdx].summary.messageCount = 0;
-		_sessions[activeIdx].summary.updatedAt = QDateTime::currentDateTime();
-	}
-	flushPersistSessions();
-	emit historyCleared();
-	emit sessionsChanged();
-}
-
-void AgentCoordinator::onMeetingEnded() {
-	if (isStreaming() && _activeRequestToken.coordinatorSession != 0) {
-		cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
-			QStringLiteral("Meeting ended before response completed."));
-	}
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Meeting ended."), true);
-
-	for (const auto &conn : _meetingConnections) {
-		disconnect(conn);
-	}
-	_meetingConnections.clear();
-
-	++_meetingAttachmentGeneration;
-	_meeting.clear();
-	_e2eeAuthorized = false;
-	_e2eeAuthorizedMeetingId.clear();
-	_e2eeAuthorizedSession = 0;
-	_recentMeetingChat.clear();
-	_recentTranscripts.clear();
-	_latestTelemetrySnapshot.clear();
-	invalidateFollowups(true, false, false);
-	emit contextStateChanged();
+	if (!prepareSessionChange(QCoreApplication::translate("MeetingUI", "Conversation cleared."), false)) return;
+	_sessions->clearActive();
+	commitActiveSession(_chatMode);
 }
 
 void AgentCoordinator::onAuthSessionChanged() {
+	const QPointer<AgentCoordinator> self(this);
+	const auto generation = _sessionManager.authGeneration();
+	const auto current = [this, self, generation] { return self && generation == _sessionManager.authGeneration(); };
+	_sessions->beginRetirement();
+	++_conversationNonce;
+	_toolDispatch.cancelContinuation();
 	cancelActiveRequestWithReason(AgentChatMessage::Status::Cancelled,
 		QStringLiteral("Account session changed."));
+	if (!current()) return;
 	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Account session changed."));
+	if (!current()) return;
 	revokeAccountDataAuthorization();
-	_e2eeAuthorized = false;
-	_e2eeAuthorizedMeetingId.clear();
-	_e2eeAuthorizedSession = 0;
-	_recentMeetingChat.clear();
-	_recentTranscripts.clear();
-	_latestTelemetrySnapshot.clear();
-	invalidateFollowups(false, true, true);
-	_persistTimer.stop();
-	drainHistoryWrites();
+	if (!current()) return;
+	_meetingContext->clearData();
+	publishFollowupChanges(_followups->accountChanged());
+	if (!current()) return;
+	_history->retire(true);
 	if (!_sessionManager.isLoggedIn()) {
 		_secretStore.clearMemorySecrets();
 		LocalArchiveCipher::clearCachedMasterKey();
 	}
-	if (_historyError != HistoryError::None && _profile.persistChatHistory) {
-		syncActiveSessionSnapshot(false);
-		_unsavedHistory.insert(_currentAccountKey, {{_activeSessionId, _sessions, _historyWritable}, _historyError});
-	}
 
-	_activeToolRound.reset();
-	_inFlightActionByGroup.clear();
+	_toolDispatch.reset();
 	_pendingActions.clear();
-	_messages.clear();
-	resetStreamingBuffers();
+	// Cancellation hooks must not be able to retrieve a retired account's
+	// summaries or export its archived messages during the handoff.
+	_sessions->retire();
 
-	_cachedModels.clear();
-	_cachedSpeechModels.clear();
-	_modelCapabilities.clear();
-	_lastFilteredNonChatModelCount = 0;
-	_cachedExternalSpeechKey.clear();
-	_cachedExternalSpeechModels.clear();
-	_externalSttModelCapabilities.clear();
-	cancelProbe();
+	_endpoints->reset();
+	if (!current()) return;
 	cancelSpeechProbe();
-	if (_modelsHandle) {
-		_modelsHandle->disconnect(this);
-		_modelsHandle->cancel();
-		_modelsHandle->deleteLater();
-		_modelsHandle.clear();
-	}
-	if (_sttModelsHandle) {
-		_sttModelsHandle->disconnect(this);
-		_sttModelsHandle->cancel();
-		_sttModelsHandle->deleteLater();
-		_sttModelsHandle.clear();
-	}
+	if (!current()) return;
 
-	_currentAccountKey = AgentSessionStore::accountScopeKey(
-		_sessionManager.isLoggedIn(),
-		_sessionManager.userId(),
-		_sessionManager.serverBaseUrl());
 	loadAccountSessionsFromDisk();
-	emit historyCleared();
-	emit sessionsChanged();
-}
-
-int AgentCoordinator::indexOfSession(const QString &sessionId) const {
-	for (int i = 0; i < _sessions.size(); ++i) {
-		if (_sessions[i].summary.sessionId == sessionId) {
-			return i;
-		}
-	}
-	return -1;
+	if (current()) emit historyCleared();
+	if (current()) emit sessionsChanged();
 }
 
 void AgentCoordinator::loadAccountSessionsFromDisk() {
-	_sessions.clear();
-	_activeSessionId.clear();
-	_messages.clear();
-
-	auto unsaved = _unsavedHistory.take(_currentAccountKey);
-	_historyWritable = unsaved.snapshot.writable;
-	const bool hasLocalEdits = _profile.persistChatHistory && !unsaved.snapshot.sessions.isEmpty();
-	const QString pendingRemovalKey = QStringLiteral("agent/historyRemovalPending/") + _currentAccountKey;
-	if (_settings->value(pendingRemovalKey, false).toBool()) {
-		if (_sessionStore.clearAccountSessions(_currentAccountKey)) {
-			_settings->remove(pendingRemovalKey);
-			_settings->sync();
-			unsaved.error = HistoryError::None;
-			_historyWritable = true;
-		} else {
-			unsaved.error = HistoryError::Remove;
-		}
-	}
-	if (hasLocalEdits) {
-		_sessions = std::move(unsaved.snapshot.sessions);
-		_activeSessionId = unsaved.snapshot.activeSessionId;
-	} else if (_profile.persistChatHistory && unsaved.error != HistoryError::Remove) {
-		auto loaded = _sessionStore.loadAccountSessions(_currentAccountKey);
-		_historyWritable = loaded.writable;
-		if (!_historyWritable) unsaved.error = HistoryError::Save;
-		_sessions = std::move(loaded.sessions);
-		_activeSessionId = loaded.activeSessionId;
-	}
-
-	int activeIdx = indexOfSession(_activeSessionId);
-	if (_sessions.isEmpty()) {
-		AgentChatSessionData fresh;
-		fresh.summary.sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-		fresh.summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-		fresh.summary.createdAt = QDateTime::currentDateTime();
-		fresh.summary.updatedAt = fresh.summary.createdAt;
-		fresh.summary.chatMode = _chatMode;
-		fresh.summary.messageCount = 0;
-		_sessions.push_back(std::move(fresh));
-		activeIdx = 0;
-	} else if (activeIdx < 0) {
-		activeIdx = 0;
-	}
-
-	_activeSessionId = _sessions[activeIdx].summary.sessionId;
-	_messages = _sessions[activeIdx].messages;
-	trimStoredMessagesToLimit();
-	if (!_messages.isEmpty()) {
-		const auto savedMode = _sessions[activeIdx].summary.chatMode;
-		if (savedMode != _chatMode) {
-			_chatMode = savedMode;
-			emit chatModeChanged(_chatMode);
-		}
-	}
-	setHistoryError(unsaved.error);
-	if (hasLocalEdits && unsaved.error == HistoryError::None) schedulePersistSessions();
+	const auto previousMode = _chatMode;
+	_sessions->restore(_history->open(AgentSessionStore::accountScopeKey(
+		_sessionManager.isLoggedIn(),
+		_sessionManager.userId(),
+		_sessionManager.serverBaseUrl())));
+	const QPointer<AgentCoordinator> self(this);
+	if (previousMode != _chatMode) emit chatModeChanged(_chatMode);
+	if (self) _history->publishError();
 }
 
-void AgentCoordinator::syncActiveSessionSnapshot(bool updateTimestamp) const {
-	int activeIdx = indexOfSession(_activeSessionId);
-	if (activeIdx < 0) {
-		AgentChatSessionData fresh;
-		fresh.summary.sessionId = _activeSessionId.isEmpty()
-			? QUuid::createUuid().toString(QUuid::WithoutBraces)
-			: _activeSessionId;
-		fresh.summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-		fresh.summary.createdAt = QDateTime::currentDateTime();
-		fresh.summary.updatedAt = fresh.summary.createdAt;
-		fresh.summary.chatMode = _chatMode;
-		_sessions.push_front(std::move(fresh));
-		activeIdx = 0;
-	}
-
-	auto &session = _sessions[activeIdx];
-	session.messages = _messages;
-	session.summary.chatMode = _chatMode;
-	session.summary.messageCount = _messages.size();
-	if (updateTimestamp) {
-		session.summary.updatedAt = QDateTime::currentDateTime();
-	}
-	const QString defaultTitle = QCoreApplication::translate("MeetingUI", "New Chat");
-	if (!_messages.isEmpty() &&
-		(session.summary.title.trimmed().isEmpty() || session.summary.title == defaultTitle)) {
-		session.summary.title = AgentSessionStore::deriveSessionTitle(_messages);
-	}
-}
-
-void AgentCoordinator::schedulePersistSessions() {
-	if (!_profile.persistChatHistory) {
-		return;
-	}
-	if (!_persistTimer.isActive()) {
-		_persistTimer.start();
-	}
-}
-
-void AgentCoordinator::flushPersistSessions() {
-	_persistTimer.stop();
-	if (!_profile.persistChatHistory || !_historyWritable || _historyError == HistoryError::Remove) return;
-	if (_historyWrite.valid()) {
-		_historyWriteQueued = true;
-		return;
-	}
-	syncActiveSessionSnapshot(false);
-	const auto revision = ++_historyRevision;
-	try {
-		_historyWrite = std::async(std::launch::async,
-			[this, store = _sessionStore, account = _currentAccountKey, active = _activeSessionId,
-			 sessions = _sessions, revision] {
-				bool saved = false;
-				try {
-					saved = store.saveAccountSessions(account, active, sessions);
-				} catch (const std::exception &) {
-					// Keep the last atomic file and allow retrying the snapshot.
-				}
-				QMetaObject::invokeMethod(this, [this, revision] { finishHistoryWrite(revision); },
-					Qt::QueuedConnection);
-				return saved;
-			});
-	} catch (const std::system_error &) {
-		setHistoryError(HistoryError::Save);
-	}
-}
-
-void AgentCoordinator::finishHistoryWrite(quint64 revision) {
-	if (revision != _historyRevision || !_historyWrite.valid()) return;
-	const bool saved = _historyWrite.get();
-	if (std::exchange(_historyWriteQueued, false)) flushPersistSessions();
-	else setHistoryError(saved ? HistoryError::None : HistoryError::Save);
-}
-
-void AgentCoordinator::drainHistoryWrites() {
-	flushPersistSessions();
-	while (_historyWrite.valid()) finishHistoryWrite(_historyRevision);
-}
-
-void AgentCoordinator::setHistoryError(HistoryError error) {
-	if (_historyError == error) return;
-	_historyError = error;
-	emit historyStorageChanged();
-}
-
-bool AgentCoordinator::removeSavedHistory() {
-	_persistTimer.stop();
-	_historyWriteQueued = false;
-	++_historyRevision;
-	if (_historyWrite.valid()) _historyWrite.get();
-	const bool removed = _sessionStore.clearAccountSessions(_currentAccountKey);
-	if (removed) _historyWritable = true;
-	const QString pendingRemovalKey = QStringLiteral("agent/historyRemovalPending/") + _currentAccountKey;
-	if (!removed) _settings->setValue(pendingRemovalKey, true);
-	else _settings->remove(pendingRemovalKey);
-	_settings->sync();
-	setHistoryError(removed ? HistoryError::None : HistoryError::Remove);
-	return removed;
+AgentCoordinator::HistoryError AgentCoordinator::historyError() const {
+	return _history->error();
 }
 
 void AgentCoordinator::historyPolicyChanged(bool previousPersist) {
 	if (previousPersist == _profile.persistChatHistory) return;
-	if (!_profile.persistChatHistory) removeSavedHistory();
-	else retryHistoryStorage();
+	if (_profile.persistChatHistory) _history->retry();
+	else _history->remove(detail::AgentHistoryPersistence::Removal::DisablePersistence);
 }
 
 void AgentCoordinator::retryHistoryStorage() {
-	if (_historyError == HistoryError::Remove && !removeSavedHistory()) return;
-	if (_profile.persistChatHistory) flushPersistSessions();
+	_history->retry();
+}
+
+const QVector<AgentChatMessage> &AgentCoordinator::messages() const {
+	static const QVector<AgentChatMessage> empty;
+	return _sessions->available() ? _messages : empty;
+}
+
+const QVector<AgentPendingToolAction> &AgentCoordinator::pendingActions() const {
+	static const QVector<AgentPendingToolAction> empty;
+	return _sessions->available() ? _pendingActions : empty;
+}
+
+QString AgentCoordinator::activeSessionId() const {
+	return _sessions->available() ? _sessions->activeId() : QString();
 }
 
 QVector<AgentChatSessionSummary> AgentCoordinator::sessionSummaries() const {
-	syncActiveSessionSnapshot(false);
-	QVector<AgentChatSessionSummary> out;
-	out.reserve(_sessions.size());
-	for (const auto &s : _sessions) {
-		out.push_back(s.summary);
-	}
-	std::stable_sort(out.begin(), out.end(), [](const AgentChatSessionSummary &a, const AgentChatSessionSummary &b) {
-		return a.updatedAt > b.updatedAt;
-	});
-	return out;
+	return _sessions->summaries();
 }
 
 QString AgentCoordinator::createNewSession() {
-	if (_messages.isEmpty() && indexOfSession(_activeSessionId) >= 0) {
-		return _activeSessionId;
-	}
-	stopActiveRequest();
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Switched conversation."));
-	revokeAccountDataAuthorization();
-	_activeToolRound.reset();
-	_inFlightActionByGroup.clear();
-	_pendingActions.clear();
-
-	syncActiveSessionSnapshot(true);
-
-	AgentChatSessionData fresh;
-	fresh.summary.sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-	fresh.summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-	fresh.summary.createdAt = QDateTime::currentDateTime();
-	fresh.summary.updatedAt = fresh.summary.createdAt;
-	fresh.summary.chatMode = _chatMode;
-	fresh.summary.messageCount = 0;
-
-	_sessions.push_front(std::move(fresh));
-	_activeSessionId = _sessions.front().summary.sessionId;
-	_messages.clear();
-	_followupEngine.ClearSession();
-	resetStreamingBuffers();
-
-	flushPersistSessions();
-	emit historyCleared();
-	emit sessionsChanged();
-	return _activeSessionId;
+	if (_messages.isEmpty()) return activeSessionId();
+	if (!prepareSessionChange(QCoreApplication::translate("MeetingUI", "Switched conversation."), true)) return {};
+	_sessions->create();
+	const auto created = _sessions->activeId();
+	commitActiveSession(_chatMode);
+	return created;
 }
 
 bool AgentCoordinator::switchSession(const QString &sessionId) {
-	if (sessionId.isEmpty() || indexOfSession(sessionId) < 0) {
-		return false;
-	}
-	if (sessionId == _activeSessionId) {
-		return true;
-	}
-
-	stopActiveRequest();
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Switched conversation."));
-	revokeAccountDataAuthorization();
-	_activeToolRound.reset();
-	_inFlightActionByGroup.clear();
-	_pendingActions.clear();
-
-	syncActiveSessionSnapshot(false);
-
-	// Prune empty non-active session when switching away cleanly.
-	for (int i = _sessions.size() - 1; i >= 0; --i) {
-		if (_sessions[i].summary.sessionId != sessionId && _sessions[i].messages.isEmpty()) {
-			_sessions.removeAt(i);
-		}
-	}
-
-	const int nextIdx = indexOfSession(sessionId);
-	if (nextIdx < 0) {
-		return false;
-	}
-	_activeSessionId = sessionId;
-	_messages = _sessions[nextIdx].messages;
-	trimStoredMessagesToLimit();
-	_followupEngine.ClearSession();
-	resetStreamingBuffers();
-
-	if (_sessions[nextIdx].summary.chatMode != _chatMode) {
-		_chatMode = _sessions[nextIdx].summary.chatMode;
-		emit chatModeChanged(_chatMode);
-	}
-
-	flushPersistSessions();
-	emit historyCleared();
-	emit sessionsChanged();
-	return true;
+	const QString target = sessionId;
+	if (target.isEmpty() || !_sessions->contains(target)) return false;
+	if (target == _sessions->activeId()) return true;
+	if (!prepareSessionChange(QCoreApplication::translate("MeetingUI", "Switched conversation."), true)) return false;
+	const auto previousMode = _chatMode;
+	if (!_sessions->select(target)) return false;
+	return commitActiveSession(previousMode);
 }
 
 bool AgentCoordinator::deleteSession(const QString &sessionId) {
-	const int idx = indexOfSession(sessionId);
-	if (idx < 0) {
+	const QString target = sessionId;
+	if (!_sessions->contains(target)) return false;
+	const bool active = target == _sessions->activeId();
+	if (active && !prepareSessionChange(QCoreApplication::translate("MeetingUI", "Conversation deleted."), true)) {
 		return false;
 	}
-	const bool deletingActive = (sessionId == _activeSessionId);
-	if (deletingActive) {
-		stopActiveRequest();
-		expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Conversation deleted."));
-		revokeAccountDataAuthorization();
-		_activeToolRound.reset();
-		_inFlightActionByGroup.clear();
-		_pendingActions.clear();
-	}
-
-	_sessions.removeAt(idx);
-
-	if (_sessions.isEmpty()) {
-		AgentChatSessionData fresh;
-		fresh.summary.sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-		fresh.summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-		fresh.summary.createdAt = QDateTime::currentDateTime();
-		fresh.summary.updatedAt = fresh.summary.createdAt;
-		fresh.summary.chatMode = _chatMode;
-		_sessions.push_back(std::move(fresh));
-	}
-
-	if (deletingActive) {
-		std::stable_sort(_sessions.begin(), _sessions.end(), [](const AgentChatSessionData &a, const AgentChatSessionData &b) {
-			return a.summary.updatedAt > b.summary.updatedAt;
-		});
-		_activeSessionId = _sessions.front().summary.sessionId;
-		_messages = _sessions.front().messages;
-		trimStoredMessagesToLimit();
-		_pendingDeltaBuffer.clear();
-		_pendingReasoningBuffer.clear();
-		_thinkingStartMs = 0;
-		_pendingToolCalls.clear();
-		if (_sessions.front().summary.chatMode != _chatMode) {
-			_chatMode = _sessions.front().summary.chatMode;
-			emit chatModeChanged(_chatMode);
-		}
-		emit historyCleared();
-	}
-
-	flushPersistSessions();
-	emit sessionsChanged();
+	const auto previousMode = _chatMode;
+	if (!_sessions->remove(target)) return false;
+	if (active) return commitActiveSession(previousMode);
+	saveSessionMetadata();
 	return true;
 }
 
 bool AgentCoordinator::renameSession(const QString &sessionId, const QString &newTitle) {
-	const int idx = indexOfSession(sessionId);
-	const QString clean = newTitle.trimmed();
-	if (idx < 0 || clean.isEmpty()) {
-		return false;
-	}
-	_sessions[idx].summary.title = (clean.size() > 60) ? clean.left(60) : clean;
-	flushPersistSessions();
-	emit sessionsChanged();
+	if (!_sessions->rename(sessionId, newTitle)) return false;
+	saveSessionMetadata();
 	return true;
 }
 
 bool AgentCoordinator::clearAllSavedSessions() {
-	stopActiveRequest();
-	expireAllPendingActions(QCoreApplication::translate("MeetingUI", "Conversation cleared."));
-	revokeAccountDataAuthorization();
-	_activeToolRound.reset();
-	_inFlightActionByGroup.clear();
-	_pendingActions.clear();
-	_messages.clear();
-	resetStreamingBuffers();
-	_sessions.clear();
-
-	AgentChatSessionData fresh;
-	fresh.summary.sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-	fresh.summary.title = QCoreApplication::translate("MeetingUI", "New Chat");
-	fresh.summary.createdAt = QDateTime::currentDateTime();
-	fresh.summary.updatedAt = fresh.summary.createdAt;
-	fresh.summary.chatMode = _chatMode;
-	_sessions.push_back(std::move(fresh));
-	_activeSessionId = _sessions.back().summary.sessionId;
-	const bool removed = removeSavedHistory();
-
-	emit historyCleared();
-	emit sessionsChanged();
-	return removed;
+	if (!prepareSessionChange(QCoreApplication::translate("MeetingUI", "Conversation cleared."), true)) return false;
+	_sessions->clearAll();
+	return commitActiveSession(_chatMode, true);
 }
 
 QString AgentCoordinator::exportSessionMarkdown(const QString &sessionId) const {
-	syncActiveSessionSnapshot(false);
-	const QString targetId = sessionId.isEmpty() ? _activeSessionId : sessionId;
-	const int idx = indexOfSession(targetId);
-	if (idx < 0) {
-		return {};
-	}
-	return AgentSessionStore::exportSessionMarkdown(_sessions[idx]);
+	return _sessions->exportMarkdown(sessionId);
 }
 
 void AgentCoordinator::setSpeechTransport(std::unique_ptr<IAgentSpeechTransport> transport) {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_speechTransport = std::move(transport);
 }
 
 void AgentCoordinator::setSpeechStreamFactory(StreamingAsrFactory factory) {
-	cancelSpeechProbe();
+	if (!cancelSpeechProbeBeforeChange(this)) return;
 	_speechStreamFactory = std::move(factory);
 }
 
+bool AgentCoordinator::isProbing() const {
+	return _endpoints->probing();
+}
+
+bool AgentCoordinator::isFetchingModels() const {
+	return _endpoints->fetchingModels();
+}
+
+bool AgentCoordinator::isFetchingSpeechModels() const {
+	return _endpoints->fetchingSpeechModels();
+}
+
 void AgentCoordinator::cancelProbe() {
-	if (!_probeHandle) {
-		return;
-	}
-	_probeHandle->disconnect(this);
-	_probeHandle->cancel();
-	_probeHandle->deleteLater();
-	_probeHandle.clear();
+	_endpoints->cancelProbe();
+}
+
+QString AgentCoordinator::resolveDraftApiKey(const AgentProfile &draftProfile, const QString &draftApiKey) {
+	const QString key = draftApiKey.trimmed();
+	if (!key.isEmpty()) return key;
+	const auto loaded = _secretStore.loadApiKey(
+		draftProfile.id.trimmed().isEmpty() ? _profile.id : draftProfile.id.trimmed(),
+		draftProfile.keyStorage);
+	return loaded.status == AgentSecretStore::Status::Ok ? loaded.apiKey : QString();
 }
 
 void AgentCoordinator::testConnection(const AgentProfile &draftProfile, const QString &draftApiKey) {
-	cancelProbe();
-
-	QString effectiveKey = draftApiKey.trimmed();
-	if (effectiveKey.isEmpty()) {
-		const auto loaded = _secretStore.loadApiKey(
-			draftProfile.id.trimmed().isEmpty() ? _profile.id : draftProfile.id.trimmed(),
-			draftProfile.keyStorage);
-		if (loaded.status == AgentSecretStore::Status::Ok) {
-			effectiveKey = loaded.apiKey;
-		}
-	}
-
-	const auto generation = _sessionManager.authGeneration();
-	_probeHandle = _transport->probe(draftProfile, effectiveKey, this);
-	connect(_probeHandle, &AgentRequestHandle::finished, this,
-		[this, generation](bool success, const QString &safeError) {
-			const auto handle = _probeHandle;
-			_probeHandle.clear();
-			if (handle) {
-				handle->deleteLater();
-			}
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			emit probeFinished(success,
-				success ? QStringLiteral("Connection verified.") : safeError);
-		});
+	_endpoints->probe(draftProfile, resolveDraftApiKey(draftProfile, draftApiKey),
+		[this](bool success, const QString &message) { emit probeFinished(success, message); });
 }
 
 void AgentCoordinator::cancelSpeechProbe() {
-	++_speechProbeNonce;
-	_speechProbePending = false;
-	_speechProbeTimer.stop();
-	if (_speechProbeStreamSession) {
-		_speechProbeStreamSession->abort();
-		_speechProbeStreamSession.reset();
-	}
-	if (!_speechProbeHandle) {
-		return;
-	}
-	_speechProbeHandle->disconnect(this);
-	_speechProbeHandle->cancel();
-	_speechProbeHandle->deleteLater();
-	_speechProbeHandle.clear();
+	detail::AgentSpeechProbe::Slot{
+		_speechProbeNonce, _speechProbePending, _speechProbeTimer, _speechProbeHandle, _speechProbeStreamSession
+	}.cancel(this);
 }
 
 void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config) {
-	cancelSpeechProbe();
-
-	const auto generation = _sessionManager.authGeneration();
-	const uint64_t nonce = _speechProbeNonce;
-	_speechProbePending = true;
-
-	const auto emitDeferredError = [this, generation, nonce](const QString &message) {
-		QTimer::singleShot(0, this, [this, generation, nonce, message] {
-			if (nonce != _speechProbeNonce) {
-				return;
-			}
-			_speechProbePending = false;
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			emit speechProbeFinished(false, message);
-		});
-	};
+	const detail::AgentSpeechProbe probe(this, _sessionManager,
+		{_speechProbeNonce, _speechProbePending, _speechProbeTimer, _speechProbeHandle, _speechProbeStreamSession},
+		[this](bool ok, const QString &message) { emit speechProbeFinished(ok, message); });
+	if (!probe.begin()) return;
 
 	const AgentSpeechSourceMode effectiveSourceMode = config.sourceModeOverride.value_or(_speechSourceMode);
 	const QString cleanSttUrl = (effectiveSourceMode == AgentSpeechSourceMode::FollowChat)
@@ -5650,8 +3771,8 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 		? resolveDefaultSpeechModelForEndpoint(
 			cleanSttUrl,
 			cleanChatUrl,
-			_cachedSpeechModels,
-			_modelCapabilities,
+			cachedSpeechModels(),
+			cachedModelCapabilities(),
 			cachedExternalSpeechModelsForUrl(cleanSttUrl),
 			cachedExternalSpeechCapabilitiesForUrl(cleanSttUrl),
 			config.protocolMode)
@@ -5692,7 +3813,7 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 		? evaluateAgentSpeechEndpoint(effectiveBase)
 		: evaluateAgentEndpoint(effectiveBase);
 	if (!decision.allowed) {
-		emitDeferredError(decision.reason);
+		probe.deferError(decision.reason);
 		return;
 	}
 
@@ -5714,13 +3835,13 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 	if (effectiveSourceMode == AgentSpeechSourceMode::CustomProfile && effectiveKey.isEmpty()) {
 		const auto sttLoaded = _secretStore.loadApiKey(sttSecretId, KeyStoragePolicy::EncryptedStore);
 		if (sttLoaded.status == AgentSecretStore::Status::Corrupted) {
-			emitDeferredError(QCoreApplication::translate(
+			probe.deferError(QCoreApplication::translate(
 				"MeetingUI",
 				"Saved STT API key could not be decrypted. Please re-enter it in Settings > Copilot."));
 			return;
 		}
 		if (sttLoaded.status == AgentSecretStore::Status::StorageUnavailable) {
-			emitDeferredError(QCoreApplication::translate(
+			probe.deferError(QCoreApplication::translate(
 				"MeetingUI",
 				"Saved STT API key could not be accessed (OS encrypted storage is locked or unavailable). Please unlock your keyring or re-enter it in Settings > Copilot."));
 			return;
@@ -5732,7 +3853,7 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 	if (effectiveKey.isEmpty()) {
 		if (!sameOrigin) {
 			if (!loopbackStt) {
-				emitDeferredError(QCoreApplication::translate(
+				probe.deferError(QCoreApplication::translate(
 					"MeetingUI",
 					"A separate STT API key is required for the custom Speech-to-Text endpoint. Please enter it in Settings > Copilot."));
 				return;
@@ -5743,13 +3864,13 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 			} else {
 				const auto chatLoaded = _secretStore.loadApiKey(chatProfileId, keyStorage);
 				if (chatLoaded.status == AgentSecretStore::Status::Corrupted) {
-					emitDeferredError(QCoreApplication::translate(
+					probe.deferError(QCoreApplication::translate(
 						"MeetingUI",
 						"Saved API key could not be decrypted. Please re-enter it in Settings > Copilot."));
 					return;
 				}
 				if (chatLoaded.status == AgentSecretStore::Status::StorageUnavailable) {
-					emitDeferredError(QCoreApplication::translate(
+					probe.deferError(QCoreApplication::translate(
 						"MeetingUI",
 						"Saved API key could not be accessed (OS encrypted storage is locked or unavailable). Please unlock your keyring or re-enter it in Settings > Copilot."));
 					return;
@@ -5770,13 +3891,13 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 			effectiveAppKey.isEmpty()) {
 			const auto appLoaded = _secretStore.loadApiKey(appSecretId, KeyStoragePolicy::EncryptedStore);
 			if (appLoaded.status == AgentSecretStore::Status::Corrupted) {
-				emitDeferredError(QCoreApplication::translate(
+				probe.deferError(QCoreApplication::translate(
 					"MeetingUI",
 					"Saved Volcengine App Key could not be decrypted. Please re-enter it in Settings > Copilot."));
 				return;
 			}
 			if (appLoaded.status == AgentSecretStore::Status::StorageUnavailable) {
-				emitDeferredError(QCoreApplication::translate(
+				probe.deferError(QCoreApplication::translate(
 					"MeetingUI",
 					"Saved Volcengine App Key could not be accessed (OS encrypted storage is locked or unavailable)."));
 				return;
@@ -5787,13 +3908,13 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 		}
 		if (!loopbackStt && effectiveProto == AgentSpeechProtocolMode::VolcengineBigModelWs &&
 			effectiveKey.isEmpty()) {
-			emitDeferredError(QCoreApplication::translate(
+			probe.deferError(QCoreApplication::translate(
 				"MeetingUI",
 				"Volcengine streaming ASR requires an API Key (or legacy App Key + Access Key)."));
 			return;
 		}
 		if (!loopbackStt && effectiveKey.isEmpty()) {
-			emitDeferredError(QCoreApplication::translate(
+			probe.deferError(QCoreApplication::translate(
 				"MeetingUI",
 				"An STT API key is required for WebSocket streaming ASR."));
 			return;
@@ -5833,100 +3954,7 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 		streamCfg.connectTimeoutMs = config.chatProfile.connectTimeoutMs;
 		streamCfg.enableServerVad = true;
 
-		std::unique_ptr<IStreamingAsrSession> session = _speechStreamFactory
-			? _speechStreamFactory(streamCfg)
-			: createStreamingAsrSession(streamCfg);
-		if (!session) {
-			emitDeferredError(QCoreApplication::translate(
-				"MeetingUI", "Failed to create streaming speech recognition session."));
-			return;
-		}
-
-		struct WsProbeTracker {
-			bool sawReady = false;
-			bool completed = false;
-			QString recognizedText;
-		};
-		auto tracker = std::make_shared<WsProbeTracker>();
-		QPointer<AgentCoordinator> selfPtr(this);
-
-		StreamingAsrCallbacks cbs;
-		cbs.onStateChanged = [selfPtr, generation, nonce, tracker](StreamingAsrState st) {
-			if (st == StreamingAsrState::Ready) {
-				QMetaObject::invokeMethod(selfPtr, [selfPtr, generation, nonce, tracker] {
-					if (!selfPtr || nonce != selfPtr->_speechProbeNonce ||
-						generation != selfPtr->_sessionManager.authGeneration()) {
-						return;
-					}
-					tracker->sawReady = true;
-				}, Qt::QueuedConnection);
-			}
-		};
-		cbs.onResult = [selfPtr, generation, nonce, tracker](const StreamingAsrResult &res) {
-			QMetaObject::invokeMethod(selfPtr, [selfPtr, generation, nonce, tracker, res] {
-				if (!selfPtr || nonce != selfPtr->_speechProbeNonce ||
-					generation != selfPtr->_sessionManager.authGeneration()) {
-					return;
-				}
-				tracker->sawReady = true;
-				const QString clean = res.text.trimmed();
-				if (!clean.isEmpty()) {
-					tracker->recognizedText = clean;
-				}
-			}, Qt::QueuedConnection);
-		};
-		cbs.onError = [selfPtr, generation, nonce, tracker](const QString &safeError) {
-			QMetaObject::invokeMethod(selfPtr, [selfPtr, generation, nonce, tracker, safeError] {
-				if (!selfPtr || tracker->completed || nonce != selfPtr->_speechProbeNonce) {
-					return;
-				}
-				tracker->completed = true;
-				selfPtr->_speechProbePending = false;
-				selfPtr->_speechProbeTimer.stop();
-				selfPtr->_speechProbeStreamSession.reset();
-				if (generation != selfPtr->_sessionManager.authGeneration()) {
-					return;
-				}
-				emit selfPtr->speechProbeFinished(false, safeError);
-			}, Qt::QueuedConnection);
-		};
-		cbs.onFinished = [selfPtr, generation, nonce, tracker, effectiveModel]() {
-			QMetaObject::invokeMethod(selfPtr, [selfPtr, generation, nonce, tracker, effectiveModel] {
-				if (!selfPtr || tracker->completed || nonce != selfPtr->_speechProbeNonce) {
-					return;
-				}
-				tracker->completed = true;
-				selfPtr->_speechProbePending = false;
-				selfPtr->_speechProbeTimer.stop();
-				selfPtr->_speechProbeStreamSession.reset();
-				if (generation != selfPtr->_sessionManager.authGeneration()) {
-					return;
-				}
-				if (!tracker->sawReady) {
-					emit selfPtr->speechProbeFinished(
-						false,
-						QCoreApplication::translate(
-							"MeetingUI", "WebSocket closed before speech session became ready."));
-					return;
-				}
-				const QString okMsg = tracker->recognizedText.isEmpty()
-					? QCoreApplication::translate("MeetingUI", "WebSocket connection verified (%1).").arg(effectiveModel)
-					: QCoreApplication::translate("MeetingUI", "WebSocket verified (%1: %2).")
-						.arg(effectiveModel, tracker->recognizedText.left(32));
-				emit selfPtr->speechProbeFinished(true, okMsg);
-			}, Qt::QueuedConnection);
-		};
-
-		_speechProbeStreamSession = std::move(session);
-		_speechProbeTimer.start(std::clamp(config.chatProfile.connectTimeoutMs + 4000, 5000, 64000));
-		_speechProbeStreamSession->start(std::move(cbs));
-
-		const std::vector<int16_t> probePcm = detail::decodeSpeechProbePcm16k();
-		for (size_t off = 0; off < probePcm.size(); off += 1600) {
-			const size_t n = std::min<size_t>(1600, probePcm.size() - off);
-			_speechProbeStreamSession->pushPcm16(probePcm.data() + off, n, 16000);
-		}
-		_speechProbeStreamSession->finish();
+		probe.startStream(_speechStreamFactory, streamCfg);
 		return;
 	}
 
@@ -5934,7 +3962,7 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 	if (hasCustomSttUrl && !sameOrigin) {
 		effectiveCaps = cachedExternalSpeechCapabilitiesForUrl(cleanSttUrl).value(effectiveModel);
 	} else {
-		effectiveCaps = _modelCapabilities.value(effectiveModel);
+		effectiveCaps = cachedModelCapabilities().value(effectiveModel);
 	}
 
 	SpeechTranscriptionRequest req;
@@ -5956,124 +3984,35 @@ void AgentCoordinator::testSpeechConnection(const AgentSpeechProbeConfig &config
 	if (!_speechTransport) {
 		_speechTransport = std::make_unique<OpenAiCompatibleSpeechTransport>();
 	}
-	QPointer<AgentSpeechRequestHandle> boundHandle = _speechTransport->transcribeWav(req, this);
-	if (!boundHandle) {
-		emitDeferredError(QCoreApplication::translate(
-			"MeetingUI",
-			"Failed to start speech connection test."));
-		return;
-	}
-	_speechProbeHandle = boundHandle;
-	connect(boundHandle, &AgentSpeechRequestHandle::finished, this,
-		[this, generation, nonce, effectiveModel, boundHandle](bool success, const QString &, const QString &safeError) {
-			if (boundHandle) {
-				boundHandle->deleteLater();
-			}
-			if (_speechProbeHandle == boundHandle) {
-				_speechProbeHandle.clear();
-			}
-			if (nonce != _speechProbeNonce) {
-				return;
-			}
-			_speechProbePending = false;
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			emit speechProbeFinished(
-				success,
-				success
-					? QCoreApplication::translate("MeetingUI", "Connection verified (%1).").arg(effectiveModel)
-					: safeError);
-		});
+	probe.startHttp(*_speechTransport, req);
 }
 
 void AgentCoordinator::fetchModels(const AgentProfile &draftProfile, const QString &draftApiKey) {
-	if (_modelsHandle) {
-		_modelsHandle->disconnect(this);
-		_modelsHandle->cancel();
-		_modelsHandle->deleteLater();
-		_modelsHandle.clear();
-	}
-
-	QString effectiveKey = draftApiKey.trimmed();
-	if (effectiveKey.isEmpty()) {
-		const auto loaded = _secretStore.loadApiKey(
-			draftProfile.id.trimmed().isEmpty() ? _profile.id : draftProfile.id.trimmed(),
-			draftProfile.keyStorage);
-		if (loaded.status == AgentSecretStore::Status::Ok) {
-			effectiveKey = loaded.apiKey;
-		}
-	}
-
-	const auto generation = _sessionManager.authGeneration();
-	_modelsHandle = _transport->listModels(draftProfile, effectiveKey, this);
-	connect(_modelsHandle, &AgentModelListHandle::finished, this,
-		[this, generation](bool success, const QStringList &models, const QString &safeError) {
-			const auto handle = _modelsHandle;
-			const auto fetchedCaps = handle ? handle->modelCapabilities() : QHash<QString, AgentModelCapabilities>{};
-			const auto fetchedSpeech = handle ? handle->speechModels() : QStringList{};
-			const int filteredCount = handle ? handle->filteredNonChatCount() : 0;
-			_modelsHandle.clear();
-			if (handle) {
-				handle->deleteLater();
-			}
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			if (success) {
-				_cachedModels = models;
-				_cachedSpeechModels = fetchedSpeech;
-				_modelCapabilities = fetchedCaps;
-				_lastFilteredNonChatModelCount = filteredCount;
-			}
-			emit modelsFetched(success, models, safeError);
-		});
+	_endpoints->fetchModels(draftProfile, resolveDraftApiKey(draftProfile, draftApiKey),
+		[this](bool ok, const QStringList &models, const QString &error) { emit modelsFetched(ok, models, error); });
 }
 
 void AgentCoordinator::fetchSpeechModels(
 		const QString &sttBaseUrl,
 		const QString &draftSttApiKey,
 		const QString &chatBaseUrl) {
-	if (_sttModelsHandle) {
-		_sttModelsHandle->disconnect(this);
-		_sttModelsHandle->cancel();
-		_sttModelsHandle->deleteLater();
-		_sttModelsHandle.clear();
-	}
-
 	const QString cleanStt = sttBaseUrl.trimmed();
 	if (cleanStt.isEmpty()) {
-		_cachedExternalSpeechKey.clear();
-		_cachedExternalSpeechModels.clear();
-		_externalSttModelCapabilities.clear();
+		_endpoints->resetSpeech();
 		return;
 	}
 
+	const detail::AgentEndpointRequests::SpeechTarget target{dictationSecretId(), canonicalSpeechEndpointKey(cleanStt)};
+	const auto report = [this, profileId = target.profileId](bool ok, const QStringList &models, const QString &error) {
+		if (profileId == dictationSecretId()) emit speechModelsFetched(ok, models, error);
+	};
 	const AgentEndpointDecision sttDecision = evaluateAgentEndpoint(cleanStt);
-	const auto generation = _sessionManager.authGeneration();
 	if (!sttDecision.allowed) {
-		_cachedExternalSpeechKey.clear();
-		_cachedExternalSpeechModels.clear();
-		_externalSttModelCapabilities.clear();
-		const QString reason = sttDecision.reason;
-		QTimer::singleShot(0, this, [this, generation, reason] {
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			emit speechModelsFetched(false, {}, reason);
-		});
+		_endpoints->deferSpeechResult(target, false, sttDecision.reason, report);
 		return;
 	}
 	if (isElevenLabsAgentHost(sttDecision.normalizedUrl)) {
-		_cachedExternalSpeechKey.clear();
-		_cachedExternalSpeechModels.clear();
-		_externalSttModelCapabilities.clear();
-		QTimer::singleShot(0, this, [this, generation] {
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			emit speechModelsFetched(true, {}, {});
-		});
+		_endpoints->deferSpeechResult(target, true, {}, report);
 		return;
 	}
 
@@ -6083,29 +4022,19 @@ void AgentCoordinator::fetchSpeechModels(
 
 	QString effectiveKey = draftSttApiKey.trimmed();
 	if (effectiveKey.isEmpty() && _speechSourceMode == AgentSpeechSourceMode::CustomProfile) {
-		const auto sttLoaded = _secretStore.loadApiKey(dictationSecretId(), KeyStoragePolicy::EncryptedStore);
+		const auto sttLoaded = _secretStore.loadApiKey(target.profileId, KeyStoragePolicy::EncryptedStore);
 		if (sttLoaded.status == AgentSecretStore::Status::Corrupted) {
 			const QString err = QCoreApplication::translate(
 				"MeetingUI",
 				"Saved STT API key could not be decrypted. Please re-enter it in Settings > Copilot.");
-			QTimer::singleShot(0, this, [this, generation, err] {
-				if (generation != _sessionManager.authGeneration()) {
-					return;
-				}
-				emit speechModelsFetched(false, {}, err);
-			});
+			_endpoints->deferSpeechResult(target, false, err, report, false);
 			return;
 		}
 		if (sttLoaded.status == AgentSecretStore::Status::StorageUnavailable) {
 			const QString err = QCoreApplication::translate(
 				"MeetingUI",
 				"Saved STT API key could not be accessed (OS encrypted storage is locked or unavailable). Please unlock your keyring or re-enter it in Settings > Copilot.");
-			QTimer::singleShot(0, this, [this, generation, err] {
-				if (generation != _sessionManager.authGeneration()) {
-					return;
-				}
-				emit speechModelsFetched(false, {}, err);
-			});
+			_endpoints->deferSpeechResult(target, false, err, report, false);
 			return;
 		}
 		if (sttLoaded.status == AgentSecretStore::Status::Ok) {
@@ -6114,18 +4043,10 @@ void AgentCoordinator::fetchSpeechModels(
 	}
 	if (effectiveKey.isEmpty()) {
 		if (!sameOrigin && !loopbackStt) {
-			_cachedExternalSpeechKey.clear();
-			_cachedExternalSpeechModels.clear();
-			_externalSttModelCapabilities.clear();
 			const QString err = QCoreApplication::translate(
 				"MeetingUI",
 				"A separate STT API key is required for the custom Speech-to-Text endpoint. Please enter it in Settings > Copilot.");
-			QTimer::singleShot(0, this, [this, generation, err] {
-				if (generation != _sessionManager.authGeneration()) {
-					return;
-				}
-				emit speechModelsFetched(false, {}, err);
-			});
+			_endpoints->deferSpeechResult(target, false, err, report);
 			return;
 		}
 		if (sameOrigin) {
@@ -6136,40 +4057,15 @@ void AgentCoordinator::fetchSpeechModels(
 		}
 	}
 
-	const QString endpointKey = canonicalSpeechEndpointKey(cleanStt);
 	AgentProfile speechProfile;
-	speechProfile.id = dictationSecretId();
+	speechProfile.id = target.profileId;
 	speechProfile.protocol = AgentProtocolDialect::OpenAiChatCompletionsSse;
 	speechProfile.baseUrl = sttDecision.normalizedUrl.toString(QUrl::FullyEncoded);
 	speechProfile.keyStorage = _profile.keyStorage;
 	speechProfile.connectTimeoutMs = _profile.connectTimeoutMs;
 	speechProfile.idleTimeoutMs = _profile.idleTimeoutMs;
 
-	_sttModelsHandle = _transport->listModels(speechProfile, effectiveKey, this);
-	connect(_sttModelsHandle, &AgentModelListHandle::finished, this,
-		[this, generation, endpointKey](bool success, const QStringList &models, const QString &safeError) {
-			Q_UNUSED(models);
-			const auto handle = _sttModelsHandle;
-			const auto fetchedCaps = handle ? handle->modelCapabilities() : QHash<QString, AgentModelCapabilities>{};
-			const auto fetchedSpeech = handle ? handle->speechModels() : QStringList{};
-			_sttModelsHandle.clear();
-			if (handle) {
-				handle->deleteLater();
-			}
-			if (generation != _sessionManager.authGeneration()) {
-				return;
-			}
-			if (success) {
-				_cachedExternalSpeechKey = endpointKey;
-				_cachedExternalSpeechModels = fetchedSpeech;
-				_externalSttModelCapabilities = fetchedCaps;
-			} else {
-				_cachedExternalSpeechKey.clear();
-				_cachedExternalSpeechModels.clear();
-				_externalSttModelCapabilities.clear();
-			}
-			emit speechModelsFetched(success, fetchedSpeech, safeError);
-		});
+	_endpoints->fetchSpeechModels(speechProfile, effectiveKey, target, report);
 }
 
 AgentModelCapabilities AgentCoordinator::resolveModelCapabilities(const QString &modelId) const {
@@ -6177,8 +4073,8 @@ AgentModelCapabilities AgentCoordinator::resolveModelCapabilities(const QString 
 	if (clean.isEmpty()) {
 		return {};
 	}
-	const auto it = _modelCapabilities.find(clean);
-	if (it != _modelCapabilities.end()) {
+	const auto it = cachedModelCapabilities().find(clean);
+	if (it != cachedModelCapabilities().end()) {
 		return it.value();
 	}
 	return inferModelCapabilitiesById(clean);
@@ -6198,8 +4094,8 @@ AgentModelCapabilities AgentCoordinator::resolveSpeechModelCapabilities(const QS
 		}
 		return {};
 	}
-	const auto it = _modelCapabilities.find(clean);
-	if (it != _modelCapabilities.end()) {
+	const auto it = cachedModelCapabilities().find(clean);
+	if (it != cachedModelCapabilities().end()) {
 		return it.value();
 	}
 	return {};

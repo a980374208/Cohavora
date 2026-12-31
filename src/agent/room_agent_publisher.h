@@ -20,6 +20,8 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 namespace OpenMeeting {
 
@@ -64,6 +66,9 @@ public:
 
 	void enableAgentRole(const RoomAgentRoleConfig &config, bool forceTakeover = false);
 	void disableAgentRole();
+	// Normal in-meeting stop only. Leaving or losing authorization must
+	// still use disableAgentRole(), which cancels pending writes immediately.
+	void disableAgentRoleAfterTranscripts();
 
 	void publishTranscript(const MeetingTranscriptItem &item);
 	void setAgentActivityState(const QString &state);
@@ -87,9 +92,22 @@ signals:
 	void errorOccurred(const QString &safeError);
 
 private:
-	struct AgentConnectionHolder;
+	friend class MeetingTranslatorInspectionAccess;
+	struct AgentConnectionHolder {
+		std::shared_ptr<asio::io_context> ioContext = std::make_shared<asio::io_context>();
+		asio::strand<asio::io_context::executor_type> transcriptStrand = asio::make_strand(*ioContext);
+		std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> workGuard;
+		std::thread ioThread;
+		std::shared_ptr<livekit::Room> room;
+		std::shared_ptr<livekit::RoomListener> listener;
+		std::atomic_bool cancelled{false};
+		// Only transcriptStrand touches keys for successfully written interims.
+		using CaptionKey = std::tuple<uint64_t, QString, QString>;
+		std::vector<CaptionKey> openCaptions;
+	};
 	class AgentRoomListener;
 
+	[[nodiscard]] bool isCurrentMeeting() const;
 	void setState(RoomAgentRoleState next);
 	void startAgentRoomConnection(
 		quint64 opGen,
@@ -100,6 +118,7 @@ private:
 	void teardownConnection(bool notifyDisconnecting);
 
 	QPointer<MeetingCoordinator> _meetingCoordinator;
+	std::weak_ptr<livekit::Room> _meetingRoom;
 	QPointer<OpenMeetingHttpClient> _httpClient;
 	TokenRequester _tokenRequester;
 	std::shared_ptr<QtCallbackGate<RoomAgentPublisher>> _callbackGate;

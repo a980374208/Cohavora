@@ -31,10 +31,11 @@
 #include "src/core/data_track.h"
 #include "src/core/local_audio_track.h"
 #include "src/core/local_video_track.h"
+#include "src/core/detail/local_publication_requests.h"
+#include "src/core/meeting_metadata.h"
 #include "src/core/meeting_session_runtime.h"
 #include "src/core/meeting_session_owner.h"
 #include "src/core/session_shutdown_service.h"
-#include "src/core/meeting_startup_transaction.h"
 #include "src/core/meeting_session_lifecycle.h"
 #include "src/core/meeting_transcript_types.h"
 #include "src/core/screen_share_session.h"
@@ -89,42 +90,6 @@ enum class MeetingState {
     Failed              // Workflow error or join failure
 };
 
-// Meeting detail payload (deserialized from Room Metadata)
-struct MeetingDetail {
-    QString meetingId;
-    QString meetingName;
-    QString creatorUserId;
-    QString hostUserId;
-    QStringList coHostUserIds;
-    QString effectiveHostUserId() const {
-        return hostUserId.isEmpty() ? creatorUserId : hostUserId;
-    }
-    bool isHostUser(const QString &uid) const {
-        const QString host = effectiveHostUserId();
-        return !uid.isEmpty() && !host.isEmpty() && uid == host;
-    }
-    bool isCoHostUser(const QString &uid) const {
-        return !uid.isEmpty() && !isHostUser(uid) && coHostUserIds.contains(uid);
-    }
-    int64_t startTime = 0;
-    int64_t endTime = 0;
-    bool disableMicrophoneOnJoin = false;
-    bool disableCameraOnJoin = false;
-    bool canParticipantsEnableCamera = true;
-    bool canParticipantsUnmuteMicrophone = true;
-    bool canParticipantsShareScreen = true;
-    bool lockMeeting = false;
-    bool canJoinEarly = true;
-};
-
-struct InitialMediaState {
-    bool microphoneEnabled = true;
-    bool videoEnabled = false;
-    bool hasOpenMeetingDetail = false;
-    bool metadataValid = true;
-    MeetingDetail detail;
-};
-
 struct StartupMediaPublishPlan {
     bool publishAudio = false;
     bool publishVideo = false;
@@ -138,9 +103,11 @@ inline StartupMediaPublishPlan ResolveStartupMediaPublishPlan(
     bool initialVideoEnabled) noexcept {
     StartupMediaPublishPlan plan;
     plan.publishAudio = permission.AllowsTrackSource(livekit::TrackSource::Microphone);
-    plan.publishVideo = permission.AllowsTrackSource(livekit::TrackSource::Camera);
+    // A disabled camera needs no sender. An enabled but temporarily unavailable
+    // device still uses the muted publication and existing recovery path.
+    plan.publishVideo = initialVideoEnabled && permission.AllowsTrackSource(livekit::TrackSource::Camera);
     plan.effectiveAudioMuted = plan.publishAudio ? initialAudioMuted : true;
-    plan.effectiveVideoEnabled = plan.publishVideo ? initialVideoEnabled : false;
+    plan.effectiveVideoEnabled = plan.publishVideo;
     return plan;
 }
 
@@ -176,6 +143,8 @@ struct ParticipantInfo {
     bool isScreenShareAudioMuted = true;
     bool isScreenShareAudioStreamPaused = false;
     bool isVideoEnabled = false;
+    bool hasPublishedScreenShare = false;
+    bool hasPublishedCamera = false;
     bool isSpeaking = false;
     float audioLevel = 0.0f;
     bool isAudioStreamPaused = false;
@@ -279,9 +248,25 @@ public:
     void setLocalVideoEnabled(bool enabled);
     void setLocalAudioAvailable(bool available);
     void setLocalVideoAvailable(bool available);
+    void localCameraReconfigured(const std::shared_ptr<livekit::VideoSource>& source);
     bool isLocalAudioMuted() const { return _audioMuted; }
     bool isLocalVideoEnabled() const { return _videoEnabled; }
+    [[nodiscard]] std::optional<uint64_t> pendingLocalVideoIntent() const {
+        if (!_requestedVideoEnabled || !_localVideoAvailable || (_localVideoTrack && !_cameraGeometryDirty) ||
+            !_localPublicationRequests.pending(livekit::TrackSource::Camera)) return {};
+        return _requestedVideoMuteRevision;
+    }
     float localAudioLevel() const { return _localAudioLevel; }
+
+    // Receiver-only remote audio playback gain (0.0..2.0) and global playout mute
+    void setRemoteParticipantVolume(const QString &identity, float gain);
+    float remoteParticipantVolume(const QString &identity) const;
+    void setRemoteParticipantPlayoutMuted(const QString &identity, bool muted);
+    bool isRemoteParticipantPlayoutMuted(const QString &identity) const;
+    void setRemoteAudioOutputMuted(bool muted);
+    bool isRemoteAudioOutputMuted() const noexcept {
+        return _remoteAudio->outputMuted.value_or(false);
+    }
     bool hasRoomLocalTranscription() const { return _roomHasLocalTranscription; }
     const QVector<MeetingTranscriptItem> &recentTranscripts() const { return _recentTranscripts; }
     QString localAudioTrackSid() const {
@@ -301,8 +286,9 @@ public:
         bool includeScreenShareAudio = false);
     void removeRemoteAudioFrameObserver(RemoteAudioObserverId observerId);
     bool isMeetingReady() const {
-        return _sessionRuntime && _sessionRunning && _startupCommitted &&
-            !_startupReconnectPending && _state == MeetingState::InMeeting;
+        const auto& lifecycle = _sessionLifecycle.snapshot();
+        return _sessionRuntime && _sessionRunning && _state == MeetingState::InMeeting &&
+            lifecycle.session_generation == _nextSessionGeneration && lifecycle.operational_ready;
     }
     cohavora::session::SessionLifecycleSnapshot sessionLifecycleSnapshot() const {
         return _sessionLifecycle.snapshot();
@@ -347,9 +333,9 @@ public:
         return systemAudioCapabilities().supports_output_selection;
     }
     const std::vector<livekit::SystemAudioOutput>& screenShareAudioOutputs() const {
-        return _screenShareAudioOutputs;
+        return _screenShare.outputs;
     }
-    livekit::ScreenShareSnapshot screenShareSnapshot() const { return _screenShareSnapshot; }
+    livekit::ScreenShareSnapshot screenShareSnapshot() const { return _screenShare.snapshot; }
     bool sendShareAnnotation(const livekit::TrackKey &source, const livekit::TrackTicket &ticket,
                              const QByteArray &packet);
     livekit::ScreenShareQualityConstraint evaluateScreenShareCodecCeiling(int fps) const;
@@ -387,7 +373,8 @@ public:
     }
     bool cancelChatMediaMessage(const QString &messageId);
     void cancelChatMediaReceiving(const QString &uiTransferId);
-    bool recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString());
+    bool recallChatMessage(const QString &messageId, const QString &recipientIdentity = QString(),
+                           const QString &localAttachmentId = QString());
     void requestParticipantMute(const QString &targetUserId, bool isVideo, bool mute);
     void requestParticipantCamera(const QString &targetUserId, bool enable);
     void requestParticipantMicrophone(const QString &targetUserId, bool enable);
@@ -408,7 +395,8 @@ public:
     std::optional<ParticipantInfo> participantInfo(const QString &identity) const;
     std::vector<ParticipantPresentation> participantPresentations() const;
     std::optional<ParticipantPresentation> participantPresentation(const QString &identity) const;
-    uint64_t remoteVideoTracksRevision() const { return _remoteVideoTracksRevision; }
+    uint64_t nativeRoomGeneration() const { return _roster.nativeRoomGeneration; }
+    uint64_t remoteVideoTracksRevision() const { return _roster.videoTracksRevision; }
     bool isParticipantPresentationCurrent(const ParticipantPresentation &presentation,
         const RemoteVideoTrackPresentation *track = nullptr) const;
     void submitViewportIntent(livekit::ViewportIntent intent);
@@ -463,8 +451,8 @@ public:
     void sendDanmaku(const cohavora::danmaku::DanmakuSendInput &input);
     void setDanmakuPolicy(bool enabled, bool hostOnly);
     void setDanmakuLocalVisible(bool visible);
-    bool danmakuPolicyEnabled() const { return _danmakuPolicyEnabled; }
-    bool danmakuHostOnly() const { return _danmakuHostOnly; }
+    bool danmakuPolicyEnabled() const { return _collaboration.policyEnabled; }
+    bool danmakuHostOnly() const { return _collaboration.hostOnly; }
 
     void createPoll(const QString &createSpecJson);
     void castPollVote(const QString &pollId, const std::vector<std::int32_t> &optionIndices);
@@ -474,8 +462,8 @@ public:
         const QString &pollId,
         cohavora::poll::PollExportFormat format,
         std::function<void(std::optional<QString>)> onDone);
-    QString latestPollStateJson() const { return _latestPollStateJson; }
-    quint64 latestPollStateRevision() const { return _latestPollStateRevision; }
+    QString latestPollStateJson() const { return _collaboration.pollState; }
+    quint64 latestPollStateRevision() const { return _collaboration.pollRevision; }
 
     // Modern DataStream writer factory methods
     std::shared_ptr<livekit::TextStreamWriter> createTextStreamWriter(
@@ -509,6 +497,7 @@ signals:
     void participantEncryptionStatusChanged(const QString &identity, bool isEncrypted);
     void e2eeStateChanged(const QString &participantIdentity, const QString &trackSid, livekit::EncryptionState state);
     void errorOccurred(const QString &title, const QString &message);
+    // Once per session, when both startup and transport are ready.
     void meetingJoinedSuccessfully(const QString &meetingId);
     // Terminal Room disconnect has revoked the session. Presentation may close
     // while the shutdown service retains and drains the native owners.
@@ -555,6 +544,7 @@ signals:
     void localTrackPublished(const QString &trackSid, const QString &trackName, bool isVideo);
     void localAudioMuteChanged(bool muted);
     void localVideoEnableChanged(bool enabled);
+    void localVideoPublicationFailed(quint64 sessionGeneration, quint64 intentRevision);
     void screenShareSourcesReady(const std::vector<livekit::DesktopSource> &sources);
     void screenShareAudioOutputsReady(OpenMeeting::ScreenShareAudioOutputsSnapshot snapshot);
     void screenShareChanged(livekit::ScreenShareSnapshot snapshot);
@@ -658,6 +648,9 @@ private:
     MeetingCoordinator(SessionManager &sessionManager,
                        AdmissionBackend admissionBackend,
                        QObject *parent);
+    uint64_t prepareAdmission(AdmissionStage stage,
+                              const MediaPreferences &prefs,
+                              livekit::MeetingEncryptionRequest &encryption);
     uint64_t beginAdmission(AdmissionStage stage);
     uint64_t invalidateAdmission();
     void notifyBackendLeaveBestEffort(const QString &meetingId,
@@ -691,19 +684,34 @@ private:
     void startRoomSession(const QString &url, const QString &token, uint64_t admissionGeneration);
     void stopRoomSession(std::function<void()> completion = {});
     void beginRoomSession(const QString &url, const QString &token, uint64_t admissionGeneration);
+    bool startupListenOnly() const {
+        const auto& lifecycle = _sessionLifecycle.snapshot();
+        return lifecycle.startup_committed && lifecycle.listen_only;
+    }
+    void finishLocalPublicationOnUiThread(
+        uint64_t generation, livekit::TrackSource source, uint64_t requestId,
+        const std::shared_ptr<livekit::Track>& published);
     void publishLocalTrackMute(const std::shared_ptr<livekit::Track> &track, bool muted);
-    void publishLocalTrackOnDemand(livekit::TrackSource source);
+    bool publishLocalTrackOnDemand(livekit::TrackSource source,
+        std::shared_ptr<livekit::LocalVideoTrack> reuseCamera = {});
+    bool cameraGeometryChanged() const;
+    bool cameraUnpublishPending() const;
+    void unpublishCameraForResize();
+    void finishCameraUnpublish(uint64_t generation, uint64_t requestId,
+        const std::shared_ptr<livekit::LocalVideoTrack>& camera, bool removed,
+        std::weak_ptr<livekit::TrackPublication> uncertain = {});
+    void retireLocalTrackOnUiThread(livekit::TrackSource source);
     void applyLocalAudioState();
-    void applyLocalVideoState();
+    void applyLocalVideoState(bool publicationFailed = false);
     bool isLocalTrackCurrentlyPublished(const std::shared_ptr<livekit::Track> &track) const;
     void reconcileLocalPublishedTracksOnUiThread();
+    void presentConnectedRoomOnUiThread(uint64_t sessionGeneration);
     void completeRoomStartupOnUiThread(uint64_t sessionGeneration,
                                        std::shared_ptr<livekit::LocalAudioTrack> audioTrack,
                                        std::shared_ptr<livekit::LocalVideoTrack> videoTrack,
                                        bool requestedAudioMuted,
                                        bool requestedVideoEnabled,
-                                       bool effectiveAudioMuted,
-                                       bool effectiveVideoEnabled);
+                                       const StartupMediaPublishPlan& plan);
     void completeRoomStartupDegradedOnUiThread(uint64_t sessionGeneration,
                                                const QString &title,
                                                const QString &detail);
@@ -712,7 +720,6 @@ private:
     void failRoomStartupOnUiThread(uint64_t sessionGeneration,
                                    const QString &title,
                                    const QString &detail);
-    void syncLifecycleFlagsOnUiThread();
     void parseRoomMetadata(const std::string &metadata);
     void handleDuplicateIdentityKickOff(const QString &detail);
     void handleSessionInvalidated(SessionInvalidationReason reason);
@@ -729,7 +736,8 @@ private:
                                            const livekit::SenderContext &sender);
     void configureWhiteboardRuntimeOnUiThread();
     void configureDanmakuAndPollOnUiThread();
-    void retireDanmakuAndPollOnUiThread();
+    template <typename Enqueue>
+    void submitPollAction(const QString &pollId, Enqueue &&enqueue);
     void ensureVideoEffectPipelineAttached();
     void configureRemoteControlRuntimeOnUiThread();
     static void tickRemoteControl(const std::shared_ptr<MeetingSessionRuntime>& session);
@@ -750,21 +758,6 @@ private:
                                      QString status,
                                      bool hasContent,
                                      QString rejectedCommandId = {});
-    void cancelInboundTransfersForParticipant(const livekit::ParticipantKey &participantKey);
-    void restoreInboundTransfersForParticipant(const livekit::ParticipantKey &participantKey,
-                                               const livekit::ParticipantTicket &ticket);
-    void processMediaRecovery(bool force = false);
-    void handleMediaResumeRequest(const cohavora::chat::ParsedChatPacket &packet,
-                                  const livekit::SenderContext &sender);
-    void pruneMediaSendCache(qint64 now);
-    static void postInboundFailureToUi(
-        const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
-        uint64_t generation,
-        const InboundTransferKey &key,
-        const QString &uiId,
-        const QString &mediaType,
-        qint64 size,
-        const QString &reason);
     void applyParticipantEventOnUiThread(uint64_t coordinatorGeneration,
                                          const livekit::ParticipantEvent &event);
     // Queued Qt callbacks use this immutable token instead of retaining a
@@ -784,6 +777,7 @@ private:
         const livekit::ControlApplyResult &result);
 
     class CoordinatorRoomListener;
+    class ParticipantDataDelivery;
     friend class CoordinatorRoomListener;
     friend class MeetingCoordinatorInspectionAccess;
     std::shared_ptr<livekit::RoomListener> participantEventListenerForInspection(
@@ -842,10 +836,27 @@ private:
     bool _localHandRaised = false;
     bool _localAudioAvailable = true;
     bool _localVideoAvailable = true;
-    livekit::ScreenShareSnapshot _screenShareSnapshot;
-    std::vector<livekit::SystemAudioOutput> _screenShareAudioOutputs;
-    uint64_t _screenSourceRequest = 0;
-    uint64_t _screenAudioOutputRequest = 0;
+    struct ScreenShareUiState {
+        livekit::ScreenShareSnapshot snapshot;
+        std::vector<livekit::SystemAudioOutput> outputs;
+        uint64_t sourceRequest = 0;
+        uint64_t audioRequest = 0;
+        uint64_t snapshotRevision = 0;
+        QTimer *maintenanceTimer = nullptr; // Parent-owned, reused across meetings.
+
+        void cancelDiscovery() {
+            ++sourceRequest;
+            ++audioRequest;
+            outputs.clear();
+        }
+
+        void retire() {
+            cancelDiscovery();
+            ++snapshotRevision;
+            snapshot = {};
+            if (maintenanceTimer) maintenanceTimer->stop();
+        }
+    } _screenShare;
     // After the global account session is invalidated, ignore in-flight HTTP join callbacks to prevent
     // an already closed meeting window from recreating the Room or republishing media.
     bool _sessionInvalidated = false;
@@ -854,27 +865,130 @@ private:
     bool _isDirectLiveKitConnection = false;
     uint64_t _meetingHostRevision = 0;
 
-    std::map<QString, ParticipantInfo> _participants;
-    std::map<QString, std::map<QString, RemoteVideoTrackPresentation>> _remoteVideoTracks;
-    uint64_t _remoteVideoTracksRevision = 0;
-    std::map<QString, uint64_t> _participantEventSequences;
-    std::map<QString, std::pair<InboundTransferKey, bool>> _inboundTransferLedger;
-    uint64_t _nativeRoomGeneration = 0;
+    struct RemoteAudioTrackEntry {
+        QString speakerIdentity;
+        QString speakerName;
+        QString trackSid;
+        bool isScreenShareAudio = false;
+        livekit::MediaBindingKey mediaBindingKey;
+        livekit::MediaBindingTicket mediaBindingTicket;
+        std::shared_ptr<livekit::Track> track;
+        // The entry is the sole strong owner. A callback copied by Track must
+        // lose delivery rights immediately when this binding is retired.
+        std::shared_ptr<livekit::Track::AudioFrameSubscription> subscription;
+    };
+    // Qt owner only. Roster mutation completes before any direct signal can
+    // reenter the coordinator. Recovery carries keys, never native media leases.
+    struct ParticipantRoster {
+        struct GenerationChange {
+            std::vector<QString> departed;
+            std::vector<livekit::ParticipantKey> cancelTransfers;
+        };
+        std::map<QString, ParticipantInfo> participants;
+        std::map<QString, std::map<QString, RemoteVideoTrackPresentation>> videoTracks;
+        std::map<QString, RemoteAudioTrackEntry> audioTracks;
+        uint64_t videoTracksRevision = 0;
+        uint64_t nativeRoomGeneration = 0;
+
+        void resetSession();
+        GenerationChange advanceGeneration(uint64_t generation);
+        void beginRecovery();
+        std::optional<livekit::ParticipantKey> recoveryPeer(const livekit::ParticipantKey& key) const;
+        bool acceptEvent(const QString& identity, const livekit::ParticipantEvent& event);
+        ParticipantInfo applySnapshot(const QString& identity, const livekit::ParticipantEvent& event,
+                                      const MeetingCoordinator& meeting);
+        bool isLatest(const livekit::ParticipantKey& key, uint64_t sequence) const;
+        bool contains(const QString& identity, const livekit::ParticipantKey& key) const;
+        void retireParticipant(const QString& identity, const livekit::ParticipantKey& key);
+        bool retireMedia(const QString& identity, const QString& sid, const livekit::ParticipantEvent& event);
+        bool installVideo(const QString& identity, const QString& sid, const livekit::ParticipantEvent& event);
+        bool isCurrent(const ParticipantInfo& info, const RemoteVideoTrackPresentation* track) const;
+        std::optional<ParticipantPresentation> presentation(const ParticipantInfo& info, uint64_t session) const;
+
+    private:
+        void clearMembership();
+        std::map<QString, uint64_t> eventSequences;
+        uint64_t interruptedGeneration = 0;
+        std::map<QString, livekit::ParticipantKey> interruptedPeers;
+    };
+    ParticipantRoster _roster;
     std::optional<livekit::ViewportIntent> _latestViewportIntent;
     livekit::VideoDemandPlan _acceptedVideoDemandPlan;
+    struct RemoteAudioSession : std::enable_shared_from_this<RemoteAudioSession> {
+        struct Observer {
+            RemoteAudioObserverId id;
+            bool includeShare;
+            RemoteAudioFrameCallback deliver;
+            std::atomic<bool> active{true};
+        };
+        using List = std::vector<std::shared_ptr<Observer>>;
+        // Registrations and playout preferences outlive individual tracks.
+        // The Qt owner publishes immutable lists. Frame delivery never touches Qt objects.
+        std::atomic<std::shared_ptr<const List>> recipients;
+        RemoteAudioObserverId nextId = 1;
+        std::optional<bool> outputMuted;
+        std::map<QString, float> gains;
+        std::set<QString> muted;
+
+        RemoteAudioObserverId add(RemoteAudioFrameCallback callback, bool includeShare);
+        bool remove(RemoteAudioObserverId id);
+        void retire();
+        void bind(RemoteAudioTrackEntry& entry) const;
+        void refresh(ParticipantRoster& roster) const;
+    };
+    std::shared_ptr<RemoteAudioSession> _remoteAudio = std::make_shared<RemoteAudioSession>();
+    void applyRemoteAudioOverridesToRoom();
+    void applyRemoteAudioOverridesForParticipant(const QString &identity);
     void ensureLocalParticipant();
     void updateParticipantListAndNotify();
 
-    // Outbound large file/multimedia paced chunk scheduling (delegated to shared C++ ChatAttachmentCore)
-    cohavora::chat::OutboundAttachmentQueue _outboundAttachmentQueue;
-    std::map<std::string, livekit::SenderContext> _outboundReplaySenders;
-    bool _mediaSendDispatchInProgress = false;
-    QTimer *_mediaSendTimer = nullptr;
-    QTimer *_mediaRecoveryTimer = nullptr;
-    QTimer *_postShareHeapTimer = nullptr;
-    uint64_t _mediaReconnectGeneration = 0;
-    std::map<QString, livekit::ParticipantKey> _mediaReconnectPeers;
-    void processNextMediaSendChunk();
+    // The UI owns dispatch and receipts. File assembly and its sender tickets remain on the strand.
+    struct AttachmentTransfers {
+        explicit AttachmentTransfers(MeetingCoordinator &owner) : meeting(owner) {}
+
+        MeetingCoordinator &meeting;
+        cohavora::chat::OutboundAttachmentQueue outbound;
+        std::map<QString, std::pair<InboundTransferKey, bool>> inbound;
+        std::map<std::string, livekit::SenderContext> replaySenders;
+        struct PrivateRecipient {
+            livekit::ParticipantKey key;
+            qint64 cacheUntil = 0; // Set when the primary send commits.
+        };
+        std::map<std::string, PrivateRecipient> privateRecipients;
+        QTimer *sendTimer = nullptr;
+        bool dispatching = false;
+
+        void initialize();
+        void scheduleSend();
+        void send(const QString &messageId, const QString &mediaType, const QString &fileName,
+                  const QByteArray &data, int64_t seq, const QString &recipientIdentity);
+        void dispatchNext();
+        bool cancelSend(const QString &messageId);
+        void cancelReceive(const QString &uiId);
+        void retirePrivate(const std::string &transferId);
+        void pruneCache(qint64 now);
+        void retirePeer(const livekit::ParticipantKey &key);
+        void restorePeer(const livekit::ParticipantKey &key, const livekit::ParticipantTicket &ticket);
+        void recover(bool force = false);
+        void resume(const cohavora::chat::ParsedChatPacket &packet, const livekit::SenderContext &sender);
+        std::vector<cohavora::chat::OutboundCancelledItem> retireOutbound();
+        std::vector<QString> retireInbound();
+        bool matches(const QString &uiId, const InboundTransferKey &key, bool terminal = false) const;
+        static void applyPacketOnStrand(
+            const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
+            const std::shared_ptr<MeetingSessionRuntime> &session,
+            const livekit::SenderContext &sender, const cohavora::chat::ParsedChatPacket &packet,
+            const QString &id, const QString &name);
+        static void postInboundFailureToUi(
+            const std::shared_ptr<QtCallbackGate<MeetingCoordinator>> &gate,
+            uint64_t generation,
+            const InboundTransferKey &key,
+            const QString &uiId,
+            const QString &mediaType,
+            qint64 size,
+            const QString &reason);
+    };
+    AttachmentTransfers _attachments{*this};
 
     std::atomic<int64_t> _msgSequenceCounter{0};
     uint64_t _chatDisplayOrderCounter{0};
@@ -905,9 +1019,7 @@ private:
     std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> _pageTiming;
     std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> _joinTiming;
     std::shared_ptr<livekit::diagnostic::UiTimingMeasurement> _leaveTiming;
-    bool _startupCommitted = false;
-    bool _startupReconnectPending = false;
-    bool _startupListenOnly = false;
+    uint64_t _joinedNotificationGeneration = 0;
     cohavora::session::MeetingSessionLifecycle _sessionLifecycle;
     QByteArray _whiteboardSnapshot;
     bool _whiteboardHasContent = false;
@@ -926,12 +1038,11 @@ private:
     QString _whiteboardStatus;
 
     // Local media sources and tracks
-    std::shared_ptr<livekit::MicrophoneCapture> _wasapiCap;
-    std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
     std::shared_ptr<livekit::LocalAudioTrack> _localAudioTrack;
     std::shared_ptr<livekit::LocalVideoTrack> _localVideoTrack;
-    bool _publishingLocalAudioTrack = false;
-    bool _publishingLocalVideoTrack = false;
+    bool _cameraGeometryDirty = false;
+    std::weak_ptr<livekit::TrackPublication> _uncertainCameraWithdrawal;
+    mc_detail::LocalPublicationRequests _localPublicationRequests;
     std::shared_ptr<livekit::AudioSource> _localAudioSource;
     std::shared_ptr<livekit::VideoSource> _localVideoSource;
     std::shared_ptr<livekit::AudioSource::Subscription> _localAudioLevelSubscription;
@@ -941,33 +1052,6 @@ private:
     QVector<MeetingTranscriptItem> _recentTranscripts;
     QString _ignoredTranscriptionSenderIdentity;
 
-    struct RemoteAudioObserverEntry {
-        RemoteAudioObserverId id = 0;
-        bool includeScreenShareAudio = false;
-        RemoteAudioFrameCallback callback;
-    };
-    struct RemoteAudioObserverRegistry {
-        std::mutex mutex;
-        std::shared_ptr<const std::vector<RemoteAudioObserverEntry>> snapshot;
-    };
-    struct RemoteAudioTrackEntry {
-        QString speakerIdentity;
-        QString speakerName;
-        QString trackSid;
-        bool isScreenShareAudio = false;
-        std::shared_ptr<livekit::Track> track;
-        livekit::Track::AudioFrameSubscription subscription;
-    };
-    void bindRemoteAudioTrackSubscription(RemoteAudioTrackEntry &entry);
-    void refreshRemoteAudioTrackSubscriptions();
-    void clearRemoteAudioTracks();
-    void removeRemoteAudioTracksForParticipant(const QString &identity);
-    std::shared_ptr<RemoteAudioObserverRegistry> _remoteAudioObservers =
-        std::make_shared<RemoteAudioObserverRegistry>();
-    std::vector<RemoteAudioObserverEntry> _remoteAudioObserverList;
-    RemoteAudioObserverId _nextRemoteAudioObserverId = 1;
-    std::map<QString, RemoteAudioTrackEntry> _remoteAudioTracks;
-
     // Domain A: Video Effects & Plugin Host
     std::shared_ptr<cohavora::plugin::VideoEffectController> _videoEffectController;
     std::shared_ptr<cohavora::plugin::VideoEffectPipeline> _videoEffectPipeline;
@@ -976,21 +1060,26 @@ private:
     QString _lastAppliedAudioDenoisePluginId;
     QString _lastAppliedAudioDenoiseOptionsJson;
 
-    // Domain C: Danmaku & Poll Session Controllers
-    std::shared_ptr<livekit::danmaku::DanmakuSessionController> _danmakuController;
-    std::shared_ptr<livekit::danmaku::RoomDanmakuListener> _danmakuListener;
-    std::shared_ptr<livekit::poll::PollSessionController> _pollController;
-    std::shared_ptr<livekit::poll::RoomPollListener> _pollListener;
-    cohavora::danmaku::DanmakuViewport _lastDanmakuViewport{};
-    bool _hasLastDanmakuViewport = false;
-    bool _danmakuPolicyEnabled = true;
-    bool _danmakuHostOnly = false;
-    QString _latestPollStateJson;
-    quint64 _latestPollStateRevision = 0;
-    bool _danmakuPollConfiguredForRoom = false;
-    bool _pollConfiguredWithLocalParticipant = false;
-    QString _configuredPollRoomSid;
-    QString _configuredDanmakuPollHost;
+    // Viewport intent outlives a room. Controllers and their projected state do not.
+    std::optional<cohavora::danmaku::DanmakuViewport> _danmakuViewport;
+    struct CollaborationSession {
+        void attach(MeetingSessionRuntime &runtime, livekit::Room &room);
+        void retire();
+
+        std::shared_ptr<livekit::danmaku::DanmakuSessionController> danmaku;
+        std::shared_ptr<livekit::danmaku::RoomDanmakuListener> danmakuListener;
+        std::shared_ptr<livekit::poll::PollSessionController> polls;
+        std::shared_ptr<livekit::poll::RoomPollListener> pollListener;
+        bool policyEnabled = true;
+        bool hostOnly = false;
+        QString pollState;
+        quint64 pollRevision = 0;
+        bool configured = false;
+        bool pollHasParticipant = false;
+        QString pollRoomSid;
+        QString hostIdentity;
+        uint64_t pollBinding = 0;
+    } _collaboration;
 };
 
 std::shared_ptr<livekit::IVideoFrameInterceptor> CreateVideoEffectFrameInterceptor(

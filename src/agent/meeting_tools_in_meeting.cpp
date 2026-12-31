@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/agent/meeting_tool_registry.h"
+#include "src/agent/detail/agent_action_receipt.h"
 #include "src/agent/detail/meeting_tool_helpers.h"
 
 #include "src/agent/agent_coordinator.h"
@@ -13,9 +14,12 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QPointer>
 #include <QtCore/QSet>
+#include <QtCore/QUuid>
 
 #include <algorithm>
+#include <memory>
 
 namespace OpenMeeting {
 using namespace tool_helpers;
@@ -358,9 +362,30 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			if (!val.isBool()) {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Missing boolean parameter 'enabled'.")));
 			}
-			ctx.meeting->setLocalVideoEnabled(val.toBool());
+			const QPointer<MeetingCoordinator> meeting(ctx.meeting);
+			const bool requested = val.toBool();
+			const auto generation = meeting->sessionLifecycleSnapshot().session_generation;
+			if (requested && (!meeting->isMeetingReady() || !meeting->canPublishCamera())) {
+				return makeSimpleOutcome(makeErrorResult(name,
+					QCoreApplication::translate("MeetingUI", "Camera control is unavailable.")));
+			}
+			meeting->setLocalVideoEnabled(requested);
+			if (!meeting || meeting->state() == MeetingState::Idle ||
+				meeting->sessionLifecycleSnapshot().session_generation != generation) {
+				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting session is no longer active.")));
+			}
 			QJsonObject payload;
-			payload.insert(QStringLiteral("cameraEnabled"), ctx.meeting->isLocalVideoEnabled());
+			if (requested && meeting->pendingLocalVideoIntent()) {
+				payload.insert(QStringLiteral("requestedEnabled"), true);
+				return detail::AgentActionReceipt::submitted(name, payload,
+					QCoreApplication::translate("MeetingUI", "Camera request submitted. Publication is not yet confirmed."));
+			}
+			payload.insert(QStringLiteral("cameraEnabled"), meeting->isLocalVideoEnabled());
+			if ((requested && !meeting->isMeetingReady()) || meeting->isLocalVideoEnabled() != requested ||
+				meeting->pendingLocalVideoIntent()) {
+				return makeSimpleOutcome(makeErrorResult(name,
+					QCoreApplication::translate("MeetingUI", "Camera state could not be changed.")));
+			}
 			return makeSimpleOutcome(
 				makeOkResult(name, payload),
 				QCoreApplication::translate("MeetingUI", "Executed."));
@@ -409,13 +434,21 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			if (msg.isEmpty() || msg.size() > kMaxOutboundChatLength) {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Invalid chat message.")));
 			}
-			ctx.meeting->sendChatMessage(msg);
+			// This call reports a local refusal synchronously by message ID.
+			// A queued send success does not prove delivery to a participant.
+			const auto messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			std::optional<QString> rejection;
+			QObject receiver;
+			QObject::connect(ctx.meeting, &MeetingCoordinator::chatMessageSendFailed, &receiver,
+				[&](const QString &id, const QString &error) {
+					if (id == messageId) rejection = error;
+				});
+			ctx.meeting->sendChatMessage(msg, messageId);
+			if (rejection) return makeSimpleOutcome(makeErrorResult(name, *rejection));
 			QJsonObject payload;
-			payload.insert(QStringLiteral("sent"), true);
 			payload.insert(QStringLiteral("length"), msg.size());
-			return makeSimpleOutcome(
-				makeOkResult(name, payload),
-				QCoreApplication::translate("MeetingUI", "Executed."));
+			return detail::AgentActionReceipt::submitted(name, payload,
+				QCoreApplication::translate("MeetingUI", "Chat message submitted. Delivery is unconfirmed."));
 		};
 		registerTool(std::move(t));
 	}
@@ -548,13 +581,24 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 				return makeSimpleOutcome(makeErrorResult(name, QStringLiteral("Meeting session is no longer active.")));
 			}
 			const bool endForAll = args.value(QStringLiteral("end_for_all")).toBool(false);
-			ctx.meeting->leaveMeetingAsync(endForAll);
 			QJsonObject payload;
-			payload.insert(QStringLiteral("leaving"), true);
 			payload.insert(QStringLiteral("endForAll"), endForAll);
-			return makeSimpleOutcome(
-				makeOkResult(name, payload),
-				QCoreApplication::translate("MeetingUI", "Executed."));
+			if (endForAll) {
+				const auto receipt = std::make_shared<detail::AgentActionReceipt>(ctx.completeAsync);
+				ctx.meeting->leaveMeetingAsync(true, [receipt, name, payload](bool ok, bool ended, const HttpError &) {
+					if (!ok || !ended) {
+						receipt->complete(makeSimpleOutcome(makeErrorResult(name,
+							QCoreApplication::translate("MeetingUI", "Could not end the meeting. Please try again."))));
+						return;
+					}
+					const auto summary = QCoreApplication::translate("MeetingUI", "Meeting ended for everyone.");
+					receipt->complete(makeSimpleOutcome(makeOkResult(name, payload), summary, summary));
+				});
+				return receipt->started(name, payload);
+			}
+			ctx.meeting->leaveMeetingAsync(false);
+			return detail::AgentActionReceipt::submitted(name, payload,
+				QCoreApplication::translate("MeetingUI", "Leave request submitted. Departure is unconfirmed."));
 		};
 		registerTool(std::move(t));
 	}
@@ -637,9 +681,9 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			}
 			ctx.meeting->sendDanmaku(input);
 			QJsonObject payload;
-			payload.insert(QStringLiteral("sent"), true);
 			payload.insert(QStringLiteral("text"), args.value(QStringLiteral("text")).toString());
-			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+			return detail::AgentActionReceipt::submitted(name, payload,
+				QCoreApplication::translate("MeetingUI", "Danmaku submitted. Delivery is unconfirmed."));
 		};
 		registerTool(std::move(t));
 	}
@@ -738,8 +782,8 @@ void MeetingToolRegistry::registerMeetingControlTools() {
 			ctx.meeting->castPollVote(pollId, indices);
 			QJsonObject payload;
 			payload.insert(QStringLiteral("pollId"), pollId);
-			payload.insert(QStringLiteral("submitted"), true);
-			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+			return detail::AgentActionReceipt::submitted(name, payload,
+				QCoreApplication::translate("MeetingUI", "Vote submitted. Acceptance is unconfirmed."));
 		};
 		registerTool(std::move(t));
 	}
@@ -1029,9 +1073,9 @@ void MeetingToolRegistry::registerHostModerationTools() {
 			spec.insert(QStringLiteral("duration_sec"), args.value(QStringLiteral("duration_sec")).toInt(0));
 			ctx.meeting->createPoll(QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)));
 			QJsonObject payload;
-			payload.insert(QStringLiteral("created"), true);
 			payload.insert(QStringLiteral("title"), args.value(QStringLiteral("title")).toString());
-			return makeSimpleOutcome(makeOkResult(name, payload), QCoreApplication::translate("MeetingUI", "Executed."));
+			return detail::AgentActionReceipt::submitted(name, payload,
+				QCoreApplication::translate("MeetingUI", "Poll requested. Creation is unconfirmed."));
 		};
 		registerTool(std::move(pollTool));
 	}
