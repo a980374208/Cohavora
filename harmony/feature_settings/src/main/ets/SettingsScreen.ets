@@ -85,10 +85,11 @@ import {
   VideoCodecPreference,
   VideoEncoderMode,
   VideoQualityPreset,
+  WorkspaceMode,
+  workspaceModeToNativeCode,
   buildRepeatVirtualScrollOptions,
   cloneAiAgentProfile,
   cloneAiSpeechProfile,
-  copyUserSettings,
   createDefaultAiAgentProfile,
   createDefaultAiSpeechProfile,
   createDefaultUserSettings,
@@ -529,6 +530,9 @@ export struct SettingsScreen {
   @Prop biometricAvailable: boolean = false;
   @Prop biometricProtected: boolean = false;
   @Prop biometricBusy: boolean = false;
+  @Prop activeWorkspaceMode: WorkspaceMode = WorkspaceMode.MEETING;
+  @Prop restartErrorText: string = '';
+  @Prop restartingBusy: boolean = false;
 
   @State currentPage: SettingsPage = SettingsPage.Root;
   @State avSubTabIndex: number = 0; // 0: Video, 1: Audio
@@ -813,11 +817,9 @@ export struct SettingsScreen {
     if (this.pendingPanelOpacityDelta !== null) {
       const targetDelta: number = clampPanelOpacityDelta(this.pendingPanelOpacityDelta);
       this.pendingPanelOpacityDelta = null;
-      if (this.settings.panelOpacityDelta !== targetDelta) {
-        this.patchSettings((draft: UserSettings) => {
-          draft.panelOpacityDelta = targetDelta;
-        });
-      }
+      this.patchSettings((draft: UserSettings) => {
+        draft.panelOpacityDelta = targetDelta;
+      });
     }
   }
 
@@ -1275,17 +1277,12 @@ export struct SettingsScreen {
   }
 
   private patchSettings(mutator: (draft: UserSettings) => void): void {
-    const next: UserSettings = copyUserSettings(this.settings);
-    mutator(next);
-    this.callbacks.onUpdateSettings(next);
+    this.callbacks.onUpdateSettings(mutator);
   }
 
   private selectTheme(mode: AppearanceMode): void {
     CohavoraTheme.setAppearanceMode(mode);
     this.callbacks.onSelectAppearance(mode);
-    this.patchSettings((draft: UserSettings) => {
-      draft.appearanceMode = mode;
-    });
   }
 
   private beginCustomThemeSeq(): number {
@@ -1314,11 +1311,9 @@ export struct SettingsScreen {
       this.customThemeBusy = false;
     }
     CohavoraTheme.setVisualEffectMode(normalized);
-    if (this.settings.visualEffectMode !== normalized) {
-      this.patchSettings((draft: UserSettings) => {
-        draft.visualEffectMode = normalized;
-      });
-    }
+    this.patchSettings((draft: UserSettings) => {
+      draft.visualEffectMode = normalized;
+    });
   }
 
   private customThemeDir(ctx: common.Context): string {
@@ -1531,32 +1526,42 @@ export struct SettingsScreen {
 
   private async clearCustomThemePackage(): Promise<void> {
     const reqSeq: number = this.beginCustomThemeSeq();
+    this.customThemeBusy = true;
+    this.customThemeErrorText = '';
+    let cleared: boolean = false;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = this.ensureCustomThemeDir(ctx);
+      cleared = await this.customThemePersistence.clearPersistedThemeAsync(
+        dir,
+        reqSeq,
+        (): number => this.currentCustomThemeSeq(),
+        (): void => this.commitCustomThemeClear(reqSeq)
+      );
+    } catch (_) {
+      cleared = false;
+    }
+    if (reqSeq !== this.currentCustomThemeSeq()) return;
     this.customThemeBusy = false;
+    if (!cleared) {
+      this.customThemeErrorText = this.t('fx_custom_save_failed');
+      return;
+    }
+    this.showToastMsg(this.t('fx_custom_cleared_toast'));
+  }
+
+  private commitCustomThemeClear(reqSeq: number): void {
     KernelNativeBridge.clearCustomTheme(0);
     CohavoraTheme.setCustomThemeMeta(false, '', 0, 0, -1);
     CohavoraTheme.bumpCustomThemeRevision();
     this.callbacks.onCustomThemeStateChanged?.(false, reqSeq);
-    this.customThemeErrorText = '';
     this.customThemeShareDraft = '';
-    if (this.settings.visualEffectMode === 'custom') {
-      CohavoraTheme.setVisualEffectMode('nebula');
-      this.patchSettings((draft: UserSettings) => {
+    this.patchSettings((draft: UserSettings) => {
+      if (draft.visualEffectMode === 'custom') {
+        CohavoraTheme.setVisualEffectMode('nebula');
         draft.visualEffectMode = 'nebula';
-      });
-    }
-    try {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const dir: string = this.ensureCustomThemeDir(ctx);
-      await this.customThemePersistence.clearPersistedThemeAsync(
-        dir,
-        reqSeq,
-        (): number => this.currentCustomThemeSeq()
-      );
-    } catch (_) {
-    }
-    if (reqSeq === this.currentCustomThemeSeq()) {
-      this.showToastMsg(this.t('fx_custom_cleared_toast'));
-    }
+      }
+    });
   }
 
   private buildVisualEffectTitles(): Array<string> {
@@ -1570,9 +1575,6 @@ export struct SettingsScreen {
   private selectLanguage(lang: AppLanguage): void {
     AppStrings.setLanguagePreference(lang);
     this.callbacks.onSelectLanguage(lang);
-    this.patchSettings((draft: UserSettings) => {
-      draft.appLanguage = lang;
-    });
     if (this.searchQuery.trim().length > 0) {
       this.updateSearchResults(this.searchQuery);
     }
@@ -1617,14 +1619,8 @@ export struct SettingsScreen {
   }
 
   private clearAiTimersAndFetches(): void {
-    if (this.chatAutoFetchTimer >= 0) {
-      clearTimeout(this.chatAutoFetchTimer);
-      this.chatAutoFetchTimer = -1;
-    }
-    if (this.speechAutoFetchTimer >= 0) {
-      clearTimeout(this.speechAutoFetchTimer);
-      this.speechAutoFetchTimer = -1;
-    }
+    this.retireChatFetch(true);
+    this.retireSpeechFetch(true);
     if (this.highlightFadeTimer >= 0) {
       clearTimeout(this.highlightFadeTimer);
       this.highlightFadeTimer = -1;
@@ -1632,14 +1628,6 @@ export struct SettingsScreen {
     if (this.statusToastTimer >= 0) {
       clearTimeout(this.statusToastTimer);
       this.statusToastTimer = -1;
-    }
-    if (this.activeChatFetchHandle !== null) {
-      this.activeChatFetchHandle.cancel();
-      this.activeChatFetchHandle = null;
-    }
-    if (this.activeSpeechFetchHandle !== null) {
-      this.activeSpeechFetchHandle.cancel();
-      this.activeSpeechFetchHandle = null;
     }
   }
 
@@ -1989,16 +1977,14 @@ export struct SettingsScreen {
       }
     }
 
-    if (!force && this.resolvedDetailPage() === SettingsPage.AiAssistant) {
-      const chatSig: string = `${chatProf.id}|${chatProf.protocol}|${chatProf.endpointUrl.trim()}`;
-      if (chatSig !== this.lastScheduledChatFetchSig && chatProf.endpointUrl.trim().length > 0) {
-        this.scheduleChatModelAutoFetch(750);
-      }
-      const speechEp: string = this.effectiveSpeechEndpoint();
-      const speechSig: string = `${this.settings.aiSpeechSourceMode}|${speechProf.id}|${chatProf.id}|${speechEp}`;
-      if (speechSig !== this.lastScheduledSpeechFetchSig && speechEp.length > 0) {
-        this.scheduleSpeechModelAutoFetch(750);
-      }
+    const autoFetch = !force && this.resolvedDetailPage() === SettingsPage.AiAssistant;
+    if (force || this.chatCatalogKey() !== this.lastScheduledChatFetchSig) {
+      if (autoFetch) this.scheduleChatModelAutoFetch(750);
+      else this.retireChatFetch(true);
+    }
+    if (force || this.speechCatalogKey() !== this.lastScheduledSpeechFetchSig) {
+      if (autoFetch) this.scheduleSpeechModelAutoFetch(750);
+      else this.retireSpeechFetch(true);
     }
   }
 
@@ -2025,6 +2011,11 @@ export struct SettingsScreen {
         draft.activeAiProfileId = updatedActive.id;
         draft.assistantEndpointUrl = updatedActive.endpointUrl;
         draft.assistantModel = updatedActive.model;
+        const current = this.currentChatProfile();
+        if (current.endpointUrl !== updatedActive.endpointUrl || current.protocol !== updatedActive.protocol) {
+          this.retireChatFetch(true);
+          if (draft.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT) this.retireSpeechFetch(true);
+        }
       }
     });
   }
@@ -2054,6 +2045,8 @@ export struct SettingsScreen {
         draft.aiVoiceInputModel = updatedActive.model;
         draft.aiVoiceInputLanguage = updatedActive.language;
         draft.aiVoiceInputPrompt = updatedActive.prompt;
+        if (draft.aiSpeechSourceMode !== AiSpeechSourceMode.FOLLOW_CHAT &&
+          this.currentSpeechProfile().endpointUrl !== updatedActive.endpointUrl) this.retireSpeechFetch(true);
       }
     });
   }
@@ -2437,6 +2430,7 @@ export struct SettingsScreen {
 
   private async triggerChatProbe(): Promise<void> {
     const profile: AiAgentProfile = this.currentChatProfile();
+    if (!this.isCurrentChatRequest(profile)) return;
     const committedKey: string | null = this.commitPendingApiKey('chat');
     const draftKey: string = committedKey !== null ? committedKey : this.chatApiKeyDraft.trim();
     const extProbe = this.callbacks.onProbeChat;
@@ -2456,6 +2450,11 @@ export struct SettingsScreen {
       };
       return;
     }
+    const key = this.chatCatalogKey();
+    this.retireChatFetch(key !== this.lastScheduledChatFetchSig);
+    this.lastScheduledChatFetchSig = key;
+    const epoch = this.chatFetchEpoch;
+    const speechEpoch = this.speechFetchEpoch;
     this.localChatProbeResult = {
       ok: false,
       probing: true,
@@ -2476,8 +2475,10 @@ export struct SettingsScreen {
         profile.idleTimeoutMs,
         false
       );
+      this.activeChatFetchHandle = handle;
       const res: AiModelCatalogFetchResult = await handle.promise;
-      this.applyFetchedChatModels(res, false);
+      if (epoch !== this.chatFetchEpoch || key !== this.chatCatalogKey() || !this.isCurrentChatRequest(profile)) return;
+      this.applyFetchedChatModels(res, speechEpoch);
       const elapsed: number = Math.max(1, Date.now() - startedMs);
       this.localChatProbeResult = {
         ok: true,
@@ -2488,6 +2489,7 @@ export struct SettingsScreen {
         detectedDialect: profile.protocol
       };
     } catch (err) {
+      if (epoch !== this.chatFetchEpoch || key !== this.chatCatalogKey() || !this.isCurrentChatRequest(profile)) return;
       const elapsed: number = Math.max(1, Date.now() - startedMs);
       const msg: string = err instanceof Error ? err.message : this.t('ai_fetch_err_failed');
       this.localChatProbeResult = {
@@ -2498,6 +2500,8 @@ export struct SettingsScreen {
         message: SettingsStrings.fmt('ai_probe_fail_fmt', this.appLangCode, msg),
         detectedDialect: profile.protocol
       };
+    } finally {
+      if (epoch === this.chatFetchEpoch) this.activeChatFetchHandle = null;
     }
   }
 
@@ -2572,7 +2576,53 @@ export struct SettingsScreen {
     }
   }
 
-  private scheduleChatModelAutoFetch(delayMs: number = 750): void {
+  private chatCatalogKey(): string {
+    const profile = this.currentChatProfile();
+    return `${profile.id}|${profile.protocol}|${profile.endpointUrl.trim()}`;
+  }
+
+  private sameChatRequest(a: AiAgentProfile, b: AiAgentProfile): boolean {
+    return a.id === b.id && a.protocol === b.protocol && a.endpointUrl.trim() === b.endpointUrl.trim() &&
+      a.model.trim() === b.model.trim();
+  }
+
+  private isCurrentChatRequest(profile: AiAgentProfile): boolean {
+    if (!this.sameChatRequest(profile, this.currentChatProfile())) return false;
+    const latest = this.callbacks.onGetLatestSettings?.();
+    return latest === undefined || this.sameChatRequest(profile, activeChatProfile(latest));
+  }
+
+  private isCurrentSpeechRequest(): boolean {
+    const latest = this.callbacks.onGetLatestSettings?.();
+    if (latest === undefined) return true;
+    if (latest.aiSpeechSourceMode !== this.settings.aiSpeechSourceMode) return false;
+    if (latest.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT) {
+      return this.sameChatRequest(this.currentChatProfile(), activeChatProfile(latest));
+    }
+    const displayed = this.currentSpeechProfile();
+    const pending = activeSpeechProfile(latest);
+    return displayed.id === pending.id && displayed.endpointUrl.trim() === pending.endpointUrl.trim() &&
+      displayed.model.trim() === pending.model.trim();
+  }
+
+  private speechCatalogKey(): string {
+    if (this.settings.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT) return 'chat|' + this.chatCatalogKey();
+    const profile = this.currentSpeechProfile();
+    return `speech|${profile.id}|${profile.endpointUrl.trim()}`;
+  }
+
+  private retireChatFetch(clearCatalog: boolean): void {
+    ++this.chatFetchEpoch;
+    this.fetchingAiModels = false;
+    if (clearCatalog || this.localChatProbeResult.probing) this.localChatProbeResult = createIdleCopilotProbeResult();
+    if (clearCatalog) {
+      this.lastScheduledChatFetchSig = '';
+      this.fetchedModelsRaw = [];
+      this.fetchedCapsByModel = {};
+      this.aiModelMessage = '';
+      this.aiModelMessageIsError = false;
+      this.syncAiModelOptions();
+    }
     if (this.chatAutoFetchTimer >= 0) {
       clearTimeout(this.chatAutoFetchTimer);
       this.chatAutoFetchTimer = -1;
@@ -2581,9 +2631,17 @@ export struct SettingsScreen {
       this.activeChatFetchHandle.cancel();
       this.activeChatFetchHandle = null;
     }
-    const prof: AiAgentProfile = this.currentChatProfile();
-    const ep: string = prof.endpointUrl.trim();
-    this.lastScheduledChatFetchSig = `${prof.id}|${prof.protocol}|${ep}`;
+  }
+
+  private scheduleChatModelAutoFetch(delayMs: number = 750): void {
+    if (!this.isCurrentChatRequest(this.currentChatProfile())) {
+      this.retireChatFetch(true);
+      return;
+    }
+    const ep = this.currentChatProfile().endpointUrl.trim();
+    const key = this.chatCatalogKey();
+    this.retireChatFetch(key !== this.lastScheduledChatFetchSig);
+    this.lastScheduledChatFetchSig = key;
     if (ep.length === 0 || !isAllowedAiEndpointUri(ep)) {
       return;
     }
@@ -2593,7 +2651,17 @@ export struct SettingsScreen {
     }, delayMs);
   }
 
-  private scheduleSpeechModelAutoFetch(delayMs: number = 750): void {
+  private retireSpeechFetch(clearCatalog: boolean): void {
+    ++this.speechFetchEpoch;
+    this.fetchingSpeechModels = false;
+    if (clearCatalog) {
+      this.lastScheduledSpeechFetchSig = '';
+      this.fetchedSpeechModelsRaw = [];
+      this.hasFetchedSpeechModels = false;
+      this.aiSpeechModelMessage = '';
+      this.aiSpeechModelMessageIsError = false;
+      this.localSpeechProbeResult = createIdleCopilotProbeResult();
+    }
     if (this.speechAutoFetchTimer >= 0) {
       clearTimeout(this.speechAutoFetchTimer);
       this.speechAutoFetchTimer = -1;
@@ -2602,10 +2670,17 @@ export struct SettingsScreen {
       this.activeSpeechFetchHandle.cancel();
       this.activeSpeechFetchHandle = null;
     }
-    const speechProf: AiSpeechProfile = this.currentSpeechProfile();
-    const chatProf: AiAgentProfile = this.currentChatProfile();
+  }
+
+  private scheduleSpeechModelAutoFetch(delayMs: number = 750): void {
+    if (!this.isCurrentSpeechRequest()) {
+      this.retireSpeechFetch(true);
+      return;
+    }
     const ep: string = this.effectiveSpeechEndpoint();
-    this.lastScheduledSpeechFetchSig = `${this.settings.aiSpeechSourceMode}|${speechProf.id}|${chatProf.id}|${ep}`;
+    const key = this.speechCatalogKey();
+    this.retireSpeechFetch(key !== this.lastScheduledSpeechFetchSig);
+    this.lastScheduledSpeechFetchSig = key;
     if (ep.length === 0 || !isAllowedSpeechEndpointUri(ep)) {
       return;
     }
@@ -2623,10 +2698,12 @@ export struct SettingsScreen {
     }, delayMs);
   }
 
-  private applyFetchedChatModels(res: AiModelCatalogFetchResult, _silent: boolean): void {
+  private applyFetchedChatModels(res: AiModelCatalogFetchResult, speechEpoch: number): void {
     this.fetchedModelsRaw = res.models;
     this.fetchedCapsByModel = res.capabilitiesByModel;
-    if (this.settings.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT && res.speechModels.length > 0) {
+    if (speechEpoch === this.speechFetchEpoch &&
+      this.settings.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT && res.speechModels.length > 0 &&
+      this.isCurrentSpeechRequest()) {
       this.fetchedSpeechModelsRaw = res.speechModels;
       this.hasFetchedSpeechModels = true;
       this.aiSpeechModelMessageIsError = false;
@@ -2645,6 +2722,7 @@ export struct SettingsScreen {
       const prof: AiAgentProfile = this.currentChatProfile();
       if (prof.supportsVision !== nextVision || prof.supportsReasoning !== nextReason) {
         this.updateActiveChatProfile((p: AiAgentProfile) => {
+          if (!this.sameChatRequest(prof, p)) return;
           p.supportsVision = nextVision;
           p.supportsReasoning = nextReason;
         });
@@ -2660,8 +2738,15 @@ export struct SettingsScreen {
 
   private async fetchChatModelsNow(silent: boolean): Promise<void> {
     const prof: AiAgentProfile = this.currentChatProfile();
+    if (!this.isCurrentChatRequest(prof)) {
+      this.retireChatFetch(true);
+      return;
+    }
     const ep: string = prof.endpointUrl.trim();
     const committedKey: string | null = !silent ? this.commitPendingApiKey('chat') : null;
+    const key = this.chatCatalogKey();
+    this.retireChatFetch(key !== this.lastScheduledChatFetchSig);
+    this.lastScheduledChatFetchSig = key;
     if (ep.length === 0 || !isAllowedAiEndpointUri(ep)) {
       if (!silent) {
         this.aiModelMessageIsError = true;
@@ -2669,12 +2754,10 @@ export struct SettingsScreen {
       }
       return;
     }
-    if (this.activeChatFetchHandle !== null) {
-      this.activeChatFetchHandle.cancel();
-      this.activeChatFetchHandle = null;
-    }
-    this.chatFetchEpoch += 1;
     const myEpoch: number = this.chatFetchEpoch;
+    const speechEpoch = this.speechFetchEpoch;
+    const current = (): boolean => myEpoch === this.chatFetchEpoch && key === this.chatCatalogKey() &&
+      this.isCurrentChatRequest(prof);
     this.fetchingAiModels = true;
     if (!silent) {
       this.aiModelMessageIsError = false;
@@ -2695,18 +2778,18 @@ export struct SettingsScreen {
 
     try {
       const result: AiModelCatalogFetchResult = await handle.promise;
-      if (myEpoch !== this.chatFetchEpoch) {
+      if (!current()) {
         return;
       }
-      this.applyFetchedChatModels(result, silent);
+      this.applyFetchedChatModels(result, speechEpoch);
     } catch (err) {
-      if (myEpoch !== this.chatFetchEpoch) {
+      if (!current()) {
         return;
       }
       if (netKey.length === 0 && this.effectiveHasChatSecret()) {
         try {
           const fallbackModels: Array<string> = await this.callbacks.onFetchAiModels(ep, '');
-          if (myEpoch === this.chatFetchEpoch && fallbackModels.length > 0) {
+          if (current() && fallbackModels.length > 0) {
             const caps: Record<string, AiModelCapabilities> = {};
             for (let i: number = 0; i < fallbackModels.length; i++) {
               caps[fallbackModels[i]] = inferModelCapabilities(fallbackModels[i]);
@@ -2716,12 +2799,12 @@ export struct SettingsScreen {
               speechModels: [],
               capabilitiesByModel: caps,
               filteredNonChatCount: 0
-            }, silent);
+            }, speechEpoch);
             return;
           }
         } catch (_) {}
       }
-      if (!silent) {
+      if (current() && !silent) {
         this.aiModelMessageIsError = true;
         const msg: string = err instanceof Error ? err.message : '';
         this.aiModelMessage = msg.length > 0 ? msg : this.t('ai_fetch_err_failed');
@@ -2735,6 +2818,10 @@ export struct SettingsScreen {
   }
 
   private async fetchSpeechModelsNow(silent: boolean): Promise<void> {
+    if (!this.isCurrentSpeechRequest()) {
+      this.retireSpeechFetch(true);
+      return;
+    }
     const isFollow: boolean = this.settings.aiSpeechSourceMode === AiSpeechSourceMode.FOLLOW_CHAT;
     const chatProf: AiAgentProfile = this.currentChatProfile();
     const speechProf: AiSpeechProfile = this.currentSpeechProfile();
@@ -2742,6 +2829,9 @@ export struct SettingsScreen {
     const committedKey: string | null = !silent
       ? this.commitPendingApiKey(isFollow ? 'chat' : 'speech')
       : null;
+    const key = this.speechCatalogKey();
+    this.retireSpeechFetch(key !== this.lastScheduledSpeechFetchSig);
+    this.lastScheduledSpeechFetchSig = key;
 
     if (ep.length === 0 || !isAllowedSpeechEndpointUri(ep)) {
       if (!silent) {
@@ -2760,11 +2850,6 @@ export struct SettingsScreen {
       return;
     }
 
-    if (this.activeSpeechFetchHandle !== null) {
-      this.activeSpeechFetchHandle.cancel();
-      this.activeSpeechFetchHandle = null;
-    }
-    this.speechFetchEpoch += 1;
     const myEpoch: number = this.speechFetchEpoch;
     this.fetchingSpeechModels = true;
     if (!silent) {
@@ -2789,7 +2874,7 @@ export struct SettingsScreen {
     this.activeSpeechFetchHandle = handle;
     try {
       const result: AiModelCatalogFetchResult = await handle.promise;
-      if (myEpoch !== this.speechFetchEpoch) {
+      if (myEpoch !== this.speechFetchEpoch || key !== this.speechCatalogKey() || !this.isCurrentSpeechRequest()) {
         return;
       }
       this.fetchedSpeechModelsRaw = result.speechModels;
@@ -2799,7 +2884,7 @@ export struct SettingsScreen {
         ? SettingsStrings.fmt('ai_model_fetched_count', this.appLangCode, result.speechModels.length)
         : this.t('ai_speech_fetch_empty_hint');
     } catch (err) {
-      if (myEpoch !== this.speechFetchEpoch) {
+      if (myEpoch !== this.speechFetchEpoch || key !== this.speechCatalogKey() || !this.isCurrentSpeechRequest()) {
         return;
       }
       if (!silent) {
@@ -3857,6 +3942,12 @@ export struct SettingsScreen {
             }
           }
 
+          if (this.isWorkspaceRestartPending()) {
+            ListItem() {
+              this.renderWorkspaceRestartBanner()
+            }
+          }
+
           ListItem() {
             Column({ space: 6 }) {
               Text(this.t('section_prefs'))
@@ -3868,7 +3959,7 @@ export struct SettingsScreen {
                 Column() {
                   SettingsDirectoryRow({
                     title: this.t('page_general'),
-                    summary: `${this.appearanceLabel(this.settings.appearanceMode)} · ${this.languageLabel(this.settings.appLanguage)}`,
+                    summary: `${this.workspaceModeShortLabel(this.settings.workspaceMode)}${this.isWorkspaceRestartPending() ? ' · ' + this.t('settings_ws_mode_pending_badge') : ''} · ${this.appearanceLabel(this.settings.appearanceMode)} · ${this.languageLabel(this.settings.appLanguage)}`,
                     highlighted: this.isWideLayout && this.currentPage === SettingsPage.General,
                     symbolRes: $r('sys.symbol.slider_horizontal_2'),
                     onTap: () => {
@@ -4346,9 +4437,201 @@ export struct SettingsScreen {
     .width('100%')
   }
 
+  private isWorkspaceRestartPending(): boolean {
+    return BusinessNativeBridge.workspaceModeNeedsRestart(
+      workspaceModeToNativeCode(this.activeWorkspaceMode),
+      workspaceModeToNativeCode(this.settings.workspaceMode)
+    );
+  }
+
+  private workspaceModeShortLabel(mode: WorkspaceMode): string {
+    return mode === WorkspaceMode.CHANNEL
+      ? this.t('settings_ws_mode_channel_title')
+      : this.t('settings_ws_mode_meeting_title');
+  }
+
+  private selectWorkspaceMode(nextMode: WorkspaceMode): void {
+    this.patchSettings((d: UserSettings) => {
+      d.workspaceMode = nextMode;
+    });
+  }
+
+  @Builder
+  private renderWorkspaceRestartBanner() {
+    CohavoraCard({ cardPadding: 14, cardRadius: 16 }) {
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(17)
+            .fontColor([this.palette().warning])
+            .accessibilityLevel('no')
+          Text(
+            SettingsStrings.fmt(
+              'settings_ws_restart_banner_title',
+              this.appLangCode,
+              this.workspaceModeShortLabel(this.settings.workspaceMode)
+            )
+          )
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().text)
+            .layoutWeight(1)
+          StatusBadgePill({
+            text: this.t('settings_ws_mode_pending_badge'),
+            tone: StatusBadgeTone.WARNING
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Text(this.t('settings_ws_restart_banner_body'))
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(this.palette().textSub)
+          .width('100%')
+
+        if (this.restartErrorText.length > 0) {
+          Text(this.restartErrorText)
+            .fontSize(11.5)
+            .fontColor(this.palette().danger)
+            .width('100%')
+        }
+
+        CohavoraPrimaryButton({
+          label: this.t('settings_ws_restart_now_btn'),
+          btnTag: 'cohavora_settings_workspace_restart_now_btn',
+          loading: this.restartingBusy,
+          enabledState: !this.restartingBusy,
+          onAction: () => {
+            if (this.callbacks.onRestartAppNow !== undefined) {
+              this.callbacks.onRestartAppNow();
+            }
+          }
+        })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  @Builder
+  private renderWorkspaceModeOptionCard(
+    mode: WorkspaceMode,
+    title: string,
+    subtitle: string,
+    symbolRes: Resource,
+    cardTag: string
+  ) {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(symbolRes)
+            .fontSize(18)
+            .fontColor([
+              this.settings.workspaceMode === mode ? this.palette().accent : this.palette().textSub
+            ])
+            .accessibilityLevel('no')
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor(
+          this.settings.workspaceMode === mode ? this.palette().accentSoft : this.palette().surface
+        )
+
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Text(title)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.settings.workspaceMode === mode ? this.palette().accent : this.palette().text)
+              .layoutWeight(1)
+            if (this.activeWorkspaceMode === mode) {
+              StatusBadgePill({
+                text: this.t('settings_ws_mode_active_badge'),
+                tone: StatusBadgeTone.SUCCESS
+              })
+            } else if (this.settings.workspaceMode === mode) {
+              StatusBadgePill({
+                text: this.t('settings_ws_mode_pending_badge'),
+                tone: StatusBadgeTone.WARNING
+              })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Text(subtitle)
+            .fontSize(11.5)
+            .lineHeight(16)
+            .fontColor(this.palette().textSub)
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .id(cardTag)
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(
+      this.settings.workspaceMode === mode ? this.palette().accentSoft : this.palette().surfaceAlt
+    )
+    .border({
+      width: 1.5,
+      color: this.settings.workspaceMode === mode ? this.palette().accent : this.palette().border
+    })
+    .accessibilityText(title)
+    .onClick(() => {
+      this.selectWorkspaceMode(mode);
+    })
+  }
+
   @Builder
   private renderGeneralSubPage() {
     Column({ space: 14 }) {
+      Column({ space: 6 }) {
+        Text(this.t('settings_ws_mode_section'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textSub)
+        CohavoraCard({ cardPadding: 12, cardRadius: 18 }) {
+          Column({ space: 10 }) {
+            Text(this.t('settings_ws_mode_desc'))
+              .fontSize(11.5)
+              .lineHeight(16)
+              .fontColor(this.palette().textSub)
+              .width('100%')
+
+            this.renderWorkspaceModeOptionCard(
+              WorkspaceMode.MEETING,
+              this.t('settings_ws_mode_meeting_title'),
+              this.t('settings_ws_mode_meeting_sub'),
+              $r('sys.symbol.video_fill'),
+              'cohavora_settings_ws_mode_meeting_card'
+            )
+
+            this.renderWorkspaceModeOptionCard(
+              WorkspaceMode.CHANNEL,
+              this.t('settings_ws_mode_channel_title'),
+              this.t('settings_ws_mode_channel_sub'),
+              $r('sys.symbol.speaker_wave_3_fill'),
+              'cohavora_settings_ws_mode_channel_card'
+            )
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      if (this.isWorkspaceRestartPending()) {
+        this.renderWorkspaceRestartBanner()
+      }
+
       Column({ space: 6 }) {
         Text(this.t('appearance_section'))
           .fontSize(12)
@@ -4867,6 +5150,21 @@ export struct SettingsScreen {
                 });
               }
             })
+
+            if (this.activeWorkspaceMode === WorkspaceMode.CHANNEL) {
+              Divider().color(this.palette().border)
+
+              CohavoraSwitchRow({
+                title: this.t('channel_show_camera_btn_title'),
+                subtitle: this.t('channel_show_camera_btn_sub'),
+                isOn: this.settings.showChannelCameraButton,
+                onToggle: (v: boolean) => {
+                  this.patchSettings((d: UserSettings) => {
+                    d.showChannelCameraButton = v;
+                  });
+                }
+              })
+            }
           }
         }
 
@@ -5053,11 +5351,6 @@ export struct SettingsScreen {
                           this.micTestMessage = err;
                         }
                       )
-                      .then((started: boolean) => {
-                        if (!started) {
-                          this.micTesting = false;
-                        }
-                      })
                       .catch(() => {
                         this.micTesting = false;
                       });
@@ -5181,11 +5474,6 @@ export struct SettingsScreen {
                         this.currentTestAudioRoute(),
                         this.settings.speakerDefaultOn
                       )
-                      .then((started: boolean) => {
-                        if (!started) {
-                          this.loopbackTesting = false;
-                        }
-                      })
                       .catch(() => {
                         this.loopbackTesting = false;
                       });

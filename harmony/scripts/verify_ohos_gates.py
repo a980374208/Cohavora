@@ -17,6 +17,90 @@ from typing import Dict, List, Optional, Set, Tuple
 from ohos_json5 import strip_comments_preserving_strings
 
 OHOS_PLACEHOLDER_RE = re.compile(r"%(?:(\d+)\$)?[-#+ 0,(]*(?:\d+)?(?:\.\d+)?[a-zA-Z]")
+JS_SQ_RE = r"'(?:\\.|[^'\\])*'"
+
+
+def unescape_js_sq(s: str) -> str:
+    out: List[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            elif nxt in ("'", '"', "\\"):
+                out.append(nxt)
+            elif nxt == "u" and i + 5 < n:
+                try:
+                    out.append(chr(int(s[i + 2 : i + 6], 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    out.append(nxt)
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def collect_expected_ohos_rawfile_keys(ohos_root: Path, modules: List[Path]) -> Dict[str, Tuple[str, str]]:
+    """Extract HarmonyOS rawfile/i18n keys using the exact rules of build/i18n/sync_translations.py."""
+    expected: Dict[str, Tuple[str, str]] = {}
+    map_sources: List[Tuple[str, str, Path]] = [
+        ("", "reg", ohos_root / "core_model" / "src" / "main" / "ets" / "AppStrings.ets"),
+        ("home.", "addHomeStr", ohos_root / "feature_home" / "src" / "main" / "ets" / "HomeStrings.ets"),
+        ("contacts.", "addContactsStr", ohos_root / "feature_contacts" / "src" / "main" / "ets" / "ContactsStrings.ets"),
+        ("auth.", "addAuthStr", ohos_root / "feature_auth" / "src" / "main" / "ets" / "AuthStrings.ets"),
+        ("settings.", "addSetStr", ohos_root / "feature_settings" / "src" / "main" / "ets" / "SettingsStrings.ets"),
+    ]
+    for prefix, fn_name, src_path in map_sources:
+        if not src_path.is_file():
+            continue
+        txt = src_path.read_text(encoding="utf-8")
+        pattern = re.compile(rf"\b{fn_name}\(\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})\s*\)")
+        for m in pattern.finditer(txt):
+            k = prefix + unescape_js_sq(m.group(1)[1:-1])
+            zh = unescape_js_sq(m.group(2)[1:-1])
+            en = unescape_js_sq(m.group(3)[1:-1])
+            if k not in expected:
+                expected[k] = (zh, en)
+
+    getor_files: List[Path] = [
+        ohos_root / "feature_meeting" / "src" / "main" / "ets" / "MeetingStrings.ets",
+        ohos_root / "core_media" / "src" / "main" / "ets" / "CoreMediaStrings.ets",
+        ohos_root / "entry" / "src" / "main" / "ets" / "EntryStrings.ets",
+        ohos_root / "feature_share" / "src" / "main" / "ets" / "ShareStrings.ets",
+        ohos_root / "feature_whiteboard" / "src" / "main" / "ets" / "WhiteboardStrings.ets",
+        ohos_root / "feature_annotation" / "src" / "main" / "ets" / "AnnotationStrings.ets",
+    ]
+    seen_paths: Set[Path] = {p.resolve() for p in getor_files if p.is_file()}
+    for mod in modules:
+        for ets_file in collect_ets_files(mod):
+            if ets_file.name.endswith("Strings.ets") and ets_file.resolve() not in seen_paths:
+                getor_files.append(ets_file)
+                seen_paths.add(ets_file.resolve())
+
+    getor_re = re.compile(rf"AppStrings\.(?:getOr|formatOr)\(\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})")
+    for src_path in getor_files:
+        if not src_path.is_file():
+            continue
+        txt = src_path.read_text(encoding="utf-8")
+        for m in getor_re.finditer(txt):
+            k = unescape_js_sq(m.group(1)[1:-1])
+            zh = unescape_js_sq(m.group(2)[1:-1])
+            en = unescape_js_sq(m.group(3)[1:-1])
+            if k not in expected:
+                expected[k] = (zh, en)
+    return expected
 
 
 def extract_ohos_placeholders(text: str) -> List[str]:
@@ -106,6 +190,18 @@ A11Y_GOVERNED_FILES: Tuple[str, ...] = (
     "feature_whiteboard/src/main/ets/WhiteboardScreen.ets",
     "core_designsystem/src/main/ets/CohavoraComponents.ets",
     "core_designsystem/src/main/ets/CohavoraNavigationRail.ets",
+    "feature_channel/src/main/ets/ChannelRootScreen.ets",
+    "feature_channel/src/main/ets/views/VoiceConsolePod.ets",
+    "feature_channel/src/main/ets/views/FriendsDmPane.ets",
+    "feature_channel/src/main/ets/views/TextChannelStageView.ets",
+    "feature_channel/src/main/ets/views/VoiceChannelStageView.ets",
+    "feature_channel/src/main/ets/views/ChannelModals.ets",
+    "feature_channel/src/main/ets/delegates/GuildRailItemDelegate.ets",
+    "feature_channel/src/main/ets/delegates/ChannelTreeRowDelegate.ets",
+    "feature_channel/src/main/ets/delegates/DmAndFriendsDelegates.ets",
+    "feature_channel/src/main/ets/delegates/ChannelMessageRowDelegate.ets",
+    "feature_channel/src/main/ets/delegates/GuildMemberRowDelegate.ets",
+    "feature_channel/src/main/ets/delegates/ChannelModalDelegates.ets",
 )
 
 # All governed interactive/symbol icons satisfy accessibility labeling requirements.
@@ -262,6 +358,7 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
                             f"({base_locale}={base_ph} vs {label}={other_ph})"
                         )
 
+    expected_raw_keys = collect_expected_ohos_rawfile_keys(ohos_root, modules)
     raw_dir = ohos_root / "entry" / "src" / "main" / "resources" / "rawfile" / "i18n"
     if raw_dir.is_dir():
         for legacy_raw_file in sorted(raw_dir.glob("*.json")):
@@ -288,14 +385,38 @@ def check_i18n_resources(ohos_root: Path, modules: List[Path], errors: List[str]
             )
         ):
             errors.append(f"[i18n-parity] {raw_z_file} must decompress to a non-empty JSON array of [str, str] pairs.")
+            continue
+        bundle_map: Dict[str, str] = {item[0]: item[1] for item in parsed}
+        missing_raw_keys = sorted(set(expected_raw_keys.keys()) - set(bundle_map.keys()))
+        if missing_raw_keys:
+            preview = ", ".join(missing_raw_keys[:12])
+            suffix = f" (+{len(missing_raw_keys) - 12} more)" if len(missing_raw_keys) > 12 else ""
+            errors.append(
+                f"[i18n-parity] {raw_z_file} missing {len(missing_raw_keys)} registered rawfile key(s): "
+                f"{preview}{suffix}"
+            )
+        empty_raw_keys = sorted(
+            k for k, (_zh, en) in expected_raw_keys.items()
+            if k in bundle_map and en.strip() and not bundle_map[k].strip()
+        )
+        if empty_raw_keys:
+            preview = ", ".join(empty_raw_keys[:12])
+            suffix = f" (+{len(empty_raw_keys) - 12} more)" if len(empty_raw_keys) > 12 else ""
+            errors.append(
+                f"[i18n-parity] {raw_z_file} has {len(empty_raw_keys)} empty translation value(s): "
+                f"{preview}{suffix}"
+            )
 
     app_strings = ohos_root / "core_model" / "src" / "main" / "ets" / "AppStrings.ets"
     if app_strings.is_file():
         text = app_strings.read_text(encoding="utf-8")
-        reg_entries = re.findall(r"reg\(\s*'([^']+)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)", text)
+        reg_re = re.compile(rf"\breg\(\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})\s*,\s*({JS_SQ_RE})\s*\)")
         zh_keys = set(re.findall(r"ZH_STRINGS\.set\(\s*'([^']+)'", text))
         en_keys = set(re.findall(r"EN_STRINGS\.set\(\s*'([^']+)'", text))
-        for k, zh_val, en_val in reg_entries:
+        for m in reg_re.finditer(text):
+            k = unescape_js_sq(m.group(1)[1:-1])
+            zh_val = unescape_js_sq(m.group(2)[1:-1])
+            en_val = unescape_js_sq(m.group(3)[1:-1])
             if zh_val.strip():
                 zh_keys.add(k)
             if en_val.strip():
@@ -653,7 +774,8 @@ def verify_cpp_handler_signature(
         return
 
     min_arity, max_arity, ret_type = dts_sig
-    calls_cb_info = "napi_get_cb_info" in body
+    combined = expand_cpp_body_with_helpers(body, fn_bodies)
+    calls_cb_info = "napi_get_cb_info" in combined
     if not handler_is_stub and min_arity > 0 and not calls_cb_info:
         errors.append(
             f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): index.d.ts requires >={min_arity} arg(s), "
@@ -661,20 +783,18 @@ def verify_cpp_handler_signature(
         )
 
     if calls_cb_info:
-        for gm in re.finditer(r"\b(?:argc|count)\s*(?:<|!=)\s*(\d+)", body):
+        for gm in re.finditer(r"\b(?:argc|count)\s*(?:<|!=)\s*(\d+)", combined):
             req_count = int(gm.group(1))
             if req_count > max_arity:
                 errors.append(
                     f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): C++ requires {req_count} arg(s), "
                     f"exceeding index.d.ts max_arity={max_arity}"
                 )
-        if max_arity == 0 and re.search(r"!\s*(?:argc|count)\b", body):
+        if max_arity == 0 and re.search(r"!\s*(?:argc|count)\b", combined):
             errors.append(
                 f"[napi-dts-parity] {cpp_file}:{handler_name} ('{js_name}'): C++ requires >=1 arg, "
                 "but index.d.ts declares 0 args"
             )
-
-    combined = expand_cpp_body_with_helpers(body, fn_bodies)
     if ret_type == "void":
         if "MakeUndefined(" not in combined and "napi_get_undefined(" not in combined:
             errors.append(
@@ -859,6 +979,26 @@ def check_sdk_version_parity(ohos_root: Path, errors: List[str]) -> None:
             )
 
 
+def check_obfuscation_rules_parity(ohos_root: Path, modules: List[Path], errors: List[str]) -> None:
+    """Forbid bare -enable-property-obfuscation which corrupts @Reusable aboutToReuse params and NAPI JSON bridge keys."""
+    for mod in modules:
+        for rule_name in ("obfuscation-rules.txt", "consumer-rules.txt"):
+            rule_file = mod / rule_name
+            if not rule_file.is_file():
+                continue
+            lines = [
+                ln.strip()
+                for ln in rule_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+            if "-enable-property-obfuscation" in lines:
+                rel = str(rule_file.relative_to(ohos_root)).replace("\\", "/")
+                errors.append(
+                    f"[arkguard-obfuscation-gate] {rel}: '-enable-property-obfuscation' is forbidden because it mangles "
+                    "@Reusable aboutToReuse(params) keys and C++ NAPI JSON bridge properties in release builds"
+                )
+
+
 def find_matching_brace_line(lines: List[str], start_idx: int, start_col: int = 0) -> int:
     depth = 0
     started = False
@@ -1037,12 +1177,13 @@ def check_strings_bilingual_integrity(ohos_root: Path, modules: List[Path], erro
 
 
 def check_full_window_theme_parity(ohos_root: Path, errors: List[str]) -> None:
-    """Enforce Android-aligned EffectScene.FULL_WINDOW root mounting on all 4 main pages."""
+    """Enforce Android-aligned EffectScene.FULL_WINDOW root mounting on all 5 main pages."""
     required_full_window_screens = [
         ("feature_auth/src/main/ets/LoginScreen.ets", ("EffectScene.LOGIN",)),
         ("feature_home/src/main/ets/HomeScreen.ets", ("EffectScene.HOME",)),
         ("feature_contacts/src/main/ets/ContactsScreen.ets", ("EffectScene.PANEL",)),
         ("feature_settings/src/main/ets/SettingsScreen.ets", ("EffectScene.PANEL",)),
+        ("feature_channel/src/main/ets/ChannelRootScreen.ets", ("EffectScene.PANEL", "EffectScene.HOME")),
     ]
     for rel, forbidden_scenes in required_full_window_screens:
         target = ohos_root / rel
@@ -1119,6 +1260,7 @@ def main() -> int:
     check_napi_dts_parity(ohos_root, errors)
     check_auth_request_policy(ohos_root, errors)
     check_sdk_version_parity(ohos_root, errors)
+    check_obfuscation_rules_parity(ohos_root, modules, errors)
     warnings: List[str] = []
     check_inline_zh_branches(ohos_root, modules, args.strict, errors, warnings)
     check_interactive_icon_a11y(ohos_root, args.strict, errors, warnings)

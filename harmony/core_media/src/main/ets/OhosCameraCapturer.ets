@@ -13,6 +13,7 @@ import {
   NativeVideoSourceConfig
 } from 'core_kernel';
 import { VideoQualityPreset } from 'core_model';
+import { MeetingRetirement } from './MeetingSessionTasks';
 
 const LOG_TAG: string = 'OhosCameraCapturer';
 
@@ -48,6 +49,8 @@ export class OhosCameraCapturer {
   private boundRoomHandle: number = 0;
   private frontCamera: boolean = true;
   private active: boolean = false;
+  private operation: number = 0;
+  private retirement: Promise<void> | null = null;
   private currentPreset: VideoQualityPreset = VideoQualityPreset.HD_720P;
   private currentVideoCodec: string = 'auto';
   private frameMetadataFlags: number = 0;
@@ -121,10 +124,18 @@ export class OhosCameraCapturer {
     roomHandle: number,
     front: boolean = true,
     preset: VideoQualityPreset = VideoQualityPreset.HD_720P,
-    videoCodec: string = 'auto'
+    videoCodec: string = 'auto',
+    mayPublish?: () => boolean
   ): Promise<string> {
-    await this.stopCapture(roomHandle);
-    this.frontCamera = front;
+    const request: number = ++this.operation;
+    if (this.hasConfirmedTrack()) {
+      await this.retireConfirmedTrack();
+      if (request !== this.operation || (mayPublish !== undefined && !mayPublish())) {
+        throw new Error('Camera replacement cancelled');
+      }
+    } else {
+      this.releaseCapture(roomHandle);
+    }
     this.currentPreset = preset;
     this.currentVideoCodec = videoCodec.trim().length > 0 ? videoCodec.trim().toLowerCase() : 'auto';
 
@@ -139,6 +150,7 @@ export class OhosCameraCapturer {
     this.videoSourceHandle = srcHandle;
     this.boundRoomHandle = roomHandle;
     this.active = false;
+    const ownsSource = (): boolean => this.videoSourceHandle === srcHandle && this.boundRoomHandle === roomHandle;
 
     const pubOpts: NativePublishVideoOptions = {
       name: 'camera',
@@ -153,9 +165,9 @@ export class OhosCameraCapturer {
     };
 
     try {
+      KernelNativeBridge.videoSourceMuteOnReconnect(srcHandle);
       await this.startCameraPipeline(dims.width, dims.height, dims.fps, front);
-      if (this.videoSourceHandle !== srcHandle || this.boundRoomHandle !== roomHandle) {
-        await this.stopCapture(roomHandle);
+      if (!ownsSource() || (mayPublish !== undefined && !mayPublish())) {
         throw new Error('Camera capture cancelled before publish');
       }
       this.publishedTrackSid = `pending_video:${srcHandle}`;
@@ -164,26 +176,24 @@ export class OhosCameraCapturer {
         srcHandle,
         pubOpts
       );
-      if (
-        this.videoSourceHandle !== srcHandle ||
-        this.boundRoomHandle !== roomHandle ||
-        confirmedSid.length === 0
-      ) {
-        await this.stopCapture(roomHandle);
+      if (!ownsSource() || confirmedSid.length === 0) {
         throw new Error('Camera track publish invalidated before confirmation');
       }
       this.publishedTrackSid = confirmedSid;
+      this.frontCamera = front;
       this.active = true;
       return confirmedSid;
     } catch (err) {
-      await this.stopCapture(roomHandle);
+      if (ownsSource()) this.releaseCapture(roomHandle);
       throw err as Error;
     }
   }
 
-  public async switchCamera(roomHandle: number, beforeRepublish?: () => void): Promise<string> {
-    const prevFront: boolean = this.frontCamera;
-    const nextFront: boolean = !prevFront;
+  public async switchCamera(
+    roomHandle: number, beforeRepublish?: () => void, mayPublish?: () => boolean
+  ): Promise<string> {
+    if (this.boundRoomHandle !== roomHandle) return '';
+    const nextFront: boolean = !this.frontCamera;
     if (
       this.nativeCameraHandle > 0 &&
       this.active &&
@@ -201,15 +211,9 @@ export class OhosCameraCapturer {
         return this.publishedTrackSid;
       }
     }
-    try {
-      // Republish destroys the old source, so detach while its handle still resolves.
-      beforeRepublish?.();
-      return await this.startCaptureAndPublish(roomHandle, nextFront, this.currentPreset, this.currentVideoCodec);
-    } catch (err) {
-      this.frontCamera = prevFront;
-      await this.stopCapture(roomHandle);
-      throw err as Error;
-    }
+    // Republish destroys the old source, so detach while its handle still resolves.
+    beforeRepublish?.();
+    return this.startCaptureAndPublish(roomHandle, nextFront, this.currentPreset, this.currentVideoCodec, mayPublish);
   }
 
   private displayRotationDeg: number = 0;
@@ -273,32 +277,65 @@ export class OhosCameraCapturer {
     return this.videoSourceHandle;
   }
 
-  public async stopCapture(roomHandle: number = 0): Promise<void> {
+  private hasConfirmedTrack(): boolean {
+    return this.publishedTrackSid.length > 0 && !this.publishedTrackSid.startsWith('pending_');
+  }
+
+  private retireConfirmedTrack(): Promise<void> {
+    if (this.retirement !== null) return this.retirement;
+    const room = this.boundRoomHandle;
+    const source = this.videoSourceHandle;
     this.active = false;
-    const targetRoom: number = roomHandle > 0 ? roomHandle : this.boundRoomHandle;
+    this.stopCameraPipeline();
+    const pending: Promise<void> = KernelNativeBridge.roomRetireVideoTrackConfirmed(room, source)
+      .then((ok: boolean): void => {
+        if (!ok || this.videoSourceHandle !== source || this.boundRoomHandle !== room) {
+          throw new Error('Camera retirement not confirmed');
+        }
+        this.publishedTrackSid = '';
+        this.releaseCapture(room);
+      }).finally((): void => {
+        if (this.retirement === pending) this.retirement = null;
+      });
+    this.retirement = pending;
+    return pending;
+  }
+
+  public async stopCapture(roomHandle: number = 0, leaving: boolean = false): Promise<void> {
+    if (roomHandle > 0 && this.boundRoomHandle > 0 && roomHandle !== this.boundRoomHandle) return;
+    ++this.operation;
+    if (!leaving && this.hasConfirmedTrack()) {
+      // A failed handoff has already stopped the device. Preserve the source
+      // for the next explicit open instead of retrying during error cleanup.
+      if (this.active || this.retirement !== null) {
+        try {
+          await this.retireConfirmedTrack();
+        } catch (err) {
+          // The retained SID is the stop failure signal for applyCameraIntent.
+          // Cleanup must not replace an earlier publish or unmute failure.
+          CohavoraLogger.warn(LOG_TAG, 'stopCapture.retire', err as Object);
+        }
+      }
+      return;
+    }
+    if (this.retirement !== null) this.publishedTrackSid = '';
+    this.releaseCapture(roomHandle);
+  }
+
+  private releaseCapture(roomHandle: number): void {
+    this.active = false;
+    const targetRoom: number = this.boundRoomHandle > 0 ? this.boundRoomHandle : roomHandle;
     const sidToUnpublish: string = this.publishedTrackSid;
     const sourceToDestroy: number = this.videoSourceHandle;
     this.publishedTrackSid = '';
     this.boundRoomHandle = 0;
     this.videoSourceHandle = 0;
 
-    await this.stopCameraPipeline();
-
-    if (targetRoom > 0 && sidToUnpublish.length > 0) {
-      try {
-        KernelNativeBridge.roomUnpublishTrack(targetRoom, sidToUnpublish);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopCapture.unpublish', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
-
-    if (sourceToDestroy > 0) {
-      try {
-        KernelNativeBridge.videoSourceDestroy(sourceToDestroy);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopCapture.destroySource', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
+    const cleanup = new MeetingRetirement();
+    cleanup.release('pipeline', () => this.stopCameraPipeline());
+    cleanup.releaseTrack('camera', targetRoom, sourceToDestroy, sidToUnpublish,
+      KernelNativeBridge.roomUnpublishTrack, KernelNativeBridge.videoSourceDestroy);
+    if (cleanup.failed.length > 0) CohavoraLogger.warn(LOG_TAG, 'releaseCapture', cleanup.failed.join(','));
   }
 
   private async startCameraPipeline(
@@ -345,7 +382,7 @@ export class OhosCameraCapturer {
     throw startErr !== null ? startErr : new Error('Native camera capture unavailable');
   }
 
-  private async stopCameraPipeline(): Promise<void> {
+  private stopCameraPipeline(): void {
     this.unregisterDisplayRotationObserver();
     if (this.nativeCameraHandle > 0) {
       const handle: number = this.nativeCameraHandle;

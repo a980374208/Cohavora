@@ -19,6 +19,15 @@ interface SearchEntrySpec {
 
 const ENTRY_SPECS: Array<SearchEntrySpec> = [
   {
+    id: 'workspace_mode',
+    titleKey: 'settings_ws_mode_section',
+    subtitleKey: 'settings_ws_mode_channel_sub',
+    page: SettingsPage.General,
+    subTabIndex: 0,
+    highlightItemId: 'workspace_mode',
+    keywords: ['workspace', 'mode', 'channel', 'oopz', 'guild', 'voice', 'meeting', 'restart']
+  },
+  {
     id: 'profile_account',
     titleKey: 'page_profile',
     subtitleKey: 'profile_minutes_btn',

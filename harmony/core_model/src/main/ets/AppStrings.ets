@@ -475,7 +475,7 @@ reg('tool_preview_activate_whiteboard', '打开协作白板', 'Open collaborativ
 reg('tool_preview_set_share_quality', '调整屏幕共享画质为 {0} {1}fps', 'Set screen share quality to {0} {1}fps');
 reg('tool_preview_end_meeting_all', '为所有参会者结束本场会议', 'End the meeting for all participants');
 reg('tool_preview_leave_meeting', '离开当前会议', 'Leave the current meeting');
-reg('tool_preview_moderate_unmute_all', '取消全体静音限制', 'Ask all participants to unmute');
+reg('tool_preview_moderate_unmute_all', '解除全体静音限制，并邀请已静音的参会者开麦', 'Lift the mute restriction for everyone and invite muted participants to unmute');
 reg('tool_label_wb_locked', '已锁定', 'Locked');
 reg('tool_label_wb_unlocked', '已解锁', 'Unlocked');
 reg('tool_label_wb_writers_all', '允许成员批注', 'All can draw');
@@ -612,6 +612,225 @@ reg('effects_vbg_preset_blur', '背景虚化', 'Blur');
 reg('effects_vbg_preset_studio_blue', '柔光影棚', 'Soft Studio');
 reg('effects_vbg_preset_warm_office', '暖色办公', 'Warm Office');
 reg('effects_vbg_preset_mint_glass', '薄荷玻璃', 'Mint Glass');
+
+// Dual Workspace Mode & Restart
+reg('settings_ws_mode_section', '应用运行模式（重启生效）', 'Application Workspace Mode (Restart Required)');
+reg('settings_ws_mode_desc', '选择启动后加载的主工作台界面；为保证音视频与事件流连接安全切换，修改后需重启应用生效。', 'Choose the primary workspace loaded on startup. Restart the app to apply changes cleanly.');
+reg('settings_ws_mode_meeting_title', '会议模式', 'Meeting Mode');
+reg('settings_ws_mode_meeting_sub', '视频会议、日程预约、互动白板、屏幕共享与 AI 纪要助手', 'Video meetings, schedules, interactive whiteboard, screen share, and AI Copilot');
+reg('settings_ws_mode_channel_title', '频道模式', 'Channel Mode');
+reg('settings_ws_mode_channel_sub', '低延迟常驻语音频道、社区服务器、文字频道、好友私信与开黑投屏', 'Always-on low-latency voice channels, community servers, text channels, DMs, and screen share');
+reg('settings_ws_mode_active_badge', '当前运行', 'Active Now');
+reg('settings_ws_mode_pending_badge', '待重启生效', 'Pending Restart');
+reg('settings_ws_restart_banner_title', '运行模式已保存，重启后切换至「{0}」', 'Mode saved. Restart to switch to {0}');
+reg('settings_ws_restart_banner_body', '点击下方按钮将自动保存配置、断开当前音视频房间并立即安全重启应用。', 'Tap below to flush preferences, drain active media rooms, and restart immediately.');
+reg('settings_ws_restart_now_btn', '立即重启应用', 'Restart App Now');
+reg('settings_ws_restart_err_cooldown', '重启操作过于频繁，请等待 3 秒后再试（16000064）', 'Restart requested too frequently. Please wait 3 seconds and try again (16000064).');
+reg('settings_ws_restart_err_background', '应用当前不在前台顶层，请切回前台后点击重启（16000053）', 'App must be in the foreground to restart (16000053).');
+reg('settings_ws_restart_err_generic', '自动重启失败，请手动关闭并重新打开应用：{0}', 'Automatic restart failed. Please close and reopen the app manually: {0}');
+
+// Oopz Community Channel Mode (M5 HarmonyOS)
+reg('ch_rail_friends_dm', '好友与私信', 'Friends & Direct Messages');
+reg('ch_rail_add_server', '创建或加入服务器', 'Create or Join Server');
+reg('ch_rail_self_profile', '个人在线状态与设置', 'My Presence & Settings');
+reg('ch_rail_open_settings', '打开应用设置', 'Open Settings');
+reg('ch_rail_quick_switcher', '快速切换服务器或频道', 'Quick Switcher');
+reg('ch_search_quick_placeholder', '快速搜索好友、私信或频道…', 'Quick search friends, DMs, or channels...');
+reg('ch_friends_header_title', '好友与私信', 'Friends & Messages');
+reg('ch_friends_filter_online', '在线', 'Online');
+reg('ch_friends_filter_all', '全部', 'All');
+reg('ch_friends_filter_intimate', '亲密关系', 'Intimate');
+reg('ch_friends_filter_requests', '请求', 'Requests');
+reg('ch_friends_filter_blocked', '已屏蔽', 'Blocked');
+reg('ch_friends_add_btn', '添加好友', 'Add Friend');
+reg('ch_friends_add_placeholder', '输入账号、用户 ID 或关键字发送好友申请…', 'Enter account or user ID to send a friend request...');
+reg('ch_friends_greeting_placeholder', '附言（选填）', 'Greeting message (optional)');
+reg('ch_friends_send_req_btn', '发送申请', 'Send Request');
+reg('ch_friends_req_sent_toast', '好友申请已发送', 'Friend request sent');
+reg('ch_friends_empty', '当前筛选下暂无联系人', 'No contacts in this filter');
+reg('ch_friends_dm_section', '私信会话', 'Direct Messages');
+reg('ch_dm_empty', '暂无私信会话，点击右侧好友即可发起聊天', 'No direct messages yet. Select a friend to start chatting.');
+reg('ch_dm_system_badge', '系统通知', 'SYSTEM');
+reg('ch_dm_input_placeholder', '发送私信给 {0}…', 'Message @{0}...');
+reg('ch_dm_send_voice_invite', '发送语音频道邀请卡', 'Send Voice Channel Invite');
+reg('ch_friend_action_dm', '发私信', 'Message');
+reg('ch_friend_action_pull_voice', '拉进语音', 'Invite to Voice');
+reg('ch_friend_action_voice_call', '语音通话', 'Voice Call');
+reg('ch_friend_action_video_call', '视频通话', 'Video Call');
+reg('ch_friend_action_intimate_on', '设为亲密', 'Mark Intimate');
+reg('ch_friend_action_intimate_off', '取消亲密', 'Unmark Intimate');
+reg('ch_friend_action_block', '屏蔽', 'Block');
+reg('ch_friend_action_unblock', '解除屏蔽', 'Unblock');
+reg('ch_friend_badge_intimate', '亲密', 'Intimate');
+reg('ch_friend_badge_blocked', '已屏蔽', 'Blocked');
+reg('ch_req_accept', '同意', 'Accept');
+reg('ch_req_reject', '拒绝', 'Decline');
+
+// Server Header & Channel Tree
+reg('ch_guild_id_copied', '已复制服务器 ID：{0}', 'Copied Server ID: {0}');
+reg('ch_guild_invite_copied', '已复制邀请码：{0}', 'Copied Invite Code: {0}');
+reg('ch_guild_node_default', '低延迟节点', 'Low-Latency Node');
+reg('ch_guild_menu_btn', '服务器菜单', 'Server Menu');
+reg('ch_guild_copy_id_hint', '点击复制 ID', 'Tap to copy ID');
+reg('ch_tree_text_section', '文字频道', 'Text Channels');
+reg('ch_tree_voice_section', '语音频道', 'Voice Channels');
+reg('ch_tree_add_text_channel', '新建文字频道', 'Create Text Channel');
+reg('ch_tree_add_voice_channel', '新建语音频道', 'Create Voice Channel');
+reg('ch_tree_live_badge', 'LIVE', 'LIVE');
+reg('ch_tree_streaming_badge', '直播', 'LIVE');
+reg('ch_tree_join_voice_pill', '进入语音', 'Join');
+reg('ch_tree_open_stage_pill', '舞台', 'Stage');
+reg('ch_tree_channel_more', '频道选项', 'Channel Options');
+reg('ch_tree_member_mic_muted', '已闭麦', 'Mic Muted');
+reg('ch_tree_member_deafened', '已听筒静音', 'Deafened');
+reg('ch_tree_no_preview', '点击进入频道畅聊', 'Tap to open channel chat');
+
+// Bottom 3-Layer Voice Console
+reg('ch_console_idle_node', '语音待命', 'Voice Standby');
+reg('ch_console_rtt_fmt', '{0} ms', '{0} ms');
+reg('ch_console_rtt_idle', '-- ms', '-- ms');
+reg('ch_console_ai_denoise', 'AI 降噪', 'AI Denoise');
+reg('ch_console_status_float', '状态浮标', 'Status Float');
+reg('ch_console_link_details', '链路详情', 'Link Details');
+reg('ch_console_hangup', '断开语音', 'Disconnect Voice');
+reg('ch_console_screen_share_start', '屏幕共享', 'Screen Share');
+reg('ch_console_screen_share_stop', '停止共享', 'Stop Share');
+reg('ch_console_camera', '摄像头', 'Camera');
+reg('ch_console_local_record', '本地录制', 'Record');
+reg('ch_console_recording_active', '录制中', 'REC');
+reg('ch_console_audio_route', '音频路由', 'Audio Route');
+reg('ch_console_mode_vad', '语音感应', 'Voice Activity');
+reg('ch_console_mode_ptt', '按住说话', 'Push to Talk');
+reg('ch_console_ptt_hold_btn', '按住发言', 'Hold to Talk');
+reg('ch_console_ptt_talking', '正在发言…', 'Transmitting...');
+reg('ch_console_mic_mute', '麦克风闭麦', 'Mute Mic');
+reg('ch_console_mic_unmute', '取消闭麦', 'Unmute Mic');
+reg('ch_console_deafen_on', '听筒静音', 'Deafen');
+reg('ch_console_deafen_off', '恢复听筒', 'Undeafen');
+reg('ch_link_sheet_title', '实时语音链路质量', 'Voice Link Telemetry');
+reg('ch_link_rtt', '往返延迟 (RTT)', 'Round-Trip Latency');
+reg('ch_link_jitter', '网络抖动 (Jitter)', 'Audio Jitter');
+reg('ch_link_loss', '丢包率', 'Packet Loss');
+reg('ch_link_bitrate', '上下行码率', 'Uplink / Downlink');
+reg('ch_link_codec', '音频编解码与传输', 'Codec & Transport');
+
+// Fig 1: Text Channel View & Roster
+reg('ch_text_topic_empty', '欢迎在 #{0} 频道交流讨论', 'Welcome to #{0}');
+reg('ch_text_search_btn', '搜索频道消息', 'Search Messages');
+reg('ch_text_pins_btn', '置顶消息', 'Pinned Messages');
+reg('ch_text_invite_btn', '创建频道邀请码', 'Create Invite');
+reg('ch_text_roster_toggle', '切换成员花名册', 'Toggle Member Roster');
+reg('ch_text_search_placeholder', '输入关键词搜索当前频道消息…', 'Search messages in this channel...');
+reg('ch_text_pins_title', '频道置顶消息', 'Pinned Messages');
+reg('ch_text_search_results_title', '消息搜索结果', 'Search Results');
+reg('ch_text_messages_empty', '还没有消息，发第一条消息打个招呼吧！', 'No messages yet. Say hello to start the conversation!');
+reg('ch_text_input_placeholder', '发送消息到 #{0}…', 'Message #{0}...');
+reg('ch_text_send_btn', '发送', 'Send');
+reg('ch_msg_pinned_badge', '已置顶', 'Pinned');
+reg('ch_msg_deleted_placeholder', '该消息已被撤回或删除', 'This message was deleted');
+reg('ch_msg_reply_prefix', '回复 @{0}：{1}', 'Replying to @{0}: {1}');
+reg('ch_msg_cancel_reply', '取消引用', 'Cancel Reply');
+reg('ch_msg_action_reply', '回复', 'Reply');
+reg('ch_msg_action_react', '表态', 'React');
+reg('ch_msg_action_pin', '置顶', 'Pin');
+reg('ch_msg_action_unpin', '取消置顶', 'Unpin');
+reg('ch_msg_action_delete', '删除', 'Delete');
+reg('ch_msg_voice_invite_title', '语音频道召集令', 'Voice Channel Invite');
+reg('ch_msg_voice_invite_join', '立即加入语音', 'Join Voice Now');
+reg('ch_msg_voice_invite_joined', '已在当前频道', 'Connected');
+reg('ch_roster_online_group', '在线 — {0}', 'ONLINE — {0}');
+reg('ch_roster_offline_group', '离线 — {0}', 'OFFLINE — {0}');
+reg('ch_roster_owner_badge', '服主', 'Owner');
+reg('ch_roster_in_voice_fmt', '语音中 · {0}', 'In Voice · {0}');
+reg('ch_roster_drawer_title', '频道成员', 'Channel Members');
+reg('ch_voice_blocked_by_call', '当前正在进行 1v1 通话，请先结束通话后再进入语音频道', 'A 1v1 call is in progress. Please end the call before joining a voice channel.');
+reg('ch_voice_mic_perm_listen_only', '未授予麦克风权限，已以仅收听静音模式加入语音频道', 'Microphone permission denied. Joined voice channel muted in listen-only mode.');
+
+// Fig 2: Voice / Screen Share Stage View
+reg('ch_stage_pure_voice_sub', '纯语音低功耗模式 · 未挂载视频 GPU 表面', 'Pure Voice Mode · Zero GPU Video Surface');
+reg('ch_stage_solo_partner_title', '等待好友加入开黑', 'Waiting for Squadmates');
+reg('ch_stage_solo_partner_sub', '发送频道邀请卡或从好友列表一键拉人进入当前语音频道', 'Send a voice invite card or pull friends into this room');
+reg('ch_stage_send_invite_btn', '发送语音邀请卡到文字频道', 'Post Invite to Text Channel');
+reg('ch_stage_back_to_text_fmt', '< # {0}', '< # {0}');
+reg('ch_stage_back_to_channels', '< 返回频道列表', '< Channels');
+reg('ch_stage_all_members_fmt', '▲ 全部成员 ({0})', '▲ All Members ({0})');
+reg('ch_stage_side_chat_btn', '语音房间聊天', 'Voice Side Chat');
+reg('ch_stage_sharing_fmt', '{0} 正在共享屏幕', '{0} is sharing screen');
+reg('ch_stage_camera_fmt', '{0} 开启了摄像头', '{0} camera feed');
+reg('ch_stage_watch_stream_btn', '观看直播', 'Watch Stream');
+reg('ch_stage_stop_watching_btn', '退出观看', 'Stop Watching');
+reg('ch_stage_speaking_badge', '说话中', 'Speaking');
+
+// DND Menu, Member Menu, Template Wizard & Channel Management Modals
+reg('ch_dnd_sheet_title', '免打扰通知设置 — {0}', 'Do Not Disturb — {0}');
+reg('ch_dnd_15m', '免打扰 15 分钟', 'Mute for 15 Minutes');
+reg('ch_dnd_1h', '免打扰 1 小时', 'Mute for 1 Hour');
+reg('ch_dnd_8h', '免打扰 8 小时', 'Mute for 8 Hours');
+reg('ch_dnd_24h', '免打扰 24 小时', 'Mute for 24 Hours');
+reg('ch_dnd_indefinite', '直到我手动关闭', 'Until I Turn It Back On');
+reg('ch_dnd_turn_off', '关闭免打扰（恢复通知）', 'Turn Off Do Not Disturb');
+reg('ch_dnd_active_badge', '免打扰已开启', 'DND Active');
+reg('ch_channel_follow_on', '关注/星标此频道', 'Star / Follow Channel');
+reg('ch_channel_follow_off', '取消星标此频道', 'Unstar Channel');
+reg('ch_channel_edit_btn', '编辑频道信息', 'Edit Channel');
+reg('ch_channel_delete_btn', '删除此频道', 'Delete Channel');
+reg('ch_guild_create_invite_btn', '复制服务器邀请码', 'Copy Server Invite Code');
+reg('ch_guild_leave_btn', '退出此服务器', 'Leave Server');
+reg('ch_guild_allow_dm_toggle', '允许该服务器成员发私信', 'Allow Direct Messages from Server Members');
+reg('ch_guild_suppress_everyone_toggle', '屏蔽 @everyone 全体提醒', 'Suppress @everyone Mentions');
+
+reg('ch_member_menu_title', '成员管理与本地混音', 'Member Audio & Moderation');
+reg('ch_member_volume_label', '单用户本地音量（0%–200%）', 'Local User Volume (0%–200%)');
+reg('ch_member_volume_gain_fmt', '{0}% · 线性增益 {1}x', '{0}% · Linear Gain {1}x');
+reg('ch_member_volume_reset', '重置 100%', 'Reset 100%');
+reg('ch_member_local_mute_toggle', '本地静音该成员', 'Mute Member Locally');
+reg('ch_member_roles_title', '身份组分配', 'Assign Roles');
+reg('ch_member_roles_save', '保存身份组变更', 'Save Roles');
+reg('ch_member_kick_voice', '移出当前语音频道', 'Disconnect from Voice Channel');
+
+reg('ch_wizard_title', '选择服务器模板或加入社区', 'Choose Server Template or Join');
+reg('ch_wizard_tab_create', '从模板创建服务器', 'Create from Template');
+reg('ch_wizard_tab_join', '通过邀请码 / ID 加入', 'Join via Invite / ID');
+reg('ch_wizard_templates_header', '6 套内置社区模板', '6 Built-in Templates');
+reg('ch_wizard_server_name_label', '服务器名称', 'Server Name');
+reg('ch_wizard_server_name_placeholder', '输入你的服务器名称…', 'Enter server name...');
+reg('ch_wizard_region_label', '语音加速区域节点', 'Voice Region Node');
+reg('ch_wizard_preview_header', '实时模板结构预览', 'Live Template Blueprint');
+reg('ch_wizard_preview_text_group', '预设文字频道', 'Preset Text Channels');
+reg('ch_wizard_preview_voice_group', '预设语音频道', 'Preset Voice Channels');
+reg('ch_wizard_preview_roles_group', '内置管理身份组', 'Built-in Management Roles');
+reg('ch_wizard_create_submit', '立即创建服务器', 'Create Server Now');
+reg('ch_wizard_join_label', '邀请码或 8 位服务器 ID', 'Invite Code or 8-Digit Server ID');
+reg('ch_wizard_join_placeholder', '例如：88481024 或邀请码…', 'e.g. 88481024 or invite code...');
+reg('ch_wizard_join_submit', '立即加入服务器', 'Join Server Now');
+
+reg('ch_editor_create_title', '新建频道', 'Create Channel');
+reg('ch_editor_edit_title', '编辑频道', 'Edit Channel');
+reg('ch_editor_kind_text', '文字频道 (#)', 'Text Channel (#)');
+reg('ch_editor_kind_voice', '语音频道 (LIVE)', 'Voice Channel (LIVE)');
+reg('ch_editor_name_placeholder', '输入频道名称…', 'Channel name...');
+reg('ch_editor_topic_placeholder', '频道主题或公告说明（选填）', 'Channel topic or description (optional)');
+reg('ch_editor_limit_label', '语音频道人数上限（0 为不限，默认 50 展示）', 'Voice User Limit (0 = unlimited)');
+reg('ch_editor_bitrate_label', '语音码率 (kbps)', 'Audio Bitrate (kbps)');
+reg('ch_editor_save_btn', '保存频道', 'Save Channel');
+reg('ch_quick_switcher_title', '快速跳转', 'Quick Switcher');
+reg('ch_quick_switcher_placeholder', '输入服务器、#文字频道、语音频道或私信昵称…', 'Type server, #channel, voice room, or DM name...');
+reg('ch_compact_back_nav', '导航栏', 'Channels');
+reg('ch_sticker_fist_pump', '加油冲呀', 'Let\'s Go!');
+reg('ch_sticker_laugh_slap', '笑到拍桌', 'LMAO');
+reg('ch_sticker_fire_hype', '火力全开', 'On Fire');
+reg('ch_sticker_heart_pulse', '疯狂比心', 'Love It');
+reg('ch_sticker_party_cheers', '干杯庆祝', 'Cheers!');
+reg('ch_sticker_peek_eyes', '暗中观察', 'Peeking');
+reg('ch_sticker_trophy_gg', 'GG 拿下', 'GG WP');
+reg('ch_sticker_sleep_fish', '摸鱼划水', 'Chilling');
+reg('ch_sticker_fallback', '贴纸', 'Sticker');
+reg('ch_expose_voice_presence_title', '公开隐藏语音频道参会状态', 'Expose Hidden Voice Presence');
+reg(
+  'ch_expose_voice_presence_subtitle',
+  '开启后允许社区内其他成员查看该语音频道的参会人及屏幕共享标题',
+  'Allow other community members to view active participants and screen-share titles'
+);
 
 export type RawLocaleLoader = (rawFileName: string) => Array<Array<string>> | null;
 

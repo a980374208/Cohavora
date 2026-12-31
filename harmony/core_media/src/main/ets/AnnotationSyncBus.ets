@@ -17,13 +17,14 @@ import {
 export const TOPIC_ANNOTATION_V2: string = 'cohavora.annotation.v2';
 const STROKE_REORDER_WINDOW: number = 1024;
 const MAX_REORDERED_INK_EVENTS: number = 128;
-const MAX_AUTHOR_STROKES: number = 128;
+const MAX_VISIBLE_STROKES: number = 1000;
 
 export type AnnotationSyncListener = (strokes: Array<AnnotationStroke>) => void;
 
 interface InkEvent {
   revision: number;
   stroke: AnnotationStroke | null;
+  duplicateOf?: number;
 }
 
 class ReceivedInk {
@@ -78,15 +79,28 @@ class ReceivedInk {
     return result;
   }
 
+  evictThrough(stroke: AnnotationStroke): void {
+    const matches = (event: InkEvent): boolean => event.stroke === stroke;
+    const dropped = this.settled.find(matches) ?? this.recent.find(matches);
+    if (dropped === undefined) return;
+    this.settledThrough = Math.max(this.settledThrough, dropped.revision);
+    this.settled = this.settled.filter((event: InkEvent): boolean => event.revision > dropped.revision);
+    this.recent = this.recent.filter((event: InkEvent): boolean => event.revision > dropped.revision);
+    // Erasing a non-final stroke sends clear + a replay of the remaining IDs.
+    // Keep a possible replay in the reorder window until its preceding clear arrives.
+    this.recent.forEach((event: InkEvent): void => {
+      if (event.stroke?.strokeId === stroke.strokeId) event.duplicateOf = dropped.revision;
+    });
+  }
+
   private apply(visible: Array<InkEvent>, event: InkEvent): void {
     const stroke: AnnotationStroke | null = event.stroke;
     if (stroke === null) {
       visible.pop();
+    } else if (event.duplicateOf !== undefined && this.clearThrough <= event.duplicateOf) {
+      return;
     } else if (!visible.some((item: InkEvent): boolean => item.stroke?.strokeId === stroke.strokeId)) {
       visible.push(event);
-      if (visible.length > MAX_AUTHOR_STROKES) {
-        visible.shift();
-      }
     }
   }
 }
@@ -150,6 +164,8 @@ export class AnnotationSyncBus {
     if (roomHandle > 0 && stroke.targetStreamId !== this.activeShareTrackSid) {
       return;
     }
+    if (this.strokes.some((existing: AnnotationStroke): boolean =>
+      existing.authorId === stroke.authorId && existing.strokeId === stroke.strokeId)) return;
     stroke.shapeTool = shapeTool;
     stroke.text = text;
     this.applyLocal(AnnotationDrawAction.ADD_STROKE, stroke);
@@ -404,8 +420,18 @@ export class AnnotationSyncBus {
     while (index < visible.length) {
       next.push(visible[index++]);
     }
-    this.strokes = next.slice(-1000);
+    this.strokes = next;
+    this.trimVisibleHistory();
     this.notify();
+  }
+
+  private trimVisibleHistory(): void {
+    if (this.strokes.length <= MAX_VISIBLE_STROKES) return;
+    // Undo replays each author's history. Evict the same prefix there as in the shared snapshot.
+    const dropped = this.strokes.splice(0, this.strokes.length - MAX_VISIBLE_STROKES);
+    dropped.forEach((stroke: AnnotationStroke): void => {
+      this.receivedInk.get(stroke.authorId)?.evictThrough(stroke);
+    });
   }
 
   private applyLocal(action: AnnotationDrawAction, stroke: AnnotationStroke): void {
@@ -421,16 +447,8 @@ export class AnnotationSyncBus {
         }
       }
     } else {
-      for (let i: number = 0; i < this.strokes.length; i++) {
-        const existing: AnnotationStroke = this.strokes[i];
-        if (existing.authorId === stroke.authorId && existing.strokeId === stroke.strokeId) {
-          return;
-        }
-      }
       this.strokes.push(stroke);
-      if (this.strokes.length > 1000) {
-        this.strokes.splice(0, this.strokes.length - 1000);
-      }
+      this.trimVisibleHistory();
     }
     this.notify();
   }

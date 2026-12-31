@@ -98,6 +98,14 @@ import {
 const LOG_TAG: string = 'CopilotSessionCoord';
 const AUTO_MINUTES_DEBOUNCE_MS: number = 500;
 
+interface AutoMinutesRequest {
+  handle: StreamCancelHandle;
+  scope: string;
+  meetingId: string;
+  finalSnapshot: boolean;
+  pendingMeetingId: string;
+}
+
 export interface CopilotStatePatch {
   copilotMessages?: Array<CopilotMessageUi>;
   copilotBusy?: boolean;
@@ -182,9 +190,11 @@ export class CopilotSessionCoordinator {
   private transcriptUnsub: (() => void) | null = null;
   private historySaveTimerId: number = -1;
   private callerBeforeAiSettings: 'lobby' | 'meeting' | null = null;
+  private imageDraftRevision: number = 0;
   private autoMinutesDebounceTimerId: number = -1;
-  private autoMinutesCancelHandle: StreamCancelHandle | null = null;
-  private autoMinutesInFlight: boolean = false;
+  private autoMinutesTimerRevision: number = 0;
+  private autoMinutesRequest: AutoMinutesRequest | null = null;
+  private readonly backgroundFinalMinutes: Set<AutoMinutesRequest> = new Set<AutoMinutesRequest>();
   private lastAutoMinutesChatCount: number = 0;
   private lastAutoMinutesTranscriptSig: string = '';
   private lastAutoMinutesMeetingId: string = '';
@@ -228,7 +238,13 @@ export class CopilotSessionCoordinator {
     this.voiceInputUnsub = this.voiceInputController.subscribe((st: VoiceInputUiState) => {
       this.host.patchCopilotState({ voiceInputState: st });
     });
+    let draftSessionId: string = '';
     this.assistantSession.setStateListener((snap: AssistantStateSnapshot) => {
+      const activeId: string = snap.conversationState.activeSessionId;
+      if (draftSessionId.length > 0 && activeId !== draftSessionId) {
+        this.clearPendingCopilotImages();
+      }
+      draftSessionId = activeId;
       this.host.patchCopilotState({
         copilotMessages: snap.messages,
         copilotBusy: snap.busy,
@@ -312,13 +328,11 @@ export class CopilotSessionCoordinator {
       clearTimeout(this.historySaveTimerId);
       this.historySaveTimerId = -1;
     }
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-      this.autoMinutesDebounceTimerId = -1;
-    }
+    this.clearAutoMinutesDebounce();
   }
 
   public destroy(): void {
+    this.imageDraftRevision++;
     this.flushAiHistoryNow();
     this.clearTimers();
     this.cancelAiMeetingMinutes();
@@ -474,6 +488,7 @@ export class CopilotSessionCoordinator {
   }
 
   public loadAiHistoryForCurrentAccount(): void {
+    this.clearPendingCopilotImages();
     if (this.historySaveTimerId >= 0) {
       clearTimeout(this.historySaveTimerId);
       this.historySaveTimerId = -1;
@@ -988,6 +1003,7 @@ export class CopilotSessionCoordinator {
       this.historySaveTimerId = -1;
     }
     if (!this.aiHistoryStore.clear(this.resolveAiHistoryScopeKey())) return false;
+    this.clearPendingCopilotImages();
     this.assistantSession.restorePersistedState({
       activeSessionId: '',
       sessions: []
@@ -1046,10 +1062,13 @@ export class CopilotSessionCoordinator {
       this.host.patchCopilotState({ statusBannerText: AppStrings.get('copilot_image_limit_toast') });
       return;
     }
+    const revision: number = this.imageDraftRevision;
+    const scope: string = this.resolveAiHistoryScopeKey();
     try {
       const res = await AiImageAttachmentProcessor.pickAndProcessImages(remaining);
+      if (revision !== this.imageDraftRevision || scope !== this.resolveAiHistoryScopeKey()) return;
       if (res.images.length > 0) {
-        const merged: Array<CopilotImageAttachment> = cur.concat(res.images).slice(0, 4);
+        const merged: Array<CopilotImageAttachment> = this.host.getCopilotPendingImages().concat(res.images).slice(0, 4);
         this.host.patchCopilotState({ copilotPendingImages: merged });
       }
       if (res.skippedOversizeCount > 0) {
@@ -1058,6 +1077,7 @@ export class CopilotSessionCoordinator {
         this.host.patchCopilotState({ statusBannerText: AppStrings.get('copilot_image_process_failed') });
       }
     } catch (pickErr) {
+      if (revision !== this.imageDraftRevision || scope !== this.resolveAiHistoryScopeKey()) return;
       CohavoraLogger.warn(LOG_TAG, 'pickCopilotImages', pickErr as Object);
       this.host.patchCopilotState({ statusBannerText: AppStrings.get('copilot_image_process_failed') });
     }
@@ -1075,6 +1095,7 @@ export class CopilotSessionCoordinator {
   }
 
   public clearPendingCopilotImages(): void {
+    this.imageDraftRevision++;
     if (this.host.getCopilotPendingImages().length > 0) {
       this.host.patchCopilotState({ copilotPendingImages: [] });
     }
@@ -1170,9 +1191,7 @@ export class CopilotSessionCoordinator {
     if (prompt.trim().length === 0 && images.length === 0 && (contextChips === undefined || contextChips.length === 0)) {
       return;
     }
-    if (images.length > 0) {
-      this.host.patchCopilotState({ copilotPendingImages: [] });
-    }
+    this.clearPendingCopilotImages();
     this.assistantSession.askWithProfile(
       prompt,
       this.host.getAssistantExecutor(),
@@ -1337,6 +1356,7 @@ export class CopilotSessionCoordinator {
   }
 
   public clearCopilot(): void {
+    this.clearPendingCopilotImages();
     this.assistantSession.clear();
   }
 
@@ -1378,32 +1398,71 @@ export class CopilotSessionCoordinator {
     });
   }
 
-  public cancelAiMeetingMinutes(): void {
+  private clearAutoMinutesDebounce(): void {
+    this.autoMinutesTimerRevision++;
     if (this.autoMinutesDebounceTimerId >= 0) {
       clearTimeout(this.autoMinutesDebounceTimerId);
       this.autoMinutesDebounceTimerId = -1;
     }
-    if (this.autoMinutesCancelHandle !== null) {
-      try {
-        this.autoMinutesCancelHandle.cancel();
-      } catch (cErr) {
-        CohavoraLogger.debug(LOG_TAG, 'cancelAiMeetingMinutes', CohavoraLogger.formatSafeError(cErr as Object));
-      }
-      this.autoMinutesCancelHandle = null;
+  }
+
+  private cancelMinutesGenerator(request: AutoMinutesRequest): void {
+    try {
+      request.handle.cancel();
+    } catch (cErr) {
+      CohavoraLogger.debug(LOG_TAG, 'cancelAiMeetingMinutes', CohavoraLogger.formatSafeError(cErr as Object));
     }
-    this.autoMinutesInFlight = false;
-    if (this.host.getMinutesGenerating()) {
+  }
+
+  private releaseForegroundMinutes(keepFinal: boolean): void {
+    const current: AutoMinutesRequest | null = this.autoMinutesRequest;
+    if (current === null) return;
+    // A final snapshot belongs to its original meeting even after the next meeting starts.
+    // A cancelled generator, on the other hand, must not publish even a local fallback.
+    this.autoMinutesRequest = null;
+    if (keepFinal && current.finalSnapshot && current.scope === this.currentMinutesScopeKey()) {
+      this.backgroundFinalMinutes.add(current);
+    } else {
+      this.cancelMinutesGenerator(current);
+    }
+  }
+
+  private clearMinutesBusy(): void {
+    if (this.autoMinutesRequest === null && this.host.getMinutesGenerating()) {
       this.host.patchCopilotState({ minutesGenerating: false });
     }
+  }
+
+  public cancelAiMeetingMinutes(): void {
+    this.clearAutoMinutesDebounce();
+    this.releaseForegroundMinutes(false);
+    this.backgroundFinalMinutes.forEach((request: AutoMinutesRequest): void => {
+      this.cancelMinutesGenerator(request);
+    });
+    this.backgroundFinalMinutes.clear();
+    this.clearMinutesBusy();
   }
 
   private resetAutoMinutesTracking(): void {
     this.lastAutoMinutesMeetingId = '';
     this.lastAutoMinutesChatCount = 0;
     this.lastAutoMinutesTranscriptSig = '';
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-      this.autoMinutesDebounceTimerId = -1;
+    this.clearAutoMinutesDebounce();
+    if (this.autoMinutesRequest !== null && !this.autoMinutesRequest.finalSnapshot) {
+      this.releaseForegroundMinutes(false);
+      this.clearMinutesBusy();
+    }
+  }
+
+  private trackAutoMinutesMeeting(meetingId: string): void {
+    if (meetingId === this.lastAutoMinutesMeetingId) return;
+    this.lastAutoMinutesMeetingId = meetingId;
+    this.lastAutoMinutesChatCount = 0;
+    this.lastAutoMinutesTranscriptSig = '';
+    if (this.autoMinutesRequest !== null && (this.autoMinutesRequest.finalSnapshot ||
+      this.autoMinutesRequest.meetingId !== meetingId)) {
+      this.releaseForegroundMinutes(true);
+      this.clearMinutesBusy();
     }
   }
 
@@ -1415,11 +1474,7 @@ export class CopilotSessionCoordinator {
     if (!mState.connected || mState.meetingId.length === 0) {
       return;
     }
-    if (mState.meetingId !== this.lastAutoMinutesMeetingId) {
-      this.lastAutoMinutesMeetingId = mState.meetingId;
-      this.lastAutoMinutesChatCount = 0;
-      this.lastAutoMinutesTranscriptSig = '';
-    }
+    this.trackAutoMinutesMeeting(mState.meetingId);
     if (segments.length === 0) {
       return;
     }
@@ -1432,12 +1487,9 @@ export class CopilotSessionCoordinator {
   }
 
   public handleChatActivityForAutoMinutes(mState: MeetingUiState, nextInMeeting: boolean): void {
-    if (nextInMeeting && mState.connected && this.host.getSettings().copilotAutoMinutes) {
-      if (mState.meetingId !== this.lastAutoMinutesMeetingId) {
-        this.lastAutoMinutesMeetingId = mState.meetingId;
-        this.lastAutoMinutesChatCount = 0;
-        this.lastAutoMinutesTranscriptSig = '';
-      }
+    if (nextInMeeting && mState.connected) {
+      this.trackAutoMinutesMeeting(mState.meetingId);
+      if (!this.host.getSettings().copilotAutoMinutes) return;
       const chatCount: number = mState.chatMessages.length;
       if (chatCount > 0 && chatCount > this.lastAutoMinutesChatCount) {
         this.lastAutoMinutesChatCount = chatCount;
@@ -1449,28 +1501,57 @@ export class CopilotSessionCoordinator {
   }
 
   private scheduleAutoMeetingMinutesRefresh(): void {
-    if (this.autoMinutesDebounceTimerId >= 0) {
-      clearTimeout(this.autoMinutesDebounceTimerId);
-    }
+    this.clearAutoMinutesDebounce();
+    const revision: number = this.autoMinutesTimerRevision;
+    const scope: string = this.currentMinutesScopeKey();
+    const meetingId: string = this.lastAutoMinutesMeetingId;
     this.autoMinutesDebounceTimerId = setTimeout(() => {
+      if (revision !== this.autoMinutesTimerRevision) return;
       this.autoMinutesDebounceTimerId = -1;
-      if (this.host.isInMeeting() && this.host.getSettings().copilotAutoMinutes) {
-        this.runAutoMeetingMinutes(this.meetingEngine.getState(), false);
-      }
+      this.refreshAutoMinutesIfCurrent(scope, meetingId);
     }, AUTO_MINUTES_DEBOUNCE_MS);
   }
 
+  private refreshAutoMinutesIfCurrent(scope: string, meetingId: string): void {
+    if (!this.host.isInMeeting() || scope !== this.currentMinutesScopeKey()) return;
+    const state: MeetingUiState = this.meetingEngine.getState();
+    if (state.connected && state.meetingId === meetingId) {
+      this.runAutoMeetingMinutes(state, false);
+    }
+  }
+
+  private ownsAutoMinutes(request: AutoMinutesRequest): boolean {
+    return request === this.autoMinutesRequest || this.backgroundFinalMinutes.has(request);
+  }
+
+  private canSaveAutoMinutes(request: AutoMinutesRequest): boolean {
+    if (!this.ownsAutoMinutes(request) || request.scope !== this.currentMinutesScopeKey()) return false;
+    if (request.finalSnapshot) return true;
+    return request.pendingMeetingId.length === 0 && this.host.isInMeeting() &&
+      this.meetingEngine.getState().meetingId === request.meetingId;
+  }
+
   public autoSaveMeetingMinutesIfEnabled(snap: MeetingUiState): void {
+    this.clearAutoMinutesDebounce();
     this.runAutoMeetingMinutes(snap, true);
   }
 
   private runAutoMeetingMinutes(snap: MeetingUiState, showSavedBanner: boolean): void {
     const s: UserSettings = this.host.getSettings();
-    if (!s.copilotAutoMinutes || this.autoMinutesInFlight) {
+    if (!s.copilotAutoMinutes || snap.meetingId.length === 0 ||
+      (snap.transcripts.length === 0 && snap.chatMessages.length === 0)) {
       return;
     }
-    if (snap.transcripts.length === 0 && snap.chatMessages.length === 0) {
-      return;
+    const scope: string = this.currentMinutesScopeKey();
+    const current: AutoMinutesRequest | null = this.autoMinutesRequest;
+    if (current !== null) {
+      if (!showSavedBanner && !current.finalSnapshot && current.scope === scope &&
+        current.meetingId === snap.meetingId) {
+        // Coalesce refreshes, then read the latest state once the current request settles.
+        current.pendingMeetingId = snap.meetingId;
+        return;
+      }
+      this.releaseForegroundMinutes(true);
     }
     const segCopy = snap.transcripts.slice();
     const chatCopy = snap.chatMessages.slice();
@@ -1484,23 +1565,28 @@ export class CopilotSessionCoordinator {
     const model: string = activeProf.model.trim().length > 0
       ? activeProf.model.trim()
       : s.assistantModel.trim();
-    const allowCloud: boolean = !snap.e2eeEnabled;
-
-    const cancelHandle: StreamCancelHandle = { cancel: () => {} };
-    this.autoMinutesCancelHandle = cancelHandle;
-    this.autoMinutesInFlight = true;
+    const encrypted: boolean = snap.e2eeEnabled;
+    const request: AutoMinutesRequest = {
+      handle: { cancel: () => {} },
+      scope: scope,
+      meetingId: meetingId,
+      finalSnapshot: showSavedBanner,
+      pendingMeetingId: ''
+    };
+    this.autoMinutesRequest = request;
     this.host.patchCopilotState({
       minutesGenerating: true,
       minutesErrorText: ''
     });
 
+    if (!this.ownsAutoMinutes(request)) return;
     AiMeetingMinutes.generate(
       title,
       segCopy,
       ep,
       key,
       model,
-      (): boolean => allowCloud,
+      (): boolean => !encrypted,
       chatCopy,
       {
         protocol: activeProf.protocol,
@@ -1510,21 +1596,26 @@ export class CopilotSessionCoordinator {
         reasoningEffort: activeProf.reasoningEffort,
         temperature: activeProf.temperature,
         meetingNumber: snap.meetingNumber,
-        cancelHandle: cancelHandle
+        cancelHandle: request.handle
       }
     ).then((minutes: StructuredMeetingMinutes) => {
+      if (!this.canSaveAutoMinutes(request)) return;
       const allowEncrypted: boolean = this.host.getSettings().persistEncryptedMeetingHistory;
       const savedItem: SavedMeetingMinutesItem = AiMeetingMinutes.buildSavedItem(
         meetingId,
         minutes,
-        snap.e2eeEnabled
+        encrypted
       );
       const updated: Array<SavedMeetingMinutesItem> = this.minutesHistoryStore.saveItem(
         this.context.filesDir,
         savedItem,
-        this.currentMinutesScopeKey(),
+        scope,
         allowEncrypted
       );
+      if (request !== this.autoMinutesRequest) {
+        this.host.patchCopilotState({ savedMinutesList: updated });
+        return;
+      }
       const sourceLabel: string =
         minutes.minutesSource === MeetingMinutesSource.AI_GENERATED || minutes.source === 'llm_enhanced'
           ? AppStrings.get('minutes_source_ai')
@@ -1536,23 +1627,28 @@ export class CopilotSessionCoordinator {
         : '';
       this.host.patchCopilotState({
         savedMinutesList: updated,
-        minutesGenerating: false,
         minutesErrorText: errMsg,
         minutesSourceLabel: sourceLabel,
         statusBannerText: showSavedBanner ? AppStrings.get('minutes_auto_saved') : undefined
       });
     }).catch((err: Error) => {
+      if (!this.canSaveAutoMinutes(request)) return;
       CohavoraLogger.warn(LOG_TAG, 'runAutoMeetingMinutes', err as Object);
+      if (request !== this.autoMinutesRequest) return;
       const msg: string = err instanceof Error ? err.message : String(err);
       this.host.patchCopilotState({
-        minutesGenerating: false,
         minutesErrorText: msg.trim().length > 0
           ? AppStrings.format('minutes_cloud_failed_notice', msg.trim())
           : ''
       });
     }).finally(() => {
-      this.autoMinutesInFlight = false;
-      this.autoMinutesCancelHandle = null;
+      this.backgroundFinalMinutes.delete(request);
+      if (request !== this.autoMinutesRequest) return;
+      this.autoMinutesRequest = null;
+      if (request.pendingMeetingId.length > 0) {
+        this.refreshAutoMinutesIfCurrent(scope, request.pendingMeetingId);
+      }
+      this.clearMinutesBusy();
     });
   }
 

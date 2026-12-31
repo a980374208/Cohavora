@@ -17,6 +17,7 @@ import {
   FriendRequestStatus,
   UserSettings,
   VoiceInputTarget,
+  WorkspaceMode,
   copyUserSettings,
   isGuestAuthSession,
   isLocalOnlyGuestAuthSession
@@ -42,6 +43,7 @@ import {
 import { LoginScreen } from 'feature_auth';
 import { HomeScreen } from 'feature_home';
 import { ContactsScreen } from 'feature_contacts';
+import { ChannelRootScreen } from 'feature_channel';
 import { SettingsScreen, SettingsCallbacks, createDefaultSettingsCallbacks } from 'feature_settings';
 import {
   MeetingScreen,
@@ -373,6 +375,9 @@ struct Index {
   };
   private readonly handleOpenMeetingSettings = (): void => {
     this.controller?.openMeetingSettings();
+  };
+  private readonly handleCloseChannelSettings = (): void => {
+    this.controller?.closeChannelSettingsOverlay();
   };
   private readonly handleRemoveParticipantRest = (targetId: string): void => {
     this.controller?.removeMeetingParticipant(targetId).catch((err: Object) => {
@@ -1671,6 +1676,9 @@ struct Index {
               biometricAvailable: this.snapshot.biometricAvailable,
               biometricProtected: this.snapshot.biometricProtected,
               biometricBusy: this.snapshot.biometricToggleBusy,
+              activeWorkspaceMode: this.snapshot.activeWorkspaceMode,
+              restartErrorText: this.snapshot.workspaceRestartError,
+              restartingBusy: this.snapshot.workspaceRestartBusy,
               callbacks: this.pageSettingsCallbacks
             })
             .width('100%')
@@ -1726,6 +1734,82 @@ struct Index {
               .combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
               .animation({ curve: curves.springMotion(0.32, 0.88) })
           )
+        } else if (this.snapshot.activeWorkspaceMode === WorkspaceMode.CHANNEL) {
+          ChannelRootScreen({
+            workspaceController: this.controller.channelWorkspaceController,
+            session: this.snapshot.session,
+            profile: this.snapshot.profile,
+            directory: this.snapshot.directory,
+            presence: this.snapshot.presence,
+            settings: this.snapshot.settings,
+            settingsPendingRestart: this.snapshot.workspaceModeRestartPending,
+            hostCallbacks: this.controller.getChannelHostCallbacks()
+          })
+            .width('100%')
+            .height('100%')
+
+          if (this.snapshot.channelSettingsOverlayVisible) {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Column() {
+                SettingsScreen({
+                  isTabActive: true,
+                  settings: this.snapshot.settings,
+                  displayName: this.resolveDisplayName(this.snapshot),
+                  accountEmail: this.resolveAccountEmail(this.snapshot),
+                  accountPhone: this.snapshot.profile !== null ? this.snapshot.profile.phoneNumber : '',
+                  accountSignature:
+                    this.snapshot.profile !== null && this.snapshot.profile.signature !== undefined
+                      ? this.snapshot.profile.signature
+                      : '',
+                  userId: this.snapshot.session !== null ? this.snapshot.session.userId : '',
+                  canChangePassword:
+                    this.snapshot.session !== null &&
+                    this.snapshot.session.imToken.length > 0 &&
+                    !isGuestAuthSession(this.snapshot.session),
+                  meetingEngine: this.controller.getMeetingEngine(),
+                  navRequest: this.snapshot.settingsNavRequest ?? undefined,
+                  resetToRootNonce: this.snapshot.settingsResetToRootNonce,
+                  bottomNavInsetVp: 0,
+                  appVersion: this.snapshot.appVersion,
+                  shareConfig: this.snapshot.shareOptions,
+                  updateState: this.snapshot.updateState,
+                  hasChatSecret: this.snapshot.hasChatSecret,
+                  hasSpeechSecret: this.snapshot.hasSpeechSecret,
+                  savedChatKeyMismatch: this.snapshot.savedChatKeyMismatch,
+                  chatProbeResult: this.snapshot.chatProbeResult,
+                  speechProbeResult: this.snapshot.speechProbeResult,
+                  returnToCallerOnBack: true,
+                  biometricAvailable: this.snapshot.biometricAvailable,
+                  biometricProtected: this.snapshot.biometricProtected,
+                  biometricBusy: this.snapshot.biometricToggleBusy,
+                  activeWorkspaceMode: this.snapshot.activeWorkspaceMode,
+                  restartErrorText: this.snapshot.workspaceRestartError,
+                  restartingBusy: this.snapshot.workspaceRestartBusy,
+                  callbacks: this.pageSettingsCallbacks
+                })
+                  .width('100%')
+                  .height('100%')
+              }
+              .width('100%')
+              .height('100%')
+              .backgroundColor(paletteForMode(this.themeMode).bg)
+
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(16)
+                  .fontColor([paletteForMode(this.themeMode).text])
+                  .accessibilityLevel('no')
+              }
+              .width(34)
+              .height(34)
+              .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
+              .margin({ top: this.topAvoidInsetVp + 12, right: 16 })
+              .accessibilityText(AppStrings.get('action_close'))
+              .onClick(this.handleCloseChannelSettings)
+            }
+            .width('100%')
+            .height('100%')
+          }
         } else {
           // Layer 1: Persistent Lobby kept mounted across meetings via Visibility.None
           if (this.isExpandedLayout) {
@@ -1739,6 +1823,7 @@ struct Index {
                 meetingLabel: EntryStrings.tabMeeting(),
                 settingsLabel: EntryStrings.tabSettings(),
                 contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
+                settingsPendingRestart: this.snapshot.workspaceModeRestartPending,
                 onSelectTab: this.handleSelectNavTab
               })
                 .visibility(this.shouldShowNavBar(this.snapshot) ? Visibility.Visible : Visibility.None)
@@ -1774,6 +1859,7 @@ struct Index {
               meetingLabel: EntryStrings.tabMeeting(),
               settingsLabel: EntryStrings.tabSettings(),
               contactsBadgeCount: this.pendingFriendRequestCount(this.snapshot),
+              settingsPendingRestart: this.snapshot.workspaceModeRestartPending,
               onSelectTab: this.handleSelectNavTab
             })
               .visibility(this.shouldShowNavBar(this.snapshot) ? Visibility.Visible : Visibility.None)

@@ -11,11 +11,11 @@ const WRITE_CHUNK_BYTES: number = 262144;
 
 export class CustomThemePersistence {
   private fileSeq: number = 0;
-  private persistChain: Promise<void> = Promise.resolve();
+  private static persistChain: Promise<void> = Promise.resolve();
 
   private enqueuePersist<T>(op: () => Promise<T>): Promise<T> {
-    const run: Promise<T> = this.persistChain.then(op, op);
-    this.persistChain = run.then(
+    const run: Promise<T> = CustomThemePersistence.persistChain.then(op, op);
+    CustomThemePersistence.persistChain = run.then(
       (): void => {
       },
       (): void => {
@@ -233,17 +233,29 @@ export class CustomThemePersistence {
   public clearPersistedThemeAsync(
     dir: string,
     reqSeq: number,
-    getCurrentSeq: () => number
+    getCurrentSeq: () => number,
+    onCommit: () => void
   ): Promise<boolean> {
     return this.enqueuePersist<boolean>(async (): Promise<boolean> => {
       if (reqSeq !== getCurrentSeq()) {
         return false;
       }
-      const ok: boolean = await this.writeAtomicBytesAsync(dir, POINTER_FILE, this.encodeUtf8Bytes('none'));
-      if (ok) {
-        await this.sweepOldThemeFilesAsync(dir, null);
+      const previous = await this.readPreviousPointerAsync(dir);
+      if (reqSeq !== getCurrentSeq()) return false;
+      if (!await this.writeAtomicBytesAsync(dir, POINTER_FILE, this.encodeUtf8Bytes('none'))) return false;
+      if (reqSeq !== getCurrentSeq()) {
+        await this.rollbackPointerAsync(dir, previous);
+        return false;
       }
-      return ok;
+      // Publish the tombstone before yielding to cleanup or a later selection.
+      try {
+        onCommit();
+      } catch (_) {
+        await this.rollbackPointerAsync(dir, previous);
+        return false;
+      }
+      await this.sweepOldThemeFilesAsync(dir, null);
+      return true;
     });
   }
 }

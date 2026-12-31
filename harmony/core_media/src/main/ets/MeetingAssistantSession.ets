@@ -487,14 +487,22 @@ export class MeetingAssistantSession {
     this.sessionSummariesDirty = true;
   }
 
+  private touchSession(session: ManagedCopilotSession): void {
+    session.updatedAtMs = Date.now();
+    // Keep most recently used first even when two updates share a timestamp.
+    const index: number = this.sessions.indexOf(session);
+    if (index > 0) {
+      this.sessions.splice(index, 1);
+      this.sessions.unshift(session);
+    }
+    this.invalidateSessionSummaries();
+  }
+
   private getSessionSummaries(): Array<CopilotSessionSummaryUi> {
     if (this.sessionSummariesDirty) {
-      const sorted: Array<ManagedCopilotSession> = this.sessions.slice().sort(
-        (a: ManagedCopilotSession, b: ManagedCopilotSession): number => b.updatedAtMs - a.updatedAtMs
-      );
       const next: Array<CopilotSessionSummaryUi> = [];
-      for (let i: number = 0; i < sorted.length; i++) {
-        const s: ManagedCopilotSession = sorted[i];
+      for (let i: number = 0; i < this.sessions.length; i++) {
+        const s: ManagedCopilotSession = this.sessions[i];
         next.push({
           id: s.id,
           title: s.title,
@@ -509,13 +517,9 @@ export class MeetingAssistantSession {
   }
 
   public exportPersistedState(): PersistedCopilotState {
-    const sorted: Array<ManagedCopilotSession> = this.sessions.slice().sort(
-      (a: ManagedCopilotSession, b: ManagedCopilotSession): number => b.updatedAtMs - a.updatedAtMs
-    );
     const outSessions: Array<PersistedCopilotSession> = [];
-    const cap: number = Math.min(sorted.length, MAX_SESSIONS);
-    for (let i: number = 0; i < cap; i++) {
-      const s: ManagedCopilotSession = sorted[i];
+    for (let i: number = 0; i < this.sessions.length; i++) {
+      const s: ManagedCopilotSession = this.sessions[i];
       const msgsCopy: Array<CopilotMessageUi> = [];
       const startIdx: number = Math.max(0, s.uiMessages.length - MAX_MESSAGES_PER_SESSION);
       for (let j: number = startIdx; j < s.uiMessages.length; j++) {
@@ -535,10 +539,13 @@ export class MeetingAssistantSession {
   }
 
   public restorePersistedState(state: PersistedCopilotState): void {
-    this.abortActiveStreamOnly();
+    this.cancelActiveTurnInternal('');
+    this.lastDispatchContext = null;
     this.expireAllPendingActions('Action expired after restoring session history.');
     this.sessions = [];
-    const loaded: Array<PersistedCopilotSession> = state.sessions;
+    const loaded: Array<PersistedCopilotSession> = state.sessions.slice().sort(
+      (a: PersistedCopilotSession, b: PersistedCopilotSession): number => b.updatedAtMs - a.updatedAtMs
+    );
     const cap: number = Math.min(loaded.length, MAX_SESSIONS);
     for (let i: number = 0; i < cap; i++) {
       const raw: PersistedCopilotSession = loaded[i];
@@ -633,8 +640,7 @@ export class MeetingAssistantSession {
       return false;
     }
     target.title = cleanTitle;
-    target.updatedAtMs = Date.now();
-    this.invalidateSessionSummaries();
+    this.touchSession(target);
     this.notify();
     this.notifyPersistence();
     return true;
@@ -662,7 +668,6 @@ export class MeetingAssistantSession {
       this.sessions.push(this.createFreshSessionObject());
     }
     if (deletingActive) {
-      this.sessions.sort((a: ManagedCopilotSession, b: ManagedCopilotSession): number => b.updatedAtMs - a.updatedAtMs);
       this.activeSessionId = this.sessions[0].id;
       this.followupSuggestions = [];
       this.statusText = '';
@@ -680,10 +685,9 @@ export class MeetingAssistantSession {
     active.uiMessages = [];
     active.turns = [];
     active.title = MeetingAssistantSession.defaultSessionTitle();
-    active.updatedAtMs = Date.now();
+    this.touchSession(active);
     this.followupSuggestions = [];
     this.statusText = '';
-    this.invalidateSessionSummaries();
     this.notify();
     this.notifyPersistence();
   }
@@ -910,7 +914,7 @@ export class MeetingAssistantSession {
       failedOrCancelled: false,
       contextChips: effectiveChips.slice()
     });
-    session.updatedAtMs = Date.now();
+    this.touchSession(session);
     if (
       session.title.trim().length === 0 ||
       session.title === MeetingAssistantSession.defaultSessionTitle() ||
@@ -918,7 +922,6 @@ export class MeetingAssistantSession {
     ) {
       session.title = this.deriveSessionTitle(session.uiMessages);
     }
-    this.invalidateSessionSummaries();
 
     if (!AiStreamingTransport.isValidProfileConfig(profile, apiKey)) {
       this.busy = false;
@@ -1110,8 +1113,7 @@ export class MeetingAssistantSession {
         safeResult,
         succeeded ? 'done' : 'failed'
       );
-      session.updatedAtMs = Date.now();
-      this.invalidateSessionSummaries();
+      this.touchSession(session);
     }
 
     const round: PendingRoundState | null = this.activePendingRound;
@@ -1188,8 +1190,7 @@ export class MeetingAssistantSession {
       if (session !== null) {
         this.updateToolTurnByPendingId(session, actionId, '{"ok":false,"status":"rejected_by_user"}');
         this.updateUiPendingAndStep(session, assistantMsgId, actionId, 'rejected', '', 'rejected');
-        session.updatedAtMs = Date.now();
-        this.invalidateSessionSummaries();
+        this.touchSession(session);
       }
       const round: PendingRoundState | null = this.activePendingRound;
       if (round !== null && round.roundId === ctx.roundId) {
@@ -1693,8 +1694,7 @@ export class MeetingAssistantSession {
       apiKey: effKey,
       executor: executor
     };
-    session.updatedAtMs = Date.now();
-    this.invalidateSessionSummaries();
+    this.touchSession(session);
     this.followupSuggestions = [];
     this.busy = true;
     this.notify();
@@ -1832,6 +1832,9 @@ export class MeetingAssistantSession {
         });
       }
       this.notify();
+      if (myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
+        return this.createFallbackErrorMsg(MeetingAssistantSession.stoppedLabel());
+      }
 
       let thinkingStartMs: number = 0;
       let thinkingFrozen: boolean = false;
@@ -1959,10 +1962,10 @@ export class MeetingAssistantSession {
             } else if (this.streamFlushTimerId < 0) {
               const waitMs: number = Math.max(1, STREAM_THROTTLE_MS - elapsed);
               this.streamFlushTimerId = setTimeout((): void => {
-                this.streamFlushTimerId = -1;
                 if (streamSettled || myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
                   return;
                 }
+                this.streamFlushTimerId = -1;
                 hasEmittedDelta = true;
                 lastEmitMs = Date.now();
                 flushStreamDelta();
@@ -1970,9 +1973,12 @@ export class MeetingAssistantSession {
             }
           },
           (msg: StreamCompletedMessage | null, errText: string): void => {
+            if (streamSettled) return;
             streamSettled = true;
-            this.cancelStreamFlushTimer();
-            this.activeStreamHandle = null;
+            if (myGen === this.sessionGeneration && session.id === this.activeSessionId) {
+              this.cancelStreamFlushTimer();
+              this.activeStreamHandle = null;
+            }
             completedMsg = msg;
             streamError = errText;
             resolve();
@@ -1981,15 +1987,21 @@ export class MeetingAssistantSession {
           !allowToolRound
         );
         if (myGen === this.sessionGeneration && session.id === this.activeSessionId && !streamSettled) {
-          this.activeStreamHandle = handle;
-        } else {
-          this.cancelStreamFlushTimer();
-          handle.cancel();
+          // Cancellation need not yield a final transport callback. Retire our own
+          // awaiter first so late callbacks cannot clear a replacement stream.
+          this.activeStreamHandle = {
+            cancel: (): void => {
+              streamSettled = true;
+              resolve();
+              handle.cancel();
+            }
+          };
+        } else if (!streamSettled) {
+          streamSettled = true;
           resolve();
+          handle.cancel();
         }
       });
-
-      this.cancelStreamFlushTimer();
 
       if (myGen !== this.sessionGeneration || session.id !== this.activeSessionId) {
         return this.findUiMessageInSession(session, assistantMsgId) ??
@@ -2027,8 +2039,7 @@ export class MeetingAssistantSession {
         };
         this.updateUiMessageInSession(session, errTurn);
         this.busy = false;
-        session.updatedAtMs = Date.now();
-        this.invalidateSessionSummaries();
+        this.touchSession(session);
         this.notify();
         this.notifyPersistence();
         return errTurn;
@@ -2123,8 +2134,7 @@ export class MeetingAssistantSession {
         };
         this.updateUiMessageInSession(session, finalMsg);
         this.busy = false;
-        session.updatedAtMs = Date.now();
-        this.invalidateSessionSummaries();
+        this.touchSession(session);
         this.notify();
         this.notifyPersistence();
         return finalMsg;
@@ -2474,8 +2484,7 @@ export class MeetingAssistantSession {
         };
         this.updateUiMessageInSession(session, pausedMsg);
         this.busy = false;
-        session.updatedAtMs = Date.now();
-        this.invalidateSessionSummaries();
+        this.touchSession(session);
         this.notify();
         this.notifyPersistence();
         return pausedMsg;
@@ -2514,8 +2523,7 @@ export class MeetingAssistantSession {
     };
     this.updateUiMessageInSession(session, finalMsg);
     this.busy = false;
-    session.updatedAtMs = Date.now();
-    this.invalidateSessionSummaries();
+    this.touchSession(session);
     this.notify();
     this.notifyPersistence();
     return finalMsg;
@@ -2836,13 +2844,14 @@ export class MeetingAssistantSession {
 
   private abortActiveStreamOnly(): void {
     this.cancelStreamFlushTimer();
-    if (this.activeStreamHandle !== null) {
+    const handle: StreamCancelHandle | null = this.activeStreamHandle;
+    this.activeStreamHandle = null;
+    if (handle !== null) {
       try {
-        this.activeStreamHandle.cancel();
+        handle.cancel();
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'abortActiveStreamOnly.cancel', CohavoraLogger.formatSafeError(err as Object));
       }
-      this.activeStreamHandle = null;
     }
   }
 

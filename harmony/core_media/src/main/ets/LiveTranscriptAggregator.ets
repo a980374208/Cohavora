@@ -11,6 +11,24 @@ const LOG_TAG: string = 'LiveTranscript';
 const MAX_SEGMENTS: number = 400;
 const PARTIAL_NOTIFY_THROTTLE_MS: number = 80;
 
+// The native upsert key is (identity, segmentId). Frame the SID by length so
+// a delimiter inside either field is harmless. Escape legacy IDs in the same
+// namespace. Empty native IDs still ask the core to allocate a unique row.
+function aggregationKey(segmentId: string, speakerSid?: string): string {
+  const id = segmentId.trim();
+  if (!id || (speakerSid === undefined && !id.startsWith('@'))) return id;
+  return speakerSid === undefined ? '@-:' + id : '@' + speakerSid.length + ':' + speakerSid + id;
+}
+
+function externalSegmentId(key: string): string {
+  if (!key.startsWith('@')) return key;
+  if (key.startsWith('@-:')) return key.substring(3);
+  const separator = key.indexOf(':');
+  const length = Number(key.substring(1, separator));
+  return separator > 1 && Number.isSafeInteger(length) && length >= 0 && separator + 1 + length < key.length
+    ? key.substring(separator + 1 + length) : key;
+}
+
 /**
  * Aggregates live local & remote captions into an ordered transcript timeline
  * with in-place partial->final replacement and bilingual translation attachment.
@@ -57,8 +75,10 @@ export class LiveTranscriptAggregator {
       const mainText: string = JsonFieldReader.str(rec, 'text');
       const startMs: number = JsonFieldReader.num(rec, 'timestampMs', 0);
       const endMs: number = JsonFieldReader.num(rec, 'endTimeMs', startMs);
+      const key = JsonFieldReader.str(rec, 'segmentId');
       const seg: TranscriptSegment = {
-        segmentId: JsonFieldReader.str(rec, 'segmentId'),
+        segmentId: externalSegmentId(key),
+        aggregationKey: key,
         speakerIdentity: JsonFieldReader.str(rec, 'speakerIdentity'),
         speakerName: JsonFieldReader.str(rec, 'speakerName'),
         text: mainText,
@@ -104,7 +124,8 @@ export class LiveTranscriptAggregator {
     if (
       lastIdx >= 0 &&
       !existing[lastIdx].isFinal &&
-      existing[lastIdx].speakerIdentity === speakerIdentity
+      existing[lastIdx].speakerIdentity === speakerIdentity &&
+      existing[lastIdx].aggregationKey === aggregationKey(existing[lastIdx].segmentId)
     ) {
       seqId = this.seqCounter;
       segmentId = existing[lastIdx].segmentId;
@@ -121,7 +142,7 @@ export class LiveTranscriptAggregator {
     BusinessNativeBridge.transcriptIngestNative(
       this.nativeHandle,
       speakerIdentity,
-      segmentId,
+      aggregationKey(segmentId),
       clean,
       '',
       '',
@@ -181,7 +202,8 @@ export class LiveTranscriptAggregator {
     timestampMs: number,
     isFinal: boolean,
     isTranslated: boolean,
-    isLocal: boolean
+    isLocal: boolean,
+    speakerSid?: string
   ): boolean {
     const cleanText: string = text.trim();
     if (cleanText.length === 0) {
@@ -189,9 +211,9 @@ export class LiveTranscriptAggregator {
     }
     const effectiveSpeaker: string = speakerIdentity.length > 0 ? speakerIdentity : 'speaker';
     const effectiveName: string = speakerName.length > 0 ? speakerName : effectiveSpeaker;
-    const effectiveSegId: string = segmentId.length > 0
-      ? segmentId
-      : `seg_${effectiveSpeaker}_${timestampMs}`;
+    const effectiveSegId: string = speakerSid === undefined && segmentId.length === 0
+      ? `seg_${effectiveSpeaker}_${timestampMs}`
+      : aggregationKey(segmentId, speakerSid);
     const nowMs: number = timestampMs > 0 ? timestampMs : Date.now();
     if (this.destroyed) {
       return false;
@@ -225,7 +247,8 @@ export class LiveTranscriptAggregator {
     segmentId: string,
     translatedText: string,
     targetLanguage: string,
-    sourceText: string
+    sourceText: string,
+    speakerSid?: string
   ): boolean {
     if (this.destroyed) {
       return false;
@@ -236,10 +259,11 @@ export class LiveTranscriptAggregator {
     }
     const cleanSource: string = sourceText.trim();
     const existing: Array<TranscriptSegment> = this.getSegments();
+    const key = aggregationKey(segmentId, speakerSid);
     for (let i: number = existing.length - 1; i >= 0; i--) {
       const seg: TranscriptSegment = existing[i];
       if (
-        seg.segmentId === segmentId &&
+        seg.aggregationKey === key &&
         (speakerIdentity.length === 0 || seg.speakerIdentity === speakerIdentity)
       ) {
         const effSource: string = cleanSource.length > 0 ? cleanSource : seg.text;
@@ -248,7 +272,7 @@ export class LiveTranscriptAggregator {
         const changed: boolean = BusinessNativeBridge.transcriptIngestNative(
           this.nativeHandle,
           seg.speakerIdentity,
-          seg.segmentId,
+          key,
           cleanTrans,
           effSource,
           effSrcLang,

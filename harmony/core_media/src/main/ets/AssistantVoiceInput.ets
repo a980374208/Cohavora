@@ -185,6 +185,7 @@ export class AssistantVoiceInputController {
 
   private coreEngine: speechRecognizer.SpeechRecognitionEngine | null = null;
   private coreSessionId: string = '';
+  private coreCaptureEnding: boolean = false;
   private coreStopRequested: boolean = false;
   private coreCommittedAny: boolean = false;
   private corePendingBytes: Uint8Array = new Uint8Array(0);
@@ -192,6 +193,7 @@ export class AssistantVoiceInputController {
 
   private maxDurationTimerId: number = -1;
   private capturer: audio.AudioCapturer | null = null;
+  private captureRelease: Promise<void> | null = null;
   private recordingActive: boolean = false;
   private activeTapAttached: boolean = false;
   private smoothedAudioLevel: number = 0;
@@ -505,14 +507,13 @@ export class AssistantVoiceInputController {
       return;
     }
     const gen: number = this.sessionGen;
-    this.clearMaxDurationTimer();
-    await this.stopCaptureSources();
-
     if (!this.usingCloudBackend) {
       await this.finishSystemRecognizer(gen);
       return;
     }
-    await this.finishCloudRecording(gen);
+    this.clearMaxDurationTimer();
+    await this.stopCaptureSources();
+    if (this.sessionGen === gen) await this.finishCloudRecording(gen);
   }
 
   public async cancel(): Promise<void> {
@@ -559,6 +560,7 @@ export class AssistantVoiceInputController {
 
   private async startSystemRecognizer(gen: number, target: VoiceInputTarget): Promise<void> {
     this.usingCloudBackend = false;
+    this.coreCaptureEnding = false;
     this.coreStopRequested = false;
     this.coreCommittedAny = false;
     this.corePendingBytes = new Uint8Array(0);
@@ -661,7 +663,7 @@ export class AssistantVoiceInputController {
           }
           return;
         }
-        // Continuous dictation: if OS ended the current 60s window before stop(), restart if under time cap
+        // The OS may end the recognition window without a manual stop.
         const leftover: string = this.uiState.partialText.trim();
         if (leftover.length > 0) {
           this.coreCommittedAny = true;
@@ -735,8 +737,9 @@ export class AssistantVoiceInputController {
       return;
     }
 
+    if (this.coreCaptureEnding || this.coreSessionId !== sessionId) return;
     const capStarted: boolean = await this.startStandaloneAudioCapturer(gen);
-    if (this.sessionGen !== gen) {
+    if (this.sessionGen !== gen || this.coreCaptureEnding || this.coreSessionId !== sessionId) {
       return;
     }
     if (!capStarted) {
@@ -763,12 +766,14 @@ export class AssistantVoiceInputController {
   }
 
   private async finishSystemRecognizer(gen: number): Promise<void> {
-    if (this.sessionGen !== gen) {
-      return;
-    }
-    this.coreStopRequested = true;
+    if (this.sessionGen !== gen || this.coreCaptureEnding) return;
+    this.coreCaptureEnding = true;
+    this.clearMaxDurationTimer();
     const eng: speechRecognizer.SpeechRecognitionEngine | null = this.coreEngine;
     const sid: string = this.coreSessionId;
+    await this.stopCaptureSources();
+    if (this.sessionGen !== gen || this.coreEngine !== eng || this.coreSessionId !== sid) return;
+    this.coreStopRequested = true;
     if (eng === null || sid.length === 0) {
       this.resetToIdle();
       return;
@@ -802,6 +807,7 @@ export class AssistantVoiceInputController {
       CohavoraLogger.debug(LOG_TAG, 'stopSystemRecognizer.finish', CohavoraLogger.formatSafeError(err as Object));
     }
 
+    if (this.sessionGen !== gen || this.coreEngine !== eng || this.coreSessionId !== sid) return;
     this.clearStopTimeout();
     this.stopTimeoutTimerId = setTimeout(() => {
       this.stopTimeoutTimerId = -1;
@@ -1027,6 +1033,8 @@ export class AssistantVoiceInputController {
   }
 
   private async startStandaloneAudioCapturer(gen: number): Promise<boolean> {
+    const current = (): boolean => this.sessionGen === gen &&
+      (this.usingCloudBackend || (!this.coreCaptureEnding && this.coreSessionId.length > 0));
     const streamInfo: audio.AudioStreamInfo = {
       samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000,
       channels: audio.AudioChannel.CHANNEL_1,
@@ -1038,6 +1046,7 @@ export class AssistantVoiceInputController {
       audio.SourceType.SOURCE_TYPE_MIC
     ];
     for (let i: number = 0; i < sources.length; i++) {
+      if (!current()) return false;
       let created: audio.AudioCapturer | null = null;
       try {
         created = await audio.createAudioCapturer({
@@ -1047,7 +1056,7 @@ export class AssistantVoiceInputController {
             capturerFlags: 0
           }
         });
-        if (this.sessionGen !== gen) {
+        if (!current()) {
           try {
             await created.release();
           } catch (err) {
@@ -1059,9 +1068,10 @@ export class AssistantVoiceInputController {
         this.recordingActive = true;
         created.on('readData', this.onCapturerReadData);
         await created.start();
-        return true;
+        return current() && this.capturer === created;
       } catch (err) {
         CohavoraLogger.warn(LOG_TAG, 'startStandaloneCapturer', err as Object);
+        if (!current() || (created !== null && this.capturer !== created)) return false;
         this.recordingActive = false;
         this.capturer = null;
         if (created !== null) {
@@ -1077,6 +1087,17 @@ export class AssistantVoiceInputController {
   }
 
   private async stopCaptureSources(): Promise<void> {
+    if (this.captureRelease !== null) return this.captureRelease;
+    const release = this.releaseCaptureSources();
+    this.captureRelease = release;
+    try {
+      await release;
+    } finally {
+      if (this.captureRelease === release) this.captureRelease = null;
+    }
+  }
+
+  private async releaseCaptureSources(): Promise<void> {
     this.recordingActive = false;
     if (this.activeTapAttached) {
       this.activeTapAttached = false;

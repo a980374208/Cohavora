@@ -1,8 +1,8 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-import { bundleManager, common } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
@@ -71,6 +71,8 @@ import {
   VideoEncoderMode,
   VoiceInputTarget,
   VoiceInputUiState,
+  WorkspaceMode,
+  workspaceModeToNativeCode,
   copyUserSettings,
   createDefaultUserSettings,
   createEmptyMeetingCatalog,
@@ -156,7 +158,11 @@ import {
 } from 'feature_share';
 import { ContactsCallbacks } from 'feature_contacts';
 import {
-  HomeCallbacks, scheduleItemKey, scheduleItemSameContent, historyRecordKey, historyRecordSameContent
+  ChannelHostBridgeCallbacks,
+  ChannelWorkspaceController
+} from 'feature_channel';
+import {
+  HomeCallbacks, ScheduledMeetingChanges, scheduleItemKey, scheduleItemSameContent, historyRecordKey, historyRecordSameContent
 } from 'feature_home';
 import { AuthBiometricHelper, BiometricTokenResult, LoginCallbacks } from 'feature_auth';
 import {
@@ -298,6 +304,11 @@ export interface SessionUiSnapshot {
   viewportPageSyncNonce: number;
   externalJoinPrefillCode: string;
   externalJoinPrefillNonce: number;
+  activeWorkspaceMode: WorkspaceMode;
+  workspaceModeRestartPending: boolean;
+  workspaceRestartError: string;
+  workspaceRestartBusy: boolean;
+  channelSettingsOverlayVisible: boolean;
 }
 
 const ENTRY_PREFS_NAME: string = 'cohavora_entry_host';
@@ -391,6 +402,11 @@ export interface SessionUiPatch {
   viewportPageSyncNonce?: number;
   externalJoinPrefillCode?: string;
   externalJoinPrefillNonce?: number;
+  activeWorkspaceMode?: WorkspaceMode;
+  workspaceModeRestartPending?: boolean;
+  workspaceRestartError?: string;
+  workspaceRestartBusy?: boolean;
+  channelSettingsOverlayVisible?: boolean;
 }
 
 export class AppSessionController
@@ -412,6 +428,8 @@ export class AppSessionController
   private readonly context: common.UIAbilityContext;
   private readonly hostPrefs: preferences.Preferences;
   private readonly settingsStore: AppSettingsStore;
+  private pendingSettings: UserSettings | null = null;
+  private confirmedSettings: UserSettings | null = null;
   private readonly aiSecretStore: AiSecretStore;
   private readonly aiHistoryStore: AiSessionHistoryStore;
   private readonly credentialStore: CredentialStore;
@@ -425,6 +443,7 @@ export class AppSessionController
   private readonly pipAndSubWindow: PipAndSubWindowController;
   private readonly pushStore: PushRegistrationStore;
   private readonly shareFloatingController: ScreenShareFloatingController;
+  private annotationRequestRevision: number = 0;
   private readonly updateController: OhosUpdateController = new OhosUpdateController();
   private readonly networkBoost: MeetingNetworkBoostController = new MeetingNetworkBoostController();
   private readonly automationHost: AutomationWsHost = new AutomationWsHost();
@@ -432,11 +451,16 @@ export class AppSessionController
   private readonly contactsCoord: ContactsDirectoryCoordinator;
   private readonly callCoord: CallVoipCoordinator;
   private readonly copilotCoord: CopilotSessionCoordinator;
+  public readonly channelWorkspaceController: ChannelWorkspaceController;
+  private readonly frozenActiveWorkspaceMode: WorkspaceMode;
+  private cachedChannelHostCallbacks: ChannelHostBridgeCallbacks | null = null;
 
   private lastMicTaskMuted: boolean = false;
   private lastShareTaskActive: boolean = false;
   private meetingVoiceOnlyMode: boolean = false;
   private meetingJoinOpGen: number = 0;
+  private channelTaskUpdate: Promise<void> = Promise.resolve();
+  private channelTaskRevision: number = 0;
   private pendingAdmissionMeetingId: string = '';
   private activeMeetingIsDirectLiveKit: boolean = false;
   private lastMeetingPipBindingSig: string = '';
@@ -582,8 +606,15 @@ export class AppSessionController
       this.meetingEngine,
       this
     );
+    this.channelWorkspaceController = new ChannelWorkspaceController(
+      this.httpClient,
+      this.eventStream,
+      this.meetingEngine,
+      this.settingsStore
+    );
 
     const initialSettings: UserSettings = this.settingsStore.load();
+    this.frozenActiveWorkspaceMode = initialSettings.workspaceMode;
     CohavoraTheme.setToneResolver((userTone: number, tonePolicy: number, bgRgb: number, meanLuma: number): number => {
       return KernelNativeBridge.resolveEffectiveTone(userTone, tonePolicy, bgRgb, meanLuma);
     });
@@ -681,7 +712,12 @@ export class AppSessionController
       viewportPageSyncLayoutMode: '',
       viewportPageSyncNonce: 0,
       externalJoinPrefillCode: '',
-      externalJoinPrefillNonce: 0
+      externalJoinPrefillNonce: 0,
+      activeWorkspaceMode: this.frozenActiveWorkspaceMode,
+      workspaceModeRestartPending: false,
+      workspaceRestartError: '',
+      workspaceRestartBusy: false,
+      channelSettingsOverlayVisible: false
     };
     this.snapshot.savedMinutesList = this.copilotCoord.loadInitialSavedMinutes();
     this.eventStream.setRecoverableAccessExpiredHandler((failedToken: string) => {
@@ -777,6 +813,11 @@ export class AppSessionController
           }
         )
       ) {
+        return;
+      }
+
+      if (this.frozenActiveWorkspaceMode === WorkspaceMode.CHANNEL) {
+        this.patchSnapshot({ meetingState: mState });
         return;
       }
 
@@ -928,6 +969,11 @@ export class AppSessionController
     });
 
     this.meetingEngine.setDisconnectNoticeListener((reasonCode: string, message: string) => {
+      if (this.channelWorkspaceController.isVoiceActiveOrConnecting()) {
+        // The engine's terminal state notification retires the owning channel.
+        this.patchSnapshot({ disconnectNoticeMessage: message });
+        return;
+      }
       if (this.snapshot.inMeeting || this.callCoord.getActiveCallId().length > 0) {
         const currentMeetingId: string = this.snapshot.meetingState.meetingId.length > 0
           ? this.snapshot.meetingState.meetingId
@@ -951,6 +997,7 @@ export class AppSessionController
         this.lastMeetingPipBindingSig = '';
         this.pipAndSubWindow.setOverlayState(null);
         this.pipAndSubWindow.setVideoTarget(null);
+        ++this.annotationRequestRevision;
         this.pipAndSubWindow.cleanupAll().catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'disconnect.cleanupPip', err);
         });
@@ -1040,6 +1087,12 @@ export class AppSessionController
       }
     };
     this.continuousTask.onToggleMute = () => {
+      if (this.channelWorkspaceController.isVoiceActiveOrConnecting()) {
+        this.channelWorkspaceController.toggleSelfMicMute().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.channelMute', err);
+        });
+        return;
+      }
       this.meetingEngine.toggleMicrophone(true).catch((err: Object) => {
         CohavoraLogger.warn(LOG_TAG, 'task.micToggle', err);
       });
@@ -1055,6 +1108,10 @@ export class AppSessionController
       if (this.callCoord.getActiveCallId().length > 0) {
         this.hangupCall().catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'task.hangupCall', err);
+        });
+      } else if (this.channelWorkspaceController.isVoiceActiveOrConnecting()) {
+        this.channelWorkspaceController.leaveActiveVoice().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'task.leaveChannel', err);
         });
       } else if (this.snapshot.inMeeting) {
         this.leaveOrEndMeeting(false).catch((err: Object) => {
@@ -1498,6 +1555,21 @@ export class AppSessionController
     const nextExternalJoinPrefillNonce: number = patch.externalJoinPrefillNonce !== undefined
       ? patch.externalJoinPrefillNonce
       : s.externalJoinPrefillNonce;
+    const nextActiveWorkspaceMode: WorkspaceMode = patch.activeWorkspaceMode !== undefined
+      ? patch.activeWorkspaceMode
+      : s.activeWorkspaceMode;
+    const nextWorkspaceModeRestartPending: boolean = patch.workspaceModeRestartPending !== undefined
+      ? patch.workspaceModeRestartPending
+      : s.workspaceModeRestartPending;
+    const nextWorkspaceRestartError: string = patch.workspaceRestartError !== undefined
+      ? patch.workspaceRestartError
+      : s.workspaceRestartError;
+    const nextWorkspaceRestartBusy: boolean = patch.workspaceRestartBusy !== undefined
+      ? patch.workspaceRestartBusy
+      : s.workspaceRestartBusy;
+    const nextChannelSettingsOverlayVisible: boolean = patch.channelSettingsOverlayVisible !== undefined
+      ? patch.channelSettingsOverlayVisible
+      : s.channelSettingsOverlayVisible;
 
     if (
       nextInitialized === s.initialized &&
@@ -1576,7 +1648,12 @@ export class AppSessionController
       nextViewportPageSyncLayoutMode === s.viewportPageSyncLayoutMode &&
       nextViewportPageSyncNonce === s.viewportPageSyncNonce &&
       nextExternalJoinPrefillCode === s.externalJoinPrefillCode &&
-      nextExternalJoinPrefillNonce === s.externalJoinPrefillNonce
+      nextExternalJoinPrefillNonce === s.externalJoinPrefillNonce &&
+      nextActiveWorkspaceMode === s.activeWorkspaceMode &&
+      nextWorkspaceModeRestartPending === s.workspaceModeRestartPending &&
+      nextWorkspaceRestartError === s.workspaceRestartError &&
+      nextWorkspaceRestartBusy === s.workspaceRestartBusy &&
+      nextChannelSettingsOverlayVisible === s.channelSettingsOverlayVisible
     ) {
       return;
     }
@@ -1658,7 +1735,12 @@ export class AppSessionController
       viewportPageSyncLayoutMode: nextViewportPageSyncLayoutMode,
       viewportPageSyncNonce: nextViewportPageSyncNonce,
       externalJoinPrefillCode: nextExternalJoinPrefillCode,
-      externalJoinPrefillNonce: nextExternalJoinPrefillNonce
+      externalJoinPrefillNonce: nextExternalJoinPrefillNonce,
+      activeWorkspaceMode: nextActiveWorkspaceMode,
+      workspaceModeRestartPending: nextWorkspaceModeRestartPending,
+      workspaceRestartError: nextWorkspaceRestartError,
+      workspaceRestartBusy: nextWorkspaceRestartBusy,
+      channelSettingsOverlayVisible: nextChannelSettingsOverlayVisible
     };
 
     if (this.snapshotBatchDepth > 0) {
@@ -1675,8 +1757,8 @@ export class AppSessionController
       return;
     }
     CohavoraTheme.syncEffectiveAppearanceMode();
-    if (effectMode === 'custom' && !loaded && this.snapshot.settings.visualEffectMode === 'custom') {
-      const next: UserSettings = copyUserSettings(this.snapshot.settings);
+    if (effectMode === 'custom' && !loaded && (this.pendingSettings ?? this.snapshot.settings).visualEffectMode === 'custom') {
+      const next: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
       next.visualEffectMode = 'off';
       await this.handleUpdateSettings(next);
       return;
@@ -2046,6 +2128,13 @@ export class AppSessionController
     }
     if (this.snapshot.activeRoute !== AppSecondaryRoute.NONE) {
       this.dismissSecondaryRoute();
+      return true;
+    }
+    if (this.snapshot.channelSettingsOverlayVisible) {
+      if (this.settingsBackHandler !== null && this.settingsBackHandler()) {
+        return true;
+      }
+      this.closeChannelSettingsOverlay();
       return true;
     }
     if (this.snapshot.activeTab === 'settings' && this.settingsBackHandler !== null) {
@@ -3038,11 +3127,15 @@ export class AppSessionController
     const effectiveUnbindPush: boolean = !wasGuest && unbindPush;
     const effectiveNotifyServer: boolean = notifyServer && !isLocalOnlyGuestAuthSession(oldSession);
     this.activeMeetingIsDirectLiveKit = false;
+    await this.channelWorkspaceController.leaveActiveVoice(false, 600);
+    this.channelWorkspaceController.resetForLogout();
+    this.meetingEngine.clearParticipantLocalAudioGains();
     this.networkBoost.deactivate();
     this.eventStream.stop();
     await this.meetingEngine.leaveMeeting('logout');
     await this.hangupCall();
     await this.continuousTask.stop();
+    ++this.annotationRequestRevision;
     await this.pipAndSubWindow.cleanupAll();
     await this.shareFloatingController.hide();
 
@@ -3171,6 +3264,7 @@ export class AppSessionController
         activeTab: 'home',
         settingsNavRequest: null,
         settingsInSubPage: false,
+        channelSettingsOverlayVisible: false,
         activeSessions: [],
         activeSessionsLoading: false,
         revokingSessionId: '',
@@ -3244,24 +3338,8 @@ export class AppSessionController
           CohavoraLogger.warn(LOG_TAG, 'homeCb.scheduleMeeting', err);
         });
       },
-      onUpdateScheduledMeeting: (
-        meetingId: string,
-        title: string,
-        startTimeMs: number,
-        durationMin: number,
-        password: string,
-        repeatType: string,
-        inviteeUserIds: Array<string>
-      ) => {
-        this.updateScheduledMeeting(
-          meetingId,
-          title,
-          startTimeMs,
-          durationMin,
-          password,
-          repeatType,
-          inviteeUserIds
-        ).catch((err: Object) => {
+      onUpdateScheduledMeeting: (meetingId: string, changes: ScheduledMeetingChanges) => {
+        this.updateScheduledMeeting(meetingId, changes).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'homeCb.updateScheduled', err);
         });
       },
@@ -3590,6 +3668,11 @@ export class AppSessionController
     return entered;
   }
 
+  private isMeetingLoginCurrent(session: AuthSession | null, revision: number): boolean {
+    // A proactive token refresh replaces AuthSession without changing the login.
+    return this.authRevision === revision && this.snapshot.session?.userId === session?.userId;
+  }
+
   private async createImmediateMeetingWithOptions(
     micOn: boolean,
     camOn: boolean,
@@ -3609,6 +3692,7 @@ export class AppSessionController
     this.activeMeetingIsDirectLiveKit = false;
     this.meetingJoinOpGen += 1;
     const opGen: number = this.meetingJoinOpGen;
+    const authRevision: number = this.authRevision;
     this.pendingAdmissionMeetingId = '';
     let resolvedKey: string = key.trim();
     if (e2eeRequired && resolvedKey.length === 0 && this.snapshot.settings.presetE2eeKey.trim().length > 0) {
@@ -3616,7 +3700,7 @@ export class AppSessionController
     }
     if (e2eeRequired && resolvedKey.length === 0) {
       resolvedKey = await this.askForRoomKey(EntryStrings.startQuickMeeting());
-      if (resolvedKey.length === 0 || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
+      if (resolvedKey.length === 0 || opGen !== this.meetingJoinOpGen || !this.isMeetingLoginCurrent(session, authRevision)) {
         return false;
       }
     }
@@ -3650,8 +3734,9 @@ export class AppSessionController
         '',
         e2eeRequired
       );
-      if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-        if (this.snapshot.session === session && res.ok && res.data !== null) {
+      if (!this.isMeetingLoginCurrent(session, authRevision)) return false;
+      if (opGen !== this.meetingJoinOpGen) {
+        if (res.ok && res.data !== null) {
           const lateMeetingId: string = res.data.meetingId.trim();
           if (lateMeetingId.length > 0 && !this.isSameMeetingActiveOrPending(lateMeetingId)) {
             this.notifyLeaveMeetingBestEffort(session, lateMeetingId);
@@ -3671,14 +3756,14 @@ export class AppSessionController
         resolvedKey,
         opGen
       );
-      if (!isGuestAuthSession(session)) {
+      if (opGen === this.meetingJoinOpGen && this.isMeetingLoginCurrent(session, authRevision) && !isGuestAuthSession(session)) {
         this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'createImmediate.refreshCatalog', err);
         });
       }
       return entered;
     } finally {
-      if (opGen === this.meetingJoinOpGen) {
+      if (opGen === this.meetingJoinOpGen && this.isMeetingLoginCurrent(session, authRevision)) {
         this.patchSnapshot({ actionBusy: false });
       }
     }
@@ -3704,6 +3789,7 @@ export class AppSessionController
     this.activeMeetingIsDirectLiveKit = false;
     this.meetingJoinOpGen += 1;
     const opGen: number = this.meetingJoinOpGen;
+    const authRevision: number = this.authRevision;
     this.pendingAdmissionMeetingId = cleanCode;
     this.patchSnapshot({ actionBusy: true });
     try {
@@ -3718,8 +3804,9 @@ export class AppSessionController
         joinBody,
         (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec, cleanCode)
       );
-      if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-        if (this.snapshot.session === session && joinRes.ok) {
+      if (!this.isMeetingLoginCurrent(session, authRevision)) return false;
+      if (opGen !== this.meetingJoinOpGen) {
+        if (joinRes.ok) {
           const lateMeetingId: string =
             (joinRes.data !== null && joinRes.data.meetingId.trim().length > 0)
               ? joinRes.data.meetingId.trim()
@@ -3745,15 +3832,14 @@ export class AppSessionController
           tokBody,
           (rec: Record<string, Object>) => OpenMeetingJsonParsers.parseLiveKitCredentials(rec, cleanCode)
         );
-        if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-          if (this.snapshot.session === session) {
-            const lateMeetingId: string =
-              (tokRes.ok && tokRes.data !== null && tokRes.data.meetingId.trim().length > 0)
-                ? tokRes.data.meetingId.trim()
-                : cleanCode;
-            if (lateMeetingId.length > 0 && !this.isSameMeetingActiveOrPending(lateMeetingId)) {
-              this.notifyLeaveMeetingBestEffort(session, lateMeetingId);
-            }
+        if (!this.isMeetingLoginCurrent(session, authRevision)) return false;
+        if (opGen !== this.meetingJoinOpGen) {
+          const lateMeetingId: string =
+            (tokRes.ok && tokRes.data !== null && tokRes.data.meetingId.trim().length > 0)
+              ? tokRes.data.meetingId.trim()
+              : cleanCode;
+          if (lateMeetingId.length > 0 && !this.isSameMeetingActiveOrPending(lateMeetingId)) {
+            this.notifyLeaveMeetingBestEffort(session, lateMeetingId);
           }
           return false;
         }
@@ -3773,7 +3859,7 @@ export class AppSessionController
         opGen
       );
     } finally {
-      if (opGen === this.meetingJoinOpGen) {
+      if (opGen === this.meetingJoinOpGen && this.isMeetingLoginCurrent(session, authRevision)) {
         this.pendingAdmissionMeetingId = '';
         this.patchSnapshot({ actionBusy: false });
       }
@@ -3859,6 +3945,8 @@ export class AppSessionController
       this.meetingJoinOpGen += 1;
       opGen = this.meetingJoinOpGen;
     }
+    const authRevision: number = this.authRevision;
+    const current = (): boolean => opGen === this.meetingJoinOpGen && this.isMeetingLoginCurrent(session, authRevision);
     if (creds.meetingId.trim().length === 0 || creds.livekitUrl.trim().length === 0 || creds.livekitToken.trim().length === 0) {
       this.patchSnapshot({ statusBannerText: AppStrings.get('meeting_credentials_incomplete') });
       return false;
@@ -3868,8 +3956,8 @@ export class AppSessionController
     }
     if ((creds.e2eeRequired || e2eeEnabled) && !e2eePassphrase) {
       e2eePassphrase = await this.askForRoomKey(creds.title || creds.meetingId);
-      if (!e2eePassphrase || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-        if (!e2eePassphrase && opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
+      if (!e2eePassphrase || !current()) {
+        if (!e2eePassphrase && current()) {
           this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
         }
         return false;
@@ -3896,29 +3984,32 @@ export class AppSessionController
       });
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'enterMeeting.join', err as Object);
-      if (opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
+      if (current()) {
         this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
-      }
-      this.patchSnapshot({ statusBannerText: AppStrings.get(e2eeEnabled || creds.e2eeRequired ? 'error_encrypted_join' : 'error_media_join') });
-      return false;
-    }
-    if (!joined || opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-      if (!joined && opGen === this.meetingJoinOpGen && this.snapshot.session === session) {
-        this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
+        this.patchSnapshot({ statusBannerText: AppStrings.get(e2eeEnabled || creds.e2eeRequired ? 'error_encrypted_join' : 'error_media_join') });
       }
       return false;
     }
+    if (!joined || !current()) {
+      if (!joined && current()) {
+        this.notifyLeaveMeetingBestEffort(session, creds.meetingId);
+      }
+      return false;
+    }
+    const micMuted: boolean = !this.meetingEngine.getState().micEnabled;
     await this.continuousTask.ensureStarted(
       creds.title.length > 0 ? creds.title : creds.meetingId,
       creds.meetingNumber.length > 0 ? creds.meetingNumber : 'In Meeting',
       camOn,
-      !micOn
+      micMuted
     );
-    if (opGen !== this.meetingJoinOpGen || this.snapshot.session !== session) {
-      await this.continuousTask.stop();
+    if (!current()) {
+      if (!this.snapshot.inMeeting && !this.callCoord.hasActiveOrSessionCall()) {
+        await this.continuousTask.stop();
+      }
       return false;
     }
-    this.lastMicTaskMuted = !micOn;
+    this.lastMicTaskMuted = micMuted;
     this.networkBoost.activate(camOn, (_pathChanged: boolean) => {
       if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
         this.eventStream.reconnectNow();
@@ -3995,20 +4086,31 @@ export class AppSessionController
     const currentId: string = snapId.length > 0 ? snapId : (liveStateId.length > 0 ? liveStateId : callRoomId);
     const session: AuthSession | null = this.snapshot.session;
     const wasDirectCall: boolean = this.callCoord.hasActiveOrSessionCall();
+    const wasDirectLiveKit: boolean = this.activeMeetingIsDirectLiveKit;
+    const operation: number = this.meetingJoinOpGen;
+    const authRevision: number = this.authRevision;
+    let generation: number = this.meetingEngine.getRoomGeneration();
+    const current = (): boolean => operation === this.meetingJoinOpGen && this.isMeetingLoginCurrent(session, authRevision) &&
+      generation === this.meetingEngine.getRoomGeneration();
     if (wasDirectCall) {
       await this.callCoord.prepareLeaveForCall();
+      if (!current()) return;
     }
     this.networkBoost.deactivate();
     this.stopMeetingHostRefresh();
     this.meetingVoiceOnlyMode = false;
     this.pipAndSubWindow.setOverlayState(null);
     this.pipAndSubWindow.setVideoTarget(null);
+    ++this.annotationRequestRevision;
     await this.pipAndSubWindow.cleanupAll();
+    if (!current()) return;
     await this.shareFloatingController.hide();
-    await this.meetingEngine.leaveMeeting(endAllForRoom ? 'host_ended' : 'user_left');
-
-    const wasDirectLiveKit: boolean = this.activeMeetingIsDirectLiveKit;
+    if (!current()) return;
     this.activeMeetingIsDirectLiveKit = false;
+    const leaving = this.meetingEngine.leaveMeeting(endAllForRoom ? 'host_ended' : 'user_left');
+    generation = this.meetingEngine.getRoomGeneration();
+    await leaving;
+    if (!current()) return;
     if (
       !wasDirectLiveKit &&
       session !== null &&
@@ -4036,6 +4138,7 @@ export class AppSessionController
           (_r: Record<string, Object>) => true
         );
       }
+      if (!current()) return;
       if (!isGuestAuthSession(session)) {
         this.refreshProfileAndCatalog(this.authRevision).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'leaveOrEnd.refreshCatalog', err);
@@ -4044,6 +4147,7 @@ export class AppSessionController
     }
 
     await this.continuousTask.stop();
+    if (!current()) return;
     this.pendingWirelessShareNonce = 0;
     this.lastShareElapsedMs = 0;
     this.viewportPageIndex = 0;
@@ -4083,7 +4187,6 @@ export class AppSessionController
       this.patchSnapshot({ statusBannerText: EntryStrings.guestScheduleBlocked() });
       return null;
     }
-    const cleanRepeat: string = repeatType.trim().length > 0 ? repeatType.trim() : 'None';
     const creatorInfo: Record<string, Object> = {};
     creatorInfo['title'] = title;
     creatorInfo['scheduledTime'] = Math.floor(startTimeMs / 1000);
@@ -4096,19 +4199,11 @@ export class AppSessionController
     setting['canParticipantsUnmuteMicrophone'] = true;
     setting['canParticipantsShareScreen'] = true;
 
-    const repeatInfo: Record<string, Object> = {};
-    repeatInfo['endDate'] = 0;
-    repeatInfo['repeatTimes'] = 0;
-    repeatInfo['repeatType'] = cleanRepeat;
-    repeatInfo['uintType'] = '';
-    repeatInfo['interval'] = cleanRepeat.toLowerCase() === 'none' ? 0 : 1;
-    repeatInfo['repeatDaysOfWeek'] = [];
-
     const body: Record<string, Object> = {};
     body['creatorUserID'] = session.userId;
     body['creatorDefinedMeetingInfo'] = creatorInfo;
     body['setting'] = setting;
-    body['repeatInfo'] = repeatInfo;
+    body['repeatInfo'] = this.scheduleRepeatInfo(repeatType);
     if (inviteeUserIds.length > 0) {
       body['inviteeUserIDs'] = inviteeUserIds;
     }
@@ -4116,19 +4211,7 @@ export class AppSessionController
     return this.writeSchedule(OpenMeetingEndpoints.BOOK_MEETING, body, e2eeEnabled);
   }
 
-  private async updateScheduledMeeting(
-    meetingId: string,
-    title: string,
-    startTimeMs: number,
-    durationMin: number,
-    password: string,
-    repeatType: string,
-    inviteeUserIds: Array<string>
-  ): Promise<void> {
-    const session: AuthSession | null = this.snapshot.session;
-    if (session === null || meetingId.length === 0) {
-      return;
-    }
+  private scheduleRepeatInfo(repeatType: string): Record<string, Object> {
     const cleanRepeat: string = repeatType.trim().length > 0 ? repeatType.trim() : 'None';
     const repeatInfo: Record<string, Object> = {};
     repeatInfo['endDate'] = 0;
@@ -4137,17 +4220,35 @@ export class AppSessionController
     repeatInfo['uintType'] = '';
     repeatInfo['interval'] = cleanRepeat.toLowerCase() === 'none' ? 0 : 1;
     repeatInfo['repeatDaysOfWeek'] = [];
+    return repeatInfo;
+  }
 
+  private async updateScheduledMeeting(meetingId: string, changes: ScheduledMeetingChanges): Promise<void> {
+    const session: AuthSession | null = this.snapshot.session;
+    if (session === null || meetingId.length === 0) {
+      return;
+    }
     const body: Record<string, Object> = {};
     body['meetingID'] = meetingId;
     body['updatingUserID'] = session.userId;
-    body['title'] = title;
-    body['scheduledTime'] = Math.floor(startTimeMs / 1000);
-    body['meetingDuration'] = Math.max(15, durationMin) * 60;
-    body['password'] = password;
-    body['timeZone'] = 'Asia/Shanghai';
-    body['repeatInfo'] = repeatInfo;
-    body['inviteeUserIDs'] = inviteeUserIds;
+    if (changes.title !== undefined) {
+      body['title'] = changes.title;
+    }
+    if (changes.startTimeMs !== undefined) {
+      body['scheduledTime'] = Math.floor(changes.startTimeMs / 1000);
+    }
+    if (changes.durationMin !== undefined) {
+      body['meetingDuration'] = changes.durationMin * 60;
+    }
+    if (changes.password !== undefined) {
+      body['password'] = changes.password;
+    }
+    if (changes.repeatType !== undefined) {
+      body['repeatInfo'] = this.scheduleRepeatInfo(changes.repeatType);
+    }
+    if (changes.inviteeUserIds !== undefined) {
+      body['inviteeUserIDs'] = changes.inviteeUserIds;
+    }
 
     await this.writeSchedule(OpenMeetingEndpoints.UPDATE_MEETING, body);
   }
@@ -4264,6 +4365,27 @@ export class AppSessionController
 
   // --- Contacts & OrgTree (delegated to ContactsDirectoryCoordinator) ---
 
+  private async submitContactRequest(target: string, greeting: string): Promise<boolean> {
+    const revision = this.authRevision;
+    let sent = false;
+    let alreadyPending = false;
+    try {
+      sent = await this.contactsCoord.sendFriendRequest(target, greeting);
+      alreadyPending = !sent;
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'submitContactRequest', err as Object);
+    }
+    if (revision !== this.authRevision) return false;
+    this.patchSnapshot({
+      statusBannerText: sent ? AppStrings.get('ch_friends_req_sent_toast') :
+        alreadyPending ? AppStrings.getOr('ch_friends_req_pending', '已有待处理的好友申请，新留言未发送。',
+          'A friend request is already pending. Your new message was not sent.') :
+        AppStrings.getOr('ch_friends_req_failed', '好友申请提交失败，请重试。', 'Could not send the friend request. Try again.'),
+      statusBannerNonce: this.snapshot.statusBannerNonce + 1
+    });
+    return sent;
+  }
+
   public getContactsCallbacks(): ContactsCallbacks {
     if (this.cachedContactsCallbacks !== null) {
       return this.cachedContactsCallbacks;
@@ -4277,11 +4399,8 @@ export class AppSessionController
           CohavoraLogger.warn(LOG_TAG, 'contactsCb.refresh', err);
         });
       },
-      onSendFriendRequest: (targetAccountOrId: string, remark: string) => {
-        this.contactsCoord.sendFriendRequest(targetAccountOrId, remark).catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'contactsCb.sendRequest', err);
-        });
-      },
+      onSendFriendRequest: (targetAccountOrId: string, remark: string) =>
+        this.submitContactRequest(targetAccountOrId, remark),
       onRespondFriendRequest: (requestId: string, accept: boolean) => {
         this.contactsCoord.respondFriendRequest(requestId, accept).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'contactsCb.respondRequest', err);
@@ -4301,7 +4420,7 @@ export class AppSessionController
         this.contactsCoord.toggleOrgFolder(deptId);
       },
       onStartCall: (targetUserId: string, targetName: string, callType: CallType) => {
-        this.callCoord.startDirectCall(targetUserId, targetName, callType).catch((err: Object) => {
+        this.startDirectCall(targetUserId, targetName, callType).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'contactsCb.startCall', err);
         });
       },
@@ -4646,7 +4765,15 @@ export class AppSessionController
     }
   }
 
+  public async leaveActiveChannelVoiceIfNeeded(): Promise<void> {
+    if (this.channelWorkspaceController.isVoiceActiveOrConnecting()) {
+      await this.channelWorkspaceController.leaveActiveVoice(false, 600);
+    }
+    await this.channelTaskUpdate;
+  }
+
   public async acceptIncomingCall(callId: string): Promise<void> {
+    await this.leaveActiveChannelVoiceIfNeeded();
     await this.callCoord.acceptIncomingCall(callId);
   }
 
@@ -4792,13 +4919,16 @@ export class AppSessionController
       onSubPageChanged: (inSubPage: boolean): void => {
         this.setSettingsInSubPage(inSubPage);
       },
-      onUpdateSettings: (next: UserSettings) => {
+      onGetLatestSettings: (): UserSettings => copyUserSettings(this.pendingSettings ?? this.snapshot.settings),
+      onUpdateSettings: (mutator: (draft: UserSettings) => void) => {
+        const next: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
+        mutator(next);
         this.handleUpdateSettings(next).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'settingsCb.updateSettings', err);
         });
       },
       onSelectAppearance: (mode: AppearanceMode) => {
-        const next: UserSettings = copyUserSettings(this.snapshot.settings);
+        const next: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
         next.appearanceMode = mode;
         this.handleUpdateSettings(next).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectAppearance', err);
@@ -4822,7 +4952,7 @@ export class AppSessionController
         return this.settingsStore.currentCustomThemeRequestSeq();
       },
       onSelectLanguage: (lang: AppLanguage) => {
-        const next: UserSettings = copyUserSettings(this.snapshot.settings);
+        const next: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
         next.appLanguage = lang;
         this.handleUpdateSettings(next).catch((err: Object) => {
           CohavoraLogger.warn(LOG_TAG, 'settingsCb.selectLanguage', err);
@@ -4941,24 +5071,262 @@ export class AppSessionController
         return this.clearCurrentAccountAiHistory();
       },
       onNavigateBackToCaller: () => {
+        if (this.snapshot.channelSettingsOverlayVisible) {
+          this.closeChannelSettingsOverlay();
+          return;
+        }
         this.returnFromAiSettingsToCaller();
       },
       onConsumeNavRequest: () => {
         this.consumeSettingsNavRequest();
+      },
+      onRestartAppNow: () => {
+        this.restartAppForWorkspaceModeSwitch().catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'settingsCb.restartAppNow', err);
+        });
       }
     };
   }
 
-  private async handleUpdateSettings(next: UserSettings): Promise<void> {
+  public openChannelSettingsOverlay(): void {
+    this.patchSnapshot({
+      channelSettingsOverlayVisible: true,
+      settingsResetToRootNonce: this.snapshot.settingsResetToRootNonce + 1
+    });
+  }
+
+  public closeChannelSettingsOverlay(): void {
+    this.patchSnapshot({
+      channelSettingsOverlayVisible: false,
+      settingsInSubPage: false
+    });
+  }
+
+  public getChannelHostCallbacks(): ChannelHostBridgeCallbacks {
+    if (this.cachedChannelHostCallbacks !== null) {
+      return this.cachedChannelHostCallbacks;
+    }
+    this.cachedChannelHostCallbacks = {
+      onOpenSettings: () => {
+        this.openChannelSettingsOverlay();
+      },
+      onStartDirectCall: (targetUserId: string, targetName: string, callType: CallType) => {
+        this.startDirectCall(targetUserId, targetName, callType).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'channelCb.startDirectCall', err);
+        });
+      },
+      hasActiveDirectCall: (): boolean => {
+        return this.callCoord.hasActiveOrSessionCall() || this.snapshot.incomingBanner !== null;
+      },
+      onSendFriendRequest: (targetAccountOrId: string, greeting: string) =>
+        this.submitContactRequest(targetAccountOrId, greeting),
+      onRespondFriendRequest: (requestId: string, accept: boolean) => {
+        this.contactsCoord.respondFriendRequest(requestId, accept).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'channelCb.respondFriendRequest', err);
+        });
+      },
+      onRefreshContacts: () => {
+        this.contactsCoord.refreshContactsAndOrg(this.authRevision).catch((err: Object) => {
+          CohavoraLogger.warn(LOG_TAG, 'channelCb.refreshContacts', err);
+        });
+      },
+      onToggleIntimateContact: async (targetUserId: string, intimate: boolean): Promise<boolean> => {
+        const sess: AuthSession | null = this.snapshot.session;
+        if (sess === null || sess.imToken.length === 0) {
+          return false;
+        }
+        const res = await this.httpClient.upsertContactRelationFlags(
+          sess.userId,
+          targetUserId,
+          intimate,
+          undefined,
+          undefined
+        );
+        if (res.ok) {
+          await this.contactsCoord.refreshContactsAndOrg(this.authRevision);
+        }
+        return res.ok;
+      },
+      onToggleBlockedContact: async (targetUserId: string, blocked: boolean): Promise<boolean> => {
+        const sess: AuthSession | null = this.snapshot.session;
+        if (sess === null || sess.imToken.length === 0) {
+          return false;
+        }
+        const res = await this.httpClient.upsertContactRelationFlags(
+          sess.userId,
+          targetUserId,
+          undefined,
+          blocked,
+          undefined
+        );
+        if (res.ok) {
+          await this.contactsCoord.refreshContactsAndOrg(this.authRevision);
+        }
+        return res.ok;
+      },
+      onSyncContinuousVoiceTask: (
+        active: boolean,
+        title: string,
+        subtitle: string,
+        hasVideoOrShare: boolean,
+        micMuted: boolean
+      ) => {
+        const revision: number = ++this.channelTaskRevision;
+        this.channelTaskUpdate = this.channelTaskUpdate.then(async (): Promise<void> => {
+          if (revision !== this.channelTaskRevision || this.callCoord.hasActiveOrSessionCall()) return;
+          if (!active) {
+            this.networkBoost.deactivate();
+            await this.continuousTask.stop();
+            return;
+          }
+          this.networkBoost.activate(hasVideoOrShare, (_pathChanged: boolean) => {
+            if (this.snapshot.session !== null && this.snapshot.session.imToken.length > 0) {
+              this.eventStream.reconnectNow();
+            }
+          });
+          await this.continuousTask.setMicrophoneMuted(micMuted);
+          if (revision === this.channelTaskRevision) {
+            await this.continuousTask.ensureStarted(title, subtitle, hasVideoOrShare, micMuted);
+          }
+        }).catch((err: Object): void => {
+          CohavoraLogger.debug(LOG_TAG, 'channelCb.syncContinuousTask', CohavoraLogger.formatSafeError(err));
+        });
+      },
+      onShowToast: (message: string) => {
+        if (message.trim().length > 0) {
+          this.patchSnapshot({
+            statusBannerText: message.trim(),
+            statusBannerNonce: this.snapshot.statusBannerNonce + 1
+          });
+        }
+      }
+    };
+    return this.cachedChannelHostCallbacks;
+  }
+
+  /**
+   * HarmonyOS API 20 safe self-restart sequence:
+   * 1. Save & explicitly flush Preferences to disk (onDestroy is NOT called on restartApp).
+   * 2. Explicitly drain and close MeetingRoomEngine, MeetingContinuousTask, and UserEventStreamClient.
+   * 3. Invoke applicationContext.restartApp({ bundleName: 'com.cohavora.app', abilityName: 'EntryAbility' })
+   *    and handle 16000053 / 16000064 gracefully.
+   */
+  public async restartAppForWorkspaceModeSwitch(): Promise<void> {
+    if (this.snapshot.workspaceRestartBusy) {
+      return;
+    }
+    this.patchSnapshot({
+      workspaceRestartBusy: true,
+      workspaceRestartError: ''
+    });
+
+    try {
+      await this.settingsStore.save(this.pendingSettings ?? this.snapshot.settings);
+      await this.settingsStore.flushNow();
+      await this.hostPrefs.flush();
+    } catch (flushErr) {
+      CohavoraLogger.warn(LOG_TAG, 'restartApp.flushPrefs', flushErr as Object);
+    }
+
+    try {
+      await this.channelWorkspaceController.drainActiveVoiceBeforeAppRestart(600);
+    } catch (_vErr) {
+    }
+    this.networkBoost.deactivate();
+    this.eventStream.stop();
+    try {
+      await this.meetingEngine.leaveMeeting('workspace_mode_restart');
+    } catch (_mErr) {
+    }
+    try {
+      await this.hangupCall();
+    } catch (_cErr) {
+    }
+    try {
+      await this.continuousTask.stop();
+    } catch (_tErr) {
+    }
+    try {
+      ++this.annotationRequestRevision;
+      await this.pipAndSubWindow.cleanupAll();
+    } catch (_pErr) {
+    }
+    try {
+      await this.shareFloatingController.hide();
+    } catch (_sErr) {
+    }
+
+    const want: Want = {
+      bundleName: 'com.cohavora.app',
+      abilityName: 'EntryAbility'
+    };
+    try {
+      this.context.getApplicationContext().restartApp(want);
+    } catch (err) {
+      const bErr = err as BusinessError;
+      const errCode: number = typeof bErr.code === 'number' ? bErr.code : 0;
+      let friendlyMsg: string = '';
+      if (errCode === 16000064) {
+        friendlyMsg = AppStrings.get('settings_ws_restart_err_cooldown');
+      } else if (errCode === 16000053) {
+        friendlyMsg = AppStrings.get('settings_ws_restart_err_background');
+      } else {
+        friendlyMsg = AppStrings.format(
+          'settings_ws_restart_err_generic',
+          CohavoraLogger.formatSafeError(err as Object)
+        );
+      }
+      CohavoraLogger.warn(LOG_TAG, 'restartApp.rejected', err as Object);
+
+      const sess: AuthSession | null = this.snapshot.session;
+      if (sess !== null && sess.imToken.length > 0 && !isLocalOnlyGuestAuthSession(sess)) {
+        this.eventStream.start(sess.serverBaseUrl, sess.imToken, this.lastFlushedSinceSeq, this.authRevision);
+      }
+
+      this.patchSnapshot({
+        workspaceRestartBusy: false,
+        workspaceRestartError: friendlyMsg,
+        statusBannerText: friendlyMsg,
+        statusBannerNonce: this.snapshot.statusBannerNonce + 1
+      });
+    }
+  }
+
+  private async handleUpdateSettings(settings: UserSettings): Promise<void> {
+    const next = copyUserSettings(settings);
+    this.pendingSettings = next;
     try {
       await this.settingsStore.save(next);
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'handleUpdateSettings.save', err as Object);
+      if (this.pendingSettings !== next) return;
+      const confirmed = this.confirmedSettings;
+      this.pendingSettings = null;
+      this.confirmedSettings = null;
+      if (confirmed !== null) this.publishSettings(confirmed);
       this.patchSnapshot({ statusBannerText: AppStrings.get('storage_credential_save_failed') });
       return;
     }
+    if (this.pendingSettings !== next) {
+      this.confirmedSettings = next;
+      return;
+    }
+    this.pendingSettings = null;
+    this.confirmedSettings = null;
+    this.publishSettings(next);
+  }
+
+  private publishSettings(next: UserSettings): void {
+    const pendingRestart: boolean = BusinessNativeBridge.workspaceModeNeedsRestart(
+      workspaceModeToNativeCode(this.frozenActiveWorkspaceMode),
+      workspaceModeToNativeCode(next.workspaceMode)
+    );
     this.runSnapshotBatch(() => {
-      this.patchSnapshot({ settings: next });
+      this.patchSnapshot({
+        settings: next,
+        workspaceModeRestartPending: pendingRestart,
+        workspaceRestartError: pendingRestart ? this.snapshot.workspaceRestartError : ''
+      });
       this.httpClient.configureEndpoint(next.serverUrl, next.allowHttpCleartext);
       this.copilotCoord.setChatMode(next.aiChatMode);
       this.copilotCoord.syncSecretAndEngineSettings(next);
@@ -5712,9 +6080,10 @@ export class AppSessionController
   }
 
   public async openSubWindowAnnotation(): Promise<void> {
+    const revision: number = ++this.annotationRequestRevision;
     const stage: window.WindowStage | null = EntryRuntimeBridge.getWindowStage();
     const opened: boolean = await this.pipAndSubWindow.openSubWindowAnnotation(stage);
-    if (!opened) {
+    if (!opened && this.annotationRequestRevision === revision && EntryRuntimeBridge.getWindowStage() === stage) {
       this.openSecondaryRoute(AppSecondaryRoute.ANNOTATION);
     }
   }
@@ -5922,7 +6291,7 @@ export class AppSessionController
       return JSON.stringify(this.buildPreferencesJson());
     }
     if (method === 'SetClientPreferences') {
-      const next: UserSettings = copyUserSettings(this.snapshot.settings);
+      const next: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
       if (args['enableMicrophoneOnJoin'] !== undefined) {
         next.defaultMicOn = JsonFieldReader.bool(args, 'enableMicrophoneOnJoin', next.defaultMicOn);
       }
@@ -6205,7 +6574,7 @@ export class AppSessionController
       } else if (langParam === 'en') {
         nextLang = AppLanguage.EN_US;
       }
-      const nextSettings: UserSettings = copyUserSettings(this.snapshot.settings);
+      const nextSettings: UserSettings = copyUserSettings(this.pendingSettings ?? this.snapshot.settings);
       nextSettings.appLanguage = nextLang;
       await this.handleUpdateSettings(nextSettings);
       out['ok'] = true;
@@ -6339,13 +6708,12 @@ export class AppSessionController
     if (method === 'set_mic' || method === 'SetMicEnabled') {
       if (args['enabled'] !== undefined) {
         const desired: boolean = JsonFieldReader.bool(args, 'enabled', false);
-        if (this.meetingEngine.getState().micEnabled !== desired) {
-          await this.meetingEngine.toggleMicrophone(true);
-        }
+        const outcome = await this.meetingEngine.setMicrophoneEnabled(desired);
+        out['ok'] = outcome.allowed && outcome.effectiveValue === desired;
       } else {
-        await this.meetingEngine.toggleMicrophone(true);
+        const outcome = await this.meetingEngine.toggleMicrophone(true);
+        out['ok'] = outcome.allowed;
       }
-      out['ok'] = true;
       out['enabled'] = this.meetingEngine.getState().micEnabled;
       out['micEnabled'] = this.meetingEngine.getState().micEnabled;
       return JSON.stringify(out);
@@ -6987,7 +7355,9 @@ export class AppSessionController
   }
 
   public async sendFriendRequest(targetAccountOrId: string, remark: string): Promise<void> {
-    await this.contactsCoord.sendFriendRequest(targetAccountOrId, remark);
+    if (!await this.contactsCoord.sendFriendRequest(targetAccountOrId, remark)) {
+      throw new Error('A different contact request is already pending');
+    }
   }
 
   public async respondFriendRequest(requestId: string, accept: boolean): Promise<void> {
@@ -7027,6 +7397,17 @@ export class AppSessionController
   }
 
   public async startDirectCall(targetUserId: string, targetName: string, callType: CallType): Promise<boolean> {
+    if (
+      callType !== CallType.UNKNOWN &&
+      this.snapshot.session !== null &&
+      this.snapshot.session.imToken.length > 0 &&
+      targetUserId.trim().length > 0 &&
+      !this.isInMeeting() &&
+      !this.callCoord.hasActiveOrSessionCall() &&
+      this.snapshot.incomingBanner === null
+    ) {
+      await this.leaveActiveChannelVoiceIfNeeded();
+    }
     return this.callCoord.startDirectCall(targetUserId, targetName, callType);
   }
 

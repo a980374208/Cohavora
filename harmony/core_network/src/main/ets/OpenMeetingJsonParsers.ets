@@ -8,22 +8,49 @@ import {
   AuthSession,
   CallInviteMessage,
   CallType,
+  ChannelMessage,
+  ChannelMessageDeletedWsEvent,
+  ChannelMessagePage,
   ContactDirectorySnapshot,
   ContactPresenceEntry,
   ContactUser,
+  CreateGuildInviteResult,
+  DeleteGuildRoleResult,
+  DmMessage,
+  DmMessagePage,
+  DmSendResult,
+  DmThread,
   FriendRequestItem,
   FriendRequestStatus,
   GroupInfo,
+  GuildBan,
+  GuildChannel,
+  GuildManagementRoleSpec,
+  GuildMember,
+  GuildMemberRoleUpdatedWsEvent,
+  GuildRole,
+  GuildSnapshot,
+  GuildStructureUpdatedWsEvent,
+  GuildTemplateChannelPreview,
+  GuildTemplateItem,
+  GuildTemplatesCatalog,
+  JoinVoiceCredentials,
   MeetingRecordItem,
   MeetingRecordStatus,
   MeetingScheduleCatalog,
+  MessageReaction,
   OrgDepartment,
   OrgMember,
   OrgTreeModel,
   RefreshTokenResult,
   ScheduledMeetingItem,
+  SetGuildPrefResult,
+  UploadedMediaInfo,
+  UpsertGuildRoleResult,
   UserPresenceStatus,
   UserProfile,
+  VoiceMemberState,
+  VoiceStateUpdatedWsEvent,
   createEmptyOrgTree
 } from 'core_model';
 
@@ -100,6 +127,19 @@ export class JsonFieldReader {
       return fallback;
     }
     return String(val);
+  }
+
+  public static strAlias(
+    rec: Record<string, Object>,
+    primary: string,
+    alias: string,
+    fallback: string = ''
+  ): string {
+    const first: string = JsonFieldReader.str(rec, primary, '');
+    if (first.length > 0) {
+      return first;
+    }
+    return JsonFieldReader.str(rec, alias, fallback);
   }
 
   public static num(rec: Record<string, Object>, key: string, fallback: number = 0): number {
@@ -484,7 +524,8 @@ export class OpenMeetingJsonParsers {
         personalMeetingId: JsonFieldReader.str(src, 'personalMeetingID'),
         groupIds: JsonFieldReader.strList(f, 'groupIDs'),
         isBlocked: JsonFieldReader.bool(f, 'isBlocked', false),
-        isFavorite: JsonFieldReader.bool(f, 'isFavorite', false)
+        isFavorite: JsonFieldReader.bool(f, 'isFavorite', false),
+        isIntimate: JsonFieldReader.bool(f, 'isIntimate', false)
       });
     }
 
@@ -896,6 +937,672 @@ export class OpenMeetingJsonParsers {
       meetingId: meetingId,
       hasOnlineAgent: hasOnlineAgent,
       agents: agents
+    };
+  }
+
+  public static parseGuildRole(rec: Record<string, Object>): GuildRole {
+    return {
+      roleId: JsonFieldReader.str(rec, 'roleId'),
+      guildId: JsonFieldReader.str(rec, 'guildId'),
+      key: JsonFieldReader.str(rec, 'key'),
+      name: JsonFieldReader.str(rec, 'name'),
+      description: JsonFieldReader.str(rec, 'description'),
+      colorHex: JsonFieldReader.str(rec, 'colorHex'),
+      permissions: JsonFieldReader.num(rec, 'permissions', 0),
+      position: JsonFieldReader.num(rec, 'position', 0),
+      hoist: JsonFieldReader.bool(rec, 'hoist', false),
+      mentionable: JsonFieldReader.bool(rec, 'mentionable', false),
+      isSystem: JsonFieldReader.bool(rec, 'isSystem', false)
+    };
+  }
+
+  public static parseGuildChannel(rec: Record<string, Object>): GuildChannel {
+    return {
+      channelId: JsonFieldReader.str(rec, 'channelId'),
+      guildId: JsonFieldReader.str(rec, 'guildId'),
+      parentId: JsonFieldReader.str(rec, 'parentId'),
+      kind: JsonFieldReader.str(rec, 'kind', 'text'),
+      name: JsonFieldReader.str(rec, 'name'),
+      topic: JsonFieldReader.str(rec, 'topic'),
+      position: JsonFieldReader.num(rec, 'position', 0),
+      userLimit: JsonFieldReader.num(rec, 'userLimit', 0),
+      bitrateKbps: JsonFieldReader.num(rec, 'bitrateKbps', 64),
+      locked: JsonFieldReader.bool(rec, 'locked', false),
+      exposeVoicePresence: JsonFieldReader.bool(rec, 'exposeVoicePresence', false),
+      lastMsgSeq: JsonFieldReader.num(rec, 'lastMsgSeq', 0),
+      lastMsgPreview: JsonFieldReader.str(rec, 'lastMsgPreview'),
+      lastMsgAtMs: JsonFieldReader.num(rec, 'lastMsgAtMs', 0),
+      unreadCount: JsonFieldReader.num(rec, 'unreadCount', 0),
+      muteUntilMs: JsonFieldReader.num(rec, 'muteUntilMs', 0),
+      followed: JsonFieldReader.bool(rec, 'followed', false),
+      collapsed: JsonFieldReader.bool(rec, 'collapsed', false),
+      lastReadSeq: JsonFieldReader.num(rec, 'lastReadSeq', 0)
+    };
+  }
+
+  public static parseVoiceMemberState(rec: Record<string, Object>): VoiceMemberState {
+    return {
+      guildId: JsonFieldReader.str(rec, 'guildId'),
+      channelId: JsonFieldReader.str(rec, 'channelId'),
+      userId: JsonFieldReader.str(rec, 'userId'),
+      nickname: JsonFieldReader.str(rec, 'nickname'),
+      avatarColor: JsonFieldReader.str(rec, 'avatarColor'),
+      roleBadge: JsonFieldReader.str(rec, 'roleBadge'),
+      selfMuted: JsonFieldReader.bool(rec, 'selfMuted', false),
+      selfDeafened: JsonFieldReader.bool(rec, 'selfDeafened', false),
+      serverMuted: JsonFieldReader.bool(rec, 'serverMuted', false),
+      screenSharing: JsonFieldReader.bool(rec, 'screenSharing', false),
+      shareTitle: JsonFieldReader.str(rec, 'shareTitle'),
+      cameraOn: JsonFieldReader.bool(rec, 'cameraOn', false),
+      joinedAtMs: JsonFieldReader.num(rec, 'joinedAtMs', 0)
+    };
+  }
+
+  public static parseGuildSnapshot(rec: Record<string, Object>): GuildSnapshot | null {
+    const src: Record<string, Object> = JsonFieldReader.obj(rec, 'guild') ?? rec;
+    const guildId: string = JsonFieldReader.str(src, 'guildId').trim();
+    if (guildId.length === 0) {
+      return null;
+    }
+    const rawRoles: Array<Object> = JsonFieldReader.arr(src, 'roles');
+    const roles: Array<GuildRole> = [];
+    for (let i: number = 0; i < rawRoles.length; i++) {
+      const r: Record<string, Object> | null = JsonFieldReader.asRecord(rawRoles[i]);
+      if (r !== null) {
+        roles.push(OpenMeetingJsonParsers.parseGuildRole(r));
+      }
+    }
+    const rawChannels: Array<Object> = JsonFieldReader.arr(src, 'channels');
+    const channels: Array<GuildChannel> = [];
+    for (let i: number = 0; i < rawChannels.length; i++) {
+      const c: Record<string, Object> | null = JsonFieldReader.asRecord(rawChannels[i]);
+      if (c !== null) {
+        const parsedCh: GuildChannel = OpenMeetingJsonParsers.parseGuildChannel(c);
+        if (parsedCh.channelId.length > 0) {
+          channels.push(parsedCh);
+        }
+      }
+    }
+    const rawVoice: Array<Object> = JsonFieldReader.arr(src, 'voiceStates');
+    const voiceStates: Array<VoiceMemberState> = [];
+    for (let i: number = 0; i < rawVoice.length; i++) {
+      const v: Record<string, Object> | null = JsonFieldReader.asRecord(rawVoice[i]);
+      if (v !== null) {
+        const parsedVs: VoiceMemberState = OpenMeetingJsonParsers.parseVoiceMemberState(v);
+        if (parsedVs.userId.length > 0) {
+          voiceStates.push(parsedVs);
+        }
+      }
+    }
+    return {
+      guildId: guildId,
+      name: JsonFieldReader.str(src, 'name', guildId),
+      iconText: JsonFieldReader.str(src, 'iconText'),
+      iconColor: JsonFieldReader.str(src, 'iconColor', '#10B981'),
+      iconUrl: JsonFieldReader.strAlias(src, 'iconUrl', 'iconURL'),
+      description: JsonFieldReader.str(src, 'description'),
+      inviteOnly: JsonFieldReader.bool(src, 'inviteOnly', false),
+      ownerUserId: JsonFieldReader.str(src, 'ownerUserId'),
+      templateKey: JsonFieldReader.str(src, 'templateKey', 'free'),
+      regionTag: JsonFieldReader.str(src, 'regionTag'),
+      inviteCode: JsonFieldReader.str(src, 'inviteCode'),
+      muteUntilMs: JsonFieldReader.num(src, 'muteUntilMs', 0),
+      allowDirectMessages: JsonFieldReader.bool(src, 'allowDirectMessages', true),
+      suppressEveryone: JsonFieldReader.bool(src, 'suppressEveryone', false),
+      unreadCount: JsonFieldReader.num(src, 'unreadCount', 0),
+      roles: roles,
+      myRoleIds: JsonFieldReader.strList(src, 'myRoleIds'),
+      myPermissions: JsonFieldReader.num(src, 'myPermissions', 0),
+      channels: channels,
+      voiceStates: voiceStates
+    };
+  }
+
+  public static parseGuildBan(rec: Record<string, Object>): GuildBan | null {
+    const src: Record<string, Object> = JsonFieldReader.obj(rec, 'ban') ?? rec;
+    const userId: string = JsonFieldReader.str(src, 'userId').trim();
+    if (userId.length === 0) {
+      return null;
+    }
+    return {
+      guildId: JsonFieldReader.str(src, 'guildId'),
+      userId: userId,
+      account: JsonFieldReader.str(src, 'account'),
+      nickname: JsonFieldReader.str(src, 'nickname'),
+      avatarUrl: JsonFieldReader.strAlias(src, 'avatarUrl', 'avatarURL'),
+      operatorUserId: JsonFieldReader.str(src, 'operatorUserId'),
+      operatorNickname: JsonFieldReader.str(src, 'operatorNickname'),
+      reason: JsonFieldReader.str(src, 'reason'),
+      createdAtMs: JsonFieldReader.num(src, 'createdAtMs', 0)
+    };
+  }
+
+  public static parseGuildBanList(data: Record<string, Object>): Array<GuildBan> {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'bans');
+    const out: Array<GuildBan> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const parsed: GuildBan | null = OpenMeetingJsonParsers.parseGuildBan(rec);
+        if (parsed !== null) {
+          out.push(parsed);
+        }
+      }
+    }
+    return out;
+  }
+
+  public static parseUploadedMedia(data: Record<string, Object>): UploadedMediaInfo | null {
+    const mediaId: string = JsonFieldReader.str(data, 'mediaId').trim();
+    const url: string = JsonFieldReader.strAlias(data, 'url', 'URL').trim();
+    if (mediaId.length === 0 || url.length === 0) {
+      return null;
+    }
+    return {
+      mediaId: mediaId,
+      url: url,
+      mimeType: JsonFieldReader.str(data, 'mimeType'),
+      sizeBytes: Math.max(0, Math.trunc(JsonFieldReader.num(data, 'sizeBytes', 0))),
+      width: Math.max(0, Math.trunc(JsonFieldReader.num(data, 'width', 0))),
+      height: Math.max(0, Math.trunc(JsonFieldReader.num(data, 'height', 0)))
+    };
+  }
+
+  public static parseUpsertGuildRoleResult(data: Record<string, Object>): UpsertGuildRoleResult | null {
+    const roleObj: Record<string, Object> | null = JsonFieldReader.obj(data, 'role');
+    const role: GuildRole = OpenMeetingJsonParsers.parseGuildRole(roleObj ?? data);
+    if (role.roleId.trim().length === 0) {
+      return null;
+    }
+    const rawRoles: Array<Object> = JsonFieldReader.arr(data, 'roles');
+    const roles: Array<GuildRole> = [];
+    for (let i: number = 0; i < rawRoles.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(rawRoles[i]);
+      if (rec !== null) {
+        const parsed: GuildRole = OpenMeetingJsonParsers.parseGuildRole(rec);
+        if (parsed.roleId.trim().length > 0) {
+          roles.push(parsed);
+        }
+      }
+    }
+    return {
+      role: role,
+      roles: roles
+    };
+  }
+
+  public static parseDeleteGuildRoleResult(data: Record<string, Object>): DeleteGuildRoleResult {
+    const rawRoles: Array<Object> = JsonFieldReader.arr(data, 'roles');
+    const roles: Array<GuildRole> = [];
+    for (let i: number = 0; i < rawRoles.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(rawRoles[i]);
+      if (rec !== null) {
+        const parsed: GuildRole = OpenMeetingJsonParsers.parseGuildRole(rec);
+        if (parsed.roleId.trim().length > 0) {
+          roles.push(parsed);
+        }
+      }
+    }
+    return {
+      guildId: JsonFieldReader.str(data, 'guildId'),
+      roleId: JsonFieldReader.str(data, 'roleId'),
+      roles: roles
+    };
+  }
+
+  public static parseGuildSnapshots(data: Record<string, Object>): Array<GuildSnapshot> {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'guilds');
+    const out: Array<GuildSnapshot> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const snap: GuildSnapshot | null = OpenMeetingJsonParsers.parseGuildSnapshot(rec);
+        if (snap !== null) {
+          out.push(snap);
+        }
+      }
+    }
+    return out;
+  }
+
+  public static parseGuildMember(rec: Record<string, Object>): GuildMember {
+    const primaryAvatar: string = JsonFieldReader.strAlias(rec, 'avatarUrl', 'avatarURL');
+    const resolvedAvatar: string = primaryAvatar.length > 0
+      ? primaryAvatar
+      : JsonFieldReader.strAlias(rec, 'faceUrl', 'faceURL');
+    return {
+      guildId: JsonFieldReader.str(rec, 'guildId'),
+      userId: JsonFieldReader.str(rec, 'userId'),
+      nickname: JsonFieldReader.str(rec, 'nickname'),
+      signature: JsonFieldReader.str(rec, 'signature'),
+      avatarColor: JsonFieldReader.str(rec, 'avatarColor'),
+      avatarUrl: resolvedAvatar,
+      roleIds: JsonFieldReader.strList(rec, 'roleIds'),
+      roleBadge: JsonFieldReader.str(rec, 'roleBadge'),
+      roleColor: JsonFieldReader.str(rec, 'roleColor'),
+      isOwner: JsonFieldReader.bool(rec, 'isOwner', false),
+      online: JsonFieldReader.bool(rec, 'online', false),
+      presenceStatus: JsonFieldReader.str(rec, 'presenceStatus', 'offline'),
+      activeChannelId: JsonFieldReader.str(rec, 'activeChannelId'),
+      activeChannelName: JsonFieldReader.str(rec, 'activeChannelName'),
+      screenSharing: JsonFieldReader.bool(rec, 'screenSharing', false),
+      selfMuted: JsonFieldReader.bool(rec, 'selfMuted', false),
+      selfDeafened: JsonFieldReader.bool(rec, 'selfDeafened', false),
+      joinedAtMs: JsonFieldReader.num(rec, 'joinedAtMs', 0)
+    };
+  }
+
+  public static parseGuildMembers(data: Record<string, Object>): Array<GuildMember> {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'members');
+    const out: Array<GuildMember> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const m: GuildMember = OpenMeetingJsonParsers.parseGuildMember(rec);
+        if (m.userId.length > 0) {
+          out.push(m);
+        }
+      }
+    }
+    return out;
+  }
+
+  public static parseMessageReaction(rec: Record<string, Object>): MessageReaction {
+    return {
+      emoji: JsonFieldReader.str(rec, 'emoji'),
+      count: JsonFieldReader.num(rec, 'count', 0),
+      userIds: JsonFieldReader.strList(rec, 'userIds'),
+      me: JsonFieldReader.bool(rec, 'me', false)
+    };
+  }
+
+  public static parseChannelMessage(rec: Record<string, Object>): ChannelMessage | null {
+    const src: Record<string, Object> = JsonFieldReader.obj(rec, 'message') ?? rec;
+    const msgId: string = JsonFieldReader.str(src, 'messageId').trim();
+    if (msgId.length === 0) {
+      return null;
+    }
+    const rawReactions: Array<Object> = JsonFieldReader.arr(src, 'reactions');
+    const reactions: Array<MessageReaction> = [];
+    for (let i: number = 0; i < rawReactions.length; i++) {
+      const r: Record<string, Object> | null = JsonFieldReader.asRecord(rawReactions[i]);
+      if (r !== null) {
+        const parsedR: MessageReaction = OpenMeetingJsonParsers.parseMessageReaction(r);
+        if (parsedR.emoji.length > 0 && parsedR.count > 0) {
+          reactions.push(parsedR);
+        }
+      }
+    }
+    return {
+      messageId: msgId,
+      guildId: JsonFieldReader.str(src, 'guildId'),
+      channelId: JsonFieldReader.str(src, 'channelId'),
+      seq: JsonFieldReader.num(src, 'seq', 0),
+      senderUserId: JsonFieldReader.str(src, 'senderUserId'),
+      senderNickname: JsonFieldReader.str(src, 'senderNickname'),
+      senderRoleColor: JsonFieldReader.str(src, 'senderRoleColor'),
+      senderAvatarUrl: JsonFieldReader.strAlias(src, 'senderAvatarUrl', 'senderAvatarURL'),
+      kind: JsonFieldReader.str(src, 'kind', 'text'),
+      content: JsonFieldReader.str(src, 'content'),
+      imageUrl: JsonFieldReader.strAlias(src, 'imageUrl', 'imageURL'),
+      imageWidth: Math.max(0, Math.trunc(JsonFieldReader.num(src, 'imageWidth', 0))),
+      imageHeight: Math.max(0, Math.trunc(JsonFieldReader.num(src, 'imageHeight', 0))),
+      inviteChannelId: JsonFieldReader.str(src, 'inviteChannelId'),
+      inviteChannelName: JsonFieldReader.str(src, 'inviteChannelName'),
+      replyToId: JsonFieldReader.str(src, 'replyToId'),
+      replySenderName: JsonFieldReader.str(src, 'replySenderName'),
+      replyPreview: JsonFieldReader.str(src, 'replyPreview'),
+      mentions: JsonFieldReader.strList(src, 'mentions'),
+      reactions: reactions,
+      pinned: JsonFieldReader.bool(src, 'pinned', false),
+      createdAtMs: JsonFieldReader.num(src, 'createdAtMs', 0),
+      deleted: JsonFieldReader.bool(src, 'deleted', false)
+    };
+  }
+
+  public static parseChannelMessages(data: Record<string, Object>): Array<ChannelMessage> {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'messages');
+    const out: Array<ChannelMessage> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const msg: ChannelMessage | null = OpenMeetingJsonParsers.parseChannelMessage(rec);
+        if (msg !== null) {
+          out.push(msg);
+        }
+      }
+    }
+    return out;
+  }
+
+  public static parseChannelMessagePage(data: Record<string, Object>): ChannelMessagePage {
+    return {
+      guildId: JsonFieldReader.str(data, 'guildId'),
+      channelId: JsonFieldReader.str(data, 'channelId'),
+      messages: OpenMeetingJsonParsers.parseChannelMessages(data),
+      hasMore: JsonFieldReader.bool(data, 'hasMore', false)
+    };
+  }
+
+  public static parseJoinVoiceCredentials(data: Record<string, Object>): JoinVoiceCredentials | null {
+    const guildId: string = JsonFieldReader.str(data, 'guildId').trim();
+    const channelId: string = JsonFieldReader.str(data, 'channelId').trim();
+    const livekitUrl: string = JsonFieldReader.str(data, 'livekitUrl').trim();
+    const token: string = JsonFieldReader.str(data, 'token').trim();
+    if (guildId.length === 0 || channelId.length === 0 || livekitUrl.length === 0 || token.length === 0) {
+      return null;
+    }
+    const rawVoice: Array<Object> = JsonFieldReader.arr(data, 'voiceStates');
+    const voiceStates: Array<VoiceMemberState> = [];
+    for (let i: number = 0; i < rawVoice.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(rawVoice[i]);
+      if (rec !== null) {
+        voiceStates.push(OpenMeetingJsonParsers.parseVoiceMemberState(rec));
+      }
+    }
+    return {
+      guildId: guildId,
+      channelId: channelId,
+      roomName: JsonFieldReader.str(data, 'roomName', `guild_${guildId}_${channelId}`),
+      livekitUrl: livekitUrl,
+      token: token,
+      voiceStates: voiceStates
+    };
+  }
+
+  public static parseCreateGuildInviteResult(data: Record<string, Object>): CreateGuildInviteResult | null {
+    const inviteCode: string = JsonFieldReader.str(data, 'inviteCode').trim();
+    if (inviteCode.length === 0) {
+      return null;
+    }
+    return {
+      guildId: JsonFieldReader.str(data, 'guildId'),
+      channelId: JsonFieldReader.str(data, 'channelId'),
+      inviteCode: inviteCode
+    };
+  }
+
+  public static parseSetGuildPrefResult(data: Record<string, Object>): SetGuildPrefResult {
+    return {
+      guildId: JsonFieldReader.str(data, 'guildId'),
+      channelId: JsonFieldReader.str(data, 'channelId'),
+      muteUntilMs: JsonFieldReader.num(data, 'muteUntilMs', 0),
+      followed: JsonFieldReader.bool(data, 'followed', false),
+      collapsed: JsonFieldReader.bool(data, 'collapsed', false),
+      lastReadSeq: JsonFieldReader.num(data, 'lastReadSeq', 0),
+      allowDirectMessages: JsonFieldReader.bool(data, 'allowDirectMessages', true),
+      suppressEveryone: JsonFieldReader.bool(data, 'suppressEveryone', false)
+    };
+  }
+
+  public static parseDmThread(rec: Record<string, Object>): DmThread | null {
+    const src: Record<string, Object> = JsonFieldReader.obj(rec, 'thread') ?? rec;
+    const threadId: string = JsonFieldReader.str(src, 'threadId').trim();
+    if (threadId.length === 0) {
+      return null;
+    }
+    return {
+      threadId: threadId,
+      peerUserId: JsonFieldReader.str(src, 'peerUserId'),
+      peerNickname: JsonFieldReader.str(src, 'peerNickname'),
+      peerSignature: JsonFieldReader.str(src, 'peerSignature'),
+      isSystem: JsonFieldReader.bool(src, 'isSystem', false),
+      systemBadge: JsonFieldReader.str(src, 'systemBadge'),
+      online: JsonFieldReader.bool(src, 'online', false),
+      lastSeq: JsonFieldReader.num(src, 'lastSeq', 0),
+      lastPreview: JsonFieldReader.str(src, 'lastPreview'),
+      lastMsgAtMs: JsonFieldReader.num(src, 'lastMsgAtMs', 0),
+      lastReadSeq: JsonFieldReader.num(src, 'lastReadSeq', 0),
+      unreadCount: JsonFieldReader.num(src, 'unreadCount', 0)
+    };
+  }
+
+  public static parseDmThreads(data: Record<string, Object>): Array<DmThread> {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'threads');
+    const out: Array<DmThread> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const t: DmThread | null = OpenMeetingJsonParsers.parseDmThread(rec);
+        if (t !== null) {
+          out.push(t);
+        }
+      }
+    }
+    return out;
+  }
+
+  public static parseDmMessage(rec: Record<string, Object>): DmMessage | null {
+    const src: Record<string, Object> = JsonFieldReader.obj(rec, 'message') ?? rec;
+    const msgId: string = JsonFieldReader.str(src, 'messageId').trim();
+    if (msgId.length === 0) {
+      return null;
+    }
+    const rawReactions: Array<Object> = JsonFieldReader.arr(src, 'reactions');
+    const reactions: Array<MessageReaction> = [];
+    for (let i: number = 0; i < rawReactions.length; i++) {
+      const r: Record<string, Object> | null = JsonFieldReader.asRecord(rawReactions[i]);
+      if (r !== null) {
+        const parsedR: MessageReaction = OpenMeetingJsonParsers.parseMessageReaction(r);
+        if (parsedR.emoji.length > 0 && parsedR.count > 0) {
+          reactions.push(parsedR);
+        }
+      }
+    }
+    return {
+      messageId: msgId,
+      threadId: JsonFieldReader.str(src, 'threadId'),
+      seq: JsonFieldReader.num(src, 'seq', 0),
+      senderUserId: JsonFieldReader.str(src, 'senderUserId'),
+      senderNickname: JsonFieldReader.str(src, 'senderNickname'),
+      senderAvatarUrl: JsonFieldReader.strAlias(src, 'senderAvatarUrl', 'senderAvatarURL'),
+      kind: JsonFieldReader.str(src, 'kind', 'text'),
+      content: JsonFieldReader.str(src, 'content'),
+      imageUrl: JsonFieldReader.strAlias(src, 'imageUrl', 'imageURL'),
+      imageWidth: Math.max(0, Math.trunc(JsonFieldReader.num(src, 'imageWidth', 0))),
+      imageHeight: Math.max(0, Math.trunc(JsonFieldReader.num(src, 'imageHeight', 0))),
+      inviteGuildId: JsonFieldReader.str(src, 'inviteGuildId'),
+      inviteChannelId: JsonFieldReader.str(src, 'inviteChannelId'),
+      inviteChannelName: JsonFieldReader.str(src, 'inviteChannelName'),
+      replyToId: JsonFieldReader.str(src, 'replyToId'),
+      replyPreview: JsonFieldReader.str(src, 'replyPreview'),
+      reactions: reactions,
+      createdAtMs: JsonFieldReader.num(src, 'createdAtMs', 0)
+    };
+  }
+
+  public static parseDmMessagePage(data: Record<string, Object>): DmMessagePage {
+    const raw: Array<Object> = JsonFieldReader.arr(data, 'messages');
+    const messages: Array<DmMessage> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        const m: DmMessage | null = OpenMeetingJsonParsers.parseDmMessage(rec);
+        if (m !== null) {
+          messages.push(m);
+        }
+      }
+    }
+    return {
+      threadId: JsonFieldReader.str(data, 'threadId'),
+      messages: messages,
+      hasMore: JsonFieldReader.bool(data, 'hasMore', false)
+    };
+  }
+
+  public static parseDmSendResult(data: Record<string, Object>): DmSendResult | null {
+    const threadRec: Record<string, Object> | null = JsonFieldReader.obj(data, 'thread');
+    const msgRec: Record<string, Object> | null = JsonFieldReader.obj(data, 'message');
+    const thread: DmThread | null = threadRec !== null ? OpenMeetingJsonParsers.parseDmThread(threadRec) : null;
+    const message: DmMessage | null = msgRec !== null
+      ? OpenMeetingJsonParsers.parseDmMessage(msgRec)
+      : OpenMeetingJsonParsers.parseDmMessage(data);
+    if (message === null) {
+      return null;
+    }
+    const fallbackThread: DmThread = thread !== null ? thread : {
+      threadId: message.threadId,
+      peerUserId: '',
+      peerNickname: '',
+      peerSignature: '',
+      isSystem: false,
+      systemBadge: '',
+      online: false,
+      lastSeq: message.seq,
+      lastPreview: message.content,
+      lastMsgAtMs: message.createdAtMs,
+      lastReadSeq: message.seq,
+      unreadCount: 0
+    };
+    return {
+      thread: fallbackThread,
+      message: message
+    };
+  }
+
+  private static parseTemplateChannelArray(raw: Array<Object>): Array<GuildTemplateChannelPreview> {
+    const out: Array<GuildTemplateChannelPreview> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        out.push({
+          kind: JsonFieldReader.str(rec, 'kind', 'text'),
+          category: JsonFieldReader.str(rec, 'category'),
+          name: JsonFieldReader.str(rec, 'name'),
+          topic: JsonFieldReader.str(rec, 'topic'),
+          userLimit: JsonFieldReader.num(rec, 'userLimit', 0),
+          bitrateKbps: JsonFieldReader.num(rec, 'bitrateKbps', 64)
+        });
+      }
+    }
+    return out;
+  }
+
+  private static parseManagementRolesArray(raw: Array<Object>): Array<GuildManagementRoleSpec> {
+    const out: Array<GuildManagementRoleSpec> = [];
+    for (let i: number = 0; i < raw.length; i++) {
+      const rec: Record<string, Object> | null = JsonFieldReader.asRecord(raw[i]);
+      if (rec !== null) {
+        out.push({
+          key: JsonFieldReader.str(rec, 'key'),
+          name: JsonFieldReader.str(rec, 'name'),
+          colorHex: JsonFieldReader.str(rec, 'colorHex', '#10B981'),
+          permissions: JsonFieldReader.num(rec, 'permissions', 0),
+          description: JsonFieldReader.str(rec, 'description')
+        });
+      }
+    }
+    return out;
+  }
+
+  public static parseGuildTemplatesCatalog(rawJson: string): GuildTemplatesCatalog {
+    const root: Record<string, Object> | null = JsonFieldReader.parseRecord(rawJson);
+    if (root === null) {
+      return { lang: 'en', managementRoles: [], templates: [] };
+    }
+    const globalRoles: Array<GuildManagementRoleSpec> = OpenMeetingJsonParsers.parseManagementRolesArray(
+      JsonFieldReader.arr(root, 'managementRoles')
+    );
+    const rawTpls: Array<Object> = JsonFieldReader.arr(root, 'templates');
+    const templates: Array<GuildTemplateItem> = [];
+    for (let i: number = 0; i < rawTpls.length; i++) {
+      const t: Record<string, Object> | null = JsonFieldReader.asRecord(rawTpls[i]);
+      if (t === null) {
+        continue;
+      }
+      const key: string = JsonFieldReader.str(t, 'key').trim();
+      if (key.length === 0) {
+        continue;
+      }
+      const tplRoles: Array<GuildManagementRoleSpec> = OpenMeetingJsonParsers.parseManagementRolesArray(
+        JsonFieldReader.arr(t, 'managementRoles')
+      );
+      templates.push({
+        key: key,
+        name: JsonFieldReader.str(t, 'name', key),
+        description: JsonFieldReader.str(t, 'description'),
+        iconText: JsonFieldReader.str(t, 'iconText', 'G'),
+        iconColor: JsonFieldReader.str(t, 'iconColor', '#10B981'),
+        textChannels: OpenMeetingJsonParsers.parseTemplateChannelArray(JsonFieldReader.arr(t, 'textChannels')),
+        voiceChannels: OpenMeetingJsonParsers.parseTemplateChannelArray(JsonFieldReader.arr(t, 'voiceChannels')),
+        channels: OpenMeetingJsonParsers.parseTemplateChannelArray(JsonFieldReader.arr(t, 'channels')),
+        managementRoles: tplRoles.length > 0 ? tplRoles : globalRoles
+      });
+    }
+    return {
+      lang: JsonFieldReader.str(root, 'lang', 'en'),
+      managementRoles: globalRoles,
+      templates: templates
+    };
+  }
+
+  public static parseVoiceStateUpdatedWs(rawJson: string): VoiceStateUpdatedWsEvent | null {
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(rawJson);
+    if (rec === null) {
+      return null;
+    }
+    const nested: Record<string, Object> | null = JsonFieldReader.obj(rec, 'voiceState');
+    const vs: VoiceMemberState = OpenMeetingJsonParsers.parseVoiceMemberState(nested ?? rec);
+    if (vs.guildId.length === 0 || vs.userId.length === 0) {
+      return null;
+    }
+    return {
+      voiceState: vs,
+      left: JsonFieldReader.bool(rec, 'left', false)
+    };
+  }
+
+  public static parseChannelMessageDeletedWs(rawJson: string): ChannelMessageDeletedWsEvent | null {
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(rawJson);
+    if (rec === null) {
+      return null;
+    }
+    const messageId: string = JsonFieldReader.str(rec, 'messageId').trim();
+    if (messageId.length === 0) {
+      return null;
+    }
+    return {
+      guildId: JsonFieldReader.str(rec, 'guildId'),
+      channelId: JsonFieldReader.str(rec, 'channelId'),
+      messageId: messageId,
+      seq: JsonFieldReader.num(rec, 'seq', 0)
+    };
+  }
+
+  public static parseGuildStructureUpdatedWs(rawJson: string): GuildStructureUpdatedWsEvent | null {
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(rawJson);
+    if (rec === null) {
+      return null;
+    }
+    const guildId: string = JsonFieldReader.str(rec, 'guildId').trim();
+    if (guildId.length === 0) {
+      return null;
+    }
+    const chObj: Record<string, Object> | null = JsonFieldReader.obj(rec, 'channel');
+    const parsedCh: GuildChannel | null = chObj !== null ? OpenMeetingJsonParsers.parseGuildChannel(chObj) : null;
+    return {
+      guildId: guildId,
+      action: JsonFieldReader.str(rec, 'action'),
+      channelId: JsonFieldReader.str(rec, 'channelId', parsedCh !== null ? parsedCh.channelId : ''),
+      channel: parsedCh
+    };
+  }
+
+  public static parseGuildMemberRoleUpdatedWs(rawJson: string): GuildMemberRoleUpdatedWsEvent | null {
+    const rec: Record<string, Object> | null = JsonFieldReader.parseRecord(rawJson);
+    if (rec === null) {
+      return null;
+    }
+    const guildId: string = JsonFieldReader.str(rec, 'guildId').trim();
+    const targetUserId: string = JsonFieldReader.str(rec, 'targetUserId', JsonFieldReader.str(rec, 'userId')).trim();
+    if (guildId.length === 0 || targetUserId.length === 0) {
+      return null;
+    }
+    return {
+      guildId: guildId,
+      targetUserId: targetUserId,
+      roleIds: JsonFieldReader.strList(rec, 'roleIds'),
+      permissions: JsonFieldReader.num(rec, 'permissions', 0)
     };
   }
 }

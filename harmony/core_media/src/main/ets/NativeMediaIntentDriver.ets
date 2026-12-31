@@ -6,6 +6,7 @@ import {
   NativeMediaIntentInput,
   NativeMediaIntentResult,
   NativeMediaIntentSnapshot,
+  NativeMediaIntentSnapshotV2,
   NativeMediaIntentTransitionResult
 } from 'core_kernel';
 import { MediaIntentAction, MediaIntentOutcome } from 'core_model';
@@ -31,6 +32,12 @@ export const MEDIA_ACTION_RESUME_SHARE: number = 1 << 6;
 export const RECONNECT_POLICY_PRESERVE_INTENT: number = 0;
 export const RECONNECT_POLICY_MUTE_ON_RECONNECT: number = 1;
 
+export enum MediaPrepState {
+  NOT_STARTED = 0,
+  SKIPPED_BY_INTENT = 1,
+  ATTEMPTED = 2
+}
+
 /**
  * Stateful & fail-fast media intent arbitration coordinator backed exclusively by C11 cohavora_business_c.
  */
@@ -51,8 +58,24 @@ export class NativeMediaIntentDriver {
     return BusinessNativeBridge.mediaIntentSnapshotGet(this.handle);
   }
 
+  public snapshotV2(): NativeMediaIntentSnapshotV2 {
+    return BusinessNativeBridge.mediaIntentSnapshotGetV2(this.handle);
+  }
+
+  public markPrepState(
+    sessionGeneration: bigint, isVideo: boolean, state: MediaPrepState
+  ): NativeMediaIntentTransitionResult {
+    return BusinessNativeBridge.mediaIntentMarkPrepState(this.handle, sessionGeneration, isVideo, state);
+  }
+
+  public onMuteApplied(
+    sessionGeneration: bigint, isVideo: boolean, revision: bigint
+  ): NativeMediaIntentTransitionResult {
+    return BusinessNativeBridge.mediaIntentOnMuteApplied(this.handle, sessionGeneration, isVideo, revision);
+  }
+
   public beginSession(
-    sessionGeneration: number,
+    sessionGeneration: number | bigint,
     reconnectPolicy: number,
     micDesired: boolean,
     camDesired: boolean,

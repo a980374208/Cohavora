@@ -3,6 +3,7 @@
 
 export {
   HomeCallbacks,
+  ScheduledMeetingChanges,
   scheduleItemKey,
   scheduleItemSameContent,
   historyRecordKey,

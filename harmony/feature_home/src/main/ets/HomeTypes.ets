@@ -10,6 +10,58 @@ import {
   ScheduledMeetingItem
 } from 'core_model';
 
+export interface ScheduleDraft {
+  title: string;
+  delayMin: string;
+  durationMin: string;
+  password: string;
+  repeatType: string;
+  inviteeUserIds: Array<string>;
+}
+
+export interface ScheduledMeetingChanges {
+  title?: string;
+  startTimeMs?: number;
+  durationMin?: number;
+  password?: string;
+  repeatType?: string;
+  inviteeUserIds?: Array<string>;
+}
+
+// Compare the displayed fields before converting a relative delay back to wall time.
+export function scheduleChanges(before: ScheduleDraft, after: ScheduleDraft,
+  nowMs: number): ScheduledMeetingChanges | null {
+  const changes: ScheduledMeetingChanges = {};
+  if (after.title.trim() !== before.title.trim()) {
+    changes.title = after.title.trim();
+  }
+  if (after.delayMin !== before.delayMin) {
+    const delay: number = Number.parseInt(after.delayMin, 10);
+    if (Number.isFinite(delay) && delay > 0) {
+      changes.startTimeMs = nowMs + delay * 60000;
+    }
+  }
+  if (after.durationMin !== before.durationMin) {
+    const duration: number = Number.parseInt(after.durationMin, 10);
+    if (Number.isFinite(duration)) {
+      changes.durationMin = Math.min(240, Math.max(15, duration));
+    }
+  }
+  if (after.password !== before.password) {
+    changes.password = after.password;
+  }
+  if (after.repeatType !== before.repeatType) {
+    changes.repeatType = after.repeatType;
+  }
+  if (after.inviteeUserIds.length !== before.inviteeUserIds.length ||
+    after.inviteeUserIds.some((id: string, i: number) => id !== before.inviteeUserIds[i])) {
+    changes.inviteeUserIds = after.inviteeUserIds.slice();
+  }
+  return changes.title === undefined && changes.startTimeMs === undefined &&
+    changes.durationMin === undefined && changes.password === undefined &&
+    changes.repeatType === undefined && changes.inviteeUserIds === undefined ? null : changes;
+}
+
 export interface HomeCallbacks {
   onQuickMeeting: () => void;
   onJoinMeeting: (
@@ -38,15 +90,7 @@ export interface HomeCallbacks {
     repeatType?: string,
     inviteeUserIds?: Array<string>
   ) => void;
-  onUpdateScheduledMeeting?: (
-    meetingId: string,
-    title: string,
-    startTimeMs: number,
-    durationMin: number,
-    password: string,
-    repeatType: string,
-    inviteeUserIds: Array<string>
-  ) => void;
+  onUpdateScheduledMeeting?: (meetingId: string, changes: ScheduledMeetingChanges) => void;
   onFetchMeetingDetail?: (meetingId: string) => Promise<ScheduledMeetingItem | null>;
   onUpdateProfile?: (
     nickname: string,

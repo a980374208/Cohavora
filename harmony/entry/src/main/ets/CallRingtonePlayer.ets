@@ -216,6 +216,8 @@ export class CallRingtonePlayer {
     this.stopVibrateLoop();
     const p: media.AVPlayer | null = this.player;
     this.player = null;
+    const fdFile: fs.File | null = this.openedFd;
+    this.openedFd = null;
     if (p !== null) {
       try {
         p.off('stateChange');
@@ -231,8 +233,6 @@ export class CallRingtonePlayer {
       } catch (_e2) {
       }
     }
-    const fdFile: fs.File | null = this.openedFd;
-    this.openedFd = null;
     if (fdFile !== null) {
       try {
         await fs.close(fdFile);

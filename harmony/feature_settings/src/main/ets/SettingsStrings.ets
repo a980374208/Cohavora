@@ -107,6 +107,16 @@ addSetStr('camera_preview_hw_ok', 'CameraKit 硬件摄像头就绪', 'CameraKit 
 addSetStr('camera_preview_hw_missing', '未检测到物理摄像头（可在真机/外接摄像头下测试）', 'No physical camera detected');
 addSetStr('camera_mirror_title', '本地前置镜像翻转', 'Mirror Local Camera');
 addSetStr('camera_mirror_sub', '仅作用于本地自拍预览，不影响远端画面', 'Affects local self-view only');
+addSetStr(
+  'channel_show_camera_btn_title',
+  '在语音频道控制台显示摄像头按钮',
+  'Show Camera Button in Voice Channel Console'
+);
+addSetStr(
+  'channel_show_camera_btn_sub',
+  '频道模式默认隐藏，开启后可在语音控制台中快速开关摄像头',
+  'Hidden by default in Channel Mode; enable to toggle camera in the voice console'
+);
 addSetStr('video_quality_section', '视频采集分辨率档位', 'Video Quality Preset');
 addSetStr('video_encoder_section', '软硬编加速策略 (C++ Kernel)', 'Encoder Acceleration Policy');
 addSetStr('enc_badge_hw_ready', 'HW + SW 就绪', 'HW + SW Ready');
@@ -606,6 +616,9 @@ addSetStr('fx_import_failed', '导入 .chvpack 模型包失败', 'Failed to impo
 
 export class SettingsStrings {
   public static tr(key: string, langCode: string = AppStrings.currentLanguageCode()): string {
+    if (key.startsWith('settings_ws_')) {
+      return AppStrings.getForLang(key, langCode);
+    }
     return AppStrings.getFromModule('settings', key, SETTINGS_ZH, SETTINGS_EN, langCode);
   }
 

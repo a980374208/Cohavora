@@ -356,6 +356,7 @@ export struct ContactsScreen {
   @State selectedContact: ContactUser | null = null;
   @State remarkDraft: string = '';
   @State greetingDraft: string = '';
+  @State private sendingFriendRequest: boolean = false;
   @State detailConfirmRemove: boolean = false;
 
   @State sheetVisible: boolean = false;
@@ -758,6 +759,23 @@ export struct ContactsScreen {
     this.sheetVisible = true;
   }
 
+  private async submitFriendRequest(target: string, greeting: string): Promise<void> {
+    if (this.sendingFriendRequest) return;
+    const sheet = this.activeSheet;
+    const contact = this.selectedContact;
+    const original = this.greetingDraft;
+    this.sendingFriendRequest = true;
+    try {
+      if (!await this.callbacks.onSendFriendRequest(target, greeting) || sheet !== this.activeSheet) return;
+      if (sheet === ContactsActiveSheet.ADD_CONTACT) {
+        if (target !== this.addTargetDraft.trim() || greeting !== this.addRemarkDraft.trim()) return;
+      } else if (this.selectedContact !== contact || this.greetingDraft !== original) return;
+      this.closeSheet();
+    } finally {
+      this.sendingFriendRequest = false;
+    }
+  }
+
   private closeSheet(): void {
     this.sheetVisible = false;
     this.activeSheet = ContactsActiveSheet.NONE;
@@ -1071,14 +1089,14 @@ export struct ContactsScreen {
               })
             CohavoraOutlineButton({
               label: this.t('detail_add_friend'),
+              enabledState: !this.sendingFriendRequest,
               onAction: () => {
                 if (this.selectedContact !== null) {
-                  this.callbacks.onSendFriendRequest(
+                  this.submitFriendRequest(
                     this.selectedContact.userId,
                     this.greetingDraft.trim().length > 0 ? this.greetingDraft.trim() : this.t('detail_default_greeting')
                   );
                 }
-                this.closeSheet();
               }
             })
           }
@@ -1212,14 +1230,14 @@ export struct ContactsScreen {
 
           CohavoraPrimaryButton({
             label: this.t('add_submit_btn'),
+            enabledState: !this.sendingFriendRequest,
             onAction: () => {
               const target: string = this.addTargetDraft.trim();
               if (target.length === 0) {
                 this.addErrorText = this.t('add_err_empty');
                 return;
               }
-              this.closeSheet();
-              this.callbacks.onSendFriendRequest(target, this.addRemarkDraft.trim());
+              this.submitFriendRequest(target, this.addRemarkDraft.trim());
             }
           })
         } else if (this.activeSheet === ContactsActiveSheet.MANAGE_GROUPS) {

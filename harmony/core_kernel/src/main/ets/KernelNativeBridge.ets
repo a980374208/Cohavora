@@ -17,6 +17,7 @@ import nativeKernel, {
   RawNapiKernelInitResult,
   RawNapiMicCaptureConfig,
   RawNapiParticipantInfo,
+  RawNapiRemoteMediaCatalogPublication,
   RawNapiRoomCreateResult,
   RawNapiRoomStats,
   RawNapiRoomStatsResult,
@@ -111,6 +112,43 @@ const C_WB_OBJ_TEXT: number = 6;
 const WB_DEFAULT_PAGE_WIDTH: number = 1920.0;
 const WB_DEFAULT_PAGE_HEIGHT: number = 1080.0;
 
+type PublishObserver = (ok: boolean, trackSid: string, detail: string) => void;
+type PublishCompletion = (status: number, trackSid: string, detail: string) => void;
+
+// Native completion can outlive cancellation. Drop the host observer immediately
+// but keep the identity of this exact request in the native callback.
+class LocalPublication {
+  readonly kind: number;
+  private observer?: PublishObserver;
+
+  constructor(kind: number, observer?: PublishObserver) {
+    this.kind = kind;
+    this.observer = observer;
+  }
+
+  public finish(ok: boolean, sid: string, detail: string): void {
+    const notify = this.observer;
+    this.observer = undefined;
+    notify?.(ok, sid, detail);
+  }
+
+  public cancel(reason: string): void {
+    try {
+      this.finish(false, '', reason);
+    } catch (err) {
+      CohavoraLogger.warn('KernelNativeBridge', 'cancelPublication', err as Object);
+    }
+  }
+}
+
+interface RemoteTrackBinding {
+  identity: string;
+  participantSid: string;
+  source: number;
+  kind: number;
+  muted: boolean;
+}
+
 class RoomStateRecord {
   public readonly roomHandle: number;
   public readonly callbacks: NativeRoomCallbacks;
@@ -119,18 +157,19 @@ class RoomStateRecord {
   public readonly knownParticipantKinds: Map<string, number> = new Map<string, number>();
   public readonly publishedSidsBySource: Map<number, string> = new Map<number, string>();
   public readonly sourceBySid: Map<string, number> = new Map<string, number>();
-  public readonly pendingSources: Set<number> = new Set<number>();
-  public readonly cancelledPendingSources: Set<number> = new Set<number>();
-  public readonly pendingPublishCallbacks: Map<
-    number,
-    (ok: boolean, trackSid: string, detail: string) => void
-  > = new Map<number, (ok: boolean, trackSid: string, detail: string) => void>();
+  public readonly pendingPublications: Map<number, LocalPublication> = new Map<number, LocalPublication>();
+  public readonly unclaimedSids: Map<string, number> = new Map<string, number>();
+  public readonly pendingVideoStops: Map<number, (ok: boolean) => void> =
+    new Map<number, (ok: boolean) => void>();
   public remoteMediaPlanConfigured: boolean = false;
   public configuredVideoBudget: number = 0;
   public configuredDefaultGridPageSize: number = 0;
   public configuredSidebarLimit: number = 0;
   public viewportRevision: number = 0;
-  public readonly remoteTrackSources: Map<string, number> = new Map<string, number>();
+  public readonly remoteTracks = new Map<string, RemoteTrackBinding>();
+  public readonly mutedPublications = new Map<string, string>();
+  public catalogGeneration: number = 0;
+  public catalogRevision: number = -1;
   public lastSharedKey: ArrayBuffer = new ArrayBuffer(0);
   public lastKeyEpoch: number = 0;
   public e2eeEnabled: boolean = false;
@@ -179,6 +218,7 @@ export class KernelNativeBridge {
   private static nextHandleId: number = 100;
   private static readonly handleRegistry: Map<number, Object> = new Map<number, Object>();
   private static readonly roomRecords: Map<number, RoomStateRecord> = new Map<number, RoomStateRecord>();
+  private static readonly dataStreamRooms = new Map<number, number>();
   private static readonly whiteboardRecords: Map<number, WhiteboardBindingRecord> =
     new Map<number, WhiteboardBindingRecord>();
   private static nextWbHandleId: number = 90000;
@@ -482,54 +522,66 @@ export class KernelNativeBridge {
     mod.roomSetMediaCallbacks(res.room, {
       deliverVideoFramesToJs: false,
       deliverAudioFramesToJs: false,
-      onRemoteTrackSubscribed: (participantIdentity: string, trackSid: string, kind: number, source: number): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        KernelNativeBridge.syncRoomParticipants(rec);
-        rec.remoteTrackSources.set(trackSid, source);
-        rec.callbacks.onTrackEvent?.(0, participantIdentity, trackSid, source, kind, false, trackSid);
+      onRemoteTrackSubscribed: (identity: string, trackSid: string, kind: number, source: number, sid: string): void => {
+        if (!trackSid || !KernelNativeBridge.acceptRemoteEvent(rec, identity, sid)) return;
+        const muted = rec.mutedPublications.get(trackSid) === sid;
+        rec.remoteTracks.set(trackSid, {
+          identity: identity, participantSid: sid, source: source, kind: kind, muted: muted
+        });
+        rec.callbacks.onTrackEvent?.(0, identity, trackSid, source, kind, muted, trackSid, sid);
       },
-      onRemoteTrackUnsubscribed: (participantIdentity: string, trackSid: string, kind: number): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        KernelNativeBridge.syncRoomParticipants(rec);
-        const source: number | undefined = rec.remoteTrackSources.get(trackSid);
-        if (source === undefined) return;
-        rec.remoteTrackSources.delete(trackSid);
-        rec.callbacks.onTrackEvent?.(1, participantIdentity, trackSid, source, kind, false, trackSid);
+      onRemoteTrackUnsubscribed: (identity: string, trackSid: string, kind: number, sid: string): void => {
+        if (!KernelNativeBridge.acceptRemoteEvent(rec, identity, sid)) return;
+        const track = rec.remoteTracks.get(trackSid);
+        if (track === undefined || track.identity !== identity || track.participantSid !== sid || track.kind !== kind) return;
+        rec.remoteTracks.delete(trackSid);
+        rec.callbacks.onTrackEvent?.(1, identity, trackSid, track.source, kind, false, trackSid, sid);
+      },
+      onRemoteVoiceActivity: (identity: string, trackSid: string, speaking: boolean, sid: string): void => {
+        if (!KernelNativeBridge.acceptAudioEvent(rec, identity, trackSid, sid)) return;
+        rec.callbacks.onRemoteVoiceActivity?.(identity, trackSid, speaking, sid);
       },
       onRemoteAudioFrame: (
         participantIdentity: string,
         trackSid: string,
         pcm16: Int16Array,
         sampleRate: number,
-        channels: number
+        channels: number,
+        participantSid: string
       ): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        rec.callbacks.onRemoteAudioFrame?.(participantIdentity, trackSid, pcm16, sampleRate, channels);
+        if (!KernelNativeBridge.acceptAudioEvent(rec, participantIdentity, trackSid, participantSid)) return;
+        rec.callbacks.onRemoteAudioFrame?.(participantIdentity, trackSid, pcm16, sampleRate, channels, participantSid);
       }
     });
 
     mod.roomSetDataCallbacks(res.room, {
-      onDataReceived: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+      onDataReceived: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number,
+        participantSid: string): void => {
+        if (KernelNativeBridge.roomRecords.get(roomHandle) !== rec) return;
+        if (origin === KernelSenderOrigin.REMOTE) {
+          if (!KernelNativeBridge.acceptRemoteEvent(rec, participantIdentity, participantSid)) return;
+        } else if (origin !== KernelSenderOrigin.SERVER || participantIdentity || participantSid) return;
         const buf: ArrayBuffer = KernelNativeBridge.copyUint8ToArrayBuffer(payload);
-        rec.callbacks.onDataPacket?.(participantIdentity, topic, buf, true, origin as KernelSenderOrigin);
+        rec.callbacks.onDataPacket?.(participantIdentity, topic, buf, true, origin as KernelSenderOrigin, participantSid);
       },
       onRemoteDataTrackPublished: (
         participantIdentity: string,
         trackSid: string,
         trackName: string,
-        usesE2ee: boolean
+        usesE2ee: boolean,
+        participantSid?: string
       ): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        rec.callbacks.onRemoteDataTrackPublished?.(participantIdentity, trackSid, trackName, usesE2ee);
+        if (KernelNativeBridge.roomRecords.get(roomHandle) !== rec) return;
+        rec.callbacks.onRemoteDataTrackPublished?.(participantIdentity, trackSid, trackName, usesE2ee, participantSid);
       },
-      onRemoteDataTrackUnpublished: (participantIdentity: string, trackSid: string): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        rec.callbacks.onRemoteDataTrackUnpublished?.(participantIdentity, trackSid);
+      onRemoteDataTrackUnpublished: (participantIdentity: string, trackSid: string, participantSid?: string): void => {
+        if (KernelNativeBridge.roomRecords.get(roomHandle) !== rec) return;
+        rec.callbacks.onRemoteDataTrackUnpublished?.(participantIdentity, trackSid, participantSid);
       },
-      onTextStreamReceived: (participantIdentity: string, topic: string, streamId: string, text: string): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
-        rec.callbacks.onTextStream?.(participantIdentity, topic, streamId, text);
+      onTextStreamReceived: (participantIdentity: string, topic: string, streamId: string, text: string,
+        participantSid: string): void => {
+        if (!KernelNativeBridge.acceptRemoteEvent(rec, participantIdentity, participantSid)) return;
+        rec.callbacks.onTextStream?.(participantIdentity, topic, streamId, text, participantSid);
       },
       onTranscriptionSegment: (
         speakerIdentity: string,
@@ -539,9 +591,11 @@ export class KernelNativeBridge {
         language: string,
         startTimeMs: number,
         isFinal: boolean,
-        isTranslated: boolean
+        isTranslated: boolean,
+        speakerSid?: string
       ): void => {
-        if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        if (KernelNativeBridge.roomRecords.get(roomHandle) !== rec) return;
+        if (speakerSid && !KernelNativeBridge.acceptSpeaker(rec, speakerIdentity, speakerSid)) return;
         rec.callbacks.onTranscriptionSegment?.(
           speakerIdentity,
           segmentId,
@@ -550,7 +604,8 @@ export class KernelNativeBridge {
           language,
           startTimeMs,
           isFinal,
-          isTranslated
+          isTranslated,
+          speakerSid
         );
       },
       onSipDtmfReceived: (participantIdentity: string, code: number, digit: string): void => {
@@ -573,6 +628,14 @@ export class KernelNativeBridge {
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(roomHandle);
     KernelNativeBridge.roomRecords.delete(roomHandle);
+    KernelNativeBridge.dataStreamRooms.forEach((owner: number, handle: number): void => {
+      if (owner !== roomHandle) return;
+      try {
+        KernelNativeBridge.remoteDataTrackDestroy(handle);
+      } catch (err) {
+        CohavoraLogger.warn('KernelNativeBridge', 'retireDataStream', err as Object);
+      }
+    });
     const orphanWbHandles: Array<number> = [];
     KernelNativeBridge.whiteboardRecords.forEach((wbRec: WhiteboardBindingRecord, wbId: number) => {
       if (wbRec.roomHandle === roomHandle) {
@@ -586,25 +649,21 @@ export class KernelNativeBridge {
       KernelNativeBridge.zeroArrayBuffer(rec.lastSharedKey);
       rec.lastSharedKey = new ArrayBuffer(0);
       rec.lastKeyEpoch = 0;
-      const pendingCbs: Array<(ok: boolean, trackSid: string, detail: string) => void> = [];
-      rec.pendingPublishCallbacks.forEach((cb: (ok: boolean, trackSid: string, detail: string) => void) => {
-        pendingCbs.push(cb);
+      rec.unclaimedSids.clear();
+      rec.pendingPublications.forEach((request: LocalPublication): void => {
+        request.cancel('Room destroyed before track publish completed');
       });
-      rec.pendingPublishCallbacks.clear();
-      rec.pendingSources.clear();
-      rec.cancelledPendingSources.clear();
-      for (let i: number = 0; i < pendingCbs.length; i++) {
-        try {
-          pendingCbs[i](false, '', 'Room destroyed before track publish completed');
-        } catch (err) {
-          CohavoraLogger.warn('KernelNativeBridge', 'roomDestroyPendingCallback', err as Object);
-        }
-      }
+      rec.pendingPublications.clear();
+      rec.pendingVideoStops.forEach((finish: (ok: boolean) => void): void => finish(false));
+      rec.pendingVideoStops.clear();
     }
     if (ext !== null) {
       const mod: CohavoraOhosNapiModule = KernelNativeBridge.requireNativeModule('roomDestroy');
-      mod.xcomponentUnbindAllForRoom(ext);
-      mod.roomDestroy(ext);
+      try {
+        mod.xcomponentUnbindAllForRoom(ext);
+      } finally {
+        mod.roomDestroy(ext);
+      }
     }
   }
 
@@ -625,6 +684,29 @@ export class KernelNativeBridge {
       .requireNativeModule('roomSetRemoteAudioPcmEnabled')
       .roomSetRemoteAudioPcmEnabled(roomExt, enabled);
     KernelNativeBridge.assertStatus('roomSetRemoteAudioPcmEnabled', rc);
+  }
+
+  public static roomSetParticipantVolume(roomHandle: number, identity: string, volume: number): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetParticipantVolume', roomHandle);
+    const cleanIdentity: string = identity.trim();
+    if (cleanIdentity.length === 0) {
+      return 0;
+    }
+    const safeVol: number = Number.isFinite(volume) ? Math.max(0.0, Math.min(2.0, volume)) : 1.0;
+    return KernelNativeBridge
+      .requireNativeModule('roomSetParticipantVolume')
+      .roomSetParticipantVolume(roomExt, cleanIdentity, safeVol);
+  }
+
+  public static roomSetParticipantMuted(roomHandle: number, identity: string, muted: boolean): number {
+    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSetParticipantMuted', roomHandle);
+    const cleanIdentity: string = identity.trim();
+    if (cleanIdentity.length === 0) {
+      return 0;
+    }
+    return KernelNativeBridge
+      .requireNativeModule('roomSetParticipantMuted')
+      .roomSetParticipantMuted(roomExt, cleanIdentity, muted);
   }
 
   public static normalizeGridPageSize(raw: number | undefined, fallback: number = 4): number {
@@ -669,10 +751,9 @@ export class KernelNativeBridge {
               KernelNativeBridge.syncRoomParticipants(rec);
             }
           },
-          onCatalogChanged: (): void => {
-            if (KernelNativeBridge.roomRecords.has(roomHandle)) {
-              KernelNativeBridge.syncRoomParticipants(rec);
-            }
+          onCatalogChanged: (generation: number, revision: number,
+            publications: Array<RawNapiRemoteMediaCatalogPublication>): void => {
+            KernelNativeBridge.syncRemoteCatalog(rec, generation, revision, publications);
           }
         }
       );
@@ -760,6 +841,82 @@ export class KernelNativeBridge {
     return KernelNativeBridge.requireNativeModule('roomConnectionState').roomConnectionState(roomExt);
   }
 
+  private static publishLocalTrack(
+    roomHandle: number, source: number, kind: number, video: boolean, observer: PublishObserver | undefined,
+    submit: (done: PublishCompletion) => number
+  ): string {
+    const rec = KernelNativeBridge.roomRecords.get(roomHandle);
+    const op = video ? 'roomPublishVideoTrackAsync' : 'roomPublishAudioTrackAsync';
+    if (rec === undefined || rec.pendingPublications.has(source) || rec.publishedSidsBySource.has(source)) {
+      throw new CohavoraNativeAbiError(op, 'Room unavailable or source already publishing');
+    }
+    const request = new LocalPublication(kind, observer);
+    rec.pendingPublications.set(source, request);
+    let completed: boolean = false;
+    const done = (status: number, sid: string, detail: string): void => {
+      if (completed) return;
+      completed = true;
+      if (KernelNativeBridge.roomRecords.get(roomHandle) !== rec) return;
+      const success = status === 0 && sid.length > 0;
+      if (rec.pendingPublications.get(source) !== request) {
+        if (success) {
+          rec.unclaimedSids.set(sid, kind);
+          KernelNativeBridge.retireUnclaimedSids(rec);
+        }
+        return;
+      }
+      rec.pendingPublications.delete(source);
+      const accepted = success && KernelNativeBridge.handleRegistry.has(source) && !rec.sourceBySid.has(sid);
+      if (accepted) {
+        rec.publishedSidsBySource.set(source, sid);
+        rec.sourceBySid.set(sid, source);
+      }
+      KernelNativeBridge.retireUnclaimedSids(rec);
+      const label = video ? 'Video' : 'Audio';
+      request.finish(accepted, accepted ? sid : '', accepted || detail.length > 0
+        ? detail : `${label} publish failed (status=${status})`);
+    };
+    try {
+      KernelNativeBridge.assertStatus(op, submit(done));
+    } catch (err) {
+      // A synchronous rejection has no completion. Never detach a retry that
+      // the original callback may have registered reentrantly.
+      if (rec.pendingPublications.get(source) === request) {
+        rec.pendingPublications.delete(source);
+        KernelNativeBridge.retireUnclaimedSids(rec);
+      }
+      throw err as Error;
+    }
+    return video ? `pending_video:${source}` : `pending_audio:${source}`;
+  }
+
+  private static cancelPublication(rec: RoomStateRecord, source: number): void {
+    const request = rec.pendingPublications.get(source);
+    if (request === undefined) return;
+    rec.pendingPublications.delete(source);
+    request.cancel('Source cancelled or destroyed during publish');
+    KernelNativeBridge.retireUnclaimedSids(rec);
+  }
+
+  private static retireUnclaimedSids(rec: RoomStateRecord): void {
+    if (rec.unclaimedSids.size === 0) return;
+    rec.unclaimedSids.forEach((kind: number, sid: string): void => {
+      // The replacement's ACK can arrive after the cancelled source's ACK.
+      // Its SID (or a reconnect alias) cannot be classified until then.
+      let waiting: boolean = false;
+      rec.pendingPublications.forEach((pending: LocalPublication): void => {
+        if (pending.kind === kind) waiting = true;
+      });
+      if (waiting) return;
+      rec.unclaimedSids.delete(sid);
+      try {
+        KernelNativeBridge.releaseTrackSid(rec.roomHandle, sid, 0, true);
+      } catch (err) {
+        CohavoraLogger.warn('KernelNativeBridge', 'cancelPublishUnpublish', err as Object);
+      }
+    });
+  }
+
   public static roomPublishAudioTrack(
     roomHandle: number,
     audioSourceHandle: number,
@@ -768,75 +925,17 @@ export class KernelNativeBridge {
   ): string {
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishAudioTrack.room', roomHandle);
     const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishAudioTrack.source', audioSourceHandle);
-    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-    const pendingToken: string = `pending_audio:${audioSourceHandle}`;
-
-    let settled: boolean = false;
-    const settlePublish = (ok: boolean, resolvedSid: string, detail: string): void => {
-      if (settled) {
-        return;
+    return KernelNativeBridge.publishLocalTrack(
+      roomHandle, audioSourceHandle, options.source, false, onPublished, (done: PublishCompletion): number => {
+        return KernelNativeBridge.requireNativeModule('roomPublishAudioTrackAsync')
+          .roomPublishAudioTrackAsync(roomExt, srcExt, {
+            source: options.source,
+            trackName: options.name,
+            dtx: options.dtx,
+            red: options.red
+          }, done);
       }
-      settled = true;
-      if (rec !== undefined) {
-        rec.pendingPublishCallbacks.delete(audioSourceHandle);
-      }
-      onPublished?.(ok, resolvedSid, detail);
-    };
-
-    if (rec !== undefined) {
-      rec.pendingSources.add(audioSourceHandle);
-      rec.cancelledPendingSources.delete(audioSourceHandle);
-      rec.pendingPublishCallbacks.set(audioSourceHandle, settlePublish);
-    }
-
-    const rc: number = KernelNativeBridge
-      .requireNativeModule('roomPublishAudioTrackAsync')
-      .roomPublishAudioTrackAsync(
-        roomExt,
-        srcExt,
-        {
-          source: options.source,
-          trackName: options.name,
-          dtx: options.dtx,
-          red: options.red
-        },
-        (status: number, trackSid: string, detail: string): void => {
-          const activeRec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-          const wasCancelled: boolean = rec !== undefined && rec.cancelledPendingSources.has(audioSourceHandle);
-          if (rec !== undefined) {
-            rec.pendingSources.delete(audioSourceHandle);
-            rec.cancelledPendingSources.delete(audioSourceHandle);
-          }
-          if (activeRec === undefined || activeRec !== rec || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
-            settlePublish(false, '', detail.length > 0 ? detail : 'Room destroyed before audio publish completed');
-            return;
-          }
-          if (status === 0 && trackSid.length > 0) {
-            if (!KernelNativeBridge.handleRegistry.has(audioSourceHandle) || wasCancelled) {
-              try {
-                KernelNativeBridge.roomUnpublishTrack(roomHandle, trackSid);
-              } catch (err) {
-                CohavoraLogger.warn('KernelNativeBridge', 'audioPublishCancelUnpublish', err as Object);
-              }
-              settlePublish(false, '', 'Audio source cancelled or destroyed during publish');
-              return;
-            }
-            activeRec.publishedSidsBySource.set(audioSourceHandle, trackSid);
-            activeRec.sourceBySid.set(trackSid, audioSourceHandle);
-            settlePublish(true, trackSid, detail);
-            return;
-          }
-          activeRec.publishedSidsBySource.delete(audioSourceHandle);
-          settlePublish(false, '', detail.length > 0 ? detail : `Audio publish failed (status=${status})`);
-        }
-      );
-    if (rc !== 0 && rec !== undefined) {
-      rec.pendingSources.delete(audioSourceHandle);
-      rec.cancelledPendingSources.delete(audioSourceHandle);
-      rec.pendingPublishCallbacks.delete(audioSourceHandle);
-    }
-    KernelNativeBridge.assertStatus('roomPublishAudioTrackAsync', rc);
-    return pendingToken;
+    );
   }
 
   public static roomPublishAudioTrackConfirmed(
@@ -877,81 +976,25 @@ export class KernelNativeBridge {
   ): string {
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishVideoTrack.room', roomHandle);
     const srcExt: Object = KernelNativeBridge.resolveExternalHandle('roomPublishVideoTrack.source', videoSourceHandle);
-    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-    const pendingToken: string = `pending_video:${videoSourceHandle}`;
-
-    let settled: boolean = false;
-    const settlePublish = (ok: boolean, resolvedSid: string, detail: string): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (rec !== undefined) {
-        rec.pendingPublishCallbacks.delete(videoSourceHandle);
-      }
-      onPublished?.(ok, resolvedSid, detail);
-    };
-
-    if (rec !== undefined) {
-      rec.pendingSources.add(videoSourceHandle);
-      rec.cancelledPendingSources.delete(videoSourceHandle);
-      rec.pendingPublishCallbacks.set(videoSourceHandle, settlePublish);
-    }
-
     const requestedCodec: string =
       options.videoCodec !== undefined && options.videoCodec.trim().length > 0
         ? options.videoCodec.trim().toLowerCase()
         : 'auto';
-    const rc: number = KernelNativeBridge
-      .requireNativeModule('roomPublishVideoTrackAsync')
-      .roomPublishVideoTrackAsync(
-        roomExt,
-        srcExt,
-        {
-          source: options.source,
-          trackName: options.name,
-          videoCodec: requestedCodec,
-          simulcast: options.simulcast,
-          frameMetadataFlags: options.frameMetadataFlags,
-          encoderBackend: options.encoderBackend
-        },
-        (status: number, trackSid: string, detail: string): void => {
-          const activeRec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-          const wasCancelled: boolean = rec !== undefined && rec.cancelledPendingSources.has(videoSourceHandle);
-          if (rec !== undefined) {
-            rec.pendingSources.delete(videoSourceHandle);
-            rec.cancelledPendingSources.delete(videoSourceHandle);
-          }
-          if (activeRec === undefined || activeRec !== rec || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
-            settlePublish(false, '', detail.length > 0 ? detail : 'Room destroyed before video publish completed');
-            return;
-          }
-          if (status === 0 && trackSid.length > 0) {
-            if (!KernelNativeBridge.handleRegistry.has(videoSourceHandle) || wasCancelled) {
-              try {
-                KernelNativeBridge.roomUnpublishTrack(roomHandle, trackSid);
-              } catch (err) {
-                CohavoraLogger.warn('KernelNativeBridge', 'videoPublishCancelUnpublish', err as Object);
-              }
-              settlePublish(false, '', 'Video source cancelled or destroyed during publish');
-              return;
-            }
-            activeRec.publishedSidsBySource.set(videoSourceHandle, trackSid);
-            activeRec.sourceBySid.set(trackSid, videoSourceHandle);
-            settlePublish(true, trackSid, detail);
-            return;
-          }
-          activeRec.publishedSidsBySource.delete(videoSourceHandle);
-          settlePublish(false, '', detail.length > 0 ? detail : `Video publish failed (status=${status})`);
-        }
-      );
-    if (rc !== 0 && rec !== undefined) {
-      rec.pendingSources.delete(videoSourceHandle);
-      rec.cancelledPendingSources.delete(videoSourceHandle);
-      rec.pendingPublishCallbacks.delete(videoSourceHandle);
-    }
-    KernelNativeBridge.assertStatus('roomPublishVideoTrackAsync', rc);
-    return pendingToken;
+    return KernelNativeBridge.publishLocalTrack(
+      roomHandle, videoSourceHandle, options.source, true, onPublished, (done: PublishCompletion): number => {
+        return KernelNativeBridge.requireNativeModule('roomPublishVideoTrackAsync')
+          .roomPublishVideoTrackAsync(roomExt, srcExt, {
+            source: options.source,
+            trackName: options.name,
+            videoCodec: requestedCodec,
+            fps: options.fps,
+            maxBitrateBps: options.maxBitrateBps,
+            simulcast: options.simulcast,
+            frameMetadataFlags: options.frameMetadataFlags,
+            encoderBackend: options.encoderBackend
+          }, done);
+      }
+    );
   }
 
   public static roomPublishVideoTrackConfirmed(
@@ -984,57 +1027,114 @@ export class KernelNativeBridge {
     });
   }
 
-  public static roomUnpublishTrack(roomHandle: number, trackSid: string): void {
-    const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomUnpublishTrackAsync', roomHandle);
-    const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-    let pendingSrcHandle: number = 0;
-    if (trackSid.startsWith('pending_audio:')) {
-      pendingSrcHandle = Number(trackSid.substring('pending_audio:'.length));
-    } else if (trackSid.startsWith('pending_video:')) {
-      pendingSrcHandle = Number(trackSid.substring('pending_video:'.length));
-    }
-    if (rec !== undefined && pendingSrcHandle > 0 && rec.pendingSources.has(pendingSrcHandle)) {
-      rec.cancelledPendingSources.add(pendingSrcHandle);
-    }
-    const resolvedSid: string = KernelNativeBridge.resolveSidToken(roomHandle, roomExt, trackSid);
-    if (resolvedSid.length === 0 || resolvedSid.startsWith('pending_')) {
-      return;
-    }
-    if (rec !== undefined) {
-      const boundSrc: number | undefined = rec.sourceBySid.get(resolvedSid);
-      if (boundSrc !== undefined) {
-        rec.publishedSidsBySource.delete(boundSrc);
-      }
-      rec.sourceBySid.delete(resolvedSid);
-      if (pendingSrcHandle > 0) {
-        rec.publishedSidsBySource.delete(pendingSrcHandle);
-      }
-    }
-    const rc: number = KernelNativeBridge
-      .requireNativeModule('roomUnpublishTrackAsync')
-      .roomUnpublishTrackAsync(roomExt, resolvedSid, (_st: number, _detail: string): void => {});
-    KernelNativeBridge.assertStatus('roomUnpublishTrackAsync', rc);
+  private static pendingSource(sid: string): number {
+    if (!sid.startsWith('pending_audio:') && !sid.startsWith('pending_video:')) return 0;
+    return Number(sid.substring(sid.indexOf(':') + 1));
   }
 
-  public static roomResolveLocalTrackSid(roomHandle: number, trackSid: string): string {
+  // A replacement camera must not race an old sender's asynchronous removal.
+  // Keep the source and its SID retryable until native retirement is confirmed.
+  public static roomRetireVideoTrackConfirmed(room: number, source: number): Promise<boolean> {
+    const rec = KernelNativeBridge.roomRecords.get(room);
+    if (rec === undefined || rec.pendingVideoStops.has(source) ||
+      !KernelNativeBridge.handleRegistry.has(source)) return Promise.resolve(false);
+    const original = rec.publishedSidsBySource.get(source);
+    if (original === undefined || rec.sourceBySid.get(original) !== source) return Promise.resolve(false);
+    const ext = KernelNativeBridge.resolveExternalHandle('roomUnpublishTrackAsync', room);
+    const sid = KernelNativeBridge.resolveSidToken(room, ext, original);
+    const owner = rec.sourceBySid.get(sid);
+    if (sid.length === 0 || (owner !== undefined && owner !== source)) return Promise.resolve(false);
+
+    return new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean): void => {
+        if (rec.pendingVideoStops.get(source) !== finish) return;
+        rec.pendingVideoStops.delete(source);
+        const current = rec.publishedSidsBySource.get(source);
+        if (!ok || KernelNativeBridge.roomRecords.get(room) !== rec || current === undefined ||
+          (current !== original && current !== sid) || rec.sourceBySid.get(current) !== source) {
+          resolve(false);
+          return;
+        }
+        rec.sourceBySid.delete(current);
+        rec.publishedSidsBySource.delete(source);
+        resolve(true);
+      };
+      rec.pendingVideoStops.set(source, finish);
+      let received: boolean = false;
+      try {
+        const rc = KernelNativeBridge.requireNativeModule('roomUnpublishTrackAsync')
+          .roomUnpublishTrackAsync(ext, sid, (status: number, _detail: string): void => {
+            if (received || rec.pendingVideoStops.get(source) !== finish) return;
+            received = true;
+            if (status === 0) {
+              finish(true);
+              return;
+            }
+            // A timed-out earlier removal may have finished late. Only an
+            // explicit NOT_FOUND for this source can confirm its absence.
+            KernelNativeBridge.roomSetTrackMutedAsync(room, `pending_video:${source}`, true)
+              .then((result: number): void => finish(result === 15))
+              .catch((): void => finish(false));
+          });
+        if (rc !== 0 && !received) finish(false);
+      } catch (_err) {
+        finish(false);
+      }
+    });
+  }
+
+  public static roomUnpublishTrack(roomHandle: number, trackSid: string, expectedSource: number = 0): void {
+    const pending = KernelNativeBridge.pendingSource(trackSid);
+    if (pending > 0) {
+      if (expectedSource > 0 && pending !== expectedSource) return;
+      const rec = KernelNativeBridge.roomRecords.get(roomHandle);
+      if (rec !== undefined && rec.pendingPublications.has(pending)) {
+        KernelNativeBridge.cancelPublication(rec, pending);
+        return;
+      }
+    }
+    KernelNativeBridge.releaseTrackSid(roomHandle, trackSid, pending > 0 ? pending : expectedSource, false);
+  }
+
+  private static releaseTrackSid(roomHandle: number, trackSid: string, owner: number, unclaimed: boolean): void {
+    const rec = KernelNativeBridge.roomRecords.get(roomHandle);
+    const original = rec?.sourceBySid.get(trackSid);
+    if (original !== undefined && (unclaimed || (owner > 0 && original !== owner))) return;
+    // A source-scoped stop is idempotent even after a newer SID has retired.
+    if (owner > 0 && !rec?.publishedSidsBySource.has(owner)) return;
+    const roomExt = KernelNativeBridge.resolveExternalHandle('roomUnpublishTrackAsync', roomHandle);
+    const resolvedSid = KernelNativeBridge.resolveSidToken(roomHandle, roomExt, trackSid);
+    if (resolvedSid.length === 0 || resolvedSid.startsWith('pending_')) return;
+    const bound = rec?.sourceBySid.get(resolvedSid);
+    if (bound !== undefined && (unclaimed || (owner > 0 && bound !== owner))) return;
+    const rc = KernelNativeBridge.requireNativeModule('roomUnpublishTrackAsync')
+      .roomUnpublishTrackAsync(roomExt, resolvedSid, (_st: number, _detail: string): void => {});
+    KernelNativeBridge.assertStatus('roomUnpublishTrackAsync', rc);
+    // Keep ownership on submission failure so the same stop can be retried.
+    if (rec !== undefined) {
+      const source = owner > 0 ? owner : (bound ?? original);
+      if (source === undefined) return;
+      const previous = rec.publishedSidsBySource.get(source);
+      if (previous !== undefined && rec.sourceBySid.get(previous) === source) rec.sourceBySid.delete(previous);
+      rec.publishedSidsBySource.delete(source);
+    }
+  }
+
+  public static roomResolveLocalTrackSid(roomHandle: number, trackSid: string, expectedSource: number = 0): string {
     if (roomHandle <= 0 || trackSid.trim().length === 0 || !KernelNativeBridge.handleRegistry.has(roomHandle)) {
       return '';
     }
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomResolveLocalTrackSid', roomHandle);
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
     let candidateSid: string = trackSid.trim();
-    let pendingSrcHandle: number = 0;
-    if (candidateSid.startsWith('pending_audio:')) {
-      pendingSrcHandle = Number(candidateSid.substring('pending_audio:'.length));
-      candidateSid = (rec !== undefined && rec.publishedSidsBySource.has(pendingSrcHandle))
-        ? (rec.publishedSidsBySource.get(pendingSrcHandle) ?? '')
-        : '';
-    } else if (candidateSid.startsWith('pending_video:')) {
-      pendingSrcHandle = Number(candidateSid.substring('pending_video:'.length));
-      candidateSid = (rec !== undefined && rec.publishedSidsBySource.has(pendingSrcHandle))
-        ? (rec.publishedSidsBySource.get(pendingSrcHandle) ?? '')
-        : '';
+    const pending = KernelNativeBridge.pendingSource(candidateSid);
+    if (pending > 0) {
+      if (expectedSource > 0 && expectedSource !== pending) return '';
+      candidateSid = rec?.publishedSidsBySource.get(pending) ?? '';
     }
+    const owner = pending > 0 ? pending : expectedSource;
+    const original = rec?.sourceBySid.get(candidateSid);
+    if (owner > 0 && original !== undefined && original !== owner) return '';
     if (candidateSid.length === 0) {
       return '';
     }
@@ -1043,15 +1143,13 @@ export class KernelNativeBridge {
       .roomResolveLocalTrackSid(roomExt, candidateSid);
     if (resolved.status === 0 && resolved.trackSid.trim().length > 0) {
       const liveSid: string = resolved.trackSid.trim();
-      if (rec !== undefined && liveSid !== candidateSid) {
-        const boundSrc: number | undefined = rec.sourceBySid.get(candidateSid);
-        if (boundSrc !== undefined) {
-          rec.sourceBySid.delete(candidateSid);
-          rec.sourceBySid.set(liveSid, boundSrc);
-          rec.publishedSidsBySource.set(boundSrc, liveSid);
-        } else if (pendingSrcHandle > 0) {
-          rec.publishedSidsBySource.set(pendingSrcHandle, liveSid);
-        }
+      const liveOwner = rec?.sourceBySid.get(liveSid);
+      const expected = owner > 0 ? owner : original;
+      if (expected !== undefined && liveOwner !== undefined && liveOwner !== expected) return '';
+      if (rec !== undefined && liveSid !== candidateSid && original !== undefined) {
+        rec.sourceBySid.delete(candidateSid);
+        rec.sourceBySid.set(liveSid, original);
+        rec.publishedSidsBySource.set(original, liveSid);
       }
       return liveSid;
     }
@@ -1226,6 +1324,17 @@ export class KernelNativeBridge {
       return 0;
     }
     return KernelNativeBridge.registerExternalHandle(ext);
+  }
+
+  public static async offlineAsrCreateReady(
+    modelPath: string,
+    language: string,
+    onCaption: NativeOfflineAsrCallback
+  ): Promise<number> {
+    const ext: Object | null = await KernelNativeBridge
+      .requireNativeModule('offlineAsrCreateReady')
+      .offlineAsrCreateReady(modelPath, language, onCaption);
+    return ext === null ? 0 : KernelNativeBridge.registerExternalHandle(ext);
   }
 
   public static offlineAsrOfferPcm(
@@ -1834,9 +1943,12 @@ export class KernelNativeBridge {
       trackSid: string,
       payload: ArrayBuffer,
       hasTimestamp: boolean,
-      timestampUs: number
+      timestampUs: number,
+      participantSid: string,
+      subscriptionId: bigint
     ) => void,
-    onClosed?: (trackSid: string, status: number, detail: string) => void
+    onClosed?: (trackSid: string, status: number, detail: string, participantIdentity: string,
+      participantSid: string, subscriptionId: bigint) => void
   ): Promise<number> {
     const roomExt: Object = KernelNativeBridge.resolveExternalHandle('roomSubscribeDataTrackAsync', roomHandle);
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
@@ -1847,6 +1959,16 @@ export class KernelNativeBridge {
       maxPartialFrames: options.maxPartialFrames
     };
     return new Promise<number>((resolve, reject) => {
+      let handle: number = 0;
+      const roomAlive = (): boolean => rec !== undefined && KernelNativeBridge.roomRecords.get(roomHandle) === rec;
+      // Recovery can rebind both the track SID and subscription ID on the
+      // original handle. Native owns that binding. EOS only needs its exact ID.
+      const matches = (id: bigint, frame: boolean): boolean => {
+        if (!roomAlive() || !id || handle <= 0) return false;
+        const ext = KernelNativeBridge.handleRegistry.get(handle);
+        return ext !== undefined && (!frame || mod.remoteDataTrackIsCurrent(ext)) &&
+          mod.remoteDataTrackSubscriptionId(ext) === id;
+      };
       const rc: number = mod.roomSubscribeDataTrackAsync(
         roomExt,
         trackSid,
@@ -1856,40 +1978,64 @@ export class KernelNativeBridge {
           sid: string,
           payload: Uint8Array,
           hasTimestamp: boolean,
-          timestampUs: number
+          timestampUs: number,
+          participantSid: string,
+          subscriptionId: bigint
         ): void => {
-          if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+          if (!sid || !matches(subscriptionId, true) ||
+            !KernelNativeBridge.roomHasRemoteParticipant(roomHandle, participantIdentity, participantSid)) return;
           const copyBuf: ArrayBuffer = KernelNativeBridge.copyUint8ToArrayBuffer(payload);
           if (onFrame !== undefined) {
-            onFrame(participantIdentity, sid, copyBuf, hasTimestamp, timestampUs);
+            onFrame(participantIdentity, sid, copyBuf, hasTimestamp, timestampUs, participantSid, subscriptionId);
+            if (!matches(subscriptionId, true)) return;
           }
           rec?.callbacks.onRemoteDataTrackFrame?.(
             participantIdentity,
             sid,
             copyBuf,
             hasTimestamp,
-            timestampUs
+            timestampUs,
+            participantSid,
+            subscriptionId
           );
         },
-        (sid: string, status: number, detail: string): void => {
-          if (!KernelNativeBridge.roomRecords.has(roomHandle)) return;
+        (sid: string, status: number, detail: string, identity: string,
+          participantSid: string, subscriptionId: bigint): void => {
+          if (!matches(subscriptionId, false)) return;
           if (onClosed !== undefined) {
-            onClosed(sid, status, detail);
+            onClosed(sid, status, detail, identity, participantSid, subscriptionId);
+            if (!matches(subscriptionId, false)) return;
           }
-          rec?.callbacks.onRemoteDataTrackClosed?.(sid, status, detail);
+          rec?.callbacks.onRemoteDataTrackClosed?.(sid, status, detail, identity, participantSid, subscriptionId);
         },
         (status: number, stream: Object | null, detail: string): void => {
-          if (status === 0 && stream !== null) {
-            resolve(KernelNativeBridge.registerExternalHandle(stream));
-          } else {
-            reject(new CohavoraNativeAbiError('roomSubscribeDataTrackAsync', detail, status));
+          if (status !== 0 || stream === null || !roomAlive()) {
+            reject(new CohavoraNativeAbiError('roomSubscribeDataTrackAsync',
+              status === 0 ? 'Subscription retired before handoff.' : detail, status === 0 ? 7 : status));
+            if (stream !== null) mod.remoteDataTrackDestroy(stream);
+            return;
           }
+          handle = KernelNativeBridge.registerExternalHandle(stream);
+          KernelNativeBridge.dataStreamRooms.set(handle, roomHandle);
+          resolve(handle);
         }
       );
       if (rc !== 0) {
         reject(new CohavoraNativeAbiError('roomSubscribeDataTrackAsync', 'Failed to subscribe data track.', rc));
       }
     });
+  }
+
+  public static remoteDataTrackSubscriptionId(streamHandle: number): bigint {
+    const stream = KernelNativeBridge.handleRegistry.get(streamHandle);
+    if (stream === undefined) return BigInt(0);
+    return KernelNativeBridge.requireNativeModule('remoteDataTrackSubscriptionId').remoteDataTrackSubscriptionId(stream);
+  }
+
+  public static remoteDataTrackIsCurrent(streamHandle: number): boolean {
+    const stream = KernelNativeBridge.handleRegistry.get(streamHandle);
+    return stream !== undefined && KernelNativeBridge.requireNativeModule('remoteDataTrackIsCurrent')
+      .remoteDataTrackIsCurrent(stream);
   }
 
   public static remoteDataTrackSetPipelineOptions(streamHandle: number, maxPartialFrames: number): void {
@@ -1909,6 +2055,7 @@ export class KernelNativeBridge {
   }
 
   public static remoteDataTrackDestroy(streamHandle: number): void {
+    KernelNativeBridge.dataStreamRooms.delete(streamHandle);
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(streamHandle);
     if (ext !== null) {
       KernelNativeBridge.requireNativeModule('remoteDataTrackDestroy').remoteDataTrackDestroy(ext);
@@ -2013,9 +2160,9 @@ export class KernelNativeBridge {
   }
 
   public static videoSourceDestroy(sourceHandle: number): void {
-    KernelNativeBridge.markSourceDestroyedInRooms(sourceHandle);
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(sourceHandle);
     if (ext !== null) {
+      KernelNativeBridge.markSourceDestroyedInRooms(sourceHandle);
       KernelNativeBridge.requireNativeModule('videoSourceDestroy').videoSourceDestroy(ext);
     }
   }
@@ -2356,9 +2503,9 @@ export class KernelNativeBridge {
   }
 
   public static audioSourceDestroy(sourceHandle: number): void {
-    KernelNativeBridge.markSourceDestroyedInRooms(sourceHandle);
     const ext: Object | null = KernelNativeBridge.releaseExternalHandle(sourceHandle);
     if (ext !== null) {
+      KernelNativeBridge.markSourceDestroyedInRooms(sourceHandle);
       KernelNativeBridge.requireNativeModule('audioSourceDestroy').audioSourceDestroy(ext);
     }
   }
@@ -3325,13 +3472,12 @@ export class KernelNativeBridge {
       return;
     }
     KernelNativeBridge.roomRecords.forEach((rec: RoomStateRecord) => {
-      if (rec.pendingSources.has(sourceHandle)) {
-        rec.cancelledPendingSources.add(sourceHandle);
-      }
+      KernelNativeBridge.cancelPublication(rec, sourceHandle);
+      rec.pendingVideoStops.get(sourceHandle)?.(false);
       const existingSid: string | undefined = rec.publishedSidsBySource.get(sourceHandle);
       if (existingSid !== undefined) {
         rec.publishedSidsBySource.delete(sourceHandle);
-        rec.sourceBySid.delete(existingSid);
+        if (rec.sourceBySid.get(existingSid) === sourceHandle) rec.sourceBySid.delete(existingSid);
       }
     });
   }
@@ -3373,7 +3519,87 @@ export class KernelNativeBridge {
     return KernelParticipantKind.UNKNOWN;
   }
 
-  private static syncRoomParticipants(rec: RoomStateRecord): void {
+  public static roomRefreshParticipant(roomHandle: number, identity: string): boolean {
+    const rec = KernelNativeBridge.roomRecords.get(roomHandle);
+    if (rec === undefined || !identity || !KernelNativeBridge.handleRegistry.has(roomHandle)) return false;
+    KernelNativeBridge.syncRoomParticipants(rec, identity);
+    return KernelNativeBridge.roomRecords.get(roomHandle) === rec && rec.knownParticipants.has(identity);
+  }
+
+  public static roomHasRemoteParticipant(roomHandle: number, identity: string, sid: string): boolean {
+    if (!identity || !sid || !KernelNativeBridge.roomRecords.has(roomHandle) ||
+      !KernelNativeBridge.handleRegistry.has(roomHandle)) return false;
+    const room = KernelNativeBridge.resolveExternalHandle('roomHasRemoteParticipant', roomHandle);
+    return KernelNativeBridge.requireNativeModule('roomHasRemoteParticipant')
+      .roomHasRemoteParticipant(room, identity, sid);
+  }
+
+  private static acceptRemoteEvent(rec: RoomStateRecord, identity: string, sid: string): boolean {
+    if (!sid || !identity || KernelNativeBridge.roomRecords.get(rec.roomHandle) !== rec) return false;
+    // A listen-only sender may beat its first roster event. A snapshot can
+    // establish membership, but cannot supply the sender SID of a queued event.
+    if (rec.knownParticipantSids.get(identity) === sid &&
+      KernelNativeBridge.roomHasRemoteParticipant(rec.roomHandle, identity, sid)) return true;
+    KernelNativeBridge.syncRoomParticipants(rec, identity);
+    return KernelNativeBridge.roomRecords.get(rec.roomHandle) === rec &&
+      rec.knownParticipantSids.get(identity) === sid &&
+      KernelNativeBridge.roomHasRemoteParticipant(rec.roomHandle, identity, sid);
+  }
+
+  private static acceptSpeaker(rec: RoomStateRecord, identity: string, sid: string): boolean {
+    if (!identity || !KernelNativeBridge.handleRegistry.has(rec.roomHandle)) return false;
+    // Captions published by an agent can describe a different participant, including ourselves.
+    if (KernelNativeBridge.roomHasRemoteParticipant(rec.roomHandle, identity, sid)) {
+      return rec.knownParticipantSids.get(identity) === sid ||
+        KernelNativeBridge.acceptRemoteEvent(rec, identity, sid);
+    }
+    const room = KernelNativeBridge.resolveExternalHandle('roomGetParticipants', rec.roomHandle);
+    return KernelNativeBridge.requireNativeModule('roomGetParticipants').roomGetParticipants(room)
+      .some((item: RawNapiParticipantInfo): boolean => item.isLocal && item.identity === identity && item.sid === sid);
+  }
+
+  private static acceptAudioEvent(rec: RoomStateRecord, identity: string, trackSid: string, sid: string): boolean {
+    const track = rec.remoteTracks.get(trackSid);
+    return track !== undefined && !track.muted && track.kind === KernelTrackKind.AUDIO &&
+      track.identity === identity && track.participantSid === sid &&
+      KernelNativeBridge.roomRecords.get(rec.roomHandle) === rec &&
+      KernelNativeBridge.roomHasRemoteParticipant(rec.roomHandle, identity, sid);
+  }
+
+  private static syncRemoteCatalog(rec: RoomStateRecord, generation: number, revision: number,
+    publications: Array<RawNapiRemoteMediaCatalogPublication>): void {
+    if (KernelNativeBridge.roomRecords.get(rec.roomHandle) !== rec ||
+      (generation === rec.catalogGeneration && revision <= rec.catalogRevision) ||
+      generation !== KernelNativeBridge.roomGetSessionGeneration(rec.roomHandle)) return;
+    KernelNativeBridge.syncRoomParticipants(rec);
+    if (KernelNativeBridge.roomRecords.get(rec.roomHandle) !== rec) return;
+    rec.catalogGeneration = generation;
+    rec.catalogRevision = revision;
+    rec.mutedPublications.clear();
+    for (const item of publications) {
+      if (!item.participantSid || rec.knownParticipantSids.get(item.participantIdentity) !== item.participantSid) continue;
+      if (item.muted) rec.mutedPublications.set(item.publicationSid, item.participantSid);
+      const track = rec.remoteTracks.get(item.publicationSid);
+      if (!track || track.identity !== item.participantIdentity || track.participantSid !== item.participantSid ||
+        track.kind !== item.kind || track.source !== item.source || track.muted === item.muted) continue;
+      track.muted = item.muted;
+      // A catalog update must never re-subscribe a superseded track.
+      rec.callbacks.onTrackEvent?.(2, track.identity, item.publicationSid, track.source, track.kind,
+        track.muted, item.publicationSid, track.participantSid);
+    }
+  }
+
+  private static retireRemoteTracks(rec: RoomStateRecord, sid: string): void {
+    if (!sid) return;
+    rec.remoteTracks.forEach((track: RemoteTrackBinding, trackSid: string): void => {
+      if (track.participantSid === sid) rec.remoteTracks.delete(trackSid);
+    });
+    rec.mutedPublications.forEach((owner: string, trackSid: string): void => {
+      if (owner === sid) rec.mutedPublications.delete(trackSid);
+    });
+  }
+
+  private static syncRoomParticipants(rec: RoomStateRecord, sender: string = ''): void {
     if (!KernelNativeBridge.handleRegistry.has(rec.roomHandle)) {
       return;
     }
@@ -3381,19 +3607,22 @@ export class KernelNativeBridge {
     const list: Array<RawNapiParticipantInfo> = KernelNativeBridge
       .requireNativeModule('roomGetParticipants')
       .roomGetParticipants(roomExt);
-    const currentSet: Set<string> = new Set<string>();
+    // Only project the sender when resolving an event that overtook the roster.
+    const currentSet: Set<string> | null = sender ? null : new Set<string>();
     for (let i: number = 0; i < list.length; i++) {
       const item: RawNapiParticipantInfo = list[i];
-      if (item.isLocal || item.identity.length === 0) {
+      if (item.isLocal || item.identity.length === 0 || (sender.length > 0 && item.identity !== sender)) {
         continue;
       }
-      currentSet.add(item.identity);
+      currentSet?.add(item.identity);
       const itemKind: number = KernelNativeBridge.readParticipantKind(item);
       const prevName: string | undefined = rec.knownParticipants.get(item.identity);
       const prevKind: number | undefined = rec.knownParticipantKinds.get(item.identity);
       const sid: string = item.sid ?? '';
       if (prevName === undefined || prevName !== item.name || prevKind !== itemKind ||
         rec.knownParticipantSids.get(item.identity) !== sid) {
+        const previous = rec.knownParticipantSids.get(item.identity);
+        if (previous && previous !== sid) KernelNativeBridge.retireRemoteTracks(rec, previous);
         rec.knownParticipantSids.set(item.identity, sid);
         rec.knownParticipants.set(item.identity, item.name);
         rec.knownParticipantKinds.set(item.identity, itemKind);
@@ -3407,17 +3636,22 @@ export class KernelNativeBridge {
           sid
         );
       }
+      if (sender.length > 0) return;
     }
     const departed: Array<string> = [];
-    rec.knownParticipants.forEach((_name: string, identity: string) => {
-      if (!currentSet.has(identity)) {
-        departed.push(identity);
-      }
-    });
+    if (currentSet === null) {
+      if (rec.knownParticipants.has(sender)) departed.push(sender);
+    } else {
+      rec.knownParticipants.forEach((_name: string, identity: string) => {
+        if (!currentSet.has(identity)) departed.push(identity);
+      });
+    }
     for (let i: number = 0; i < departed.length; i++) {
       const id: string = departed[i];
       const oldName: string = rec.knownParticipants.get(id) ?? id;
       const oldKind: number = rec.knownParticipantKinds.get(id) ?? KernelParticipantKind.UNKNOWN;
+      const oldSid: string = rec.knownParticipantSids.get(id) ?? '';
+      KernelNativeBridge.retireRemoteTracks(rec, oldSid);
       rec.knownParticipants.delete(id);
       rec.knownParticipantKinds.delete(id);
       rec.knownParticipantSids.delete(id);
@@ -3427,34 +3661,27 @@ export class KernelNativeBridge {
         oldName,
         '',
         oldKind,
-        oldKind === KernelParticipantKind.SIP
+        oldKind === KernelParticipantKind.SIP,
+        oldSid
       );
     }
   }
 
   private static resolveSidToken(roomHandle: number, roomExt: Object, trackSid: string): string {
     const rec: RoomStateRecord | undefined = KernelNativeBridge.roomRecords.get(roomHandle);
-    if (trackSid.startsWith('pending_audio:')) {
-      const srcHandle: number = Number(trackSid.substring('pending_audio:'.length));
-      if (rec !== undefined && rec.publishedSidsBySource.has(srcHandle)) {
-        return rec.publishedSidsBySource.get(srcHandle) ?? '';
-      }
-      return '';
-    }
-    if (trackSid.startsWith('pending_video:')) {
-      const srcHandle: number = Number(trackSid.substring('pending_video:'.length));
-      if (rec !== undefined && rec.publishedSidsBySource.has(srcHandle)) {
-        return rec.publishedSidsBySource.get(srcHandle) ?? '';
-      }
-      return '';
-    }
+    const pending = KernelNativeBridge.pendingSource(trackSid);
+    const candidate = pending > 0 ? rec?.publishedSidsBySource.get(pending) ?? '' : trackSid;
+    if (candidate.length === 0) return '';
     const resolved = KernelNativeBridge
       .requireNativeModule('roomResolveLocalTrackSid')
-      .roomResolveLocalTrackSid(roomExt, trackSid);
+      .roomResolveLocalTrackSid(roomExt, candidate);
     if (resolved.status === 0 && resolved.trackSid.length > 0) {
+      const previous = pending > 0 ? pending : rec?.sourceBySid.get(candidate);
+      const live = rec?.sourceBySid.get(resolved.trackSid);
+      if (previous !== undefined && live !== undefined && previous !== live) return '';
       return resolved.trackSid;
     }
-    return trackSid;
+    return candidate;
   }
 
   private static copyUint8ToArrayBuffer(src: Uint8Array): ArrayBuffer {

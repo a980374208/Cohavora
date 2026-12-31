@@ -3,7 +3,8 @@
 
 export {
   RawNapiSessionSnapshot,
-  RawNapiSessionTransitionResult
+  RawNapiSessionTransitionResult,
+  RawNapiVoiceSelfAudioState
 } from 'libcohavora_ohos_napi.so';
 export {
   EXPECTED_KERNEL_ABI_VERSION,
@@ -115,6 +116,7 @@ export {
   NativeCallLiveKitMeta,
   NativeCallTransitionResult,
   NativeMediaIntentSnapshot,
+  NativeMediaIntentSnapshotV2,
   NativeMediaIntentTransitionResult
 } from './src/main/ets/NativeAbiContract';
 
@@ -126,7 +128,8 @@ export {
   NativeBiometricLogoutEffect,
   NativeOhosVerifiedManifest,
   NativeHapVerifyResult,
-  NativeDisconnectClassification
+  NativeDisconnectClassification,
+  NativeVoiceSelfAudioState
 } from './src/main/ets/BusinessNativeBridge';
 export {
   MediaEffectNativeBridge,

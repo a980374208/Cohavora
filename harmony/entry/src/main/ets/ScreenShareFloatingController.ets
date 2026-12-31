@@ -32,7 +32,13 @@ export class ScreenShareFloatingController {
   private floatViewBound: boolean = false;
   private floatViewActive: boolean = false;
   private visible: boolean = false;
-  private transitionInFlight: boolean = false;
+  private visibilityTransition: Promise<void> | null = null;
+  private requestedVisibility: boolean = false;
+  private requestedStage: window.WindowStage | null = null;
+  private notificationTransition: Promise<void> = Promise.resolve();
+  private notificationRevision: number = 0;
+  private backgroundShareActive: boolean = false;
+  private backgroundShareAudio: boolean = false;
   private slotCreated: boolean = false;
   private notificationActive: boolean = false;
   private lastNotifySec: number = -1;
@@ -165,13 +171,24 @@ export class ScreenShareFloatingController {
     appInForeground: boolean,
     systemAudioOn: boolean
   ): Promise<void> {
-    if (this.floatingBallActive) {
-      await this.cancelNotification();
-      return;
-    }
-    const shouldShow: boolean = isLocalSharing && !appInForeground;
+    this.backgroundShareActive = isLocalSharing && !appInForeground;
+    this.backgroundShareAudio = systemAudioOn;
+    await this.reconcileNotification();
+  }
+
+  private async reconcileNotification(): Promise<void> {
+    const revision = ++this.notificationRevision;
+    this.notificationTransition = this.notificationTransition.then(async (): Promise<void> => {
+      if (revision === this.notificationRevision) {
+        await this.applyNotification(this.backgroundShareActive && !this.floatingBallActive, this.backgroundShareAudio);
+      }
+    });
+    await this.notificationTransition;
+  }
+
+  private async applyNotification(shouldShow: boolean, systemAudioOn: boolean): Promise<void> {
     if (!shouldShow) {
-      await this.cancelNotification();
+      await this.cancelNotificationNow();
       return;
     }
     if (
@@ -223,6 +240,10 @@ export class ScreenShareFloatingController {
   }
 
   public async cancelNotification(): Promise<void> {
+    await this.syncBackgroundNotification(false, true, false);
+  }
+
+  private async cancelNotificationNow(): Promise<void> {
     if (!this.notificationActive) {
       return;
     }
@@ -354,21 +375,36 @@ export class ScreenShareFloatingController {
     }
   }
 
-  public async syncVisibility(
+  public syncVisibility(
     shouldShow: boolean,
     windowStage: window.WindowStage | null
   ): Promise<void> {
-    if (shouldShow === this.visible || this.transitionInFlight) {
-      return;
+    if (shouldShow && this.requestedVisibility && this.requestedStage !== windowStage) {
+      // Retire resources owned by the previous stage before reusing the window name.
+      this.requestVisibility(false, null);
     }
-    this.transitionInFlight = true;
-    try {
+    if (this.visibilityTransition === null && shouldShow === this.visible && shouldShow === this.isOpen()) {
+      return Promise.resolve();
+    }
+    return this.requestVisibility(shouldShow, windowStage);
+  }
+
+  private requestVisibility(shouldShow: boolean, windowStage: window.WindowStage | null): Promise<void> {
+    const previous = this.visibilityTransition;
+    if (previous !== null && this.requestedVisibility === shouldShow) return previous;
+    this.requestedVisibility = shouldShow;
+    this.requestedStage = shouldShow ? windowStage : null;
+    const change = (previous?.catch(() => {}) ?? Promise.resolve()).then(async (): Promise<void> => {
       if (shouldShow) {
+        if (!this.requestedVisibility || this.requestedStage !== windowStage) return;
+        if (this.isOpen()) return;
         const bounds: ParentWindowBounds = await OverlayWindowAdapter.resolveParentBounds(windowStage);
+        if (!this.requestedVisibility || this.requestedStage !== windowStage) return;
         const startedNativeFloat: boolean = await this.startFloatingBallOrFloatView(bounds.density);
+        if (!this.requestedVisibility || this.requestedStage !== windowStage) return;
         if (this.floatViewActive) {
           this.visible = true;
-          await this.cancelNotification();
+          await this.reconcileNotification();
           return;
         }
         if (windowStage !== null) {
@@ -401,21 +437,31 @@ export class ScreenShareFloatingController {
           this.visible = true;
         }
         if (this.floatingBallActive) {
-          await this.cancelNotification();
+          await this.reconcileNotification();
         }
       } else {
-        await this.hide();
+        await this.hideNow();
       }
-    } finally {
-      this.transitionInFlight = false;
-    }
+    });
+    this.visibilityTransition = change;
+    const clear = (): void => {
+      if (this.visibilityTransition === change) this.visibilityTransition = null;
+    };
+    change.then(clear, clear);
+    return change;
   }
 
   public async hide(): Promise<void> {
+    const cancel = this.cancelNotification();
+    await this.requestVisibility(false, null);
+    await cancel;
+  }
+
+  private async hideNow(): Promise<void> {
     this.visible = false;
     AppStorage.setOrCreate(SHARE_BAR_CONTENT_VISIBLE_KEY, true);
     await this.teardownFloatingBallAndView();
-    await this.cancelNotification();
+    await this.reconcileNotification();
     const win: window.Window | null = this.barWindow;
     this.barWindow = null;
     if (win !== null) {

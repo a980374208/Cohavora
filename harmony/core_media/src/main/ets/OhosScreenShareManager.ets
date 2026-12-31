@@ -14,6 +14,7 @@ import {
   NativePublishVideoOptions
 } from 'core_kernel';
 import { AppStrings } from 'core_model';
+import { MeetingRetirement, MeetingTaskSlot } from './MeetingSessionTasks';
 
 const LOG_TAG: string = 'OhosScreenShare';
 
@@ -70,11 +71,9 @@ export function createDefaultScreenShareOptions(): ScreenShareOptions {
  */
 export class OhosScreenShareManager {
   private generation: number = 0;
-  private finishPending: ((started: boolean) => void) | null = null;
-  private startWatchdogTimerId: number = -1;
+  private readonly pending = new MeetingTaskSlot();
   private rotationChangeListener: ((displayId: number) => void) | null = null;
   private lastDisplayLandscape: boolean = false;
-  private rotationRestartInFlight: boolean = false;
   private nativeCaptureHandle: number = 0;
   private videoSourceHandle: number = 0;
   private audioSourceHandle: number = 0;
@@ -84,6 +83,8 @@ export class OhosScreenShareManager {
   private sharing: boolean = false;
   private starting: boolean = false;
   private paused: boolean = false;
+  private pendingRotationRestart: boolean = false;
+  private pendingAudioRestart: boolean = false;
   private capturedContentVisible: boolean = true;
   private excludeWindowIds: Array<number> = [];
   private lastFailureReason: ScreenShareFailureReason = ScreenShareFailureReason.NONE;
@@ -148,21 +149,12 @@ export class OhosScreenShareManager {
     return this.publishedTrackSid;
   }
 
-  private clearWatchdog(): void {
-    if (this.startWatchdogTimerId >= 0) {
-      clearTimeout(this.startWatchdogTimerId);
-      this.startWatchdogTimerId = -1;
-    }
-  }
-
-  private armWatchdog(timeoutMs: number, expectedGen: number, onExpire: () => void): void {
-    this.clearWatchdog();
-    this.startWatchdogTimerId = setTimeout(() => {
-      this.startWatchdogTimerId = -1;
-      if (expectedGen === this.generation) {
-        onExpire();
+  private armStartupStage(generation: number, delayMs: number): void {
+    this.pending.arm(generation, delayMs, () => {
+      if (generation === this.generation && this.lastFailureReason === ScreenShareFailureReason.NONE) {
+        this.lastFailureReason = ScreenShareFailureReason.TIMEOUT;
       }
-    }, timeoutMs);
+    });
   }
 
   private readIsLandscape(): boolean {
@@ -180,7 +172,7 @@ export class OhosScreenShareManager {
     this.lastDisplayLandscape = this.readIsLandscape();
     const expectedGen: number = this.generation;
     const listener = (_displayId: number): void => {
-      if (!this.sharing || expectedGen !== this.generation || this.rotationRestartInFlight) {
+      if (!this.sharing || expectedGen !== this.generation) {
         return;
       }
       const nowLandscape: boolean = this.readIsLandscape();
@@ -215,16 +207,18 @@ export class OhosScreenShareManager {
       }
       if (hotUpdated) {
         this.options = nextOpts;
+        this.pendingRotationRestart = false;
         return;
       }
-      this.rotationRestartInFlight = true;
-      this.startScreenShare(targetRoom, nextOpts)
-        .catch((err: Object): void => {
-          CohavoraLogger.warn(LOG_TAG, 'rotationRestart.startScreenShare', err);
-        })
-        .finally(() => {
-          this.rotationRestartInFlight = false;
-        });
+      if (this.paused) {
+        this.options = nextOpts;
+        this.pendingRotationRestart = true;
+        return;
+      }
+      // startScreenShare retires this generation and its listener synchronously.
+      this.startScreenShare(targetRoom, nextOpts).catch((err: Object): void => {
+        CohavoraLogger.warn(LOG_TAG, 'rotationRestart.startScreenShare', err);
+      });
     };
     this.rotationChangeListener = listener;
     try {
@@ -236,13 +230,14 @@ export class OhosScreenShareManager {
   }
 
   private unregisterDisplayRotationObserver(): void {
-    if (this.rotationChangeListener !== null) {
+    const listener = this.rotationChangeListener;
+    this.rotationChangeListener = null;
+    if (listener !== null) {
       try {
-        display.off('change', this.rotationChangeListener);
+        display.off('change', listener);
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'unregisterRotationObserver', CohavoraLogger.formatSafeError(err as Object));
       }
-      this.rotationChangeListener = null;
     }
   }
 
@@ -253,13 +248,14 @@ export class OhosScreenShareManager {
     if (this.starting) {
       return '';
     }
+    const generation = this.generation + 1;
     this.stopScreenShare();
+    if (generation !== this.generation) return '';
     this.lastFailureReason = ScreenShareFailureReason.NONE;
     if (OhosScreenShareManager.isEmulatorDevice()) {
       this.lastFailureReason = ScreenShareFailureReason.EMULATOR_UNSUPPORTED;
       return '';
     }
-    const generation: number = this.generation;
     this.starting = true;
     this.capturedContentVisible = true;
     this.boundRoomHandle = roomHandle;
@@ -280,17 +276,16 @@ export class OhosScreenShareManager {
           sampleRate: 48000, channels: 2, frameDurationMs: 20
         });
       }
-      const consent = new Promise<boolean>((resolve) => { this.finishPending = resolve; });
-      this.nativeCaptureHandle = KernelNativeBridge.screenCaptureCreate({
+      const consent = this.pending.begin(generation);
+      this.armStartupStage(generation, 20000);
+      const capture = KernelNativeBridge.screenCaptureCreate({
         width: options.frameWidth, height: options.frameHeight, fps: fps,
         captureSystemAudio: options.captureSystemAudio, audioSampleRate: 48000, audioChannels: 2, displayId: 0,
         excludeWindowIds: this.excludeWindowIds.slice()
       }, this.videoSourceHandle, this.audioSourceHandle, '', (state: number, error: number): void => {
         if (generation !== this.generation) return;
-        if (error === 0 && state === 0 && !this.publishedTrackSid) {
-          this.clearWatchdog();
-          this.finishPending?.(true);
-          this.finishPending = null;
+        if (error === 0 && state === 0) {
+          consent.finish(true);
         } else if (state === 1000) {
           this.capturedContentVisible = false;
           this.onStateChanged?.();
@@ -314,6 +309,7 @@ export class OhosScreenShareManager {
           }
           this.onStateChanged?.();
         } else if (state === 12) {
+          if (this.restartOnResume()) return;
           this.paused = false;
           if (this.boundRoomHandle > 0 && this.publishedAudioTrackSid.length > 0) {
             try {
@@ -328,7 +324,6 @@ export class OhosScreenShareManager {
           }
           this.onStateChanged?.();
         } else if (error !== 0 || state < 0 || (state >= 1 && state <= 4) || state === 10 || state === 1002) {
-          this.clearWatchdog();
           const wasSharing: boolean = this.sharing;
           if (!wasSharing && this.lastFailureReason === ScreenShareFailureReason.NONE) {
             this.lastFailureReason = state === 1
@@ -336,126 +331,100 @@ export class OhosScreenShareManager {
               : ScreenShareFailureReason.NATIVE_ERROR;
           }
           this.stopScreenShare();
-          if (wasSharing) {
+          if (wasSharing && generation + 1 === this.generation) {
             this.onStopped(roomHandle);
           }
         }
       });
-      this.armWatchdog(20000, generation, () => {
-        if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
-          this.lastFailureReason = ScreenShareFailureReason.TIMEOUT;
-        }
-        this.finishPending?.(false);
-        this.finishPending = null;
-      });
-      if (!this.nativeCaptureHandle || !KernelNativeBridge.screenCaptureStart(this.nativeCaptureHandle)) {
-        if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
+      if (generation !== this.generation) {
+        if (capture > 0) KernelNativeBridge.screenCaptureDestroy(capture);
+        return '';
+      }
+      this.nativeCaptureHandle = capture;
+      if (!capture || !KernelNativeBridge.screenCaptureStart(capture)) {
+        if (generation === this.generation && this.lastFailureReason === ScreenShareFailureReason.NONE) {
           this.lastFailureReason = ScreenShareFailureReason.NATIVE_ERROR;
         }
         return '';
       }
-      if (!await consent || generation !== this.generation) {
-        if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
-          this.lastFailureReason = ScreenShareFailureReason.NATIVE_ERROR;
-        }
-        return '';
-      }
-      this.clearWatchdog();
+      const granted = await consent.result;
+      if (generation !== this.generation || !granted) return '';
       const videoOptions: NativePublishVideoOptions = {
         name: 'screen', source: KernelTrackSource.SCREEN_SHARE, width: options.frameWidth,
-        height: options.frameHeight, fps: fps, maxBitrateBps: options.highClarityMode ? 2500000 : 1400000,
+        // Clarity can change in place. The capture preset controls cadence;
+        // do not pin the sender and reconnect plan to the starting mode.
+        height: options.frameHeight, fps: 0, maxBitrateBps: 0,
         simulcast: false, videoCodec: this.preferredVideoCodec, frameMetadataFlags: this.frameMetadataFlags
       };
-      const publication = new Promise<boolean>((resolve) => { this.finishPending = resolve; });
-      this.armWatchdog(5000, generation, () => {
-        if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
-          this.lastFailureReason = ScreenShareFailureReason.TIMEOUT;
-        }
-        this.finishPending?.(false);
-        this.finishPending = null;
-      });
-      let confirmedVideoSid: string = '';
-      this.publishedTrackSid = KernelNativeBridge.roomPublishVideoTrack(
-        roomHandle,
-        this.videoSourceHandle,
-        videoOptions,
-        (ok: boolean, trackSid: string): void => {
-          if (generation === this.generation) {
-            this.clearWatchdog();
-            if (ok && trackSid.length > 0) {
-              confirmedVideoSid = trackSid;
-            } else if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
-              this.lastFailureReason = ScreenShareFailureReason.PUBLISH_FAILED;
-            }
-            this.finishPending?.(ok && trackSid.length > 0);
-            this.finishPending = null;
-          }
+      const publication = this.pending.begin(generation);
+      this.armStartupStage(generation, 5000);
+      // Install the cancellation token before the native call. Its callback may
+      // run synchronously, in which case the confirmed SID must win.
+      this.publishedTrackSid = `pending_video:${this.videoSourceHandle}`;
+      KernelNativeBridge.roomPublishVideoTrack(
+        roomHandle, this.videoSourceHandle, videoOptions, (ok: boolean, sid: string): void => {
+          const confirmed: boolean = ok && sid.length > 0;
+          if (generation !== this.generation || !publication.finish(confirmed)) return;
+          if (confirmed) this.publishedTrackSid = sid;
+          else this.lastFailureReason = ScreenShareFailureReason.PUBLISH_FAILED;
         }
       );
-      if (!await publication || generation !== this.generation || confirmedVideoSid.length === 0) {
-        if (this.lastFailureReason === ScreenShareFailureReason.NONE) {
-          this.lastFailureReason = ScreenShareFailureReason.PUBLISH_FAILED;
-        }
-        return '';
-      }
-      this.publishedTrackSid = confirmedVideoSid;
+      if (!await publication.result || generation !== this.generation) return '';
       if (this.audioSourceHandle > 0) {
-        const audioHandle: number = this.audioSourceHandle;
-        const audioOptions: NativePublishAudioOptions = {
-          name: 'screen_audio', source: KernelTrackSource.SCREEN_SHARE_AUDIO, dtx: false, red: true
-        };
-        try {
-          const confirmedAudioSid: string = await KernelNativeBridge.roomPublishAudioTrackConfirmed(
-            roomHandle,
-            audioHandle,
-            audioOptions
-          );
-          if (generation === this.generation && this.audioSourceHandle === audioHandle && confirmedAudioSid.length > 0) {
-            this.publishedAudioTrackSid = confirmedAudioSid;
-          } else {
-            if (confirmedAudioSid.length > 0) {
-              try {
-                KernelNativeBridge.roomUnpublishTrack(roomHandle, confirmedAudioSid);
-              } catch (err) {
-                CohavoraLogger.debug(LOG_TAG, 'publishAudio.staleUnpublish', CohavoraLogger.formatSafeError(err as Object));
-              }
-            }
-            this.publishedAudioTrackSid = '';
-            if (this.audioSourceHandle === audioHandle) {
-              this.audioSourceHandle = 0;
-              try {
-                KernelNativeBridge.audioSourceDestroy(audioHandle);
-              } catch (err) {
-                CohavoraLogger.debug(LOG_TAG, 'publishAudio.staleDestroy', CohavoraLogger.formatSafeError(err as Object));
-              }
-            }
-          }
-        } catch (err) {
-          CohavoraLogger.warn(LOG_TAG, 'startScreenShare.publishAudio', err as Object);
-          this.publishedAudioTrackSid = '';
-          if (this.audioSourceHandle === audioHandle) {
-            this.audioSourceHandle = 0;
-            try {
-              KernelNativeBridge.audioSourceDestroy(audioHandle);
-            } catch (destErr) {
-              CohavoraLogger.debug(LOG_TAG, 'publishAudio.errDestroy', CohavoraLogger.formatSafeError(destErr as Object));
-            }
-          }
+        if (this.options.captureSystemAudio) {
+          await this.publishSystemAudio(roomHandle, generation);
+        } else {
+          this.retireSystemAudio(roomHandle);
         }
+        if (generation !== this.generation) return '';
       }
       this.sharing = true;
       this.registerDisplayRotationObserver();
       this.onStateChanged?.();
-      return this.publishedTrackSid;
+      return generation === this.generation ? this.publishedTrackSid : '';
     } finally {
-      this.clearWatchdog();
       if (generation === this.generation) {
         this.starting = false;
-        if (!this.sharing) {
-          this.stopScreenShare();
-        }
+        if (!this.sharing) this.stopScreenShare();
       }
     }
+  }
+
+  private async publishSystemAudio(room: number, generation: number): Promise<void> {
+    const source = this.audioSourceHandle;
+    const options: NativePublishAudioOptions = {
+      name: 'screen_audio', source: KernelTrackSource.SCREEN_SHARE_AUDIO, dtx: false, red: true
+    };
+    const publication = this.pending.begin(generation);
+    // System audio is optional. On timeout keep the confirmed video and retire
+    // only this source. The bridge unpublishes a late SID for a pending token.
+    this.pending.arm(generation, 5000, () => {});
+    this.publishedAudioTrackSid = `pending_audio:${source}`;
+    try {
+      KernelNativeBridge.roomPublishAudioTrack(room, source, options, (ok: boolean, sid: string): void => {
+        const confirmed: boolean = ok && sid.length > 0;
+        if (generation !== this.generation || !publication.finish(confirmed)) return;
+        if (confirmed) this.publishedAudioTrackSid = sid;
+      });
+    } catch (err) {
+      publication.finish(false);
+      CohavoraLogger.warn(LOG_TAG, 'startScreenShare.publishAudio', err as Object);
+    }
+    const published = await publication.result;
+    if (generation !== this.generation || source !== this.audioSourceHandle) return;
+    if (published && this.options.captureSystemAudio) return;
+    this.retireSystemAudio(room);
+  }
+
+  private retireSystemAudio(room: number): void {
+    const source = this.audioSourceHandle;
+    const sid = this.publishedAudioTrackSid;
+    this.publishedAudioTrackSid = '';
+    this.audioSourceHandle = 0;
+    const cleanup = new MeetingRetirement();
+    cleanup.releaseTrack('audio', room, source, sid,
+      KernelNativeBridge.roomUnpublishTrack, KernelNativeBridge.audioSourceDestroy);
+    if (cleanup.failed.length > 0) CohavoraLogger.warn(LOG_TAG, 'retireSystemAudio', cleanup.failed.join(','));
   }
 
   private delayMs(ms: number): Promise<void> {
@@ -653,10 +622,21 @@ export class OhosScreenShareManager {
     }
   }
 
+  private restartOnResume(): boolean {
+    // A new capture starts unpaused. Keep the old capture paused until resume
+    // instead of publishing even a single frame or audio packet in the interim.
+    if (!this.sharing || !this.paused || (!this.pendingRotationRestart && !this.pendingAudioRestart)) return false;
+    this.startScreenShare(this.boundRoomHandle, this.options).catch((err: Object): void => {
+      CohavoraLogger.warn(LOG_TAG, 'resume.restart', err);
+    });
+    return true;
+  }
+
   public setPaused(roomHandle: number, paused: boolean): void {
-    if (!this.sharing) {
+    if (!this.sharing || (roomHandle > 0 && roomHandle !== this.boundRoomHandle)) {
       return;
     }
+    if (!paused && this.restartOnResume()) return;
     this.paused = paused;
     const targetRoom: number = roomHandle > 0 ? roomHandle : this.boundRoomHandle;
     if (paused) {
@@ -724,6 +704,7 @@ export class OhosScreenShareManager {
       CohavoraLogger.warn(LOG_TAG, 'setHighClarityMode', err as Object);
       updated = false;
     }
+    if (updated) this.pendingRotationRestart = false;
     this.onStateChanged?.();
     return updated;
   }
@@ -747,8 +728,18 @@ export class OhosScreenShareManager {
       privacyModeEnabled: this.options.privacyModeEnabled,
       highClarityMode: this.options.highClarityMode,
       frameWidth: this.options.frameWidth,
-      frameHeight: this.options.frameHeight
+      frameHeight: this.options.frameHeight,
+      videoCodec: this.preferredVideoCodec
     };
+    this.pendingAudioRestart = this.paused && enabled && this.sharing && this.audioSourceHandle <= 0;
+    if (this.pendingAudioRestart) return;
+    if (!enabled && this.starting && !this.sharing && this.publishedAudioTrackSid.length > 0) {
+      // Consent and video publication use the same slot. Only an audio SID or
+      // pending_audio token identifies the stage we may cancel here.
+      this.pending.cancel();
+      this.retireSystemAudio(targetRoom);
+      return;
+    }
     if (enabled && this.sharing && targetRoom > 0 && this.audioSourceHandle <= 0) {
       this.startScreenShare(targetRoom, this.options).catch((err: Object): void => {
         CohavoraLogger.warn(LOG_TAG, 'setSystemAudioEnabled.restart', err);
@@ -769,75 +760,39 @@ export class OhosScreenShareManager {
   }
 
   public stopScreenShare(roomHandle: number = 0): void {
-    ++this.generation;
-    this.clearWatchdog();
-    this.unregisterDisplayRotationObserver();
-    this.finishPending?.(false);
-    this.finishPending = null;
-    const wasSharing: boolean = this.sharing;
+    if (roomHandle > 0 && this.boundRoomHandle > 0 && roomHandle !== this.boundRoomHandle) return;
+    const retiring = ++this.generation;
+    const wasSharing = this.sharing;
+    const target = this.boundRoomHandle > 0 ? this.boundRoomHandle : roomHandle;
+    const capture = this.nativeCaptureHandle;
+    const video = this.videoSourceHandle;
+    const audio = this.audioSourceHandle;
+    const videoSid = this.publishedTrackSid;
+    const audioSid = this.publishedAudioTrackSid;
     this.starting = false;
     this.sharing = false;
     this.paused = false;
+    this.pendingRotationRestart = false;
+    this.pendingAudioRestart = false;
     this.capturedContentVisible = true;
-    const targetRoom: number = this.boundRoomHandle > 0 ? this.boundRoomHandle : roomHandle;
-
-    if (this.nativeCaptureHandle > 0) {
-      const cap: number = this.nativeCaptureHandle;
-      this.nativeCaptureHandle = 0;
-      try {
-        KernelNativeBridge.screenCaptureStop(cap);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.stopCap', CohavoraLogger.formatSafeError(err as Object));
-      }
-      try {
-        KernelNativeBridge.screenCaptureDestroy(cap);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.destroyCap', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
-
-    if (targetRoom > 0 && this.publishedTrackSid.length > 0) {
-      const sid: string = this.publishedTrackSid;
-      this.publishedTrackSid = '';
-      try {
-        KernelNativeBridge.roomUnpublishTrack(targetRoom, sid);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.unpublishVideo', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
-    if (targetRoom > 0 && this.publishedAudioTrackSid.length > 0) {
-      const asid: string = this.publishedAudioTrackSid;
-      this.publishedAudioTrackSid = '';
-      try {
-        KernelNativeBridge.roomUnpublishTrack(targetRoom, asid);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.unpublishAudio', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
+    this.nativeCaptureHandle = 0;
+    this.videoSourceHandle = 0;
+    this.audioSourceHandle = 0;
     this.publishedTrackSid = '';
     this.publishedAudioTrackSid = '';
     this.boundRoomHandle = 0;
-
-    if (this.videoSourceHandle > 0) {
-      const h: number = this.videoSourceHandle;
-      this.videoSourceHandle = 0;
-      try {
-        KernelNativeBridge.videoSourceDestroy(h);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.destroyVideo', CohavoraLogger.formatSafeError(err as Object));
-      }
+    const cleanup = new MeetingRetirement();
+    cleanup.release('pending', () => this.pending.cancel());
+    cleanup.release('rotation', () => this.unregisterDisplayRotationObserver());
+    if (capture > 0) {
+      cleanup.release('stop', () => KernelNativeBridge.screenCaptureStop(capture));
+      cleanup.release('capture', () => KernelNativeBridge.screenCaptureDestroy(capture));
     }
-    if (this.audioSourceHandle > 0) {
-      const ah: number = this.audioSourceHandle;
-      this.audioSourceHandle = 0;
-      try {
-        KernelNativeBridge.audioSourceDestroy(ah);
-      } catch (err) {
-        CohavoraLogger.debug(LOG_TAG, 'stopScreenShare.destroyAudio', CohavoraLogger.formatSafeError(err as Object));
-      }
-    }
-    if (wasSharing) {
-      this.onStateChanged?.();
-    }
+    cleanup.releaseTrack('video', target, video, videoSid,
+      KernelNativeBridge.roomUnpublishTrack, KernelNativeBridge.videoSourceDestroy);
+    cleanup.releaseTrack('audio', target, audio, audioSid,
+      KernelNativeBridge.roomUnpublishTrack, KernelNativeBridge.audioSourceDestroy);
+    if (cleanup.failed.length > 0) CohavoraLogger.warn(LOG_TAG, 'stopScreenShare', cleanup.failed.join(','));
+    if (wasSharing && retiring === this.generation) this.onStateChanged?.();
   }
 }

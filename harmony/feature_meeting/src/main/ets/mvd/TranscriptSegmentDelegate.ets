@@ -137,8 +137,14 @@ export struct AudioRouteRowDelegate {
   }
 }
 
+export function transcriptRowKey(segment: TranscriptSegment): string {
+  return `${segment.speakerIdentity.length}:${segment.speakerIdentity}${segment.aggregationKey ?? segment.segmentId}`;
+}
+
 export function sameTranscriptSegment(a: TranscriptSegment, b: TranscriptSegment): boolean {
-  return a.segmentId === b.segmentId &&
+  return transcriptRowKey(a) === transcriptRowKey(b) &&
+    a.speakerName === b.speakerName &&
+    a.segmentId === b.segmentId &&
     a.text === b.text &&
     a.isFinal === b.isFinal &&
     (a.translatedText ?? '') === (b.translatedText ?? '') &&

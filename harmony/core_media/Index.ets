@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export { NativeSessionLifecycleDriver } from './src/main/ets/NativeSessionLifecycleDriver';
-export { NativeMediaIntentDriver } from './src/main/ets/NativeMediaIntentDriver';
+export { MediaPrepState, NativeMediaIntentDriver } from './src/main/ets/NativeMediaIntentDriver';
 export { NativeRemoteControlSession } from './src/main/ets/NativeRemoteControlSession';
 export {
   TOPIC_CHAT_DATA,
@@ -210,6 +210,7 @@ export {
 export { SafeAiHttpHelper } from './src/main/ets/SafeAiHttpHelper';
 export {
   MeetingStateListener,
+  WhiteboardEditTarget,
   WhiteboardSceneListener,
   QosUpdateListener,
   AudioLevelListener,

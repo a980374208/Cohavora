@@ -24,7 +24,7 @@ import {
   argbIntToCssRgba,
   paletteForMode
 } from 'core_designsystem';
-import { MeetingRoomEngine, OhosFileExporter } from 'core_media';
+import { MeetingRoomEngine, OhosFileExporter, WhiteboardEditTarget } from 'core_media';
 import { WhiteboardStrings } from './WhiteboardStrings';
 
 export enum WhiteboardUiTool {
@@ -68,6 +68,11 @@ export interface WhiteboardPageUi {
   height: number;
   items: Array<WhiteboardItemUi>;
   redoItems: Array<WhiteboardItemUi>;
+}
+
+interface WhiteboardMoveDraft {
+  item: WhiteboardItemUi;
+  originalPoints: Array<WhiteboardPoint>;
 }
 
 interface WhiteboardPageRect {
@@ -240,6 +245,8 @@ export struct WhiteboardScreen {
   @State wbSequence: number = 0;
 
   private activeDraft: WhiteboardItemUi | null = null;
+  private gestureTarget: WhiteboardEditTarget | null = null;
+  private textTarget: WhiteboardEditTarget | null = null;
   private laserPoint: WhiteboardPoint | null = null;
   private toastTimerId: number = -1;
   private readonly erasedIdsInGesture: Set<string> = new Set<string>();
@@ -275,7 +282,7 @@ export struct WhiteboardScreen {
   private committedSelectedMoveId: string = '';
   private sceneListener: ((scene: WhiteboardScene) => void) | null = null;
   private dragAnchorNorm: WhiteboardPoint | null = null;
-  private selectMovedInGesture: boolean = false;
+  private moveDraft: WhiteboardMoveDraft | null = null;
 
   aboutToAppear(): void {
     if (this.pages.length === 0) {
@@ -303,6 +310,8 @@ export struct WhiteboardScreen {
   }
 
   aboutToDisappear(): void {
+    this.textTarget = null;
+    this.cancelActiveSingleTouchDraft(false);
     if (this.enteredLandscapeHere && this.isLandscape) {
       this.enteredLandscapeHere = false;
       this.onToggleLandscape(false);
@@ -446,6 +455,10 @@ export struct WhiteboardScreen {
     this.wbSequence = scene.revision;
     if (scene.locked !== undefined) {
       this.hostCollabLocked = scene.locked === true;
+    }
+    if ((this.gestureTarget !== null && !this.isCurrentEdit(this.gestureTarget)) ||
+      (this.textTarget !== null && !this.isCurrentEdit(this.textTarget))) {
+      this.cancelBoardInput();
     }
     if (scene.pages.length === 0) {
       if (this.committedBitmap === null || this.committedDirty) {
@@ -662,6 +675,7 @@ export struct WhiteboardScreen {
       this.showToastHint(WhiteboardStrings.onlyHostAddPage());
       return;
     }
+    this.cancelBoardInput();
     if (this.isKernelMode()) {
       this.meetingEngine!.addWhiteboardPage();
       return;
@@ -686,6 +700,7 @@ export struct WhiteboardScreen {
   }
 
   private switchPage(pageId: string): void {
+    if (pageId !== this.activePageId && (!this.isKernelMode() || this.canAdminBoard())) this.cancelBoardInput();
     if (this.isKernelMode()) {
       if (this.canAdminBoard()) {
         this.meetingEngine!.selectWhiteboardPage(pageId);
@@ -702,11 +717,28 @@ export struct WhiteboardScreen {
     this.redrawCanvas();
   }
 
-  private commitItem(item: WhiteboardItemUi): void {
-    if (!this.canDraw()) {
+  private captureEditTarget(): WhiteboardEditTarget | null {
+    if (this.meetingEngine === null) {
+      return { roomGeneration: this.roomHandle, boardId: '', pageId: this.activePageId,
+        activePageEpoch: 0, interactionEpoch: 0 };
+    }
+    const target = this.meetingEngine.getWhiteboardEditTarget();
+    return target !== null && target.pageId === this.activePageId ? target : null;
+  }
+
+  private isCurrentEdit(target: WhiteboardEditTarget): boolean {
+    if (!this.canDraw() || target.pageId !== this.activePageId) return false;
+    return this.meetingEngine === null ?
+      target.boardId === '' && target.roomGeneration === this.roomHandle :
+      this.meetingEngine.getWhiteboardEditTarget() === target;
+  }
+
+  private commitItem(item: WhiteboardItemUi, target: WhiteboardEditTarget): void {
+    if (item.pageId !== target.pageId || !this.isCurrentEdit(target)) {
       return;
     }
-    const page: WhiteboardPageUi = this.activePage();
+    const page: WhiteboardPageUi | null = this.findPageById(target.pageId);
+    if (page === null) return;
     page.items.push(item);
     page.redoItems = [];
     const coreTool: WhiteboardTool | null = mapUiToolToCore(item.tool);
@@ -721,7 +753,7 @@ export struct WhiteboardScreen {
         createdAtMs: item.createdAtMs,
         text: item.text
       };
-      this.meetingEngine.addWhiteboardStroke(stroke);
+      this.meetingEngine.addWhiteboardStroke(stroke, target);
     }
     this.committedDirty = true;
     this.redrawCanvas();
@@ -958,14 +990,16 @@ export struct WhiteboardScreen {
     return null;
   }
 
-  private eraseNear(nx: number, ny: number): void {
+  private eraseNear(nx: number, ny: number, target: WhiteboardEditTarget): void {
+    if (!this.isCurrentEdit(target)) return;
     const hit: WhiteboardItemUi | null = this.findItemNear(nx, ny);
-    if (hit === null || this.erasedIdsInGesture.has(hit.id)) {
+    if (hit === null || hit.pageId !== target.pageId || this.erasedIdsInGesture.has(hit.id)) {
       return;
     }
     this.erasedIdsInGesture.add(hit.id);
     if (this.isKernelMode()) {
-      this.meetingEngine!.eraseWhiteboardObject(hit.id);
+      this.meetingEngine!.eraseWhiteboardObject(hit.id, target);
+      if (!this.isCurrentEdit(target)) return;
     }
     const page: WhiteboardPageUi = this.activePage();
     const next: Array<WhiteboardItemUi> = [];
@@ -989,6 +1023,8 @@ export struct WhiteboardScreen {
     for (let i = 0; i < page.items.length; i++) {
       const item = page.items[i];
       if (item.id === this.selectedMoveId) {
+        if (!this.moveDraft) this.moveDraft = { item, originalPoints: item.points };
+        if (this.moveDraft.item !== item) return;
         const movedPoints: Array<WhiteboardPoint> = new Array<WhiteboardPoint>(item.points.length);
         for (let p = 0; p < item.points.length; p++) {
           const srcPt: WhiteboardPoint = item.points[p];
@@ -1021,14 +1057,51 @@ export struct WhiteboardScreen {
     };
   }
 
-  private cancelActiveSingleTouchDraft(): void {
-    const hadTransient: boolean = this.activeDraft !== null || this.laserPoint !== null;
+  private dismissTextPrompt(): void {
+    this.textTarget = null;
+    this.showTextPrompt = false;
+    this.pendingTextValue = '';
+  }
+
+  private submitPendingText(): void {
+    const target = this.textTarget;
+    const trimmed: string = this.pendingTextValue.trim();
+    this.dismissTextPrompt();
+    if (target === null || trimmed.length === 0 || !this.isCurrentEdit(target)) return;
+    this.commitItem({
+      id: `wb_txt_${Date.now()}`,
+      pageId: target.pageId,
+      authorId: this.localIdentity,
+      tool: WhiteboardUiTool.TEXT,
+      colorArgb: this.selectedColorArgb,
+      widthNormalized: this.selectedWidthNorm,
+      points: [this.pendingTextPoint],
+      text: trimmed,
+      createdAtMs: Date.now()
+    }, target);
+  }
+
+  private cancelBoardInput(): void {
+    this.dismissTextPrompt();
+    this.cancelActiveSingleTouchDraft();
+  }
+
+  private cancelActiveSingleTouchDraft(redraw: boolean = true): void {
+    const hadTransient: boolean = this.activeDraft !== null || this.laserPoint !== null || this.moveDraft !== null;
+    this.gestureTarget = null;
+    if (this.moveDraft) {
+      this.moveDraft.item.points = this.moveDraft.originalPoints;
+      this.moveDraft = null;
+      this.committedNeedsFullRebuild = true;
+      this.committedDirty = true;
+    }
+    this.erasedIdsInGesture.clear();
     this.activeDraft = null;
     this.laserPoint = null;
     this.dragAnchorNorm = null;
     this.singlePanActive = false;
     this.pendingDownNorm = null;
-    if (hadTransient) {
+    if (hadTransient && redraw) {
       this.redrawCanvas();
     }
   }
@@ -1086,16 +1159,15 @@ export struct WhiteboardScreen {
       }
       this.erasedIdsInGesture.clear();
       this.singlePanActive = false;
-      if (event.type === TouchType.Cancel) {
-        this.activeDraft = null;
-        this.laserPoint = null;
-        this.dragAnchorNorm = null;
-        this.pendingDownNorm = null;
-        this.redrawCanvas();
+      const target = this.gestureTarget;
+      this.gestureTarget = null;
+      if (event.type === TouchType.Cancel || target === null || !this.isCurrentEdit(target)) {
+        this.cancelActiveSingleTouchDraft();
         return;
       }
       if (this.selectedTool === WhiteboardUiTool.TEXT) {
         if (!this.touchMoved && this.pendingDownNorm !== null && this.canDraw()) {
+          this.textTarget = target;
           this.pendingTextPoint = this.pendingDownNorm;
           this.pendingTextValue = '';
           this.showTextPrompt = true;
@@ -1105,7 +1177,7 @@ export struct WhiteboardScreen {
       }
       if (this.selectedTool === WhiteboardUiTool.ERASER) {
         if (!this.touchMoved && this.pendingDownNorm !== null && this.canDraw()) {
-          this.eraseNear(this.pendingDownNorm.x, this.pendingDownNorm.y);
+          this.eraseNear(this.pendingDownNorm.x, this.pendingDownNorm.y, target);
         }
         this.pendingDownNorm = null;
         return;
@@ -1117,16 +1189,12 @@ export struct WhiteboardScreen {
         return;
       }
       if (this.selectedTool === WhiteboardUiTool.SELECT_MOVE) {
-        if (this.selectMovedInGesture && this.selectedMoveId.length > 0 && this.isKernelMode()) {
-          const page: WhiteboardPageUi = this.activePage();
-          let movedItem: WhiteboardItemUi | null = null;
-          for (let i: number = 0; i < page.items.length; i++) {
-            if (page.items[i].id === this.selectedMoveId) {
-              movedItem = page.items[i];
-              break;
-            }
-          }
-          if (movedItem !== null) {
+        const draft = this.moveDraft;
+        this.moveDraft = null;
+        if (draft && this.isKernelMode()) {
+          const movedItem = draft.item;
+          if (movedItem.id === this.selectedMoveId && movedItem.pageId === target.pageId &&
+            this.activePage().items.includes(movedItem)) {
             const coreTool: WhiteboardTool | null = mapUiToolToCore(movedItem.tool);
             if (coreTool !== null && movedItem.tool !== WhiteboardUiTool.LASER_POINTER) {
               const oldId: string = movedItem.id;
@@ -1134,7 +1202,7 @@ export struct WhiteboardScreen {
               movedItem.id = newId;
               movedItem.createdAtMs = Date.now();
               this.selectedMoveId = newId;
-              this.meetingEngine!.eraseWhiteboardObject(oldId);
+              this.meetingEngine!.eraseWhiteboardObject(oldId, target);
               const syncedStroke: WhiteboardStroke = {
                 id: newId,
                 authorId: movedItem.authorId,
@@ -1145,11 +1213,10 @@ export struct WhiteboardScreen {
                 createdAtMs: movedItem.createdAtMs,
                 text: movedItem.text
               };
-              this.meetingEngine!.addWhiteboardStroke(syncedStroke);
+              this.meetingEngine!.addWhiteboardStroke(syncedStroke, target);
             }
           }
         }
-        this.selectMovedInGesture = false;
         this.dragAnchorNorm = null;
         this.pendingDownNorm = null;
         return;
@@ -1165,7 +1232,7 @@ export struct WhiteboardScreen {
             pressure: 1.0
           });
         }
-        this.commitItem(finished);
+        this.commitItem(finished, target);
       }
       return;
     }
@@ -1198,8 +1265,9 @@ export struct WhiteboardScreen {
       this.touchMoved = false;
       this.erasedIdsInGesture.clear();
       const normPt: WhiteboardPoint | null = this.toNormPoint(t0.x, t0.y, false);
+      this.gestureTarget = normPt === null ? null : this.captureEditTarget();
       this.pendingDownNorm = normPt;
-      if (normPt === null) {
+      if (normPt === null || this.gestureTarget === null) {
         return;
       }
       if (this.selectedTool === WhiteboardUiTool.TEXT || this.selectedTool === WhiteboardUiTool.ERASER) {
@@ -1209,7 +1277,6 @@ export struct WhiteboardScreen {
         const hit: WhiteboardItemUi | null = this.findItemNear(normPt.x, normPt.y);
         const nextMoveId: string = hit !== null ? hit.id : '';
         this.dragAnchorNorm = normPt;
-        this.selectMovedInGesture = false;
         if (nextMoveId !== this.selectedMoveId) {
           this.selectedMoveId = nextMoveId;
           this.committedNeedsFullRebuild = true;
@@ -1225,7 +1292,7 @@ export struct WhiteboardScreen {
       }
       this.activeDraft = {
         id: `wb_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-        pageId: this.activePageId,
+        pageId: this.gestureTarget.pageId,
         authorId: this.localIdentity,
         tool: this.selectedTool,
         colorArgb: this.selectedColorArgb,
@@ -1236,6 +1303,11 @@ export struct WhiteboardScreen {
       };
       this.redrawCanvas();
     } else if (event.type === TouchType.Move) {
+      const target = this.gestureTarget;
+      if (target === null || !this.isCurrentEdit(target)) {
+        this.cancelActiveSingleTouchDraft();
+        return;
+      }
       if (!this.touchMoved && Math.hypot(t0.x - this.touchDownX, t0.y - this.touchDownY) > 6) {
         this.touchMoved = true;
       }
@@ -1243,7 +1315,7 @@ export struct WhiteboardScreen {
         if (this.touchMoved) {
           const erasePt: WhiteboardPoint | null = this.toNormPoint(t0.x, t0.y, false);
           if (erasePt !== null) {
-            this.eraseNear(erasePt.x, erasePt.y);
+            this.eraseNear(erasePt.x, erasePt.y, target);
           }
         }
         return;
@@ -1257,7 +1329,6 @@ export struct WhiteboardScreen {
         const dy: number = pt.y - this.dragAnchorNorm.y;
         this.dragAnchorNorm = pt;
         if (this.selectedMoveId.length > 0 && (dx !== 0 || dy !== 0)) {
-          this.selectMovedInGesture = true;
           this.translateSelectedItem(dx, dy);
           this.committedNeedsFullRebuild = true;
           this.committedDirty = true;
@@ -1696,6 +1767,7 @@ export struct WhiteboardScreen {
       .padding({ left: 10, right: 10 })
       .accessibilityText(AppStrings.get(WhiteboardScreen.a11yKeyForTool(tool)))
       .onClick(() => {
+        if (this.selectedTool !== tool) this.cancelActiveSingleTouchDraft();
         this.selectedTool = tool;
       })
   }
@@ -2057,7 +2129,7 @@ export struct WhiteboardScreen {
                 .backgroundColor(paletteForMode(this.themeMode).surfaceAlt)
                 .borderRadius(12)
                 .onClick(() => {
-                  this.showTextPrompt = false;
+                  this.dismissTextPrompt();
                 })
 
               Button(WhiteboardStrings.insertAction())
@@ -2068,21 +2140,7 @@ export struct WhiteboardScreen {
                 .backgroundColor(paletteForMode(this.themeMode).accent)
                 .borderRadius(12)
                 .onClick(() => {
-                  const trimmed: string = this.pendingTextValue.trim();
-                  this.showTextPrompt = false;
-                  if (trimmed.length > 0) {
-                    this.commitItem({
-                      id: `wb_txt_${Date.now()}`,
-                      pageId: this.activePageId,
-                      authorId: this.localIdentity,
-                      tool: WhiteboardUiTool.TEXT,
-                      colorArgb: this.selectedColorArgb,
-                      widthNormalized: this.selectedWidthNorm,
-                      points: [this.pendingTextPoint],
-                      text: trimmed,
-                      createdAtMs: Date.now()
-                    });
-                  }
+                  this.submitPendingText();
                 })
             }
             .width('100%')

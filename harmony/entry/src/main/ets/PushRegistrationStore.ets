@@ -59,7 +59,7 @@ export class PushRegistrationStore {
   public static onWakeSignal: ((signal: PushWakeSignal) => void) | null = null;
   private static latestStore: PushRegistrationStore | null = null;
   private static lastReportedVoipCallId: string = '';
-  private static lastReportedVoipSucceeded: boolean = false;
+  private static lastReportedVoipResult: Promise<boolean> | null = null;
   private static voipUiEventCallback: Callback<voipCall.VoipCallUiEventInfo> | null = null;
   private static tokenUpdateCallback: Callback<string> | null = null;
 
@@ -387,11 +387,17 @@ export class PushRegistrationStore {
     if (callId.length === 0) {
       return false;
     }
-    if (PushRegistrationStore.lastReportedVoipCallId === callId) {
-      return PushRegistrationStore.lastReportedVoipSucceeded;
+    const previous = PushRegistrationStore.lastReportedVoipResult;
+    if (PushRegistrationStore.lastReportedVoipCallId === callId && previous !== null) {
+      return previous;
     }
+    const report = PushRegistrationStore.publishSystemIncomingCall(callId, userName, isVideo);
     PushRegistrationStore.lastReportedVoipCallId = callId;
-    PushRegistrationStore.lastReportedVoipSucceeded = false;
+    PushRegistrationStore.lastReportedVoipResult = report;
+    return report;
+  }
+
+  private static async publishSystemIncomingCall(callId: string, userName: string, isVideo: boolean): Promise<boolean> {
     let avatar: image.PixelMap | null = null;
     try {
       const pixels: ArrayBuffer = new ArrayBuffer(4 * 4 * 4);
@@ -416,11 +422,8 @@ export class PushRegistrationStore {
         voipCallState: voipCall.VoipCallState.VOIP_CALL_STATE_RINGING,
         showBannerForIncomingCall: true
       });
-      const ok: boolean = reason === voipCall.ErrorReason.ERROR_NONE;
-      PushRegistrationStore.lastReportedVoipSucceeded = ok;
-      return ok;
+      return reason === voipCall.ErrorReason.ERROR_NONE;
     } catch (_err) {
-      PushRegistrationStore.lastReportedVoipSucceeded = false;
       return false;
     } finally {
       if (avatar !== null) {
@@ -440,6 +443,7 @@ export class PushRegistrationStore {
     if (callId.length === 0) {
       return;
     }
+    const report = PushRegistrationStore.lastReportedVoipResult;
     try {
       if (isVideo !== undefined) {
         await voipCall.reportCallStateChange(
@@ -452,7 +456,8 @@ export class PushRegistrationStore {
       }
     } catch (_err) {
     }
-    if (callState === voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED) {
+    if (callState === voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED &&
+      report === PushRegistrationStore.lastReportedVoipResult) {
       PushRegistrationStore.clearReportedIncomingCall(callId);
     }
   }
@@ -473,7 +478,7 @@ export class PushRegistrationStore {
   public static clearReportedIncomingCall(callId: string = ''): void {
     if (callId.length === 0 || PushRegistrationStore.lastReportedVoipCallId === callId) {
       PushRegistrationStore.lastReportedVoipCallId = '';
-      PushRegistrationStore.lastReportedVoipSucceeded = false;
+      PushRegistrationStore.lastReportedVoipResult = null;
     }
   }
 

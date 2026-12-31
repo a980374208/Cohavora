@@ -23,6 +23,36 @@ export enum EventStreamConnectionState {
   RECONNECTING = 'reconnecting'
 }
 
+// Matches cohavora::net_protocol::EventStreamFrameType in src/core/net_protocol/user_event_stream_protocol.h.
+enum NativeEventStreamFrameCode {
+  UNKNOWN = 0,
+  HELLO_OK = 1,
+  PONG = 2,
+  SESSION_KICKED = 3,
+  CONTACT_RELATION_UPDATED = 4,
+  CONTACT_REQUEST_RECEIVED = 5,
+  CONTACT_REQUEST_HANDLED = 6,
+  ORG_TREE_UPDATED = 7,
+  MEETING_INVITED = 8,
+  PRESENCE_CHANGED_BATCH = 9,
+  CALL_INCOMING = 10,
+  CALL_ACCEPTED = 11,
+  CALL_REJECTED = 12,
+  CALL_CANCELLED = 13,
+  CALL_TIMEOUT = 14,
+  SESSION_DEVICES_CHANGED = 15,
+  CALL_HANDLED_ELSEWHERE = 16,
+  GUILD_JOINED = 17,
+  GUILD_LEFT = 18,
+  GUILD_STRUCTURE_UPDATED = 19,
+  GUILD_MEMBER_ROLE_UPDATED = 20,
+  GUILD_VOICE_STATE_UPDATED = 21,
+  CHANNEL_MESSAGE_CREATED = 22,
+  CHANNEL_MESSAGE_UPDATED = 23,
+  CHANNEL_MESSAGE_DELETED = 24,
+  DM_MESSAGE_CREATED = 25
+}
+
 export enum UserStreamEventKind {
   HELLO = 'hello',
   SYNC_SEQ_ADVANCED = 'sync_seq_advanced',
@@ -40,7 +70,16 @@ export enum UserStreamEventKind {
   CALL_REJECTED = 'call_rejected',
   CALL_CANCELLED = 'call_cancelled',
   CALL_TIMEOUT = 'call_timeout',
-  CALL_HANDLED_ELSEWHERE = 'call_handled_elsewhere'
+  CALL_HANDLED_ELSEWHERE = 'call_handled_elsewhere',
+  GUILD_JOINED = 'guild_joined',
+  GUILD_LEFT = 'guild_left',
+  GUILD_STRUCTURE_UPDATED = 'guild_structure_updated',
+  GUILD_MEMBER_ROLE_UPDATED = 'guild_member_role_updated',
+  GUILD_VOICE_STATE_UPDATED = 'guild_voice_state_updated',
+  CHANNEL_MESSAGE_CREATED = 'channel_message_created',
+  CHANNEL_MESSAGE_UPDATED = 'channel_message_updated',
+  CHANNEL_MESSAGE_DELETED = 'channel_message_deleted',
+  DM_MESSAGE_CREATED = 'dm_message_created'
 }
 
 export interface UserStreamEvent {
@@ -89,6 +128,8 @@ export class UserEventStreamClient {
   private presenceHandle: number = 0;
   private viewportTimerId: number = -1;
   private customCaPath: string = '';
+  private watchedGuildIds: Array<string> = [];
+  private hasWatchedGuilds: boolean = false;
   private onRecoverableAccessExpired: WsTokenRefreshNeededHandler | null = null;
 
   private eventListeners: Array<UserStreamEventListener> = [];
@@ -254,6 +295,8 @@ export class UserEventStreamClient {
     this.clearTimers();
     this.closeCurrentSocket('client_stop');
     this.activeToken = '';
+    this.watchedGuildIds = [];
+    this.hasWatchedGuilds = false;
     if (this.presenceHandle > 0) {
       BusinessNativeBridge.presenceWatchDestroy(this.presenceHandle);
       this.presenceHandle = 0;
@@ -291,6 +334,34 @@ export class UserEventStreamClient {
     }
   }
 
+  public sendGuildWatch(guildIds: Array<string>): void {
+    const cleaned: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i: number = 0; i < guildIds.length; i++) {
+      const id: string = guildIds[i].trim();
+      if (id.length > 0 && !seen.has(id)) {
+        seen.add(id);
+        cleaned.push(id);
+      }
+    }
+    this.watchedGuildIds = cleaned;
+    this.hasWatchedGuilds = true;
+    const socket: webSocket.WebSocket | null = this.ws;
+    if (this.state === EventStreamConnectionState.CONNECTED && socket !== null) {
+      this.writeGuildWatch(socket, cleaned);
+    }
+  }
+
+  private writeGuildWatch(socket: webSocket.WebSocket, guildIds: Array<string>): void {
+    const frameJson: string = BusinessNativeBridge.guildBuildWatchFrameJson(guildIds);
+    if (frameJson.length === 0) {
+      return;
+    }
+    socket.send(frameJson).catch((err: Object) => {
+      CohavoraLogger.warn('UserEventStream', 'sendGuildWatch', err);
+    });
+  }
+
   private openConnection(serial: number, authGen: number, initial: boolean): void {
     if (serial !== this.connectionSerial) {
       return;
@@ -320,6 +391,9 @@ export class UserEventStreamClient {
       this.lastWsActivityMs = Date.now();
       const plan = BusinessNativeBridge.presenceOnStreamConnected(this.presenceHandle, authGen);
       if (plan.shouldSend) this.writePresenceWatch(socket, plan);
+      if (this.hasWatchedGuilds) {
+        this.writeGuildWatch(socket, this.watchedGuildIds);
+      }
       this.setState(EventStreamConnectionState.CONNECTED);
       this.startHeartbeat(serial);
     });
@@ -656,8 +730,9 @@ export class UserEventStreamClient {
       this.lastSeq = seq;
     }
     const payload: Record<string, Object> = JsonFieldReader.obj(root, 'payload') ?? {};
+    const classifiedCode: number = BusinessNativeBridge.eventStreamClassifyFrameType(frameType);
 
-    if (frameType === 'hello_ok') {
+    if (classifiedCode === NativeEventStreamFrameCode.HELLO_OK) {
       const latestSeq: number = JsonFieldReader.num(payload, 'latestSeq', 0);
       const syncReset: boolean = JsonFieldReader.bool(payload, 'syncResetRequired', false);
       if (latestSeq > this.lastSeq) {
@@ -698,7 +773,11 @@ export class UserEventStreamClient {
         const missed: Array<Object> = JsonFieldReader.arr(payload, 'missedEvents');
         for (let i: number = 0; i < missed.length; i++) {
           const sub: Record<string, Object> | null = JsonFieldReader.asRecord(missed[i]);
-          if (sub !== null && JsonFieldReader.str(sub, 'type') !== 'hello_ok') {
+          if (
+            sub !== null &&
+            BusinessNativeBridge.eventStreamClassifyFrameType(JsonFieldReader.str(sub, 'type').trim()) !==
+              NativeEventStreamFrameCode.HELLO_OK
+          ) {
             this.dispatchFrame(sub, serial, authGen);
           }
         }
@@ -706,7 +785,7 @@ export class UserEventStreamClient {
       return;
     }
 
-    if (frameType === 'pong') {
+    if (classifiedCode === NativeEventStreamFrameCode.PONG) {
       const selfRec: Record<string, Object> | null = JsonFieldReader.obj(payload, 'selfPresence');
       if (selfRec !== null) {
         this.emitEvent({
@@ -724,7 +803,7 @@ export class UserEventStreamClient {
       return;
     }
 
-    if (frameType === 'session.devices_changed') {
+    if (classifiedCode === NativeEventStreamFrameCode.SESSION_DEVICES_CHANGED) {
       if (!this.isSupportedSessionEventFrame(root)) {
         return;
       }
@@ -750,7 +829,7 @@ export class UserEventStreamClient {
       return;
     }
 
-    if (frameType === 'call.handled_elsewhere') {
+    if (classifiedCode === NativeEventStreamFrameCode.CALL_HANDLED_ELSEWHERE) {
       this.emitEvent({
         kind: UserStreamEventKind.CALL_HANDLED_ELSEWHERE,
         seq: seq,
@@ -768,7 +847,7 @@ export class UserEventStreamClient {
       return;
     }
 
-    if (frameType === 'session.kicked') {
+    if (classifiedCode === NativeEventStreamFrameCode.SESSION_KICKED) {
       if (!this.isSupportedSessionEventFrame(root)) {
         return;
       }
@@ -788,7 +867,7 @@ export class UserEventStreamClient {
       return;
     }
 
-    if (frameType === 'presence.changed_batch') {
+    if (classifiedCode === NativeEventStreamFrameCode.PRESENCE_CHANGED_BATCH) {
       const itemsRaw: Array<Object> = JsonFieldReader.arr(payload, 'items');
       const items: Array<ContactPresenceEntry> = [];
       for (let i: number = 0; i < itemsRaw.length; i++) {
@@ -812,15 +891,15 @@ export class UserEventStreamClient {
     }
 
     if (
-      frameType === 'call.incoming' ||
-      frameType === 'call.accepted' ||
-      frameType === 'call.rejected' ||
-      frameType === 'call.cancelled' ||
-      frameType === 'call.timeout'
+      classifiedCode === NativeEventStreamFrameCode.CALL_INCOMING ||
+      classifiedCode === NativeEventStreamFrameCode.CALL_ACCEPTED ||
+      classifiedCode === NativeEventStreamFrameCode.CALL_REJECTED ||
+      classifiedCode === NativeEventStreamFrameCode.CALL_CANCELLED ||
+      classifiedCode === NativeEventStreamFrameCode.CALL_TIMEOUT
     ) {
       const sessRec: Record<string, Object> | null = JsonFieldReader.obj(payload, 'session');
       let kind: UserStreamEventKind = UserStreamEventKind.CALL_INCOMING;
-      if (frameType === 'call.accepted') {
+      if (classifiedCode === NativeEventStreamFrameCode.CALL_ACCEPTED) {
         kind = UserStreamEventKind.CALL_ACCEPTED;
         const ackCallId: string = (
           JsonFieldReader.str(payload, 'callID') ||
@@ -834,11 +913,11 @@ export class UserEventStreamClient {
             CohavoraLogger.warn('UserEventStream', 'sendCallAcceptedAck', err);
           });
         }
-      } else if (frameType === 'call.rejected') {
+      } else if (classifiedCode === NativeEventStreamFrameCode.CALL_REJECTED) {
         kind = UserStreamEventKind.CALL_REJECTED;
-      } else if (frameType === 'call.cancelled') {
+      } else if (classifiedCode === NativeEventStreamFrameCode.CALL_CANCELLED) {
         kind = UserStreamEventKind.CALL_CANCELLED;
-      } else if (frameType === 'call.timeout') {
+      } else if (classifiedCode === NativeEventStreamFrameCode.CALL_TIMEOUT) {
         kind = UserStreamEventKind.CALL_TIMEOUT;
       }
       const callReason: string = JsonFieldReader.str(
@@ -865,15 +944,43 @@ export class UserEventStreamClient {
     }
 
     let simpleKind: UserStreamEventKind = UserStreamEventKind.SYNC_SEQ_ADVANCED;
-    if (frameType === 'contact.relation_updated') {
+    let rawPayloadOut: string = '';
+    if (classifiedCode === NativeEventStreamFrameCode.GUILD_JOINED) {
+      simpleKind = UserStreamEventKind.GUILD_JOINED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.GUILD_LEFT) {
+      simpleKind = UserStreamEventKind.GUILD_LEFT;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.GUILD_STRUCTURE_UPDATED) {
+      simpleKind = UserStreamEventKind.GUILD_STRUCTURE_UPDATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.GUILD_MEMBER_ROLE_UPDATED) {
+      simpleKind = UserStreamEventKind.GUILD_MEMBER_ROLE_UPDATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.GUILD_VOICE_STATE_UPDATED) {
+      simpleKind = UserStreamEventKind.GUILD_VOICE_STATE_UPDATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.CHANNEL_MESSAGE_CREATED) {
+      simpleKind = UserStreamEventKind.CHANNEL_MESSAGE_CREATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.CHANNEL_MESSAGE_UPDATED) {
+      simpleKind = UserStreamEventKind.CHANNEL_MESSAGE_UPDATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.CHANNEL_MESSAGE_DELETED) {
+      simpleKind = UserStreamEventKind.CHANNEL_MESSAGE_DELETED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.DM_MESSAGE_CREATED) {
+      simpleKind = UserStreamEventKind.DM_MESSAGE_CREATED;
+      rawPayloadOut = JSON.stringify(payload);
+    } else if (classifiedCode === NativeEventStreamFrameCode.CONTACT_RELATION_UPDATED) {
       simpleKind = UserStreamEventKind.CONTACT_RELATION_UPDATED;
-    } else if (frameType === 'contact.request_received') {
+    } else if (classifiedCode === NativeEventStreamFrameCode.CONTACT_REQUEST_RECEIVED) {
       simpleKind = UserStreamEventKind.CONTACT_REQUEST_RECEIVED;
-    } else if (frameType === 'contact.request_handled') {
+    } else if (classifiedCode === NativeEventStreamFrameCode.CONTACT_REQUEST_HANDLED) {
       simpleKind = UserStreamEventKind.CONTACT_REQUEST_HANDLED;
-    } else if (frameType === 'org.tree_updated') {
+    } else if (classifiedCode === NativeEventStreamFrameCode.ORG_TREE_UPDATED) {
       simpleKind = UserStreamEventKind.ORG_TREE_UPDATED;
-    } else if (frameType === 'meeting.invited') {
+    } else if (classifiedCode === NativeEventStreamFrameCode.MEETING_INVITED) {
       simpleKind = UserStreamEventKind.MEETING_INVITED;
     }
 
@@ -886,7 +993,7 @@ export class UserEventStreamClient {
       treeVersion: JsonFieldReader.num(payload, 'treeVersion', 0),
       presenceItems: [],
       callInvite: null,
-      rawPayloadJson: ''
+      rawPayloadJson: rawPayloadOut
     });
   }
 

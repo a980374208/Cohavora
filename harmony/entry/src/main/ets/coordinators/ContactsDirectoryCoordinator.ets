@@ -19,6 +19,7 @@ import { CohavoraLogger } from 'core_kernel';
 import { AccountScope, ContactSnapshotCache, ScopedContactsCacheEntry } from 'core_storage';
 import {
   DeptMembersPageResult,
+  JsonFieldReader,
   OpenMeetingEndpoints,
   OpenMeetingHttpClient,
   OpenMeetingJsonParsers,
@@ -299,8 +300,11 @@ export class ContactsDirectoryCoordinator {
     });
   }
 
-  public async sendFriendRequest(targetAccountOrId: string, remark: string): Promise<void> {
+  public async sendFriendRequest(targetAccountOrId: string, remark: string): Promise<boolean> {
+    const revision = this.host.getAuthRevision();
+    const sender = this.host.getSessionUserId();
     let resolvedUserId: string = targetAccountOrId.trim();
+    if (!resolvedUserId || !sender) throw new Error('Missing contact request participant');
     if (resolvedUserId.length > 0) {
       const lookupBody: Record<string, Object> = {};
       lookupBody['keyword'] = resolvedUserId;
@@ -321,17 +325,29 @@ export class ContactsDirectoryCoordinator {
         resolvedUserId = lookupRes.data[0].userId.trim();
       }
     }
+    if (revision !== this.host.getAuthRevision()) throw new Error('Contact request superseded');
     const body: Record<string, Object> = {};
     body['toUserID'] = resolvedUserId;
     if (remark.trim().length > 0) {
       body['greeting'] = remark.trim();
     }
-    await this.httpClient.postJson<boolean>(
+    const result = await this.httpClient.postJson<Record<string, Object>>(
       OpenMeetingEndpoints.CONTACT_SEND_REQUEST,
       body,
-      (_r: Record<string, Object>) => true
+      (data: Record<string, Object>): Record<string, Object> => data
     );
-    await this.refreshContactsAndOrg(this.host.getAuthRevision());
+    const request = result.data !== null ? JsonFieldReader.obj(result.data, 'request') : null;
+    if (revision !== this.host.getAuthRevision() || !result.ok || request === null ||
+      typeof request['requestID'] !== 'string' || JsonFieldReader.str(request, 'requestID').trim().length === 0 ||
+      request['fromUserID'] !== sender || request['toUserID'] !== resolvedUserId || request['status'] !== 0 ||
+      typeof request['greeting'] !== 'string') {
+      throw new Error('Contact request not acknowledged');
+    }
+    this.refreshContactsAndOrg(revision).catch((err: Object) => {
+      CohavoraLogger.warn(LOG_TAG, 'sendFriendRequest.refresh', err);
+    });
+    // The server returns an existing pending request unchanged. New greetings are capped at 120 code points.
+    return request['greeting'] === Array.from(remark.trim()).slice(0, 120).join('');
   }
 
   public async respondFriendRequest(requestId: string, accept: boolean): Promise<void> {

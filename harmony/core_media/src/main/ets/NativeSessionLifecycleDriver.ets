@@ -200,6 +200,7 @@ export class NativeSessionLifecycleDriver {
   }
 
   private mapTransition(res: RawNapiSessionTransitionResult): SessionLifecycleTransitionSummary {
+    if (res.status !== 0) throw new Error('Session lifecycle transition failed');
     const snap = res.snapshot;
     return {
       accepted: res.accepted,

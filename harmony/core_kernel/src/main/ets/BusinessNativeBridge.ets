@@ -45,7 +45,8 @@ import {
   RawNapiRecorderSnapshotResult,
   RawNapiSessionSnapshot,
   RawNapiSessionSnapshotResult,
-  RawNapiSessionTransitionResult
+  RawNapiSessionTransitionResult,
+  RawNapiVoiceSelfAudioState
 } from 'libcohavora_ohos_napi.so';
 import { KernelNativeBridge } from './KernelNativeBridge';
 import {
@@ -75,6 +76,7 @@ import {
   NativeMediaIntentInput,
   NativeMediaIntentResult,
   NativeMediaIntentSnapshot,
+  NativeMediaIntentSnapshotV2,
   NativeMediaIntentTransitionResult,
   NativeMeetingCatalogResult,
   NativeOutboundCancelResult,
@@ -222,6 +224,12 @@ export interface NativeBiometricLogoutEffect {
   shouldUnbindPushToken: boolean;
 }
 
+export interface NativeVoiceSelfAudioState {
+  selfMuted: boolean;
+  selfDeafened: boolean;
+  preDeafenMuted: boolean;
+}
+
 /**
  * Fail-fast ArkTS -> NAPI bridge for src/business_c/cohavora_business_c.h.
  * Routes all business policies, FSM reducers, SHA-256/Base64/Ed25519 crypto,
@@ -263,17 +271,28 @@ export class BusinessNativeBridge {
 
   public static recorderCreate(config: NativeRecorderConfig): number {
     const mod: CohavoraOhosNapiModule = BusinessNativeBridge.mod('recorderCreate');
-    const recExt: Object | null = mod.recorderCreate();
-    if (recExt === null) {
-      throw new CohavoraNativeAbiError('recorderCreate', 'Failed to allocate native recorder.');
-    }
     const cleanPrefix: string = mod.recorderSanitizeMeetingId(config.filePrefix);
     const filename: string = mod.recorderBuildDefaultFilename(cleanPrefix, `${Date.now()}`);
     const sep: string = config.outputDir.endsWith('/') ? '' : '/';
     const fullPath: string = `${config.outputDir}${sep}${filename}`;
-    const handle: number = KernelNativeBridge.registerExternalHandle(recExt);
-    BusinessNativeBridge.recorderRecords.set(handle, new RecorderRecord(fullPath, config.recordVideo));
-    return handle;
+    const record = new RecorderRecord(fullPath, config.recordVideo);
+    const recExt: Object | null = mod.recorderCreate();
+    if (recExt === null) {
+      throw new CohavoraNativeAbiError('recorderCreate', 'Failed to allocate native recorder.');
+    }
+    let handle: number = 0;
+    try {
+      handle = KernelNativeBridge.registerExternalHandle(recExt);
+      BusinessNativeBridge.recorderRecords.set(handle, record);
+      return handle;
+    } catch (err) {
+      if (handle > 0) {
+        BusinessNativeBridge.recorderRecords.delete(handle);
+        KernelNativeBridge.releaseExternalHandle(handle);
+      }
+      mod.recorderDestroy(recExt);
+      throw err as Error;
+    }
   }
 
   public static recorderDestroy(handle: number): void {
@@ -1934,6 +1953,11 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge.mod('outboundQueueCancelById').outboundQueueCancelById(ext, id);
   }
 
+  public static outboundQueueRecallByTransferId(handle: number, transferId: string): NativeOutboundCancelResult {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('outboundQueueRecallByTransferId', handle);
+    return BusinessNativeBridge.mod('outboundQueueRecallByTransferId').outboundQueueRecallByTransferId(ext, transferId);
+  }
+
   public static outboundQueueClearAll(handle: number): NativeOutboundCancelResult {
     const ext: Object = KernelNativeBridge.resolveExternalHandle('outboundQueueClearAll', handle);
     return BusinessNativeBridge.mod('outboundQueueClearAll').outboundQueueClearAll(ext);
@@ -2085,9 +2109,35 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge.mod('mediaIntentSnapshotGet').mediaIntentSnapshotGet(ext).snapshot;
   }
 
+  public static mediaIntentSnapshotGetV2(handle: number): NativeMediaIntentSnapshotV2 {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('mediaIntentSnapshotGetV2', handle);
+    const result = BusinessNativeBridge.mod('mediaIntentSnapshotGetV2').mediaIntentSnapshotGetV2(ext);
+    KernelNativeBridge.assertStatus('mediaIntentSnapshotGetV2', result.status);
+    if (result.snapshot.version !== 2) {
+      throw new CohavoraNativeAbiError('mediaIntentSnapshotGetV2', 'Unsupported media intent snapshot version.');
+    }
+    return result.snapshot;
+  }
+
+  public static mediaIntentMarkPrepState(
+    handle: number, sessionGeneration: bigint, isVideo: boolean, state: number
+  ): NativeMediaIntentTransitionResult {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('mediaIntentMarkPrepState', handle);
+    return BusinessNativeBridge.mod('mediaIntentMarkPrepState')
+      .mediaIntentMarkPrepState(ext, sessionGeneration, isVideo, state);
+  }
+
+  public static mediaIntentOnMuteApplied(
+    handle: number, sessionGeneration: bigint, isVideo: boolean, revision: bigint
+  ): NativeMediaIntentTransitionResult {
+    const ext: Object = KernelNativeBridge.resolveExternalHandle('mediaIntentOnMuteApplied', handle);
+    return BusinessNativeBridge.mod('mediaIntentOnMuteApplied')
+      .mediaIntentOnMuteApplied(ext, sessionGeneration, isVideo, revision);
+  }
+
   public static mediaIntentBeginSession(
     handle: number,
-    sessionGeneration: number,
+    sessionGeneration: number | bigint,
     reconnectPolicy: number,
     micDesired: boolean,
     camDesired: boolean,
@@ -3037,6 +3087,122 @@ export class BusinessNativeBridge {
     return BusinessNativeBridge.mod('followupEngineValidateClick').followupEngineValidateClick(
       handle, clickReqJson, platform, inMeeting, allowInMeetingTools, writesEnabled,
       isHost, accountDirAllowed, clientPrefsAllowed, encryptedMeeting, e2eeAuthorized);
+  }
+
+  public static workspaceModeFromString(modeStr: string): number {
+    return BusinessNativeBridge.mod('workspaceModeFromString').workspaceModeFromString(modeStr);
+  }
+
+  public static workspaceModeToString(mode: number): string {
+    return BusinessNativeBridge.mod('workspaceModeToString').workspaceModeToString(mode);
+  }
+
+  public static workspaceModeNeedsRestart(activeMode: number, configuredMode: number): boolean {
+    return BusinessNativeBridge
+      .mod('workspaceModeNeedsRestart')
+      .workspaceModeNeedsRestart(activeMode, configuredMode);
+  }
+
+  public static guildBuildTemplatesCatalogJson(langCode: string): string {
+    return BusinessNativeBridge
+      .mod('guildBuildTemplatesCatalogJson')
+      .guildBuildTemplatesCatalogJson(langCode);
+  }
+
+  public static guildPlanMessageHistoryJson(requestJson: string): string {
+    return BusinessNativeBridge
+      .mod('guildPlanMessageHistoryJson')
+      .guildPlanMessageHistoryJson(requestJson);
+  }
+
+  public static guildBuildWatchFrameJson(guildIds: Array<string>): string {
+    return BusinessNativeBridge
+      .mod('guildBuildWatchFrameJson')
+      .guildBuildWatchFrameJson(guildIds);
+  }
+
+  public static guildVoiceToggleMicMute(state: NativeVoiceSelfAudioState): NativeVoiceSelfAudioState {
+    const rawIn: RawNapiVoiceSelfAudioState = {
+      selfMuted: state.selfMuted,
+      selfDeafened: state.selfDeafened,
+      preDeafenMuted: state.preDeafenMuted
+    };
+    const next: RawNapiVoiceSelfAudioState = BusinessNativeBridge
+      .mod('guildVoiceToggleMicMute')
+      .guildVoiceToggleMicMute(rawIn);
+    return {
+      selfMuted: next.selfMuted,
+      selfDeafened: next.selfDeafened,
+      preDeafenMuted: next.preDeafenMuted
+    };
+  }
+
+  public static guildVoiceToggleDeafen(state: NativeVoiceSelfAudioState): NativeVoiceSelfAudioState {
+    const rawIn: RawNapiVoiceSelfAudioState = {
+      selfMuted: state.selfMuted,
+      selfDeafened: state.selfDeafened,
+      preDeafenMuted: state.preDeafenMuted
+    };
+    const next: RawNapiVoiceSelfAudioState = BusinessNativeBridge
+      .mod('guildVoiceToggleDeafen')
+      .guildVoiceToggleDeafen(rawIn);
+    return {
+      selfMuted: next.selfMuted,
+      selfDeafened: next.selfDeafened,
+      preDeafenMuted: next.preDeafenMuted
+    };
+  }
+
+  public static guildClampParticipantVolumePercent(pct: number): number {
+    return BusinessNativeBridge
+      .mod('guildClampParticipantVolumePercent')
+      .guildClampParticipantVolumePercent(pct);
+  }
+
+  public static guildParticipantVolumeToLinearGain(pct: number): number {
+    return BusinessNativeBridge
+      .mod('guildParticipantVolumeToLinearGain')
+      .guildParticipantVolumeToLinearGain(pct);
+  }
+
+  public static guildLinearGainToParticipantVolume(gain: number): number {
+    return BusinessNativeBridge
+      .mod('guildLinearGainToParticipantVolume')
+      .guildLinearGainToParticipantVolume(gain);
+  }
+
+  public static guildApplyParticipantGainPcm16(
+    pcmBuffer: ArrayBuffer | Int16Array | Uint8Array,
+    pct: number,
+    locallyMuted: boolean = false
+  ): boolean {
+    return BusinessNativeBridge
+      .mod('guildApplyParticipantGainPcm16')
+      .guildApplyParticipantGainPcm16(pcmBuffer, pct, locallyMuted);
+  }
+
+  public static guildIsSupportedDndDuration(durationMinutes: number): boolean {
+    return BusinessNativeBridge
+      .mod('guildIsSupportedDndDuration')
+      .guildIsSupportedDndDuration(durationMinutes);
+  }
+
+  public static guildComputeDndMuteUntilMs(durationMinutes: number, nowMs: number): number {
+    return BusinessNativeBridge
+      .mod('guildComputeDndMuteUntilMs')
+      .guildComputeDndMuteUntilMs(durationMinutes, nowMs);
+  }
+
+  public static guildIsDndMutedAt(muteUntilMs: number, nowMs: number): boolean {
+    return BusinessNativeBridge
+      .mod('guildIsDndMutedAt')
+      .guildIsDndMutedAt(muteUntilMs, nowMs);
+  }
+
+  public static eventStreamClassifyFrameType(typeName: string): number {
+    return BusinessNativeBridge
+      .mod('eventStreamClassifyFrameType')
+      .eventStreamClassifyFrameType(typeName);
   }
 
   private static mapSessionSnapshot(

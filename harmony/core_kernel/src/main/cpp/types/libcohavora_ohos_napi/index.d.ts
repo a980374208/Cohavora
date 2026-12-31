@@ -286,27 +286,43 @@ export interface RawNapiRoomMediaCallbacks {
     participantIdentity: string,
     trackSid: string,
     kind: number,
-    source: number
+    source: number,
+    participantSid: string
   ) => void;
   onRemoteTrackUnsubscribed?: (
     participantIdentity: string,
     trackSid: string,
-    kind: number
+    kind: number,
+    participantSid: string
   ) => void;
   deliverVideoFramesToJs?: boolean;
   deliverAudioFramesToJs?: boolean;
   onRemoteVideoFrame?: (
     participantIdentity: string,
     trackSid: string,
-    frame: Object
+    frame: Object,
+    participantSid: string
   ) => void;
   onRemoteAudioFrame?: (
     participantIdentity: string,
     trackSid: string,
     pcm16: Int16Array,
     sampleRate: number,
-    channels: number
+    channels: number,
+    participantSid: string
   ) => void;
+  onRemoteVoiceActivity?: (
+    participantIdentity: string,
+    trackSid: string,
+    speaking: boolean,
+    participantSid: string
+  ) => void;
+}
+
+export interface RawNapiVoiceSelfAudioState {
+  selfMuted: boolean;
+  selfDeafened: boolean;
+  preDeafenMuted: boolean;
 }
 
 export interface RawNapiVideoFrameMetadata {
@@ -360,6 +376,8 @@ export interface RawNapiTokenEndpointOptions {
 
 export interface RawNapiPublishVideoOptions {
   source: number;
+  fps?: number;
+  maxBitrateBps?: number;
   trackName?: string;
   videoCodec?: string;
   simulcast?: boolean;
@@ -422,19 +440,22 @@ export interface RawNapiViewportIntent {
 }
 
 export interface RawNapiRoomDataCallbacks {
-  onDataReceived?: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number) => void;
+  onDataReceived?: (participantIdentity: string, topic: string, payload: Uint8Array, origin: number,
+    participantSid: string) => void;
   onRemoteDataTrackPublished?: (
     participantIdentity: string,
     trackSid: string,
     trackName: string,
-    usesE2ee: boolean
+    usesE2ee: boolean,
+    participantSid?: string
   ) => void;
-  onRemoteDataTrackUnpublished?: (participantIdentity: string, trackSid: string) => void;
+  onRemoteDataTrackUnpublished?: (participantIdentity: string, trackSid: string, participantSid?: string) => void;
   onTextStreamReceived?: (
     participantIdentity: string,
     topic: string,
     streamId: string,
-    text: string
+    text: string,
+    participantSid: string
   ) => void;
   onTranscriptionSegment?: (
     speakerIdentity: string,
@@ -444,7 +465,8 @@ export interface RawNapiRoomDataCallbacks {
     language: string,
     timestampMs: number,
     isFinal: boolean,
-    isTranslated: boolean
+    isTranslated: boolean,
+    speakerSid?: string
   ) => void;
   onSipDtmfReceived?: (
     participantIdentity: string,
@@ -705,8 +727,7 @@ export interface RawNapiSessionTransitionResult {
   snapshot: RawNapiSessionSnapshot;
 }
 
-export interface RawNapiMediaIntentSnapshot {
-  sessionGeneration: number;
+interface RawNapiMediaIntentState {
   reconnectPolicy: number;
   activeInterrupts: number;
   micDesired: boolean;
@@ -723,12 +744,28 @@ export interface RawNapiMediaIntentSnapshot {
   shareEffectivePaused: boolean;
   shareAutoResumePermitted: boolean;
   shareQualityStatus: number;
-  shareQualityRevision: number;
   requestedShareQuality: number;
   effectiveShareQuality: number;
   staleEventCount: number;
   preferredCameraId: string;
   selectedCameraId: string;
+}
+
+export interface RawNapiMediaIntentSnapshot extends RawNapiMediaIntentState {
+  sessionGeneration: number;
+  shareQualityRevision: number;
+}
+
+export interface RawNapiMediaIntentSnapshotV2 extends RawNapiMediaIntentState {
+  version: number;
+  sessionGeneration: bigint;
+  shareQualityRevision: bigint;
+  micPrepState: number;
+  camPrepState: number;
+  micMuteRevision: bigint;
+  appliedMicMuteRevision: bigint;
+  camMuteRevision: bigint;
+  appliedCamMuteRevision: bigint;
 }
 
 export interface RawNapiMediaIntentTransitionResult {
@@ -1098,6 +1135,11 @@ export interface RawNapiMediaIntentSnapshotResult {
   snapshot: RawNapiMediaIntentSnapshot;
 }
 
+export interface RawNapiMediaIntentSnapshotResultV2 {
+  status: number;
+  snapshot: RawNapiMediaIntentSnapshotV2;
+}
+
 export interface RawNapiCallLiveKitMeta {
   e2eeRequired: boolean;
   url: string;
@@ -1128,6 +1170,7 @@ export interface RawNapiCatalogActiveMeetingResult {
 
 export interface RawNapiRemoteMediaCatalogPublication {
   participantIdentity: string;
+  participantSid: string;
   participantName: string;
   publicationSid: string;
   kind: number;
@@ -1286,6 +1329,7 @@ export interface CohavoraOhosNapiModule {
   roomDisconnectAsync(room: Object, onComplete: (status: number, detail: string) => void): number;
   roomConnectionState(room: Object): number;
   roomGetParticipants(room: Object): Array<RawNapiParticipantInfo>;
+  roomHasRemoteParticipant(room: Object, identity: string, participantSid: string): boolean;
   roomGetSid(room: Object): RawNapiRoomSidResult;
   roomGetMetadata(room: Object): RawNapiRoomMetadataResult;
   roomGetSessionGeneration(room: Object): RawNapiRoomGenerationResult;
@@ -1342,6 +1386,8 @@ export interface CohavoraOhosNapiModule {
 
   roomSetMediaCallbacks(room: Object, callbacks: RawNapiRoomMediaCallbacks | null): number;
   roomSetRemoteAudioPcmEnabled(room: Object, enabled: boolean): number;
+  roomSetParticipantVolume(room: Object, identity: string, volume: number): number;
+  roomSetParticipantMuted(room: Object, identity: string, muted: boolean): number;
   roomPublishVideoTrackAsync(
     room: Object,
     source: Object,
@@ -1414,11 +1460,16 @@ export interface CohavoraOhosNapiModule {
       trackSid: string,
       payload: Uint8Array,
       hasTimestamp: boolean,
-      timestampUs: number
+      timestampUs: number,
+      participantSid: string,
+      subscriptionId: bigint
     ) => void) | null,
-    onClosed: ((trackSid: string, status: number, detail: string) => void) | null,
+    onClosed: ((trackSid: string, status: number, detail: string, participantIdentity: string,
+      participantSid: string, subscriptionId: bigint) => void) | null,
     onCompleted: (status: number, stream: Object | null, detail: string) => void
   ): number;
+  remoteDataTrackSubscriptionId(stream: Object): bigint;
+  remoteDataTrackIsCurrent(stream: Object): boolean;
   remoteDataTrackSetPipelineOptions(stream: Object, maxPartialFrames: number): number;
   remoteDataTrackClose(stream: Object): void;
   remoteDataTrackDestroy(stream: Object): void;
@@ -1849,6 +1900,7 @@ export interface CohavoraOhosNapiModule {
     nowMs: number
   ): RawNapiOutboundResumeResult;
   outboundQueueCancelById(queue: Object, id: string): RawNapiOutboundCancelResult;
+  outboundQueueRecallByTransferId(queue: Object, transferId: string): RawNapiOutboundCancelResult;
   outboundQueueClearAll(queue: Object): RawNapiOutboundCancelResult;
   outboundQueuePruneCache(queue: Object, nowMs: number): void;
   rcAcceptsGrant(message: RawNapiRcMessage): boolean;
@@ -1938,7 +1990,7 @@ export interface CohavoraOhosNapiModule {
   mediaIntentDestroy(intent: Object): void;
   mediaIntentBeginSession(
     intent: Object,
-    gen: number,
+    gen: number | bigint,
     policy: number,
     mic: boolean,
     cam: boolean,
@@ -1969,6 +2021,9 @@ export interface CohavoraOhosNapiModule {
   mediaIntentOnShareStopped(intent: Object, gen: number): RawNapiMediaIntentTransitionResult;
   mediaIntentReset(intent: Object): void;
   mediaIntentSnapshotGet(intent: Object): RawNapiMediaIntentSnapshotResult;
+  mediaIntentSnapshotGetV2(intent: Object): RawNapiMediaIntentSnapshotResultV2;
+  mediaIntentMarkPrepState(intent: Object, gen: bigint, isVideo: boolean, state: number): RawNapiMediaIntentTransitionResult;
+  mediaIntentOnMuteApplied(intent: Object, gen: bigint, isVideo: boolean, revision: bigint): RawNapiMediaIntentTransitionResult;
   mediaIntentOnSystemInterrupt(
     intent: Object,
     gen: number,
@@ -2300,6 +2355,18 @@ export interface CohavoraOhosNapiModule {
       isFinal: boolean
     ) => void
   ): Object | null;
+  offlineAsrCreateReady(
+    modelPath: string,
+    language: string,
+    onCaption: (
+      speaker: string,
+      track: string,
+      segmentId: string,
+      text: string,
+      language: string,
+      isFinal: boolean
+    ) => void
+  ): Promise<Object | null>;
   offlineAsrOfferPcm(
     engine: Object,
     speaker: string,
@@ -2521,6 +2588,35 @@ export interface CohavoraOhosNapiModule {
   ): RawNapiPollExportResult;
   roomPollRetire(room: Object): void;
   inflateZlibUtf8(data: Uint8Array | ArrayBuffer): string;
+
+  workspaceModeFromString(modeStr: string): number;
+  workspaceModeToString(mode: number): string;
+  workspaceModeNeedsRestart(activeMode: number, configuredMode: number): boolean;
+  guildBuildTemplatesCatalogJson(langCode: string): string;
+  guildPlanMessageHistoryJson(requestJson: string): string;
+  guildBuildWatchFrameJson(guildIds: Array<string>): string;
+  guildVoiceToggleMicMute(
+    stateOrSelfMuted: RawNapiVoiceSelfAudioState | boolean,
+    selfDeafened?: boolean,
+    preDeafenMuted?: boolean
+  ): RawNapiVoiceSelfAudioState;
+  guildVoiceToggleDeafen(
+    stateOrSelfMuted: RawNapiVoiceSelfAudioState | boolean,
+    selfDeafened?: boolean,
+    preDeafenMuted?: boolean
+  ): RawNapiVoiceSelfAudioState;
+  guildClampParticipantVolumePercent(pct: number): number;
+  guildParticipantVolumeToLinearGain(pct: number): number;
+  guildLinearGainToParticipantVolume(gain: number): number;
+  guildApplyParticipantGainPcm16(
+    pcmBuffer: ArrayBuffer | Int16Array | Uint8Array,
+    pct: number,
+    locallyMuted?: boolean
+  ): boolean;
+  guildIsSupportedDndDuration(durationMinutes: number): boolean;
+  guildComputeDndMuteUntilMs(durationMinutes: number, nowMs: number): number;
+  guildIsDndMutedAt(muteUntilMs: number, nowMs: number): boolean;
+  eventStreamClassifyFrameType(typeName: string): number;
 }
 
 declare const nativeKernel: CohavoraOhosNapiModule;

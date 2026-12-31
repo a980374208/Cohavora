@@ -19,6 +19,7 @@
     "feature_meeting": "file:../feature_meeting",
     "feature_share": "file:../feature_share",
     "feature_whiteboard": "file:../feature_whiteboard",
-    "feature_annotation": "file:../feature_annotation"
+    "feature_annotation": "file:../feature_annotation",
+    "feature_channel": "file:../feature_channel"
   }
 }

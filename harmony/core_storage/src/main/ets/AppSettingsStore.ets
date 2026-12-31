@@ -1,7 +1,7 @@
 // Copyright 2026 Cohavora Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CohavoraLogger, KernelNativeBridge } from 'core_kernel';
+import { BusinessNativeBridge, CohavoraLogger, KernelNativeBridge } from 'core_kernel';
 import { preferences } from '@kit.ArkData';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -25,7 +25,12 @@ import {
   DEFAULT_VAD_SILENCE_COMMIT_MS,
   DEFAULT_VAD_THRESHOLD_DB,
   MAX_AI_PROFILES,
+  ParticipantAudioPrefsStore,
+  ParticipantLocalAudioPref,
   UserSettings,
+  WorkspaceMode,
+  workspaceModeFromNativeCode,
+  workspaceModeToNativeCode,
   clampPanelOpacityDelta,
   VideoCodecPreference,
   VideoEncoderMode,
@@ -50,6 +55,7 @@ import {
   effectiveAiProfiles,
   effectiveAiSpeechProfiles
 } from 'core_model';
+import { AccountScope } from './AccountScope';
 
 const SETTINGS_PREFS_NAME: string = 'cohavora_app_settings';
 const SETTINGS_PREFS_GSKV_NAME: string = 'cohavora_app_settings_gskv';
@@ -107,13 +113,15 @@ const LEGACY_ACTIVE_SOURCE_FILE: string = 'active_source.txt';
  * Preferences-backed user settings store (with API 18+ GSKV storage, multi-profile AI migration,
  * secret-stripping serialization, and dirty-checked flushing).
  */
-export class AppSettingsStore {
+export class AppSettingsStore implements ParticipantAudioPrefsStore {
   private static sharedInstance: AppSettingsStore | null = null;
   private readonly prefs: preferences.Preferences;
   private readonly filesDir: string;
   private memoryPresetE2eeKey: string = '';
   private lastLoadedOrSaved: UserSettings | null = null;
   private lastSavedPrefsDigest: string = '';
+  private pendingSave: Promise<void> = Promise.resolve();
+  private retryPrefsFlush: boolean = false;
   private customThemeRestoreDone: boolean = false;
   private customThemeLoadedCache: boolean = false;
   private customThemeRestoreInFlight: Promise<boolean> | null = null;
@@ -571,7 +579,12 @@ export class AppSettingsStore {
     const resolvedEffect: string = this.normalizeVisualEffectMode(effect);
 
     const rawServerUrl: string = String(this.prefs.getSync('serverUrl', d.serverUrl)).trim();
+    const rawWorkspaceMode: string = String(this.prefs.getSync('workspaceMode', d.workspaceMode));
+    const resolvedWorkspaceMode: WorkspaceMode = workspaceModeFromNativeCode(
+      BusinessNativeBridge.workspaceModeFromString(rawWorkspaceMode)
+    );
     const loaded: UserSettings = {
+      workspaceMode: resolvedWorkspaceMode,
       serverUrl: rawServerUrl.length > 0 ? rawServerUrl : d.serverUrl,
       allowHttpCleartext: Boolean(this.prefs.getSync('allowHttpCleartext', d.allowHttpCleartext)),
       trustUserCa: Boolean(this.prefs.getSync('trustUserCa', d.trustUserCa)),
@@ -582,6 +595,9 @@ export class AppSettingsStore {
       appLanguage: AppLocale.appLanguageFromStorage(rawLang),
       defaultMicOn: Boolean(this.prefs.getSync('defaultMicOn', d.defaultMicOn)),
       defaultCameraOn: Boolean(this.prefs.getSync('defaultCameraOn', d.defaultCameraOn)),
+      showChannelCameraButton: Boolean(
+        this.prefs.getSync('showChannelCameraButton', d.showChannelCameraButton)
+      ),
       speakerDefaultOn: Boolean(this.prefs.getSync('speakerDefaultOn', d.speakerDefaultOn)),
       videoQuality: this.parseQualityPreset(rawQuality),
       videoEncoderMode: this.parseEncoderMode(rawEncoder),
@@ -937,7 +953,18 @@ export class AppSettingsStore {
     return AppSettingsStore.removeChatProfileAndCleanRefs(settings, profileId);
   }
 
-  public async save(next: UserSettings): Promise<boolean> {
+  public save(next: UserSettings): Promise<boolean> {
+    const snapshot: UserSettings = copyUserSettings(next);
+    const save = this.pendingSave.then(() => this.saveSnapshot(snapshot));
+    this.pendingSave = save.then((): void => {}, (): void => {
+      // A failed flush can leave the in-memory preferences ahead of durable storage.
+      this.lastSavedPrefsDigest = '';
+      this.retryPrefsFlush = true;
+    });
+    return save;
+  }
+
+  private async saveSnapshot(next: UserSettings): Promise<boolean> {
     const reconciled: UserSettings = this.reconcileAiProfileConsistency(next);
     // Keep secrets and presetE2eeKey out of AppSettingsStore preferences.
     reconciled.whisperFallbackApiKey = '';
@@ -952,7 +979,11 @@ export class AppSettingsStore {
       return false;
     }
 
-    let prefsDirty: boolean = false;
+    let prefsDirty: boolean = this.retryPrefsFlush;
+    const serializedWorkspaceMode: string = BusinessNativeBridge.workspaceModeToString(
+      workspaceModeToNativeCode(reconciled.workspaceMode)
+    );
+    prefsDirty = this.putStringIfChanged('workspaceMode', serializedWorkspaceMode) || prefsDirty;
     prefsDirty = this.putStringIfChanged('serverUrl', reconciled.serverUrl) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('allowHttpCleartext', reconciled.allowHttpCleartext) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('trustUserCa', reconciled.trustUserCa) || prefsDirty;
@@ -963,6 +994,8 @@ export class AppSettingsStore {
     prefsDirty = this.putStringIfChanged('appLanguage', reconciled.appLanguage) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('defaultMicOn', reconciled.defaultMicOn) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('defaultCameraOn', reconciled.defaultCameraOn) || prefsDirty;
+    prefsDirty =
+      this.putBoolIfChanged('showChannelCameraButton', reconciled.showChannelCameraButton) || prefsDirty;
     prefsDirty = this.putBoolIfChanged('speakerDefaultOn', reconciled.speakerDefaultOn) || prefsDirty;
     prefsDirty = this.putStringIfChanged('videoQuality', reconciled.videoQuality) || prefsDirty;
     prefsDirty = this.putNumberIfChanged('videoEncoderMode', reconciled.videoEncoderMode) || prefsDirty;
@@ -1015,6 +1048,7 @@ export class AppSettingsStore {
 
     if (prefsDirty) {
       await this.prefs.flush();
+      this.retryPrefsFlush = false;
     }
     this.lastSavedPrefsDigest = nextDigest;
     this.lastLoadedOrSaved = copyUserSettings(reconciled);
@@ -1041,12 +1075,18 @@ export class AppSettingsStore {
     }
   }
 
+  public async flushNow(): Promise<void> {
+    await this.pendingSave;
+    await this.prefs.flush();
+  }
+
   private buildPrefsSnapshotDigest(
     s: UserSettings,
     profilesJson: string,
     speechProfilesJson: string
   ): string {
     const snap: Record<string, Object> = {};
+    snap['workspaceMode'] = s.workspaceMode;
     snap['serverUrl'] = s.serverUrl;
     snap['allowHttpCleartext'] = s.allowHttpCleartext;
     snap['trustUserCa'] = s.trustUserCa;
@@ -1057,6 +1097,7 @@ export class AppSettingsStore {
     snap['appLanguage'] = s.appLanguage;
     snap['defaultMicOn'] = s.defaultMicOn;
     snap['defaultCameraOn'] = s.defaultCameraOn;
+    snap['showChannelCameraButton'] = s.showChannelCameraButton;
     snap['speakerDefaultOn'] = s.speakerDefaultOn;
     snap['videoQuality'] = s.videoQuality;
     snap['videoEncoderMode'] = s.videoEncoderMode;
@@ -1563,6 +1604,141 @@ export class AppSettingsStore {
       return VideoEncoderMode.SOFTWARE_ONLY;
     }
     return VideoEncoderMode.AUTO;
+  }
+
+  private resolveParticipantAudioScope(serverUrl: string, userId: string): AccountScope | null {
+    const cleanServer: string = serverUrl.trim();
+    const cleanUser: string = userId.trim();
+    if (cleanServer.length === 0 || cleanUser.length === 0) {
+      return null;
+    }
+    const scope: AccountScope = AccountScope.create(cleanServer, cleanUser);
+    if (scope.scopeKey.trim().length === 0) {
+      return null;
+    }
+    return scope;
+  }
+
+  public loadParticipantAudioPrefs(
+    serverUrl: string,
+    userId: string
+  ): Array<ParticipantLocalAudioPref> {
+    const scope: AccountScope | null = this.resolveParticipantAudioScope(serverUrl, userId);
+    if (scope === null) {
+      return [];
+    }
+    const prefKey: string = `ch_audio_prefs_${scope.scopeKey}`;
+    try {
+      if (!this.prefs.hasSync(prefKey)) {
+        return [];
+      }
+      const rawVal: preferences.ValueType = this.prefs.getSync(prefKey, '');
+      if (typeof rawVal !== 'string' || rawVal.trim().length === 0) {
+        return [];
+      }
+      const parsed: Object | null = JSON.parse(rawVal.trim());
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return [];
+      }
+      const env: Record<string, Object> = parsed as Record<string, Object>;
+      if (this.readStr(env, 'scope', '') !== scope.scopeKey) {
+        return [];
+      }
+      const itemsVal: Object | undefined = env['items'];
+      if (itemsVal === undefined || itemsVal === null || !Array.isArray(itemsVal)) {
+        return [];
+      }
+      const arr: Array<Object> = itemsVal as Array<Object>;
+      const seenUsers: Set<string> = new Set<string>();
+      const out: Array<ParticipantLocalAudioPref> = [];
+      for (let i: number = 0; i < arr.length; i++) {
+        const entryObj: Object = arr[i];
+        if (entryObj === null || typeof entryObj !== 'object' || Array.isArray(entryObj)) {
+          continue;
+        }
+        const rec: Record<string, Object> = entryObj as Record<string, Object>;
+        const targetUid: string = this.readStr(rec, 'userId', '').trim();
+        if (targetUid.length === 0 || seenUsers.has(targetUid)) {
+          continue;
+        }
+        const clampedVol: number = BusinessNativeBridge.guildClampParticipantVolumePercent(
+          this.readNum(rec, 'volumePercent', 100)
+        );
+        const muted: boolean = this.readBool(rec, 'locallyMuted', false);
+        if (clampedVol === 100 && !muted) {
+          continue;
+        }
+        seenUsers.add(targetUid);
+        out.push({
+          userId: targetUid,
+          volumePercent: clampedVol,
+          locallyMuted: muted
+        });
+      }
+      return out;
+    } catch (err) {
+      CohavoraLogger.debug(
+        'AppSettingsStore',
+        'loadParticipantAudioPrefs',
+        CohavoraLogger.formatSafeError(err as Object)
+      );
+      return [];
+    }
+  }
+
+  public saveParticipantAudioPrefs(
+    serverUrl: string,
+    userId: string,
+    entries: Array<ParticipantLocalAudioPref>
+  ): void {
+    const scope: AccountScope | null = this.resolveParticipantAudioScope(serverUrl, userId);
+    if (scope === null) {
+      return;
+    }
+    const prefKey: string = `ch_audio_prefs_${scope.scopeKey}`;
+    try {
+      const seenUsers: Set<string> = new Set<string>();
+      const outItems: Array<Record<string, Object>> = [];
+      for (let i: number = 0; i < entries.length; i++) {
+        const item: ParticipantLocalAudioPref = entries[i];
+        const targetUid: string = item.userId.trim();
+        if (targetUid.length === 0 || seenUsers.has(targetUid)) {
+          continue;
+        }
+        const clampedVol: number = BusinessNativeBridge.guildClampParticipantVolumePercent(
+          item.volumePercent
+        );
+        const muted: boolean = item.locallyMuted === true;
+        if (clampedVol === 100 && !muted) {
+          continue;
+        }
+        seenUsers.add(targetUid);
+        const rec: Record<string, Object> = {};
+        rec['userId'] = targetUid;
+        rec['volumePercent'] = clampedVol;
+        rec['locallyMuted'] = muted;
+        outItems.push(rec);
+      }
+      const env: Record<string, Object> = {};
+      env['scope'] = scope.scopeKey;
+      env['items'] = outItems;
+      const payloadJson: string = JSON.stringify(env);
+      if (this.putStringIfChanged(prefKey, payloadJson)) {
+        this.prefs.flush().catch((flushErr: Object) => {
+          CohavoraLogger.debug(
+            'AppSettingsStore',
+            'saveParticipantAudioPrefs.flush',
+            CohavoraLogger.formatSafeError(flushErr)
+          );
+        });
+      }
+    } catch (err) {
+      CohavoraLogger.debug(
+        'AppSettingsStore',
+        'saveParticipantAudioPrefs',
+        CohavoraLogger.formatSafeError(err as Object)
+      );
+    }
   }
 }
 

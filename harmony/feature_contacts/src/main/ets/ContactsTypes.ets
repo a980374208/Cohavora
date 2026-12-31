@@ -19,7 +19,7 @@ import {
 export interface ContactsCallbacks {
   onSearchChange: (query: string) => void;
   onRefresh: () => void;
-  onSendFriendRequest: (targetAccountOrId: string, remark: string) => void;
+  onSendFriendRequest: (targetAccountOrId: string, remark: string) => Promise<boolean>;
   onRespondFriendRequest: (requestId: string, accept: boolean) => void;
   onToggleStarred: (userId: string, starred: boolean) => void;
   onUpdateRemark: (userId: string, remark: string) => void;
@@ -50,7 +50,7 @@ export function createDefaultContactsCallbacks(): ContactsCallbacks {
   return {
     onSearchChange: (_query: string): void => {},
     onRefresh: (): void => {},
-    onSendFriendRequest: (_targetAccountOrId: string, _remark: string): void => {},
+    onSendFriendRequest: async (_targetAccountOrId: string, _remark: string): Promise<boolean> => false,
     onRespondFriendRequest: (_requestId: string, _accept: boolean): void => {},
     onToggleStarred: (_userId: string, _starred: boolean): void => {},
     onUpdateRemark: (_userId: string, _remark: string): void => {},

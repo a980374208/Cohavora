@@ -75,6 +75,8 @@ export function countNewRemoteMessages(messages: Array<ChatMessage>, after: numb
 
 export interface TranscriptSegment {
   segmentId: string;
+  /** Timeline row identity only. Publishing and translation requests use segmentId. */
+  aggregationKey?: string;
   speakerIdentity: string;
   speakerName: string;
   text: string;

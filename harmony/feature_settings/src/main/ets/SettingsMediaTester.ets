@@ -9,6 +9,9 @@ import { camera } from '@kit.CameraKit';
 import { AudioRouteKind, resolveOhosDefaultOutputDevice } from 'core_media';
 
 export class SettingsMediaTester {
+  private micRevision: number = 0;
+  private speakerRevision: number = 0;
+  private loopbackRevision: number = 0;
   private micCapturer: audio.AudioCapturer | null = null;
   private micRunning: boolean = false;
 
@@ -55,13 +58,27 @@ export class SettingsMediaTester {
     }
   }
 
+  private async releaseAudio(device: audio.AudioCapturer | audio.AudioRenderer, started: boolean): Promise<void> {
+    if (started) {
+      try {
+        await device.stop();
+      } catch (_) {}
+    }
+    try {
+      await device.release();
+    } catch (_) {}
+  }
+
   public async startMicLevelTest(
     context: common.Context,
     onLevel: (normalized: number) => void,
     onError: (msg: string) => void
   ): Promise<boolean> {
+    const revision = this.micRevision + 1;
     await this.stopMicLevelTest();
+    if (revision !== this.micRevision) return false;
     const granted: boolean = await this.ensurePermission(context, 'ohos.permission.MICROPHONE');
+    if (revision !== this.micRevision) return false;
     if (!granted) {
       onError('Microphone permission denied');
       return false;
@@ -79,10 +96,14 @@ export class SettingsMediaTester {
           capturerFlags: 0
         }
       });
+      if (revision !== this.micRevision) {
+        await this.releaseAudio(capturer, false);
+        return false;
+      }
       this.micCapturer = capturer;
       this.micRunning = true;
       capturer.on('readData', (buf: ArrayBuffer) => {
-        if (!this.micRunning || buf.byteLength < 2) {
+        if (revision !== this.micRevision || !this.micRunning || buf.byteLength < 2) {
           return;
         }
         const samples: Int16Array = new Int16Array(buf);
@@ -99,24 +120,25 @@ export class SettingsMediaTester {
         onLevel(boosted);
       });
       await capturer.start();
-      return true;
+      return revision === this.micRevision;
     } catch (_) {
-      this.micRunning = false;
-      this.micCapturer = null;
-      onError('AudioCapturer unavailable on this device');
+      if (revision !== this.micRevision) return false;
+      await this.stopMicLevelTest();
+      if (this.micRevision === revision + 1) onError('AudioCapturer unavailable on this device');
       return false;
     }
   }
 
   public async stopMicLevelTest(): Promise<void> {
+    this.micRevision++;
     this.micRunning = false;
     const cap: audio.AudioCapturer | null = this.micCapturer;
     this.micCapturer = null;
     if (cap !== null) {
       try {
-        await cap.stop();
-        await cap.release();
+        cap.off('readData');
       } catch (_) {}
+      await this.releaseAudio(cap, true);
     }
   }
 
@@ -158,7 +180,9 @@ export class SettingsMediaTester {
     route: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT,
     preferSpeakerDefault: boolean = true
   ): Promise<boolean> {
+    const revision = this.speakerRevision + 1;
     await this.stopSpeakerToneTest();
+    if (revision !== this.speakerRevision) return false;
     try {
       const renderer: audio.AudioRenderer = await audio.createAudioRenderer({
         streamInfo: {
@@ -172,6 +196,10 @@ export class SettingsMediaTester {
           rendererFlags: 0
         }
       });
+      if (revision !== this.speakerRevision) {
+        await this.releaseAudio(renderer, false);
+        return false;
+      }
       this.speakerRenderer = renderer;
       this.speakerRunning = true;
       this.speakerSampleCursor = 0;
@@ -179,6 +207,10 @@ export class SettingsMediaTester {
 
       // Play a gentle 1.0s 440Hz -> 660Hz dual-tone PCM16 chime via pull callback.
       renderer.on('writeData', (buffer: ArrayBuffer): audio.AudioDataCallbackResult => {
+        if (revision !== this.speakerRevision) {
+          new Uint8Array(buffer).fill(0);
+          return audio.AudioDataCallbackResult.VALID;
+        }
         const sampleRate: number = 48000;
         const totalSamples: number = 48000;
         const switchSample: number = 23040;
@@ -206,10 +238,10 @@ export class SettingsMediaTester {
           Promise.resolve().then(async () => {
             if (this.speakerRenderer === renderer) {
               await this.stopSpeakerToneTest();
-              onFinished();
+              if (this.speakerRevision === revision + 1) onFinished();
             }
           }).catch(() => {
-            if (this.speakerRunning) {
+            if (revision === this.speakerRevision && this.speakerRunning) {
               onError('Speaker test failed');
             }
           });
@@ -218,17 +250,19 @@ export class SettingsMediaTester {
       });
 
       await this.applyRendererOutputDevice(renderer, route, preferSpeakerDefault);
+      if (revision !== this.speakerRevision) return false;
       await renderer.start();
-      return true;
+      return revision === this.speakerRevision;
     } catch (_) {
-      this.speakerRunning = false;
-      this.speakerRenderer = null;
-      onError('AudioRenderer unavailable on this device');
+      if (revision !== this.speakerRevision) return false;
+      await this.stopSpeakerToneTest();
+      if (this.speakerRevision === revision + 1) onError('AudioRenderer unavailable on this device');
       return false;
     }
   }
 
   public async stopSpeakerToneTest(): Promise<void> {
+    this.speakerRevision++;
     this.speakerRunning = false;
     this.speakerSampleCursor = 0;
     const ren: audio.AudioRenderer | null = this.speakerRenderer;
@@ -237,10 +271,7 @@ export class SettingsMediaTester {
       try {
         ren.off('writeData');
       } catch (_) {}
-      try {
-        await ren.stop();
-        await ren.release();
-      } catch (_) {}
+      await this.releaseAudio(ren, true);
     }
   }
 
@@ -354,8 +385,11 @@ export class SettingsMediaTester {
     route: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT,
     preferSpeakerDefault: boolean = true
   ): Promise<boolean> {
+    const revision = this.loopbackRevision + 1;
     await this.stopMicLoopbackTest();
+    if (revision !== this.loopbackRevision) return false;
     const granted: boolean = await this.ensurePermission(context, 'ohos.permission.MICROPHONE');
+    if (revision !== this.loopbackRevision) return false;
     if (!granted) {
       onError('Microphone permission denied');
       return false;
@@ -366,6 +400,7 @@ export class SettingsMediaTester {
     this.loopbackPlayCount = 0;
     this.loopbackRunning = true;
     onPhaseChanged('recording');
+    if (revision !== this.loopbackRevision) return false;
     try {
       const cap: audio.AudioCapturer = await audio.createAudioCapturer({
         streamInfo: {
@@ -379,9 +414,13 @@ export class SettingsMediaTester {
           capturerFlags: 0
         }
       });
+      if (revision !== this.loopbackRevision) {
+        await this.releaseAudio(cap, false);
+        return false;
+      }
       this.loopbackCapturer = cap;
       cap.on('readData', (buf: ArrayBuffer) => {
-        if (!this.loopbackRunning || buf.byteLength < 2) {
+        if (this.loopbackCapturer !== cap || !this.loopbackRunning || buf.byteLength < 2) {
           return;
         }
         const chunk: Int16Array = new Int16Array(buf);
@@ -399,14 +438,17 @@ export class SettingsMediaTester {
         }
       });
       await cap.start();
+      if (revision !== this.loopbackRevision) return false;
       this.loopbackStopTimerId = setTimeout(() => {
+        if (revision !== this.loopbackRevision) return;
         this.loopbackStopTimerId = -1;
         this.playCapturedLoopback(onPhaseChanged, onError, route, preferSpeakerDefault).catch(() => {});
       }, 3000);
       return true;
     } catch (_) {
+      if (revision !== this.loopbackRevision) return false;
       await this.stopMicLoopbackTest();
-      onError('Audio loopback test unavailable on this device');
+      if (this.loopbackRevision === revision + 1) onError('Audio loopback test unavailable on this device');
       return false;
     }
   }
@@ -420,21 +462,24 @@ export class SettingsMediaTester {
     if (!this.loopbackRunning) {
       return;
     }
+    const revision = this.loopbackRevision;
     const cap: audio.AudioCapturer | null = this.loopbackCapturer;
     this.loopbackCapturer = null;
     if (cap !== null) {
       try {
-        await cap.stop();
-        await cap.release();
+        cap.off('readData');
       } catch (_) {}
+      await this.releaseAudio(cap, true);
+      if (revision !== this.loopbackRevision) return;
     }
     const recordedLen: number = this.loopbackWriteCount;
     if (recordedLen <= 0) {
       await this.stopMicLoopbackTest();
-      onPhaseChanged('done');
+      if (this.loopbackRevision === revision + 1) onPhaseChanged('done');
       return;
     }
     onPhaseChanged('playing');
+    if (revision !== this.loopbackRevision) return;
     try {
       const ren: audio.AudioRenderer = await audio.createAudioRenderer({
         streamInfo: {
@@ -448,9 +493,17 @@ export class SettingsMediaTester {
           rendererFlags: 0
         }
       });
+      if (revision !== this.loopbackRevision) {
+        await this.releaseAudio(ren, false);
+        return;
+      }
       this.loopbackRenderer = ren;
       let doneDispatched: boolean = false;
       ren.on('writeData', (buf: ArrayBuffer): audio.AudioDataCallbackResult => {
+        if (revision !== this.loopbackRevision) {
+          new Uint8Array(buf).fill(0);
+          return audio.AudioDataCallbackResult.VALID;
+        }
         const count: number = Math.floor(buf.byteLength / 2);
         const view: DataView = new DataView(buf);
         for (let i: number = 0; i < count; i++) {
@@ -465,21 +518,25 @@ export class SettingsMediaTester {
         if (this.loopbackPlayCount >= recordedLen && !doneDispatched) {
           doneDispatched = true;
           Promise.resolve().then(async () => {
+            if (revision !== this.loopbackRevision) return;
             await this.stopMicLoopbackTest();
-            onPhaseChanged('done');
+            if (this.loopbackRevision === revision + 1) onPhaseChanged('done');
           }).catch(() => {});
         }
         return audio.AudioDataCallbackResult.VALID;
       });
       await this.applyRendererOutputDevice(ren, route, preferSpeakerDefault);
+      if (revision !== this.loopbackRevision) return;
       await ren.start();
     } catch (_) {
+      if (revision !== this.loopbackRevision) return;
       await this.stopMicLoopbackTest();
-      onError('Loopback playback failed');
+      if (this.loopbackRevision === revision + 1) onError('Loopback playback failed');
     }
   }
 
   public async stopMicLoopbackTest(): Promise<void> {
+    this.loopbackRevision++;
     this.loopbackRunning = false;
     if (this.loopbackStopTimerId >= 0) {
       clearTimeout(this.loopbackStopTimerId);
@@ -487,32 +544,28 @@ export class SettingsMediaTester {
     }
     const cap: audio.AudioCapturer | null = this.loopbackCapturer;
     this.loopbackCapturer = null;
-    if (cap !== null) {
-      try {
-        await cap.stop();
-        await cap.release();
-      } catch (_) {}
-    }
     const ren: audio.AudioRenderer | null = this.loopbackRenderer;
     this.loopbackRenderer = null;
+    this.loopbackBuffer = new Int16Array(0);
+    this.loopbackWriteCount = 0;
+    this.loopbackPlayCount = 0;
+    if (cap !== null) {
+      try {
+        cap.off('readData');
+      } catch (_) {}
+      await this.releaseAudio(cap, true);
+    }
     if (ren !== null) {
       try {
         ren.off('writeData');
       } catch (_) {}
-      try {
-        await ren.stop();
-        await ren.release();
-      } catch (_) {}
+      await this.releaseAudio(ren, true);
     }
-    this.loopbackBuffer = new Int16Array(0);
-    this.loopbackWriteCount = 0;
-    this.loopbackPlayCount = 0;
   }
 
   public async stopAll(): Promise<void> {
-    await this.stopMicLevelTest();
-    await this.stopMicLoopbackTest();
-    await this.stopSpeakerToneTest();
-    await this.stopLocalCameraPreview();
+    // Invalidate all pending creations before waiting for any device teardown.
+    await Promise.all([this.stopMicLevelTest(), this.stopMicLoopbackTest(),
+      this.stopSpeakerToneTest(), this.stopLocalCameraPreview()]);
   }
 }

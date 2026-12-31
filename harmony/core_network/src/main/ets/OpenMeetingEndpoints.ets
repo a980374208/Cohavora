@@ -49,6 +49,43 @@ export class OpenMeetingEndpoints {
   public static readonly CALL_CANCEL: string = '/call/cancel';
   public static readonly CALL_ACTIVE: string = '/call/active';
 
+  public static readonly GUILD_LIST_JOINED: string = '/guild/list_joined';
+  public static readonly GUILD_CREATE: string = '/guild/create';
+  public static readonly GUILD_JOIN_BY_INVITE: string = '/guild/join_by_invite';
+  public static readonly GUILD_LEAVE: string = '/guild/leave';
+  public static readonly GUILD_UPDATE: string = '/guild/update';
+  public static readonly GUILD_DELETE: string = '/guild/delete';
+  public static readonly GUILD_KICK_MEMBER: string = '/guild/kick_member';
+  public static readonly GUILD_CREATE_INVITE: string = '/guild/create_invite';
+  public static readonly GUILD_LIST_MEMBERS: string = '/guild/list_members';
+  public static readonly GUILD_UPDATE_MEMBER_ROLES: string = '/guild/update_member_roles';
+  public static readonly GUILD_UPSERT_ROLE: string = '/guild/upsert_role';
+  public static readonly GUILD_DELETE_ROLE: string = '/guild/delete_role';
+  public static readonly GUILD_LIST_BANS: string = '/guild/list_bans';
+  public static readonly GUILD_BAN_MEMBER: string = '/guild/ban_member';
+  public static readonly GUILD_UNBAN_MEMBER: string = '/guild/unban_member';
+  public static readonly GUILD_KICK_VOICE_MEMBER: string = '/guild/kick_voice_member';
+  public static readonly GUILD_CREATE_CHANNEL: string = '/guild/create_channel';
+  public static readonly GUILD_UPDATE_CHANNEL: string = '/guild/update_channel';
+  public static readonly GUILD_DELETE_CHANNEL: string = '/guild/delete_channel';
+  public static readonly GUILD_SET_PREF: string = '/guild/set_pref';
+  public static readonly GUILD_JOIN_VOICE: string = '/guild/join_voice';
+  public static readonly GUILD_UPDATE_VOICE_STATE: string = '/guild/update_voice_state';
+  public static readonly GUILD_LEAVE_VOICE: string = '/guild/leave_voice';
+  public static readonly MEDIA_UPLOAD: string = '/media/upload';
+
+  public static readonly CHANNEL_MSG_HISTORY: string = '/channel_msg/history';
+  public static readonly CHANNEL_MSG_SEND: string = '/channel_msg/send';
+  public static readonly CHANNEL_MSG_REACT: string = '/channel_msg/react';
+  public static readonly CHANNEL_MSG_PIN: string = '/channel_msg/pin';
+  public static readonly CHANNEL_MSG_DELETE: string = '/channel_msg/delete';
+  public static readonly CHANNEL_MSG_SEARCH: string = '/channel_msg/search';
+
+  public static readonly DM_LIST_THREADS: string = '/dm/list_threads';
+  public static readonly DM_OPEN_THREAD: string = '/dm/open_thread';
+  public static readonly DM_HISTORY: string = '/dm/history';
+  public static readonly DM_SEND: string = '/dm/send';
+
   public static buildUserEventsWebSocketUrl(httpBaseUrl: string, sinceSeq: number): string {
     return BusinessNativeBridge.endpointBuildWsUrl(httpBaseUrl, sinceSeq);
   }

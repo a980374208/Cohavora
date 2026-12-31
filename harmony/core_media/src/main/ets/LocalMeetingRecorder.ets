@@ -56,8 +56,19 @@ export class LocalMeetingRecorder {
   public setStateCallback(listener: ((state: number, detail: string) => void) | null): void {
     this.stateListener = listener;
     if (this.handle > 0) {
-      BusinessNativeBridge.recorderSetStateCallback(this.handle, listener);
+      this.bindStateCallback(this.handle);
     }
+  }
+
+  private bindStateCallback(handle: number): void {
+    const listener = this.stateListener;
+    if (listener === null) {
+      BusinessNativeBridge.recorderSetStateCallback(handle, null);
+      return;
+    }
+    BusinessNativeBridge.recorderSetStateCallback(handle, (state: number, detail: string): void => {
+      if (this.handle === handle && this.stateListener === listener) listener(state, detail);
+    });
   }
 
   public start(roomHandle: number, filePrefix: string, recordAudio: boolean = true, recordVideo: boolean = false): void {
@@ -73,16 +84,26 @@ export class LocalMeetingRecorder {
       maxSegmentMinutes: 60
     };
     const recHandle: number = BusinessNativeBridge.recorderCreate(config);
-    if (this.stateListener !== null) {
-      BusinessNativeBridge.recorderSetStateCallback(recHandle, this.stateListener);
-    }
-    if (roomHandle > 0) {
-      KernelNativeBridge.roomAttachRecorder(roomHandle, recHandle);
-      this.attachedRoomHandle = roomHandle;
-    }
-    BusinessNativeBridge.recorderStart(recHandle);
-    this.paused = false;
     this.handle = recHandle;
+    let attemptedStart: boolean = false;
+    try {
+      if (this.stateListener !== null) this.bindStateCallback(recHandle);
+      if (roomHandle > 0) {
+        KernelNativeBridge.roomAttachRecorder(roomHandle, recHandle);
+        this.attachedRoomHandle = roomHandle;
+      }
+      attemptedStart = true;
+      BusinessNativeBridge.recorderStart(recHandle);
+    } catch (err) {
+      if (this.handle === recHandle) {
+        try {
+          this.release(false, attemptedStart);
+        } catch (cleanupError) {
+          CohavoraLogger.warn(LOG_TAG, 'start.rollback', cleanupError as Object);
+        }
+      }
+      throw err as Error;
+    }
   }
 
   public pause(): void {
@@ -140,37 +161,42 @@ export class LocalMeetingRecorder {
   }
 
   public stop(): void {
+    this.release(true, true);
+  }
+
+  private release(flush: boolean, stop: boolean): void {
     if (this.handle <= 0) {
       return;
     }
     const h: number = this.handle;
+    const room: number = this.attachedRoomHandle;
     this.handle = 0;
+    this.attachedRoomHandle = 0;
     this.paused = false;
-    try {
-      BusinessNativeBridge.recorderFlushPendingFrames(h, 0);
-    } catch (err) {
-      CohavoraLogger.debug(LOG_TAG, 'stop.flush', CohavoraLogger.formatSafeError(err as Object));
+    if (flush) {
+      try {
+        BusinessNativeBridge.recorderFlushPendingFrames(h, 0);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.flush', CohavoraLogger.formatSafeError(err as Object));
+      }
     }
     try {
       BusinessNativeBridge.recorderSetStateCallback(h, null);
     } catch (err) {
       CohavoraLogger.debug(LOG_TAG, 'stop.clearCallback', CohavoraLogger.formatSafeError(err as Object));
     }
-    try {
-      BusinessNativeBridge.recorderStop(h);
-    } finally {
-      if (this.attachedRoomHandle > 0) {
-        try {
-          KernelNativeBridge.roomAttachRecorder(this.attachedRoomHandle, 0);
-        } catch (err) {
-          CohavoraLogger.debug(LOG_TAG, 'stop.detachRoom', CohavoraLogger.formatSafeError(err as Object));
-        }
-        this.attachedRoomHandle = 0;
+    if (room > 0) {
+      try {
+        KernelNativeBridge.roomAttachRecorder(room, 0);
+      } catch (err) {
+        CohavoraLogger.debug(LOG_TAG, 'stop.detachRoom', CohavoraLogger.formatSafeError(err as Object));
       }
+    }
+    try {
+      if (stop) BusinessNativeBridge.recorderStop(h);
+    } finally {
       BusinessNativeBridge.recorderDestroy(h);
-      this.pruneOldRecordingsAsync(10).catch((err: Object): void => {
-        CohavoraLogger.debug(LOG_TAG, 'stop.pruneOld', CohavoraLogger.formatSafeError(err));
-      });
+      if (flush) this.pruneOldRecordings(10);
     }
   }
 

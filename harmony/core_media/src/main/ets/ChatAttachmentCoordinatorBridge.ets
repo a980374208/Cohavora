@@ -114,7 +114,13 @@ export class ChatTransferSession {
 
   constructor() {
     this.assemblerHandle = BusinessNativeBridge.attachmentAssemblerCreate();
-    this.outboundHandle = BusinessNativeBridge.outboundQueueCreate();
+    try {
+      BusinessNativeBridge.attachmentAssemblerSetDeferCommit(this.assemblerHandle, true);
+      this.outboundHandle = BusinessNativeBridge.outboundQueueCreate();
+    } catch (err) {
+      this.destroy();
+      throw err as Error;
+    }
   }
 
   public destroy(): void {
@@ -122,8 +128,11 @@ export class ChatTransferSession {
       const h: number = this.assemblerHandle;
       this.assemblerHandle = 0;
       try {
-        BusinessNativeBridge.attachmentAssemblerClearAll(h);
-        BusinessNativeBridge.attachmentAssemblerDestroy(h);
+        try {
+          BusinessNativeBridge.attachmentAssemblerClearAll(h);
+        } finally {
+          BusinessNativeBridge.attachmentAssemblerDestroy(h);
+        }
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'destroy.assembler', CohavoraLogger.formatSafeError(err as Object));
       }
@@ -132,8 +141,11 @@ export class ChatTransferSession {
       const h: number = this.outboundHandle;
       this.outboundHandle = 0;
       try {
-        BusinessNativeBridge.outboundQueueClearAll(h);
-        BusinessNativeBridge.outboundQueueDestroy(h);
+        try {
+          BusinessNativeBridge.outboundQueueClearAll(h);
+        } finally {
+          BusinessNativeBridge.outboundQueueDestroy(h);
+        }
       } catch (err) {
         CohavoraLogger.debug(LOG_TAG, 'destroy.outboundQueue', CohavoraLogger.formatSafeError(err as Object));
       }
@@ -160,25 +172,26 @@ export class ChatTransferSession {
     attachment: ChatAttachmentMetadata,
     seq: number,
     recipientIdentity: string,
-    authorizedRecipients: Array<string>
+    authorizedRecipients: Array<string>,
+    current: () => boolean = (): boolean => true
   ): Promise<NativeOutboundEnqueueResult | null> {
     if (this.outboundHandle <= 0 || attachment.localUri.length === 0) {
       return null;
     }
     try {
       const stat: fileIo.Stat = await fileIo.stat(attachment.localUri);
-      if (stat.size <= 0 || stat.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
+      if (!current() || stat.size <= 0 || stat.size > DEFAULT_MAX_ATTACHMENT_BYTES) {
         return null;
       }
       const f: fileIo.File = await fileIo.open(attachment.localUri, fileIo.OpenMode.READ_ONLY);
       let data: ArrayBuffer;
       try {
         data = new ArrayBuffer(stat.size);
-        await fileIo.read(f.fd, data);
+        if (await fileIo.read(f.fd, data) !== stat.size) return null;
       } finally {
         await fileIo.close(f);
       }
-      if (this.outboundHandle <= 0) {
+      if (this.outboundHandle <= 0 || !current()) {
         return null;
       }
       return BusinessNativeBridge.outboundQueueEnqueue(
@@ -236,6 +249,15 @@ export class ChatTransferSession {
     return BusinessNativeBridge.outboundQueueCancelById(this.outboundHandle, id);
   }
 
+  public recallOutbound(transferId: string): NativeOutboundCancelResult | null {
+    if (this.outboundHandle <= 0 || transferId.length === 0) return null;
+    return BusinessNativeBridge.outboundQueueRecallByTransferId(this.outboundHandle, transferId);
+  }
+
+  public clearPeerReplays(identity: string): void {
+    if (this.outboundHandle > 0) BusinessNativeBridge.outboundQueueClearPeerReplays(this.outboundHandle, identity);
+  }
+
   public pruneOutboundCache(nowMs: number): void {
     if (this.outboundHandle > 0) {
       BusinessNativeBridge.outboundQueuePruneCache(this.outboundHandle, nowMs);
@@ -288,6 +310,16 @@ export class ChatTransferSession {
     }
   }
 
+  public cancelInbound(uiTransferId: string): void {
+    if (this.assemblerHandle > 0) {
+      BusinessNativeBridge.attachmentAssemblerCancelTransfer(this.assemblerHandle, uiTransferId, Date.now());
+    }
+  }
+
+  public resetPendingWrite(key: NativeInboundTransferKey): void {
+    if (this.assemblerHandle > 0) BusinessNativeBridge.attachmentAssemblerResetCompletionQueued(this.assemblerHandle, key);
+  }
+
   public cancelParticipantTransfers(
     senderKey: NativeParticipantIdentityKey,
     nowMs: number
@@ -324,23 +356,34 @@ export class ChatTransferSession {
     bytes: Uint8Array
   ): Promise<string> {
     const safeName: string = fileName.replace(/[\\/]/g, '_');
-    const targetPath: string = `${cacheDir}/chat_recv_${Date.now()}_${safeName.length > 0 ? safeName : 'attachment.bin'}`;
+    const targetPath: string = `${cacheDir}/chat_recv_${util.generateRandomUUID(true)}_${safeName.length > 0 ? safeName : 'attachment.bin'}`;
+    let created = false;
     try {
       const f: fileIo.File = await fileIo.open(
         targetPath,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
       );
+      created = true;
       try {
         const outBuf: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
         new Uint8Array(outBuf).set(bytes);
-        await fileIo.write(f.fd, outBuf);
+        if (await fileIo.write(f.fd, outBuf) !== outBuf.byteLength) throw new Error('Incomplete attachment write');
       } finally {
         await fileIo.close(f);
       }
       return targetPath;
     } catch (err) {
       CohavoraLogger.warn(LOG_TAG, 'persistCompletedBytesAsync', err as Object);
+      if (created) await this.discardPendingFile(targetPath);
       return '';
+    }
+  }
+
+  public async discardPendingFile(path: string): Promise<void> {
+    try {
+      await fileIo.unlink(path);
+    } catch (err) {
+      CohavoraLogger.warn(LOG_TAG, 'discardPendingFile', err as Object);
     }
   }
 }

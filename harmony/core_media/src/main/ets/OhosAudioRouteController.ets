@@ -52,6 +52,9 @@ export class OhosAudioRouteController {
   private routingManager: audio.AudioRoutingManager | null = null;
   private sessionManager: audio.AudioSessionManager | null = null;
   private activeRoute: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT;
+  private reportedRoute: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT;
+  private reportedDeviceId: number = -1;
+  private requestedDefault: AudioRouteKind = AudioRouteKind.SYSTEM_DEFAULT;
   private followSystem: boolean = true;
   private preferredSpeakerDefault: boolean = true;
   private outputMuted: boolean = false;
@@ -61,12 +64,10 @@ export class OhosAudioRouteController {
   private availableListenerBound: boolean = false;
 
   private readonly onCurrentOutputDeviceChanged = (ev: audio.CurrentOutputDeviceChangedEvent): void => {
-    if (ev.devices.length > 0) {
-      const mapped: AudioRouteKind | null = this.mapDeviceType(ev.devices[0].deviceType);
-      if (mapped !== null && !this.followSystem) {
-        this.activeRoute = mapped;
-      }
-    }
+    this.reportedDeviceId = ev.devices.length > 0 ? ev.devices[0].id : -1;
+    this.reportedRoute = ev.devices.length > 0 ?
+      this.mapDeviceType(ev.devices[0].deviceType) ?? AudioRouteKind.SYSTEM_DEFAULT : AudioRouteKind.SYSTEM_DEFAULT;
+    if (!this.followSystem) this.activeRoute = this.reportedRoute;
     this.notify();
   };
 
@@ -131,7 +132,7 @@ export class OhosAudioRouteController {
     ) {
       return AudioRouteKind.BLUETOOTH;
     }
-    if (deviceType === audio.DeviceType.NEARLINK) {
+    if (deviceInfo.sdkApiVersion >= 26 && deviceType === audio.DeviceType.NEARLINK) {
       return AudioRouteKind.NEARLINK;
     }
     if (
@@ -179,43 +180,30 @@ export class OhosAudioRouteController {
       this.notify();
       return;
     }
+    const routes: Array<AudioRouteEndpoint> = this.listAvailableRoutes();
+    if (!routes.some((route: AudioRouteEndpoint): boolean => route.kind === this.reportedRoute &&
+      (!this.isExternal(route.kind) || route.deviceId === this.reportedDeviceId))) {
+      this.reportedRoute = AudioRouteKind.SYSTEM_DEFAULT;
+      this.reportedDeviceId = -1;
+    }
     if (this.followSystem) {
       this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
       return;
     }
-    const routes: Array<AudioRouteEndpoint> = this.listAvailableRoutes();
-    let hasNearlink: boolean = false;
-    let hasBt: boolean = false;
-    let hasUsb: boolean = false;
-    let hasWired: boolean = false;
+    let hasExternal: boolean = false;
     let hasEarpiece: boolean = false;
     for (let i: number = 0; i < routes.length; i++) {
       const k: AudioRouteKind = routes[i].kind;
-      if (k === AudioRouteKind.NEARLINK) hasNearlink = true;
-      else if (k === AudioRouteKind.BLUETOOTH) hasBt = true;
-      else if (k === AudioRouteKind.USB_AUDIO) hasUsb = true;
-      else if (k === AudioRouteKind.WIRED_HEADSET) hasWired = true;
+      if (this.isExternal(k)) hasExternal = true;
       else if (k === AudioRouteKind.EARPIECE) hasEarpiece = true;
     }
 
-    if (hasNearlink) {
-      this.activeRoute = AudioRouteKind.NEARLINK;
-      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
-    } else if (hasBt) {
-      this.activeRoute = AudioRouteKind.BLUETOOTH;
-      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
-    } else if (hasUsb) {
-      this.activeRoute = AudioRouteKind.USB_AUDIO;
-      this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
-    } else if (hasWired) {
-      this.activeRoute = AudioRouteKind.WIRED_HEADSET;
+    if (hasExternal) {
+      this.activeRoute = this.reportedRoute;
       this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
     } else if (
-      this.activeRoute === AudioRouteKind.NEARLINK ||
-      this.activeRoute === AudioRouteKind.BLUETOOTH ||
-      this.activeRoute === AudioRouteKind.USB_AUDIO ||
-      this.activeRoute === AudioRouteKind.WIRED_HEADSET ||
+      this.isExternal(this.activeRoute) ||
       (this.activeRoute === AudioRouteKind.EARPIECE && !hasEarpiece)
     ) {
       const wantEarpiece: boolean = !this.preferredSpeakerDefault && hasEarpiece;
@@ -233,14 +221,14 @@ export class OhosAudioRouteController {
     );
   }
 
+  private isExternal(kind: AudioRouteKind): boolean {
+    return kind === AudioRouteKind.NEARLINK || kind === AudioRouteKind.BLUETOOTH ||
+      kind === AudioRouteKind.USB_AUDIO || kind === AudioRouteKind.WIRED_HEADSET;
+  }
+
   public setPreferredSpeakerDefault(enabled: boolean): void {
     this.preferredSpeakerDefault = enabled;
-    const isExternal: boolean =
-      this.activeRoute === AudioRouteKind.NEARLINK ||
-      this.activeRoute === AudioRouteKind.BLUETOOTH ||
-      this.activeRoute === AudioRouteKind.USB_AUDIO ||
-      this.activeRoute === AudioRouteKind.WIRED_HEADSET;
-    if (this.followSystem || isExternal) {
+    if (this.followSystem || this.isExternal(this.activeRoute)) {
       this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
     }
@@ -323,6 +311,10 @@ export class OhosAudioRouteController {
       }
     }
     this.outputListenerBound = false;
+    this.reportedDeviceId = -1;
+    this.reportedRoute = AudioRouteKind.SYSTEM_DEFAULT;
+    this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
+    this.requestedDefault = AudioRouteKind.SYSTEM_DEFAULT;
     this.inputListenerBound = false;
     this.availableListenerBound = false;
   }
@@ -330,7 +322,8 @@ export class OhosAudioRouteController {
   public async setSpeakerphoneOn(enabled: boolean): Promise<void> {
     this.followSystem = false;
     const allowEarpiece: boolean = !enabled && this.deviceSupportsEarpiece();
-    this.activeRoute = allowEarpiece ? AudioRouteKind.EARPIECE : AudioRouteKind.SPEAKER;
+    this.requestedDefault = allowEarpiece ? AudioRouteKind.EARPIECE : AudioRouteKind.SPEAKER;
+    this.activeRoute = this.isExternal(this.reportedRoute) ? this.reportedRoute : this.requestedDefault;
     if (this.sessionManager !== null) {
       try {
         await this.sessionManager.setDefaultOutputDevice(
@@ -345,6 +338,10 @@ export class OhosAudioRouteController {
 
   public getActiveRoute(): AudioRouteKind {
     return this.activeRoute;
+  }
+
+  public getRequestedDefaultRoute(): AudioRouteKind {
+    return this.requestedDefault;
   }
 
   public listAvailableRoutes(): Array<AudioRouteEndpoint> {
@@ -363,67 +360,29 @@ export class OhosAudioRouteController {
       }
     ];
     let hasEarpiece: boolean = this.deviceSupportsEarpiece();
-    let seenBt: boolean = false;
-    let seenNearlink: boolean = false;
-    let seenWired: boolean = false;
-    let seenUsb: boolean = false;
-
     if (this.routingManager !== null) {
       try {
         const descriptors: audio.AudioDeviceDescriptors =
           this.routingManager.getAvailableDevices(audio.DeviceUsage.CALL_OUTPUT_DEVICES);
         for (let i: number = 0; i < descriptors.length; i++) {
           const d: audio.AudioDeviceDescriptor = descriptors[i];
-          if (d.deviceType === audio.DeviceType.EARPIECE) {
-            hasEarpiece = true;
-          } else if (
-            !seenNearlink &&
-            d.deviceType === audio.DeviceType.NEARLINK
-          ) {
-            seenNearlink = true;
-            out.push({
-              kind: AudioRouteKind.NEARLINK,
-              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_nearlink'),
-              deviceId: d.id,
-              selected: this.activeRoute === AudioRouteKind.NEARLINK
-            });
-          } else if (
-            !seenBt &&
-            (d.deviceType === audio.DeviceType.BLUETOOTH_SCO ||
-              d.deviceType === audio.DeviceType.BLUETOOTH_A2DP)
-          ) {
-            seenBt = true;
-            out.push({
-              kind: AudioRouteKind.BLUETOOTH,
-              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_bluetooth'),
-              deviceId: d.id,
-              selected: this.activeRoute === AudioRouteKind.BLUETOOTH
-            });
-          } else if (
-            !seenUsb &&
-            (d.deviceType === audio.DeviceType.USB_HEADSET ||
-              d.deviceType === audio.DeviceType.USB_DEVICE)
-          ) {
-            seenUsb = true;
-            out.push({
-              kind: AudioRouteKind.USB_AUDIO,
-              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_usb'),
-              deviceId: d.id,
-              selected: this.activeRoute === AudioRouteKind.USB_AUDIO
-            });
-          } else if (
-            !seenWired &&
-            (d.deviceType === audio.DeviceType.WIRED_HEADSET ||
-              d.deviceType === audio.DeviceType.WIRED_HEADPHONES)
-          ) {
-            seenWired = true;
-            out.push({
-              kind: AudioRouteKind.WIRED_HEADSET,
-              label: d.name.length > 0 ? d.name : AppStrings.get('media_route_wired'),
-              deviceId: d.id,
-              selected: this.activeRoute === AudioRouteKind.WIRED_HEADSET
-            });
-          }
+          const kind = this.mapDeviceType(d.deviceType);
+          if (kind === AudioRouteKind.EARPIECE) hasEarpiece = true;
+          if (kind === null || !this.isExternal(kind)) continue;
+          const index = out.findIndex((route: AudioRouteEndpoint): boolean => route.kind === kind);
+          const reported = this.reportedRoute === kind && this.reportedDeviceId === d.id;
+          if (index >= 0 && !reported) continue;
+          const fallback = kind === AudioRouteKind.NEARLINK ? 'media_route_nearlink' :
+            kind === AudioRouteKind.BLUETOOTH ? 'media_route_bluetooth' :
+              kind === AudioRouteKind.USB_AUDIO ? 'media_route_usb' : 'media_route_wired';
+          const endpoint: AudioRouteEndpoint = {
+            kind: kind,
+            label: d.name.length > 0 ? d.name : AppStrings.get(fallback),
+            deviceId: d.id,
+            selected: reported && this.activeRoute === kind
+          };
+          if (index >= 0) out[index] = endpoint;
+          else out.push(endpoint);
         }
       } catch (err) {
         CohavoraLogger.warn(LOG_TAG, 'listAvailableRoutes', err as Object);
@@ -444,6 +403,7 @@ export class OhosAudioRouteController {
   public selectRoute(kind: AudioRouteKind): void {
     if (kind === AudioRouteKind.SYSTEM_DEFAULT) {
       this.followSystem = true;
+      this.requestedDefault = AudioRouteKind.SYSTEM_DEFAULT;
       this.activeRoute = AudioRouteKind.SYSTEM_DEFAULT;
       this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
@@ -457,7 +417,9 @@ export class OhosAudioRouteController {
       });
     } else {
       this.followSystem = false;
-      this.activeRoute = kind;
+      // API 20 only selects a built-in default. The session event identifies the actual peripheral.
+      this.requestedDefault = AudioRouteKind.SYSTEM_DEFAULT;
+      this.activeRoute = this.reportedRoute;
       this.applySessionDefaultDevice(this.resolveSystemDefaultDeviceType());
       this.notify();
     }

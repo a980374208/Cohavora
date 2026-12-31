@@ -12,6 +12,7 @@ const ASR_MODEL_ASSET_DIR: string = 'meeting-asr';
 const ASR_MODEL_SUBDIR: string = 'model';
 const ASR_NO_BACKUP_DIR: string = 'no_backup';
 const ASR_READY_MARKER: string = '.cohavora_asr.ok';
+const ASR_READY_CONTENT: string = 'complete-v2\n';
 const ASR_VERSION_MARKER: string = '.installed_version';
 const ASR_VERSION_ID_REGEX: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -79,18 +80,10 @@ export class OhosOfflineMeetingSpeech {
 
       const finalDir: string = `${baseRoot}/${version}`;
       if (
-        this.cachedVersion === version &&
-        this.cachedModelDir === finalDir &&
         await OhosOfflineMeetingSpeech.hasReadyMarkerAsync(finalDir) &&
         await OhosOfflineMeetingSpeech.matchesInstalledVersionAsync(baseRoot, finalDir, version)
       ) {
-        return finalDir;
-      }
-
-      if (
-        await OhosOfflineMeetingSpeech.hasReadyMarkerAsync(finalDir) &&
-        await OhosOfflineMeetingSpeech.matchesInstalledVersionAsync(baseRoot, finalDir, version)
-      ) {
+        if (this.cachedVersion === version && this.cachedModelDir === finalDir) return finalDir;
         await OhosOfflineMeetingSpeech.cleanStaleVersionEntriesAsync(baseRoot, version);
         this.cachedModelDir = finalDir;
         this.cachedVersion = version;
@@ -136,13 +129,13 @@ export class OhosOfflineMeetingSpeech {
           stagingDir,
           skipMetadataFiles
         );
-        if (!copied) {
+        if (!copied || !await OhosOfflineMeetingSpeech.hasRequiredAssetsAsync(stagingDir)) {
           await OhosOfflineMeetingSpeech.removeRecursiveAsync(stagingDir);
           return '';
         }
 
         await OhosOfflineMeetingSpeech.writeTextFileAsync(`${stagingDir}/${ASR_VERSION_MARKER}`, `${version}\n`);
-        await OhosOfflineMeetingSpeech.writeTextFileAsync(`${stagingDir}/${ASR_READY_MARKER}`, 'ready\n');
+        await OhosOfflineMeetingSpeech.writeTextFileAsync(`${stagingDir}/${ASR_READY_MARKER}`, ASR_READY_CONTENT);
         await OhosOfflineMeetingSpeech.removeRecursiveAsync(finalDir);
         await fileIo.rename(stagingDir, finalDir);
         await OhosOfflineMeetingSpeech.writeTextFileAsync(`${baseRoot}/${ASR_VERSION_MARKER}`, `${version}\n`);
@@ -206,27 +199,32 @@ export class OhosOfflineMeetingSpeech {
       });
     };
 
+    let handle: number = 0;
     try {
-      const handle: number = KernelNativeBridge.offlineAsrCreate(modelDir, language, cb);
-      if (handle <= 0) {
-        onReady?.(false, '');
-        return false;
-      }
-      if (mySeq !== this.activeSessionSeq) {
-        KernelNativeBridge.offlineAsrDestroy(handle);
-        return false;
-      }
-      this.nativeHandle = handle;
-      this.running = true;
-      onReady?.(true, modelDir);
-      return true;
+      handle = await KernelNativeBridge.offlineAsrCreateReady(modelDir, language, cb);
     } catch (err) {
-      CohavoraLogger.warn(LOG_TAG, 'start.offlineAsrCreate', err as Object);
-      this.running = false;
-      this.nativeHandle = 0;
+      if (mySeq !== this.activeSessionSeq) return false;
+      CohavoraLogger.warn(LOG_TAG, 'start.offlineAsrCreateReady', err as Object);
+    }
+    if (mySeq !== this.activeSessionSeq) {
+      this.releaseHandle(handle);
+      return false;
+    }
+    if (handle <= 0) {
+      await OhosOfflineMeetingSpeech.enqueueProvision(async (): Promise<void> => {
+        if (mySeq !== this.activeSessionSeq || this.cachedModelDir !== modelDir) return;
+        this.cachedModelDir = '';
+        this.cachedVersion = '';
+        await OhosOfflineMeetingSpeech.removeRecursiveAsync(`${modelDir}/${ASR_READY_MARKER}`);
+      });
+      if (mySeq !== this.activeSessionSeq) return false;
       onReady?.(false, '');
       return false;
     }
+    this.nativeHandle = handle;
+    this.running = true;
+    onReady?.(true, modelDir);
+    return true;
   }
 
   public offerPcm(
@@ -259,6 +257,10 @@ export class OhosOfflineMeetingSpeech {
     this.running = false;
     const h: number = this.nativeHandle;
     this.nativeHandle = 0;
+    this.releaseHandle(h);
+  }
+
+  private releaseHandle(h: number): void {
     if (h > 0) {
       try {
         KernelNativeBridge.offlineAsrDestroy(h);
@@ -354,10 +356,28 @@ export class OhosOfflineMeetingSpeech {
   }
 
   private static async hasReadyMarkerAsync(dirPath: string): Promise<boolean> {
+    const marker = await OhosOfflineMeetingSpeech.readTextFileAsync(`${dirPath}/${ASR_READY_MARKER}`);
+    return marker === ASR_READY_CONTENT && await OhosOfflineMeetingSpeech.hasRequiredAssetsAsync(dirPath);
+  }
+
+  private static async hasRequiredAssetsAsync(dirPath: string): Promise<boolean> {
     try {
-      return await fileIo.access(`${dirPath}/${ASR_READY_MARKER}`);
+      const names = await fileIo.listFile(dirPath);
+      // Sherpa accepts CTC or a complete transducer. Other backend layouts are validated by native readiness.
+      if (!names.some((name: string): boolean => name.endsWith('.onnx') || name === 'tokens.txt')) {
+        return names.some((name: string): boolean => name !== ASR_READY_MARKER && name !== ASR_VERSION_MARKER);
+      }
+      const required: Array<string> = names.includes('encoder.onnx') && names.includes('decoder.onnx') &&
+        names.includes('joiner.onnx') ? ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'] :
+        ['tokens.txt', 'model.onnx'];
+      for (const name of required) {
+        if (!names.includes(name)) return false;
+        const stat = await fileIo.stat(`${dirPath}/${name}`);
+        if (!stat.isFile() || stat.size <= 0) return false;
+      }
+      return true;
     } catch (err) {
-      CohavoraLogger.debug(LOG_TAG, 'hasReadyMarkerAsync', CohavoraLogger.formatSafeError(err as Object));
+      CohavoraLogger.debug(LOG_TAG, 'hasRequiredAssetsAsync', CohavoraLogger.formatSafeError(err as Object));
       return false;
     }
   }
@@ -404,7 +424,7 @@ export class OhosOfflineMeetingSpeech {
       fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
     );
     try {
-      await fileIo.write(f.fd, buf);
+      if (await fileIo.write(f.fd, buf) !== buf.byteLength) throw new Error('Incomplete ASR marker write');
     } finally {
       await fileIo.close(f);
     }
@@ -418,7 +438,7 @@ export class OhosOfflineMeetingSpeech {
       fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
     );
     try {
-      await fileIo.write(f.fd, copyBuf);
+      if (await fileIo.write(f.fd, copyBuf) !== copyBuf.byteLength) throw new Error('Incomplete ASR asset write');
     } finally {
       await fileIo.close(f);
     }
@@ -469,9 +489,8 @@ export class OhosOfflineMeetingSpeech {
           nextDest,
           false
         );
-        if (subOk) {
-          copiedAny = true;
-        }
+        if (!subOk) return false;
+        copiedAny = true;
       } else {
         try {
           const bytes: Uint8Array = await context.resourceManager.getRawFileContent(nextRaw);
@@ -479,6 +498,7 @@ export class OhosOfflineMeetingSpeech {
           copiedAny = true;
         } catch (err) {
           CohavoraLogger.warn(LOG_TAG, 'copyRawDir.writeFile', err as Object);
+          return false;
         }
       }
     }

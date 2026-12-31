@@ -1,0 +1,16 @@
+{
+  "name": "feature_channel",
+  "version": "1.1.0",
+  "description": "Cohavora HarmonyOS 6.0 (API 20) Oopz Community Voice Channel workspace module built strictly with MVD LazyForEach + CohavoraLazyDataSource + @Reusable delegates.",
+  "main": "Index.ets",
+  "author": "Cohavora",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "core_kernel": "file:../core_kernel",
+    "core_model": "file:../core_model",
+    "core_designsystem": "file:../core_designsystem",
+    "core_network": "file:../core_network",
+    "core_media": "file:../core_media",
+    "feature_share": "file:../feature_share"
+  }
+}

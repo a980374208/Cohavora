@@ -193,7 +193,8 @@ export interface NativeRoomCallbacks {
     source: number,
     kind: number,
     muted: boolean,
-    streamId: string
+    streamId: string,
+    participantSid: string
   ) => void;
   onActiveSpeakers?: (identities: Array<string>) => void;
   onDataPacket?: (
@@ -201,42 +202,58 @@ export interface NativeRoomCallbacks {
     topic: string,
     payload: ArrayBuffer,
     reliable: boolean,
-    origin: KernelSenderOrigin
+    origin: KernelSenderOrigin,
+    participantSid: string
   ) => void;
   onTextStream?: (
     senderIdentity: string,
     topic: string,
     streamId: string,
-    text: string
+    text: string,
+    participantSid: string
   ) => void;
   onRemoteAudioFrame?: (
     participantIdentity: string,
     trackSid: string,
     pcm: Int16Array,
     sampleRate: number,
-    channels: number
+    channels: number,
+    participantSid: string
+  ) => void;
+  onRemoteVoiceActivity?: (
+    participantIdentity: string,
+    trackSid: string,
+    speaking: boolean,
+    participantSid: string
   ) => void;
   onRemoteDataTrackPublished?: (
     participantIdentity: string,
     trackSid: string,
     trackName: string,
-    usesE2ee: boolean
+    usesE2ee: boolean,
+    participantSid?: string
   ) => void;
   onRemoteDataTrackUnpublished?: (
     participantIdentity: string,
-    trackSid: string
+    trackSid: string,
+    participantSid?: string
   ) => void;
   onRemoteDataTrackFrame?: (
     participantIdentity: string,
     trackSid: string,
     payload: ArrayBuffer,
     hasTimestamp: boolean,
-    timestampUs: number
+    timestampUs: number,
+    participantSid: string,
+    subscriptionId: bigint
   ) => void;
   onRemoteDataTrackClosed?: (
     trackSid: string,
     status: number,
-    detail: string
+    detail: string,
+    participantIdentity: string,
+    participantSid: string,
+    subscriptionId: bigint
   ) => void;
   onTranscriptionSegment?: (
     speakerIdentity: string,
@@ -246,7 +263,8 @@ export interface NativeRoomCallbacks {
     language: string,
     startTimeMs: number,
     isFinal: boolean,
-    isTranslated: boolean
+    isTranslated: boolean,
+    speakerSid?: string
   ) => void;
   onBinaryStream?: (
     senderIdentity: string,
@@ -1147,8 +1165,7 @@ export interface NativeCallTransitionResult {
   livekit: NativeCallLiveKitMeta | null;
 }
 
-export interface NativeMediaIntentSnapshot {
-  sessionGeneration: number;
+interface NativeMediaIntentState {
   reconnectPolicy: number;
   activeInterrupts: number;
   micDesired: boolean;
@@ -1165,12 +1182,28 @@ export interface NativeMediaIntentSnapshot {
   shareEffectivePaused: boolean;
   shareAutoResumePermitted: boolean;
   shareQualityStatus: number;
-  shareQualityRevision: number;
   requestedShareQuality: number;
   effectiveShareQuality: number;
   staleEventCount: number;
   preferredCameraId: string;
   selectedCameraId: string;
+}
+
+export interface NativeMediaIntentSnapshot extends NativeMediaIntentState {
+  sessionGeneration: number;
+  shareQualityRevision: number;
+}
+
+export interface NativeMediaIntentSnapshotV2 extends NativeMediaIntentState {
+  version: number;
+  sessionGeneration: bigint;
+  shareQualityRevision: bigint;
+  micPrepState: number;
+  camPrepState: number;
+  micMuteRevision: bigint;
+  appliedMicMuteRevision: bigint;
+  camMuteRevision: bigint;
+  appliedCamMuteRevision: bigint;
 }
 
 export interface NativeMediaIntentTransitionResult {

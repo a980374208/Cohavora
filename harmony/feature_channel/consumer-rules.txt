@@ -1,0 +1,9 @@
+-keep-file-name
+Index
+-keep
+./Index.ets
+./src/main/ets/ChannelRootScreen.ets
+./src/main/ets/ChannelWorkspaceController.ets
+./src/main/ets/ChannelTypes.ets
+./src/main/ets/ChannelLazyModels.ets
+./src/main/ets/ChannelStrings.ets

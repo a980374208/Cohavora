@@ -27,6 +27,8 @@ export class CallNotificationController {
   private readonly context: common.UIAbilityContext;
   private slotCreated: boolean = false;
   private activeNotificationCallId: string = '';
+  private notificationRevision: number = 0;
+  private notificationCommit: Promise<void> = Promise.resolve();
   private declineSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private onDeclineHandler: ((callId: string) => void) | null = null;
 
@@ -64,7 +66,6 @@ export class CallNotificationController {
           if (callId.length === 0) {
             return;
           }
-          this.cancel().catch(() => {});
           if (this.onDeclineHandler !== null) {
             this.onDeclineHandler(callId);
           }
@@ -225,16 +226,19 @@ export class CallNotificationController {
     }
 
     const banner: IncomingCallBannerState = incoming as IncomingCallBannerState;
+    const revision = ++this.notificationRevision;
     if (this.activeNotificationCallId === banner.callId) {
       return;
     }
 
     await this.ensureSocialSlot();
+    if (revision !== this.notificationRevision) return;
     try {
       try {
         await notificationManager.requestEnableNotification(this.context);
       } catch (_permErr) {
       }
+      if (revision !== this.notificationRevision) return;
       const openAgent: WantAgent = await this.buildActionWantAgent(9100, banner.callId, 'open');
       const acceptAgent: WantAgent = await this.buildActionWantAgent(9102, banner.callId, 'accept');
       const declineAgent: WantAgent = await this.buildDeclineWantAgent(9103, banner.callId);
@@ -276,24 +280,34 @@ export class CallNotificationController {
         isAlertOnce: false,
         tapDismissed: true
       };
-      await notificationManager.publish(req);
-      this.activeNotificationCallId = banner.callId;
+      if (revision !== this.notificationRevision) return;
+      await this.commitNotification(revision, req, banner.callId);
     } catch (_err) {
     }
   }
 
-  public async cancel(): Promise<void> {
-    if (this.activeNotificationCallId.length === 0) {
+  // All incoming calls share a single platform notification ID. Finish an in-flight
+  // publish before its cancellation or replacement, without waiting for permission UI.
+  private commitNotification(revision: number, request: notificationManager.NotificationRequest | null,
+    callId: string): Promise<void> {
+    this.notificationCommit = this.notificationCommit.then(async (): Promise<void> => {
+      if (request !== null && revision !== this.notificationRevision) return;
+      this.activeNotificationCallId = '';
       try {
-        await notificationManager.cancel(INCOMING_CALL_NOTIFICATION_ID);
+        if (request === null) {
+          await notificationManager.cancel(INCOMING_CALL_NOTIFICATION_ID);
+        } else {
+          await notificationManager.publish(request);
+          this.activeNotificationCallId = callId;
+        }
       } catch (_err) {
       }
-      return;
-    }
+    });
+    return this.notificationCommit;
+  }
+
+  public cancel(): Promise<void> {
     this.activeNotificationCallId = '';
-    try {
-      await notificationManager.cancel(INCOMING_CALL_NOTIFICATION_ID);
-    } catch (_err) {
-    }
+    return this.commitNotification(++this.notificationRevision, null, '');
   }
 }

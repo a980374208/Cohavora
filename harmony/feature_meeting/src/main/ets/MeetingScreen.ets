@@ -150,6 +150,7 @@ import { ParticipantRowDelegate } from './mvd/ParticipantRowDelegate';
 import { ChatMessageDelegate } from './mvd/ChatMessageDelegate';
 import {
   AudioRouteRowDelegate,
+  transcriptRowKey,
   TranscriptSegmentDelegate
 } from './mvd/TranscriptSegmentDelegate';
 import {
@@ -689,7 +690,7 @@ struct MeetingTranscriptsRepeatListV2 {
             })
           }
         })
-        .key((seg: TranscriptSegment) => `${seg.segmentId}_${this.captionDisplayMode}`)
+        .key((seg: TranscriptSegment) => `${transcriptRowKey(seg)}_${this.captionDisplayMode}`)
         .virtualScroll(buildRepeatVirtualScrollOptions(this.segments.length, true))
     }
     .width('100%')
@@ -1015,6 +1016,7 @@ export struct MeetingScreen {
   private qosListener: QosUpdateListener | null = null;
   private audioLevelListener: AudioLevelListener | null = null;
   private lastGridSignature: string = '';
+  private lastGridFocus: string = '';
   private lastRecipientSignature: string = '';
   private routeListener: ((active: AudioRouteKind, routes: Array<AudioRouteEndpoint>) => void) | null = null;
   private danmakuPollListener: DanmakuPollControllerListener | null = null;
@@ -1039,6 +1041,8 @@ export struct MeetingScreen {
   private lastPipTapAtMs: number = 0;
   private lastChatOrder: number = 0;
   private chatRoomGeneration: number = -1;
+  private chatDraftRevision: number = 0;
+  private selectedChatRecipientSid: string = '';
   private pendingSheetDismissResolve: (() => void) | null = null;
   private pendingSheetDismissTimerId: number = -1;
   private lastHandledReopenCopilotNonce: number = 0;
@@ -1339,6 +1343,7 @@ export struct MeetingScreen {
       return;
     }
     this.sessionBound = false;
+    this.resetChatDraft();
     if (this.pagerTimer >= 0) clearTimeout(this.pagerTimer);
     this.pagerTimer = -1;
     this.remoteShareVisible = false;
@@ -1921,6 +1926,7 @@ export struct MeetingScreen {
     const generation: number = this.meetingEngine?.getRoomGeneration() ?? -1;
     if (generation !== this.chatRoomGeneration) {
       this.chatRoomGeneration = generation;
+      this.resetChatDraft();
       this.lastChatOrder = 0;
       this.unreadChatCount = 0;
     }
@@ -2259,6 +2265,9 @@ export struct MeetingScreen {
         }
       } else {
         slots[0] = this.pagePrimary(page);
+        if (this.videoLayout === MeetingVideoLayout.IMMERSIVE_PIP && page.slots.length > 1) {
+          slots[1] = this.otherMember(page, slots[0]);
+        }
         if (this.videoLayout === MeetingVideoLayout.SPEAKER_FOCUS && page.slots.length > 1) {
           mode = 'speaker4';
           const strip: Array<ParticipantUiState> = this.pageStrip(page);
@@ -2278,6 +2287,7 @@ export struct MeetingScreen {
       }
     }
     if (slotsChanged) {
+      if (this.visibleGridSlots[1]?.identity !== slots[1]?.identity) this.lastPipTapAtMs = 0;
       this.visibleGridSlots = slots;
     }
     if (mode !== this.visibleGridMode) {
@@ -2339,7 +2349,13 @@ export struct MeetingScreen {
     const budget: number = KernelNativeBridge.viewportVideoBudget(
       pageSize, this.quantize32Vp(this.stageWidthVp), this.quantize32Vp(this.stageHeightVp));
     const capacity: number = detached ? Math.min(pageSize, budget - 1) : pageSize;
-    let gridSig: string = `${this.videoLayout}:${capacity}`;
+    const focus = `${this.meetingState.pinnedParticipantId}|${this.meetingState.spotlightParticipantId}`;
+    if (this.lastGridFocus !== focus) {
+      this.lastGridFocus = focus;
+      this.pipSwappedLocalFirst = false;
+      this.lastPipTapAtMs = 0;
+    }
+    let gridSig: string = `${this.videoLayout}:${capacity}:${focus}`;
     for (let i = 0; i < participants.length; i++) {
       const p: ParticipantUiState = participants[i];
       gridSig += `|${p.identity}:${p.isLocal}:${p.displayName}:${p.faceUrl}:${p.role}:${p.cameraEnabled ? 1 : 0}:${p.micMuted ? 1 : 0}:${p.isSpeaking ? 1 : 0}:${p.screenShareEnabled ? 1 : 0}:${p.handRaised ? 1 : 0}:${p.cameraTrackSid}`;
@@ -2391,8 +2407,35 @@ export struct MeetingScreen {
     this.refreshVisibleGridSlots();
   }
 
+  private resetChatDraft(): void {
+    this.chatDraftRevision++;
+    this.chatInputText = '';
+    this.selectedChatRecipientId = '';
+    this.selectedChatRecipientSid = '';
+    this.chatRecipientPickerOpen = false;
+    this.lastRecipientSignature = '';
+  }
+
+  private chooseChatRecipient(identity: string): void {
+    this.chatDraftRevision++;
+    this.selectedChatRecipientId = identity;
+    this.selectedChatRecipientSid = this.meetingEngine?.getChatRecipientSid(identity) ?? '';
+    this.chatRecipientPickerOpen = false;
+  }
+
+  private editChatDraft(text: string): void {
+    this.chatDraftRevision++;
+    this.chatInputText = text;
+  }
+
+  private chatRecipientAvailable(): boolean {
+    return !this.selectedChatRecipientId || (!!this.selectedChatRecipientSid &&
+      this.meetingEngine?.getChatRecipientSid(this.selectedChatRecipientId) === this.selectedChatRecipientSid);
+  }
+
   private syncChatRecipients(participants: Array<ParticipantUiState>): void {
-    let recSig: string = this.selectedChatRecipientId;
+    const available = this.chatRecipientAvailable();
+    let recSig: string = this.selectedChatRecipientId + (available ? '+' : '-');
     for (let i = 0; i < participants.length; i++) {
       const p: ParticipantUiState = participants[i];
       if (!p.isLocal) {
@@ -2417,18 +2460,20 @@ export struct MeetingScreen {
       if (p.isLocal) {
         continue;
       }
-      if (p.identity === this.selectedChatRecipientId) {
+      if (available && p.identity === this.selectedChatRecipientId) {
         stillPresent = true;
       }
       items.push({
         identity: p.identity,
         label: p.displayName.length > 0 ? p.displayName : p.identity,
-        selected: this.selectedChatRecipientId === p.identity
+        selected: available && this.selectedChatRecipientId === p.identity
       });
     }
     if (!stillPresent) {
-      this.selectedChatRecipientId = '';
-      items[0].selected = true;
+      // A private draft stays private until the user explicitly chooses a new recipient.
+      this.chatDraftRevision++;
+      this.selectedChatRecipientSid = '';
+      this.chatRecipientPickerOpen = true;
     }
     this.chatRecipientDataSource.updateItems(
       items,
@@ -2472,8 +2517,19 @@ export struct MeetingScreen {
   }
 
   private resolveImmersiveOverlayPip(): ParticipantUiState | null {
-    const page = this.currentMemberPage();
-    return page !== null && page.slots.length > 1 ? this.otherMember(page, this.pagePrimary(page)) : null;
+    return this.videoLayout === MeetingVideoLayout.IMMERSIVE_PIP ? this.visibleGridSlots[1] : null;
+  }
+
+  private focusImmersivePip(id: string, nowMs: number): void {
+    if (this.resolveImmersiveOverlayPip()?.identity !== id) return;
+    if (this.lastPipTapAtMs > 0 && nowMs - this.lastPipTapAtMs < 380) {
+      this.pipSwappedLocalFirst = !this.pipSwappedLocalFirst;
+      this.lastPipTapAtMs = 0;
+      this.refreshVisibleGridSlots();
+      this.pushViewportPlan();
+    } else {
+      this.lastPipTapAtMs = nowMs;
+    }
   }
 
   private pageStrip(page: GridPageItem): Array<ParticipantUiState> {
@@ -2943,41 +2999,67 @@ export struct MeetingScreen {
   }
 
   private async pickAndSendAttachment(): Promise<void> {
-    if (this.meetingEngine === null) {
+    const engine = this.meetingEngine;
+    const room = this.roomHandle;
+    if (!engine || room <= 0 || engine.getRoomHandle() !== room || !this.sessionBound) return;
+    if (!this.chatRecipientAvailable()) {
+      this.chatRecipientPickerOpen = true;
       return;
     }
+    const generation = engine.getRoomGeneration();
+    const recipient = this.selectedChatRecipientId;
+    const text = this.chatInputText.trim();
+    const revision = ++this.chatDraftRevision;
+    const current = (): boolean => this.sessionBound && this.meetingEngine === engine &&
+      this.chatDraftRevision === revision && this.chatRoomGeneration === generation &&
+      engine.getRoomGeneration() === generation && engine.getRoomHandle() === room &&
+      recipient === this.selectedChatRecipientId && this.chatRecipientAvailable();
+    let pendingPath: string = '';
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const room: number = this.roomHandle;
-      if (room <= 0) return;
       const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
       const selectOpts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
       selectOpts.maxSelectNumber = 1;
       const uris: Array<string> = await docPicker.select(selectOpts);
-      if (uris.length === 0) {
+      if (uris.length === 0 || !current()) {
         return;
       }
       const pickedUri: string = uris[0];
       const parts: Array<string> = pickedUri.split('/');
       const rawName: string = parts.length > 0 ? decodeURIComponent(parts[parts.length - 1]) : 'attachment.bin';
       const safeName: string = rawName.trim().length > 0 ? rawName : `file_${Date.now()}`;
-      const cacheTarget: string = `${ctx.cacheDir}/chat_${Date.now()}_${safeName}`;
+      const cacheName = safeName.replace(/[\\/]/g, '_');
+      const cacheTarget: string = `${ctx.cacheDir}/chat_${Date.now()}_${generation}_${revision}_${cacheName}`;
       const srcFile = await fs.open(pickedUri, fs.OpenMode.READ_ONLY);
       try {
+        if (!current()) return;
+        pendingPath = cacheTarget;
         await fs.copyFile(srcFile.fd, cacheTarget);
       } finally {
         await fs.close(srcFile);
       }
+      if (!current()) return;
       const meta: ChatAttachmentMetadata | null = await ChatAttachmentCoordinatorBridge.buildMetadataAsync(
         cacheTarget,
         safeName,
         'application/octet-stream'
       );
-      if (meta !== null && this.meetingEngine !== null && this.meetingEngine.getRoomHandle() === room) {
-        this.meetingEngine.sendChatMessage(this.chatInputText.trim(), meta, this.selectedChatRecipientId);
-        this.chatInputText = '';
+      if (meta !== null && current()) {
+        pendingPath = '';
+        engine.sendChatMessage(text, meta, recipient);
+        if (current()) {
+          this.editChatDraft('');
+        }
       }
     } catch (_err) {
+    } finally {
+      if (pendingPath.length > 0) {
+        try {
+          await fs.unlink(pendingPath);
+        } catch (err) {
+          CohavoraLogger.warn(LOG_TAG, 'discardPendingAttachment', err as Object);
+        }
+      }
     }
   }
 
@@ -5051,6 +5133,11 @@ export struct MeetingScreen {
   private submitChatDraft(): void {
     const trimmed: string = this.chatInputText.trim();
     if (trimmed.length > 0 && this.meetingEngine !== null) {
+      if (!this.chatRecipientAvailable()) {
+        this.chatRecipientPickerOpen = true;
+        return;
+      }
+      this.chatDraftRevision++;
       this.meetingEngine.sendChatMessage(trimmed, null, this.selectedChatRecipientId);
       this.chatInputText = '';
     }
@@ -5174,8 +5261,7 @@ export struct MeetingScreen {
                   label: opt.label,
                   selected: opt.selected,
                   onSelect: (chosenId: string) => {
-                    this.selectedChatRecipientId = chosenId;
-                    this.chatRecipientPickerOpen = false;
+                    this.chooseChatRecipient(chosenId);
                     this.syncChatRecipients(this.meetingState.participants);
                   }
                 })
@@ -5273,7 +5359,7 @@ export struct MeetingScreen {
             this.submitChatDraft();
           })
           .onChange((val: string) => {
-            this.chatInputText = val;
+            this.editChatDraft(val);
           })
 
         Button({ type: ButtonType.Normal }) {
@@ -6971,15 +7057,8 @@ export struct MeetingScreen {
               onToggleCollapsed: () => {
                 this.pipCollapsed = !this.pipCollapsed;
               },
-              onFocusSpeaker: (_id: string) => {
-                const nowMs: number = Date.now();
-                if (nowMs - this.lastPipTapAtMs < 380) {
-                  this.pipSwappedLocalFirst = !this.pipSwappedLocalFirst;
-                  this.lastPipTapAtMs = 0;
-                  this.pushViewportPlan();
-                } else {
-                  this.lastPipTapAtMs = nowMs;
-                }
+              onFocusSpeaker: (id: string) => {
+                this.focusImmersivePip(id, Date.now());
               }
             })
             .width('100%')
@@ -7036,7 +7115,7 @@ export struct MeetingScreen {
                   .width('100%')
                 })
                 .key((seg: TranscriptSegment) =>
-                  `${seg.segmentId}_${seg.isFinal ? 1 : 0}_${seg.text.length}_${(seg.translatedText ?? '').length}_${this.activeCaptionDisplayMode}`
+                  `${transcriptRowKey(seg)}_${seg.isFinal ? 1 : 0}_${seg.text.length}_${(seg.translatedText ?? '').length}_${this.activeCaptionDisplayMode}`
                 )
             }
             .width('92%')

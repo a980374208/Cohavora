@@ -123,6 +123,7 @@ export struct CohavoraNavigationRail {
   @Prop meetingAccessibilityLabel: string = '';
   @Prop settingsAccessibilityLabel: string = '';
   @Prop contactsBadgeCount: number = 0;
+  @Prop settingsPendingRestart: boolean = false;
   onSelectTab: (tabId: string) => void = (_tabId: string) => {};
 
   private palette(): CohavoraPalette {
@@ -188,6 +189,7 @@ export struct CohavoraNavigationRail {
           symbolRes: $r('sys.symbol.gearshape_fill'),
           active: this.activeTabId === 'settings',
           badgeCount: 0,
+          activeDot: this.settingsPendingRestart,
           tag: CohavoraTestTags.NAV_TAB_SETTINGS,
           accessibilityLabel: this.settingsAccessibilityLabel.length > 0
             ? this.settingsAccessibilityLabel

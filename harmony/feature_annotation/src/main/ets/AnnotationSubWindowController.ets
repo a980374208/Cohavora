@@ -115,8 +115,9 @@ export class OverlayWindowAdapter {
     touchable: boolean
   ): Promise<window.Window | null> {
     if (context !== null && OverlayWindowAdapter.hasSystemFloatPermission()) {
+      let floatWin: window.Window | null = null;
       try {
-        const floatWin: window.Window = await window.createWindow({
+        floatWin = await window.createWindow({
           name: name,
           windowType: window.WindowType.TYPE_FLOAT,
           ctx: context
@@ -133,9 +134,11 @@ export class OverlayWindowAdapter {
         await floatWin.showWindow();
         return floatWin;
       } catch (_err) {
+        if (floatWin !== null) await floatWin.destroyWindow().catch(() => {});
       }
     }
 
+    let sub: window.Window | null = null;
     try {
       const subOpts: window.SubWindowOptions = {
         title: '',
@@ -146,7 +149,7 @@ export class OverlayWindowAdapter {
       if (deviceInfo.sdkApiVersion >= 26) {
         subOpts.zLevelAboveParentLoosened = true;
       }
-      const sub: window.Window = await windowStage.createSubWindowWithOptions(name, subOpts);
+      sub = await windowStage.createSubWindowWithOptions(name, subOpts);
       await sub.setUIContent(pageRoute);
       sub.setWindowBackgroundColor('#00000000');
       if (widthPx > 0 && heightPx > 0) {
@@ -159,6 +162,7 @@ export class OverlayWindowAdapter {
       await sub.showWindow();
       return sub;
     } catch (_err) {
+      if (sub !== null) await sub.destroyWindow().catch(() => {});
       return null;
     }
   }
@@ -170,6 +174,8 @@ export class OverlayWindowAdapter {
  * 2) Independent floating toolbar window: ALWAYS remains touchable (`true`) so users can toggle back, undo, clear, or stop share.
  */
 export class AnnotationSubWindowController {
+  private revision: number = 0;
+  private opening: Promise<boolean> | null = null;
   private subWindow: window.Window | null = null;
   private toolbarWindow: window.Window | null = null;
   private drawModeEnabled: boolean = true;
@@ -194,7 +200,7 @@ export class AnnotationSubWindowController {
   }
 
   public isOpen(): boolean {
-    return this.subWindow !== null;
+    return this.subWindow !== null && this.toolbarWindow !== null;
   }
 
   public isDrawMode(): boolean {
@@ -207,14 +213,35 @@ export class AnnotationSubWindowController {
     toolbarPageRoute: string = 'pages/AnnotationToolbarWindowPage',
     context: common.UIAbilityContext | null = null
   ): Promise<boolean> {
-    if (this.subWindow !== null) {
+    if (this.opening !== null) return this.opening;
+    if (this.isOpen()) {
+      const revision: number = this.revision;
       await this.setDrawMode(true);
-      return true;
+      return this.revision === revision && this.isOpen();
     }
+    const revision: number = ++this.revision;
+    const task = this.openWindows(revision, windowStage, contentPageRoute, toolbarPageRoute, context);
+    this.opening = task;
     try {
+      return await task;
+    } finally {
+      if (this.opening === task) this.opening = null;
+    }
+  }
+
+  private async openWindows(
+    revision: number,
+    windowStage: window.WindowStage,
+    contentPageRoute: string,
+    toolbarPageRoute: string,
+    context: common.UIAbilityContext | null
+  ): Promise<boolean> {
+    try {
+      this.drawModeEnabled = true;
       AppStorage.setOrCreate(ANN_STORAGE_DRAW_MODE, this.drawModeEnabled);
       AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, false);
       const bounds: ParentWindowBounds = await OverlayWindowAdapter.resolveParentBounds(windowStage);
+      if (this.revision !== revision) return false;
       const canvasWin: window.Window | null = await OverlayWindowAdapter.openAdaptiveWindow(
         windowStage,
         context,
@@ -226,10 +253,11 @@ export class AnnotationSubWindowController {
         bounds.topPx,
         this.drawModeEnabled
       );
-      if (canvasWin === null) {
-        await this.close();
+      if (this.revision !== revision) {
+        if (canvasWin !== null) await canvasWin.destroyWindow().catch(() => {});
         return false;
       }
+      if (canvasWin === null) return false;
       this.subWindow = canvasWin;
 
       const marginPx: number = Math.round(16 * bounds.density);
@@ -250,6 +278,16 @@ export class AnnotationSubWindowController {
         barY,
         true
       );
+      if (this.revision !== revision) {
+        if (barWin !== null) await barWin.destroyWindow().catch(() => {});
+        return false;
+      }
+      if (barWin === null) {
+        // Pass-through disables touch on the entire canvas window. The host
+        // already offers inline annotation if the independent toolbar fails.
+        await this.close();
+        return false;
+      }
       this.toolbarWindow = barWin;
       this.toolbarBounds = bounds;
       this.toolbarX = barX;
@@ -258,10 +296,10 @@ export class AnnotationSubWindowController {
       this.toolbarH = barH;
       AppStorage.setOrCreate(ANN_STORAGE_TOOL, 'pen');
       AppStorage.setOrCreate(ANN_STORAGE_COLOR, 0xFFEF4444);
-      AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, barWin !== null);
+      AppStorage.setOrCreate(ANN_STORAGE_DUAL_WINDOW, true);
       return true;
     } catch (_err) {
-      await this.close();
+      if (this.revision === revision) await this.close();
       return false;
     }
   }
@@ -327,6 +365,8 @@ export class AnnotationSubWindowController {
   }
 
   public async close(): Promise<void> {
+    ++this.revision;
+    this.opening = null;
     const canvasWin: window.Window | null = this.subWindow;
     const barWin: window.Window | null = this.toolbarWindow;
     this.subWindow = null;

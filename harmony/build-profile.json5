@@ -86,6 +86,10 @@
     {
       "name": "feature_settings",
       "srcPath": "./feature_settings"
+    },
+    {
+      "name": "feature_channel",
+      "srcPath": "./feature_channel"
     }
   ]
 }

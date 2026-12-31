@@ -19,6 +19,8 @@ export class MeetingContinuousTask {
   private sessionType: 'voice_call' | 'video_call' = 'voice_call';
   private launchAgent: WantAgent | null = null;
   private screenShareTaskId: number = -1;
+  private shareRequested: boolean = false;
+  private shareTransition: Promise<void> = Promise.resolve();
   private listenersBound: boolean = false;
 
   public onToggleMute: () => void = () => {};
@@ -196,12 +198,19 @@ export class MeetingContinuousTask {
     if (deviceInfo.sdkApiVersion < 22) {
       return;
     }
-    if (activeShare) {
+    this.shareRequested = activeShare;
+    this.shareTransition = this.shareTransition.then(() => this.applyScreenShareTask());
+    await this.shareTransition;
+  }
+
+  private async applyScreenShareTask(): Promise<void> {
+    if (this.shareRequested) {
       if (this.screenShareTaskId > 0) {
         return;
       }
       try {
         const agent: WantAgent = await this.ensureLaunchAgent();
+        if (!this.shareRequested) return;
         const req: backgroundTaskManager.ContinuousTaskRequest = new backgroundTaskManager.ContinuousTaskRequest();
         req.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_AV_PLAYBACK_AND_RECORD];
         req.backgroundTaskSubmodes = [

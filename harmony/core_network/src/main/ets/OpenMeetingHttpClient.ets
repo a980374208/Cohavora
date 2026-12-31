@@ -10,9 +10,29 @@ import { BusinessNativeBridge, CohavoraLogger } from 'core_kernel';
 import {
   ActiveSessionInfo,
   AuthSession,
+  ChannelMessage,
+  ChannelMessagePage,
+  CreateGuildInviteResult,
+  DeleteGuildRoleResult,
+  DmMessagePage,
+  DmSendResult,
+  DmThread,
+  GuildBan,
+  GuildChannel,
+  GuildMember,
+  GuildSnapshot,
+  JoinVoiceCredentials,
   OpenMeetingErrorFormatter,
   RefreshTokenResult,
-  isLocalOnlyGuestAuthSession
+  SetGuildPrefPatch,
+  SetGuildPrefResult,
+  UpdateGuildPatch,
+  UploadedMediaInfo,
+  UpsertGuildRoleInput,
+  UpsertGuildRoleResult,
+  VoiceMemberState,
+  isLocalOnlyGuestAuthSession,
+  setActiveMediaServerBaseUrl
 } from 'core_model';
 import { AuthRequestPolicy, CredentialRejection, CredentialRejectionV2 } from './AuthRequestPolicy';
 import { AgentStatusResult, AgentTokenResult, JsonFieldReader, OpenMeetingJsonParsers } from './OpenMeetingJsonParsers';
@@ -769,6 +789,7 @@ export class OpenMeetingHttpClient {
       this.allowCleartext = allowCleartext;
       this.resetRcpSession();
     }
+    setActiveMediaServerBaseUrl(this.baseUrl);
     return evalResult;
   }
 
@@ -778,6 +799,8 @@ export class OpenMeetingHttpClient {
     this.session = nextSession;
     if (nextSession !== null && nextSession.serverBaseUrl.length > 0) {
       this.configureEndpoint(nextSession.serverBaseUrl, nextSession.allowHttpCleartext);
+    } else {
+      setActiveMediaServerBaseUrl(this.baseUrl);
     }
     return this.authRevision;
   }
@@ -785,6 +808,11 @@ export class OpenMeetingHttpClient {
   public updateRefreshedSession(nextSession: AuthSession): void {
     this.session = nextSession;
     this.rejectedAtRevision = -1;
+    if (nextSession.serverBaseUrl.length > 0) {
+      this.configureEndpoint(nextSession.serverBaseUrl, nextSession.allowHttpCleartext);
+    } else {
+      setActiveMediaServerBaseUrl(this.baseUrl);
+    }
   }
 
   public currentAuthRevision(): number {
@@ -1339,6 +1367,754 @@ export class OpenMeetingHttpClient {
           proof: JsonFieldReader.str(keyState, 'proof')
         };
       }
+    );
+  }
+
+  public async listJoinedGuilds(): Promise<HttpApiResult<Array<GuildSnapshot>>> {
+    const body: Record<string, Object> = {};
+    return this.postJson<Array<GuildSnapshot>>(
+      OpenMeetingEndpoints.GUILD_LIST_JOINED,
+      body,
+      (data: Record<string, Object>): Array<GuildSnapshot> => OpenMeetingJsonParsers.parseGuildSnapshots(data)
+    );
+  }
+
+  public async createGuild(
+    name: string,
+    templateKey: string,
+    iconText: string = '',
+    iconColor: string = '',
+    regionTag: string = '',
+    inviteOnly?: boolean,
+    iconUrl: string = ''
+  ): Promise<HttpApiResult<GuildSnapshot>> {
+    const body: Record<string, Object> = {};
+    body['name'] = name.trim();
+    body['templateKey'] = templateKey.trim();
+    if (iconText.trim().length > 0) {
+      body['iconText'] = iconText.trim();
+    }
+    if (iconColor.trim().length > 0) {
+      body['iconColor'] = iconColor.trim();
+    }
+    if (iconUrl.trim().length > 0) {
+      body['iconUrl'] = iconUrl.trim();
+    }
+    if (regionTag.trim().length > 0) {
+      body['regionTag'] = regionTag.trim();
+    }
+    if (inviteOnly !== undefined) {
+      body['inviteOnly'] = inviteOnly;
+    }
+    return this.postJson<GuildSnapshot>(
+      OpenMeetingEndpoints.GUILD_CREATE,
+      body,
+      (data: Record<string, Object>): GuildSnapshot | null => OpenMeetingJsonParsers.parseGuildSnapshot(data)
+    );
+  }
+
+  public async joinGuildByInvite(codeOrGuildId: string): Promise<HttpApiResult<GuildSnapshot>> {
+    const body: Record<string, Object> = {};
+    body['codeOrGuildId'] = codeOrGuildId.trim();
+    return this.postJson<GuildSnapshot>(
+      OpenMeetingEndpoints.GUILD_JOIN_BY_INVITE,
+      body,
+      (data: Record<string, Object>): GuildSnapshot | null => OpenMeetingJsonParsers.parseGuildSnapshot(data)
+    );
+  }
+
+  public async leaveGuild(guildId: string): Promise<HttpApiResult<string>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    return this.postJson<string>(
+      OpenMeetingEndpoints.GUILD_LEAVE,
+      body,
+      (data: Record<string, Object>): string => JsonFieldReader.str(data, 'guildId', guildId.trim())
+    );
+  }
+
+  public async updateGuild(patch: UpdateGuildPatch): Promise<HttpApiResult<GuildSnapshot>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = patch.guildId.trim();
+    if (patch.name !== undefined) {
+      body['name'] = patch.name.trim();
+    }
+    if (patch.iconText !== undefined) {
+      body['iconText'] = patch.iconText.trim();
+    }
+    if (patch.iconColor !== undefined) {
+      body['iconColor'] = patch.iconColor.trim();
+    }
+    if (patch.iconUrl !== undefined) {
+      body['iconUrl'] = patch.iconUrl.trim();
+    }
+    if (patch.description !== undefined) {
+      body['description'] = patch.description.trim();
+    }
+    if (patch.regionTag !== undefined) {
+      body['regionTag'] = patch.regionTag.trim();
+    }
+    if (patch.inviteOnly !== undefined) {
+      body['inviteOnly'] = patch.inviteOnly;
+    }
+    return this.postJson<GuildSnapshot>(
+      OpenMeetingEndpoints.GUILD_UPDATE,
+      body,
+      (data: Record<string, Object>): GuildSnapshot | null => OpenMeetingJsonParsers.parseGuildSnapshot(data)
+    );
+  }
+
+  public async deleteGuild(guildId: string): Promise<HttpApiResult<string>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    return this.postJson<string>(
+      OpenMeetingEndpoints.GUILD_DELETE,
+      body,
+      (data: Record<string, Object>): string => JsonFieldReader.str(data, 'guildId', guildId.trim())
+    );
+  }
+
+  public async kickGuildMember(guildId: string, targetUserId: string): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['targetUserId'] = targetUserId.trim();
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.GUILD_KICK_MEMBER,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async upsertGuildRole(input: UpsertGuildRoleInput): Promise<HttpApiResult<UpsertGuildRoleResult>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = input.guildId.trim();
+    if (input.roleId !== undefined && input.roleId.trim().length > 0) {
+      body['roleId'] = input.roleId.trim();
+    }
+    body['name'] = input.name.trim();
+    if (input.description !== undefined) {
+      body['description'] = input.description.trim();
+    }
+    if (input.colorHex !== undefined && input.colorHex.trim().length > 0) {
+      body['colorHex'] = input.colorHex.trim();
+    }
+    body['permissions'] = Math.trunc(input.permissions);
+    if (input.hoist !== undefined) {
+      body['hoist'] = input.hoist;
+    }
+    if (input.mentionable !== undefined) {
+      body['mentionable'] = input.mentionable;
+    }
+    return this.postJson<UpsertGuildRoleResult>(
+      OpenMeetingEndpoints.GUILD_UPSERT_ROLE,
+      body,
+      (data: Record<string, Object>): UpsertGuildRoleResult | null =>
+        OpenMeetingJsonParsers.parseUpsertGuildRoleResult(data)
+    );
+  }
+
+  public async deleteGuildRole(
+    guildId: string,
+    roleId: string
+  ): Promise<HttpApiResult<DeleteGuildRoleResult>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['roleId'] = roleId.trim();
+    return this.postJson<DeleteGuildRoleResult>(
+      OpenMeetingEndpoints.GUILD_DELETE_ROLE,
+      body,
+      (data: Record<string, Object>): DeleteGuildRoleResult =>
+        OpenMeetingJsonParsers.parseDeleteGuildRoleResult(data)
+    );
+  }
+
+  public async listGuildBans(
+    guildId: string,
+    keyword: string = ''
+  ): Promise<HttpApiResult<Array<GuildBan>>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    if (keyword.trim().length > 0) {
+      body['keyword'] = keyword.trim();
+    }
+    return this.postJson<Array<GuildBan>>(
+      OpenMeetingEndpoints.GUILD_LIST_BANS,
+      body,
+      (data: Record<string, Object>): Array<GuildBan> => OpenMeetingJsonParsers.parseGuildBanList(data)
+    );
+  }
+
+  public async banGuildMember(
+    guildId: string,
+    targetUserId: string,
+    reason: string = ''
+  ): Promise<HttpApiResult<GuildBan>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['targetUserId'] = targetUserId.trim();
+    if (reason.trim().length > 0) {
+      body['reason'] = reason.trim();
+    }
+    return this.postJson<GuildBan>(
+      OpenMeetingEndpoints.GUILD_BAN_MEMBER,
+      body,
+      (data: Record<string, Object>): GuildBan | null => OpenMeetingJsonParsers.parseGuildBan(data)
+    );
+  }
+
+  public async unbanGuildMember(guildId: string, targetUserId: string): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['targetUserId'] = targetUserId.trim();
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.GUILD_UNBAN_MEMBER,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async uploadMedia(
+    dataBase64: string,
+    mimeType: string,
+    width: number = 0,
+    height: number = 0
+  ): Promise<HttpApiResult<UploadedMediaInfo>> {
+    const body: Record<string, Object> = {};
+    body['dataBase64'] = dataBase64;
+    body['mimeType'] = mimeType.trim();
+    if (width > 0) {
+      body['width'] = Math.trunc(width);
+    }
+    if (height > 0) {
+      body['height'] = Math.trunc(height);
+    }
+    return this.postJson<UploadedMediaInfo>(
+      OpenMeetingEndpoints.MEDIA_UPLOAD,
+      body,
+      (data: Record<string, Object>): UploadedMediaInfo | null =>
+        OpenMeetingJsonParsers.parseUploadedMedia(data)
+    );
+  }
+
+  public async createGuildInvite(
+    guildId: string,
+    channelId: string = ''
+  ): Promise<HttpApiResult<CreateGuildInviteResult>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    if (channelId.trim().length > 0) {
+      body['channelId'] = channelId.trim();
+    }
+    return this.postJson<CreateGuildInviteResult>(
+      OpenMeetingEndpoints.GUILD_CREATE_INVITE,
+      body,
+      (data: Record<string, Object>): CreateGuildInviteResult | null =>
+        OpenMeetingJsonParsers.parseCreateGuildInviteResult(data)
+    );
+  }
+
+  public async listGuildMembers(guildId: string): Promise<HttpApiResult<Array<GuildMember>>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    return this.postJson<Array<GuildMember>>(
+      OpenMeetingEndpoints.GUILD_LIST_MEMBERS,
+      body,
+      (data: Record<string, Object>): Array<GuildMember> => OpenMeetingJsonParsers.parseGuildMembers(data)
+    );
+  }
+
+  public async updateGuildMemberRoles(
+    guildId: string,
+    targetUserId: string,
+    roleIds: Array<string>
+  ): Promise<HttpApiResult<Array<string>>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['targetUserId'] = targetUserId.trim();
+    body['roleIds'] = roleIds;
+    return this.postJson<Array<string>>(
+      OpenMeetingEndpoints.GUILD_UPDATE_MEMBER_ROLES,
+      body,
+      (data: Record<string, Object>): Array<string> => JsonFieldReader.strList(data, 'roleIds')
+    );
+  }
+
+  public async kickVoiceMember(
+    guildId: string,
+    channelId: string,
+    targetUserId: string
+  ): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['targetUserId'] = targetUserId.trim();
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.GUILD_KICK_VOICE_MEMBER,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async createGuildChannel(
+    guildId: string,
+    kind: string,
+    name: string,
+    topic: string = '',
+    parentId: string = '',
+    userLimit: number = 0,
+    bitrateKbps: number = 64,
+    password: string = '',
+    exposeVoicePresence?: boolean
+  ): Promise<HttpApiResult<GuildChannel>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['kind'] = kind.trim();
+    body['name'] = name.trim();
+    body['topic'] = topic.trim();
+    if (parentId.trim().length > 0) {
+      body['parentId'] = parentId.trim();
+    }
+    body['userLimit'] = Math.max(0, Math.trunc(userLimit));
+    body['bitrateKbps'] = Math.max(0, Math.trunc(bitrateKbps));
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    if (exposeVoicePresence !== undefined) {
+      body['exposeVoicePresence'] = exposeVoicePresence;
+    }
+    return this.postJson<GuildChannel>(
+      OpenMeetingEndpoints.GUILD_CREATE_CHANNEL,
+      body,
+      (data: Record<string, Object>): GuildChannel | null => {
+        const chObj: Record<string, Object> = JsonFieldReader.obj(data, 'channel') ?? data;
+        const parsed: GuildChannel = OpenMeetingJsonParsers.parseGuildChannel(chObj);
+        return parsed.channelId.length > 0 ? parsed : null;
+      }
+    );
+  }
+
+  public async updateGuildChannel(
+    guildId: string,
+    channelId: string,
+    name?: string,
+    topic?: string,
+    userLimit?: number,
+    bitrateKbps?: number,
+    position?: number,
+    password?: string,
+    exposeVoicePresence?: boolean
+  ): Promise<HttpApiResult<GuildChannel>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    if (name !== undefined) {
+      body['name'] = name.trim();
+    }
+    if (topic !== undefined) {
+      body['topic'] = topic.trim();
+    }
+    if (userLimit !== undefined) {
+      body['userLimit'] = Math.max(0, Math.trunc(userLimit));
+    }
+    if (bitrateKbps !== undefined) {
+      body['bitrateKbps'] = Math.max(0, Math.trunc(bitrateKbps));
+    }
+    if (position !== undefined) {
+      body['position'] = Math.trunc(position);
+    }
+    if (password !== undefined) {
+      body['password'] = password.trim();
+    }
+    if (exposeVoicePresence !== undefined) {
+      body['exposeVoicePresence'] = exposeVoicePresence;
+    }
+    return this.postJson<GuildChannel>(
+      OpenMeetingEndpoints.GUILD_UPDATE_CHANNEL,
+      body,
+      (data: Record<string, Object>): GuildChannel | null => {
+        const chObj: Record<string, Object> = JsonFieldReader.obj(data, 'channel') ?? data;
+        const parsed: GuildChannel = OpenMeetingJsonParsers.parseGuildChannel(chObj);
+        return parsed.channelId.length > 0 ? parsed : null;
+      }
+    );
+  }
+
+  public async deleteGuildChannel(guildId: string, channelId: string): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.GUILD_DELETE_CHANNEL,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async setGuildPref(patch: SetGuildPrefPatch): Promise<HttpApiResult<SetGuildPrefResult>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = patch.guildId.trim();
+    if (patch.channelId !== undefined && patch.channelId.trim().length > 0) {
+      body['channelId'] = patch.channelId.trim();
+    }
+    if (patch.muteDurationMinutes !== undefined) {
+      body['muteDurationMinutes'] = Math.trunc(patch.muteDurationMinutes);
+    }
+    if (patch.followed !== undefined) {
+      body['followed'] = patch.followed;
+    }
+    if (patch.collapsed !== undefined) {
+      body['collapsed'] = patch.collapsed;
+    }
+    if (patch.markReadSeq !== undefined) {
+      body['markReadSeq'] = Math.trunc(patch.markReadSeq);
+    }
+    if (patch.allowDirectMessages !== undefined) {
+      body['allowDirectMessages'] = patch.allowDirectMessages;
+    }
+    if (patch.suppressEveryone !== undefined) {
+      body['suppressEveryone'] = patch.suppressEveryone;
+    }
+    return this.postJson<SetGuildPrefResult>(
+      OpenMeetingEndpoints.GUILD_SET_PREF,
+      body,
+      (data: Record<string, Object>): SetGuildPrefResult => OpenMeetingJsonParsers.parseSetGuildPrefResult(data)
+    );
+  }
+
+  public async joinGuildVoice(
+    guildId: string,
+    channelId: string,
+    selfMuted: boolean,
+    selfDeafened: boolean,
+    password: string = ''
+  ): Promise<HttpApiResult<JoinVoiceCredentials>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['selfMuted'] = selfMuted;
+    body['selfDeafened'] = selfDeafened;
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    return this.postJson<JoinVoiceCredentials>(
+      OpenMeetingEndpoints.GUILD_JOIN_VOICE,
+      body,
+      (data: Record<string, Object>): JoinVoiceCredentials | null =>
+        OpenMeetingJsonParsers.parseJoinVoiceCredentials(data)
+    );
+  }
+
+  public async updateGuildVoiceState(
+    guildId: string,
+    channelId: string,
+    selfMuted: boolean,
+    selfDeafened: boolean,
+    screenSharing: boolean,
+    shareTitle: string = '',
+    cameraOn: boolean = false
+  ): Promise<HttpApiResult<VoiceMemberState>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['selfMuted'] = selfMuted;
+    body['selfDeafened'] = selfDeafened;
+    body['screenSharing'] = screenSharing;
+    body['shareTitle'] = shareTitle.trim();
+    body['cameraOn'] = cameraOn;
+    return this.postJson<VoiceMemberState>(
+      OpenMeetingEndpoints.GUILD_UPDATE_VOICE_STATE,
+      body,
+      (data: Record<string, Object>): VoiceMemberState => {
+        const vsObj: Record<string, Object> = JsonFieldReader.obj(data, 'voiceState') ?? data;
+        return OpenMeetingJsonParsers.parseVoiceMemberState(vsObj);
+      }
+    );
+  }
+
+  public async leaveGuildVoice(guildId: string, channelId: string = ''): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    if (channelId.trim().length > 0) {
+      body['channelId'] = channelId.trim();
+    }
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.GUILD_LEAVE_VOICE,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async listChannelMessages(
+    guildId: string,
+    channelId: string,
+    beforeSeq: number = 0,
+    limit: number = 50,
+    pinnedOnly: boolean = false,
+    password: string = ''
+  ): Promise<HttpApiResult<ChannelMessagePage>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['beforeSeq'] = Math.max(0, Math.trunc(beforeSeq));
+    body['limit'] = Math.max(1, Math.trunc(limit));
+    body['pinnedOnly'] = pinnedOnly;
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    return this.postJson<ChannelMessagePage>(
+      OpenMeetingEndpoints.CHANNEL_MSG_HISTORY,
+      body,
+      (data: Record<string, Object>): ChannelMessagePage => OpenMeetingJsonParsers.parseChannelMessagePage(data)
+    );
+  }
+
+  public async getChannelMessageHistory(
+    guildId: string,
+    channelId: string,
+    beforeSeq: number = 0,
+    limit: number = 50,
+    pinnedOnly: boolean = false,
+    password: string = ''
+  ): Promise<HttpApiResult<ChannelMessagePage>> {
+    return this.listChannelMessages(guildId, channelId, beforeSeq, limit, pinnedOnly, password);
+  }
+
+  public async sendChannelMessage(
+    guildId: string,
+    channelId: string,
+    content: string,
+    kind: string = 'text',
+    replyToId: string = '',
+    inviteChannelId: string = '',
+    mentions: Array<string> = [],
+    password: string = '',
+    imageUrl: string = '',
+    imageWidth: number = 0,
+    imageHeight: number = 0
+  ): Promise<HttpApiResult<ChannelMessage>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['clientMsgId'] = util.generateRandomUUID(true);
+    body['kind'] = kind;
+    body['content'] = content;
+    if (imageUrl.trim().length > 0) {
+      body['imageUrl'] = imageUrl.trim();
+    }
+    if (imageWidth > 0) {
+      body['imageWidth'] = Math.trunc(imageWidth);
+    }
+    if (imageHeight > 0) {
+      body['imageHeight'] = Math.trunc(imageHeight);
+    }
+    if (inviteChannelId.trim().length > 0) {
+      body['inviteChannelId'] = inviteChannelId.trim();
+    }
+    if (replyToId.trim().length > 0) {
+      body['replyToId'] = replyToId.trim();
+    }
+    if (mentions.length > 0) {
+      body['mentions'] = mentions;
+    }
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    return this.postJson<ChannelMessage>(
+      OpenMeetingEndpoints.CHANNEL_MSG_SEND,
+      body,
+      (data: Record<string, Object>): ChannelMessage | null => OpenMeetingJsonParsers.parseChannelMessage(data)
+    );
+  }
+
+  public async reactChannelMessage(
+    guildId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    add: boolean,
+    password: string = ''
+  ): Promise<HttpApiResult<ChannelMessage>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['messageId'] = messageId.trim();
+    body['emoji'] = emoji;
+    body['add'] = add;
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    return this.postJson<ChannelMessage>(
+      OpenMeetingEndpoints.CHANNEL_MSG_REACT,
+      body,
+      (data: Record<string, Object>): ChannelMessage | null => OpenMeetingJsonParsers.parseChannelMessage(data)
+    );
+  }
+
+  public async pinChannelMessage(
+    guildId: string,
+    channelId: string,
+    messageId: string,
+    pinned: boolean
+  ): Promise<HttpApiResult<ChannelMessage>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['messageId'] = messageId.trim();
+    body['pinned'] = pinned;
+    return this.postJson<ChannelMessage>(
+      OpenMeetingEndpoints.CHANNEL_MSG_PIN,
+      body,
+      (data: Record<string, Object>): ChannelMessage | null => OpenMeetingJsonParsers.parseChannelMessage(data)
+    );
+  }
+
+  public async deleteChannelMessage(
+    guildId: string,
+    channelId: string,
+    messageId: string
+  ): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    body['channelId'] = channelId.trim();
+    body['messageId'] = messageId.trim();
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.CHANNEL_MSG_DELETE,
+      body,
+      (_data: Record<string, Object>): boolean => true
+    );
+  }
+
+  public async searchChannelMessages(
+    guildId: string,
+    channelId: string,
+    keyword: string,
+    limit: number = 40,
+    password: string = ''
+  ): Promise<HttpApiResult<Array<ChannelMessage>>> {
+    const body: Record<string, Object> = {};
+    body['guildId'] = guildId.trim();
+    if (channelId.trim().length > 0) {
+      body['channelId'] = channelId.trim();
+    }
+    body['keyword'] = keyword.trim();
+    body['limit'] = Math.max(1, Math.trunc(limit));
+    if (password.trim().length > 0) {
+      body['password'] = password.trim();
+    }
+    return this.postJson<Array<ChannelMessage>>(
+      OpenMeetingEndpoints.CHANNEL_MSG_SEARCH,
+      body,
+      (data: Record<string, Object>): Array<ChannelMessage> => OpenMeetingJsonParsers.parseChannelMessages(data)
+    );
+  }
+
+  public async listDmThreads(): Promise<HttpApiResult<Array<DmThread>>> {
+    const body: Record<string, Object> = {};
+    return this.postJson<Array<DmThread>>(
+      OpenMeetingEndpoints.DM_LIST_THREADS,
+      body,
+      (data: Record<string, Object>): Array<DmThread> => OpenMeetingJsonParsers.parseDmThreads(data)
+    );
+  }
+
+  public async openDmThread(
+    peerUserId: string,
+    markReadSeq?: number,
+    closed: boolean = false
+  ): Promise<HttpApiResult<DmThread>> {
+    const body: Record<string, Object> = {};
+    body['peerUserId'] = peerUserId.trim();
+    if (markReadSeq !== undefined) {
+      body['markReadSeq'] = Math.trunc(markReadSeq);
+    }
+    if (closed) {
+      body['closed'] = true;
+    }
+    return this.postJson<DmThread>(
+      OpenMeetingEndpoints.DM_OPEN_THREAD,
+      body,
+      (data: Record<string, Object>): DmThread | null => OpenMeetingJsonParsers.parseDmThread(data)
+    );
+  }
+
+  public async listDmHistory(
+    threadId: string,
+    beforeSeq: number = 0,
+    limit: number = 50
+  ): Promise<HttpApiResult<DmMessagePage>> {
+    const body: Record<string, Object> = {};
+    body['threadId'] = threadId.trim();
+    body['beforeSeq'] = Math.max(0, Math.trunc(beforeSeq));
+    body['limit'] = Math.max(1, Math.trunc(limit));
+    return this.postJson<DmMessagePage>(
+      OpenMeetingEndpoints.DM_HISTORY,
+      body,
+      (data: Record<string, Object>): DmMessagePage => OpenMeetingJsonParsers.parseDmMessagePage(data)
+    );
+  }
+
+  public async sendDmMessage(
+    threadId: string,
+    peerUserId: string,
+    content: string,
+    kind: string = 'text',
+    replyToId: string = '',
+    inviteGuildId: string = '',
+    inviteChannelId: string = '',
+    inviteChannelName: string = ''
+  ): Promise<HttpApiResult<DmSendResult>> {
+    const body: Record<string, Object> = {};
+    if (threadId.trim().length > 0) {
+      body['threadId'] = threadId.trim();
+    }
+    if (peerUserId.trim().length > 0) {
+      body['peerUserId'] = peerUserId.trim();
+    }
+    body['clientMsgId'] = util.generateRandomUUID(true);
+    body['kind'] = kind;
+    body['content'] = content;
+    if (replyToId.trim().length > 0) {
+      body['replyToId'] = replyToId.trim();
+    }
+    if (inviteGuildId.trim().length > 0) {
+      body['inviteGuildId'] = inviteGuildId.trim();
+    }
+    if (inviteChannelId.trim().length > 0) {
+      body['inviteChannelId'] = inviteChannelId.trim();
+    }
+    if (inviteChannelName.trim().length > 0) {
+      body['inviteChannelName'] = inviteChannelName.trim();
+    }
+    return this.postJson<DmSendResult>(
+      OpenMeetingEndpoints.DM_SEND,
+      body,
+      (data: Record<string, Object>): DmSendResult | null => OpenMeetingJsonParsers.parseDmSendResult(data)
+    );
+  }
+
+  public async upsertContactRelationFlags(
+    ownerUserId: string,
+    targetUserId: string,
+    isIntimate?: boolean,
+    isBlocked?: boolean,
+    isFavorite?: boolean
+  ): Promise<HttpApiResult<boolean>> {
+    const body: Record<string, Object> = {};
+    body['ownerUserID'] = ownerUserId.trim();
+    body['targetUserID'] = targetUserId.trim();
+    if (isIntimate !== undefined) {
+      body['isIntimate'] = isIntimate;
+    }
+    if (isBlocked !== undefined) {
+      body['isBlocked'] = isBlocked;
+    }
+    if (isFavorite !== undefined) {
+      body['isFavorite'] = isFavorite;
+    }
+    return this.postJson<boolean>(
+      OpenMeetingEndpoints.CONTACT_UPSERT_RELATION,
+      body,
+      (_data: Record<string, Object>): boolean => true
     );
   }
 

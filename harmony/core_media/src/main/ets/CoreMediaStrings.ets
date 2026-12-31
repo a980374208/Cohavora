@@ -8,10 +8,6 @@ import { AppStrings } from 'core_model';
  * avoid inline language-code conditionals containing Chinese literals.
  */
 export class CoreMediaStrings {
-  private static isZh(): boolean {
-    return AppStrings.currentLanguageCode() === 'zh';
-  }
-
   public static mdRoleMe(): string {
     return AppStrings.getOr('core_media.mdRoleMe', '### 我', '### You');
   }
@@ -73,7 +69,6 @@ export class CoreMediaStrings {
   }
 
   public static resolveFollowupTemplate(templateId: string, arg: string): Array<string> | null {
-    const zh: boolean = CoreMediaStrings.isZh();
     switch (templateId) {
       case 'tpl_continue_confirm':
         return [
@@ -101,7 +96,8 @@ export class CoreMediaStrings {
         return [
           AppStrings.getOr('core_media.resolveFollowupTemplate_8', '查看冲突详情', 'Inspect conflicts'),
           arg.length > 0
-            ? (zh ? `请列出日程中 ${arg} 处时间冲突的会议详情。` : `Show details of the ${arg} conflicting meeting overlap(s) in my schedule.`)
+            ? AppStrings.formatOr('core_media.resolveFollowupTemplate_conflicts_tpl0',
+              '请列出日程中 {0} 处时间冲突的会议详情。', 'Show details of the {0} conflicting meeting overlap(s) in my schedule.', arg)
             : (AppStrings.getOr('core_media.resolveFollowupTemplate_9', '请列出日程中存在时间冲突的会议详情。', 'Show details of the conflicting meetings in my schedule.'))
         ];
       case 'tpl_schedule_find_free_slot':
@@ -367,15 +363,15 @@ export class CoreMediaStrings {
   }
 
   public static speechEnCloudDisabled(): string {
-    return CoreMediaStrings.isZh()
-      ? '系统 CoreSpeechKit 仅支持中文，且当前会议限制或禁用了云端语音转写'
-      : "CoreSpeechKit does not support English ('en'), and cloud ASR is disabled in this session.";
+    return AppStrings.getOr('core_media.speechEnCloudDisabled',
+      '系统 CoreSpeechKit 仅支持中文，且当前会议限制或禁用了云端语音转写',
+      "CoreSpeechKit does not support English ('en'), and cloud ASR is disabled in this session.");
   }
 
   public static speechEnNotConfigured(): string {
-    return CoreMediaStrings.isZh()
-      ? '系统 CoreSpeechKit 仅支持中文，且未配置可用的云端或离线英文 ASR 服务'
-      : "CoreSpeechKit does not support English ('en'), and no cloud or offline English ASR endpoint is configured.";
+    return AppStrings.getOr('core_media.speechEnNotConfigured',
+      '系统 CoreSpeechKit 仅支持中文，且未配置可用的云端或离线英文 ASR 服务',
+      "CoreSpeechKit does not support English ('en'), and no cloud or offline English ASR endpoint is configured.");
   }
 
   public static voiceSystemZhOnly(): string {

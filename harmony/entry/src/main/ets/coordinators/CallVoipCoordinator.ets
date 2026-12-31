@@ -47,6 +47,10 @@ import {
 
 const LOG_TAG: string = 'CallVoipCoord';
 
+interface ActiveIncomingCall {
+  invite: CallInviteMessage | null;
+}
+
 export interface CallJoinMediaDecision {
   micOn: boolean;
   camOn: boolean;
@@ -81,6 +85,7 @@ export interface CallVoipHost {
   getMeetingId(): string;
   patchCallState(patch: CallStatePatch): void;
   leaveOrEndMeeting(endAllForRoom: boolean): Promise<void>;
+  leaveActiveChannelVoiceIfNeeded(): Promise<void>;
   askForRoomKey(label: string): Promise<string>;
   syncMeetingAndCallPlatformState(): void;
   resumeSavedSession(): Promise<void>;
@@ -116,6 +121,8 @@ export class CallVoipCoordinator {
   private lastReportedCallAudioMicOn: boolean | null = null;
   private lastReportedCallAudioSpeakerOn: boolean | null = null;
   private systemVoipUiCallId: string = '';
+  private endedDuringLookup: Set<string> | null = null;
+  private incomingUiRevision: number = 0;
   private lastPushWakeSignature: string = '';
   private lastPushWakeAtMs: number = 0;
   private lastCallPipSig: string = '';
@@ -497,6 +504,8 @@ export class CallVoipCoordinator {
       return false;
     }
 
+    await this.host.leaveActiveChannelVoiceIfNeeded();
+
     let callGen: number = 0;
     if (this.callCoordinator !== null) {
       try {
@@ -817,6 +826,13 @@ export class CallVoipCoordinator {
       return;
     }
     const acceptAuthRev: number = this.host.getAuthRevision();
+    const ownsInvite = (): boolean => {
+      const latest = this.host.getIncomingBanner();
+      return this.host.getAuthRevision() === acceptAuthRev && this.host.getSession() === session &&
+        (latest !== null ? latest.callId === callId : banner === null);
+    };
+    if (!ownsInvite()) return;
+    this.endedDuringLookup = null;
     const needsE2eeInviteConfirmation: boolean =
       banner !== null &&
       banner.callId === callId &&
@@ -829,7 +845,7 @@ export class CallVoipCoordinator {
           ? banner.meetingTitle
           : banner.callerName;
       confirmedPassphrase = await this.host.askForRoomKey(promptLabel);
-      if (this.host.getSession() !== session || this.host.getAuthRevision() !== acceptAuthRev) {
+      if (!ownsInvite()) {
         return;
       }
       if (confirmedPassphrase.length === 0) {
@@ -840,8 +856,11 @@ export class CallVoipCoordinator {
       }
     }
 
-    await this.ringtonePlayer.stop();
-    await this.callNotification.cancel();
+    this.incomingUiRevision++;
+    await Promise.all([this.ringtonePlayer.stop(), this.callNotification.cancel()]);
+    if (!ownsInvite()) return;
+    await this.host.leaveActiveChannelVoiceIfNeeded();
+    if (!ownsInvite()) return;
 
     let callGen: number = 0;
     if (this.callCoordinator !== null) {
@@ -869,10 +888,8 @@ export class CallVoipCoordinator {
         acceptAuthRev,
         confirmedPassphrase
       );
+      if (!ownsInvite()) return;
       if (!keyOk) {
-        if (this.host.getAuthRevision() !== acceptAuthRev) {
-          return;
-        }
         if (this.callCoordinator !== null && callGen > 0) {
           try {
             const failObj: Record<string, Object> = {};
@@ -930,6 +947,7 @@ export class CallVoipCoordinator {
       body,
       (rec: Record<string, Object>) => rec
     );
+    if (!ownsInvite()) return;
     const sessObj: Record<string, Object> | null = res.data === null ? null : JsonFieldReader.obj(res.data, 'session');
     const parsedCall: CallInviteMessage | null = sessObj === null ? null : OpenMeetingJsonParsers.parseCallInviteMessage(sessObj);
     const unsupported: boolean = res.ok && (parsedCall === null || parsedCall.callType === CallType.UNKNOWN);
@@ -1116,8 +1134,9 @@ export class CallVoipCoordinator {
   }
 
   public async declineIncomingCall(callId: string): Promise<void> {
-    await this.ringtonePlayer.stop();
-    await this.callNotification.cancel();
+    const incoming = this.host.getIncomingBanner();
+    if (incoming !== null && incoming.callId !== callId) return;
+    this.endedDuringLookup = null;
     if (this.systemVoipUiCallId === callId) {
       this.systemVoipUiCallId = '';
     }
@@ -1145,6 +1164,7 @@ export class CallVoipCoordinator {
       }
     }
     this.host.patchCallState({ incomingBanner: null });
+    this.host.syncMeetingAndCallPlatformState();
     const body: Record<string, Object> = {};
     body['callID'] = callId;
     body['reason'] = 'declined';
@@ -1153,7 +1173,6 @@ export class CallVoipCoordinator {
       body,
       (_r: Record<string, Object>) => true
     );
-    this.host.syncMeetingAndCallPlatformState();
   }
 
   public async hangupCall(): Promise<void> {
@@ -1266,8 +1285,8 @@ export class CallVoipCoordinator {
         ? targetCallId
         : (curBanner !== null ? curBanner.callId : (curSession !== null ? curSession.callId : ''));
 
-      await this.ringtonePlayer.stop();
-      await this.callNotification.cancel();
+      if (endId.length > 0) this.endedDuringLookup?.add(endId);
+      if (!clearBanner && !clearCallSess && (curBanner !== null || curSession !== null)) return;
       if (endId.length > 0) {
         if (this.systemVoipUiCallId === endId) {
           this.systemVoipUiCallId = '';
@@ -1359,6 +1378,7 @@ export class CallVoipCoordinator {
       }
       const curBanner: IncomingCallBannerState | null = this.host.getIncomingBanner();
       const handledCallId: string = evt.handledCallId ?? '';
+      if (handledCallId.length > 0) this.endedDuringLookup?.add(handledCallId);
       if (curBanner !== null && (handledCallId.length === 0 || curBanner.callId === handledCallId)) {
         const endCallId: string = handledCallId.length > 0 ? handledCallId : curBanner.callId;
         let coordPhase: string = '0';
@@ -1523,6 +1543,8 @@ export class CallVoipCoordinator {
             : (curBanner !== null ? curBanner.callId : ''));
       const wasOutgoing: boolean =
         clearSession && curSession !== null && !curSession.isIncoming;
+      if (endCallId.length > 0) this.endedDuringLookup?.add(endCallId);
+      if (!clearIncoming && !clearSession && (curBanner !== null || curSession !== null)) return true;
 
       let coordPhase: string = '0';
       if (this.callCoordinator !== null) {
@@ -1542,12 +1564,6 @@ export class CallVoipCoordinator {
       }
 
       if (clearIncoming || clearSession) {
-        this.ringtonePlayer.stop().catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'callEnded.stopRing', err);
-        });
-        this.callNotification.cancel().catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'callEnded.cancelNotif', err);
-        });
         if (endCallId.length > 0) {
           if (this.systemVoipUiCallId === endCallId) {
             this.systemVoipUiCallId = '';
@@ -1801,6 +1817,7 @@ export class CallVoipCoordinator {
       keyRoomSid: resolvedKeyRoomSid,
       expiresAtMs: resolvedExpiresAtMs
     };
+    this.endedDuringLookup = null;
     this.host.patchCallState({ incomingBanner: banner });
     this.host.syncMeetingAndCallPlatformState();
   }
@@ -1811,18 +1828,34 @@ export class CallVoipCoordinator {
       return;
     }
     const rev: number = this.host.getAuthRevision();
+    const banner = this.host.getIncomingBanner();
+    const active = this.host.getCallSession();
+    const ended = new Set<string>();
+    this.endedDuringLookup = ended;
     const body: Record<string, Object> = {};
-    const res = await this.httpClient.postJson<CallInviteMessage | null>(
-      OpenMeetingEndpoints.CALL_ACTIVE,
-      body,
-      (rec: Record<string, Object>): CallInviteMessage | null => {
-        return OpenMeetingJsonParsers.parseActiveCallSession(rec);
-      }
-    );
-    if (rev !== this.host.getAuthRevision() || !res.ok) {
-      return;
+    let res: HttpApiResult<ActiveIncomingCall>;
+    try {
+      res = await this.httpClient.postJson<ActiveIncomingCall>(
+        OpenMeetingEndpoints.CALL_ACTIVE,
+        body,
+        (rec: Record<string, Object>): ActiveIncomingCall | null => {
+          // /call/active omits session when idle. A null parser result means malformed HTTP data.
+          if (Object.keys(rec).length === 0 || rec['session'] === null) return { invite: null };
+          const invite = OpenMeetingJsonParsers.parseActiveCallSession(rec);
+          return invite === null ? null : { invite: invite };
+        }
+      );
+      if (this.endedDuringLookup !== ended) return;
+    } finally {
+      if (this.endedDuringLookup === ended) this.endedDuringLookup = null;
     }
-    if (res.data === null) {
+    if (rev !== this.host.getAuthRevision() || !res.ok || res.data === null) return;
+    const latest = this.host.getIncomingBanner();
+    const sessionNow = this.host.getCallSession();
+    const retiredBanner = banner !== null && ended.has(banner.callId) && latest === null &&
+      active === null && sessionNow === null;
+    if (!retiredBanner && (banner !== latest || active !== sessionNow)) return;
+    if (res.data.invite === null) {
       const cur: IncomingCallBannerState | null = this.host.getIncomingBanner();
       const curCallSess: CallSession | null = this.host.getCallSession();
       if (
@@ -1841,12 +1874,6 @@ export class CallVoipCoordinator {
           CohavoraLogger.warn(LOG_TAG, 'checkActiveCall.reportState', err);
         });
         PushRegistrationStore.clearReportedIncomingCall(cur.callId);
-        this.ringtonePlayer.stop().catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'checkActiveCall.stopRing', err);
-        });
-        this.callNotification.cancel().catch((err: Object) => {
-          CohavoraLogger.warn(LOG_TAG, 'checkActiveCall.cancelNotif', err);
-        });
         if (curCallSess === null) {
           this.resetCallCoordinatorToIdle();
         }
@@ -1855,7 +1882,7 @@ export class CallVoipCoordinator {
       }
       return;
     }
-    this.presentIncomingCallInvite(res.data);
+    if (!ended.has(res.data.invite.callId)) this.presentIncomingCallInvite(res.data.invite);
   }
 
   public async syncIncomingCallUiAsync(
@@ -1863,9 +1890,11 @@ export class CallVoipCoordinator {
     outgoingRinging: boolean,
     suppressedByShare: boolean
   ): Promise<void> {
+    if (incoming !== this.host.getIncomingBanner()) return;
+    const revision = ++this.incomingUiRevision;
+    const current = (): boolean => revision === this.incomingUiRevision && incoming === this.host.getIncomingBanner();
     if (suppressedByShare) {
-      await this.callNotification.cancel();
-      await this.ringtonePlayer.stop();
+      await Promise.all([this.ringtonePlayer.stop(), this.callNotification.cancel()]);
       return;
     }
 
@@ -1878,26 +1907,25 @@ export class CallVoipCoordinator {
           incoming.callType === CallType.VIDEO
         );
         const latest: IncomingCallBannerState | null = this.host.getIncomingBanner();
-        if (
-          latest === null ||
-          !latest.visible ||
-          latest.callId !== targetCallId
-        ) {
+        if (!current() || latest === null || !latest.visible || latest.callId !== targetCallId) {
+          if (reportedBySystem && latest?.callId !== targetCallId && this.host.getCallSession()?.callId !== targetCallId) {
+            await PushRegistrationStore.reportCallState(targetCallId, voipCall.VoipCallState.VOIP_CALL_STATE_DISCONNECTED);
+          }
           return;
         }
         if (reportedBySystem) {
           this.systemVoipUiCallId = targetCallId;
-          await this.callNotification.cancel();
-          await this.ringtonePlayer.stop();
+          await Promise.all([this.ringtonePlayer.stop(), this.callNotification.cancel()]);
           return;
         }
         this.systemVoipUiCallId = '';
         await this.callNotification.syncNotification(latest, this.host.getAppInForeground(), suppressedByShare);
-        await this.ringtonePlayer.start();
+        if (current()) await this.ringtonePlayer.start();
         return;
       }
 
       await this.callNotification.cancel();
+      if (!current()) return;
       if (this.systemVoipUiCallId === targetCallId) {
         await this.ringtonePlayer.stop();
       } else {
@@ -1908,11 +1936,7 @@ export class CallVoipCoordinator {
 
     this.systemVoipUiCallId = '';
     PushRegistrationStore.clearReportedIncomingCall('');
-    await this.callNotification.cancel();
-    if (outgoingRinging) {
-      await this.ringtonePlayer.start();
-    } else {
-      await this.ringtonePlayer.stop();
-    }
+    await Promise.all([outgoingRinging ? this.ringtonePlayer.start() : this.ringtonePlayer.stop(),
+      this.callNotification.cancel()]);
   }
 }

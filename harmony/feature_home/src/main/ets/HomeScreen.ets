@@ -70,6 +70,9 @@ import {
   HomeActiveSheet,
   HomeCallbacks,
   HomeCountSyncListener,
+  ScheduleDraft,
+  ScheduledMeetingChanges,
+  scheduleChanges,
   activeSessionKey,
   activeSessionSameContent,
   createDefaultHomeCallbacks,
@@ -360,6 +363,7 @@ export struct HomeScreen {
   @State scheduleRepeatType: string = 'None';
   @State selectedInviteeIds: Array<string> = [];
   @State editingMeetingId: string = '';
+  private initialSchedule: ScheduleDraft | null = null;
   @State scheduleErrorText: string = '';
 
   @State profileNickDraft: string = '';
@@ -788,6 +792,17 @@ export struct HomeScreen {
     this.sheetVisible = true;
   }
 
+  private scheduleDraft(): ScheduleDraft {
+    return {
+      title: this.scheduleTitleDraft,
+      delayMin: this.scheduleDelayMinDraft,
+      durationMin: this.scheduleDurationMinDraft,
+      password: this.schedulePasswordDraft,
+      repeatType: this.scheduleRepeatType,
+      inviteeUserIds: this.selectedInviteeIds.slice()
+    };
+  }
+
   private openEditScheduleSheet(item: ScheduledMeetingItem): void {
     this.editingMeetingId = item.meetingId;
     this.scheduleTitleDraft = item.title;
@@ -802,6 +817,7 @@ export struct HomeScreen {
     this.scheduleE2eeOn = isScheduledMeetingE2eeEnabled(item);
     this.scheduleRepeatType = item.repeatType && item.repeatType.length > 0 ? item.repeatType : 'None';
     this.selectedInviteeIds = item.inviteeIds ? item.inviteeIds.slice() : [];
+    this.initialSchedule = this.scheduleDraft();
     this.scheduleErrorText = '';
     this.activeSheet = HomeActiveSheet.SCHEDULE;
     this.sheetVisible = true;
@@ -905,6 +921,8 @@ export struct HomeScreen {
 
   private closeSheet(): void {
     const wasAiCopilot: boolean = this.activeSheet === HomeActiveSheet.AI_COPILOT;
+    this.initialSchedule = null;
+    this.schedulePasswordDraft = '';
     this.sheetVisible = false;
     this.joinE2eeKeyDraft = '';
     this.wsE2eeKeyDraft = '';
@@ -1049,6 +1067,21 @@ export struct HomeScreen {
       this.scheduleErrorText = this.t('err_topic_empty');
       return;
     }
+    const editId: string = this.editingMeetingId;
+    if (editId.length > 0) {
+      if (this.initialSchedule === null || this.callbacks.onUpdateScheduledMeeting === undefined) {
+        return;
+      }
+      const changes: ScheduledMeetingChanges | null =
+        scheduleChanges(this.initialSchedule, this.scheduleDraft(), Date.now());
+      this.scheduleErrorText = '';
+      this.editingMeetingId = '';
+      this.closeSheet();
+      if (changes !== null) {
+        this.callbacks.onUpdateScheduledMeeting(editId, changes);
+      }
+      return;
+    }
     const parsedDelay: number = Number.parseInt(this.scheduleDelayMinDraft, 10);
     const delayMin: number = Number.isFinite(parsedDelay) && parsedDelay > 0 ? parsedDelay : 30;
     const parsedDur: number = Number.parseInt(this.scheduleDurationMinDraft, 10);
@@ -1056,7 +1089,6 @@ export struct HomeScreen {
       ? Math.min(240, Math.max(15, parsedDur))
       : 45;
     const startTimeMs: number = Date.now() + delayMin * 60 * 1000;
-    const editId: string = this.editingMeetingId;
     const repeat: string = this.scheduleRepeatType;
     const invitees: Array<string> = this.selectedInviteeIds.slice();
     const pwd: string = this.schedulePasswordDraft;
@@ -1064,18 +1096,6 @@ export struct HomeScreen {
     this.scheduleErrorText = '';
     this.editingMeetingId = '';
     this.closeSheet();
-    if (editId.length > 0 && this.callbacks.onUpdateScheduledMeeting !== undefined) {
-      this.callbacks.onUpdateScheduledMeeting(
-        editId,
-        cleanTitle,
-        startTimeMs,
-        durationMin,
-        pwd,
-        repeat,
-        invitees
-      );
-      return;
-    }
     this.callbacks.onScheduleMeeting(
       cleanTitle,
       startTimeMs,

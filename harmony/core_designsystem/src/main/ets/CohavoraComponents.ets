@@ -613,6 +613,11 @@ struct FloatingNavTabPill {
             .fill(paletteForMode(this.themeMode).success)
             .margin({ top: 4, right: 8 })
             .accessibilityLevel('no')
+        } else if (this.badgeCount === -1) {
+          Circle({ width: 7, height: 7 })
+            .fill(paletteForMode(this.themeMode).warning)
+            .margin({ top: 3, right: 7 })
+            .accessibilityLevel('no')
         } else if (this.badgeCount > 0) {
           Text(this.badgeCount > 99 ? '99+' : this.badgeCount.toString())
             .fontSize(8.5)
@@ -676,6 +681,7 @@ export struct FloatingGlassNavBar {
   @Prop meetingAccessibilityLabel: string = '';
   @Prop settingsAccessibilityLabel: string = '';
   @Prop contactsBadgeCount: number = 0;
+  @Prop settingsPendingRestart: boolean = false;
   @State private trackWidthVp: number = 0;
   onSelectTab: (tabId: string) => void = (_tabId: string) => {};
 
@@ -783,7 +789,7 @@ export struct FloatingGlassNavBar {
               fallbackActiveBg: this.trackWidthVp <= 0 && this.activeTabId === 'settings',
               label: this.settingsLabel,
               tag: CohavoraTestTags.NAV_TAB_SETTINGS,
-              badgeCount: 0,
+              badgeCount: this.settingsPendingRestart ? -1 : 0,
               accessibilityLabel: this.settingsAccessibilityLabel.length > 0
                 ? this.settingsAccessibilityLabel
                 : AppStrings.get('a11y_nav_settings'),

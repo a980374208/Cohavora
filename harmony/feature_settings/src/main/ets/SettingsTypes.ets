@@ -96,7 +96,8 @@ export interface SettingsCallbacks {
   onSetMediaPluginActive?: (pluginId: string, active: boolean) => void;
   onRefreshAudioDiagnostics?: () => void;
   onOpenVideoEffects?: () => void;
-  onUpdateSettings: (next: UserSettings) => void;
+  onUpdateSettings: (mutator: (draft: UserSettings) => void) => void;
+  onGetLatestSettings?: () => UserSettings;
   onSelectAppearance: (mode: AppearanceMode) => void;
   onSelectLanguage: (lang: AppLanguage) => void;
   onLogout: () => void;
@@ -134,11 +135,12 @@ export interface SettingsCallbacks {
   onEnsureCustomThemeRestored?: () => void;
   onBeginCustomThemeMutation?: () => number;
   onGetCustomThemeRequestSeq?: () => number;
+  onRestartAppNow?: () => void;
 }
 
 export function createDefaultSettingsCallbacks(): SettingsCallbacks {
   return {
-    onUpdateSettings: (_next: UserSettings) => {},
+    onUpdateSettings: (_mutator: (draft: UserSettings) => void) => {},
     onSelectAppearance: (_mode: AppearanceMode) => {},
     onSelectLanguage: (_lang: AppLanguage) => {},
     onLogout: () => {},

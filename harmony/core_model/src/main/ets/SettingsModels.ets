@@ -20,6 +20,19 @@ import {
   createDefaultAiSpeechProfile
 } from './CopilotModels';
 
+export enum WorkspaceMode {
+  MEETING = 'meeting',
+  CHANNEL = 'channel'
+}
+
+export function workspaceModeToNativeCode(mode: WorkspaceMode): number {
+  return mode === WorkspaceMode.CHANNEL ? 1 : 0;
+}
+
+export function workspaceModeFromNativeCode(code: number): WorkspaceMode {
+  return code === 1 ? WorkspaceMode.CHANNEL : WorkspaceMode.MEETING;
+}
+
 export enum VideoQualityPreset {
   LOW_360P = '360p',
   MEDIUM_540P = '540p',
@@ -114,6 +127,7 @@ export function panelOpacityDeltaFromPercent(percent: number): number {
 }
 
 export interface UserSettings {
+  workspaceMode: WorkspaceMode;
   serverUrl: string;
   allowHttpCleartext: boolean;
   trustUserCa: boolean;
@@ -124,6 +138,7 @@ export interface UserSettings {
   appLanguage: AppLanguage;
   defaultMicOn: boolean;
   defaultCameraOn: boolean;
+  showChannelCameraButton: boolean;
   speakerDefaultOn: boolean;
   videoQuality: VideoQualityPreset;
   videoEncoderMode: VideoEncoderMode;
@@ -177,6 +192,7 @@ export const DEFAULT_SERVER_URL: string = 'https://cohavora.com';
 
 export function createDefaultUserSettings(): UserSettings {
   return {
+    workspaceMode: WorkspaceMode.MEETING,
     serverUrl: DEFAULT_SERVER_URL,
     allowHttpCleartext: false,
     trustUserCa: false,
@@ -187,6 +203,7 @@ export function createDefaultUserSettings(): UserSettings {
     appLanguage: AppLanguage.SYSTEM,
     defaultMicOn: true,
     defaultCameraOn: false,
+    showChannelCameraButton: false,
     speakerDefaultOn: true,
     videoQuality: VideoQualityPreset.HD_720P,
     videoEncoderMode: VideoEncoderMode.AUTO,
@@ -246,6 +263,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     speechProfilesCopy.push(cloneAiSpeechProfile(src.aiSpeechProfiles[i]));
   }
   return {
+    workspaceMode: src.workspaceMode,
     serverUrl: src.serverUrl,
     allowHttpCleartext: src.allowHttpCleartext,
     trustUserCa: src.trustUserCa,
@@ -256,6 +274,7 @@ export function copyUserSettings(src: UserSettings): UserSettings {
     appLanguage: src.appLanguage,
     defaultMicOn: src.defaultMicOn,
     defaultCameraOn: src.defaultCameraOn,
+    showChannelCameraButton: src.showChannelCameraButton,
     speakerDefaultOn: src.speakerDefaultOn,
     videoQuality: src.videoQuality,
     videoEncoderMode: src.videoEncoderMode,
